@@ -9,7 +9,7 @@ pub struct CalibrationUpdate<'a> {
     pub device_seen: bool,
     pub rpy: [f32; 3],
     pub calibrated: bool,
-    pub yaw_trim_degrees: f64,
+    pub yaw_trim: i32,
     pub device: &'a str,
     pub sensor: &'a str,
     pub main_wide: bool,
@@ -20,11 +20,17 @@ pub struct CalibrationUpdate<'a> {
 #[error("unknown device/camera calibration")]
 pub struct UnknownCamera;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AppliedCalibration {
+    pub yaw_trim: i32,
+    pub yaw: f32,
+}
+
 #[derive(Default)]
 pub struct DrivingCalibration {
     main: [f32; 9],
     extra: [f32; 9],
-    seen: bool,
+    applied: Option<AppliedCalibration>,
 }
 
 impl DrivingCalibration {
@@ -35,7 +41,10 @@ impl DrivingCalibration {
         self.extra
     }
     pub fn seen(&self) -> bool {
-        self.seen
+        self.applied.is_some()
+    }
+    pub fn applied(&self) -> Option<AppliedCalibration> {
+        self.applied
     }
 
     pub fn update(&mut self, input: CalibrationUpdate<'_>) -> Result<bool, UnknownCamera> {
@@ -44,13 +53,9 @@ impl DrivingCalibration {
         }
         let (front, wide) = cameras(input.device, input.sensor)?;
         let mut rpy = input.rpy;
-        let trim = if input.calibrated {
-            input.yaw_trim_degrees
-        } else {
-            0.0
-        };
-        if trim != 0.0 {
-            rpy[2] = (f64::from(rpy[2]) - trim.to_radians()) as f32;
+        let trim = if input.calibrated { input.yaw_trim } else { 0 };
+        if trim != 0 {
+            rpy[2] = (f64::from(rpy[2]) - (f64::from(trim) * 0.01).to_radians()) as f32;
         }
         self.main = warp(rpy, if input.main_wide { wide } else { front }, false);
         self.extra = warp(
@@ -62,7 +67,10 @@ impl DrivingCalibration {
             },
             true,
         );
-        self.seen = true;
+        self.applied = Some(AppliedCalibration {
+            yaw_trim: trim,
+            yaw: rpy[2],
+        });
         Ok(true)
     }
 }

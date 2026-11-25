@@ -63,7 +63,7 @@ pub fn settings(params: &Params) -> Result<Settings, Error> {
         lateral_smooth: float(params, "LatSmoothSec")? * 0.01,
         longitudinal_delay: float(params, "LongActuatorDelay")? * 0.01,
         v_ego_stopping: float(params, "VEgoStopping")? * 0.01,
-        camera_yaw_trim: float(params, "CameraYawTrimDeg")? * 0.01,
+        camera_yaw_trim: integer(params, "CameraYawTrimDeg")?,
     })
 }
 

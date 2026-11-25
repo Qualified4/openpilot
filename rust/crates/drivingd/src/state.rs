@@ -5,7 +5,7 @@ pub struct Settings {
     pub lateral_smooth: f64,
     pub longitudinal_delay: f64,
     pub v_ego_stopping: f64,
-    pub camera_yaw_trim: f64,
+    pub camera_yaw_trim: i32,
 }
 
 pub struct State {
@@ -19,7 +19,7 @@ impl State {
     pub fn new(
         longitudinal_actuator_delay: f64,
         v_ego_stopping: f64,
-        camera_yaw_trim: f64,
+        camera_yaw_trim: i32,
     ) -> Self {
         Self {
             iteration: 0,

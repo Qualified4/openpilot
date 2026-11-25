@@ -10,6 +10,7 @@ use openpilot_desire::{
 };
 use openpilot_modeld::{
     action::{self, ActionInputs, PlanActionInput},
+    calibration::AppliedCalibration,
     derived_wire::{self, PoseTiming},
     model_wire::{self, ModelFrame, ModelTiming},
     prediction::DrivingPrediction,
@@ -48,6 +49,7 @@ pub struct Output<'a> {
     pub simulation: bool,
     pub dropped: u32,
     pub raw_predictions: Option<&'a [u8]>,
+    pub calibration: Option<AppliedCalibration>,
 }
 
 pub struct Messages {
@@ -90,6 +92,7 @@ impl Publication {
                 timing: output.timing,
                 action,
                 raw_predictions: output.raw_predictions,
+                calibration: output.calibration,
             },
             &mut self.publish,
         )?;

@@ -1,0 +1,45 @@
+--- a/EN-Camera-YAW-Correction(0).md
++++ b/EN-Camera-YAW-Correction(0).md
+@@ -30,0 +31,12 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++The trim applies after automatic calibration completes. A nonzero value pauses learning and saves the current calibration for the next startup.
++<!-- CARROT:SECTION:END BEHAVIOR -->
++
++<!-- CARROT:SECTION:BEGIN USAGE -->
++### Usage
++
++Set the value to zero to resume automatic learning.
++<!-- CARROT:SECTION:END USAGE -->
++
+--- a/KO-카메라YAW보정-0.01deg(0).md
++++ b/KO-카메라YAW보정-0.01deg(0).md
+@@ -30,0 +31,12 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++자동 보정이 완료되면 좌우 보정값을 적용합니다. 0이 아닌 값은 자동 학습을 일시 중지하고, 현재 보정값을 다음 기동에 사용할 수 있도록 저장합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
++
++<!-- CARROT:SECTION:BEGIN USAGE -->
++### 사용
++
++자동 학습을 재개하려면 값을 0으로 설정합니다.
++<!-- CARROT:SECTION:END USAGE -->
++
+--- a/ZH-摄像头YAW校正(0).md
++++ b/ZH-摄像头YAW校正(0).md
+@@ -30,0 +31,12 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++自动校准完成后应用偏航修正值。非零值会暂停自动学习，并保存当前校准值供下次启动使用。
++<!-- CARROT:SECTION:END BEHAVIOR -->
++
++<!-- CARROT:SECTION:BEGIN USAGE -->
++### 使用
++
++将数值设为零以恢复自动学习。
++<!-- CARROT:SECTION:END USAGE -->
++

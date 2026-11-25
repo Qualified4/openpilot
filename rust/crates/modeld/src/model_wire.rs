@@ -1,6 +1,6 @@
 use crate::{
-    action::Action, geometry, prediction::DrivingPrediction, publication::PublishState,
-    wire_helpers as wire,
+    action::Action, calibration::AppliedCalibration, geometry, prediction::DrivingPrediction,
+    publication::PublishState, wire_helpers as wire,
 };
 use openpilot_cereal::log_capnp::{event, model_data_v2};
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ pub struct ModelFrame<'a> {
     pub timing: ModelTiming,
     pub action: Action,
     pub raw_predictions: Option<&'a [u8]>,
+    pub calibration: Option<AppliedCalibration>,
 }
 
 pub fn build(
@@ -86,7 +87,13 @@ pub fn build(
     leads(model.reborrow(), data)?;
     let status = state.update(&data.meta, frame.timing.frame_id);
     model.set_confidence(status.confidence);
-    meta(model.reborrow().init_meta(), data, status.hard_brake)?;
+    let mut metadata = model.reborrow().init_meta();
+    if let Some(calibration) = frame.calibration {
+        metadata.set_camera_yaw_trim(calibration.yaw_trim);
+        metadata.set_calibration_yaw(calibration.yaw);
+        metadata.set_calibration_yaw_valid(true);
+    }
+    meta(metadata, data, status.hard_brake)?;
     if let Some(raw) = frame.raw_predictions {
         model.set_raw_predictions(raw);
     }

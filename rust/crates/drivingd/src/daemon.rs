@@ -146,8 +146,15 @@ pub fn run(
     let mut state = State::new(
         longitudinal_delay,
         parameters::float(&params, "VEgoStopping")? * 0.01,
-        parameters::float(&params, "CameraYawTrimDeg")? * 0.01,
+        parameters::integer(&params, "CameraYawTrimDeg")?,
     );
+    logger.emit(
+        log_site!(),
+        Record::text(
+            Level::Info,
+            format!("CameraYawTrimDeg None → {}", state.settings.camera_yaw_trim),
+        ),
+    )?;
     let mut calibration = DrivingCalibration::default();
     let mut drops = DropTracker::default();
     let fingerprint = car_params
@@ -221,7 +228,21 @@ pub fn run(
         let loop_start = process::monotonic();
         let cpu_start = thread_cpu();
         if state.begin_iteration() {
-            state.refresh(parameters::settings(&params)?);
+            let settings = parameters::settings(&params)?;
+            let previous_trim = state.settings.camera_yaw_trim;
+            if settings.camera_yaw_trim != previous_trim {
+                logger.emit(
+                    log_site!(),
+                    Record::text(
+                        Level::Info,
+                        format!(
+                            "CameraYawTrimDeg {previous_trim} → {}",
+                            settings.camera_yaw_trim
+                        ),
+                    ),
+                )?;
+            }
+            state.refresh(settings);
         }
         camera_gap.received.clear();
         let Some(pair) =
@@ -465,6 +486,7 @@ pub fn run(
                     },
                     simulation,
                     dropped: dropped.dropped,
+                    calibration: calibration.applied(),
                     raw_predictions: jetlink::raw_predictions(
                         raw,
                         external.status.decision.source,

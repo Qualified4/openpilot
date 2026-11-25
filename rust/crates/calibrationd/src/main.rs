@@ -84,6 +84,7 @@ fn run(frames: Option<NonZeroU64>) -> Result<(), Error> {
     let writer = PendingWrites::new(parameters::open()?)?;
     let debug = env::var_os("DEBUG").is_some();
     let mut remaining = frames.map(NonZeroU64::get);
+    let mut was_frozen = false;
     while !stop.load(Ordering::Relaxed) {
         let timeout = if subscriber.state.frame() == -1 {
             Duration::ZERO
@@ -99,7 +100,7 @@ fn run(frames: Option<NonZeroU64>) -> Result<(), Error> {
         } else {
             0.0
         };
-        let output = loop_state::step(&mut calibrator, &subscriber.state, trim)?;
+        let output = loop_state::step(&mut calibrator, &subscriber.state, trim, &mut was_frozen)?;
         if debug {
             if let Some(rpy) = output.update.rpy {
                 println!("got new rpy {rpy:?}");

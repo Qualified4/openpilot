@@ -65,7 +65,7 @@ impl<'a> Inputs<'a> {
         &self,
         state: &State,
         target: &mut DrivingCalibration,
-        yaw_trim: f64,
+        yaw_trim: i32,
         main_wide: bool,
         use_extra: bool,
     ) -> Result<(), Error> {
@@ -104,7 +104,7 @@ impl<'a> Inputs<'a> {
             rpy: [rpy.get(0), rpy.get(1), rpy.get(2)],
             calibrated: self.calibration.get_cal_status()?
                 == live_calibration_data::Status::Calibrated,
-            yaw_trim_degrees: yaw_trim,
+            yaw_trim,
             device,
             sensor,
             main_wide,

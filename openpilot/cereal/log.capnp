@@ -1143,6 +1143,9 @@ struct ModelDataV2 {
     assistantLaneSignalId @35 :Text; # Set only after ordinary lane-change admission; direction is laneChangeDirection.
     assistantLaneSignalRoute @36 :Text; # Empty outside voice maneuvers, otherwise ordinary, native or the selected adapter instance.
     laneChangeDouble @37 :Bool; # joongyu01: a double one-touch queued a second lane change (until it starts); cluster message
+    cameraYawTrim @38 :Int32; # Applied CameraYawTrimDeg in hundredths of a degree.
+    calibrationYaw @39 :Float32; # Yaw in radians used for this frame's camera warp.
+    calibrationYawValid @40 :Bool; # Set once a liveCalibration warp has been applied.
 
 
     deprecated :group {
