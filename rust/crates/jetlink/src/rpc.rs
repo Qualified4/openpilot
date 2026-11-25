@@ -142,7 +142,7 @@ impl ProxyClient {
         if !hello.ready {
             return Err(Error::Contract("owner readiness/model"));
         }
-        let session = crate::session_contract::SessionContract::parse(
+        let session = crate::session_contract::SessionContract::parse_owner(
             hello.spec,
             crate::wire::Version::from_u16(hello.protocol)?,
         )?;

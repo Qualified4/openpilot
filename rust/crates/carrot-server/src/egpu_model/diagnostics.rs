@@ -55,7 +55,7 @@ impl Telemetry {
         let path = self.root.join("carrot-jetlink.json");
         let value = status::diagnostics(
             &status::read_json(&path),
-            &status::read_fresh(&path, now),
+            &status::read_link(&path, now),
             &status::read_fresh(&self.root.join("carrot-jetlink-model.json"), now),
             now,
         );

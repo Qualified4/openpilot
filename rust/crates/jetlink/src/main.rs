@@ -9,6 +9,12 @@ use openpilot_jetlink::{
     owner::{GadgetOwner, Server},
     Error,
 };
+use openpilot_logging::{
+    log_site,
+    producer::{Factory, Logger},
+    record::Record,
+    Fields,
+};
 use openpilot_params::Params;
 use openpilot_runtime_core::jetlink_power::{self, InputPower};
 use std::{
@@ -143,6 +149,11 @@ impl Link {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        *self
+            .status
+            .lock()
+            .map_err(|_| Error::Contract("link status poisoned"))? =
+            serde_json::json!({"preparation":{"stage":"transport-selection"}});
         options.status = Arc::clone(&self.status);
         let backend = MobileBackend::new(Arc::clone(&self.session), self.cable.clone(), options);
         self.hello = Arc::clone(&backend.hello_complete);
@@ -175,60 +186,91 @@ impl Link {
         Ok(())
     }
 }
-fn publish_link(
-    socket: &Path,
-    link: Option<&Link>,
-    configured: TransportMode,
-    state: &str,
-    detail: &str,
-) -> Result<(), Error> {
-    let mut value = link
-        .and_then(|link| link.status.lock().ok().map(|value| value.clone()))
-        .unwrap_or_else(|| serde_json::json!({}));
-    let transport = if link.is_some_and(|link| link.tcp.load(Ordering::Acquire)) {
-        "ios"
-    } else {
-        match configured {
-            TransportMode::Ios => "ios",
-            TransportMode::Android => "android",
-            TransportMode::Auto
-                if openpilot_jetlink::peer::classify(&value["peer"], "usb")
-                    == Some(openpilot_jetlink::peer::Kind::Android) =>
-            {
-                "android"
-            }
-            _ => "usb",
+struct LinkStatus {
+    path: PathBuf,
+    mode: TransportMode,
+    logger: Option<Logger>,
+    previous: Option<Fields>,
+}
+impl LinkStatus {
+    fn new(socket: &Path, mode: TransportMode) -> Self {
+        Self {
+            path: socket.with_file_name("carrot-jetlink.json"),
+            mode,
+            logger: Factory::for_runtime().ok().map(|factory| factory.logger()),
+            previous: None,
         }
-    };
-    let configured = match configured {
-        TransportMode::Auto => "auto",
-        TransportMode::Usb => "usb",
-        TransportMode::Android => "android",
-        TransportMode::Ios => "ios",
-    };
-    let state = if state == "connecting" && value["state"] == "updating" {
-        "updating"
-    } else if state == "connecting" && value["state"] == "loading" {
-        "loading"
-    } else {
-        state
-    };
-    value["state"] = serde_json::json!(state);
-    if value.get("model").is_none() {
-        value["model"] = serde_json::json!("App selection");
     }
-    value["updated"] = serde_json::json!(openpilot_jetlink::now_ns() as f64 / 1e9);
-    value["transport"] = serde_json::json!(transport);
-    value["configured_transport"] = serde_json::json!(configured);
-    value["error"] = serde_json::json!(detail);
-    if !matches!(state, "connecting" | "loading" | "updating") {
-        value
-            .as_object_mut()
-            .ok_or(Error::Contract("link status object"))?
-            .remove("preparation");
+
+    fn publish(
+        &mut self,
+        link: Option<&Link>,
+        state: &str,
+        detail: &str,
+        stage: Option<&str>,
+    ) -> Result<(), Error> {
+        let configured = self.mode;
+        let mut value = link
+            .and_then(|link| link.status.lock().ok().map(|value| value.clone()))
+            .unwrap_or_else(|| serde_json::json!({}));
+        let transport = if link.is_some_and(|link| link.tcp.load(Ordering::Acquire)) {
+            "ios"
+        } else {
+            match configured {
+                TransportMode::Ios => "ios",
+                TransportMode::Android => "android",
+                TransportMode::Auto
+                    if openpilot_jetlink::peer::classify(&value["peer"], "usb")
+                        == Some(openpilot_jetlink::peer::Kind::Android) =>
+                {
+                    "android"
+                }
+                _ => "usb",
+            }
+        };
+        let configured = match configured {
+            TransportMode::Auto => "auto",
+            TransportMode::Usb => "usb",
+            TransportMode::Android => "android",
+            TransportMode::Ios => "ios",
+        };
+        let state = if state == "connecting" && value["state"] == "updating" {
+            "updating"
+        } else if state == "connecting" && value["state"] == "loading" {
+            "loading"
+        } else {
+            state
+        };
+        value["state"] = serde_json::json!(state);
+        if value.get("model").is_none() {
+            value["model"] = serde_json::json!("App selection");
+        }
+        value["updated"] = serde_json::json!(openpilot_jetlink::now_ns() as f64 / 1e9);
+        value["transport"] = serde_json::json!(transport);
+        value["configured_transport"] = serde_json::json!(configured);
+        value["error"] = serde_json::json!(detail);
+        if let Some(stage) = stage {
+            value["preparation"] = serde_json::json!({"stage":stage});
+        }
+        if !matches!(state, "connecting" | "loading" | "updating") {
+            value
+                .as_object_mut()
+                .ok_or(Error::Contract("link status object"))?
+                .remove("preparation");
+        }
+        openpilot_jetlink::status::write(&self.path, &value)?;
+        let event = openpilot_jetlink::status::connection_event(&value);
+        if self.previous.as_ref() != Some(&event) {
+            if let (Some(logger), Ok(record)) = (
+                self.logger.as_mut(),
+                Record::event("jetlinkConnectionState", Vec::new(), event.clone()),
+            ) {
+                let _ = logger.emit(log_site!(), record);
+            }
+            self.previous = Some(event);
+        }
+        Ok(())
     }
-    openpilot_jetlink::status::write(&socket.with_file_name("carrot-jetlink.json"), &value)?;
-    Ok(())
 }
 fn options(
     mode: TransportMode,
@@ -363,8 +405,10 @@ fn run() -> Result<(), EntryError> {
         }
         protocol = openpilot_jetlink::protocol_choice::ProtocolChoice::parse("3")?;
     }
+    let mut link_status = LinkStatus::new(&socket, transport_mode);
     let mut effective_transport = transport_mode;
     let mut reconnect_at = Instant::now();
+    let mut handoff_pending = false;
     let mut owner = GadgetOwner::default();
     let mut input_power = InputPower::default();
     let clock = Instant::now();
@@ -399,6 +443,23 @@ fn run() -> Result<(), EntryError> {
             let current = link
                 .as_mut()
                 .ok_or(Error::Contract("owned Jetlink session missing"))?;
+            if let Some(detail) = current
+                .server
+                .as_ref()
+                .and_then(|server| server.error.lock().ok().map(|error| error.clone()))
+                .filter(|error| !error.is_empty())
+            {
+                let handoff = current
+                    .status
+                    .lock()
+                    .is_ok_and(|status| status["preparation"]["stage"] == "runtime-handoff");
+                if handoff {
+                    handoff_pending = true;
+                    link_status.publish(Some(current), "connecting", "", None)?;
+                } else {
+                    link_status.publish(Some(current), "retrying", &detail, None)?;
+                }
+            }
             let selected_tcp = current.tcp.load(Ordering::Acquire);
             let hello_failed = !current.hello.load(Ordering::Acquire);
             if attached && selected_tcp && current.session.configured()? {
@@ -442,6 +503,7 @@ fn run() -> Result<(), EntryError> {
             failed = false;
         }
         let result = if attached && !failed && Instant::now() >= reconnect_at {
+            handoff_pending = false;
             if owner.enabled() {
                 if let Some(link) = &mut link {
                     if link.server.is_none() {
@@ -464,6 +526,7 @@ fn run() -> Result<(), EntryError> {
                 }
             } else {
                 owner.enable(false, || {
+                    link_status.publish(None, "connecting", "", Some("usb-setup"))?;
                     setup_gadget(effective_transport)?;
                     let session = Session::open(
                         Path::new(openpilot_jetlink::gadget::FFS_MOUNT),
@@ -481,6 +544,7 @@ fn run() -> Result<(), EntryError> {
                     };
                     let prepared = (|| {
                         if effective_transport.composite() {
+                            link_status.publish(None, "connecting", "", Some("network-setup"))?;
                             candidate.cable = Some(MobileCable::start(
                                 Arc::clone(&candidate.session),
                                 Duration::from_secs(5),
@@ -544,12 +608,11 @@ fn run() -> Result<(), EntryError> {
                 )?
                 .as_slice(),
             )?;
-            publish_link(
-                &socket,
+            link_status.publish(
                 link.as_ref(),
-                transport_mode,
                 if failed { "blocked" } else { "retrying" },
-                &error.to_string(),
+                &failure_detail,
+                None,
             )?;
         }
         if !failed && !attempt_error {
@@ -573,27 +636,21 @@ fn run() -> Result<(), EntryError> {
                 "PREPARING"
             };
             params.put("JetlinkStatus",&serde_json::to_vec(&serde_json::json!({"phase":phase,"detail":detail,"generation":server.as_ref().map(|s|openpilot_jetlink::rpc::encode_generation(s.generation)).unwrap_or_default()}))?)?;
-            publish_link(
-                &socket,
+            link_status.publish(
                 link.as_ref(),
-                transport_mode,
                 match phase {
+                    "OFF" if attached && handoff_pending => "connecting",
                     "OFF" => "waiting",
                     "READY" => "ready",
                     "LOST" => "retrying",
                     _ => "connecting",
                 },
                 &detail,
+                (phase == "OFF" && attached && handoff_pending).then_some("runtime-handoff"),
             )?;
         }
         if failed && !attempt_error {
-            publish_link(
-                &socket,
-                link.as_ref(),
-                transport_mode,
-                "blocked",
-                &failure_detail,
-            )?;
+            link_status.publish(link.as_ref(), "blocked", &failure_detail, None)?;
         }
         count += 1;
         if iterations == Some(count) {

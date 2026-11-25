@@ -13,6 +13,14 @@ pub enum Kind {
     Android,
     Ios,
 }
+pub fn is_jetson(peer: &Value) -> bool {
+    peer["carrot_host"] == "jetson"
+        || (peer["backend"] == "trt"
+            && peer["device"]
+                .as_str()
+                .is_some_and(|device| device.starts_with("Orin")))
+}
+
 pub fn classify(peer: &Value, path: &str) -> Option<Kind> {
     static MAC: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(

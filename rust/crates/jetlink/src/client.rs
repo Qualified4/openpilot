@@ -10,6 +10,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{fs::File, io::Read, time::Duration};
 mod boot;
+pub(crate) mod jetson;
 mod model_cache;
 mod upload;
 
@@ -62,6 +63,7 @@ pub struct Client<T: Transport> {
     /// after a blank one; None when the server's copy is unknown (new
     /// session or a reset), so the next frame sends the current map.
     map_sent: Option<u64>,
+    jetson_nav_u8: bool,
     idle_at: u64,
     hello_timeout: Duration,
     hello_check: Option<HelloCheck>,
@@ -156,6 +158,7 @@ impl<T: Transport> Client<T> {
             app: None,
             telemetry_at: 0,
             map_sent: None,
+            jetson_nav_u8: false,
             idle_at: 0,
             hello_timeout: Duration::from_secs(5),
             hello_check: None,
@@ -210,6 +213,21 @@ impl<T: Transport> Client<T> {
                                 Value::Null
                             },
                         );
+                    }
+                }
+                for key in ["loaded", "carrot_source_commit"] {
+                    if let Some(item) = peer.get(key) {
+                        if item.is_null()
+                            || item.as_str().is_some_and(|text| {
+                                if key == "loaded" {
+                                    valid_sha(text)
+                                } else {
+                                    text.len() == 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
+                                }
+                            })
+                        {
+                            identity.insert(key.into(), item.clone());
+                        }
                     }
                 }
                 value["peer"] = Value::Object(identity);
@@ -341,20 +359,26 @@ impl<T: Transport> Client<T> {
         }
         Ok(())
     }
+    fn receive_setup_poll(&mut self, deadline: Deadline) -> Result<Option<Message>, Error> {
+        deadline.remaining()?;
+        self.require_setup()?;
+        self.provision_wifi(false)?;
+        let poll = Deadline(
+            deadline
+                .0
+                .min(crate::now_ns().saturating_add(1_000_000_000)),
+        );
+        match self.transport.receive(poll) {
+            Err(Error::Deadline) => Ok(None),
+            Ok(message) if self.deliver_aux(&message) => Ok(None),
+            result => result.map(Some),
+        }
+    }
+
     fn receive_setup(&mut self, deadline: Deadline) -> Result<Message, Error> {
         loop {
-            deadline.remaining()?;
-            self.require_setup()?;
-            self.provision_wifi(false)?;
-            let poll = Deadline(
-                deadline
-                    .0
-                    .min(crate::now_ns().saturating_add(1_000_000_000)),
-            );
-            match self.transport.receive(poll) {
-                Err(Error::Deadline) => continue,
-                Ok(message) if self.deliver_aux(&message) => continue,
-                result => return result,
+            if let Some(message) = self.receive_setup_poll(deadline)? {
+                return Ok(message);
             }
         }
     }
@@ -561,24 +585,39 @@ impl<T: Transport> Client<T> {
             self.wifi = Some(crate::wifi::Publisher::spawn()?);
             self.provision_wifi(true)?;
         }
-        self.boot_update(&hello)?;
-        let aux_offered = hello[crate::aux::CAPABILITY] == true;
-        let aux_compact = hello[crate::aux::CAPABILITY_V2] == true;
         let path = if self.transport.gadget() {
             "usb"
         } else {
             "tcp"
         };
+        let jetson = crate::peer::is_jetson(&hello);
         let follows_app = crate::peer::classify(&hello, path).is_some()
             && self.transport.version() == wire::Version::V3;
         if self.transport.version() == wire::Version::V3
             && !follows_app
+            && !jetson
             && hello.get("loaded").is_none()
         {
             return Err(Error::Contract(
                 "select and prepare a driving model in the App",
             ));
         }
+        if jetson {
+            if path != "usb" {
+                return Err(Error::Contract("Jetson requires USB mode"));
+            }
+            let (session, state) = self.prepare_jetson(&mut hello)?;
+            return self.activate(&hello, session, &state, false);
+        }
+        self.prepare_app(hello, pick, follows_app)
+    }
+
+    fn prepare_app(
+        &mut self,
+        mut hello: Value,
+        pick: Option<crate::app_pick::AppPick>,
+        follows_app: bool,
+    ) -> Result<Identity, Error> {
         // The App answers with the newer of its pick and ours; when that is
         // ours, ask for it whatever the App has loaded (hot swap), else
         // follow the App's own choice.
@@ -715,6 +754,18 @@ impl<T: Transport> Client<T> {
             .as_ref()
             .ok_or(Error::Contract("App selection missing"))?;
         crate::selection::remember(&app.cache, &session.spec)?;
+        self.activate(&hello, session, &state, follows_app)
+    }
+
+    fn activate(
+        &mut self,
+        hello: &Value,
+        session: crate::session_contract::SessionContract,
+        state: &Value,
+        follows_app: bool,
+    ) -> Result<Identity, Error> {
+        let aux_offered = hello[crate::aux::CAPABILITY] == true;
+        let aux_compact = hello[crate::aux::CAPABILITY_V2] == true;
         let mut identity = Identity::new();
         for key in [
             "device_model",
@@ -738,7 +789,7 @@ impl<T: Transport> Client<T> {
             };
             identity.insert(key.into(), text.chars().take(200).collect());
         }
-        identity.insert("artifact_sha256".into(), selected);
+        identity.insert("artifact_sha256".into(), session.spec.sha256.clone());
         identity.insert(
             "runtime_version".into(),
             hello["runtime_version"]
@@ -752,7 +803,10 @@ impl<T: Transport> Client<T> {
         self.session = Some(session);
         self.ready = true;
         let warped = vec![0; contract::WARPED_BYTES];
-        self.report("loading", "warmup", None, Some(&state));
+        self.report("loading", "warmup", None, Some(state));
+        if crate::peer::is_jetson(hello) {
+            self.telemetry_at = u64::MAX;
+        }
         for frame in 0..10 {
             self.infer_inner(
                 frame,
@@ -887,7 +941,11 @@ impl<T: Transport> Client<T> {
         if want_state {
             self.telemetry_at = crate::now_ns().saturating_add(1_000_000_000);
         }
-        let map = if self.session_contract().spec.navigation() {
+        let nav_v2 = self.transport.version() == wire::Version::V2
+            && self.session_contract().spec.navigation();
+        let map = if nav_v2 {
+            Some(openpilot_mapsd::output::current_image(crate::now_ns()))
+        } else if self.session_contract().spec.navigation() {
             if reset {
                 self.map_sent = None; // RESET_QUEUES clears the server's map
             }
@@ -905,20 +963,39 @@ impl<T: Transport> Client<T> {
                 0
             }
             | if want_state { 2 } else { 0 }
-            | if map.is_some() { NAV_MAP_FLAG } else { 0 };
+            | if map.is_some() && (!nav_v2 || self.jetson_nav_u8) {
+                NAV_MAP_FLAG
+            } else {
+                0
+            };
         payload.extend(flags.to_le_bytes());
         payload.extend(warped);
-        for value in packed {
-            payload.extend(value.to_le_bytes());
-        }
-        if let Some(map) = map {
-            payload.extend_from_slice(&map);
+        if nav_v2 {
+            // The v2 Jetson contract orders the map before the 47 navigation scalars.
+            let map = map.ok_or(Error::Contract("v2 navigation map missing"))?;
+            append_scalars(&mut payload, &packed[..12]);
+            if self.jetson_nav_u8 {
+                payload.extend_from_slice(&map);
+            } else {
+                for pixel in map {
+                    payload.extend(f32::from(pixel).to_le_bytes());
+                }
+            }
+            append_scalars(&mut payload, &packed[12..]);
+        } else {
+            append_scalars(&mut payload, packed);
+            if let Some(map) = map {
+                payload.extend_from_slice(&map);
+            }
         }
         let seq = self.send(8, &payload, deadline)?;
         if self.phase_enabled {
             self.phase.sent(self.source_sof);
         }
         let response = self.expect(9, seq, deadline)?;
+        if self.transport.version() == wire::Version::V2 && response.header.flags & (1 << 5) != 0 {
+            return Err(Error::Contract("unnegotiated v2 output projection"));
+        }
         let full = self.session_contract().spec.output_count()?;
         let omitted_len = omitted.map_or(0, |[start, stop]| stop - start);
         let end = 20 + (full - omitted_len) * 4;
@@ -1063,6 +1140,12 @@ impl<T: Transport> Backend for Client<T> {
             self.wifi = None;
             self.transport.close();
         }
+    }
+}
+
+fn append_scalars(payload: &mut Vec<u8>, values: &[f32]) {
+    for value in values {
+        payload.extend(value.to_le_bytes());
     }
 }
 

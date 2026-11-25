@@ -3256,6 +3256,7 @@ dependencies = [
  "openpilot-modeld",
  "openpilot-params",
  "openpilot-runtime-core",
+ "openpilot-usbgpu",
  "regex",
  "rustix",
  "rustls-native-certs",

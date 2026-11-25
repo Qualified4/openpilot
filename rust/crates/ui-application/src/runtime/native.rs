@@ -39,7 +39,7 @@ impl Runtime {
         let model_status = Rc::new(move || {
             use openpilot_jetlink::status as badges;
             let now = openpilot_startup_ui::diagnostics::monotonic_now();
-            let link = badges::read_fresh(Path::new(badges::LINK_STATUS), now);
+            let link = badges::read_link(Path::new(badges::LINK_STATUS), now);
             let model = badges::read_fresh(Path::new(badges::MODEL_STATUS), now);
             let saved = badges::read_json(Path::new(badges::LINK_STATUS));
             openpilot_usbgpu::model::status(&models)

@@ -71,6 +71,52 @@ pub fn read_fresh(path: &Path, now: f64) -> Value {
         json!({})
     }
 }
+pub fn read_link(path: &Path, now: f64) -> Value {
+    let value = read_json(path);
+    let lease = match (
+        value["state"].as_str(),
+        value["preparation"]["stage"].as_str(),
+    ) {
+        (Some("connecting"), Some("usb-setup" | "network-setup")) => 22.,
+        (Some("connecting"), _) => 8.,
+        _ => 3.,
+    };
+    if numeric(&value["updated"]).is_some_and(|at| (-1. ..lease).contains(&(now - at))) {
+        value
+    } else {
+        json!({})
+    }
+}
+
+pub fn connection_event(status: &Value) -> openpilot_logging::Fields {
+    use openpilot_logging::Value as LogValue;
+    let prep = &status["preparation"];
+    let peer = &status["peer"];
+    let mut event: openpilot_logging::Fields = [
+        ("state", &status["state"]),
+        ("stage", &prep["stage"]),
+        ("detail", &status["error"]),
+        ("message", &prep["message"]),
+        ("transport", &status["transport"]),
+        ("host", &peer["carrot_host"]),
+        ("source_commit", &peer["carrot_source_commit"]),
+        ("loaded_sha256", &peer["loaded"]),
+        ("requested_sha256", &status["sha256"]),
+    ]
+    .into_iter()
+    .map(|(key, value)| {
+        let value = value.as_str().map_or(LogValue::Null, |text| {
+            LogValue::Text(text.chars().take(300).collect())
+        });
+        (key.to_owned(), value)
+    })
+    .collect();
+    if matches!(status["state"].as_str(), Some("retrying" | "blocked")) {
+        event.insert("error".into(), LogValue::Bool(true));
+    }
+    event
+}
+
 pub fn read_recovery(path: &Path, now: f64) -> Value {
     let value = read_fresh(path, now);
     if matches!(
@@ -167,6 +213,7 @@ pub fn model_name(sha256: &str) -> String {
     match sha256 {
         "09d080f36965bb2a0790500452bd328aa03c484d0222aa79d1ad9f021a522aec" => "Cinque v2".into(),
         crate::contract::SHA256 => "Native Cinque v3".into(),
+        "01effc679eb46d6036ce0302673a87fe2dcfcc95a679daeeb929679e53c3647a" => "N16 Nav".into(),
         _ => format!("App model {}", sha256.chars().take(12).collect::<String>()),
     }
 }
@@ -222,6 +269,33 @@ pub struct Diagnostics {
     /// Download/upload/build progress while preparing it.
     pub preparation: Value,
 }
+fn preparation_text(link: &Value, model: &Value) -> &'static str {
+    if truth(&model["active"]) {
+        return "";
+    }
+    let stage = link["preparation"]["stage"].as_str();
+    match link["state"].as_str() {
+        Some("connecting") => match stage {
+            Some("usb-setup") => "USB 연결 준비 중",
+            Some("network-setup") => "USB 통신 준비 중",
+            Some("runtime-handoff") => "실행 프로그램 시작 중",
+            Some("waiting-host") => "응답 대기 중",
+            Some("usb-probe") => "응답 확인 중",
+            Some("transport-selection") => "연결 장치 확인 중",
+            _ => "연결 대기",
+        },
+        Some("loading") => match stage {
+            Some("resident-wait") => "모델 준비 대기 · USB 유지",
+            Some("waiting") => "시동 끄고 모델 준비 필요",
+            _ => "모델 준비 중",
+        },
+        Some("ready") if truth(&model["warp_preparing"]) => "콤마 영상 준비 중",
+        Some("ready") if !model.as_object().is_none_or(|value| value.is_empty()) => {
+            "모델 전환 대기"
+        }
+        _ => "",
+    }
+}
 pub fn diagnostics(saved: &Value, link: &Value, model: &Value, now: f64) -> Option<Diagnostics> {
     if !truth(&saved["peer"])
         && !matches!(
@@ -232,11 +306,24 @@ pub fn diagnostics(saved: &Value, link: &Value, model: &Value, now: f64) -> Opti
     {
         return None;
     }
+    let mut reason = preparation_text(link, model).to_owned();
+    if matches!(
+        link["preparation"]["stage"].as_str(),
+        Some("waiting" | "resident-wait")
+    ) {
+        if let Some(message) = link["preparation"]["message"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+        {
+            reason.push_str(" · ");
+            reason.extend(message.chars().take(160));
+        }
+    }
     let mut result = Diagnostics {
         label: host_label(&saved["peer"], saved["transport"].as_str().unwrap_or("usb")).into(),
         state: link["state"].as_str().unwrap_or("disconnected").into(),
         severity: "unknown".into(),
-        reason: String::new(),
+        reason,
         addresses: Vec::new(),
         temp_c: None,
         active: truth(&model["active"]),
@@ -307,7 +394,9 @@ pub fn diagnostics(saved: &Value, link: &Value, model: &Value, now: f64) -> Opti
         .filter(|value| matches!(*value, "ok" | "warning" | "error" | "unknown"))
         .unwrap_or("unknown")
         .into();
-    result.reason = health.get("reason").map_or_else(String::new, limited);
+    if result.severity != "ok" || result.reason.is_empty() {
+        result.reason = health.get("reason").map_or_else(String::new, limited);
+    }
     if numeric(&health["temp_c"])
         .is_some_and(|value| value.is_finite() && (-20. ..=150.).contains(&value))
     {
@@ -366,7 +455,14 @@ pub fn badge(saved: &Value, link: &Value, model: &Value, now: f64) -> Option<Bad
         }
     }
     if truth(&model["active"]) {
+        if label == "jetSON" {
+            label.push_str(" 사용 중");
+        }
         return Some(Badge::new(label, "active"));
+    }
+    let progress = preparation_text(link, model);
+    if !progress.is_empty() {
+        return Some(Badge::new(format!("{label} {progress}"), "loading"));
     }
     Some(match link["state"].as_str()? {
         "ready" => Badge::new(format!("{label} READY"), "ready"),
@@ -395,5 +491,47 @@ mod freshness_tests {
         assert!(!fresh(&json!({"updated": 100.}), 103.));
         assert!(!fresh(&json!({"updated": 105.}), 100.));
         assert!(!fresh(&json!({}), 100.));
+    }
+
+    #[test]
+    fn setup_and_resident_wait_have_distinct_leases_and_nonerror_events() {
+        use super::{badge, connection_event, diagnostics, read_link, write};
+        use openpilot_logging::record::{Level, Record};
+
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("status.json");
+        let setup =
+            json!({"updated": 100., "state": "connecting", "preparation": {"stage": "usb-setup"}});
+        write(&file, &setup).unwrap();
+        assert_eq!(read_link(&file, 121.9), setup);
+        assert_eq!(read_link(&file, 122.), json!({}));
+        let mut waiting = json!({
+            "updated":100.,"state":"loading","transport":"usb","peer":{"carrot_host":"jetson"},
+            "sha256":"a".repeat(64),
+            "preparation":{"stage":"resident-wait","message":"requires ignition off"},
+        });
+        write(&file, &waiting).unwrap();
+        assert_eq!(read_link(&file, 102.9), waiting);
+        assert_eq!(read_link(&file, 103.), json!({}));
+        let empty = json!({});
+        assert!(diagnostics(&waiting, &waiting, &empty, 101.)
+            .unwrap()
+            .reason
+            .contains("requires ignition off"));
+        assert_eq!(
+            badge(&waiting, &waiting, &empty, 101.).unwrap().style,
+            "loading"
+        );
+        let record = |value: &serde_json::Value| {
+            Record::event(
+                "jetlinkConnectionState",
+                Vec::new(),
+                connection_event(value),
+            )
+            .unwrap()
+        };
+        assert_eq!(record(&waiting).level, Level::Info);
+        waiting["state"] = json!("retrying");
+        assert_eq!(record(&waiting).level, Level::Error);
     }
 }

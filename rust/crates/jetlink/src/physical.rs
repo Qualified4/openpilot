@@ -37,6 +37,9 @@ pub fn legacy_usb_peer(peer: &Value) -> bool {
 }
 
 pub fn admit(speed: &str, mode: Mode, peer: &Value, tcp: bool) -> Result<(), Error> {
+    if peer::is_jetson(peer) && (tcp || !matches!(mode, Mode::Auto | Mode::Usb)) {
+        return Err(Error::Contract("Jetson requires USB mode"));
+    }
     let recognized = peer::classify(peer, if tcp { "tcp" } else { "usb" }).is_some();
     if mode == Mode::Auto && !recognized && (tcp || !legacy_usb_peer(peer)) {
         return Err(Error::Contract(

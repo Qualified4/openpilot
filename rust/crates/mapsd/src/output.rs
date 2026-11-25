@@ -46,9 +46,7 @@ pub fn read(path: &Path) -> Option<Map> {
 /// Send only changed model input, including one blank image when a route
 /// becomes invalid or its render is more than half a second old.
 pub fn changed_image(last_render: &mut Option<u64>, now_ns: u64) -> Option<Vec<u8>> {
-    let map = read(Path::new(PATH)).filter(|m| {
-        m.valid && m.rendered_ns <= now_ns && now_ns - m.rendered_ns < 500_000_000
-    });
+    let map = current_map(now_ns);
     let stamp = map.as_ref().map_or(0, |m| m.rendered_ns);
     if *last_render == Some(stamp) {
         return None;
@@ -57,12 +55,27 @@ pub fn changed_image(last_render: &mut Option<u64>, now_ns: u64) -> Option<Vec<u
     Some(map.map_or_else(|| vec![0; MAP_BYTES], |m| m.image))
 }
 
+/// Protocol 2 carries the complete map on every navigation frame.
+pub fn current_image(now_ns: u64) -> Vec<u8> {
+    current_map(now_ns).map_or_else(|| vec![0; MAP_BYTES], |m| m.image)
+}
+
+fn current_map(now_ns: u64) -> Option<Map> {
+    read(Path::new(PATH))
+        .filter(|m| m.valid && m.rendered_ns <= now_ns && now_ns - m.rendered_ns < 500_000_000)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn round_trips() {
         let path = std::env::temp_dir().join(format!("nav-map-{}", std::process::id()));
-        let map = super::Map { route_id: 7, rendered_ns: 99, valid: true, image: vec![3; super::MAP_BYTES] };
+        let map = super::Map {
+            route_id: 7,
+            rendered_ns: 99,
+            valid: true,
+            image: vec![3; super::MAP_BYTES],
+        };
         super::write(&path, &map).unwrap();
         assert_eq!(super::read(&path).unwrap(), map);
         let _ = std::fs::remove_file(path);

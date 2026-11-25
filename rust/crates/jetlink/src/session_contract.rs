@@ -19,11 +19,21 @@ impl SessionContract {
         Self::parse(contract::contract()?, Version::V2)
     }
     pub fn parse(raw: Value, version: Version) -> Result<Self, Error> {
+        Self::parse_session(raw, version, false)
+    }
+    /// Local RPC carries scalar context. The USB owner inserts the v2 map.
+    /// On the wire this path also requires the Jetson HELLO capability.
+    pub(crate) fn parse_owner(raw: Value, version: Version) -> Result<Self, Error> {
+        Self::parse_session(raw, version, true)
+    }
+    fn parse_session(raw: Value, version: Version, stateful_v2: bool) -> Result<Self, Error> {
         let spec = ModelSpec::parse(&serde_json::to_vec(&raw)?)?;
         // Only the existing, separately validated native contract retains its
         // historic stateful-v2 exception. Source Cinque v2 has another SHA.
         let packed = if version == Version::V2 && raw == contract::contract()? {
             contract::PACKED_FLOATS
+        } else if version == Version::V2 && stateful_v2 && spec.stateful() {
+            spec.packed_count(Version::V3)?
         } else {
             spec.packed_count(version)?
         };

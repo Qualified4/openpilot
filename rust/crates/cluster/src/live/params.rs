@@ -28,7 +28,7 @@ impl Settings {
         if now >= self.next_egpu {
             self.egpu = self.persistent.get_bool("UsbGpuActive").unwrap_or(false);
             let saved = status::read_json(Path::new(status::LINK_STATUS));
-            let link = status::read_fresh(Path::new(status::LINK_STATUS), now);
+            let link = status::read_link(Path::new(status::LINK_STATUS), now);
             let model = status::read_fresh(Path::new(status::MODEL_STATUS), now);
             self.external_compute_label = status::badge(&saved, &link, &model, now)
                 .filter(|badge| badge.style == "active")

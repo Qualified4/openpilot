@@ -148,6 +148,14 @@ impl Backend for MobileBackend {
         }
         let transport = self.choose()?;
         let tcp = self.selected_tcp.load(Ordering::Acquire);
+        if let Ok(mut status) = self.status.lock() {
+            let stage = if self.mode == Mode::Auto && !tcp {
+                "usb-probe"
+            } else {
+                "waiting-host"
+            };
+            status["preparation"] = serde_json::json!({"stage":stage});
+        }
         let mut client = if self.legacy {
             Client::new(transport)
         } else {

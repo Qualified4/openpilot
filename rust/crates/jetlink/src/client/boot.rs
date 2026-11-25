@@ -1,18 +1,22 @@
 //! Vehicle half of the pinned Jetson boot gate. The host verifies the signed release.
 use super::{Client, Transport};
-use crate::{Deadline, Error};
+use crate::{model_spec::ModelSpec, Deadline, Error};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
 impl<T: Transport> Client<T> {
-    pub(super) fn boot_update(&mut self, hello: &Value) -> Result<(), Error> {
+    pub(super) fn boot_update(&mut self, hello: &Value, spec: &ModelSpec) -> Result<(), Error> {
         if hello["carrot_host"] != "jetson" || hello["carrot_boot_update_v1"] != true {
             return Ok(());
         }
-        let release = include_bytes!("../../data/host_release.json");
+        let release = super::jetson::signed_release(spec)?;
+        if let Ok(mut status) = self.status.lock() {
+            status["sha256"] = serde_json::json!(spec.sha256);
+            status["model"] = serde_json::json!(crate::status::model_name(&spec.sha256));
+        }
         while self.app.as_ref().is_some_and(|app| (app.connected)()) {
             let deadline = Deadline::after(Duration::from_secs(2))?;
-            self.send(0x4003, release, deadline)?;
+            self.send(0x4003, &release, deadline)?;
             self.provision_wifi(false)?;
             let sequence = self.send(12, b"{}", deadline)?;
             let state: Value =
@@ -27,7 +31,8 @@ impl<T: Transport> Client<T> {
             if let Ok(mut status) = self.status.lock() {
                 status["host_update"] = update.clone();
             }
-            if update["state"] == "ready" {
+            if !state["carrot_update"].is_object() || update["state"] == "ready" {
+                self.report("connecting", "runtime-handoff", Some(hello), None);
                 break;
             }
             let started = Instant::now();

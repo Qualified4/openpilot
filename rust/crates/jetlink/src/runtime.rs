@@ -331,7 +331,11 @@ impl Runtime {
             }
             Err(error) => {
                 if was_connecting {
-                    self.detail = error.to_string().chars().take(240).collect();
+                    // The owner creates its socket only after preparation and warmup.
+                    if !matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::NotFound)
+                    {
+                        self.detail = error.to_string().chars().take(240).collect();
+                    }
                     self.retry_at = Instant::now() + Duration::from_secs(5);
                 } else {
                     self.lost(error);
