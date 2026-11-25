@@ -7,6 +7,23 @@ set -uo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 cd "$root" || exit 1
 head=$(git rev-parse HEAD) || exit 1
+
+# The device build does not compile Panda firmware. Use the signed Git files
+# even when an older checkout already unpacked the runtime bundle.
+verify_panda_firmware() {
+  local file expected actual
+  for file in panda/board/obj/{panda,panda_h7,panda_tesla_wake,panda_h7_tesla_wake}.bin.signed; do
+    [[ -f $file && ! -L $file ]] || return 1
+    expected=$(git rev-parse --verify "$head:$file") || return 1
+    actual=$(git hash-object --no-filters -- "$file") || return 1
+    [[ $actual == "$expected" ]] || return 1
+  done
+}
+if ! verify_panda_firmware; then
+  echo 'Signed Panda firmware does not match the checkout' >&2
+  exit 1
+fi
+
 stamp=rust/.device-built
 if [[ -x rust/bin/openpilot-launch && -f $stamp && $(<"$stamp") == "$head" ]]; then
   exit 0
@@ -142,12 +159,28 @@ clock_floor() {
 }
 clock_floor
 
-unpack() {  # bundle destination
+unpack() {  # bundle destination [tar options]
   local name=$1 destination=$2
+  shift 2
   mkdir -p "$destination" || return 1
-  cat device-inputs/"$name".tar.zst.* | zstd -dc -T0 | tar -x -C "$destination"
+  cat device-inputs/"$name".tar.zst.* | zstd -dc -T0 | tar -x -C "$destination" "$@"
 }
 bundle_id() { grep " $1\.tar\.zst\." device-inputs/MANIFEST | sha256sum | cut -d' ' -f1; }
+
+unpack_assets() {
+  local expected=$1 actual
+  actual=$(cd device-inputs && sha256sum -- assets.tar.zst.*) || return 1
+  [[ $actual == "$expected" ]] || return 1
+
+  if [[ -L rust/bin ]]; then
+    rm rust/bin || return 1
+  fi
+  # This bundle contains older Panda apps and bootstubs. Keep that entire
+  # directory outside the extraction, including on a failed extraction.
+  unpack assets . --exclude=panda/board/obj || return 1
+  verify_panda_firmware
+}
+
 # The path stays the same across SDK updates so cargo reuses what did not change.
 sdk=$store/sdk
 sdk_id=$(bundle_id sdk)
@@ -157,15 +190,14 @@ if [[ ! -f $sdk/.id || $(<"$sdk/.id") != "$sdk_id" ]]; then
   unpack sdk "$sdk" || fail 'Could not unpack build tools'
   echo "$sdk_id" > "$sdk/.id"
 fi
-assets_id=$(bundle_id assets)
+assets_manifest=$(git show "$head:device-inputs/MANIFEST" | grep ' assets\.tar\.zst\.') ||
+  fail 'Could not identify runtime files'
+assets_id=$(printf '%s\n' "$assets_manifest" | sha256sum | cut -d' ' -f1)
 assets_stamp=rust/bin/.assets
 if [[ -L rust/bin || ! -f $assets_stamp || $(<"$assets_stamp") != "$assets_id" ]]; then
   status 'Preparing runtime files'
-  if [[ -L rust/bin ]]; then
-    rm rust/bin || fail 'Could not replace the packaged runtime link'
-  fi
-  unpack assets . || fail 'Could not unpack runtime files'
-  echo "$assets_id" > "$assets_stamp"
+  unpack_assets "$assets_manifest" || fail 'Could not verify or unpack runtime files'
+  echo "$assets_id" > "$assets_stamp" || fail 'Could not record unpacked runtime files'
   # The unpacked models equal their LFS pointers through the clean filter;
   # refreshing the index is enough for Git to see the checkout as unchanged.
   git update-index -q --refresh || true
