@@ -1,9 +1,10 @@
 //! Source terminal exception grammar. Mentions earlier in a traceback never qualify.
-// Source 8864280c verifies identical latched +/-1 USB meanings for these two
-// isolated Tinygrad runtimes only. Unknown runtimes remain numerical failures.
-const VERIFIED_USB_RUNTIMES: [&str; 2] = [
+// Match the source's latched +/-1 USB meaning for these exact pinned runtimes.
+// Unknown runtimes remain numerical failures.
+const VERIFIED_USB_RUNTIMES: [&str; 3] = [
     "90970e01f2ba70d553294c0f9d5c6fe1678827f750705cab679a7b19b7bcb0b2",
     "c7c58622652231359ecea1a4253b63e157d002242bf596ede1b853f941f937ac",
+    "96c6ecc92fe5085096cddb4a0683e10d5ed5c8693184af301cd5f21753acf2dd",
 ];
 
 fn terminal(detail: &str) -> &str {

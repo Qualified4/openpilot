@@ -1,8 +1,70 @@
-use super::{protocol::receive, Client, Frame};
+use super::{
+    protocol::{receive_bounded, TIMED_OUT},
+    Client, Frame,
+};
 use crate::Error;
-use std::{io::Write, os::unix::fs::FileExt, time::Duration};
+use std::{
+    io::Write,
+    os::unix::fs::FileExt,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
+
+const INFERENCE_TIMEOUT: Duration = Duration::from_millis(150);
+const LATE_RESPONSE_LIMIT: Duration = Duration::from_millis(450);
+const LATE_WINDOW: Duration = Duration::from_secs(10);
+const LATE_COUNT: usize = 3;
 
 impl Client {
+    fn frame_response(&mut self, timeout: Duration) -> Result<Vec<u8>, Error> {
+        let stdout = self
+            .child
+            .as_mut()
+            .and_then(|child| child.stdout.as_mut())
+            .ok_or(Error::Contract("missing worker output"))?;
+        let mut scratch = Vec::new();
+        let partial = self
+            .live
+            .as_mut()
+            .map_or(&mut scratch, |live| &mut live.response);
+        receive_bounded(stdout, timeout, timeout, &self.cancelled, partial, || None)
+    }
+
+    pub(super) fn drain_pending(&mut self) -> Result<bool, Error> {
+        let Some((sent, prepare_only)) = self.live.as_ref().and_then(|live| live.pending) else {
+            return Ok(true);
+        };
+        let remaining = LATE_RESPONSE_LIMIT.saturating_sub(sent.elapsed());
+        let response = match self.frame_response(remaining.min(INFERENCE_TIMEOUT)) {
+            Ok(response) if sent.elapsed() < LATE_RESPONSE_LIMIT => response,
+            Ok(_) => return Err(Error::Contract(TIMED_OUT)),
+            Err(Error::Contract(TIMED_OUT)) if sent.elapsed() < LATE_RESPONSE_LIMIT => {
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        };
+        match response.as_slice() {
+            b"1\n" => {
+                let mut discarded = vec![0; self.output.len()];
+                self.shared
+                    .as_file()
+                    .read_exact_at(&mut discarded, self.info.input_bytes as u64)?;
+                if discarded
+                    .chunks_exact(4)
+                    .any(|bytes| !f32::from_le_bytes(bytes.try_into().unwrap()).is_finite())
+                {
+                    return Err(Error::Contract("non-finite model output"));
+                }
+            }
+            b"0\n" if prepare_only => {}
+            _ => return Err(Error::Contract("invalid model worker response")),
+        }
+        // The recurrent graph consumed the request, but this output belongs to
+        // an older frame. It must never reach either values or raw_output().
+        self.live.as_mut().expect("pending live request").pending = None;
+        Ok(true)
+    }
+
     /// Update the N16 inputs before submitting the camera frame. An unchanged
     /// map stays in the shared input buffer until mapsd replaces or clears it.
     pub fn set_navigation(
@@ -44,6 +106,9 @@ impl Client {
         frame: Frame<'_>,
         prepare_only: bool,
     ) -> Result<bool, Error> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
         if frame.inputs.len() < 12
             || frame.main.len() != self.info.frame_size
             || frame.extra.len() != self.info.frame_size
@@ -75,8 +140,8 @@ impl Client {
         }
         self.shared.as_file().write_all_at(&self.packed, 0)?;
         self.child
-            .stdin
             .as_mut()
+            .and_then(|child| child.stdin.as_mut())
             .ok_or(Error::Contract("missing worker input"))?
             // carrot's worker knows only 'r': its fused graph advances history
             // and returns a full policy on catch-up frames too.
@@ -85,16 +150,33 @@ impl Client {
             } else {
                 b"r"
             })?;
-        let stdout = self
-            .child
-            .stdout
-            .as_mut()
-            .ok_or(Error::Contract("missing worker output"))?;
-        let response = receive(
-            stdout,
-            Duration::from_secs(if self.first { 20 } else { 1 }),
-            &self.cancelled,
-        )?;
+        let sent = Instant::now();
+        let absorbable = !self.first && self.live.is_some();
+        let timeout = if absorbable {
+            INFERENCE_TIMEOUT
+        } else {
+            Duration::from_secs(if self.first { 20 } else { 1 })
+        };
+        let response = match self.frame_response(timeout) {
+            Err(Error::Contract(TIMED_OUT)) if absorbable => {
+                let live = self.live.as_mut().expect("live worker");
+                let now = Instant::now();
+                while live
+                    .late
+                    .front()
+                    .is_some_and(|time| now.duration_since(*time) > LATE_WINDOW)
+                {
+                    live.late.pop_front();
+                }
+                live.late.push_back(now);
+                if live.late.len() >= LATE_COUNT {
+                    return Err(Error::Contract(TIMED_OUT));
+                }
+                live.pending = Some((sent, prepare_only));
+                return Ok(false);
+            }
+            reply => reply?,
+        };
         // '0': no new output this cycle (Rust worker: prepare only; carrot's
         // worker: it restored recurrent history and holds the last output).
         if response == b"0\n" && (prepare_only || (self.python && !self.first)) {

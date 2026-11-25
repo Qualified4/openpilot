@@ -101,7 +101,6 @@ impl UsbModel {
     }
     pub fn update(&mut self, controls: Controls) {
         self.controls = controls;
-        controls.apply(&mut self.inputs);
     }
 
     pub fn set_navigation(&mut self, navigation: &[f32; 47]) -> Result<(), Error> {
@@ -135,15 +134,17 @@ impl UsbModel {
         let extra = extra
             .get(..bytes)
             .ok_or(Error::Contract("USB extra NV12 planes are truncated"))?;
-        let values = self.client.run_with_prepare(
+        let controls = self.controls;
+        let inputs = &mut self.inputs;
+        let values = self.client.run_when_ready(prepare_only, move || {
+            controls.apply(inputs);
             Frame {
                 main,
                 extra,
                 transforms,
-                inputs: self.inputs.packed(),
-            },
-            prepare_only,
-        );
+                inputs: inputs.packed(),
+            }
+        });
         let values = match values {
             Ok(values) => values,
             Err(error) => {

@@ -7,13 +7,19 @@ mod protocol;
 use protocol::receive;
 use rustix::process::{kill_process, Pid, Signal};
 use std::{
+    collections::VecDeque,
     io::Write,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{atomic::AtomicBool, Arc},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
+
+static RETIRING: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Frame<'a> {
     pub main: &'a [u8],
@@ -22,7 +28,7 @@ pub struct Frame<'a> {
     pub inputs: &'a [f32],
 }
 pub struct Client {
-    child: Child,
+    child: Option<Child>,
     shared: tempfile::NamedTempFile,
     progress: Option<tempfile::NamedTempFile>,
     pub info: Info,
@@ -30,12 +36,20 @@ pub struct Client {
     output: Vec<u8>,
     values: Vec<f32>,
     first: bool,
-    failed: bool,
     cancelled: Arc<AtomicBool>,
+    native_generic: bool,
+    live: Option<Live>,
     /// carrot's own precompiled_worker.py (pinned tinygrad USB+AMD runtime)
     /// instead of the Rust native worker: only 'r' commands, and '0' means the
     /// worker held the previous output for this cycle.
     python: bool,
+}
+
+#[derive(Default)]
+struct Live {
+    response: Vec<u8>,
+    pending: Option<(Instant, bool)>,
+    late: VecDeque<Instant>,
 }
 
 /// The original carrot eGPU worker for an artifact installed from carrot's
@@ -181,21 +195,29 @@ impl Client {
         Self::from_command(command, launch, python, python)
     }
     pub fn reset(&mut self) -> Result<(), Error> {
-        if self.failed {
-            return Err(Error::Contract("model worker stopped after failure"));
-        }
         let result = (|| {
-            self.child
+            if self
+                .live
+                .as_ref()
+                .is_some_and(|live| live.pending.is_some())
+            {
+                return Err(Error::Contract("cannot reset a pending model worker"));
+            }
+            let child = self
+                .child
+                .as_mut()
+                .ok_or(Error::Contract("model worker stopped after failure"))?;
+            child
                 .stdin
                 .as_mut()
                 .ok_or(Error::Contract("missing worker input"))?
                 .write_all(b"z")?;
-            let stdout = self
-                .child
+            let stdout = child
                 .stdout
                 .as_mut()
                 .ok_or(Error::Contract("missing worker output"))?;
-            if receive(stdout, Duration::from_secs(5), &self.cancelled)? != b"1\n" {
+            let expected = if self.python { b"Z\n" } else { b"1\n" };
+            if receive(stdout, Duration::from_secs(5), &self.cancelled)? != expected {
                 return Err(Error::Contract("invalid worker reset response"));
             }
             self.packed.fill(0);
@@ -203,12 +225,7 @@ impl Client {
             self.values.fill(0.0);
             Ok(())
         })();
-        let result = result.map_err(|error| self.capture_failure(error));
-        if result.is_err() {
-            self.failed = true;
-            self.stop();
-        }
-        result
+        result.map_err(|error| self.fail(error))
     }
     pub fn load_command(command: Command, model: &Path, camera: [u32; 2]) -> Result<Self, Error> {
         Self::from_command(
@@ -237,6 +254,12 @@ impl Client {
             cancelled,
             ..
         } = launch;
+        if RETIRING.load(Ordering::Acquire) != 0 {
+            return Err(Error::Contract("previous eGPU worker is still exiting"));
+        }
+        if ![[1344, 760], [1928, 1208]].contains(&camera) {
+            return Err(Error::Contract("unsupported worker camera size"));
+        }
         let shared = tempfile::NamedTempFile::new()?;
         let progress = tempfile::NamedTempFile::new().ok();
         if let Some(progress) = &progress {
@@ -266,7 +289,7 @@ impl Client {
             frame_size: 0,
         };
         let mut client = Self {
-            child,
+            child: Some(child),
             shared,
             progress,
             info: placeholder,
@@ -274,8 +297,9 @@ impl Client {
             output: Vec::new(),
             values: Vec::new(),
             first: true,
-            failed: false,
             cancelled,
+            native_generic: !python && !crate::local_artifact::is_local(model),
+            live: None,
             python,
         };
         if python {
@@ -283,6 +307,8 @@ impl Client {
         }
         let stdout = client
             .child
+            .as_mut()
+            .expect("worker just started")
             .stdout
             .as_mut()
             .ok_or(Error::Contract("missing worker output"))?;
@@ -291,12 +317,19 @@ impl Client {
         } else {
             timeout
         };
-        let response = protocol::receive_bounded(stdout, timeout, limit, &client.cancelled, || {
-            client
-                .progress
-                .as_ref()
-                .and_then(|file| crate::worker_progress::upload_generation(file.path()))
-        })
+        let response = protocol::receive_bounded(
+            stdout,
+            timeout,
+            limit,
+            &client.cancelled,
+            &mut Vec::new(),
+            || {
+                client
+                    .progress
+                    .as_ref()
+                    .and_then(|file| crate::worker_progress::upload_generation(file.path()))
+            },
+        )
         .map_err(|error| client.capture_failure(error))?;
         let info: Info = serde_json::from_slice(&response)?;
         validate(&info, camera)?;
@@ -318,22 +351,40 @@ impl Client {
         frame: Frame<'_>,
         prepare_only: bool,
     ) -> Result<Option<&[f32]>, Error> {
-        if self.failed {
-            return Err(Error::Contract("model worker stopped after failure"));
+        self.run_when_ready(prepare_only, || frame)
+    }
+    /// Only a handed-over native generic worker may absorb slow live replies.
+    /// Boot smoke and recovery probes require every reply.
+    pub fn enter_live(&mut self) {
+        if self.native_generic && self.live.is_none() {
+            self.live = Some(Live::default());
         }
-        match self.run_inner(frame, prepare_only) {
+    }
+    /// Build inputs only when the preceding request no longer owns the shared buffer.
+    pub fn run_when_ready<'a>(
+        &mut self,
+        prepare_only: bool,
+        frame: impl FnOnce() -> Frame<'a>,
+    ) -> Result<Option<&[f32]>, Error> {
+        let result = (|| {
+            if self.child.is_none() {
+                return Err(Error::Contract("model worker stopped after failure"));
+            }
+            if !self.drain_pending()? {
+                return Ok(false);
+            }
+            self.run_inner(frame(), prepare_only)
+        })();
+        match result {
             Ok(true) => Ok(Some(&self.values)),
             Ok(false) => Ok(None),
-            Err(error) => {
-                let error = self.capture_failure(error);
-                self.failed = true;
-                self.stop();
-                Err(error)
-            }
+            Err(error) => Err(self.fail(error)),
         }
     }
     pub fn alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
     }
     pub fn raw_output(&self) -> &[u8] {
         &self.output
@@ -348,27 +399,61 @@ impl Client {
                 self.progress
                     .as_ref()
                     .map_or(Path::new(""), |file| file.path()),
-                self.child.id(),
+                self.child
+                    .as_ref()
+                    .expect("worker failure before cleanup")
+                    .id(),
                 Path::new("/proc"),
             ),
         }
     }
+    fn fail(&mut self, error: Error) -> Error {
+        let Some(_) = self.child else {
+            return error;
+        };
+        let error = self.capture_failure(error);
+        let mut child = self.child.take().expect("worker failure before cleanup");
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return error;
+        }
+        // A failed child cannot answer a graceful shutdown. An uninterruptible
+        // USB wait may outlive SIGKILL, so reap it away from the frame thread.
+        let _ = child.kill();
+        drop(child.stdin.take());
+        drop(child.stdout.take());
+        RETIRING.fetch_add(1, Ordering::AcqRel);
+        if let Err(reaper_error) =
+            thread::Builder::new()
+                .name("egpu-reap".into())
+                .spawn(move || {
+                    if child.wait().is_ok() {
+                        RETIRING.fetch_sub(1, Ordering::AcqRel);
+                    }
+                })
+        {
+            eprintln!("could not start eGPU worker reaper: {reaper_error}");
+        }
+        error
+    }
     fn stop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
-        if let Some(pid) = i32::try_from(self.child.id()).ok().and_then(Pid::from_raw) {
+        if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
             let _ = kill_process(pid, Signal::TERM);
         }
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(2) {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if matches!(child.try_wait(), Ok(Some(_))) {
                 return;
             }
             thread::sleep(Duration::from_millis(5));
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 impl Drop for Client {

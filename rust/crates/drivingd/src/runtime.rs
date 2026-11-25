@@ -308,7 +308,8 @@ impl<'a> DrivingRuntime<'a> {
             None => controls.apply(&mut self.inputs),
         }
     }
-    pub fn enable_usb(&mut self, model: UsbModel) {
+    pub fn enable_usb(&mut self, mut model: UsbModel) {
+        model.client.enter_live();
         self.usb = Some(model);
     }
     pub fn uses_usb(&self) -> bool {

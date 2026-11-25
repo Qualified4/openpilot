@@ -7,12 +7,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const TIMED_OUT: &str = "precompiled eGPU worker timed out";
+
 pub(super) fn receive(
     stdout: &mut ChildStdout,
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, Error> {
-    receive_bounded(stdout, timeout, timeout, cancelled, || None)
+    receive_bounded(stdout, timeout, timeout, cancelled, &mut Vec::new(), || {
+        None
+    })
 }
 
 pub(super) fn receive_bounded(
@@ -20,13 +24,13 @@ pub(super) fn receive_bounded(
     inactivity: Duration,
     limit: Duration,
     cancelled: &AtomicBool,
+    line: &mut Vec<u8>,
     mut progress: impl FnMut() -> Option<u64>,
 ) -> Result<Vec<u8>, Error> {
     let started = Instant::now();
     let mut last_progress = started;
     let mut generation = None;
     let mut next_sample = Duration::ZERO;
-    let mut line = Vec::new();
     loop {
         if cancelled.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -45,7 +49,7 @@ pub(super) fn receive_bounded(
             .saturating_sub(elapsed)
             .min(inactivity.saturating_sub(last_progress.elapsed()));
         if remaining.is_zero() {
-            return Err(Error::Contract("precompiled eGPU worker timed out"));
+            return Err(Error::Contract(TIMED_OUT));
         }
         let mut descriptors = [PollFd::new(&*stdout, PollFlags::IN)];
         let interval_duration = remaining.min(Duration::from_millis(100));
@@ -72,6 +76,7 @@ pub(super) fn receive_bounded(
             break;
         }
     }
+    let line = std::mem::take(line);
     if let Some(error) = line.strip_prefix(b"ERROR ") {
         return Err(Error::Protocol(serde_json::from_slice::<String>(error)?));
     }
