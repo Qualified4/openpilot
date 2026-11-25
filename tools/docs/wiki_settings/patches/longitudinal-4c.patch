@@ -1,0 +1,96 @@
+--- a/EN-TF(1)-TimeFollow1x0.01s(110).md
++++ b/EN-TF(1)-TimeFollow1x0.01s(110).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++When a fresh lead constrains HDA1 camera SCC longitudinal ACC, this level assumes the lead can brake at 5 m/s². Cruise and blended driving use the time-following value.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/EN-TF(2)-TimeFollow2x0.01s(120).md
++++ b/EN-TF(2)-TimeFollow2x0.01s(120).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++When a fresh lead constrains HDA1 camera SCC longitudinal ACC, this level assumes the lead can brake at 6 m/s². Cruise and blended driving use the time-following value.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/EN-TF(3)-TimeFollow3x0.01s(140).md
++++ b/EN-TF(3)-TimeFollow3x0.01s(140).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++When a fresh lead constrains HDA1 camera SCC longitudinal ACC, this level assumes the lead can brake at 7 m/s². Cruise and blended driving use the time-following value.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/EN-TF(4)-TimeFollow4x0.01s(160).md
++++ b/EN-TF(4)-TimeFollow4x0.01s(160).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++When a fresh lead constrains HDA1 camera SCC longitudinal ACC, this level assumes the lead can brake at 8 m/s². Cruise and blended driving use the time-following value.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/KO-TF(1)-차량간격시간1x0.01s(110).md
++++ b/KO-TF(1)-차량간격시간1x0.01s(110).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++HDA1 카메라 SCC에서 신선한 앞차가 종방향 ACC 계획을 결정하면 이 단계는 앞차 감속도 5m/s²를 가정합니다. 시간 차간은 일반 크루즈와 혼합 운전에서 사용합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/KO-TF(2)-차량간격시간2x0.01s(120).md
++++ b/KO-TF(2)-차량간격시간2x0.01s(120).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++HDA1 카메라 SCC에서 신선한 앞차가 종방향 ACC 계획을 결정하면 이 단계는 앞차 감속도 6m/s²를 가정합니다. 시간 차간은 일반 크루즈와 혼합 운전에서 사용합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/KO-TF(3)-차량간격시간3x0.01s(140).md
++++ b/KO-TF(3)-차량간격시간3x0.01s(140).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++HDA1 카메라 SCC에서 신선한 앞차가 종방향 ACC 계획을 결정하면 이 단계는 앞차 감속도 7m/s²를 가정합니다. 시간 차간은 일반 크루즈와 혼합 운전에서 사용합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/KO-TF(4)-차량간격시간4x0.01s(160).md
++++ b/KO-TF(4)-차량간격시간4x0.01s(160).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++HDA1 카메라 SCC에서 신선한 앞차가 종방향 ACC 계획을 결정하면 이 단계는 앞차 감속도 8m/s²를 가정합니다. 시간 차간은 일반 크루즈와 혼합 운전에서 사용합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/ZH-跟车时间(1)-TimeFollow1x0.01s(110).md
++++ b/ZH-跟车时间(1)-TimeFollow1x0.01s(110).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++有效前车决定 HDA1 摄像头 SCC 的纵向 ACC 计划时，此级别采用 5 m/s² 的前车假定减速度。巡航及混合模式采用时间车距。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/ZH-跟车时间(2)-TimeFollow2x0.01s(120).md
++++ b/ZH-跟车时间(2)-TimeFollow2x0.01s(120).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++有效前车决定 HDA1 摄像头 SCC 的纵向 ACC 计划时，此级别采用 6 m/s² 的前车假定减速度。巡航及混合模式采用时间车距。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/ZH-跟车时间(3)-TimeFollow3x0.01s(140).md
++++ b/ZH-跟车时间(3)-TimeFollow3x0.01s(140).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++有效前车决定 HDA1 摄像头 SCC 的纵向 ACC 计划时，此级别采用 7 m/s² 的前车假定减速度。巡航及混合模式采用时间车距。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/ZH-跟车时间(4)-TimeFollow4x0.01s(160).md
++++ b/ZH-跟车时间(4)-TimeFollow4x0.01s(160).md
+@@ -30,0 +31,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++有效前车决定 HDA1 摄像头 SCC 的纵向 ACC 计划时，此级别采用 8 m/s² 的前车假定减速度。巡航及混合模式采用时间车距。
++<!-- CARROT:SECTION:END BEHAVIOR -->

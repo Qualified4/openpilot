@@ -52,10 +52,17 @@ impl Planner {
             None
         };
         let fast_seconds = fast_started.map_or(0., |start| clock.monotonic() - start);
-        let selected = fast.as_ref().map_or(radar, |fast| &fast.radar_state);
+        let mut selected = *fast.as_ref().map_or(radar, |fast| &fast.radar_state);
+        if self.config.longitudinal.safety_distance {
+            for lead in [&mut selected.lead_one, &mut selected.lead_two] {
+                if lead.status && !lead.valid_for_tuning() {
+                    *lead = Default::default();
+                }
+            }
+        }
         let use_live_time = fast.as_ref().is_some_and(|fast| fast.lead_mask != 0);
         let stopping = self.stopping.update(
-            selected,
+            &selected,
             StopInput {
                 stopping: self.config.longitudinal.longitudinal_control
                     && views.controls()?.get_long_control_state()? == LongControlState::Stopping
@@ -73,7 +80,21 @@ impl Planner {
             },
         )?;
         let decoded = Decoded::read(views)?;
-        let input = decoded.longitudinal(views, &stopping, clock.message_time()?)?;
+        let now_ns = clock.message_time()?;
+        let mut input = decoded.longitudinal(views, &stopping, now_ns)?;
+        if use_live_time {
+            input.safety_sample_ns = if live.valid
+                && live.alive
+                && live.log_mono_time != 0
+                && now_ns
+                    .checked_sub(live.log_mono_time)
+                    .is_some_and(|age| age <= 200_000_000)
+            {
+                live.log_mono_time
+            } else {
+                0
+            };
+        }
         let mut signals = super::super::signals::Source::new(
             &mut self.signals,
             views,

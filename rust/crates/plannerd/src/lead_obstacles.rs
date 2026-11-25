@@ -61,6 +61,7 @@ pub fn cutout_relief<const N: usize>(
 pub fn predecel_limit(lead: &Lead) -> Option<f64> {
     if !lead.status
         || !lead.radar
+        || !lead.score.is_finite()
         || lead.score < 0.15
         || !lead.d_rel.is_finite()
         || !lead.v_rel.is_finite()

@@ -54,7 +54,9 @@ Modes set maximum acceleration, braking allowance and base time gap, and cap the
 
 The gap-specific `LeadAccelResponseTF1`–`TF4` choice or common `LeadAccelResponse` is resolved before the mode cap. A selected 5 becomes 3 in Safe or 2 in Eco, while lower choices such as 1 and 0 are never raised. The same caps apply in manual modes, without changing stored settings.
 
-A smaller `comfort_brake` increases the calculated stopping-distance term. Every response level retains user TF, `SpeedTFFactor` and the mode gap multiplier; temporary gap-recovery headroom and deceleration allowance remain separate.
+A smaller `comfort_brake` increases the calculated stopping-distance term. Time-following geometry uses the configured TF, `SpeedTFFactor` and driving-mode gap multiplier.
+
+In longitudinal ACC on HDA1 camera SCC, a fresh lead that constrains the plan uses an assumed lead braking rate of 5, 6, 7 or 8 m/s² at cruise gap levels 1 through 4. The floor uses a 0.6-second ego reaction time, assumed ego braking of 4 m/s² and the configured stopping clearance. The target adds 0.35 seconds of space and a closing-speed margin. Cruise without a lead and blended mode use time-following geometry.
 
 The separate mode-specific jerk adjustment and former Safe level-4/5 acceleration taper are removed. Baseline jerk costs remain; the effective `LeadAccelResponse` controls cost changes during eligible lead response and gap recovery.
 

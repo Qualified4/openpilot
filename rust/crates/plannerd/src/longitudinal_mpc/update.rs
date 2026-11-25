@@ -1,4 +1,7 @@
-use super::{trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, Weights, TIMES};
+use super::{
+    safety_gap::{Geometry, SafetyGap},
+    trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, Weights, TIMES,
+};
 use crate::{
     lead_response::{self, ResponseInput},
     solver::{Field, Statistic},
@@ -22,9 +25,6 @@ impl LongitudinalMpc {
         let (lead1, speed1) = trajectory::lead(&input.radar.lead_two, speed);
         let brake = input.carrot.comfort_brake;
         let stop = input.carrot.config.stop_distance;
-        self.base_desired_distances = [speed0, speed1].map(|lead_speed| {
-            trajectory::scalar_desired_distance(speed, lead_speed, following, brake, stop)
-        });
         let tesla_stop = input
             .tesla_stop_distance
             .is_some_and(|d| !input.reset && d.is_finite() && (0. ..255.).contains(&d));
@@ -44,11 +44,71 @@ impl LongitudinalMpc {
                 input.carrot.stop_distance,
             )
         };
+        let predicted_speed = self
+            .x
+            .map(|row| trajectory::numpy_max_zero(row[1] + speed - self.x[0][1]));
+        let radar = input.radar;
+        let leads = [&radar.lead_one, &radar.lead_two];
+        let time_extra = input.carrot.config.gaps.gaps[input.personality.index()]
+            * (input.carrot.following.mode_factor.unwrap_or(1.) - 1.).max(0.)
+            + input.carrot.following.decel_extra;
+        let enabled = input.safety_distance
+            && mode == PlannerMode::Acc
+            && !tesla_stop
+            && [speed, stop, brake, following, time_extra, self.dt]
+                .iter()
+                .all(|v| v.is_finite())
+            && predicted_speed.iter().all(|v| v.is_finite())
+            && brake > 0.
+            && self.dt > 0.;
+        let safe = if enabled {
+            Some(SafetyGap::update(
+                input.personality.index(),
+                self.dt,
+                time_extra,
+                brake,
+                &mut self.safety_inverse_decel,
+            ))
+        } else {
+            self.safety_inverse_decel = None;
+            None
+        };
+        let per_lead = leads.map(|lead| safe.filter(|_| lead.valid_for_tuning()));
+        let lead_following = if per_lead.iter().any(Option::is_some) {
+            safe.map_or(following, |gap| gap.following(speed))
+        } else {
+            following
+        };
+        let geometry = Geometry {
+            safe: per_lead,
+            predicted_speed,
+            following,
+            lead_following,
+            brake,
+            stop,
+        };
+        self.gap_predicted_speed = predicted_speed;
+        self.base_desired_distances = std::array::from_fn(|index| {
+            let lead_speed = [speed0, speed1][index];
+            geometry.safe[index].map_or_else(
+                || trajectory::scalar_desired_distance(speed, lead_speed, following, brake, stop),
+                |gap| gap.desired(speed, lead_speed, stop),
+            )
+        });
+        self.cutin_credit.update(
+            geometry.safe[0].map(|_| leads[0]),
+            input.sample_ns,
+            !input.carrot.lane_change_gap.active
+                && !input.carrot.lane_change_active
+                && !input.predecel,
+            self.base_desired_distances[0] - leads[0].d_rel - geometry.comfort(0, speed, speed),
+            self.dt,
+        );
+        let trajectories = [lead0, lead1];
         let physical = std::array::from_fn(|i| {
-            [
-                lead0[i][0] + trajectory::stopped_equivalence(lead0[i][1]),
-                lead1[i][0] + trajectory::stopped_equivalence(lead1[i][1]),
-            ]
+            std::array::from_fn(|index| {
+                trajectories[index][i][0] + geometry.equivalence(index, trajectories[index][i][1])
+            })
         });
         for row in &mut self.parameters {
             row[0] = if input.reset { acceleration } else { -4. };
@@ -61,7 +121,22 @@ impl LongitudinalMpc {
                 },
             );
         }
-        let obstacles = self.obstacles(&mut input, mode, cruise, stop_x, &physical, following)?;
+        let obstacles = self.obstacles(
+            &mut input,
+            mode,
+            cruise,
+            stop_x,
+            &physical,
+            &geometry,
+            &lead0.map(|row| row[1]),
+        )?;
+        self.approach.update(
+            geometry.safe[0].map(|_| leads[0]),
+            lead0[12][1],
+            speed,
+            stop,
+            self.dt,
+        );
         let lead_index = usize::from(self.source == MpcSource::Lead1);
         let response_lead = [&input.radar.lead_one, &input.radar.lead_two][lead_index];
         let request = lead_response::request(ResponseInput {
@@ -91,7 +166,7 @@ impl LongitudinalMpc {
         self.response_level = if request.active { request.level } else { 0 };
         // Use the lead binding at the end of the actual ACC horizon, which can
         // differ from the source selected at node zero.
-        let end = &obstacles.rows[12];
+        let end = &obstacles.targets[12];
         let stop_index = trajectory::argmin(&end[..2]);
         let stop_lead = [&input.radar.lead_one, &input.radar.lead_two][stop_index];
         let obstacle_cost_factor = self.stop_gap.update(
@@ -112,13 +187,13 @@ impl LongitudinalMpc {
             change_cost_starting: input.change_cost_starting,
             change_cost_factor: request.a_change_cost_factor,
             jerk_cost_factor: request.jerk_cost_factor,
-            obstacle_cost_factor,
+            obstacle_cost_factor: obstacle_cost_factor * self.approach.cost(),
         })?;
         let comfort_reliefs = self.gaps(
             &input,
             mode,
-            following,
-            &[lead0, lead1],
+            &geometry,
+            &trajectories,
             &physical,
             &obstacles,
         );
@@ -135,13 +210,20 @@ impl LongitudinalMpc {
         self.solver
             .set(12, Field::Reference, &self.reference[12][..5])?;
         for (i, row) in self.parameters.iter_mut().enumerate() {
-            row[2] = trajectory::numpy_min(&obstacles.rows[i][..obstacles.columns]);
+            let column = obstacles.binding[i];
+            row[2] = if geometry.safe.iter().any(Option::is_some) {
+                obstacles.rows[i][column]
+            } else {
+                trajectory::numpy_min(&obstacles.rows[i][..obstacles.columns])
+            };
             row[3] = self.previous_acceleration[i];
-            row[4] = following;
+            let [follow, danger, brake] = geometry.solver_values(column, row[5]);
+            row[4] = follow;
+            row[5] = danger;
             row[6] = brake;
             row[7] = stop;
         }
-        self.following_time = following;
+        self.following_time = lead_following;
         let mut warning = self.run(clock)?;
         if comfort_reliefs.iter().flatten().any(|v| *v != 0.)
             && self.solution_status == 0
@@ -155,8 +237,7 @@ impl LongitudinalMpc {
                 let danger = std::array::from_fn(|i| {
                     physical[i][index]
                         - self.x[i][0]
-                        - self.parameters[i][5]
-                            * trajectory::safe_distance(self.x[i][1], following, brake, stop)
+                        - geometry.danger(index, self.x[i][1], self.danger_factor)
                 });
                 crate::braking_gap::has_reserve(&self.speed, &gaps, &danger, &TIMES, stop)
             });
@@ -172,7 +253,7 @@ impl LongitudinalMpc {
                 // Admission used the preceding solution, not the just-computed trial.
                 let predicted_speed = self.gap_predicted_speed;
                 self.gap_reference(&predicted_speed, &obstacles);
-                self.displayed_gap(&input, &physical, &obstacles);
+                self.displayed_gap(&input, &physical, &obstacles, &geometry, [speed0, speed1]);
                 for stage in 0..12 {
                     self.solver
                         .set(stage, Field::Reference, &self.reference[stage])?;
@@ -196,8 +277,7 @@ impl LongitudinalMpc {
                     .map(|(i, _)| {
                         physical[i][0]
                             - self.x[i][0]
-                            - self.danger_factor
-                                * trajectory::safe_distance(self.x[i][1], following, brake, stop)
+                            - geometry.danger(0, self.x[i][1], self.danger_factor)
                     })
                     .collect();
                 self.predicted_danger_margin = trajectory::numpy_min(&margins);

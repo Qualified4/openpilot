@@ -111,3 +111,7 @@ for `LeadAccelResponse` and `StopDistanceCarrot`. Generate the staging pages
 with the current catalog, apply the patch with `git apply --unidiff-zero` and
 validate the edited pages. On pages with existing manual text, merge the
 matching regions by setting key.
+
+## HDA1 safety-distance following
+
+Apply `longitudinal-4c.patch` to generated staging pages with `git apply --unidiff-zero`. It adds MANUAL behavior for the four TFollowGap settings in Korean, English and Chinese. Merge by setting key where a page already has manual text.

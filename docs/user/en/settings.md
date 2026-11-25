@@ -113,6 +113,8 @@ A catalog default is not a recommended tune for every vehicle. Vehicle tuning, e
 | `StopDistanceCarrot` | `600` | 6.00 m (600 cm) base value. MPC gives gap error more weight on a final low-speed approach governed by a stopping lead |
 | Percentage `%` | `105` | 105% |
 
+Supported HDA1 ACC uses the selected safety-distance level at qualifying lead nodes. See [Cruise gap and braking assumptions](cruise-gap.md) for the scope of each gap setting.
+
 Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hundred or one thousand times larger than it really is.
 
 ## Settings map

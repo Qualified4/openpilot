@@ -145,7 +145,20 @@ impl LongitudinalPlanner {
         if input.force_deceleration {
             cruise = 0.;
         }
-        let cutin = if !reset && !car.gas_pressed {
+        let lead_tuning_enabled = self.vehicle.longitudinal_control
+            && input.enabled
+            && input.long_active_checks
+            && input.lead_tuning_checks
+            && !reset
+            && !car.gas_pressed
+            && !car.brake_pressed
+            && !input.force_deceleration
+            && tesla_stop_distance.is_none();
+        let cutin = if !reset
+            && !car.gas_pressed
+            && (!self.vehicle.safety_distance
+                || (lead_tuning_enabled && self.mpc.mode == PlannerMode::Acc))
+        {
             lead_obstacles::predecel_limit(&input.carrot.radar.lead_cut_in_risk)
         } else {
             None
@@ -167,15 +180,6 @@ impl LongitudinalPlanner {
         let change_cost_starting = carrot.config.change_cost_starting;
         let gap_enabled =
             !reset && !car.gas_pressed && !input.force_deceleration && !carrot.lane_change_active;
-        let lead_tuning_enabled = self.vehicle.longitudinal_control
-            && input.enabled
-            && input.long_active_checks
-            && input.lead_tuning_checks
-            && !reset
-            && !car.gas_pressed
-            && !car.brake_pressed
-            && !input.force_deceleration
-            && tesla_stop_distance.is_none();
         let warning = self.mpc.update(
             longitudinal_mpc::Input {
                 carrot,
@@ -188,6 +192,11 @@ impl LongitudinalPlanner {
                 change_cost_starting,
                 response_enabled,
                 lead_tuning_enabled,
+                safety_distance: self.vehicle.safety_distance
+                    && lead_tuning_enabled
+                    && input.safety_sample_ns != 0,
+                sample_ns: input.safety_sample_ns,
+                predecel: cutin.is_some(),
                 gap_enabled,
                 track_frames: self.track_frames,
                 measured_acceleration: car.a_ego,

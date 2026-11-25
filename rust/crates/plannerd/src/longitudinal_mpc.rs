@@ -12,6 +12,7 @@ use std::path::Path;
 mod cost;
 mod gaps;
 mod obstacles;
+mod safety_gap;
 mod stop_gap;
 mod trajectory;
 mod update;
@@ -37,6 +38,9 @@ pub struct Input<'a> {
     pub change_cost_starting: f64,
     pub response_enabled: bool,
     pub lead_tuning_enabled: bool,
+    pub safety_distance: bool,
+    pub sample_ns: u64,
+    pub predecel: bool,
     pub gap_enabled: bool,
     pub track_frames: [u64; 2],
     pub measured_acceleration: f64,
@@ -72,6 +76,9 @@ pub struct LongitudinalMpc {
     pub response_level: i32,
     response_state: LeadResponseState,
     stop_gap: stop_gap::StopGapWeight,
+    safety_inverse_decel: Option<f64>,
+    cutin_credit: safety_gap::CutinCredit,
+    approach: safety_gap::Approach,
     gap_states: [LeadGapState; 2],
     gap_predicted_speed: [f64; 13],
     pub gap_margins: [[f64; 2]; 13],
@@ -115,6 +122,9 @@ impl LongitudinalMpc {
             response_level: 0,
             response_state: LeadResponseState::default(),
             stop_gap: stop_gap::StopGapWeight::default(),
+            safety_inverse_decel: None,
+            cutin_credit: safety_gap::CutinCredit::default(),
+            approach: safety_gap::Approach::default(),
             gap_states: std::array::from_fn(|_| LeadGapState::default()),
             gap_predicted_speed: [0.; 13],
             gap_margins: [[0.; 2]; 13],
@@ -161,6 +171,9 @@ impl LongitudinalMpc {
         self.response_level = 0;
         self.response_state = LeadResponseState::default();
         self.stop_gap = stop_gap::StopGapWeight::default();
+        self.safety_inverse_decel = None;
+        self.cutin_credit = safety_gap::CutinCredit::default();
+        self.approach = safety_gap::Approach::default();
         self.gap_states = std::array::from_fn(|_| LeadGapState::default());
         self.gap_margins = [[0.; 2]; 13];
         self.times = [0.; 4];

@@ -1,6 +1,8 @@
 //! Bounded braking comfort preference from final longitudinal_braking_gap.py.
 use openpilot_control_policy::math::{maximum, minimum};
 
+pub(crate) const MIN_FOLLOW_TIME: f64 = 0.7;
+
 #[derive(Clone, Copy)]
 pub struct Observation {
     pub enabled: bool,
@@ -47,7 +49,7 @@ pub fn has_reserve<const N: usize>(
         .all(|v| v.is_finite())
         && (0..N)
             .filter(|i| times[*i] <= 3.)
-            .all(|i| danger[i] > 3. && gaps[i] - stop - 0.7 * speeds[i] > 2.)
+            .all(|i| danger[i] > 3. && gaps[i] - stop - MIN_FOLLOW_TIME * speeds[i] > 2.)
 }
 
 impl LeadComfortState {
@@ -82,7 +84,7 @@ impl LeadComfortState {
         let speed = input.ego_speeds[0];
         let eligible = input.enabled
             && self.age >= 1.
-            && input.base_tf > 0.7
+            && input.base_tf > MIN_FOLLOW_TIME
             && speed > 5.
             && input.lead_speeds[0] > 2.
             && input.lead_accel < -0.3
@@ -104,8 +106,10 @@ impl LeadComfortState {
         if !eligible {
             return [0.; N];
         }
-        input
-            .ego_speeds
-            .map(|v| self.relief * minimum(0.4, maximum(0., input.base_tf - 0.7)) * maximum(v, 0.))
+        input.ego_speeds.map(|v| {
+            self.relief
+                * minimum(0.4, maximum(0., input.base_tf - MIN_FOLLOW_TIME))
+                * maximum(v, 0.)
+        })
     }
 }

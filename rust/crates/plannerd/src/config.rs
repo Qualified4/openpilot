@@ -18,20 +18,19 @@ impl Config {
         let cp = message.get_root::<car_params::Reader<'_>>()?;
         let brand = cp.get_brand()?.to_str()?.to_owned();
         let meb = brand == "volkswagen" && cp.get_flags() & 16 != 0;
+        let hda1 = openpilot_control_policy::corner_center::supported(&brand, cp.get_flags());
         let tesla_traffic_stop = brand == "tesla"
             && cp.get_openpilot_longitudinal_control()
             && !cp.get_dashcam_only()
             && cp.get_flags() & crate::tesla_traffic_stop::CAN_TRAFFIC_STOP != 0;
         Ok(Self {
-            hda1_corner_center: openpilot_control_policy::corner_center::supported(
-                &brand,
-                cp.get_flags(),
-            ),
+            hda1_corner_center: hda1,
             brand,
             longitudinal: longitudinal_planner::Vehicle {
                 longitudinal_control: cp.get_openpilot_longitudinal_control(),
                 volkswagen_meb: meb,
                 tesla_traffic_stop,
+                safety_distance: hda1 && !cp.get_dashcam_only(),
             },
             lateral: lateral_planner::Vehicle {
                 wheelbase: f64::from(cp.get_wheelbase()),

@@ -122,6 +122,7 @@ impl Decoded {
                     "modelV2",
                 ])?,
             lead_tuning_checks,
+            safety_sample_ns: views.0.topic("radarState")?.log_mono_time,
             boot_ns: boot_ns(),
         })
     }

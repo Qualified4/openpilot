@@ -18,6 +18,8 @@ mod update;
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 pub struct Vehicle {
+    #[serde(default)]
+    pub safety_distance: bool,
     pub longitudinal_control: bool,
     pub volkswagen_meb: bool,
     /// carrot `create_tesla_traffic_stop`: Tesla, openpilot longitudinal,
@@ -42,6 +44,7 @@ pub struct Input<'a> {
     pub long_active_checks: bool,
     /// Current lead and ego measurements, drive gear, and no driver cancel.
     pub lead_tuning_checks: bool,
+    pub safety_sample_ns: u64,
     /// carState `logMonoTime`-domain now (boot time ns).
     pub boot_ns: u64,
 }

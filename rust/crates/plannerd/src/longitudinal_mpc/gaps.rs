@@ -1,4 +1,7 @@
-use super::{obstacles::Obstacles, trajectory, Input, LongitudinalMpc, PlannerMode, TIMES};
+use super::{
+    obstacles::Obstacles, safety_gap::Geometry, trajectory, Input, LongitudinalMpc, PlannerMode,
+    TIMES,
+};
 use crate::gap_recovery::{GapForecast, GapSample};
 use openpilot_control_policy::math::maximum;
 
@@ -7,16 +10,14 @@ impl LongitudinalMpc {
         &mut self,
         input: &Input<'_>,
         mode: PlannerMode,
-        following: f64,
+        geometry: &Geometry,
         trajectories: &[[[f64; 2]; 13]; 2],
         physical: &[[f64; 2]; 13],
         obstacles: &Obstacles,
     ) -> [[f64; 2]; 13] {
         let speed = self.initial[1];
-        let predicted_speed = self
-            .x
-            .map(|row| trajectory::numpy_max_zero(row[1] + speed - self.x[0][1]));
-        self.gap_predicted_speed = predicted_speed;
+        let predicted_speed = geometry.predicted_speed;
+        let following = geometry.lead_following;
         let mut integral = 0.;
         let mut previous_time = 0.;
         let predicted_distance: [f64; 13] = std::array::from_fn(|i| {
@@ -59,13 +60,9 @@ impl LongitudinalMpc {
             let distances =
                 std::array::from_fn(|i| trajectories[index][i][0] - predicted_distance[i]);
             let desired = std::array::from_fn(|i| {
-                trajectory::desired_distance(
-                    predicted_speed[i],
-                    lead_speeds[i],
-                    following,
-                    input.carrot.comfort_brake,
-                    input.carrot.config.stop_distance,
-                )
+                geometry.distance(index, predicted_speed[i])
+                    - geometry.equivalence(index, lead_speeds[i])
+                    + geometry.comfort(index, predicted_speed[i], lead_speeds[i])
             });
             let margins = self.gap_states[index].margins(GapForecast {
                 level: input.carrot.lead_response,
@@ -80,13 +77,7 @@ impl LongitudinalMpc {
             let danger = std::array::from_fn(|i| {
                 physical[i][index]
                     - predicted_distance[i]
-                    - self.parameters[0][5]
-                        * trajectory::safe_distance(
-                            predicted_speed[i],
-                            following,
-                            input.carrot.comfort_brake,
-                            input.carrot.config.stop_distance,
-                        )
+                    - geometry.danger(index, predicted_speed[i], self.parameters[0][5])
             });
             let comfort = &mut self.comfort_states[index];
             comfort.update(crate::braking_gap::Observation {
@@ -99,7 +90,9 @@ impl LongitudinalMpc {
             let relief = comfort.comfort_relief(crate::braking_gap::ComfortInput {
                 dt: self.dt,
                 enabled: eligible && margins[0] <= 0.01,
-                base_tf: following,
+                base_tf: geometry.safe[index].map_or(following, |gap| {
+                    crate::braking_gap::MIN_FOLLOW_TIME + gap.comfort_time
+                }),
                 ego_speeds: &predicted_speed,
                 lead_speeds: &lead_speeds,
                 lead_accel: if eligible { lead.a_lead_k } else { 0. },
@@ -109,11 +102,28 @@ impl LongitudinalMpc {
                 stop_distance: input.carrot.config.stop_distance,
             });
             for (i, margin) in margins.into_iter().enumerate() {
-                self.gap_margins[i][index] = margin - relief[i];
+                let ego = predicted_speed[i];
+                let comfort_margin = geometry.comfort(index, ego, lead_speeds[i]);
+                let approach = if index == 0 && obstacles.binding[i] == 0 {
+                    self.approach.margin(
+                        ego,
+                        geometry.distance(index, ego) + comfort_margin,
+                        geometry.stop,
+                    )
+                } else {
+                    0.
+                };
+                self.gap_margins[i][index] = margin - relief[i] + comfort_margin + approach;
                 reliefs[i][index] = relief[i];
             }
         }
-        self.displayed_gap(input, physical, obstacles);
+        self.displayed_gap(
+            input,
+            physical,
+            obstacles,
+            geometry,
+            trajectories.map(|lead| lead[0][1]),
+        );
         self.gap_reference(&predicted_speed, obstacles);
         reliefs
     }
@@ -123,9 +133,15 @@ impl LongitudinalMpc {
         input: &Input<'_>,
         physical: &[[f64; 2]; 13],
         obstacles: &Obstacles,
+        geometry: &Geometry,
+        lead_speeds: [f64; 2],
     ) {
+        let margins: [f64; 2] = std::array::from_fn(|index| {
+            obstacles.margin(0, index, self.gap_margins[0][index])
+                - geometry.comfort(index, geometry.predicted_speed[0], lead_speeds[index])
+        });
         let preferred: [f64; 2] =
-            std::array::from_fn(|index| obstacles.rows[0][index] - self.gap_margins[0][index]);
+            std::array::from_fn(|index| obstacles.rows[0][index] - margins[index]);
         let statuses = [input.radar.lead_one.status, input.radar.lead_two.status];
         let valid: [bool; 2] = std::array::from_fn(|i| {
             statuses[i]
@@ -144,7 +160,7 @@ impl LongitudinalMpc {
             let relief = physical[0][selected] - obstacles.rows[0][selected];
             maximum(
                 0.,
-                self.base_desired_distances[selected] + self.gap_margins[0][selected] + relief,
+                self.base_desired_distances[selected] + margins[selected] + relief,
             )
         } else {
             0.
@@ -153,11 +169,11 @@ impl LongitudinalMpc {
 
     pub(super) fn gap_reference(&mut self, predicted_speed: &[f64; 13], obstacles: &Obstacles) {
         for (i, speed) in predicted_speed.iter().enumerate() {
-            let mut preferred = obstacles.rows[i];
+            let mut preferred = obstacles.targets[i];
             for (column, value) in preferred[..2].iter_mut().enumerate() {
-                *value -= self.gap_margins[i][column];
+                *value -= obstacles.margin(i, column, self.gap_margins[i][column]);
             }
-            let shift = trajectory::numpy_min(&obstacles.rows[i][..obstacles.columns])
+            let shift = trajectory::numpy_min(&obstacles.targets[i][..obstacles.columns])
                 - trajectory::numpy_min(&preferred[..obstacles.columns]);
             self.reference[i][0] = shift / (trajectory::numpy_max_zero(*speed) + 10.);
         }

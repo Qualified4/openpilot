@@ -1,4 +1,6 @@
-use super::{trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, TIMES};
+use super::{
+    safety_gap::Geometry, trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, TIMES,
+};
 use crate::{
     lane_change_gap::CreditInput,
     lead_obstacles::{cutout_relief, FollowGeometry},
@@ -9,6 +11,24 @@ use openpilot_control_policy::math::clip;
 pub(super) struct Obstacles {
     pub rows: [[f64; 4]; 13],
     pub columns: usize,
+    pub targets: [[f64; 4]; 13],
+    pub binding: [usize; 13],
+    credit: f64,
+    shift: [f64; 13],
+    tf_excess: [f64; 13],
+}
+
+impl Obstacles {
+    pub fn margin(&self, node: usize, lead: usize, margin: f64) -> f64 {
+        if lead == 0 && self.credit > 0. {
+            let moved = self.shift[node];
+            (margin + moved)
+                .min(self.tf_excess[node])
+                .max(margin - (self.credit - moved))
+        } else {
+            margin
+        }
+    }
 }
 
 impl LongitudinalMpc {
@@ -19,12 +39,19 @@ impl LongitudinalMpc {
         cruise: f64,
         stop_x: f64,
         physical: &[[f64; 2]; 13],
-        follow: f64,
+        geometry: &Geometry,
+        lead_speeds: &[f64; 13],
     ) -> Result<Obstacles, Error> {
         let mut result = Obstacles {
             rows: [[0.; 4]; 13],
             columns: if mode == PlannerMode::Acc { 4 } else { 2 },
+            targets: [[0.; 4]; 13],
+            binding: [0; 13],
+            credit: self.cutin_credit.credit,
+            shift: [0.; 13],
+            tf_excess: [0.; 13],
         };
+        let follow = geometry.following;
         match mode {
             PlannerMode::Acc => {
                 let mut integral = 0.;
@@ -67,7 +94,7 @@ impl LongitudinalMpc {
                             CreditInput {
                                 speed: self.initial[1],
                                 max_accel: self.maximum_accel,
-                                follow,
+                                follow: geometry.lead_following,
                                 stop_distance: input.carrot.config.stop_distance,
                                 ratio: input.carrot.config.lane_change_ratio,
                             },
@@ -77,7 +104,7 @@ impl LongitudinalMpc {
                             &input.radar.lead_one,
                             FollowGeometry {
                                 speed: self.initial[1],
-                                follow_time: follow,
+                                follow_time: geometry.lead_following,
                                 stop_distance: input.carrot.config.stop_distance,
                             },
                             &TIMES,
@@ -85,19 +112,38 @@ impl LongitudinalMpc {
                     }
                 }
                 for i in 0..13 {
+                    let speed = geometry.predicted_speed[i];
+                    if result.credit > 0. {
+                        let tf_distance = geometry.tf_distance(speed);
+                        let tf_equivalence = trajectory::stopped_equivalence(lead_speeds[i]);
+                        let floor =
+                            geometry.distance(0, speed) - geometry.equivalence(0, lead_speeds[i]);
+                        let tf_floor = 0.8 * tf_distance - tf_equivalence;
+                        result.shift[i] = (floor - tf_floor).clamp(0., result.credit);
+                        result.tf_excess[i] =
+                            (tf_distance - tf_equivalence - (floor - result.shift[i])).max(0.);
+                    }
                     result.rows[i] = [
-                        physical[i][0] + relief[i],
+                        physical[i][0] + relief[i] + result.shift[i],
                         physical[i][1],
                         cruise_obstacles[i],
                         traffic,
                     ];
+                    result.targets[i] = result.rows[i];
+                    for (index, gap) in geometry.safe.iter().enumerate() {
+                        if let Some(gap) = gap {
+                            result.targets[i][index] -=
+                                gap.distance(speed, geometry.stop) - geometry.tf_distance(speed);
+                        }
+                    }
+                    result.binding[i] = trajectory::argmin(&result.targets[i]);
                 }
                 self.source = [
                     MpcSource::Lead0,
                     MpcSource::Lead1,
                     MpcSource::Cruise,
                     MpcSource::E2e,
-                ][trajectory::argmin(&result.rows[0])];
+                ][result.binding[0]];
                 if cruise == 0. && self.source == MpcSource::Cruise {
                     for row in &mut self.parameters {
                         row[0] = -input.carrot.config.navigation_decel;
@@ -120,6 +166,8 @@ impl LongitudinalMpc {
                 let mut position = origin;
                 for i in 0..13 {
                     result.rows[i][..2].copy_from_slice(&physical[i]);
+                    result.targets[i] = result.rows[i];
+                    result.binding[i] = trajectory::argmin(&result.rows[i][..2]);
                     let target = TIMES[i] * clip(cruise, self.initial[1] - 2., 1e3) + origin;
                     if i > 0 {
                         position += ((input.reference.speed[i] + input.reference.speed[i - 1])

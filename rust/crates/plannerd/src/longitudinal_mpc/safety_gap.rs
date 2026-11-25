@@ -1,0 +1,210 @@
+use super::trajectory::{safe_distance, stopped_equivalence};
+use crate::lead::Lead;
+
+const REACTION: f64 = 0.6;
+const COMFORT_TIME: f64 = 0.35;
+const EGO_DECEL: f64 = 4.;
+const MAX_RADAR_AGE_NS: u64 = 200_000_000;
+const LEAD_DECELS: [f64; 4] = [5., 6., 7., 8.];
+
+#[derive(Clone, Copy)]
+pub(super) struct SafetyGap {
+    inverse_decel: f64,
+    pub comfort_time: f64,
+    pub brake: f64,
+}
+
+impl SafetyGap {
+    pub fn update(
+        level: usize,
+        dt: f64,
+        extra: f64,
+        brake: f64,
+        previous: &mut Option<f64>,
+    ) -> Self {
+        let target = 1. / LEAD_DECELS[level];
+        let inverse_decel = target.max(previous.unwrap_or(target) - 0.025 * dt);
+        *previous = Some(inverse_decel);
+        Self {
+            inverse_decel,
+            comfort_time: COMFORT_TIME + extra.max(0.),
+            brake,
+        }
+    }
+
+    pub const SOLVER_GEOMETRY: [f64; 3] = [REACTION, 1., EGO_DECEL];
+
+    pub fn following(self, ego: f64) -> f64 {
+        REACTION + self.comfort_time + ego * (1. / (2. * EGO_DECEL) - self.inverse_decel / 2.)
+    }
+
+    pub fn distance(self, ego: f64, stop: f64) -> f64 {
+        safe_distance(ego, REACTION, EGO_DECEL, stop)
+    }
+
+    pub fn equivalence(self, lead: f64) -> f64 {
+        lead.powi(2) * self.inverse_decel / 2.
+    }
+
+    pub fn comfort(self, ego: f64, lead: f64) -> f64 {
+        let closing_factor = (1. / (2. * self.brake) - 1. / (2. * EGO_DECEL)).max(0.);
+        self.comfort_time * ego
+            + closing_factor * (ego.powi(2) - lead.powi(2)).max(0.)
+            + (ego - lead).max(0.)
+    }
+
+    pub fn desired(self, ego: f64, lead: f64, stop: f64) -> f64 {
+        self.distance(ego, stop) - self.equivalence(lead) + self.comfort(ego, lead)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct CutinCredit {
+    previous: Option<(i32, f64, u64)>,
+    pub credit: f64,
+}
+
+impl CutinCredit {
+    pub fn update(
+        &mut self,
+        observed: Option<&Lead>,
+        sample_ns: u64,
+        grant: bool,
+        shortfall: f64,
+        dt: f64,
+    ) {
+        let next = observed.filter(|lead| lead.radar && lead.radar_track_id >= 0);
+        let previous = std::mem::replace(
+            &mut self.previous,
+            next.map(|lead| (lead.radar_track_id, lead.d_rel, sample_ns)),
+        );
+        self.credit = match (previous, next) {
+            (Some((id, distance, last_ns)), Some(lead))
+                if grant
+                    && lead.a_lead_k >= -0.5
+                    && sample_ns
+                        .checked_sub(last_ns)
+                        .is_some_and(|age| age <= MAX_RADAR_AGE_NS) =>
+            {
+                if id == lead.radar_track_id || (distance - lead.d_rel).abs() < 1.5 {
+                    (self.credit - 1.5 * dt).max(0.)
+                } else if sample_ns > last_ns && distance - lead.d_rel >= 1.5 && lead.v_rel >= -1.5
+                {
+                    shortfall.max(0.)
+                } else {
+                    0.
+                }
+            }
+            _ => 0.,
+        };
+    }
+}
+
+pub(super) struct Geometry {
+    pub safe: [Option<SafetyGap>; 2],
+    pub predicted_speed: [f64; 13],
+    pub following: f64,
+    pub lead_following: f64,
+    pub brake: f64,
+    pub stop: f64,
+}
+
+impl Geometry {
+    pub fn distance(&self, index: usize, speed: f64) -> f64 {
+        self.safe[index].map_or_else(
+            || self.tf_distance(speed),
+            |gap| gap.distance(speed, self.stop),
+        )
+    }
+
+    pub fn tf_distance(&self, speed: f64) -> f64 {
+        safe_distance(speed, self.following, self.brake, self.stop)
+    }
+
+    pub fn comfort(&self, index: usize, ego: f64, lead: f64) -> f64 {
+        self.safe[index].map_or(0., |gap| gap.comfort(ego, lead))
+    }
+
+    pub fn equivalence(&self, index: usize, lead: f64) -> f64 {
+        self.safe[index].map_or_else(|| stopped_equivalence(lead), |gap| gap.equivalence(lead))
+    }
+
+    pub fn danger(&self, index: usize, speed: f64, fallback: f64) -> f64 {
+        let factor = if self.safe[index].is_some() {
+            1.
+        } else {
+            fallback
+        };
+        factor * self.distance(index, speed)
+    }
+
+    pub fn solver_values(&self, column: usize, fallback: f64) -> [f64; 3] {
+        if self.safe.get(column).is_some_and(Option::is_some) {
+            SafetyGap::SOLVER_GEOMETRY
+        } else {
+            [self.following, fallback, self.brake]
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Approach {
+    track: Option<i32>,
+    active: bool,
+    decel: f64,
+    weight: f64,
+}
+
+impl Approach {
+    pub fn update(&mut self, lead: Option<&Lead>, end_speed: f64, ego: f64, stop: f64, dt: f64) {
+        let Some(lead) = lead.filter(|lead| lead.radar && lead.radar_track_id >= 0) else {
+            *self = Self::default();
+            return;
+        };
+        let closing = ego - lead.v_lead;
+        let stops = end_speed <= 1.;
+        let not_pulling_away = stops || lead.a_lead_k <= 0.3;
+        let same = self.track == Some(lead.radar_track_id);
+        if self.active && same {
+            self.active = closing > 1.
+                && (not_pulling_away || lead.d_rel < 30.)
+                && (lead.v_lead <= 15. / 3.6 + 2. || stops);
+        } else {
+            if !same {
+                self.weight = 0.;
+            }
+            self.track = Some(lead.radar_track_id);
+            let room = (lead.d_rel + stopped_equivalence(lead.v_lead) - stop).max(1.);
+            let request = 1.1 * ego.powi(2) / (2. * room);
+            self.active = (lead.v_lead <= 15. / 3.6 || stops)
+                && not_pulling_away
+                && closing >= 15. / 3.6
+                && lead.d_rel / ego.max(1.) >= 1.5
+                && request <= 2.;
+            if self.active {
+                self.decel = request.max(0.5);
+            }
+        }
+        self.weight = if self.active {
+            (self.weight + dt).min(1.)
+        } else {
+            let weight = self.weight - dt / 0.5;
+            if weight > 1e-6 {
+                weight
+            } else {
+                0.
+            }
+        };
+    }
+
+    pub fn cost(&self) -> f64 {
+        1. + 4. * self.weight
+    }
+
+    pub fn margin(&self, ego: f64, following: f64, stop: f64) -> f64 {
+        if self.weight <= 0. {
+            return 0.;
+        }
+        self.weight * (stop + ego.powi(2) / (2. * self.decel) - following).max(0.)
+    }
+}
