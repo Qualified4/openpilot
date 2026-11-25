@@ -19,6 +19,7 @@ impl Failures {
 }
 
 pub(crate) async fn finish(app: &Application, background: Background) -> Result<(), Error> {
+    app.road_viewer.shutdown().await;
     let mut failures = Failures { first: None };
     failures.record("dashcam sync", app.dashcam_sync_uploads.shutdown().await);
     if let Some(service) = &app.support_terminal {

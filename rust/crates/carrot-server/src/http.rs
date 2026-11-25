@@ -36,6 +36,7 @@ pub struct Application {
     pub dashcam_metadata: Arc<crate::dashcam::MetadataFiles>,
     pub dashcam_media: Arc<crate::dashcam::Media>,
     pub dashcam_uploads: Arc<crate::dashcam::Uploads>,
+    pub road_viewer: Arc<crate::dashcam::road_viewer::Service>,
     pub dashcam_upload_health: Arc<crate::dashcam::UploadHealth>,
     pub dashcam_sync_uploads: Arc<crate::dashcam::SyncUploads>,
     pub git_status: Option<Arc<crate::git_status::Service>>,
@@ -101,6 +102,11 @@ impl Application {
         let dashcam_metadata = crate::dashcam::MetadataFiles::original(Arc::clone(&dashcam));
         let dashcam_media = crate::dashcam::Media::original(&dashcam, &config);
         let dashcam_uploads = crate::dashcam::Uploads::original(&dashcam);
+        let road_viewer = crate::dashcam::road_viewer::Service::new(
+            dashcam.root().to_owned(),
+            config.state.clone(),
+            Arc::clone(&dashcam_uploads),
+        );
         let dashcam_sync_uploads = crate::dashcam::SyncUploads::original(&dashcam);
         let dashcam_upload_health =
             crate::dashcam::UploadHealth::original(&config, params.native_params().cloned());
@@ -143,6 +149,7 @@ impl Application {
             dashcam_metadata,
             dashcam_media,
             dashcam_uploads,
+            road_viewer,
             dashcam_upload_health,
             dashcam_sync_uploads,
             git_status,

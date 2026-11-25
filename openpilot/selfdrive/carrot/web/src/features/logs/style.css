@@ -1006,6 +1006,14 @@
               color var(--motion-quick) var(--ease-standard);
 }
 
+.dashcam-player-road-viewer {
+  width: auto;
+  flex-shrink: 0;
+  padding-inline: 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .dashcam-player-action svg {
   width: var(--close-icon, 16px);
   height: var(--close-icon, 16px);
@@ -1420,4 +1428,24 @@
   .dashcam-player-title {
     font-size: 12.5px;
   }
+}
+
+/* Hidden upload progress: one tappable line that reopens the dialog. */
+.logs-upload-banner {
+  display: block;
+  width: calc(100% - 2 * var(--logs-content-inline));
+  margin: 0 var(--logs-content-inline) var(--sp-xs);
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--md-primary) 14%, transparent);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.logs-upload-banner[hidden] {
+  display: none;
 }

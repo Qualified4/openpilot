@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     fs,
     os::unix::fs::MetadataExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -24,6 +24,10 @@ pub struct Service {
     wall: Option<i64>,
 }
 impl Service {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn original(config: &Config) -> Arc<Self> {
         Self::for_test(
             "/data/media/0/realdata".into(),

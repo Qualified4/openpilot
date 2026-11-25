@@ -40,6 +40,39 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, Error> {
         .lock()
         .map_err(|error| Error::Runtime(error.to_string()))
 }
+/// A job driven by the Carrot Server runtime, sharing the same reservation,
+/// poll and cancel state as the existing subprocess uploader.
+pub struct LocalJob {
+    pub id: String,
+    jobs: Arc<Mutex<Jobs>>,
+}
+impl LocalJob {
+    pub fn update(&self, operation: impl FnOnce(&mut Job)) {
+        if let Ok(mut jobs) = lock(&self.jobs) {
+            if let Some(job) = jobs.get_mut(&self.id).filter(|job| !job.done()) {
+                operation(job);
+            }
+            jobs.prune();
+        }
+    }
+    pub fn canceled(&self) -> bool {
+        lock(&self.jobs)
+            .ok()
+            .and_then(|mut jobs| {
+                jobs.get_mut(&self.id)
+                    .map(|job| job.cancel_requested || job.done())
+            })
+            .unwrap_or(true)
+    }
+}
+impl Drop for LocalJob {
+    fn drop(&mut self) {
+        self.update(|job| {
+            job.fail_running("upload task ended without a final state", worker::clock())
+        });
+    }
+}
+
 fn receive(jobs: &Mutex<Jobs>, id: &str, packet: Packet) -> Result<(), Error> {
     let mut jobs = lock(jobs)?;
     let Some(job) = jobs.get_mut(id) else {
@@ -91,21 +124,10 @@ impl Manager {
         include_all_files: bool,
     ) -> Result<Value, Error> {
         let segments = catalog::validate_selection(root, segments)?;
-        self.expire(None)?;
-        let mut jobs = lock(&self.jobs)?;
-        if let Some(job) = jobs.0.iter().find(|job| job.status == "running") {
-            return Ok(
-                json!({"ok":false,"error":"upload already running","job_id":job.id,"job":job.snapshot()?}),
-            );
-        }
-        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
-        jobs.create_scoped(
-            id.clone(),
-            segments.clone(),
-            worker::clock(),
-            include_all_files,
-        );
-        drop(jobs);
+        let (reply, id) = self.reserve(&segments, include_all_files)?;
+        let Some(id) = id else {
+            return Ok(reply);
+        };
         let spawn = (|| -> Result<(), Error> {
             let mut child = Command::new(&self.executable)
                 .arg("--worker")
@@ -178,8 +200,56 @@ impl Manager {
             }
             return Err(error);
         }
-        Ok(json!({"ok":true,"job_id":id,"status":"running"}))
+        Ok(reply)
     }
+    fn reserve(
+        &mut self,
+        segments: &[String],
+        include_all_files: bool,
+    ) -> Result<(Value, Option<String>), Error> {
+        self.expire(None)?;
+        let mut jobs = lock(&self.jobs)?;
+        if let Some(job) = jobs.0.iter().find(|job| job.status == "running") {
+            return Ok((
+                json!({"ok":false,"error":"upload already running","job_id":job.id,"job":job.snapshot()?}),
+                None,
+            ));
+        }
+        let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
+        jobs.create_scoped(
+            id.clone(),
+            segments.to_vec(),
+            worker::clock(),
+            include_all_files,
+        );
+        Ok((json!({"ok":true,"job_id":id,"status":"running"}), Some(id)))
+    }
+    pub fn start_local(&mut self, segments: &[String]) -> Result<(Value, Option<LocalJob>), Error> {
+        let (reply, id) = self.reserve(segments, false)?;
+        Ok((
+            reply,
+            id.map(|id| LocalJob {
+                id,
+                jobs: Arc::clone(&self.jobs),
+            }),
+        ))
+    }
+    pub fn clear_road_viewer_retries(&mut self) -> Result<Value, Error> {
+        for job in &mut lock(&self.jobs)?.0 {
+            if let Some(result) = job
+                .result
+                .as_mut()
+                .filter(|result| result["target"] == "road_viewer")
+                .and_then(Value::as_object_mut)
+            {
+                if result.remove("retry_job_id").is_some() {
+                    job.revision += 1;
+                }
+            }
+        }
+        Ok(json!({"ok":true}))
+    }
+
     pub fn snapshot(&mut self, id: &str) -> Result<Value, Error> {
         self.expire(None)?;
         lock(&self.jobs)?.get_mut(id).map_or_else(

@@ -15,6 +15,7 @@ mod raw_files;
 pub mod read_state;
 mod report;
 mod report_http;
+pub mod road_viewer;
 mod selectors;
 mod upload_health;
 mod upload_health_http;

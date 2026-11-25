@@ -6,7 +6,7 @@
       "kind": "bundle",
       "source": "src/entries/app.js",
       "path": "js/generated/app.js",
-      "hash": "069ccaaf2c260a7991682b752f97da0a118d3605ce928bb984c5dc9f300310e9"
+      "hash": "43f441f569a8669c3eec2a9b0f07672360f8b6ce819343a8b17234ca11f1eb63"
     },
     {
       "id": "drive.runtime",
@@ -41,7 +41,7 @@
       "kind": "bundle",
       "source": "src/entries/logs.js",
       "path": "js/generated/logs.js",
-      "hash": "aa3f48bc3d5957a6959157f870fa6758d135fa94346a76109a2087057fd5cecc"
+      "hash": "b5b8bb2692ec3ccda438c42d50f247309b9697d84446572df68e58ba2f93a85f"
     },
     {
       "id": "terminal.runtime",
@@ -125,7 +125,7 @@
       "kind": "bundle",
       "source": "src/entries/logs.css",
       "path": "css/generated/logs.css",
-      "hash": "e2403fbad519badab15a06e827f442fb40e4a7ffe2f05970fcf0de4b05e848a3"
+      "hash": "d5a38e3c11e123e39c457cd108fe09cb5620052cdea675f7aa9f1bc322ce6276"
     },
     {
       "id": "terminal.styles",

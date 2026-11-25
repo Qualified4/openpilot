@@ -1,5 +1,7 @@
 "use strict";
 
+import { ensureRoadViewerConnection, roadViewerError, chooseRoadViewerVideos } from "../road_viewer/index.js";
+
 import { dashcamReadStateStore } from "./dashcam_player_session.js";
 import { createLogsSegmentStatusTag } from "./player/components.js";
 import { loadScreenrecordVideos } from "./screenrecord.js";
@@ -24,7 +26,13 @@ import {
   createDashcamUploadProgressModel,
   dashcamUploadProgressState,
 } from "./upload_progress.js";
-import { dashcamUploadStats } from "./upload_summary.js";
+import { dashcamUploadEta, dashcamUploadSpeed, dashcamUploadStats } from "./upload_summary.js";
+import {
+  fetchUploadSnapshotWithRetry,
+  isUploadPollRetryableError,
+  pollUploadJobSnapshots,
+  waitUntilVisibleOrTimeout,
+} from "./upload_poll.js";
 
 // Logs page — Dashcam tab.
 // Route + segment virtual listing, FFmpeg thumb/preview lazy load,
@@ -42,11 +50,15 @@ const DASHCAM_REPLAY_TIME_TOLERANCE_SECONDS = 120;
 const DASHCAM_LOAD_AHEAD_VIEWPORTS = 1.5;
 const DASHCAM_ROUTE_WINDOW_OVERSCAN_VIEWPORTS = 1.25;
 const DASHCAM_UPLOAD_POLL_INTERVAL_MS = 160;
+const DASHCAM_UPLOAD_POLL_TIMEOUT_MS = 10000;
 const DASHCAM_UPLOAD_PROGRESS_MIN_VISIBLE_MS = 800;
 const DASHCAM_UPLOAD_PROGRESS_FINISH_HOLD_MS = 240;
 const DASHCAM_UPLOAD_RESULT_VISIBLE_LIMIT = 5;
 let dashcamUploadActiveJobId = null;
 let dashcamUploadResumePromise = null;
+// Progress of the upload this page is polling; its dialog may be hidden.
+let dashcamUploadProgress = null;
+let dashcamUploadBanner = null;
 let dashcamReadStateLoadPromise = null;
 let dashcamReadStateWritePromise = Promise.resolve();
 let dashcamReadStateInteracted = false;
@@ -845,6 +857,7 @@ function dashcamRouteCardHtml(entry, index = 0, options = {}) {
           <span class="dashcam-selection-count">${escapeHtml(getUIText("selected_count", "{count} selected", { count: selected.length }))}</span>
           <button class="smallBtn" type="button" data-action="select-route" data-route="${routeAttr}" data-selected="${allSelected ? "1" : "0"}">${escapeHtml(selectLabel)}</button>
           <button class="smallBtn btn--filled" type="button" data-action="upload-selected" data-route="${routeAttr}" ${selected.length ? "" : "disabled"}>${escapeHtml(getUIText("upload_selected", "Upload selected"))}</button>
+          <button class="smallBtn" type="button" data-action="upload-road-viewer" data-route="${routeAttr}" ${selected.length ? "" : "disabled"}>${escapeHtml(getUIText("rv_send", "Send to Road Viewer"))}</button>
           <button class="smallBtn dashcam-group-menu-btn dashcam-group-menu-btn--row" type="button" data-action="route-menu" data-route="${routeAttr}" aria-label="${escapeHtml(getUIText("group_menu", "Group menu"))}" title="${escapeHtml(getUIText("group_menu", "Group menu"))}">
             <svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2m12 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2m-6 0c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2"/></svg>
           </button>
@@ -954,8 +967,9 @@ function updateDashcamRouteSelectionUi(route) {
       : getUIText("select_all", "Select all");
   }
 
-  const uploadBtn = card.querySelector('[data-action="upload-selected"]');
-  if (uploadBtn) uploadBtn.disabled = selected.length === 0;
+  card.querySelectorAll('[data-action="upload-selected"], [data-action="upload-road-viewer"]').forEach((button) => {
+    button.disabled = selected.length === 0;
+  });
 
   card.querySelectorAll('input[data-action="select-segment"]').forEach((input) => {
     const segment = input.dataset.segment || "";
@@ -1202,6 +1216,12 @@ function openDashcamPlayer(route, segment) {
         showResult: true,
         showSuccessToast: false,
       }),
+      onSegmentRoadViewerSend: (target) => uploadDashcamSegments([target], {
+        destination: "road_viewer",
+        showProgress: true,
+        showResult: true,
+        showSuccessToast: false,
+      }),
       onSegmentMenu: (target, { close } = {}) => {
         return showDashcamSegmentMenu(route, target, { activePlayerClose: close });
       },
@@ -1257,6 +1277,18 @@ function dashcamUploadSummaryLabel(stats) {
   return `${fileLabel} · ${sizeLabel}`;
 }
 
+function roadViewerSkippedText(skipped) {
+  return getUIText("rv_skipped_segments", "{count} segments that are still recording or have a missing or unreadable log are left out.", {
+    count: skipped.length,
+  });
+}
+
+function roadViewerSkippedHtml(skipped) {
+  if (!Array.isArray(skipped) || !skipped.length) return "";
+  const names = skipped.map((item) => item?.segment).filter(Boolean).join(", ");
+  return `<p>${escapeHtml(roadViewerSkippedText(skipped))}</p><p style="opacity:.75;font-size:.9em;word-break:break-all">${escapeHtml(names)}</p>`;
+}
+
 function dashcamUploadConfirmHtml(stats) {
   const segmentCountLabel = getUIText("upload_segment_count", "{count} segments", {
     count: Number(stats?.segments || 0),
@@ -1277,7 +1309,7 @@ function dashcamUploadConfirmHtml(stats) {
   });
   const bytes = Number(stats?.bytes || 0);
   const sizeLabel = bytes > 0 ? formatLogBytes(bytes) : getUIText("upload_size_unknown", "size unknown");
-  return `<section class="app-dialog__uploadBrief" aria-label="${escapeHtml(getUIText("upload_summary_label", "Upload summary"))}">
+  return roadViewerSkippedHtml(stats?.skipped) + `<section class="app-dialog__uploadBrief" aria-label="${escapeHtml(getUIText("upload_summary_label", "Upload summary"))}">
     <div class="app-dialog__uploadBriefCopy">
       <strong class="app-dialog__uploadBriefTitle">${escapeHtml(segmentCountLabel)}</strong>
       <span class="app-dialog__uploadBriefKinds">${escapeHtml(kindsLabel)}</span>
@@ -1302,7 +1334,9 @@ function dashcamUploadResultHtml(result) {
       const ok = item?.ok === true;
       const status = ok
         ? getUIText("upload_status_complete", "Complete")
-        : getUIText("upload_status_failed", "Failed");
+        : result.target === "road_viewer" && item.transferred
+          ? getUIText("rv_pending_registration", "Waiting for this segment to be verified and registered")
+          : getUIText("upload_status_failed", "Failed");
       return `<div class="app-dialog__metaResult">
         <code class="app-dialog__metaCode">${escapeHtml(String(item?.segment || ""))}</code>
         <span class="app-dialog__metaState" data-tone="${ok ? "success" : "error"}">${escapeHtml(status)}</span>
@@ -1330,6 +1364,7 @@ function dashcamUploadResultHtml(result) {
       uploaded: Number(result?.uploaded || 0),
       total: Number(result?.total || 0),
     }))}</div>
+    ${result.target === "road_viewer" && result.error ? `<p>${escapeHtml(roadViewerError(result.error))}</p><p>${escapeHtml(getUIText("rv_retry_hint", "Completed segments are kept. Retry resumes unfinished segments from received offsets. Each segment is verified and registered separately."))}</p>` : ""}
     ${resultList}
     <div class="app-dialog__metaSummary">
       <span>${escapeHtml(qcameraLabel)}</span>
@@ -1341,14 +1376,18 @@ function dashcamUploadResultHtml(result) {
 
 async function showDashcamUploadResult(result) {
   const text = String(result?.shareText || result?.message || "").trim();
-  await openAppDialog({
+  const selected = await openAppDialog({
     mode: "choice",
+    choices: result.retry_job_id ? [{ label: getUIText("rv_retry", "Resume upload"), value: "retry" }] : [],
     title: getUIText("log_upload_result", "Upload Result"),
     html: true,
     messageHtml: dashcamUploadResultHtml(result),
     cancelLabel: getUIText("close", "Close"),
     copyText: text,
     copyLabel: getUIText("copy", "Copy"),
+  });
+  if (selected === "retry") await uploadDashcamSegments(result.results.map((item) => item.segment), {
+    destination: "road_viewer", retryJobId: result.retry_job_id, confirm: false,
   });
 }
 
@@ -1393,12 +1432,25 @@ function dashcamUploadPhaseLabel(phase, status = "") {
   return getUIText(key, fallback);
 }
 
+function dashcamUploadEtaLabel(snapshot) {
+  const eta = dashcamUploadEta(snapshot);
+  if (!eta) return "";
+  const time = eta.hours > 0
+    ? getUIText("upload_eta_hours", "{hours}h {minutes}m", eta)
+    : eta.minutes > 0
+      ? eta.seconds > 0
+        ? getUIText("upload_eta_minutes", "{minutes}m {seconds}s", eta)
+        : getUIText("upload_eta_minutes_only", "{minutes}m", eta)
+      : getUIText("upload_eta_seconds", "{seconds}s", eta);
+  return getUIText("upload_eta", "about {time} left", { time });
+}
+
 function dashcamUploadProgressView(snapshot = {}, totalFallback = 0, stats = null, stateOverride = null) {
   const current = Math.max(0, Number(snapshot.step_current || 0));
   const total = Math.max(0, Number(snapshot.step_total || totalFallback || 0));
   const phase = String(snapshot.phase || "preparing").trim().toLowerCase();
   const progressState = stateOverride || dashcamUploadProgressState(snapshot);
-  const showSegmentCount = total > 0 && (phase === "queued" || phase === "preparing" || phase === "uploading");
+  const showSegmentCount = total > 0 && (phase === "queued" || phase === "preparing" || phase === "uploading" || phase === "notifying");
   const segmentLabel = showSegmentCount
     ? getUIText("upload_segment_progress", "Segments {current}/{total}", { current, total })
     : "";
@@ -1408,12 +1460,14 @@ function dashcamUploadProgressView(snapshot = {}, totalFallback = 0, stats = nul
   ].filter(Boolean).join(" · ");
   const bytesCurrent = Math.max(0, Number(snapshot.bytes_current || 0));
   const bytesTotal = Math.max(0, Number(snapshot.bytes_total || stats?.bytes || 0));
-  const bytesPerSecond = Math.max(0, Number(snapshot.bytes_per_second || 0));
+  const bytesPerSecond = dashcamUploadSpeed(snapshot); // windowed wall-clock speed; bytes_per_second burst fallback
   const isPreparing = phase === "queued" || phase === "preparing";
   let summary = stats ? dashcamUploadSummaryLabel(stats) : getUIText("loading", "Loading...");
   if (!isPreparing && bytesTotal > 0) {
     summary = `${formatLogBytes(Math.min(bytesCurrent, bytesTotal))} / ${formatLogBytes(bytesTotal)}`;
     if (bytesPerSecond > 0) summary += ` · ${formatLogBytes(bytesPerSecond)}/s`;
+    const eta = dashcamUploadEtaLabel(snapshot);
+    if (eta) summary += ` · ${eta}`;
   }
   return {
     message,
@@ -1438,34 +1492,109 @@ function openDashcamUploadProgress(total, stats = null, options = {}) {
     stats,
     initialState.progressState,
   );
-  const dialog = openAppProgressDialog({
-    title: getUIText("log_uploading", "Uploading logs"),
+  let view = {
     message: initial.message,
     progressState: initial.progressState,
-    progressLabel: getUIText("upload_progress_label", "Upload progress"),
     summary: initial.summary,
-    cancelLabel: options.cancelLabel || getUIText("cancel", "Cancel"),
-    cancelingLabel: getUIText("upload_canceling", "Canceling..."),
-    onCancel: options.onCancel,
-  });
-  return Object.freeze({
-    completion: dialog.completion,
-    setCancelHandler: dialog.setCancelHandler,
-    setCanceling: dialog.setCanceling,
-    setMessage: dialog.setMessage,
-    setProgressState: dialog.setProgressState,
+  };
+  let waitingForConnection = false;
+  let cancelHandler = typeof options.onCancel === "function" ? options.onCancel : null;
+  let canceling = false;
+  let closed = false;
+  let dialog = null;
+  let controller = null;
+
+  const shownSummary = () => (waitingForConnection
+    ? getUIText("upload_waiting_connection", "Waiting for connection...")
+    : view.summary);
+  const isShown = () => Boolean(dialog?.isOpen?.());
+
+  // Cancel is the only way to stop the job, so confirm it first. The confirm
+  // replaces the progress dialog; show it again whichever way the user answers.
+  async function confirmCancel() {
+    const ok = await appConfirm(getUIText(
+      "upload_cancel_confirm",
+      "Cancel the upload? Segments already sent are kept.",
+    ), {
+      title: getUIText("log_uploading", "Uploading logs"),
+      confirmLabel: getUIText("upload_cancel_action", "Cancel upload"),
+      cancelLabel: getUIText("upload_keep_going", "Keep uploading"),
+    });
+    if (closed) return;
+    show();
+    if (!ok || !cancelHandler) return;
+    canceling = true;
+    dialog?.setCanceling(true);
+    try {
+      await cancelHandler();
+    } catch (error) {
+      canceling = false;
+      dialog?.setCanceling(false);
+      showAppToast(error?.message || String(error), { tone: "error", duration: 3600 });
+    }
+  }
+
+  function show() {
+    if (closed || isShown()) return;
+    const current = openAppProgressDialog({
+      title: getUIText("log_uploading", "Uploading logs"),
+      message: view.message,
+      progressState: view.progressState,
+      progressLabel: getUIText("upload_progress_label", "Upload progress"),
+      summary: shownSummary(),
+      cancelLabel: options.cancelLabel || getUIText("cancel", "Cancel"),
+      cancelingLabel: getUIText("upload_canceling", "Canceling..."),
+      onCancel: cancelHandler ? confirmCancel : null,
+      dismissToBackground: true,
+    });
+    dialog = current;
+    if (canceling) current.setCanceling(true);
+    current.completion.then(() => {
+      if (dialog === current) syncDashcamUploadBanner();
+    });
+    syncDashcamUploadBanner();
+  }
+
+  function render() {
+    dialog?.setMessage(view.message);
+    dialog?.setProgressState(view.progressState);
+    dialog?.setSummary(shownSummary());
+  }
+
+  controller = Object.freeze({
+    isShown,
+    show,
+    setCancelHandler(handler) {
+      cancelHandler = typeof handler === "function" ? handler : null;
+      dialog?.setCancelHandler(cancelHandler ? confirmCancel : null);
+    },
+    setCanceling(active) {
+      canceling = Boolean(active);
+      dialog?.setCanceling(canceling);
+    },
+    setMessage(value) {
+      view = { ...view, message: value };
+      render();
+    },
+    setProgressState(value) {
+      view = { ...view, progressState: value };
+      render();
+    },
+    setWaitingForConnection(active) {
+      if (waitingForConnection === Boolean(active)) return;
+      waitingForConnection = Boolean(active);
+      render();
+    },
     update(snapshot, totalFallback = total) {
       const modelState = model.update(snapshot);
       if (!modelState.accepted) return;
-      const view = dashcamUploadProgressView(
+      view = dashcamUploadProgressView(
         snapshot,
         totalFallback,
         stats,
         modelState.progressState,
       );
-      dialog.setMessage(view.message);
-      dialog.setProgressState(view.progressState);
-      dialog.setSummary(view.summary);
+      render();
     },
     setSummary(nextStats) {
       const summary = typeof nextStats === "string"
@@ -1473,15 +1602,53 @@ function openDashcamUploadProgress(total, stats = null, options = {}) {
         : nextStats
           ? dashcamUploadSummaryLabel(nextStats)
           : "";
-      dialog.setSummary(summary);
+      view = { ...view, summary };
+      render();
     },
     async settle() {
       const remaining = DASHCAM_UPLOAD_PROGRESS_MIN_VISIBLE_MS - (Date.now() - openedAt);
       if (remaining > 0) await waitMs(remaining);
       await waitMs(DASHCAM_UPLOAD_PROGRESS_FINISH_HOLD_MS);
     },
-    close: dialog.close,
+    close() {
+      closed = true;
+      if (dashcamUploadProgress === controller) dashcamUploadProgress = null;
+      syncDashcamUploadBanner();
+      return dialog?.close() ?? Promise.resolve(true);
+    },
   });
+  dashcamUploadProgress = controller;
+  show();
+  return controller;
+}
+
+// One-line "Uploading - View" banner on the Logs page while the progress
+// dialog of a running upload is hidden.
+function syncDashcamUploadBanner() {
+  const progress = dashcamUploadProgress;
+  const visible = Boolean(progress && !progress.isShown());
+  if (!visible) {
+    if (dashcamUploadBanner) dashcamUploadBanner.hidden = true;
+    return;
+  }
+  if (!dashcamUploadBanner) {
+    const anchor = document.querySelector?.("#pageLogs .logs-tabbar");
+    if (!anchor?.parentNode) return;
+    const banner = document.createElement("button");
+    banner.type = "button";
+    banner.className = "logs-upload-banner";
+    banner.addEventListener("click", () => dashcamUploadProgress?.show());
+    anchor.parentNode.insertBefore(banner, anchor.nextSibling);
+    dashcamUploadBanner = banner;
+  }
+  dashcamUploadBanner.textContent = getUIText("upload_running_banner", "Upload in progress \u00b7 View");
+  dashcamUploadBanner.hidden = false;
+}
+
+function showDashcamUploadProgressIfRunning() {
+  if (!dashcamUploadProgress) return false;
+  dashcamUploadProgress.show();
+  return true;
 }
 
 function rememberDashcamUploadJob(jobId) {
@@ -1507,24 +1674,53 @@ function getRememberedDashcamUploadJob() {
   }
 }
 
-async function pollDashcamUploadJob(jobId, progress, totalFallback = 0) {
-  let snapshot = null;
-  while (jobId) {
-    snapshot = await getJson(`/api/dashcam/upload/job?id=${encodeURIComponent(jobId)}`);
-    progress.update(snapshot, totalFallback);
-    if (snapshot.status === "canceled" || snapshot.result?.canceled) {
-      throw makeDashcamUploadCanceledError();
-    }
-    if (snapshot.done) break;
-    await waitMs(DASHCAM_UPLOAD_POLL_INTERVAL_MS);
+async function fetchDashcamUploadJobSnapshot(jobId) {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), DASHCAM_UPLOAD_POLL_TIMEOUT_MS) : null;
+  try {
+    return await requestJson(`/api/dashcam/upload/job?id=${encodeURIComponent(jobId)}`, {
+      cache: "no-store",
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
 
+function dashcamUploadPollOptions(progress) {
+  return {
+    wait: waitMs,
+    waitRetry: (ms) => waitUntilVisibleOrTimeout(ms),
+    onRetry: () => progress?.setWaitingForConnection?.(true),
+    onRecovered: () => progress?.setWaitingForConnection?.(false),
+  };
+}
+
+async function pollDashcamUploadJob(jobId, progress, totalFallback = 0) {
+  const snapshot = await pollUploadJobSnapshots(() => fetchDashcamUploadJobSnapshot(jobId), {
+    ...dashcamUploadPollOptions(progress),
+    intervalMs: DASHCAM_UPLOAD_POLL_INTERVAL_MS,
+    onSnapshot: (snapshot) => progress.update(snapshot, totalFallback),
+  });
+
+  if (snapshot.status === "canceled" || snapshot.result?.canceled) {
+    throw makeDashcamUploadCanceledError();
+  }
   const result = snapshot?.result || {};
-  if (result.canceled) throw makeDashcamUploadCanceledError();
   if (!result || !Array.isArray(result.results)) {
-    throw new Error(snapshot?.error || getUIText("error", "Error"));
+    const error = new Error(snapshot?.error || getUIText("error", "Error"));
+    error.uploadJobFinished = true;
+    throw error;
   }
   return result;
+}
+
+// Forget the remembered job only on a definite end: canceled, finished, or a
+// final server answer such as 404. A lost connection keeps it resumable.
+function shouldForgetDashcamUploadJob(error) {
+  return isDashcamUploadCanceledError(error)
+    || error?.uploadJobFinished === true
+    || !isUploadPollRetryableError(error);
 }
 
 async function resumeDashcamUploadJobIfNeeded(options = {}) {
@@ -1536,7 +1732,12 @@ async function resumeDashcamUploadJobIfNeeded(options = {}) {
   dashcamUploadResumePromise = (async () => {
     let snapshot = null;
     try {
-      snapshot = await getJson(`/api/dashcam/upload/job?id=${encodeURIComponent(jobId)}`);
+      // Keep retrying while the device is unreachable; only a definite
+      // answer (404 unknown job) forgets the remembered id.
+      snapshot = await fetchUploadSnapshotWithRetry(
+        () => fetchDashcamUploadJobSnapshot(jobId),
+        dashcamUploadPollOptions(null),
+      );
     } catch {
       clearRememberedDashcamUploadJob(jobId);
       dashcamUploadResumePromise = null;
@@ -1575,7 +1776,7 @@ async function resumeDashcamUploadJobIfNeeded(options = {}) {
         step_current: Number(result.uploaded || 0),
         step_total: Number(result.total || total),
         progress: result.ok ? 100 : null,
-        bytes_current: resultStats.bytes,
+        bytes_current: result.target === "road_viewer" ? result.bytes_received : resultStats.bytes,
         bytes_total: resultStats.bytes,
       }, total);
       progress.setSummary(resultStats);
@@ -1593,7 +1794,7 @@ async function resumeDashcamUploadJobIfNeeded(options = {}) {
       return result;
     } catch (e) {
       progress.close();
-      clearRememberedDashcamUploadJob(jobId);
+      if (shouldForgetDashcamUploadJob(e)) clearRememberedDashcamUploadJob(jobId);
       if (isDashcamUploadCanceledError(e)) {
         showAppToast(getUIText("upload_canceled", "Upload canceled"), { duration: 2600 });
       } else {
@@ -1611,7 +1812,10 @@ async function resumeDashcamUploadJobIfNeeded(options = {}) {
 }
 
 async function uploadDashcamSegments(segments, options = {}) {
+  const roadViewer = options.destination === "road_viewer";
+  const api = roadViewer ? "/api/road-viewer" : "/api/dashcam/upload";
   if (dashcamUploadActiveJobId) {
+    if (showDashcamUploadProgressIfRunning()) return;
     showAppToast(getUIText("upload_already_running", "Upload already running."), { tone: "error", duration: 3200 });
     return;
   }
@@ -1620,11 +1824,16 @@ async function uploadDashcamSegments(segments, options = {}) {
     return;
   }
 
-  const targets = Array.from(new Set(segments || [])).filter(Boolean);
+  let targets = Array.from(new Set(segments || [])).filter(Boolean);
   if (!targets.length) {
     showAppToast(getUIText("no_selected_segments", "No segments selected."), { tone: "error" });
     return;
   }
+  if (roadViewer && targets.length > 50) {
+    showAppToast(roadViewerError("invalid_segments"), { tone: "error" });
+    return;
+  }
+  if (roadViewer && !await ensureRoadViewerConnection()) return;
   let uploadStats = {
     segments: targets.length,
     segmentNames: targets,
@@ -1634,34 +1843,48 @@ async function uploadDashcamSegments(segments, options = {}) {
     bytes: 0,
   };
   let includeAllFiles = false;
+  let roadViewerOptions = {};
+  let skippedSegments = [];
   if (options.confirm !== false) {
-    const scope = await openAppDialog({
-      mode: "choice",
-      title: getUIText("log_upload", "Upload Logs"),
-      message: getUIText("upload_scope_help", "Choose which files to send. All files includes ecamera, fcamera and other files in the selected folders, and may take longer."),
-      choiceLayout: "list",
-      choices: [
-        { label: getUIText("upload_scope_default", "Default: qcamera + rlog"), value: "default", current: true },
-        { label: getUIText("upload_scope_all", "All files in selected folders"), value: "all" },
-      ],
-    });
-    if (scope !== "default" && scope !== "all") return;
-    includeAllFiles = scope === "all";
+    if (roadViewer) {
+      roadViewerOptions = await chooseRoadViewerVideos();
+      if (!roadViewerOptions) return;
+    }
+    if (!roadViewer) {
+      const scope = await openAppDialog({
+        mode: "choice",
+        title: getUIText("log_upload", "Upload Logs"),
+        message: getUIText("upload_scope_help", "Choose which files to send. All files includes ecamera, fcamera and other files in the selected folders, and may take longer."),
+        choiceLayout: "list",
+        choices: [
+          { label: getUIText("upload_scope_default", "Default: qcamera + rlog"), value: "default", current: true },
+          { label: getUIText("upload_scope_all", "All files in selected folders"), value: "all" },
+        ],
+      });
+      if (scope !== "default" && scope !== "all") return;
+      includeAllFiles = scope === "all";
+    }
     try {
-      const summary = await postJson("/api/dashcam/upload/summary", { segments: targets, includeAllFiles });
+      const summary = await postJson(`${api}/summary`, { segments: targets, ...(!roadViewer ? { includeAllFiles } : roadViewerOptions) });
+      if (roadViewer && Array.isArray(summary?.skipped) && summary.skipped.length && Array.isArray(summary?.summaries)) {
+        // The device leaves out segments it cannot send (still recording, locked, missing/unreadable rlog).
+        skippedSegments = summary.skipped;
+        targets = summary.summaries.map((item) => item.segment);
+      }
       if (!Array.isArray(summary?.summaries) || summary.summaries.length !== targets.length) {
         throw new Error(getUIText("upload_summary_unavailable", "Upload information is unavailable."));
       }
       uploadStats = dashcamUploadStats(summary.summaries);
+      if (skippedSegments.length) uploadStats.skipped = skippedSegments;
     } catch (error) {
-      showAppToast(`${getUIText("log_upload", "Upload Logs")} ${getUIText("error", "Error")}: ${error?.message || error}`, {
+      showAppToast(`${getUIText("log_upload", "Upload Logs")} ${getUIText("error", "Error")}: ${roadViewer ? roadViewerError(error) : error?.message || error}`, {
         tone: "error",
         duration: 4200,
       });
       return;
     }
     const ok = await appConfirm("", {
-      title: getUIText("log_upload", "Upload Logs"),
+      title: roadViewer ? getUIText("rv_send", "Send to Road Viewer") : getUIText("log_upload", "Upload Logs"),
       html: true,
       messageHtml: dashcamUploadConfirmHtml(uploadStats),
       confirmLabel: getUIText("upload_send", "Send"),
@@ -1713,9 +1936,12 @@ async function uploadDashcamSegments(segments, options = {}) {
       progress: null,
     }, targets.length);
     if (cancelRequested) throw makeDashcamUploadCanceledError();
-    const started = await postJson("/api/dashcam/upload/start", { segments: targets, includeAllFiles });
+    const started = await postJson(`${api}/start`, { segments: targets, ...(!roadViewer ? { includeAllFiles } : roadViewerOptions), ...(options.retryJobId ? { retry_job_id: options.retryJobId } : {}) });
     jobId = started.job_id;
     rememberDashcamUploadJob(jobId);
+    if (roadViewer && Array.isArray(started?.skipped) && started.skipped.length && options.confirm === false) {
+      showAppToast(roadViewerSkippedText(started.skipped), { duration: 4200 });
+    }
     if (cancelRequested) {
       await cancelDashcamUploadJob(jobId);
       throw makeDashcamUploadCanceledError();
@@ -1729,7 +1955,7 @@ async function uploadDashcamSegments(segments, options = {}) {
       step_current: Number(result.uploaded || 0),
       step_total: Number(result.total || targets.length),
       progress: result.ok ? 100 : null,
-      bytes_current: resultStats.bytes,
+      bytes_current: result.target === "road_viewer" ? result.bytes_received : resultStats.bytes,
       bytes_total: resultStats.bytes,
     }, targets.length);
     progress.setSummary(resultStats);
@@ -1752,7 +1978,11 @@ async function uploadDashcamSegments(segments, options = {}) {
     if (options.showResult !== false) await showDashcamUploadResult(result);
   } catch (e) {
     progress.close();
-    if (jobId) clearRememberedDashcamUploadJob(jobId);
+    // A lost connection does not end the device-side job; keep its id so the
+    // Logs page can pick it up again.
+    if (jobId && shouldForgetDashcamUploadJob(e)) {
+      clearRememberedDashcamUploadJob(jobId);
+    }
     const runningJobId = e?.payload?.job_id || e?.payload?.job?.id || null;
     if (runningJobId) {
       rememberDashcamUploadJob(runningJobId);
@@ -1761,7 +1991,7 @@ async function uploadDashcamSegments(segments, options = {}) {
     } else if (isDashcamUploadCanceledError(e)) {
       showAppToast(getUIText("upload_canceled", "Upload canceled"), { duration: 2600 });
     } else {
-      showAppToast(`${getUIText("log_upload", "Upload Logs")} ${getUIText("error", "Error")}: ${e.message || e}`, {
+      showAppToast(`${getUIText("log_upload", "Upload Logs")} ${getUIText("error", "Error")}: ${roadViewer ? roadViewerError(e) : e.message || e}`, {
         tone: "error",
         duration: Number(options.toastDuration) || 4200,
       });
@@ -1772,7 +2002,7 @@ async function uploadDashcamSegments(segments, options = {}) {
   }
 }
 
-async function uploadRecentDashcamSegments(limit) {
+async function uploadRecentDashcamSegments(limit, destination = "web") {
   const count = Number(limit);
   if (![2, 5, 10].includes(count)) return;
   try {
@@ -1782,7 +2012,7 @@ async function uploadRecentDashcamSegments(limit) {
       showAppToast(getUIText("no_completed_logs", "No completed logs available."), { tone: "error" });
       return;
     }
-    await uploadDashcamSegments(segments);
+    await uploadDashcamSegments(segments, { destination });
   } catch (error) {
     showAppToast(`${getUIText("recent_log_upload", "Upload recent logs")}: ${error.message || error}`, {
       tone: "error",
@@ -1804,7 +2034,8 @@ async function showDashcamSegmentMenu(route, segment, options = {}) {
     choices: [
       { label: getUIText("play", "Play"), value: "play" },
       { label: getUIText("drive_replay", "Replay"), value: "drive_replay" },
-      { label: getUIText("log_upload", "Upload Logs"), value: "upload" },
+      { label: getUIText("rv_existing_upload", "Carrot log upload"), value: "upload" },
+      { label: getUIText("rv_send", "Send to Road Viewer"), value: "upload_road_viewer" },
       { label: `qcamera ${getUIText("download", "Download")}`, value: "download_qcamera" },
       { label: `rlog ${getUIText("download", "Download")}`, value: "download_rlog" },
       { label: `qlog ${getUIText("download", "Download")}`, value: "download_qlog" },
@@ -1815,6 +2046,7 @@ async function showDashcamSegmentMenu(route, segment, options = {}) {
     await openDashcamDriveReplay(route, segment);
   } else if (selected === "play" && typeof options.activePlayerClose !== "function") openDashcamPlayer(route, segment);
   else if (selected === "upload") await uploadDashcamSegments([segment]);
+  else if (selected === "upload_road_viewer") await uploadDashcamSegments([segment], { destination: "road_viewer" });
   else if (selected?.startsWith?.("download_")) {
     const kind = selected.replace("download_", "");
     window.open(dashcamApiPath(`download/${encodeURIComponent(segment)}`, kind), "_blank", "noopener");

@@ -27,6 +27,10 @@ pub struct Job {
     pub bytes_current: u64,
     pub bytes_total: u64,
     pub bytes_per_second: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_bytes_per_second: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub average_bytes_per_second: Option<u64>,
     pub error: Option<String>,
     pub created_at: f64,
     pub updated_at: f64,
@@ -106,6 +110,8 @@ impl Job {
             bytes_current: 0,
             bytes_total: 0,
             bytes_per_second: 0,
+            window_bytes_per_second: None,
+            average_bytes_per_second: None,
             error: None,
             result: None,
             created_at: clock.wall,

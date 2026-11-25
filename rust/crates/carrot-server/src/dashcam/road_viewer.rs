@@ -1,0 +1,481 @@
+mod client;
+mod source;
+mod transfer;
+
+use self::{
+    client::{Credentials, Fault, Result, CANCELED, LOCAL_FILE},
+    source::{Options, Summary},
+    transfer::{Checkpoint, Run},
+};
+use super::Uploads;
+use crate::{
+    http::{Body, RequestBody},
+    http_response::{json_response, text},
+    Value,
+};
+use hyper::{header, Method, Request, Response, StatusCode};
+use openpilot_dashcam_upload::{catalog, state::Finish, worker::clock};
+use serde_json::{json, Value as Json};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle};
+
+const RETRY_UNAVAILABLE: Fault = Fault("retry_unavailable");
+const SETTINGS: Fault = Fault("local_settings_error");
+const DISCONNECTED: Fault = Fault("disconnected");
+
+struct Retry {
+    id: String,
+    checkpoint: Arc<Checkpoint>,
+    expired: bool,
+}
+
+#[derive(Default)]
+struct Control {
+    active: Option<(String, JoinHandle<()>)>,
+    closed: bool,
+}
+
+pub struct Service {
+    root: PathBuf,
+    path: PathBuf,
+    uploads: Arc<Uploads>,
+    control: AsyncMutex<Control>,
+    retries: Mutex<VecDeque<Retry>>,
+    error: Mutex<Option<Fault>>,
+    #[cfg(test)]
+    test_client: Option<reqwest::Client>,
+}
+
+impl Service {
+    pub fn new(root: PathBuf, state: PathBuf, uploads: Arc<Uploads>) -> Arc<Self> {
+        Arc::new(Self {
+            root,
+            path: state.join("road_viewer_secret.json"),
+            uploads,
+            control: AsyncMutex::default(),
+            retries: Mutex::default(),
+            error: Mutex::default(),
+            #[cfg(test)]
+            test_client: None,
+        })
+    }
+
+    fn http(&self) -> Result<reqwest::Client> {
+        #[cfg(test)]
+        if let Some(http) = &self.test_client {
+            return Ok(http.clone());
+        }
+        client::builder()?.build().map_err(|_| Fault("tls_error"))
+    }
+
+    fn set_error(&self, error: Option<Fault>) {
+        *self
+            .error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = error;
+    }
+
+    fn retries(&self) -> std::sync::MutexGuard<'_, VecDeque<Retry>> {
+        self.retries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn stop(&self, control: &mut Control) {
+        if let Some((id, task)) = control.active.as_mut() {
+            let _ = self.uploads.cancel(id.clone()).await;
+            let _ = task.await;
+        }
+        control.active = None;
+    }
+
+    pub async fn shutdown(&self) {
+        let mut control = self.control.lock().await;
+        control.closed = true;
+        if tokio::time::timeout(std::time::Duration::from_secs(45), self.stop(&mut control))
+            .await
+            .is_err()
+        {
+            if let Some((_, task)) = control.active.take() {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+    }
+
+    fn status(&self) -> Json {
+        let credentials = match Credentials::load(&self.path) {
+            Ok(value) => value,
+            Err(error) => return json!({"state":"re_pair_required","error":error.0,"url":""}),
+        };
+        let error = self
+            .error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map_or("", |error| error.0);
+        let state = match (&credentials, error) {
+            (None, _) => "disconnected",
+            (_, "invalid_device") => "revoked_or_unknown",
+            (_, "invalid_authentication" | "invalid_signature" | "stale_timestamp") => {
+                "authentication_failed"
+            }
+            (_, "unreachable" | "dns_error" | "tls_error") => "unreachable",
+            _ => "connected",
+        };
+        json!({"state":state,"url":credentials.map_or_else(String::new, |value| value.url),"error":error})
+    }
+
+    async fn operate(self: &Arc<Self>, action: &str, body: &Json) -> Result<(StatusCode, Json)> {
+        let mut control = self.control.try_lock().map_err(|_| Fault("pairing_busy"))?;
+        if control.closed {
+            return Err(Fault("upload_failed"));
+        }
+        if control
+            .active
+            .as_ref()
+            .is_some_and(|(_, task)| task.is_finished())
+        {
+            control.active = None;
+        }
+        match action {
+            "disconnect" => {
+                client::clear(&self.path)?;
+                self.stop(&mut control).await;
+                self.retries().clear();
+                self.uploads
+                    .clear_road_viewer_retries()
+                    .await
+                    .map_err(|_| SETTINGS)?;
+                self.set_error(None);
+            }
+            "pair" => {
+                if control.active.is_some() {
+                    return Err(Fault("upload_running"));
+                }
+                let url = client::normalize_url(body["url"].as_str().ok_or(Fault("invalid_url"))?)?;
+                let code = body["code"]
+                    .as_str()
+                    .filter(|code| code.chars().count() <= 128)
+                    .ok_or(Fault("invalid_pairing_request"))?;
+                let credentials = client::pair(&self.http()?, url, code).await?;
+                credentials.save(&self.path)?;
+                self.retries().clear();
+                self.uploads
+                    .clear_road_viewer_retries()
+                    .await
+                    .map_err(|_| SETTINGS)?;
+                self.set_error(None);
+            }
+            "summary" | "start" => return self.select(action, body, &mut control).await,
+            _ => return Err(Fault("invalid_pairing_request")),
+        }
+        let mut status = self.status();
+        status["ok"] = json!(true);
+        Ok((StatusCode::OK, status))
+    }
+
+    async fn select(
+        self: &Arc<Self>,
+        action: &str,
+        body: &Json,
+        control: &mut Control,
+    ) -> Result<(StatusCode, Json)> {
+        let single = vec![body["segment"].clone()];
+        let selected = if let Some(segments) = body.get("segments") {
+            segments.as_array().ok_or(Fault("invalid_segments"))?
+        } else {
+            &single
+        };
+        if !(1..=50).contains(&selected.len()) {
+            return Err(Fault("invalid_segments"));
+        }
+        let retry_id = body["retry_job_id"].as_str().filter(|id| !id.is_empty());
+        let mut segments = Vec::new();
+        let mut seen = HashSet::new();
+        for segment in selected {
+            let Some(segment) = segment.as_str().filter(|s| !s.is_empty()) else {
+                if segment.is_null() || segment == "" || segment == false || segment == 0 {
+                    continue;
+                }
+                return Err(Fault("invalid_segment"));
+            };
+            let segment = catalog::safe_segment(segment).map_err(|_| Fault("invalid_segment"))?;
+            if seen.insert(segment) {
+                segments.push(segment.to_owned());
+            }
+        }
+        if segments.is_empty() {
+            return Err(Fault("invalid_segments"));
+        }
+        let credentials = Credentials::load(&self.path)?.ok_or(DISCONNECTED)?;
+        let option = |name| match body.get(name) {
+            Some(value) => value.as_bool().ok_or(Fault("invalid_file")),
+            None => Ok(false),
+        };
+        let options = Options {
+            front: option("include_front")?,
+            wide: option("include_wide")?,
+        };
+        let mut summaries = Vec::new();
+        let mut skipped = Vec::new();
+        let checkpoint = if let Some(id) = retry_id {
+            let (previous, expired) = self
+                .retries()
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| (Arc::clone(&entry.checkpoint), entry.expired))
+                .ok_or(RETRY_UNAVAILABLE)?;
+            let snapshot = self
+                .uploads
+                .snapshot(id.to_owned())
+                .await
+                .map_err(|_| SETTINGS)?;
+            if snapshot
+                .get("result")
+                .get("retry_job_id")
+                .string()
+                .ok()
+                .as_deref()
+                != Some(id)
+            {
+                return Err(RETRY_UNAVAILABLE);
+            }
+            if previous.device_id != credentials.device_id
+                || previous.url != credentials.url
+                || !previous
+                    .summaries
+                    .iter()
+                    .map(|summary| json!(summary.segment))
+                    .eq(selected.iter().cloned())
+            {
+                return Err(RETRY_UNAVAILABLE);
+            }
+            let mut refreshed = Vec::new();
+            for (index, summary) in previous.summaries.iter().enumerate() {
+                if previous.complete(index) {
+                    refreshed.push(summary.clone());
+                } else {
+                    let summary = source::discover(&self.root, &summary.segment, previous.options)?;
+                    summaries.push(summary.clone());
+                    refreshed.push(summary);
+                }
+            }
+            let copy = Arc::new(previous.resume(refreshed));
+            if expired {
+                copy.reset_expired();
+            }
+            copy
+        } else {
+            let root = self.root.clone();
+            (summaries, skipped) =
+                tokio::task::spawn_blocking(move || partition(&root, &segments, options))
+                    .await
+                    .map_err(|_| LOCAL_FILE)??;
+            Arc::new(Checkpoint::new(&credentials, options, summaries.clone()))
+        };
+        if action == "summary" {
+            return Ok((
+                StatusCode::OK,
+                json!({"ok":true,"summaries":summaries,"skipped":skipped}),
+            ));
+        }
+        let segments: Vec<_> = checkpoint
+            .summaries
+            .iter()
+            .map(|summary| summary.segment.clone())
+            .collect();
+        let http = self.http()?;
+        let (reserved, job) = self
+            .uploads
+            .reserve_local(segments.clone())
+            .await
+            .map_err(|_| SETTINGS)?;
+        let Some(job) = job else {
+            return Ok((
+                StatusCode::CONFLICT,
+                json!({"ok":false,"error":"upload_running","job_id":reserved.get("job_id").string().unwrap_or_default()}),
+            ));
+        };
+        let id = job.id.clone();
+        let run = Arc::new(Run::new(
+            checkpoint,
+            job,
+            self.root.clone(),
+            http,
+            credentials,
+        ));
+        let service = Arc::clone(self);
+        let task = tokio::spawn(async move { service.run(run).await });
+        control.active = Some((id.clone(), task));
+        Ok((
+            StatusCode::OK,
+            json!({"ok":true,"job_id":id,"status":"running","segments":segments,"skipped":skipped}),
+        ))
+    }
+
+    async fn run(&self, run: Arc<Run>) {
+        self.set_error(None);
+        let outcome = run.transfer().await;
+        let (results, uploaded, received) = run.checkpoint.results();
+        let canceled = outcome == Err(CANCELED);
+        let error = outcome.err().filter(|_| !canceled);
+        let mut result = json!({
+            "ok":outcome.is_ok(),"target":"road_viewer","uploaded":uploaded,
+            "total":run.checkpoint.summaries.len(),"results":results,"bytes_received":received,
+            "error":error.map(|e|e.0),"canceled":canceled,
+            "message":error.map_or(if canceled { "Upload canceled" } else { "Upload complete" }, |e|e.0),
+        });
+        self.set_error(error);
+        if let Some(error) = error {
+            let mut retries = self.retries();
+            if retries.len() >= 12 {
+                retries.pop_front();
+            }
+            retries.push_back(Retry {
+                id: run.job.id.clone(),
+                checkpoint: Arc::clone(&run.checkpoint),
+                expired: matches!(error.0, "session_expired" | "session_not_found"),
+            });
+            result["retry_job_id"] = json!(run.job.id);
+        }
+        run.job.update(|job| {
+            job.finish(
+                Finish {
+                    ok: outcome.is_ok(),
+                    result: Some(result),
+                    error: error.map(|error| error.0.into()),
+                    status: canceled.then(|| "canceled".into()),
+                },
+                clock(),
+            )
+        });
+    }
+}
+
+fn partition(
+    root: &std::path::Path,
+    segments: &[String],
+    options: Options,
+) -> Result<(Vec<Summary>, Vec<Json>)> {
+    let mut summaries = Vec::new();
+    let mut skipped = Vec::new();
+    let mut first_error = LOCAL_FILE;
+    for segment in segments {
+        match source::discover(root, segment, options) {
+            Ok(summary) => summaries.push(summary),
+            Err(error) => {
+                if skipped.is_empty() {
+                    first_error = error;
+                }
+                skipped.push(json!({"segment":segment,"error":error.0}));
+            }
+        }
+    }
+    if summaries.is_empty() {
+        Err(first_error)
+    } else {
+        Ok((summaries, skipped))
+    }
+}
+
+fn same_origin(request: &Request<RequestBody>) -> bool {
+    let headers = request.headers();
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .and_then(|kind| kind.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
+    json && headers.get(header::ORIGIN).is_none_or(|origin| {
+        let authority = origin
+            .to_str()
+            .ok()
+            .and_then(|origin| origin.parse::<hyper::Uri>().ok());
+        authority
+            .as_ref()
+            .and_then(hyper::Uri::authority)
+            .is_some_and(|authority| {
+                headers
+                    .get(header::HOST)
+                    .and_then(|host| host.to_str().ok())
+                    == Some(authority.as_str())
+            })
+    })
+}
+
+fn response(status: StatusCode, value: Json, head: bool) -> Response<Body> {
+    let parsed = Value::parse(&value.to_string()).expect("serializable Road Viewer response");
+    let mut response = json_response(status, parsed, head, "").unwrap_or_else(|_| {
+        text(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "500: Internal Server Error",
+            head,
+        )
+    });
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+pub async fn handle(
+    request: Request<RequestBody>,
+    service: &Arc<Service>,
+    action: &str,
+) -> Response<Body> {
+    let head = request.method() == Method::HEAD;
+    match (request.method(), action) {
+        (&Method::GET | &Method::HEAD, "status") => {
+            return response(StatusCode::OK, service.status(), head);
+        }
+        (&Method::POST, "pair" | "disconnect" | "summary" | "start") => {}
+        _ => return text(StatusCode::NOT_FOUND, "404: Not Found", head),
+    }
+    if !same_origin(&request) {
+        return text(StatusCode::FORBIDDEN, "403: Forbidden", head);
+    }
+    let body = match crate::http_request::read_json_detailed(request).await {
+        Ok(body) => body,
+        Err(error) => {
+            if let Some(response) = crate::http_response::parser_response(&error, head) {
+                return response;
+            }
+            return response(
+                StatusCode::BAD_REQUEST,
+                json!({"ok":false,"error":"invalid_pairing_request"}),
+                head,
+            );
+        }
+    };
+    let result = body
+        .encode()
+        .ok()
+        .and_then(|body| serde_json::from_str::<Json>(&body).ok())
+        .filter(Json::is_object)
+        .ok_or(Fault("invalid_pairing_request"));
+    let result = match result {
+        Ok(body) => service.operate(action, &body).await,
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok((status, payload)) => response(status, payload, head),
+        Err(error) => {
+            let status = match error.0 {
+                "pairing_busy" => StatusCode::CONFLICT,
+                "local_settings_error" => StatusCode::INTERNAL_SERVER_ERROR,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            if error.0 != "pairing_busy" {
+                service.set_error(Some(error));
+            }
+            response(status, json!({"ok":false,"error":error.0}), head)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

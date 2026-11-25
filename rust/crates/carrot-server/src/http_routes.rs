@@ -125,6 +125,12 @@ pub(crate) async fn dispatch(
         )
         .await);
     }
+    if let Some(action) = path
+        .strip_prefix("/api/road-viewer/")
+        .filter(|value| !value.contains('/'))
+    {
+        return Ok(crate::dashcam::road_viewer::handle(request, &app.road_viewer, action).await);
+    }
     if crate::dashcam::upload_matches(request.uri().path()) {
         return Ok(crate::dashcam::upload_handle(request, Arc::clone(&app.dashcam_uploads)).await);
     }

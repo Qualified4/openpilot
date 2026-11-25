@@ -1,0 +1,767 @@
+use super::{
+    client::{
+        self, Credentials, Fault, Result, Session, CANCELED, INVALID, LOCAL_FILE, MAX_CHUNK, STREAM,
+    },
+    source::{self, Fingerprint, Options, Summary, CHANGED},
+};
+use futures_util::{stream, StreamExt, TryStreamExt};
+use openpilot_dashcam_upload::{manager::LocalJob, state::Progress, worker::clock};
+use reqwest::{Client, Method};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncSeekExt},
+    sync::{watch, Semaphore},
+    task::JoinHandle,
+};
+
+const PARALLEL: usize = 3;
+const RETRIES: usize = 7;
+
+#[derive(Clone)]
+struct Plan {
+    batch_id: String,
+    sources: Vec<Fingerprint>,
+    hashes: Vec<Option<String>>,
+    streaming: bool,
+}
+
+impl Plan {
+    fn manifest(&self, summary: &Summary) -> Value {
+        let files: Vec<_> = summary
+            .files
+            .iter()
+            .zip(&self.hashes)
+            .map(|(file, hash)| json!({"kind":file.name,"size":file.size,"sha256":hash}))
+            .collect();
+        json!({"batch_id":self.batch_id,"segments":[{"route":summary.route,"segment":summary.segment_index,"files":files}]})
+    }
+}
+
+#[derive(Clone, Default)]
+struct Batch {
+    plan: Option<Plan>,
+    session: Option<Session>,
+    received: Vec<u64>,
+    complete: bool,
+}
+
+pub struct Checkpoint {
+    pub device_id: String,
+    pub url: String,
+    pub options: Options,
+    pub summaries: Vec<Summary>,
+    batches: Vec<Mutex<Batch>>,
+}
+
+impl Checkpoint {
+    pub fn new(credentials: &Credentials, options: Options, summaries: Vec<Summary>) -> Self {
+        let batches = (0..summaries.len())
+            .map(|_| Mutex::new(Batch::default()))
+            .collect();
+        Self {
+            device_id: credentials.device_id.clone(),
+            url: credentials.url.clone(),
+            options,
+            summaries,
+            batches,
+        }
+    }
+
+    fn batch(&self, index: usize) -> std::sync::MutexGuard<'_, Batch> {
+        self.batches[index]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn complete(&self, index: usize) -> bool {
+        self.batch(index).complete
+    }
+
+    pub fn resume(&self, refreshed: Vec<Summary>) -> Self {
+        let mut summaries = Vec::with_capacity(refreshed.len());
+        let mut batches = Vec::with_capacity(refreshed.len());
+        for (index, summary) in refreshed.into_iter().enumerate() {
+            let batch = self.batch(index).clone();
+            summaries.push(if batch.complete || batch.plan.is_some() {
+                self.summaries[index].clone()
+            } else {
+                summary
+            });
+            batches.push(Mutex::new(batch));
+        }
+        Self {
+            device_id: self.device_id.clone(),
+            url: self.url.clone(),
+            options: self.options,
+            summaries,
+            batches,
+        }
+    }
+
+    pub fn reset_expired(&self) {
+        for index in 0..self.summaries.len() {
+            let mut batch = self.batch(index);
+            if !batch.complete {
+                if let Some(plan) = batch.plan.as_mut() {
+                    plan.batch_id = client::nonce();
+                }
+                batch.received.clear();
+                batch.session = None;
+            }
+        }
+    }
+
+    pub fn results(&self) -> (Vec<Value>, usize, u64) {
+        let mut uploaded = 0;
+        let mut bytes = 0;
+        let results = self.summaries.iter().enumerate().map(|(index, summary)| {
+            let batch = self.batch(index);
+            let received = if batch.complete { summary.total_size } else { batch.received.iter().sum() };
+            bytes += received;
+            uploaded += usize::from(batch.complete);
+            json!({
+                "segment":summary.segment,"route":summary.route,"segmentIndex":summary.segment_index,
+                "files":summary.files,"totalSize":summary.total_size,"totalSizeLabel":summary.total_size_label,
+                "ok":batch.complete,"transferred":received == summary.total_size,
+            })
+        }).collect();
+        (results, uploaded, bytes)
+    }
+}
+
+#[derive(Default)]
+struct Meter {
+    samples: VecDeque<(Instant, u64)>,
+    origin: Option<(Instant, u64)>,
+}
+
+impl Meter {
+    fn observe(&mut self, now: Instant, bytes: u64) -> (Option<u64>, Option<u64>) {
+        if self.samples.back().is_none_or(|(_, value)| bytes < *value) {
+            self.samples.clear();
+            self.origin = Some((now, bytes));
+        }
+        if self.samples.back().is_none_or(|(time, previous)| {
+            *previous != bytes || now.duration_since(*time).as_secs() >= 1
+        }) {
+            self.samples.push_back((now, bytes));
+        }
+        while self.samples.len() > 2 && now.duration_since(self.samples[1].0).as_secs() >= 30 {
+            self.samples.pop_front();
+        }
+        let rate = |(time, start), threshold| {
+            let elapsed = now.duration_since(time).as_secs_f64();
+            (elapsed >= threshold).then(|| ((bytes - start) as f64 / elapsed).round() as u64)
+        };
+        (
+            self.samples.front().and_then(|&sample| rate(sample, 3.0)),
+            self.origin.and_then(|sample| rate(sample, 10.0)),
+        )
+    }
+}
+
+pub struct Run {
+    pub checkpoint: Arc<Checkpoint>,
+    pub job: LocalJob,
+    root: PathBuf,
+    http: Client,
+    credentials: Credentials,
+    slots: Semaphore,
+    meter: Mutex<Meter>,
+}
+
+impl Run {
+    pub fn new(
+        checkpoint: Arc<Checkpoint>,
+        job: LocalJob,
+        root: PathBuf,
+        http: Client,
+        credentials: Credentials,
+    ) -> Self {
+        Self {
+            checkpoint,
+            job,
+            root,
+            http,
+            credentials,
+            slots: Semaphore::new(PARALLEL),
+            meter: Mutex::default(),
+        }
+    }
+
+    fn ensure_active(&self) -> Result<()> {
+        if self.job.canceled() {
+            Err(CANCELED)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn progress(&self, phase: &str, message: &str) {
+        let mut meter = self
+            .meter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut done = 0;
+        let mut bytes = 0;
+        let mut total = 0;
+        for (index, summary) in self.checkpoint.summaries.iter().enumerate() {
+            let batch = self.checkpoint.batch(index);
+            bytes += if batch.complete {
+                summary.total_size
+            } else {
+                batch.received.iter().sum()
+            };
+            done += i64::from(batch.complete);
+            total += summary.total_size;
+        }
+        let now = Instant::now();
+        let (window, average) = meter.observe(now, bytes);
+        let burst = if phase == "uploading" {
+            meter.origin.map_or(0, |(since, start)| {
+                ((bytes - start) as f64 / now.duration_since(since).as_secs_f64().max(0.01)) as u64
+            })
+        } else {
+            0
+        };
+        self.job.update(|job| {
+            if job.cancel_requested {
+                return;
+            }
+            if job.window_bytes_per_second != window || job.average_bytes_per_second != average {
+                job.revision += 1;
+            }
+            job.window_bytes_per_second = window;
+            job.average_bytes_per_second = average;
+            let limit = self.checkpoint.summaries.len();
+            let _ = job.update(
+                Progress {
+                    message: Some(message.into()),
+                    phase: Some(phase.into()),
+                    current: Some(done),
+                    bytes_current: Some(bytes as i64),
+                    bytes_total: Some(total as i64),
+                    bytes_per_second: Some(window.unwrap_or(burst) as i64),
+                    percent: Some(
+                        97.0 * bytes as f64 / total.max(1) as f64
+                            + 2.0 * done as f64 / limit as f64,
+                    ),
+                    ..Progress::default()
+                },
+                clock(),
+            );
+        });
+    }
+
+    async fn retry<T, F: Future<Output = Result<T>>>(
+        &self,
+        operation: impl Fn() -> F,
+    ) -> Result<T> {
+        for attempt in 0..RETRIES {
+            self.ensure_active()?;
+            match operation().await {
+                Err(error) if error.transient() && attempt + 1 < RETRIES => backoff(attempt).await,
+                result => return result,
+            }
+        }
+        unreachable!();
+    }
+
+    async fn prepare(&self, index: usize, streaming: bool) -> Result<Plan> {
+        let summary = &self.checkpoint.summaries[index];
+        let mut sources = Vec::with_capacity(summary.files.len());
+        let mut hashes = Vec::with_capacity(summary.files.len());
+        for item in &summary.files {
+            self.ensure_active()?;
+            let (source, original) = source::open(&self.root, summary, item, None)?;
+            sources.push(original);
+            let hash = if streaming {
+                None
+            } else {
+                let mut source = tokio::fs::File::from_std(source);
+                let mut digest = Sha256::new();
+                self.hash_range(&mut source, item.size, &mut digest).await?;
+                source::open(&self.root, summary, item, Some(original))?;
+                Some(hex::encode(digest.finalize()))
+            };
+            hashes.push(hash);
+        }
+        Ok(Plan {
+            batch_id: client::nonce(),
+            sources,
+            hashes,
+            streaming,
+        })
+    }
+
+    async fn hash_range(
+        &self,
+        file: &mut tokio::fs::File,
+        mut size: u64,
+        digest: &mut Sha256,
+    ) -> Result<()> {
+        let mut buffer = vec![0; source::BLOCK.min(size as usize)];
+        while size > 0 {
+            self.ensure_active()?;
+            let length = size.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..length])
+                .await
+                .map_err(|_| CHANGED)?;
+            digest.update(&buffer[..length]);
+            size -= length as u64;
+            self.job.update(|job| job.touch(clock()));
+        }
+        Ok(())
+    }
+
+    async fn admit(&self, index: usize, plan: &Plan, ahead: bool) -> Result<Value> {
+        let summary = &self.checkpoint.summaries[index];
+        for (item, identity) in summary.files.iter().zip(&plan.sources) {
+            source::open(&self.root, summary, item, Some(*identity))?;
+        }
+        let manifest = plan.manifest(summary);
+        let begin = || client::begin(&self.http, &self.credentials, &manifest, plan.streaming);
+        if ahead {
+            begin().await
+        } else {
+            self.retry(begin).await
+        }
+    }
+
+    async fn send_batch(
+        &self,
+        index: usize,
+        ahead: bool,
+        after: Option<watch::Receiver<bool>>,
+        admitted: watch::Sender<bool>,
+    ) -> Result<Sent> {
+        let summary = &self.checkpoint.summaries[index];
+        let previous = self.checkpoint.batch(index).plan.clone();
+        let mut plan = match previous {
+            Some(plan) => plan,
+            None => {
+                if !ahead {
+                    self.progress("preparing", &summary.segment);
+                }
+                let plan = self.prepare(index, index == 0).await?;
+                self.checkpoint.batch(index).plan = Some(plan.clone());
+                plan
+            }
+        };
+        if let Some(mut after) = after {
+            let _ = after.wait_for(|ready| *ready).await;
+        }
+        self.ensure_active()?;
+        let mut reply = self.admit(index, &plan, ahead).await;
+        if plan.streaming
+            && matches!(reply, Err(Fault("invalid_file" | "invalid_batch")))
+            && self.checkpoint.batch(index).session.is_none()
+        {
+            plan = self.prepare(index, false).await?;
+            self.checkpoint.batch(index).plan = Some(plan.clone());
+            reply = self.admit(index, &plan, ahead).await;
+        }
+        let reply = match reply {
+            Err(error) if ahead && error.tight() => {
+                admitted.send_replace(true);
+                return Ok(Sent::Deferred);
+            }
+            other => other?,
+        };
+        if reply["state"] == "completed" {
+            validate_result(&reply["result"])?;
+            admitted.send_replace(true);
+            return Ok(Sent::Receipt);
+        }
+        let session = Session::parse(reply.clone())?;
+        self.checkpoint.batch(index).session = Some(session.clone());
+        if plan.streaming && reply["checksum_mode"] != STREAM {
+            return Err(INVALID);
+        }
+        let cap = reply["chunk_size"]
+            .as_u64()
+            .filter(|cap| (1..=MAX_CHUNK as u64).contains(cap))
+            .ok_or(INVALID)? as usize;
+        self.checkpoint.batch(index).received = offsets(&reply, summary)?;
+        admitted.send_replace(true);
+        self.progress("uploading", &summary.segment);
+        let hashes: Vec<_> = stream::iter(0..summary.files.len())
+            .map(|file| self.send_file(index, file, &plan, &session, cap))
+            .buffered(PARALLEL)
+            .try_collect()
+            .await?;
+        let body = if plan.streaming {
+            Some(serde_json::to_vec(&json!({"sha256":hashes})).map_err(|_| INVALID)?)
+        } else {
+            None
+        };
+        Ok(Sent::Finish(session, body))
+    }
+
+    async fn send_file(
+        &self,
+        index: usize,
+        file_index: usize,
+        plan: &Plan,
+        session: &Session,
+        cap: usize,
+    ) -> Result<String> {
+        let _slot = self.slots.acquire().await.map_err(|_| CANCELED)?;
+        self.ensure_active()?;
+        let summary = &self.checkpoint.summaries[index];
+        let item = &summary.files[file_index];
+        let expected = plan.sources[file_index];
+        let (source, _) = source::open(&self.root, summary, item, Some(expected))?;
+        let mut file = tokio::fs::File::from_std(source);
+        let mut digest = Sha256::new();
+        let mut hashed = 0;
+        let mut send_size = cap.min(1024 * 1024);
+        let mut failures = 0;
+        loop {
+            self.ensure_active()?;
+            let offset = self.checkpoint.batch(index).received[file_index];
+            if plan.streaming && hashed != offset {
+                digest = Sha256::new();
+                file.seek(std::io::SeekFrom::Start(0))
+                    .await
+                    .map_err(|_| LOCAL_FILE)?;
+                self.hash_range(&mut file, offset, &mut digest).await?;
+                hashed = offset;
+            }
+            if offset == item.size {
+                break;
+            }
+            // Detect in-place mutation before sending the next chunk. The path
+            // is checked again before registration to detect replacement.
+            let meta = file.metadata().await.map_err(|_| LOCAL_FILE)?;
+            if source::identity(&meta)? != expected {
+                return Err(CHANGED);
+            }
+            file.seek(std::io::SeekFrom::Start(offset))
+                .await
+                .map_err(|_| LOCAL_FILE)?;
+            let mut payload = vec![0; (item.size - offset).min(send_size as u64) as usize];
+            file.read_exact(&mut payload).await.map_err(|_| CHANGED)?;
+            let previous_digest = digest.clone();
+            if plan.streaming {
+                digest.update(&payload);
+                hashed += payload.len() as u64;
+            }
+            let end = offset + payload.len() as u64;
+            let start = Instant::now();
+            let path = format!("/files/{file_index}?offset={offset}");
+            let sent = session
+                .request(
+                    &self.http,
+                    &self.credentials.url,
+                    Method::PUT,
+                    &path,
+                    Some(payload),
+                )
+                .await;
+            let received = match sent {
+                Ok(reply) if reply["received"].as_u64() == Some(end) => {
+                    failures = 0;
+                    send_size = next_chunk_size(cap, (end - offset) as usize, start.elapsed());
+                    end
+                }
+                Ok(_) => return Err(INVALID),
+                Err(error) if error.transient() && failures + 1 < RETRIES => {
+                    send_size = (send_size / 2).max(cap.min(source::BLOCK));
+                    backoff(failures).await;
+                    failures += 1;
+                    let status = self
+                        .retry(|| {
+                            session.request(
+                                &self.http,
+                                &self.credentials.url,
+                                Method::GET,
+                                "",
+                                None,
+                            )
+                        })
+                        .await?;
+                    let received = offsets(&status, summary)?[file_index];
+                    if plan.streaming && received == offset {
+                        digest = previous_digest;
+                        hashed = offset;
+                    }
+                    received
+                }
+                Err(error) => return Err(error),
+            };
+            self.checkpoint.batch(index).received[file_index] = received;
+            self.progress("uploading", &format!("{} / {}", summary.segment, item.name));
+        }
+        source::open(&self.root, summary, item, Some(expected))?;
+        Ok(plan.hashes[file_index]
+            .clone()
+            .unwrap_or_else(|| hex::encode(digest.finalize())))
+    }
+
+    async fn register(
+        &self,
+        index: usize,
+        session: &Session,
+        body: &Option<Vec<u8>>,
+    ) -> Result<()> {
+        let summary = &self.checkpoint.summaries[index];
+        let plan = self.checkpoint.batch(index).plan.clone().ok_or(INVALID)?;
+        for (item, identity) in summary.files.iter().zip(&plan.sources) {
+            source::open(&self.root, summary, item, Some(*identity))?;
+        }
+        self.progress(
+            "notifying",
+            &format!("Road Viewer: registering {}", summary.segment),
+        );
+        let result = self
+            .retry(|| {
+                session.request(
+                    &self.http,
+                    &self.credentials.url,
+                    Method::POST,
+                    "/finish",
+                    body.clone(),
+                )
+            })
+            .await?;
+        validate_result(&result)
+    }
+
+    fn completed(&self, index: usize) {
+        {
+            let mut batch = self.checkpoint.batch(index);
+            batch.complete = true;
+            batch.session = None;
+        }
+        self.job.update(|job| {
+            job.append(
+                Some(&format!(
+                    "Road Viewer: completed {}",
+                    self.checkpoint.summaries[index].segment
+                )),
+                clock(),
+            )
+        });
+        self.progress("notifying", "Road Viewer: segment complete");
+    }
+
+    fn start_transfer(
+        self: &Arc<Self>,
+        index: usize,
+        after: Option<watch::Receiver<bool>>,
+        ahead: bool,
+    ) -> Pending {
+        let (admitted, ready) = watch::channel(false);
+        let run = Arc::clone(self);
+        let task = tokio::spawn(async move { run.send_batch(index, ahead, after, admitted).await });
+        Pending { index, ready, task }
+    }
+
+    pub async fn transfer(self: &Arc<Self>) -> Result<()> {
+        let mut indices =
+            (0..self.checkpoint.summaries.len()).filter(|&index| !self.checkpoint.complete(index));
+        let mut queue: VecDeque<Pending> = VecDeque::new();
+        let mut active = None;
+        let outcome = async {
+            while !queue.is_empty() || active.is_none() {
+                while queue.len() < PARALLEL {
+                    let Some(index) = indices.next() else { break };
+                    let after = queue.back().map(|job| job.ready.clone());
+                    let ahead = after.is_some();
+                    queue.push_back(self.start_transfer(index, after, ahead));
+                }
+                let Some(mut pending) = queue.pop_front() else {
+                    break;
+                };
+                let index = pending.index;
+                active = Some(index);
+                let mut sent = (&mut pending.task)
+                    .await
+                    .map_err(|_| Fault("upload_failed"))??;
+                if matches!(sent, Sent::Deferred) {
+                    let (admitted, _) = watch::channel(false);
+                    sent = self.send_batch(index, false, None, admitted).await?;
+                }
+                self.ensure_active()?;
+                match sent {
+                    Sent::Receipt => self.completed(index),
+                    Sent::Finish(session, body) => {
+                        if let Some(next) = queue.front_mut() {
+                            // Like the reference, admit the next session before
+                            // registration takes the receiver's storage lock.
+                            let _ = next.ready.wait_for(|ready| *ready).await;
+                        }
+                        self.register(index, &session, &body).await?;
+                        self.completed(index);
+                    }
+                    Sent::Deferred => return Err(INVALID),
+                }
+                self.ensure_active()?;
+            }
+            Ok(())
+        }
+        .await;
+
+        for pending in &queue {
+            pending.task.abort();
+        }
+        for mut pending in queue {
+            let _ = (&mut pending.task).await;
+        }
+        let canceled = self.job.canceled() || outcome == Err(CANCELED);
+        let bad_source = matches!(
+            outcome,
+            Err(Fault(
+                "file_changed" | "segment_incomplete" | "local_file_error"
+            ))
+        );
+        if canceled || bad_source {
+            let release = (0..self.checkpoint.summaries.len()).filter_map(|index| {
+                if canceled || active == Some(index) {
+                    let mut batch = self.checkpoint.batch(index);
+                    let session = batch.session.take()?;
+                    if bad_source {
+                        *batch = Batch::default();
+                    }
+                    return Some(session);
+                }
+                None
+            });
+            stream::iter(release)
+                .for_each_concurrent(PARALLEL, |session| async move {
+                    let _ = session
+                        .request(&self.http, &self.credentials.url, Method::DELETE, "", None)
+                        .await;
+                })
+                .await;
+            if bad_source {
+                if let Some(index) = active {
+                    *self.checkpoint.batch(index) = Batch::default();
+                }
+            }
+        }
+        if canceled {
+            Err(CANCELED)
+        } else {
+            outcome
+        }
+    }
+}
+
+struct Pending {
+    index: usize,
+    ready: watch::Receiver<bool>,
+    task: JoinHandle<Result<Sent>>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if !self.task.is_finished() {
+            self.task.abort();
+        }
+    }
+}
+
+enum Sent {
+    Deferred,
+    Receipt,
+    Finish(Session, Option<Vec<u8>>),
+}
+
+fn validate_result(response: &Value) -> Result<()> {
+    if ["logs", "updated", "duplicates"]
+        .iter()
+        .all(|field| response[*field].is_array())
+    {
+        Ok(())
+    } else {
+        Err(INVALID)
+    }
+}
+
+fn offsets(response: &Value, summary: &Summary) -> Result<Vec<u64>> {
+    let remote = response["files"]
+        .as_array()
+        .filter(|files| files.len() == summary.files.len())
+        .ok_or(INVALID)?;
+    remote
+        .iter()
+        .zip(&summary.files)
+        .enumerate()
+        .map(|(index, (actual, local))| {
+            let name = format!(
+                "{}--{}--{}",
+                summary.route, summary.segment_index, local.name
+            );
+            if actual["name"] != name
+                || actual["index"].as_u64() != Some(index as u64)
+                || actual["size"].as_u64() != Some(local.size)
+            {
+                return Err(INVALID);
+            }
+            actual["received"]
+                .as_u64()
+                .filter(|received| *received <= local.size)
+                .ok_or(INVALID)
+        })
+        .collect()
+}
+
+fn next_chunk_size(cap: usize, length: usize, elapsed: Duration) -> usize {
+    let target = (length as f64 * 4.0 / elapsed.as_secs_f64().max(0.01)) as usize;
+    cap.min(source::BLOCK.max(target / 65536 * 65536))
+}
+
+async fn backoff(attempt: usize) {
+    tokio::time::sleep(Duration::from_millis((500 << attempt).min(30_000))).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wall_clock_progress_includes_registration_pauses() {
+        let now = Instant::now();
+        let mut meter = Meter::default();
+        assert_eq!(meter.observe(now, 0), (None, None));
+        assert_eq!(
+            meter.observe(now + Duration::from_secs(2), 800),
+            (None, None)
+        );
+        assert_eq!(
+            meter.observe(now + Duration::from_secs(4), 800),
+            (Some(200), None)
+        );
+        assert_eq!(
+            meter.observe(now + Duration::from_secs(10), 1000),
+            (Some(100), Some(100))
+        );
+        assert_eq!(
+            meter.observe(now + Duration::from_secs(11), 200),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn negotiated_chunk_limit_applies_at_every_rate() {
+        assert_eq!(next_chunk_size(1024, 1024, Duration::ZERO), 1024);
+        assert_eq!(
+            next_chunk_size(MAX_CHUNK, 1024 * 1024, Duration::from_secs(40)),
+            source::BLOCK
+        );
+        assert_eq!(
+            next_chunk_size(MAX_CHUNK, 1024 * 1024, Duration::from_millis(5)),
+            MAX_CHUNK
+        );
+    }
+}

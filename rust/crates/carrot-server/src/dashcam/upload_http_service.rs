@@ -1,12 +1,18 @@
 use super::{paths, Failure, Service};
 use crate::{Error, Value};
-use openpilot_dashcam_upload::{catalog, manager::Manager, worker::Settings};
+use openpilot_dashcam_upload::{
+    catalog,
+    manager::{LocalJob, Manager},
+    worker::Settings,
+};
 use std::{path::PathBuf, sync::Arc, thread};
 use tokio::sync::{mpsc, oneshot};
 
 enum Operation {
     Start(Vec<String>, bool),
+    Local(Vec<String>, oneshot::Sender<Option<LocalJob>>),
     Snapshot(String),
+    ClearRoadViewerRetries,
     Cancel(String),
 }
 struct Command {
@@ -72,6 +78,13 @@ impl Uploads {
                             settings.clone(),
                             include_all_files,
                         ),
+                        Operation::Local(segments, handle) => {
+                            manager.start_local(&segments).map(|(reply, job)| {
+                                let _ = handle.send(job);
+                                reply
+                            })
+                        }
+                        Operation::ClearRoadViewerRetries => manager.clear_road_viewer_retries(),
                         Operation::Snapshot(id) => manager.snapshot(&id),
                         Operation::Cancel(id) => manager.cancel(&id),
                     };
@@ -159,6 +172,23 @@ impl Uploads {
         self.request(Operation::Start(segments, include_all_files))
             .await
     }
+    pub(super) async fn reserve_local(
+        &self,
+        segments: Vec<String>,
+    ) -> Result<(Value, Option<LocalJob>), Failure> {
+        let (handle, job) = oneshot::channel();
+        let reply = self.request(Operation::Local(segments, handle)).await?;
+        let job = job
+            .await
+            .map_err(|_| Error::Source("dashcam upload manager stopped".into()))?;
+        Ok((reply, job))
+    }
+    pub(super) async fn clear_road_viewer_retries(&self) -> Result<(), Failure> {
+        self.request(Operation::ClearRoadViewerRetries)
+            .await
+            .map(|_| ())
+    }
+
     pub(super) async fn snapshot(&self, id: String) -> Result<Value, Failure> {
         self.request(Operation::Snapshot(id)).await
     }
