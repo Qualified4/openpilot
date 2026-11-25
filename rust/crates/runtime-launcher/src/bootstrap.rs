@@ -41,8 +41,16 @@ fn error_screen(paths: &Paths, message: &str, stopped: &AtomicBool) {
     }
 }
 
-fn verify_package(repository: &std::path::Path) -> Result<(), Error> {
-    verified_package_identity(repository).map(|_| ())
+fn verify_agnos_package(paths: &Paths) -> Result<String, Error> {
+    if !paths.system.join("AGNOS").is_file() {
+        return Err(Error::Configuration("AGNOS runtime required".into()));
+    }
+    if paths.repository.join("rust/.device-built").try_exists()? {
+        return Err(Error::Configuration(
+            "device startup requires an AGNOS runtime package, found a device build".into(),
+        ));
+    }
+    verified_manifest_identity(&paths.repository)
 }
 
 fn verified_package_identity(repository: &std::path::Path) -> Result<String, Error> {
@@ -52,6 +60,10 @@ fn verified_package_identity(repository: &std::path::Path) -> Result<String, Err
         use sha2::Digest;
         return Ok(format!("{:x}", sha2::Sha256::digest(commit)));
     }
+    verified_manifest_identity(repository)
+}
+
+fn verified_manifest_identity(repository: &std::path::Path) -> Result<String, Error> {
     let (manifest, digest) = Manifest::read_with_digest(repository)?;
     manifest.verify_identity(repository)?;
     manifest.verify(
@@ -80,11 +92,15 @@ fn ready(
     lock: &File,
     stopped: &AtomicBool,
     signals: &mut signal_hook::iterator::Signals,
+    package_digest: Option<String>,
 ) -> Result<(), Error> {
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let package_digest = verified_package_identity(&paths.repository)?;
+    let package_digest = match package_digest {
+        Some(digest) => digest,
+        None => verified_package_identity(&paths.repository)?,
+    };
     if env::var("CARROT_WEB_EXTERNAL").is_ok_and(|value| value == "1") {
         background(
             paths,
@@ -159,10 +175,12 @@ fn ready(
 pub fn main() -> Result<(), Error> {
     let mut paths = Paths::default();
     let mut verification_only = false;
+    let mut require_agnos_package = false;
     let mut arguments = env::args_os().skip(1);
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--verify-package") => verification_only = true,
+            Some("--require-agnos-package") => require_agnos_package = true,
             Some("--paths") => {
                 let file = arguments
                     .next()
@@ -176,7 +194,7 @@ pub fn main() -> Result<(), Error> {
                     .into()
             }
             Some("--help" | "-h") => {
-                println!("usage: openpilot-launch [--root REPOSITORY] [--paths PATHS_JSON] [--verify-package]");
+                println!("usage: openpilot-launch [--root REPOSITORY] [--paths PATHS_JSON] [--verify-package] [--require-agnos-package]");
                 return Ok(());
             }
             _ => return Err(Error::Configuration("unexpected launcher argument".into())),
@@ -184,7 +202,12 @@ pub fn main() -> Result<(), Error> {
     }
     paths.repository = paths.repository.canonicalize()?;
     if verification_only {
-        return verify_package(&paths.repository);
+        if require_agnos_package {
+            verify_agnos_package(&paths)?;
+        } else {
+            verified_package_identity(&paths.repository)?;
+        }
+        return Ok(());
     }
     paths.environment()?;
     fs::create_dir_all(&paths.temporary)?;
@@ -204,8 +227,11 @@ pub fn main() -> Result<(), Error> {
         return Ok(());
     };
     system::cleanup_lfs(&paths)?;
-    if overlay::activate(&paths.repository, &paths.data.join("safe_staging"))?
-        == overlay::Outcome::Activated
+    if overlay::activate(
+        &paths.repository,
+        &paths.data.join("safe_staging"),
+        require_agnos_package,
+    )? == overlay::Outcome::Activated
     {
         let temporary = tempfile::NamedTempFile::new_in(&paths.temporary)?;
         serde_json::to_writer(temporary.as_file(), &paths)?;
@@ -215,20 +241,25 @@ pub fn main() -> Result<(), Error> {
             .arg(temporary.path())
             .env_remove("AGNOS_VERSION")
             .current_dir(&paths.repository);
+        if require_agnos_package {
+            command.arg("--require-agnos-package");
+        }
         handoff::run_locked_with_signals(command, &lock, &stopped, &mut signals)?;
         return Ok(());
     }
     system::enable_recovery_ssh(&paths)?;
     recovery(&paths);
-    let result = system::agnos(&paths, &stopped)
-        .and_then(|()| {
-            if stopped.load(Ordering::Relaxed) {
-                Ok(())
-            } else {
-                clock::prepare(&paths)
-            }
-        })
-        .and_then(|()| ready(&paths, &lock, &stopped, &mut signals));
+    let result = (|| {
+        let package_digest = require_agnos_package
+            .then(|| verify_agnos_package(&paths))
+            .transpose()?;
+        system::agnos(&paths, &stopped)?;
+        if stopped.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        clock::prepare(&paths)?;
+        ready(&paths, &lock, &stopped, &mut signals, package_digest)
+    })();
     lock.unlock()?;
     if let Err(error) = result {
         error_screen(
