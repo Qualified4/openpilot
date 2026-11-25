@@ -1,6 +1,6 @@
-use crate::{common, process::args, report, updater::Updater, Error};
+use crate::{Error, common, process::args, report, updater::Updater};
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::Path,
 };
@@ -8,6 +8,42 @@ fn text(path: &Path) -> Result<&str, Error> {
     path.to_str()
         .ok_or(Error::Contract("non UTF8 updater path"))
 }
+
+impl crate::paths::Paths {
+    fn lock_transaction(&self) -> Result<File, Error> {
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.staging.join(".runtime-update.lock"))?;
+        lock.try_lock()
+            .map_err(|_| Error::Contract("native source/package transaction is busy"))?;
+        Ok(lock)
+    }
+
+    pub(crate) fn has_native_stage(&self) -> Result<bool, Error> {
+        Ok(self
+            .finalized()
+            .join(".runtime-update-ready.json")
+            .try_exists()?)
+    }
+
+    pub(crate) fn invalidate_legacy_stage(&self) -> Result<bool, Error> {
+        let _lock = self.lock_transaction()?;
+        if self.has_native_stage()?
+            || self
+                .staging
+                .join(".runtime-update-journal.json")
+                .try_exists()?
+        {
+            return Ok(false);
+        }
+        common::set_consistent_flag(self, &self.finalized(), false)?;
+        Ok(true)
+    }
+}
+
 impl Updater<'_> {
     pub fn dismount_overlay(&mut self) -> Result<(), Error> {
         let merged = self.context.paths.merged();
@@ -20,18 +56,14 @@ impl Updater<'_> {
         Ok(())
     }
     pub fn init_overlay(&mut self) -> Result<(), Error> {
+        self.init_overlay_for_cycle(false)
+    }
+
+    pub(crate) fn init_overlay_for_cycle(&mut self, first_run: bool) -> Result<(), Error> {
         let paths = self.context.paths.clone();
         let merged = paths.merged();
         fs::create_dir_all(&paths.staging)?;
-        let transaction_lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(paths.staging.join(".runtime-update.lock"))?;
-        transaction_lock
-            .try_lock()
-            .map_err(|_| Error::Contract("native source/package transaction is busy"))?;
+        let _lock = paths.lock_transaction()?;
         if paths
             .staging
             .join(".runtime-update-journal.json")
@@ -40,6 +72,10 @@ impl Updater<'_> {
             return Err(Error::Contract(
                 "pending activation journal requires startup recovery",
             ));
+        }
+        let ready = paths.has_native_stage()?;
+        if first_run && !ready {
+            common::set_consistent_flag(&paths, &paths.finalized(), false)?;
         }
         if paths.overlay_init().is_file() && common::is_mount(&merged) {
             let new_files = self.context.commands.run(
@@ -60,13 +96,11 @@ impl Updater<'_> {
             )?;
         }
         report::info(self.context.logger, "preparing new safe staging area")?;
-        let ready = paths
-            .finalized()
-            .join(".runtime-update-ready.json")
-            .try_exists()?;
         if !ready {
             self.params.put_bool("UpdateAvailable", false)?;
-            common::set_consistent_flag(&paths, &paths.finalized(), false)?;
+            if !first_run {
+                common::set_consistent_flag(&paths, &paths.finalized(), false)?;
+            }
         }
         self.dismount_overlay()?;
         // Keep complete rollback checkouts, package helpers and the transaction
@@ -88,7 +122,9 @@ impl Updater<'_> {
             fs::DirBuilder::new().mode(0o755).create(directory)?;
         }
         if fs::symlink_metadata(&paths.base)?.dev() != fs::symlink_metadata(&merged)?.dev() {
-            return Err(Error::Contract("base and overlay merge directories are on different filesystems; not valid for overlay FS!"));
+            return Err(Error::Contract(
+                "base and overlay merge directories are on different filesystems; not valid for overlay FS!",
+            ));
         }
         let flag = paths.base.join(".overlay_consistent");
         if flag.is_file() {
@@ -191,6 +227,17 @@ impl Updater<'_> {
             )?;
             return Ok(());
         }
+        let _lock = paths.lock_transaction()?;
+        if paths.has_native_stage()?
+            || paths
+                .staging
+                .join(".runtime-update-journal.json")
+                .try_exists()?
+        {
+            return Err(Error::Contract(
+                "pending native update requires startup recovery",
+            ));
+        }
         self.ensure_copy_space()?;
         common::set_consistent_flag(paths, &paths.finalized(), false)?;
         if paths.finalized().exists() {
@@ -255,7 +302,6 @@ impl Updater<'_> {
         if current.as_deref() == Some(&updated) {
             return Ok(());
         }
-        common::set_consistent_flag(paths, &paths.finalized(), false)?;
         report::info(
             self.context.logger,
             &format!("Beginning background installation for AGNOS {updated}"),

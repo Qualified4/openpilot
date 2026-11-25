@@ -1,9 +1,10 @@
 use crate::{
+    Error,
     agnos::Agnos,
     params::Params,
     paths::Paths,
-    process::{args, Commands},
-    report, Error,
+    process::{Commands, args},
+    report,
 };
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
@@ -191,18 +192,7 @@ impl<'a> Updater<'a> {
             "attempting git fetch inside staging overlay",
         )?;
         self.params.put("UpdaterState", b"downloading...")?;
-        if !self
-            .context
-            .paths
-            .finalized()
-            .join(".runtime-update-ready.json")
-            .try_exists()?
-        {
-            crate::common::set_consistent_flag(
-                self.context.paths,
-                &self.context.paths.finalized(),
-                false,
-            )?;
+        if self.context.paths.invalidate_legacy_stage()? {
             self.params.put_bool("UpdateAvailable", false)?;
         }
         let merged = self.context.paths.merged();

@@ -1,5 +1,5 @@
-use crate::diagnostics;
 use crate::Error;
+use crate::diagnostics;
 use openpilot_cereal::log_capnp::{event, sentinel::SentinelType};
 use openpilot_logging::{log_site, record::Level};
 use openpilot_params::Params;
@@ -22,14 +22,23 @@ struct Segment {
 
 impl Segment {
     fn open(path: PathBuf) -> Result<Self, Error> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o775)
-            .create(&path)?;
-        File::create(path.join("rlog.lock"))?;
+        let mut directories = fs::DirBuilder::new();
+        directories.mode(0o775).recursive(true).create(
+            path.parent()
+                .ok_or(Error::Invalid("segment has no parent"))?,
+        )?;
+        // A retry or second logger must never reopen an existing segment.
+        directories.recursive(false).create(&path)?;
+        File::create_new(path.join("rlog.lock"))?;
         Ok(Self {
-            rlog: zstd::stream::write::Encoder::new(File::create(path.join("rlog.zst"))?, LEVEL)?,
-            qlog: zstd::stream::write::Encoder::new(File::create(path.join("qlog.zst"))?, LEVEL)?,
+            rlog: zstd::stream::write::Encoder::new(
+                File::create_new(path.join("rlog.zst"))?,
+                LEVEL,
+            )?,
+            qlog: zstd::stream::write::Encoder::new(
+                File::create_new(path.join("qlog.zst"))?,
+                LEVEL,
+            )?,
             path,
         })
     }
@@ -85,12 +94,13 @@ impl Logger {
                 segment.finish()?;
             }
         }
-        self.part = self
+        let part = self
             .part
             .checked_add(1)
             .ok_or(Error::Invalid("segment overflow"))?;
-        let mut segment = Segment::open(self.root.join(format!("{}--{}", self.route, self.part)))?;
+        let mut segment = Segment::open(self.root.join(format!("{}--{part}", self.route)))?;
         segment.write(&self.init, true)?;
+        self.part = part;
         self.segment = Some(segment);
         self.sentinel(
             if self.part == 0 {
@@ -104,10 +114,16 @@ impl Logger {
     }
 
     pub fn write(&mut self, bytes: &[u8], qlog: bool) -> Result<(), Error> {
-        self.segment
+        let result = self
+            .segment
             .as_mut()
             .ok_or(Error::Invalid("segment is closed"))?
-            .write(bytes, qlog)
+            .write(bytes, qlog);
+        if result.is_err() {
+            // Keep the lock and partial files. A later close cannot publish this segment.
+            self.segment = None;
+        }
+        result
     }
 
     fn sentinel(&mut self, kind: SentinelType, signal: i32, now: u64) -> Result<(), Error> {

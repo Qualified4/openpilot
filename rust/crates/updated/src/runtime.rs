@@ -1,10 +1,9 @@
 use crate::{
-    common,
+    Error, common,
     process::args,
     report,
     signals::{UserRequest, Wake},
     updater::Updater,
-    Error,
 };
 use openpilot_logging::{
     log_site,
@@ -37,7 +36,7 @@ impl LoopState {
     pub fn cycle(&mut self, updater: &mut Updater<'_>, wake: &Wake) -> Result<Cycle, Error> {
         wake.clear_ready()?;
         let attempt = (|| -> Result<bool, Error> {
-            updater.init_overlay()?;
+            updater.init_overlay_for_cycle(self.first_run)?;
             updater.set_params(false, self.failed_count, None)?;
             if !openpilot_timed::clock::valid(
                 updater.context.clock,
@@ -47,10 +46,6 @@ impl LoopState {
                 self.first_run = false;
                 return Ok(true);
             }
-            self.failed_count = self
-                .failed_count
-                .checked_add(1)
-                .ok_or(Error::Contract("update failure counter overflow"))?;
             updater.params.put("UpdaterState", b"checking...")?;
             updater.check_for_update()?;
             let timed_out = match updater.params.date("UpdaterLastFetchTime")? {
@@ -61,18 +56,11 @@ impl LoopState {
                 Some(crate::ParamTime::Aware(_)) => {
                     return Err(Error::Contract(
                         "can't subtract offset-naive and offset-aware datetimes",
-                    ))
+                    ));
                 }
             };
             let user_fetch = wake.request()? == UserRequest::Fetch;
-            if updater
-                .context
-                .paths
-                .finalized()
-                .join(".runtime-update-ready.json")
-                .try_exists()?
-                && !user_fetch
-            {
+            if updater.context.paths.has_native_stage()? && !user_fetch {
                 report::info(
                     updater.context.logger,
                     "preserving prepared update until an explicit download request",
@@ -107,11 +95,15 @@ impl LoopState {
                     wait_seconds: 60,
                     warmup: true,
                     failed_count: self.failed_count,
-                })
+                });
             }
             Ok(false) => None,
             Err(Error::Interrupted) => return Err(Error::Interrupted),
             Err(error) => {
+                self.failed_count = self
+                    .failed_count
+                    .checked_add(1)
+                    .ok_or(Error::Contract("update failure counter overflow"))?;
                 let text = match &error {
                     Error::Command {
                         command,
@@ -138,7 +130,14 @@ impl LoopState {
                         error.to_string()
                     }
                 };
-                common::unlink_missing_ok(&updater.context.paths.overlay_init())?;
+                if let Err(error) = common::unlink_missing_ok(&updater.context.paths.overlay_init())
+                {
+                    report::exception(
+                        updater.context.logger,
+                        "failed to invalidate overlay canary",
+                        &error,
+                    )?;
+                }
                 Some(text)
             }
         };
@@ -243,18 +242,16 @@ pub fn run(updater: &mut Updater<'_>, wake: &Wake, cycles: Option<u64>) -> Resul
             .params
             .put_date("InstallDate", updater.context.now()?)?;
     }
-    common::set_consistent_flag(
-        updater.context.paths,
-        &updater.context.paths.finalized(),
-        false,
-    )?;
     updater.params.put("UpdaterState", b"idle")?;
     let mut state = LoopState::default();
     let mut count = 0;
     while !wake.stopped() {
         let cycle = match state.cycle(updater, wake) {
             Ok(cycle) => cycle,
-            Err(Error::Interrupted) => break,
+            Err(Error::Interrupted) => {
+                updater.params.put("UpdaterState", b"idle")?;
+                break;
+            }
             Err(error) => return Err(error),
         };
         count += 1;
