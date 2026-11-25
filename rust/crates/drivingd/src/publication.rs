@@ -37,6 +37,7 @@ pub struct Sources<'a> {
     pub radar: radar_state::Reader<'a>,
     pub lateral_active: bool,
     pub live_lateral_delay: f64,
+    pub yellow_solid: [bool; 2],
     /// Freshness-only observer inputs; `valid` is joined with modelV2 here.
     pub indicator: Indicator,
 }
@@ -107,6 +108,11 @@ impl Publication {
             sources.radar,
             sources.lateral_active,
             indicator,
+            if model_valid {
+                sources.yellow_solid
+            } else {
+                [false; 2]
+            },
         )?;
         self.desire.update(&input, config, command)?;
         let event::ModelV2(data) = model.get_root::<event::Builder>()?.which()? else {

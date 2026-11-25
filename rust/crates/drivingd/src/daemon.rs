@@ -1,10 +1,10 @@
 use crate::{process, Options};
 use openpilot_cereal::car_capnp::car_params;
-use openpilot_desire::{command::CommandReader, helper::DesireHelper};
+use openpilot_desire::{command::CommandReader, helper::DesireHelper, types::State as DesireState};
 use openpilot_driving_modeld::{
     bus::{self, Inputs},
     diagnostics::{thread_cpu, FrameTiming},
-    indicator, jetlink, parameters,
+    indicator, jetlink, lane_marking, parameters,
     publication::{Output, Publication, Sources},
     state::State,
     usb_selection, Error,
@@ -156,6 +156,12 @@ pub fn run(
         .to_str()?
         .to_owned();
     let support = indicator::Support::read(car_params.get_root::<car_params::Reader>()?)?;
+    // Keep the optional StripNet queue outside the required-message parser.
+    let mut stripnet = lane_marking::supported(car_params.get_root::<car_params::Reader>()?)
+        .then(lane_marking::subscribe)
+        .flatten();
+    let mut stripnet_enabled =
+        stripnet.is_some() && params.get_bool("CcncExtendedDisplay").unwrap_or(false);
     let supported = support.any();
     let (tesla_signals, native_voice) = {
         let cp = car_params.get_root::<car_params::Reader>()?;
@@ -207,6 +213,7 @@ pub fn run(
     let mut internal_stale = false;
     let mut camera_gap = openpilot_driving_modeld::camera_gap::CameraGapTrace::default();
     let mut diagnostics = RuntimeDiagnostics::new("modeld", 1.0);
+    let mut markings = lane_marking::LaneMarking::new(process::timestamp()?);
     while !stop.load(Ordering::Relaxed) {
         if let Some(candidate) = usb_discovery.as_ref().and_then(|rx| rx.try_recv().ok()) {
             recovery = Some(candidate);
@@ -413,11 +420,35 @@ pub fn run(
         let published = prediction.is_some();
         if let Some(prediction) = prediction {
             let config = if (publication.desire.frame + 1).is_multiple_of(100) {
+                stripnet_enabled =
+                    stripnet.is_some() && params.get_bool("CcncExtendedDisplay").unwrap_or(false);
                 Some(parameters::desire_config(&params)?)
             } else {
                 None
             };
+            let marking = stripnet
+                .as_mut()
+                .map_or(Ok(None), |subscriber| subscriber.receive(Duration::ZERO));
             let now = process::timestamp()?;
+            let changing = matches!(
+                publication.desire.lane_change_state,
+                DesireState::Starting | DesireState::Finishing
+            );
+            let camera = if stripnet_enabled
+                && !simulation
+                && calibration.seen()
+                && frame.buffer.layout.valid
+            {
+                lane_marking::live_camera(frame.metadata.frame_id, frame.metadata.timestamp_eof)
+            } else {
+                None
+            };
+            let yellow_solid = markings.update(
+                now,
+                camera,
+                changing,
+                marking.as_ref().map(|bytes| bytes.as_deref()),
+            );
             let mut messages = publication.build(
                 &mut state,
                 Output {
@@ -446,6 +477,7 @@ pub fn run(
                     radar: sources.radar,
                     lateral_active: sources.control.get_lat_active(),
                     live_lateral_delay: sources.delay.get_lateral_delay().into(),
+                    yellow_solid,
                     indicator: indicator::inputs(
                         &subscribers.state,
                         sources.control,

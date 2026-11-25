@@ -12,3 +12,36 @@ pub fn hda1_cluster(flags: u32, ext_flags: u32, longitudinal: bool) -> bool {
         && ext_flags & CLUSTER_RX != 0
         && longitudinal
 }
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClusterSupport {
+    pub camera_scc: bool,
+    pub hda1: bool,
+}
+
+pub fn cluster_support(
+    cp: openpilot_cereal::car_capnp::car_params::Reader<'_>,
+) -> Option<ClusterSupport> {
+    let brand = cp.get_brand().ok()?.to_str().ok()?;
+    if brand.is_empty() {
+        return None;
+    }
+    const CANFD_CAMERA_SCC: u32 = (1 << 13) | (1 << 3);
+    let flags = cp.get_flags();
+    let longitudinal = cp.get_openpilot_longitudinal_control();
+    Some(ClusterSupport {
+        camera_scc: brand == "hyundai"
+            && longitudinal
+            && flags & CANFD_CAMERA_SCC == CANFD_CAMERA_SCC,
+        hda1: brand == "hyundai" && hda1_cluster(flags, cp.get_ext_flags(), longitudinal),
+    })
+}
+
+pub fn cluster_support_from_bytes(bytes: &[u8]) -> Option<ClusterSupport> {
+    let message = capnp::serialize::read_message_from_flat_slice(
+        &mut &bytes[..],
+        capnp::message::ReaderOptions::new(),
+    )
+    .ok()?;
+    cluster_support(message.get_root().ok()?)
+}

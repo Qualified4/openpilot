@@ -5,6 +5,7 @@ use openpilot_control_policy::math::maximum;
 
 pub struct Config {
     pub brand: String,
+    pub(crate) hda1_corner_center: bool,
     pub longitudinal: longitudinal_planner::Vehicle,
     pub lateral: lateral_planner::Vehicle,
     pub radar_unavailable: bool,
@@ -22,6 +23,10 @@ impl Config {
             && !cp.get_dashcam_only()
             && cp.get_flags() & crate::tesla_traffic_stop::CAN_TRAFFIC_STOP != 0;
         Ok(Self {
+            hda1_corner_center: openpilot_control_policy::corner_center::supported(
+                &brand,
+                cp.get_flags(),
+            ),
             brand,
             longitudinal: longitudinal_planner::Vehicle {
                 longitudinal_control: cp.get_openpilot_longitudinal_control(),

@@ -343,6 +343,12 @@ pub fn decode(bytes: &[u8]) -> Option<(u64, VisionOut)> {
     ))
 }
 
+/// Publisher timestamp of the cereal Event, in CLOCK_MONOTONIC nanoseconds.
+pub fn event_time(bytes: &[u8]) -> Option<u64> {
+    let message = Message::new(bytes)?;
+    Some(message.root()?.u64_at(0))
+}
+
 /// `carState.vEgo` of a valid carState Event.
 pub fn car_state_speed(bytes: &[u8]) -> Option<f32> {
     let message = Message::new(bytes)?;

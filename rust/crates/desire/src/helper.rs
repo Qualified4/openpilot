@@ -1059,6 +1059,7 @@ impl DesireHelper {
                                             == self.tesla.signal_request_id);
                                 let mut can_start = gate
                                     && start
+                                    && (!input.yellow_solid[usize::from(blinker == 2)] || torque)
                                     && !lever_undecided
                                     && signal_ready
                                     && (!below_speed

@@ -51,10 +51,12 @@ pub fn input(
         desire: model.desire,
         standstill: cs.get_standstill(),
         stop_intent: false,
+        lane_marking: None,
+        lane_marking_now: 0,
+        model_lane_changing: false,
         ccnc: super::ccnc_display::CcncInput {
             display: cluster_display,
             traffic_background,
-            traffic_state: hud.get_traffic_state(),
             desired_distance: f64::from(hud.get_desired_distance()),
             alert_type: hud
                 .get_alert_type()
@@ -70,8 +72,7 @@ pub fn input(
     })
 }
 
-/// The extended background follows planner-owned stops (e2eStop/e2eStopped).
-/// The stock panel still consumes HudControl's model-derived traffic state.
+/// The CCNC background follows planner-owned stops (e2eStop/e2eStopped).
 pub(super) fn stop_intent(
     subscribers: Option<&openpilot_messaging::state::State>,
     now: u64,

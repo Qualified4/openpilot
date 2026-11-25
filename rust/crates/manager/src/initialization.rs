@@ -28,6 +28,7 @@ pub fn initialize(
     startup.save_bootlog()?;
     let metadata = startup.build_metadata()?;
     startup.checkout_status()?;
+    params.prepare_ccnc_display()?;
     for flags in [
         openpilot_params::CLEAR_ON_MANAGER_START,
         openpilot_params::CLEAR_ON_ONROAD_TRANSITION,

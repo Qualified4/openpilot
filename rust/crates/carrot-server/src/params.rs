@@ -1,18 +1,33 @@
 use crate::param_coercion::{bool_value, python_float, rounded};
 pub use crate::param_coercion::{coerce_inferred, infer_type};
 use crate::{native, Error, Value};
+use ccnc_map::activation::{cluster_support_from_bytes, ClusterSupport};
 use num_traits::ToPrimitive;
+use openpilot_params::ccnc_display::{LEGACY, OPTION, PENDING, TRAFFIC};
 use openpilot_params::{metadata, Params};
 use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 #[path = "param_read.rs"]
 mod read;
 pub use read::BackupSchema;
 
+pub(crate) const CLUSTER_DISPLAY: &str = "CcncClusterDisplay";
+
+pub(crate) fn ccnc_internal_setting(name: &str) -> bool {
+    matches!(
+        name,
+        PENDING
+            | "CcncPosDisplayMode"
+            | "CcncMapProcess"
+            | "CcncVisionProcess"
+            | "CcncStripNetRust"
+    ) || LEGACY.iter().any(|(key, _)| *key == name)
+}
+
 pub fn internal_session(name: &str) -> bool {
     matches!(
         name,
         "DriverMonitoringSessionDisabled" | "JetsonLegacyUpdatePending"
-    )
+    ) || ccnc_internal_setting(name)
 }
 
 pub fn backup_excluded(name: &str) -> bool {
@@ -259,9 +274,50 @@ impl Backend {
         }
     }
 
+    pub(crate) fn ccnc_support(&self) -> ClusterSupport {
+        let Some(params) = &self.native else {
+            return ClusterSupport::default();
+        };
+        for key in ["CarParams", "CarParamsPersistent"] {
+            match params.get(key) {
+                Ok(Some(bytes)) if !bytes.is_empty() => {
+                    return cluster_support_from_bytes(&bytes).unwrap_or_default();
+                }
+                Err(_) => return ClusterSupport::default(),
+                _ => {}
+            }
+        }
+        ClusterSupport::default()
+    }
+
+    pub(crate) fn ccnc_setting_rejection(
+        &self,
+        name: &str,
+        value: &Value,
+    ) -> Result<Option<&'static str>, Error> {
+        Ok(match name {
+            OPTION if bool_value(value)? && !self.ccnc_support().hda1 => {
+                Some("CCNC extended display requires a confirmed HDA1 vehicle")
+            }
+            TRAFFIC if bool_value(value)? && !self.ccnc_support().camera_scc => {
+                Some("CCNC stop/go background requires a CAN-FD camera SCC vehicle")
+            }
+            CLUSTER_DISPLAY => match rounded(value)?.to_i32() {
+                Some(0) => None,
+                Some(1) if self.ccnc_support().camera_scc => None,
+                Some(1) => Some("CCNC stock-style display requires a CAN-FD camera SCC vehicle"),
+                _ => Some("CCNC stock-style display accepts 0 or 1"),
+            },
+            _ => None,
+        })
+    }
+
     pub fn put(&mut self, name: &str, value: &Value, setting: Option<&Value>) -> Result<(), Error> {
         if internal_session(name) {
             return Err(Error::Source(format!("{name} is controlled internally")));
+        }
+        if let Some(message) = self.ccnc_setting_rejection(name, value)? {
+            return Err(Error::Source(message.into()));
         }
         let Some(params) = &self.native else {
             self.memory.insert(name.into(), value.string()?);
@@ -314,6 +370,10 @@ impl Backend {
             },
         };
         if kind.is_some() {
+            if matches!(name, OPTION | TRAFFIC | CLUSTER_DISPLAY) {
+                params.put(name, raw.as_bytes())?;
+                return Ok(());
+            }
             // Original Cython registered puts discard the C++ filesystem status.
             match params.put(name, raw.as_bytes()) {
                 Ok(()) | Err(openpilot_params::Error::Io(_)) => {}

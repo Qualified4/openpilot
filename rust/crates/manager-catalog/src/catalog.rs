@@ -80,7 +80,7 @@ impl Descriptor {
             restart_if_crash,
             sigkill: false,
             daemon: false,
-            optional: name == "ccnc_mapd",
+            optional: matches!(name, "ccnc_mapd" | "ccnc_lane_type" | "ccnc_visiond"),
             rust: availability(name),
         }
     }
@@ -98,7 +98,9 @@ fn availability(name: &str) -> RustAvailability {
         "carrot_navi" => ("openpilot-carrot-navi", "openpilot-carrot-navi"),
         "carrot_server" => ("openpilot-carrot-server", "openpilot-carrot-server"),
         "card" => ("openpilot-card", "openpilot-card"),
+        "ccnc_lane_type" => ("openpilot-ccnc-lane-type", "openpilot-ccnc-lane-type"),
         "ccnc_mapd" => ("openpilot-ccnc-mapd", "openpilot-ccnc-mapd"),
+        "ccnc_visiond" => ("openpilot-ccnc-visiond", "openpilot-ccnc-visiond"),
         "carrot_bluetooth" => ("openpilot-bluetooth", "openpilot-bluetoothd"),
         "carrot_man" => ("openpilot-carrot-man", "openpilot-carrot-man"),
         "controlsd" => ("openpilot-controlsd", "openpilot-controlsd"),
@@ -534,12 +536,32 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
             false,
         ),
         Descriptor::new(
+            "ccnc_lane_type",
+            Native {
+                cwd: ".",
+                argv: &["openpilot-ccnc-lane-type"],
+            },
+            CcncLaneType,
+            true,
+            false,
+        ),
+        Descriptor::new(
             "ccnc_mapd",
             Native {
                 cwd: ".",
                 argv: &["openpilot-ccnc-mapd"],
             },
             CcncMap,
+            true,
+            false,
+        ),
+        Descriptor::new(
+            "ccnc_visiond",
+            Native {
+                cwd: ".",
+                argv: &["openpilot-ccnc-visiond"],
+            },
+            CcncVision,
             true,
             false,
         ),
@@ -762,8 +784,7 @@ mod tests {
         car.set_openpilot_longitudinal_control(true);
         let supported = capnp::serialize::write_message_to_words(&cp);
 
-        let predicate = Predicate::CcncMap;
-        let run = |params: &mut openpilot_params::Params, started, marker| {
+        let run = |predicate: Predicate, params: &mut openpilot_params::Params, started, marker| {
             predicate
                 .evaluate(
                     State {
@@ -775,22 +796,52 @@ mod tests {
                 )
                 .unwrap()
         };
-        assert!(!run(&mut params, true, false));
+        assert!(!run(Predicate::CcncMap, &mut params, true, false));
         params.put_bool("CcncExtendedDisplay", true).unwrap();
         params.put_bool("CcncMapProcess", true).unwrap();
         params.put("CcncPosDisplayMode", b"1").unwrap();
-        assert!(!run(&mut params, true, false));
+        assert!(!run(Predicate::CcncMap, &mut params, true, false));
         params.put("CarParamsPersistent", &supported).unwrap();
-        assert!(run(&mut params, true, false));
-        assert!(!run(&mut params, false, false));
-        assert!(!run(&mut params, true, true));
+        assert!(run(Predicate::CcncMap, &mut params, true, false));
+        assert!(!run(Predicate::CcncMap, &mut params, false, false));
+        assert!(!run(Predicate::CcncMap, &mut params, true, true));
+        let vision = Predicate::CcncVision;
+        assert_eq!(
+            openpilot_params::metadata("CcncVisionProcess")
+                .unwrap()
+                .default,
+            Some("0")
+        );
+        assert!(!run(vision, &mut params, true, false));
+        params.put("CcncVisionProcess", b"2").unwrap();
+        assert!(!run(vision, &mut params, true, false));
+        params.put("CcncVisionProcess", b"1").unwrap();
+        assert!(run(vision, &mut params, true, false));
+        assert!(!run(vision, &mut params, false, false));
+        assert!(!run(vision, &mut params, true, true));
+        for mode in [b"0", b"2", b"3"] {
+            params.put("CcncPosDisplayMode", mode).unwrap();
+            assert!(!run(Predicate::CcncMap, &mut params, true, false));
+            assert!(!run(vision, &mut params, true, false));
+        }
+        params.put("CcncPosDisplayMode", b"1").unwrap();
+        let lane_type = Predicate::CcncLaneType;
+        assert!(!run(lane_type, &mut params, true, false));
+        params.put("CarParams", &supported).unwrap();
+        params.put_bool("CcncMapProcess", false).unwrap();
+        assert!(!run(vision, &mut params, true, false));
+        assert!(run(lane_type, &mut params, true, false));
+        assert!(!run(lane_type, &mut params, false, false));
+        assert!(!run(lane_type, &mut params, true, true));
+        params.put_bool("CcncMapProcess", true).unwrap();
         cp.get_root::<car_params::Builder<'_>>()
             .unwrap()
             .set_flags((1 << 13) | (1 << 3) | 1);
         params
             .put("CarParams", &capnp::serialize::write_message_to_words(&cp))
             .unwrap();
-        assert!(!run(&mut params, true, false));
+        assert!(!run(Predicate::CcncMap, &mut params, true, false));
+        assert!(!run(lane_type, &mut params, true, false));
     }
 
     #[test]

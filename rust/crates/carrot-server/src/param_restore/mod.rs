@@ -156,6 +156,15 @@ impl<'a> Restore<'a> {
                                 if kind.equal(&current, &value)? {
                                     status = Status::Same;
                                     can_apply = false;
+                                } else if let Some(message) = name
+                                    .as_deref()
+                                    .map(|name| self.backend.ccnc_setting_rejection(name, &value))
+                                    .transpose()?
+                                    .flatten()
+                                {
+                                    status = Status::Invalid;
+                                    reason = message.into();
+                                    can_apply = false;
                                 }
                             }
                             Err(error) => {

@@ -167,6 +167,15 @@ impl LongitudinalPlanner {
         let change_cost_starting = carrot.config.change_cost_starting;
         let gap_enabled =
             !reset && !car.gas_pressed && !input.force_deceleration && !carrot.lane_change_active;
+        let lead_tuning_enabled = self.vehicle.longitudinal_control
+            && input.enabled
+            && input.long_active_checks
+            && input.lead_tuning_checks
+            && !reset
+            && !car.gas_pressed
+            && !car.brake_pressed
+            && !input.force_deceleration
+            && tesla_stop_distance.is_none();
         let warning = self.mpc.update(
             longitudinal_mpc::Input {
                 carrot,
@@ -178,6 +187,7 @@ impl LongitudinalPlanner {
                 previous_accel_constraint: previous_constraint,
                 change_cost_starting,
                 response_enabled,
+                lead_tuning_enabled,
                 gap_enabled,
                 track_frames: self.track_frames,
                 measured_acceleration: car.a_ego,

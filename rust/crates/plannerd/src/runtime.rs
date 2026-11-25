@@ -1,6 +1,6 @@
 use crate::{
-    carrot::CarrotPlanner, config::Config, fast_radar::FastRadarOverlay,
-    lane_departure::LaneDeparture, lateral_planner::LateralPlanner,
+    carrot::CarrotPlanner, config::Config, corner_center::CornerCenter,
+    fast_radar::FastRadarOverlay, lane_departure::LaneDeparture, lateral_planner::LateralPlanner,
     longitudinal_planner::LongitudinalPlanner, parameters::Parameters,
     stopping_lead::StoppingLeadFilter, Error,
 };
@@ -20,7 +20,7 @@ pub use daemon::run;
 pub use process::Tick;
 pub use signals::Inputs as SignalInputs;
 
-pub const SERVICES: [&str; 11] = [
+pub const SERVICES: [&str; 12] = [
     "carControl",
     "carState",
     "controlsState",
@@ -32,6 +32,7 @@ pub const SERVICES: [&str; 11] = [
     "carrotMan",
     "livePose",
     "carrotNavi",
+    "liveDelay",
 ];
 pub const PUBLICATIONS: [&str; 3] = ["longitudinalPlan", "driverAssistance", "lateralPlan"];
 
@@ -39,6 +40,7 @@ pub struct Planner {
     config: Config,
     pub longitudinal: LongitudinalPlanner,
     pub lateral: LateralPlanner,
+    corner: CornerCenter,
     pub carrot: CarrotPlanner,
     fast: FastRadarOverlay,
     stopping: StoppingLeadFilter,
@@ -83,6 +85,7 @@ impl Planner {
                 config,
                 longitudinal,
                 lateral,
+                corner: CornerCenter::default(),
                 carrot,
                 fast,
                 stopping,
@@ -174,7 +177,9 @@ fn options(live_tracks: bool) -> Options {
         } else {
             Poll::One("modelV2".into())
         },
-        ignore_frequency: vec!["radarState".into()],
+        ignore_alive: vec!["liveDelay".into()],
+        ignore_frequency: vec!["radarState".into(), "liveDelay".into()],
+        ignore_valid: vec!["liveDelay".into()],
         ..Options::default()
     }
 }

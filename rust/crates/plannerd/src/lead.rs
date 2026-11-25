@@ -53,6 +53,21 @@ impl Default for Lead {
 }
 
 impl Lead {
+    pub(crate) fn valid_for_tuning(&self) -> bool {
+        self.status
+            && self.d_rel > 0.
+            && self.a_lead_tau >= 0.
+            && [
+                self.d_rel,
+                self.v_rel,
+                self.v_lead,
+                self.a_lead_k,
+                self.a_lead_tau,
+            ]
+            .iter()
+            .all(|value| value.is_finite())
+    }
+
     pub const fn signature(&self) -> (bool, bool, i32) {
         (self.status, self.radar, self.radar_track_id)
     }

@@ -56,6 +56,7 @@ fn inactive_feedback_matches_measured_can_and_holds_on_non_transmit_frame() {
             .apply(
                 &mut state,
                 ApplyInput {
+                    lane_marking: None,
                     ccnc_map_bytes: None,
                     ccnc_tracks_bytes: None,
                     lateral_ready: true,
@@ -99,6 +100,7 @@ fn inactive_feedback_matches_measured_can_and_holds_on_non_transmit_frame() {
             .apply(
                 &mut state,
                 ApplyInput {
+                    lane_marking: None,
                     ccnc_map_bytes: None,
                     ccnc_tracks_bytes: None,
                     lateral_ready: true,

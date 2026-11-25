@@ -9,6 +9,7 @@ use super::{
     controller_hud,
     controller_model::Model,
     flags as f, lead,
+    parser_inputs::Channel,
     state::State,
     wire::Values,
     Error,
@@ -120,30 +121,39 @@ pub fn messages(
             c.lane_check = super::parameters::setting_int(&state.settings, "LaneLineCheck")?;
             c.ccnc_keys = (
                 super::parameters::setting_int(&state.settings, "CcncClusterDisplay")? > 0,
-                super::parameters::setting_int(&state.settings, "CcncTrafficBackground")? > 0,
+                state
+                    .settings
+                    .get_bool("CcncTrafficBackground")
+                    .unwrap_or(false),
             );
-            c.cluster.extended = ::ccnc_map::activation::hda1_cluster(
+            let hda1 = ::ccnc_map::activation::hda1_cluster(
                 config.flags,
                 config.ext_flags,
                 config.longitudinal,
-            ) && state
-                .settings
-                .get_bool("CcncExtendedDisplay")
-                .unwrap_or(false);
-            let position_mode = state
-                .settings
-                .get("CcncPosDisplayMode")
-                .ok()
-                .flatten()
-                .and_then(|raw| std::str::from_utf8(&raw).ok()?.trim().parse().ok())
-                .unwrap_or(0);
+            );
+            c.cluster.extended = hda1
+                && state
+                    .settings
+                    .get_bool("CcncExtendedDisplay")
+                    .unwrap_or(false);
+            let position_mode = if hda1 {
+                state
+                    .settings
+                    .get("CcncPosDisplayMode")
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| std::str::from_utf8(&raw).ok()?.trim().parse().ok())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             c.cluster.configure_position(
                 position_mode,
                 position_mode == 1 && state.settings.get_bool("CcncMapProcess").unwrap_or(false),
             );
         }
         let cs = state.out.get_root_as_reader::<car_state::Reader<'_>>()?;
-        let blink_hold = if c.frame.is_multiple_of(5) && captures.get("adrv_0x1ea").is_some() {
+        let blink_hold = if c.frame.is_multiple_of(5) {
             // The lane-change lamp hold is not started or kept while the
             // cruise CANCEL latch is set; an explicit lever request still is.
             let hold_desire = if cs.get_cruise_cancel_state() {
@@ -151,9 +161,68 @@ pub fn messages(
             } else {
                 model.desire
             };
-            let hold = c
-                .blink_hold
-                .update(hold_desire, model.lane_pair, model.blinker_hold);
+            let hda1 = ::ccnc_map::activation::hda1_cluster(
+                config.flags,
+                config.ext_flags,
+                config.longitudinal,
+            ) && config.ext_flags & f::ext::CANFD_INDICATOR_HOLD != 0
+                && config.flags & f::CANFD_SPAS_BLINKERS == 0
+                && !config.kick;
+            let hold = if hda1 {
+                let now = display_input.monotonic_ns as f64 * 1e-9;
+                let fresh = ["carControl", "modelV2"].iter().all(|name| {
+                    display_input.subscribers.is_some_and(|subs| {
+                        subs.topic(name).is_ok_and(|topic| {
+                            topic.alive
+                                && topic.valid
+                                && (0. ..0.2).contains(&(now - topic.receive_time))
+                        })
+                    })
+                });
+                let torque = cs.get_steering_torque();
+                let opposing_torque = cs.get_steering_pressed()
+                    && (model.lane_change_side == 1 && torque < 0.
+                        || model.lane_change_side == 2 && torque > 0.);
+                let available = fresh
+                    && display_input.initialized
+                    && display_input.lateral_ready
+                    && !display_input.impact_reboot
+                    && cc.get_lat_active()
+                    && cs.get_can_valid()
+                    && !cs.get_can_timeout()
+                    && cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Drive)
+                    && !cs.get_cruise_cancel_state()
+                    && !cs.get_trailer_connected()
+                    && cs.get_blinker_lever() != 2
+                    && !opposing_torque
+                    && c.external_hold == 0
+                    && state.settings.get_bool("IsOnroad").unwrap_or(false)
+                    && captures.contains_key("adrv_0x1ea")
+                    && state.inputs.message_fresh(
+                        Channel::Cam,
+                        "ADRV_0x1ea",
+                        32,
+                        display_input.now_ns,
+                        150_000_000,
+                    )
+                    && state.inputs.cam.states.get(&0x1ea).is_some_and(|rx| {
+                        !rx.ignore_checksum && !rx.ignore_counter && rx.counter_fail == 0
+                    });
+                let lamps =
+                    u8::from(cs.get_left_blinker()) | (u8::from(cs.get_right_blinker()) << 1);
+                c.hda1_hold.update(
+                    &mut c.blink_hold,
+                    model,
+                    available,
+                    lamps,
+                    display_input.monotonic_ns,
+                )
+            } else if captures.contains_key("adrv_0x1ea") {
+                c.blink_hold
+                    .update(hold_desire, model.lane_pair, model.blinker_hold)
+            } else {
+                0
+            };
             // An external physical hold wins (hyundaicanfd.py `external_hold`).
             match c.external_hold {
                 1 => 0,
@@ -181,9 +250,18 @@ pub fn messages(
             .select_map(now, template.is_some(), display_input.ccnc_map_bytes);
         let (mut lanes, mut local_slots) = (None, None);
         if c.frame.is_multiple_of(5) {
+            hud.stop_intent = hud.ccnc.traffic_background
+                && controller_hud::stop_intent(display_input.subscribers, now);
             if let Some(template) = template {
-                hud.stop_intent = hud.ccnc.traffic_background
-                    && controller_hud::stop_intent(display_input.subscribers, now);
+                use openpilot_cereal::log_capnp::LaneChangeState;
+                hud.lane_marking = display_input.lane_marking.filter(|_| {
+                    cs.get_gear_shifter().ok() != Some(car_state::GearShifter::Reverse)
+                });
+                hud.lane_marking_now = now;
+                hud.model_lane_changing = display_input
+                    .model
+                    .and_then(|model| model.get_meta().ok()?.get_lane_change_state().ok())
+                    .is_some_and(|state| state != LaneChangeState::Off);
                 let car = ::ccnc_map::input::map_events::CarState {
                     speed: f64::from(cs.get_v_ego()),
                     accel: f64::from(cs.get_a_ego()),
@@ -256,12 +334,22 @@ pub fn messages(
             buttons_alt2: captures.get("cruise_buttons_alt2"),
             scc: captures.get("scc_control"),
         };
-        result.extend(canfd_cluster::messages(
-            &mut c.writer,
-            &mut c.cluster,
-            &cluster,
-            &source,
-        )?);
+        #[allow(unused_mut)]
+        let mut cluster_frames =
+            canfd_cluster::messages(&mut c.writer, &mut c.cluster, &cluster, &source)?;
+        #[cfg(feature = "native")]
+        if c.frame.is_multiple_of(5) && camera {
+            c.ccnc_debug.apply(
+                state,
+                display_input,
+                &cluster.hud,
+                cluster.lane_warnings,
+                &source,
+                &c.writer.packer.dbc,
+                &mut cluster_frames,
+            );
+        }
+        result.extend(cluster_frames);
         result.extend(if hda2 {
             canfd_maintenance::adrv(&mut c.writer, (config.bus, config.flags, c.frame))?
         } else {

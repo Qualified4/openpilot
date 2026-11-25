@@ -1,6 +1,9 @@
-use super::{Event, Input, Navigation};
+use super::{Event, Input, Navigation, POSITION_TIMEOUT_NS};
 use crate::brands::hyundai::{wire::Values, Error};
 use num_traits::ToPrimitive;
+
+const ROUTE_TIMEOUT_NS: u64 = 2_000_000_000;
+const MAX_ROAD_SEGMENTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventType {
@@ -72,10 +75,11 @@ impl Profile {
     }
 }
 
-pub struct Segment {
+struct Segment {
     pub route: u8,
     pub path: u8,
     pub road: u8,
+    pub offset: u16,
 }
 
 impl Segment {
@@ -94,6 +98,7 @@ impl Segment {
             route: u8::try_from((raw >> 22) & 3).map_err(|_| Error::Numeric)?,
             path: u8::try_from((raw >> 13) & 63).map_err(|_| Error::Numeric)?,
             road: u8::try_from((raw >> 24) & 7).map_err(|_| Error::Numeric)?,
+            offset: u16::try_from(raw & 0x1fff).map_err(|_| Error::Numeric)?,
         })
     }
 }
@@ -132,6 +137,7 @@ impl Navigation {
     }
 
     pub fn update_route(&mut self, input: &Input<'_>) -> Result<(), Error> {
+        let mut announcement = None;
         if let Some(data) = input.segment {
             // EV4 wraps padding after sparse route updates. Padding supplies no
             // new route evidence and must not renew the existing route timeout.
@@ -152,9 +158,6 @@ impl Navigation {
                 } else {
                     None
                 };
-                if segment.road != 7 {
-                    self.road_class = segment.road;
-                }
                 if segment.route == 2 {
                     self.route_reset_timestamp = input.segment_timestamp;
                     self.clear_events();
@@ -165,14 +168,81 @@ impl Navigation {
                 {
                     self.clear_route_filtered();
                 }
+                announcement = Some(segment);
             }
         }
         let age = i128::from(input.last_update) - i128::from(self.segment_timestamp);
-        if self.mode >= 2 && self.route_state == 1 && !(0..=2_000_000_000).contains(&age) {
+        if self.mode >= 2
+            && self.route_state == 1
+            && !(0..=i128::from(ROUTE_TIMEOUT_NS)).contains(&age)
+        {
             self.route_state = 0;
             self.route_path = None;
             self.clear_route_filtered();
+            self.road_segments.clear();
         }
+        self.update_road_class(input, announcement);
         Ok(())
+    }
+
+    fn update_road_class(&mut self, input: &Input<'_>, announcement: Option<Segment>) {
+        let distance = self.total_distance;
+        let previous = self.road_progress.replace((input.last_update, distance));
+        let motion_valid = input.forward_motion
+            && !input.pt_timeout
+            && distance.is_finite()
+            && previous.is_none_or(|(timestamp, previous_distance)| {
+                input.last_update.checked_sub(timestamp).is_some_and(|age| {
+                    age <= ROUTE_TIMEOUT_NS
+                        && distance >= previous_distance
+                        && (age > 0 || distance == previous_distance)
+                })
+            });
+        let position_stale = input.position_timestamp != 0
+            && !input
+                .last_update
+                .checked_sub(input.position_timestamp)
+                .is_some_and(|age| age <= POSITION_TIMEOUT_NS);
+        if !motion_valid || position_stale {
+            self.road_segments.clear();
+        }
+        if let Some(segment) = announcement {
+            if segment.route == 2 || (segment.route <= 1 && self.road_path != Some(segment.path)) {
+                self.road_segments.clear();
+                self.road_path = Some(segment.path);
+            }
+            let fresh = input
+                .last_update
+                .checked_sub(input.segment_timestamp)
+                .is_some_and(|age| age <= ROUTE_TIMEOUT_NS);
+            if motion_valid && fresh && segment.road != 7 && segment.offset < 8191 {
+                if segment.offset == 0 {
+                    self.road_class = segment.road;
+                    self.road_segments.retain(|(start, _)| *start > distance);
+                } else if !position_stale && segment.route <= 1 {
+                    // The offset is relative to this announcement's odometer, not
+                    // to the next update. Keep only the nearest announced starts.
+                    let start = distance + f64::from(segment.offset);
+                    if let Some(entry) = self
+                        .road_segments
+                        .iter_mut()
+                        .find(|(other, _)| (*other - start).abs() < 5.)
+                    {
+                        *entry = (start, segment.road);
+                    } else {
+                        self.road_segments.push((start, segment.road));
+                    }
+                    self.road_segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    self.road_segments.truncate(MAX_ROAD_SEGMENTS);
+                }
+            }
+        }
+        let reached = self
+            .road_segments
+            .partition_point(|(start, _)| *start <= distance);
+        if reached > 0 {
+            self.road_class = self.road_segments[reached - 1].1;
+            self.road_segments.drain(..reached);
+        }
     }
 }

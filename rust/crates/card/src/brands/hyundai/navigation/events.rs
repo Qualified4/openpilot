@@ -1,4 +1,4 @@
-use super::{EventType, Input, Navigation, Output, Profile};
+use super::{EventType, Input, Navigation, Output, Profile, POSITION_TIMEOUT_NS};
 use crate::brands::hyundai::Error;
 
 impl Navigation {
@@ -32,7 +32,7 @@ impl Navigation {
         }
         let position_seen = input.position_timestamp > 0;
         let position_age = i128::from(input.last_update) - i128::from(input.position_timestamp);
-        let recent = position_seen && (0..=1_000_000_000).contains(&position_age);
+        let recent = position_seen && (0..=i128::from(POSITION_TIMEOUT_NS)).contains(&position_age);
         let range = if recent {
             input
                 .position

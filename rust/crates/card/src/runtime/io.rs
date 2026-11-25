@@ -30,6 +30,8 @@ use std::{
 
 pub struct NativeIo {
     can: Subscriber,
+    lane_marking_sub: Option<Subscriber>,
+    lane_marking: Option<crate::lane_marking::LaneMarking>,
     ccnc_map: Option<Subscriber>,
     ccnc_map_bytes: Option<Vec<u8>>,
     ccnc_tracks: Option<Subscriber>,
@@ -116,6 +118,8 @@ impl NativeIo {
         let service = services::lookup("can").ok_or(Error::Event("can service registry"))?;
         Ok(Self {
             can: Subscriber::for_runtime("can", false, service.queue_size)?,
+            lane_marking_sub: None,
+            lane_marking: None,
             ccnc_map: None,
             ccnc_map_bytes: None,
             ccnc_tracks: None,
@@ -143,6 +147,7 @@ impl NativeIo {
             services::lookup(name)
                 .and_then(|service| Subscriber::for_runtime(name, true, service.queue_size).ok())
         };
+        self.lane_marking_sub = subscribe(crate::lane_marking::SERVICE);
         self.ccnc_map = subscribe(ccnc_map::activation::SERVICE);
         self.ccnc_tracks = subscribe("liveTracks");
     }

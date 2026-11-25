@@ -9,6 +9,8 @@ use super::{parameters::setting_int, wire::Values, Error};
 use openpilot_params::Params;
 pub use profile::{EventType, Profile};
 
+const POSITION_TIMEOUT_NS: u64 = 1_000_000_000;
+
 #[derive(Clone, Debug)]
 pub struct Event {
     pub id: u64,
@@ -44,6 +46,7 @@ pub struct Input<'a> {
     pub status_timestamp: u64,
     pub last_update: u64,
     pub pt_timeout: bool,
+    pub forward_motion: bool,
     pub alt_timeout: bool,
     pub hda_size: usize,
     pub status_size: usize,
@@ -71,6 +74,9 @@ pub struct Navigation {
     pub route_state: u8,
     pub route_path: Option<u8>,
     pub road_class: u8,
+    road_path: Option<u8>,
+    road_segments: Vec<(f64, u8)>,
+    road_progress: Option<(u64, f64)>,
     pub camera_target: Option<f64>,
     pub camera_event: Option<Event>,
     pub camera_speed: f64,
@@ -116,6 +122,9 @@ impl Navigation {
             route_state: 0,
             route_path: None,
             road_class: 7,
+            road_path: None,
+            road_segments: Vec::new(),
+            road_progress: None,
             camera_target: None,
             camera_event: None,
             camera_speed: 0.,
@@ -231,6 +240,7 @@ mod ev4_tests {
             status_timestamp: 0,
             last_update: segment_ts.max(hda_ts),
             pt_timeout: false,
+            forward_motion: true,
             alt_timeout: false,
             hda_size: 0,
             status_size: 0,

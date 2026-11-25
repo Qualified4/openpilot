@@ -1,15 +1,16 @@
 use crate::{
-    centering::{Centering, Sample},
     config::Config,
     inputs::{Inputs, Pose},
     interface::ControlInterface,
     lateral::{Lateral, Log},
     longitudinal::Longitudinal,
+    model_centering::ModelCentering,
     parameters::Parameters,
     suspend::Suspend,
     Error,
 };
 use openpilot_control_policy::{
+    corner_center::supported,
     drive::{self, Plan},
     math::{interp, maximum, smooth},
     pid::{Gain, Gains, Multiplicative, Pid, Step},
@@ -49,8 +50,7 @@ pub struct Controls {
     pub lane_lines: bool,
     /// carrot PR580 `lat_err_frames`: angle error above 3 deg in a row.
     pub lat_err_frames: u32,
-    /// LanelessCentering's state (see `centering.rs`).
-    pub centering: Centering,
+    model_centering: ModelCentering,
     pub turn_speed: i32,
     pub calibration: [f64; 3],
     pub pose: Option<Pose>,
@@ -107,7 +107,7 @@ impl Controls {
             lateral_started: false,
             lane_lines: false,
             lat_err_frames: 0,
-            centering: Centering::default(),
+            model_centering: ModelCentering::default(),
             turn_speed,
             calibration: [0.; 3],
             pose: None,
@@ -220,27 +220,15 @@ impl Controls {
                 smooth(lag()?, self.desired, tau)
             }
         } else {
-            let model = &input.model;
-            let turn_or_lane = model.desire.iter().skip(1).take(4).sum::<f64>() >= 0.2;
-            let atc = input.carrot.turn_type.as_str();
-            let atc_idle = matches!(atc, "" | "none" | "straight") || atc.ends_with(" prepare");
-            let correction = self.centering.update(&Sample {
-                strength: f64::from(params.integer("LanelessCentering")?) * 0.01,
-                allowed: !model.lane_change && !turn_or_lane && atc_idle && !cs.steering_pressed,
-                speed: cs.speed,
-                model_curvature: model.desired_curvature,
-                lane_x: &model.lane_x,
-                left_y: &model.left_y,
-                right_y: &model.right_y,
-                left_prob: model.left_prob,
-                right_prob: model.right_prob,
-                path_x: &model.path_x,
-                path_y: &model.path_y,
-            });
-            smooth(model.desired_curvature + correction, self.desired, 0.1)
+            self.model_centering.model_target(
+                input,
+                params,
+                supported(&self.config.brand, self.config.flags),
+                self.desired,
+            )?
         };
         if !lateral || self.lane_lines || self.config.meb() {
-            self.centering = Centering::default();
+            self.model_centering.reset(input.model_time);
         }
         let (desired, curvature_limited) =
             drive::clip_curvature(cs.speed, self.desired, new, live.roll)?;

@@ -96,7 +96,8 @@ impl LeadAccelTau {
         if !measured {
             self.previous_strength = 0.;
         }
-        if acceleration.abs() < 0.5 && jerk.abs() < 0.5 {
+        // Keep predicting mild positive acceleration without changing the braking reset band.
+        if acceleration > -0.5 && acceleration < 0.3 && jerk.abs() < 0.5 {
             self.tau = 1.5;
             self.ordinary_tau = self.tau;
         } else {
@@ -110,5 +111,29 @@ impl LeadAccelTau {
             }
         }
         self.tau
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase15_tau_quiet_band_preserves_braking_and_integrates_mild_pull_away() {
+        let mut state = LeadAccelTau::new(1.5);
+        let mut update = |acceleration, jerk, time| {
+            state.update(AccelerationSample {
+                acceleration,
+                jerk,
+                time,
+                measured: true,
+            })
+        };
+        assert_eq!(update(0.29, 0., 1.), 1.5);
+        assert_eq!(update(0.30, 0., 1.05), 1.35);
+        assert_eq!(update(0.38, 0., 1.10), 1.215);
+        assert_eq!(update(-0.49, 0., 1.15), 1.5);
+        assert_eq!(update(-0.50, 0., 1.20), 1.35);
+        assert_eq!(update(f64::NAN, 0., 1.25), 1.5);
     }
 }

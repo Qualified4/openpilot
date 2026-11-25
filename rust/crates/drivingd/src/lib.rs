@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod indicator;
 pub mod internal_model;
 pub mod jetlink;
+pub mod lane_marking;
 pub mod navigation;
 pub mod parameters;
 pub mod publication;

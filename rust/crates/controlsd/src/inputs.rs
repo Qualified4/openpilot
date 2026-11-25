@@ -96,6 +96,8 @@ pub struct LateralPlan {
     pub psis: Vec<f64>,
     pub curvatures: Vec<f64>,
     pub distances: Vec<f64>,
+    pub(crate) corner_curvature: Option<f64>,
+    pub(crate) model_time: u64,
 }
 #[derive(Default)]
 pub struct Lead {

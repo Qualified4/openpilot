@@ -110,7 +110,7 @@ A catalog default is not a recommended tune for every vehicle. Vehicle tuning, e
 | `TFollowGap1 x0.01s` | `110` | 1.10 seconds |
 | `SteerActuatorDelay` | `30` | 0.30 seconds |
 | `LateralTorqueAccelFactor x0.001` | `2500` | 2.500 |
-| `StopDistanceCarrot` | `600` | 6.00 m (600 cm) base value |
+| `StopDistanceCarrot` | `600` | 6.00 m (600 cm) base value. MPC gives gap error more weight on a final low-speed approach governed by a stopping lead |
 | Percentage `%` | `105` | 105% |
 
 Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hundred or one thousand times larger than it really is.
@@ -189,6 +189,8 @@ Even when lane mode is enabled through `UseLaneLineSpeed`, control temporarily s
 
 `LanelessCentering` (Laneless: lane centring) keeps laneless driving but gently pulls the car toward the lane centre when the model holds to one side. The default `0` is off; `100` uses up to 0.15 m/s² of lateral acceleration and `200` up to 0.30 m/s². It immediately corrects the offset between the model path and the lane centre about 2 s ahead, and removes the remaining car offset slowly over a few seconds. It acts only above 30 km/h with both lane lines seen (2.6–4.3 m apart), no lane change, turn, ATC or driver steering, on roads gentler than a 200 m radius, ramping in over 1 s and out over 0.5 s, and never while lane mode is active. How much it removes depends on how hard the model pulls back to its own line, so start at `100` and raise it to `150–200` if the car still sits off centre.
 
+On HDA1 vehicles, a positive saved `LatCornerCenterBlend` value selects corner centering in model-path mode. In this mode the straight-line correction is inactive. A missing or zero saved value uses the existing `LanelessCentering` setting.
+
 A larger `SteerActuatorDelay` compensates by commanding earlier. A larger `LatSmoothSec` is smoother but may respond more slowly. Changing both together makes diagnosis difficult.
 
 `CenterToFrontRatio` is the **center of gravity ratio for all brands**. `0` uses the vehicle default; `31–69%` selects a ratio. Changes apply smoothly without restarting. Defaults: Hyundai/Kia/Genesis `40%`, Toyota/Lexus `44%`, Mazda `41%`, Volkswagen `45%`; Honda varies by model. Compare a small increase for late entry or a decrease for cutting inside; effects depend on lane mode and vehicle. Keep SAD and SR unchanged. Revert to the previous value or `0` if worse. Actual wheelbase stays unchanged; the input range is not a road-validated range.
@@ -257,7 +259,7 @@ Eco caps lead response at 2 and Safe at 3; Normal and High retain the selected v
 
 `TFollowGap1` through `TFollowGap4` are stored in hundredths of a second. Lower values reduce the time gap. Use `LeadAccelResponse` for acceleration response: levels 1–3 are gradual, 4 is quick, and 5 retains maximum response. Braking-onset distance is not separately remembered to enlarge the gap.
 
-`LeadAccelResponse`: Adjusts how the car follows a lead vehicle as it starts or speeds up. Lower levels close the gap more gradually; higher levels follow more quickly. Level 0 turns off the acceleration boost, and level 5 is the most responsive test setting. See [Following responsiveness](cruise-gap.md#lead-response) for details. Extra-headroom hold conditions apply up to 1.2 times TF distance (speed × TF + stopping distance), ease progressively from 1.2 to 1.5 times, and no longer pause recovery at or above 1.5 times regardless of lead speed.
+`LeadAccelResponse`: Adjusts how the car follows a lead vehicle as it starts or speeds up. Lower levels close the gap more gradually; higher levels follow more quickly. Level 0 turns off the acceleration boost, and level 5 is the most responsive test setting. Effective levels 1–4 can ease deceleration sooner when the lead is opening the gap. See [Following responsiveness](cruise-gap.md#lead-response) for details. Extra-headroom hold conditions apply up to 1.2 times TF distance (speed × TF + stopping distance), ease progressively from 1.2 to 1.5 times, and no longer pause recovery at or above 1.5 times regardless of lead speed.
 
 `SpeedTFFactor` applies a linear speed multiplier to the selected base TF: 10 is unchanged; 20 doubles it at 100 km/h. `LeadAccelResponseTF1`–`TF4` use the common response at -1 and a gap-specific response at 0–5. Levels 4–5 retain speed TF. The driving-screen bar shows the dynamically adjusted following target in metres.
 
@@ -278,7 +280,8 @@ These settings describe the car, harness, and device hardware configuration. Do 
 | Group | Parameters | Purpose |
 |---|---|---|
 | Hyundai/Kia | `HyundaiCameraSCC`, `IsLdwsCar`, `HapticFeedbackWhenSpeedCamera` | SCC connection, LDWS behavior, and speed-event haptics |
-| CAN FD/HDA | `CanfdHDA2`, `HyundaiCanfdClusterDirectTx`, `CanfdDebug`, `HDPuse`, `CcncClusterDisplay`, `CcncTrafficBackground` | HDA2 selection, cluster direct send, lane-change auto blinker, CAN FD diagnostics, HDP, and CCNC cluster display options |
+| CAN FD/HDA | `CanfdHDA2`, `HyundaiCanfdClusterDirectTx`, `CanfdDebug`, `HDPuse` | HDA2 selection, cluster direct send, lane-change auto blinker, CAN FD diagnostics and HDP |
+| [CCNC cluster display](#ccnc-display) | `CcncClusterDisplay`, `CcncExtendedDisplay`, `CcncTrafficBackground` | Stock-style display, HDA1 extended display and stop/go background |
 | Radar | `EnableRadarTracks`, `RadarTrackFlip`, `EnableCornerRadar`, `CarrotRadarMode`, `CarrotRadarCutInSensitivity` | SCC/front radar (including supported Bosch passive reception), front-track orientation, corner radar, and Carrot Radar processing and cut-in sensitivity |
 | Driver monitoring | `DriverMonitoringEnabled` (search only), `DriverMonitoringMode`, `CarrotVisionEnabled`, `MuteDoor`, `MuteSeatbelt` | Driver monitoring and selected vehicle alerts |
 | Vehicle assistance | `MaxAngleFrames`, `SpeedFromPCM` | Steering-angle frames and stock-SCC speed control |
@@ -313,8 +316,6 @@ For manual lane changes and manual turns, Panda/SPAS delays normal completion un
 
 Automatic lamp feedback is isolated from steering requests. During exclusive ownership, a verified new physical lever operation reaches normal lane-change admission even during feedback isolation and stops Kick output.
 
-`CcncClusterDisplay` and `CcncTrafficBackground` (both default `0`) change the CCNC cluster frames that openpilot re-sends. This needs Hyundai/Kia/Genesis CAN-FD with camera SCC and openpilot longitudinal control (`HyundaiCameraSCC` 1 or 2), and the camera's 0x161 frame (0x162 for the HDP icon) must have been received. `0` turns off only that key's items; the [always-on changes](#always-on-changes) apply regardless. `CcncClusterDisplay=1` shows lane visibility, steering state, the target-gap ring, engage popups, selected openpilot alert texts and the HDP icon like the stock HDA2 display. `CcncTrafficBackground=1` turns the background red while a red light is detected and green for 2 s after it turns green.
-
 With CAN-FD CameraSCC, openpilot longitudinal control and corner radar enabled, valid CAN, Drive, released brakes and speed above 10.8 km/h allow periodic requests to switch on stock SCC MAIN. This applies independently of AutoEngage and Carrot cruise engagement, and these requests stop once MAIN is on. SET and standstill-resume requests retain the existing Carrot cruise engagement requirement. With CAN-FD CameraSCC and openpilot longitudinal control, the OEM SCC MAIN state used for cluster display is tracked separately from Carrot engagement intent. Steering activation follows AutoEngage initialization and the existing driver-button settings.
 
 With `HyundaiCameraSCC=0` and no camera-SCC configuration already applied to the vehicle, receiving `SCC_CONTROL` (CAN-FD) or `SCC12` (classic CAN) on the camera bus during the current onroad session adds **Enable CameraSCC** to the CAN error alert. This is bus2, or the corresponding camera bus with multiple Pandas. The hint uses reception history and does not establish the cause of every CAN error. It never changes the setting automatically; existing disengagement and engagement blocking remain active. Select the mode appropriate for the vehicle and wiring while stopped, then verify it in the next onroad session.
@@ -338,6 +339,17 @@ In modes `EnableRadarTracks=1`–`3`, a confirmed departing front lead can recei
 A saved change takes effect at the **next vehicle-parameter initialization**; it does not switch the running control path immediately. Comma Pedal operation on CarrotPilot has not yet been validated in a vehicle. Pedal firmware and voltage calibration are unchanged. See the [Comma Pedal diagnostic guide](../../comma_pedal.md) for the observations required at each stage.
 
 `HardwareC3xLite` must remain off on standard C3 and C3X hardware. Enable it only on a C3X Lite, then reboot the device. The setting skips the unavailable amplifier so startup is not delayed by I2C retries, uses the GPIO buzzer for alerts, disables `micd`, `soundd`, and `loggerd`, and turns off `RecordAudio`. Normal route logging is unavailable while this hardware mode is enabled.
+
+<a id="ccnc-display"></a>
+### CCNC cluster display
+
+Applies to Hyundai, Kia and Genesis CAN-FD vehicles with camera SCC, openpilot longitudinal control and reception of cluster frame 0x161. Extended display and the HDP icon also require frame 0x162.
+
+- **CCNC cluster stock-style display** (`CcncClusterDisplay`, default off) shows lane and steering state, the target-gap ring, cruise popups, selected stock alerts and the HDP icon.
+- **CCNC extended display (HDA1)** (`CcncExtendedDisplay`, default off) shows front and rear radar vehicles with position correction, refined model lane lines and curvature, lane shading and lane markings on confirmed HDA1 vehicles. When enabled, an automatic lane change waits at a confirmed solid yellow line in the requested direction. It turns on at the first fingerprint only when all legacy settings match the combined preset and no extended display value has been saved. Before ignition, Carrot Web uses the last identified vehicle.
+- **CCNC stop/go background** (`CcncTrafficBackground`, default on) shows red after 0.5 seconds of a stop request or standstill. The color is held for at least 1.5 seconds. Pulling away from an actual stop that showed red shows green for 2.5 seconds. Turning it off restores the normal background. Saved values survive the update.
+
+The three options apply independently. The [always-on cluster changes](#always-on-changes) remain available with the options off.
 
 <a id="display"></a>
 ## Display

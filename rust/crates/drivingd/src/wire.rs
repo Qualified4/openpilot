@@ -36,6 +36,7 @@ pub fn desire_input(
     radar: radar_state::Reader<'_>,
     lateral_active: bool,
     indicator: Indicator,
+    yellow_solid: [bool; 2],
 ) -> Result<Input, Error> {
     let lanes = model.get_lane_lines()?;
     let edges = model.get_road_edges()?;
@@ -53,6 +54,7 @@ pub fn desire_input(
         .collect::<Result<Vec<_>, Error>>()?;
     let position = model.get_position()?;
     Ok(Input {
+        yellow_solid,
         car: Car {
             can_valid: car.get_can_valid(),
             left_blinker: car.get_left_blinker(),

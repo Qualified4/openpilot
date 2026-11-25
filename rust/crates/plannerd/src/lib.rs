@@ -7,6 +7,8 @@ pub mod carrot;
 pub mod coasting;
 #[cfg(feature = "native-skip-miri")]
 pub mod config;
+#[cfg(feature = "native-skip-miri")]
+mod corner_center;
 pub mod driving_mode;
 pub mod fast_radar;
 pub mod following;

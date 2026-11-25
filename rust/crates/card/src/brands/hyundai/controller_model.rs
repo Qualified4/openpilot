@@ -1,5 +1,7 @@
 use super::{lead::Lead, Error};
-use openpilot_cereal::log_capnp::{model_data_v2, radar_state};
+use openpilot_cereal::log_capnp::{
+    model_data_v2, radar_state, LaneChangeDirection, LaneChangeState,
+};
 
 #[derive(Default)]
 pub struct Model {
@@ -15,6 +17,8 @@ pub struct Model {
     /// laneLineProbs[1], [2] (CcncClusterDisplay).
     pub lane_probs: Option<[f64; 2]>,
     pub blinker_hold: u8,
+    pub lane_change_state: Option<LaneChangeState>,
+    pub lane_change_side: u8,
 }
 
 impl Model {
@@ -40,6 +44,12 @@ impl Model {
                 meta.get_lane_change_available_right(),
             ];
             ret.desire = meta.get_desire()?.into();
+            ret.lane_change_state = meta.get_lane_change_state().ok();
+            ret.lane_change_side = match meta.get_lane_change_direction() {
+                Ok(LaneChangeDirection::Left) => 1,
+                Ok(LaneChangeDirection::Right) => 2,
+                _ => 0,
+            };
             ret.blinker_hold = u8::try_from(u16::from(meta.get_lane_change_blinker_hold()?))
                 .map_err(|_| Error::Numeric)?;
             let lanes = model.get_lane_lines()?;

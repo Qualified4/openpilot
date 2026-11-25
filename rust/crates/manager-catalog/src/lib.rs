@@ -22,6 +22,9 @@ pub trait Parameters {
     fn get_int(&mut self, key: &str) -> Result<i32, Error>;
     fn get_bool_default(&mut self, key: &str) -> Result<bool, Error>;
     fn put_bool(&mut self, key: &str, value: bool) -> Result<(), Error>;
+    fn ccnc_live_hda1_cluster(&self) -> bool {
+        false
+    }
     fn ccnc_hda1_cluster(&self) -> bool {
         false
     }
@@ -36,6 +39,10 @@ fn raw(params: &openpilot_params::Params, key: &str) -> Result<Vec<u8>, Error> {
     }
 }
 
+fn ccnc_supported(bytes: &[u8]) -> Option<bool> {
+    Some(ccnc_map::activation::cluster_support_from_bytes(bytes)?.hda1)
+}
+
 impl Parameters for openpilot_params::Params {
     fn get_bool(&mut self, key: &str) -> Result<bool, Error> {
         Ok(raw(self, key)? == b"1")
@@ -43,36 +50,19 @@ impl Parameters for openpilot_params::Params {
     fn get_int(&mut self, key: &str) -> Result<i32, Error> {
         integer_value(key, &raw(self, key)?)
     }
+    fn ccnc_live_hda1_cluster(&self) -> bool {
+        raw(self, "CarParams")
+            .ok()
+            .is_some_and(|bytes| ccnc_supported(&bytes) == Some(true))
+    }
     fn ccnc_hda1_cluster(&self) -> bool {
-        fn supported(bytes: &[u8]) -> Option<bool> {
-            let message = capnp::serialize::read_message_from_flat_slice(
-                &mut &bytes[..],
-                capnp::message::ReaderOptions::new(),
-            )
-            .ok()?;
-            let cp = message
-                .get_root::<openpilot_cereal::car_capnp::car_params::Reader<'_>>()
-                .ok()?;
-            let brand = cp.get_brand().ok()?.to_str().ok()?;
-            if brand.is_empty() {
-                return None;
-            }
-            Some(
-                brand == "hyundai"
-                    && ccnc_map::activation::hda1_cluster(
-                        cp.get_flags(),
-                        cp.get_ext_flags(),
-                        cp.get_openpilot_longitudinal_control(),
-                    ),
-            )
-        }
         let current = raw(self, "CarParams")
             .ok()
-            .and_then(|bytes| supported(&bytes));
+            .and_then(|bytes| ccnc_supported(&bytes));
         current != Some(false)
             && raw(self, "CarParamsPersistent")
                 .ok()
-                .is_some_and(|bytes| supported(&bytes) == Some(true))
+                .is_some_and(|bytes| ccnc_supported(&bytes) == Some(true))
     }
     fn get_bool_default(&mut self, key: &str) -> Result<bool, Error> {
         let value = raw(self, key)?;
@@ -140,6 +130,8 @@ pub enum Predicate {
     C3xLite,
     ClusterHud,
     CcncMap,
+    CcncVision,
+    CcncLaneType,
     All(&'static [Predicate]),
     Any(&'static [Predicate]),
 }
@@ -209,6 +201,18 @@ impl Predicate {
             WebRtc => params.get_bool("CarrotVisionEnabled")?,
             C3xLite => started && params.get_bool("HardwareC3xLite")?,
             ClusterHud => caught(params.get_int("ClusterHud").map(|value| value == 1))?,
+            CcncLaneType => {
+                started
+                    && !not_car
+                    && params.get_bool("CcncExtendedDisplay").unwrap_or(false)
+                    && !paths.exists("/dev/shm/ccnc_lane_type.failed")
+                    && params.ccnc_live_hda1_cluster()
+            }
+            CcncVision => {
+                params.get_int("CcncVisionProcess").ok() == Some(1)
+                    && !paths.exists("/dev/shm/ccnc_visiond.failed")
+                    && CcncMap.evaluate(state, params, paths)?
+            }
             CcncMap => {
                 started
                     && !not_car

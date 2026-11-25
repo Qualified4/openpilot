@@ -11,6 +11,7 @@ pub mod firmware;
 pub mod firmware_query;
 pub mod identification;
 pub mod isotp;
+mod lane_marking;
 pub mod query;
 mod query_io;
 pub mod registry;

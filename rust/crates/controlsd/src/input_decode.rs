@@ -174,14 +174,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         traffic_state: plan.get_traffic_state(),
         desired_distance: f64::from(plan.get_desired_distance()),
     };
-    let lateral = service!(state, "lateralPlan", LateralPlan);
-    let lateral = LateralPlan {
-        lane_lines: lateral.get_use_lane_lines(),
-        solution_valid: lateral.get_mpc_solution_valid(),
-        psis: floats(lateral.get_psis()?),
-        curvatures: floats(lateral.get_curvatures()?),
-        distances: floats(lateral.get_distances()?),
-    };
+    let lateral = decode_lateral(state, now)?;
     let radar = service!(state, "radarState", RadarState);
     let lead = radar.get_lead_one()?;
     let radar = Radar {
@@ -308,6 +301,33 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         });
     }
     Ok(input)
+}
+
+pub(crate) fn decode_lateral(state: &State, now: f64) -> Result<LateralPlan, Error> {
+    use openpilot_control_policy::corner_center::{fresh, PLAN_MAX_AGE};
+    let plan = service!(state, "lateralPlan", LateralPlan);
+    let topic = state.topic("lateralPlan")?;
+    let model_time = plan.get_model_mono_time();
+    let curvature = f64::from(plan.get_corner_center_curvature());
+    let now_ns = (now * 1e9) as u64;
+    let corner_curvature = (plan.get_corner_center_active()
+        && plan.get_mpc_solution_valid()
+        && topic.seen
+        && topic.valid
+        && (0. ..=PLAN_MAX_AGE + 1e-9).contains(&(now - topic.receive_time))
+        && fresh(now_ns, topic.log_mono_time)
+        && fresh(now_ns, model_time)
+        && curvature.is_finite())
+    .then_some(curvature);
+    Ok(LateralPlan {
+        lane_lines: plan.get_use_lane_lines(),
+        solution_valid: plan.get_mpc_solution_valid(),
+        psis: floats(plan.get_psis()?),
+        curvatures: floats(plan.get_curvatures()?),
+        distances: floats(plan.get_distances()?),
+        corner_curvature,
+        model_time,
+    })
 }
 
 #[cfg(test)]

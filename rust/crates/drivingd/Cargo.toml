@@ -13,6 +13,7 @@ visionipc-ion = ["openpilot-msgq/visionipc-ion"]
 unsafe_op_in_unsafe_fn = "deny"
 
 [dependencies]
+ccnc_map = { path = "../ccnc-map" }
 serde = { version = "1", features = ["derive"] }
 openpilot-managed-entry = { path = "../managed-entry" }
 openpilot-cereal = { path = "../cereal" }

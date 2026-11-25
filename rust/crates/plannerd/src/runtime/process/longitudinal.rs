@@ -73,7 +73,7 @@ impl Planner {
             },
         )?;
         let decoded = Decoded::read(views)?;
-        let input = decoded.longitudinal(views, &stopping)?;
+        let input = decoded.longitudinal(views, &stopping, clock.message_time()?)?;
         let mut signals = super::super::signals::Source::new(
             &mut self.signals,
             views,

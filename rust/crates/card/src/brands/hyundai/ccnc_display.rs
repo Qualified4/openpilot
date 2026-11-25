@@ -74,7 +74,7 @@ pub fn dashed_lane_line(color: f64, lane_line: i16, non_dbc: bool) -> f64 {
     color
 }
 
-/// Red light -> steady red 5, green -> steady green 8 (not DBC values).
+/// Stop is steady red (5), departure is steady green (8).
 pub fn traffic_background(traffic_state: i16) -> Option<f64> {
     match traffic_state {
         1 => Some(5.),
@@ -95,7 +95,7 @@ fn lane_highlight(lat_hud: u8) -> Option<f64> {
     }
 }
 
-/// The extended panel's 100 Hz frame clock controls the stop/go dwell.
+/// Stop/go dwell uses the 100 Hz controller clock.
 #[derive(Debug, Default)]
 pub(super) struct StopGoBackground {
     shown: i16,
@@ -178,7 +178,6 @@ impl ModelWarning {
 pub struct CcncInput {
     pub display: bool,
     pub traffic_background: bool,
-    pub traffic_state: i16,
     pub desired_distance: f64,
     pub alert_type: String,
     pub lat_hud: u8,
@@ -192,8 +191,7 @@ pub struct CcncInput {
 #[derive(Debug, Default)]
 pub struct CcncDisplay {
     lane_unseen: [(bool, Option<u32>); 2],
-    traffic_last: i16,
-    green_until: u32,
+    traffic: StopGoBackground,
     was_enabled: Option<bool>,
     popup: (f64, u32),
     chime_shown: Option<(&'static str, f64)>,
@@ -219,17 +217,19 @@ impl CcncDisplay {
         hidden
     }
 
-    /// `_traffic_display_state`: red while red, green only for 2 s after it
-    /// turns green (model green is on for most normal driving).
-    pub fn traffic_state(&mut self, traffic_state: i16, frame: u32) -> i16 {
-        if traffic_state == 2 && self.traffic_last != 2 {
-            self.green_until = frame + 200;
-        }
-        self.traffic_last = traffic_state;
-        if traffic_state == 2 && frame >= self.green_until {
-            0
+    pub(super) fn stop_go(
+        &mut self,
+        enabled: bool,
+        frame: u32,
+        stop_intent: bool,
+        standstill: bool,
+        speed: f64,
+    ) -> i16 {
+        if enabled {
+            self.traffic.update(frame, stop_intent, standstill, speed)
         } else {
-            traffic_state
+            self.traffic = StopGoBackground::default();
+            0
         }
     }
 
@@ -355,12 +355,23 @@ mod tests {
     }
 
     #[test]
-    fn green_shows_for_two_seconds_and_red_while_red() {
+    fn ccnc_stop_go_dwell_rejects_flicker_and_resets_when_disabled() {
         let mut d = CcncDisplay::default();
-        assert_eq!(d.traffic_state(1, 0), 1);
-        assert_eq!(d.traffic_state(2, 10), 2);
-        assert_eq!(d.traffic_state(2, 209), 2);
-        assert_eq!(d.traffic_state(2, 210), 0);
+        assert_eq!(d.stop_go(true, 0, true, false, 1.), 0);
+        assert_eq!(d.stop_go(true, 20, false, false, 1.), 0);
+        assert_eq!(d.stop_go(true, 30, true, false, 1.), 0);
+        assert_eq!(d.stop_go(true, 79, true, false, 0.4), 0);
+        assert_eq!(d.stop_go(true, 80, true, false, 0.4), 1);
+        assert_eq!(d.stop_go(true, 90, false, true, 0.), 1);
+        assert_eq!(d.stop_go(true, 190, false, false, 0.5), 1);
+        assert_eq!(d.stop_go(true, 220, false, false, 0.6), 1);
+        assert_eq!(d.stop_go(true, 230, false, false, 0.7), 2);
+        assert_eq!(d.stop_go(true, 479, false, false, 1.), 2);
+        assert_eq!(d.stop_go(true, 480, false, false, 1.), 0);
+        assert_eq!(d.stop_go(true, 600, true, false, 1.), 0);
+        assert_eq!(d.stop_go(true, 650, true, false, 1.), 1);
+        assert_eq!(d.stop_go(false, 655, true, false, 1.), 0);
+        assert_eq!(d.stop_go(true, 700, true, false, 1.), 0);
     }
 
     fn values(pairs: &[(&str, f64)]) -> Values {

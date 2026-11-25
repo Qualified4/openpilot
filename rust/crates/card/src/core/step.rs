@@ -254,6 +254,7 @@ impl Card {
                     impact_reboot: reboot,
                     vision: self.vision.as_ref(),
                     monotonic_ns,
+                    lane_marking: io.lane_marking(),
                     ccnc_map_bytes: io.ccnc_map_bytes(),
                     ccnc_tracks_bytes: io.ccnc_tracks_bytes(),
                     model: input::model(io.subscribers())?,

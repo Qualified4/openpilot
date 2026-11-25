@@ -42,6 +42,7 @@ impl NavigationData {
             status_timestamp: self.status_timestamp,
             last_update: self.last_update,
             pt_timeout: self.pt_timeout,
+            forward_motion: true,
             alt_timeout: self.alt_timeout,
             hda_size: self.hda_size,
             status_size: self.status_size,
@@ -106,7 +107,12 @@ pub fn update(
     accel_rising: bool,
 ) -> Result<(), Error> {
     let data = data(state)?;
-    let input = data.input();
+    let mut input = data.input();
+    let car = ret.reborrow_as_reader();
+    let speed = car.get_v_ego();
+    input.forward_motion = car.get_gear_shifter()? != car_state::GearShifter::Reverse
+        && speed.is_finite()
+        && speed >= 0.;
     let changed = state.navigation.refresh(&state.settings)?;
     if canfd && state.navigation.params_counter == 0 {
         state.navigation_config = super::navigation::policy::Config::read(

@@ -1,0 +1,48 @@
+--- a/KO-추종응답성-·-공통.md
++++ b/KO-추종응답성-·-공통.md
+@@ -31,0 +32,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++실제 반응 단계가 1~4이고 신선한 레이더 입력에서 앞차와의 간격이 충분히 벌어질 때 MPC는 감속을 더 빨리 풀 수 있습니다. 종방향 제어와 주행 기어가 활성이고 페달 및 취소 입력이 없는 경우에 동작합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/EN-Following-responsiveness-·-common.md
++++ b/EN-Following-responsiveness-·-common.md
+@@ -31,0 +32,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++At effective levels 1–4, MPC can ease deceleration sooner when fresh radar measurements show the gap opening with enough margin. This applies during longitudinal control in a driving gear with no pedal intervention or cancel input.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/ZH-跟车响应性-·-通用.md
++++ b/ZH-跟车响应性-·-通用.md
+@@ -31,0 +32,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++实际响应级别为 1 至 4 时，如果新鲜的雷达数据表明与前车的间距继续拉开且余量充足，MPC 可更早减轻减速。仅在纵向控制已启用、处于行驶挡且没有踏板干预或取消输入时生效。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/KO-StopDistance(600)cm.md
++++ b/KO-StopDistance(600)cm.md
+@@ -31,0 +32,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++설정값을 cm에서 m로 바꿔 정지 앞차와의 목표 간격에 사용합니다. 정지할 앞차가 저속에서 ACC의 최종 접근을 결정하면 MPC가 이 거리의 오차를 더 크게 반영합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/EN-StopDistance(600)cm.md
++++ b/EN-StopDistance(600)cm.md
+@@ -31,0 +32,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++The setting is converted from centimetres to metres and used for the target clearance behind a stopped lead. If that lead determines the final low-speed ACC approach, MPC gives gap error more weight.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/ZH-停止距离(600)cm.md
++++ b/ZH-停止距离(600)cm.md
+@@ -31,0 +32,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++设置值从厘米换算为米，用于确定停在前车后方的目标间距。如果即将停车的前车决定 ACC 最后的低速接近过程，MPC 会提高该距离误差的权重。
++<!-- CARROT:SECTION:END BEHAVIOR -->

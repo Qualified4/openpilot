@@ -1,0 +1,54 @@
+--- a/EN-CCNC-extended-display-(HDA1).md
++++ b/EN-CCNC-extended-display-(HDA1).md
+@@ -29,2 +29,6 @@
+ <!-- CARROT:REVIEW reviewed-for="" -->
++
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++This setting is available for the last confirmed HDA1 vehicle. When all seven legacy values match the combined preset and no choice was saved, it turns on at the first supported vehicle identification. Saved choices are retained. While enabled, a confirmed solid yellow line on the requested side makes an automatic lane change wait.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END CcncExtendedDisplay -->
+--- a/EN-CCNC-stop-go-background.md
++++ b/EN-CCNC-stop-go-background.md
+@@ -29,2 +29,6 @@
+ <!-- CARROT:REVIEW reviewed-for="" -->
++
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++Green follows departure from a stop that showed red. Turning the setting off restores the normal background. An on or off value saved before the update is retained.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END CcncTrafficBackground -->
+--- a/KO-CCNC-정지·출발-배경색.md
++++ b/KO-CCNC-정지·출발-배경색.md
+@@ -29,2 +29,6 @@
+ <!-- CARROT:REVIEW reviewed-for="" -->
++
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++빨강으로 표시된 정차에서 출발할 때 초록으로 바뀝니다. 배경을 끄면 기존 색으로 돌아갑니다. 업데이트 전 이미 저장한 켜짐·꺼짐 값은 유지됩니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END CcncTrafficBackground -->
+--- a/KO-CCNC-확장-표시-(HDA1).md
++++ b/KO-CCNC-확장-표시-(HDA1).md
+@@ -29,2 +29,6 @@
+ <!-- CARROT:REVIEW reviewed-for="" -->
++
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++최근 확인된 HDA1 차량에서 설정할 수 있습니다. 이전 일곱 설정값이 통합 조합과 모두 일치하고 저장된 통합값이 없으면 첫 차량 인식 때 자동으로 켭니다. 저장된 선택은 유지됩니다. 켜져 있고 요청 방향의 황색 실선이 확정되면 자동 차로 변경이 대기합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END CcncExtendedDisplay -->
+--- a/ZH-CCNC-停车起步背景色.md
++++ b/ZH-CCNC-停车起步背景色.md
+@@ -29,2 +29,6 @@
+ <!-- CARROT:REVIEW reviewed-for="" -->
++
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++从显示红色的停车状态起步后显示绿色。关闭后恢复通常的背景色。更新前保存的开启或关闭状态会保留。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END CcncTrafficBackground -->
+--- a/ZH-CCNC-扩展显示-(HDA1).md
++++ b/ZH-CCNC-扩展显示-(HDA1).md
+@@ -29,2 +29,6 @@
+ <!-- CARROT:REVIEW reviewed-for="" -->
++
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++此设置适用于最近确认的 HDA1 车辆。如果七项旧设置均符合合并的预设，并且尚未保存选择，则首次识别到受支持的车辆时会自动开启。已保存的选择会保留。开启后，确认请求方向为黄色实线时，自动变道将等待。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END CcncExtendedDisplay -->

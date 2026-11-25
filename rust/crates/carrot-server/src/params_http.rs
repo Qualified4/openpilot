@@ -47,8 +47,19 @@ fn bulk(app: &Application, names: &str) -> Result<Value, Error> {
         .map_or(&Value::Null, |catalog| &catalog.by_name);
     let mut values = Value::Object(Vec::new());
     let names: Vec<_> = names.split(',').filter(|name| !name.is_empty()).collect();
+    let ccnc = params.ccnc_support();
     for &name in names.iter().filter(|name| **name != "DeviceType") {
         let definition = definitions.get(name);
+        if crate::params::ccnc_internal_setting(name)
+            || (!ccnc.hda1 && name == openpilot_params::ccnc_display::OPTION)
+            || (!ccnc.camera_scc
+                && matches!(
+                    name,
+                    openpilot_params::ccnc_display::TRAFFIC | crate::params::CLUSTER_DISPLAY
+                ))
+        {
+            continue;
+        }
         let default = if definition.has("default") {
             definition.get("default").clone()
         } else {
@@ -90,7 +101,11 @@ fn set_value(app: &Application, body: &Value) -> Result<(StatusCode, Value), Err
                 ("ok", Value::Bool(false)),
                 (
                     "error",
-                    Value::text("driver monitoring is controlled by the vehicle CANCEL gesture"),
+                    Value::text(if crate::params::ccnc_internal_setting(&name) {
+                        "CCNC setting is internal or retired"
+                    } else {
+                        "driver monitoring is controlled by the vehicle CANCEL gesture"
+                    }),
                 ),
             ]),
         ));
@@ -136,6 +151,12 @@ fn set_value(app: &Application, body: &Value) -> Result<(StatusCode, Value), Err
                 }
             }
         }
+    }
+    if let Ok(Some(message)) = params.ccnc_setting_rejection(&name, &value) {
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Value::object([("ok", Value::Bool(false)), ("error", Value::text(message))]),
+        ));
     }
     if let Err(error) = params.put(&name, &value, definition) {
         return Ok((

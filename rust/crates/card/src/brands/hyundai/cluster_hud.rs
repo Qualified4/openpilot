@@ -1,13 +1,14 @@
+use crate::lane_marking::{Conditions, Display, LaneMarking};
+
 use super::{
-    ccnc_display::{
-        self, CcncDisplay, CcncInput, ModelWarning, StopGoBackground, LANE_LINE_UNSEEN,
-    },
+    ccnc_display::{self, CcncDisplay, CcncInput, ModelWarning, LANE_LINE_UNSEEN},
     ccnc_lanes::LaneOutput,
     cluster_fields::{self, MonitoringSound},
     wire::{get, set, Values},
     Error,
 };
 
+#[derive(Default)]
 pub struct HudInput {
     pub frame: u32,
     pub dm_alert: u8,
@@ -39,14 +40,17 @@ pub struct HudInput {
     pub desire: u16,
     pub standstill: bool,
     pub stop_intent: bool,
+    pub lane_marking: Option<LaneMarking>,
+    pub lane_marking_now: u64,
+    pub model_lane_changing: bool,
     /// CcncClusterDisplay / CcncTrafficBackground inputs (carrot PR580).
     pub ccnc: CcncInput,
 }
 
 #[derive(Default)]
 pub(super) struct ExtendedHud {
-    traffic: StopGoBackground,
     model_warning: ModelWarning,
+    markings: Display,
 }
 
 impl ExtendedHud {
@@ -102,10 +106,11 @@ pub(super) fn hud(
     data: &mut Values,
     i: &HudInput,
     display: &mut CcncDisplay,
-    mut extension: Option<(&mut ExtendedHud, LaneOutput, f64)>,
+    speed: f64,
+    extension: Option<(&mut ExtendedHud, LaneOutput)>,
 ) -> Result<(), Error> {
     let extended = extension.is_some();
-    let lanes = extension.as_ref().map(|(_, lanes, _)| *lanes);
+    let lanes = extension.as_ref().map(|(_, lanes)| *lanes);
     let stock = data.clone();
     let hdp = match i.hdp_use {
         1 => i.enabled && i.nav_active,
@@ -116,17 +121,13 @@ pub(super) fn hud(
     // Steering pauses at standstill; keep the steering/lane-change icons as if
     // it were active.
     let lat_icon = i.active || (i.enabled && i.lat_enabled && i.standstill);
-    let traffic_state = if ccnc.traffic_background {
-        if let Some((extended, _, speed)) = &mut extension {
-            extended
-                .traffic
-                .update(i.frame, i.stop_intent, i.standstill, *speed)
-        } else {
-            display.traffic_state(ccnc.traffic_state, i.frame)
-        }
-    } else {
-        0
-    };
+    let traffic_state = display.stop_go(
+        ccnc.traffic_background,
+        i.frame,
+        i.stop_intent,
+        i.standstill,
+        speed,
+    );
     set(
         data,
         &[
@@ -315,7 +316,22 @@ pub(super) fn hud(
         data.insert("TARGET_DISTANCE".into(), i.lead_distance);
     }
     cluster_fields::hide_alerts(data, true, i.soft_hold, i.trailer && !extended)?;
-    if let Some((extension, lanes, _)) = extension {
+    let mut marking_codes = None;
+    if let Some((extension, lanes)) = extension {
+        marking_codes = extension.markings.update(
+            i.lane_marking.filter(|_| !i.trailer),
+            i.lane_marking_now,
+            &Conditions {
+                frame: i.frame,
+                speed,
+                available: i.change_available,
+                probs: ccnc.lane_probs,
+                changing: i.model_lane_changing
+                    || matches!(i.desire, 3 | 4)
+                    || i.blinker.contains(&true),
+                lat_active: i.active,
+            },
+        );
         extension.alerts(data, &stock, i, display, hdp, lanes)?;
     } else {
         if ccnc.display {
@@ -353,6 +369,8 @@ pub(super) fn hud(
             ],
         );
     }
+    let mut marking_overlay = [None; 2];
+    const LANE_FIELDS: [&str; 2] = ["LANELINE_LEFT", "LANELINE_RIGHT"];
     for (side, index) in [("LEFT", 0), ("RIGHT", 1)] {
         let color = if i.change_available[index] { 6. } else { 2. };
         let warn = if i.lane_check >= 1 {
@@ -391,10 +409,21 @@ pub(super) fn hud(
         } else {
             0.
         };
-        data.insert(
-            std::sync::Arc::<str>::from(format!("LANELINE_{side}")),
-            lane,
-        );
+        data.insert(LANE_FIELDS[index].into(), lane);
+        if !lanes.is_some_and(|lane| lane.parked)
+            && !i.trailer
+            && !i.lane_depart[index]
+            && !warn
+            && !i.blindspot[index]
+        {
+            marking_overlay[index] = marking_codes.map(|codes| {
+                if i.lane_visible[index] {
+                    f64::from(codes[index])
+                } else {
+                    0.
+                }
+            });
+        }
         if let Some(positions) = lanes.and_then(|lane| lane.positions) {
             data.insert(
                 std::sync::Arc::<str>::from(format!("LANELINE_{side}_POSITION")),
@@ -447,6 +476,12 @@ pub(super) fn hud(
     }
     if ccnc.display {
         ccnc_display::highlight(data, ccnc.lat_hud, i.desire)?;
+    }
+    // Preserve the existing highlight decision and every field outside LANELINE_*.
+    for (key, value) in LANE_FIELDS.into_iter().zip(marking_overlay) {
+        if let Some(value) = value {
+            data.insert(key.into(), value);
+        }
     }
     Ok(())
 }

@@ -11,7 +11,7 @@ unsafe_code = "deny"
 
 [features]
 default = []
-native = ["openpilot-messaging/native", "openpilot-control-policy/numerics", "dep:openpilot-msgq", "dep:openpilot-logging", "dep:rustix", "dep:libc", "dep:signal-hook"]
+native = ["openpilot-messaging/native", "openpilot-control-policy/numerics", "dep:openpilot-msgq", "dep:openpilot-logging", "dep:rustix", "dep:libc", "dep:signal-hook", "dep:tempfile"]
 
 [dependencies]
 ccnc_map = { path = "../ccnc-map" }
@@ -32,11 +32,12 @@ openpilot-params = { path = "../params" }
 openpilot-messaging = { path = "../messaging", default-features = false }
 openpilot-msgq = { path = "../msgq", optional = true }
 openpilot-logging = { path = "../logging", optional = true }
-rustix = { version = "1", features = ["time", "thread"], optional = true }
+rustix = { version = "1", features = ["time", "thread", "process"], optional = true }
 libc = { version = "0.2", optional = true }
 signal-hook = { version = "0.3", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
+tempfile = { version = "3", optional = true }
 thiserror = "2"
 
 [dev-dependencies]

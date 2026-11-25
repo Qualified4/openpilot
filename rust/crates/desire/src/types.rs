@@ -209,6 +209,8 @@ pub struct Input {
     pub objects: [Vec<Lead>; 2],
     pub lateral_active: bool,
     pub lane_change_prob: f64,
+    /// Fresh, confirmed StripNet yellow solid on the left and right.
+    pub yellow_solid: [bool; 2],
     pub indicator: Indicator,
 }
 
@@ -252,6 +254,7 @@ impl Default for Input {
             objects: std::array::from_fn(|_| Vec::new()),
             lateral_active: true,
             lane_change_prob: 0.1,
+            yellow_solid: [false; 2],
             indicator: Indicator::default(),
         }
     }

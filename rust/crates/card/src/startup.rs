@@ -142,6 +142,9 @@ pub fn prepare_logged(
     {
         settings.put("CarParamsPrevRoute", &previous)?;
     }
+    let hda1 = ccnc_map::activation::cluster_support(cp.reborrow_as_reader())
+        .is_some_and(|support| support.hda1);
+    settings.finish_ccnc_display_migration(hda1)?;
     let bytes = capnp::serialize::write_message_to_words(&message);
     settings.put("CarParams", &bytes)?;
     Ok(Prepared {
@@ -184,4 +187,44 @@ fn parse_hex(text: &str) -> Result<Vec<u8>, Error> {
         bytes.push(u8::try_from(high * 16 + low)?);
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn ccnc_card_finishes_after_current_fingerprint_before_publishing_car_params() {
+    use openpilot_params::ccnc_display::{OPTION, PENDING};
+    let root = tempfile::tempdir().unwrap();
+    let settings = Params::open(root.path(), "d").unwrap();
+    let id = Identification {
+        candidate: String::new(),
+        observed: Vec::new(),
+        vin: String::new(),
+        firmware: Vec::new(),
+        source: crate::identification::FingerprintSource::Can,
+        exact_match: true,
+        cached: false,
+        vin_rx_address: None,
+        vin_rx_bus: None,
+        ecu_responses: Vec::new(),
+        fw_query_time: 0.,
+        packets: 0,
+    };
+    for (flags, ext, expected) in [
+        (0x2008, 1 << 20, b"1"),
+        (0x2009, 1 << 20, b"0"),
+        (0x2008, 0, b"0"),
+    ] {
+        settings.put_bool(PENDING, true).unwrap();
+        let mut message = Builder::new_default();
+        let mut cp = message.init_root::<car_params::Builder<'_>>();
+        cp.set_brand("hyundai");
+        cp.set_flags(flags);
+        cp.set_ext_flags(ext);
+        cp.set_openpilot_longitudinal_control(true);
+        let prepared = prepare(&settings, &id, message, true, None).unwrap();
+        assert_eq!(settings.get(OPTION).unwrap().unwrap(), expected);
+        assert_eq!(settings.get(PENDING).unwrap(), None);
+        assert_eq!(settings.get("CarParams").unwrap().unwrap(), prepared.bytes);
+        settings.remove(OPTION).unwrap();
+    }
 }

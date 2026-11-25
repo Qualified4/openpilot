@@ -31,6 +31,7 @@ struct Cache {
     values: HashMap<String, (Instant, Option<Vec<u8>>)>,
 }
 
+pub mod ccnc_display;
 mod read;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,12 +228,26 @@ impl Params {
 
     pub fn put(&self, key: &str, value: &[u8]) -> Result<(), Error> {
         let path = self.path(key)?;
+        let temporary = self.stage(value)?;
+        let _lock = self.lock()?;
+        self.persist_locked(key, path, temporary)
+    }
+
+    fn stage(&self, value: &[u8]) -> Result<tempfile::NamedTempFile, Error> {
         let mut temporary = tempfile::Builder::new()
             .prefix(".tmp_value_")
             .tempfile_in(&self.root)?;
         temporary.write_all(value)?;
         temporary.as_file().sync_all()?;
-        let _lock = self.lock()?;
+        Ok(temporary)
+    }
+
+    fn persist_locked(
+        &self,
+        key: &str,
+        path: PathBuf,
+        temporary: tempfile::NamedTempFile,
+    ) -> Result<(), Error> {
         temporary.persist(path).map_err(|error| error.error)?;
         self.forget(Some(key));
         File::open(&self.directory)?.sync_all()?;
@@ -248,19 +263,13 @@ impl Params {
         value: &[u8],
     ) -> Result<bool, Error> {
         let path = self.path(key)?;
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".tmp_value_")
-            .tempfile_in(&self.root)?;
-        temporary.write_all(value)?;
-        temporary.as_file().sync_all()?;
+        let temporary = self.stage(value)?;
         let _lock = self.lock()?;
         self.forget(Some(key));
         if self.get(key)?.as_deref() != expected {
             return Ok(false);
         }
-        temporary.persist(path).map_err(|error| error.error)?;
-        self.forget(Some(key));
-        File::open(&self.directory)?.sync_all()?;
+        self.persist_locked(key, path, temporary)?;
         Ok(true)
     }
 

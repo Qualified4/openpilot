@@ -14,6 +14,8 @@ use openpilot_cereal::{
 use openpilot_messaging::state::State;
 use openpilot_params::Params;
 
+pub use crate::lane_marking::LaneMarking;
+
 pub type Message = Builder<HeapAllocator>;
 pub const SERVICES: [&str; 13] = [
     "pandaStates",
@@ -117,6 +119,7 @@ pub struct ApplyInput<'a> {
     /// Latest Xiaoge vision result and `CLOCK_MONOTONIC` ns.
     pub vision: Option<&'a VisionResult>,
     pub monotonic_ns: u64,
+    pub lane_marking: Option<LaneMarking>,
     pub ccnc_map_bytes: Option<&'a [u8]>,
     pub ccnc_tracks_bytes: Option<&'a [u8]>,
     pub model: Option<model_data_v2::Reader<'a>>,
@@ -232,6 +235,9 @@ pub trait StepIo: StartupIo {
     fn receive_can_raw(&mut self) -> Result<Vec<Vec<u8>>, Error>;
     fn update_subscribers(&mut self) -> Result<(), Error>;
     fn subscribers(&self) -> &State;
+    fn lane_marking(&self) -> Option<LaneMarking> {
+        None
+    }
     fn ccnc_map_bytes(&self) -> Option<&[u8]> {
         None
     }

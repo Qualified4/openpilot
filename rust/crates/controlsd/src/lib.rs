@@ -10,6 +10,7 @@ pub mod interface;
 pub mod lateral;
 mod lateral_torque;
 pub mod longitudinal;
+mod model_centering;
 pub mod parameters;
 pub mod physical_hold;
 pub mod publication;

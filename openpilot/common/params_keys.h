@@ -219,9 +219,12 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HDPuse", {PERSISTENT, INT, "0"}},
     {"CcncClusterDisplay", {PERSISTENT, INT, "0"}},
     {"CcncExtendedDisplay", {PERSISTENT, BOOL, "0"}},
+    {"CcncStripNetRust", {PERSISTENT, BOOL, "0"}},  // Kept for compatibility with the Python branch.
     {"CcncPosDisplayMode", {PERSISTENT, INT, "0"}},
     {"CcncMapProcess", {PERSISTENT, BOOL, "0"}},  // Internal road-test opt-in.
-    {"CcncTrafficBackground", {PERSISTENT, INT, "0"}},
+    {"CcncVisionProcess", {PERSISTENT, INT, "0"}},  // Existing internal opt-in: 1 enables CCNC camera display.
+    {"CcncExtendedDisplayMigrationPending", {PERSISTENT, BOOL}},
+    {"CcncTrafficBackground", {PERSISTENT, BOOL, "1"}},
 
     {"AutoCruiseControl", {PERSISTENT, INT, "0"}},
     {"SoftHoldOnCancel", {PERSISTENT, BOOL, "0"}},
@@ -361,6 +364,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"UseLaneLineSpeed", {PERSISTENT, INT, "0"}},
     {"UseLaneLineCurveSpeed", {PERSISTENT, INT, "0"}},
     {"LanelessCentering", {PERSISTENT, INT, "0"}},
+    {"LatCornerCenterBlend", {PERSISTENT, INT, "0"}},
 
     {"AdjustLaneOffset", {PERSISTENT, INT, "0"}},
     {"LaneChangeNeedTorque", {PERSISTENT, INT, "0"}},

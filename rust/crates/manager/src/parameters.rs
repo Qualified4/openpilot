@@ -6,6 +6,12 @@ pub trait Parameters {
     fn put(&self, key: &str, value: &[u8]) -> Result<(), Error>;
     fn remove(&self, key: &str) -> Result<(), Error>;
     fn clear(&self, flags: u32) -> Result<(), Error>;
+    fn prepare_ccnc_display(&self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn put_default(&self, key: &str, value: &[u8]) -> Result<(), Error> {
+        self.put(key, value)
+    }
     fn cast_failed(&self, info: &KeyInfo, value: &[u8]) -> Result<(), Error> {
         crate::diagnostics::cast_failed(
             &mut openpilot_logging::producer::Factory::for_runtime()?.logger(),
@@ -21,6 +27,21 @@ pub trait Parameters {
     }
 }
 impl Parameters for Params {
+    fn prepare_ccnc_display(&self) -> Result<(), Error> {
+        self.prepare_ccnc_display_migration()?;
+        Ok(())
+    }
+
+    fn put_default(&self, key: &str, value: &[u8]) -> Result<(), Error> {
+        use openpilot_params::ccnc_display::{OPTION, TRAFFIC};
+
+        if matches!(key, OPTION | TRAFFIC) {
+            self.default_ccnc_display(key, value)?;
+            return Ok(());
+        }
+        Parameters::put(self, key, value)
+    }
+
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
         match Params::get(self, key) {
             Ok(value) => Ok(value.filter(|value| !value.is_empty())),
@@ -102,9 +123,11 @@ pub fn set_defaults(params: &impl Parameters, overwrite: bool) -> Result<(), Err
                 DefaultState::Existing => false,
             };
             if replace {
-                params.put(info.name, value.as_bytes())?;
                 if overwrite {
+                    params.put(info.name, value.as_bytes())?;
                     println!("SetToDefault[{}]={value}", info.name);
+                } else {
+                    params.put_default(info.name, value.as_bytes())?;
                 }
             }
         }
@@ -275,5 +298,52 @@ mod tests {
             Some(&b"44"[..])
         );
         assert_eq!(on.value("CenterToFrontRatio").as_deref(), Some(&b"44"[..]));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn ccnc_manager_preserves_display_modes_and_explicit_values_across_defaults() {
+    use openpilot_params::ccnc_display::{LEGACY, OPTION, PENDING, TRAFFIC};
+    for (mode, traffic) in [(b"0", None), (b"1", Some(b"0")), (b"2", Some(b"1"))] {
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::open(root.path(), "d").unwrap();
+        for (key, valid) in LEGACY {
+            std::fs::write(params.directory().join(key), valid[0]).unwrap();
+        }
+        params.put("CcncPosDisplayMode", mode).unwrap();
+        params.put("CcncClusterDisplay", b"1").unwrap();
+        params.put_bool("CcncMapProcess", true).unwrap();
+        params.put("CcncVisionProcess", b"1").unwrap();
+        if let Some(value) = traffic {
+            params.put(TRAFFIC, value).unwrap();
+        }
+        params.prepare_ccnc_display().unwrap();
+        params
+            .clear(openpilot_params::CLEAR_ON_MANAGER_START)
+            .unwrap();
+        set_defaults(&params, false).unwrap();
+        assert_eq!(params.get(OPTION).unwrap(), None);
+        assert!(params.get_bool(PENDING).unwrap());
+        assert_eq!(
+            params.get(TRAFFIC).unwrap().unwrap(),
+            traffic.unwrap_or(b"1")
+        );
+        assert_eq!(params.get("CcncClusterDisplay").unwrap().unwrap(), b"1");
+        assert_eq!(params.get("CcncPosDisplayMode").unwrap().unwrap(), mode);
+        assert!(params.get_bool("CcncMapProcess").unwrap());
+        assert_eq!(params.get("CcncVisionProcess").unwrap().unwrap(), b"1");
+
+        params.finish_ccnc_display_migration(true).unwrap();
+        params.put_bool(OPTION, false).unwrap();
+        let reboot = Params::open(root.path(), "d").unwrap();
+        reboot.prepare_ccnc_display().unwrap();
+        reboot
+            .clear(openpilot_params::CLEAR_ON_MANAGER_START)
+            .unwrap();
+        set_defaults(&reboot, false).unwrap();
+        assert_eq!(reboot.get(OPTION).unwrap().unwrap(), b"0");
+        assert_eq!(reboot.get(PENDING).unwrap(), None);
+        assert_eq!(reboot.get("CcncPosDisplayMode").unwrap().unwrap(), mode);
     }
 }

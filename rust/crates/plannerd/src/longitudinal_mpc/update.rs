@@ -69,6 +69,7 @@ impl LongitudinalMpc {
             enabled: mode == PlannerMode::Acc
                 && input.response_enabled
                 && input.track_frames[lead_index] >= 3,
+            allow_opening: input.lead_tuning_enabled && response_lead.valid_for_tuning(),
             source: self.source,
             lead_status: response_lead.status
                 && response_lead.radar
@@ -88,12 +89,30 @@ impl LongitudinalMpc {
             .update(request, self.dt, response_lead.radar_track_id)?;
         self.response_active = request.active;
         self.response_level = if request.active { request.level } else { 0 };
+        // Use the lead binding at the end of the actual ACC horizon, which can
+        // differ from the source selected at node zero.
+        let end = &obstacles.rows[12];
+        let stop_index = trajectory::argmin(&end[..2]);
+        let stop_lead = [&input.radar.lead_one, &input.radar.lead_two][stop_index];
+        let obstacle_cost_factor = self.stop_gap.update(
+            (mode == PlannerMode::Acc
+                && input.lead_tuning_enabled
+                && !input.reset
+                && !tesla_stop
+                && end[stop_index] <= trajectory::numpy_min(end) + 1e-6)
+                .then_some((stop_index, stop_lead)),
+            speed,
+            [lead0[12][1], lead1[12][1]][stop_index],
+            stop_lead.d_rel - self.base_desired_distances[stop_index],
+            self.dt,
+        );
         self.set_weights(Weights {
             previous_accel_constraint: input.previous_accel_constraint,
             jerk_factor: input.carrot.following.jerk_factor,
             change_cost_starting: input.change_cost_starting,
             change_cost_factor: request.a_change_cost_factor,
             jerk_cost_factor: request.jerk_cost_factor,
+            obstacle_cost_factor,
         })?;
         let comfort_reliefs = self.gaps(
             &input,

@@ -1,5 +1,5 @@
 use crate::{preview::acceleration_signal, types::MpcSource, Error};
-use openpilot_control_policy::math::minimum;
+use openpilot_control_policy::math::{maximum, minimum};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy)]
@@ -39,6 +39,8 @@ fn tuning(level: i32) -> Option<Tuning> {
 pub struct ResponseInput {
     pub level: i32,
     pub enabled: bool,
+    #[serde(default)]
+    pub allow_opening: bool,
     pub source: MpcSource,
     pub lead_status: bool,
     pub lead_acceleration: f64,
@@ -56,6 +58,7 @@ pub struct LeadRequest {
     pub a_change_cost_factor: f64,
     pub jerk_cost_factor: f64,
     pub strength: f64,
+    pub opening: bool,
 }
 
 impl Default for LeadRequest {
@@ -67,6 +70,7 @@ impl Default for LeadRequest {
             a_change_cost_factor: 1.,
             jerk_cost_factor: 1.,
             strength: 0.,
+            opening: false,
         }
     }
 }
@@ -104,42 +108,70 @@ pub fn request(input: ResponseInput) -> LeadRequest {
     let Some(tuning) = tuning(level) else {
         return inactive;
     };
-    if input.gap_margin <= 0.
+    let opening = input.allow_opening
+        && level < 5
+        && input.relative_speed > 0.3
+        && ((input.ego_acceleration < -0.5 && signal > 0.)
+            || (input.ego_acceleration < 0.3 && input.lead_acceleration > -0.5));
+    let gap_margin = if opening {
+        input.gap_margin + input.relative_speed * 1.5
+    } else {
+        input.gap_margin
+    };
+    if gap_margin <= 0.
         || input.relative_speed < tuning.closing_floor
-        || input.lead_acceleration <= 0.10
-        || (level < 5 && !cruise && signal <= 0.)
+        || (input.lead_acceleration <= 0.10 && !opening)
+        || (level < 5 && !cruise && signal <= 0. && !opening)
         || input.relative_speed + signal * tuning.horizon < 0.
     {
         return inactive;
     }
     let strength = if tuning.gap_fade > 0. {
-        let signal = if cruise {
+        let fade_signal = if cruise {
             input.lead_acceleration - 0.10
         } else {
             minimum(input.lead_acceleration - 0.10, signal)
         };
+        let signal = if opening {
+            maximum(maximum(fade_signal, signal), input.relative_speed - 0.3)
+        } else {
+            fade_signal
+        };
         minimum(
-            minimum(1., input.gap_margin / tuning.gap_fade),
+            minimum(1., gap_margin / tuning.gap_fade),
             signal / tuning.accel_fade,
         )
     } else {
         1.
     };
+    let (accel_cost, jerk_cost) = full_strength_factors(tuning, opening);
     LeadRequest {
         active: true,
+        opening,
         level,
         lead_accel_signal: signal,
         strength,
         a_change_cost_factor: if strength == 1. {
-            tuning.accel_cost
+            accel_cost
         } else {
-            1. - strength * (1. - tuning.accel_cost)
+            1. - strength * (1. - accel_cost)
         },
         jerk_cost_factor: if strength == 1. {
-            tuning.jerk_cost
+            jerk_cost
         } else {
-            1. - strength * (1. - tuning.jerk_cost)
+            1. - strength * (1. - jerk_cost)
         },
+    }
+}
+
+fn full_strength_factors(tuning: Tuning, opening: bool) -> (f64, f64) {
+    if opening {
+        (
+            minimum(tuning.accel_cost, 0.05),
+            minimum(tuning.jerk_cost, 0.05),
+        )
+    } else {
+        (tuning.accel_cost, tuning.jerk_cost)
     }
 }
 
@@ -176,11 +208,97 @@ impl LeadResponseState {
         } else {
             request.strength
         };
+        let (accel_cost, jerk_cost) = full_strength_factors(tuning, request.opening);
         Ok(LeadRequest {
             strength: self.strength,
-            a_change_cost_factor: 1. - self.strength * (1. - tuning.accel_cost),
-            jerk_cost_factor: 1. - self.strength * (1. - tuning.jerk_cost),
+            a_change_cost_factor: 1. - self.strength * (1. - accel_cost),
+            jerk_cost_factor: 1. - self.strength * (1. - jerk_cost),
             ..request
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase15_opening_margin_and_cost_fade_keep_existing_response_gates() {
+        let input = ResponseInput {
+            level: 4,
+            enabled: true,
+            allow_opening: true,
+            source: MpcSource::Lead0,
+            lead_status: true,
+            lead_acceleration: -0.2,
+            ego_acceleration: -0.3,
+            relative_speed: 0.8,
+            gap_margin: -0.6,
+            speed_error: 1.,
+        };
+        let opening = request(input);
+        assert!(opening.active && opening.opening);
+        assert_eq!(opening.a_change_cost_factor, 0.05);
+        assert_eq!(opening.jerk_cost_factor, 0.05);
+        let mut state = LeadResponseState::default();
+        let first = state.update(opening, 0.05, 41).unwrap();
+        let second = state.update(opening, 0.05, 41).unwrap();
+        assert!(second.jerk_cost_factor < first.jerk_cost_factor);
+        assert_eq!(
+            state.update(opening, 0.05, 42).unwrap().jerk_cost_factor,
+            first.jerk_cost_factor
+        );
+        for excluded in [
+            ResponseInput {
+                allow_opening: false,
+                ..input
+            },
+            ResponseInput {
+                enabled: false,
+                ..input
+            },
+            ResponseInput {
+                lead_status: false,
+                ..input
+            },
+            ResponseInput { level: 5, ..input },
+            ResponseInput {
+                ego_acceleration: 0.3,
+                ..input
+            },
+            ResponseInput {
+                relative_speed: 0.3,
+                ..input
+            },
+            ResponseInput {
+                gap_margin: -1.3,
+                ..input
+            },
+            ResponseInput {
+                source: MpcSource::Cruise,
+                speed_error: 1. / 3.6,
+                ..input
+            },
+        ] {
+            assert!(!request(excluded).active);
+        }
+        assert!(
+            request(ResponseInput {
+                lead_acceleration: -1.,
+                ego_acceleration: -1.5,
+                ..input
+            })
+            .opening
+        );
+        assert!(
+            request(ResponseInput {
+                lead_acceleration: 0.6,
+                ego_acceleration: 0.,
+                gap_margin: 1.,
+                allow_opening: false,
+                ..input
+            })
+            .active
+        );
     }
 }

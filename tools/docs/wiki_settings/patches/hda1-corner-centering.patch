@@ -1,0 +1,24 @@
+--- a/EN-Laneless-lane-centring-(0).md
++++ b/EN-Laneless-lane-centring-(0).md
+@@ -31,0 +32,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++A positive saved corner-centering value takes precedence on HDA1 vehicles in model-path mode. Straight-line centering is inactive in this mode. A missing or zero saved value uses this setting.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/KO-레인리스-차선중앙-보정-(0).md
++++ b/KO-레인리스-차선중앙-보정-(0).md
+@@ -31,0 +32,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++HDA1 차량의 기존 코너 보정 저장값이 양수이면 모델 경로에서 코너 보정이 우선합니다. 해당 모드에서는 직선 중앙 보정이 동작하지 않습니다. 저장값이 0이거나 없으면 이 설정을 사용합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+--- a/ZH-无车道线-车道居中修正-(0).md
++++ b/ZH-无车道线-车道居中修正-(0).md
+@@ -31,0 +32,5 @@
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++HDA1 车辆在模型路径模式下优先使用已保存的正数弯道居中值。此时直线居中不生效。保存值为零或不存在时使用本设置。
++<!-- CARROT:SECTION:END BEHAVIOR -->

@@ -40,6 +40,8 @@ pub struct Input<'a> {
     /// `carControl.longActive` and all checks of carState, carControl,
     /// selfdriveState, controlsState and modelV2.
     pub long_active_checks: bool,
+    /// Current lead and ego measurements, drive gear, and no driver cancel.
+    pub lead_tuning_checks: bool,
     /// carState `logMonoTime`-domain now (boot time ns).
     pub boot_ns: u64,
 }

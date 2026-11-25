@@ -7,6 +7,8 @@ pub mod canfd_buttons;
 pub mod canfd_cluster;
 pub mod canfd_maintenance;
 pub mod canfd_steering;
+#[cfg(feature = "native")]
+pub mod ccnc_debug;
 pub mod ccnc_display;
 mod ccnc_lanes;
 mod ccnc_map;

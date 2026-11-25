@@ -1392,6 +1392,12 @@ struct LateralPlan @0xe1e9318e2ae8b51e {
 
   latDebugText @34 :Text;
 
+  # Opt-in HDA1 model-path corner correction (same fields as ccnc-hda1).
+  cornerCenterCurvature @37 :Float32;
+  cornerCenterActive @38 :Bool;
+  cornerCenterGate @39 :Float32;
+  cornerCenterBlock @40 :UInt32;
+
   position @35 :XYZTData;
   distances @36 :List(Float32);
 
@@ -2771,6 +2777,7 @@ struct Event {
     navRouteNavd @125 :NavRoute;
     navInstructionCarrot @126 :NavInstruction;
     customReservedRawData1 @154 :Data;
+    customReservedRawData2 @155 :Data;
 
     # DO change the name of the field and struct
     # DON'T change the ID (e.g. @107)

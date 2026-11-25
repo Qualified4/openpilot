@@ -44,8 +44,36 @@ impl Decoded {
         &'a self,
         views: &Views<'_>,
         radar: &'a Radar,
+        now_ns: u64,
     ) -> Result<longitudinal_planner::Input<'a>, Error> {
+        use openpilot_cereal::car_capnp::car_state::{button_event::Type, GearShifter};
         let control = views.controls()?;
+        let car = views.car()?;
+        let fresh = |service| -> Result<bool, Error> {
+            let topic = views.0.topic(service)?;
+            Ok(topic.seen
+                && topic.valid
+                && topic.alive
+                && topic.log_mono_time != 0
+                && now_ns
+                    .checked_sub(topic.log_mono_time)
+                    .is_some_and(|age| age <= 200_000_000))
+        };
+        let lead_tuning_checks = car.get_can_valid()
+            && matches!(
+                car.get_gear_shifter(),
+                Ok(GearShifter::Drive
+                    | GearShifter::Sport
+                    | GearShifter::Low
+                    | GearShifter::Eco
+                    | GearShifter::Manumatic)
+            )
+            && !car
+                .get_button_events()?
+                .iter()
+                .any(|event| event.get_type() == Ok(Type::Cancel) && event.get_pressed())
+            && fresh("carState")?
+            && fresh("radarState")?;
         let selfdrive = views.selfdrive()?;
         let pose = views.pose()?;
         let angular = pose.get_angular_velocity_device()?;
@@ -93,6 +121,7 @@ impl Decoded {
                     "controlsState",
                     "modelV2",
                 ])?,
+            lead_tuning_checks,
             boot_ns: boot_ns(),
         })
     }

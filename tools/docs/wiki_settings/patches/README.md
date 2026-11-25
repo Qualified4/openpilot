@@ -81,3 +81,33 @@ git apply --unidiff-zero /absolute/path/to/rav4-radar-display.patch
 
 Only the matching manual regions are edited. Validate both pages and regenerate
 the catalog before publishing, following the authoring guide.
+
+## CCNC display (HDA1)
+
+`ccnc-display-hda1.patch` adds manual explanations for the extended display
+migration and the stop/go background in Korean, English and Chinese. Its base
+is a fresh Wiki staging directory generated with this branch's catalog.
+
+```sh
+git apply --check /absolute/path/to/ccnc-display-hda1.patch
+git apply /absolute/path/to/ccnc-display-hda1.patch
+```
+
+Regenerate with the staged directory as `--wiki-dir` and validate the output.
+When existing pages already have manual content, merge only the corresponding
+manual regions using the setting key to identify each page.
+
+## HDA1 saved corner centering
+
+`hda1-corner-centering.patch` updates the manual explanation for
+`LanelessCentering` in Korean, English and Chinese. Generate the staging pages
+with the current catalog, apply it there with `git apply --unidiff-zero` and validate the edited pages.
+The previous corner setting is read from saved Params on supported HDA1 cars.
+
+## Lead response and final stopping gap
+
+`longitudinal-4b.patch` adds Korean, English and Chinese MANUAL explanations
+for `LeadAccelResponse` and `StopDistanceCarrot`. Generate the staging pages
+with the current catalog, apply the patch with `git apply --unidiff-zero` and
+validate the edited pages. On pages with existing manual text, merge the
+matching regions by setting key.

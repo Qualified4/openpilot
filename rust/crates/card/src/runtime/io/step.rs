@@ -47,6 +47,15 @@ impl StepIo for NativeIo {
                 Err(_) => *latest = None,
             }
         }
+        if let Some(subscriber) = &mut self.lane_marking_sub {
+            match subscriber.receive(Duration::ZERO) {
+                Ok(Some(bytes)) => {
+                    self.lane_marking = crate::lane_marking::LaneMarking::read(&bytes)
+                }
+                Ok(None) => {}
+                Err(_) => self.lane_marking = None,
+            }
+        }
         let messages: Vec<_> = self
             .subscriptions
             .receive(Duration::ZERO)?
@@ -54,6 +63,9 @@ impl StepIo for NativeIo {
             .map(|message| message.bytes)
             .collect();
         Ok(self.state.update_with_clock(&messages, monotonic)?)
+    }
+    fn lane_marking(&self) -> Option<crate::lane_marking::LaneMarking> {
+        self.lane_marking
     }
     fn ccnc_map_bytes(&self) -> Option<&[u8]> {
         self.ccnc_map_bytes.as_deref()
