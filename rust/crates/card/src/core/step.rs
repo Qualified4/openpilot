@@ -254,6 +254,8 @@ impl Card {
                     impact_reboot: reboot,
                     vision: self.vision.as_ref(),
                     monotonic_ns,
+                    ccnc_map_bytes: io.ccnc_map_bytes(),
+                    ccnc_tracks_bytes: io.ccnc_tracks_bytes(),
                     model: input::model(io.subscribers())?,
                     radar: input::radar(io.subscribers())?,
                 });

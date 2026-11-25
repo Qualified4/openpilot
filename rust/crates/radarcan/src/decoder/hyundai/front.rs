@@ -99,6 +99,23 @@ impl Hyundai {
                     point.a_rel = reader.signal(address, "REL_ACCEL")? as f32;
                     point.yv_rel = reader.signal(address, "LAT_SPEED")? as f32;
                     point.track_state = track_state;
+                    // Only group 2 defines VALID2. Keep the control point's existing
+                    // freshness policy while requiring current CAN evidence for display.
+                    point.motion_state = if self.updated_tracks.contains(address)
+                        && reader
+                            .parser
+                            .raw
+                            .get(&address)
+                            .is_some_and(|data| data.len() == 24)
+                    {
+                        match reader.signal(address, "VALID2").ok() {
+                            Some(1.) => 1,
+                            Some(2.) => 2,
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    };
                 } else if self.radar_group4 {
                     point.d_rel = reader.signal(address, "LONG_DIST")? as f32;
                     point.y_rel = -reader.signal(address, "LAT_DIST")? as f32;
@@ -124,6 +141,7 @@ impl Hyundai {
 }
 
 pub(super) fn clear_front(point: &mut Point, ego: f64) {
+    point.motion_state = 0;
     point.d_rel = 0.;
     point.y_rel = 0.;
     point.v_rel = 0.;

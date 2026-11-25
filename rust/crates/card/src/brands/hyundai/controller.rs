@@ -202,6 +202,7 @@ impl Controller {
                 self,
                 (cc, state),
                 (&command, &model, &captures),
+                &input,
             )?);
         } else {
             can.extend(super::controller_legacy::messages(

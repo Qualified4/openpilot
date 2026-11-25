@@ -23,13 +23,20 @@ pub fn run(options: RunOptions) -> Result<(), Error> {
         return Err(Error::Interrupted);
     }
     let mut initialized = initialized?;
-    io.start_params_reader(
-        initialized
-            .card
-            .params
-            .get_root_as_reader::<openpilot_cereal::car_capnp::car_params::Reader>()?
-            .get_openpilot_longitudinal_control(),
-    )?;
+    let cp = initialized
+        .card
+        .params
+        .get_root_as_reader::<openpilot_cereal::car_capnp::car_params::Reader>()?;
+    io.start_params_reader(cp.get_openpilot_longitudinal_control())?;
+    if cp.get_brand()?.to_str()? == "hyundai"
+        && ccnc_map::activation::hda1_cluster(
+            cp.get_flags(),
+            cp.get_ext_flags(),
+            cp.get_openpilot_longitudinal_control(),
+        )
+    {
+        io.subscribe_ccnc_display();
+    }
     let mut monitor = Monitor::default();
     let mut frequency = options
         .frequency_trace

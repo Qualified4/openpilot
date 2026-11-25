@@ -10,6 +10,9 @@ publish = false
 workspace = true
 
 [dependencies]
+capnp = "=0.27.2"
+ccnc_map = { path = "../ccnc-map" }
+openpilot-cereal = { path = "../cereal" }
 openpilot-params = { path = "../params" }
 openpilot-beepd = { path = "../beepd" }
 thiserror = "2"

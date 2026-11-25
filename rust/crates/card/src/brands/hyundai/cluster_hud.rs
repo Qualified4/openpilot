@@ -1,7 +1,10 @@
 use super::{
-    ccnc_display::{self, CcncDisplay, CcncInput, LANE_LINE_UNSEEN},
-    cluster_fields,
-    wire::{set, Values},
+    ccnc_display::{
+        self, CcncDisplay, CcncInput, ModelWarning, StopGoBackground, LANE_LINE_UNSEEN,
+    },
+    ccnc_lanes::LaneOutput,
+    cluster_fields::{self, MonitoringSound},
+    wire::{get, set, Values},
     Error,
 };
 
@@ -12,6 +15,7 @@ pub struct HudInput {
     pub active: bool,
     pub main_enabled: bool,
     pub lat_enabled: bool,
+    pub steering_pressed: bool,
     pub nav_active: bool,
     pub navi_available: bool,
     pub hdp_use: i32,
@@ -34,11 +38,74 @@ pub struct HudInput {
     pub blinker: [bool; 2],
     pub desire: u16,
     pub standstill: bool,
+    pub stop_intent: bool,
     /// CcncClusterDisplay / CcncTrafficBackground inputs (carrot PR580).
     pub ccnc: CcncInput,
 }
 
-pub fn hud(data: &mut Values, i: &HudInput, display: &mut CcncDisplay) -> Result<(), Error> {
+#[derive(Default)]
+pub(super) struct ExtendedHud {
+    traffic: StopGoBackground,
+    model_warning: ModelWarning,
+}
+
+impl ExtendedHud {
+    fn alerts(
+        &mut self,
+        data: &mut Values,
+        stock: &Values,
+        input: &HudInput,
+        display: &mut CcncDisplay,
+        hdp: bool,
+        lanes: LaneOutput,
+    ) -> Result<(), Error> {
+        const FIELDS: [&str; 5] = ["ALERTS_1", "ALERTS_3", "ALERTS_4", "ALERTS_5", "SOUNDS_4"];
+        let mut overlay = Values::new();
+        let mut before = [0.; 5];
+        if input.ccnc.display {
+            // The optional stock overlay reads the filtered camera alerts,
+            // before gap, trailer, model and driver-monitoring changes.
+            for (index, key) in FIELDS.into_iter().enumerate() {
+                before[index] = get(data, key)?;
+                overlay.insert(key.into(), before[index]);
+            }
+            display.alerts(&mut overlay, &input.ccnc, input.enabled, input.frame)?;
+        }
+        display.gap_popup(data, hdp, input.gap, input.frame)?;
+        if input.trailer && get(data, "ALERTS_5")? == 6. {
+            data.insert("ALERTS_5".into(), 0.);
+        }
+        let sound = cluster_fields::driver_monitoring_alert(data, input.dm_alert, stock)?;
+        if !input.trailer
+            && self.model_warning.update(lanes.model_lanes_present)
+            && get(data, "ALERTS_5")? == 0.
+        {
+            data.insert("ALERTS_5".into(), 19.);
+        }
+        for (key, filtered) in FIELDS.into_iter().zip(before).skip(1) {
+            if let Some(&value) = overlay.get(key) {
+                if value == filtered || (key == "SOUNDS_4" && matches!(sound, MonitoringSound::Oem))
+                {
+                    continue;
+                }
+                data.insert(key.into(), value);
+                if key == "SOUNDS_4" && matches!(sound, MonitoringSound::Chime) {
+                    data.insert("SOUNDS_2".into(), 0.);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn hud(
+    data: &mut Values,
+    i: &HudInput,
+    display: &mut CcncDisplay,
+    mut extension: Option<(&mut ExtendedHud, LaneOutput, f64)>,
+) -> Result<(), Error> {
+    let extended = extension.is_some();
+    let lanes = extension.as_ref().map(|(_, lanes, _)| *lanes);
     let stock = data.clone();
     let hdp = match i.hdp_use {
         1 => i.enabled && i.nav_active,
@@ -50,7 +117,13 @@ pub fn hud(data: &mut Values, i: &HudInput, display: &mut CcncDisplay) -> Result
     // it were active.
     let lat_icon = i.active || (i.enabled && i.lat_enabled && i.standstill);
     let traffic_state = if ccnc.traffic_background {
-        display.traffic_state(ccnc.traffic_state, i.frame)
+        if let Some((extended, _, speed)) = &mut extension {
+            extended
+                .traffic
+                .update(i.frame, i.stop_intent, i.standstill, *speed)
+        } else {
+            display.traffic_state(ccnc.traffic_state, i.frame)
+        }
     } else {
         0
     };
@@ -178,7 +251,19 @@ pub fn hud(data: &mut Values, i: &HudInput, display: &mut CcncDisplay) -> Result
             ),
             (
                 "LFA_ICON",
-                if hdp {
+                if extended {
+                    if !i.lat_enabled {
+                        0.
+                    } else if !i.active {
+                        1.
+                    } else if i.steering_pressed {
+                        3.
+                    } else if hdp {
+                        5.
+                    } else {
+                        2.
+                    }
+                } else if hdp {
                     5.
                 } else if lat_icon {
                     2.
@@ -229,12 +314,16 @@ pub fn hud(data: &mut Values, i: &HudInput, display: &mut CcncDisplay) -> Result
         );
         data.insert("TARGET_DISTANCE".into(), i.lead_distance);
     }
-    cluster_fields::hide_alerts(data, true, i.soft_hold, i.trailer)?;
-    if ccnc.display {
-        display.alerts(data, ccnc, i.enabled, i.frame)?;
+    cluster_fields::hide_alerts(data, true, i.soft_hold, i.trailer && !extended)?;
+    if let Some((extension, lanes, _)) = extension {
+        extension.alerts(data, &stock, i, display, hdp, lanes)?;
+    } else {
+        if ccnc.display {
+            display.alerts(data, ccnc, i.enabled, i.frame)?;
+        }
+        display.gap_popup(data, hdp, i.gap, i.frame)?;
+        cluster_fields::driver_monitoring_alert(data, i.dm_alert, &stock)?;
     }
-    display.gap_popup(data, hdp, i.gap, i.frame)?;
-    cluster_fields::driver_monitoring_alert(data, i.dm_alert, &stock)?;
     // An unseen line is drawn as nothing (14), a dashed camera line dashed.
     let lane_display = ccnc.display && !ccnc.lane_wip_car;
     let mut seen = i.lane_visible;
@@ -249,6 +338,21 @@ pub fn hud(data: &mut Values, i: &HudInput, display: &mut CcncDisplay) -> Result
         }
     }
     cluster_fields::lane_lines(data, (i.steering_angle, i.active, 0));
+    if let Some(curve) = lanes.and_then(|lane| lane.curvature) {
+        set(
+            data,
+            &[
+                (
+                    "LANELINE_CURVATURE",
+                    curve.abs().min(15.) - f64::from(u8::from(curve < 0.)),
+                ),
+                (
+                    "LANELINE_CURVATURE_DIRECTION",
+                    f64::from(u8::from(curve < 0.)),
+                ),
+            ],
+        );
+    }
     for (side, index) in [("LEFT", 0), ("RIGHT", 1)] {
         let color = if i.change_available[index] { 6. } else { 2. };
         let warn = if i.lane_check >= 1 {
@@ -261,7 +365,9 @@ pub fn hud(data: &mut Values, i: &HudInput, display: &mut CcncDisplay) -> Result
         } else {
             color
         };
-        let lane = if i.trailer {
+        let lane = if lanes.is_some_and(|lane| lane.parked) {
+            LANE_LINE_UNSEEN
+        } else if i.trailer {
             if i.lane_visible[index] {
                 2.
             } else {
@@ -289,30 +395,54 @@ pub fn hud(data: &mut Values, i: &HudInput, display: &mut CcncDisplay) -> Result
             std::sync::Arc::<str>::from(format!("LANELINE_{side}")),
             lane,
         );
+        if let Some(positions) = lanes.and_then(|lane| lane.positions) {
+            data.insert(
+                std::sync::Arc::<str>::from(format!("LANELINE_{side}_POSITION")),
+                (positions[index].clamp(0., 3.) * 10.).round_ties_even(),
+            );
+        }
         data.insert(
             std::sync::Arc::<str>::from(format!("LCA_{side}_ARROW")),
             if i.blinker[index] { 2. } else { 0. },
         );
-        data.insert(
-            std::sync::Arc::<str>::from(format!("LCA_{side}_ICON")),
-            if lat_icon {
-                if i.trailer || i.blindspot[index] {
+        let icon = if i.trailer {
+            Some(if lat_icon { 1. } else { 0. })
+        } else if let Some(lanes) = lanes {
+            (i.lat_enabled && lanes.model_lanes_present).then(|| {
+                if i.blindspot[index] {
                     1.
+                } else if i.blinker[1 - index] || !i.change_available[index] {
+                    4.
                 } else {
                     2.
                 }
-            } else {
-                0.
-            },
-        );
-        let desire = match index {
-            0 => matches!(i.desire, 1 | 3),
-            1 => matches!(i.desire, 2 | 4),
-            _ => false,
+            })
+        } else if lat_icon {
+            Some(if i.blindspot[index] { 1. } else { 2. })
+        } else {
+            Some(0.)
         };
-        data.insert(
-            std::sync::Arc::<str>::from(format!("LANE_{side}")),
-            if !i.trailer && desire { 1. } else { 0. },
+        if let Some(icon) = icon {
+            data.insert(format!("LCA_{side}_ICON").into(), icon);
+        }
+        if i.trailer {
+            data.insert(format!("LANE_{side}").into(), 0.);
+        } else if let Some(lanes) = lanes {
+            if !lanes.crossed && lanes.auto_side == Some(index) {
+                data.insert(format!("LANE_{side}").into(), 1.);
+            }
+        } else {
+            let desire = if index == 0 { [1, 3] } else { [2, 4] };
+            data.insert(
+                format!("LANE_{side}").into(),
+                if desire.contains(&i.desire) { 1. } else { 0. },
+            );
+        }
+    }
+    if lanes.is_some_and(|lane| lane.crossed && lane.auto_side.is_some()) {
+        set(
+            data,
+            &[("LANE_HIGHLIGHT", 1.), ("LANE_HIGHLIGHT_DISTANCE", 60.)],
         );
     }
     if ccnc.display {

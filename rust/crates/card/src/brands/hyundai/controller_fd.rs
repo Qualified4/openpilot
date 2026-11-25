@@ -21,6 +21,7 @@ pub fn messages(
     c: &mut Controller,
     input: (car_control::Reader<'_>, &State),
     context: (&Command, &Model, &BTreeMap<&str, Values>),
+    display_input: &crate::core::ApplyInput<'_>,
 ) -> Result<Vec<Frame>, Error> {
     let (cc, state) = input;
     let (command, model, captures) = context;
@@ -121,6 +122,25 @@ pub fn messages(
                 super::parameters::setting_int(&state.settings, "CcncClusterDisplay")? > 0,
                 super::parameters::setting_int(&state.settings, "CcncTrafficBackground")? > 0,
             );
+            c.cluster.extended = ::ccnc_map::activation::hda1_cluster(
+                config.flags,
+                config.ext_flags,
+                config.longitudinal,
+            ) && state
+                .settings
+                .get_bool("CcncExtendedDisplay")
+                .unwrap_or(false);
+            let position_mode = state
+                .settings
+                .get("CcncPosDisplayMode")
+                .ok()
+                .flatten()
+                .and_then(|raw| std::str::from_utf8(&raw).ok()?.trim().parse().ok())
+                .unwrap_or(0);
+            c.cluster.configure_position(
+                position_mode,
+                position_mode == 1 && state.settings.get_bool("CcncMapProcess").unwrap_or(false),
+            );
         }
         let cs = state.out.get_root_as_reader::<car_state::Reader<'_>>()?;
         let blink_hold = if c.frame.is_multiple_of(5) && captures.get("adrv_0x1ea").is_some() {
@@ -144,13 +164,65 @@ pub fn messages(
         } else {
             0
         };
+        let mut hud = controller_hud::input(
+            (cc, state, model),
+            (&c.settings, command, c.frame, c.lane_check, c.ccnc_keys),
+        )?;
+        let template = captures.get("ccnc_0x162").filter(|_| {
+            c.cluster.extended
+                && captures.contains_key("adrv_0x161")
+                && ["adrv_0x161", "ccnc_0x162"]
+                    .into_iter()
+                    .all(|key| state.inputs.captured_dlc(key) == Some(32))
+        });
+        let now = display_input.monotonic_ns;
+        let map = c
+            .cluster
+            .select_map(now, template.is_some(), display_input.ccnc_map_bytes);
+        let (mut lanes, mut local_slots) = (None, None);
+        if c.frame.is_multiple_of(5) {
+            if let Some(template) = template {
+                hud.stop_intent = hud.ccnc.traffic_background
+                    && controller_hud::stop_intent(display_input.subscribers, now);
+                let car = ::ccnc_map::input::map_events::CarState {
+                    speed: f64::from(cs.get_v_ego()),
+                    accel: f64::from(cs.get_a_ego()),
+                    reverse: cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Reverse),
+                    blinker: cs.get_left_blinker() || cs.get_right_blinker(),
+                    turn_signals: [cs.get_left_blinker(), cs.get_right_blinker()],
+                    blind: [cs.get_left_blindspot(), cs.get_right_blindspot()],
+                    can_valid: cs.get_can_valid(),
+                    standstill: cs.get_standstill(),
+                };
+                let model_stamp = display_input
+                    .subscribers
+                    .and_then(|sm| sm.topic("modelV2").ok())
+                    .map(|topic| topic.log_mono_time);
+                let motion = if map.is_none()
+                    && c.cluster.local_mode() != ::ccnc_map::mode0::PositionMode::Precise
+                {
+                    super::ccnc_map::position_motion(display_input, model.leads.first())
+                } else {
+                    Default::default()
+                };
+                (lanes, local_slots) = c.cluster.draw_extended(
+                    ::ccnc_map::mode0::Input {
+                        now,
+                        car,
+                        tracks: display_input.ccnc_tracks_bytes,
+                        motion,
+                    },
+                    model_stamp.zip(display_input.model),
+                    template,
+                    map.is_some(),
+                    &hud,
+                );
+            }
+        }
         let cluster = ClusterInput {
             bus: config.bus,
             flags: config.flags,
-            hud: controller_hud::input(
-                (cc, state, model),
-                (&c.settings, command, c.frame, c.lane_check, c.ccnc_keys),
-            )?,
+            hud,
             main_mode: state.main_mode,
             acc_mode: state.acc_mode,
             speed: f64::from(cs.get_v_ego()),
@@ -170,6 +242,9 @@ pub fn messages(
             set_kph: f64::from(cs.get_v_cruise_cluster()),
             v_ego_cluster: f64::from(cs.get_v_ego_cluster()),
             metric: state.metric,
+            map,
+            local_slots,
+            lanes,
         };
         let source = ClusterMessages {
             lfahda: captures.get("lfahda_cluster"),

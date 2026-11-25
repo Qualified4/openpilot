@@ -95,6 +95,84 @@ fn lane_highlight(lat_hud: u8) -> Option<f64> {
     }
 }
 
+/// The extended panel's 100 Hz frame clock controls the stop/go dwell.
+#[derive(Debug, Default)]
+pub(super) struct StopGoBackground {
+    shown: i16,
+    shown_at: Option<u32>,
+    want_since: Option<u32>,
+    clear_since: Option<u32>,
+    move_since: Option<u32>,
+    stopped: bool,
+}
+
+impl StopGoBackground {
+    pub(super) fn update(
+        &mut self,
+        frame: u32,
+        stop_intent: bool,
+        standstill: bool,
+        speed: f64,
+    ) -> i16 {
+        let want = stop_intent || standstill;
+        let since = |previous: Option<u32>| previous.unwrap_or(frame);
+        self.want_since = want.then(|| since(self.want_since));
+        self.clear_since = (!want).then(|| since(self.clear_since));
+        self.move_since = (!want && speed > 0.3).then(|| since(self.move_since));
+        self.stopped |= standstill && self.shown == 1;
+
+        let ready = |since: Option<u32>, duration| {
+            since.is_some_and(|since| frame.wrapping_sub(since) >= duration)
+        };
+        let dwell = self.shown_at.is_none() || ready(self.shown_at, 150);
+        let next = match self.shown {
+            1 if dwell && self.stopped && ready(self.move_since, 20) => 2,
+            1 if dwell && ready(self.clear_since, 100) => 0,
+            1 => 1,
+            _ if dwell && ready(self.want_since, 50) => 1,
+            2 if ready(self.shown_at, 250) => 0,
+            _ => self.shown,
+        };
+        if next != self.shown {
+            self.shown = next;
+            self.shown_at = Some(frame);
+            self.stopped = false;
+        }
+        next
+    }
+}
+
+/// The extended lane display latches a start-up or model-outage popup for
+/// 100 sends, even when other alerts occupy the field during that window.
+pub(super) struct ModelWarning {
+    pending: bool,
+    armed: bool,
+    sends_left: u8,
+}
+
+impl Default for ModelWarning {
+    fn default() -> Self {
+        Self {
+            pending: true,
+            armed: false,
+            sends_left: 0,
+        }
+    }
+}
+
+impl ModelWarning {
+    pub(super) fn update(&mut self, model_present: bool) -> bool {
+        if self.pending || (!model_present && self.armed) {
+            self.pending = false;
+            self.sends_left = 100;
+        }
+        self.armed = model_present;
+        let show = self.sends_left > 0;
+        self.sends_left = self.sends_left.saturating_sub(1);
+        show
+    }
+}
+
 /// What one 0x161 frame reads for the display options.
 #[derive(Clone, Debug, Default)]
 pub struct CcncInput {

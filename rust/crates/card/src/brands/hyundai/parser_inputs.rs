@@ -249,6 +249,13 @@ impl Inputs {
             .transpose()
     }
 
+    pub(super) fn captured_dlc(&self, key: &str) -> Option<usize> {
+        let (channel, name) = self.captures.get(key)?;
+        let parser = self.parser(*channel).ok()?;
+        let address = parser.dbc.names.get(*name)?;
+        parser.raw.get(address).map(Vec::len)
+    }
+
     pub fn capture(
         &mut self,
         input: (Channel, &'static str, &'static str),

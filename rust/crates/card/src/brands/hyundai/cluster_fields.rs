@@ -143,9 +143,19 @@ pub fn hide_alerts(
 }
 
 /// Preserve OEM popup/sound precedence before adding the source DM hands-on warning.
-pub fn driver_monitoring_alert(data: &mut Values, level: u8, stock: &Values) -> Result<(), Error> {
+pub enum MonitoringSound {
+    None,
+    Oem,
+    Chime,
+}
+
+pub fn driver_monitoring_alert(
+    data: &mut Values,
+    level: u8,
+    stock: &Values,
+) -> Result<MonitoringSound, Error> {
     if !(1..=3).contains(&level) {
-        return Ok(());
+        return Ok(MonitoringSound::None);
     }
     let stock_alert = get(stock, "ALERTS_2")?;
     if [7., 8., 9., 10., 14., 21.].contains(&stock_alert) {
@@ -157,6 +167,7 @@ pub fn driver_monitoring_alert(data: &mut Values, level: u8, stock: &Values) -> 
                 get(stock, &name)?,
             );
         }
+        return Ok(MonitoringSound::Oem);
     }
     if get(data, "ALERTS_2")? == 0. {
         data.insert("ALERTS_2".into(), if level == 3 { 2. } else { 1. });
@@ -168,8 +179,9 @@ pub fn driver_monitoring_alert(data: &mut Values, level: u8, stock: &Values) -> 
                 .all(|sound| sound == 0.);
             if silent {
                 data.insert("SOUNDS_2".into(), 3.);
+                return Ok(MonitoringSound::Chime);
             }
         }
     }
-    Ok(())
+    Ok(MonitoringSound::None)
 }

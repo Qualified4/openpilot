@@ -218,6 +218,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"RecordRoadCam", {PERSISTENT, INT, "0"}},
     {"HDPuse", {PERSISTENT, INT, "0"}},
     {"CcncClusterDisplay", {PERSISTENT, INT, "0"}},
+    {"CcncExtendedDisplay", {PERSISTENT, BOOL, "0"}},
+    {"CcncPosDisplayMode", {PERSISTENT, INT, "0"}},
+    {"CcncMapProcess", {PERSISTENT, BOOL, "0"}},  // Internal road-test opt-in.
     {"CcncTrafficBackground", {PERSISTENT, INT, "0"}},
 
     {"AutoCruiseControl", {PERSISTENT, INT, "0"}},

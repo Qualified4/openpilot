@@ -22,6 +22,9 @@ pub trait Parameters {
     fn get_int(&mut self, key: &str) -> Result<i32, Error>;
     fn get_bool_default(&mut self, key: &str) -> Result<bool, Error>;
     fn put_bool(&mut self, key: &str, value: bool) -> Result<(), Error>;
+    fn ccnc_hda1_cluster(&self) -> bool {
+        false
+    }
 }
 
 fn raw(params: &openpilot_params::Params, key: &str) -> Result<Vec<u8>, Error> {
@@ -39,6 +42,37 @@ impl Parameters for openpilot_params::Params {
     }
     fn get_int(&mut self, key: &str) -> Result<i32, Error> {
         integer_value(key, &raw(self, key)?)
+    }
+    fn ccnc_hda1_cluster(&self) -> bool {
+        fn supported(bytes: &[u8]) -> Option<bool> {
+            let message = capnp::serialize::read_message_from_flat_slice(
+                &mut &bytes[..],
+                capnp::message::ReaderOptions::new(),
+            )
+            .ok()?;
+            let cp = message
+                .get_root::<openpilot_cereal::car_capnp::car_params::Reader<'_>>()
+                .ok()?;
+            let brand = cp.get_brand().ok()?.to_str().ok()?;
+            if brand.is_empty() {
+                return None;
+            }
+            Some(
+                brand == "hyundai"
+                    && ccnc_map::activation::hda1_cluster(
+                        cp.get_flags(),
+                        cp.get_ext_flags(),
+                        cp.get_openpilot_longitudinal_control(),
+                    ),
+            )
+        }
+        let current = raw(self, "CarParams")
+            .ok()
+            .and_then(|bytes| supported(&bytes));
+        current != Some(false)
+            && raw(self, "CarParamsPersistent")
+                .ok()
+                .is_some_and(|bytes| supported(&bytes) == Some(true))
     }
     fn get_bool_default(&mut self, key: &str) -> Result<bool, Error> {
         let value = raw(self, key)?;
@@ -105,6 +139,7 @@ pub enum Predicate {
     WebRtc,
     C3xLite,
     ClusterHud,
+    CcncMap,
     All(&'static [Predicate]),
     Any(&'static [Predicate]),
 }
@@ -174,6 +209,15 @@ impl Predicate {
             WebRtc => params.get_bool("CarrotVisionEnabled")?,
             C3xLite => started && params.get_bool("HardwareC3xLite")?,
             ClusterHud => caught(params.get_int("ClusterHud").map(|value| value == 1))?,
+            CcncMap => {
+                started
+                    && !not_car
+                    && params.get_bool("CcncExtendedDisplay").unwrap_or(false)
+                    && params.get_bool("CcncMapProcess").unwrap_or(false)
+                    && params.get_int("CcncPosDisplayMode").ok() == Some(1)
+                    && !paths.exists(ccnc_map::activation::FAILURE_MARKER)
+                    && params.ccnc_hda1_cluster()
+            }
             All(predicates) => {
                 for predicate in predicates {
                     if !predicate.evaluate(state, params, paths)? {

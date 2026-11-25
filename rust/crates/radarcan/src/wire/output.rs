@@ -52,6 +52,7 @@ fn encode_point(
     output.set_a_lead(point.a_lead);
     output.set_j_lead(point.j_lead);
     output.set_track_state(point.track_state);
+    output.set_motion_state(point.motion_state);
     output.set_radar_source(match point.radar_source {
         Source::FrontRadar => RadarSource::FrontRadar,
         Source::Scc => RadarSource::Scc,

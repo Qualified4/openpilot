@@ -8,6 +8,8 @@ pub mod canfd_cluster;
 pub mod canfd_maintenance;
 pub mod canfd_steering;
 pub mod ccnc_display;
+mod ccnc_lanes;
+mod ccnc_map;
 pub mod cluster_fields;
 pub mod cluster_hud;
 pub mod config;

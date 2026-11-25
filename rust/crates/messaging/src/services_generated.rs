@@ -680,6 +680,22 @@ pub const SERVICES: &[Service] = &[
         frequency_range: None,
     },
     Service {
+        name: "customReserved3",
+        should_log: true,
+        frequency: 20.0,
+        decimation: None,
+        queue_size: 256000,
+        frequency_range: None,
+    },
+    Service {
+        name: "customReserved4",
+        should_log: true,
+        frequency: 2.0,
+        decimation: None,
+        queue_size: 256000,
+        frequency_range: None,
+    },
+    Service {
         name: "customReservedRawData0",
         should_log: true,
         frequency: 0.0,

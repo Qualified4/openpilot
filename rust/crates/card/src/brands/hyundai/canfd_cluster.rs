@@ -8,7 +8,12 @@ use super::{
     wire::{get, remove_counter, set, CanWriter, Values},
     Error,
 };
+use ccnc_map::{
+    cmap::MapOut,
+    mode0::{self, PositionMode},
+};
 use openpilot_can::Frame;
+use openpilot_cereal::log_capnp::model_data_v2;
 
 #[derive(Default)]
 pub struct ClusterMessages<'a> {
@@ -27,6 +32,92 @@ pub struct ClusterMessages<'a> {
 pub struct ClusterState {
     pub sync: CameraSync,
     pub display: super::ccnc_display::CcncDisplay,
+    pub(super) extended: bool,
+    position_mode: PositionMode,
+    map_enabled: bool,
+    map_link: super::ccnc_map::MapLink,
+    last_display_ns: Option<u64>,
+    local: Option<Box<mode0::LocalDisplay>>,
+    lane_panel: super::ccnc_lanes::LanePanel,
+    extended_hud: cluster_hud::ExtendedHud,
+    lane_model: Option<mode0::Model>,
+}
+
+impl ClusterState {
+    pub fn configure_position(&mut self, mode: i32, map_process: bool) {
+        self.position_mode = mode.into();
+        self.map_enabled = self.position_mode == PositionMode::A && map_process;
+        if !self.map_enabled {
+            self.map_link = Default::default();
+        }
+    }
+
+    pub fn select_map(
+        &mut self,
+        now: u64,
+        cameras_ready: bool,
+        bytes: Option<&[u8]>,
+    ) -> Option<MapOut> {
+        if self
+            .last_display_ns
+            .is_some_and(|last| !cameras_ready || now < last)
+        {
+            self.map_link = Default::default();
+            self.local = None;
+            self.lane_model = None;
+            self.lane_panel = Default::default();
+            self.extended_hud = Default::default();
+        }
+        self.last_display_ns = cameras_ready.then_some(now);
+        if cameras_ready && self.map_enabled {
+            self.map_link.select(now, bytes)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn local_mode(&self) -> PositionMode {
+        if self.map_enabled {
+            PositionMode::Precise
+        } else {
+            self.position_mode
+        }
+    }
+
+    pub fn draw_extended(
+        &mut self,
+        input: mode0::Input<'_>,
+        model: Option<(u64, model_data_v2::Reader<'_>)>,
+        template: &Values,
+        map_active: bool,
+        hud: &HudInput,
+    ) -> (
+        Option<super::ccnc_lanes::LaneOutput>,
+        Option<[ccnc_map::rear::Slot; 5]>,
+    ) {
+        super::ccnc_map::update_model(&mut self.lane_model, input.now, model);
+        let model = self.lane_model.as_ref();
+        let lanes = if hud.trailer {
+            super::ccnc_lanes::LaneOutput::default()
+        } else {
+            self.lane_panel
+                .update(input.now, model, input.car, hud.steering_angle)
+        };
+        let mode = self.local_mode();
+        // While mapd owns the five slots, local tracking is paused. Its pose
+        // clock will reset the local generation if the gap exceeds 250 ms.
+        let slots = (!map_active).then(|| {
+            super::ccnc_map::draw_local(
+                self.local.get_or_insert_with(Default::default),
+                mode,
+                input,
+                model,
+                self.lane_panel.positions(),
+                template,
+            )
+        });
+        (Some(lanes), slots)
+    }
 }
 
 pub struct ClusterInput<'a> {
@@ -51,6 +142,9 @@ pub struct ClusterInput<'a> {
     pub set_kph: f64,
     pub v_ego_cluster: f64,
     pub metric: bool,
+    pub map: Option<MapOut>,
+    pub local_slots: Option<[ccnc_map::rear::Slot; 5]>,
+    pub lanes: Option<super::ccnc_lanes::LaneOutput>,
 }
 
 /// The camera's SCC output is replaced only with openpilot longitudinal control.
@@ -173,7 +267,13 @@ pub fn messages(
         if let Some(original) = source.adrv161 {
             let mut data = original.clone();
             let counter = remove_counter(&mut data)?;
-            cluster_hud::hud(&mut data, &i.hud, &mut state.display)?;
+            cluster_hud::hud(
+                &mut data,
+                &i.hud,
+                &mut state.display,
+                i.lanes
+                    .map(|lanes| (&mut state.extended_hud, lanes, i.speed)),
+            )?;
             result.push(writer.frame("ADRV_0x161", i.bus.ecan, &data, counter)?);
         }
         if let Some(original) = source.adrv200 {
@@ -214,6 +314,11 @@ pub fn messages(
                 data.insert("FF_DETECT".into(), front + 2.);
             }
             cluster_fields::front_lead(&mut data, (i.leads, i.path, i.hud.enabled, i.hud_lateral))?;
+            if let Some(map) = &i.map {
+                super::ccnc_map::apply(&mut data, map);
+            } else if let Some(slots) = &i.local_slots {
+                super::ccnc_map::apply_local(&mut data, slots);
+            }
             if (i.lane_warnings[0] && !i.hud.blinker[0])
                 || (i.lane_warnings[1] && !i.hud.blinker[1])
             {

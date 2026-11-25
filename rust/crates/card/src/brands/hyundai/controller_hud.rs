@@ -27,6 +27,7 @@ pub fn input(
         active: cc.get_lat_active(),
         main_enabled: cs.get_cruise_state()?.get_available(),
         lat_enabled: cs.get_lat_enabled(),
+        steering_pressed: cs.get_steering_pressed(),
         nav_active: hud.get_active_carrot() > 1,
         navi_available: cs.get_vehicle_navi_available(),
         hdp_use: super::parameters::setting_int(&state.settings, "HDPuse")?,
@@ -49,6 +50,7 @@ pub fn input(
         blinker: [cs.get_left_blinker(), cs.get_right_blinker()],
         desire: model.desire,
         standstill: cs.get_standstill(),
+        stop_intent: false,
         ccnc: super::ccnc_display::CcncInput {
             display: cluster_display,
             traffic_background,
@@ -66,4 +68,59 @@ pub fn input(
             lane_wip_car: super::ccnc_display::lane_wip_car(candidate),
         },
     })
+}
+
+/// The extended background follows planner-owned stops (e2eStop/e2eStopped).
+/// The stock panel still consumes HudControl's model-derived traffic state.
+pub(super) fn stop_intent(
+    subscribers: Option<&openpilot_messaging::state::State>,
+    now: u64,
+) -> bool {
+    use openpilot_cereal::log_capnp::event::Which;
+    let Some(topic) = subscribers.and_then(|sm| sm.topic("longitudinalPlan").ok()) else {
+        return false;
+    };
+    if !topic.alive || !topic.valid || topic.log_mono_time > now {
+        return false;
+    }
+    matches!(
+        topic.event().ok().and_then(|ev| ev.which().ok()),
+        Some(Which::LongitudinalPlan(Ok(plan))) if matches!(plan.get_x_state(), 3 | 5)
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn ccnc_stop_intent_reads_planner_state_and_ignores_raw_traffic_color() {
+    use openpilot_cereal::log_capnp::event;
+    use openpilot_messaging::state::State;
+
+    let mut state = State::new(&crate::core::SERVICES, Default::default()).unwrap();
+    let now = 5_000_000_000;
+    assert!(!stop_intent(Some(&state), now));
+    for (index, (x_state, traffic, valid, expected)) in [
+        (0, 1, true, false),
+        (3, 0, true, true),
+        (5, 2, true, true),
+        (5, 1, false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut message = capnp::message::Builder::new_default();
+        let mut event = message.init_root::<event::Builder>();
+        event.set_log_mono_time(now);
+        event.set_valid(valid);
+        let mut plan = event.init_longitudinal_plan();
+        plan.set_x_state(x_state);
+        plan.set_traffic_state(traffic);
+        state
+            .update(
+                5. + index as f64 * 0.05,
+                &[capnp::serialize::write_message_to_words(&message)],
+            )
+            .unwrap();
+        assert_eq!(stop_intent(Some(&state), now), expected);
+        assert!(!stop_intent(Some(&state), now - 1));
+    }
 }

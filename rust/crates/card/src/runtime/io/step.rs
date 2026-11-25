@@ -32,6 +32,21 @@ impl StepIo for NativeIo {
         self.drain_can(true)
     }
     fn update_subscribers(&mut self) -> Result<(), Error> {
+        // Keep this optional display queue outside the driving subscriber's
+        // parse/health checks. A malformed snapshot cannot fail card.
+        for (subscriber, latest) in [
+            (&mut self.ccnc_map, &mut self.ccnc_map_bytes),
+            (&mut self.ccnc_tracks, &mut self.ccnc_tracks_bytes),
+        ] {
+            let Some(subscriber) = subscriber else {
+                continue;
+            };
+            match subscriber.receive(Duration::ZERO) {
+                Ok(Some(bytes)) => *latest = Some(bytes),
+                Ok(None) => {}
+                Err(_) => *latest = None,
+            }
+        }
         let messages: Vec<_> = self
             .subscriptions
             .receive(Duration::ZERO)?
@@ -39,6 +54,12 @@ impl StepIo for NativeIo {
             .map(|message| message.bytes)
             .collect();
         Ok(self.state.update_with_clock(&messages, monotonic)?)
+    }
+    fn ccnc_map_bytes(&self) -> Option<&[u8]> {
+        self.ccnc_map_bytes.as_deref()
+    }
+    fn ccnc_tracks_bytes(&self) -> Option<&[u8]> {
+        self.ccnc_tracks_bytes.as_deref()
     }
     fn subscribers(&self) -> &State {
         &self.state

@@ -30,6 +30,10 @@ use std::{
 
 pub struct NativeIo {
     can: Subscriber,
+    ccnc_map: Option<Subscriber>,
+    ccnc_map_bytes: Option<Vec<u8>>,
+    ccnc_tracks: Option<Subscriber>,
+    ccnc_tracks_bytes: Option<Vec<u8>>,
     subscriptions: MultiSubscriber,
     state: State,
     publisher: PubMaster,
@@ -112,6 +116,10 @@ impl NativeIo {
         let service = services::lookup("can").ok_or(Error::Event("can service registry"))?;
         Ok(Self {
             can: Subscriber::for_runtime("can", false, service.queue_size)?,
+            ccnc_map: None,
+            ccnc_map_bytes: None,
+            ccnc_tracks: None,
+            ccnc_tracks_bytes: None,
             subscriptions,
             state,
             writes: crate::async_params::AsyncParams::new(Arc::clone(&settings)),
@@ -129,6 +137,14 @@ impl NativeIo {
             carlog_level,
             diagnostics: RuntimeDiagnostics::new("card", 1.),
         })
+    }
+    pub fn subscribe_ccnc_display(&mut self) {
+        let subscribe = |name| {
+            services::lookup(name)
+                .and_then(|service| Subscriber::for_runtime(name, true, service.queue_size).ok())
+        };
+        self.ccnc_map = subscribe(ccnc_map::activation::SERVICE);
+        self.ccnc_tracks = subscribe("liveTracks");
     }
     pub fn wait_for_startup(&mut self) -> Result<usize, Error> {
         self.wait_for_can()?;

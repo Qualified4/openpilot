@@ -236,10 +236,78 @@ struct CarrotNaviMedia @0xf35cc4560bbf6ec2 {
 	payload @14 :Data;
 }
 
+# CcncMap, published by ccnc_mapd at the liveTracks cadence.
 struct CustomReserved3 @0xda96579883444c35 {
+  radarLogMonoTime @0 :UInt64;
+  generation @1 :UInt32;
+  status @2 :UInt8;  # bits: frozen, no live pose, map unknown, blinker
+  egoLaneCoord @3 :Float32;
+  slots @4 :List(Slot);  # FF, LF, RF, LR, RR.
+  valid @5 :Bool;
+
+  struct Slot {
+    vid @0 :UInt32;
+    distance @1 :Float32;
+    lateral @2 :Float32;
+    detect @3 :UInt8;
+    laneCoordRel @4 :Float32;
+    vRel @5 :Float32;
+    kind @6 :UInt8;
+    kindConfirmed @7 :Bool;
+    present @8 :Bool;  # BSD can fill a slot without a vehicle ID.
+    vision @9 :UInt8;  # 0 radar only, 1 a car from the wide camera alone, 2 a radar car the camera also sees.
+    kindWanted @10 :Bool;  # FF, LF, RF: the map asks ccnc_visiond for a road camera kind answer about this vid.
+  }
 }
 
+# CcncVision, published by ccnc_visiond once per processed camera frame, and about once a second while it
+# processes none (status other than frame, no boxes). logMonoTime is CLOCK_MONOTONIC, the clock of the Python
+# publishers (carState, liveTracks, modelV2). timestampSof is the camera's CLOCK_BOOTTIME; compare frameMonoTime
+# with other messages' logMonoTime.
 struct CustomReserved4 @0x80ae746ee2596b11 {
+  frameId @0 :UInt32;
+  timestampSof @1 :UInt64;
+  view @2 :UInt8;  # 0 full (wide), 1 cropFront (road camera above the bonnet), 2 sideL, 3 sideR.
+  processingMs @3 :Float32;  # Frame copy to publish.
+  nightCorrected @4 :Bool;
+  boxes @5 :List(Box);
+  # liveCalibration the side view of this frame was built from (radians, meters). The reader takes ground points
+  # with these, not with the latest liveCalibration. NaN when the process ran with fixed maps (replay checks only).
+  rpyCalibRoll @6 :Float32;
+  rpyCalibPitch @7 :Float32;
+  rpyCalibYaw @8 :Float32;
+  wideFromDeviceRoll @9 :Float32;
+  wideFromDevicePitch @10 :Float32;
+  wideFromDeviceYaw @11 :Float32;
+  height @12 :Float32;  # The latest valid liveCalibration height, not necessarily the one the view was built with.
+  frameMonoTime @13 :UInt64;  # timestampSof on CLOCK_MONOTONIC, converted when the message was published.
+  status @14 :UInt8;  # 0 frame, 1 resting (speed above 3 m/s, reversing or no carState), 2 not calibrated,
+                      # 3 no camera frames, 4 stopped on an error, 5 unsupported wide camera resolution,
+                      # 6 classifier answers only (kinds, no frame).
+  # Classifier answers for boxes of earlier frames (the classifier runs on its own thread and never holds up
+  # detection). Any status may carry them; empty when the classifier has nothing new.
+  kinds @15 :List(Kind);
+
+  struct Kind {
+    frameMonoTime @0 :UInt64;  # frameMonoTime of the frame the box is from.
+    view @1 :UInt8;  # The box's view, as above (1 cropFront: the road camera above the bonnet crop line).
+    kind @2 :UInt8;  # 1 car, 2 truck, 3 bus.
+    x1 @3 :Float32;  # The box as published with its frame.
+    y1 @4 :Float32;
+    x2 @5 :Float32;
+    y2 @6 :Float32;
+    prob @7 :Float32;  # Softmax probability of kind.
+  }
+
+  struct Box {
+    x1 @0 :Float32;  # Pixels of the view named above.
+    y1 @1 :Float32;
+    x2 @2 :Float32;
+    y2 @3 :Float32;
+    confidence @4 :Float32;
+    classId @5 :UInt8;  # Detector class index (COCO).
+    cut @6 :Bool;  # The box bottom is the crop line of a cropped view.
+  }
 }
 
 struct CustomReserved5 @0xa5cd762cd951a455 {

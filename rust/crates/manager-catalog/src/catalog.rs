@@ -60,6 +60,7 @@ pub struct Descriptor {
     pub sigkill: bool,
     pub restart_if_crash: bool,
     pub daemon: bool,
+    pub optional: bool,
     pub predicate: Predicate,
     pub rust: RustAvailability,
 }
@@ -79,6 +80,7 @@ impl Descriptor {
             restart_if_crash,
             sigkill: false,
             daemon: false,
+            optional: name == "ccnc_mapd",
             rust: availability(name),
         }
     }
@@ -96,6 +98,7 @@ fn availability(name: &str) -> RustAvailability {
         "carrot_navi" => ("openpilot-carrot-navi", "openpilot-carrot-navi"),
         "carrot_server" => ("openpilot-carrot-server", "openpilot-carrot-server"),
         "card" => ("openpilot-card", "openpilot-card"),
+        "ccnc_mapd" => ("openpilot-ccnc-mapd", "openpilot-ccnc-mapd"),
         "carrot_bluetooth" => ("openpilot-bluetooth", "openpilot-bluetoothd"),
         "carrot_man" => ("openpilot-carrot-man", "openpilot-carrot-man"),
         "controlsd" => ("openpilot-controlsd", "openpilot-controlsd"),
@@ -531,6 +534,16 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
             false,
         ),
         Descriptor::new(
+            "ccnc_mapd",
+            Native {
+                cwd: ".",
+                argv: &["openpilot-ccnc-mapd"],
+            },
+            CcncMap,
+            true,
+            false,
+        ),
+        Descriptor::new(
             "radarcan",
             Python {
                 module: "openpilot.selfdrive.carrot.radar.radarcan",
@@ -726,6 +739,59 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ccnc_map_requires_onroad_settings_and_a_supported_fingerprint() {
+        use crate::{GpsPaths, State};
+        use openpilot_cereal::car_capnp::car_params;
+
+        struct Paths(bool);
+        impl GpsPaths for Paths {
+            fn exists(&mut self, _path: &str) -> bool {
+                self.0
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut params = openpilot_params::Params::open(directory.path(), "d").unwrap();
+        let mut cp = capnp::message::Builder::new_default();
+        let mut car = cp.init_root::<car_params::Builder<'_>>();
+        car.set_brand("hyundai");
+        car.set_ext_flags(ccnc_map::activation::CLUSTER_RX);
+        car.set_flags((1 << 13) | (1 << 3));
+        car.set_openpilot_longitudinal_control(true);
+        let supported = capnp::serialize::write_message_to_words(&cp);
+
+        let predicate = Predicate::CcncMap;
+        let run = |params: &mut openpilot_params::Params, started, marker| {
+            predicate
+                .evaluate(
+                    State {
+                        started,
+                        not_car: false,
+                    },
+                    params,
+                    &mut Paths(marker),
+                )
+                .unwrap()
+        };
+        assert!(!run(&mut params, true, false));
+        params.put_bool("CcncExtendedDisplay", true).unwrap();
+        params.put_bool("CcncMapProcess", true).unwrap();
+        params.put("CcncPosDisplayMode", b"1").unwrap();
+        assert!(!run(&mut params, true, false));
+        params.put("CarParamsPersistent", &supported).unwrap();
+        assert!(run(&mut params, true, false));
+        assert!(!run(&mut params, false, false));
+        assert!(!run(&mut params, true, true));
+        cp.get_root::<car_params::Builder<'_>>()
+            .unwrap()
+            .set_flags((1 << 13) | (1 << 3) | 1);
+        params
+            .put("CarParams", &capnp::serialize::write_message_to_words(&cp))
+            .unwrap();
+        assert!(!run(&mut params, true, false));
+    }
 
     #[test]
     fn carrot_man_candidate_keeps_source_registration() {

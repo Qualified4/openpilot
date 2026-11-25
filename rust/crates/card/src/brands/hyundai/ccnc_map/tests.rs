@@ -1,0 +1,594 @@
+use super::*;
+use crate::brands::hyundai::{
+    bus::CanBus,
+    canfd_cluster::{messages, ClusterInput, ClusterMessages, ClusterState},
+    cluster_hud::HudInput,
+    flags,
+    wire::CanWriter,
+};
+use std::path::Path;
+
+const TICK: u64 = 50_000_000;
+
+fn sample(stamp: u64, generation: u32) -> MapOut {
+    let slots = std::array::from_fn(|i| {
+        Some(Slot {
+            vid: i as u32 + 1,
+            distance: if i < 3 {
+                20. + i as f32 * 5.
+            } else {
+                -(i as f32 * 5.)
+            },
+            lateral: [0., 3., -3., 3.5, -3.5][i],
+            detect: 2,
+            lane_coord_rel: 0.,
+            v_rel: 0.,
+            kind: if i == 1 { KIND_TRUCK } else { 0 },
+            kind_confirmed: i == 1,
+            kind_wanted: false,
+            vision: 0,
+        })
+    });
+    MapOut {
+        radar_log_mono_time: stamp,
+        generation,
+        status: 0,
+        ego_lane_coord: 0.5,
+        slots,
+        valid: true,
+    }
+}
+
+#[test]
+fn invalid_or_missing_map_holds_250_ms_and_recovers_after_two_seconds() {
+    let mut link = MapLink::default();
+    let start = 3_000_000_000;
+    let map = sample(start, 1);
+    let valid = cmap::encode(&map);
+    assert_eq!(link.select(start, Some(&valid)), Some(map));
+    assert_eq!(link.select(start + STALE_NS, Some(&[1, 2, 3])), Some(map));
+    assert_eq!(link.select(start + STALE_NS + 1, None), None);
+
+    let recovery = start + STALE_NS + TICK;
+    for i in 0..=RECOVERY_NS / TICK {
+        let stamp = recovery + i * TICK;
+        let updated = sample(stamp, 2);
+        let bytes = cmap::encode(&updated);
+        assert_eq!(
+            link.select(stamp, Some(&bytes)),
+            (i == RECOVERY_NS / TICK).then_some(updated),
+        );
+    }
+
+    let stamp = recovery + RECOVERY_NS + TICK;
+    let replacement = MapOut {
+        slots: [None; 5],
+        ..sample(stamp, 3)
+    };
+    assert_eq!(
+        link.select(stamp, Some(&cmap::encode(&replacement))),
+        Some(replacement)
+    );
+    let future = cmap::encode(&sample(stamp + TICK, 3));
+    assert_eq!(link.select(stamp + 1, Some(&future)), Some(replacement));
+}
+
+#[test]
+fn position_mode_and_camera_gate_own_the_map_latch() {
+    use mode0::PositionMode::{Precise, A, B};
+
+    let mut cluster = ClusterState::default();
+    let start = 3_000_000_000;
+    let bytes = cmap::encode(&sample(start, 1));
+    for (param, enabled, local) in [
+        (0, true, Precise),
+        (2, true, B),
+        (1, false, A),
+        (12, true, Precise),
+    ] {
+        cluster.configure_position(param, enabled);
+        assert_eq!(cluster.local_mode(), local);
+        assert_eq!(cluster.select_map(start, true, Some(&bytes)), None);
+    }
+    cluster.configure_position(1, true);
+    assert_eq!(cluster.local_mode(), Precise);
+    assert_eq!(cluster.select_map(start, false, Some(&bytes)), None);
+    assert!(cluster.select_map(start, true, Some(&bytes)).is_some());
+    assert!(cluster.select_map(start + STALE_NS, true, None).is_some());
+    assert!(cluster
+        .select_map(start + STALE_NS + 1, true, None)
+        .is_none());
+
+    let retry = start + STALE_NS + TICK;
+    for i in 0..=2 * (RECOVERY_NS / TICK) {
+        let now = retry + i * TICK;
+        let generation = if i < 20 { 2 } else { 3 };
+        let map = sample(now, generation);
+        let chosen = cluster.select_map(now, true, Some(&cmap::encode(&map)));
+        assert_eq!(chosen, (i >= 20 + RECOVERY_NS / TICK).then_some(map));
+    }
+    cluster.configure_position(1, false);
+    assert!(cluster
+        .select_map(retry + 5_000_000_000, true, None)
+        .is_none());
+    assert_eq!(cluster.local_mode(), A);
+    cluster.configure_position(1, true);
+    // A new clock/session cannot inherit the previous latch's hold or timer.
+    assert!(cluster.select_map(start, true, Some(&bytes)).is_some());
+    assert!(cluster
+        .select_map(start + TICK, false, Some(&bytes))
+        .is_none());
+    let now = start + 2 * TICK;
+    let other = cmap::encode(&sample(now, 9));
+    assert_eq!(
+        cluster.select_map(now, true, Some(&other)),
+        cmap::decode(&other)
+    );
+}
+
+#[test]
+fn ccnc_sources_keep_the_latest_eligible_model_and_clear_missing_input() {
+    let message = capnp::message::Builder::new_default();
+    let reader = message
+        .get_root_as_reader::<model_data_v2::Reader<'_>>()
+        .unwrap();
+    let start = 3_000_000_000;
+    let mut model = None;
+    update_model(&mut model, start, Some((start + 1, reader)));
+    assert!(model.is_none());
+    update_model(&mut model, start, Some((start, reader)));
+    update_model(&mut model, start + TICK, Some((start + TICK + 1, reader)));
+    assert_eq!(model.as_ref().unwrap().stamp, start);
+    update_model(
+        &mut model,
+        start + TICK + 1,
+        Some((start + TICK + 1, reader)),
+    );
+    assert_eq!(model.as_ref().unwrap().stamp, start + TICK + 1);
+    update_model(&mut model, start + 2 * TICK, None);
+    assert!(model.is_none());
+    update_model(&mut model, start + STALE_NS + 1, Some((start, reader)));
+    assert!(model.is_none());
+}
+
+fn signals(writer: &CanWriter, name: &str) -> Values {
+    writer
+        .packer
+        .dbc
+        .message(name)
+        .unwrap()
+        .signals
+        .iter()
+        .map(|signal| (signal.name.as_str().into(), 0.))
+        .collect()
+}
+
+#[test]
+fn all_map_slots_are_packed_inside_only_the_ccnc_display_allowlist() {
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let mut lanes = signals(&writer, "ADRV_0x161");
+    lanes.insert("COUNTER".into(), 19.);
+    let mut slots = signals(&writer, "CCNC_0x162");
+    slots.insert("COUNTER".into(), 27.);
+    let source = ClusterMessages {
+        adrv161: Some(&lanes),
+        ccnc162: Some(&slots),
+        ..Default::default()
+    };
+    let mut input = cluster_input();
+    let baseline = messages(&mut writer, &mut ClusterState::default(), &input, &source).unwrap();
+
+    input.map = Some(sample(1, 1));
+    let mut map_writer = CanWriter::from_dbc(std::sync::Arc::clone(&writer.packer.dbc));
+    let with_map = messages(
+        &mut map_writer,
+        &mut ClusterState::default(),
+        &input,
+        &source,
+    )
+    .unwrap();
+    assert_eq!(baseline.len(), 2);
+    assert_eq!(with_map.len(), baseline.len());
+    for (off, on) in baseline.iter().zip(&with_map) {
+        assert_eq!((on.address, on.bus), (off.address, off.bus));
+        if on.address != 0x162 {
+            assert_eq!(on.data, off.data);
+            continue;
+        }
+        let definition = writer.packer.dbc.message("CCNC_0x162").unwrap();
+        let mut expected = Values::default();
+        apply(&mut expected, &input.map.unwrap());
+        for signal in &definition.signals {
+            let old = signal.raw(&off.data).unwrap();
+            let new = signal.raw(&on.data).unwrap();
+            if let Some(&value) = expected.get(signal.name.as_str()) {
+                let displayed = signal.physical(&new).unwrap();
+                assert!((displayed - value).abs() < 0.051, "{}", signal.name);
+            } else if signal.name != "CHECKSUM" {
+                assert_eq!(new, old, "{}", signal.name);
+            }
+        }
+        for [_, _, detect] in SLOT_FIELDS {
+            assert!(expected[detect] >= 4.);
+        }
+        assert_eq!(expected["LF_DETECT"], 6.);
+    }
+
+    // The same selection/packer path must clear all previous slot fields.
+    input.map = Some(MapOut {
+        slots: [None; 5],
+        ..sample(2, 2)
+    });
+    let mut empty_writer = CanWriter::from_dbc(std::sync::Arc::clone(&writer.packer.dbc));
+    let empty = messages(
+        &mut empty_writer,
+        &mut ClusterState::default(),
+        &input,
+        &source,
+    )
+    .unwrap();
+    let empty = &empty[1];
+    let definition = writer.packer.dbc.message("CCNC_0x162").unwrap();
+    for name in SLOT_FIELDS.into_iter().flatten() {
+        let signal = definition
+            .signals
+            .iter()
+            .find(|signal| signal.name == name)
+            .unwrap();
+        assert_eq!(
+            signal.physical(&signal.raw(&empty.data).unwrap()).unwrap(),
+            0.
+        );
+    }
+}
+
+#[test]
+fn mode0_missing_tracks_clears_front_detection_and_packs_bsd() {
+    use ccnc_map::input::map_events::CarState;
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let lanes = signals(&writer, "ADRV_0x161");
+    let mut original = signals(&writer, "CCNC_0x162");
+    original.insert("LF_DETECT".into(), 4.);
+    original.insert("LF_DETECT_DISTANCE".into(), 10.);
+    original.insert("RR_DETECT".into(), 1.);
+    original.insert("RR_DETECT_DISTANCE".into(), 12.);
+    original.insert("COUNTER".into(), 33.);
+    let source = ClusterMessages {
+        adrv161: Some(&lanes),
+        ccnc162: Some(&original),
+        ..Default::default()
+    };
+    let mut input = cluster_input();
+    let baseline = messages(&mut writer, &mut ClusterState::default(), &input, &source).unwrap();
+    let mut mode = mode0::LocalDisplay::default();
+    input.local_slots = Some(draw_local(
+        &mut mode,
+        mode0::PositionMode::Precise,
+        mode0::Input {
+            now: 1_000_000_000,
+            car: CarState {
+                blind: [true, false],
+                can_valid: true,
+                ..Default::default()
+            },
+            tracks: Some(b"broken"),
+            motion: Default::default(),
+        },
+        None,
+        [1.5; 2],
+        &original,
+    ));
+    let mut mode_writer = CanWriter::from_dbc(std::sync::Arc::clone(&writer.packer.dbc));
+    let actual = messages(
+        &mut mode_writer,
+        &mut ClusterState::default(),
+        &input,
+        &source,
+    )
+    .unwrap();
+    assert_eq!(actual[0].data, baseline[0].data);
+    let definition = writer.packer.dbc.message("CCNC_0x162").unwrap();
+    for signal in &definition.signals {
+        let raw = signal.raw(&actual[1].data).unwrap();
+        let expected = match signal.name.as_str() {
+            "FF_DETECT" | "LF_DETECT" | "RF_DETECT" => 0.,
+            "LF_DETECT_DISTANCE" => 10.,
+            "LR_DETECT" => 4.,
+            "LR_DETECT_DISTANCE" => 16.,
+            "LR_DETECT_LATERAL" => 2.8,
+            "RR_DETECT" => 0.,
+            "RR_DETECT_DISTANCE" => 12.,
+            "CHECKSUM" => continue,
+            _ if SLOT_FIELDS
+                .iter()
+                .flatten()
+                .any(|name| *name == signal.name) =>
+            {
+                continue
+            }
+            _ => {
+                assert_eq!(
+                    raw,
+                    signal.raw(&baseline[1].data).unwrap(),
+                    "{}",
+                    signal.name
+                );
+                continue;
+            }
+        };
+        let actual = signal.physical(&raw).unwrap();
+        assert!(
+            (actual - expected).abs() < 0.051,
+            "{}: {actual} vs {expected}",
+            signal.name
+        );
+    }
+}
+
+fn cluster_input() -> ClusterInput<'static> {
+    ClusterInput {
+        bus: CanBus::with_offset(0, false, 1),
+        flags: flags::CANFD | flags::CAMERA_SCC,
+        hud: HudInput {
+            frame: 0,
+            dm_alert: 0,
+            enabled: false,
+            active: false,
+            main_enabled: false,
+            lat_enabled: false,
+            steering_pressed: false,
+            nav_active: false,
+            navi_available: false,
+            hdp_use: 0,
+            set_speed: 0.,
+            gap: 1.,
+            lead_visible: false,
+            lead_distance: 0.,
+            paddle: false,
+            paddle_mode: 0,
+            hda_mode: 0.,
+            steering_angle: 0.,
+            soft_hold: 0,
+            trailer: false,
+            lane_check: 0,
+            lane_lines: [0; 2],
+            lane_visible: [false; 2],
+            lane_depart: [false; 2],
+            change_available: [false; 2],
+            blindspot: [false; 2],
+            blinker: [false; 2],
+            desire: 0,
+            standstill: true,
+            stop_intent: false,
+            ccnc: Default::default(),
+        },
+        main_mode: false,
+        acc_mode: 0.,
+        speed: 0.,
+        stopping: false,
+        interlock: false,
+        button_name: "CRUISE_BUTTONS",
+        lane_changing: 0,
+        corner_radar: 0,
+        debug: 0,
+        leads: &[],
+        path: (&[], &[]),
+        hud_lateral: None,
+        lane_warnings: [false; 2],
+        scc_main_ready: false,
+        set_kph: 0.,
+        v_ego_cluster: 0.,
+        metric: true,
+        map: None,
+        local_slots: None,
+        lanes: None,
+    }
+}
+
+#[test]
+fn ccnc_extended_lane_fields_prioritize_parking_and_keep_the_blindspot_icon() {
+    use crate::brands::hyundai::ccnc_lanes::LaneOutput;
+
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let original = signals(&writer, "ADRV_0x161");
+    let source = ClusterMessages {
+        adrv161: Some(&original),
+        ..Default::default()
+    };
+    let mut input = cluster_input();
+    input.hud.lane_depart[0] = true;
+    input.hud.lat_enabled = true;
+    input.hud.blindspot[1] = true;
+    let baseline = messages(&mut writer, &mut ClusterState::default(), &input, &source).unwrap();
+    input.lanes = Some(LaneOutput {
+        model_lanes_present: true,
+        positions: Some([0.8, 2.2]),
+        curvature: Some(-4.),
+        parked: true,
+        crossed: true,
+        auto_side: Some(0),
+    });
+    let mut extended_writer = CanWriter::from_dbc(std::sync::Arc::clone(&writer.packer.dbc));
+    let extended = messages(
+        &mut extended_writer,
+        &mut ClusterState::default(),
+        &input,
+        &source,
+    )
+    .unwrap();
+    let definition = writer.packer.dbc.message("ADRV_0x161").unwrap();
+    let field = |name, frame: &openpilot_can::Frame| {
+        let signal = definition.signals.iter().find(|s| s.name == name).unwrap();
+        signal.physical(&signal.raw(&frame.data).unwrap()).unwrap()
+    };
+    let (old, new) = (&baseline[0], &extended[0]);
+    assert_eq!(field("LANELINE_LEFT", old), 4.);
+    assert_eq!(field("LANELINE_LEFT", new), 14.);
+    assert_eq!(field("LANELINE_RIGHT", new), 14.);
+    assert_eq!(field("LANE_HIGHLIGHT", new), 1.);
+    assert_eq!(field("LANE_HIGHLIGHT_DISTANCE", new), 60.);
+    assert_eq!(field("LANELINE_LEFT_POSITION", new), 8.);
+    assert_eq!(field("LANELINE_RIGHT_POSITION", new), 22.);
+    assert_eq!(field("LANELINE_CURVATURE", new), 3.);
+    assert_eq!(field("LANELINE_CURVATURE_DIRECTION", new), 1.);
+    assert_eq!(field("LCA_RIGHT_ICON", new), 1.);
+}
+
+#[test]
+fn ccnc_extended_hud_priorities_and_capture_reset() {
+    use crate::brands::hyundai::ccnc_lanes::LaneOutput;
+
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let mut camera = signals(&writer, "ADRV_0x161");
+    camera.insert("LCA_LEFT_ICON".into(), 3.);
+    camera.insert("LCA_RIGHT_ICON".into(), 3.);
+    let vehicles = signals(&writer, "CCNC_0x162");
+    let mut state = ClusterState::default();
+    let mut input = cluster_input();
+    input.hud.ccnc.display = true;
+    input.hud.ccnc.traffic_background = true;
+    input.hud.ccnc.non_dbc_car = true;
+    input.hud.active = true;
+    input.hud.steering_pressed = true;
+    input.hud.lat_enabled = true;
+    input.hud.desire = 2;
+    input.hud.blinker = [true, false];
+    input.hud.change_available = [true; 2];
+    input.hud.blindspot = [true, false];
+    input.lanes = Some(LaneOutput {
+        model_lanes_present: true,
+        ..Default::default()
+    });
+    let render = |writer: &mut CanWriter,
+                  state: &mut ClusterState,
+                  input: &mut ClusterInput,
+                  frame,
+                  stock: &Values| {
+        input.hud.frame = frame;
+        let source = ClusterMessages {
+            adrv161: Some(stock),
+            ccnc162: Some(&vehicles),
+            ..Default::default()
+        };
+        let now = u64::from(frame) * 10_000_000;
+        state.select_map(now, input.lanes.is_some(), None);
+        let frames = messages(writer, state, input, &source).unwrap();
+        assert_eq!(
+            frames.iter().map(|f| f.address).collect::<Vec<_>>(),
+            [0x161, 0x162]
+        );
+        frames[0].clone()
+    };
+    let dbc = std::sync::Arc::clone(&writer.packer.dbc);
+    let field = |frame: &openpilot_can::Frame, name| {
+        let signal = dbc
+            .message("ADRV_0x161")
+            .unwrap()
+            .signals
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap();
+        signal.physical(&signal.raw(&frame.data).unwrap()).unwrap()
+    };
+    let first = render(&mut writer, &mut state, &mut input, 0, &camera);
+    for (key, value) in [
+        ("LCA_LEFT_ICON", 1.),
+        ("LCA_RIGHT_ICON", 4.),
+        ("LCA_LEFT_ARROW", 2.),
+        ("LFA_ICON", 3.),
+        ("ALERTS_5", 19.),
+        ("BACKGROUND", 6.),
+    ] {
+        assert_eq!(field(&first, key), value, "{key}");
+    }
+
+    input.hud.ccnc.alert_type = "steerSaturated/warning".into();
+    input.hud.dm_alert = 3;
+    let red = render(&mut writer, &mut state, &mut input, 50, &camera);
+    for (key, value) in [
+        ("ALERTS_3", 18.),
+        ("ALERTS_2", 2.),
+        ("SOUNDS_2", 0.),
+        ("SOUNDS_4", 2.),
+        ("BACKGROUND", 5.),
+    ] {
+        assert_eq!(field(&red, key), value, "{key}");
+    }
+    camera.insert("ALERTS_2".into(), 10.);
+    camera.insert("SOUNDS_2".into(), 1.);
+    let oem = render(&mut writer, &mut state, &mut input, 55, &camera);
+    assert_eq!(field(&oem, "ALERTS_2"), 10.);
+    assert_eq!(field(&oem, "SOUNDS_2"), 1.);
+    assert_eq!(field(&oem, "SOUNDS_4"), 0.);
+    render(&mut writer, &mut state, &mut input, 195, &camera);
+    input.hud.standstill = false;
+    input.speed = 0.31;
+    assert_eq!(
+        field(
+            &render(&mut writer, &mut state, &mut input, 200, &camera),
+            "BACKGROUND"
+        ),
+        5.
+    );
+    assert_eq!(
+        field(
+            &render(&mut writer, &mut state, &mut input, 220, &camera),
+            "BACKGROUND"
+        ),
+        8.
+    );
+    assert_eq!(
+        field(
+            &render(&mut writer, &mut state, &mut input, 470, &camera),
+            "BACKGROUND"
+        ),
+        6.
+    );
+    // Consume the 100-send startup window, then rearm on a complete model.
+    for frame in (475..=1000).step_by(5) {
+        render(&mut writer, &mut state, &mut input, frame, &camera);
+    }
+    assert_eq!(
+        field(
+            &render(&mut writer, &mut state, &mut input, 1005, &camera),
+            "ALERTS_5"
+        ),
+        0.
+    );
+    input.lanes = Some(LaneOutput::default());
+    let missing_model = render(&mut writer, &mut state, &mut input, 1010, &camera);
+    assert_eq!(field(&missing_model, "ALERTS_5"), 19.);
+    assert_eq!(field(&missing_model, "LCA_LEFT_ICON"), 3.);
+    assert_eq!(field(&missing_model, "LCA_RIGHT_ICON"), 3.);
+    input.hud.lat_enabled = false;
+    input.lanes = None;
+    let fallback = render(&mut writer, &mut state, &mut input, 1015, &camera);
+    assert_eq!(field(&fallback, "ALERTS_5"), 0.);
+    input.lanes = Some(LaneOutput {
+        model_lanes_present: true,
+        ..Default::default()
+    });
+    input.hud.ccnc.traffic_background = false;
+    input.hud.ccnc.alert_type = "steerUnavailable/immediateDisable".into();
+    let restored = render(&mut writer, &mut state, &mut input, 1020, &camera);
+    assert_eq!(field(&restored, "ALERTS_5"), 9.);
+    assert_eq!(field(&restored, "LFA_ICON"), 0.);
+    assert_eq!(field(&restored, "LCA_LEFT_ICON"), 3.);
+    assert_eq!(field(&restored, "BACKGROUND"), 6.);
+}

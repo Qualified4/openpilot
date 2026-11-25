@@ -81,6 +81,12 @@ pub fn detect(input: DetectionInput<'_>) -> Detection {
     }
     let mut safety_param = 0;
     let (bsm, safety_model) = if flags & f::CANFD != 0 {
+        if [0x161, 0x162]
+            .iter()
+            .all(|&address| size(fp, bus.cam, address) == Some(32))
+        {
+            ext_flags |= ccnc_map::activation::CLUSTER_RX;
+        }
         if contains(fp, bus.ecan, 0x105) {
             flags |= f::HYBRID;
         }

@@ -117,6 +117,8 @@ pub struct ApplyInput<'a> {
     /// Latest Xiaoge vision result and `CLOCK_MONOTONIC` ns.
     pub vision: Option<&'a VisionResult>,
     pub monotonic_ns: u64,
+    pub ccnc_map_bytes: Option<&'a [u8]>,
+    pub ccnc_tracks_bytes: Option<&'a [u8]>,
     pub model: Option<model_data_v2::Reader<'a>>,
     pub radar: Option<radar_state::Reader<'a>>,
 }
@@ -230,6 +232,12 @@ pub trait StepIo: StartupIo {
     fn receive_can_raw(&mut self) -> Result<Vec<Vec<u8>>, Error>;
     fn update_subscribers(&mut self) -> Result<(), Error>;
     fn subscribers(&self) -> &State;
+    fn ccnc_map_bytes(&self) -> Option<&[u8]> {
+        None
+    }
+    fn ccnc_tracks_bytes(&self) -> Option<&[u8]> {
+        None
+    }
     fn monotonic_ns(&mut self) -> u64;
     fn thread_cpu_ns(&mut self) -> u64;
     fn publish(&mut self, topic: &str, bytes: &[u8]) -> Result<(), Error>;

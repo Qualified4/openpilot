@@ -49,6 +49,9 @@ impl Processes {
                 && !ignore.iter().any(|name| name == entry.descriptor.name)
                 && entry.descriptor.predicate.evaluate(state, params, paths)?;
             if wanted {
+                if entry.descriptor.optional && entry.process.is_none() {
+                    continue;
+                }
                 let process = entry
                     .process
                     .as_mut()
@@ -68,11 +71,21 @@ impl Processes {
             }
         }
         for index in running {
-            let process = self.entries[index]
+            let entry = &mut self.entries[index];
+            let process = entry
                 .process
                 .as_mut()
                 .ok_or(Error::Contract("selected process missing"))?;
-            process.start()?;
+            if let Err(error) = process.start() {
+                if !entry.descriptor.optional {
+                    return Err(error.into());
+                }
+                eprintln!(
+                    "optional process {} failed to start: {error}",
+                    entry.descriptor.name
+                );
+                entry.process = None;
+            }
         }
         Ok(())
     }
