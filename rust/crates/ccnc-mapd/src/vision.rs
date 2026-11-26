@@ -2,21 +2,34 @@
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use ccnc_map::vision::{Box, Calib, Frame, FrameView, Geometry, KindResult, KindView, Side};
+use ccnc_map::pipeline::Pipeline;
+use ccnc_map::vision::{
+    Box, Calib, Frame, FrameView, FrontBox, Geometry, KindResult, KindView, Side,
+};
 use ccnc_vision_msg::{Status, View};
 
 /// What a CcncVision Event holds for the map.
 pub struct Message {
     /// The Event's logMonoTime.
     pub stamp: u64,
-    /// A wide camera frame result. Status messages and road camera frames (their boxes are only classified) have none.
+    /// A wide camera frame result.
     pub frame: Option<Frame>,
-    /// The frame time of a road camera frame (its boxes go to the classifier; the map only counts it).
+    /// The frame time of a road camera frame.
     pub front_frame: Option<u64>,
+    front_boxes: Vec<FrontBox>,
     /// Classifier answers for boxes of earlier frames.
     pub kinds: Vec<KindResult>,
     /// rpyCalib, wideFromDeviceEuler, height of the message.
     pub calibration: [f32; 7],
+}
+
+impl Message {
+    pub fn observe_front(&self, pipeline: &mut Pipeline) {
+        pipeline.kinds(self.stamp, &self.kinds, &self.calibration);
+        if let Some(time) = self.front_frame {
+            pipeline.front_frame(time, &self.calibration, &self.front_boxes);
+        }
+    }
 }
 
 /// A CcncVision Event. A frame's time is `frameMonoTime`, on liveTracks' clock; `timestampSof` (the camera's
@@ -33,19 +46,16 @@ pub fn message(bytes: &[u8]) -> Option<Message> {
         (Status::Frame, View::Full) => Some(FrameView::Raw),
         _ => None,
     };
+    let detection = |b: &ccnc_vision_msg::VisionBox| Box {
+        xyxy: b.xyxy.map(f64::from),
+        confidence: f64::from(b.confidence),
+        class_id: b.class_id,
+    };
     let frame = view.map(|view| Frame {
         time_ns: out.frame_mono_time,
         view,
         calibration,
-        boxes: out
-            .boxes
-            .iter()
-            .map(|b| Box {
-                xyxy: b.xyxy.map(f64::from),
-                confidence: f64::from(b.confidence),
-                class_id: b.class_id,
-            })
-            .collect(),
+        boxes: out.boxes.iter().map(detection).collect(),
     });
     let kinds = out
         .kinds
@@ -68,10 +78,22 @@ pub fn message(bytes: &[u8]) -> Option<Message> {
         .collect();
     let front_frame =
         (out.status == Status::Frame && out.view == View::CropFront).then_some(out.frame_mono_time);
+    let front_boxes = if front_frame.is_some() {
+        out.boxes
+            .iter()
+            .map(|b| FrontBox {
+                detection: detection(b),
+                cut: b.cut,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     Some(Message {
         stamp,
         frame,
         front_frame,
+        front_boxes,
         kinds,
         calibration,
     })
@@ -219,6 +241,35 @@ mod tests {
         assert!(
             front.frame.is_none(),
             "road camera boxes are not wide camera results"
+        );
+    }
+
+    #[test]
+    fn night_road_frames_and_their_answers_count_as_by_day() {
+        // ccnc_visiond detects night road frames through CLAHE (item 80): the frame still counts for the map's asks
+        // and rechecks, and its answers are tied like day answers.
+        let mut night = message(Status::Frame, View::CropFront, 5, 5);
+        night.night_corrected = true;
+        let read = super::message(&ccnc_vision_msg::encode(&night, 9)).unwrap();
+        assert_eq!(read.front_frame, Some(5));
+        let mut answers = message(Status::Kinds, View::CropFront, 0, 0);
+        answers.kinds = vec![ccnc_vision_msg::KindResult {
+            frame_mono_time: 5,
+            view: View::CropFront,
+            xyxy: [1., 2., 3., 4.],
+            kind: 3,
+            prob: 0.75,
+        }];
+        let read = super::message(&ccnc_vision_msg::encode(&answers, 9)).unwrap();
+        assert_eq!(
+            read.kinds,
+            [KindResult {
+                time_ns: 5,
+                view: KindView::Front,
+                xyxy: [1., 2., 3., 4.],
+                kind: 3,
+                prob: 0.75
+            }]
         );
     }
 

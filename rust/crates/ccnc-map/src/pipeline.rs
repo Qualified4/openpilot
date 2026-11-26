@@ -1,144 +1,76 @@
-//! One stream of cereal inputs for the world map, shared by the daemon and replay.
+//! The cereal adapter for the map process and its replay.
 
-use crate::cmap::MapOut;
+use crate::cmap::{MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT};
+use crate::engine::{
+    model_changing_lanes, EngineInput, MapEngine, RoadObservation, TrackedObject, VehicleKind,
+    VisionObservation,
+};
 use crate::input::{
     live_tracks::{self, EVENT_LIVE_TRACKS},
-    map_events::{CarState, Event, CAR_STATE, LIVE_POSE, RADAR_STATE},
-    model_v2::{self, EVENT_MODEL_V2},
+    map_events::{CarState, DisplayLead, Event, CAR_STATE, LIVE_POSE, RADAR_STATE},
+    model_v2::{self, Model, EVENT_MODEL_V2},
 };
-use crate::radar::{
-    associate::RadarPoint,
-    consts::Consts,
-    lanes::GeometryInput,
-    select::rememberable,
-    state::{Observation, UpdateIn},
-    Frame, MapState, Range, Result,
+use crate::radar::Result;
+use crate::slots::{Slot, VISION_CONFIRMS, VISION_NONE, VISION_ONLY};
+use crate::vision::{
+    self,
+    kind::{FrontCam, KIND_CAR, KIND_TRUCK},
+    FrontBox, Geometry, Skipped,
 };
-use crate::rear::{WorldInput, WorldRear};
-use crate::slots::{Assigner, Slot};
-use crate::vehicles::{Tracker, Vehicle, MAX_VEHICLES};
-use crate::vision::{self, Vision};
-use crate::world::{World, RADAR_LAG, STATUS_FROZEN};
-use std::collections::VecDeque;
+use crate::world::World;
 
 pub const STALE_NS: u64 = 250_000_000;
-/// How far back the inputs of a camera frame's time are kept (covers LATE_S = 3 s with 1 s margin).
-const HISTORY_NS: u64 = 4_000_000_000;
-const RADAR: Consts = Consts::map_process();
-/// A classifier answer is tied to the radar tracks recorded at most this far from its frame (liveTracks is 20 Hz).
-const KIND_TRACKS_NS: u64 = 150_000_000;
-/// The map asks `ccnc_visiond` for kinds only while it hears from it (a status message comes about once a second).
+const YAW_MAX_AGE_NS: u64 = 500_000_000;
+/// A running vision daemon reports status about once a second.
 const VISION_ALIVE_NS: u64 = 3_000_000_000;
 
 fn seconds(t: u64) -> f64 {
     t as f64 * 1e-9
 }
 
-fn fresh(now: u64, stamp: u64) -> bool {
-    now.checked_sub(stamp).is_some_and(|age| age <= STALE_NS)
-}
-
-/// A context input for the radar update at `stamp`. The daemon reads every queue when liveTracks arrives, so a
-/// carState or radarState published while radarcan was sending can be newer than the tracks.
 fn current(stamp: u64, input: u64) -> bool {
     stamp.abs_diff(input) <= STALE_NS
 }
 
-/// Recent inputs by logMonoTime, for the camera frames that arrive up to a second and a half late.
-struct History<T>(VecDeque<(u64, T)>);
-
-impl<T> History<T> {
-    fn push(&mut self, stamp: u64, value: T) {
-        if self.0.back().is_some_and(|(last, _)| stamp < *last) {
-            return;
-        }
-        while self
-            .0
-            .front()
-            .is_some_and(|(first, _)| first + HISTORY_NS < stamp)
-        {
-            self.0.pop_front();
-        }
-        self.0.push_back((stamp, value));
-    }
-
-    /// The last one at or before `t`, else the first (what the offline rules were scored with).
-    fn at(&self, t: u64) -> Option<&T> {
-        let i = self.0.partition_point(|(stamp, _)| *stamp <= t);
-        self.0.get(i.saturating_sub(1)).map(|(_, value)| value)
-    }
-
-    /// The record closest to `t` and its time, when it is at most `tolerance` away (a time outside the kept range
-    /// has none).
-    fn near(&self, t: u64, tolerance: u64) -> Option<(u64, &T)> {
-        let i = self.0.partition_point(|(stamp, _)| *stamp <= t);
-        [i.checked_sub(1), Some(i)]
-            .into_iter()
-            .flatten()
-            .filter_map(|j| self.0.get(j))
-            .min_by_key(|(stamp, _)| stamp.abs_diff(t))
-            .filter(|(stamp, _)| stamp.abs_diff(t) <= tolerance)
-            .map(|(stamp, value)| (*stamp, value))
-    }
-}
-
-impl<T> Default for History<T> {
-    fn default() -> Self {
-        Self(VecDeque::new())
-    }
+struct Road {
+    stamp: u64,
+    path: Vec<(f64, f64)>,
+    model: Option<Model>,
+    changing_lanes: bool,
 }
 
 pub struct Pipeline {
+    engine: MapEngine,
+    // The existing world coordinate and status are still published for consumers of CcncMap.
     world: World,
-    radar: MapState,
-    tracker: Tracker,
-    slots: Assigner,
-    /// The last radar update's `stopped` (ego at or below 0.3 km/h), for the legacy `holding`.
-    stopped: bool,
-    rear: WorldRear,
     generation_base: u32,
-    radar_generation: u32,
+    generation: u32,
     last_tracks: Option<u64>,
     tracks_valid: bool,
     car: Option<(u64, CarState)>,
-    model_stamp: Option<u64>,
-    lead: Option<(u64, Option<(f64, f64)>)>,
-    vision: Vision,
-    start_guard: det_rules::StartGuard,
-    tracks_at: History<Vec<vision::Track>>,
-    speed_at: History<f64>,
-    lprob_at: History<Vec<f64>>,
-    /// The last update's radar slots, before the camera cars.
-    radar_slots: [Option<Slot>; 5],
-    kinds: vision::Kinds,
-    /// logMonoTime of the last CcncVision message.
+    yaw: Option<(u64, f64)>,
+    road: Option<Road>,
+    lead: Option<(u64, Option<DisplayLead>)>,
+    geometry: Option<Geometry>,
+    vision: Vec<VisionObservation>,
     vision_seen: Option<u64>,
 }
 
 impl Pipeline {
     pub fn new(generation_base: u32) -> Self {
         Self {
+            engine: MapEngine::default(),
             world: World::default(),
-            radar: MapState::for_observation(),
-            // With its ID history: a classifier answer finds its car at the frame's radar update (`vid_at`).
-            tracker: Tracker::default(),
-            slots: Assigner::default(),
-            stopped: false,
-            rear: WorldRear::default(),
             generation_base,
-            radar_generation: 0,
+            generation: 0,
             last_tracks: None,
             tracks_valid: false,
             car: None,
-            model_stamp: None,
+            yaw: None,
+            road: None,
             lead: None,
-            vision: Vision::default(),
-            start_guard: det_rules::StartGuard::default(),
-            tracks_at: History::default(),
-            speed_at: History::default(),
-            lprob_at: History::default(),
-            radar_slots: [None; 5],
-            kinds: vision::Kinds::default(),
+            geometry: None,
+            vision: Vec::new(),
             vision_seen: None,
         }
     }
@@ -146,7 +78,7 @@ impl Pipeline {
     fn empty(&self) -> MapOut {
         MapOut {
             radar_log_mono_time: self.last_tracks.unwrap_or(0),
-            generation: self.generation_base.wrapping_add(self.world.generation()),
+            generation: self.generation_base.wrapping_add(self.generation),
             status: self.world.status(),
             ego_lane_coord: 0.,
             slots: [None; 5],
@@ -156,11 +88,8 @@ impl Pipeline {
 
     /// Publish one invalidation when the last radar input times out, then let the topic go quiet.
     pub fn expire(&mut self, now: u64) -> Option<MapOut> {
-        if !self.tracks_valid
-            || self
-                .last_tracks
-                .is_none_or(|stamp| fresh(now, stamp) || stamp > now)
-        {
+        let stamp = self.last_tracks?;
+        if !self.tracks_valid || now.saturating_sub(stamp) <= STALE_NS {
             return None;
         }
         self.tracks_valid = false;
@@ -170,72 +99,101 @@ impl Pipeline {
     }
 
     fn sync_generation(&mut self) {
-        if self.radar_generation != self.world.generation() {
-            self.radar_generation = self.world.generation();
-            self.radar = MapState::for_observation();
-            self.model_stamp = None;
-            self.vision.reset_positions();
+        if self.generation != self.world.generation() {
+            self.generation = self.world.generation();
+            self.engine = MapEngine::default();
+            self.vision.clear();
         }
     }
 
-    /// One CcncVision frame that reached the map at `stamp` (its logMonoTime). The decision shows from the next
-    /// radar update on. `Skipped::NeedsGeometry` asks for `set_vision_geometry`; the frame is not used.
+    pub fn kinds(&mut self, stamp: u64, results: &[vision::KindResult], calibration: &[f32; 7]) {
+        self.vision_seen = Some(self.vision_seen.map_or(stamp, |seen| seen.max(stamp)));
+        if !results.is_empty() {
+            if let Some(camera) = front_camera(calibration) {
+                self.engine.observe_front_kinds(stamp, &camera, results);
+            }
+        }
+    }
+
+    pub fn front_frame(&mut self, time_ns: u64, calibration: &[f32; 7], boxes: &[FrontBox]) {
+        let Some(camera) = front_camera(calibration) else {
+            return;
+        };
+        self.engine.kind_frame(time_ns);
+        let vehicles = boxes
+            .iter()
+            .filter(|b| det_rules::VEH.contains(&i32::from(b.detection.class_id)));
+        let bodies: Vec<_> = vehicles
+            .clone()
+            .filter(|b| b.detection.confidence >= f64::from(0.55_f32))
+            .map(|b| b.detection.xyxy)
+            .collect();
+        self.engine.observe_front_boxes(time_ns, &camera, &bodies);
+        for b in vehicles.filter(|b| !b.cut) {
+            let [x1, _, x2, bottom] = b.detection.xyxy;
+            if let Some((x, y)) = camera.ground_from_pixel((x1 + x2) / 2., bottom) {
+                if (det_rules::CAM2B..=130.).contains(&x) {
+                    self.vision.push(VisionObservation {
+                        time: seconds(time_ns),
+                        x: x - det_rules::CAM2B,
+                        y,
+                        kind: VehicleKind::Unknown,
+                        confidence: b.detection.confidence,
+                        position: true,
+                    });
+                }
+            }
+        }
+    }
+
+    /// A wide frame is projected off its capture time before the engine handles association.
     pub fn vision(
         &mut self,
         stamp: u64,
         frame: &vision::Frame,
-    ) -> std::result::Result<Option<vision::Stepped>, vision::Skipped> {
-        let t = frame.time_ns;
-        let (Some(tracks), Some(&v_ego)) = (self.tracks_at.at(t), self.speed_at.at(t)) else {
-            return Err(vision::Skipped::NoInputs);
-        };
-        let context = vision::Context {
-            v_ego,
-            tracks,
-            lprob: self.lprob_at.at(t).map(Vec::as_slice),
-            slots: vision::slot_states(&self.radar_slots),
-            guard: self.start_guard.ok(),
-        };
-        let pose = self.world.pose.at(seconds(t));
-        self.vision.frame(frame, seconds(stamp), &context, pose)
-    }
-
-    /// Every CcncVision message that reached the map at `stamp` (its logMonoTime): `front_frame` is the frame time
-    /// of a road camera frame, `results` the classifier answers, `calibration` the message's (rpyCalib, height used
-    /// for the road camera). Answers show from the next radar update on, on cars the radar already draws.
-    pub fn kinds(
-        &mut self,
-        stamp: u64,
-        front_frame: Option<u64>,
-        results: &[vision::KindResult],
-        calibration: &[f32; 7],
-    ) {
-        self.vision_seen = Some(self.vision_seen.map_or(stamp, |seen| seen.max(stamp)));
-        if let Some(t) = front_frame {
-            self.kinds.front_frame(t);
+    ) -> std::result::Result<(), Skipped> {
+        if !stamp
+            .checked_sub(frame.time_ns)
+            .is_some_and(|age| age <= 1_500_000_000)
+        {
+            return Err(Skipped::Late);
         }
-        if results.is_empty() {
-            return;
-        }
-        let c = calibration.map(f64::from);
-        let cam = vision::kind::FrontCam::new([c[0], c[1], c[2]], c[6]);
-        let (tracks_at, vision, tracker) = (&self.tracks_at, &self.vision, &self.tracker);
-        self.kinds.observe(
-            results,
-            cam.as_ref(),
-            |t| {
-                tracks_at
-                    .near(t, KIND_TRACKS_NS)
-                    .map(|(stamp, tracks)| (stamp, tracks.clone()))
-            },
-            |t, side| vision.side_cands(t, side),
-            // The car the track was at the frame's radar update, not the car with that radar id now.
-            |stamp, id| tracker.vid_at(seconds(stamp), u32::try_from(id).ok()?),
+        let calib = vision::calib_of(&frame.calibration)
+            .filter(|c| (0.5..=3.).contains(&c.height))
+            .ok_or(Skipped::NoCalibration)?;
+        let geometry = self
+            .geometry
+            .as_mut()
+            .filter(|g| g.serves(&calib))
+            .ok_or(Skipped::NeedsGeometry(calib))?;
+        self.vision.extend(
+            geometry
+                .candidates(frame, &calib)
+                .into_iter()
+                .filter(|c| !c.near03)
+                .map(|c| VisionObservation {
+                    time: seconds(frame.time_ns),
+                    x: c.x,
+                    y: c.yc,
+                    kind: match c.class {
+                        2 => VehicleKind::Car,
+                        5 | 7 => VehicleKind::Heavy,
+                        _ => VehicleKind::Unknown,
+                    },
+                    confidence: c.score,
+                    position: true,
+                }),
         );
+        Ok(())
     }
 
-    pub fn set_vision_geometry(&mut self, geometry: vision::Geometry) {
-        self.vision.set_geometry(geometry);
+    pub fn set_vision_geometry(&mut self, geometry: Geometry) {
+        self.geometry = Some(geometry);
+    }
+
+    /// Tracking evidence for replay diagnostics, keyed by the IDs present in the emitted MapOut.
+    pub fn objects(&self) -> &[TrackedObject] {
+        self.engine.objects()
     }
 
     pub fn ingest(&mut self, bytes: &[u8]) -> Result<Option<MapOut>> {
@@ -245,8 +203,9 @@ impl Pipeline {
         let stamp = event.stamp;
         let now = seconds(stamp);
         match event.which {
-            LIVE_POSE if event.valid => {
+            LIVE_POSE if event.valid && self.yaw.is_none_or(|(last, _)| stamp > last) => {
                 if let Some(yaw) = event.yaw() {
+                    self.yaw = Some((stamp, yaw));
                     self.world.live_pose(now, yaw);
                 }
             }
@@ -254,498 +213,141 @@ impl Pipeline {
                 let mut car = event.car_state().unwrap_or_default();
                 car.can_valid &= event.valid && car.speed.is_finite();
                 if car.can_valid {
-                    self.speed_at.push(stamp, car.speed);
-                    self.start_guard.observe(car.speed);
                     self.world.blinker(car.blinker);
                     self.world.car_state(now, car.speed, car.reverse);
                     self.sync_generation();
                 }
                 self.car = Some((stamp, car));
             }
-            EVENT_MODEL_V2 if event.valid && self.model_stamp.is_none_or(|last| stamp > last) => {
-                if let Some(model) = model_v2::parse(bytes) {
-                    self.lprob_at.push(
+            EVENT_MODEL_V2 if event.valid && self.road.as_ref().is_none_or(|r| stamp > r.stamp) => {
+                let model = model_v2::parse(bytes);
+                if let Some(model) = &model {
+                    self.world.model(now, model);
+                }
+                if let Some(((x, y), _)) = model_v2::parse_path(bytes) {
+                    self.road = Some(Road {
                         stamp,
-                        model
-                            .lane_line_probs
-                            .iter()
-                            .map(|&p| f64::from(p))
-                            .collect(),
-                    );
-                    self.world.model_with_walls(now, &model, Some(&self.radar));
-                    let (px, py, heading) = self.radar.pose_at(now).unwrap_or(self.radar.pose);
-                    let (s, c) = heading.sin_cos();
-                    let frame = self.radar.frame();
-                    let previous = self.radar.lane_cache.place(frame);
-                    self.radar.lane_cache.refresh(
-                        &GeometryInput::from_raw(model),
-                        Frame { px, py, c, s },
-                        frame,
-                        &previous,
-                        (RADAR.min_x, RADAR.far_x),
-                        self.world.status() & STATUS_FROZEN != 0,
-                    );
-                    self.model_stamp = Some(stamp);
+                        path: x.into_iter().zip(y).collect(),
+                        model,
+                        changing_lanes: model_changing_lanes(bytes),
+                    });
                 }
             }
-            RADAR_STATE => {
-                if self.lead.is_none_or(|(last, _)| stamp >= last) {
-                    self.lead = Some((stamp, event.valid.then(|| event.lead()).flatten()));
-                }
+            RADAR_STATE if self.lead.is_none_or(|(last, _)| stamp >= last) => {
+                let primary = event.valid.then(|| event.primary_display_lead()).flatten();
+                self.lead = Some((stamp, primary));
             }
             EVENT_LIVE_TRACKS if self.last_tracks.is_none_or(|last| stamp > last) => {
-                if self.last_tracks.is_some_and(|last| !fresh(stamp, last)) && self.tracks_valid {
+                if self.last_tracks.is_some_and(|last| !current(stamp, last)) && self.tracks_valid {
                     self.world.reset();
                     self.sync_generation();
                 }
                 self.last_tracks = Some(stamp);
-                if let Some(points) = event.valid.then(|| live_tracks::parse(bytes)).flatten() {
-                    self.tracks_at.push(
-                        stamp,
-                        points
-                            .iter()
-                            .map(|p| vision::Track {
-                                id: p.track_id as i64,
-                                d_rel: f64::from(p.d_rel),
-                                y_rel: f64::from(p.y_rel),
-                                v_rel: f64::from(p.v_rel),
-                            })
-                            .collect(),
-                    );
+                let map = if let Some(points) =
+                    event.valid.then(|| live_tracks::parse(bytes)).flatten()
+                {
                     self.tracks_valid = true;
-                    return self.update_radar(stamp, points).map(Some);
+                    self.update_radar(stamp, &points)
+                } else {
+                    self.empty()
+                };
+                if !map.valid {
+                    self.engine.break_radar_continuity();
                 }
-                return Ok(Some(self.empty()));
+                self.vision.clear();
+                return Ok(Some(map));
             }
             _ => {}
         }
         Ok(None)
     }
 
-    fn update_radar(&mut self, stamp: u64, input: Vec<live_tracks::RawPoint>) -> Result<MapOut> {
+    fn update_radar(&mut self, stamp: u64, radar: &[live_tracks::RawPoint]) -> MapOut {
         let Some((_, car)) = self
             .car
-            .filter(|(stamp_car, car)| car.can_valid && current(stamp, *stamp_car))
+            .filter(|(t, c)| c.can_valid && !c.reverse && current(stamp, *t))
         else {
-            return Ok(self.empty());
+            return self.empty();
         };
         if !self.world.accepts_radar() {
-            return Ok(self.empty());
+            return self.empty();
         }
         let now = seconds(stamp);
         self.world.radar(now);
         self.sync_generation();
-        let lead = self
-            .lead
-            .filter(|(t, _)| current(stamp, *t))
-            .and_then(|(_, lead)| lead);
-        // card's `holding` (vehicle_display.rs): stopped, or below 10 km/h and braking unless stopped a frame ago.
-        let speed = car.speed.max(0.);
-        let stopped = speed <= 0.3 / 3.6;
-        let holding = stopped
-            || (!self.stopped
-                && speed <= 10. / 3.6
-                && car.accel.is_finite()
-                && car.accel < -0.1 / 3.6);
-        self.stopped = stopped;
-        let mut tracks = Vec::with_capacity(input.len().min(MAX_VEHICLES));
-        let mut measured = Vec::with_capacity(tracks.capacity());
-        for point in input.iter().filter(|p| p.source == 0).take(MAX_VEHICLES) {
-            let (x, y, v_rel) = (
-                f64::from(point.d_rel),
-                f64::from(point.y_rel),
-                f64::from(point.v_rel),
-            );
-            let Ok(id) = u32::try_from(point.track_id) else {
-                continue;
-            };
-            if id == 0 || !(0. ..=200.).contains(&x) || !y.is_finite() || !v_rel.is_finite() {
-                continue;
-            }
-            if x > 0. && y.abs() <= 15. {
-                tracks.push((id, x, y, v_rel));
-            }
-            if point.measured {
-                let speed = f64::from(point.v_lead);
-                if speed.is_finite() {
-                    measured.push(RadarPoint {
-                        track: i128::from(id),
-                        x,
-                        y,
-                        speed,
-                        moving: point.motion_state == 2,
-                        tracked: point.track_state == 2,
-                    });
-                }
-            }
-        }
-        let yaw = self.world.yaw_at(now).unwrap_or(0.);
-        let changing = self.world.status() & STATUS_FROZEN != 0;
-        self.radar.advance(
-            now,
-            car.speed,
+        let yaw = self
+            .yaw
+            .filter(|(t, _)| stamp.abs_diff(*t) <= YAW_MAX_AGE_NS)
+            .map(|(_, y)| y);
+        let tracked = self.engine.step(EngineInput {
+            time: now,
+            speed: car.speed,
             yaw,
-            holding,
-            None,
-            Range {
-                min_x: RADAR.min_x,
-                keep_x: RADAR.keep_x,
-                max_y: RADAR.max_y,
-                far_x: RADAR.far_x,
-                far_y: RADAR.far_y,
-            },
-        );
-        self.radar.lane_cache.place(self.radar.frame());
-        let (x, y, heading) = self
-            .radar
-            .pose_at(now - RADAR_LAG)
-            .or_else(|| self.radar.poses.front().map(|(_, pose)| pose))
-            .unwrap_or(self.radar.pose);
-        let (sin, cos) = heading.sin_cos();
-        self.radar.update(
-            &RADAR,
-            UpdateIn {
-                radar: Some(Observation {
-                    points: &measured,
-                    stamp: now,
-                    pose: Some((x, y, cos, sin)),
-                    evidence: &Default::default(),
-                }),
-                radar_stamp: Some(now),
-                a_ego: if car.accel.is_finite() { car.accel } else { 0. },
-                yaw_rate: yaw,
-                holding,
-                ego_change: changing,
-                model_stamp: self.model_stamp.map(seconds),
-                model_changing: changing,
-                lane_change: changing,
-                blindspot: car.blind,
-                leads: lead.as_slice(),
-                vision_leads: &[],
-                vision: &[],
-                select: false,
-                usable: true,
-            },
-        )?;
-        self.tracker.keep(if holding {
-            self.slots.remembered_vids()
-        } else {
-            [None; 2]
+            road: self.road.as_ref().map(|r| RoadObservation {
+                time: seconds(r.stamp),
+                path: &r.path,
+                lines: r.model.as_ref(),
+                changing_lanes: r.changing_lanes,
+            }),
+            radar,
+            lead: self
+                .lead
+                .and_then(|(t, lead)| lead.map(|p| (seconds(t), p))),
+            vision: &self.vision,
+            blind: car.blind,
         });
-        self.radar.update_vehicles(
-            &mut self.tracker,
-            now,
-            &tracks,
-            &self.world,
-            RADAR.crossing_travel,
-        );
-        self.kinds.apply(
-            now,
-            self.world.radar_pose(now).heading,
-            self.tracker.vehicles_mut(),
-        );
-        let cars = self.tracker.vehicles();
-        let mut slots = self.slots.update(now, cars, &self.world, lead);
-        let remembered = if holding {
-            // The map's 0.15 s freshness, not the selector's 0.3 s prediction hold, decides when memory takes over.
-            let (map, frame) = (&self.radar, self.radar.frame());
-            let remember = |car: &Vehicle| {
-                car.flags.object.is_some_and(|key| {
-                    map.objects
-                        .get(&key)
-                        .zip(map.local_xy(key).ok())
-                        .is_some_and(|(o, (x, _))| rememberable(&RADAR, frame, now, o, x))
-                })
-            };
-            self.slots
-                .hold_stopped(now, cars, &self.world, car.blind, remember, &mut slots)
-        } else {
-            [false; 2]
-        };
-        let ego = self.world.u_ego();
-        self.rear.finish(
-            &self.world,
-            WorldInput {
-                now,
-                changing: changing || car.blinker,
-                can_valid: true,
-                blind: car.blind,
-                vehicles: cars,
-            },
-            &mut slots,
-        )?;
-        let split = self.slots.split_alongside(now, cars, &mut slots);
-        self.radar_slots = slots;
-        self.vision
-            .apply(now, car.speed, self.world.pose.at(now), &mut slots);
-        let protected = [
-            false,
-            remembered[0] || split[0],
-            remembered[1] || split[1],
-            split[0],
-            split[1],
-        ];
-        crate::slots::keep_radar(protected, &self.radar_slots, &mut slots);
         let asking = self
             .vision_seen
             .is_some_and(|seen| stamp.saturating_sub(seen) <= VISION_ALIVE_NS);
-        for slot in slots[..3].iter_mut().flatten() {
-            slot.kind_wanted = asking
-                && slot.vid != 0
-                && slot.vision != crate::slots::VISION_ONLY
-                && self.kinds.wanted(slot.vid, now);
+        let (selected, blind) = (tracked.slots, tracked.blind);
+        let slots = std::array::from_fn(|index| {
+            let s = selected[index]?;
+            let vid = u32::try_from(s.obj_id).ok()?;
+            let kind = match s.kind {
+                VehicleKind::Car => KIND_CAR,
+                VehicleKind::Heavy => KIND_TRUCK,
+                VehicleKind::Unknown => 0,
+            };
+            let vision = if s.last_track_id.is_none() {
+                VISION_ONLY
+            } else if s.camera_seen {
+                VISION_CONFIRMS
+            } else {
+                VISION_NONE
+            };
+            Some(Slot {
+                vid,
+                distance: s.x as f32,
+                lateral: -s.y as f32,
+                detect: if s.v_s > 2. { 1 } else { 2 },
+                lane_coord_rel: s.lane_u as f32,
+                v_rel: s.v_s as f32,
+                kind,
+                kind_confirmed: kind != 0,
+                kind_wanted: index < 3
+                    && asking
+                    && s.last_track_id.is_some()
+                    && self.engine.kind_wanted(vid, now),
+                vision,
+            })
+        });
+        let ego = self.world.u_ego();
+        MapOut {
+            ego_lane_coord: if ego.is_finite() { ego as f32 } else { 0. },
+            status: self.world.status()
+                | (u8::from(blind[0]) * STATUS_BSD_LEFT)
+                | (u8::from(blind[1]) * STATUS_BSD_RIGHT),
+            slots,
+            valid: true,
+            ..self.empty()
         }
-        Ok(if ego.is_finite() {
-            MapOut {
-                ego_lane_coord: ego as f32,
-                slots,
-                valid: true,
-                ..self.empty()
-            }
-        } else {
-            self.empty()
-        })
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_map_tracker_finds_a_radar_id_at_an_earlier_update() {
-        let mut pipe = Pipeline::new(0);
-        let world = World::default();
-        pipe.tracker.update(1.0, &[(10, 20., 0., 0.)], &world);
-        pipe.tracker.update(1.05, &[(10, 20., 0., 0.)], &world);
-        assert!(
-            pipe.tracker.vid_at(1.0, 10).is_some(),
-            "kind answers need the tracker's ID history"
-        );
-    }
-
-    #[test]
-    fn the_tracker_keeps_radar_ids_as_long_as_the_tracks_kept_for_kind_answers() {
-        let mut pipe = Pipeline::new(0);
-        let world = World::default();
-        let kept_s = HISTORY_NS as f64 * 1e-9;
-        for i in 0..=(kept_s * 20.) as i32 {
-            pipe.tracker
-                .update(1.0 + f64::from(i) * 0.05, &[(10, 20., 0., 0.)], &world);
-        }
-        assert!(
-            pipe.tracker.vid_at(1.0, 10).is_some(),
-            "an answer for a frame {kept_s} s old finds its car"
-        );
-    }
-
-    #[test]
-    fn v_lead_marks_stationary_guardrail_as_wall_and_keeps_slower_real_car() {
-        let mut pipe = Pipeline::new(0);
-        let point = |track_id: u64, d_rel: f32, y_rel: f32, v_rel: f32, v_lead: f32| {
-            live_tracks::RawPoint {
-                track_id,
-                d_rel,
-                y_rel,
-                v_rel,
-                a_rel: 0.,
-                yv_rel: 0.,
-                measured: true,
-                v_lead,
-                a_lead: 0.,
-                j_lead: 0.,
-                source: 0,
-                track_state: 2,
-                motion_state: 0,
-            }
-        };
-        // Warm up the pose ring past RADAR_LAG (0.2 s) so pose_at(now - RADAR_LAG) tracks ego at 20 m/s.
-        for i in 0..16u64 {
-            let stamp = 1_000_000_000 + i * 50_000_000;
-            let now = seconds(stamp);
-            pipe.world.car_state(now, 20., false);
-            pipe.car = Some((
-                stamp,
-                CarState {
-                    speed: 20.,
-                    can_valid: true,
-                    ..CarState::default()
-                },
-            ));
-            let points = if i < 6 {
-                Vec::new()
-            } else {
-                let dt_total = (i - 6) as f32 * 0.05;
-                vec![
-                    // Three stationary guardrail posts along the right within max_x (20 m) and wall_max_gap (3.5 m).
-                    point(1, 14. - 20. * dt_total, -3.5, -20., 0.),
-                    point(2, 17. - 20. * dt_total, -3.5, -20., 0.),
-                    point(3, 20. - 20. * dt_total, -3.5, -20., 0.),
-                    // Slower real car in the left lane (v_lead=15, v_rel=-5, motionState != 2).
-                    point(4, 18. - 5. * dt_total, 3.5, -5., 15.),
-                    // Non-finite v_lead must be ignored in radar measurement.
-                    point(99, 15., 0., -20., f32::NAN),
-                ]
-            };
-            pipe.update_radar(stamp, points).unwrap();
-        }
-        assert!(
-            !pipe.radar.walls.is_empty(),
-            "stationary guardrail posts must form a wall"
-        );
-        assert!(
-            !pipe.radar.wall_geometry.is_empty(),
-            "wall geometry must be populated"
-        );
-        for id in [1i128, 2, 3] {
-            let obj = pipe
-                .radar
-                .objects
-                .values()
-                .find(|o| o.source == id)
-                .expect("guardrail object");
-            assert!(obj.stationary, "guardrail {id} should be stationary");
-            assert!(
-                !obj.motion_confirmed,
-                "guardrail {id} must not be motion_confirmed"
-            );
-            assert!(
-                !obj.doppler_confirmed,
-                "guardrail {id} must not be doppler_confirmed"
-            );
-            assert!(
-                obj.structure,
-                "guardrail {id} should belong to a wall structure"
-            );
-        }
-        let car_obj = pipe
-            .radar
-            .objects
-            .values()
-            .find(|o| o.source == 4)
-            .expect("slower real car object");
-        assert!(
-            car_obj.forward_samples > 0,
-            "slower real car (v_lead=15) must have forward Doppler samples"
-        );
-        assert!(car_obj.motion_confirmed && !car_obj.stationary);
-        let car = pipe
-            .tracker
-            .vehicles()
-            .iter()
-            .find(|v| v.radar_id == Some(4))
-            .expect("tracked slower car");
-        assert!(
-            car.flags.proven && !crate::radar::select::approach_only(car_obj),
-            "slower real car must not be approach-only"
-        );
-        assert!(
-            !pipe.radar.objects.values().any(|o| o.source == 99),
-            "non-finite v_lead must be filtered out of radar measurements"
-        );
-    }
-
-    #[test]
-    fn a_car_whose_radar_point_jumps_keeps_its_motion_proof() {
-        let point = |d_rel: f32, v_lead: f32| live_tracks::RawPoint {
-            track_id: 4,
-            d_rel,
-            y_rel: -3.5,
-            v_rel: v_lead,
-            a_rel: 0.,
-            yv_rel: 0.,
-            measured: true,
-            v_lead,
-            a_lead: 0.,
-            j_lead: 0.,
-            source: 0,
-            track_state: 2,
-            motion_state: 0,
-        };
-        // Ego stands; a car on the right creeps away from 5 m at 2 m/s, and its point jumps back at 1.5 s: 0.8 m as
-        // in 47c-5, or 3 m, which does not continue the earlier object.
-        let run = |jump: f32| {
-            let mut pipe = Pipeline::new(0);
-            let mut proven = Vec::new();
-            for i in 0..50u64 {
-                let stamp = 1_000_000_000 + i * 50_000_000;
-                let now = seconds(stamp);
-                pipe.world.car_state(now, 0., false);
-                pipe.car = Some((
-                    stamp,
-                    CarState {
-                        speed: 0.,
-                        can_valid: true,
-                        ..CarState::default()
-                    },
-                ));
-                let t = i as f32 * 0.05;
-                let d = 5. + 2. * t - if i >= 30 { jump } else { 0. };
-                pipe.update_radar(stamp, vec![point(d, 2.)]).unwrap();
-                let car = pipe
-                    .tracker
-                    .vehicles()
-                    .iter()
-                    .find(|v| v.radar_id == Some(4));
-                proven.push((i, car.map(|c| (c.vid, c.flags.proven))));
-            }
-            proven
-        };
-        let proven = run(0.8);
-        let (before, after) = (proven[29].1.unwrap(), proven[30].1.unwrap());
-        assert!(before.1, "{proven:?}");
-        assert_eq!(before.0, after.0, "the same map car");
-        assert!(
-            proven[30..].iter().all(|(_, c)| c.is_some_and(|c| c.1)),
-            "{proven:?}"
-        );
-        let jumped = run(3.);
-        assert!(
-            jumped[29].1.unwrap().1 && !jumped[30].1.unwrap().1,
-            "{jumped:?}"
-        );
-    }
-
-    #[test]
-    fn a_car_state_newer_than_the_tracks_still_runs_the_radar_update() {
-        // The daemon reads carState when liveTracks arrives; one published while radarcan was sending is newer.
-        for (car_after_ms, runs) in [
-            (5, true),
-            (0, true),
-            (-5, true),
-            (260, false),
-            (-260, false),
-        ] {
-            let mut pipe = Pipeline::new(0);
-            let stamp = 2_000_000_000u64;
-            let car = stamp.checked_add_signed(car_after_ms * 1_000_000).unwrap();
-            pipe.world.car_state(seconds(car), 10., false);
-            pipe.car = Some((
-                car,
-                CarState {
-                    speed: 10.,
-                    can_valid: true,
-                    ..CarState::default()
-                },
-            ));
-            pipe.update_radar(stamp, Vec::new()).unwrap();
-            assert_eq!(
-                pipe.world.radar_stamp() == Some(seconds(stamp)),
-                runs,
-                "car state {car_after_ms} ms after the tracks"
-            );
-        }
-    }
-
-    #[test]
-    fn near_drops_a_time_farther_than_the_tolerance() {
-        let mut history = History::default();
-        for t in [1_000, 1_050, 1_100] {
-            history.push(t, t);
-        }
-        assert_eq!(history.near(1_060, 20), Some((1_050, &1_050)));
-        assert_eq!(history.near(1_090, 20), Some((1_100, &1_100)));
-        assert_eq!(history.near(1_130, 20), None, "after the last record");
-        assert_eq!(history.near(970, 20), None, "before the kept range");
-    }
+fn front_camera(values: &[f32; 7]) -> Option<FrontCam> {
+    let [roll, pitch, yaw, _, _, _, height] = values.map(f64::from);
+    (0.5..=3.)
+        .contains(&height)
+        .then(|| FrontCam::new([roll, pitch, yaw], height))
+        .flatten()
 }

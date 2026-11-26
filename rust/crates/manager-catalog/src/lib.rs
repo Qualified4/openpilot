@@ -218,7 +218,9 @@ impl Predicate {
                     && !not_car
                     && params.get_bool("CcncExtendedDisplay").unwrap_or(false)
                     && params.get_bool("CcncMapProcess").unwrap_or(false)
-                    && params.get_int("CcncPosDisplayMode").ok() == Some(1)
+                    && params
+                        .get_int("CcncPosDisplayMode")
+                        .is_ok_and(ccnc_map::activation::position_mode_uses_map)
                     && !paths.exists(ccnc_map::activation::FAILURE_MARKER)
                     && params.ccnc_hda1_cluster()
             }

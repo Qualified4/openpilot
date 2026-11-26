@@ -137,6 +137,18 @@ fn stale_inputs_mark_invalid() {
 }
 
 #[test]
+fn a_blind_spot_warning_round_trips_without_creating_a_car() {
+    let (_, _, map) = pipeline_fixture();
+    let wire = decode(&encode(&map)).unwrap();
+    use ccnc_map::cmap::{STATUS_BSD_LEFT, STATUS_BSD_RIGHT};
+    assert_eq!(
+        wire.status & (STATUS_BSD_LEFT | STATUS_BSD_RIGHT),
+        STATUS_BSD_LEFT
+    );
+    assert_eq!(wire.slots, [None; 5]);
+}
+
+#[test]
 fn generation_increments_on_reset() {
     let (mut pipe, mut input, before) = pipeline_fixture();
     let mut frame = Vec::new();

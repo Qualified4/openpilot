@@ -27,6 +27,29 @@ fn f32_at(data: &[u8], offset: usize) -> f64 {
     f64::from(f32::from_le_bytes(data_bytes(data, 4 * offset)))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DisplayLead {
+    pub motion: (f64, f64, f64),
+    pub(crate) measured_track: Option<u32>,
+    pub(crate) model_prob: f64,
+}
+
+impl DisplayLead {
+    fn read(data: &[u8]) -> Option<Self> {
+        let (x, y, v) = (f32_at(data, 0), f32_at(data, 1), f32_at(data, 2));
+        if !flag(data, 321) || x <= 0. || ![x, y, v].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        // RadarState.LeadData.radarTrackId defaults to -1, so Cap'n Proto XOR encodes it.
+        let id = !i32::from_le_bytes(data_bytes(data, 13 * 4));
+        Some(Self {
+            motion: (x, y, v),
+            measured_track: (id > 0 && flag(data, 322)).then_some(id as u32),
+            model_prob: f32_at(data, 12),
+        })
+    }
+}
+
 pub struct Event<'a> {
     message: Message<'a>,
     root: Struct<'a>,
@@ -77,9 +100,31 @@ impl<'a> Event<'a> {
         (flag(rate.data, 192) && yaw.is_finite()).then_some(yaw)
     }
 
-    pub fn lead(&self) -> Option<(f64, f64)> {
-        let lead = self.message.struct_pointer(&self.payload()?, 1)?;
-        let (x, y) = (f32_at(lead.data, 0), f32_at(lead.data, 1));
-        (flag(lead.data, 321) && x.is_finite() && y.is_finite()).then_some((x, y))
+    pub fn primary_display_lead(&self) -> Option<DisplayLead> {
+        let payload = self.payload()?;
+        DisplayLead::read(self.message.struct_pointer(&payload, 1)?.data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_positive_measured_radar_id_identifies_the_lead() {
+        let mut data = [0; 56];
+        data[..4].copy_from_slice(&4.15f32.to_le_bytes());
+        for (id, radar, probability, expected) in [
+            (57_i32, true, 0.99f32, Some(57)),
+            (0, true, 0.99, None),
+            (57, false, 0.99, None),
+            (57, true, 0.5, Some(57)),
+            (-1, true, 0.99, None),
+        ] {
+            data[40] = 0b10 | ((radar as u8) << 2);
+            data[48..52].copy_from_slice(&probability.to_le_bytes());
+            data[52..56].copy_from_slice(&(!id).to_le_bytes());
+            assert_eq!(DisplayLead::read(&data).unwrap().measured_track, expected);
+        }
     }
 }

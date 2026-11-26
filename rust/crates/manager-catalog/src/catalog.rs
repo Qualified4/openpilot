@@ -819,7 +819,10 @@ mod tests {
         assert!(run(vision, &mut params, true, false));
         assert!(!run(vision, &mut params, false, false));
         assert!(!run(vision, &mut params, true, true));
-        for mode in [b"0", b"2", b"3"] {
+        params.put("CcncPosDisplayMode", b"0").unwrap();
+        assert!(run(Predicate::CcncMap, &mut params, true, false));
+        assert!(run(vision, &mut params, true, false));
+        for mode in [b"2", b"3", b"x"] {
             params.put("CcncPosDisplayMode", mode).unwrap();
             assert!(!run(Predicate::CcncMap, &mut params, true, false));
             assert!(!run(vision, &mut params, true, false));

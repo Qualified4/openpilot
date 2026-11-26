@@ -142,14 +142,18 @@ pub fn messages(
                     .get("CcncPosDisplayMode")
                     .ok()
                     .flatten()
-                    .and_then(|raw| std::str::from_utf8(&raw).ok()?.trim().parse().ok())
-                    .unwrap_or(0)
+                    .map_or(0, |raw| {
+                        std::str::from_utf8(&raw)
+                            .ok()
+                            .and_then(|s| s.trim().parse().ok())
+                            .unwrap_or(-1)
+                    })
             } else {
                 0
             };
             c.cluster.configure_position(
                 position_mode,
-                position_mode == 1 && state.settings.get_bool("CcncMapProcess").unwrap_or(false),
+                c.cluster.extended && state.settings.get_bool("CcncMapProcess").unwrap_or(false),
             );
         }
         let cs = state.out.get_root_as_reader::<car_state::Reader<'_>>()?;

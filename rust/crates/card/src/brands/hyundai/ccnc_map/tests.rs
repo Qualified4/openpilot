@@ -81,7 +81,7 @@ fn position_mode_and_camera_gate_own_the_map_latch() {
     let start = 3_000_000_000;
     let bytes = cmap::encode(&sample(start, 1));
     for (param, enabled, local) in [
-        (0, true, Precise),
+        (0, false, Precise),
         (2, true, B),
         (1, false, A),
         (12, true, Precise),
@@ -90,6 +90,11 @@ fn position_mode_and_camera_gate_own_the_map_latch() {
         assert_eq!(cluster.local_mode(), local);
         assert_eq!(cluster.select_map(start, true, Some(&bytes)), None);
     }
+    let mut default_mode = ClusterState::default();
+    default_mode.configure_position(0, true);
+    assert_eq!(default_mode.local_mode(), Precise);
+    assert!(default_mode.select_map(start, true, Some(&bytes)).is_some());
+
     cluster.configure_position(1, true);
     assert_eq!(cluster.local_mode(), Precise);
     assert_eq!(cluster.select_map(start, false, Some(&bytes)), None);
@@ -243,6 +248,46 @@ fn all_map_slots_are_packed_inside_only_the_ccnc_display_allowlist() {
             signal.physical(&signal.raw(&empty.data).unwrap()).unwrap(),
             0.
         );
+    }
+}
+
+#[test]
+fn map_saturates_ff_on_the_wire_and_uses_bsd_only_in_an_empty_rear_slot() {
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let template = signals(&writer, "CCNC_0x162");
+    let source = ClusterMessages {
+        ccnc162: Some(&template),
+        ..Default::default()
+    };
+    let dbc = writer.packer.dbc.clone();
+    let definition = dbc.message("CCNC_0x162").unwrap();
+    let mut state = ClusterState::default();
+    let mut input = cluster_input();
+    for (lateral, raw_ff) in [(-6.4, 63), (6.51, 64), (9.85, 64)] {
+        let mut map = sample(1, 1);
+        map.status = STATUS_BSD_LEFT | STATUS_BSD_RIGHT;
+        map.slots[0].as_mut().unwrap().lateral = lateral;
+        map.slots[3] = None;
+        input.map = Some(map);
+        let frames = messages(&mut writer, &mut state, &input, &source).unwrap();
+        let [frame] = frames.as_slice() else {
+            panic!("expected one packed CCNC frame");
+        };
+        assert_eq!(frame.address, 0x162);
+        let field = |name| definition.signals.iter().find(|s| s.name == name).unwrap();
+        let raw = |name| field(name).raw(&frame.data).unwrap();
+        assert_eq!(raw("FF_LATERAL"), raw_ff.into());
+        let physical = |name| field(name).physical(&raw(name)).unwrap();
+        assert_eq!(physical("LR_DETECT_DISTANCE"), 8.);
+        assert!((physical("LR_DETECT_LATERAL") - 2.8).abs() < 1e-9);
+        assert_eq!(physical("LR_DETECT"), 2.);
+        assert_eq!(physical("RR_DETECT_DISTANCE"), 16.);
+        assert_eq!(physical("RR_DETECT_LATERAL"), 3.5);
+        assert_eq!(physical("RR_DETECT"), 4.);
     }
 }
 

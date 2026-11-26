@@ -4,7 +4,7 @@
  <!-- CARROT:REVIEW reviewed-for="" -->
 +
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
-+This setting is available for the last confirmed HDA1 vehicle. When all seven legacy values match the combined preset and no choice was saved, it turns on at the first supported vehicle identification. Saved choices are retained. While enabled, a confirmed solid yellow line on the requested side makes an automatic lane change wait.
++This setting is available for the last confirmed HDA1 vehicle. When all seven legacy values match the combined preset and no choice was saved, it turns on at the first supported vehicle identification. Saved choices are retained. When a dedicated radar map is available, it supplies vehicle positions and confirmed types. The cluster returns to the existing display if the map is late or stops. While enabled, a confirmed solid yellow line on the requested side makes an automatic lane change wait.
 +<!-- CARROT:SECTION:END BEHAVIOR -->
  <!-- CARROT:MANUAL:END CcncExtendedDisplay -->
 --- a/EN-CCNC-stop-go-background.md
@@ -31,7 +31,7 @@
  <!-- CARROT:REVIEW reviewed-for="" -->
 +
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
-+최근 확인된 HDA1 차량에서 설정할 수 있습니다. 이전 일곱 설정값이 통합 조합과 모두 일치하고 저장된 통합값이 없으면 첫 차량 인식 때 자동으로 켭니다. 저장된 선택은 유지됩니다. 켜져 있고 요청 방향의 황색 실선이 확정되면 자동 차로 변경이 대기합니다.
++최근 확인된 HDA1 차량에서 설정할 수 있습니다. 이전 일곱 설정값이 통합 조합과 모두 일치하고 저장된 통합값이 없으면 첫 차량 인식 때 자동으로 켭니다. 저장된 선택은 유지됩니다. 별도 레이더 지도가 사용 가능하면 확인한 차종과 차량 위치를 계기판에 표시하고, 지도가 늦거나 끊기면 기존 표시로 돌아갑니다. 켜져 있고 요청 방향의 황색 실선이 확정되면 자동 차로 변경이 대기합니다.
 +<!-- CARROT:SECTION:END BEHAVIOR -->
  <!-- CARROT:MANUAL:END CcncExtendedDisplay -->
 --- a/ZH-CCNC-停车起步背景色.md
@@ -49,6 +49,6 @@
  <!-- CARROT:REVIEW reviewed-for="" -->
 +
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
-+此设置适用于最近确认的 HDA1 车辆。如果七项旧设置均符合合并的预设，并且尚未保存选择，则首次识别到受支持的车辆时会自动开启。已保存的选择会保留。开启后，确认请求方向为黄色实线时，自动变道将等待。
++此设置适用于最近确认的 HDA1 车辆。如果七项旧设置均符合合并的预设，并且尚未保存选择，则首次识别到受支持的车辆时会自动开启。已保存的选择会保留。独立雷达地图可用时会提供车辆位置和已确认的车型。地图延迟或停止时，仪表恢复原有显示。开启后，确认请求方向为黄色实线时，自动变道将等待。
 +<!-- CARROT:SECTION:END BEHAVIOR -->
  <!-- CARROT:MANUAL:END CcncExtendedDisplay -->

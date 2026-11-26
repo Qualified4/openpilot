@@ -1,0 +1,241 @@
+//! Display-only object tracking and slot selection.
+
+mod object;
+mod road_frame;
+mod selector;
+mod tracker;
+
+pub use object::{Evidence, TrackedObject, VehicleKind};
+
+use crate::input::{live_tracks::RawPoint, map_events::DisplayLead, model_v2::Model};
+use crate::vision::kind::{FrontCam, KindResult};
+use crate::world::{Pose, PoseAt};
+use road_frame::RoadFrame;
+use std::collections::VecDeque;
+use tracker::Tracker;
+
+#[derive(Clone, Copy)]
+pub struct RoadObservation<'a> {
+    pub time: f64,
+    /// Model position x/y pairs in metres, right positive.
+    pub path: &'a [(f64, f64)],
+    pub lines: Option<&'a Model>,
+    pub changing_lanes: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VisionObservation {
+    /// Capture time in the same monotonic clock as the radar tick.
+    pub time: f64,
+    /// Ground point in capture coordinates, right positive.
+    pub x: f64,
+    pub y: f64,
+    pub kind: VehicleKind,
+    pub confidence: f64,
+    /// A classifier answer carries type only. A detector frame can also support position and existence.
+    pub position: bool,
+}
+
+/// The model lane-change flag used by the production message reader.
+pub fn model_changing_lanes(bytes: &[u8]) -> bool {
+    crate::input::model_v2::lane_change_state(bytes).unwrap_or(true)
+}
+
+pub struct EngineInput<'a> {
+    /// Seconds in a single monotonic time base.
+    pub time: f64,
+    pub speed: f64,
+    /// livePose yaw in rad/s, left positive as returned by Event::yaw.
+    pub yaw: Option<f64>,
+    pub road: Option<RoadObservation<'a>>,
+    pub radar: &'a [RawPoint],
+    /// radarState.leadOne and its original publication time.
+    pub lead: Option<(f64, DisplayLead)>,
+    /// Newly arrived camera observations only, including delayed classification.
+    pub vision: &'a [VisionObservation],
+    pub blind: [bool; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EngineSlot {
+    pub obj_id: u64,
+    pub s: f64,
+    pub d: f64,
+    /// Cartesian position in ego coordinates, right positive.
+    pub x: f64,
+    pub y: f64,
+    pub v_s: f64,
+    pub kind: VehicleKind,
+    pub existence_p: f64,
+    pub last_track_id: Option<u64>,
+    pub lane_u: f64,
+    pub camera_seen: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct EngineOutput<'a> {
+    /// FF, LF, RF, LR, RR.
+    pub slots: [Option<EngineSlot>; 5],
+    pub objects: &'a [TrackedObject],
+    pub blind: [bool; 2],
+}
+
+#[derive(Default)]
+pub struct MapEngine {
+    tracker: Tracker,
+    pose: Pose,
+    behind: VecDeque<PoseAt>,
+    previous: Option<RoadFrame>,
+    displayed: [Option<EngineSlot>; 5],
+    last_lane_change: Option<f64>,
+    time: Option<f64>,
+}
+
+impl MapEngine {
+    pub fn objects(&self) -> &[TrackedObject] {
+        &self.tracker.objects
+    }
+
+    pub(crate) fn break_radar_continuity(&mut self) {
+        for object in &mut self.tracker.objects {
+            object.stationary_radar_continuous = false;
+        }
+    }
+
+    pub(crate) fn kind_frame(&mut self, time_ns: u64) {
+        self.tracker.kinds.front_frame(time_ns);
+    }
+
+    pub(crate) fn kind_wanted(&mut self, vid: u32, now: f64) -> bool {
+        self.tracker.kinds.wanted(vid, now)
+    }
+
+    /// Associate classifier answers with the radar objects at their capture time.
+    pub fn observe_front_kinds(
+        &mut self,
+        published: u64,
+        camera: &FrontCam,
+        results: &[KindResult],
+    ) {
+        self.tracker.front_kinds(published, camera, results);
+    }
+
+    /// Body detections support a pair of currently measured slow side vehicles.
+    pub fn observe_front_boxes(&mut self, capture: u64, camera: &FrontCam, boxes: &[[f64; 4]]) {
+        self.tracker.front_boxes(capture, camera, boxes);
+    }
+
+    pub fn step(&mut self, input: EngineInput<'_>) -> EngineOutput<'_> {
+        let now = input.time;
+        let speed = input.speed.max(0.);
+        if !now.is_finite() || !input.speed.is_finite() || self.time.is_some_and(|t| t >= now) {
+            return EngineOutput::default();
+        }
+        // A radar outage breaks prediction. Identity numbers still advance within this engine.
+        let dt = self.time.map_or(0., |t| now - t);
+        if dt > 0.25 {
+            self.tracker.reset();
+            self.pose = Pose::default();
+            self.behind.clear();
+            self.previous = None;
+            self.displayed = [None; 5];
+            self.last_lane_change = None;
+        }
+        let previous_pose = self.pose.current();
+        self.pose.advance(now, speed, input.yaw);
+        let ego = self.pose.current();
+        if self.time.is_some()
+            && dt <= 0.25
+            && self
+                .behind
+                .back()
+                .is_none_or(|p| previous_pose.s - p.s >= 0.6)
+        {
+            self.behind.push_back(previous_pose);
+        }
+        self.behind.retain(|p| ego.s - p.s <= 20.);
+
+        let road = input
+            .road
+            .filter(|r| (0. ..=0.25).contains(&(now - r.time)));
+        if road.is_some_and(|r| r.changing_lanes) {
+            self.last_lane_change = Some(now);
+        }
+        let model_pose = road.map_or(ego, |r| self.pose.at(r.time));
+        let frame = RoadFrame::new(
+            road.map_or(&[], |r| r.path),
+            road.and_then(|r| r.lines),
+            model_pose,
+            ego,
+            self.behind.iter().copied(),
+            road.is_some_and(|r| r.changing_lanes),
+        );
+        if let Some(previous) = &self.previous {
+            self.tracker
+                .predict(dt, speed, previous, &frame, previous_pose, ego);
+        }
+        let visible = self.tracker.radar(now, speed, &frame, ego, input.radar);
+        let primary = self.tracker.lead(now, input.lead, &frame);
+        for &observation in input.vision {
+            let age = now - observation.time;
+            if !(0. ..=1.5).contains(&age)
+                || !observation.x.is_finite()
+                || !observation.y.is_finite()
+            {
+                continue;
+            }
+            let capture = self.pose.at(observation.time);
+            if age > 0.5 && (capture.t > observation.time || ego.s - capture.s > 1.5) {
+                continue;
+            }
+            let (wx, wy) = capture.to_world(observation.x, -observation.y);
+            let (x, y) = ego.to_ego(wx, wy);
+            self.tracker
+                .vision(now, speed, &frame, observation, x, -y, |lane, rx, ry| {
+                    road.is_none_or(|r| {
+                        road_frame::inside_outer_line(r, model_pose, ego, lane, rx, ry)
+                    })
+                });
+        }
+        self.tracker
+            .lifecycle(now, dt.min(0.25), speed, &frame, &visible, input.blind);
+        let changing = self.last_lane_change.is_some_and(|t| now - t <= 0.32);
+        let mut slots = selector::select(
+            now,
+            speed,
+            changing,
+            &frame,
+            &mut self.tracker.objects,
+            self.displayed.map(|slot| slot.map(|o| o.obj_id)),
+            primary,
+        );
+        for (index, slot) in slots.iter_mut().enumerate() {
+            let Some(slot) = slot else { continue };
+            if let Some(old) = self
+                .displayed
+                .iter()
+                .flatten()
+                .find(|old| old.obj_id == slot.obj_id)
+            {
+                // A refreshed path can move the Cartesian projection even while radar range is
+                // steady. Allow the measured relative speed plus a bounded position innovation.
+                let predicted = old.x + old.v_s * dt;
+                slot.x = predicted + (slot.x - predicted).clamp(-1.25, 1.25);
+                if matches!(index, 1 | 2) {
+                    slot.x = slot.x.min(50.);
+                }
+            }
+        }
+        self.displayed = slots;
+        self.previous = Some(frame);
+        self.time = Some(now);
+        EngineOutput {
+            slots,
+            objects: &self.tracker.objects,
+            blind: input.blind,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

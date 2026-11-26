@@ -75,6 +75,7 @@ fn ccnc_map_daemon_consumes_cereal_and_invalidates_a_stale_snapshot() {
             let mut car = event.init_car_state();
             car.set_v_ego(10.);
             car.set_can_valid(true);
+            car.set_left_blindspot(true);
             car.set_gear_shifter(car_state::GearShifter::Drive);
         }))
         .unwrap();
@@ -111,6 +112,9 @@ fn ccnc_map_daemon_consumes_cereal_and_invalidates_a_stale_snapshot() {
                 let mut lead = event.init_radar_state().init_lead_one();
                 lead.set_status(true);
                 lead.set_d_rel(24.);
+                lead.set_radar(true);
+                lead.set_radar_track_id(42);
+                lead.set_model_prob(0.99);
             }))
             .unwrap();
         tracks
@@ -145,6 +149,7 @@ fn ccnc_map_daemon_consumes_cereal_and_invalidates_a_stale_snapshot() {
         }
     };
     assert!(first.slots[1..].iter().all(Option::is_none));
+    assert_eq!(first.status & cmap::STATUS_BSD_LEFT, cmap::STATUS_BSD_LEFT);
     let expired = loop {
         assert!(Instant::now() < deadline, "map did not expire");
         if let Some(bytes) = map.receive(Duration::from_millis(50)).unwrap() {

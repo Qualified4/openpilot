@@ -2,7 +2,7 @@
 
 use super::wire::Values;
 use ccnc_map::{
-    cmap::{self, MapOut},
+    cmap::{self, MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT},
     input::map_events::Event,
     mode0,
     pipeline::STALE_NS,
@@ -103,10 +103,16 @@ pub(super) fn apply(values: &mut Values, map: &MapOut) {
     for (index, ([distance, lateral, detect], slot)) in
         SLOT_FIELDS.into_iter().zip(map.slots).enumerate()
     {
-        let (x, y, code) = slot.map_or((0., 0., 0), |slot| {
+        let warning = match index {
+            3 => map.status & STATUS_BSD_LEFT != 0,
+            4 => map.status & STATUS_BSD_RIGHT != 0,
+            _ => false,
+        };
+        let empty = if warning { (8., 2.8, 2) } else { (0., 0., 0) };
+        let (x, y, code) = slot.map_or(empty, |slot| {
             let signed_y = f64::from(slot.lateral);
             let y = match index {
-                0 => -signed_y,
+                0 => (-signed_y).clamp(-6.4, 6.3),
                 1 | 3 => signed_y.clamp(0., 12.7),
                 _ => (-signed_y).clamp(0., 12.7),
             };

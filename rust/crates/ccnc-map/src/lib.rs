@@ -4,6 +4,7 @@
 
 pub mod cmap;
 pub mod display;
+pub mod engine;
 pub mod mode0;
 pub mod pipeline;
 

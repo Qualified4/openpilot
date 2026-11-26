@@ -46,7 +46,7 @@ pub struct ClusterState {
 impl ClusterState {
     pub fn configure_position(&mut self, mode: i32, map_process: bool) {
         self.position_mode = mode.into();
-        self.map_enabled = self.position_mode == PositionMode::A && map_process;
+        self.map_enabled = map_process && ccnc_map::activation::position_mode_uses_map(mode);
         if !self.map_enabled {
             self.map_link = Default::default();
         }

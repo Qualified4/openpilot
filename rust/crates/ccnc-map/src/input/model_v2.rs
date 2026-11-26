@@ -11,6 +11,8 @@ pub const EVENT_MODEL_V2: u16 = 73;
 pub const EVENT_MODEL_V2_POINTER: usize = 0;
 /// `ModelDataV2` pointer indices.
 pub const POSITION_POINTER: usize = 0; // XYZTData
+const META_POINTER: usize = 8; // ModelDataV2.MetaData
+const LANE_CHANGE_STATE_OFFSET: usize = 9 * 2; // LaneChangeState enum (UInt16)
 pub const LANE_LINES_POINTER: usize = 4; // List(XYZTData)
 pub const LANE_LINE_PROBS_POINTER: usize = 5; // List(Float32)
 pub const ROAD_EDGES_POINTER: usize = 6; // List(XYZTData)
@@ -93,4 +95,60 @@ pub fn parse_path(bytes: &[u8]) -> Option<((Vec<f64>, Vec<f64>), Vec<f64>)> {
         (read(XYZT_X_POINTER)?, read(XYZT_Y_POINTER)?),
         read(XYZT_Y_STD_POINTER)?,
     ))
+}
+
+/// Lane changes and unusable model paths both disable a steady road reference.
+pub(crate) fn lane_change_state(bytes: &[u8]) -> Option<bool> {
+    let message = Message::new(bytes)?;
+    let model = model_root(&message)?;
+    let changing = message
+        .struct_pointer(&model, META_POINTER)
+        .is_none_or(|meta| {
+            u16::from_le_bytes(data_bytes(meta.data, LANE_CHANGE_STATE_OFFSET)) != 0
+        });
+    let position = message.struct_pointer(&model, POSITION_POINTER)?;
+    let xs = message.f32_list(&position, XYZT_X_POINTER)?;
+    let ys = message.f32_list(&position, XYZT_Y_POINTER)?;
+    if xs.len() != ys.len()
+        || xs.len() < 2
+        || xs.iter().chain(&ys).any(|v| !v.is_finite())
+        || xs.windows(2).any(|p| p[0] >= p[1])
+    {
+        return None;
+    }
+    // #191's curvature fit starts at 5 m when its span reaches 10 m.
+    if *xs.last()? >= 15. && xs[0] > 5. {
+        return None;
+    }
+    Some(changing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openpilot_cereal::log_capnp::{event, LaneChangeState};
+
+    #[test]
+    fn only_a_usable_model_path_can_supply_a_steady_road_reference() {
+        for (xs, state, expected) in [
+            ([0., 40.], LaneChangeState::Off, Some(false)),
+            ([0., 40.], LaneChangeState::LaneChangeStarting, Some(true)),
+            ([6., 40.], LaneChangeState::Off, None),
+            ([6., 12.], LaneChangeState::Off, Some(false)),
+            ([3., 3.], LaneChangeState::Off, None),
+            ([0., f32::NAN], LaneChangeState::Off, None),
+        ] {
+            let mut message = capnp::message::Builder::new_default();
+            let mut model = message.init_root::<event::Builder>().init_model_v2();
+            model.reborrow().init_meta().set_lane_change_state(state);
+            let mut position = model.init_position();
+            let mut x = position.reborrow().init_x(2);
+            for (i, value) in xs.into_iter().enumerate() {
+                x.set(i as u32, value);
+            }
+            position.init_y(2);
+            let bytes = capnp::serialize::write_message_to_words(&message);
+            assert_eq!(lane_change_state(&bytes), expected);
+        }
+    }
 }

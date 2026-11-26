@@ -114,12 +114,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         packets.sort_by_key(|(stamp, _)| *stamp);
         for (_, bytes) in packets.drain(..) {
             if let Some(message) = vision::message(&bytes) {
-                pipeline.kinds(
-                    message.stamp,
-                    message.front_frame,
-                    &message.kinds,
-                    &message.calibration,
-                );
+                message.observe_front(&mut pipeline);
                 if let Some(frame) = message.frame {
                     if let Err(Skipped::NeedsGeometry(calib)) =
                         pipeline.vision(message.stamp, &frame)

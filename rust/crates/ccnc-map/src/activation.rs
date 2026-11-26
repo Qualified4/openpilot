@@ -4,6 +4,10 @@ pub const CLUSTER_RX: u32 = 1 << 20;
 pub const SERVICE: &str = "customReserved3";
 pub const FAILURE_MARKER: &str = "/dev/shm/ccnc_mapd.failed";
 
+pub fn position_mode_uses_map(mode: i32) -> bool {
+    matches!(mode, 0 | 1)
+}
+
 pub fn hda1_cluster(flags: u32, ext_flags: u32, longitudinal: bool) -> bool {
     const HDA2: u32 = 1;
     const CAMERA_SCC: u32 = 1 << 3;
