@@ -25,7 +25,7 @@ use openpilot_cereal::{
 };
 use openpilot_messaging::services;
 use openpilot_msgq::{
-    Publisher, Subscriber, VisionLayout, VisionMetadata, VisionServer, VisionStream,
+    Publisher, Subscriber, VisionClient, VisionLayout, VisionMetadata, VisionServer, VisionStream,
 };
 
 struct Queues(PathBuf);
@@ -169,6 +169,41 @@ fn ccnc_stripnet_pipeline() {
         image.write(0, &pixels).unwrap();
     }
     server.start_listener().unwrap();
+    let publish = |frame_id: u32, eof: u64, valid: bool| {
+        let index = frame_id as usize % images.len();
+        images[index]
+            .publish(VisionMetadata {
+                frame_id,
+                timestamp_sof: eof - 10_000_000,
+                timestamp_eof: eof,
+                valid,
+                width: layout.width,
+                height: layout.height,
+                stride: layout.stride,
+                uv_offset: layout.uv_offset,
+                len: layout.len,
+                received: false,
+                index,
+                fd: -1,
+            })
+            .unwrap();
+    };
+
+    let mut reader = VisionClient::new("camerad", VisionStream::Road, false).unwrap();
+    assert!(reader.connect().unwrap());
+    for (frame_id, valid) in [(100, false), (101, true)] {
+        let eof = clock(rustix::time::ClockId::Boottime);
+        publish(frame_id, eof, valid);
+        let frame = reader.receive(Duration::from_millis(100)).unwrap().unwrap();
+        let meta = frame.metadata();
+        assert_eq!(
+            (meta.frame_id, meta.timestamp_sof, meta.timestamp_eof),
+            (frame_id, eof - 10_000_000, eof)
+        );
+        assert_eq!(meta.valid, valid);
+        assert!(meta.received);
+    }
+    drop(reader);
 
     let mut inputs = [
         "carState",
@@ -188,28 +223,17 @@ fn ccnc_stripnet_pipeline() {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut candidate = None;
     let mut processed = 0;
+    let mut stale_checked = false;
     for id in 1..=70 {
         assert!(Instant::now() < deadline);
         assert!(child.0.try_wait().unwrap().is_none());
         let now = clock(rustix::time::ClockId::Monotonic);
-        let eof = clock(rustix::time::ClockId::Boottime);
-        let index = id as usize % images.len();
-        images[index]
-            .publish(VisionMetadata {
-                width: layout.width,
-                height: layout.height,
-                stride: layout.stride,
-                uv_offset: layout.uv_offset,
-                len: layout.len,
-                frame_id: id,
-                timestamp_sof: eof - 10_000_000,
-                timestamp_eof: eof,
-                valid: true,
-                received: true,
-                index,
-                fd: -1,
-            })
-            .unwrap();
+        let mut eof = clock(rustix::time::ClockId::Boottime);
+        let stale = processed == 1 && !stale_checked;
+        if stale {
+            eof -= 1_000_000_000;
+        }
+        publish(id, eof, false);
         let [car, device, calibration, camera, model] = &mut inputs;
         car.send(&event(now, |e| {
             let mut c = e.init_car_state();
@@ -264,7 +288,16 @@ fn ccnc_stripnet_pipeline() {
                 }
             }))
             .unwrap();
-        if let Some(raw) = output.receive(Duration::from_millis(120)).unwrap() {
+        let message = output.receive(Duration::from_millis(120)).unwrap();
+        if stale {
+            assert!(
+                message.is_none(),
+                "stale VisionIPC frame produced a marking"
+            );
+            stale_checked = true;
+            continue;
+        }
+        if let Some(raw) = message {
             let reader =
                 capnp::serialize::read_message_from_flat_slice(&mut &raw[..], Default::default())
                     .unwrap();
@@ -293,6 +326,7 @@ fn ccnc_stripnet_pipeline() {
     }
     drop(child);
     assert_eq!(processed, 2);
+    assert!(stale_checked);
     // Replay the exact producer frame into the real optional card subscription.
     let mut relay = Publisher::for_runtime(SERVICE, capacity(SERVICE)).unwrap();
     drop(output);
@@ -389,5 +423,5 @@ fn ccnc_stripnet_pipeline() {
             }
         }
     }
-    eprintln!("StripNet actual processed {processed} paired frames; 0x161 [4, 8]; stale and invalid [2, 2]; 0x162 byte-equal");
+    eprintln!("VisionIPC false/true roundtrip passed; StripNet used {processed} valid=false frames and skipped stale EOF; 0x161 [4, 8]; stale and invalid [2, 2]; 0x162 byte-equal");
 }

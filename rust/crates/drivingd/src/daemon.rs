@@ -455,11 +455,8 @@ pub fn run(
                 publication.desire.lane_change_state,
                 DesireState::Starting | DesireState::Finishing
             );
-            let camera = if stripnet_enabled
-                && !simulation
-                && calibration.seen()
-                && frame.buffer.layout.valid
-            {
+            // Live camerad leaves the VIPC valid bit false. live_camera checks EOF freshness.
+            let camera = if stripnet_enabled && !simulation && calibration.seen() {
                 lane_marking::live_camera(frame.metadata.frame_id, frame.metadata.timestamp_eof)
             } else {
                 None

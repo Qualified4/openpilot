@@ -102,14 +102,13 @@ pub fn run() -> anyhow::Result<()> {
                 break;
             };
             let metadata = *frame.metadata();
-            if metadata.valid {
-                frames.push(Buffered {
-                    frame_id: metadata.frame_id,
-                    eof: metadata.timestamp_eof,
-                    buf: metadata.index,
-                    recv_ns: monotonic_ns(),
-                });
-            }
+            // Live camerad publishes the legacy VIPC valid bit as false.
+            frames.push(Buffered {
+                frame_id: metadata.frame_id,
+                eof: metadata.timestamp_eof,
+                buf: metadata.index,
+                recv_ns: monotonic_ns(),
+            });
         }
         let Some((published, mut model)) = model else {
             continue;
