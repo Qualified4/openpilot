@@ -30,7 +30,7 @@ pub const DEFAULT_CACHE_DIR: &str = "/data/cache/ccnc_visiond_mnn";
 pub const CACHE_MANIFEST: &str = "cache.manifest";
 pub const CAPI_LIB_NAME: &str = "libmnn_capi.so";
 pub const CL_LIB_NAME: &str = "libMNN_CL.so";
-const RUNTIME_LIBS: [&str; 3] = ["libMNN.so", CL_LIB_NAME, CAPI_LIB_NAME];
+const RUNTIME_LIBS: [&str; 2] = ["libMNN.so", CL_LIB_NAME];
 const OPENCL_KEY: &str = "opencl_driver";
 const OPENCL_LIB_PATHS: [&str; 3] = [
     "/usr/lib/libOpenCL.so",
@@ -438,6 +438,12 @@ pub fn compute_cache_manifest(assets: &Path, models: &[&str]) -> Result<BTreeMap
         if p.is_file() {
             map.insert(lib.to_string(), sha256_file(&p)?);
         }
+    }
+    if let Some(wrapper) = MnnApi::candidate_paths(assets)
+        .into_iter()
+        .find(|path| path.is_file())
+    {
+        map.insert(CAPI_LIB_NAME.to_string(), sha256_file(&wrapper)?);
     }
     map.insert(OPENCL_KEY.to_string(), opencl_driver_fingerprint());
     Ok(map)
