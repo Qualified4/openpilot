@@ -9,6 +9,7 @@ pub mod inputs;
 pub mod interface;
 pub mod lateral;
 mod lateral_torque;
+mod limousine;
 pub mod longitudinal;
 mod model_centering;
 pub mod parameters;

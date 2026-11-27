@@ -78,6 +78,7 @@ pub struct LongPlan {
     pub jerk: f64,
     pub stop: bool,
     pub speeds: Vec<f64>,
+    pub accels: Vec<f64>,
     pub has_lead: bool,
     pub x_state: i32,
     pub coast_target: f64,
@@ -104,6 +105,7 @@ pub struct Lead {
     pub status: bool,
     pub distance: f64,
     pub relative_speed: f64,
+    pub speed: f64,
     pub radar: bool,
     pub path: f64,
 }
@@ -167,6 +169,8 @@ pub struct Inputs {
     pub model_time: u64,
     pub calibration: Option<[f64; 3]>,
     pub pose: Option<Pose>,
+    pub calibration_valid: bool,
+    pub live_pose_valid: bool,
 }
 
 impl Inputs {

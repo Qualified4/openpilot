@@ -186,6 +186,11 @@ impl Controls {
             cs.speed,
             cs.cruise * (1. / 3.6),
         )?;
+        self.longitudinal.road_pitch = self
+            .pose
+            .as_ref()
+            .filter(|_| input.calibration_valid && input.live_pose_valid)
+            .map_or(0., |pose| pose.orientation[1]);
         let [accel, target, jerk] =
             self.longitudinal
                 .update(&self.config, params, longitudinal, input, limits)?;

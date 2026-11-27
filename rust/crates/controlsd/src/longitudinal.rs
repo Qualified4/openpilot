@@ -1,3 +1,4 @@
+use crate::limousine::{Launch, Stop, EMERGENCY, MIN_ACTIVE_SPEED};
 use crate::{config::Config, inputs::Inputs, parameters::Parameters, Error};
 use openpilot_control_policy::{
     math::{clip, minimum},
@@ -18,6 +19,10 @@ pub struct Longitudinal {
     pub correction: f64,
     pub stopping_accel: f64,
     pub reads: u8,
+    pub(crate) road_pitch: f64,
+    raw_stopping_accel: Option<f64>,
+    stop: Stop,
+    launch: Launch,
 }
 /// carrot `is_ray_pedal_control`: the Ray EV Comma Pedal keeps adjustable
 /// speed PID gains instead of Hyundai's fixed longitudinal tuning.
@@ -53,6 +58,10 @@ impl Longitudinal {
             correction: 0.,
             stopping_accel: 0.,
             reads: 0,
+            road_pitch: 0.,
+            raw_stopping_accel: None,
+            stop: Stop::default(),
+            launch: Launch::default(),
         };
         out.refresh_stop(params)?;
         if config.brand == "hyundai" && !ray_pedal_control(config) {
@@ -68,9 +77,15 @@ impl Longitudinal {
             clip(if value.is_finite() { value } else { -50. }, -100., -50.) * 0.01;
         Ok(())
     }
-    pub fn reset(&mut self) {
+    fn reset_pid(&mut self) {
         self.pid.reset();
         self.correction = 0.;
+    }
+    pub fn reset(&mut self) {
+        self.reset_pid();
+        self.raw_stopping_accel = None;
+        self.stop = Stop::default();
+        self.launch = Launch::default();
     }
     fn transition(&mut self, config: &Config, active: bool, input: &Inputs) {
         let cs = &input.car;
@@ -125,25 +140,40 @@ impl Longitudinal {
         self.pid.high = limits[1];
         self.transition(config, active, input);
         let plan = &input.longitudinal;
-        let output = match self.state {
+        let emergency =
+            plan.fcw || (plan.acceleration.is_finite() && plan.acceleration < EMERGENCY);
+        if self.state != State::Stopping {
+            self.raw_stopping_accel = None;
+        }
+        let mut output = match self.state {
             State::Off => {
                 self.reset();
                 0.
             }
             State::Stopping => {
-                let mut output = if input.car.soft_hold {
-                    config.stop_accel
-                } else {
-                    self.last
-                };
-                if output > self.stopping_accel {
-                    output = minimum(output, 0.) - config.stop_rate * 0.01;
+                let raw = self.raw_stopping_accel.get_or_insert(self.last);
+                if input.car.soft_hold {
+                    *raw = config.stop_accel;
+                } else if *raw > self.stopping_accel {
+                    *raw = minimum(*raw, 0.) - config.stop_rate * 0.01;
                 }
-                self.reset();
+                if input.car.speed <= MIN_ACTIVE_SPEED
+                    && !emergency
+                    && !input.car.soft_hold
+                    && self.stop.active
+                {
+                    *raw = self.stopping_accel.min(self.last);
+                }
+                let mut output = *raw;
+                if emergency && plan.acceleration.is_finite() {
+                    output = output.min(plan.acceleration);
+                }
+                self.reset_pid();
+                self.launch.notify_stopping();
                 output
             }
             State::Starting => {
-                self.reset();
+                self.reset_pid();
                 config.start_accel
             }
             State::Pid => {
@@ -172,8 +202,51 @@ impl Longitudinal {
                 output
             }
         };
+        let enabled = active && !input.car.soft_hold && !input.car.brake && !input.car.gas;
+        let pitch = if self.road_pitch.is_finite() {
+            self.road_pitch
+        } else {
+            0.
+        };
+        if matches!(self.state, State::Pid | State::Stopping) {
+            output = self.stop.update(
+                output,
+                self.last,
+                input,
+                enabled,
+                self.state == State::Stopping,
+                pitch,
+            );
+            if self.state == State::Stopping
+                && self.stop.safety_override
+                && plan.acceleration.is_finite()
+            {
+                output = output.min(plan.acceleration);
+            }
+        } else {
+            self.stop = Stop::default();
+        }
+        let mut jerk = plan.jerk;
+        if matches!(self.state, State::Starting | State::Pid) {
+            output = self.launch.update(
+                output,
+                self.last,
+                input,
+                enabled,
+                self.state == State::Starting,
+                pitch,
+            );
+            if let Some(shaped) = self.launch.shaped_jerk {
+                let aligned = 0.5 * shaped;
+                if self.launch.tracking_upstream {
+                    jerk = aligned;
+                } else if jerk > 0. {
+                    jerk = jerk.min(aligned);
+                }
+            }
+        }
         self.last = clip(output, limits[0], limits[1]);
-        Ok([self.last, plan.acceleration, plan.jerk])
+        Ok([self.last, plan.acceleration, jerk])
     }
 }
 fn eligible_relief(config: &Config, input: &Inputs, upper: f64) -> f64 {
@@ -221,4 +294,82 @@ pub fn relief(speed: f64, target: f64, percent: f64) -> f64 {
         x * x * (3. - 2. * x)
     }
     smooth(progress / 0.1) * (1. - smooth((progress - 0.6) / 0.4))
+}
+
+#[cfg(all(test, feature = "native"))]
+mod tests {
+    use super::*;
+    use openpilot_cereal::car_capnp::car_params;
+
+    #[test]
+    fn limousine_stop_and_launch_use_the_controller_output() {
+        let mut message = capnp::message::Builder::new_default();
+        let mut cp = message.init_root::<car_params::Builder<'_>>();
+        cp.set_brand("hyundai");
+        cp.set_stopping_decel_rate(0.8);
+        cp.set_v_ego_starting(0.2);
+        let config = Config::decode(&capnp::serialize::write_message_to_words(&message)).unwrap();
+        let root = std::env::temp_dir().join(format!("controlsd-limo-{}", std::process::id()));
+        let mut params = openpilot_params::Params::open(&root, "d").unwrap();
+        params.put("StoppingAccel", b"-80").unwrap();
+        let mut control = Longitudinal::new(&config, &mut params).unwrap();
+        let mut input = Inputs::default();
+        let limits = [-4., 2.];
+
+        control.last = -1.3;
+        input.car.speed = 1.7;
+        input.longitudinal.stop = true;
+        input.longitudinal.acceleration = -1.3;
+        input.radar.lead.status = true;
+        input.radar.lead.distance = 12.;
+        let mut eased = -1.3;
+        for _ in 0..20 {
+            eased = control
+                .update(&config, &mut params, true, &input, limits)
+                .unwrap()[0];
+        }
+        assert!(eased > -1.1 && eased <= -0.42);
+        input.radar.lead.distance = 2.8;
+        assert_eq!(
+            control
+                .update(&config, &mut params, true, &input, limits)
+                .unwrap()[0],
+            -1.3
+        );
+        input.longitudinal.fcw = true;
+        input.longitudinal.acceleration = -3.5;
+        assert_eq!(
+            control
+                .update(&config, &mut params, true, &input, limits)
+                .unwrap()[0],
+            -3.5
+        );
+
+        input.longitudinal.fcw = false;
+        input.longitudinal.stop = false;
+        input.longitudinal.acceleration = 1.5;
+        input.longitudinal.jerk = 5.;
+        input.car.speed = 0.;
+        control.road_pitch = 0.2;
+        let [first, _, first_jerk] = control
+            .update(&config, &mut params, true, &input, limits)
+            .unwrap();
+        assert!(first > 0. && first < 0.004);
+        assert!((first_jerk - 0.90).abs() < 1e-12);
+        for _ in 1..38 {
+            control
+                .update(&config, &mut params, true, &input, limits)
+                .unwrap();
+        }
+        assert!((control.last - 1.5).abs() < 1e-12);
+        input.car.brake = true;
+        input.longitudinal.acceleration = -2.;
+        assert!(
+            control
+                .update(&config, &mut params, true, &input, limits)
+                .unwrap()[0]
+                <= -2.
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

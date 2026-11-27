@@ -50,6 +50,7 @@ impl LongitudinalMpc {
         let radar = input.radar;
         let leads = [&radar.lead_one, &radar.lead_two];
         let enabled = input.safety_distance
+            && !input.reset
             && !tesla_stop
             && [speed, stop, brake, following, acceleration, self.dt]
                 .iter()
@@ -58,9 +59,6 @@ impl LongitudinalMpc {
             && brake > 0.
             && self.dt > 0.;
         let safe = if enabled {
-            if input.reset {
-                self.safety_inverse_decel = None;
-            }
             Some(SafetyGap::update(
                 input.carrot.config.lead_decel[input.personality.index()],
                 self.dt,
@@ -69,6 +67,7 @@ impl LongitudinalMpc {
                 &mut self.safety_inverse_decel,
             )?)
         } else {
+            // Re-engagement starts with the current setting, including changes while stopped.
             self.safety_inverse_decel = None;
             None
         };

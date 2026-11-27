@@ -4,6 +4,7 @@ use std::borrow::Cow;
 pub const DT: f64 = 0.02;
 pub const ENTRY_SPEED: f64 = 0.7;
 pub const MOVING_SPEED: f64 = 0.10;
+const APPROACH_ACCEL: f64 = -0.42;
 pub const STOP_LOWER_BAND: f64 = 0.20;
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,7 +130,11 @@ impl CanfdStopping {
             });
         }
         // Preserve Python min/max operand order as well as approach braking.
-        let raw = if -0.5 < i.accel { -0.5 } else { i.accel };
+        let raw = if APPROACH_ACCEL < i.accel {
+            APPROACH_ACCEL
+        } else {
+            i.accel
+        };
         let upper = i.previous_value + i.jerk_u * DT;
         let limited = if upper < raw { upper } else { raw };
         let lower = i.previous_value - i.jerk_l * DT;

@@ -163,6 +163,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         jerk: f64::from(plan.get_j_target_now()),
         stop: plan.get_should_stop(),
         speeds: floats(plan.get_speeds()?),
+        accels: floats(plan.get_accels()?),
         has_lead: plan.get_has_lead(),
         x_state: plan.get_x_state(),
         coast_target: f64::from(plan.get_cruise_coasting_target()),
@@ -182,6 +183,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
             status: lead.get_status(),
             distance: f64::from(lead.get_d_rel()),
             relative_speed: f64::from(lead.get_v_rel()),
+            speed: f64::from(lead.get_v_lead()),
             radar: lead.get_radar(),
             path: f64::from(lead.get_d_path()),
         },
@@ -279,14 +281,23 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         input.left_depart = assistance.get_left_lane_departure();
         input.right_depart = assistance.get_right_lane_departure();
     }
-    if state.topic("liveCalibration")?.updated {
-        let values = service!(state, "liveCalibration", LiveCalibration).get_rpy_calib()?;
-        if values.len() != 3 {
-            return Err(Error::Contract("calibration dimensions"));
+    let calibration_topic = state.topic("liveCalibration")?;
+    if calibration_topic.seen && calibration_topic.valid {
+        let calibration = service!(state, "liveCalibration", LiveCalibration);
+        let values = calibration.get_rpy_calib()?;
+        let rpy = (values.len() == 3)
+            .then(|| [values.get(0), values.get(1), values.get(2)].map(f64::from))
+            .filter(|rpy| rpy.iter().all(|angle| angle.is_finite()));
+        input.calibration_valid = rpy.is_some()
+            && calibration.get_cal_status()?
+                == log_capnp::live_calibration_data::Status::Calibrated;
+        if calibration_topic.updated {
+            input.calibration = rpy;
         }
-        input.calibration = Some([values.get(0), values.get(1), values.get(2)].map(f64::from));
     }
-    if state.topic("livePose")?.updated {
+    let pose_topic = state.topic("livePose")?;
+    input.live_pose_valid = pose_topic.seen && pose_topic.alive && pose_topic.valid;
+    if pose_topic.updated {
         let pose = service!(state, "livePose", LivePose);
         let orientation = pose.get_orientation_n_e_d()?;
         let angular = pose.get_angular_velocity_device()?;
