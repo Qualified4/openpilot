@@ -1,41 +1,50 @@
 use super::trajectory::{safe_distance, stopped_equivalence};
+use crate::following::LEAD_DECELS;
 use crate::lead::Lead;
 
 const REACTION: f64 = 0.6;
-const COMFORT_TIME: f64 = 0.35;
 const EGO_DECEL: f64 = 4.;
 const MAX_RADAR_AGE_NS: u64 = 200_000_000;
-const LEAD_DECELS: [f64; 4] = [5., 6., 7., 8.];
+const COMFORT_TIMES: [f64; 4] = [0.05, 0.20, 0.30, 0.35];
 
 #[derive(Clone, Copy)]
 pub(super) struct SafetyGap {
     inverse_decel: f64,
     pub comfort_time: f64,
     pub brake: f64,
+    fade_weight: f64,
 }
 
 impl SafetyGap {
     pub fn update(
-        level: usize,
+        lead_decel: f64,
         dt: f64,
-        extra: f64,
         brake: f64,
+        accel: f64,
         previous: &mut Option<f64>,
-    ) -> Self {
-        let target = 1. / LEAD_DECELS[level];
+    ) -> Result<Self, crate::Error> {
+        let target = 1. / lead_decel;
         let inverse_decel = target.max(previous.unwrap_or(target) - 0.025 * dt);
         *previous = Some(inverse_decel);
-        Self {
+        Ok(Self {
             inverse_decel,
-            comfort_time: COMFORT_TIME + extra.max(0.),
+            comfort_time: openpilot_control_policy::math::interp(
+                1. / inverse_decel,
+                &LEAD_DECELS,
+                &COMFORT_TIMES,
+            )?,
             brake,
-        }
+            fade_weight: ((accel + 2.) / 0.5).clamp(0., 1.),
+        })
     }
 
     pub const SOLVER_GEOMETRY: [f64; 3] = [REACTION, 1., EGO_DECEL];
 
     pub fn following(self, ego: f64) -> f64 {
-        REACTION + self.comfort_time + ego * (1. / (2. * EGO_DECEL) - self.inverse_decel / 2.)
+        (REACTION
+            + self.comfort_time
+            + ego.max(0.) * (1. / (2. * EGO_DECEL) - self.inverse_decel / 2.))
+            .max(0.)
     }
 
     pub fn distance(self, ego: f64, stop: f64) -> f64 {
@@ -47,10 +56,17 @@ impl SafetyGap {
     }
 
     pub fn comfort(self, ego: f64, lead: f64) -> f64 {
+        self.comfort_with_closing(ego, lead, 1.)
+    }
+
+    pub fn comfort_with_closing(self, ego: f64, lead: f64, closing_share: f64) -> f64 {
+        let (ego, lead) = (ego.max(0.), lead.max(0.));
         let closing_factor = (1. / (2. * self.brake) - 1. / (2. * EGO_DECEL)).max(0.);
-        self.comfort_time * ego
-            + closing_factor * (ego.powi(2) - lead.powi(2)).max(0.)
-            + (ego - lead).max(0.)
+        let fade = 1. - self.fade_weight * (1. - ((ego - 0.5) / 2.5).clamp(0., 1.));
+        (self.comfort_time * ego
+            + closing_share
+                * (closing_factor * (ego.powi(2) - lead.powi(2)).max(0.) + (ego - lead).max(0.)))
+            * fade
     }
 
     pub fn desired(self, ego: f64, lead: f64, stop: f64) -> f64 {

@@ -29,6 +29,13 @@ pub fn float(bytes: &[u8]) -> Result<f64, Error> {
 }
 
 impl Parameters for RuntimeParameters {
+    fn lead_decel(&mut self, key: &'static str, default: f64) -> Result<f64, Error> {
+        let raw = self.optional_raw(key)?;
+        Ok(crate::parameters::lead_decel(
+            raw.as_deref().and_then(|raw| float(raw).ok()),
+            default,
+        ))
+    }
     fn stopping_speed(&mut self) -> Result<f64, Error> {
         let observed = self.optional_raw("VEgoStopping")?;
         let value = openpilot_control_policy::stopping::speed(
@@ -106,5 +113,52 @@ mod tests {
         let observed = params.get("VEgoStopping").unwrap();
         apply_stopping_repair((params.clone(), observed, 10));
         assert_eq!(params.get("VEgoStopping").unwrap(), Some(b"10".to_vec()));
+    }
+
+    #[test]
+    fn lead_decel_storage_uses_hundredths_defaults_and_bounds() {
+        let root = tempfile::tempdir().unwrap();
+        let params = openpilot_params::Params::open(root.path(), "d").unwrap();
+        let mut native = RuntimeParameters(params.clone());
+
+        for (key, default) in [
+            "LeadDecelGap1",
+            "LeadDecelGap2",
+            "LeadDecelGap3",
+            "LeadDecelGap4",
+        ]
+        .into_iter()
+        .zip(crate::following::LEAD_DECELS)
+        {
+            let info = openpilot_params::metadata(key).unwrap();
+            assert_eq!(
+                info.default.unwrap().parse::<f64>().unwrap() / 100.,
+                default
+            );
+            assert_eq!(native.lead_decel(key, default).unwrap(), default);
+            for (stored, expected) in [
+                (b"25".as_slice(), 3.),
+                (b"725", 7.25),
+                (b"1100", 10.),
+                (b"NaN", default),
+            ] {
+                params.put(key, stored).unwrap();
+                assert_eq!(native.lead_decel(key, default).unwrap(), expected);
+            }
+        }
+        for key in [
+            "TFollowGap1",
+            "TFollowGap2",
+            "TFollowGap3",
+            "TFollowGap4",
+            "SpeedTFFactor",
+        ] {
+            assert!(openpilot_params::metadata(key).is_none());
+            std::fs::write(params.directory().join(key), "175").unwrap();
+        }
+        params.clear(0).unwrap();
+        assert!(!params.directory().join("SpeedTFFactor").exists());
+        assert!(!params.directory().join("TFollowGap1").exists());
+        assert!(params.get("LeadDecelGap1").unwrap().is_some());
     }
 }

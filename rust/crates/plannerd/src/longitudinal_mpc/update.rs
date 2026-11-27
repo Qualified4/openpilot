@@ -49,26 +49,25 @@ impl LongitudinalMpc {
             .map(|row| trajectory::numpy_max_zero(row[1] + speed - self.x[0][1]));
         let radar = input.radar;
         let leads = [&radar.lead_one, &radar.lead_two];
-        let time_extra = input.carrot.config.gaps.gaps[input.personality.index()]
-            * (input.carrot.following.mode_factor.unwrap_or(1.) - 1.).max(0.)
-            + input.carrot.following.decel_extra;
         let enabled = input.safety_distance
-            && mode == PlannerMode::Acc
             && !tesla_stop
-            && [speed, stop, brake, following, time_extra, self.dt]
+            && [speed, stop, brake, following, acceleration, self.dt]
                 .iter()
                 .all(|v| v.is_finite())
             && predicted_speed.iter().all(|v| v.is_finite())
             && brake > 0.
             && self.dt > 0.;
         let safe = if enabled {
+            if input.reset {
+                self.safety_inverse_decel = None;
+            }
             Some(SafetyGap::update(
-                input.personality.index(),
+                input.carrot.config.lead_decel[input.personality.index()],
                 self.dt,
-                time_extra,
                 brake,
+                acceleration,
                 &mut self.safety_inverse_decel,
-            ))
+            )?)
         } else {
             self.safety_inverse_decel = None;
             None
@@ -128,10 +127,12 @@ impl LongitudinalMpc {
             stop_x,
             &physical,
             &geometry,
-            &lead0.map(|row| row[1]),
+            [&lead0.map(|row| row[1]), &lead1.map(|row| row[1])],
         )?;
         self.approach.update(
-            geometry.safe[0].map(|_| leads[0]),
+            geometry.safe[0]
+                .filter(|_| mode == PlannerMode::Acc)
+                .map(|_| leads[0]),
             lead0[12][1],
             speed,
             stop,
@@ -295,8 +296,7 @@ impl LongitudinalMpc {
         if self.mode == PlannerMode::Blended {
             let close = |index| {
                 (0..13).any(|i| {
-                    (physical[i][index]
-                        - trajectory::safe_distance(self.x[i][1], following, brake, stop))
+                    (obstacles.rows[i][index] - geometry.distance(index, self.x[i][1]))
                         - self.x[i][0]
                         < 0.
                 })

@@ -54,7 +54,7 @@ Modes set maximum acceleration, braking allowance and base time gap, and cap the
 
 The gap-specific `LeadAccelResponseTF1`–`TF4` choice or common `LeadAccelResponse` is resolved before the mode cap. A selected 5 becomes 3 in Safe or 2 in Eco, while lower choices such as 1 and 0 are never raised. The same caps apply in manual modes, without changing stored settings.
 
-A smaller `comfort_brake` increases the calculated stopping-distance term. Time-following geometry uses the configured TF, `SpeedTFFactor` and driving-mode gap multiplier.
+A smaller `comfort_brake` increases the calculated stopping-distance term. Time-following geometry uses internal base times and the driving-mode multiplier.
 
 In longitudinal ACC on HDA1 camera SCC, a fresh lead that constrains the plan uses an assumed lead braking rate of 5, 6, 7 or 8 m/s² at cruise gap levels 1 through 4. The floor uses a 0.6-second ego reaction time, assumed ego braking of 4 m/s² and the configured stopping clearance. The target adds 0.35 seconds of space and a closing-speed margin. Cruise without a lead and blended mode use time-following geometry.
 
@@ -197,43 +197,24 @@ On vehicles with adjustable gains, tune delay first only if acceleration and bra
 - 3 levels: TF1→TF3→TF2→TF1.
 - 4 levels: the existing TF1→TF4→TF3→TF2→TF1 sequence.
 
-Changes apply on the next gap-button press. If the current level is outside the new range, the first press selects the configured maximum. Unused TF and gap-specific following responsiveness values are preserved. Holding the gap button still changes driving mode. This applies with openpilot longitudinal control; stock ACC retains its own levels.
+Changes apply on the next gap-button press. If the current level is outside the new range, the first press selects the configured maximum. Unused gap settings and gap-specific following responsiveness values are preserved. Holding the gap button still changes driving mode. This applies with openpilot longitudinal control; stock ACC retains its own levels.
 
-### Four base time gaps
+### Assumed lead braking by gap level
 
-Multiply stored values by 0.01 seconds. All four range from 40 to 300 in steps of 5.
+On supported HDA1 vehicles, `LeadDecelGap1`–`LeadDecelGap4` set the assumed lead braking used by the safety-distance model. The physical range is 3.00–10.00 m/s² in 0.25 m/s² steps. Default values are 4.25, 5.00, 6.50 and 8.00 m/s². This applies to eligible leads in ACC and blended mode with openpilot longitudinal control. Given the same traffic, a higher setting increases the lead-following distance. Increasing it ramps in gradually.
 
-| Longitudinal personality | Setting | Catalog default | Time |
+| Level | Setting | Stored default | Default (m/s²) |
 |---|---|---:|---:|
-| aggressive | `TFollowGap1` | 110 | 1.10 s |
-| standard | `TFollowGap2` | 120 | 1.20 s |
-| relaxed | `TFollowGap3` | 140 | 1.40 s |
-| moreRelaxed | `TFollowGap4` | 160 | 1.60 s |
+| 1 | `LeadDecelGap1` | `425` | 4.25 |
+| 2 | `LeadDecelGap2` | `500` | 5.00 |
+| 3 | `LeadDecelGap3` | `650` | 6.50 |
+| 4 | `LeadDecelGap4` | `800` | 8.00 |
 
-Hyundai/Kia configurations can expose all four personalities. Other vehicles can be limited to three. A time gap is not a fixed distance: at 100 km/h, 1.20 seconds is about 33 m before braking-distance and fixed-distance terms are included.
-
-### Actual application order
-
-1. Use the base TF of the cruise-gap level selected with the button.
-2. Apply the speed TF multiplier and driving-mode adjustment. Lead response levels 4–5 use the same calculation.
-3. Hold baseline TF against reduction during braking, then add `TFollowDecelBoost` once.
-4. Apply TF increases gradually. Release extra deceleration margin at 0.10 seconds per second.
-
-### `SpeedTFFactor` · Speed TF multiplier
-
-Increases the selected base TF linearly with speed. Range `10–30`, default `10`, step `1`. The screen shows `1.0×–3.0×`.
-
-- `10`: no speed adjustment.
-- `20`: 1.0× when stopped, 1.5× at 50 km/h, 2.0× at 100 km/h and 3.0× at 200 km/h.
-- Higher values give a longer TF at the same speed. Following responsiveness is unchanged.
-
-With base TF 0.50 seconds and setting 20, TF is 0.50/0.75/1.00 seconds at 0/50/100 km/h. Driving-mode and deceleration adjustments follow. The speed-adjusted result is not clipped to the largest TF1–4 setting or the former two-second cap.
-
-The former `EnableSpeedTF` setting is removed; its value is not converted to the new multiplier. The new setting starts with no speed adjustment. Existing base TF and common following responsiveness values are retained.
+Stored values are in hundredths of m/s². The removed `TFollowGap1`–`TFollowGap4` and `SpeedTFFactor` are discarded on startup. Cruise, traffic stops and the time-gap fallback use 1.10 / 1.30 / 1.45 / 1.60 s internally, plus existing driving-mode and deceleration adjustments.
 
 ### Target following-distance marker
 
-The bar on the driving path and its `25 m` label show the current following target. They include speed TF, relative-speed/stopping-distance adjustments, response-dependent extra headroom, and permitted lane-change/cutout relief.
+The bar on the driving path and its `25 m` label show the current following target. They include relative-speed/stopping-distance adjustments, response-dependent extra headroom, and permitted lane-change/cutout relief.
 
 The bar is hidden without a valid lead. With two leads, it shows the more restrictive following reference. It is not the measured lead distance or a guaranteed safety boundary. The selected button level does not change automatically.
 
@@ -264,7 +245,7 @@ At ego acceleration around -0.2 m/s² or below, the code first prevents speed ad
 
 At `TFollowDecelBoost=50`, the addition is approximately 0.03 s at -0.3 m/s², 0.125 s at -1.0 m/s², and a maximum around 0.25 s at -2.5 m/s². Range is 0–100 in steps of 10.
 
-For a clean baseline, use `SpeedTFFactor=10`, `DynamicTFollowLC=100`, `MyDrivingMode=3`, and `MyDrivingModeAuto=0`. If the result is still wrong, check the base gaps, stop distance, selected personality, and radar lead before adding dynamic features.
+For a clean baseline, use `DynamicTFollowLC=100`, `MyDrivingMode=3`, and `MyDrivingModeAuto=0`. If the result is still wrong, check the base gaps, stop distance, selected personality, and radar lead before adding dynamic features.
 
 <a id="lead-response"></a>
 ## 6. Following responsiveness

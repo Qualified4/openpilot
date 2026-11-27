@@ -2,6 +2,8 @@ use crate::{types::Personality, Error};
 use openpilot_control_policy::math::{clip, interp, maximum, minimum};
 use serde::Deserialize;
 
+pub const LEAD_DECELS: [f64; 4] = [4.25, 5., 6.5, 8.];
+
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GapParameters {

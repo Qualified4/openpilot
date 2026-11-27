@@ -114,4 +114,4 @@ matching regions by setting key.
 
 ## HDA1 safety-distance following
 
-Apply `longitudinal-4c.patch` to generated staging pages with `git apply --unidiff-zero`. It adds MANUAL behavior for the four TFollowGap settings in Korean, English and Chinese. Merge by setting key where a page already has manual text.
+The current catalog generates localized pages for `LeadDecelGap1` through `LeadDecelGap4` with the physical range, default and step. The archived `longitudinal-4c.patch` applies to checkouts that still expose the four time-gap settings.

@@ -40,7 +40,7 @@ impl LongitudinalMpc {
         stop_x: f64,
         physical: &[[f64; 2]; 13],
         geometry: &Geometry,
-        lead_speeds: &[f64; 13],
+        lead_speeds: [&[f64; 13]; 2],
     ) -> Result<Obstacles, Error> {
         let mut result = Obstacles {
             rows: [[0.; 4]; 13],
@@ -115,9 +115,9 @@ impl LongitudinalMpc {
                     let speed = geometry.predicted_speed[i];
                     if result.credit > 0. {
                         let tf_distance = geometry.tf_distance(speed);
-                        let tf_equivalence = trajectory::stopped_equivalence(lead_speeds[i]);
-                        let floor =
-                            geometry.distance(0, speed) - geometry.equivalence(0, lead_speeds[i]);
+                        let tf_equivalence = trajectory::stopped_equivalence(lead_speeds[0][i]);
+                        let floor = geometry.distance(0, speed)
+                            - geometry.equivalence(0, lead_speeds[0][i]);
                         let tf_floor = 0.8 * tf_distance - tf_equivalence;
                         result.shift[i] = (floor - tf_floor).clamp(0., result.credit);
                         result.tf_excess[i] =
@@ -167,7 +167,27 @@ impl LongitudinalMpc {
                 for i in 0..13 {
                     result.rows[i][..2].copy_from_slice(&physical[i]);
                     result.targets[i] = result.rows[i];
-                    result.binding[i] = trajectory::argmin(&result.rows[i][..2]);
+                    let speed = geometry.predicted_speed[i];
+                    let share = 1. - ((speed - 4.) / 3.).clamp(0., 1.);
+                    for (index, gap) in geometry.safe.iter().enumerate() {
+                        if let Some(gap) = gap {
+                            let lead_speed = lead_speeds[index][i];
+                            let margin = gap.comfort_with_closing(speed, lead_speed, share);
+                            result.rows[i][index] -= margin;
+                            if index == 0 && result.credit > 0. {
+                                let tf = geometry.tf_distance(speed)
+                                    - trajectory::stopped_equivalence(lead_speed);
+                                let target = gap.distance(speed, geometry.stop)
+                                    - gap.equivalence(lead_speed)
+                                    + margin;
+                                result.rows[i][index] += (target - tf).clamp(0., result.credit);
+                            }
+                            result.targets[i][index] = result.rows[i][index]
+                                - (gap.distance(speed, geometry.stop)
+                                    - geometry.tf_distance(speed));
+                        }
+                    }
+                    result.binding[i] = trajectory::argmin(&result.targets[i][..2]);
                     let target = TIMES[i] * clip(cruise, self.initial[1] - 2., 1e3) + origin;
                     if i > 0 {
                         position += ((input.reference.speed[i] + input.reference.speed[i - 1])

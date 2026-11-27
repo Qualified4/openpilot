@@ -1,4 +1,5 @@
 use super::{CarrotPlanner, DrivingMode, GapParameters};
+use crate::following::LEAD_DECELS;
 use crate::{parameters::Parameters, Error};
 use openpilot_control_policy::math::interp;
 
@@ -7,6 +8,7 @@ pub struct Config {
     pub automatic_mode: i32,
     pub traffic_light_mode: i32,
     pub gaps: GapParameters,
+    pub lead_decel: [f64; 4],
     pub response_base: i32,
     pub response_overrides: [i32; 4],
     pub lane_change_ratio: f64,
@@ -24,6 +26,7 @@ impl Default for Config {
             automatic_mode: 0,
             traffic_light_mode: 2,
             gaps: GapParameters::default(),
+            lead_decel: LEAD_DECELS,
             response_base: 0,
             response_overrides: [-1; 4],
             lane_change_ratio: 1.,
@@ -60,11 +63,17 @@ impl CarrotPlanner {
         match self.params_count {
             10 => self.config.traffic_light_mode = parameters.integer("TrafficLightDetectMode")?,
             20 => {
-                for (index, key) in ["TFollowGap1", "TFollowGap2", "TFollowGap3", "TFollowGap4"]
-                    .into_iter()
-                    .enumerate()
+                for (index, key) in [
+                    "LeadDecelGap1",
+                    "LeadDecelGap2",
+                    "LeadDecelGap3",
+                    "LeadDecelGap4",
+                ]
+                .into_iter()
+                .enumerate()
                 {
-                    self.config.gaps.gaps[index] = parameters.float(key)? / 100.;
+                    self.config.lead_decel[index] =
+                        parameters.lead_decel(key, LEAD_DECELS[index])?;
                 }
                 self.config.response_base = parameters.integer("LeadAccelResponse")?.clamp(0, 5);
                 for (index, key) in [
@@ -79,7 +88,6 @@ impl CarrotPlanner {
                     self.config.response_overrides[index] = parameters.integer(key)?.clamp(-1, 5);
                 }
                 self.config.lane_change_ratio = parameters.float("DynamicTFollowLC")? / 100.;
-                self.config.gaps.speed_factor = parameters.integer("SpeedTFFactor")?.clamp(10, 30);
                 self.config.gaps.decel_boost = parameters.float("TFollowDecelBoost")? / 100.;
             }
             30 => {
