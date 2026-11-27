@@ -10,9 +10,8 @@
 //! its own thread (`classify`) and never holds detection up.
 //!
 //! Environment:
-//! * `CCNC_VISIOND_ASSETS`: directory with `yolox_tiny_int8.onnx` and `kind_mnv3s_128.onnx` (default `assets`).
-//! * `CCNC_VISIOND_ENGINE`: `ort` (default) or `tract` when built with the `tract` feature.
-//! * `ORT_DYLIB_PATH`: libonnxruntime.so for the `ort` backend.
+//! * `CCNC_VISIOND_ASSETS`: directory with the pinned MNN and ORT assets (default `/data/ccnc_visiond`).
+//! * `CCNC_VISIOND_ENGINE`: `mnn` (default), `mnn-cpu`, `ort`, or `tract` when built with the `tract` feature.
 //! * `CCNC_VISIOND_HALT`: set by the launcher when the assets are missing or their sha256 differs. The process
 //!   halts with this reason instead of loading anything.
 //! * `CCNC_VISIOND_FIXED_MAPS`: replay checks only. Directory with `map_vL.bin` and `map_vR.bin` used for every
@@ -108,11 +107,11 @@ fn state_path() -> String {
     std::env::var("VISIOND_STATE").unwrap_or_else(|_| "/dev/shm/ccnc_visiond".into())
 }
 
-/// The backend named by CCNC_VISIOND_ENGINE, else ort (tract in a tract-only build).
+/// Prefer MNN OpenCL with automatic CPU ORT fallback (tract in a tract-only build).
 fn engine_name() -> String {
     std::env::var("CCNC_VISIOND_ENGINE").unwrap_or_else(|_| {
         if cfg!(feature = "ort") {
-            "ort"
+            "mnn"
         } else {
             "tract"
         }
