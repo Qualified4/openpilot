@@ -267,11 +267,24 @@ pub fn messages(
         if let Some(original) = source.adrv161 {
             let mut data = original.clone();
             let counter = remove_counter(&mut data)?;
+            let ff = match i.map {
+                Some(map) => {
+                    map.slots[0].map(|slot| (f64::from(slot.distance), f64::from(slot.v_rel)))
+                }
+                None if i.lanes.is_some() && state.local_mode() == PositionMode::Precise => {
+                    super::lead::nearest(i.leads).map(|lead| (lead.d_rel, lead.v_rel))
+                }
+                None => None,
+            };
+            let stopped_ff = ff.is_some_and(|(distance, relative_speed)| {
+                distance > 0. && distance <= 60. && (i.speed + relative_speed).abs() <= 0.8
+            });
             cluster_hud::hud(
                 &mut data,
                 &i.hud,
                 &mut state.display,
                 i.speed,
+                stopped_ff,
                 i.lanes.map(|lanes| (&mut state.extended_hud, lanes)),
             )?;
             result.push(writer.frame("ADRV_0x161", i.bus.ecan, &data, counter)?);

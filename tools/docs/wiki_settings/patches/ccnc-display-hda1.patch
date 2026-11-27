@@ -13,7 +13,7 @@
  <!-- CARROT:REVIEW reviewed-for="" -->
 +
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
-+Green follows departure from a stop that showed red. Turning the setting off restores the normal background. An on or off value saved before the update is retained.
++Green follows departure from a stop that showed red. With extended display on, a lead within 60 m moving at an absolute speed of at most 0.8 m/s also triggers red. Turning the setting off restores the normal background. An on or off value saved before the update is retained.
 +<!-- CARROT:SECTION:END BEHAVIOR -->
  <!-- CARROT:MANUAL:END CcncTrafficBackground -->
 --- a/KO-CCNC-정지·출발-배경색.md
@@ -22,7 +22,7 @@
  <!-- CARROT:REVIEW reviewed-for="" -->
 +
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
-+빨강으로 표시된 정차에서 출발할 때 초록으로 바뀝니다. 배경을 끄면 기존 색으로 돌아갑니다. 업데이트 전 이미 저장한 켜짐·꺼짐 값은 유지됩니다.
++빨강으로 표시된 정차에서 출발할 때 초록으로 바뀝니다. 확장 표시에서 60 m 이내 앞차의 절대속도가 0.8 m/s 이하일 때도 빨강을 표시합니다. 배경을 끄면 기존 색으로 돌아갑니다. 업데이트 전 이미 저장한 켜짐·꺼짐 값은 유지됩니다.
 +<!-- CARROT:SECTION:END BEHAVIOR -->
  <!-- CARROT:MANUAL:END CcncTrafficBackground -->
 --- a/KO-CCNC-확장-표시-(HDA1).md
@@ -40,7 +40,7 @@
  <!-- CARROT:REVIEW reviewed-for="" -->
 +
 +<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
-+从显示红色的停车状态起步后显示绿色。关闭后恢复通常的背景色。更新前保存的开启或关闭状态会保留。
++从显示红色的停车状态起步后显示绿色。开启扩展显示后，60 米内绝对速度不超过 0.8 米/秒的前车也会触发红色背景。关闭后恢复通常的背景色。更新前保存的开启或关闭状态会保留。
 +<!-- CARROT:SECTION:END BEHAVIOR -->
  <!-- CARROT:MANUAL:END CcncTrafficBackground -->
 --- a/ZH-CCNC-扩展显示-(HDA1).md

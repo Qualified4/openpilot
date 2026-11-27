@@ -495,6 +495,78 @@ fn ccnc_extended_lane_fields_prioritize_parking_and_keep_the_blindspot_icon() {
 }
 
 #[test]
+fn stopped_front_lead_background_is_packed_into_0x161() {
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let camera = signals(&writer, "ADRV_0x161");
+    let vehicles = signals(&writer, "CCNC_0x162");
+    let background = writer
+        .packer
+        .dbc
+        .message("ADRV_0x161")
+        .unwrap()
+        .signals
+        .iter()
+        .find(|signal| signal.name == "BACKGROUND")
+        .unwrap()
+        .clone();
+    let source = ClusterMessages {
+        adrv161: Some(&camera),
+        ccnc162: Some(&vehicles),
+        ..Default::default()
+    };
+    let leads = [crate::brands::hyundai::lead::Lead {
+        status: true,
+        radar: true,
+        radar_track_id: 1,
+        d_rel: 60.,
+        y_rel: 0.,
+        v_rel: 0.8,
+    }];
+    for (mode, map_ff, enabled, expected) in [
+        (0, None, true, 5.),
+        (1, None, true, 7.),
+        (0, Some((60., -10.)), true, 5.),
+        (0, Some((60.1, -10.)), true, 7.),
+        (0, Some((20., -10.81)), true, 7.),
+        (0, Some((20., f32::NAN)), true, 7.),
+        (0, Some((20., -10.)), false, 7.),
+    ] {
+        let mut state = ClusterState::default();
+        state.configure_position(mode, false);
+        let mut input = cluster_input();
+        input.hud.standstill = false;
+        input.hud.ccnc.traffic_background = enabled;
+        input.lanes = Some(Default::default());
+        input.leads = &leads;
+        if let Some((distance, v_rel)) = map_ff {
+            input.speed = 10.;
+            let mut map = sample(0, 1);
+            let ff = map.slots[0].as_mut().unwrap();
+            ff.distance = distance;
+            ff.v_rel = v_rel;
+            input.map = Some(map);
+        }
+        for frame in (0..=50).step_by(5) {
+            input.hud.frame = frame;
+            let frames = messages(&mut writer, &mut state, &input, &source).unwrap();
+            let bytes = &frames
+                .iter()
+                .find(|frame| frame.address == 0x161)
+                .unwrap()
+                .data;
+            let code = background
+                .physical(&background.raw(bytes).unwrap())
+                .unwrap();
+            assert_eq!(code, if frame < 50 { 7. } else { expected });
+        }
+    }
+}
+
+#[test]
 fn ccnc_extended_hud_priorities_and_capture_reset() {
     use crate::brands::hyundai::ccnc_lanes::LaneOutput;
 

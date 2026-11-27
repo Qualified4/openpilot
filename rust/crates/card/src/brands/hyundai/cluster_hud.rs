@@ -107,6 +107,7 @@ pub(super) fn hud(
     i: &HudInput,
     display: &mut CcncDisplay,
     speed: f64,
+    stopped_ff: bool,
     extension: Option<(&mut ExtendedHud, LaneOutput)>,
 ) -> Result<(), Error> {
     let extended = extension.is_some();
@@ -124,7 +125,7 @@ pub(super) fn hud(
     let traffic_state = display.stop_go(
         ccnc.traffic_background,
         i.frame,
-        i.stop_intent,
+        i.stop_intent || stopped_ff,
         i.standstill,
         speed,
     );
