@@ -120,6 +120,155 @@ fn stopping_path_extrapolates_from_its_last_forward_segment() {
 }
 
 #[test]
+fn refreshed_road_preserves_ego_compensated_cartesian_position() {
+    let past = PoseAt::default();
+    let ego = PoseAt {
+        x: 0.4,
+        y: 0.08,
+        heading: 0.015,
+        ..past
+    };
+    let old = RoadFrame::new(&[], None, past, past, std::iter::empty(), false);
+    let new = RoadFrame::new(
+        &[(0., 0.), (5., 0.), (10., 4.)],
+        None,
+        ego,
+        ego,
+        std::iter::empty(),
+        false,
+    );
+    let mut tracker = Tracker::default();
+    tracker.radar(0., 0., &old, past, &[radar(40, 23., -2., 0.)]);
+    tracker.predict(0.05, 0., &old, &new, past, ego);
+    let object = &tracker.objects[0];
+    let (x, y) = object.cartesian(&new);
+    let (ex, ey) = ego.to_ego(23., 2.);
+    assert!((x - ex).hypot(y + ey) < 1e-9);
+    assert!((object.d + 2.).abs() <= 0.40);
+    assert!(new.beyond_forecast(object.s));
+    assert!(new.cartesian(object.s + 30., 0.).1 < 8.);
+}
+
+#[test]
+fn corner_rejects_same_lane_far_car_and_preserves_a_real_side_car() {
+    let path = [(0., 0.), (15., 1.131), (35., 1.131)];
+    let curve_y = (1. - (1. - (0.01_f64 * 28.).powi(2)).sqrt()) / 0.01;
+    let model = Model {
+        lane_lines: [-5., -2., 2.8]
+            .map(|y| crate::input::model_v2::Line {
+                x: vec![0., 50.],
+                y: vec![y; 2],
+            })
+            .into(),
+        lane_line_probs: vec![0., 0., 0.62],
+        road_edges: Vec::new(),
+    };
+    for (yaw, offset, lines, expected_side) in [
+        (-0.12, 0., None, None),
+        (-0.12, 2.3, None, Some(41)),
+        (0., 0., None, Some(41)),
+        (-0.12, 0., Some(&model), Some(41)),
+    ] {
+        let mut engine = MapEngine::default();
+        let points = [
+            radar(40, 15., 1.131, 0.),
+            radar(41, 28., (curve_y + offset) as f32, 0.),
+        ];
+        for tick in 0..24 {
+            let mut entry = input(tick, &points);
+            entry.yaw = Some(yaw);
+            entry.speed = 12.;
+            entry.road = Some(RoadObservation {
+                time: entry.time,
+                path: &path,
+                lines,
+                changing_lanes: false,
+            });
+            let out = engine.step(entry);
+            if tick >= 8 {
+                let far = out
+                    .objects
+                    .iter()
+                    .find(|o| o.evidence.last_track_id == Some(41))
+                    .unwrap();
+                assert!(far.lane_u > 0.59);
+                assert_eq!(out.slots[0].unwrap().last_track_id, Some(40));
+                assert_eq!(
+                    out.slots[2].and_then(|slot| slot.last_track_id),
+                    expected_side
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn left_curve_draws_the_lead_relative_to_the_road() {
+    let mut engine = MapEngine::default();
+    let path = [(0., 0.), (10., -0.4), (20., -1.6), (30., -3.5), (40., -6.2)];
+    let points = [radar(42, 26.55, -3.75, 0.)];
+    let mut model = Model {
+        lane_lines: [-5.05, -1.55, 1.95, 5.45]
+            .map(|offset| crate::input::model_v2::Line {
+                x: path.iter().map(|(x, _)| *x as f32).collect(),
+                y: path.iter().map(|(_, y)| (y + offset) as f32).collect(),
+            })
+            .into(),
+        lane_line_probs: vec![0.; 4],
+        road_edges: Vec::new(),
+    };
+    for tick in 0..8 {
+        model
+            .lane_line_probs
+            .fill(if tick % 2 == 0 { 0.96 } else { 0.1 });
+        let mut entry = input(tick, &points);
+        entry.road = Some(RoadObservation {
+            time: entry.time,
+            path: &path,
+            lines: Some(&model),
+            changing_lanes: false,
+        });
+        let out = engine.step(entry);
+        if tick >= 3 {
+            let ff = out.slots[0].unwrap();
+            assert_eq!(ff.last_track_id, Some(42));
+            assert!((ff.y + 3.75).abs() < 1e-6);
+            assert!((ff.display_d + 1.).abs() < 0.15);
+            assert!(out.slots[1].is_none());
+        }
+    }
+}
+
+#[test]
+fn brief_forecast_jump_keeps_the_measured_side_vehicle() {
+    let mut engine = MapEngine::default();
+    let points = [radar(49, 30., -3.5, 0.)];
+    let good = [(0., 0.), (50., 0.)];
+    let jump = [(0., 0.), (12., 3.), (24., 8.), (50., 18.)];
+    let mut incumbent = None;
+    for tick in 0..11 {
+        let mut entry = input(tick, &points);
+        entry.road = Some(RoadObservation {
+            time: entry.time,
+            path: if (8..10).contains(&tick) {
+                &jump
+            } else {
+                &good
+            },
+            lines: None,
+            changing_lanes: false,
+        });
+        let out = engine.step(entry);
+        if tick >= 7 {
+            let lf = out.slots[1].unwrap();
+            assert_eq!(lf.last_track_id, Some(49));
+            assert_eq!(lf.obj_id, *incumbent.get_or_insert(lf.obj_id));
+            assert!((lf.display_d + 3.5).abs() < 0.05);
+        }
+    }
+}
+
+#[test]
 fn one_tick_range_spike_and_radar_id_change_keep_the_same_object() {
     let mut engine = MapEngine::default();
     let start = confirm(&mut engine, &[radar(40, 11.4, 0., 0.)]).slots[0].unwrap();
@@ -197,7 +346,7 @@ fn established_vehicle_can_stop_but_a_stationary_oblique_echo_cannot_promote() {
 #[test]
 fn observed_pass_holds_rear_when_a_front_echo_is_at_the_lane_edge() {
     let mut engine = MapEngine::default();
-    for tick in 0..62 {
+    for tick in 0..82 {
         let x = 13. - 6. * STEP as f32 * tick as f32;
         let mut points = vec![];
         if x > 1. {
@@ -209,11 +358,11 @@ fn observed_pass_holds_rear_when_a_front_echo_is_at_the_lane_edge() {
         let mut entry = input(tick, &points);
         entry.speed = 10.;
         let out = engine.step(entry);
-        if (56..61).contains(&tick) {
+        if (56..=71).contains(&tick) {
             let rear = out.slots[4].unwrap();
-            assert!(rear.s < 0.);
+            assert!((-10. ..0.).contains(&rear.s));
             assert_eq!(rear.last_track_id, Some(40));
-        } else if tick == 61 {
+        } else if tick == 77 {
             assert_eq!(out.slots[4].unwrap().last_track_id, Some(41));
         }
     }
@@ -270,6 +419,295 @@ fn front_to_rear_passes_through_zero_with_one_id_and_no_teleport() {
         }
     }
     assert!(front && rear);
+}
+
+#[test]
+fn fast_pass_crosses_the_origin_before_the_next_car_appears() {
+    for (rear, y) in [(3, -3.5), (4, 3.5)] {
+        let mut engine = MapEngine::default();
+        let front = rear - 2;
+        let mut last_front = None;
+        let mut crossing = None;
+        let mut last_rear = 0.;
+        for tick in 0..130 {
+            let x = 12. - tick as f32 * 0.175;
+            let mut points = vec![radar(41, 20., y, 0.)];
+            if x >= 1.2 {
+                points.push(radar(40, x, y, -3.5));
+            }
+            let mut frame = input(tick, &points);
+            frame.speed = 12.;
+            let out = engine.step(frame);
+            if let Some(first) = crossing {
+                assert_eq!(out.slots[front].unwrap().last_track_id, Some(41));
+                if let Some(slot) = out.slots[rear] {
+                    assert_eq!(slot.last_track_id, Some(40));
+                    assert!((slot.x - last_rear).abs() <= 0.25);
+                    assert!(slot.x <= last_rear);
+                    last_rear = slot.x;
+                } else {
+                    assert!(tick > first + 50);
+                }
+            } else if let Some(slot) = out.slots[rear] {
+                let previous: EngineSlot = last_front.unwrap();
+                assert!(previous.x <= 0.25);
+                assert!(slot.s <= 0.);
+                assert_eq!(slot.x, 0.);
+                assert_eq!(slot.obj_id, previous.obj_id);
+                assert!(out.slots[front].is_none());
+                crossing = Some(tick);
+            } else if x <= 6. {
+                let slot = out.slots[front].unwrap();
+                assert_eq!(slot.last_track_id, Some(40));
+                last_front = Some(slot);
+            }
+        }
+        assert!(crossing.is_some() && last_rear == -10.);
+    }
+}
+
+#[test]
+fn adjacent_pass_keeps_its_settled_lateral_anchor_through_rear_coasting() {
+    for (rear, center) in [(3, -3.5_f32), (4, 3.5)] {
+        let front = rear - 2;
+        let mut engine = MapEngine::default();
+        let mut seen_front = None;
+        let mut rear_ticks = 0;
+        let mut last_x = 0.;
+        for tick in 0..125 {
+            let x = 12. - tick as f32 * 0.175;
+            let y = if x >= 4.7 {
+                center
+            } else {
+                2.1 * center.signum()
+            };
+            let point = [radar(40, x, y, -3.5)];
+            let mut frame = input(tick, if x >= 1.2 { &point } else { &[] });
+            frame.speed = 12.;
+            let out = engine.step(frame);
+            if let Some(slot) = out.slots[front] {
+                assert_eq!(slot.display_d, f64::from(center));
+                seen_front = Some(slot.obj_id);
+            }
+            if let Some(slot) = out.slots[rear] {
+                assert_eq!(Some(slot.obj_id), seen_front);
+                assert_eq!(slot.display_d, f64::from(center));
+                assert!((slot.y - f64::from(center)).abs() > 0.5);
+                assert!(!slot.radar_seen && slot.x <= last_x);
+                last_x = slot.x;
+                rear_ticks += 1;
+            }
+        }
+        assert!(rear_ticks > 45 && last_x < -8.);
+    }
+}
+
+#[test]
+fn alongside_pair_splits_at_six_metres() {
+    let mut engine = MapEngine::default();
+    for tick in 0..40 {
+        let x = 6.5 - tick as f32 * 0.025;
+        let points = [radar(40, x, -3.5, -0.5), radar(41, 20., -3.5, 0.)];
+        let mut frame = input(tick, &points);
+        frame.speed = 12.;
+        let out = engine.step(frame);
+        if x <= 6. {
+            let rear = out.slots[3].unwrap();
+            assert_eq!(rear.last_track_id, Some(40));
+            assert_eq!((-rear.x).max(0.), 0.);
+            assert_eq!(out.slots[1].unwrap().last_track_id, Some(41));
+        }
+    }
+}
+
+#[test]
+fn rear_pass_converges_to_bsd_and_drifts_away_when_it_clears() {
+    let mut engine = MapEngine::default();
+    let mut last_x = 0.;
+    let mut vid = None;
+    for tick in 0..170 {
+        let x = 12. - tick as f32 * 0.175;
+        let points = [radar(40, x, 3.5, -3.5)];
+        let mut frame = input(tick, if x >= 1.2 { &points } else { &[] });
+        frame.speed = 12.;
+        frame.blind[1] = (82..155).contains(&tick);
+        let out = engine.step(frame);
+        if (70..=169).contains(&tick) {
+            let rear = out.slots[4].unwrap();
+            assert_eq!(rear.obj_id, *vid.get_or_insert(rear.obj_id));
+            assert!((-0.31..=0.).contains(&(rear.x - last_x)));
+            if tick == 154 {
+                assert_eq!(rear.x, -10.);
+            }
+            if tick == 169 {
+                assert_eq!(rear.x, -12.5);
+            }
+            last_x = rear.x;
+        }
+    }
+    let mut frame = input(170, &[]);
+    frame.speed = 12.;
+    assert!(engine.step(frame).slots[4].is_none());
+}
+
+#[test]
+fn confirmed_rear_coast_survives_ego_speed_crossing_the_low_speed_threshold() {
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(40, 4., 3.5, 0.)]);
+    let mut rear = engine.displayed[2].unwrap();
+    rear.s = -5.;
+    let previous = [None, None, None, None, Some(rear)];
+    let frame = engine.previous.as_ref().unwrap();
+    let object = &mut engine.tracker.objects[0];
+    object.s = -5.2;
+    object.v_s = -4.3;
+    object.moved = false; // Confirmed by the low-speed motion evidence.
+    object.handoff_until = 1.5;
+
+    let mut locks = [None; 2];
+    let slots = selector::select(
+        1.65,
+        5.2,
+        false,
+        frame,
+        &mut engine.tracker.objects,
+        previous,
+        &mut locks,
+        [false; 2],
+        None,
+        |_, _| false,
+    );
+    assert_eq!(slots[4].unwrap().obj_id, rear.obj_id);
+    let expired = selector::select(
+        2.01,
+        5.2,
+        false,
+        frame,
+        &mut engine.tracker.objects,
+        slots,
+        &mut locks,
+        [false; 2],
+        None,
+        |_, _| false,
+    );
+    assert!(expired[4].is_none());
+}
+
+#[test]
+fn bsd_overtake_draws_one_real_vid_from_rear_through_origin_to_front() {
+    let mut engine = MapEngine::default();
+    let mut samples = Vec::new();
+    for tick in 0_u32..26 {
+        let x = 3.5 + tick.saturating_sub(4) as f32 * 0.1;
+        let points = [radar(40, x, 3.5, 2.)];
+        let mut entry = input(tick, if tick >= 4 { &points } else { &[] });
+        entry.speed = 8.;
+        entry.blind = [false, true];
+        let out = engine.step(entry);
+        assert!(out.blind[1]);
+        assert!(out.slots[2].is_none() || out.slots[4].is_none());
+        if let Some(slot) = out.slots[2].or(out.slots[4]) {
+            let object = out
+                .objects
+                .iter()
+                .find(|o| o.obj_id == slot.obj_id)
+                .unwrap();
+            assert_eq!(slot.last_track_id, Some(40));
+            assert!(object.s >= 3.4 && (slot.s - object.s).abs() < 1e-9);
+            samples.push((slot.obj_id, slot.x));
+        }
+    }
+    assert_eq!(samples.first().unwrap().1, -10.);
+    assert!(samples.iter().any(|s| s.1 == 0.));
+    assert!(samples.last().unwrap().1 > 5.);
+    assert!(samples
+        .windows(2)
+        .all(|pair| pair[0].0 == pair[1].0 && pair[0].1 <= pair[1].1));
+}
+
+#[test]
+fn prior_front_vehicle_does_not_consume_bsd_warning_on_return() {
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(40, 4., 3.5, 0.)]);
+    let old = engine.displayed[2].unwrap();
+    let mut display = rear_display::SideDisplay::default();
+    let front = [None, None, Some(old), None, None];
+    let mut shown = front;
+    display.update(1., 1, true, front, &mut shown);
+    let rear = [
+        None,
+        None,
+        None,
+        None,
+        Some(EngineSlot {
+            s: -0.8,
+            x: -0.8,
+            ..old
+        }),
+    ];
+    shown = rear;
+    display.update(1.1, 1, true, front, &mut shown);
+    display.update(1.2, 1, true, rear, &mut [None; 5]);
+    let mut returned = [None, None, Some(EngineSlot { v_s: 2., ..old }), None, None];
+    display.update(1.3, 1, true, [None; 5], &mut returned);
+    assert_eq!(returned[2].unwrap().x, old.x);
+    assert!(returned[4].is_none());
+}
+
+#[test]
+fn remaining_measured_rear_vid_joins_front_at_exact_origin() {
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(40, 4., 3.5, 0.)]);
+    let old = engine.displayed[2].unwrap();
+    let rear = [
+        None,
+        None,
+        None,
+        None,
+        Some(EngineSlot {
+            s: -0.2,
+            x: -0.2,
+            ..old
+        }),
+    ];
+    let selected = [
+        None,
+        None,
+        Some(EngineSlot {
+            s: 0.8,
+            x: 0.8,
+            v_s: 5.,
+            ..old
+        }),
+        None,
+        None,
+    ];
+    let mut display = rear_display::SideDisplay::default();
+    for (now, previous, expect_front) in [
+        (1., rear, None),
+        (1.05, selected, Some(0.)),
+        (1.30, selected, Some(0.8)),
+    ] {
+        let mut slots = selected;
+        display.update(now, 1, false, previous, &mut slots);
+        assert_eq!(slots[2].map(|slot| slot.x), expect_front);
+        assert_eq!(slots[2].or(slots[4]).unwrap().obj_id, old.obj_id);
+    }
+}
+
+#[test]
+fn distant_new_vehicle_without_bsd_appears_directly_in_front() {
+    let mut engine = MapEngine::default();
+    for tick in 0..8 {
+        let points = [radar(40, 15. + tick as f32 * 0.1, 3.5, 2.)];
+        let mut entry = input(tick, &points);
+        entry.speed = 8.;
+        let out = engine.step(entry);
+        assert!(out.slots[4].is_none());
+        if tick >= 6 {
+            assert!(out.slots[2].unwrap().x >= 15.);
+        }
+    }
 }
 
 #[test]
@@ -397,77 +835,150 @@ fn current_radar_agreement_outweighs_a_closer_road_frame_candidate() {
 }
 
 #[test]
-fn outgoing_ff_bridges_the_side_lane_boundary_on_fresh_measurements() {
-    for (lateral, side_slot) in [(-1.5, 1), (1.5, 2)] {
+fn displaced_ff_moves_directly_to_the_matching_side_only_outside_the_center() {
+    for (offset, side) in [(-1.4, Some(1)), (1.4, Some(2)), (-1., None), (1., None)] {
         let mut engine = MapEngine::default();
-        let before = [radar(40, 12., lateral, 0.), radar(41, 7., 0., 0.)];
-        let after = [radar(41, 7., 0., 0.)];
-        let mut outgoing_id = None;
-        for tick in 0..16 {
-            let points = if tick < 14 {
-                before.as_slice()
-            } else {
-                after.as_slice()
-            };
-            let mut entry = input(tick, points);
-            let (x, y, id) = if tick < 7 {
-                (12., -lateral, 40)
-            } else {
-                (7., 0., 41)
-            };
+        let points = [radar(40, 14., offset, 0.), radar(41, 8., 0., 0.)];
+        let old_ff = confirm(&mut engine, &points[..1]).slots[0].unwrap();
+        assert_eq!(old_ff.last_track_id, Some(40));
+        assert_eq!((0.35..0.60).contains(&old_ff.lane_u.abs()), side.is_some());
+
+        for tick in 8..15 {
+            let mut entry = input(tick, &points);
             entry.lead = Some((
                 entry.time,
                 DisplayLead {
-                    motion: (x, f64::from(y), 0.),
-                    measured_track: Some(id),
+                    motion: (8., 0., 0.),
+                    measured_track: Some(41),
                     model_prob: 0.95,
                 },
             ));
             let out = engine.step(entry);
-            if tick == 6 {
-                outgoing_id = Some(out.slots[0].unwrap().obj_id);
-                assert!(out.slots[side_slot].is_none());
-            } else if (7..14).contains(&tick) {
-                assert_eq!(out.slots[0].unwrap().last_track_id, Some(41));
-                let adjacent = out.slots[side_slot].unwrap();
-                assert_eq!(Some(adjacent.obj_id), outgoing_id);
-                assert_eq!(adjacent.last_track_id, Some(40));
-            } else if tick >= 14 {
-                assert!(out.slots[side_slot].is_none());
+            assert_eq!(out.slots[0].unwrap().last_track_id, Some(41));
+            for (index, slot) in out.slots.iter().enumerate().skip(1) {
+                assert_eq!(
+                    slot.map(|o| o.obj_id),
+                    (side == Some(index)).then_some(old_ff.obj_id),
+                    "offset {offset}, tick {tick}, slot {index}",
+                );
             }
         }
     }
 }
 
 #[test]
-fn outgoing_ff_cannot_displace_an_existing_side_vehicle() {
+fn side_range_grace_requires_an_established_and_continuously_measured_car() {
     let mut engine = MapEngine::default();
-    let points = [
-        radar(40, 12., 1.5, 0.),
-        radar(41, 7., 0., 0.),
-        radar(42, 17., 3.5, 0.),
-    ];
-    for tick in 0..10 {
+    let point = [radar(40, 22., 3.5, 0.)];
+    for tick in 0..30 {
+        let mut entry = input(tick, &point);
+        entry.speed = 12.;
+        engine.step(entry);
+    }
+    let frame = engine.previous.as_ref().unwrap();
+    let mut slots = engine.displayed;
+    let vid = slots[2].unwrap().obj_id;
+    let objects = &mut engine.tracker.objects;
+    assert!(objects[0].moved && objects[0].range_consistent);
+    let mut locks = [None; 2];
+    for tick in 30..47 {
+        let now = f64::from(tick) * STEP;
+        objects[0].range_consistent = false;
+        objects[0].evidence.last_radar_t = Some(now);
+        slots = selector::select(
+            now,
+            12.,
+            false,
+            frame,
+            objects,
+            slots,
+            &mut locks,
+            [false; 2],
+            None,
+            |_, _| false,
+        );
+        assert_eq!(slots[2].map(|o| o.obj_id), (tick < 46).then_some(vid));
+    }
+
+    // A missing measurement or an ID change cannot qualify for a range waiver.
+    for new_track_id in [None, Some(41)] {
+        let now = 30. * STEP;
+        objects[0].evidence.last_radar_t = new_track_id.map(|_| now);
+        objects[0].evidence.last_track_id = new_track_id.or(Some(40));
+        let slots = selector::select(
+            now,
+            12.,
+            false,
+            frame,
+            objects,
+            engine.displayed,
+            &mut locks,
+            [false; 2],
+            None,
+            |_, _| false,
+        );
+        assert!(slots[2].is_none());
+    }
+    objects[0].evidence.last_radar_t = Some(30. * STEP);
+    objects[0].evidence.last_track_id = Some(40);
+    objects[0].moved = false;
+    let slots = selector::select(
+        30. * STEP,
+        12.,
+        false,
+        frame,
+        objects,
+        [None; 5],
+        &mut locks,
+        [false; 2],
+        None,
+        |_, _| false,
+    );
+    assert!(slots[2].is_none());
+}
+
+#[test]
+fn the_displaced_ff_can_replace_a_farther_side_car_without_double_display() {
+    let mut engine = MapEngine::default();
+    let points = [radar(40, 14., 1.70, 0.), radar(41, 32., 3.5, 0.)];
+    for tick in 0..23 {
         let mut entry = input(tick, &points);
-        let (x, y, id) = if tick < 7 {
-            (12., -1.5, 40)
-        } else {
-            (7., 0., 41)
-        };
+        entry.speed = 12.;
+        engine.step(entry);
+    }
+    let old = engine.displayed[0].unwrap();
+    assert_eq!(old.last_track_id, Some(40));
+    assert_eq!(engine.displayed[2].unwrap().last_track_id, Some(41));
+    let [old_lead, side_car] = points;
+    let next = [old_lead, side_car, radar(42, 24., 0., 0.)];
+    for tick in 23..33 {
+        let mut entry = input(tick, &next);
+        entry.speed = 12.;
         entry.lead = Some((
             entry.time,
             DisplayLead {
-                motion: (x, y, 0.),
-                measured_track: Some(id),
+                motion: (24., 0., 0.),
+                measured_track: Some(42),
                 model_prob: 0.95,
             },
         ));
         let out = engine.step(entry);
-        if tick >= 6 {
-            assert_eq!(out.slots[0].unwrap().last_track_id, Some(u64::from(id)));
-            assert_eq!(out.slots[2].unwrap().last_track_id, Some(42));
+        if out.slots[0].is_some_and(|o| o.last_track_id == Some(42)) {
+            let side = out.slots[2].unwrap();
+            assert_eq!(side.obj_id, old.obj_id);
+            assert_eq!(side.display_d, old.display_d);
+            assert_eq!(
+                out.slots
+                    .iter()
+                    .flatten()
+                    .filter(|o| o.obj_id == old.obj_id)
+                    .count(),
+                1
+            );
         }
     }
+    assert_eq!(engine.displayed[0].unwrap().last_track_id, Some(42));
+    assert_eq!(engine.displayed[2].unwrap().obj_id, old.obj_id);
 }
 
 #[test]
@@ -754,4 +1265,415 @@ fn a_tall_box_does_not_classify_a_second_track_within_truck_length() {
         .find(|o| o.evidence.last_track_id == Some(2))
         .unwrap();
     assert_eq!(farther.kind, VehicleKind::Unknown);
+}
+
+#[test]
+fn stopping_road_frame_preserves_previous_curvature_and_lanes() {
+    use crate::input::model_v2::Line;
+
+    let curved = [
+        (0., 0.),
+        (5., 0.5),
+        (10., 2.),
+        (15., 4.5),
+        (20., 8.),
+        (30., 18.),
+    ];
+    let make_lines = || {
+        [-5.5, -1.9, 2.1, 5.8]
+            .map(|y| Line {
+                x: vec![0., 30.],
+                y: vec![y, y],
+            })
+            .into()
+    };
+    let model = Model {
+        lane_lines: make_lines(),
+        lane_line_probs: vec![0.95; 4],
+        road_edges: Vec::new(),
+    };
+    let pose = PoseAt::default();
+    let prev = RoadFrame::new(&curved, Some(&model), pose, pose, std::iter::empty(), false);
+    // When stopping, modelV2.position collapses below 1 m and lane probabilities drop.
+    let collapsed = [(0., 0.), (0.4, 0.02)];
+    let low_prob = Model {
+        lane_lines: make_lines(),
+        lane_line_probs: vec![0.4; 4],
+        road_edges: Vec::new(),
+    };
+    let next = RoadFrame::new_with_previous(
+        &collapsed,
+        Some(&low_prob),
+        pose,
+        pose,
+        std::iter::empty(),
+        false,
+        Some((&prev, pose)),
+    );
+    // Point on the previous curve at (15, 4.5) must stay near d = 0 instead of snapping to (50, 0).
+    let (_, d_curved) = next.project(15., 4.5);
+    assert!(
+        d_curved.abs() < 0.35,
+        "expected continuous curve extension, got d={d_curved}"
+    );
+    // Carried-forward lane width (4.0 m) & offset (+0.1 m) must remain stable instead of jumping to 3.5 m.
+    let prev_u = prev.lane_u(10., 4.1);
+    let next_u = next.lane_u(10., 4.1);
+    assert!(
+        (prev_u - next_u).abs() < 0.05,
+        "lane_u jumped: {prev_u} -> {next_u}"
+    );
+}
+
+#[test]
+fn pedestrian_veto_suppresses_roadside_radar_false_positive_without_showing_pedestrian() {
+    let mut engine = MapEngine::default();
+    // Low-speed roadside radar-only return at (12 m, +3.2 m) with ground speed ~1.2 m/s (walking speed).
+    let mut ped_radar = radar(77, 12., 3.2, 1.2);
+    ped_radar.motion_state = 2;
+    let pts = [ped_radar];
+    for tick in 0..10 {
+        let t = f64::from(tick) * STEP;
+        engine.observe_pedestrian(PedestrianObservation {
+            time: t,
+            x: 12.1,
+            y: 3.1,
+            confidence: 0.85,
+        });
+        let mut entry = input(tick, &pts);
+        entry.speed = 0.0;
+        let out = engine.step(entry);
+        assert!(
+            out.slots[2].is_none(),
+            "roadside pedestrian must not appear as RF car at tick {tick}"
+        );
+    }
+    // Pedestrian observation alone (without radar) must never create a displayed slot.
+    let mut empty_engine = MapEngine::default();
+    for tick in 0..6 {
+        empty_engine.observe_pedestrian(PedestrianObservation {
+            time: f64::from(tick) * STEP,
+            x: 8.,
+            y: 3.0,
+            confidence: 0.9,
+        });
+        let out = empty_engine.step(input(tick, &[]));
+        assert!(out.slots.iter().all(Option::is_none));
+    }
+}
+
+#[test]
+fn motorcycle_keeps_separate_track_and_does_not_displace_settled_adjacent_car() {
+    let mut engine = MapEngine::default();
+    // Establish a moving passenger car in RF at (15 m, +3.5 m).
+    let car_pts = [radar(10, 15., 3.5, 2.0)];
+    for tick in 0..20 {
+        let mut entry = input(tick, &car_pts);
+        entry.speed = 6.0;
+        engine.step(entry);
+    }
+    // A lane-splitting motorcycle appears straddling the right lane boundary at (10 m, +1.8 m, u ~ 0.51).
+    let both_pts = [radar(10, 15., 3.5, 2.0), radar(11, 10., 1.8, 2.5)];
+    let mut car_kept = true;
+    for tick in 20..26 {
+        let t = f64::from(tick) * STEP;
+        let obs = [VisionObservation {
+            time: t,
+            x: 10.,
+            y: 1.8,
+            kind: VehicleKind::Motorcycle,
+            confidence: 0.8,
+            position: true,
+        }];
+        let mut entry = input(tick, &both_pts);
+        entry.speed = 6.0;
+        entry.vision = &obs;
+        let out = engine.step(entry);
+        if out.slots[2].is_some_and(|s| s.last_track_id != Some(10)) {
+            car_kept = false;
+        }
+    }
+    assert!(
+        car_kept,
+        "lane-splitting motorcycle must not displace established RF car"
+    );
+    let moto_obj = engine
+        .objects()
+        .iter()
+        .find(|o| o.evidence.last_track_id == Some(11))
+        .unwrap();
+    assert_eq!(moto_obj.kind, VehicleKind::Motorcycle);
+}
+
+#[test]
+fn dynamic_pitch_compensation_restores_ground_range_under_braking_dive() {
+    let level = FrontCam::new([0., 0., 0.], 1.22).unwrap();
+    // Under braking dive (-1.15 deg = -0.02 rad nose down), a point at 20 m projects higher in the image.
+    let dive = -0.02_f64;
+    let tilted = FrontCam::new([0., -dive, 0.], 1.22).unwrap();
+    let (u, v_tilted) = tilted.radar_ground(20.0 - det_rules::CAM2B, 0.0).unwrap();
+    let (x_uncomp, _) = level.ground_from_pixel(u, v_tilted).unwrap();
+    let (x_comp, _) = tilted.ground_from_pixel(u, v_tilted).unwrap();
+    assert!(
+        x_uncomp > 25.0,
+        "uncompensated braking dive inflates ground range: {x_uncomp}"
+    );
+    assert!(
+        (x_comp - 20.0).abs() < 1e-6,
+        "compensated range must match 20.0 m: {x_comp}"
+    );
+
+    // Verify WCam::ground_with_pitch matches exact pitch rotation.
+    let calib_level = det_rules::Calib {
+        rpy: [0., -0.01, 0.004],
+        wide_from_device: [0., -0.01, -0.02],
+        height: 1.22,
+    };
+    let calib_tilted = det_rules::Calib {
+        rpy: [0., -0.01 - dive, 0.004],
+        wide_from_device: [0., -0.01, -0.02],
+        height: 1.22,
+    };
+    let w_level = det_rules::geom::WCam::new(&calib_level, det_rules::geom::LENS);
+    let w_tilted = det_rules::geom::WCam::new(&calib_tilted, det_rules::geom::LENS);
+    let ray = w_level.ray(672., 430.);
+    let g_exact = w_tilted.ground(w_tilted.ray(672., 430.)).unwrap();
+    let g_comp = w_level.ground_with_pitch(ray, dive).unwrap();
+    assert!((g_exact[0] - g_comp[0]).abs() < 0.05 && (g_exact[1] - g_comp[1]).abs() < 0.05);
+}
+
+#[test]
+fn side_kinds_confirms_tall_side_bus_and_rejects_short_side_van() {
+    use crate::vision::{
+        kind::{KindResult, KindView, KIND_BUS},
+        Side,
+    };
+    use det_rules::{Cand, View};
+
+    let mut engine = MapEngine::default();
+    let cam = FrontCam::new([0.; 3], 1.22).unwrap();
+    let points = [radar(5, 4.0, 3.5, 0.)];
+    confirm(&mut engine, &points);
+    // Tall bus box in SideR (height 180 px at range ~6.5 m -> ~3.8 m tall, >= 48 px and >= 2.05 m).
+    let mut cand = Cand::at(View::SideR, 4.0, 3.5);
+    cand.bbox = [100., 80., 300., 260.];
+    let bus_ans = |t_ns| KindResult {
+        time_ns: t_ns,
+        view: KindView::Side(Side::Right),
+        xyxy: cand.bbox,
+        kind: KIND_BUS,
+        prob: 0.96,
+    };
+    engine.observe_kinds(400_000_000, &cam, &[bus_ans(350_000_000)], |_, _| {
+        Some(vec![cand])
+    });
+    let out = engine.step(input(8, &points));
+    assert_eq!(out.slots[2].unwrap().kind, VehicleKind::Heavy);
+
+    // Short van box in SideR (height 75 px at range ~6.5 m -> ~1.60 m < MIN_TRUCK_HEIGHT_M=2.05 m).
+    let mut van_engine = MapEngine::default();
+    confirm(&mut van_engine, &points);
+    let mut van_cand = Cand::at(View::SideR, 4.0, 3.5);
+    van_cand.bbox = [100., 185., 260., 260.];
+    let van_ans = KindResult {
+        time_ns: 350_000_000,
+        view: KindView::Side(Side::Right),
+        xyxy: van_cand.bbox,
+        kind: KIND_BUS,
+        prob: 0.98,
+    };
+    van_engine.observe_kinds(400_000_000, &cam, &[van_ans], |_, _| Some(vec![van_cand]));
+    let out = van_engine.step(input(8, &points));
+    assert_ne!(
+        out.slots[2].unwrap().kind,
+        VehicleKind::Heavy,
+        "low side van must not confirm as Heavy"
+    );
+}
+
+#[test]
+fn driving_blind_spot_vision_track_survives_cruise_cadence_with_comoving_init() {
+    let mut engine = MapEngine::default();
+    let speed = 18.0;
+    // Cruise wide cadence: 500 ms total -> 1.0 s per side (every 20 ticks at 20 Hz), with 75 ms latency.
+    for tick in 0..70 {
+        let mut entry = input(tick, &[]);
+        entry.speed = speed;
+        let obs = (tick % 20 == 0).then(|| {
+            let age = 0.075;
+            VisionObservation {
+                time: entry.time - age,
+                // Static ground-contact warp shifts captured x by -speed * age; co-moving v_s = 0 restores s = 4.0.
+                x: 4.0 - speed * age,
+                y: 3.5,
+                kind: VehicleKind::Car,
+                confidence: 0.85,
+                position: true,
+            }
+        });
+        entry.vision = obs.as_slice();
+        let out = engine.step(entry);
+        let slot2 = out.slots[2];
+        if tick == 0 {
+            let obj = engine
+                .objects()
+                .iter()
+                .find(|o| (o.d - 3.5).abs() < 0.5)
+                .expect("blind-spot track created");
+            assert!(
+                obj.v_s.abs() < 0.5,
+                "driving vision birth must initialize v_s near 0, got {}",
+                obj.v_s
+            );
+        }
+        if tick == 19 {
+            assert!(
+                !engine.objects().is_empty(),
+                "blind-spot track must survive 1.0 s cruise gap"
+            );
+        }
+        if tick >= 40 {
+            assert!(
+                slot2.is_some(),
+                "confirmed blind-spot car must stay visible at tick {tick}"
+            );
+        }
+    }
+}
+
+#[test]
+fn driving_parked_roadside_radar_not_promoted_by_side_vision() {
+    let mut engine = MapEngine::default();
+    let speed = 12.0;
+    // Stationary roadside parked car approaching at -speed with radar + matching wide vision.
+    for tick in 0..15 {
+        let x = 14.0 - speed * (tick as f64) * STEP;
+        let mut parked = radar(77, x as f32, 3.5, -(speed as f32));
+        parked.motion_state = 1;
+        let points = [parked];
+        let mut entry = input(tick, &points);
+        entry.speed = speed;
+        let obs = (tick % 4 == 0 && x > 0.5).then_some(VisionObservation {
+            time: entry.time,
+            x,
+            y: 3.5,
+            kind: VehicleKind::Car,
+            confidence: 0.9,
+            position: true,
+        });
+        entry.vision = obs.as_slice();
+        let out = engine.step(entry);
+        assert!(
+            out.slots[2].is_none(),
+            "parked roadside car at tick {tick} must not be promoted by side vision"
+        );
+    }
+}
+
+#[test]
+fn side_raw_yolox_bus_or_truck_does_not_bypass_min_truck_height() {
+    use crate::pipeline::Pipeline;
+    use crate::vision::{Box as VisionBox, Calib, Frame, FrameView, Geometry};
+
+    let calib = Calib {
+        rpy: [0.; 3],
+        wide_from_device: [0.; 3],
+        height: 1.22,
+    };
+    let mut pipe = Pipeline::new(1);
+    pipe.set_vision_geometry(Geometry::build(&calib));
+    let frame = Frame {
+        time_ns: 1_000_000_000,
+        view: FrameView::Side(crate::vision::Side::Right),
+        calibration: [0., 0., 0., 0., 0., 0., 1.22],
+        // Large SideR box with raw YOLOX class 5 (bus) and 7 (truck).
+        boxes: vec![
+            VisionBox {
+                xyxy: [180., 185., 340., 260.],
+                confidence: 0.92,
+                class_id: 5,
+            },
+            VisionBox {
+                xyxy: [180., 185., 340., 260.],
+                confidence: 0.92,
+                class_id: 7,
+            },
+        ],
+    };
+    pipe.vision(1_050_000_000, &frame).unwrap();
+    assert!(pipe.objects().iter().all(|o| o.kind != VehicleKind::Heavy));
+}
+
+#[test]
+fn outgoing_ff_bridges_the_side_lane_boundary_on_fresh_measurements() {
+    for (lateral, side_slot) in [(-1.5, 1), (1.5, 2)] {
+        let mut engine = MapEngine::default();
+        let before = [radar(40, 12., lateral, 0.), radar(41, 7., 0., 0.)];
+        let after = [radar(41, 7., 0., 0.)];
+        let mut outgoing_id = None;
+        for tick in 0..16 {
+            let points = if tick < 14 {
+                before.as_slice()
+            } else {
+                after.as_slice()
+            };
+            let mut entry = input(tick, points);
+            let (x, y, id) = if tick < 7 {
+                (12., -lateral, 40)
+            } else {
+                (7., 0., 41)
+            };
+            entry.lead = Some((
+                entry.time,
+                DisplayLead {
+                    motion: (x, f64::from(y), 0.),
+                    measured_track: Some(id),
+                    model_prob: 0.95,
+                },
+            ));
+            let out = engine.step(entry);
+            if tick == 6 {
+                outgoing_id = Some(out.slots[0].unwrap().obj_id);
+                assert!(out.slots[side_slot].is_none());
+            } else if (7..14).contains(&tick) {
+                assert_eq!(out.slots[0].unwrap().last_track_id, Some(41));
+                let adjacent = out.slots[side_slot].unwrap();
+                assert_eq!(Some(adjacent.obj_id), outgoing_id);
+                assert_eq!(adjacent.last_track_id, Some(40));
+            } else if tick >= 14 {
+                assert!(out.slots[side_slot].is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn outgoing_ff_cannot_displace_an_existing_side_vehicle() {
+    let mut engine = MapEngine::default();
+    let points = [
+        radar(40, 12., 1.5, 0.),
+        radar(41, 7., 0., 0.),
+        radar(42, 17., 3.5, 0.),
+    ];
+    for tick in 0..10 {
+        let mut entry = input(tick, &points);
+        let (x, y, id) = if tick < 7 {
+            (12., -1.5, 40)
+        } else {
+            (7., 0., 41)
+        };
+        entry.lead = Some((
+            entry.time,
+            DisplayLead {
+                motion: (x, y, 0.),
+                measured_track: Some(id),
+                model_prob: 0.95,
+            },
+        ));
+        let out = engine.step(entry);
+        if tick >= 6 {
+            assert_eq!(out.slots[0].unwrap().last_track_id, Some(u64::from(id)));
+            assert_eq!(out.slots[2].unwrap().last_track_id, Some(42));
+        }
+    }
 }

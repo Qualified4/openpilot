@@ -131,6 +131,7 @@ pub enum Predicate {
     ClusterHud,
     CcncMap,
     CcncVision,
+    CcncVisionWarmup,
     CcncLaneType,
     All(&'static [Predicate]),
     Any(&'static [Predicate]),
@@ -213,8 +214,16 @@ impl Predicate {
                     && !paths.exists("/dev/shm/ccnc_visiond.failed")
                     && CcncMap.evaluate(state, params, paths)?
             }
-            CcncMap => {
-                started
+            CcncMap | CcncVisionWarmup => {
+                let ready = if self == CcncMap {
+                    started
+                } else {
+                    !started
+                        && params.get_int("CcncVisionProcess").ok() == Some(1)
+                        && !paths.exists("/dev/shm/ccnc_visiond.failed")
+                        && !paths.exists("/dev/shm/ccnc_visiond.warmup_done")
+                };
+                ready
                     && !not_car
                     && params.get_bool("CcncExtendedDisplay").unwrap_or(false)
                     && params.get_bool("CcncMapProcess").unwrap_or(false)

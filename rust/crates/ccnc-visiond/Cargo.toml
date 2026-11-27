@@ -17,6 +17,7 @@ ccnc_vision_msg = { path = "../ccnc-vision-msg" }
 libc = "0.2"
 openpilot-messaging = { path = "../messaging" }
 openpilot-msgq = { path = "../msgq" }
+openpilot-params = { path = "../params" }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
 sha2 = "=0.10.9"
 tract-linalg = { version = "=0.23.10", features = ["multithread-mm"], optional = true }

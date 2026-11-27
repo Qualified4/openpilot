@@ -5,12 +5,16 @@
 //! message about once a second while nothing is processed. The side views are built from liveCalibration; no side
 //! frame is processed before calibrationd says calibrated.
 //!
-//! The road camera is looked at only while CcncMap has a radar car in FF, LF or RF without a confirmed kind, by
-//! day, at `gate::FrontPace`. The classifier runs on its own thread (`classify`) and never holds detection up.
+//! The road camera is looked at only while CcncMap has a radar car in FF, LF or RF without a confirmed kind (or one
+//! due a recheck), at `gate::FrontPace`, by day and by night (`detect::Detector::run_front`). The classifier runs on
+//! its own thread (`classify`) and never holds detection up.
 //!
 //! Environment:
-//! * `CCNC_VISIOND_ASSETS`: directory with the SHA-256 verified assets (default `/data/ccnc_visiond`).
+//! * `CCNC_VISIOND_ASSETS`: directory with `yolox_tiny_int8.onnx` and `kind_mnv3s_128.onnx` (default `assets`).
 //! * `CCNC_VISIOND_ENGINE`: `ort` (default) or `tract` when built with the `tract` feature.
+//! * `ORT_DYLIB_PATH`: libonnxruntime.so for the `ort` backend.
+//! * `CCNC_VISIOND_HALT`: set by the launcher when the assets are missing or their sha256 differs. The process
+//!   halts with this reason instead of loading anything.
 //! * `CCNC_VISIOND_FIXED_MAPS`: replay checks only. Directory with `map_vL.bin` and `map_vR.bin` used for every
 //!   frame instead of liveCalibration, which is then not needed.
 //! * `CCNC_VISIOND_POLICY`: `idle` (default, `SCHED_IDLE`), `batch`, or `other`.
@@ -26,6 +30,7 @@ mod classify;
 mod detect;
 mod engine;
 mod gate;
+mod mnn;
 mod night;
 mod nv12;
 mod pre;
@@ -46,9 +51,6 @@ use openpilot_messaging::services;
 use openpilot_msgq::{Publisher as Pub, Subscriber as Sub, VisionStream};
 
 const SPEED_SERVICE: &str = "carState";
-/// How long the road camera rests after a night frame (only the top half is converted to tell), whatever the map
-/// asks: the standing pace, so one dark frame (a tunnel, a glitch) costs little and night costs a top half every 2 s.
-const FRONT_NIGHT_REST_NS: u64 = 2_000_000_000;
 const CALIBRATION_SERVICE: &str = "liveCalibration";
 const MAP_SERVICE: &str = "customReserved3";
 const CAMERA_SERVER: &str = "camerad";
@@ -269,8 +271,15 @@ fn run() -> anyhow::Result<()> {
         Ok(library) => library,
         Err(err) => return halt("assets", err, &mut publisher),
     };
-    let loaded = detect::Detector::load(&assets, &library, &engine_name(), sched_cfg.threads)
-        .and_then(|mut detector| {
+    let mut backend = engine_name();
+    if matches!(backend.as_str(), "mnn" | "mnn-cpu") {
+        if let Err(error) = assets::verify_mnn(&assets) {
+            eprintln!("ccnc_visiond: MNN assets unavailable ({error:#}); using CPU ORT");
+            backend = "ort".into();
+        }
+    }
+    let loaded = detect::Detector::load(&assets, &library, &backend, sched_cfg.threads).and_then(
+        |mut detector| {
             if let Some(dir) = std::env::var_os("CCNC_VISIOND_FIXED_MAPS") {
                 detector.fixed_maps(std::path::Path::new(&dir))?;
                 eprintln!(
@@ -279,15 +288,16 @@ fn run() -> anyhow::Result<()> {
                 );
             }
             Ok(detector)
-        });
+        },
+    );
     let mut detector = match loaded {
         Ok(detector) => detector,
         Err(err) => return halt("load", err, &mut publisher),
     };
-    let kind_model = assets.join(classify::MODEL).to_string_lossy().into_owned();
-    let kind_engine = engine_name();
+    let kind_assets = assets.clone();
+    let kind_engine = backend;
     let mut classifier = match classify::Classifier::start(move || {
-        engine::open(&kind_engine, &kind_model, &library, [1, 3, 128, 128], 1)
+        classify::open_engine(&kind_assets, &library, &kind_engine)
     }) {
         Ok(classifier) => classifier,
         Err(err) => return halt("load", err.context("kind model"), &mut publisher),
@@ -311,35 +321,40 @@ fn run() -> anyhow::Result<()> {
     // back to back.
     let mut last_front = None;
     let mut front_pace = sched_cfg.front;
-    // After a night road frame the road camera rests (night frames get no answer, so the map's recheck stays open).
-    let mut front_rest_until = 0u64;
     let mut road_wrong_size = None;
-    let mut gate = gate::Gate::default();
+    let mut gate = gate::Gate::with_low_speed_only(!detector.is_gpu());
+    if !detector.is_gpu() {
+        eprintln!(
+            "ccnc_visiond: CPU fallback active; wide gate degraded to <= {:.1} m/s",
+            gate::STANDING_MAX_SPEED
+        );
+    }
     let mut calib = calib::Calib::default();
     let mut rejected = None;
     let mut calibrated = false;
     let mut quiet = Quiet { last: None };
     let mut failures = 0;
     let mut wrong_size = None;
+    let mut wide_unavailable = false;
     let mut threads_rechecked = false;
+    let min_period_ns = sched_cfg.min_period.as_nanos() as u64;
     while !STOP.load(Ordering::Relaxed) {
+        let now = clock_ns(libc::CLOCK_MONOTONIC);
         if let Some(bytes) = speed.receive(Duration::ZERO)? {
-            if let Some((v_ego, stamp)) = ccnc_vision_msg::car_state_speed(&bytes)
+            if let Some((cs, stamp)) = ccnc_vision_msg::car_state(&bytes)
                 .zip(ccnc_vision_msg::event_time(&bytes))
-                .filter(|(_, stamp)| *stamp <= clock_ns(libc::CLOCK_MONOTONIC))
+                .filter(|(_, stamp)| *stamp <= now)
             {
-                gate.speed(v_ego, stamp);
+                gate.car_state(cs.v_ego, cs.left_blinker, cs.right_blinker, stamp);
             }
         }
         if let Some(bytes) = map_sub.receive(Duration::ZERO)? {
-            if let Some(stamp) = ccnc_vision_msg::event_time(&bytes)
-                .filter(|stamp| *stamp <= clock_ns(libc::CLOCK_MONOTONIC))
-            {
+            if let Some(stamp) = ccnc_vision_msg::event_time(&bytes).filter(|stamp| *stamp <= now) {
                 if let Some(front_on) = ccnc_vision_msg::map_front_vision_on(&bytes) {
                     gate.front_vision(front_on, stamp);
                 }
-                if let Some(wanted) = ccnc_vision_msg::map_front_kind_wanted(&bytes) {
-                    gate.front_kind(wanted, stamp);
+                if let Some(ask) = ccnc_vision_msg::map_front_kind(&bytes) {
+                    gate.front_kind(ask, stamp);
                 }
             }
         }
@@ -382,14 +397,27 @@ fn run() -> anyhow::Result<()> {
             eprintln!("ccnc_visiond: kind thread ended; road camera off until restart");
             front_pace = None;
         }
+        let ready = detector.fixed() || calibrated;
+        let phase = gate.phase(clock_ns(libc::CLOCK_MONOTONIC), ready);
+        if phase == gate::Phase::Opened {
+            // Discard frames from above the speed limit and try the wide stream before its first road turn.
+            camera.discard(clock_ns(libc::CLOCK_BOOTTIME));
+            wide_unavailable = false;
+        }
         // Road camera answers are placed with liveCalibration: none without it.
         if let Some(pace) = front_pace.filter(|_| calibrated) {
             let now = clock_ns(libc::CLOCK_MONOTONIC);
-            if now >= front_rest_until && gate.front_due(now, last_front, pace) {
+            if gate.front_due(now, last_front, pace)
+                && (phase == gate::Phase::Closed
+                    || wide_unavailable
+                    || !gate.wide_due(now, min_period_ns)
+                    || gate.front_fits(now))
+            {
                 if let Some(frame) = road.poll() {
                     let size = (frame.layout.width, frame.layout.height);
                     if size != wcam::WIDE_SIZE {
                         last_front = Some(now);
+                        gate.front_finished(0);
                         if road_wrong_size != Some(size) {
                             eprintln!(
                                 "ccnc_visiond: road camera frame {}x{}, not {}x{}; not used",
@@ -409,7 +437,7 @@ fn run() -> anyhow::Result<()> {
                         recheck_threads(&sched_cfg, &applied, &mut threads_rechecked);
                     }
                     match found {
-                        Ok(found) if !found.night => {
+                        Ok(found) => {
                             let (boot_now, mono_now) = (
                                 clock_ns(libc::CLOCK_BOOTTIME),
                                 clock_ns(libc::CLOCK_MONOTONIC),
@@ -434,7 +462,7 @@ fn run() -> anyhow::Result<()> {
                                 frame_mono_time: frame_mono,
                                 view: View::CropFront,
                                 processing_ms: started.elapsed().as_secs_f32() * 1000.0,
-                                night_corrected: false,
+                                night_corrected: found.night,
                                 calibration: latest,
                                 boxes: found
                                     .boxes
@@ -451,33 +479,26 @@ fn run() -> anyhow::Result<()> {
                             send(&mut publisher, &out)?;
                             quiet.frame();
                         }
-                        Ok(_) => front_rest_until = last_front.unwrap_or(now) + FRONT_NIGHT_REST_NS,
                         Err(err) => eprintln!(
                             "ccnc_visiond: road frame {} dropped: {err:#}",
                             frame.frame_id
                         ),
                     }
+                    gate.front_finished(started.elapsed().as_nanos() as u64);
                     continue;
                 }
             }
         }
-        let ready = detector.fixed() || calibrated;
-        match gate.phase(clock_ns(libc::CLOCK_MONOTONIC), ready) {
-            gate::Phase::Closed => {
-                camera.discard(clock_ns(libc::CLOCK_BOOTTIME));
-                let status = if ready {
-                    Status::Resting
-                } else {
-                    Status::NotCalibrated
-                };
-                quiet.report(&mut publisher, status, gate.next_target().view(), latest)?;
-                sleep(IDLE);
-                continue;
-            }
-            // Frames of the time above the speed limit are never processed later, including the ones that came
-            // during the last sleep.
-            gate::Phase::Opened => camera.discard(clock_ns(libc::CLOCK_BOOTTIME)),
-            gate::Phase::Open => {}
+        if phase == gate::Phase::Closed {
+            camera.discard(clock_ns(libc::CLOCK_BOOTTIME));
+            let status = if ready {
+                Status::Resting
+            } else {
+                Status::NotCalibrated
+            };
+            quiet.report(&mut publisher, status, gate.next_target().view(), latest)?;
+            sleep(IDLE);
+            continue;
         }
         if let Some(took) = calib.usable().and_then(|c| detector.calibrate(c)) {
             // Frames that came while building are skipped: the camera gives only the latest one.
@@ -488,18 +509,24 @@ fn run() -> anyhow::Result<()> {
                 latest.wide_from_device_euler
             );
         }
+        let wait_ns = gate.wide_wait_ns(clock_ns(libc::CLOCK_MONOTONIC), min_period_ns);
+        if wait_ns > 0 {
+            sleep_interruptible(Duration::from_nanos(wait_ns).min(Duration::from_millis(20)));
+            continue;
+        }
         let started = Instant::now();
         let Some(frame) = camera.poll() else {
-            quiet.report(
-                &mut publisher,
-                Status::NoCamera,
-                gate.next_target().view(),
-                latest,
-            )?;
             // Without a camera server, try again at the idle rate instead of the frame rate.
             if camera.connected() {
                 sleep(FRAME_WAIT);
             } else {
+                wide_unavailable = true;
+                quiet.report(
+                    &mut publisher,
+                    Status::NoCamera,
+                    gate.next_target().view(),
+                    latest,
+                )?;
                 sleep(IDLE);
             }
             continue;
@@ -510,6 +537,7 @@ fn run() -> anyhow::Result<()> {
                 eprintln!("ccnc_visiond: wide camera frame {}x{}, the lens model is for {}x{}; frames are not processed", size.0, size.1, wcam::WIDE_SIZE.0, wcam::WIDE_SIZE.1);
             }
             wrong_size = Some(size);
+            wide_unavailable = true;
             quiet.report(
                 &mut publisher,
                 Status::UnsupportedCamera,
@@ -520,6 +548,7 @@ fn run() -> anyhow::Result<()> {
             continue;
         }
         wrong_size = None;
+        wide_unavailable = false;
         let target = gate.take_target(clock_ns(libc::CLOCK_MONOTONIC));
         let found = match detector.run(frame.layout, &frame.nv12, target) {
             Ok(found) => {
@@ -588,14 +617,85 @@ fn run() -> anyhow::Result<()> {
         };
         send(&mut publisher, &out)?;
         quiet.frame();
-        if !sched_cfg.min_period.is_zero() {
-            sleep_interruptible(sched_cfg.min_period.saturating_sub(started.elapsed()));
-        }
+        gate.wide_finished(
+            target,
+            clock_ns(libc::CLOCK_MONOTONIC),
+            started.elapsed().as_nanos() as u64,
+        );
     }
     Ok(())
 }
 
+fn run_warmup_cache() -> io::Result<()> {
+    let sched_cfg = sched::Config::from_env();
+    let _ = sched_cfg.apply_current();
+    let assets = PathBuf::from(
+        std::env::var("CCNC_VISIOND_ASSETS").unwrap_or_else(|_| "/data/ccnc_visiond".into()),
+    );
+    assets::verify_mnn(&assets).map_err(io::Error::other)?;
+    let cache_dir = mnn::cache_dir();
+    let backend = match std::env::var("CCNC_VISIOND_MNN_BACKEND").as_deref() {
+        Ok("cpu") => mnn::Backend::Cpu,
+        _ => mnn::Backend::OpenClFp16,
+    };
+    mnn::warmup_cache(&assets, &cache_dir, backend, sched_cfg.threads)
+        .map_err(|err| io::Error::other(format!("warmup-cache failed: {err:#}")))
+}
+
+fn run_check_cache() -> io::Result<()> {
+    let assets = PathBuf::from(
+        std::env::var("CCNC_VISIOND_ASSETS").unwrap_or_else(|_| "/data/ccnc_visiond".into()),
+    );
+    assets::verify_mnn(&assets).map_err(io::Error::other)?;
+    let cache_dir = mnn::cache_dir();
+    mnn::verify_all_caches_ready(&assets, &cache_dir)
+        .map_err(|err| io::Error::other(format!("check-cache failed: {err:#}")))
+}
+
+fn warmup_if_needed() -> anyhow::Result<()> {
+    if openpilot_params::Params::for_runtime()?.get_bool("IsOnroad")? {
+        return Ok(());
+    }
+    let result = if run_check_cache().is_ok() {
+        String::from("ready")
+    } else {
+        match run_warmup_cache() {
+            Ok(()) => String::from("warmed"),
+            Err(error) => format!("warmup unavailable: {error}"),
+        }
+    };
+    std::fs::write(format!("{}.warmup_done", state_path()), result)?;
+    Ok(())
+}
+
 fn main() -> std::process::ExitCode {
+    if std::env::args().any(|a| a == "--warmup-if-needed") {
+        return match warmup_if_needed() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("ccnc_visiond: {error:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if std::env::args().any(|a| a == "--check-cache") {
+        return match run_check_cache() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("ccnc_visiond: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    if std::env::args().any(|a| a == "--warmup-cache") {
+        return match run_warmup_cache() {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("ccnc_visiond: {err}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {

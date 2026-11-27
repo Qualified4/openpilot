@@ -80,7 +80,10 @@ impl Descriptor {
             restart_if_crash,
             sigkill: false,
             daemon: false,
-            optional: matches!(name, "ccnc_mapd" | "ccnc_lane_type" | "ccnc_visiond"),
+            optional: matches!(
+                name,
+                "ccnc_mapd" | "ccnc_lane_type" | "ccnc_visiond" | "ccnc_visiond_warmup"
+            ),
             rust: availability(name),
         }
     }
@@ -100,7 +103,9 @@ fn availability(name: &str) -> RustAvailability {
         "card" => ("openpilot-card", "openpilot-card"),
         "ccnc_lane_type" => ("openpilot-ccnc-lane-type", "openpilot-ccnc-lane-type"),
         "ccnc_mapd" => ("openpilot-ccnc-mapd", "openpilot-ccnc-mapd"),
-        "ccnc_visiond" => ("openpilot-ccnc-visiond", "openpilot-ccnc-visiond"),
+        "ccnc_visiond" | "ccnc_visiond_warmup" => {
+            ("openpilot-ccnc-visiond", "openpilot-ccnc-visiond")
+        }
         "carrot_bluetooth" => ("openpilot-bluetooth", "openpilot-bluetoothd"),
         "carrot_man" => ("openpilot-carrot-man", "openpilot-carrot-man"),
         "controlsd" => ("openpilot-controlsd", "openpilot-controlsd"),
@@ -562,6 +567,16 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
                 argv: &["openpilot-ccnc-visiond"],
             },
             CcncVision,
+            true,
+            false,
+        ),
+        Descriptor::new(
+            "ccnc_visiond_warmup",
+            Native {
+                cwd: ".",
+                argv: &["openpilot-ccnc-visiond", "--warmup-if-needed"],
+            },
+            CcncVisionWarmup,
             true,
             false,
         ),

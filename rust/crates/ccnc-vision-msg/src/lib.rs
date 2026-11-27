@@ -22,6 +22,7 @@ const MAP_SLOT_PRESENT_BIT: usize = 113;
 const MAP_SLOT_VISION_BYTE: usize = 15;
 /// `Slot.kindWanted`: the map's per-vid asking (`ccnc_map::vision::kind`), FF, LF and RF only.
 const MAP_SLOT_KIND_WANTED_BIT: usize = 114;
+const MAP_SLOT_KIND_CONFIRMED_BIT: usize = 112;
 
 const EVENT_WORDS: usize = 2;
 const EVENT_DISCRIMINANT_BYTE: usize = 8;
@@ -349,14 +350,36 @@ pub fn event_time(bytes: &[u8]) -> Option<u64> {
     Some(message.root()?.u64_at(0))
 }
 
-/// `carState.vEgo` of a valid carState Event.
-pub fn car_state_speed(bytes: &[u8]) -> Option<f32> {
+// CarState bit offsets in `cereal/car.capnp` (verified via pycapnp CarState.schema).
+const CAR_STATE_LEFT_BLINKER_BIT: usize = 69;
+const CAR_STATE_RIGHT_BLINKER_BIT: usize = 70;
+
+/// Speed and turn-signal fields read from a valid `carState` Event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarStateInfo {
+    pub v_ego: f32,
+    pub left_blinker: bool,
+    pub right_blinker: bool,
+}
+
+/// `carState.{vEgo, leftBlinker, rightBlinker}` of a valid carState Event.
+pub fn car_state(bytes: &[u8]) -> Option<CarStateInfo> {
     let message = Message::new(bytes)?;
     let event = message.root()?;
     if event.u16_at(EVENT_DISCRIMINANT_BYTE) != EVENT_CAR_STATE || event.bit(EVENT_INVALID_BIT) {
         return None;
     }
-    Some(message.struct_pointer(&event, 0)?.f32_at(0))
+    let cs = message.struct_pointer(&event, 0)?;
+    Some(CarStateInfo {
+        v_ego: cs.f32_at(0),
+        left_blinker: cs.bit(CAR_STATE_LEFT_BLINKER_BIT),
+        right_blinker: cs.bit(CAR_STATE_RIGHT_BLINKER_BIT),
+    })
+}
+
+/// `carState.vEgo` of a valid carState Event.
+pub fn car_state_speed(bytes: &[u8]) -> Option<f32> {
+    car_state(bytes).map(|c| c.v_ego)
 }
 
 /// `liveCalibration` of a valid liveCalibration Event.
@@ -399,8 +422,46 @@ pub fn map_front_vision_on(bytes: &[u8]) -> Option<bool> {
     Some(on)
 }
 
-/// Whether a valid CcncMap Event asks for road camera kind answers (`kindWanted` on FF, LF or RF): the road camera
-/// is looked at only then (`ccnc_visiond` front pacing). The map decides per vid how long it asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KindAsk {
+    None,
+    /// Only cars whose kind is confirmed: a recheck, or an answer of the other shape.
+    Confirmed,
+    /// A car without a confirmed kind.
+    Unconfirmed,
+}
+
+/// What a valid CcncMap Event asks for road camera kind answers: the road camera is looked at only then
+/// (`ccnc_visiond` front pacing). The map decides per vid how long it asks.
+pub fn map_front_kind(bytes: &[u8]) -> Option<KindAsk> {
+    let message = Message::new(bytes)?;
+    let event = message.root()?;
+    if event.u16_at(EVENT_DISCRIMINANT_BYTE) != EVENT_CCNC_MAP || event.bit(EVENT_INVALID_BIT) {
+        return None;
+    }
+    let map = message.struct_pointer(&event, 0)?;
+    if !map.bit(MAP_VALID_BIT) {
+        return Some(KindAsk::None);
+    }
+    let slots = message.struct_list(&map, 0)?;
+    let ask = slots
+        .iter()
+        .take(3)
+        .filter(|s| s.bit(MAP_SLOT_PRESENT_BIT) && s.bit(MAP_SLOT_KIND_WANTED_BIT));
+    Some(
+        ask.map(|s| {
+            if s.bit(MAP_SLOT_KIND_CONFIRMED_BIT) {
+                KindAsk::Confirmed
+            } else {
+                KindAsk::Unconfirmed
+            }
+        })
+        .max()
+        .unwrap_or(KindAsk::None),
+    )
+}
+
+/// Whether a front slot asks for a vehicle-kind classification.
 pub fn map_front_kind_wanted(bytes: &[u8]) -> Option<bool> {
     let message = Message::new(bytes)?;
     let event = message.root()?;
@@ -726,6 +787,44 @@ mod tests {
             None
         );
         assert_eq!(car_state_speed(&[]), None);
+        // A 1-word CarState (without blinker bits) reads blinkers as false.
+        assert_eq!(
+            car_state(&car_state_event(EVENT_CAR_STATE, true, 12.5)),
+            Some(CarStateInfo {
+                v_ego: 12.5,
+                left_blinker: false,
+                right_blinker: false
+            })
+        );
+        // 2-word CarState with leftBlinker (bit 69) and rightBlinker (bit 70).
+        let mut bytes = vec![0; 8 * 7];
+        put(&mut bytes, 4, 6u32.to_le_bytes());
+        put(&mut bytes, 8, struct_pointer(EVENT_WORDS, 1).to_le_bytes());
+        put(
+            &mut bytes,
+            16 + EVENT_DISCRIMINANT_BYTE,
+            EVENT_CAR_STATE.to_le_bytes(),
+        );
+        put(&mut bytes, 32, struct_pointer(2, 0).to_le_bytes());
+        put(&mut bytes, 40, 20.0f32.to_le_bytes());
+        bytes[40 + CAR_STATE_LEFT_BLINKER_BIT / 8] |= 1 << (CAR_STATE_LEFT_BLINKER_BIT % 8);
+        assert_eq!(
+            car_state(&bytes),
+            Some(CarStateInfo {
+                v_ego: 20.0,
+                left_blinker: true,
+                right_blinker: false
+            })
+        );
+        bytes[40 + CAR_STATE_LEFT_BLINKER_BIT / 8] = 1 << (CAR_STATE_RIGHT_BLINKER_BIT % 8);
+        assert_eq!(
+            car_state(&bytes),
+            Some(CarStateInfo {
+                v_ego: 20.0,
+                left_blinker: false,
+                right_blinker: true
+            })
+        );
     }
 
     fn ccnc_map_event(event_valid: bool, map_valid: bool, slots_cfg: [(bool, u8); 5]) -> Vec<u8> {

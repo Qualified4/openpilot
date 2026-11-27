@@ -40,6 +40,32 @@ fn sample(stamp: u64, generation: u32) -> MapOut {
 }
 
 #[test]
+fn rear_map_distance_converges_between_bsd_and_an_origin_pass() {
+    let mut map = sample(0, 1);
+    map.status = STATUS_BSD_LEFT;
+    map.slots[3] = None;
+    let mut link = MapLink::default();
+    let mut values = Values::new();
+    apply(&mut values, &map, &mut link);
+    assert_eq!(values["LR_DETECT_DISTANCE"], 8.);
+    assert_eq!(values["LR_DETECT"], 4.);
+    let mut slot = sample(0, 1).slots[3].unwrap();
+    slot.distance = 2.;
+    map.slots[3] = Some(slot);
+    apply(&mut values, &map, &mut link);
+    assert_eq!(values["LR_DETECT_DISTANCE"], 7.2);
+    for _ in 0..50 {
+        apply(&mut values, &map, &mut link);
+    }
+    assert!(values["LR_DETECT_DISTANCE"] < 0.01);
+    map.status |= STATUS_REAR_ANIMATED[0];
+    slot.distance = -5.;
+    map.slots[3] = Some(slot);
+    apply(&mut values, &map, &mut link);
+    assert!((0.8..0.81).contains(&values["LR_DETECT_DISTANCE"]));
+}
+
+#[test]
 fn invalid_or_missing_map_holds_250_ms_and_recovers_after_two_seconds() {
     let mut link = MapLink::default();
     let start = 3_000_000_000;
@@ -206,7 +232,7 @@ fn all_map_slots_are_packed_inside_only_the_ccnc_display_allowlist() {
         }
         let definition = writer.packer.dbc.message("CCNC_0x162").unwrap();
         let mut expected = Values::default();
-        apply(&mut expected, &input.map.unwrap());
+        apply(&mut expected, &input.map.unwrap(), &mut MapLink::default());
         for signal in &definition.signals {
             let old = signal.raw(&off.data).unwrap();
             let new = signal.raw(&on.data).unwrap();
@@ -284,7 +310,7 @@ fn map_saturates_ff_on_the_wire_and_uses_bsd_only_in_an_empty_rear_slot() {
         let physical = |name| field(name).physical(&raw(name)).unwrap();
         assert_eq!(physical("LR_DETECT_DISTANCE"), 8.);
         assert!((physical("LR_DETECT_LATERAL") - 2.8).abs() < 1e-9);
-        assert_eq!(physical("LR_DETECT"), 2.);
+        assert_eq!(physical("LR_DETECT"), 4.);
         assert_eq!(physical("RR_DETECT_DISTANCE"), 16.);
         assert_eq!(physical("RR_DETECT_LATERAL"), 3.5);
         assert_eq!(physical("RR_DETECT"), 4.);

@@ -2828,6 +2828,7 @@ dependencies = [
  "openpilot-messaging",
  "openpilot-msgq",
  "rustix",
+ "sha2",
  "signal-hook",
 ]
 
@@ -2840,6 +2841,7 @@ dependencies = [
  "libc",
  "openpilot-messaging",
  "openpilot-msgq",
+ "openpilot-params",
  "ort",
  "sha2",
  "tract-linalg",

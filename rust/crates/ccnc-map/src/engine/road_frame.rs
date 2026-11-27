@@ -5,6 +5,7 @@ use crate::input::model_v2::{Line, Model};
 use crate::world::PoseAt;
 
 pub(crate) const LANE_WIDTH: f64 = 3.5;
+const END_EXTENSION: f64 = 5.;
 type Point = (f64, f64);
 
 #[derive(Clone, Copy, Debug)]
@@ -15,9 +16,11 @@ struct Segment {
     s: f64,
 }
 
+#[derive(Clone)]
 pub(super) struct RoadFrame {
     segments: Vec<Segment>,
     origin: f64,
+    forward_end: f64,
     // Distance, centre offset and width from trustworthy lane pairs.
     lanes: Vec<(f64, f64, f64)>,
 }
@@ -30,6 +33,18 @@ impl RoadFrame {
         ego: PoseAt,
         past: impl Iterator<Item = PoseAt>,
         changing_lanes: bool,
+    ) -> Self {
+        Self::new_with_previous(path, model, model_pose, ego, past, changing_lanes, None)
+    }
+
+    pub(super) fn new_with_previous(
+        path: &[Point],
+        model: Option<&Model>,
+        model_pose: PoseAt,
+        ego: PoseAt,
+        past: impl Iterator<Item = PoseAt>,
+        changing_lanes: bool,
+        previous: Option<(&Self, PoseAt)>,
     ) -> Self {
         let to_ego = |(x, y): Point| {
             let (wx, wy) = model_pose.to_world(x, -y);
@@ -56,13 +71,48 @@ impl RoadFrame {
             if dx.hypot(dy) < 0.01 {
                 continue;
             }
-            // A stopping forecast can fold back on itself. Extrapolate the
-            // forward path before that fold so distant returns keep their range.
+            // A stopping forecast can fold back on itself.
             if direction.is_some_and(|(tx, ty)| dx * tx + dy * ty <= 0.) {
                 break;
             }
             direction = Some((dx, dy));
             points.push(point);
+        }
+        // When stopping causes modelV2.position to collapse below 1 m, extend continuously
+        // from the previous valid road frame (or past tangent) instead of snapping to (50, 0).
+        if points.last().is_none_or(|p| p.0 < 1. && p.1.abs() < 1.) {
+            if let Some((prev, prev_pose)) = previous {
+                let prev_to_ego = |s: f64| {
+                    let (px, py) = prev.cartesian(s, 0.);
+                    let (wx, wy) = prev_pose.to_world(px, -py);
+                    let (ex, ey) = ego.to_ego(wx, wy);
+                    (ex, -ey)
+                };
+                for s in [2., 5., 10., 15., 20., 30., 40., 50.] {
+                    let candidate = prev_to_ego(s);
+                    if !candidate.0.is_finite() || !candidate.1.is_finite() {
+                        break;
+                    }
+                    let last = points[points.len() - 1];
+                    let (dx, dy) = (candidate.0 - last.0, candidate.1 - last.1);
+                    if dx <= 0.25 || dx.hypot(dy) < 0.25 {
+                        continue;
+                    }
+                    if direction.is_some_and(|(tx, ty)| dx * tx + dy * ty <= 0.) {
+                        break;
+                    }
+                    direction = Some((dx, dy));
+                    points.push(candidate);
+                }
+            } else if points.len() >= 2 {
+                let a = points[points.len() - 2];
+                let b = points[points.len() - 1];
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len = dx.hypot(dy);
+                if len > 0.01 && dx / len > 0.5 {
+                    points.push((b.0 + 50. * dx / len, b.1 + 50. * dy / len));
+                }
+            }
         }
         if points.last().is_none_or(|p| p.0 < 1. && p.1.abs() < 1.) {
             points.push((50., 0.));
@@ -86,9 +136,40 @@ impl RoadFrame {
         let mut frame = Self {
             segments,
             origin: 0.,
+            forward_end: s,
             lanes: Vec::new(),
         };
+        let last = *frame.segments.last().expect("forward segment");
+        let (tx, ty) = last.tangent;
         frame.origin = frame.project(0., 0.).0;
+        let end = (
+            last.start.0 + last.length * tx,
+            last.start.1 + last.length * ty,
+        );
+        let earlier = frame.cartesian((s - frame.origin - END_EXTENSION).max(0.), 0.);
+        let (dx, dy) = (end.0 - earlier.0, end.1 - earlier.1);
+        // Limit how far the final model tangent influences returns past the forecast.
+        // A short stopping path can otherwise steer the entire radar range.
+        let mut tail = end;
+        let mut along = 0.;
+        if dx > 0. && dy.abs() > 1e-6 {
+            let span = dx.hypot(dy);
+            let tangent = (dx / span, dy / span);
+            along = END_EXTENSION.min(1. / tangent.1.abs());
+            tail = (end.0 + along * tangent.0, end.1 + along * tangent.1);
+            frame.segments.push(Segment {
+                start: end,
+                tangent,
+                length: along,
+                s,
+            });
+        }
+        frame.segments.push(Segment {
+            start: tail,
+            tangent: (1., 0.),
+            length: 0.,
+            s: s + along,
+        });
         if let Some(model) = model.filter(|m| {
             !changing_lanes
                 && m.lane_lines.len() >= 3
@@ -112,22 +193,53 @@ impl RoadFrame {
                 }
             }
         }
+        if frame.lanes.is_empty() && !changing_lanes {
+            if let Some((prev, prev_pose)) = previous {
+                let shift = (ego.s - prev_pose.s).max(0.);
+                for &(sample, offset, width) in &prev.lanes {
+                    let shifted = sample - shift;
+                    if (-5. ..=35.).contains(&shifted) {
+                        frame.lanes.push((shifted, offset, width));
+                    }
+                }
+            }
+        }
         frame
     }
 
+    pub(super) fn ego_lane_coord(&self) -> f64 {
+        self.lane_u(0., 0.)
+    }
+
     pub(super) fn project(&self, x: f64, y: f64) -> (f64, f64) {
+        self.project_in(x, y, f64::NEG_INFINITY, f64::INFINITY)
+    }
+
+    pub(super) fn project_near(&self, x: f64, y: f64, s: f64, radius: f64) -> (f64, f64) {
+        self.project_in(x, y, s - radius, s + radius)
+    }
+
+    fn project_in(&self, x: f64, y: f64, min_s: f64, max_s: f64) -> (f64, f64) {
         let (mut best, mut road) = (f64::INFINITY, (x, y));
         for (i, seg) in self.segments.iter().enumerate() {
             let (tx, ty) = seg.tangent;
             let (dx, dy) = (x - seg.start.0, y - seg.start.1);
-            let along = (dx * tx + dy * ty).clamp(
-                if i == 0 { f64::NEG_INFINITY } else { 0. },
-                if i + 1 == self.segments.len() {
-                    f64::INFINITY
-                } else {
-                    seg.length
-                },
-            );
+            let start = seg.s - self.origin;
+            let lo = if i == 0 {
+                min_s - start
+            } else {
+                (min_s - start).max(0.)
+            };
+            let end = if i + 1 == self.segments.len() {
+                f64::INFINITY
+            } else {
+                seg.length
+            };
+            let hi = (max_s - start).min(end);
+            if lo > hi {
+                continue;
+            }
+            let along = (dx * tx + dy * ty).clamp(lo, hi);
             let error = (dx - along * tx).powi(2) + (dy - along * ty).powi(2);
             if error < best {
                 best = error;
@@ -152,7 +264,42 @@ impl RoadFrame {
         )
     }
 
-    pub(super) fn lane_u(&self, s: f64, d: f64) -> f64 {
+    pub(super) fn beyond_forecast(&self, s: f64) -> bool {
+        s + self.origin > self.forward_end
+    }
+
+    pub(super) fn disagrees(&self, old: &Self, past: PoseAt, ego: PoseAt) -> bool {
+        [12., 24., 36., 48.].into_iter().any(|s| {
+            if old.beyond_forecast(s) {
+                return false;
+            }
+            let (x, y) = old.cartesian(s, 0.);
+            let (wx, wy) = past.to_world(x, -y);
+            let (x, y) = ego.to_ego(wx, wy);
+            let (new_s, d) = self.project(x, -y);
+            // A distant forecast can drift more between model updates.
+            !self.beyond_forecast(new_s) && d.abs() > 1.0 + 0.035 * s
+        })
+    }
+
+    pub(super) fn advance(mut self, past: PoseAt, ego: PoseAt) -> Self {
+        let (sin, cos) = (past.heading - ego.heading).sin_cos();
+        for seg in &mut self.segments {
+            let (wx, wy) = past.to_world(seg.start.0, -seg.start.1);
+            let (ex, ey) = ego.to_ego(wx, wy);
+            seg.start = (ex, -ey);
+            let (tx, ty) = seg.tangent;
+            seg.tangent = (cos * tx + sin * ty, cos * ty - sin * tx);
+        }
+        let shift = self.project(0., 0.).0;
+        self.origin += shift;
+        for (sample, _, _) in &mut self.lanes {
+            *sample -= shift;
+        }
+        self
+    }
+
+    fn lane_geometry(&self, s: f64) -> (f64, f64) {
         // Blend out local corrections outside the measured range. Weak or inconsistent boundaries
         // cannot steer the centreline away from position.
         let mut weights = 0.;
@@ -164,7 +311,17 @@ impl RoadFrame {
             weights += weight;
         }
         let norm = weights.max(1.);
-        (d - offset / norm) / (LANE_WIDTH + width_delta / norm)
+        (offset / norm, LANE_WIDTH + width_delta / norm)
+    }
+
+    pub(super) fn lane_u(&self, s: f64, d: f64) -> f64 {
+        let (offset, width) = self.lane_geometry(s);
+        (d - offset) / width
+    }
+
+    pub(super) fn lane_center(&self, s: f64, lane: f64) -> f64 {
+        let (offset, width) = self.lane_geometry(s);
+        offset + lane * width
     }
 }
 
@@ -179,6 +336,76 @@ fn line_y(line: &Line, x: f64) -> Option<f64> {
         return None;
     }
     Some(f64::from(left) + (x - f64::from(lo)) / f64::from(hi - lo) * f64::from(right - left))
+}
+
+pub(super) struct CornerLane<'a> {
+    pub road: RoadObservation<'a>,
+    pub model_pose: PoseAt,
+    pub ego: PoseAt,
+    /// Right-positive curvature from live ego rotation.
+    pub curvature: f64,
+}
+
+impl CornerLane<'_> {
+    fn in_model_frame(&self, (x, y): Point) -> Point {
+        let (wx, wy) = self.ego.to_world(x, -y);
+        let (x, y) = self.model_pose.to_ego(wx, wy);
+        (x, -y)
+    }
+
+    fn boundary(&self, index: usize, x: f64, confidence: f32) -> Option<f64> {
+        let model = self.road.lines?;
+        if *model.lane_line_probs.get(index)? < confidence {
+            return None;
+        }
+        line_y(model.lane_lines.get(index)?, x)
+    }
+
+    fn model_lane_u(&self, (x, y): Point) -> Option<f64> {
+        let (x, y) = self.in_model_frame((x, y));
+        let left = self.boundary(1, x, 0.75)?;
+        let right = self.boundary(2, x, 0.75)?;
+        let width = right - left;
+        (2.8..=4.5)
+            .contains(&width)
+            .then(|| (y - (left + right) / 2.) / width)
+    }
+
+    pub fn same_lane_ahead(&self, lead: Point, far: Point, lead_u: f64, side_u: f64) -> bool {
+        let (lx, ly) = lead;
+        let (x, y) = far;
+        if !(4. ..=32.).contains(&(x - lx)) || !(0.16..=0.85).contains(&(self.curvature * x).abs())
+        {
+            return false;
+        }
+        // Compare the radar returns to the measured lane at their own ranges. A trusted
+        // line pair also takes precedence when it places the farther return in a side lane.
+        if let Some(u) = self.model_lane_u(far) {
+            return u.abs() <= 0.34 && self.model_lane_u(lead).is_some_and(|u| u.abs() <= 0.40);
+        }
+        let (mx, my) = self.in_model_frame(far);
+        let boundary = if side_u < 0. { 1 } else { 2 };
+        if self
+            .boundary(boundary, mx, 0.55)
+            .is_some_and(|edge| (my - edge) * side_u.signum() > 0.45)
+        {
+            return false;
+        }
+
+        // When the lines cannot constrain the far point, check the arc through the near
+        // lead against the ego's turn. The circular residual is a distance in metres.
+        let k = 2. * ly / (lx * lx + ly * ly);
+        if !(10. ..=35.).contains(&lx)
+            || lead_u.abs() > 0.30
+            || k * side_u <= 0.
+            || (k - self.curvature).abs() > 0.55 * self.curvature.abs()
+            || (k * x).abs() > 0.85
+        {
+            return false;
+        }
+        let residual = (2. * y - k * (x * x + y * y)) / (1. + (1. - k * y).hypot(k * x));
+        residual.abs() <= 0.85
+    }
 }
 
 /// A delayed detection beyond a trusted outer lane line can be passing oncoming traffic.

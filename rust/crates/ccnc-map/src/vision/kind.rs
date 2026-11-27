@@ -48,6 +48,9 @@ pub const GAP_S: f64 = 0.8;
 pub const MAX_GAP_S: f64 = 10.0;
 pub const N_CONFIRM: u32 = 2;
 pub const N_FLIP: u32 = 4;
+/// Physical height floor for heavy vehicles (trucks/buses): passenger vans such as a yellow school
+/// Staria (~1.72-1.99 m) must not confirm as TRUCK even when MNv3 predicts bus with high confidence.
+pub const MIN_TRUCK_HEIGHT_M: f64 = 2.05;
 /// A truck or bus answer counts from `MIN_PROB` when its box is this tall at its track's distance (item 68, the
 /// 47d/47c/479 replays: car answers' boxes are 1.4-1.6 m tall at the median and 2.0-2.1 m at the 95th percentile,
 /// truck and bus answers' 2.7-3.7 m at the median; of the 0.6-0.8 truck answers 46/50 big vehicles' boxes are this
@@ -74,10 +77,13 @@ pub const SAME_CAR_SPEED: f64 = 2.5;
 /// A new vid takes the confirmed kind of a car the radar saw at most this long ago (`LinkGates::BODY.gap`: the
 /// tracker keeps a radar id on its car across a gap this long).
 pub const INHERIT_GAP_S: f64 = 0.8;
-/// Side view answers are tied to vids only when this is on. To turn it on: score the classifier on hand labelled
-/// side view boxes (the front labels say nothing about the side views' angle and distortion), check the confirmed
-/// kinds of the 58 scenes and the truck/bus scenes 30, 31, 44, then turn on `ccnc_visiond`'s `SIDE_KINDS` too.
-pub const SIDE_KINDS: bool = false;
+/// Side view answers are tied to vids when this is on (filtered to boxes >= `MIN_SIDE_BOX_H_PX`
+/// and physical height >= `MIN_TRUCK_HEIGHT_M` for heavy confirmation).
+pub const SIDE_KINDS: bool = true;
+/// Minimum virtual side-view (512x384) box height in pixels for side-view kind voting.
+pub const MIN_SIDE_BOX_H_PX: f64 = 48.0;
+/// Virtual pinhole focal length for 512x384, 80 deg HFOV: 256 / tan(40 deg).
+const SIDE_FOCAL: f64 = 305.088_94;
 
 /// Road camera of the 1344x760 device (det-cost `geom.py`).
 const FOCAL: f64 = 1141.5;
@@ -297,6 +303,9 @@ impl Vote {
             return false;
         }
         let answer = shape(kind);
+        if answer == KIND_TRUCK && height.is_finite() && height < MIN_TRUCK_HEIGHT_M {
+            return false;
+        }
         if !(prob >= min_prob(answer, height)) {
             // Too unsure a truck to count, but not a car either.
             if self.streak.0 == KIND_CAR {
@@ -492,11 +501,21 @@ impl Kinds {
         camera: &FrontCam,
         tracks_near: impl Fn(u64) -> Option<(u64, Vec<Track>)>,
     ) {
+        self.observe_matches(results, camera, tracks_near, |_, _| None);
+    }
+
+    pub(crate) fn observe_matches(
+        &mut self,
+        results: &[KindResult],
+        camera: &FrontCam,
+        tracks_near: impl Fn(u64) -> Option<(u64, Vec<Track>)>,
+        side_cands: impl Fn(u64, Side) -> Option<Vec<Cand>>,
+    ) {
         self.observe_impl(
             results,
             Some(camera),
             tracks_near,
-            |_, _| None,
+            side_cands,
             // Shadow tracks are recorded under their object ID at capture time.
             |_, id| u32::try_from(id).ok(),
             false,
@@ -526,31 +545,35 @@ impl Kinds {
                         .collect()
                 }),
                 KindView::Side(side) if SIDE_KINDS => {
-                    side_cands(result.time_ns, side).map_or_else(Vec::new, |cands| {
-                        let Some(cand) = cands.iter().find(|c| {
-                            c.bbox
+                    if result.xyxy[3] - result.xyxy[1] < MIN_SIDE_BOX_H_PX {
+                        Vec::new()
+                    } else {
+                        side_cands(result.time_ns, side).map_or_else(Vec::new, |cands| {
+                            let Some(cand) = cands.iter().find(|c| {
+                                c.bbox
+                                    .iter()
+                                    .zip(&result.xyxy)
+                                    .all(|(a, b)| (a - b).abs() < 0.5)
+                            }) else {
+                                return Vec::new();
+                            };
+                            tracks
                                 .iter()
-                                .zip(&result.xyxy)
-                                .all(|(a, b)| (a - b).abs() < 0.5)
-                        }) else {
-                            return Vec::new();
-                        };
-                        tracks
-                            .iter()
-                            .filter_map(|t| Some((side_gate(cand, t)?, t)))
-                            .min_by(|a, b| a.0.total_cmp(&b.0))
-                            .into_iter()
-                            .collect()
-                    })
+                                .filter_map(|t| Some((side_gate(cand, t)?, t)))
+                                .min_by(|a, b| a.0.total_cmp(&b.0))
+                                .into_iter()
+                                .collect()
+                        })
+                    }
                 }
                 KindView::Side(_) => Vec::new(),
             };
             // A road camera box is not the car of a track it would be too tall at (a farther car seen through it).
-            let height = |t: &Track| {
-                if result.view == KindView::Front {
-                    front_height(t, &result.xyxy)
-                } else {
-                    f64::NAN
+            let height = |t: &Track| match result.view {
+                KindView::Front => front_height(t, &result.xyxy),
+                KindView::Side(_) => {
+                    let range = (t.d_rel + CAM2B).hypot(t.y_rel);
+                    (result.xyxy[3] - result.xyxy[1]) * range / SIDE_FOCAL
                 }
             };
             let Some(&(_, lead)) = placed
@@ -924,6 +947,21 @@ mod tests {
         car.observe(0.5, KIND_TRUCK, 0.55, f64::NAN);
         car.observe(1.0, KIND_CAR, 0.9, f64::NAN);
         assert!(car.confirmed());
+    }
+
+    #[test]
+    fn low_height_van_cannot_confirm_as_truck() {
+        let mut van = Vote::new();
+        assert!(!van.observe(0.0, KIND_BUS, 0.98, 1.72));
+        assert!(!van.observe(2.0, KIND_BUS, 0.99, 1.64));
+        assert!(
+            !van.confirmed(),
+            "1.72 m passenger van below MIN_TRUCK_HEIGHT_M must not confirm as TRUCK"
+        );
+        assert!(van.observe(4.0, KIND_CAR, 0.85, 1.72));
+        assert!(van.observe(5.0, KIND_CAR, 0.85, 1.72));
+        assert_eq!(van.shown, KIND_CAR);
+        assert!(van.confirmed());
     }
 
     #[test]
@@ -1484,7 +1522,7 @@ mod tests {
         assert_ne!(old, new);
         let cam = FrontCam::new([0.0, 0.0, 0.0], 1.22).unwrap();
         let (u, v) = cam.radar_ground(20.0, 0.0).unwrap();
-        let (w, h) = (1.8 * FOCAL / 21.52, 1.5 * FOCAL / 21.52);
+        let (w, h) = (1.8 * FOCAL / 21.52, 2.6 * FOCAL / 21.52);
         let bbox = [u - w / 2., v - h, u + w / 2., v + 2.];
         let history = [
             (
@@ -1555,9 +1593,9 @@ mod tests {
         };
         let ahead = track(7, 20.0, 0.0);
         let (u, v) = cam.radar_ground(20.0, 0.0).unwrap();
-        // A 1.8 m wide, 1.5 m high car at 21.5 m from the camera.
+        // A 1.8 m wide, 2.6 m high truck at 21.5 m from the camera.
         let w = 1.8 * FOCAL / 21.52;
-        let h = 1.5 * FOCAL / 21.52;
+        let h = 2.6 * FOCAL / 21.52;
         let bbox = [u - w / 2., v - h, u + w / 2., v + 2.];
         assert!(front_gate(&cam, &ahead, &bbox).is_some_and(|q| q < 0.01));
         assert_eq!(

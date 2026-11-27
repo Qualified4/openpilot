@@ -45,6 +45,7 @@ impl Tracker {
             obj_id: self.last_id,
             s,
             d,
+            projection_remainder: (0., 0.),
             v_s,
             v_d: 0.,
             var_s: 1.4,
@@ -65,6 +66,7 @@ impl Tracker {
             verified_travel: 0.,
             moved: false,
             range_consistent: false,
+            range_recovered_t: None,
             handoff_until: f64::NEG_INFINITY,
             vision_hits: 0,
             front_box_t: None,
@@ -78,6 +80,7 @@ impl Tracker {
             detector_kind: VehicleKind::Unknown,
             kind_vote: 0.,
             car_streak: 0,
+            pedestrian_veto_t: None,
         });
         self.objects.last_mut()
     }
@@ -89,6 +92,16 @@ impl Tracker {
     }
 
     pub fn front_kinds(&mut self, published: u64, camera: &FrontCam, results: &[KindResult]) {
+        self.observe_kinds(published, camera, results, |_, _| None);
+    }
+
+    pub fn observe_kinds(
+        &mut self,
+        published: u64,
+        camera: &FrontCam,
+        results: &[KindResult],
+        side_cands: impl Fn(u64, crate::vision::Side) -> Option<Vec<det_rules::Cand>>,
+    ) {
         let results: Vec<_> = results
             .iter()
             .copied()
@@ -99,9 +112,44 @@ impl Tracker {
         let history = &self.camera_history;
         // A box votes for its best capture-time object. A nearby shadow object may
         // be a separate passenger car even when it fits within one bus length.
-        self.kinds.observe_front_matches(&results, camera, |t| {
-            camera_tracks(history, t).map(|(stamp, tracks)| (*stamp, tracks.clone()))
-        });
+        self.kinds.observe_matches(
+            &results,
+            camera,
+            |t| camera_tracks(history, t).map(|(stamp, tracks)| (*stamp, tracks.clone())),
+            side_cands,
+        );
+    }
+
+    /// Suppress low-speed roadside radar-only false positives that coincide with a detected person.
+    /// Pedestrians are never promoted to displayed vehicles.
+    pub fn observe_pedestrian(
+        &mut self,
+        now: f64,
+        speed: f64,
+        frame: &RoadFrame,
+        confidence: f64,
+        x: f64,
+        y: f64,
+    ) {
+        if !(0.45..=1.).contains(&confidence) || !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        let (s, d) = frame.project(x, y);
+        let range_gate = (2.0 + 0.15 * s.abs()).min(5.0);
+        for o in &mut self.objects {
+            if o.vision_hits > 0
+                || o.evidence.last_lead_t.is_some()
+                || (o.moved && o.verified_travel >= 3.0)
+                || (o.v_s + speed).abs() > 3.0
+                || o.lane_u.abs() < 0.55
+            {
+                continue;
+            }
+            if (o.s - s).abs() <= range_gate && (o.d - d).abs() <= 1.2 {
+                o.pedestrian_veto_t = Some(now);
+                o.support(-1.2 * confidence);
+            }
+        }
     }
 
     pub fn front_boxes(&mut self, capture: u64, camera: &FrontCam, boxes: &[[f64; 4]]) {
@@ -133,17 +181,30 @@ impl Tracker {
         past: PoseAt,
         ego: PoseAt,
     ) {
+        let turning = (ego.heading - past.heading).abs() > 0.085 * dt;
         for o in &mut self.objects {
             let v_absolute = o.v_s + speed;
-            let (x, y) = old.cartesian(o.s + v_absolute * dt, o.d + o.v_d * dt);
-            let (wx, wy) = past.to_world(x, -y);
+            let predicted_d = o.d + o.v_d * dt;
+            let (x, y) = old.cartesian(o.s + v_absolute * dt, predicted_d);
+            let (rx, ry) = o.projection_remainder;
+            let (wx, wy) = past.to_world(x + rx, -(y + ry));
             let (ex, ey) = ego.to_ego(wx, wy);
-            let (s, d) = new.project(ex, -ey);
-            o.s += o.v_s * dt;
-            // A refreshed path can change its length and centre quickly. Carry the coordinate
-            // change across gradually so path noise cannot teleport an unobserved object.
-            o.s += 0.25 * (s - o.s).clamp(-1., 1.);
-            o.d += (d - o.d).clamp(-0.65, 0.65);
+            let (mut s, mut d) = new.project(ex, -ey);
+            let chart_jump = (d - predicted_d).abs();
+            if chart_jump > 0.95 || turning && chart_jump > 0.55 {
+                let predicted_s = o.s + v_absolute * dt - (ego.s - past.s);
+                if (s - predicted_s).abs() > 4.2 {
+                    (s, d) = new.project_near(ex, -ey, predicted_s, 4.2);
+                }
+                // A refreshed forecast (including its tail) can move the road frame
+                // several metres in one tick. Adopt it gradually while preserving the
+                // Cartesian prediction for radar association via the remainder below.
+                let step = (6. * dt).min(0.40);
+                d = predicted_d + (d - predicted_d).clamp(-step, step);
+            }
+            (o.s, o.d) = (s, d);
+            let (x, y) = new.cartesian(o.s, o.d);
+            o.projection_remainder = (ex - x, -ey - y);
             o.v_d *= (-dt / 0.45).exp();
             o.var_s = (o.var_s + 1.8 * dt).min(7.);
             o.var_d += 0.85 * dt;
@@ -192,11 +253,18 @@ impl Tracker {
         for (mi, m) in measurements.iter().enumerate() {
             for (oi, o) in self.objects.iter().enumerate() {
                 let same = o.evidence.last_track_id == Some(m.id);
-                let (ds, dd, dv) = (
+                let (mut ds, mut dd, dv) = (
                     (o.s - m.s).abs(),
                     (o.d - m.d).abs(),
                     (o.v_s - m.speed).abs(),
                 );
+                if frame.beyond_forecast(o.s.max(m.s))
+                    || o.projection_remainder.0.hypot(o.projection_remainder.1) > 0.25
+                {
+                    let (x, y) = o.cartesian(frame);
+                    ds = (x - m.x).abs();
+                    dd = (y - m.y).abs();
+                }
                 if o.s < -1.0 && m.s > o.s + 0.9
                     || ds > if same { 4.2 } else { 2.8 }
                     || dd > if same { 2.5 } else { 1.6 }
@@ -372,7 +440,7 @@ impl Tracker {
                 .iter_mut()
                 .filter(|o| o.supports_stationary_vision(now, speed))
                 .filter_map(|o| {
-                    let (rx, ry) = frame.cartesian(o.s, o.d);
+                    let (rx, ry) = o.cartesian(frame);
                     let radar_range = rx + CAM2B;
                     // Flat-road range inferred from a box bottom is noisy. Bearing
                     // constrains the match without letting a close box label a distant echo.
@@ -412,7 +480,16 @@ impl Tracker {
             let ds = (o.s - s - (o.v_s + speed) * age).abs();
             let dd = (o.d - d).abs();
             let range_gate = (1.6 + 0.12 * s.abs()).min(5.);
-            (ds <= range_gate && dd < 1.3).then_some(ds / range_gate + dd / 1.3)
+            // Motorcycles (0.8 m width) use a tighter lateral gate so lane-splitting bikes stay
+            // separate from neighboring passenger cars.
+            let lat_gate = if obs.kind == VehicleKind::Motorcycle
+                || o.detector_kind == VehicleKind::Motorcycle
+            {
+                0.85
+            } else {
+                1.3
+            };
+            (ds <= range_gate && dd < lat_gate).then_some(ds / range_gate + dd / lat_gate)
         };
         let matched = self
             .objects
@@ -428,7 +505,10 @@ impl Tracker {
                 && (0.5..=1.55).contains(&u.abs())
                 && age <= 0.2 =>
             {
-                self.create(s, d, -speed, u)
+                // While driving (> 3 m/s), a blind-spot side detection is assumed co-moving (v_s = 0)
+                // rather than stationary (-speed) so it stays inside the association gate until the next wide frame.
+                let initial_v_s = if speed > 3. { 0. } else { -speed };
+                self.create(s, d, initial_v_s, u)
             }
             None => None,
         };
@@ -443,11 +523,10 @@ impl Tracker {
                 o.evidence.last_vision_t = Some(obs.time);
                 o.vision_hits += 1;
                 o.support(1.25 * obs.confidence);
-                if o.evidence.last_radar_t.is_none_or(|t| now - t > 0.12) {
+                if o.evidence.last_radar_t.is_none_or(|t| now - t > 0.12) && s <= 15. {
                     let innovation = s + (o.v_s + speed) * age - o.s;
                     o.s += 0.32 * innovation.clamp(-1., 1.);
                     o.d += 0.32 * (d - o.d).clamp(-0.8, 0.8);
-                    o.v_s += 0.45 * innovation.clamp(-1.5, 1.5);
                     o.var_s *= 0.85;
                     o.var_d *= 0.85;
                 }
@@ -463,19 +542,24 @@ impl Tracker {
         frame: &RoadFrame,
         radar: &[(f64, f64)],
         blind: [bool; 2],
+        previous_rear: [Option<u64>; 2],
     ) {
         for o in &mut self.objects {
-            let (x, y) = frame.cartesian(o.s, o.d);
+            let (x, y) = o.cartesian(frame);
             o.lane_u = frame.lane_u(o.s, o.d);
             o.stationary_radar_continuous &=
                 speed <= 3. && o.supports_stationary_vision(now, speed);
+            let side = o.lane_u.abs() > 0.5;
+            let near_side = side && (-1. ..=6.5).contains(&o.s);
+            let vision_window = if near_side { 0.55 } else { 0.12 };
             let observed = o.evidence.last_radar_t == Some(now)
                 || o.evidence.last_lead_t == Some(now)
-                || o.evidence.last_vision_t.is_some_and(|t| now - t <= 0.12);
+                || o.evidence
+                    .last_vision_t
+                    .is_some_and(|t| now - t <= vision_window);
             if observed {
                 continue;
             }
-            let side = o.lane_u.abs() > 0.5;
             let in_bsd = side && (-8. ..=0.).contains(&o.s);
             let bsd = in_bsd && blind[usize::from(o.lane_u > 0.)];
             let occluded = x > 6.
@@ -495,6 +579,14 @@ impl Tracker {
                 30.
             } else if visible {
                 22.
+            } else if side
+                && o.rear_coast(
+                    now,
+                    previous_rear[usize::from(o.lane_u > 0.)] == Some(o.obj_id),
+                    blind[usize::from(o.lane_u > 0.)],
+                )
+            {
+                1.5
             } else if bsd {
                 o.evidence.last_bsd_t = Some(now);
                 if now <= o.handoff_until {
@@ -506,6 +598,9 @@ impl Tracker {
                 3.2
             } else if occluded {
                 8.
+            } else if near_side && o.evidence.last_vision_t.is_some_and(|t| now - t <= 1.15) {
+                // Bridge 2 Hz (500 ms total / 1.0 s per-side) cruise wide cadence in the blind spot.
+                0.5
             } else {
                 12.
             };
@@ -563,11 +658,21 @@ fn update_radar(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, sp
     // Huber influence bounds the displacement from a single inconsistent reflection.
     // Measured relative speed, rather than the position residual, drives longitudinal prediction.
     let gain_s = o.var_s / (o.var_s + 0.55);
-    let gain_d = o.var_d / (o.var_d + 0.32);
+    // Suppress small stationary innovations while responding to lateral travel.
+    let near = ((15. - m.x) / 5.).clamp(0., 1.);
+    let movement = ((o.v_d.abs() - 0.22) / 0.55).clamp(0., 1.);
+    let response = ((dd.abs() - 0.20) / 0.45)
+        .clamp(0., 1.)
+        .max(near * movement);
+    let gain_d = o.var_d / (o.var_d + 0.32) * (0.40 + 0.60 * response);
     o.s += gain_s * ds.clamp(-0.40, 0.40);
     o.d += gain_d * dd.clamp(-0.62, 0.62);
     o.v_s += 0.45 * (m.speed - o.v_s).clamp(-2.6, 2.6);
-    o.v_d = (o.v_d + 0.6 * dd.clamp(-0.8, 0.8)).clamp(-2.7, 2.7);
+    // Non-holonomic steering kinematic bound: a vehicle's lateral velocity cannot exceed
+    // tan(delta_max) * |v_abs| + sensor floor, preventing stationary reflection crab-walk.
+    let v_abs = (o.v_s + speed).abs();
+    let max_v_d = (0.35 * v_abs + 0.05).min(2.7);
+    o.v_d = (o.v_d + (0.3 + 0.3 * response) * dd.clamp(-0.8, 0.8)).clamp(-max_v_d, max_v_d);
     o.var_s *= 1. - gain_s * (0.4 / ds.abs()).min(1.);
     o.var_d *= 1. - gain_d * (0.62 / dd.abs()).min(1.);
     let prior = o.evidence.last_radar_t;
@@ -618,6 +723,7 @@ fn update_motion(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, s
         o.stationary_vision_confirmed = false;
         o.stationary_radar_continuous = false;
         o.front_box_t = None;
+        o.range_recovered_t = None;
     }
     if interrupted {
         o.radar_sample = Some(sample);
@@ -639,16 +745,27 @@ fn update_motion(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, s
     // positive vRel + vEgo because the radar observes it at an oblique angle.
     let doppler = (sample.relative_speed + previous.relative_speed) * 0.5;
     let range_error = (sample.range - previous.range - doppler * interval).abs();
-    o.range_consistent = range_error <= 0.65 + 2.0 * interval;
+    let consistent = range_error <= 0.65 + 2.0 * interval;
+    if o.moved && consistent && !o.range_consistent {
+        o.range_recovered_t = Some(now);
+    }
+    o.range_consistent = consistent;
     let (previous_x, _) = ego.to_ego(previous.world_x, previous.world_y);
     let ground_speed = (m.x - previous_x) / interval;
+    let min_ground_speed = if speed <= 1.0 { 0.45 } else { 1.5 };
     if o.range_consistent
-        && ground_speed > 1.5
-        && (m.x >= 6. || m.speed.abs() < 0.5 * speed || o.moved)
+        && ground_speed > min_ground_speed
+        && (m.x >= 6. || m.speed.abs() < 0.5 * speed || o.moved || speed <= 1.0)
     {
         o.motion_time += interval;
         o.verified_travel = (o.verified_travel + ground_speed * interval).min(10.);
-        o.moved |= o.motion_time >= if ground_speed >= 4. { 0.24 } else { 0.48 };
+        let need_time = if ground_speed >= 4. { 0.24 } else { 0.48 };
+        let need_travel = if speed <= 1.0 && ground_speed <= 1.5 {
+            0.45
+        } else {
+            0.
+        };
+        o.moved |= o.motion_time >= need_time && o.verified_travel >= need_travel;
     } else {
         o.motion_time = 0.;
     }

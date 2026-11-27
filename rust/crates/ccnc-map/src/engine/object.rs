@@ -5,6 +5,7 @@ pub enum VehicleKind {
     Unknown,
     Car,
     Heavy,
+    Motorcycle,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -19,6 +20,9 @@ pub struct Evidence {
 
 // Sparse front detections may be several seconds apart at a stop.
 pub(super) const STATIONARY_VISION_WINDOW: f64 = 8.;
+pub(super) const REAR_LIMIT: f64 = -10.;
+// Without BSD, require the projected pass to finish sooner.
+const SPLIT_ORIGIN_WINDOW: f64 = 0.45;
 
 #[derive(Clone, Debug)]
 pub struct TrackedObject {
@@ -26,6 +30,8 @@ pub struct TrackedObject {
     pub s: f64,
     pub v_s: f64,
     pub d: f64,
+    // Projection onto a polyline vertex can leave a tangential remainder.
+    pub(super) projection_remainder: (f64, f64),
     pub v_d: f64,
     pub var_s: f64,
     pub var_d: f64,
@@ -45,6 +51,7 @@ pub struct TrackedObject {
     pub(super) verified_travel: f64,
     pub(super) moved: bool,
     pub(super) range_consistent: bool,
+    pub(super) range_recovered_t: Option<f64>,
     pub(super) handoff_until: f64,
     pub(super) vision_hits: u32,
     pub(super) front_box_t: Option<f64>,
@@ -59,13 +66,37 @@ pub struct TrackedObject {
     pub(super) detector_kind: VehicleKind,
     pub(super) kind_vote: f64,
     pub(super) car_streak: u8,
+    pub(super) pedestrian_veto_t: Option<f64>,
 }
 
 impl TrackedObject {
+    pub(super) fn cartesian(&self, frame: &super::road_frame::RoadFrame) -> (f64, f64) {
+        let (x, y) = frame.cartesian(self.s, self.d);
+        (
+            x + self.projection_remainder.0,
+            y + self.projection_remainder.1,
+        )
+    }
+
     pub(super) fn radar_age(&self, now: f64) -> f64 {
         self.evidence
             .last_radar_t
             .map_or(f64::INFINITY, |t| now - t)
+    }
+
+    /// Extend a confirmed near handoff only while its rear slot stays occupied.
+    pub(super) fn rear_coast(&self, now: f64, was_rear: bool, blind: bool) -> bool {
+        let age = self.radar_age(now);
+        was_rear
+            && self.handoff_until.is_finite()
+            && ((REAR_LIMIT..0.).contains(&self.s) && age <= 1.65
+                || self.s >= 0.
+                    && age <= 0.55
+                    && (blind && self.s <= 0.65 && self.v_s <= 0.
+                        // A previously split car must be closing fast enough to reach zero
+                        // within the shorter uncorroborated radar gap allowance.
+                        || self.evidence.last_radar_t.is_some_and(|t| t <= self.split_until)
+                            && self.v_s < -0.5 && self.s <= -self.v_s * (SPLIT_ORIGIN_WINDOW - age)))
     }
 
     pub(super) fn supports_stationary_vision(&self, now: f64, speed: f64) -> bool {
@@ -85,13 +116,19 @@ impl TrackedObject {
     }
 
     pub(super) fn vote(&mut self, kind: VehicleKind, confidence: f64) {
+        if kind == VehicleKind::Motorcycle {
+            if confidence >= 0.45 && self.detector_kind != VehicleKind::Heavy {
+                self.detector_kind = VehicleKind::Motorcycle;
+            }
+            return;
+        }
         self.car_streak = if kind == VehicleKind::Car && confidence >= 0.6 {
             self.car_streak.saturating_add(1)
         } else {
             0
         };
         self.kind_vote = match kind {
-            VehicleKind::Unknown => return,
+            VehicleKind::Unknown | VehicleKind::Motorcycle => return,
             VehicleKind::Car => self.kind_vote - confidence,
             VehicleKind::Heavy => self.kind_vote + confidence,
         }

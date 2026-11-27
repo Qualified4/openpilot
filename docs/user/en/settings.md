@@ -197,6 +197,8 @@ On HDA1 vehicles, a positive saved `LatCornerCenterBlend` value selects corner c
 
 A larger `SteerActuatorDelay` compensates by commanding earlier. A larger `LatSmoothSec` is smoother but may respond more slowly. Changing both together makes diagnosis difficult.
 
+The default `LatSmoothSec` value of 13 is 0.13 s. It smooths changes in target curvature and adjusts steering look-ahead.
+
 `CenterToFrontRatio` is the **center of gravity ratio for all brands**. `0` uses the vehicle default; `31–69%` selects a ratio. Changes apply smoothly without restarting. Defaults: Hyundai/Kia/Genesis `40%`, Toyota/Lexus `44%`, Mazda `41%`, Volkswagen `45%`; Honda varies by model. Compare a small increase for late entry or a decrease for cutting inside; effects depend on lane mode and vehicle. Keep SAD and SR unchanged. Revert to the previous value or `0` if worse. Actual wheelbase stays unchanged; the input range is not a road-validated range.
 
 The default `SteerRatioRate` of `100%` applies the learned steering ratio without scaling. It is used when `CustomSR=0`; a stored rate outside the allowed range (`30–200%`) safely falls back to `100%`.
@@ -206,6 +208,16 @@ Manual steering ratio and learned-ratio scaling also apply to VW MEB, including 
 Previously ignored ID.4 values now take effect. For example, with `CustomSR=0`, a saved rate of `30%` applies `0.3 times` the learned ratio. Set the rate to `100%` to use the learned value unchanged.
 
 `LateralTorqueCustom` and `CustomSteer*` are advanced settings that can affect the vehicle tune and safety limits. Do not alter them without a vehicle-specific validated baseline and a recovery path.
+
+<a id="steering-torque-limits"></a>
+#### Steering torque limits
+
+These settings apply to Hyundai, Kia and Genesis vehicles with torque steering. The ramp-up and release limits cap the change in the steering torque command when the request exceeds the limit for a 10 ms control tick.
+
+- `CustomSteerMax` caps the size of the steering torque command. With `0`, the next drive starts with the vehicle default. Use `270`, `384` or `409` only if your vehicle's electric power steering (EPS) accepts the value without faults. Raising the cap leaves the ramp-up and release limits unchanged. Check `CustomSteerDeltaDown` too if torque releases slowly on tight curves.
+- `CustomSteerDeltaUp` sets how much the torque magnitude may increase in one tick. `0` uses the vehicle default. An excessive value can cause EPS faults.
+- `CustomSteerDeltaDown` sets how much existing torque may be released in one tick. `0` uses the vehicle default. It determines how quickly the current torque can release when exiting a tight curve or steering in the opposite direction. If the vehicle default is `3` and you raised the torque cap to `409` or a similar value, start comparing at `5` and increase one step at a time within the vehicle's supported range.
+- `CustomSteerDeltaUpLC` and `CustomSteerDeltaDownLC` set the ramp-up and release limits while the controller is executing a lane change. `0` inherits the regular `CustomSteerDeltaUp` or `CustomSteerDeltaDown` limit, respectively.
 
 #### NNFF torque control
 

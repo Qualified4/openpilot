@@ -2,7 +2,7 @@
 
 use super::wire::Values;
 use ccnc_map::{
-    cmap::{self, MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT},
+    cmap::{self, MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT, STATUS_REAR_ANIMATED},
     input::map_events::Event,
     mode0,
     pipeline::STALE_NS,
@@ -29,6 +29,7 @@ pub(super) struct MapLink {
     healthy_since: Option<u64>,
     recovering: bool,
     held: Option<(u64, MapOut)>,
+    rear_distance: [Option<(f64, u32)>; 2],
 }
 
 impl MapLink {
@@ -67,6 +68,7 @@ impl MapLink {
             self.last = None;
             self.healthy_since = None;
             self.recovering = true;
+            self.rear_distance = [None; 2];
             return None;
         };
 
@@ -85,7 +87,33 @@ impl MapLink {
             self.recovering = now.saturating_sub(since) < RECOVERY_NS;
         }
         self.held = (!self.recovering).then_some((stamp, map));
+        if self.recovering {
+            self.rear_distance = [None; 2];
+        }
         self.held.map(|(_, map)| map)
+    }
+
+    fn rear_distance(&mut self, map: &MapOut, side: usize, target: f64, code: u8) -> f64 {
+        if code == 0 {
+            self.rear_distance[side] = None;
+            return 0.;
+        }
+        let vid = map.slots[side + 3].map_or(0, |slot| slot.vid);
+        let shown = self.rear_distance[side].map_or(target, |(previous, previous_vid)| {
+            if previous_vid != 0
+                && vid != 0
+                && previous_vid != vid
+                && target <= 1.
+                && previous > target + 1.
+            {
+                return target;
+            }
+            let animated = map.status & STATUS_REAR_ANIMATED[side] != 0;
+            let delta = (target - previous) * if animated { 1. } else { 0.2 };
+            previous + delta.clamp(-0.8, 0.8)
+        });
+        self.rear_distance[side] = Some((shown, vid));
+        shown
     }
 }
 
@@ -99,7 +127,7 @@ fn detect_code(slot: Slot) -> u8 {
     }
 }
 
-pub(super) fn apply(values: &mut Values, map: &MapOut) {
+pub(super) fn apply(values: &mut Values, map: &MapOut, link: &mut MapLink) {
     for (index, ([distance, lateral, detect], slot)) in
         SLOT_FIELDS.into_iter().zip(map.slots).enumerate()
     {
@@ -108,7 +136,7 @@ pub(super) fn apply(values: &mut Values, map: &MapOut) {
             4 => map.status & STATUS_BSD_RIGHT != 0,
             _ => false,
         };
-        let empty = if warning { (8., 2.8, 2) } else { (0., 0., 0) };
+        let empty = if warning { (8., 2.8, 4) } else { (0., 0., 0) };
         let (x, y, code) = slot.map_or(empty, |slot| {
             let signed_y = f64::from(slot.lateral);
             let y = match index {
@@ -120,10 +148,15 @@ pub(super) fn apply(values: &mut Values, map: &MapOut) {
             let distance = if index < 3 {
                 (0.8 * x).clamp(0., 204.7)
             } else {
-                (0.8 * x.abs()).clamp(0., 25.5)
+                (-0.8 * x).clamp(0., 25.5)
             };
             (distance, y, detect_code(slot))
         });
+        let x = if index >= 3 {
+            link.rear_distance(map, index - 3, x, code)
+        } else {
+            x
+        };
         values.insert(distance.into(), x);
         values.insert(lateral.into(), y);
         values.insert(detect.into(), f64::from(code));

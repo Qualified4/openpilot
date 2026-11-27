@@ -328,7 +328,7 @@ pub fn messages(
             }
             cluster_fields::front_lead(&mut data, (i.leads, i.path, i.hud.enabled, i.hud_lateral))?;
             if let Some(map) = &i.map {
-                super::ccnc_map::apply(&mut data, map);
+                super::ccnc_map::apply(&mut data, map, &mut state.map_link);
             } else if let Some(slots) = &i.local_slots {
                 super::ccnc_map::apply_local(&mut data, slots);
             }
