@@ -42,16 +42,48 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         ),
         now,
     )?;
+    let lamp = state
+        .inputs
+        .fresh_values(Channel::Pt, "BRAKE_LIGHT_412", 8, 300_000_000)?;
+    let lamp_on = lamp.is_some_and(|values| values.get("STOP_LAMP") == Some(&1.));
     ret.set_brake_lights(
         brake
             || pt(state, ("TCS", "BrakeLight"), now)? == 1.
+            || lamp_on
             || ret.reborrow_as_reader().get_a_ego() < -0.5,
     );
-    ret.set_steering_rate_deg(float32(pt(
-        state,
-        ("STEERING_SENSORS", "STEERING_RATE"),
-        now,
-    )?)?);
+    if let Some(imu) = state
+        .inputs
+        .fresh_values(Channel::Pt, "IMU_01_10MS", 32, 150_000_000)?
+    {
+        ret.set_yaw_rate(float32(get(&imu, "IMU_YawRtVal")?.to_radians())?);
+    }
+    const STEERING: &str = "STEERING_SENSORS";
+    let magnitude = pt(state, (STEERING, "STEERING_RATE"), now)?;
+    let rate = if let Some(values) =
+        state
+            .inputs
+            .fresh_values(Channel::Pt, STEERING, 16, 150_000_000)?
+    {
+        let stamp = state_fields::timestamp(state, Channel::Pt, STEERING, None);
+        let angle = -get(&values, "STEERING_ANGLE")?;
+        let (previous_stamp, previous_angle, sign) = state.steering_rate.unwrap_or((0, angle, 0.));
+        let mut direction = sign;
+        if stamp > previous_stamp {
+            let delta = angle - previous_angle;
+            if stamp - previous_stamp > 150_000_000 {
+                direction = 0.;
+            } else if delta.abs() > 1e-3 {
+                direction = delta.signum();
+            }
+            state.steering_rate = Some((stamp, angle, direction));
+        }
+        magnitude * direction
+    } else {
+        state.steering_rate = None;
+        0.
+    };
+    ret.set_steering_rate_deg(float32(rate)?);
     let angle = if flags & f::ANGLE_CONTROL != 0 {
         pt(state, ("MDPS", "STEERING_ANGLE_2"), now)?
     } else {
@@ -132,6 +164,12 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         });
     }
     if state.config.bsm {
+        const FRONT_BSD: &str = "BLINDSPOTS_FRONT_CORNER_1";
+        if state.front_bsm_channel.is_none() {
+            state.front_bsm_channel = [Channel::Pt, Channel::Cam]
+                .into_iter()
+                .find(|channel| state_fields::timestamp(state, *channel, FRONT_BSD, None) > 0);
+        }
         if let Some(channel) = state.bsm_channel {
             let left =
                 state
@@ -198,6 +236,24 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
                 .prints
                 .push("######## BSM in CAM".into());
         }
+        if let Some(channel) = state.front_bsm_channel {
+            let values = state
+                .inputs
+                .fresh_values(channel, FRONT_BSD, 16, 150_000_000)?;
+            let blocked = ["INDICATOR_LEFT", "INDICATOR_RIGHT"].map(|name| {
+                values
+                    .as_ref()
+                    .and_then(|values| values.get(name))
+                    .is_none_or(|value| *value != 0.)
+            });
+            let current = ret.reborrow_as_reader();
+            let left = current.get_left_blindspot() || blocked[0];
+            let right = current.get_right_blindspot() || blocked[1];
+            let tbt = current.get_tbt_right_rear_blocked() || blocked[1];
+            ret.set_left_blindspot(left);
+            ret.set_right_blindspot(right);
+            ret.set_tbt_right_rear_blocked(tbt);
+        }
     }
     let previous_main = super::fd_buttons::main(state, now)?;
     super::fd_cruise::update(state, ret.reborrow(), now)?;
@@ -234,7 +290,14 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         ret.set_gear_shifter(GearShifter::Drive);
     }
     if state.capabilities.alt_gear {
-        ret.set_gear_step(int16(pt(state, ("GEAR_ALT", "GEAR_STEP"), now)?)?);
+        let step = int16(pt(state, ("GEAR_ALT", "GEAR_STEP"), now)?)?;
+        let gv80 = state.config.candidate == "GENESIS_GV80";
+        let drive = ret.reborrow_as_reader().get_gear_shifter()? == GearShifter::Drive;
+        ret.set_gear_step(if gv80 && (!drive || !(1..=8).contains(&step)) {
+            0
+        } else {
+            step
+        });
     }
     let lanes = state
         .inputs

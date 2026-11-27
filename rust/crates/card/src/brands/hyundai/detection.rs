@@ -145,7 +145,10 @@ pub fn detect(input: DetectionInput<'_>) -> Detection {
         if contains(fp, bus.ecan, 0x1fa) {
             ext_flags |= ext::NAVI_CLUSTER;
         }
-        (contains(fp, bus.ecan, 0x1ba), SafetyModel::HyundaiCanfd)
+        let bsm = [bus.ecan, bus.cam].into_iter().any(|channel| {
+            size(fp, channel, 0x1ba) == Some(24) || size(fp, channel, 0x1e5) == Some(16)
+        });
+        (bsm, SafetyModel::HyundaiCanfd)
     } else {
         if contains(fp, 2, 0x485) {
             flags |= f::SEND_LFA;

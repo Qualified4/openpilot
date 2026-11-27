@@ -250,6 +250,50 @@ impl Rig {
     }
 }
 
+#[test]
+fn fresh_canfd_stop_lamp_reaches_car_state_and_expires() {
+    let mut rig = Rig::new();
+    let bus = rig.state.config.bus.ecan;
+    let stamp = 1_000_000_000;
+    let frame = |size: usize| {
+        let mut data = vec![0; size];
+        data[6] = 4; // 0x412 STOP_LAMP, bit 50.
+        openpilot_can::Frame {
+            address: 0x412,
+            bus,
+            data,
+        }
+    };
+    let update = |state: &mut State, time, mut frames: Vec<openpilot_can::Frame>| {
+        // Other traffic continues on ECAN so this measures signal age, not bus timeout.
+        frames.push(openpilot_can::Frame {
+            address: 0x700,
+            bus,
+            data: vec![0; 8],
+        });
+        let out = state
+            .update(
+                &[Packet {
+                    mono_time: time,
+                    frames,
+                }],
+                time,
+            )
+            .unwrap();
+        out.get_root_as_reader::<openpilot_cereal::car_capnp::car_state::Reader<'_>>()
+            .unwrap()
+            .get_brake_lights()
+    };
+    assert!(update(&mut rig.state, stamp, vec![frame(8)]));
+    assert!(update(&mut rig.state, stamp + 300_000_000, vec![]));
+    assert!(!update(&mut rig.state, stamp + 300_000_001, vec![]));
+    assert!(!update(
+        &mut rig.state,
+        stamp + 310_000_000,
+        vec![frame(16)]
+    ));
+}
+
 fn bytes(frames: &[Frame]) -> Vec<(u32, u8, Vec<u8>)> {
     frames
         .iter()

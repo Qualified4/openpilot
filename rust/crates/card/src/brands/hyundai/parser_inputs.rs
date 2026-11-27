@@ -27,12 +27,25 @@ impl Inputs {
         let dbc = Arc::new(Dbc::load(path)?);
         let fd = config.flags & f::CANFD != 0;
         let mut pt = Parser::new(Arc::clone(&dbc), if fd { config.bus.ecan } else { 0 }, now);
+        let mut cam = Parser::new(Arc::clone(&dbc), if fd { config.bus.cam } else { 2 }, now);
         let mut alt = if fd {
             Some(Parser::new(Arc::clone(&dbc), config.bus.acan, now))
         } else {
             None
         };
         if fd {
+            for name in [
+                "BRAKE_LIGHT_412",
+                "IMU_01_10MS",
+                "BLINDSPOTS_FRONT_CORNER_1",
+            ] {
+                if dbc.names.contains_key(name) {
+                    pt.add(name, Some(f64::NAN), true, now)?;
+                }
+            }
+            if dbc.names.contains_key("BLINDSPOTS_FRONT_CORNER_1") {
+                cam.add("BLINDSPOTS_FRONT_CORNER_1", Some(f64::NAN), true, now)?;
+            }
             if super::vehicle_gps::supported(&dbc) {
                 pt.add(super::vehicle_gps::MESSAGE, Some(f64::NAN), false, now)?;
             }
@@ -78,7 +91,7 @@ impl Inputs {
         Ok(Self {
             diagnostics: super::diagnostics::Diagnostics::default(),
             pt,
-            cam: Parser::new(dbc, if fd { config.bus.cam } else { 2 }, now),
+            cam,
             alt,
             pedal,
             captures: BTreeMap::new(),
@@ -240,6 +253,19 @@ impl Inputs {
                 .raw
                 .get(&address)
                 .is_some_and(|data| data.len() == size)
+    }
+
+    pub fn fresh_values(
+        &self,
+        channel: Channel,
+        name: &str,
+        size: usize,
+        max_age: u64,
+    ) -> Result<Option<Values>, Error> {
+        let now = self.pt.last_update.max(self.cam.last_update);
+        self.message_fresh(channel, name, size, now, max_age)
+            .then(|| self.values(channel, name))
+            .transpose()
     }
 
     pub fn captured(&self, key: &str) -> Result<Option<Values>, Error> {

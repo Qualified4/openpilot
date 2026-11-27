@@ -31,15 +31,28 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
     } else {
         state.avh_grace = 0;
     }
+    let channel = if state.config.flags & f::CAMERA_SCC != 0 {
+        Channel::Cam
+    } else {
+        Channel::Pt
+    };
     if state.config.longitudinal {
         cruise.set_enabled(state.inputs.signal(Channel::Pt, "TCS", "ACC_REQ", now)? == 1.);
         cruise.set_standstill(false);
+        if let Some(scc) = state
+            .inputs
+            .fresh_values(channel, "SCC_CONTROL", 32, 150_000_000)?
+        {
+            if let Some(gap) = scc
+                .get("DISTANCE_SETTING")
+                .filter(|gap| (1. ..=4.).contains(*gap))
+            {
+                if scc.get("MainMode_ACC") == Some(&1.) {
+                    ret.set_pcm_cruise_gap(int16(*gap)?);
+                }
+            }
+        }
     } else {
-        let channel = if state.config.flags & f::CAMERA_SCC != 0 {
-            Channel::Cam
-        } else {
-            Channel::Pt
-        };
         cruise.set_enabled([1., 2.].contains(&state.inputs.signal(
             channel,
             "SCC_CONTROL",
