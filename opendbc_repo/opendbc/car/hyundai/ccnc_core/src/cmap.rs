@@ -25,6 +25,7 @@ fn valid_map(bytes: &[u8]) -> Option<MapOut> {
     let map = cmap::decode(bytes)?;
     (map.valid
         && map.ego_lane_coord.is_finite()
+        && map.lane_width.is_finite()
         && map
             .slots
             .iter()
@@ -346,7 +347,15 @@ mod tests {
 
     fn message(stamp: u64, valid: bool) -> Vec<u8> {
         let slots = [Some(slot(2, KIND_CAR, true)), None, None, None, None];
-        cmap::encode(&MapOut { radar_log_mono_time: stamp, generation: 1, status: 0, ego_lane_coord: 0.5, slots, valid })
+        cmap::encode(&MapOut {
+            radar_log_mono_time: stamp,
+            generation: 1,
+            status: 0,
+            ego_lane_coord: 0.5,
+            lane_width: 0.0,
+            slots,
+            valid,
+        })
     }
 
     /// card's link after `healthy` map messages a tick apart, then `invalid` invalid ones, then valid ones again:
@@ -430,6 +439,7 @@ mod tests {
             generation: 1,
             status: 0,
             ego_lane_coord: 0.0,
+            lane_width: 3.5,
             slots,
             valid: true,
         });

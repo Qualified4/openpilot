@@ -875,7 +875,8 @@ pub(crate) fn update_display<'py>(
                     (left, right),
                 )?;
                 let lane_panel = (values.clone(), desire, lat_enabled, inputs.5);
-                lane_positions::draw(state, cs, md, raw, frame, &lines, &lane_panel)?;
+                let map_out = process.as_ref().map(|(map, _)| map);
+                lane_positions::draw(state, cs, md, raw, frame, &lines, &lane_panel, map_out)?;
             }
         }
         if let Some(values) = &values_162 {

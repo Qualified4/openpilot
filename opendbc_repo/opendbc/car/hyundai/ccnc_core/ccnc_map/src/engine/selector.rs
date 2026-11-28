@@ -286,8 +286,24 @@ pub(super) fn select(
             && o.supports_stationary_vision(now, speed);
         let side_range = (o.lane.abs() == 1 && !o.rear)
             .then(|| side_range_hold(now, o, previous[side + 1])).flatten();
-        let stationary_ok = !stationary || o.verified_travel >= 3.;
-        let measured_vehicle = (vision(now, speed, o) && stationary_ok)
+        let stationary_ok = !stationary || o.verified_travel >= 3. || o.is_confirmed();
+        let zero_doppler_held = speed <= 1.5
+            && o.v_s.abs() <= 0.8
+            && o.is_confirmed()
+            && !o.in_rear_zone
+            && (0.0..=18.5).contains(&o.s);
+        let wide_bridged = o.is_confirmed()
+            && !o.in_rear_zone
+            && o.s <= 15.0
+            && o.evidence.last_vision_t.is_some_and(|t| now - t <= 1.25);
+        let confirmed_non_demote = o.is_confirmed()
+            && (o.in_rear_zone
+                || zero_doppler_held
+                || wide_bridged
+                || o.stationary_vision_confirmed
+                || (speed <= 5.0 && o.radar_hits >= 2));
+        let measured_vehicle = confirmed_non_demote
+            || (vision(now, speed, o) && stationary_ok)
             || confirmed_stopped
             // Near handoff was confirmed when measured. Current ego speed cannot
             // reclassify a rear coast that has no new relative-speed measurement.
@@ -310,7 +326,7 @@ pub(super) fn select(
             }
             continue;
         }
-        let threshold = if incumbent { HOLD } else { SIDE_CONFIRM };
+        let threshold = if incumbent || o.is_confirmed() { HOLD } else { SIDE_CONFIRM };
         if o.evidence.last_radar_t == Some(now)
             && speed <= 3.
             && o.radar_streak >= 5
@@ -329,9 +345,14 @@ pub(super) fn select(
                 camera_queue[side].push(o);
             }
         }
-        if o.s >= REAR_LIMIT && measured_vehicle
+        let rear_min = o.rear_exit_limit();
+        if o.s >= rear_min && measured_vehicle
             && o.existence_log_odds >= threshold
-            && (observed || incumbent && (handoff || coasting_rear || !o.rear && o.radar_age(now) <= hold_age))
+            && (observed
+                || o.in_rear_zone
+                || zero_doppler_held
+                || wide_bridged
+                || incumbent && (handoff || coasting_rear || !o.rear && o.radar_age(now) <= hold_age))
         {
             sides[side].push(o);
         }
@@ -561,7 +582,16 @@ pub(super) fn select(
             !seen(now, speed, o) && o.rear_coast(now, rear_slot == Some(o.obj_id), blind[side])
                 && slots[side + 1].is_none_or(|chosen| chosen.obj_id != o.obj_id)
         }));
-        slots[side + 3] = rear.map(|o| slot(frame, o, now, speed));
+        slots[side + 3] = rear.map(|o| {
+            let mut s = slot(frame, o, now, speed);
+            if o.in_rear_zone && rear_slot.is_some_and(|prev_id| prev_id != o.obj_id) {
+                // First tick a different real vehicle takes over LR/RR: anchor at x = 0.0 so
+                // cmap.rs target <= 1.0 origin snap fires cleanly with zero reverse flow.
+                s.x = 0.0;
+                s.rear_animated = true;
+            }
+            s
+        });
         crossed[side] = crossing
             .filter(|o| rear.is_some_and(|r| r.obj_id == o.obj_id))
             .map(|o| o.obj_id);
@@ -592,7 +622,9 @@ fn update_lane(o: &mut TrackedObject) {
             o.lane = o.lane_filtered.round().clamp(-3., 3.) as i8;
         }
     }
-    if o.s < -PASS_BAND {
+    if o.in_rear_zone {
+        o.rear = true;
+    } else if o.s < -PASS_BAND {
         o.rear = true;
     } else if o.s > PASS_BAND {
         o.rear = false;
@@ -600,7 +632,13 @@ fn update_lane(o: &mut TrackedObject) {
 }
 
 fn slot(frame: &RoadFrame, o: &TrackedObject, now: f64, speed: f64) -> EngineSlot {
-    let (x, y) = o.cartesian(frame);
+    let (cart_x, y) = o.cartesian(frame);
+    let (x, rear_animated) = if o.in_rear_zone {
+        let anchored_x = if o.just_crossed_origin { 0.0 } else { o.s };
+        (anchored_x, true)
+    } else {
+        (cart_x, false)
+    };
     EngineSlot {
         obj_id: o.obj_id,
         s: o.s,
@@ -608,7 +646,7 @@ fn slot(frame: &RoadFrame, o: &TrackedObject, now: f64, speed: f64) -> EngineSlo
         x,
         y,
         display_d: o.d,
-        rear_animated: false,
+        rear_animated,
         v_s: o.v_s,
         kind: o.kind,
         existence_p: o.existence_p(),

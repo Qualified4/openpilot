@@ -76,6 +76,8 @@ pub(super) struct WorldSpineMemory {
 pub(super) struct SpineLockState {
     /// Locked road spine in world coordinates (wx, wy in PoseAt left-positive world coords).
     pub locked_world_spine: Vec<(f64, f64)>,
+    /// Unblended pure locked world spine for physical ego lateral displacement `u_ego` (#277 0x161).
+    pub pure_world_spine: Vec<(f64, f64)>,
     pub locked_curvature: f64,
     pub locked_center_offset: f64,
     pub locked_width: f64,
@@ -115,6 +117,7 @@ pub(super) struct RoadFrame {
     s_valid: f64,
     lane_state: LaneState,
     locked: bool,
+    locked_ego_u: Option<f64>,
     // Distance, centre offset and width from trustworthy lane pairs.
     lanes: Vec<(f64, f64, f64)>,
 }
@@ -214,9 +217,17 @@ impl RoadFrame {
             || input.road.is_some_and(|r| r.changing_lanes);
         let desire_lc_max = meta.desire_lc_prob()[0].max(meta.desire_lc_prob()[1]);
         let desire_turn_max = meta.desire_turn_prob()[0].max(meta.desire_turn_prob()[1]);
-        let is_intersection_turn = (speed < 7.0 && yaw_abs > 0.12)
+        // #277 488--87 safety invariant 1: exclude intersection turns (v < 8.5 m/s && |yaw| > 0.12
+        // or turn desire) and clear residual heading/offset state.
+        let is_intersection_turn = (speed < 8.5 && yaw_abs > 0.12)
             || meta.is_turn_desire()
             || desire_turn_max >= 0.45;
+        // #277 488--87 safety invariant 2: forbid new World-Spine Lock entry when both inner lane
+        // lines are absent (probs[1,2] < 0.50); an already-active lock may persist across lane drop.
+        let has_lane_for_lock_entry = model.is_none_or(|m| {
+            m.lane_line_probs.get(1).copied().unwrap_or(0.0) >= 0.50
+                || m.lane_line_probs.get(2).copied().unwrap_or(0.0) >= 0.50
+        });
 
         let to_ego = |(x, y): Point| {
             let (wx, wy) = model_pose.to_world(x, -y);
@@ -307,10 +318,15 @@ impl RoadFrame {
 
         if is_intersection_turn {
             mem.spine_lock = None;
-        } else if lock_trig && mem.spine_lock.is_none() {
+            mem.unlock_from_world = None;
+            mem.unlock_blend_until = 0.0;
+            mem.world_spine = None;
+            mem.prev_center_meas = None;
+        } else if lock_trig && has_lane_for_lock_entry && mem.spine_lock.is_none() {
             let locked_world = capture_locked_world_spine(input.previous, &meas_pts, ego);
             if locked_world.len() >= 2 {
                 mem.spine_lock = Some(SpineLockState {
+                    pure_world_spine: locked_world.clone(),
                     locked_world_spine: locked_world,
                     locked_curvature: mem.lane_state.curvature,
                     locked_center_offset: mem.lane_state.center_offset,
@@ -323,6 +339,7 @@ impl RoadFrame {
 
         let mut co_shift_d = 0.0;
         let mut locked_active = false;
+        let mut locked_ego_u: Option<f64> = None;
         let mut forward_pts: Vec<Point>;
         let mut effective_s_valid = s_valid;
 
@@ -338,7 +355,7 @@ impl RoadFrame {
                 lock.locked_curvature *= (-dt / 1.5).exp();
             }
 
-            // Transform locked world spine into current ego right-positive coords.
+            // Transform locked world spine and pure unblended world spine into current ego coords.
             let mut ego_locked: Vec<Point> = lock
                 .locked_world_spine
                 .iter()
@@ -348,25 +365,42 @@ impl RoadFrame {
                 })
                 .filter(|(x, y)| x.is_finite() && y.is_finite())
                 .collect();
+            let mut ego_pure: Vec<Point> = lock
+                .pure_world_spine
+                .iter()
+                .map(|&(wx, wy)| {
+                    let (ex, ey) = ego.to_ego(wx, wy);
+                    (ex, -ey)
+                })
+                .filter(|(x, y)| x.is_finite() && y.is_finite())
+                .collect();
 
-            // Project ego (0, 0) onto locked spine to detect lane crossing |u_ego| >= 0.55.
-            let (_, d_ego) = project_polyline(&ego_locked, (0.0, 0.0));
-            let u_ego = (d_ego - lock.locked_center_offset) / lock.locked_width.max(LANE_WIDTH_MIN);
+            // Project ego (0, 0) onto pure locked spine to measure physical lateral position u_ego.
+            let (_, mut d_ego) = project_polyline(&ego_pure, (0.0, 0.0));
+            let lock_w = lock.locked_width.max(LANE_WIDTH_MIN);
+            let mut u_ego = (d_ego - lock.locked_center_offset) / lock_w;
 
             if u_ego.abs() >= LOCK_RECENTER_U {
                 let shift = u_ego.signum() * lock.locked_width;
                 co_shift_d = shift;
                 ego_locked = offset_polyline(&ego_locked, shift);
+                ego_pure = offset_polyline(&ego_pure, shift);
                 lock.locked_world_spine = ego_locked
                     .iter()
                     .map(|&(ex, ey)| ego.to_world(ex, -ey))
                     .collect();
+                lock.pure_world_spine = ego_pure
+                    .iter()
+                    .map(|&(ex, ey)| ego.to_world(ex, -ey))
+                    .collect();
                 lock.steady_blinker_since = None;
+                d_ego -= shift;
+                u_ego = (d_ego - lock.locked_center_offset) / lock_w;
             }
 
-            // Steady blinker without moving, OR when modelV2.position has no S-curve preview
-            // (|y_pos(20m)| <= 0.45 m && |y_pos(30m)| <= 0.65 m): gently track measured road
-            // orientation so stale pre-LC curvature/heading does not drift over > 2 s lane changes.
+            // Steady blinker without moving, OR when modelV2.position has no S-curve preview:
+            // track measured road orientation on `ego_locked` (for 0x162 night-curve projection)
+            // while keeping `ego_pure` strictly unblended for #277 0x161 physical u_ego tracking.
             let y_pos_20 = sample_y_at_x(&meas_pts, 20.0);
             let y_pos_25 = sample_y_at_x(&meas_pts, 25.0);
             let y_pos_30 = sample_y_at_x(&meas_pts, 30.0);
@@ -397,9 +431,14 @@ impl RoadFrame {
                 }
             }
 
-            // Ensure locked spine extends forward to at least 75 m in ego frame.
+            // Ensure both locked spines extend forward to at least 75 m in ego frame.
             let trimmed = trim_and_extend_locked(&ego_locked, lock.locked_curvature, 75.0);
             lock.locked_world_spine = trimmed
+                .iter()
+                .map(|&(ex, ey)| ego.to_world(ex, -ey))
+                .collect();
+            let trimmed_pure = trim_and_extend_locked(&ego_pure, lock.locked_curvature, 75.0);
+            lock.pure_world_spine = trimmed_pure
                 .iter()
                 .map(|&(ex, ey)| ego.to_world(ex, -ey))
                 .collect();
@@ -434,6 +473,7 @@ impl RoadFrame {
             } else {
                 mem.spine_lock = Some(lock);
                 locked_active = true;
+                locked_ego_u = Some(u_ego);
             }
         } else {
             // Unlocked: start from measured points and optionally stitch compatible WorldSpineMemory.
@@ -671,6 +711,7 @@ impl RoadFrame {
             s_valid: effective_s_valid,
             lane_state: mem.lane_state,
             locked: locked_active,
+            locked_ego_u,
             lanes: Vec::new(),
         };
         frame.origin = frame.project(0.0, 0.0).0;
@@ -722,7 +763,6 @@ impl RoadFrame {
         self.s_valid
     }
 
-    #[cfg(test)]
     pub(super) fn is_locked(&self) -> bool {
         self.locked
     }
@@ -737,7 +777,7 @@ impl RoadFrame {
     }
 
     pub(super) fn ego_lane_coord(&self) -> f64 {
-        self.lane_u(0.0, 0.0)
+        self.locked_ego_u.unwrap_or_else(|| self.lane_u(0.0, 0.0))
     }
 
     pub(super) fn project(&self, x: f64, y: f64) -> (f64, f64) {

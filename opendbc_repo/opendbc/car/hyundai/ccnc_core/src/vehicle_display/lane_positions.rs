@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 
+use ccnc_map::cmap::{MapOut, STATUS_SPINE_LOCKED};
 use pyo3::exceptions::PyIndexError;
 use pyo3::intern;
 use pyo3::prelude::*;
@@ -12,6 +13,45 @@ use crate::model_v2::{numpy_interp, valid_curve, GeometryInput};
 use crate::pymath::{py_max, py_min};
 
 use super::lane_curvature::Curvature;
+
+/// Hysteresis half-band around the ±0.50 lane boundary when wrapping `u_ego` into `[-0.5, +0.5]`.
+const SPINE_WRAP_HYST: f64 = 0.02;
+/// Exponential blend time constant (seconds) after `World-Spine Lock` releases.
+const SPINE_UNLOCK_BLEND_TAU: f64 = 0.60;
+/// Maximum duration to keep blending after unlock (`3 * tau`, weight < 5%).
+const SPINE_UNLOCK_BLEND_MAX: f64 = 1.80;
+
+/// Modulo-wrap physical lateral lane coordinate `u_ego` into `[-0.5, +0.5]` with ±0.02 hysteresis
+/// at the exact lane boundary (±0.50), returning `(u_161, wrapped_across_boundary)`.
+fn wrap_spine_u(u_ego: f64, prev: Option<f64>) -> (f64, bool) {
+    let mut u_norm = u_ego - u_ego.round();
+    if u_norm < -0.5 {
+        u_norm += 1.0;
+    } else if u_norm > 0.5 {
+        u_norm -= 1.0;
+    }
+    if let Some(p) = prev {
+        if (u_norm - p).abs() > 0.5 {
+            if p > 0.0 && u_norm < 0.0 && (u_norm + 0.5) < SPINE_WRAP_HYST {
+                return (0.5, false);
+            }
+            if p < 0.0 && u_norm > 0.0 && (0.5 - u_norm) < SPINE_WRAP_HYST {
+                return (-0.5, false);
+            }
+            return (u_norm, true);
+        }
+    }
+    (u_norm, false)
+}
+
+/// Convert wrapped normalized lateral coordinate `u_161 in [-0.5, +0.5]` and lane width `w`
+/// into left/right cluster lane distances `[d_L, d_R]`.
+fn spine_lane_distances(u_161: f64, w: f64) -> [f64; 2] {
+    [
+        (w * (0.5 + u_161)).clamp(0.0, w),
+        (w * (0.5 - u_161)).clamp(0.0, w),
+    ]
+}
 
 #[pyclass]
 struct LanePositions {
@@ -29,6 +69,12 @@ struct LanePositions {
     alpha: f64,
     width: f64,
     curvature: Curvature,
+    // #277 Plan B: World-Spine Lock direct 0x161 lane position state.
+    spine_was_locked: bool,
+    spine_prev_u: Option<f64>,
+    spine_crossed: bool,
+    spine_last_pos: Option<[f64; 2]>,
+    spine_unlock_t: Option<f64>,
 }
 
 impl LanePositions {
@@ -48,7 +94,20 @@ impl LanePositions {
             alpha: 0.2,
             width: 3.,
             curvature: Curvature::default(),
+            spine_was_locked: false,
+            spine_prev_u: None,
+            spine_crossed: false,
+            spine_last_pos: None,
+            spine_unlock_t: None,
         }
+    }
+
+    fn clear_spine(&mut self) {
+        self.spine_was_locked = false;
+        self.spine_prev_u = None;
+        self.spine_crossed = false;
+        self.spine_last_pos = None;
+        self.spine_unlock_t = None;
     }
 
     fn clear_motion(&mut self) {
@@ -146,6 +205,7 @@ impl LanePositions {
         drive_speed: f64,
         desire: i64,
         lat_enabled: bool,
+        map_out: Option<&MapOut>,
     ) -> PyResult<()> {
         let py = state.py();
         let left = get!(state, "l_lane_f");
@@ -156,6 +216,7 @@ impl LanePositions {
         if clock_reset {
             self.clear_motion();
             self.clear_phase();
+            self.clear_spine();
             self.alpha = 0.2;
             self.curvature = Curvature::default();
             self.stamp = None;
@@ -249,7 +310,87 @@ impl LanePositions {
                 fixed(filters[1], PyFloat::new(py, targets[1]).as_any())?,
             ])
         };
-        let positions = if changing {
+
+        // #277 Plan B: When ccnc_mapd reports World-Spine Lock with a valid lane width [2.5, 4.5],
+        // drive 0x161 directly from the physical lateral coordinate u_ego wrapped at ±0.50 (±0.02 hyst),
+        // bypassing the model RNN interpolation flip/hold heuristic. On lock release, blend smoothly
+        // back to the model lane positions with tau = 0.60 s.
+        let spine_input = map_out.and_then(|map| {
+            let locked = (map.status & STATUS_SPINE_LOCKED) != 0;
+            let w = f64::from(map.lane_width);
+            let u = f64::from(map.ego_lane_coord);
+            (locked && u.is_finite() && (2.5..=4.5).contains(&w)).then_some((u, w))
+        });
+
+        let positions = if let Some((u_ego, w)) = spine_input {
+            if !self.spine_was_locked {
+                self.clear_motion();
+                self.clear_phase();
+                self.spine_was_locked = true;
+                self.spine_prev_u = None;
+                self.spine_crossed = false;
+                self.spine_unlock_t = None;
+            }
+            let (u_161, wrapped) = wrap_spine_u(u_ego, self.spine_prev_u);
+            if wrapped {
+                self.spine_crossed = true;
+            }
+            self.spine_prev_u = Some(u_161);
+            self.width = w;
+            let pos = spine_lane_distances(u_161, w);
+            self.spine_last_pos = Some(pos);
+            for i in 0..2 {
+                display_filter::reset(filters[i], pos[i])?;
+            }
+            if auto {
+                if self.spine_crossed {
+                    display.set_item(intern!(py, "LANE_HIGHLIGHT"), 1)?;
+                    display.set_item(intern!(py, "LANE_HIGHLIGHT_DISTANCE"), 60)?;
+                } else {
+                    display.set_item(
+                        if desire == 3 {
+                            intern!(py, "LANE_LEFT")
+                        } else {
+                            intern!(py, "LANE_RIGHT")
+                        },
+                        1,
+                    )?;
+                }
+            }
+            pos
+        } else {
+            if self.spine_was_locked {
+                self.spine_was_locked = false;
+                self.spine_prev_u = None;
+                self.spine_crossed = false;
+                self.spine_unlock_t = Some(now);
+            }
+            let blending = self
+                .spine_unlock_t
+                .and_then(|t0| {
+                    let dt_unlock = now - t0;
+                    (dt_unlock >= 0.0 && dt_unlock < SPINE_UNLOCK_BLEND_MAX)
+                        .then_some((-dt_unlock / SPINE_UNLOCK_BLEND_TAU).exp())
+                })
+                .zip(self.spine_last_pos);
+
+            if let Some((w_old, last_pos)) = blending {
+                self.clear_motion();
+                self.clear_phase();
+                let model_pos = apply(targets)?;
+                let pos = [
+                    w_old * last_pos[0] + (1.0 - w_old) * model_pos[0],
+                    w_old * last_pos[1] + (1.0 - w_old) * model_pos[1],
+                ];
+                let width = pos[0] + pos[1];
+                if 2. < width && width < 4.6 {
+                    self.width = width;
+                }
+                pos
+            } else {
+                self.spine_unlock_t = None;
+                self.spine_last_pos = None;
+                if changing {
             let moving_left = if auto { desire == 3 } else { left_blinker };
             let side = usize::from(!moving_left);
             if self.direction.is_some_and(|other| other != moving_left) {
@@ -332,6 +473,8 @@ impl LanePositions {
                 self.width = width;
             }
             positions
+        }
+            }
         };
         let encode = |x| (py_min(py_max(x, 0.), 3.) * 10.).round_ties_even();
         let l = encode(positions[0]);
@@ -431,6 +574,7 @@ pub(super) fn draw<'py>(
     frame: i64,
     lines: &GeometryInput,
     panel: &LanePanel<'py>,
+    map_out: Option<&MapOut>,
 ) -> PyResult<()> {
     let (_, desire, lat_enabled, drive_mode) = *panel;
     let display = &panel.0;
@@ -470,6 +614,7 @@ pub(super) fn draw<'py>(
         speed,
         desire,
         lat_enabled,
+        map_out,
     );
     if result.is_err() {
         if !model_absent(lines) {
@@ -487,4 +632,45 @@ pub(super) fn draw<'py>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spine_u_wraps_smoothly_at_lane_boundary_with_hysteresis_and_coshifting() {
+        // Right lane change: u_ego advances 0.0 -> +0.49 -> +0.51 (held by hyst) -> +0.53 (wraps)
+        // -> +0.54 -> co-shift to -0.45 (continuous!) -> 0.0.
+        let (u0, w0) = wrap_spine_u(0.0, None);
+        assert!((u0 - 0.0).abs() < 1e-9 && !w0);
+        assert_eq!(spine_lane_distances(u0, 3.5), [1.75, 1.75]);
+
+        let (u1, w1) = wrap_spine_u(0.49, Some(u0));
+        assert!((u1 - 0.49).abs() < 1e-9 && !w1);
+        let d1 = spine_lane_distances(u1, 3.5);
+        assert!((d1[0] - 3.465).abs() < 1e-6 && (d1[1] - 0.035).abs() < 1e-6);
+
+        // Within +0.02 hysteresis past +0.50: stays clamped at +0.50 without chattering.
+        let (u2, w2) = wrap_spine_u(0.51, Some(u1));
+        assert!((u2 - 0.50).abs() < 1e-9 && !w2);
+        let d2 = spine_lane_distances(u2, 3.5);
+        assert!((d2[0] - 3.5).abs() < 1e-6 && d2[1].abs() < 1e-6);
+
+        // Past +0.52: wraps cleanly to -0.47 (left line near 0, right line near W).
+        let (u3, w3) = wrap_spine_u(0.53, Some(u2));
+        assert!((u3 - (-0.47)).abs() < 1e-9 && w3);
+        let d3 = spine_lane_distances(u3, 3.5);
+        assert!((d3[0] - 0.105).abs() < 1e-6 && (d3[1] - 3.395).abs() < 1e-6);
+
+        // Jitter back to +0.495 does not bounce across boundary due to hysteresis.
+        let (u4, w4) = wrap_spine_u(0.495, Some(u3));
+        assert!((u4 - (-0.50)).abs() < 1e-9 && !w4);
+
+        // Co-shift at u_ego = +0.55 -> -0.45 is continuous (no wrap jump).
+        let (u5, w5) = wrap_spine_u(-0.45, Some(u3));
+        assert!((u5 - (-0.45)).abs() < 1e-9 && !w5);
+        let d5 = spine_lane_distances(u5, 3.5);
+        assert!((d5[0] - 0.175).abs() < 1e-6 && (d5[1] - 3.325).abs() < 1e-6);
+    }
 }

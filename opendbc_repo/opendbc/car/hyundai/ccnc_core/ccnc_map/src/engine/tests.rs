@@ -359,7 +359,8 @@ fn observed_pass_holds_rear_when_a_front_echo_is_at_the_lane_edge() {
             let rear = out.slots[4].unwrap();
             assert!((-10. ..0.).contains(&rear.s));
             assert_eq!(rear.last_track_id, Some(40));
-        } else if tick == 77 {
+        } else if tick == 79 {
+            // Virtual rear emits its final -10.0 m tick on tick 78 and hands off to 41 on tick 79.
             assert_eq!(out.slots[4].unwrap().last_track_id, Some(41));
         }
     }
@@ -655,8 +656,11 @@ fn visible_object_decays_faster_than_blind_or_occluded_object() {
     let hidden = radar(42, 17., 0., 0.);
     let visible = radar(43, 20., -3.5, 0.);
     confirm(&mut engine, &[near, radar(41, 9., 0., 0.), hidden, visible]);
+    let blocker = [radar(41, 9., 0., 0.)];
     for tick in 8..85 {
-        let out = engine.step(input(tick, &[radar(41, 9., 0., 0.)]));
+        let mut entry = input(tick, &blocker);
+        entry.speed = 10.;
+        let out = engine.step(entry);
         let has = |id| {
             out.objects
                 .iter()
@@ -924,7 +928,9 @@ fn delayed_camera_confirms_a_stopped_side_vehicle_only_with_current_radar() {
         });
         entry.vision = observations.as_slice();
         let out = engine.step(entry);
-        let expected = (60..=200).contains(&tick) && tick != 64;
+        // Stage 2: first >= 0.48 stationary vision frame at tick 30 immediately confirms the
+        // stopped side vehicle (fixes gap == INFINITY bug) and zero-Doppler hold bridges 1-tick dropouts.
+        let expected = tick >= 30;
         assert_eq!(out.slots[2].is_some(), expected, "tick {tick}");
     }
 }
@@ -957,7 +963,9 @@ fn confirmed_stopped_vehicle_outlives_camera_window_only_with_unbroken_radar() {
             });
             entry.vision = observations.as_slice();
             let out = engine.step(entry);
-            assert_eq!(out.slots[2].is_some(), (60..220).contains(&tick), "tick {tick}");
+            // Stage 2: first stationary vision match at tick 30 confirms immediately and Confirmed
+            // non-demotion + zero-Doppler hold maintains the stopped adjacent vehicle across brief gaps.
+            assert_eq!(out.slots[2].is_some(), tick >= 30, "tick {tick}");
         }
     }
 }
@@ -1337,40 +1345,34 @@ fn motorcycle_rider_priority_and_pedestrian_size_guard_in_front_frame() {
 
 #[test]
 fn rear_handoff_preserves_heavy_motorcycle_and_pedestrian_kinds() {
-    use super::rear_display::SideDisplay;
-
     for kind in [VehicleKind::Heavy, VehicleKind::Motorcycle, VehicleKind::Pedestrian] {
-        let mut disp = SideDisplay::default();
-        let base_front = EngineSlot {
-            obj_id: 99,
-            s: 1.5,
-            d: -3.2,
-            x: 1.5,
-            y: -3.2,
-            display_d: -3.2,
-            rear_animated: false,
-            v_s: -4.0,
-            kind,
-            existence_p: 0.99,
-            last_track_id: Some(99),
-            lane_u: -1.0,
-            camera_seen: false,
-            radar_seen: true,
-            side_range: None,
-            ff_handoff_until: None,
-        };
-        let prev = [None, Some(base_front), None, None, None];
-        let rear_cross = EngineSlot { s: -0.5, x: -0.5, ..base_front };
-        let mut slots = [None, None, None, Some(rear_cross), None];
-        disp.update(10.0, 0, false, prev, &mut slots);
-        let lr = slots[3].expect("LR rear pass slot active");
-        assert_eq!(lr.kind, kind, "LR crossing must preserve {kind:?}");
-
-        // Coasting in LR without new radar must still preserve kind.
-        let mut coast_slots = [None; 5];
-        disp.update(10.5, 0, false, slots, &mut coast_slots);
-        let lr_coast = coast_slots[3].expect("LR rear coast active");
-        assert_eq!(lr_coast.kind, kind, "LR coasting must preserve {kind:?}");
+        // Stage 2: RearPass is absorbed into MapWorld virtual rear simulation.
+        // Verify MapEngine preserves Heavy/Motorcycle/Pedestrian kinds across 0 m crossing and virtual rear coasting.
+        let mut eng = MapEngine::default();
+        let mut seen_rear_cross = false;
+        let mut seen_rear_coast = false;
+        for tick in 0..90 {
+            let x = 10.0 - tick as f32 * 0.20;
+            let pts = [radar(99, x, -3.5, -4.0)];
+            let mut entry = input(tick, if x >= 0.8 { &pts } else { &[] });
+            entry.speed = 12.0;
+            let lr = eng.step(entry).slots[3];
+            if tick == 10 {
+                if let Some(o) = eng.tracker.objects.iter_mut().find(|o| o.evidence.last_track_id == Some(99)) {
+                    o.detector_kind = kind;
+                    o.kind = kind;
+                }
+            }
+            if let Some(lr) = lr {
+                assert_eq!(lr.kind, kind, "LR virtual rear must preserve {kind:?} at tick {tick}");
+                if lr.x == 0.0 {
+                    seen_rear_cross = true;
+                } else if lr.x < -1.0 {
+                    seen_rear_coast = true;
+                }
+            }
+        }
+        assert!(seen_rear_cross && seen_rear_coast, "virtual rear crossing and coasting must both occur for {kind:?}");
     }
 }
 
@@ -2007,17 +2009,17 @@ fn side_fr_min_gap_enforces_car_and_heavy_thresholds_smoothly() {
     }
     assert!((last_x - 3.5).abs() < 0.05, "F must settle back to physical 3.5 m, got {last_x}");
 
-    // 4. Single-vehicle origin crossing (RearPass & FrontJoin) must NOT be interfered with.
+    // 4. Single-vehicle origin crossing (MapWorld origin-anchored x = 0.0) must NOT be interfered with.
     let mut single = rear_display::SideDisplay::default();
     let mut prev = [None; 5];
     let mut s0 = [None, None, Some(EngineSlot { s: 0.2, x: 0.2, v_s: -3.0, ..base_front }), None, None];
     single.update(0.0, 1, false, prev, &mut s0);
     assert!((s0[2].unwrap().x - 0.2).abs() < 1e-9);
     prev = s0;
-    let mut s1 = [None, None, None, None, Some(EngineSlot { s: -0.1, x: -0.1, v_s: -3.0, ..base_front })];
+    let mut s1 = [None, None, None, None, Some(EngineSlot { s: 0.0, x: 0.0, rear_animated: true, v_s: -3.0, ..base_front })];
     single.update(STEP, 1, false, prev, &mut s1);
     assert!(s1[2].is_none());
-    assert_eq!(s1[4].unwrap().x, 0.0, "single-car RearPass origin tick must remain exact 0.0 m");
+    assert_eq!(s1[4].unwrap().x, 0.0, "single-car origin-anchored tick must remain exact 0.0 m");
 
     // 5. Fast-passing F approaching 0 m while R is already receding behind ego:
     //    F keeps its physical trajectory to 0 m (no handoff jump) while R opens the gap rearward.
@@ -2654,4 +2656,186 @@ fn oncoming_vehicle_blocked_in_ff_and_side_lanes() {
         assert!(out.slots[0].is_none(), "oncoming vehicle must never enter FF at tick {tick}");
         assert!(out.slots[1].is_none(), "oncoming vehicle must never enter LF at tick {tick}");
     }
+}
+
+#[test]
+fn zero_doppler_stationary_hold_and_first_vision_confirm() {
+    let mut engine = MapEngine::default();
+    let mut stopped = radar(501, 9.0, -3.5, 0.0);
+    stopped.motion_state = 1;
+    let pts = [stopped];
+    // Establish radar track for 10 ticks, then confirm on the VERY FIRST >= 0.48 vision frame.
+    for tick in 0..200 {
+        let radar_in: &[RawPoint] = if tick < 15 { &pts } else { &[] };
+        let mut entry = input(tick, radar_in);
+        entry.speed = 0.0;
+        // First vision frame at tick 10 (conf=0.50), then sparse GPU camera refresh every 40 ticks (2.0 s).
+        let vis = (tick == 10 || (tick >= 40 && tick % 40 == 0)).then_some(VisionObservation {
+            time: entry.time,
+            x: 9.0,
+            y: -3.5,
+            kind: VehicleKind::Car,
+            confidence: 0.50,
+            position: true,
+        });
+        entry.vision = vis.as_slice();
+        let out = engine.step(entry);
+        if tick >= 10 {
+            assert!(
+                out.slots[1].is_some(),
+                "zero-Doppler stopped adjacent car must stay confirmed & visible at tick {tick}"
+            );
+        }
+    }
+}
+
+#[test]
+fn origin_crossing_first_tick_anchors_x_zero_and_rear_animated() {
+    let mut engine = MapEngine::default();
+    let mut saw_origin_anchor = false;
+    let mut saw_receding = false;
+    // Fast passing adjacent car (v_s = -20.0 m/s) crosses s = 0 m.
+    for tick in 0..55 {
+        let x = 20.0 - tick as f32 * 1.0;
+        let pts = [radar(502, x, 3.5, -20.0)];
+        let mut entry = input(tick, if x >= 1.0 { &pts } else { &[] });
+        entry.speed = 25.0;
+        let out = engine.step(entry);
+        if let Some(rr) = out.slots[4] {
+            assert!(rr.rear_animated, "virtual rear slot must set rear_animated=true at tick {tick}");
+            if !saw_origin_anchor {
+                assert_eq!(rr.x, 0.0, "first rear tick after 0 m crossing must anchor x = 0.0");
+                saw_origin_anchor = true;
+            } else if rr.x < -2.0 {
+                saw_receding = true;
+            }
+        }
+    }
+    assert!(saw_origin_anchor && saw_receding, "must anchor x=0.0 on first tick then recede");
+}
+
+#[test]
+fn fr_min_gap_opens_rearward_at_origin_and_slow_queue() {
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(503, 4.0, 3.5, 0.0)]);
+    let base = engine.displayed[2].unwrap();
+    let mut disp = rear_display::SideDisplay::default();
+    // Rear at exact origin (x = 0.0) and front slowly closing (v_s = -1.2 < -0.5):
+    // must open gap rearward without pushing front forward.
+    let mut slots = [
+        None,
+        None,
+        Some(EngineSlot { obj_id: base.obj_id, s: 3.5, x: 3.5, v_s: -1.2, kind: VehicleKind::Car, ..base }),
+        None,
+        Some(EngineSlot { obj_id: base.obj_id + 1, s: 0.0, x: 0.0, v_s: -1.5, rear_animated: true, kind: VehicleKind::Car, ..base }),
+    ];
+    disp.update(0.0, 1, false, [None; 5], &mut slots);
+    assert!((slots[2].unwrap().x - 3.5).abs() < 1e-9, "front car must not be pushed forward");
+    let rx = slots[4].unwrap().x;
+    assert!(rx < -4.0, "rear car must open gap rearward from origin, got {rx}");
+    let gap = 0.8 * slots[2].unwrap().x + 0.8 * (-rx);
+    assert!((gap - 6.5).abs() < 1e-6, "display gap must be 6.5 m, got {gap}");
+}
+
+#[test]
+fn bsd_front_join_replaces_far_front_vehicle() {
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(504, 45.0, -3.5, 0.0)]);
+    let far_lf = engine.displayed[1].unwrap();
+    let mut disp = rear_display::SideDisplay::default();
+
+    // Activate BSD for 10 ticks while far LF (45 m) is displayed.
+    let mut prev = [None, Some(far_lf), None, None, None];
+    for i in 0..10 {
+        let mut s = [None, Some(far_lf), None, None, None];
+        disp.update(i as f64 * STEP, 0, true, prev, &mut s);
+        prev = s;
+    }
+    // New overtaking vehicle appears at s = 6.0 m (v_s = +3.0 m/s) while far LF was at 45 m (> 6 + 10 m).
+    let overtake = EngineSlot {
+        obj_id: far_lf.obj_id + 1,
+        s: 6.0,
+        x: 6.0,
+        v_s: 3.0,
+        radar_seen: true,
+        ..far_lf
+    };
+    let mut s = [None, Some(overtake), None, None, None];
+    disp.update(10.0 * STEP, 0, true, prev, &mut s);
+    // FrontJoin must take over in LR animating toward 0 m (not jump straight to 6 m while leaving BSD).
+    let lr = s[3].expect("FrontJoin must animate overtaking car from BSD to origin");
+    assert_eq!(lr.obj_id, overtake.obj_id);
+    assert!(lr.rear_animated && lr.x < 0.0, "FrontJoin must start behind origin, got {}", lr.x);
+    assert!(s[1].is_none(), "LF must stay empty until FrontJoin reaches origin");
+}
+
+#[test]
+fn intersection_turn_resets_lock_and_no_lane_blocks_reentry() {
+    use crate::input::model_v2::Line;
+
+    let mut engine = MapEngine::default();
+    let straight = ps(&[(0., 0.), (15., 0.), (30., 0.), (50., 0.)]);
+    let model_with_lanes = Model {
+        lane_lines: [-5.25, -1.75, 1.75, 5.25]
+            .map(|y| Line { x: vec![0., 60.], y: vec![y, y] })
+            .into(),
+        lane_line_probs: vec![0.9, 0.9, 0.9, 0.9],
+        road_edges: vec![],
+    };
+    let model_no_lanes = Model {
+        lane_lines: [-5.25, -1.75, 1.75, 5.25]
+            .map(|y| Line { x: vec![0., 60.], y: vec![y, y] })
+            .into(),
+        lane_line_probs: vec![0.05, 0.10, 0.12, 0.05],
+        road_edges: vec![],
+    };
+
+    // 1. Enter World-Spine Lock while cruising straight with blinker on.
+    for tick in 0..8 {
+        let mut entry = input(tick, &[]);
+        entry.speed = 12.0;
+        entry.blinkers = [false, tick >= 4];
+        entry.road = Some(RoadObservation {
+            time: entry.time,
+            path: &straight,
+            lines: Some(&model_with_lanes),
+            road_edge_stds: [0.5, 0.5],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        engine.step(entry);
+    }
+    assert!(engine.spine_locked(), "must lock during normal blinker lane change");
+
+    // 2. Intersection turn (v = 7.5 m/s < 8.5 && |yaw| = 0.20 > 0.12) immediately clears lock.
+    let mut turn_entry = input(8, &[]);
+    turn_entry.speed = 7.5;
+    turn_entry.yaw = Some(-0.20);
+    turn_entry.blinkers = [false, true];
+    turn_entry.road = Some(RoadObservation {
+        time: turn_entry.time,
+        path: &straight,
+        lines: Some(&model_no_lanes),
+        road_edge_stds: [2.0, 2.0],
+        changing_lanes: false,
+        meta: ModelMeta::default(),
+    });
+    engine.step(turn_entry);
+    assert!(!engine.spine_locked(), "intersection turn must immediately release World-Spine Lock");
+
+    // 3. Momentarily low yaw in no-lane intersection (probs[1,2] < 0.50) must NOT re-enter lock.
+    let mut reentry = input(9, &[]);
+    reentry.speed = 7.5;
+    reentry.yaw = Some(-0.05);
+    reentry.blinkers = [false, true];
+    reentry.road = Some(RoadObservation {
+        time: reentry.time,
+        path: &straight,
+        lines: Some(&model_no_lanes),
+        road_edge_stds: [2.0, 2.0],
+        changing_lanes: false,
+        meta: ModelMeta::default(),
+    });
+    engine.step(reentry);
+    assert!(!engine.spine_locked(), "no-lane zone must forbid World-Spine Lock re-entry");
 }

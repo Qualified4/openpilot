@@ -8,7 +8,7 @@ mod road_frame;
 mod selector;
 mod tracker;
 
-pub use object::{Evidence, TrackedObject, VehicleKind};
+pub use object::{Evidence, TrackState, TrackedObject, VehicleKind};
 
 use crate::input::{
     live_tracks::RawPoint,
@@ -140,6 +140,8 @@ pub struct MapEngine {
     last_lane_change: Option<f64>,
     pending_pedestrians: Vec<PedestrianObservation>,
     ego_lane_coord: f64,
+    lane_width: f64,
+    spine_locked: bool,
     time: Option<f64>,
 }
 
@@ -150,6 +152,14 @@ impl MapEngine {
 
     pub fn ego_lane_coord(&self) -> f64 {
         self.ego_lane_coord
+    }
+
+    pub fn lane_width(&self) -> f64 {
+        self.lane_width
+    }
+
+    pub fn spine_locked(&self) -> bool {
+        self.spine_locked
     }
 
     pub fn observe_pedestrian(&mut self, obs: PedestrianObservation) {
@@ -223,6 +233,8 @@ impl MapEngine {
             self.last_lane_change = None;
             self.pending_pedestrians.clear();
             self.ego_lane_coord = 0.;
+            self.lane_width = road_frame::LANE_WIDTH;
+            self.spine_locked = false;
         }
         let previous_pose = self.pose.current();
         self.pose.advance(now, speed, input.yaw);
@@ -293,6 +305,8 @@ impl MapEngine {
             &self.tracker.objects,
         );
         self.ego_lane_coord = frame.ego_lane_coord();
+        self.lane_width = frame.lane_width();
+        self.spine_locked = frame.is_locked();
         let visible = self.tracker.radar(
             now,
             speed,
@@ -393,17 +407,19 @@ impl MapEngine {
         self.lateral.retain(|_, display| now - display.time <= 1.);
         for (index, slot) in slots.iter_mut().enumerate() {
             let Some(slot) = slot else { continue };
+            let object = self.tracker.objects.iter().find(|o| o.obj_id == slot.obj_id).unwrap();
             let old = self.displayed.iter().flatten().find(|old| old.obj_id == slot.obj_id);
             if let Some(old) = old {
-                // A refreshed path can move the Cartesian projection even while radar range is
-                // steady. Allow the measured relative speed plus a bounded position innovation.
-                let predicted = old.x + old.v_s * dt;
-                slot.x = predicted + (slot.x - predicted).clamp(-1.25, 1.25);
-                if matches!(index, 1 | 2) {
-                    slot.x = slot.x.min(selector::SIDE_FRONT_LIMIT);
+                if !object.just_crossed_origin && !object.in_rear_zone {
+                    // A refreshed path can move the Cartesian projection even while radar range is
+                    // steady. Allow the measured relative speed plus a bounded position innovation.
+                    let predicted = old.x + old.v_s * dt;
+                    slot.x = predicted + (slot.x - predicted).clamp(-1.25, 1.25);
+                    if matches!(index, 1 | 2) {
+                        slot.x = slot.x.min(selector::SIDE_FRONT_LIMIT);
+                    }
                 }
             }
-            let object = self.tracker.objects.iter().find(|o| o.obj_id == slot.obj_id).unwrap();
             let center = frame.lane_center(slot.s, slot.lane_u.round());
             let is_adjacent = matches!(index, 1 | 2);
             let adjacent_inner_snap = is_adjacent

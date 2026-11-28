@@ -1,3 +1,12 @@
+/// Lifecycle promotion state of a tracked object in MapWorld.
+/// Once `Confirmed`, an object is never demoted back to `Tentative`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TrackState {
+    #[default]
+    Tentative,
+    Confirmed,
+}
+
 /// Vehicle type from camera votes. An unclassified radar object remains Unknown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VehicleKind {
@@ -22,12 +31,14 @@ pub struct Evidence {
 // Sparse front detections may be several seconds apart at a stop.
 pub(super) const STATIONARY_VISION_WINDOW: f64 = 8.;
 pub(super) const REAR_LIMIT: f64 = -10.;
+pub(super) const REAR_BSD_EXIT_LIMIT: f64 = -12.5;
 // Without BSD, require the projected pass to finish sooner.
 const SPLIT_ORIGIN_WINDOW: f64 = 0.45;
 
 #[derive(Clone, Debug)]
 pub struct TrackedObject {
     pub obj_id: u64,
+    pub state: TrackState,
     pub s: f64,
     pub v_s: f64,
     pub d: f64,
@@ -55,6 +66,7 @@ pub struct TrackedObject {
     pub(super) range_recovered_t: Option<f64>,
     pub(super) handoff_until: f64,
     pub(super) vision_hits: u32,
+    pub(super) prev_vision_obs: Option<(f64, f64)>,
     pub(super) front_box_t: Option<f64>,
     pub(super) stationary_vision_t: Option<f64>,
     pub(super) stationary_vision_confirmed: bool,
@@ -64,6 +76,10 @@ pub struct TrackedObject {
     pub(super) last_ff_t: Option<f64>,
     pub(super) cut_in_latch: bool,
     pub(super) rear: bool,
+    pub(super) in_rear_zone: bool,
+    pub(super) just_crossed_origin: bool,
+    pub(super) virtual_rear_until: f64,
+    pub(super) bsd_touched: bool,
     pub(super) split_until: f64,
     pub(super) detector_kind: VehicleKind,
     pub(super) kind_vote: f64,
@@ -74,6 +90,18 @@ pub struct TrackedObject {
 }
 
 impl TrackedObject {
+    pub fn is_confirmed(&self) -> bool {
+        self.state == TrackState::Confirmed
+    }
+
+    pub(super) fn rear_exit_limit(&self) -> f64 {
+        if self.bsd_touched {
+            REAR_BSD_EXIT_LIMIT
+        } else {
+            REAR_LIMIT
+        }
+    }
+
     pub(super) fn cartesian(&self, frame: &super::road_frame::RoadFrame) -> (f64, f64) {
         let (x, y) = frame.cartesian(self.s, self.d);
         (x + self.projection_remainder.0, y + self.projection_remainder.1)
@@ -100,10 +128,12 @@ impl TrackedObject {
     }
 
     pub(super) fn supports_stationary_vision(&self, now: f64, speed: f64) -> bool {
-        self.evidence.last_radar_t == Some(now)
-            && self.radar_hits >= 6
-            && (1.5..=30.).contains(&self.s)
-            && (0.55..=1.45).contains(&self.lane_u.abs())
+        let radar_ok = self.evidence.last_radar_t == Some(now)
+            || (self.is_confirmed() && speed <= 1.5 && self.v_s.abs() <= 0.8);
+        radar_ok
+            && self.radar_hits >= 3
+            && (1.0..=30.).contains(&self.s)
+            && (0.50..=1.45).contains(&self.lane_u.abs())
             && (-0.6..=1.0).contains(&(self.v_s + speed))
     }
 

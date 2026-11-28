@@ -1,6 +1,6 @@
 use super::{
-    object::{VehicleKind, REAR_LIMIT},
-    selector::{ALONGSIDE_SPEED, PASS_BAND, SIDE_FRONT_LIMIT},
+    object::VehicleKind,
+    selector::{PASS_BAND, SIDE_FRONT_LIMIT},
     EngineSlot,
 };
 
@@ -11,11 +11,6 @@ const REAR_DISP_MAX: f64 = 25.5;
 const BSD_START_X: f64 = -10.;
 // Sixteen metres on the cluster (0.8 * 20) for BSD-only approach/retreat animation.
 const BSD_FAR_X: f64 = -20.;
-// Ten metres on the cluster after BSD releases, using the same 0.8 conversion.
-const BSD_EXIT_X: f64 = -12.5;
-const REAR_PASS_HOLD: f64 = 3.;
-const BSD_APPROACH_TIME: f64 = 0.6;
-const BSD_APPROACH_SPEED: f64 = 6.;
 // Match Python SideFlow approach (tau=0.4s, 6.0 m/s display = 7.5 m/s map),
 // release hold (3.0s at 8 m), and exit (tau=0.65s, 4.0 m/s display = 5.0 m/s map).
 const BSD_ONLY_HOLD: f64 = 3.;
@@ -40,7 +35,6 @@ pub(super) struct SideDisplay {
     warning_until: Option<f64>,
     recent_front: Option<(u64, f64)>,
     join: Option<FrontJoin>,
-    pass: Option<RearPass>,
     bsd_only: Option<BsdOnly>,
     front_gap: Option<GapOffset>,
     rear_gap: Option<GapOffset>,
@@ -57,13 +51,6 @@ struct BsdOnly {
     x: f64,
     time: f64,
     off_since: Option<f64>,
-}
-
-struct RearPass {
-    slot: EngineSlot,
-    time: f64,
-    until: f64,
-    exit_x: f64,
 }
 
 struct FrontJoin {
@@ -93,15 +80,6 @@ impl SideDisplay {
             self.warning_until = self.warning_until.map(|_| now + BSD_GRACE);
         }
         self.blind = blind;
-        let reassigned = self.pass.as_ref().is_some_and(|pass| {
-            slots.iter().enumerate().any(|(i, slot)| {
-                i != rear && slot.is_some_and(|slot| slot.obj_id == pass.slot.obj_id)
-            })
-        });
-        if reassigned {
-            self.pass = None;
-        }
-        self.update_rear_pass(now, blind, previous[front], previous[rear], &mut slots[rear]);
         self.update_front_join(now, side, previous[front], previous[rear], slots);
         self.update_bsd_only(now, side, blind, &mut slots[rear]);
         self.apply_fr_min_gap(now, side, slots);
@@ -144,9 +122,10 @@ impl SideDisplay {
                 };
                 let d_f = (DISPLAY_SCALE * front.x).max(0.);
                 let d_r = (DISPLAY_SCALE * (-rear.x).max(0.)).min(REAR_DISP_MAX);
-                if rear.x < 0. && front.v_s < -ALONGSIDE_SPEED {
-                    // Front vehicle is actively passing ego toward the 0 m origin while rear is
-                    // already receding behind ego: open the gap rearward so front crosses 0 m cleanly.
+                if rear.x <= 0. && front.v_s < -0.5 {
+                    // Front vehicle is actively approaching/passing ego toward the 0 m origin
+                    // while rear is at or behind origin (including first origin-anchored tick):
+                    // open the gap rearward so front crosses 0 m cleanly without 1-tick pushback.
                     let min_d_r = (min_gap_disp - d_f).clamp(0., REAR_DISP_MAX);
                     let target_r = ((min_d_r - d_r).max(0.)) / DISPLAY_SCALE;
                     (0., target_r)
@@ -166,7 +145,11 @@ impl SideDisplay {
             self.front_gap = None;
         }
         if let Some(rear) = &mut slots[rear_idx] {
-            let offset = Self::ramp_gap_offset(&mut self.rear_gap, now, rear.obj_id, target_rear, FR_REAR_GAP_UP_SPEED);
+            let new_origin_rear = rear.x == 0.
+                && rear.rear_animated
+                && self.rear_gap.is_some_and(|prev| prev.vid != rear.obj_id);
+            let target_r = if new_origin_rear { 0. } else { target_rear };
+            let offset = Self::ramp_gap_offset(&mut self.rear_gap, now, rear.obj_id, target_r, FR_REAR_GAP_UP_SPEED);
             if offset > 0. {
                 rear.x = (rear.x - offset).max(-REAR_DISP_MAX / DISPLAY_SCALE);
             }
@@ -222,7 +205,6 @@ impl SideDisplay {
                 // The previous physical rear was drawn one tick ago. The first front tick can
                 // land directly on the origin for a measured crossing close to zero.
                 let origin_at = now - start_x / TO_ORIGIN_SPEED;
-                self.pass = None;
                 self.bsd_only = None;
                 self.join = Some(FrontJoin {
                     vid: candidate.obj_id, start: now, origin_at, start_x, start_d, from_bsd,
@@ -321,71 +303,5 @@ impl SideDisplay {
                 ff_handoff_until: None,
             });
         }
-    }
-
-    fn update_rear_pass(
-        &mut self,
-        now: f64,
-        blind: bool,
-        old_front: Option<EngineSlot>,
-        old_rear: Option<EngineSlot>,
-        rear: &mut Option<EngineSlot>,
-    ) {
-        // Unified origin crossing (+d -> 0 -> -d): accept both LF/RF -> LR/RR crossings
-        // and split-rear vehicles receding past the origin.
-        if let Some(mut slot) = rear.filter(|slot| {
-            let crossed_from_front = old_front.is_some_and(|old| old.obj_id == slot.obj_id && old.s >= 0.);
-            let crossed_from_split = self.pass.is_none()
-                && old_rear.is_some_and(|old| old.obj_id == slot.obj_id && old.s >= 0.);
-            slot.s <= 0. && slot.v_s < -ALONGSIDE_SPEED && (crossed_from_front || crossed_from_split)
-        }) {
-            slot.x = 0.;
-            slot.rear_animated = true;
-            self.pass = Some(RearPass {
-                slot, time: now, until: now + REAR_PASS_HOLD, exit_x: REAR_LIMIT,
-            });
-            *rear = Some(slot);
-            return;
-        }
-        let Some(pass) = &mut self.pass else { return };
-        // Never carry a previous vehicle's rear trajectory onto a different VID.
-        if rear.is_some_and(|slot| {
-            slot.obj_id != pass.slot.obj_id
-                || (slot.radar_seen || slot.camera_seen) && slot.v_s >= 0.
-        }) {
-            self.pass = None;
-            return;
-        }
-        let dt = now - pass.time;
-        pass.time = now;
-        if let Some(slot) = rear.filter(|slot| !blind && (slot.radar_seen || slot.camera_seen)) {
-            pass.slot = slot;
-            pass.until = now + REAR_PASS_HOLD;
-            return;
-        }
-        if let Some(slot) = rear.filter(|slot| slot.obj_id == pass.slot.obj_id) {
-            pass.slot = EngineSlot { x: pass.slot.x, ..slot };
-            *rear = None;
-        }
-        if blind {
-            pass.until = now + REAR_PASS_HOLD;
-            pass.exit_x = BSD_EXIT_X;
-            let error = BSD_START_X - pass.slot.x;
-            let step = error * (1. - (-dt / BSD_APPROACH_TIME).exp());
-            pass.slot.x = if error.abs() <= 0.05 {
-                BSD_START_X
-            } else {
-                pass.slot.x + step.clamp(-BSD_APPROACH_SPEED * dt, BSD_APPROACH_SPEED * dt)
-            };
-        } else if now > pass.until || pass.slot.x <= pass.exit_x {
-            self.pass = None;
-            return;
-        } else {
-            pass.slot.x = (pass.slot.x + pass.slot.v_s * dt).max(pass.exit_x);
-        }
-        pass.slot.radar_seen = false;
-        pass.slot.camera_seen = false;
-        pass.slot.rear_animated = true;
-        *rear = Some(pass.slot);
     }
 }

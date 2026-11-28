@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 
-use crate::cmap::{MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT, STATUS_REAR_ANIMATED};
+use crate::cmap::{MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT, STATUS_REAR_ANIMATED, STATUS_SPINE_LOCKED};
 use crate::engine::{
     EngineInput, MapEngine, PathSample, PedestrianObservation, RoadObservation, TrackedObject,
     VehicleKind, VisionObservation,
@@ -137,6 +137,7 @@ impl Pipeline {
             generation: self.generation_base.wrapping_add(self.generation),
             status: self.base_status(stamp),
             ego_lane_coord: 0.,
+            lane_width: 0.,
             slots: [None; 5],
             valid: false,
         }
@@ -492,9 +493,13 @@ impl Pipeline {
             })
         });
         let ego = self.engine.ego_lane_coord();
+        let lane_width = self.engine.lane_width();
+        let spine_locked = self.engine.spine_locked();
         MapOut {
             ego_lane_coord: if ego.is_finite() { ego as f32 } else { 0. },
+            lane_width: if lane_width.is_finite() { lane_width as f32 } else { 0. },
             status: self.base_status(stamp)
+                | (u8::from(spine_locked) * STATUS_SPINE_LOCKED)
                 | (u8::from(blind[0]) * STATUS_BSD_LEFT)
                 | (u8::from(blind[1]) * STATUS_BSD_RIGHT)
                 | (u8::from(selected[3].is_some_and(|s| s.rear_animated)) * STATUS_REAR_ANIMATED[0])
