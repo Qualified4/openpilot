@@ -1,5 +1,6 @@
 //! Display-only object tracking and slot selection.
 
+mod barrier;
 mod display;
 mod object;
 mod rear_display;
@@ -9,22 +10,41 @@ mod tracker;
 
 pub use object::{Evidence, TrackedObject, VehicleKind};
 
-use crate::input::{live_tracks::RawPoint, map_events::DisplayLead, model_v2::Model};
+use crate::input::{
+    live_tracks::RawPoint,
+    map_events::DisplayLead,
+    model_v2::{Model, ModelMeta},
+};
 use crate::vision::kind::{FrontCam, KindResult};
 use crate::world::{Pose, PoseAt};
+use barrier::BarrierMap;
 use display::LateralDisplay;
-use road_frame::{CornerLane, RoadFrame};
+use road_frame::{CornerLane, RoadBuildInput, RoadFrame, RoadFrameMemory};
 use std::collections::{HashMap, VecDeque};
 use tracker::Tracker;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PathSample {
+    pub x: f64,
+    pub y: f64,
+    pub y_std: f64,
+}
+
+impl From<(f64, f64)> for PathSample {
+    fn from((x, y): (f64, f64)) -> Self {
+        Self { x, y, y_std: 0.35 }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct RoadObservation<'a> {
     pub time: f64,
-    /// Model position x/y pairs in metres, right positive.
-    pub path: &'a [(f64, f64)],
+    /// Model position x/y/yStd samples in metres, right positive.
+    pub path: &'a [PathSample],
     pub lines: Option<&'a Model>,
     pub road_edge_stds: [f32; 2],
     pub changing_lanes: bool,
+    pub meta: ModelMeta,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +88,10 @@ pub struct EngineInput<'a> {
     /// Newly arrived camera observations only, including delayed classification.
     pub vision: &'a [VisionObservation],
     pub blind: [bool; 2],
+    /// Left/right turn signals (`carState.leftBlinker`, `carState.rightBlinker`).
+    pub blinkers: [bool; 2],
+    /// Driver steering input (`carState.steeringPressed`).
+    pub steering_pressed: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +130,8 @@ pub struct MapEngine {
     pose: Pose,
     behind: VecDeque<PoseAt>,
     previous: Option<RoadFrame>,
+    road_memory: RoadFrameMemory,
+    barrier: BarrierMap,
     displayed: [Option<EngineSlot>; 5],
     pair_locks: [Option<selector::PairLock>; 2],
     rear_display: [rear_display::SideDisplay; 2],
@@ -144,8 +170,8 @@ impl MapEngine {
         self.tracker.kinds.front_frame(time_ns);
     }
 
-    pub(crate) fn kind_wanted(&mut self, vid: u32, now: f64) -> bool {
-        self.tracker.kinds.wanted(vid, now)
+    pub(crate) fn kind_wanted(&mut self, vid: u32, now: f64, range_m: f64) -> bool {
+        self.tracker.kinds.wanted_at_range(vid, now, range_m)
     }
 
     /// Associate classifier answers with the radar objects at their capture time.
@@ -187,6 +213,8 @@ impl MapEngine {
             self.pose = Pose::default();
             self.behind.clear();
             self.previous = None;
+            self.road_memory = RoadFrameMemory::default();
+            self.barrier.reset();
             self.displayed = [None; 5];
             self.pair_locks = [None; 2];
             self.rear_display = Default::default();
@@ -217,14 +245,22 @@ impl MapEngine {
             self.last_lane_change = Some(now);
         }
         let model_pose = road.map_or(ego, |r| self.pose.at(r.time));
-        let mut frame = RoadFrame::new_with_previous(
-            road.map_or(&[], |r| r.path),
-            road.and_then(|r| r.lines),
-            model_pose,
-            ego,
+        let (mut frame, co_shift_d) = RoadFrame::build(
+            RoadBuildInput {
+                now,
+                dt: dt.min(0.25),
+                speed,
+                yaw: input.yaw,
+                blinkers: input.blinkers,
+                steering_pressed: input.steering_pressed,
+                road,
+                model_pose,
+                ego,
+                previous_pose,
+                previous: self.previous.as_ref().map(|p| (p, previous_pose)),
+            },
             self.behind.iter().copied(),
-            road.is_some_and(|r| r.changing_lanes),
-            self.previous.as_ref().map(|p| (p, previous_pose)),
+            &mut self.road_memory,
         );
         if let Some(previous) = self.previous.take() {
             if road.is_some() && frame.disagrees(&previous, previous_pose, ego) {
@@ -239,9 +275,34 @@ impl MapEngine {
             self.tracker
                 .predict(dt, speed, &previous, &frame, previous_pose, ego);
         }
+        self.barrier.shift_longitudinal((ego.s - previous_pose.s).max(0.0));
+        if co_shift_d.abs() > 0.0 {
+            self.barrier.shift_lateral(-co_shift_d);
+        }
+        self.barrier.update(
+            now,
+            dt.min(0.25),
+            speed,
+            input.yaw,
+            &frame,
+            road,
+            model_pose,
+            ego,
+            input.radar,
+            input.vision,
+            &self.tracker.objects,
+        );
         self.ego_lane_coord = frame.ego_lane_coord();
-        let visible = self.tracker.radar(now, speed, &frame, ego, input.radar);
-        let primary = self.tracker.lead(now, input.lead, &frame);
+        let visible = self.tracker.radar(
+            now,
+            speed,
+            &frame,
+            &self.barrier,
+            ego,
+            input.radar,
+            input.vision,
+        );
+        let primary = self.tracker.lead(now, speed, input.lead, &frame);
         for &observation in input.vision {
             let age = now - observation.time;
             if !(0. ..=1.5).contains(&age)
@@ -256,9 +317,23 @@ impl MapEngine {
             }
             let (wx, wy) = capture.to_world(observation.x, -observation.y);
             let (x, y) = ego.to_ego(wx, wy);
-            self.tracker.vision(now, speed, &frame, observation, x, -y, |lane, rx, ry| {
-                road.is_none_or(|r| road_frame::inside_outer_line(r, model_pose, ego, lane, rx, ry))
-            });
+            self.tracker.vision(
+                now,
+                speed,
+                &frame,
+                observation,
+                x,
+                -y,
+                |lane, rx, ry| {
+                    road.is_none_or(|r| road_frame::inside_outer_line(r, model_pose, ego, lane, rx, ry))
+                },
+                |u| {
+                    road.and_then(|r| r.lines).is_none_or(|m| {
+                        let idx = if u < 0. { 1 } else { 2 };
+                        m.lane_line_probs.get(idx).copied().unwrap_or(0.) >= 0.50
+                    })
+                },
+            );
         }
         for ped in self.pending_pedestrians.drain(..) {
             let age = now - ped.time;
@@ -310,6 +385,11 @@ impl MapEngine {
                 })
             },
         );
+        if let Some(ff) = slots[0] {
+            if let Some(o) = self.tracker.objects.iter_mut().find(|o| o.obj_id == ff.obj_id) {
+                o.last_ff_t = Some(now);
+            }
+        }
         self.lateral.retain(|_, display| now - display.time <= 1.);
         for (index, slot) in slots.iter_mut().enumerate() {
             let Some(slot) = slot else { continue };

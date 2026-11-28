@@ -1,3 +1,4 @@
+use super::barrier::BarrierMap;
 use super::object::{Evidence, RadarSample, TrackedObject, STATIONARY_VISION_WINDOW};
 use super::road_frame::{RoadFrame, LANE_WIDTH};
 use super::{VehicleKind, VisionObservation};
@@ -74,6 +75,8 @@ impl Tracker {
             stationary_vision_confirmed: false,
             stationary_radar_continuous: false,
             last_lead_sample: None,
+            last_ff_t: None,
+            cut_in_latch: false,
             rear: s < 0.,
             split_until: f64::NEG_INFINITY,
             detector_kind: VehicleKind::Unknown,
@@ -230,9 +233,12 @@ impl Tracker {
         now: f64,
         speed: f64,
         frame: &RoadFrame,
+        barrier: &BarrierMap,
         ego: PoseAt,
         points: &[RawPoint],
+        vision: &[VisionObservation],
     ) -> Vec<(f64, f64)> {
+        let static_tol = (0.06 * speed).max(1.3);
         let measurements: Vec<_> = points
             .iter()
             .filter_map(|p| {
@@ -244,12 +250,27 @@ impl Tracker {
                     || !(0.1..=130.).contains(&x)
                     || y.abs() > 13.
                     || !y.is_finite()
-                    || !(-3. ..=75.).contains(&(v + speed))
+                    // Reject oncoming vehicles across all lanes (v_abs < -0.9 m/s).
+                    || !(-0.9..=75.).contains(&(v + speed))
                 {
                     return None;
                 }
                 let (s, d) = frame.project(x, y);
-                (s >= -1.5 && d.abs() <= 8.5).then_some(Measurement {
+                if s < -1.5 || d.abs() > 8.5 {
+                    return None;
+                }
+                let cos_theta = x / x.hypot(y).max(0.5);
+                let is_static = speed > 2.5 && (v + speed * cos_theta).abs() <= static_tol;
+                let has_vehicle_box = vision.iter().any(|vis| {
+                    vis.position && vis.confidence >= 0.45 && (vis.x - x).hypot(vis.y - y) <= 1.2
+                });
+                // BarrierMap Rules B1 & B2: absorb static wall clutter & reject beyond-wall / mirror ghosts.
+                if barrier.absorbs_static_clutter(s, d, is_static, has_vehicle_box)
+                    || barrier.rejects_beyond_or_mirror(s, d, v, has_vehicle_box, &self.objects)
+                {
+                    return None;
+                }
+                Some(Measurement {
                     id: p.track_id,
                     x,
                     y,
@@ -382,13 +403,18 @@ impl Tracker {
     pub fn lead(
         &mut self,
         now: f64,
+        speed: f64,
         lead: Option<(f64, DisplayLead)>,
         frame: &RoadFrame,
     ) -> Option<u64> {
         let (stamp, lead) = lead.filter(|(t, l)| {
-            (0. ..=0.18).contains(&(now - *t)) && (0.65..=1.).contains(&l.model_prob)
+            (0. ..=0.18).contains(&(now - *t)) && (0.60..=1.).contains(&l.model_prob)
         })?;
         let (x, y, v) = lead.motion;
+        // Reject oncoming lead (v_abs < -0.9 m/s) across all lanes.
+        if v + speed < -0.9 {
+            return None;
+        }
         let (s, d) = frame.project(x, -y);
         let ids_match = |o: &TrackedObject| {
             lead.measured_track
@@ -405,6 +431,7 @@ impl Tracker {
                 && (rx - x).abs() <= 2.5
                 && (ry + y).abs() <= 1.8
                 && (rv - v).abs() <= 3.
+                && rv + speed >= -0.9
         });
         let matched = strong.or_else(|| {
             self.objects
@@ -412,6 +439,7 @@ impl Tracker {
                 .enumerate()
                 .filter(|(_, o)| {
                     o.s > 0.
+                        && o.v_s + speed >= -0.9
                         && frame.lane_u(o.s, o.d).abs() < if ids_match(o) { 0.82 } else { 0.7 }
                         && (o.s - s).abs() <= if ids_match(o) { 4. } else { 2.0 }
                         && (o.d - d).abs() <= 1.8
@@ -427,7 +455,14 @@ impl Tracker {
         });
         if let Some(i) = matched {
             let o = &mut self.objects[i];
-            if o.last_lead_sample != Some(stamp) {
+            // Inward Cut-in one-way FF latch (Scenario 7: only for adjacent-lane vehicles entering
+            // our lane; prevents FF<->LF ping-pong at prob=0.60..0.74 without holding departing FF).
+            let u = frame.lane_u(o.s, o.d);
+            if o.lane != 0 && u * o.v_d < -0.15 && u.abs() <= 0.65 {
+                o.cut_in_latch = true;
+                o.lane = 0;
+            }
+            if lead.model_prob >= 0.65 && o.last_lead_sample != Some(stamp) {
                 o.support(0.65 * lead.model_prob);
                 o.evidence.last_lead_t = Some(now);
                 o.last_lead_sample = Some(stamp);
@@ -445,6 +480,7 @@ impl Tracker {
         x: f64,
         y: f64,
         inside_outer_line: impl Fn(f64, f64, f64) -> bool,
+        has_inner_lane: impl Fn(f64) -> bool,
     ) {
         if !(0.3..=1.).contains(&obs.confidence) {
             return;
@@ -516,7 +552,9 @@ impl Tracker {
                 && (0. ..=6.).contains(&s)
                 && (0.5..=1.55).contains(&u.abs())
                 && age <= 0.2
-                && inside_outer_line(u, x, y) =>
+                && inside_outer_line(u, x, y)
+                // Block no-lane stopped wide-only sidewalk false positives (Scenario 6 / 48a--3).
+                && (speed > 1.5 || has_inner_lane(u)) =>
             {
                 // While driving (> 3 m/s), a blind-spot side detection is assumed co-moving (v_s = 0)
                 // rather than stationary (-speed) so it stays inside the association gate until the next wide frame.
@@ -567,6 +605,9 @@ impl Tracker {
         for o in &mut self.objects {
             let (x, y) = o.cartesian(frame);
             o.lane_u = frame.lane_u(o.s, o.d);
+            if o.cut_in_latch && (o.lane_u.abs() > 0.72 || o.s <= 0. || o.lane_u * o.v_d > 0.08) {
+                o.cut_in_latch = false;
+            }
             o.stationary_radar_continuous &= speed <= 3. && o.supports_stationary_vision(now, speed);
             let side = o.lane_u.abs() > 0.5;
             let near_side = side && (-1. ..=6.5).contains(&o.s);

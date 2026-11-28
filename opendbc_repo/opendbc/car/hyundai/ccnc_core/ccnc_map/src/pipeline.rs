@@ -4,13 +4,13 @@ use std::collections::VecDeque;
 
 use crate::cmap::{MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT, STATUS_REAR_ANIMATED};
 use crate::engine::{
-    EngineInput, MapEngine, PedestrianObservation, RoadObservation, TrackedObject, VehicleKind,
-    VisionObservation,
+    EngineInput, MapEngine, PathSample, PedestrianObservation, RoadObservation, TrackedObject,
+    VehicleKind, VisionObservation,
 };
 use crate::input::{
     live_tracks::{self, EVENT_LIVE_TRACKS},
     map_events::{CarState, DisplayLead, Event, CAR_STATE, LIVE_POSE, RADAR_STATE},
-    model_v2::{self, Model, EVENT_MODEL_V2},
+    model_v2::{self, Model, ModelMeta, EVENT_MODEL_V2},
 };
 use crate::radar::Result;
 use crate::slots::{Slot, VISION_CONFIRMS, VISION_NONE, VISION_ONLY};
@@ -51,10 +51,11 @@ fn box_overlap_ratio(a: [f64; 4], b: [f64; 4]) -> f64 {
 
 struct Road {
     stamp: u64,
-    path: Vec<(f64, f64)>,
+    path: Vec<PathSample>,
     model: Option<Model>,
     road_edge_stds: [f32; 2],
     changing_lanes: bool,
+    meta: ModelMeta,
 }
 
 pub struct Pipeline {
@@ -378,15 +379,27 @@ impl Pipeline {
             }
             EVENT_MODEL_V2 if event.valid && self.road.as_ref().is_none_or(|r| stamp > r.stamp) => {
                 let model = model_v2::parse(bytes);
+                let meta = model_v2::parse_meta(bytes).unwrap_or_default();
                 let (changing_lanes, road_edge_stds) = model_v2::parse_road_path(bytes)
                     .map_or((true, [f32::INFINITY; 2]), |(_, changing, stds)| (changing, stds));
-                if let Some(((x, y), _)) = model_v2::parse_path(bytes) {
+                if let Some(((x, y), y_std)) = model_v2::parse_path(bytes) {
+                    let path = x
+                        .into_iter()
+                        .zip(y)
+                        .enumerate()
+                        .map(|(i, (px, py))| PathSample {
+                            x: px,
+                            y: py,
+                            y_std: y_std.get(i).copied().filter(|v| v.is_finite() && *v >= 0.).unwrap_or(0.35),
+                        })
+                        .collect();
                     self.road = Some(Road {
                         stamp,
-                        path: x.into_iter().zip(y).collect(),
+                        path,
                         model,
                         road_edge_stds,
                         changing_lanes,
+                        meta,
                     });
                 }
             }
@@ -435,11 +448,14 @@ impl Pipeline {
                 lines: r.model.as_ref(),
                 road_edge_stds: r.road_edge_stds,
                 changing_lanes: r.changing_lanes,
+                meta: r.meta,
             }),
             radar,
             lead: self.lead.and_then(|(t, lead)| lead.map(|p| (seconds(t), p))),
             vision: &self.vision,
             blind: car.blind,
+            blinkers: car.blinkers,
+            steering_pressed: car.steering_pressed,
         });
         let asking = self.vision_seen.is_some_and(|seen| stamp.saturating_sub(seen) <= VISION_ALIVE_NS);
         let (selected, blind) = (tracked.slots, tracked.blind);
@@ -471,7 +487,7 @@ impl Pipeline {
                 v_rel: s.v_s as f32,
                 kind,
                 kind_confirmed: kind != 0,
-                kind_wanted: index < 3 && asking && s.last_track_id.is_some() && self.engine.kind_wanted(vid, now),
+                kind_wanted: index < 3 && asking && s.last_track_id.is_some() && self.engine.kind_wanted(vid, now, s.x),
                 vision,
             })
         });

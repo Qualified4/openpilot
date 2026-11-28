@@ -61,6 +61,8 @@ pub struct TrackedObject {
     /// Radar has measured the same stationary return on every tick since confirmation.
     pub(super) stationary_radar_continuous: bool,
     pub(super) last_lead_sample: Option<f64>,
+    pub(super) last_ff_t: Option<f64>,
+    pub(super) cut_in_latch: bool,
     pub(super) rear: bool,
     pub(super) split_until: f64,
     pub(super) detector_kind: VehicleKind,

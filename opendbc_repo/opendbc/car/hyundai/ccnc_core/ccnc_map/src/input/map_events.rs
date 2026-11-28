@@ -12,6 +12,8 @@ pub struct CarState {
     pub accel: f64,
     pub reverse: bool,
     pub blinker: bool,
+    pub blinkers: [bool; 2],
+    pub steering_pressed: bool,
     pub blind: [bool; 2],
     pub can_valid: bool,
     pub standstill: bool,
@@ -83,11 +85,15 @@ impl<'a> Event<'a> {
     pub fn car_state(&self) -> Option<CarState> {
         let car = self.payload()?;
         let data = car.data;
+        let left_blinker = flag(data, 69);
+        let right_blinker = flag(data, 70);
         Some(CarState {
             speed: f32_at(data, 0),
             accel: f32_at(data, 7),
             reverse: u16::from_le_bytes(data_bytes(data, 5 * 2)) == 4,
-            blinker: flag(data, 69) || flag(data, 70),
+            blinker: left_blinker || right_blinker,
+            blinkers: [left_blinker, right_blinker],
+            steering_pressed: flag(data, 66),
             blind: [flag(data, 352), flag(data, 353)],
             can_valid: flag(data, 74),
             standstill: flag(data, 67),

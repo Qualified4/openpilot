@@ -13,6 +13,9 @@ pub const EVENT_MODEL_V2_POINTER: usize = 0;
 pub const POSITION_POINTER: usize = 0; // XYZTData
 const META_POINTER: usize = 8; // ModelDataV2.MetaData
 const LANE_CHANGE_STATE_OFFSET: usize = 9 * 2; // LaneChangeState enum (UInt16)
+const LANE_CHANGE_DIR_OFFSET: usize = 10 * 2; // LaneChangeDirection enum (UInt16)
+const DESIRE_OFFSET: usize = 11 * 2; // Desire enum (UInt16)
+const DESIRE_STATE_POINTER: usize = 1; // List(Float32) in MetaData
 const ROAD_EDGE_STDS_POINTER: usize = 10; // List(Float32)
 pub const LANE_LINES_POINTER: usize = 4; // List(XYZTData)
 pub const LANE_LINE_PROBS_POINTER: usize = 5; // List(Float32)
@@ -35,6 +38,50 @@ pub struct Model {
     pub lane_lines: Vec<Line>,
     pub lane_line_probs: Vec<f32>,
     pub road_edges: Vec<Line>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModelMeta {
+    pub lane_change_state: u16,
+    pub lane_change_dir: u16,
+    pub desire: u16,
+    pub desire_state: [f32; 7],
+}
+
+impl ModelMeta {
+    pub fn desire_turn_prob(&self) -> [f32; 2] {
+        [self.desire_state[1], self.desire_state[2]]
+    }
+
+    pub fn desire_lc_prob(&self) -> [f32; 2] {
+        [self.desire_state[3], self.desire_state[4]]
+    }
+
+    pub fn is_turn_desire(&self) -> bool {
+        self.desire == 1 || self.desire == 2
+    }
+}
+
+/// Read `modelV2.meta` (laneChangeState, laneChangeDirection, desire, desireState).
+pub fn parse_meta(bytes: &[u8]) -> Option<ModelMeta> {
+    let message = Message::new(bytes)?;
+    let model = model_root(&message)?;
+    let meta = message.struct_pointer(&model, META_POINTER)?;
+    let lane_change_state = u16::from_le_bytes(data_bytes(meta.data, LANE_CHANGE_STATE_OFFSET));
+    let lane_change_dir = u16::from_le_bytes(data_bytes(meta.data, LANE_CHANGE_DIR_OFFSET));
+    let desire = u16::from_le_bytes(data_bytes(meta.data, DESIRE_OFFSET));
+    let mut desire_state = [0.0_f32; 7];
+    if let Some(list) = message.f32_list(&meta, DESIRE_STATE_POINTER) {
+        for (dst, &src) in desire_state.iter_mut().zip(list.iter()) {
+            *dst = if src.is_finite() { src } else { 0.0 };
+        }
+    }
+    Some(ModelMeta {
+        lane_change_state,
+        lane_change_dir,
+        desire,
+        desire_state,
+    })
 }
 
 fn model_root<'a>(message: &Message<'a>) -> Option<Struct<'a>> {

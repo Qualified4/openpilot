@@ -6,14 +6,14 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::path::Path;
 
 use ccnc_map::engine::{
-    model_changing_lanes, EngineInput, EngineOutput, MapEngine, RoadObservation, VehicleKind,
-    VisionObservation,
+    model_changing_lanes, EngineInput, EngineOutput, MapEngine, PathSample, RoadObservation,
+    VehicleKind, VisionObservation,
 };
 use ccnc_map::input::{
     framing,
     live_tracks::{self, EVENT_LIVE_TRACKS},
     map_events::{CarState, DisplayLead, Event, CAR_STATE, LIVE_POSE, RADAR_STATE},
-    model_v2::{self, Model, EVENT_MODEL_V2},
+    model_v2::{self, Model, ModelMeta, EVENT_MODEL_V2},
 };
 use ccnc_map::vision::kind::{FrontCam, KindResult, KindView};
 use ccnc_vision_msg::{Calibration, Status, View, VisionOut, EVENT_CCNC_VISION};
@@ -21,9 +21,11 @@ use det_rules::{Calib, WideDet, WideGeometry, CAM2B};
 
 struct Road {
     time: f64,
-    path: Vec<(f64, f64)>,
+    path: Vec<PathSample>,
     lines: Option<Model>,
+    road_edge_stds: [f32; 2],
     changing: bool,
+    meta: ModelMeta,
 }
 
 #[derive(Default)]
@@ -263,12 +265,24 @@ fn replay(path: &Path, out: &mut impl Write) -> io::Result<()> {
                 }
             }
             EVENT_MODEL_V2 if event.valid => {
-                if let Some(((x, y), _)) = model_v2::parse_path(&bytes) {
+                if let Some(((x, y), y_std)) = model_v2::parse_path(&bytes) {
+                    let path = x
+                        .into_iter()
+                        .zip(y)
+                        .enumerate()
+                        .map(|(i, (px, py))| PathSample {
+                            x: px,
+                            y: py,
+                            y_std: y_std.get(i).copied().filter(|v| v.is_finite() && *v >= 0.).unwrap_or(0.35),
+                        })
+                        .collect();
                     road = Some(Road {
                         time: secs(stamp),
-                        path: x.into_iter().zip(y).collect(),
+                        path,
                         lines: model_v2::parse(&bytes),
+                        road_edge_stds: [f32::INFINITY; 2],
                         changing: model_changing_lanes(&bytes),
+                        meta: model_v2::parse_meta(&bytes).unwrap_or_default(),
                     });
                 }
             }
@@ -306,12 +320,16 @@ fn replay(path: &Path, out: &mut impl Write) -> io::Result<()> {
                         time: r.time,
                         path: &r.path,
                         lines: r.lines.as_ref(),
+                        road_edge_stds: r.road_edge_stds,
                         changing_lanes: r.changing,
+                        meta: r.meta,
                     }),
                     radar: &radar,
                     lead,
                     vision: &vision,
                     blind: car.blind,
+                    blinkers: car.blinkers,
+                    steering_pressed: car.steering_pressed,
                 });
                 write_tick(out, stamp, true, result)?;
                 vision.clear();

@@ -59,6 +59,9 @@ pub const FAR_CAR_MAX_RANGE_M: f64 = 45.0;
 /// Physical height floor for heavy vehicles (trucks/buses): passenger vans such as a yellow school
 /// Staria (~1.72-1.99 m) must not confirm as TRUCK even when MNv3 predicts bus with high confidence.
 pub const MIN_TRUCK_HEIGHT_M: f64 = 2.05;
+/// Physical height ceiling for passenger cars: boxes taller than this cannot confirm or flip to CAR
+/// (prevents close heavy trucks from reverting to CAR on transient classifier misreads).
+pub const MAX_CAR_CONFIRM_HEIGHT_M: f64 = 2.55;
 /// A truck or bus answer counts from `MIN_PROB` when its box is this tall at its track's distance (item 68, the
 /// 47d/47c/479 replays: car answers' boxes are 1.4-1.6 m tall at the median and 2.0-2.1 m at the 95th percentile,
 /// truck and bus answers' 2.7-3.7 m at the median; of the 0.6-0.8 truck answers 46/50 big vehicles' boxes are this
@@ -216,6 +219,13 @@ pub(crate) fn front_height(track: &Track, bbox: &[f64; 4]) -> f64 {
     (bbox[3] - bbox[1]) * (track.d_rel + CAM2B) / FOCAL
 }
 
+fn subbox_inside(small: &[f64; 4], big: &[f64; 4]) -> bool {
+    let iw = (small[2].min(big[2]) - small[0].max(big[0])).max(0.0);
+    let ih = (small[3].min(big[3]) - small[1].max(big[1])).max(0.0);
+    let small_area = ((small[2] - small[0]).max(0.0) * (small[3] - small[1]).max(0.0)).max(1.0);
+    (iw * ih) / small_area >= 0.60
+}
+
 /// A side view box's car is the radar track this close to its ground position (the camera car merge gate).
 const SIDE_MATCH_X: f64 = 2.0;
 const SIDE_MATCH_Y: f64 = 1.0;
@@ -317,6 +327,9 @@ impl Vote {
         if answer == KIND_TRUCK && height.is_finite() && height < MIN_TRUCK_HEIGHT_M {
             return false;
         }
+        if answer == KIND_CAR && height.is_finite() && height > MAX_CAR_CONFIRM_HEIGHT_M {
+            return false;
+        }
         if !(prob >= min_prob(answer, height)) {
             // Too unsure a truck to count, but not a car either.
             if self.streak.0 == KIND_CAR {
@@ -392,8 +405,12 @@ impl Vote {
 /// first slot; median 2.3 s); 8 answers are four times the two a confirmation needs.
 pub const ASK_S: f64 = 12.0;
 pub const ASK_ANSWERS: u32 = 8;
-pub const ASK_AGAIN_S: f64 = 60.0;
+pub const ASK_AGAIN_S: f64 = 10.0;
 pub const ASK_ROUNDS: u32 = 2;
+/// Far targets beyond this distance do not burn the unconfirmed Ask budget.
+pub const FAR_ASK_RANGE_M: f64 = 45.0;
+/// Entering closer than this distance immediately wakes a resting unconfirmed Ask.
+pub const NEAR_WAKE_RANGE_M: f64 = 35.0;
 /// Once confirmed: from `RECHECK_S` after it, every `RECHECK_S` one road frame for every confirmed car ahead at once,
 /// asked for at most
 /// `RECHECK_ASK_S` (two standing periods). An answer of the other shape asks at the full pace until the vote flips
@@ -414,6 +431,8 @@ struct Ask {
     asked_s: f64,
     answers: u32,
     rest_until: f64,
+    /// Whether this vid has already received a one-shot wake-up upon entering `< 35 m`.
+    near_woken: bool,
     /// After it: asking at the full pace for a flip, and the time that took.
     flipping: bool,
     flip_asked_s: f64,
@@ -427,6 +446,7 @@ impl Ask {
             asked_s: 0.,
             answers: 0,
             rest_until: f64::NEG_INFINITY,
+            near_woken: false,
             flipping: false,
             flip_asked_s: 0.,
             last_step: f64::NAN,
@@ -565,6 +585,30 @@ impl Kinds {
             };
             // The box's height is the car's at its nearest end, the track it is tied to.
             let height = height(lead);
+            // Suppress small lower-bumper CAR sub-boxes enclosed inside a tall (>= 2.05 m) box
+            // for the same frame and track.
+            if result.view == KindView::Front
+                && shape(result.kind) == KIND_CAR
+                && height < MIN_TRUCK_HEIGHT_M
+            {
+                let suppressed_by_tall = cam.is_some_and(|cam| {
+                    results.iter().any(|other| {
+                        other.time_ns == result.time_ns
+                            && other.view == KindView::Front
+                            && other.xyxy != result.xyxy
+                            && {
+                                let oh = front_height(lead, &other.xyxy);
+                                (MIN_TRUCK_HEIGHT_M..=MAX_TALL_M).contains(&oh)
+                                    && oh >= 1.35 * height
+                                    && front_gate(cam, lead, &other.xyxy).is_some()
+                                    && subbox_inside(&result.xyxy, &other.xyxy)
+                            }
+                    })
+                });
+                if suppressed_by_tall {
+                    continue;
+                }
+            }
             let h_px = result.xyxy[3] - result.xyxy[1];
             let allow_car_confirm = !(result.view == KindView::Front
                 && (h_px < FAR_CAR_MIN_BOX_H_PX || lead.d_rel > FAR_CAR_MAX_RANGE_M));
@@ -658,10 +702,28 @@ impl Kinds {
     /// Whether to ask `ccnc_visiond` for road camera answers about `vid`, a radar car in FF, LF or RF now. Called
     /// once per radar update for each such slot; the time between calls is the asking time.
     pub fn wanted(&mut self, vid: u32, now: f64) -> bool {
+        self.wanted_at_range(vid, now, 40.0)
+    }
+
+    /// Distance-aware `wanted`: far targets (`> 45 m`) do not burn the Ask budget, and entering
+    /// `< 35 m` immediately wakes a resting unconfirmed Ask once.
+    pub fn wanted_at_range(&mut self, vid: u32, now: f64, range_m: f64) -> bool {
         let confirmed_at = self.votes.get(&vid).map_or(f64::NAN, |vote| vote.confirmed_at);
         let ask = self.asks.entry(vid).or_insert_with(Ask::new);
         let step = ask.step(now);
         if !confirmed_at.is_finite() {
+            if range_m.is_finite() && range_m < NEAR_WAKE_RANGE_M && !ask.near_woken && now < ask.rest_until {
+                ask.near_woken = true;
+                ask.rest_until = f64::NEG_INFINITY;
+                ask.asked_s = 0.;
+                ask.answers = 0;
+                if ask.round > ASK_ROUNDS {
+                    ask.round = ASK_ROUNDS;
+                }
+            }
+            if range_m.is_finite() && range_m > FAR_ASK_RANGE_M {
+                return now >= ask.rest_until;
+            }
             return ask.unconfirmed(now, step);
         }
         if ask.flip(step) {
@@ -884,11 +946,13 @@ mod tests {
         assert!(tall.observe(3.0, KIND_TRUCK, 0.62, 3.0));
         assert_eq!((tall.shown, tall.confirmed_at), (KIND_TRUCK, 3.0));
         // Not sure enough, not tall enough, height not known, or a car answer: one answer does not confirm.
-        for (kind, prob, height) in [(KIND_BUS, 0.94, 3.0), (KIND_BUS, 0.99, 2.4), (KIND_TRUCK, 0.99, f64::NAN), (KIND_CAR, 0.99, 3.0)] {
+        for (kind, prob, height) in [(KIND_BUS, 0.94, 3.0), (KIND_BUS, 0.99, 2.4), (KIND_TRUCK, 0.99, f64::NAN), (KIND_CAR, 0.99, 2.0)] {
             let mut vote = Vote::new();
             assert!(vote.observe(0.0, kind, prob, height));
             assert!(!vote.confirmed(), "{kind} {prob} {height}");
         }
+        // Boxes taller than MAX_CAR_CONFIRM_HEIGHT_M (2.55 m) cannot be counted or confirmed as CAR.
+        assert!(!Vote::new().observe(0.0, KIND_CAR, 0.99, 3.0));
         assert!(!Vote::new().observe(0.0, KIND_TRUCK, 0.7, f64::NAN), "height not known: MIN_PROB_TRUCK");
         // A confirmed car flips only after N_FLIP answers, sure or not.
         let mut car = Vote::new();
@@ -1191,13 +1255,13 @@ mod tests {
     #[test]
     fn an_unconfirmed_car_is_asked_about_two_rounds_at_most() {
         let mut kinds = Kinds::default();
-        // Never answered: 12 s, 60 s rest, 12 s more, then never again.
-        let first = ask_for(&mut kinds, 3, 0.0, 20.0);
+        // Never answered: 12 s, ASK_AGAIN_S (10 s) rest, 12 s more, then never again.
+        let first = ask_for(&mut kinds, 3, 0.0, 15.0);
         assert!((first - ASK_S).abs() < 0.11, "{first}");
-        assert_eq!(ask_for(&mut kinds, 3, 20.0, 50.0), 0.0, "resting");
-        let second = ask_for(&mut kinds, 3, 72.1, 20.0);
+        assert_eq!(ask_for(&mut kinds, 3, 15.0, 6.5), 0.0, "resting");
+        let second = ask_for(&mut kinds, 3, 22.2, 15.0);
         assert!((second - ASK_S).abs() < 0.11, "{second}");
-        assert_eq!(ask_for(&mut kinds, 3, 100.0, 300.0), 0.0, "two rounds only");
+        assert_eq!(ask_for(&mut kinds, 3, 40.0, 300.0), 0.0, "two rounds only");
         // Answered but never sure: the eighth answer ends the round.
         let mut unsure = Kinds::default();
         for i in 0..ASK_ANSWERS {
@@ -1470,5 +1534,50 @@ mod tests {
             assert!(!staria.observe_with(t, KIND_BUS, 0.99, 1.92, true));
         }
         assert_eq!(staria.shown, KIND_CAR);
+    }
+
+    #[test]
+    fn truck_max_car_confirm_height_far_budget_and_near_wake() {
+        // 1. Confirmed TRUCK (>= 2.55 m tall) must never revert to CAR (488--42 58s regression).
+        let mut truck = Vote::new();
+        truck.observe_with(0.0, KIND_TRUCK, 0.96, 2.9, true);
+        assert!(truck.confirmed() && truck.shown == KIND_TRUCK);
+        for t in [5.0, 5.6, 6.2, 6.8, 7.4] {
+            assert!(!truck.observe_with(t, KIND_CAR, 0.95, 2.9, true));
+        }
+        assert_eq!(truck.shown, KIND_TRUCK);
+
+        // 2. Far target (> 45 m) does not burn Ask budget; entering < 35 m wakes resting Ask immediately.
+        let mut kinds = Kinds::default();
+        for i in 0..400 {
+            // 20 s at 55 m -> still wanted, budget not burned!
+            assert!(kinds.wanted_at_range(10, i as f64 * 0.05, 55.0));
+        }
+        // Now exhaust round 1 at 40 m (between 35 and 45 m) so it enters rest.
+        for i in 400..660 {
+            let _ = kinds.wanted_at_range(10, i as f64 * 0.05, 40.0);
+        }
+        assert!(!kinds.wanted_at_range(10, 33.1, 40.0), "should be resting at 40 m");
+        // Entering < 35 m wakes immediately!
+        assert!(kinds.wanted_at_range(10, 33.2, 30.0), "entering < 35 m must wake resting Ask");
+
+        // 3. Bumper CAR sub-box enclosed in tall (>= 2.05 m) box is suppressed.
+        let cam = FrontCam::new([0.0, 0.0, 0.0], 1.22).unwrap();
+        let tr = Track { id: 77, d_rel: 18.0, y_rel: 0.0, v_rel: 0.0 };
+        let (u, v) = cam.radar_ground(tr.d_rel, tr.y_rel).unwrap();
+        let tall_h = 3.0 * FOCAL / (tr.d_rel + CAM2B);
+        let bumper_h = 1.2 * FOCAL / (tr.d_rel + CAM2B);
+        let tall_box = [u - 60., v - tall_h, u + 60., v];
+        let bumper_box = [u - 50., v - bumper_h, u + 50., v];
+        let mut k2 = Kinds::default();
+        for frame_idx in 0..3u64 {
+            let t_ns = (frame_idx + 1) * 1_000_000_000;
+            let res = [
+                KindResult { time_ns: t_ns, view: KindView::Front, xyxy: bumper_box, kind: KIND_CAR, prob: 0.95 },
+                KindResult { time_ns: t_ns, view: KindView::Front, xyxy: tall_box, kind: KIND_TRUCK, prob: 0.92 },
+            ];
+            k2.observe_matches(&res, &cam, |t| Some((t, vec![tr])), |_, _| None);
+        }
+        assert_eq!(k2.confirmed_kind(77), Some(KIND_TRUCK));
     }
 }

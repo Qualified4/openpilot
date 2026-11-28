@@ -117,7 +117,15 @@ pub(super) fn select(
     same_lane_ahead: impl Fn(EngineSlot, &TrackedObject) -> bool,
     outside_road_edge: impl Fn(usize, &TrackedObject) -> bool,
 ) -> [Option<EngineSlot>; 5] {
-    let side_front_limit = if sharp_curve { SIDE_FRONT_BASE_LIMIT } else { SIDE_FRONT_LIMIT };
+    let curv_limit = (0.45 / (frame.curvature().abs() + 0.005)).clamp(22.0, SIDE_FRONT_LIMIT);
+    let mut side_front_limit = if sharp_curve {
+        SIDE_FRONT_BASE_LIMIT.min(curv_limit)
+    } else {
+        curv_limit
+    };
+    if frame.is_diverging() {
+        side_front_limit = side_front_limit.min(35.0);
+    }
     let occupied = previous.map(|slot| slot.map(|o| o.obj_id));
     let mut slots = [None; 5];
     let mut front = Vec::new();
@@ -183,12 +191,16 @@ pub(super) fn select(
             && previous[0].is_some_and(|ff| {
                 ff.lane_u.signum() == o.lane_u.signum() && ff.lane_u.abs() <= offset
             });
-        // A confirmed previous FF can be closer than the current side vehicle. Remember
-        // the chosen side across brief inward excursions while the lane index catches up.
-        let extended_handoff = if o.moved && o.lane == 0 && !o.rear && offset < 0.85 {
-            if ff_incumbent && offset >= 0.33 && previous[0].is_some_and(|old| {
-                old.lane_u * o.lane_u > 0. && same_radar(now, o, old)
-            }) {
+        // A confirmed previous FF departing outward (last_ff_t <= 1.8 s, |lane_u| >= 0.30,
+        // u * v_d >= -0.08) hands off immediately to LF/RF without waiting for filtered lane catch-up.
+        let recent_ff = ff_incumbent || o.last_ff_t.is_some_and(|t| now - t <= 1.8);
+        let outward_or_biased = o.lane_u * o.v_d >= -0.08;
+        let extended_handoff = if o.moved && !o.cut_in_latch && o.lane == 0 && !o.rear && offset < 0.85 {
+            if recent_ff && offset >= 0.30 && outward_or_biased
+                && (previous[0].is_some_and(|old| {
+                    old.lane_u * o.lane_u > 0. && same_radar(now, o, old)
+                }) || o.last_ff_t.is_some_and(|t| now - t <= 1.8) && o.evidence.last_radar_t == Some(now))
+            {
                 Some(now + FF_HANDOFF_TIME)
             } else if offset >= 0.23 && side_incumbent {
                 // Keep a measured handoff at the marking while the filtered lane catches up.
@@ -519,7 +531,8 @@ pub(super) fn select(
                 pass.is_none() && usize::from(o.lane_u > 0.) == side
                     && slots[0].is_some_and(|ff| ff.obj_id != o.obj_id)
                     && front_within_range(side, o)
-                    && (front.is_none() || until.is_some() && rear.is_none()
+                    && (front.is_none() || until.is_some()
+                        && rear.is_none_or(|r| r.obj_id != o.obj_id)
                         && front.is_some_and(|car| front_cost(o) < front_cost(car)))
             })
             .min_by(|(a, _), (b, _)| front_cost(a).total_cmp(&front_cost(b)));
@@ -571,9 +584,13 @@ pub(super) fn select(
 
 fn update_lane(o: &mut TrackedObject) {
     o.lane_filtered += 0.24 * (o.lane_u - o.lane_filtered);
-    let lane = f64::from(o.lane);
-    if (o.lane_filtered - lane).abs() > 0.59 {
-        o.lane = o.lane_filtered.round().clamp(-3., 3.) as i8;
+    if o.cut_in_latch {
+        o.lane = 0;
+    } else {
+        let lane = f64::from(o.lane);
+        if (o.lane_filtered - lane).abs() > 0.59 {
+            o.lane = o.lane_filtered.round().clamp(-3., 3.) as i8;
+        }
     }
     if o.s < -PASS_BAND {
         o.rear = true;
