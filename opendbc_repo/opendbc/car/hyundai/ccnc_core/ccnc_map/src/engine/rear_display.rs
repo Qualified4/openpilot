@@ -1,8 +1,10 @@
 use super::{
     object::VehicleKind,
-    selector::{PASS_BAND, SIDE_FRONT_LIMIT},
+    selector::SIDE_FRONT_LIMIT,
     EngineSlot,
 };
+
+const PASS_BAND: f64 = 0.65;
 
 const BSD_GRACE: f64 = 3.;
 // The cluster renders 0.8 times the signed map range. Start at the 8 m warning.
@@ -299,8 +301,6 @@ impl SideDisplay {
                 lane_u: if side == 0 { -1. } else { 1. },
                 camera_seen: false,
                 radar_seen: false,
-                side_range: None,
-                ff_handoff_until: None,
             });
         }
     }

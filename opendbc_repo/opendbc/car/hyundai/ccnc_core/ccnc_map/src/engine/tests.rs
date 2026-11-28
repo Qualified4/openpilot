@@ -295,9 +295,11 @@ fn two_observed_vehicles_get_distinct_slots_over_an_unverified_coast() {
             entry.speed = 7.;
             out = engine.step(entry);
         }
-        assert_eq!(out.slots[side + 1].unwrap().last_track_id, Some(41));
-        assert_eq!(out.slots[side + 3].unwrap().last_track_id, Some(40));
-        assert!((out.slots[side + 3].unwrap().s - 5.5).abs() < 0.05);
+        // Stage 3 pure selector: s = 0 m single boundary (no +6 m alongside split).
+        // Nearest forward vehicle (40 at 5.5 m) occupies LF/RF; rear remains empty until s <= 0 m.
+        assert_eq!(out.slots[side + 1].unwrap().last_track_id, Some(40));
+        assert!((out.slots[side + 1].unwrap().s - 5.5).abs() < 0.05);
+        assert!(out.slots[side + 3].is_none());
     }
 }
 
@@ -360,8 +362,9 @@ fn observed_pass_holds_rear_when_a_front_echo_is_at_the_lane_edge() {
             assert!((-10. ..0.).contains(&rear.s));
             assert_eq!(rear.last_track_id, Some(40));
         } else if tick == 79 {
-            // Virtual rear emits its final -10.0 m tick on tick 78 and hands off to 41 on tick 79.
-            assert_eq!(out.slots[4].unwrap().last_track_id, Some(41));
+            // Stage 3: virtual rear (40) exits at -10.0 m; forward car 41 at 5.8 m stays in RF (no +6 m split).
+            assert_eq!(out.slots[2].unwrap().last_track_id, Some(41));
+            assert!(out.slots[4].is_none());
         }
     }
 }
@@ -501,7 +504,8 @@ fn adjacent_pass_keeps_its_settled_lateral_anchor_through_rear_coasting() {
 }
 
 #[test]
-fn alongside_pair_splits_at_six_metres() {
+fn alongside_pair_stays_in_front_until_zero_metre_boundary() {
+    // Stage 3: +6 m artificial alongside split removed; nearest car at 5.5..6.5 m stays in LF.
     let mut engine = MapEngine::default();
     for tick in 0..40 {
         let x = 6.5 - tick as f32 * 0.025;
@@ -509,11 +513,9 @@ fn alongside_pair_splits_at_six_metres() {
         let mut frame = input(tick, &points);
         frame.speed = 12.;
         let out = engine.step(frame);
-        if x <= 6. {
-            let rear = out.slots[3].unwrap();
-            assert_eq!(rear.last_track_id, Some(40));
-            assert_eq!((-rear.x).max(0.), 0.);
-            assert_eq!(out.slots[1].unwrap().last_track_id, Some(41));
+        if tick >= 10 && x <= 6. {
+            assert_eq!(out.slots[1].unwrap().last_track_id, Some(40));
+            assert!(out.slots[3].is_none());
         }
     }
 }
@@ -560,14 +562,13 @@ fn confirmed_rear_coast_survives_ego_speed_crossing_the_low_speed_threshold() {
     object.s = -5.2;
     object.v_s = -4.3;
     object.moved = false; // Confirmed by the low-speed motion evidence.
-    object.handoff_until = 1.5;
+    object.in_rear_zone = true;
+    object.effective_lane = 1;
 
-    let mut locks = [None; 2];
-    let slots = selector::select(1.65, 5.2, false, false, frame, &mut engine.tracker.objects,
-                                 previous, &mut locks, [false; 2], None, |_, _| false, |_, _| false);
+    let slots = selector::select(frame, &engine.tracker.objects, previous, None);
     assert_eq!(slots[4].unwrap().obj_id, rear.obj_id);
-    let expired = selector::select(2.01, 5.2, false, false, frame, &mut engine.tracker.objects,
-                                   slots, &mut locks, [false; 2], None, |_, _| false, |_, _| false);
+    engine.tracker.objects[0].s = -10.5; // Past REAR_LIMIT (-10.0 m).
+    let expired = selector::select(frame, &engine.tracker.objects, slots, None);
     assert!(expired[4].is_none());
 }
 
@@ -801,41 +802,84 @@ fn displaced_ff_moves_directly_to_the_matching_side_only_outside_the_center() {
 }
 
 #[test]
-fn side_range_grace_requires_an_established_and_continuously_measured_car() {
+fn pure_selector_convoy_car1_car2_car3_natural_handoff() {
+    // Stage 3: pure nearest-5-slot selector naturally hands off Car #1 -> Car #2 -> Car #3
+    // across s = 0 m without +6 m PairLock splitting or sensor re-auditing.
     let mut engine = MapEngine::default();
-    let point = [radar(40, 22., 3.5, 0.)];
-    for tick in 0..30 {
-        let mut entry = input(tick, &point);
-        entry.speed = 12.;
-        engine.step(entry);
-    }
+    let base = confirm(&mut engine, &[radar(40, 20., 3.5, 0.)]);
+    assert!(base.slots[2].is_some());
     let frame = engine.previous.as_ref().unwrap();
-    let mut slots = engine.displayed;
-    let vid = slots[2].unwrap().obj_id;
-    let objects = &mut engine.tracker.objects;
-    assert!(objects[0].moved && objects[0].range_consistent);
-    let mut locks = [None; 2];
-    for tick in 30..47 {
-        let now = f64::from(tick) * STEP;
-        objects[0].range_consistent = false;
-        objects[0].evidence.last_radar_t = Some(now);
-        slots = selector::select(now, 12., false, false, frame, objects, slots, &mut locks, [false; 2], None, |_, _| false, |_, _| false);
-        assert_eq!(slots[2].map(|o| o.obj_id), (tick < 46).then_some(vid));
-    }
+    let template = engine.tracker.objects[0].clone();
 
-    // A missing measurement or an ID change cannot qualify for a range waiver.
-    for new_track_id in [None, Some(41)] {
-        let now = 30. * STEP;
-        objects[0].evidence.last_radar_t = new_track_id.map(|_| now);
-        objects[0].evidence.last_track_id = new_track_id.or(Some(40));
-        let slots = selector::select(now, 12., false, false, frame, objects, engine.displayed, &mut locks, [false; 2], None, |_, _| false, |_, _| false);
-        assert!(slots[2].is_none());
-    }
-    objects[0].evidence.last_radar_t = Some(30. * STEP);
-    objects[0].evidence.last_track_id = Some(40);
-    objects[0].moved = false;
-    let slots = selector::select(30. * STEP, 12., false, false, frame, objects, [None; 5], &mut locks, [false; 2], None, |_, _| false, |_, _| false);
-    assert!(slots[2].is_none());
+    let make_car = |id: u64, s: f64, in_rear: bool, just_crossed: bool| {
+        let mut o = template.clone();
+        o.obj_id = id;
+        o.state = TrackState::Confirmed;
+        o.s = s;
+        o.d = 3.5;
+        o.lane_u = 1.0;
+        o.lane = 1;
+        o.effective_lane = 1;
+        o.v_s = -6.0;
+        o.in_rear_zone = in_rear;
+        o.just_crossed_origin = just_crossed;
+        o
+    };
+
+    // Phase 1: Car #1 at +4m (RF), Car #2 at +14m, Car #3 at +26m -> RF=#1, RR=None.
+    let objs = vec![
+        make_car(1, 4.0, false, false),
+        make_car(2, 14.0, false, false),
+        make_car(3, 26.0, false, false),
+    ];
+    let s1 = selector::select(frame, &objs, [None; 5], None);
+    assert_eq!(s1[2].unwrap().obj_id, 1);
+    assert!(s1[4].is_none());
+
+    // Phase 2a: Car #1 crosses 0m (in_rear_zone, just_crossed=true), Car #2 at +10m, Car #3 at +22m.
+    // -> RR=#1 anchored at x=0.0, RF clears for the single origin-crossing tick.
+    let objs = vec![
+        make_car(1, 0.0, true, true),
+        make_car(2, 10.0, false, false),
+        make_car(3, 22.0, false, false),
+    ];
+    let s2a = selector::select(frame, &objs, s1, None);
+    assert_eq!(s2a[4].unwrap().obj_id, 1);
+    assert_eq!(s2a[4].unwrap().x, 0.0);
+    assert!(s2a[4].unwrap().rear_animated);
+    assert!(s2a[2].is_none());
+
+    // Phase 2b: Next tick Car #1 moves to -0.5m -> RR=#1, RF=#2.
+    let objs = vec![
+        make_car(1, -0.5, true, false),
+        make_car(2, 9.5, false, false),
+        make_car(3, 21.5, false, false),
+    ];
+    let s2b = selector::select(frame, &objs, s2a, None);
+    assert_eq!(s2b[4].unwrap().obj_id, 1);
+    assert_eq!(s2b[2].unwrap().obj_id, 2);
+
+    // Phase 3a: Car #1 retreats to -7m, Car #2 crosses 0m -> RR=#2 (min |s|, anchored at x=0.0).
+    let objs = vec![
+        make_car(1, -7.0, true, false),
+        make_car(2, 0.0, true, true),
+        make_car(3, 12.0, false, false),
+    ];
+    let s3a = selector::select(frame, &objs, s2b, None);
+    assert_eq!(s3a[4].unwrap().obj_id, 2);
+    assert_eq!(s3a[4].unwrap().x, 0.0);
+    assert!(s3a[4].unwrap().rear_animated);
+    assert!(s3a[2].is_none());
+
+    // Phase 3b: Next tick Car #2 moves to -0.5m -> RR=#2, RF=#3.
+    let objs = vec![
+        make_car(1, -7.5, true, false),
+        make_car(2, -0.5, true, false),
+        make_car(3, 11.5, false, false),
+    ];
+    let s3b = selector::select(frame, &objs, s3a, None);
+    assert_eq!(s3b[4].unwrap().obj_id, 2);
+    assert_eq!(s3b[2].unwrap().obj_id, 3);
 }
 
 #[test]
@@ -1022,7 +1066,9 @@ fn a_confirmed_near_car_stays_in_front_when_it_cannot_take_the_rear_slot() {
 }
 
 #[test]
-fn steady_near_return_at_a_stop_can_split_only_with_a_distinct_confirmed_car() {
+fn steady_near_return_at_a_stop_does_not_split_above_zero_metres() {
+    // Stage 3: unconfirmed stationary return at 4.5 m is not promoted into rear split;
+    // confirmed moving car (2 at 12 m) occupies RF cleanly.
     let mut engine = MapEngine::default();
     let mut near = radar(1, 4.5, 3.5, 0.);
     near.motion_state = 0;
@@ -1033,7 +1079,7 @@ fn steady_near_return_at_a_stop_can_split_only_with_a_distinct_confirmed_car() {
         let out = engine.step(input(tick, &points));
         if tick >= 11 {
             assert_eq!(out.slots[2].unwrap().last_track_id, Some(2));
-            assert_eq!(out.slots[4].unwrap().last_track_id, Some(1));
+            assert!(out.slots[4].is_none());
         }
     }
 }

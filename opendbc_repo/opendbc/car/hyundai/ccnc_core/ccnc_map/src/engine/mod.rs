@@ -112,8 +112,6 @@ pub struct EngineSlot {
     pub lane_u: f64,
     pub camera_seen: bool,
     radar_seen: bool,
-    side_range: Option<selector::SideRange>,
-    ff_handoff_until: Option<f64>,
 }
 
 #[derive(Debug, Default)]
@@ -133,7 +131,6 @@ pub struct MapEngine {
     road_memory: RoadFrameMemory,
     barrier: BarrierMap,
     displayed: [Option<EngineSlot>; 5],
-    pair_locks: [Option<selector::PairLock>; 2],
     rear_display: [rear_display::SideDisplay; 2],
     lateral: HashMap<u64, LateralDisplay>,
     road_disagreement: Option<f64>,
@@ -226,7 +223,6 @@ impl MapEngine {
             self.road_memory = RoadFrameMemory::default();
             self.barrier.reset();
             self.displayed = [None; 5];
-            self.pair_locks = [None; 2];
             self.rear_display = Default::default();
             self.lateral.clear();
             self.road_disagreement = None;
@@ -362,35 +358,48 @@ impl MapEngine {
             let (x, y) = ego.to_ego(wx, wy);
             self.tracker.observe_pedestrian(ped.time, speed, &frame, ped.confidence, x, -y);
         }
-        let previous_rear = [3, 4].map(|i| self.displayed[i].map(|slot| slot.obj_id));
-        self.tracker.lifecycle(now, dt.min(0.25), speed, &frame, &visible, input.blind, previous_rear);
         let changing = self.last_lane_change.is_some_and(|t| now - t <= 0.32);
-        let sharp_curve = input.yaw.is_some_and(|yaw| yaw.abs() / speed.max(3.) > 0.0025);
         let corner = input.yaw.filter(|yaw| !changing && speed >= 3. && yaw.abs() >= 0.065)
             .and_then(|yaw| road.map(|road| CornerLane { road, model_pose, ego, curvature: -yaw / speed }));
-        let mut slots = selector::select(
+        let previous_displayed = self.displayed.map(|slot| slot.map(|s| s.obj_id));
+        let ff_ref = primary
+            .and_then(|id| self.tracker.objects.iter().find(|o| o.obj_id == id))
+            .filter(|o| o.evidence.last_radar_t == Some(now))
+            .map(|o| (o.s, o.lane_u, o.evidence.last_track_id))
+            .or_else(|| {
+                self.displayed[0]
+                    .filter(|ff| ff.radar_seen)
+                    .map(|ff| (ff.s, ff.lane_u, ff.last_track_id))
+            });
+        self.tracker.lifecycle(
             now,
+            dt.min(0.25),
             speed,
             changing,
-            sharp_curve,
             &frame,
-            &mut self.tracker.objects,
-            self.displayed,
-            &mut self.pair_locks,
+            &visible,
             input.blind,
+            previous_displayed,
             primary,
-            |ff, o| {
-                let Some(corner) = &corner else { return false };
-                if !ff.radar_seen || o.s <= ff.s || o.evidence.last_radar_t != Some(now)
-                    || o.same_track_streak < 4
-                {
+            |o| {
+                let (Some(corner), Some((ff_s, ff_lu, ff_tid))) = (&corner, ff_ref) else {
+                    return false;
+                };
+                if o.s <= ff_s || o.evidence.last_radar_t != Some(now) || o.same_track_streak < 4 {
                     return false;
                 }
-                let Some(lead) = input.radar.iter().find(|p| Some(p.track_id) == ff.last_track_id
-                    && p.source == 0 && p.measured && p.track_state >= 2) else { return false };
+                let Some(lead) = input.radar.iter().find(|p| {
+                    Some(p.track_id) == ff_tid && p.source == 0 && p.measured && p.track_state >= 2
+                }) else {
+                    return false;
+                };
                 let [x, y, _] = o.last_radar_motion;
-                corner.same_lane_ahead((f64::from(lead.d_rel), -f64::from(lead.y_rel)),
-                                       (x, y), ff.lane_u, o.lane_u)
+                corner.same_lane_ahead(
+                    (f64::from(lead.d_rel), -f64::from(lead.y_rel)),
+                    (x, y),
+                    ff_lu,
+                    o.lane_u,
+                )
             },
             |side, o| {
                 road.is_some_and(|r| {
@@ -399,6 +408,18 @@ impl MapEngine {
                 })
             },
         );
+        let mut slots = selector::select(&frame, &self.tracker.objects, self.displayed, primary);
+        if let Some(ff) = &mut slots[0] {
+            if primary == Some(ff.obj_id) {
+                if let Some(o) = self.tracker.objects.iter().find(|o| o.obj_id == ff.obj_id) {
+                    let [x, y, _] = o.last_radar_motion;
+                    if (ff.x - x).abs() > 2.5 || (ff.y - y).abs() > 1.8 {
+                        ff.x = x;
+                        ff.y = y;
+                    }
+                }
+            }
+        }
         if let Some(ff) = slots[0] {
             if let Some(o) = self.tracker.objects.iter_mut().find(|o| o.obj_id == ff.obj_id) {
                 o.last_ff_t = Some(now);
@@ -422,9 +443,10 @@ impl MapEngine {
             }
             let center = frame.lane_center(slot.s, slot.lane_u.round());
             let is_adjacent = matches!(index, 1 | 2);
+            let recent_ff_handoff = object.last_ff_t.is_some_and(|t| now - t <= 1.8);
             let adjacent_inner_snap = is_adjacent
                 && old.is_none()
-                && slot.ff_handoff_until.is_none()
+                && !recent_ff_handoff
                 && slot.lane_u.round().abs() == 1.
                 && object.v_d.abs() < 0.6;
             let display = self.lateral.entry(slot.obj_id)
@@ -433,7 +455,7 @@ impl MapEngine {
             // Close, receding side vehicles can return a radar reflection from the inner corner.
             // Keep the settled anchor while the vehicle remains in the same adjacent lane.
             let corner_echo = index != 0 && !changing && !moving
-                && slot.s.abs() <= 5. && slot.v_s < -selector::ALONGSIDE_SPEED
+                && slot.s.abs() <= 5. && slot.v_s < -2.0
                 && old.is_some_and(|old| old.lane_u.round() == slot.lane_u.round())
                 && slot.lane_u.round().abs() == 1. && object.d * anchor > 0.
                 && object.d.abs() < anchor.abs();

@@ -11,6 +11,7 @@ use det_rules::{Track, CAM2B};
 use std::collections::VecDeque;
 
 pub(super) const CONFIRM: f64 = 0.85;
+const SIDE_CONFIRM: f64 = 1.35;
 const DROP: f64 = -1.8;
 const MAX_OBJECTS: usize = 80;
 // Keep the capture-time radar history for asynchronous visiond classifier answers.
@@ -57,7 +58,10 @@ impl Tracker {
             existence_log_odds: -1.3,
             evidence: Evidence::default(),
             lane: lane_u.round().clamp(-3., 3.) as i8,
+            effective_lane: lane_u.round().clamp(-3., 3.) as i8,
             lane_filtered: lane_u,
+            radar_fresh: false,
+            camera_fresh: false,
             radar_hits: 0,
             radar_streak: 0,
             same_track_streak: 0,
@@ -646,29 +650,66 @@ impl Tracker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn lifecycle(
         &mut self,
         now: f64,
         dt: f64,
         speed: f64,
+        changing_lanes: bool,
         frame: &RoadFrame,
         radar: &[(f64, f64)],
         blind: [bool; 2],
-        previous_rear: [Option<u64>; 2],
+        previous_displayed: [Option<u64>; 5],
+        primary: Option<u64>,
+        same_lane_ahead: impl Fn(&TrackedObject) -> bool,
+        outside_road_edge: impl Fn(usize, &TrackedObject) -> bool,
     ) {
+        let previous_rear = [previous_displayed[3], previous_displayed[4]];
         for o in &mut self.objects {
             o.just_crossed_origin = false;
+            o.radar_fresh = o.evidence.last_radar_t == Some(now);
+            let cam_win = if o.radar_hits == 0
+                && o.vision_hits >= 3
+                && o.lane_u.abs() > 0.5
+                && (-1. ..=6.5).contains(&o.s)
+            {
+                if speed <= 3. { 2.2 } else { 1.15 }
+            } else {
+                0.45
+            };
+            o.camera_fresh = o.evidence.last_vision_t.is_some_and(|t| now - t <= cam_win);
             let (x, y) = o.cartesian(frame);
             o.lane_u = frame.lane_u(o.s, o.d);
             if o.cut_in_latch && (o.lane_u.abs() > 0.72 || o.s <= 0. || o.lane_u * o.v_d > 0.08) {
                 o.cut_in_latch = false;
             }
+            // Update filtered lane in Layer 1 (selector consumes immutable &[TrackedObject]).
+            o.lane_filtered += 0.24 * (o.lane_u - o.lane_filtered);
+            if o.cut_in_latch {
+                o.lane = 0;
+            } else {
+                let lane = f64::from(o.lane);
+                if (o.lane_filtered - lane).abs() > 0.59 {
+                    o.lane = o.lane_filtered.round().clamp(-3., 3.) as i8;
+                }
+            }
             o.stationary_radar_continuous &= speed <= 3. && o.supports_stationary_vision(now, speed);
             let side = o.lane_u.abs() > 0.5;
-            // Stage 2: Tentative -> Confirmed one-way promotion latch (never demotes Confirmed).
-            if !o.is_confirmed() && o.existence_log_odds >= CONFIRM && (o.v_s + speed) >= -0.9 {
-                let has_lead = o.evidence.last_lead_t.is_some_and(|t| now - t <= 0.16)
-                    && o.lane_u.abs() <= 0.82;
+            // Drop oncoming vehicles across all lanes before promotion or selection.
+            if !o.in_rear_zone && (o.v_s + speed) < -0.9 {
+                o.existence_log_odds = DROP - 1.0;
+                continue;
+            }
+            let has_lead = o.evidence.last_lead_t.is_some_and(|t| now - t <= 0.16)
+                && o.lane_u.abs() <= 0.82;
+            let confirm_thresh = if side && !has_lead { SIDE_CONFIRM } else { CONFIRM };
+            // Stage 2/3: Tentative -> Confirmed one-way promotion latch (never demotes Confirmed).
+            if !o.is_confirmed()
+                && o.existence_log_odds >= confirm_thresh
+                && (o.radar_hits >= 3 || o.vision_hits >= 3 || o.stationary_vision_confirmed)
+                && (o.v_s + speed) >= -0.9
+            {
                 let far_band = side && !o.in_rear_zone && o.s > 50.0;
                 let far_ok = !far_band
                     || (o.moved
@@ -676,6 +717,10 @@ impl Tracker {
                         && o.verified_travel >= 3.0
                         && (o.v_s + speed) >= 3.0);
                 let cos_theta = x.max(0.) / x.hypot(y).max(0.5);
+                let oblique_margin = (speed * (1. - cos_theta)).min(4.0);
+                let stationary = speed > 5.0
+                    && ((o.v_s + speed * cos_theta).abs() < 1.8
+                        || (o.v_s + speed) < 1.5 + oblique_margin);
                 let w4_parked = speed > 5.0
                     && !o.moved
                     && ((o.v_s + speed * cos_theta).abs() < 1.8
@@ -687,16 +732,22 @@ impl Tracker {
                     && (0.0..=35.0).contains(&o.s)
                     && o.lane_u.abs() <= 1.35;
                 let moving_ok = o.moved
-                    && o.range_consistent
+                    && (o.range_consistent || o.same_track_streak >= 15)
                     && (speed <= 5.0 || (o.v_s + speed) >= 1.5 || o.verified_travel >= 3.0);
                 let low_speed_motion = speed <= 5.0 && o.motion_hits >= 3;
                 let near_cam_only = o.radar_hits == 0
                     && o.vision_hits >= 3
                     && side
                     && (0.0..=6.5).contains(&o.s);
+                let ff_motion_ok = !side
+                    && (!stationary || o.verified_travel >= 3.0)
+                    && (o.motion_hits >= 3 || o.vision_hits >= 3);
+                let vision_moving_ok = o.camera_fresh && (!stationary || o.verified_travel >= 3.0);
                 if far_ok
                     && !w4_parked
                     && (has_lead
+                        || ff_motion_ok
+                        || vision_moving_ok
                         || o.stationary_vision_confirmed
                         || vision_confirmed_queue
                         || moving_ok
@@ -706,6 +757,18 @@ impl Tracker {
                     o.state = TrackState::Confirmed;
                 }
             }
+
+            // Compute effective_lane in Layer 1 (including Cut-in latch, outward FF departure,
+            // lateral bounds, far-band > 50 m motion check, road-edge boundary, and curve same-lane).
+            let ff_incumbent = previous_displayed[0] == Some(o.obj_id);
+            let eff = if primary == Some(o.obj_id) || o.cut_in_latch {
+                0
+            } else if has_lead || (ff_incumbent && changing_lanes && o.lane_filtered.abs() <= 0.95) {
+                0
+            } else {
+                o.lane
+            };
+            o.effective_lane = eff;
 
             // Stage 2: 0 m origin crossing & unified virtual rear simulation (s > 0 -> 0 -> s < 0).
             if !o.in_rear_zone {
@@ -823,11 +886,69 @@ impl Tracker {
             o.support(-decay * dt);
         }
         self.objects.retain(|o| {
-            o.existence_log_odds >= DROP
+            let min_log_odds = if o.is_confirmed() && !o.in_rear_zone { 0.0 } else { DROP };
+            o.existence_log_odds >= min_log_odds
                 && o.var_d <= (LANE_WIDTH * 0.5).powi(2)
                 && (-23. ..=155.).contains(&o.s)
                 && o.d.abs() <= 10.
         });
+        // Second pass on surviving objects: determine FF winner so displaced outward-departing
+        // FF vehicles immediately hand off to LF/RF, then apply side bounds / road-edge / curve checks.
+        let ff_winner = primary.or_else(|| {
+            self.objects
+                .iter()
+                .filter(|o| o.is_confirmed() && !o.in_rear_zone && o.effective_lane == 0 && (0.0..=100.0).contains(&o.s))
+                .min_by(|a, b| {
+                    let cost = |o: &TrackedObject| o.s - if previous_displayed[0] == Some(o.obj_id) { 0.8 } else { 0.0 };
+                    cost(a).total_cmp(&cost(b))
+                })
+                .map(|o| o.obj_id)
+        });
+        for o in &mut self.objects {
+            let mut eff = o.effective_lane;
+            let displaced_ff = ff_winner.is_some_and(|wid| wid != o.obj_id);
+            let ff_handoff = o.last_ff_t.is_some_and(|t| now - t <= 1.8)
+                && (0.30..0.85).contains(&o.lane_u.abs())
+                && o.lane_u * o.v_d >= -0.08;
+            let past_marking_displaced = (0.50..0.85).contains(&o.lane_u.abs());
+            if eff == 0
+                && !o.in_rear_zone
+                && !o.cut_in_latch
+                && displaced_ff
+                && (ff_handoff || past_marking_displaced)
+            {
+                eff = if o.lane_u > 0.0 { 1 } else { -1 };
+            }
+            if eff.abs() == 1 && !o.in_rear_zone {
+                let side_idx = usize::from(eff > 0);
+                let was_side = previous_displayed[side_idx + 1] == Some(o.obj_id);
+                let far_band = o.s > 50.0;
+                let far_ok = !far_band
+                    || (o.moved
+                        && o.range_consistent
+                        && o.verified_travel >= 3.0
+                        && (o.v_s + speed) >= 3.0);
+                let far_slack = (o.s - 18.0).max(0.0);
+                let max_u = if far_band {
+                    1.25
+                } else {
+                    (if was_side { 1.38 } else { 1.32 } + 0.02 * far_slack).min(1.48)
+                };
+                let max_d = if far_band {
+                    4.40
+                } else {
+                    (if was_side { 4.85 } else { 4.70 } + 0.07 * far_slack).min(5.25)
+                };
+                let outside_barrier =
+                    !o.camera_fresh && o.vision_hits == 0 && outside_road_edge(side_idx, o);
+                if !far_ok || o.lane_u.abs() > max_u || o.d.abs() > max_d || outside_barrier {
+                    eff *= 2;
+                } else if same_lane_ahead(o) {
+                    eff = 0;
+                }
+            }
+            o.effective_lane = eff;
+        }
         self.kinds
             .retain(|vid| self.objects.iter().any(|o| o.obj_id == u64::from(vid)));
         for o in &mut self.objects {
