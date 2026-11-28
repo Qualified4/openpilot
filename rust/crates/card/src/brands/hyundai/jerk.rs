@@ -60,8 +60,10 @@ impl HyundaiJerk {
     pub fn make(&mut self, i: JerkInput) -> Result<(), Error> {
         let min = if i.canfd { 1. } else { 0.5 };
         self.jerk = match i.state {
+            LongControlState::Stopping if i.canfd && i.actuator_jerk > 0. => i.actuator_jerk,
             LongControlState::Stopping => min / 2. - i.measured_accel,
             LongControlState::Pid => i.actuator_jerk,
+            LongControlState::Starting if i.canfd => i.actuator_jerk,
             LongControlState::Off | LongControlState::Starting => 0.,
         };
         if i.state == LongControlState::Off {
@@ -101,7 +103,12 @@ impl HyundaiJerk {
                 self.history.clear();
                 self.error_values = [0.; 40];
             }
-            [self.jerk_u, self.jerk_l] = limits::jerk_limits(i.accel, self.jerk, filtered)?;
+            [self.jerk_u, self.jerk_l] = limits::jerk_limits(
+                i.accel,
+                self.jerk,
+                filtered,
+                (self.jerk > 0.).then_some(self.jerk),
+            )?;
             self.band_upper = 0.;
             self.band_lower = 0.;
         } else {

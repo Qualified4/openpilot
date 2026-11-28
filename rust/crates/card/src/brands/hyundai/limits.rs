@@ -89,8 +89,13 @@ pub fn fault_avoidance(condition: bool, request: bool, count: &mut i32, max_fram
     result
 }
 
-pub fn jerk_limits(accel: f64, jerk: f64, error: f64) -> Result<[f64; 2], Error> {
-    let up = clip(jerk * 2., 1., 5.);
+pub fn jerk_limits(
+    accel: f64,
+    jerk: f64,
+    error: f64,
+    direct_upper: Option<f64>,
+) -> Result<[f64; 2], Error> {
+    let up = clip(direct_upper.unwrap_or(jerk * 2.), 1., 5.);
     let mpc = clip(-jerk * 4., 1., 5.);
     let ratio = if jerk <= 0.1 {
         clip((error - 0.25) / 0.5, 0., 1.)

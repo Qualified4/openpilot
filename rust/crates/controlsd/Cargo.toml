@@ -32,6 +32,9 @@ rustix = { version = "1", features = ["time", "thread"] }
 signal-hook = { version = "0.3", optional = true }
 libc = { version = "0.2", optional = true }
 
+[dev-dependencies]
+openpilot-card = { path = "../card", default-features = false }
+
 [[bin]]
 name = "openpilot-controlsd"
 path = "src/main.rs"

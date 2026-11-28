@@ -102,6 +102,7 @@ impl Decoded {
             experimental: selfdrive.get_experimental_mode(),
             control_state: control.get_long_control_state()?,
             force_deceleration: control.get_force_decel(),
+            actuator_accel: f64::from(views.control()?.get_actuators()?.get_accel()),
             desired_curvature: f64::from(control.get_desired_curvature()),
             curvature: f64::from(control.get_curvature()),
             coasting_checks: views.0.all_checks(&[

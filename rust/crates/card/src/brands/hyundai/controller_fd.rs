@@ -391,6 +391,12 @@ pub fn messages(
                 soft_hold: state.soft_hold != 0,
                 scc_hold: state.scc_hold,
             };
+            let orientation = cc.get_orientation_n_e_d()?;
+            let pitch_rad = if orientation.len() == 3 && orientation.get(1).is_finite() {
+                f64::from(orientation.get(1))
+            } else {
+                0.
+            };
             let i = AccInput {
                 bus: config.bus.ecan,
                 enabled: cc.get_enabled(),
@@ -408,6 +414,12 @@ pub fn messages(
                 lead: lead::scc_fields(&model.leads, (&model.x, &model.y), Some(lateral))?,
                 signal_stop_object: cc.get_hud_control()?.get_signal_stop_object(),
                 has_lead: model.leads.iter().any(|lead| lead.status),
+                pitch_rad,
+                close_lead: model.leads.first().is_some_and(|lead| {
+                    lead.status
+                        && lead.d_rel.is_finite()
+                        && lead.d_rel <= super::stopping::PRECHARGE_CLOSE_LEAD_DIST
+                }),
             };
             if camera {
                 // Restart hand-over (stock_adopt): send nothing, so panda

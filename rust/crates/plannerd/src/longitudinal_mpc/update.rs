@@ -1,5 +1,6 @@
 use super::{
     safety_gap::{Geometry, SafetyGap},
+    stop_gap::StopGapSample,
     trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, Weights, TIMES,
 };
 use crate::{
@@ -21,10 +22,10 @@ impl LongitudinalMpc {
         let following = input
             .carrot
             .following_time(input.personality, speed, acceleration)?;
-        let (lead0, speed0) = trajectory::lead(&input.radar.lead_one, speed);
-        let (lead1, speed1) = trajectory::lead(&input.radar.lead_two, speed);
         let brake = input.carrot.comfort_brake;
         let stop = input.carrot.config.stop_distance;
+        let (lead0, speed0, cost0) = trajectory::lead(&input.radar.lead_one, speed, stop);
+        let (lead1, speed1, cost1) = trajectory::lead(&input.radar.lead_two, speed, stop);
         let tesla_stop = input
             .tesla_stop_distance
             .is_some_and(|d| !input.reset && d.is_finite() && (0. ..255.).contains(&d));
@@ -108,6 +109,16 @@ impl LongitudinalMpc {
                 trajectories[index][i][0] + geometry.equivalence(index, trajectories[index][i][1])
             })
         });
+        let cost = [cost0, cost1];
+        let cost_shifts = std::array::from_fn(|i| {
+            std::array::from_fn(|lead| {
+                if mode != PlannerMode::Acc {
+                    return 0.;
+                }
+                let [distance, speed] = cost[lead][i];
+                (physical[i][lead] - (distance + geometry.equivalence(lead, speed))).max(0.)
+            })
+        });
         for row in &mut self.parameters {
             row[0] = if input.reset { acceleration } else { -4. };
             row[1] = maximum(
@@ -169,18 +180,23 @@ impl LongitudinalMpc {
         let end = &obstacles.targets[12];
         let stop_index = trajectory::argmin(&end[..2]);
         let stop_lead = [&input.radar.lead_one, &input.radar.lead_two][stop_index];
-        let obstacle_cost_factor = self.stop_gap.update(
-            (mode == PlannerMode::Acc
+        let valid_stop_lead = stop_lead.valid_for_tuning();
+        if valid_stop_lead {
+            self.stop_gap
+                .select_lead((stop_index, stop_lead.radar, stop_lead.radar_track_id));
+        }
+        let obstacle_cost_factor = self.stop_gap.update(&StopGapSample {
+            enabled: mode == PlannerMode::Acc
                 && input.lead_tuning_enabled
                 && !input.reset
-                && !tesla_stop
-                && end[stop_index] <= trajectory::numpy_min(end) + 1e-6)
-                .then_some((stop_index, stop_lead)),
-            speed,
-            [lead0[12][1], lead1[12][1]][stop_index],
-            stop_lead.d_rel - self.base_desired_distances[stop_index],
-            self.dt,
-        );
+                && !tesla_stop,
+            lead_status: valid_stop_lead,
+            lead_sets_stop: end[stop_index] <= trajectory::numpy_min(end) + 1e-6,
+            v_ego: speed,
+            lead_end_speed: [lead0[12][1], lead1[12][1]][stop_index],
+            gap_excess: stop_lead.d_rel - self.base_desired_distances[stop_index],
+            dt: self.dt,
+        });
         self.set_weights(Weights {
             previous_accel_constraint: input.previous_accel_constraint,
             jerk_factor: input.carrot.following.jerk_factor,
@@ -196,6 +212,7 @@ impl LongitudinalMpc {
             &trajectories,
             &physical,
             &obstacles,
+            &cost_shifts,
         );
         for (index, row) in self.reference.iter_mut().enumerate() {
             row[1] = input.reference.x[index];

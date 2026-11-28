@@ -60,6 +60,8 @@ fn input(v_rel: f64) -> AccInput {
         lead: [5.1, -0.1, v_rel, if v_rel > 0.3 { 1. } else { 2. }],
         signal_stop_object: false,
         has_lead: true,
+        pitch_rad: 0.,
+        close_lead: false,
     }
 }
 fn signal(writer: &CanWriter, frame: &Frame, name: &str) -> f64 {
@@ -77,6 +79,39 @@ fn send(
         .unwrap()
         .0
         .unwrap()
+}
+
+#[test]
+fn uphill_precharge_precedes_zero_areq_and_preserves_bypasses() {
+    let mut writer = writer();
+    let original = stock(&writer);
+    let mut state = state(&original);
+    let mut input = input(0.);
+    input.pitch_rad = 0.08;
+    input.jerk_u = 1.6;
+    input.jerk_l = 3.;
+    let mut controller = CanfdStopping::default();
+    for (tick, speed) in [0.85, 0.70, 0.69, 0.68].into_iter().enumerate() {
+        state.v_ego = speed;
+        state.v_ego_raw = speed;
+        state.wheels = [speed; 4];
+        let (frame, value) =
+            camera_acc(&mut writer, &state, Some(&mut controller), &input).unwrap();
+        let frame = frame.unwrap();
+        assert_eq!(signal(&writer, &frame, "StopReq"), 0.);
+        assert!(signal(&writer, &frame, "aReqRaw") <= -1.22);
+        assert!((value + 0.06 * (tick + 1) as f64).abs() < 1e-12);
+        assert!((signal(&writer, &frame, "JerkUpperLimit") - 1.6).abs() < 1e-12);
+        input.value_last = value;
+    }
+    input.close_lead = true;
+    let frame = send(&mut writer, &state, Some(&mut controller), &input);
+    assert_eq!(signal(&writer, &frame, "StopReq"), 1.);
+    assert!(signal(&writer, &frame, "aReqValue").abs() < 1e-12);
+    state.gas = true;
+    let frame = send(&mut writer, &state, Some(&mut controller), &input);
+    assert_eq!(signal(&writer, &frame, "StopReq"), 0.);
+    assert!(signal(&writer, &frame, "aReqRaw").abs() < 1e-12);
 }
 
 #[test]

@@ -14,6 +14,7 @@ impl LongitudinalMpc {
         trajectories: &[[[f64; 2]; 13]; 2],
         physical: &[[f64; 2]; 13],
         obstacles: &Obstacles,
+        cost_shifts: &[[f64; 2]; 13],
     ) -> [[f64; 2]; 13] {
         let speed = self.initial[1];
         let predicted_speed = geometry.predicted_speed;
@@ -113,7 +114,8 @@ impl LongitudinalMpc {
                 } else {
                     0.
                 };
-                self.gap_margins[i][index] = margin - relief[i] + comfort_margin + approach;
+                self.gap_margins[i][index] =
+                    margin - relief[i] + comfort_margin + approach + cost_shifts[i][index];
                 reliefs[i][index] = relief[i];
             }
         }

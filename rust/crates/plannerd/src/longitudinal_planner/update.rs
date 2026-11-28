@@ -1,6 +1,6 @@
 use super::{CarrotPlanner, Input, LongControlState, LongitudinalPlanner, Parameters};
 use crate::{
-    lead_obstacles, longitudinal_mpc,
+    lead_obstacles, longitudinal_mpc, standstill_planning,
     turn_accel::{self, TurnInput},
     types::PlannerMode,
     Error,
@@ -140,7 +140,15 @@ impl LongitudinalPlanner {
             turn_limits[0] = maximum(turn_limits[0], minimum(0., ramped));
         }
         let filtered = self.desired_speed.update(speed);
-        self.set_speed_filter(maximum(0., filtered));
+        let [anchored_speed, anchored_accel] = standstill_planning::anchor_standstill(
+            [maximum(0., filtered), self.desired_acceleration],
+            speed,
+            input.actuator_accel,
+            reset,
+            car.gas_pressed,
+        );
+        self.set_speed_filter(anchored_speed);
+        self.desired_acceleration = anchored_accel;
         let reference = Self::parse_model(input.carrot.model)?;
         if input.force_deceleration {
             cruise = 0.;
@@ -166,6 +174,17 @@ impl LongitudinalPlanner {
         turn_limits[0] = minimum(turn_limits[0], self.desired_acceleration + 0.05);
         turn_limits[1] =
             lead_obstacles::apply_predecel(turn_limits[1], self.desired_acceleration, cutin);
+        turn_limits[1] = standstill_planning::stopping_queue_settle_cap(
+            turn_limits[1],
+            self.desired_acceleration,
+            speed,
+            &input.carrot.radar.lead_one,
+            carrot.config.stop_distance,
+            self.mpc.mode == PlannerMode::Acc
+                && !reset
+                && !car.gas_pressed
+                && !input.force_deceleration,
+        );
         self.update_tracks(input.carrot.radar);
         let response_enabled = carrot.lead_response > 0
             && !carrot.lane_change_active

@@ -1,4 +1,7 @@
-use crate::lead::Lead;
+use crate::{
+    lead::Lead,
+    standstill_planning::{lead_departure_confidence, rolling_approach_weight},
+};
 use openpilot_control_policy::math::clip;
 
 const fn times() -> [f64; 13] {
@@ -52,7 +55,11 @@ pub fn extrapolate(distance: f64, speed: f64, acceleration: f64, tau: f64) -> [[
     })
 }
 
-pub fn lead(lead: &Lead, ego_speed: f64) -> ([[f64; 2]; 13], f64) {
+pub(super) fn lead(
+    lead: &Lead,
+    ego_speed: f64,
+    stop_distance: f64,
+) -> ([[f64; 2]; 13], f64, [[f64; 2]; 13]) {
     let (distance, speed, acceleration, tau) = if lead.status {
         (lead.d_rel, lead.v_lead, lead.a_lead_k, lead.a_lead_tau)
     } else {
@@ -62,7 +69,23 @@ pub fn lead(lead: &Lead, ego_speed: f64) -> ([[f64; 2]; 13], f64) {
     let distance = clip(distance, minimum, 1e8);
     let speed = clip(speed, 0., 1e8);
     let acceleration = clip(acceleration, -10., 5.);
-    (extrapolate(distance, speed, acceleration, tau), speed)
+    let physical = extrapolate(distance, speed, acceleration, tau);
+    let cost = if acceleration.is_finite() && acceleration > 0. {
+        let rolling = rolling_approach_weight(ego_speed);
+        let departure = lead_departure_confidence(ego_speed, distance, speed, stop_distance);
+        let cost_accel = acceleration * (1. - rolling * (1. - departure));
+        let weak_rel = ((speed - ego_speed + 2.) / 1.5).clamp(0., 1.);
+        let weak_ego = ((ego_speed - 6.) / 3.).clamp(0., 1.);
+        let cost_tau = if cost_accel > 0. {
+            tau * (1. + 3. * (weak_rel * weak_ego))
+        } else {
+            tau
+        };
+        extrapolate(distance, speed, cost_accel, cost_tau)
+    } else {
+        physical
+    };
+    (physical, speed, cost)
 }
 
 pub(super) fn numpy_min(values: &[f64]) -> f64 {

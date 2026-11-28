@@ -4,8 +4,12 @@ use std::borrow::Cow;
 pub const DT: f64 = 0.02;
 pub const ENTRY_SPEED: f64 = 0.7;
 pub const MOVING_SPEED: f64 = 0.10;
-const APPROACH_ACCEL: f64 = -0.42;
+const APPROACH_ACCEL: f64 = -0.45;
 pub const STOP_LOWER_BAND: f64 = 0.20;
+pub const PRECHARGE_CLOSE_LEAD_DIST: f64 = 2.80;
+const PRECHARGE_MIN_SPEED: f64 = 0.30;
+const PRECHARGE_HYD_THRESH: f64 = -0.38;
+const PRECHARGE_MAX_TIME: f64 = 0.16;
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopPhase {
@@ -35,6 +39,12 @@ pub struct StopInput {
     pub previous_value: f64,
     pub jerk_u: f64,
     pub jerk_l: f64,
+    #[serde(default)]
+    pub pitch_rad: f64,
+    #[serde(default)]
+    pub soft_hold: bool,
+    #[serde(default)]
+    pub close_lead: bool,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct StopCommand {
@@ -51,6 +61,7 @@ pub struct CanfdStopping {
     pub phase: StopPhase,
     pub reason: Cow<'static, str>,
     pub stopped_time: f64,
+    pub precharge_time: f64,
     #[serde(skip)]
     pub warnings: Vec<String>,
     #[serde(skip)]
@@ -64,6 +75,7 @@ impl Default for CanfdStopping {
             phase: StopPhase::Idle,
             reason: Cow::Borrowed("inactive"),
             stopped_time: 0.,
+            precharge_time: 0.,
             warnings: Vec::new(),
             stop_object_active: false,
         }
@@ -86,6 +98,7 @@ impl CanfdStopping {
         self.phase = StopPhase::Idle;
         self.reason = Cow::Borrowed("inactive");
         self.stopped_time = 0.;
+        self.precharge_time = 0.;
     }
     pub fn enter(&mut self, phase: StopPhase, reason: impl Into<Cow<'static, str>>) {
         self.phase = phase;
@@ -96,18 +109,39 @@ impl CanfdStopping {
             self.reset();
             return None;
         }
+        let gravity = if i.pitch_rad.is_finite() && i.pitch_rad > 0. {
+            0.80_f64.min(9.81 * i.pitch_rad.sin())
+        } else {
+            0.
+        };
+        let needs_precharge = PRECHARGE_MIN_SPEED < i.speed
+            && i.speed <= ENTRY_SPEED
+            && !i.soft_hold
+            && !i.close_lead
+            && i.previous_value + gravity > PRECHARGE_HYD_THRESH;
         if self.phase == StopPhase::Idle {
-            self.enter(
-                if i.speed > 0.7 {
-                    StopPhase::Approach
-                } else {
-                    StopPhase::Request
-                },
-                "stop_requested",
-            );
-        }
-        if self.phase == StopPhase::Approach && i.speed <= 0.7 {
-            self.enter(StopPhase::Request, "entry_speed");
+            if i.speed > ENTRY_SPEED {
+                self.enter(StopPhase::Approach, "stop_requested");
+            } else if needs_precharge {
+                self.precharge_time = DT;
+                self.enter(StopPhase::Approach, "precharge_guard");
+            } else {
+                self.enter(StopPhase::Request, "stop_requested");
+            }
+        } else if self.phase == StopPhase::Approach && i.speed <= ENTRY_SPEED {
+            if needs_precharge && self.precharge_time < PRECHARGE_MAX_TIME - 1e-9 {
+                self.precharge_time += DT;
+                self.reason = Cow::Borrowed("precharge_guard");
+            } else {
+                self.enter(
+                    StopPhase::Request,
+                    if self.reason == "precharge_guard" {
+                        "precharge_complete"
+                    } else {
+                        "entry_speed"
+                    },
+                );
+            }
         }
         self.stopped_time = if i.speed <= 0.05 {
             self.stopped_time + DT
@@ -130,11 +164,8 @@ impl CanfdStopping {
             });
         }
         // Preserve Python min/max operand order as well as approach braking.
-        let raw = if APPROACH_ACCEL < i.accel {
-            APPROACH_ACCEL
-        } else {
-            i.accel
-        };
+        let floor = APPROACH_ACCEL - gravity;
+        let raw = if floor < i.accel { floor } else { i.accel };
         let upper = i.previous_value + i.jerk_u * DT;
         let limited = if upper < raw { upper } else { raw };
         let lower = i.previous_value - i.jerk_l * DT;

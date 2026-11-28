@@ -27,6 +27,10 @@ pub struct AccInput {
     pub signal_stop_object: bool,
     #[serde(default)]
     pub has_lead: bool,
+    #[serde(default)]
+    pub pitch_rad: f64,
+    #[serde(default)]
+    pub close_lead: bool,
 }
 
 pub struct SccState<'a> {
@@ -139,11 +143,7 @@ pub fn camera_acc(
         }
         _ => {}
     }
-    let jerk_u = if input.stopping || soft_hold {
-        2.
-    } else {
-        input.jerk_u
-    };
+    let jerk_u = if soft_hold { 2. } else { input.jerk_u };
     let (raw, value) = if !enabled || input.gas_override {
         (0., 0.)
     } else {

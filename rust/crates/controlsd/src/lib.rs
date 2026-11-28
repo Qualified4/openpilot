@@ -9,7 +9,6 @@ pub mod inputs;
 pub mod interface;
 pub mod lateral;
 mod lateral_torque;
-mod limousine;
 pub mod longitudinal;
 mod model_centering;
 pub mod parameters;
@@ -19,6 +18,7 @@ mod readiness;
 pub mod sanitize;
 pub mod suspend;
 pub mod torque_neural;
+mod unified_long;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
