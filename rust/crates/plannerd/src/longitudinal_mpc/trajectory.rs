@@ -1,7 +1,4 @@
-use crate::{
-    lead::Lead,
-    standstill_planning::{lead_departure_confidence, rolling_approach_weight},
-};
+use crate::{lead::Lead, standstill_planning::low_speed_lead_creep_suppress};
 use openpilot_control_policy::math::clip;
 
 const fn times() -> [f64; 13] {
@@ -71,9 +68,9 @@ pub(super) fn lead(
     let acceleration = clip(acceleration, -10., 5.);
     let physical = extrapolate(distance, speed, acceleration, tau);
     let cost = if acceleration.is_finite() && acceleration > 0. {
-        let rolling = rolling_approach_weight(ego_speed);
-        let departure = lead_departure_confidence(ego_speed, distance, speed, stop_distance);
-        let cost_accel = acceleration * (1. - rolling * (1. - departure));
+        let suppress =
+            low_speed_lead_creep_suppress(ego_speed, distance, speed, acceleration, stop_distance);
+        let cost_accel = acceleration * (1. - suppress);
         let weak_rel = ((speed - ego_speed + 2.) / 1.5).clamp(0., 1.);
         let weak_ego = ((ego_speed - 6.) / 3.).clamp(0., 1.);
         let cost_tau = if cost_accel > 0. {

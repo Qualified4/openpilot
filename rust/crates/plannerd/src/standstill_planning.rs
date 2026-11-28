@@ -23,6 +23,23 @@ pub(crate) fn rolling_approach_weight(ego: f64) -> f64 {
     }
 }
 
+pub(crate) fn low_speed_lead_creep_suppress(
+    ego: f64,
+    distance: f64,
+    lead: f64,
+    acceleration: f64,
+    stop: f64,
+) -> f64 {
+    if !acceleration.is_finite() || acceleration <= 0. {
+        return 0.;
+    }
+    let rolling = rolling_approach_weight(ego);
+    if rolling <= 0. {
+        return 0.;
+    }
+    rolling * (1. - lead_departure_confidence(ego, distance, lead, stop))
+}
+
 pub(crate) fn anchor_standstill(
     desired: [f64; 2],
     ego: f64,
@@ -75,4 +92,28 @@ pub(crate) fn stopping_queue_settle_cap(
     }
     let departure = lead_departure_confidence(ego, lead.d_rel, lead.v_lead, stop);
     (max_accel * (1. - rolling * (1. - departure))).max(desired.max(0.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::low_speed_lead_creep_suppress;
+
+    #[test]
+    fn rolling_queue_attenuates_opening_lead_but_preserves_launch_and_braking() {
+        for (ego, dist, lead, accel, expected) in [
+            (1.10, 5.65, 1.42, 0.45, 1.),
+            (0.00, 4.00, 1.20, 1.50, 0.),
+            (0.35, 4.50, 1.00, 0.80, 0.),
+            (1.10, 7.10, 1.35, 0.45, 0.),
+            (1.10, 5.65, 2.40, 0.45, 0.),
+            (2.60, 5.65, 1.40, 0.45, 0.),
+            (1.10, 5.65, 1.35, -0.3, 0.),
+            (1.10, 5.65, 1.35, f64::NAN, 0.),
+        ] {
+            assert_eq!(
+                low_speed_lead_creep_suppress(ego, dist, lead, accel, 3.5),
+                expected
+            );
+        }
+    }
 }

@@ -6,6 +6,7 @@ use super::{
 use crate::{
     lead_response::{self, ResponseInput},
     solver::{Field, Statistic},
+    standstill_planning::low_speed_lead_creep_suppress,
     Error,
 };
 use openpilot_control_policy::math::{interp, maximum};
@@ -150,6 +151,19 @@ impl LongitudinalMpc {
         );
         let lead_index = usize::from(self.source == MpcSource::Lead1);
         let response_lead = [&input.radar.lead_one, &input.radar.lead_two][lead_index];
+        // The response path keeps the source's 4 m default. Only the
+        // extrapolation and settle cap use the configured stop distance.
+        let response_creep = if response_lead.status {
+            low_speed_lead_creep_suppress(
+                speed,
+                response_lead.d_rel,
+                response_lead.v_lead,
+                response_lead.a_lead_k,
+                4.,
+            )
+        } else {
+            0.
+        };
         let request = lead_response::request(ResponseInput {
             level: input.carrot.lead_response,
             enabled: mode == PlannerMode::Acc
@@ -160,7 +174,7 @@ impl LongitudinalMpc {
             lead_status: response_lead.status
                 && response_lead.radar
                 && response_lead.radar_track_id >= 0,
-            lead_acceleration: response_lead.a_lead_k,
+            lead_acceleration: response_lead.a_lead_k * (1. - response_creep),
             ego_acceleration: input.measured_acceleration,
             relative_speed: response_lead.v_rel,
             gap_margin: if response_lead.status {
