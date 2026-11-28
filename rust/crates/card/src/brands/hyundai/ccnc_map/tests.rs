@@ -63,6 +63,18 @@ fn rear_map_distance_converges_between_bsd_and_an_origin_pass() {
     map.slots[3] = Some(slot);
     apply(&mut values, &map, &mut link);
     assert!((0.8..0.81).contains(&values["LR_DETECT_DISTANCE"]));
+
+    // An animated real vehicle supersedes the distant BSD-only placeholder.
+    let mut link = MapLink::default();
+    let mut placeholder = slot;
+    placeholder.vid = 0;
+    placeholder.distance = -20.;
+    map.slots[3] = Some(placeholder);
+    apply(&mut values, &map, &mut link);
+    assert_eq!(values["LR_DETECT_DISTANCE"], 16.);
+    map.slots[3] = Some(slot);
+    apply(&mut values, &map, &mut link);
+    assert_eq!(values["LR_DETECT_DISTANCE"], 4.);
 }
 
 #[test]

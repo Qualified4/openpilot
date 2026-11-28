@@ -16,6 +16,7 @@ const LANE_CHANGE_STATE_OFFSET: usize = 9 * 2; // LaneChangeState enum (UInt16)
 pub const LANE_LINES_POINTER: usize = 4; // List(XYZTData)
 pub const LANE_LINE_PROBS_POINTER: usize = 5; // List(Float32)
 pub const ROAD_EDGES_POINTER: usize = 6; // List(XYZTData)
+const ROAD_EDGE_STDS_POINTER: usize = 10; // List(Float32)
 /// `XYZTData` pointer indices, all List(Float32).
 pub const XYZT_X_POINTER: usize = 0;
 pub const XYZT_Y_POINTER: usize = 1;
@@ -121,6 +122,16 @@ pub(crate) fn lane_change_state(bytes: &[u8]) -> Option<bool> {
         return None;
     }
     Some(changing)
+}
+
+pub(crate) fn road_edge_stds(bytes: &[u8]) -> [f32; 2] {
+    let read = || {
+        let message = Message::new(bytes)?;
+        let model = model_root(&message)?;
+        message.f32_list(&model, ROAD_EDGE_STDS_POINTER)
+    };
+    let edges = read().unwrap_or_default();
+    [0, 1].map(|i| edges.get(i).copied().unwrap_or(f32::INFINITY))
 }
 
 #[cfg(test)]

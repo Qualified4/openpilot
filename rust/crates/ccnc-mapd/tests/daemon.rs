@@ -148,7 +148,12 @@ fn ccnc_map_daemon_consumes_cereal_and_invalidates_a_stale_snapshot() {
             }
         }
     };
-    assert!(first.slots[1..].iter().all(Option::is_none));
+    assert!(first.slots[1..3].iter().all(Option::is_none));
+    assert!(first.slots[4].is_none());
+    let bsd = first.slots[3].expect("left BSD-only animation");
+    assert_eq!((bsd.vid, bsd.vision), (0, 0));
+    assert!((-20. ..=-10.).contains(&bsd.distance));
+    assert_ne!(first.status & cmap::STATUS_REAR_ANIMATED[0], 0);
     assert_eq!(first.status & cmap::STATUS_BSD_LEFT, cmap::STATUS_BSD_LEFT);
     let expired = loop {
         assert!(Instant::now() < deadline, "map did not expire");
