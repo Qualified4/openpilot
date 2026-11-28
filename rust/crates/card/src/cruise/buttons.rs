@@ -429,7 +429,8 @@ impl CruiseCarrot {
                     if !self.openpilot_longitudinal {
                         levels = maximum;
                     }
-                    let personality = if remote.as_deref() == Some("gapAdjustCruise")
+                    let personality = if self.openpilot_longitudinal
+                        || remote.as_deref() == Some("gapAdjustCruise")
                         || cs.get_pcm_cruise_gap() == 0
                         || levels < maximum
                     {

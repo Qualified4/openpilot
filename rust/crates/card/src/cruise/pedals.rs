@@ -521,6 +521,64 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn gap_release_cycles_op_personality_with_stale_camera_gap() {
+        use crate::core::StateTail;
+        use openpilot_cereal::car_capnp::car_state;
+        use openpilot_messaging::state::{Options, State};
+
+        let mut c = cruise();
+        c.params.put("LongitudinalPersonalityMax", b"4").unwrap();
+        c.params.put("CruiseGapLevels", b"4").unwrap();
+        c.params.put("LongitudinalPersonality", b"1").unwrap();
+        let sm = State::new(
+            &[
+                "carControl",
+                "carrotMan",
+                "longitudinalPlan",
+                "radarState",
+                "drivingModelData",
+            ],
+            Options::default(),
+        )
+        .unwrap();
+        let mut msg = capnp::message::Builder::new_default();
+        let mut cs = msg.init_root::<car_state::Builder>();
+        cs.set_can_valid(true);
+        cs.set_gear_shifter(car_state::GearShifter::Drive);
+        cs.reborrow().init_cruise_state().set_available(true);
+        let mut now = 1.;
+        for (op_long, pcm_gap, expected) in [
+            (true, 2, b"0"),
+            (true, 1, b"3"),
+            (true, 4, b"2"),
+            (true, 3, b"1"),
+            (true, 2, b"0"),
+            (false, 3, b"2"),
+            (false, 9, b"3"),
+        ] {
+            c.openpilot_longitudinal = op_long;
+            cs.set_pcm_cruise_gap(pcm_gap);
+            for pressed in [true, false] {
+                let mut event = cs.reborrow().init_button_events(1).get(0);
+                event.set_type(car_state::button_event::Type::GapAdjustCruise);
+                event.set_pressed(pressed);
+                now += 0.01;
+                StateTail::update(&mut c, cs.reborrow(), &sm, true, now).unwrap();
+                let writes = c.take_param_writes();
+                if pressed {
+                    assert!(writes.is_empty());
+                } else {
+                    assert_eq!(
+                        writes,
+                        vec![(String::from("LongitudinalPersonality"), expected.to_vec())]
+                    );
+                    c.params.put(&writes[0].0, &writes[0].1).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_negative_model_speed_without_a_road_limit_follows_the_model() {
         let mut c = cruise();
         c.s.apply_model_speed = -1.;
