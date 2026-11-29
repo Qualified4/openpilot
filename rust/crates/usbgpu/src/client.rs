@@ -4,8 +4,12 @@ use crate::{
 };
 mod frame;
 mod protocol;
+#[cfg(test)]
+mod shared_bytes_tests;
+mod shared_map;
 use protocol::receive;
 use rustix::process::{kill_process, Pid, Signal};
+use shared_map::SharedMap;
 use std::{
     collections::VecDeque,
     io::Write,
@@ -32,7 +36,10 @@ pub struct Client {
     shared: tempfile::NamedTempFile,
     progress: Option<tempfile::NamedTempFile>,
     pub info: Info,
+    /// Inputs ahead of the camera frames. The frames go from the caller's
+    /// buffer straight into `map`, as carrot's client copies them once.
     packed: Vec<u8>,
+    map: Option<SharedMap>,
     output: Vec<u8>,
     values: Vec<f32>,
     first: bool,
@@ -302,6 +309,7 @@ impl Client {
             progress,
             info: placeholder,
             packed: Vec::new(),
+            map: None,
             output: Vec::new(),
             values: Vec::new(),
             first: true,
@@ -344,7 +352,14 @@ impl Client {
         if client.shared.as_file().metadata()?.len() != info.size as u64 {
             return Err(Error::Contract("worker shared file length mismatch"));
         }
-        client.packed = vec![0; info.input_bytes];
+        let head = info.layout["img"].offset;
+        if info.layout["big_img"].offset != head + info.frame_size
+            || info.input_bytes != head + 2 * info.frame_size
+        {
+            return Err(Error::Contract("worker frames are not the last inputs"));
+        }
+        client.map = Some(SharedMap::new(client.shared.as_file(), info.size)?);
+        client.packed = vec![0; head];
         client.output = vec![0; info.output_count * 4];
         client.values = vec![0.0; info.output_count];
         client.info = info;
