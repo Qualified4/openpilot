@@ -1,4 +1,3 @@
-pub(crate) mod body;
 pub mod environment;
 mod http;
 use crate::{Error, Value};
