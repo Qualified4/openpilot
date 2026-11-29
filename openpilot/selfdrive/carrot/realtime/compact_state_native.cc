@@ -607,6 +607,7 @@ void encode_car_state(std::string &out, const DynamicReader &value) {
   // evolution: order must stay identical across all three). Green EV telltale.
   append_bool(out, value, "evModeValid");
   append_bool(out, value, "evModeActive");
+  append_bool(out, value, "stockFcw");
 }
 
 void encode_controls_state(std::string &out, const DynamicReader &value) {
@@ -695,6 +696,7 @@ void encode_longitudinal_plan(std::string &out, const DynamicReader &value) {
   // Appended at the end to match compact_state.py / vision_compact.js. Eco
   // cruise override telltale.
   append_f32(out, value, "cruiseTarget");
+  append_bool(out, value, "fcw");
 }
 
 void encode_model_v2(std::string &out, const DynamicReader &value) {

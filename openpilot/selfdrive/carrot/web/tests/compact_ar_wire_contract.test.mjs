@@ -18,8 +18,8 @@ const arContract = {
     "brakeHoldActive", "softHoldActive", "carrotCruise", "gearStep", "useLaneLineSpeed",
     "brakeLights", "leftBlindspot", "rightBlindspot", "leftLaneLine", "rightLaneLine",
     "gearShifter", "leftBlinker", "rightBlinker", "fuelGauge", "ureaGauge", "tpms",
-    // Appended for the cluster-parity EV telltale (kept at the end).
-    "evModeValid", "evModeActive",
+    // Appended for the cluster-parity EV telltale and stock FCW (kept at the end).
+    "evModeValid", "evModeActive", "stockFcw",
   ]],
   selfdriveState: [6, [
     "enabled", "personality", "alertStatus", "alertSize", "alertType", "alertText1", "alertText2",
@@ -257,4 +257,16 @@ test("native AR encoders retain the shared field sequence and route limit", () =
 test("deviceState uses the source encoder across rolling native updates", () => {
   assert.match(rawWsSource, /encode_compact_frame_native is not None and service != "deviceState"/);
   assert.match(replaySource, /encode_compact_frame_native is not None and service != "deviceState"/);
+});
+
+test("longitudinalPlan carries fcw in Python, native, and browser compact codecs", () => {
+  const python = pythonServiceBlocks();
+  const browser = browserServiceBlocks();
+  assert.equal(python.get("longitudinalPlan")?.fields.at(-1), "fcw");
+  assert.equal(browser.get("longitudinalPlan")?.fields.at(-1), "fcw");
+  assertTokensInOrder(
+    functionBody(nativeSource, "encode_longitudinal_plan"),
+    ["longitudinalPlanSource", "cruiseTarget", "fcw"],
+    "encode_longitudinal_plan",
+  );
 });

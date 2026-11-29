@@ -247,7 +247,7 @@ impl SideDisplay {
         blind: bool,
         rear: &mut Option<EngineSlot>,
     ) {
-        if rear.is_some() {
+        if rear.is_some() || self.join.as_ref().is_some_and(|j| j.joined_at == Some(now)) {
             self.bsd_only = None;
             return;
         }

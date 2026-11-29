@@ -215,6 +215,7 @@ SERVICE_SCHEMAS: dict[str, tuple[int, tuple[tuple[Any, ...], ...]]] = {
     # evModeValid@86).
     ("evModeValid", "bool"),
     ("evModeActive", "bool"),
+    ("stockFcw", "bool"),
   )),
   "controlsState": (2, (
     ("enabled", "bool", ("deprecated", "enabled")),
@@ -305,6 +306,7 @@ SERVICE_SCHEMAS: dict[str, tuple[int, tuple[tuple[Any, ...], ...]]] = {
     # Appended (kept at the end for schema evolution). Cluster parity: eco cruise
     # override telltale (log.capnp longitudinalPlan.cruiseTarget@44).
     ("cruiseTarget", "f32"),
+    ("fcw", "bool"),
   )),
   "modelV2": (9, (
     ("frameId", "u32"),

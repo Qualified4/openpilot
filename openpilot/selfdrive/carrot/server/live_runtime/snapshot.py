@@ -101,7 +101,27 @@ def build_live_payload(
   for stale_name in list(services_payload.keys()):
     if stale_name not in service_names:
       del services_payload[stale_name]
+  _propagate_effective_fcw(services_payload)
   return payload
+
+
+def _propagate_effective_fcw(services_payload: dict[str, Any]) -> None:
+  """Unify realtime FCW onto longitudinalPlan.fcw || carState.stockFcw.
+
+  radarState.leadOne.fcw is hardcoded False in radar_motion/primary.py; mirror
+  the real planner/stock FCW state onto leadOne.fcw for existing consumers.
+  """
+  long_plan = services_payload.get("longitudinalPlan")
+  car_state = services_payload.get("carState")
+  fcw_active = bool(
+    (isinstance(long_plan, dict) and long_plan.get("fcw"))
+    or (isinstance(car_state, dict) and car_state.get("stockFcw"))
+  )
+  radar_state = services_payload.get("radarState")
+  if isinstance(radar_state, dict):
+    lead_one = radar_state.get("leadOne")
+    if isinstance(lead_one, dict):
+      lead_one["fcw"] = bool(lead_one.get("fcw")) or fcw_active
 
 
 def empty_snapshot(*, repo_flavor: str, selected_camera: str = DEFAULT_CAMERA_KIND) -> dict:
@@ -349,6 +369,7 @@ def _build_car_state(service: Any, previous: dict[str, Any] | None = None) -> di
   p["leftBlindspot"] = safe_bool(safe_get(service, "leftBlindspot"))
   p["rightBlindspot"] = safe_bool(safe_get(service, "rightBlindspot"))
   p["standstill"] = safe_bool(safe_get(service, "standstill"))
+  p["stockFcw"] = safe_bool(safe_get(service, "stockFcw"))
   return p
 
 
@@ -380,6 +401,7 @@ def _build_longitudinal_plan(service: Any, previous: dict[str, Any] | None = Non
   p["xState"] = safe_enum_int(safe_get(service, "xState"))
   p["trafficState"] = safe_enum_int(safe_get(service, "trafficState"))
   p["longitudinalPlanSource"] = safe_enum_int(safe_get(service, "longitudinalPlanSource"))
+  p["fcw"] = safe_bool(safe_get(service, "fcw"))
   return p
 
 

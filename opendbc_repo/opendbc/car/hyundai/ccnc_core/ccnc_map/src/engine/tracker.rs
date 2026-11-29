@@ -633,19 +633,28 @@ impl Tracker {
                     update_stationary_vision(o, obs, &inside_outer_line);
                 }
                 if o.evidence.last_radar_t.is_none_or(|t| now - t > 0.12) && s <= 15. {
-                    let innovation = s + (o.v_s + speed) * age - o.s;
-                    if let Some((prev_t, _)) = prev_obs {
+                    let s_obs = s + speed * age;
+                    let innovation = s_obs + o.v_s * age - o.s;
+                    if let Some((prev_t, prev_s)) = prev_obs {
                         let dt_vis = obs.time - prev_t;
                         if (0.12..=1.2).contains(&dt_vis) {
-                            o.v_s += 0.38 * (innovation / dt_vis).clamp(-3.0, 3.0);
+                            // Decoupled velocity LPF from consecutive vision observations avoids
+                            // radar-vision bias injection and eliminates alpha-beta oscillation.
+                            let v_vis = ((s_obs - prev_s) / dt_vis).clamp(-2.0, 2.5);
+                            let mut next_v_s = o.v_s + 0.25 * (v_vis - o.v_s);
+                            if o.is_confirmed() && (o.v_s + speed) >= -0.9 {
+                                next_v_s = next_v_s.max(-speed - 0.7);
+                            }
+                            o.v_s = next_v_s;
                         }
                     }
                     o.s += 0.32 * innovation.clamp(-1., 1.);
                     o.d += 0.32 * (d - o.d).clamp(-0.8, 0.8);
-                    o.var_s *= 0.85;
-                    o.var_d *= 0.85;
+                    // Bayesian measurement variance update prevents 1 Hz vision variance divergence.
+                    o.var_s = (o.var_s * 1.6) / (o.var_s + 1.6);
+                    o.var_d = (o.var_d * 0.8) / (o.var_d + 0.8);
                 }
-                o.prev_vision_obs = Some((obs.time, s));
+                o.prev_vision_obs = Some((obs.time, s + speed * age));
             }
         }
     }
@@ -742,7 +751,11 @@ impl Tracker {
                 let ff_motion_ok = !side
                     && (!stationary || o.verified_travel >= 3.0)
                     && (o.motion_hits >= 3 || o.vision_hits >= 3);
-                let vision_moving_ok = o.camera_fresh && (!stationary || o.verified_travel >= 3.0);
+                let vision_moving_ok = o.camera_fresh
+                    && ((speed > 3.0 && !stationary)
+                        || o.moved
+                        || o.motion_hits >= 3
+                        || o.verified_travel >= 3.0);
                 if far_ok
                     && !w4_parked
                     && (has_lead
@@ -822,18 +835,18 @@ impl Tracker {
             } else {
                 0.12
             };
-            let observed = o.evidence.last_radar_t == Some(now)
-                || o.evidence.last_lead_t == Some(now)
-                || o.evidence.last_vision_t.is_some_and(|t| now - t <= vision_window);
-            if observed {
-                continue;
-            }
             let zero_doppler_hold = speed <= 1.5
                 && o.v_s.abs() <= 0.8
                 && o.is_confirmed()
                 && (0.0..=18.5).contains(&o.s);
             if zero_doppler_hold {
                 o.var_d = o.var_d.min(1.5);
+            }
+            let observed = o.evidence.last_radar_t == Some(now)
+                || o.evidence.last_lead_t == Some(now)
+                || o.evidence.last_vision_t.is_some_and(|t| now - t <= vision_window);
+            if observed {
+                continue;
             }
             let in_bsd = side && (-8. ..=0.).contains(&o.s);
             let bsd = in_bsd && blind[usize::from(o.lane_u > 0.)];
@@ -1028,13 +1041,25 @@ fn update_radar(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, sp
     let response = ((dd.abs() - 0.20) / 0.45).clamp(0., 1.).max(near * movement);
     let gain_d = o.var_d / (o.var_d + 0.32) * (0.40 + 0.60 * response);
     o.s += gain_s * ds.clamp(-0.40, 0.40);
-    o.d += gain_d * dd.clamp(-0.62, 0.62);
     o.v_s += 0.45 * (m.speed - o.v_s).clamp(-2.6, 2.6);
     // Non-holonomic steering kinematic bound: a vehicle's lateral velocity cannot exceed
     // tan(delta_max) * |v_abs| + sensor floor, preventing stationary reflection crab-walk.
     let v_abs = (o.v_s + speed).abs();
-    let max_v_d = (0.35 * v_abs + 0.05).min(2.7);
-    o.v_d = (o.v_d + (0.3 + 0.3 * response) * dd.clamp(-0.8, 0.8)).clamp(-max_v_d, max_v_d);
+    let standstill_inner_corner = o.is_confirmed()
+        && speed < 0.35
+        && v_abs < 0.35
+        && !m.moving
+        && o.lane.abs() == 1
+        && m.d * o.d > 0.
+        && m.d.abs() < o.d.abs()
+        && m.d.abs() < 2.2;
+    if standstill_inner_corner {
+        o.v_d = 0.;
+    } else {
+        o.d += gain_d * dd.clamp(-0.62, 0.62);
+        let max_v_d = (0.35 * v_abs + 0.05).min(2.7);
+        o.v_d = (o.v_d + (0.3 + 0.3 * response) * dd.clamp(-0.8, 0.8)).clamp(-max_v_d, max_v_d);
+    }
     o.var_s *= 1. - gain_s * (0.4 / ds.abs()).min(1.);
     o.var_d *= 1. - gain_d * (0.62 / dd.abs()).min(1.);
     let prior = o.evidence.last_radar_t;

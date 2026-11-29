@@ -122,13 +122,13 @@ impl MapLink {
             let vid = map.slots[side + 3].map_or(0, |s| s.vid);
             let animated = map.status & cmap::STATUS_REAR_ANIMATED[side] != 0;
             let shown = self.rear_distance[side].map_or(target, |(previous, prev_vid)| {
-                // When a different real vehicle is handed off near the origin (or a BSD-only
-                // placeholder yields to an animated FrontJoin), start at its position instead
-                // of pulling it forward from the previous rear distance.
-                if vid != 0
-                    && prev_vid != vid
-                    && ((prev_vid == 0 && animated) || (prev_vid != 0 && target <= 1.0))
-                    && previous > target + 1.0
+                // When a different vehicle or animated BSD-only placeholder takes over the rear
+                // slot, start at its target position instead of slewing from the previous object.
+                if prev_vid != vid
+                    && ((vid == 0 && animated)
+                        || (vid != 0
+                            && ((prev_vid == 0 && animated) || (prev_vid != 0 && target <= 1.0))
+                            && previous > target + 1.0))
                 {
                     return target;
                 }
@@ -342,6 +342,28 @@ mod tests {
             new_car.distance = 0.;
             map.slots[side + 3] = Some(new_car);
             assert_eq!(link.draw_rear_distances(&map)[side], 0.);
+        }
+    }
+
+    #[test]
+    fn rear_animated_bsd_after_real_vehicle_resets_instead_of_slewing_backward() {
+        for side in 0..2 {
+            let mut link = MapLink::new();
+            let mut map = valid_map(&message(TICK, true)).unwrap();
+            let mut passing = slot(2, KIND_CAR, true);
+            passing.vid = 1305;
+            passing.distance = 0.; // 0.0 m at origin (FrontJoin completion)
+            map.status = cmap::STATUS_REAR_ANIMATED[side];
+            map.slots[side + 3] = Some(passing);
+            assert_eq!(link.draw_rear_distances(&map)[side], 0.);
+
+            // Next tick: animated BSD-only placeholder (vid=0, x=-20 m -> 16 m display).
+            // Must jump directly to 16.0 m rather than slewing backward 0.0 -> 0.8 -> 1.6 m.
+            let mut bsd = slot(2, KIND_CAR, false);
+            bsd.vid = 0;
+            bsd.distance = -20.;
+            map.slots[side + 3] = Some(bsd);
+            assert_eq!(link.draw_rear_distances(&map)[side], 16.);
         }
     }
 
