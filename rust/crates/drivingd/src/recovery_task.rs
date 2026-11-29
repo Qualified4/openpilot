@@ -262,16 +262,62 @@ pub const LIVE_CORE: usize = 7;
 /// starts its worker from the already-realtime modeld, so the worker inherits
 /// SCHED_FIFO 54 on core 7; every per-frame USB exchange runs in that worker.
 /// Scheduling is per thread on Linux, so every existing thread is changed;
-/// threads the worker starts later inherit from them.
+/// threads the worker starts later inherit from them. The processes the worker
+/// already started on the background task (carrot's inherit modeld's values
+/// too) are changed the same way.
 pub fn live_worker_scheduling(pid: u32) -> std::io::Result<()> {
     schedule_worker(pid, LIVE_CORE)
 }
 
 fn schedule_worker(pid: u32, core: usize) -> std::io::Result<()> {
-    for tid in worker_threads(std::path::Path::new(&format!("/proc/{pid}/task")))? {
+    let proc = std::path::Path::new("/proc");
+    for tid in worker_threads(&proc.join(pid.to_string()).join("task"))? {
         schedule_thread(tid, core)?;
     }
+    for child in descendants(proc, pid)? {
+        // A child may exit between the scan and the change; that is not a failure.
+        let Ok(threads) = worker_threads(&proc.join(child.to_string()).join("task")) else {
+            continue;
+        };
+        for tid in threads {
+            match schedule_thread(tid, core) {
+                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
+                other => other?,
+            }
+        }
+    }
     Ok(())
+}
+
+/// Every process below `root`, from the parent field of `<proc>/<pid>/stat`.
+fn descendants(proc: &std::path::Path, root: u32) -> std::io::Result<Vec<u32>> {
+    let mut parent_of = Vec::new();
+    for entry in std::fs::read_dir(proc)? {
+        let Some(pid) = entry?.file_name().to_str().and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = std::fs::read_to_string(proc.join(pid.to_string()).join("stat")) else {
+            continue;
+        };
+        // The command may contain spaces and parentheses; fields resume after the last ") ".
+        let parent = stat
+            .rsplit_once(") ")
+            .and_then(|(_, rest)| rest.split(' ').nth(1))
+            .and_then(|field| field.parse::<u32>().ok());
+        if let Some(parent) = parent {
+            parent_of.push((pid, parent));
+        }
+    }
+    let mut found = vec![root];
+    let mut next = 0;
+    while next < found.len() {
+        let parent = found[next];
+        found.extend(parent_of.iter().filter(|(_, p)| *p == parent).map(|(pid, _)| *pid));
+        next += 1;
+    }
+    found.remove(0);
+    Ok(found)
 }
 
 fn worker_threads(tasks: &std::path::Path) -> std::io::Result<Vec<i32>> {
@@ -356,6 +402,25 @@ mod tests {
         let mut threads = super::worker_threads(tasks.path()).unwrap();
         threads.sort_unstable();
         assert_eq!(threads, [4100, 4101, 4107]);
+    }
+
+    #[test]
+    fn processes_the_worker_started_are_found_below_it() {
+        let proc = tempfile::tempdir().unwrap();
+        for (pid, stat) in [
+            ("4100", "4100 (python3) S 900 4100"),
+            ("4120", "4120 (python3 -c) S 4100 4100"),
+            ("4130", "4130 (a) b) (c) S 4120 4100"),
+            ("4200", "4200 (other) S 900 4200"),
+            ("self", "1 (x) S 0 1"),
+        ] {
+            std::fs::create_dir(proc.path().join(pid)).unwrap();
+            std::fs::write(proc.path().join(pid).join("stat"), stat).unwrap();
+        }
+        std::fs::create_dir(proc.path().join("4140")).unwrap(); // exited: no stat
+        let mut found = super::descendants(proc.path(), 4100).unwrap();
+        found.sort_unstable();
+        assert_eq!(found, [4120, 4130]);
     }
 
     #[test]
