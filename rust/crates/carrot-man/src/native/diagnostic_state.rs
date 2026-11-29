@@ -14,7 +14,9 @@ pub(super) struct State {
     sent: bool,
     captured: bool,
     next_onroad: f64,
+    snapshot_id: Option<String>,
     pending: Option<String>,
+    event_id: Option<String>,
     next_pending: f64,
     can_at: Option<f64>,
     can_requested: bool,
@@ -28,7 +30,9 @@ impl Default for State {
             sent: false,
             captured: false,
             next_onroad: 0.,
+            snapshot_id: None,
             pending: None,
+            event_id: None,
             next_pending: 0.,
             can_at: None,
             can_requested: false,
@@ -97,6 +101,7 @@ pub(super) fn idle(
         state.sent = false;
         state.captured = false;
         state.next_onroad = 0.;
+        state.snapshot_id = None;
         state.can_at = None;
         state.can_requested = false;
         state.car_seen = false;
@@ -115,15 +120,19 @@ pub(super) fn idle(
             if !state.captured && now - start >= policy.onroad_delay && now >= state.next_onroad {
                 if upload.capture() {
                     state.captured = true;
+                    state.snapshot_id = Some(upload::new_id());
                     state.next_onroad = 0.;
                 } else {
                     state.next_onroad = now + 60.;
                 }
             }
             if state.captured && network && now >= state.next_onroad {
-                let web = upload.web("onroad", true);
-                let logs = upload.carrot_logs("onroad", true);
-                if upload::ok(web.as_ref()) || upload::ok(logs.as_ref()) {
+                let result = upload.road_viewer_snapshot(state.snapshot_id.as_deref(), "onroad_60s");
+                if result.handled() {
+                    println!(
+                        "[carrot_man] onroad snapshot handled: ok={}, skipped={}, status={}",
+                        result.ok, result.skipped, result.status
+                    );
                     state.sent = true;
                 } else {
                     state.next_onroad = now + 60.;
@@ -137,6 +146,7 @@ pub(super) fn idle(
             upload.params.put("CarrotException", b"")?;
         }
         state.pending = None;
+        state.event_id = None;
         state.next_pending = 0.;
         exception.clear();
     }
@@ -154,6 +164,7 @@ pub(super) fn idle(
     {
         if upload.capture() {
             state.pending = Some(exception);
+            state.event_id = Some(upload::new_id());
             state.next_pending = 0.;
         } else {
             state.next_pending = now + 60.;
@@ -161,17 +172,18 @@ pub(super) fn idle(
     }
     if let Some(reason) = state.pending.clone() {
         if network && now >= state.next_pending {
-            let web = upload.web(&reason, false);
-            let web_ok = upload::ok(web.as_ref());
-            let logs = upload.carrot_logs(&reason, false);
-            let logs_ok = upload::ok(logs.as_ref());
-            let discord_ok = upload.discord(&reason, web_ok, web.as_ref(), false);
-            if web_ok || logs_ok || discord_ok {
-                if reason == "exception" {
+            let result = upload.road_viewer_event(&reason, state.event_id.as_deref());
+            if result.handled() {
+                println!(
+                    "[carrot_man] Road Viewer event handled for {reason}: ok={}, skipped={}, status={}",
+                    result.ok, result.skipped, result.status
+                );
+                if result.ok && reason == "exception" {
                     upload.params.put_bool("CarrotExceptionSent", true)?;
                 }
                 upload.params.put("CarrotException", b"")?;
                 state.pending = None;
+                state.event_id = None;
                 state.next_pending = 0.;
             } else {
                 state.next_pending = now + 60.;

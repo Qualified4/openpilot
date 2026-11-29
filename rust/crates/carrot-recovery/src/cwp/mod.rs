@@ -101,11 +101,9 @@ pub fn device_id(config: &Config) -> String {
 fn report_url() -> String {
     let configured = std::env::var("CWEB_PUSH_REPORT_URL").unwrap_or_default();
     let configured = helpers::strip(&configured);
-    if configured.is_empty() {
-        helpers::default_url()
-    } else {
-        configured.into()
-    }
+    // No built-in destination: the legacy cwp.jominki354.live default is
+    // removed; reports go out only when CWEB_PUSH_REPORT_URL is set.
+    configured.into()
 }
 
 fn endpoint(path: &str) -> String {

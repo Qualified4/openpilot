@@ -4,9 +4,9 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-/// This port's own receiver (tools/carrot_upload_server). Logs from devices
-/// running this port must not land on the original project's servers.
-pub const DEFAULT_WEB_UPLOAD_URL: &str = "https://lunabox.myqnapcloud.com:18443";
+/// No built-in receiver (ccnc-hda1 #280 `web_upload.DEFAULT_WEB_UPLOAD_URL = ""`):
+/// manual uploads go only where the owner configured `web_upload_url`.
+pub const DEFAULT_WEB_UPLOAD_URL: &str = "";
 /// Carrot Logs is the original project's forum; it is only used when
 /// CARROT_TMUX_WEB_UPLOAD_URL names a destination.
 pub const DEFAULT_TMUX_WEB_UPLOAD_URL: &str = "";

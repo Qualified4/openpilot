@@ -22,7 +22,7 @@ pub fn text<'a>(event: &'a Fields, key: &str) -> Option<&'a str> {
         _ => None,
     }
 }
-fn integer(value: Option<&Value>) -> Option<i128> {
+pub fn integer(value: Option<&Value>) -> Option<i128> {
     match value {
         Some(Value::Integer(v)) => Some(*v),
         Some(Value::Bool(v)) => Some(i128::from(*v)),

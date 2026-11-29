@@ -1,64 +1,22 @@
-use crate::{Error, Payload, PostResult};
-use reqwest::{header, Client, Method};
+//! Stoppable reqwest transport for the shared RV1 client.
+use openpilot_road_viewer_diag::Transport;
+use reqwest::Client;
 use std::{
-    collections::HashMap,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-pub struct Http(tokio::runtime::Runtime);
-impl Http {
-    pub fn new() -> std::io::Result<Self> {
-        Ok(Self(
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?,
-        ))
-    }
-    pub fn post(&self, url: &str, payload: &Payload, seconds: f64) -> PostResult {
-        outcome(self.0.block_on(request(url, payload, seconds)))
-    }
-    pub fn post_stoppable(
-        &self,
-        url: &str,
-        payload: &Payload,
-        seconds: f64,
-        stop: &AtomicBool,
-    ) -> Result<PostResult, Error> {
-        self.0.block_on(async {
-            let mut pending = std::pin::pin!(request(url, payload, seconds));
-            loop {
-                if stop.load(Ordering::Relaxed) {
-                    return Err(Error::Stopped);
-                }
-                if let Ok(result) =
-                    tokio::time::timeout(Duration::from_millis(20), pending.as_mut()).await
-                {
-                    return Ok(outcome(result));
-                }
-            }
-        })
-    }
+pub struct Http<'a> {
+    pub runtime: &'a tokio::runtime::Runtime,
+    pub stop: &'a AtomicBool,
 }
 
-fn outcome(result: Result<PostResult, String>) -> PostResult {
-    result.unwrap_or_else(|body| PostResult {
-        ok: false,
-        status: 0,
-        body,
-    })
-}
-
-fn transport_error(error: reqwest::Error) -> String {
-    if error.is_timeout() {
-        "timed out".into()
-    } else {
-        error.to_string()
-    }
-}
-
-async fn request(address: &str, payload: &Payload, seconds: f64) -> Result<PostResult, String> {
-    let timeout = Duration::try_from_secs_f64(seconds).map_err(|error| error.to_string())?;
+async fn request(
+    url: &str,
+    headers: &[(&'static str, String)],
+    body: &[u8],
+    timeout: Duration,
+) -> Result<(u16, Vec<u8>), String> {
     let client = Client::builder()
         .connect_timeout(timeout)
         .read_timeout(timeout)
@@ -70,68 +28,55 @@ async fn request(address: &str, payload: &Payload, seconds: f64) -> Result<PostR
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .build()
-        .map_err(transport_error)?;
-    let mut url = url::Url::parse(address).map_err(|error| error.to_string())?;
-    let mut method = Method::POST;
-    let body = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
-    let mut visited: HashMap<String, usize> = HashMap::new();
-    loop {
-        let mut request = client
-            .request(method.clone(), url.clone())
-            .header(header::USER_AGENT, "openpilot-cweb-push/1")
-            .header(header::ACCEPT_ENCODING, "identity")
-            .header(header::CONNECTION, "close");
-        if method == Method::POST {
-            request = request
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(body.clone());
-        }
-        let request = request.build().map_err(transport_error)?;
-        let response = client.execute(request).await.map_err(transport_error)?;
-        let status = response.status().as_u16();
-        let location = response
-            .headers()
-            .get(header::LOCATION)
-            .or_else(|| response.headers().get("uri"))
-            .cloned();
-        let bytes = match response.bytes().await {
-            Ok(bytes) => bytes.to_vec(),
-            Err(_) if !(200..300).contains(&status) => Vec::new(),
-            Err(error) => return Err(transport_error(error)),
-        };
-        let response_body = String::from_utf8_lossy(&bytes).into_owned();
-        let eligible =
-            matches!(status, 301..=303) || (method == Method::GET && matches!(status, 307 | 308));
-        if let Some(location) = location.filter(|_| eligible) {
-            let encoded: String = location
-                .as_bytes()
-                .iter()
-                .map(|&byte| {
-                    if byte.is_ascii_alphanumeric() || byte.is_ascii_punctuation() {
-                        char::from(byte).to_string()
-                    } else {
-                        format!("%{byte:02X}")
-                    }
-                })
-                .collect();
-            let next = url.join(&encoded).map_err(|error| error.to_string())?;
-            let count = visited.get(next.as_str()).copied().unwrap_or_default();
-            if !matches!(next.scheme(), "http" | "https") || count >= 4 || visited.len() >= 10 {
-                return Ok(PostResult {
-                    ok: false,
-                    status,
-                    body: response_body,
-                });
+        .map_err(|error| error.to_string())?;
+    let mut request = client
+        .post(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .header(reqwest::header::CONNECTION, "close");
+    for (name, value) in headers {
+        request = request.header(*name, value);
+    }
+    let response = request
+        .body(body.to_vec())
+        .send()
+        .await
+        .map_err(|error| if error.is_timeout() { "timed out".into() } else { error.to_string() })?;
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+    Ok((status, bytes))
+}
+
+impl Transport for Http<'_> {
+    fn post(
+        &mut self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &[u8],
+        timeout_s: f64,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let timeout = Duration::try_from_secs_f64(timeout_s).map_err(|e| e.to_string())?;
+        self.runtime.block_on(async {
+            let mut pending = std::pin::pin!(request(url, headers, body, timeout));
+            loop {
+                if self.stop.load(Ordering::Relaxed) {
+                    return Err("stopped".into());
+                }
+                if let Ok(result) =
+                    tokio::time::timeout(Duration::from_millis(20), pending.as_mut()).await
+                {
+                    return result;
+                }
             }
-            visited.insert(next.to_string(), count + 1);
-            url = next;
-            method = Method::GET;
-        } else {
-            return Ok(PostResult {
-                ok: (200..300).contains(&status),
-                status,
-                body: response_body,
-            });
+        })
+    }
+    fn sleep(&mut self, seconds: f64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.));
+        while Instant::now() < deadline {
+            if self.stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
+        !self.stop.load(Ordering::Relaxed)
     }
 }

@@ -1,7 +1,6 @@
 //! Original server/services/popular_values.py and features/setting_popular_values.py.
 pub mod cache;
 pub mod config;
-mod defaults;
 mod http;
 mod online;
 pub mod payload;

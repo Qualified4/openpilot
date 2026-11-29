@@ -4,47 +4,14 @@ use super::{
     policy::{self, Permission},
 };
 use crate::{Error, Value};
-use base64::Engine;
 use chrono::{Local, TimeZone};
 use num_traits::ToPrimitive;
 
-const KEY: &[u8] = b"carrot-support-v1";
-const DEFAULT: &str = concat!(
-    "CxUGAhxOAlwRGQMMHQZJWFIMDF0THx0CBBASGAAdH15ZAFZTRkBdRxpLQ0BEWUVFFUYEUE4ZJA0lf0Am",
-    "BhgINy1EJ39XAzlEOwNJHxwmJjUkGkYxVwFYQDVXDVQmEyYfHCI6AAZ0KjQZACAbRhIRHBMVGQwcBAY5CQ=="
-);
+/// ccnc-hda1 #280: the remote-support Discord webhook is blocked.
 fn url() -> String {
-    for name in [
-        "CARROT_SUPPORT_DISCORD_WEBHOOK_URL",
-        "CARROT_DISCORD_WEBHOOK_URL",
-        "DISCORD_WEBHOOK_URL",
-    ] {
-        let value = std::env::var(name).unwrap_or_default();
-        let value = value.trim_matches(crate::tools::text::whitespace);
-        if !value.is_empty() {
-            return value.into();
-        }
-    }
-    base64::engine::general_purpose::STANDARD
-        .decode(DEFAULT)
-        .ok()
-        .and_then(|bytes| {
-            String::from_utf8(
-                bytes
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, byte)| byte ^ KEY[index % KEY.len()])
-                    .collect(),
-            )
-            .ok()
-        })
-        .map(|value| {
-            value
-                .trim_matches(crate::tools::text::whitespace)
-                .to_owned()
-        })
-        .unwrap_or_default()
+    String::new()
 }
+
 fn message(session: &Session, metadata: &Metadata) -> Result<Value, Error> {
     let session = session.borrow();
     let created = session
@@ -120,6 +87,7 @@ pub(super) async fn send(
             ("configured", Value::Bool(false)),
             ("ok", Value::Bool(false)),
             ("skipped", Value::Bool(true)),
+            ("disabled", Value::Bool(true)),
         ]);
     }
     if !url.starts_with("http://") && !url.starts_with("https://") {

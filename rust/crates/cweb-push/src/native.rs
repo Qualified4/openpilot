@@ -1,26 +1,38 @@
-use crate::{address, helpers, http::Http, Error, Payload, Platform, PostResult, Status};
+use crate::{address, helpers, http::Http, DeviceState, DiagResult, Error, Payload, Platform, Status};
 use openpilot_logging::producer::{Factory, Logger};
 use openpilot_params::Params;
+use openpilot_road_viewer_diag::{post_signed_json, HEARTBEAT_PATH, MAX_HEARTBEAT_BODY_BYTES};
 use std::{
     io::Write,
     path::PathBuf,
-    sync::{atomic::AtomicBool, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 pub struct Native {
     params: Params,
     logger: Logger,
-    http: Http,
+    runtime: tokio::runtime::Runtime,
     stop: Arc<AtomicBool>,
+    credentials: PathBuf,
     pub fixture_ip: Option<PathBuf>,
 }
 impl Native {
-    pub fn new(fixture_ip: Option<PathBuf>, stop: Arc<AtomicBool>) -> Result<Self, Error> {
+    pub fn new(
+        fixture_ip: Option<PathBuf>,
+        credentials: PathBuf,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, Error> {
         Ok(Self {
             params: Params::for_runtime()?,
             logger: Factory::for_runtime()?.logger(),
-            http: Http::new()?,
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?,
             fixture_ip,
+            credentials,
             stop,
         })
     }
@@ -43,9 +55,6 @@ impl Platform for Native {
     fn wall_seconds(&self) -> f64 {
         clock(rustix::time::ClockId::Realtime)
     }
-    fn uniform(&mut self, low: f64, high: f64) -> f64 {
-        low + (high - low) * rand::random::<f64>()
-    }
     fn local_ip(&mut self, iface: &str) -> String {
         match &self.fixture_ip {
             Some(path) => std::fs::read_to_string(path)
@@ -54,27 +63,34 @@ impl Platform for Native {
             None => address::local_ip(iface),
         }
     }
-    fn device_id(&mut self) -> String {
-        let values = [self.param("DongleId"), self.param("HardwareSerial")];
-        for value in values {
-            let id = helpers::meaningful_id(&value);
-            if !id.is_empty() {
-                return id;
-            }
-        }
-        let host = rustix::system::uname()
-            .nodename()
-            .to_string_lossy()
-            .into_owned();
-        if host.is_empty() {
-            "comma".into()
-        } else {
-            host
+    fn device_state(&mut self) -> DeviceState {
+        let onroad = self.param("IsOnroad");
+        DeviceState {
+            is_onroad: matches!(onroad.to_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+            branch: self.param("GitBranch"),
+            commit: self.param("GitCommit"),
+            car_name: self.param("CarName"),
         }
     }
-    fn post(&mut self, url: &str, payload: &Payload, timeout_s: f64) -> Result<PostResult, Error> {
-        self.http
-            .post_stoppable(url, payload, timeout_s, &self.stop)
+    fn post(&mut self, payload: &Payload, timeout_s: f64, retry_delays: &[f64]) -> Result<DiagResult, Error> {
+        let body = openpilot_road_viewer_diag::body(payload);
+        let mut transport = Http {
+            runtime: &self.runtime,
+            stop: &self.stop,
+        };
+        let result = post_signed_json(
+            &mut transport,
+            &self.credentials,
+            HEARTBEAT_PATH,
+            &body,
+            MAX_HEARTBEAT_BODY_BYTES,
+            timeout_s,
+            retry_delays,
+        );
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(Error::Stopped);
+        }
+        Ok(result)
     }
     fn emit(&mut self, status: Status) -> Result<(), Error> {
         let mut output = std::io::stdout().lock();

@@ -27,10 +27,6 @@ pub trait Provider: Send + Sync + 'static {
         path: &Path,
         stop: &AtomicBool,
     ) -> io::Result<bool>;
-    /// Carrot Logs is optional; an unset destination is skipped, not retried.
-    fn carrot_logs_configured(&self) -> bool {
-        true
-    }
 }
 pub struct Collector {
     stop: Arc<AtomicBool>,
@@ -151,6 +147,7 @@ impl Drop for Collector {
         }
     }
 }
+pub const UPLOAD_TARGETS: [&str; 1] = ["road_viewer"];
 fn upload_pending(
     store: &Mutex<Store>,
     provider: &dyn Provider,
@@ -170,12 +167,10 @@ fn upload_pending(
             let Some(Value::Object(payload)) = report.get("payload") else {
                 return Err(io::Error::other("invalid crash payload"));
             };
-            for target in ["dsm", "carrot_logs"] {
+            // ccnc-hda1 #280: crash diagnostics go only to the paired Road Viewer.
+            for target in UPLOAD_TARGETS {
                 if stop.load(Ordering::Relaxed) {
                     break;
-                }
-                if target == "carrot_logs" && !provider.carrot_logs_configured() {
-                    continue;
                 }
                 if mutex(store)?.acknowledged(&path, target)? {
                     continue;
