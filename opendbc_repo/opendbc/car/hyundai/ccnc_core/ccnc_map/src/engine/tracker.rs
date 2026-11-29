@@ -639,9 +639,10 @@ impl Tracker {
                         let dt_vis = obs.time - prev_t;
                         if (0.12..=1.2).contains(&dt_vis) {
                             // Decoupled velocity LPF from consecutive vision observations avoids
-                            // radar-vision bias injection and eliminates alpha-beta oscillation.
-                            let v_vis = ((s_obs - prev_s) / dt_vis).clamp(-2.0, 2.5);
-                            let mut next_v_s = o.v_s + 0.25 * (v_vis - o.v_s);
+                            // radar-vision bias injection and eliminates alpha-beta oscillation,
+                            // while clamping only the per-step delta so normal overtaking v_s is preserved.
+                            let v_vis = (s_obs - prev_s) / dt_vis;
+                            let mut next_v_s = o.v_s + 0.25 * (v_vis - o.v_s).clamp(-2.5, 2.5);
                             if o.is_confirmed() && (o.v_s + speed) >= -0.9 {
                                 next_v_s = next_v_s.max(-speed - 0.7);
                             }
@@ -650,9 +651,10 @@ impl Tracker {
                     }
                     o.s += 0.32 * innovation.clamp(-1., 1.);
                     o.d += 0.32 * (d - o.d).clamp(-0.8, 0.8);
-                    // Bayesian measurement variance update prevents 1 Hz vision variance divergence.
+                    // Bayesian measurement variance update prevents 1 Hz vision variance divergence
+                    // while keeping a floor (>= 0.60) so radar re-association slack is preserved.
                     o.var_s = (o.var_s * 1.6) / (o.var_s + 1.6);
-                    o.var_d = (o.var_d * 0.8) / (o.var_d + 0.8);
+                    o.var_d = ((o.var_d * 1.8) / (o.var_d + 1.8)).max(0.60);
                 }
                 o.prev_vision_obs = Some((obs.time, s + speed * age));
             }
@@ -752,10 +754,11 @@ impl Tracker {
                     && (!stationary || o.verified_travel >= 3.0)
                     && (o.motion_hits >= 3 || o.vision_hits >= 3);
                 let vision_moving_ok = o.camera_fresh
-                    && ((speed > 3.0 && !stationary)
-                        || o.moved
-                        || o.motion_hits >= 3
-                        || o.verified_travel >= 3.0);
+                    && if speed <= 3.0 {
+                        o.moved || o.motion_hits >= 3 || o.verified_travel >= 3.0
+                    } else {
+                        !stationary || o.verified_travel >= 3.0
+                    };
                 if far_ok
                     && !w4_parked
                     && (has_lead
@@ -1059,9 +1062,9 @@ fn update_radar(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, sp
         o.d += gain_d * dd.clamp(-0.62, 0.62);
         let max_v_d = (0.35 * v_abs + 0.05).min(2.7);
         o.v_d = (o.v_d + (0.3 + 0.3 * response) * dd.clamp(-0.8, 0.8)).clamp(-max_v_d, max_v_d);
+        o.var_d *= 1. - gain_d * (0.62 / dd.abs()).min(1.);
     }
     o.var_s *= 1. - gain_s * (0.4 / ds.abs()).min(1.);
-    o.var_d *= 1. - gain_d * (0.62 / dd.abs()).min(1.);
     let prior = o.evidence.last_radar_t;
     if o.radar_age(now) > 0.2 {
         o.radar_streak = 0;

@@ -74,14 +74,26 @@ def _event_bytes(event: Any) -> bytes:
   return builder.to_bytes()
 
 
+_NATIVE_VERIFIED_SERVICES: set[str] = set()
+_NATIVE_STALE_SERVICES: set[str] = set()
+
+
 def _compact_frame(event: Any, service: str, sequence: int) -> bytes:
   # Match live delivery during rolling updates; an old native module may not
-  # contain the trailing deviceState.started power signal yet.
+  # contain newly appended trailing fields (e.g. deviceState.started, stockFcw, fcw).
   if encode_compact_frame_native is not None and service != "deviceState":
-    try:
-      return encode_compact_frame_native(service, _event_bytes(event), sequence)
-    except Exception:
-      pass
+    if service not in _NATIVE_STALE_SERVICES:
+      try:
+        native_frame = encode_compact_frame_native(service, _event_bytes(event), sequence)
+        if service not in _NATIVE_VERIFIED_SERVICES:
+          py_frame = encode_carrot_state_frame(service, getattr(event, service), sequence)
+          if len(native_frame) != len(py_frame):
+            _NATIVE_STALE_SERVICES.add(service)
+            return py_frame
+          _NATIVE_VERIFIED_SERVICES.add(service)
+        return native_frame
+      except Exception:
+        pass
   return encode_carrot_state_frame(service, getattr(event, service), sequence)
 
 

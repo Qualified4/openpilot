@@ -156,3 +156,41 @@ def test_compact_state_encodes_longitudinal_plan_fcw_and_stock_fcw() -> None:
   cs_false = encode_carrot_state_frame("carState", SimpleNamespace(**cs_base, stockFcw=False), sequence=8)
   assert cs_true[:-1] == cs_false[:-1]
   assert cs_true[-1] == 1 and cs_false[-1] == 0
+
+
+def test_raw_ws_falls_back_to_python_when_stale_native_returns_short_frame(monkeypatch) -> None:
+  from openpilot.cereal import log
+  from openpilot.selfdrive.carrot.realtime.transports import raw_ws
+
+  hub = raw_ws.RawWsHub(messaging=None)
+
+  # Simulate a stale compact_state_pyx.so that returns valid short payloads
+  # (75B carState without stockFcw, 39B longitudinalPlan without fcw) without raising.
+  def _stale_native(service: str, payload: bytes, sequence: int) -> bytes:
+    with log.Event.from_bytes(payload, traversal_limit_in_words=2**64 - 1) as ev:
+      full = encode_carrot_state_frame(service, getattr(ev, service), sequence)
+    return full[:-1]
+
+  monkeypatch.setattr(raw_ws, "encode_compact_frame_native", _stale_native)
+
+  lp_ev = log.Event.new_message(logMonoTime=1_000_000_000, valid=True)
+  lp_ev.init("longitudinalPlan").fcw = True
+  lp_frame = hub._compact_frame("longitudinalPlan", lp_ev.to_bytes())
+  assert lp_frame is not None and len(lp_frame) == 40 and lp_frame[-1] == 1
+  assert "longitudinalPlan" in hub._native_stale_services
+
+  lp_ev_clear = log.Event.new_message(logMonoTime=1_020_000_000, valid=True)
+  lp_ev_clear.init("longitudinalPlan").fcw = False
+  lp_clear = hub._compact_frame("longitudinalPlan", lp_ev_clear.to_bytes())
+  assert lp_clear is not None and len(lp_clear) == 40 and lp_clear[-1] == 0
+
+  cs_ev = log.Event.new_message(logMonoTime=1_050_000_000, valid=True)
+  cs_ev.init("carState").stockFcw = True
+  cs_frame = hub._compact_frame("carState", cs_ev.to_bytes())
+  assert cs_frame is not None and len(cs_frame) == 76 and cs_frame[-1] == 1
+  assert "carState" in hub._native_stale_services
+
+  cs_ev_clear = log.Event.new_message(logMonoTime=1_070_000_000, valid=True)
+  cs_ev_clear.init("carState").stockFcw = False
+  cs_clear = hub._compact_frame("carState", cs_ev_clear.to_bytes())
+  assert cs_clear is not None and len(cs_clear) == 76 and cs_clear[-1] == 0

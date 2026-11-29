@@ -356,6 +356,7 @@ window.HomeDrive = (() => {
       Boolean(carState?.brakeLights) ? 1 : 0,
       Boolean(carState?.leftBlindspot) ? 1 : 0,
       Boolean(carState?.rightBlindspot) ? 1 : 0,
+      Boolean(carState?.stockFcw) ? 1 : 0,
       finiteNumber(carState?.vEgo, 0).toFixed(2),
       overlayState?.lateralPlan?.laneChangeState ?? "-",
       overlayState?.lateralPlan?.laneChangeDirection ?? "-",
@@ -363,6 +364,7 @@ window.HomeDrive = (() => {
       longPlan?.xState ?? "-",
       longPlan?.trafficState ?? "-",
       longPlan?.longitudinalPlanSource ?? "-",
+      Boolean(longPlan?.fcw) ? 1 : 0,
       showLaneInfo,
       pathStyle?.mode ?? 0,
       pathStyle?.colorIndex ?? 0,
@@ -402,6 +404,8 @@ window.HomeDrive = (() => {
       longPlan?.myDrivingMode ?? "-",
       longPlan?.tFollow ?? "-",
       longPlan?.desiredDistance ?? "-",
+      Boolean(longPlan?.fcw) ? 1 : 0,
+      Boolean(carState?.stockFcw) ? 1 : 0,
       overlayState?.roadCameraState?.frameId ?? "-",
       rtcPerfText,
       plotInputSignature(plotData),
@@ -1121,6 +1125,7 @@ window.HomeDrive = (() => {
     return [
       Boolean(lead.status) ? 1 : 0,
       Boolean(lead.radar) ? 1 : 0,
+      Boolean(lead.fcw) ? 1 : 0,
       finiteNumber(lead.radarTrackId, -1),
       finiteNumber(lead.dRel, 0).toFixed(3),
       finiteNumber(lead.yRel, 0).toFixed(3),
@@ -1308,19 +1313,40 @@ window.HomeDrive = (() => {
     }
   }
 
-  function renderOnroadAlert(stageWidth, stageHeight, selfdriveState) {
-    if (!onroadAlertEl || !onroadAlertBoxEl || !onroadAlertText1El || !onroadAlertText2El) return;
-
+  function resolveOnroadAlertState(selfdriveState, longitudinalPlan, carState) {
     const text1 = String(selfdriveState?.alertText1 || "").trim();
     const text2 = String(selfdriveState?.alertText2 || "").trim();
     const alertType = String(selfdriveState?.alertType || "").trim();
     const alertSize = finiteNumber(selfdriveState?.alertSize, ALERT_SIZE_NONE);
     const alertStatus = finiteNumber(selfdriveState?.alertStatus, ALERT_STATUS_NORMAL);
 
-    if (alertSize === ALERT_SIZE_NONE || (!text1 && !text2 && !alertType)) {
+    if (alertSize !== ALERT_SIZE_NONE && (text1 || text2 || alertType)) {
+      return { active: true, text1, text2, alertType, alertSize, alertStatus };
+    }
+    const plannerFcw = Boolean(longitudinalPlan?.fcw);
+    const stockFcw = Boolean(carState?.stockFcw);
+    if (plannerFcw || stockFcw) {
+      return {
+        active: true,
+        text1: getUIText("fcw_alert_title", "BRAKE!"),
+        text2: getUIText("fcw_alert_subtitle", "Risk of Collision"),
+        alertType: plannerFcw ? "fcw" : "stockFcw",
+        alertSize: ALERT_SIZE_FULL,
+        alertStatus: ALERT_STATUS_CRITICAL,
+      };
+    }
+    return { active: false, text1: "", text2: "", alertType: "", alertSize: ALERT_SIZE_NONE, alertStatus: ALERT_STATUS_NORMAL };
+  }
+
+  function renderOnroadAlert(stageWidth, stageHeight, selfdriveState, longitudinalPlan, carState) {
+    if (!onroadAlertEl || !onroadAlertBoxEl || !onroadAlertText1El || !onroadAlertText2El) return;
+
+    const resolved = resolveOnroadAlertState(selfdriveState, longitudinalPlan, carState);
+    if (!resolved.active) {
       hideOnroadAlert();
       return;
     }
+    const { text1, text2, alertType, alertSize, alertStatus } = resolved;
 
     const isPortrait = stageHeight > stageWidth;
     const longPrimaryText = text1.length > 15;
@@ -2542,7 +2568,13 @@ window.HomeDrive = (() => {
     const videoWidth = videoEl.videoWidth;
     const videoHeight = videoEl.videoHeight;
     syncCanvasSize(videoWidth, videoHeight, stageWidth, stageHeight);
-    renderOnroadAlert(stageWidth, stageHeight, hudState?.selfdriveState);
+    renderOnroadAlert(
+      stageWidth,
+      stageHeight,
+      hudState?.selfdriveState,
+      hudState?.longitudinalPlan,
+      hudState?.carState,
+    );
     // Use raw radar state directly — no interpolation (matches C3/CarrotLink).
     // C3 reads SubMaster every frame; CarrotLink reads snapshot directly.
     // Position smoothing is handled in projectLeadBox() via EMA.

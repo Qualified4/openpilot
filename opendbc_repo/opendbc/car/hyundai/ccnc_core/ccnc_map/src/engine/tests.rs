@@ -3101,3 +3101,73 @@ fn standstill_vision_only_lf_does_not_expire_from_var_d_divergence() {
         }
     }
 }
+
+#[test]
+fn driving_overtake_vision_after_radar_loss_preserves_v_s_and_rear_transition() {
+    // Regression for REVIEW_KO #1: normal driving overtake (30/-8, 15/-6, 12/+6 m/s)
+    // must preserve relative speed v_s and LF->LR origin transition timing without damping.
+    let straight: Vec<PathSample> = (0..12).map(|i| PathSample::from((f64::from(i) * 10., 0.))).collect();
+
+    for (speed, v_rel, expected_lr_tick, expected_v_at_38) in [
+        (30.0_f64, -8.0_f64, Some(43u32), -8.0_f64),
+        (15.0_f64, -6.0_f64, Some(47u32), -6.0_f64),
+        (12.0_f64, 6.0_f64, None, 6.0_f64),
+    ] {
+        let mut engine = MapEngine::default();
+        let mut first_lr_tick = None;
+        let mut v_s_at_38 = None;
+
+        for tick in 1..=50u32 {
+            let t = f64::from(tick) * STEP;
+            let x = 5.1 + v_rel * (t - 1.5);
+            let pts = if tick <= 27 && x > 0.1 {
+                vec![radar(901, x as f32, -3.4, v_rel as f32)]
+            } else {
+                vec![]
+            };
+            let vis = if matches!(tick, 24 | 31 | 38) && x > 0.0 {
+                vec![VisionObservation {
+                    time: t,
+                    x,
+                    y: -3.4,
+                    kind: VehicleKind::Car,
+                    confidence: 0.85,
+                    position: true,
+                }]
+            } else {
+                vec![]
+            };
+            let mut entry = input(tick, &pts);
+            entry.speed = speed;
+            entry.road = Some(RoadObservation {
+                time: t,
+                path: &straight,
+                lines: None,
+                road_edge_stds: [2.0, 2.0],
+                changing_lanes: false,
+                meta: ModelMeta::default(),
+            });
+            entry.vision = &vis;
+            let out = engine.step(entry);
+            if tick == 38 {
+                v_s_at_38 = out.slots[1].map(|s| s.v_s);
+            }
+            if first_lr_tick.is_none() && out.slots[3].is_some() {
+                first_lr_tick = Some(tick);
+            }
+        }
+
+        let got_v = v_s_at_38.unwrap_or_else(|| panic!("speed={speed} v_rel={v_rel}: LF missing at tick 38"));
+        assert!(
+            (got_v - expected_v_at_38).abs() <= 0.35,
+            "speed={speed} v_rel={v_rel}: tick 38 v_s drifted to {got_v:.3} (expected ~{expected_v_at_38:.1})"
+        );
+        if let Some(exp_tick) = expected_lr_tick {
+            assert_eq!(
+                first_lr_tick,
+                Some(exp_tick),
+                "speed={speed} v_rel={v_rel}: LF->LR transition tick {first_lr_tick:?} != baseline {exp_tick}"
+            );
+        }
+    }
+}

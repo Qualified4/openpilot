@@ -51,6 +51,8 @@ class RawWsHub:
     self._ws_pending: dict[web.WebSocketResponse, OrderedDict[str, bytes]] = {}
     self._ws_sender_events: dict[web.WebSocketResponse, asyncio.Event] = {}
     self._ws_sender_tasks: dict[web.WebSocketResponse, asyncio.Task] = {}
+    self._native_verified_services: set[str] = set()
+    self._native_stale_services: set[str] = set()
     self._poll_task: asyncio.Task | None = None
     self._lock = asyncio.Lock()
 
@@ -223,11 +225,23 @@ class RawWsHub:
       # compact_state_pyx.so that silently omits a newly appended `started`.
       # At 2 Hz this has no meaningful device-side cost.
       if encode_compact_frame_native is not None and service != "deviceState":
-        try:
-          frame = encode_compact_frame_native(service, payload, sequence)
-        except Exception:
+        if service in self._native_stale_services:
           with log.Event.from_bytes(payload, traversal_limit_in_words=2**64 - 1) as event:
             frame = encode_carrot_state_frame(service, getattr(event, service), sequence)
+        else:
+          try:
+            frame = encode_compact_frame_native(service, payload, sequence)
+            if service not in self._native_verified_services:
+              with log.Event.from_bytes(payload, traversal_limit_in_words=2**64 - 1) as event:
+                py_frame = encode_carrot_state_frame(service, getattr(event, service), sequence)
+              if len(frame) != len(py_frame):
+                self._native_stale_services.add(service)
+                frame = py_frame
+              else:
+                self._native_verified_services.add(service)
+          except Exception:
+            with log.Event.from_bytes(payload, traversal_limit_in_words=2**64 - 1) as event:
+              frame = encode_carrot_state_frame(service, getattr(event, service), sequence)
       else:
         with log.Event.from_bytes(payload, traversal_limit_in_words=2**64 - 1) as event:
           frame = encode_carrot_state_frame(service, getattr(event, service), sequence)
