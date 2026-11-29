@@ -9,8 +9,8 @@ Design invariants (DESIGN_KO.md):
 - Zero new user Params and 100% backward-compatible Cereal Actuators fields.
 - 0-tick unconditional safety/emergency bypass (FCW, <-2.5 m/s^2, d_rel <= 2.8 m,
   kinematic 2.5 m hard stop guard, driver brake/gas pedals, inactive).
-- Kinematic stop-pocket hydraulic pre-charge latch preserving uphill brake-lamp
-  hydraulic deceleration (a_hyd <= -0.45 m/s^2) until StopReq=1 or clear departure.
+- Slope-compensated low-speed stop-finish deceleration floor
+  (a_hyd <= -0.30 m/s^2, above 0x412 lamp-off -0.25 m/s^2 without -0.45 forced precharge).
 - Zero mode-switch step jumps across decel -> relief -> hold -> breakaway -> S-curve.
 - Highway / cruise-coasting pass-through (v_ego >= 14.0 m/s: 0.0% change).
 """
@@ -21,7 +21,7 @@ import math
 # Physical & safety constants (shared 1:1 with Rust Stage 3 specification)
 GRAVITY = 9.81
 MAX_UPHILL_SLOPE_COMP = 0.80        # m/s^2 (~8.2% grade cap)
-A_HYD_LAMP_FLOOR = -0.22            # m/s^2 gentle flat stop-finish floor (no forced -0.45 precharge shock)
+A_HYD_LAMP_FLOOR = -0.30            # m/s^2 gentle flat stop-finish floor (safe margin below -0.25 0x412 lamp-off, softer than -0.45)
 EMERGENCY_DECEL_THRESHOLD = -2.5    # m/s^2 immediate 0-tick emergency bypass
 MIN_SAFE_STOP_DISTANCE = 2.50       # m immutable minimum lead stop clearance
 CLOSE_LEAD_OVERRIDE_DISTANCE = 2.80 # m immediate 0-tick close-lead bypass
@@ -97,7 +97,7 @@ def uphill_gravity_comp(pitch_rad: float) -> float:
 
 
 def brake_lamp_floor(pitch_rad: float = 0.0) -> float:
-  """Slope-compensated deceleration floor maintaining a_hyd <= A_HYD_LAMP_FLOOR (-0.45 m/s^2)."""
+  """Slope-compensated deceleration floor maintaining a_hyd <= A_HYD_LAMP_FLOOR (-0.30 m/s^2)."""
   return A_HYD_LAMP_FLOOR - uphill_gravity_comp(pitch_rad)
 
 

@@ -136,16 +136,16 @@ def test_gentle_stop_avoids_forced_precharge_while_keeping_uphill_floor():
   floor = brake_lamp_floor(pitch_rad)
   assert floor == pytest.approx(A_HYD_LAMP_FLOOR - uphill_gravity_comp(pitch_rad))
 
-  # Flat gentle stop (-0.26 m/s^2 at v=0.55 m/s): must NOT be slammed to -0.45/-0.50!
+  # Flat gentle stop (-0.30 m/s^2 at v=0.55 m/s): must NOT be slammed to -0.45/-0.50!
   ctrl_flat = UnifiedLongController()
-  ctrl_flat.sync_external_state(a_ref=-0.26, in_stopping=True)
+  ctrl_flat.sync_external_state(a_ref=-0.30, in_stopping=True)
   for _ in range(30):
     out_flat = ctrl_flat.update(_make_inp(
-      v_ego=0.55, a_ego=-0.26, a_des=-0.26, a_target=-0.26, should_stop=True,
+      v_ego=0.55, a_ego=-0.30, a_des=-0.30, a_target=-0.30, should_stop=True,
       d_rel=4.0, v_lead=0.0, pitch_rad=0.0, stopping_accel_cfg=-0.50,
     ))
     assert out_flat.precharge_latched is False
-    assert out_flat.a_cmd >= -0.27
+    assert out_flat.a_cmd >= -0.31
 
   # Uphill gentle settle at v=0.18 m/s still respects slope-compensated floor (-0.22 - g_up)
   ctrl_up = UnifiedLongController()
@@ -228,11 +228,11 @@ def test_canfd_stopping_gentle_entry_and_1to1_jerk_contract():
   stopper = CanfdStopping()
   cmd_mid = stopper.update(
     active=True, requested=True, speed=0.50, held=False,
-    accel=-0.25, previous_value=-0.25, jerk_u=1.2, jerk_l=1.2,
+    accel=-0.25, previous_value=-0.30, jerk_u=1.2, jerk_l=1.2,
     pitch_rad=0.0, soft_hold=False, close_lead=False,
   )
   assert cmd_mid.stop_req == 0
-  assert cmd_mid.raw == pytest.approx(-0.25)
+  assert cmd_mid.raw == pytest.approx(APPROACH_ACCEL)
 
   cmd_entry = stopper.update(
     active=True, requested=True, speed=ENTRY_SPEED, held=False,
@@ -585,8 +585,8 @@ def test_p2_flicker_invariant_hold_and_2stage_precharge_jerk():
   assert out_dep.hold_latched is False
   assert out_dep.mode == "pid"
 
-  # Gentle downward settle: above a_lamp (-0.22) at v<=0.20 m/s ramps smoothly at 1.2 m/s^3 (no -3.0 j_cmd slam);
-  # already below a_lamp (-0.22) does NOT force further downward slamming!
+  # Gentle downward settle: above a_lamp (-0.30) at v<=0.20 m/s ramps smoothly at 1.2 m/s^3 (no -3.0 j_cmd slam);
+  # already below a_lamp (-0.30) does NOT force further downward slamming!
   ctrl2 = UnifiedLongController()
   ctrl2.sync_external_state(a_ref=-0.10, in_stopping=True)
   out_fast = ctrl2.update(_make_inp(
@@ -597,12 +597,12 @@ def test_p2_flicker_invariant_hold_and_2stage_precharge_jerk():
   assert out_fast.j_cmd == pytest.approx(0.0)
 
   ctrl3 = UnifiedLongController()
-  ctrl3.sync_external_state(a_ref=-0.26, in_stopping=True)
+  ctrl3.sync_external_state(a_ref=-0.32, in_stopping=True)
   out_soft = ctrl3.update(_make_inp(
-    v_ego=0.18, a_ego=-0.26, a_des=-0.26, a_target=-0.26, should_stop=True,
+    v_ego=0.18, a_ego=-0.32, a_des=-0.32, a_target=-0.32, should_stop=True,
     stopping_accel_cfg=-0.80, cp_stopping_decel_rate=0.80,
   ))
-  assert out_soft.a_cmd == pytest.approx(-0.26)
+  assert out_soft.a_cmd == pytest.approx(-0.32)
 
 
 def test_p2_uphill_hold_entry_and_p4b_steep_uphill_breakaway():

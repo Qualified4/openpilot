@@ -569,10 +569,10 @@ def test_roll_after_unconfirmed_hold_keeps_stop_request_and_zero_accel():
 def test_canfd_stopping_approach_accel_uphill_slope_compensation():
   import math
 
-  assert APPROACH_ACCEL == pytest.approx(-0.22)
-  assert approach_accel_floor(0.0) == pytest.approx(-0.22)
-  assert approach_accel_floor(-0.05) == pytest.approx(-0.22)
-  assert approach_accel_floor(float("nan")) == pytest.approx(-0.22)
+  assert APPROACH_ACCEL == pytest.approx(-0.30)
+  assert approach_accel_floor(0.0) == pytest.approx(-0.30)
+  assert approach_accel_floor(-0.05) == pytest.approx(-0.30)
+  assert approach_accel_floor(float("nan")) == pytest.approx(-0.30)
 
   pitch_up = math.radians(5.0)
   expected_floor = APPROACH_ACCEL - min(MAX_UPHILL_SLOPE_COMP, GRAVITY * math.sin(pitch_up))
@@ -656,19 +656,19 @@ def test_oscillating_creep_hits_max_low_speed_fallback():
 
 
 def test_normal_gentle_decel_reaches_entry_speed_without_forced_precharge():
-  """Gentle -0.25 m/s^2 decel from 0.70 to 0.18 m/s stays gentle (no -0.45 slam) and enters cleanly at entry_speed."""
+  """Gentle -0.30 m/s^2 decel from 0.70 to 0.18 m/s stays gentle (no -0.45 slam) and enters cleanly at entry_speed."""
   controller = CanfdStopping()
   speed = FALLBACK_ENTRY_SPEED
-  prev_val = -0.25
+  prev_val = -0.30
   for _ in range(150):
-    cmd = step(controller, speed=speed, accel=-0.25, previous_value=prev_val)
+    cmd = step(controller, speed=speed, accel=-0.30, previous_value=prev_val)
     if cmd.stop_req == 1:
       assert controller.reason == "entry_speed"
       assert speed <= ENTRY_SPEED + 1e-6
       break
-    assert cmd.raw == pytest.approx(-0.25)
-    assert cmd.value == pytest.approx(-0.25)
+    assert cmd.raw == pytest.approx(-0.30)
+    assert cmd.value == pytest.approx(-0.30)
     prev_val = cmd.value
-    speed = max(0.0, speed - 0.25 * DT)
+    speed = max(0.0, speed - 0.30 * DT)
   else:
     pytest.fail("Did not reach StopReq=1 during normal gentle deceleration")
