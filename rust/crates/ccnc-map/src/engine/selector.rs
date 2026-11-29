@@ -9,6 +9,12 @@ const STICKY_HYST_M: f64 = 0.8;
 const VULNERABLE_OUTSIDE_MAX_U: f64 = 2.5;
 const VULNERABLE_OUTSIDE_MAX_S: f64 = 50.0;
 
+/// The camera has matched this object: a wide or road camera box (the same evidence that marks a
+/// published slot as camera-seen), a stopped-view confirmation, or a camera kind vote.
+fn camera_confirmed(o: &TrackedObject) -> bool {
+    o.evidence.last_vision_t.is_some() || o.stationary_vision_confirmed || o.kind != VehicleKind::Unknown
+}
+
 fn is_vulnerable(o: &TrackedObject) -> bool {
     matches!(o.kind, VehicleKind::Pedestrian | VehicleKind::Motorcycle)
 }
@@ -56,6 +62,8 @@ pub(super) fn select(
     objects: &[TrackedObject],
     previous: [Option<EngineSlot>; 5],
     primary: Option<u64>,
+    // No lane evidence: the side and rear slots take camera-confirmed objects only. FF is unchanged.
+    camera_only: bool,
 ) -> [Option<EngineSlot>; 5] {
     let side_limit = dynamic_side_limit(frame);
     let prev_id = previous.map(|s| s.map(|e| e.obj_id));
@@ -82,7 +90,10 @@ pub(super) fn select(
     for side in 0..2 {
         let lane = if side == 0 { -1 } else { 1 };
         let in_lane = |o: &&TrackedObject| {
-            o.is_confirmed() && Some(o.obj_id) != ff_id && o.effective_lane == lane
+            o.is_confirmed()
+                && Some(o.obj_id) != ff_id
+                && o.effective_lane == lane
+                && (!camera_only || camera_confirmed(o))
         };
 
         slots[side + 3] = objects

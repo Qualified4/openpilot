@@ -596,10 +596,10 @@ fn confirmed_rear_coast_survives_ego_speed_crossing_the_low_speed_threshold() {
     object.in_rear_zone = true;
     object.effective_lane = 1;
 
-    let slots = selector::select(frame, &engine.tracker.objects, previous, None);
+    let slots = selector::select(frame, &engine.tracker.objects, previous, None, false);
     assert_eq!(slots[4].unwrap().obj_id, rear.obj_id);
     engine.tracker.objects[0].s = -10.5; // Past REAR_LIMIT (-10.0 m).
-    let expired = selector::select(frame, &engine.tracker.objects, slots, None);
+    let expired = selector::select(frame, &engine.tracker.objects, slots, None, false);
     assert!(expired[4].is_none());
 }
 
@@ -911,7 +911,7 @@ fn pure_selector_convoy_car1_car2_car3_natural_handoff() {
         make_car(2, 14.0, false, false),
         make_car(3, 26.0, false, false),
     ];
-    let s1 = selector::select(frame, &objs, [None; 5], None);
+    let s1 = selector::select(frame, &objs, [None; 5], None, false);
     assert_eq!(s1[2].unwrap().obj_id, 1);
     assert!(s1[4].is_none());
 
@@ -922,7 +922,7 @@ fn pure_selector_convoy_car1_car2_car3_natural_handoff() {
         make_car(2, 10.0, false, false),
         make_car(3, 22.0, false, false),
     ];
-    let s2a = selector::select(frame, &objs, s1, None);
+    let s2a = selector::select(frame, &objs, s1, None, false);
     assert_eq!(s2a[4].unwrap().obj_id, 1);
     assert_eq!(s2a[4].unwrap().x, 0.0);
     assert!(s2a[4].unwrap().rear_animated);
@@ -934,7 +934,7 @@ fn pure_selector_convoy_car1_car2_car3_natural_handoff() {
         make_car(2, 9.5, false, false),
         make_car(3, 21.5, false, false),
     ];
-    let s2b = selector::select(frame, &objs, s2a, None);
+    let s2b = selector::select(frame, &objs, s2a, None, false);
     assert_eq!(s2b[4].unwrap().obj_id, 1);
     assert_eq!(s2b[2].unwrap().obj_id, 2);
 
@@ -944,7 +944,7 @@ fn pure_selector_convoy_car1_car2_car3_natural_handoff() {
         make_car(2, 0.0, true, true),
         make_car(3, 12.0, false, false),
     ];
-    let s3a = selector::select(frame, &objs, s2b, None);
+    let s3a = selector::select(frame, &objs, s2b, None, false);
     assert_eq!(s3a[4].unwrap().obj_id, 2);
     assert_eq!(s3a[4].unwrap().x, 0.0);
     assert!(s3a[4].unwrap().rear_animated);
@@ -956,7 +956,7 @@ fn pure_selector_convoy_car1_car2_car3_natural_handoff() {
         make_car(2, -0.5, true, false),
         make_car(3, 11.5, false, false),
     ];
-    let s3b = selector::select(frame, &objs, s3a, None);
+    let s3b = selector::select(frame, &objs, s3a, None, false);
     assert_eq!(s3b[4].unwrap().obj_id, 2);
     assert_eq!(s3b[2].unwrap().obj_id, 3);
 }
@@ -3936,34 +3936,104 @@ fn a_pedestrian_or_motorcycle_outside_the_lane_takes_only_an_empty_side_slot() {
 
     // A pedestrian on the right sidewalk and nothing in the right lane: RF shows the pedestrian.
     let ped = make(1, 8.0, 1.8, 2, VehicleKind::Pedestrian);
-    let slots = selector::select(frame, &[ped.clone()], [None; 5], None);
+    let slots = selector::select(frame, &[ped.clone()], [None; 5], None, false);
     assert_eq!(slots[2].map(|s| s.obj_id), Some(1));
     assert_eq!(slots[2].unwrap().kind, VehicleKind::Pedestrian);
     assert!(slots[1].is_none());
 
     // A car in the right lane, even farther away, keeps RF.
     let car = make(2, 25.0, 1.0, 1, VehicleKind::Car);
-    let slots = selector::select(frame, &[ped.clone(), car], slots, None);
+    let slots = selector::select(frame, &[ped.clone(), car], slots, None, false);
     assert_eq!(slots[2].map(|s| s.obj_id), Some(2));
 
     // A four-wheeler outside the road edge stays hidden (#294).
     let parked = make(3, 8.0, 1.8, 2, VehicleKind::Car);
     let unknown = make(4, 8.0, 1.8, 2, VehicleKind::Unknown);
-    let slots = selector::select(frame, &[parked, unknown], [None; 5], None);
+    let slots = selector::select(frame, &[parked, unknown], [None; 5], None, false);
     assert!(slots[2].is_none());
 
     // A motorcycle left of the left lane takes LF; one beyond the next lane or in the far band does not.
     let moto = make(5, 12.0, -1.9, -2, VehicleKind::Motorcycle);
-    let slots = selector::select(frame, &[moto], [None; 5], None);
+    let slots = selector::select(frame, &[moto], [None; 5], None, false);
     assert_eq!(slots[1].map(|s| s.obj_id), Some(5));
     let wide = make(6, 12.0, -2.8, -2, VehicleKind::Motorcycle);
     let far = make(7, 55.0, -1.9, -2, VehicleKind::Motorcycle);
-    let slots = selector::select(frame, &[wide, far], [None; 5], None);
+    let slots = selector::select(frame, &[wide, far], [None; 5], None, false);
     assert!(slots[1].is_none());
 
     // In the rear zone it is not drawn on LR/RR.
     let mut passed = make(8, -2.0, 1.8, 2, VehicleKind::Pedestrian);
     passed.in_rear_zone = true;
-    let slots = selector::select(frame, &[passed], [None; 5], None);
+    let slots = selector::select(frame, &[passed], [None; 5], None, false);
     assert!(slots[2].is_none() && slots[4].is_none());
+}
+
+#[test]
+fn without_lane_evidence_side_and_rear_slots_take_camera_confirmed_objects_only() {
+    let mut engine = MapEngine::default();
+    let base = confirm(&mut engine, &[radar(40, 20., 3.5, 0.)]);
+    assert!(base.slots[2].is_some());
+    let frame = engine.previous.as_ref().unwrap();
+    let template = engine.tracker.objects[0].clone();
+    let make = |id: u64, s: f64, lane: i8, camera: bool| {
+        let mut o = template.clone();
+        o.obj_id = id;
+        o.state = TrackState::Confirmed;
+        o.s = s;
+        o.d = f64::from(lane) * 3.5;
+        o.lane_u = f64::from(lane);
+        o.lane = lane;
+        o.effective_lane = lane;
+        o.kind = VehicleKind::Unknown;
+        o.evidence.last_vision_t = camera.then_some(0.);
+        o.stationary_vision_confirmed = false;
+        o
+    };
+    let lead = make(1, 15.0, 0, false);
+    let radar_only = make(2, 4.0, 1, false);
+    let seen = make(3, 9.0, 1, true);
+    let objs = [lead, radar_only, seen];
+    // With lane evidence the nearest radar-only object takes RF.
+    let slots = selector::select(frame, &objs, [None; 5], None, false);
+    assert_eq!(slots[2].map(|s| s.obj_id), Some(2));
+    // Without it RF falls to the camera-confirmed one; FF keeps the radar-only lead.
+    let slots = selector::select(frame, &objs, slots, None, true);
+    assert_eq!(slots[2].map(|s| s.obj_id), Some(3));
+    assert_eq!(slots[0].map(|s| s.obj_id), Some(1));
+    // A camera kind vote also counts as camera confirmation.
+    let mut voted = make(4, 4.0, -1, false);
+    voted.kind = VehicleKind::Car;
+    let slots = selector::select(frame, &[voted, make(5, 3.0, -1, false)], [None; 5], None, true);
+    assert_eq!(slots[1].map(|s| s.obj_id), Some(4));
+}
+
+#[test]
+fn lane_evidence_needs_a_sustained_crawl_without_lines_and_returns_with_lines_or_speed() {
+    let mut gate = LaneEvidence::default();
+    let mut t = 0.0;
+    let mut run = |gate: &mut LaneEvidence, secs: f64, speed: f64, p: Option<f32>| {
+        let mut lost = gate.lost;
+        let end = t + secs;
+        while t < end - 1e-9 {
+            t += 0.05;
+            lost = gate.update(t, speed, p);
+        }
+        lost
+    };
+    // A brief drop (tunnel entry, a worn patch) at a crawl does not trip it.
+    assert!(!run(&mut gate, 3.5, 3.0, Some(0.1)));
+    assert!(!run(&mut gate, 0.5, 3.0, Some(0.8)));
+    // No lines while driving faster than 6 m/s never trips it.
+    assert!(!run(&mut gate, 10.0, 7.0, Some(0.05)));
+    // Four seconds without lines at a crawl does.
+    assert!(run(&mut gate, 4.1, 3.0, Some(0.1)));
+    // A stale model keeps the state.
+    assert!(run(&mut gate, 2.0, 3.0, None));
+    // Lines flickering back for under a second keep it; a second of lines ends it.
+    assert!(run(&mut gate, 0.8, 3.0, Some(0.7)));
+    assert!(run(&mut gate, 0.2, 3.0, Some(0.2)));
+    assert!(!run(&mut gate, 1.1, 3.0, Some(0.7)));
+    // Speed above 9 m/s ends it at once.
+    assert!(run(&mut gate, 4.1, 3.0, Some(0.1)));
+    assert!(!run(&mut gate, 0.05, 9.5, Some(0.1)));
 }

@@ -139,7 +139,53 @@ pub struct MapEngine {
     ego_lane_coord: f64,
     lane_width: f64,
     spine_locked: bool,
+    lane_evidence: LaneEvidence,
     time: Option<f64>,
+}
+
+// Lane evidence for the side and rear slots. Underground car parks and building ramps have no
+// lane lines; there the lane grid is a default-width guess around the planned path, and parked
+// cars, walls and gate posts look alike to the radar at a crawl. Without lane evidence the side
+// and rear slots show only what the camera confirmed (owner decision #305, option B).
+// Thresholds from the 11-28..11-29 drives: inner lines below 0.30 at under 6 m/s for 4 s covers
+// 92 % of the garage ticks; lines at or above 0.50 for 1 s, or 9 m/s, end it.
+const LANE_LOST_PROB: f32 = 0.30;
+const LANE_LOST_SPEED: f64 = 6.0;
+const LANE_LOST_HOLD_S: f64 = 4.0;
+const LANE_BACK_PROB: f32 = 0.50;
+const LANE_BACK_SPEED: f64 = 9.0;
+const LANE_BACK_HOLD_S: f64 = 1.0;
+
+#[derive(Default)]
+struct LaneEvidence {
+    lost: bool,
+    since: Option<f64>,
+}
+
+impl LaneEvidence {
+    /// `inner_prob` is the larger of the two inner lane line probabilities of a fresh model.
+    fn update(&mut self, now: f64, speed: f64, inner_prob: Option<f32>) -> bool {
+        let Some(p) = inner_prob else {
+            return self.lost;
+        };
+        let pending = if self.lost {
+            p >= LANE_BACK_PROB
+        } else {
+            p < LANE_LOST_PROB && speed < LANE_LOST_SPEED
+        };
+        if self.lost && speed > LANE_BACK_SPEED {
+            *self = Self::default();
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        if !pending {
+            self.since = None;
+        } else if now - since >= if self.lost { LANE_BACK_HOLD_S } else { LANE_LOST_HOLD_S } {
+            self.lost = !self.lost;
+            self.since = None;
+        }
+        self.lost
+    }
 }
 
 impl MapEngine {
@@ -232,6 +278,7 @@ impl MapEngine {
             self.ego_lane_coord = 0.;
             self.lane_width = road_frame::LANE_WIDTH;
             self.spine_locked = false;
+            self.lane_evidence = LaneEvidence::default();
         }
         let previous_pose = self.pose.current();
         self.pose.advance(now, speed, input.yaw);
@@ -422,7 +469,15 @@ impl MapEngine {
                 })
             },
         );
-        let mut slots = selector::select(&frame, &self.tracker.objects, self.displayed, primary);
+        let inner_prob = road.map(|r| {
+            r.lines.map_or(0., |m| {
+                let p = |i: usize| m.lane_line_probs.get(i).copied().unwrap_or(0.);
+                p(1).max(p(2))
+            })
+        });
+        let camera_only = self.lane_evidence.update(now, speed, inner_prob);
+        let mut slots =
+            selector::select(&frame, &self.tracker.objects, self.displayed, primary, camera_only);
         if let Some(ff) = &mut slots[0] {
             if primary == Some(ff.obj_id) {
                 if let Some(o) = self.tracker.objects.iter().find(|o| o.obj_id == ff.obj_id) {
