@@ -23,9 +23,7 @@ from .config import SELFDRIVE_ASSETS_DIR, WEB_DIR, migrate_legacy_carrot_state
 from .live_runtime.broker import RealtimeBroker
 from .services.auto_update import auto_update_loop
 from .services.git_status import git_status_loop
-from .services.heartbeat import heartbeat_loop
 from .services.params import HAS_PARAMS, Params
-from .services.popular_values import start_popular_value_upload
 from .services.settings import get_settings_cached
 from .services.static_assets import create_static_cache_middleware, start_precompress
 
@@ -112,11 +110,11 @@ async def on_startup(app: web.Application) -> None:
   app["realtime_broker_poll_lock"] = asyncio.Lock()
   app["realtime_camera_hub"] = CameraWsHub(messaging)
   app["realtime_raw_hub"] = RawWsHub(messaging)
-  if HAS_PARAMS:
-    app["hb_task"] = asyncio.create_task(heartbeat_loop(app))
+  # External shind0 heartbeat and cpv popular_values uploads are disabled.
+  app["hb_task"] = None
   app["git_status_task"] = asyncio.create_task(git_status_loop())
   app["auto_update_task"] = asyncio.create_task(auto_update_loop())
-  app["popular_value_upload_task"] = start_popular_value_upload(app)
+  app["popular_value_upload_task"] = None
   app["malloc_trim_task"] = asyncio.create_task(_malloc_trim_loop(app))
   app["settings_warm_task"] = asyncio.create_task(_warm_settings_cache())
   app["precompress_task"] = start_precompress(str(WEB_DIR))

@@ -73,11 +73,9 @@ CARROT_CAN_ERROR_TMUX_DELAY_SECONDS = float(os.environ.get("CARROT_CAN_ERROR_TMU
 CARROT_EXCEPTION_UPLOAD_RETRY_SECONDS = 60.0
 CARROT_EXCEPTION_TMUX_REASONS = ("exception", "log", "tmux_send", "can_error", "spi_error", "egpu_error")
 DISCORD_TMUX_FILE_MAX_BYTES = 8 * 1024 * 1024
-EXCEPTION_DISCORD_WEBHOOK_KEY = b"carrot-exception-v1"
-EXCEPTION_DISCORD_WEBHOOK_OBFUSCATED = (
-  "CxUGAhxOAkocChYTGxsLQE4ZXEwAAhtAA0gHEAwKGwdGXlsfQgdTUEVKXkEcUkpaVEdEWkAkRwMCFzEL"
-  "MF8zS1YzWh8YJlkpVk4EUwQ0ED02IkgXKjMkQzIYIRt/HgUWUTUQWCcaAS1XKhpFUT4cGDBnLiACOx1DXQ=="
-)
+# Discord exception webhook is disabled (obfuscated default removed).
+EXCEPTION_DISCORD_WEBHOOK_KEY = b""
+EXCEPTION_DISCORD_WEBHOOK_OBFUSCATED = ""
 
 
 def limit_route_points(points, max_points=NAVI_ROUTE_MAX_POINTS):
@@ -842,34 +840,51 @@ class CarrotMan:
     print(f"[carrot_man] {label}: status={response.status_code} {response.text}")
     return response
 
-  def send_tmux_web(self, tmux_why, send_settings=False):
+  def _read_tmux_log_text(self, tmux_path="/data/media/tmux.log"):
     try:
-      try:
-        upload_settings = read_web_settings()
-      except Exception:
-        upload_settings = {}
-      payload = self._tmux_upload_payload(tmux_why)
-      base_url, configured_token = web_upload_settings(upload_settings)
-      session_token = configured_token or create_web_upload_session_sync(
-        base_url, payload, requests.post, "tmux",
-      )
-      url, headers = tmux_web_target(upload_settings, session_token)
-      return self._post_tmux_target("DSM tmux upload", url, headers, payload, send_settings)
+      if os.path.exists(tmux_path):
+        with open(tmux_path, "r", encoding="utf-8", errors="replace") as f:
+          return f.read()
     except Exception as e:
-      print(f"web tmux sending error...: {e}")
-      traceback.print_exc()
-      return None
+      print(f"[carrot_man] read tmux log failed: {e}")
+    return ""
+
+  def send_road_viewer_event(self, kind, *, event_id=None, message=None, tmux_path="/data/media/tmux.log"):
+    from openpilot.selfdrive.carrot.server.road_viewer import diagnostics
+    tmux_log = self._read_tmux_log_text(tmux_path)
+    return diagnostics.send_event(
+      kind=kind,
+      tmux_log=tmux_log,
+      ts=time.time(),
+      event_id=event_id,
+      message=message,
+      branch=self._param_text("GitBranch"),
+      commit=self._param_text("GitCommit"),
+      car_name=self._param_text("CarName"),
+    )
+
+  def send_road_viewer_snapshot(self, *, snapshot_id=None, trigger="onroad_60s", tmux_path="/data/media/tmux.log"):
+    from openpilot.selfdrive.carrot.server.road_viewer import diagnostics
+    toggle_values = self.get_all_toggle_values()
+    tmux_log = self._read_tmux_log_text(tmux_path) if os.path.exists(tmux_path) else None
+    return diagnostics.send_snapshot(
+      toggle_values=toggle_values,
+      ts=time.time(),
+      snapshot_id=snapshot_id,
+      trigger=trigger,
+      tmux_log=tmux_log,
+      branch=self._param_text("GitBranch"),
+      commit=self._param_text("GitCommit"),
+      car_name=self._param_text("CarName"),
+    )
+
+  def send_tmux_web(self, tmux_why, send_settings=False):
+    # Disabled: external upload.shind0.synology.me tmux upload is blocked.
+    return None
 
   def send_tmux_carrot_logs(self, tmux_why, send_settings=False):
-    """Send the independent copy consumed by the Discord carrot_logs forum."""
-    try:
-      payload = self._tmux_upload_payload(tmux_why)
-      url, headers = carrot_logs_web_target()
-      return self._post_tmux_target("carrot_logs upload", url, headers, payload, send_settings)
-    except Exception as e:
-      print(f"carrot_logs tmux sending error...: {e}")
-      traceback.print_exc()
-      return None
+    # Disabled: external tmux.carrotpilot.app upload is blocked.
+    return None
 
   def _param_text(self, key, default=""):
     try:
@@ -882,37 +897,12 @@ class CarrotMan:
       return default
 
   def _decode_tmux_discord_webhook_url(self):
-    try:
-      data = base64.b64decode(EXCEPTION_DISCORD_WEBHOOK_OBFUSCATED)
-      decoded = bytes(
-        byte ^ EXCEPTION_DISCORD_WEBHOOK_KEY[index % len(EXCEPTION_DISCORD_WEBHOOK_KEY)]
-        for index, byte in enumerate(data)
-      )
-      return decoded.decode("utf-8").strip()
-    except Exception:
-      return ""
+    # Disabled: obfuscated Discord webhook is blocked.
+    return ""
 
   def _tmux_discord_webhook_url(self):
-    disabled = os.environ.get("CARROT_EXCEPTION_DISCORD_WEBHOOK_DISABLE", "").strip().lower()
-    if disabled in ("1", "true", "yes", "on"):
-      return ""
-
-    for key in ("CARROT_EXCEPTION_DISCORD_WEBHOOK_URL", "CARROT_DISCORD_WEBHOOK_URL", "DISCORD_WEBHOOK_URL"):
-      value = os.environ.get(key, "").strip()
-      if value:
-        return value
-
-    for key in (
-      "CarrotExceptionDiscordWebhookUrl",
-      "CarrotDiscordWebhookUrl",
-      "CarrotDiscordWebhookURL",
-      "DiscordWebhookUrl",
-      "DiscordWebhookURL",
-    ):
-      value = self._param_text(key)
-      if value:
-        return value
-    return self._decode_tmux_discord_webhook_url()
+    # Disabled: Discord webhook notifications are blocked.
+    return ""
 
   def _github_repo_url(self):
     remote = self._param_text("GitRemote")
@@ -928,96 +918,11 @@ class CarrotMan:
     return "https://github.com/ajouatom/openpilot"
 
   def _tmux_discord_content(self, tmux_why, web_ok, web_response):
-    branch = self._param_text("GitBranch", "unknown")
-    commit = self._param_text("GitCommit", "unknown")
-    commit_date = self._param_text("GitCommitDate", "unknown")
-    repo_url = self._github_repo_url()
-    commit_text = (
-      f"[{commit[:8]}]({repo_url}/commit/{commit})"
-      if commit and commit != "unknown"
-      else "unknown"
-    )
-    web_status = getattr(web_response, "status_code", None) if web_response is not None else None
-    lines = [
-      "# Carrot Exception",
-      "### Upload",
-      f"- Time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-      f"- Reason: {tmux_why}",
-      f"- Web: {'ok' if web_ok else 'failed'}" + (f" ({web_status})" if web_status is not None else ""),
-      "### Device",
-      f"- Car name: {self._param_text('CarName', 'none')}",
-      f"- DongleId: {self._param_text('DongleId', 'unknown')}",
-      f"- Serial: {self._param_text('HardwareSerial', 'unknown')}",
-      f"- GitHub: {repo_url}",
-      f"- Branch: {branch}",
-      f"- Commit: {commit_text} ({commit_date})",
-    ]
-    return "\n".join(lines)[:1900]
+    return ""
 
   def send_tmux_discord(self, tmux_why, web_ok=False, web_response=None, send_settings=False):
-    url = self._tmux_discord_webhook_url()
-    if not url:
-      return False
-    if not url.startswith(("http://", "https://")):
-      print("[carrot_man] discord tmux skipped: invalid webhook url")
-      return False
-
-    payload = {
-      "username": "Carrot Exception",
-      "content": self._tmux_discord_content(tmux_why, web_ok, web_response),
-      "allowed_mentions": {"parse": []},
-      "flags": 4,
-    }
-
-    tmux_path = "/data/media/tmux.log"
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    branch = self._param_text("GitBranch", "unknown").replace("/", "__")
-    files = []
-    opened_files = []
-    try:
-      if os.path.exists(tmux_path):
-        tmux_size = os.path.getsize(tmux_path)
-        if tmux_size <= DISCORD_TMUX_FILE_MAX_BYTES:
-          tmux_file = open(tmux_path, "rb")
-          opened_files.append(tmux_file)
-          files.append(("files[0]", (f"{tmux_why}-{stamp}-{branch}.txt", tmux_file, "text/plain")))
-        else:
-          with open(tmux_path, "rb") as f:
-            head = f.read(DISCORD_TMUX_FILE_MAX_BYTES // 2)
-            f.seek(max(0, tmux_size - DISCORD_TMUX_FILE_MAX_BYTES // 2))
-            tail = f.read(DISCORD_TMUX_FILE_MAX_BYTES // 2)
-          truncated = head + b"\n\n===== DISCORD TMUX TRUNCATED =====\n\n" + tail
-          files.append(("files[0]", (f"{tmux_why}-{stamp}-{branch}-truncated.txt", truncated, "text/plain")))
-
-      toggle_path = "/data/toggle_values.json"
-      if send_settings and os.path.exists(toggle_path) and os.path.getsize(toggle_path) <= DISCORD_TMUX_FILE_MAX_BYTES:
-        toggle_file = open(toggle_path, "rb")
-        opened_files.append(toggle_file)
-        files.append(("files[1]", (f"toggles-{stamp}.json", toggle_file, "application/json")))
-
-      if files:
-        response = requests.post(
-          url,
-          data={"payload_json": json.dumps(payload, ensure_ascii=False)},
-          files=files,
-          timeout=12,
-        )
-      else:
-        response = requests.post(url, json=payload, timeout=12)
-
-      ok = 200 <= response.status_code < 300
-      print(f"[carrot_man] discord tmux {'sent' if ok else 'failed'}: status={response.status_code} reason={tmux_why}")
-      return ok
-    except Exception as e:
-      print(f"discord tmux sending error...: {e}")
-      traceback.print_exc()
-      return False
-    finally:
-      for fileobj in opened_files:
-        try:
-          fileobj.close()
-        except Exception:
-          pass
+    # Disabled: Discord webhook notifications are blocked.
+    return False
 
   def get_all_toggle_values(self):
     toggle_values = {}
@@ -1092,7 +997,9 @@ class CarrotMan:
     onroad_start_at = None
     onroad_tmux_captured = False
     onroad_tmux_next_attempt_at = 0.0
+    onroad_snapshot_id = None
     pending_tmux_reason = None
+    pending_event_id = None
     pending_tmux_next_attempt_at = 0.0
     can_error_detected_at = None
     can_error_tmux_requested = False
@@ -1122,6 +1029,7 @@ class CarrotMan:
               is_tmux_sent = False
               onroad_tmux_captured = False
               onroad_tmux_next_attempt_at = 0.0
+              onroad_snapshot_id = None
               can_error_detected_at = None
               can_error_tmux_requested = False
               current_onroad_car_state_seen = False
@@ -1136,6 +1044,7 @@ class CarrotMan:
             is_tmux_sent = False
             onroad_tmux_captured = False
             onroad_tmux_next_attempt_at = 0.0
+            onroad_snapshot_id = None
             can_error_detected_at = None
             can_error_tmux_requested = False
             current_onroad_car_state_seen = False
@@ -1170,19 +1079,18 @@ class CarrotMan:
             onroad_elapsed = now - onroad_start_at
             if not onroad_tmux_captured and onroad_elapsed >= AUTO_ONROAD_TMUX_DELAY_SECONDS and now >= onroad_tmux_next_attempt_at:
               if self.make_tmux_data():
+                import uuid
                 onroad_tmux_captured = True
+                onroad_snapshot_id = uuid.uuid4().hex
                 onroad_tmux_next_attempt_at = 0.0
-                print(f"[carrot_man] onroad tmux captured after {onroad_elapsed:.1f}s; waiting for network upload")
+                print(f"[carrot_man] onroad tmux captured after {onroad_elapsed:.1f}s; waiting for Road Viewer snapshot upload")
               else:
                 onroad_tmux_next_attempt_at = now + CARROT_EXCEPTION_UPLOAD_RETRY_SECONDS
 
             if onroad_tmux_captured and networkConnected and now >= onroad_tmux_next_attempt_at:
-              web_response = self.send_tmux_web("onroad", send_settings = True)
-              web_ok = web_response is not None and getattr(web_response, "ok", False)
-              carrot_logs_response = self.send_tmux_carrot_logs("onroad", send_settings = True)
-              carrot_logs_ok = carrot_logs_response is not None and getattr(carrot_logs_response, "ok", False)
-              if web_ok or carrot_logs_ok:
-                print(f"[carrot_man] onroad tmux upload complete: web_ok={web_ok}, carrot_logs_ok={carrot_logs_ok}")
+              rv_res = self.send_road_viewer_snapshot(snapshot_id=onroad_snapshot_id, trigger="onroad_60s")
+              if rv_res.ok or rv_res.skipped or (not rv_res.retryable and rv_res.status in (400, 413)):
+                print(f"[carrot_man] onroad snapshot handled: ok={rv_res.ok}, skipped={rv_res.skipped}, status={rv_res.status}")
                 is_tmux_sent = True
               else:
                 onroad_tmux_next_attempt_at = now + CARROT_EXCEPTION_UPLOAD_RETRY_SECONDS
@@ -1191,6 +1099,7 @@ class CarrotMan:
             if carrot_exception == "can_error":
               self.params.put("CarrotException", "")
             pending_tmux_reason = None
+            pending_event_id = None
             pending_tmux_next_attempt_at = 0.0
             reset_carrot_exception_tmux_send_queue()
             carrot_exception = None
@@ -1199,25 +1108,24 @@ class CarrotMan:
           if carrot_exception in CARROT_EXCEPTION_TMUX_REASONS \
               and pending_tmux_reason is None and now >= pending_tmux_next_attempt_at:
             if self.make_tmux_data():
+              import uuid
               pending_tmux_reason = carrot_exception
+              pending_event_id = uuid.uuid4().hex
               pending_tmux_next_attempt_at = 0.0
-              print(f"[carrot_man] tmux captured for {carrot_exception}; waiting for network upload")
+              print(f"[carrot_man] tmux captured for {carrot_exception}; waiting for Road Viewer event upload")
             else:
               pending_tmux_next_attempt_at = now + CARROT_EXCEPTION_UPLOAD_RETRY_SECONDS
               reset_carrot_exception_tmux_send_queue()
 
           if pending_tmux_reason is not None and networkConnected and now >= pending_tmux_next_attempt_at:
-            web_response = self.send_tmux_web(pending_tmux_reason, send_settings = False)
-            web_ok = web_response is not None and getattr(web_response, "ok", False)
-            carrot_logs_response = self.send_tmux_carrot_logs(pending_tmux_reason, send_settings = False)
-            carrot_logs_ok = carrot_logs_response is not None and getattr(carrot_logs_response, "ok", False)
-            discord_ok = self.send_tmux_discord(pending_tmux_reason, web_ok, web_response)
-            if web_ok or carrot_logs_ok or discord_ok:
-              print(f"[carrot_man] tmux upload complete for {pending_tmux_reason}: web_ok={web_ok}, carrot_logs_ok={carrot_logs_ok}, discord_ok={discord_ok}")
-              if pending_tmux_reason == "exception":
+            rv_res = self.send_road_viewer_event(pending_tmux_reason, event_id=pending_event_id)
+            if rv_res.ok or rv_res.skipped or (not rv_res.retryable and rv_res.status in (400, 413)):
+              print(f"[carrot_man] Road Viewer event handled for {pending_tmux_reason}: ok={rv_res.ok}, skipped={rv_res.skipped}, status={rv_res.status}")
+              if rv_res.ok and pending_tmux_reason == "exception":
                 self.params.put_bool("CarrotExceptionSent", True)
               self.params.put("CarrotException", "")
               pending_tmux_reason = None
+              pending_event_id = None
               pending_tmux_next_attempt_at = 0.0
               reset_carrot_exception_tmux_send_queue()
             else:
@@ -1240,13 +1148,17 @@ class CarrotMan:
           socket.send(echo.encode())
         elif 'tmux_send' in json_obj:
           tmux_created = self.make_tmux_data()
-          web_response = self.send_tmux_web("tmux_send") if tmux_created else None
-          web_ok = web_response is not None and getattr(web_response, "ok", False)
-          carrot_logs_response = self.send_tmux_carrot_logs("tmux_send") if tmux_created else None
-          carrot_logs_ok = carrot_logs_response is not None and getattr(carrot_logs_response, "ok", False)
-          discord_ok = self.send_tmux_discord("tmux_send", web_ok, web_response) if tmux_created else False
-          result = "success" if web_ok or carrot_logs_ok or discord_ok else "failed"
-          echo = json.dumps({"tmux_send": True, "result": result, "web_ok": web_ok, "carrot_logs_ok": carrot_logs_ok, "discord_ok": discord_ok})
+          rv_res = self.send_road_viewer_event("tmux_send") if tmux_created else None
+          rv_ok = bool(rv_res is not None and rv_res.ok)
+          result = "success" if rv_ok else "failed"
+          echo = json.dumps({
+            "tmux_send": True,
+            "result": result,
+            "road_viewer_ok": rv_ok,
+            "web_ok": False,
+            "carrot_logs_ok": False,
+            "discord_ok": False,
+          })
           socket.send(echo.encode())
       except Exception as e:
         print(f"carrot_cmd_zmq error: {e}")

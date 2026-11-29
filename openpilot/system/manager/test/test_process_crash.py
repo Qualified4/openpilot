@@ -115,7 +115,7 @@ def test_saved_capture_retry_and_per_destination_ack_survive_restart(tmp_path):
   def upload(target, payload, path):
     calls.append((target, path.read_text()))
     assert payload['tmux_why'] == 'process_crash'
-    if target == 'dsm' and not online:
+    if target == 'road_viewer' and not online:
       raise OSError('offline')
     return True
 
@@ -123,18 +123,18 @@ def test_saved_capture_retry_and_per_destination_ack_survive_restart(tmp_path):
   c.record(event())
   original = (tmp_path / '1-2-1.txt').read_text()
   c.upload_pending(now=0)
-  assert [x[0] for x in calls] == ['dsm', 'carrot_logs']
+  assert [x[0] for x in calls] == ['road_viewer']
   c.capture = lambda _: 'new pane contents'
   c.record(event())  # Duplicate cannot replace evidence or acknowledgements.
   c.upload_pending(now=1)
-  assert len(calls) == 2
+  assert len(calls) == 1
   online = True
   restarted = collector(tmp_path, upload=upload)
   restarted.upload_pending(now=2)
   restarted.upload_pending(now=100)
-  assert [x[0] for x in calls] == ['dsm', 'carrot_logs', 'dsm']
+  assert [x[0] for x in calls] == ['road_viewer', 'road_viewer']
   assert all(x[1] == original for x in calls)
-  assert json.loads((tmp_path / '1-2-1.json').read_text())['sent'] == ['carrot_logs', 'dsm']
+  assert json.loads((tmp_path / '1-2-1.json').read_text())['sent'] == ['road_viewer']
 
 
 def test_tmux_capture_failure_still_persists_exit(tmp_path, monkeypatch):
@@ -226,33 +226,36 @@ def test_fatal_signal_stack_is_in_real_tmux_snapshot(tmp_path, monkeypatch):
     real_run(prefix + ['kill-server'], capture_output=True, timeout=5)
 
 
-def test_upload_uses_existing_tmux_destinations_and_snapshot(tmp_path, monkeypatch):
-  import requests
-  from openpilot.selfdrive.carrot import web_upload
-  from openpilot.selfdrive.carrot.server.services import web_settings
+def test_upload_uses_road_viewer_and_blocks_legacy_destinations(tmp_path, monkeypatch):
+  from openpilot.selfdrive.carrot.server.road_viewer import diagnostics
 
+  ev = event()
+  ev['signal'] = 'SIGABRT'
+  ev['time'] = 1795920000.5
+  ev['event_id'] = 'crash-event-1'
   path = tmp_path / 'crash.txt'
-  path.write_text('saved crash snapshot')
-  calls = []
+  path.write_text('PROCESS_EXIT ' + json.dumps(ev) + '\n\nsaved crash snapshot', encoding='utf-8')
+  captured = []
 
-  def post(url, **kwargs):
-    calls.append(url)
-    if url.endswith('/session'):
-      assert kwargs['json']['purpose'] == 'tmux'
-      return SimpleNamespace(status_code=200, json=lambda: {'ok': True, 'token': 'test-session'})
-    assert kwargs['files'][0][1][1].read() == b'saved crash snapshot'
-    assert kwargs['data']['tmux_why'] == 'process_crash'
-    assert kwargs['timeout'] == 30
-    return SimpleNamespace(status_code=200)
+  def fake_send_crash(**kwargs):
+    captured.append(kwargs)
+    return diagnostics.DiagResult(ok=True, status=201, attempts=1)
 
   monkeypatch.delenv('FAKEUPLOAD', raising=False)
-  monkeypatch.delenv('CARROT_WEB_UPLOAD_TOKEN', raising=False)
-  monkeypatch.setenv('CARROT_WEB_UPLOAD_URL', 'https://nas.invalid')
-  monkeypatch.setenv('CARROT_TMUX_WEB_UPLOAD_URL', 'https://logs.invalid/upload')
-  monkeypatch.setattr(web_settings, 'read_web_settings', dict)
-  monkeypatch.setattr(requests, 'post', post)
-  payload = {'tmux_why': 'process_crash', 'dongle_id': 'test'}
-  assert crash.upload_report('dsm', payload, path)
-  assert crash.upload_report('carrot_logs', payload, path)
-  assert calls == ['https://nas.invalid/api/v1/session', 'https://nas.invalid/api/v1/tmux/upload',
-                   web_upload.carrot_logs_web_target()[0]]
+  monkeypatch.setattr(diagnostics, 'send_crash', fake_send_crash)
+  payload = {'tmux_why': 'process_crash', 'dongle_id': 'test', 'git_branch': 'ccnc-hda1', 'git_commit': 'bd0c18655', 'car_name': 'HYUNDAI'}
+
+  assert crash.upload_report('dsm', payload, path) is False
+  assert crash.upload_report('carrot_logs', payload, path) is False
+  assert captured == []
+
+  assert crash.upload_report('road_viewer', payload, path) is True
+  assert len(captured) == 1
+  assert captured[0]['process_name'] == 'carrot_man'
+  assert captured[0]['exit_code'] == -int(signal.SIGABRT)
+  assert captured[0]['signal_name'] == 'SIGABRT'
+  assert captured[0]['tmux'] == 'saved crash snapshot'
+  assert captured[0]['event_id'] == 'crash-event-1'
+  assert captured[0]['branch'] == 'ccnc-hda1'
+  assert captured[0]['commit'] == 'bd0c18655'
+  assert captured[0]['car_name'] == 'HYUNDAI'

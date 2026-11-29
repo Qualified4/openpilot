@@ -142,24 +142,8 @@ def _diagnostic_metadata(params: Any | None = None) -> dict[str, str]:
 
 
 def vision_diag_discord_webhook_url(params: Any | None = None) -> str:
-  for key in ("CARROT_VISION_DIAG_DISCORD_WEBHOOK_URL", "CARROT_DISCORD_WEBHOOK_URL", "DISCORD_WEBHOOK_URL"):
-    value = os.environ.get(key, "").strip()
-    if value:
-      return value
-  for key in (
-    "CarrotVisionDiagDiscordWebhookUrl",
-    "CarrotVisionDiagDiscordWebhookURL",
-    "CarrotDiscordWebhookUrl",
-    "CarrotDiscordWebhookURL",
-    "DiscordWebhookUrl",
-    "DiscordWebhookURL",
-  ):
-    value = _param_text(params, key, "")
-    if value:
-      return value
-  if os.environ.get("CARROT_VISION_DIAG_DISCORD_WEBHOOK_DISABLE", "").strip().lower() in {"1", "true", "yes", "on"}:
-    return ""
-  return _decode_obfuscated(VISION_DIAG_DEFAULT_DISCORD_WEBHOOK, VISION_DIAG_DEFAULT_DISCORD_KEY)
+  # Disabled: Discord webhook uploads are blocked.
+  return ""
 
 
 def record_stream_proxy_event(event: dict[str, Any]) -> None:

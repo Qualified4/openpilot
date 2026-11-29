@@ -11,8 +11,26 @@ from typing import Any
 from aiohttp import ClientSession, ClientTimeout
 
 
-DEFAULT_WEB_UPLOAD_URL = "https://upload.shind0.synology.me"
-DEFAULT_TMUX_WEB_UPLOAD_URL = "https://tmux.carrotpilot.app/upload"
+# External default upload servers are disabled; Road Viewer is the sole diagnostic upload target.
+DEFAULT_WEB_UPLOAD_URL = ""
+DEFAULT_TMUX_WEB_UPLOAD_URL = ""
+_BLOCKED_EXTERNAL_HOSTS = frozenset((
+  "upload.shind0.synology.me",
+  "shind0.synology.me",
+  "tmux.carrotpilot.app",
+  "cwp.jominki354.live",
+  "cpv.jominki354.live",
+  "discord.com",
+  "discordapp.com",
+))
+
+
+def is_blocked_external_url(url: str) -> bool:
+  try:
+    host = (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").lower()
+  except Exception:
+    return False
+  return host in _BLOCKED_EXTERNAL_HOSTS or any(host.endswith("." + blocked) for blocked in _BLOCKED_EXTERNAL_HOSTS)
 
 
 def normalize_base_url(value: Any, default: str = "") -> str:
@@ -51,30 +69,13 @@ def tmux_web_target(
   settings: Mapping[str, Any] | None = None,
   session_token: str = "",
 ) -> tuple[str, dict[str, str]]:
-  base_url, token = web_upload_settings(settings)
-  token = str(session_token or token).strip()
-  if token:
-    return api_url(base_url, "tmux", "upload"), {"Authorization": f"Bearer {token}"}
-
-  direct_url = normalize_base_url(
-    os.environ.get("CARROT_TMUX_WEB_UPLOAD_URL", ""),
-    DEFAULT_TMUX_WEB_UPLOAD_URL,
-  )
-  return direct_url, {}
+  # Disabled: external tmux uploads (shind0 / carrotpilot) are blocked.
+  return "", {}
 
 
 def carrot_logs_web_target() -> tuple[str, dict[str, str]]:
-  """Return the independent Carrot Logs receiver used by the Discord forum.
-
-  This target must not depend on the DSM upload token. Diagnostics are sent to
-  both destinations, so a configured DSM token must never redirect this copy
-  away from the Carrot Logs service.
-  """
-  direct_url = normalize_base_url(
-    os.environ.get("CARROT_TMUX_WEB_UPLOAD_URL", ""),
-    DEFAULT_TMUX_WEB_UPLOAD_URL,
-  )
-  return direct_url, {}
+  # Disabled: external Carrot Logs tmux uploads are blocked.
+  return "", {}
 
 
 def upload_device_id(metadata: Mapping[str, Any]) -> str:
@@ -149,6 +150,8 @@ def post_tmux_web(
   settings_path: str | None = None,
   post: Callable[..., Any] | None = None,
 ):
+  if not url or is_blocked_external_url(url):
+    return None
   if post is None:
     raise ValueError("web POST function is required")
   with ExitStack() as stack:

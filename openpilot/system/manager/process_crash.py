@@ -13,6 +13,7 @@ import socket
 import subprocess
 import threading
 import time
+import uuid
 from collections import deque
 
 
@@ -22,6 +23,7 @@ MAX_PENDING = 32
 MAX_REPORTS = 20
 MAX_TEXT = 256 * 1024
 RETRY_SECONDS = 60
+UPLOAD_TARGETS = ('road_viewer',)
 
 
 def enable_fault_handler():
@@ -104,27 +106,53 @@ def device_payload(event):
   return payload
 
 
-def upload_report(target, payload, path):
-  # Reuse the two existing tmux destinations; no new endpoint or settings dump.
-  import requests
-  from openpilot.selfdrive.carrot.web_upload import (
-    carrot_logs_web_target, create_web_upload_session_sync, post_tmux_web, tmux_web_target, web_upload_settings,
-  )
+def _parse_crash_file(path):
+  raw = Path(path).read_text(encoding='utf-8', errors='replace')
+  header_event = {}
+  tmux_text = raw
+  if raw.startswith('PROCESS_EXIT '):
+    first_line, sep, rest = raw.partition('\n\n')
+    if sep:
+      tmux_text = rest
+    try:
+      parsed = json.loads(first_line[len('PROCESS_EXIT '):])
+      if isinstance(parsed, dict):
+        header_event = parsed
+    except Exception:
+      pass
+  return header_event, tmux_text
+
+
+def upload_report(target, payload, path, event=None):
+  # Send process crash diagnostics exclusively to the paired Road Viewer server.
   if os.environ.get('FAKEUPLOAD') == '1':
     return False
-  if target == 'dsm':
-    from openpilot.selfdrive.carrot.server.services.web_settings import read_web_settings
-    try:
-      settings = read_web_settings()
-    except Exception:
-      settings = {}
-    base, token = web_upload_settings(settings)
-    token = token or create_web_upload_session_sync(base, payload, requests.post, 'tmux')
-    url, headers = tmux_web_target(settings, token)
-  else:
-    url, headers = carrot_logs_web_target()
-  response = post_tmux_web(url, headers, payload, str(path), post=requests.post)
-  return 200 <= response.status_code < 300
+  if target != 'road_viewer':
+    return False
+  from openpilot.selfdrive.carrot.server.road_viewer import diagnostics
+  header_event, tmux_text = _parse_crash_file(path)
+  ev = dict(header_event)
+  if isinstance(event, dict):
+    ev.update(event)
+  result = diagnostics.send_crash(
+    process_name=str(ev.get('name') or 'unknown'),
+    exit_code=int(ev.get('exitcode', 1)),
+    tmux=tmux_text,
+    ts=ev.get('time') or ev.get('captured_at'),
+    event_id=ev.get('event_id') or ev.get('id'),
+    pid=ev.get('pid'),
+    signal_name=ev.get('signal'),
+    branch=(payload or {}).get('git_branch') or ev.get('git_branch'),
+    commit=(payload or {}).get('git_commit') or ev.get('git_commit'),
+    car_name=(payload or {}).get('car_name'),
+    retry_delays=(),
+  )
+  if result.ok:
+    return True
+  # Do not retry permanently rejected payloads (400 / 413).
+  if not result.skipped and not result.retryable and result.status in (400, 413):
+    return True
+  return False
 
 
 class CrashCollector:
@@ -157,6 +185,7 @@ class CrashCollector:
       except ValueError:
         event['signal'] = 'unknown'
     event['captured_at'] = time.time()  # noqa: TID251 - compare capture and incident wall time
+    event.setdefault('event_id', uuid.uuid4().hex)
     # Capture first, before any Params read or upload can wait on I/O.
     text = self.capture(event).encode('utf-8')[-MAX_TEXT:].decode('utf-8', errors='replace')
     try:
@@ -187,7 +216,7 @@ class CrashCollector:
       try:
         with self.lock:
           report = json.loads(path.read_text(encoding='utf-8'))
-        for target in ('dsm', 'carrot_logs'):
+        for target in UPLOAD_TARGETS:
           if target in report['sent']:
             continue
           try:

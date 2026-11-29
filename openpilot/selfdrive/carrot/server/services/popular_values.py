@@ -18,33 +18,13 @@ from .settings import get_settings_cached
 DEFAULT_TIMEOUT_S = 4.0
 DEFAULT_RETRY_COUNT = 5
 DEFAULT_RETRY_DELAY_S = 15.0
-_DEFAULT_BASE_URL_KEY = 41
-_DEFAULT_BASE_URL_BYTES = (
-  65, 93, 93, 89, 90, 19, 6, 6, 74, 89, 95, 7, 67, 70, 68, 64, 71, 66, 64, 26,
-  28, 29, 7, 69, 64, 95, 76,
-)
 USER_AGENT = "openpilot-carrot-param-value/1"
-# Cloudflare Access service-token (optional). Sent as CF-Access-Client-Id /
-# CF-Access-Client-Secret so devices pass when the server sits behind Access.
-# Resolution order: env (CARROT_PARAM_VALUE_CF_ID/_SECRET) -> Params
-# (CarrotParamValueCfId/CarrotParamValueCfSecret) -> embedded obfuscated default.
-_DEFAULT_CF_ACCESS_ID_KEY = 41
-_DEFAULT_CF_ACCESS_ID_BYTES: tuple[int, ...] = (
-  25, 31, 76, 77, 24, 30, 75, 79, 31, 72, 75, 29, 26, 16, 17, 79, 28, 30, 28, 79,
-  25, 31, 72, 25, 16, 16, 27, 31, 72, 79, 29, 75, 7, 72, 74, 74, 76, 90, 90,
-)
-_DEFAULT_CF_ACCESS_SECRET_KEY = 41
-_DEFAULT_CF_ACCESS_SECRET_BYTES: tuple[int, ...] = (
-  74, 31, 25, 29, 17, 79, 16, 74, 24, 24, 31, 29, 16, 24, 25, 76, 29, 76, 29, 26,
-  75, 16, 27, 29, 24, 75, 16, 31, 27, 24, 74, 76, 76, 28, 74, 27, 30, 29, 79, 79,
-  75, 79, 74, 74, 75, 16, 79, 16, 25, 72, 30, 24, 28, 29, 16, 28, 79, 16, 75, 16,
-  31, 75, 76, 31,
-)
 _popular_values_memory: dict[str, Any] | None = None
 
 
 def _decode_default_base_url() -> str:
-  return "".join(chr(value ^ _DEFAULT_BASE_URL_KEY) for value in _DEFAULT_BASE_URL_BYTES)
+  # Disabled: external cpv.jominki354.live telemetry is blocked.
+  return ""
 
 
 def _env_float(name: str, default: float) -> float:
@@ -109,44 +89,13 @@ def _repo_id_from_remote(remote: str) -> str:
 
 
 def _snapshot_url(params: Params | None = None) -> str:
-  url = str(os.environ.get("CARROT_PARAM_VALUE_SNAPSHOT_URL", "")).strip()
-  if not url and params is not None:
-    url = _param_text(params, "CarrotParamValueSnapshotUrl")
-  if url:
-    return url
-
-  base_url = str(os.environ.get("CARROT_PARAM_VALUE_URL", "")).strip()
-  if not base_url and params is not None:
-    base_url = _param_text(params, "CarrotParamValueUrl")
-  if not base_url:
-    base_url = _decode_default_base_url()
-  if not base_url:
-    return ""
-  return base_url.rstrip("/") + "/api/carrot-settings/snapshot"
+  # Disabled: external cpv.jominki354.live snapshot upload is blocked.
+  return ""
 
 
 def _popular_url(params: Params | None = None) -> str:
-  url = str(os.environ.get("CARROT_PARAM_VALUE_POPULAR_URL", "")).strip()
-  if not url and params is not None:
-    url = _param_text(params, "CarrotParamValuePopularUrl")
-  if url:
-    return url
-
-  base_url = str(os.environ.get("CARROT_PARAM_VALUE_URL", "")).strip()
-  if not base_url and params is not None:
-    base_url = _param_text(params, "CarrotParamValueUrl")
-  if not base_url:
-    base_url = _decode_default_base_url()
-  if base_url:
-    return base_url.rstrip("/") + "/api/carrot-settings/popular"
-
-  snapshot_url = _snapshot_url(params)
-  if snapshot_url.endswith("/api/carrot-settings/snapshot"):
-    return snapshot_url[: -len("/snapshot")] + "/popular"
-  parsed = urlparse(snapshot_url)
-  if not parsed.scheme or not parsed.netloc:
-    return ""
-  return urlunparse((parsed.scheme, parsed.netloc, "/api/carrot-settings/popular", "", "", ""))
+  # Disabled: external cpv.jominki354.live popular query is blocked.
+  return ""
 
 
 def _settings_hash(data: dict[str, Any], param_names: list[str]) -> str:
@@ -325,122 +274,36 @@ def get_popular_value_detail(name: str) -> dict[str, Any]:
 
 
 def _cf_access_token(params: Params | None = None) -> tuple[str, str]:
-  cid = str(os.environ.get("CARROT_PARAM_VALUE_CF_ID", "")).strip()
-  sec = str(os.environ.get("CARROT_PARAM_VALUE_CF_SECRET", "")).strip()
-  if params is not None:
-    if not cid:
-      cid = _param_text(params, "CarrotParamValueCfId")
-    if not sec:
-      sec = _param_text(params, "CarrotParamValueCfSecret")
-  if not cid:
-    cid = "".join(chr(v ^ _DEFAULT_CF_ACCESS_ID_KEY) for v in _DEFAULT_CF_ACCESS_ID_BYTES)
-  if not sec:
-    sec = "".join(chr(v ^ _DEFAULT_CF_ACCESS_SECRET_KEY) for v in _DEFAULT_CF_ACCESS_SECRET_BYTES)
-  return cid, sec
+  return "", ""
 
 
 def _request_headers(params: Params | None = None) -> dict[str, str]:
-  headers = {"User-Agent": USER_AGENT}
-  cid, sec = _cf_access_token(params)
-  if cid and sec:
-    headers["CF-Access-Client-Id"] = cid
-    headers["CF-Access-Client-Secret"] = sec
-  return headers
+  return {"User-Agent": USER_AGENT}
 
 
 async def _post_snapshot(session: ClientSession, url: str, payload: dict[str, Any], timeout_s: float, headers: dict[str, str]) -> tuple[bool, int, str]:
-  try:
-    async with session.post(url, json=payload, timeout=timeout_s, headers=headers) as resp:
-      text = await resp.text()
-      return 200 <= resp.status < 300, int(resp.status), text
-  except Exception as exc:
-    return False, 0, str(exc)
+  return False, 0, "disabled"
 
 
 async def download_popular_values_once(session: ClientSession) -> dict[str, Any] | None:
-  if not HAS_PARAMS:
-    return None
-  params = Params()
-  url = _popular_url(params)
-  car_key = _param_text(params, "CarSelected3")
-  settings_hash = _current_settings_hash()
-  if not url or not car_key:
-    return None
-
-  timeout_s = max(1.0, _env_float("CARROT_PARAM_VALUE_TIMEOUT_S", DEFAULT_TIMEOUT_S))
-  try:
-    async with session.get(
-      url,
-      params={"car_key_type": "CarSelected3", "car_key": car_key, "settings_hash": settings_hash},
-      timeout=timeout_s,
-      headers=_request_headers(params),
-    ) as resp:
-      data = await resp.json(content_type=None)
-      if resp.status < 200 or resp.status >= 300 or not isinstance(data, dict):
-        print(f"[carrot_param_value] popular download failed status={resp.status}", flush=True)
-        return None
-      saved = store_popular_values_memory(data)
-      print(
-        f"[carrot_param_value] popular loaded car_key={saved.get('car_key')} params={len(saved.get('popular_values') or {})}",
-        flush=True,
-      )
-      return saved
-  except Exception as exc:
-    print(f"[carrot_param_value] popular download failed: {exc}", flush=True)
-    return None
+  # Disabled: external cpv.jominki354.live query is blocked.
+  return None
 
 
 async def popular_value_upload_once(session: ClientSession) -> bool:
-  if not HAS_PARAMS:
-    return False
-  params = Params()
-  url = _snapshot_url(params)
-  if not url:
-    return False
-
-  try:
-    payload = build_snapshot_payload()
-  except Exception as exc:
-    print(f"[carrot_param_value] snapshot build failed: {exc}", flush=True)
-    return False
-  if not payload:
-    return False
-
-  timeout_s = max(1.0, _env_float("CARROT_PARAM_VALUE_TIMEOUT_S", DEFAULT_TIMEOUT_S))
-  retry_count = max(1, _env_int("CARROT_PARAM_VALUE_RETRY_COUNT", DEFAULT_RETRY_COUNT))
-  retry_delay_s = max(1.0, _env_float("CARROT_PARAM_VALUE_RETRY_DELAY_S", DEFAULT_RETRY_DELAY_S))
-
-  headers = _request_headers(params)
-  for attempt in range(1, retry_count + 1):
-    ok, status, body = await _post_snapshot(session, url, payload, timeout_s, headers)
-    if ok:
-      print(
-        f"[carrot_param_value] uploaded car_key={payload.get('car_key')} params={len(payload.get('values') or {})}",
-        flush=True,
-      )
-      return True
-    print(f"[carrot_param_value] upload failed attempt={attempt}/{retry_count} status={status} body={body[:160]}", flush=True)
-    if attempt < retry_count:
-      await asyncio.sleep(retry_delay_s)
+  # Disabled: external cpv.jominki354.live boot snapshot upload is blocked.
   return False
 
 
 async def refresh_popular_values_once(session: ClientSession, *, upload: bool = True) -> dict[str, Any]:
-  uploaded = False
-  if upload:
-    uploaded = await popular_value_upload_once(session)
-  cache = await download_popular_values_once(session)
-  if cache is None:
-    cache = read_popular_values_memory()
-  cache["uploaded"] = uploaded
+  cache = read_popular_values_memory()
+  cache["uploaded"] = False
   return cache
 
 
 def start_popular_value_upload(app: Any) -> asyncio.Task | None:
-  session = app.get("http")
-  if session is None:
-    return None
-  return asyncio.create_task(refresh_popular_values_once(session, upload=True))
+  # Disabled: do not upload settings snapshots to external cpv server.
+  return None
 
 
 _popular_refresh_last_at = 0.0
@@ -448,23 +311,5 @@ _popular_refresh_task: asyncio.Task | None = None
 
 
 def schedule_popular_value_refresh(app: Any, min_interval: float | None = None) -> None:
-  """Kick a throttled, download-only refresh from the central server.
-
-  Non-blocking and single-flight: called on each settings read so the web
-  reflects fleet changes within ~min_interval, without polling or websockets.
-  Does NOT re-upload (that only happens once at boot)."""
-  global _popular_refresh_last_at, _popular_refresh_task
-  session = app.get("http")
-  if session is None:
-    return
-  interval = (
-    _env_float("CARROT_PARAM_VALUE_REFRESH_MIN_S", 60.0)
-    if min_interval is None else min_interval
-  )
-  now = time.time()
-  if now - _popular_refresh_last_at < interval:
-    return
-  if _popular_refresh_task is not None and not _popular_refresh_task.done():
-    return
-  _popular_refresh_last_at = now
-  _popular_refresh_task = asyncio.create_task(download_popular_values_once(session))
+  # Disabled: do not fetch popular values from external cpv server.
+  return

@@ -1,52 +1,56 @@
 #!/usr/bin/env python3
+"""Road Viewer Netlink IPv4-change & state Heartbeat daemon.
+
+Replaces the legacy cwp.jominki354.live push daemon while keeping the `cweb_push`
+managed process entry intact for onroad-gate compatibility.
+
+- Listens on Linux Netlink (AF_NETLINK, NETLINK_ROUTE, RTMGRP_IPV4_IFADDR) for
+  millisecond-latency IPv4 address changes.
+- Sends POST /api/device/heartbeat (RV1 HMAC-SHA256) immediately when the local
+  IPv4 is RFC1918 private (10/8, 172.16/12, 192.168/16), with fast retries
+  (0.5s -> 1.0s -> 2.0s) to ride out post-DHCP routing initialization.
+- Sends auxiliary heartbeats every 45s (matching server online_ttl_s=90s) or
+  immediately whenever is_onroad or branch changes.
+- Falls back cleanly to a 5s poll when AF_NETLINK is unavailable.
+- Silently skips all network I/O when Road Viewer is not paired.
+"""
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import random
+import select
 import socket
+import struct
 import time
-import urllib.error
-import urllib.request
-from ipaddress import ip_address
-from typing import Any
+from typing import Any, Callable
 
-from openpilot.common.params import Params
+try:
+  from openpilot.common.params import Params
+except Exception:
+  Params = None  # type: ignore[assignment,misc]
 
+from openpilot.selfdrive.carrot.server.road_viewer import diagnostics
 
-_DEFAULT_REPORT_URL_KEY = 23
-_DEFAULT_REPORT_URL_BYTES = (
-  127, 99, 99, 103, 100, 45, 56, 56, 116, 96, 103, 57, 125, 120, 122, 126, 121,
-  124, 126, 36, 34, 35, 57, 123, 126, 97, 114, 56, 101, 114, 103, 120, 101, 99,
-)
 DEFAULT_WEB_PORT = 7000
 DEFAULT_IFACE = "wlan0"
-DEFAULT_POLL_INTERVAL_S = 5.0
-DEFAULT_HEARTBEAT_INTERVAL_S = 10.0
-DEFAULT_DEBOUNCE_S = 1.0
-DEFAULT_TIMEOUT_S = 4.0
-DEFAULT_BACKOFF_S = 5.0
-MAX_BACKOFF_S = 180.0
+DEFAULT_HEARTBEAT_INTERVAL_S = 45.0
+DEFAULT_FALLBACK_POLL_S = 5.0
+DEFAULT_STATE_CHECK_S = 5.0
+DEFAULT_TIMEOUT_S = 5.0
+IP_CHANGE_RETRY_DELAYS = (0.5, 1.0, 2.0)
+
+# Linux rtnetlink constants (uapi/linux/rtnetlink.h)
+RTMGRP_IPV4_IFADDR = 0x10
+RTM_NEWADDR = 20
+RTM_DELADDR = 21
+_NLMSG_HDR_FMT = "=IHHII"
+_NLMSG_HDR_SIZE = struct.calcsize(_NLMSG_HDR_FMT)
 
 
-def _decode_default_report_url() -> str:
-  return "".join(chr(value ^ _DEFAULT_REPORT_URL_KEY) for value in _DEFAULT_REPORT_URL_BYTES)
-
-
-def _default_heartbeat_url(report_url: str) -> str:
-  if report_url.endswith("/report"):
-    return report_url[:-len("/report")] + "/heartbeat"
-  return report_url.rstrip("/") + "/heartbeat"
-
-
-def _default_notify_url(report_url: str) -> str:
-  if report_url.endswith("/report"):
-    return report_url[:-len("/report")] + "/notify"
-  return report_url.rstrip("/") + "/notify"
-
-
-def _param_text(params: Params, key: str, default: str = "") -> str:
+def _param_text(params: Any, key: str, default: str = "") -> str:
+  if params is None:
+    return default
   try:
     value = params.get(key)
     if isinstance(value, bytes):
@@ -57,30 +61,32 @@ def _param_text(params: Params, key: str, default: str = "") -> str:
     return default
 
 
-def _usable_ip(value: str | None) -> str:
+def _param_bool(params: Any, key: str, default: bool = False) -> bool:
+  if params is None:
+    return default
   try:
-    text = str(value or "").strip()
-    addr = ip_address(text)
-    if addr.version != 4:
-      return ""
-    if addr.is_unspecified or addr.is_loopback or addr.is_multicast:
-      return ""
-    if addr.is_link_local:
-      return ""
-    return text
+    get_bool = getattr(params, "get_bool", None)
+    if callable(get_bool):
+      return bool(get_bool(key))
+    raw = _param_text(params, key)
+    return raw.lower() in {"1", "true", "yes", "on"}
   except Exception:
-    return ""
+    return default
+
+
+def _usable_ip(value: str | None) -> str:
+  text = str(value or "").strip()
+  return text if diagnostics.is_rfc1918_ipv4(text) else ""
 
 
 def _iface_ipv4(iface: str) -> str:
   try:
     import fcntl
-    import struct
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
       raw = fcntl.ioctl(
         sock.fileno(),
-        0x8915,
+        0x8915,  # SIOCGIFADDR
         struct.pack("256s", iface[:15].encode("utf-8")),
       )[20:24]
     return _usable_ip(socket.inet_ntoa(raw))
@@ -99,211 +105,278 @@ def _route_ipv4() -> str:
 
 
 def get_local_ip(iface: str = DEFAULT_IFACE) -> str:
+  """Return the device's RFC1918 private IPv4 address, or empty string."""
   return _iface_ipv4(iface) or _route_ipv4()
 
 
-def _meaningful_device_id(value: str) -> str:
-  text = str(value or "").strip()
-  if not text:
-    return ""
-  if text.lower() in {"unknown", "none", "null", "unregistereddevice"}:
-    return ""
-  return text
+def parse_netlink_ipv4_event(data: bytes) -> bool:
+  """Return True if raw Netlink packet(s) contain RTM_NEWADDR or RTM_DELADDR."""
+  offset = 0
+  total = len(data)
+  found = False
+  while offset + _NLMSG_HDR_SIZE <= total:
+    nlmsg_len, nlmsg_type, _flags, _seq, _pid = struct.unpack_from(_NLMSG_HDR_FMT, data, offset)
+    if nlmsg_len < _NLMSG_HDR_SIZE:
+      break
+    if nlmsg_type in (RTM_NEWADDR, RTM_DELADDR):
+      found = True
+    # Netlink messages are 4-byte aligned (NLMSG_ALIGN).
+    aligned = (nlmsg_len + 3) & ~3
+    if aligned <= 0:
+      break
+    offset += aligned
+  return found
 
 
-def device_id(params: Params) -> str:
-  for value in (
-    _param_text(params, "DongleId"),
-    _param_text(params, "HardwareSerial"),
-  ):
-    value = _meaningful_device_id(value)
-    if value:
-      return value
-  return socket.gethostname() or "comma"
+class NetlinkAddrMonitor:
+  """Watches Linux kernel IPv4 address events via AF_NETLINK / NETLINK_ROUTE."""
 
+  def __init__(self, sock: Any | None = None) -> None:
+    self.sock = sock
+    self._owns_sock = False
+    if self.sock is None:
+      self.sock = self._open_socket()
+      self._owns_sock = self.sock is not None
 
-def build_payload(params: Params, local_ip: str, port: int) -> dict[str, Any]:
-  return {
-    "deviceId": device_id(params),
-    "ip": local_ip,
-    "port": int(port),
-  }
-
-
-def post_json(url: str, payload: dict[str, Any], timeout_s: float) -> tuple[bool, int, str]:
-  data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-  req = urllib.request.Request(
-    url=url,
-    data=data,
-    headers={
-      "Content-Type": "application/json",
-      "User-Agent": "openpilot-cweb-push/1",
-    },
-    method="POST",
-  )
-  try:
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-      body = resp.read().decode("utf-8", errors="replace")
-      return 200 <= resp.status < 300, int(resp.status), body
-  except urllib.error.HTTPError as exc:
+  @staticmethod
+  def _open_socket() -> socket.socket | None:
+    af_netlink = getattr(socket, "AF_NETLINK", None)
+    netlink_route = getattr(socket, "NETLINK_ROUTE", None)
+    if af_netlink is None or netlink_route is None:
+      return None
     try:
-      body = exc.read().decode("utf-8", errors="replace")
-    except Exception:
-      body = ""
-    return False, int(exc.code), body
-  except Exception as exc:
-    return False, 0, str(exc)
+      sock = socket.socket(af_netlink, socket.SOCK_RAW, netlink_route)
+      sock.bind((0, RTMGRP_IPV4_IFADDR))
+      sock.setblocking(False)
+      return sock
+    except OSError:
+      return None
+
+  @property
+  def available(self) -> bool:
+    return self.sock is not None
+
+  def wait(self, timeout_s: float, *, sleep_fn: Callable[[float], None] = time.sleep) -> bool:
+    """Block up to timeout_s. Returns True immediately if an IPv4 address event arrived."""
+    wait_s = max(0.0, float(timeout_s))
+    if self.sock is None:
+      sleep_fn(wait_s)
+      return False
+    try:
+      readable, _, _ = select.select([self.sock], [], [], wait_s)
+    except OSError:
+      sleep_fn(wait_s)
+      return False
+    if not readable:
+      return False
+
+    ipv4_changed = False
+    while True:
+      try:
+        packet = self.sock.recv(65536)
+      except BlockingIOError:
+        break
+      except OSError:
+        break
+      if not packet:
+        break
+      if parse_netlink_ipv4_event(packet):
+        ipv4_changed = True
+    return ipv4_changed
+
+  def close(self) -> None:
+    if self._owns_sock and self.sock is not None:
+      try:
+        self.sock.close()
+      except OSError:
+        pass
+      self.sock = None
 
 
-class CwebPushReporter:
+class RoadViewerHeartbeatReporter:
+  """Sends Road Viewer heartbeats on immediate IP/state changes and every 45s."""
+
   def __init__(
     self,
-    params: Params,
-    report_url: str,
-    heartbeat_url: str,
-    iface: str,
-    port: int,
-    timeout_s: float,
-    heartbeat_interval_s: float,
-    debounce_s: float,
+    params: Any,
+    *,
+    iface: str = DEFAULT_IFACE,
+    port: int = DEFAULT_WEB_PORT,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+    heartbeat_interval_s: float = DEFAULT_HEARTBEAT_INTERVAL_S,
+    state_check_interval_s: float = DEFAULT_STATE_CHECK_S,
+    fallback_poll_s: float = DEFAULT_FALLBACK_POLL_S,
     dry_run: bool = False,
+    ip_getter: Callable[[str], str] = get_local_ip,
+    sender: Callable[..., diagnostics.DiagResult] = diagnostics.send_heartbeat,
+    monotonic_fn: Callable[[], float] = time.monotonic,
+    time_fn: Callable[[], float] = time.time,
+    sleep_fn: Callable[[float], None] = time.sleep,
   ) -> None:
     self.params = params
-    self.report_url = report_url
-    self.heartbeat_url = heartbeat_url
     self.iface = iface
-    self.port = port
-    self.timeout_s = timeout_s
-    self.heartbeat_interval_s = max(heartbeat_interval_s, 5.0)
-    self.debounce_s = debounce_s
+    self.port = int(port)
+    self.timeout_s = float(timeout_s)
+    self.heartbeat_interval_s = max(float(heartbeat_interval_s), 5.0)
+    self.state_check_interval_s = max(float(state_check_interval_s), 0.1)
+    self.fallback_poll_s = max(float(fallback_poll_s), 0.1)
     self.dry_run = dry_run
-    self.last_success_ip = ""
-    self.current_candidate_ip = ""
-    self.current_candidate_since = 0.0
-    self.was_down = True
-    self.first_report = True
-    self.next_retry_at = 0.0
-    self.backoff_s = DEFAULT_BACKOFF_S
-    self.next_heartbeat_at = time.monotonic() + random.uniform(0.0, self.heartbeat_interval_s)
+    self.ip_getter = ip_getter
+    self.sender = sender
+    self.monotonic_fn = monotonic_fn
+    self.time_fn = time_fn
+    self.sleep_fn = sleep_fn
+
+    self.last_sent_ip = ""
+    self.last_sent_onroad: bool | None = None
+    self.last_sent_branch: str | None = None
+    self.last_sent_at: float | None = None
 
   def _status(self, state: str, **extra: Any) -> None:
     data = {
       "state": state,
-      "ts": int(time.time()),
-      "last_success_ip": self.last_success_ip,
+      "ts": int(self.time_fn()),
+      "last_sent_ip": self.last_sent_ip,
       **extra,
     }
-    line = "[cweb_push] " + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    print(line, flush=True)
+    print("[cweb_push] " + json.dumps(data, ensure_ascii=False, separators=(",", ":")), flush=True)
 
-  def poll_once(self) -> bool:
-    now = time.monotonic()
-    local_ip = get_local_ip(self.iface)
-    if not local_ip:
-      self.was_down = True
-      self.current_candidate_ip = ""
-      self.current_candidate_since = 0.0
-      self._status("no_ip")
+  def _read_state(self) -> tuple[bool, str, str, str]:
+    is_onroad = _param_bool(self.params, "IsOnroad", False)
+    branch = _param_text(self.params, "GitBranch")
+    commit = _param_text(self.params, "GitCommit")
+    car_name = _param_text(self.params, "CarName")
+    return is_onroad, branch, commit, car_name
+
+  def step(self, *, netlink_event: bool = False) -> bool:
+    now = self.monotonic_fn()
+    local_ip = self.ip_getter(self.iface)
+    if not local_ip or not diagnostics.is_rfc1918_ipv4(local_ip):
+      if netlink_event:
+        self._status("no_rfc1918_ip")
       return False
 
-    if local_ip != self.current_candidate_ip:
-      self.current_candidate_ip = local_ip
-      self.current_candidate_since = now
-      self._status("ip_candidate", ip=local_ip)
+    is_onroad, branch, commit, car_name = self._read_state()
+    ip_changed = (local_ip != self.last_sent_ip)
+    state_changed = (
+      self.last_sent_onroad is None
+      or is_onroad != self.last_sent_onroad
+      or branch != self.last_sent_branch
+    )
+    periodic_due = (
+      self.last_sent_at is None
+      or (now - self.last_sent_at) >= self.heartbeat_interval_s
+    )
+
+    if not (ip_changed or state_changed or periodic_due):
       return False
 
-    if now - self.current_candidate_since < self.debounce_s:
-      return False
-
-    should_report = self.first_report or local_ip != self.last_success_ip
-    if not should_report:
-      if now >= self.next_heartbeat_at:
-        payload = build_payload(self.params, local_ip, self.port)
-        self.next_heartbeat_at = now + self.heartbeat_interval_s + random.uniform(0.0, min(3.0, self.heartbeat_interval_s * 0.15))
-        if self.dry_run:
-          self._status("heartbeat_dry_run", ip=local_ip, payload=payload)
-          return True
-        ok, status, body = post_json(self.heartbeat_url, payload, self.timeout_s)
-        self._status(
-          "heartbeat" if ok else "heartbeat_failed",
-          ip=local_ip,
-          http_status=status,
-          response=body[:240],
-        )
-        return ok
-      self._status("idle", ip=local_ip)
-      return False
-
-    if now < self.next_retry_at:
-      return False
-
-    payload = build_payload(self.params, local_ip, self.port)
+    reason = "ip_change" if ip_changed else ("state_change" if state_changed else "periodic")
+    retry_delays = IP_CHANGE_RETRY_DELAYS if ip_changed else ()
 
     if self.dry_run:
-      self.last_success_ip = local_ip
-      self.was_down = False
-      self.first_report = False
-      self._status("dry_run", ip=local_ip, payload=payload)
+      self.last_sent_ip = local_ip
+      self.last_sent_onroad = is_onroad
+      self.last_sent_branch = branch
+      self.last_sent_at = now
+      self._status("dry_run", reason=reason, ip=local_ip, is_onroad=is_onroad, branch=branch)
       return True
 
-    ok, status, body = post_json(self.report_url, payload, self.timeout_s)
-    if ok:
-      self.last_success_ip = local_ip
-      self.was_down = False
-      self.first_report = False
-      self.backoff_s = DEFAULT_BACKOFF_S
-      self.next_retry_at = 0.0
-      self.next_heartbeat_at = now + self.heartbeat_interval_s
-      self._status("reported", ip=local_ip, http_status=status, response=body[:240])
+    result = self.sender(
+      local_ip=local_ip,
+      is_onroad=is_onroad,
+      ts=self.time_fn(),
+      port=self.port,
+      branch=branch,
+      commit=commit,
+      car_name=car_name,
+      timeout_s=self.timeout_s,
+      retry_delays=retry_delays,
+      sleep_fn=self.sleep_fn,
+    )
+    if result.ok:
+      self.last_sent_ip = local_ip
+      self.last_sent_onroad = is_onroad
+      self.last_sent_branch = branch
+      self.last_sent_at = self.monotonic_fn()
+      self._status("sent", reason=reason, ip=local_ip, is_onroad=is_onroad, http_status=result.status)
       return True
 
-    self.next_retry_at = now + self.backoff_s
-    self.backoff_s = min(self.backoff_s * 2.0, MAX_BACKOFF_S)
-    self._status("report_failed", ip=local_ip, http_status=status, error=body[:240], retry_in_s=round(self.backoff_s, 1))
+    if result.skipped:
+      # Unpaired or invalid IP: update timer so we do not spin tightly.
+      self.last_sent_at = self.monotonic_fn()
+      return False
+
+    self._status(
+      "failed",
+      reason=reason,
+      ip=local_ip,
+      http_status=result.status,
+      error=result.error[:240],
+      attempts=result.attempts,
+    )
     return False
+
+  def next_wait_s(self, *, netlink_available: bool) -> float:
+    base = self.state_check_interval_s if netlink_available else self.fallback_poll_s
+    if self.last_sent_at is None:
+      return min(base, 1.0)
+    remaining = self.heartbeat_interval_s - (self.monotonic_fn() - self.last_sent_at)
+    if remaining <= 0:
+      return 0.0
+    return min(base, remaining)
+
+  def run_forever(self, monitor: NetlinkAddrMonitor | None = None, *, max_iterations: int | None = None) -> None:
+    owns_monitor = monitor is None
+    if monitor is None:
+      monitor = NetlinkAddrMonitor()
+    iterations = 0
+    try:
+      self.step(netlink_event=False)
+      while max_iterations is None or iterations < max_iterations:
+        iterations += 1
+        wait_s = self.next_wait_s(netlink_available=monitor.available)
+        event_arrived = monitor.wait(wait_s, sleep_fn=self.sleep_fn)
+        self.step(netlink_event=event_arrived)
+    finally:
+      if owns_monitor:
+        monitor.close()
 
 
 def main() -> None:
   parser = argparse.ArgumentParser()
-  parser.add_argument("--once", action="store_true", help="run one stable-IP report check and exit")
-  parser.add_argument("--dry-run", action="store_true", help="print payload without POSTing")
-  parser.add_argument("--url", default=os.environ.get("CWEB_PUSH_REPORT_URL", _decode_default_report_url()))
-  parser.add_argument("--heartbeat-url", default=os.environ.get("CWEB_PUSH_HEARTBEAT_URL"))
+  parser.add_argument("--once", action="store_true", help="send one heartbeat check and exit")
+  parser.add_argument("--dry-run", action="store_true", help="print heartbeat without POSTing")
   parser.add_argument("--iface", default=os.environ.get("CWEB_PUSH_IFACE", DEFAULT_IFACE))
   parser.add_argument("--port", type=int, default=int(os.environ.get("CWEB_PUSH_PORT", DEFAULT_WEB_PORT)))
-  parser.add_argument("--interval", type=float, default=float(os.environ.get("CWEB_PUSH_INTERVAL_S", DEFAULT_POLL_INTERVAL_S)))
-  parser.add_argument("--heartbeat-interval", type=float, default=float(os.environ.get("CWEB_PUSH_HEARTBEAT_INTERVAL_S", DEFAULT_HEARTBEAT_INTERVAL_S)))
-  parser.add_argument("--debounce", type=float, default=float(os.environ.get("CWEB_PUSH_DEBOUNCE_S", DEFAULT_DEBOUNCE_S)))
+  parser.add_argument("--heartbeat-interval", type=float,
+                      default=float(os.environ.get("CWEB_PUSH_HEARTBEAT_INTERVAL_S", DEFAULT_HEARTBEAT_INTERVAL_S)))
   parser.add_argument("--timeout", type=float, default=float(os.environ.get("CWEB_PUSH_TIMEOUT_S", DEFAULT_TIMEOUT_S)))
   args = parser.parse_args()
-  heartbeat_url = args.heartbeat_url or _default_heartbeat_url(args.url)
 
-  params = Params()
-  reporter = CwebPushReporter(
+  params = Params() if Params is not None else None
+  reporter = RoadViewerHeartbeatReporter(
     params=params,
-    report_url=args.url,
-    heartbeat_url=heartbeat_url,
     iface=args.iface,
     port=args.port,
     timeout_s=args.timeout,
     heartbeat_interval_s=args.heartbeat_interval,
-    debounce_s=args.debounce,
     dry_run=args.dry_run,
   )
 
-  print(f"[cweb_push] starting iface={args.iface} port={args.port} heartbeat_interval={args.heartbeat_interval:g}s", flush=True)
-  if args.once:
-    deadline = time.monotonic() + max(args.debounce + 2.0, 3.0)
-    while time.monotonic() < deadline:
-      if reporter.poll_once():
-        return
-      time.sleep(min(args.interval, 0.5))
-    reporter._status("once_no_report")
-    return
-
-  while True:
-    reporter.poll_once()
-    time.sleep(max(args.interval, 1.0))
+  monitor = NetlinkAddrMonitor()
+  print(
+    f"[cweb_push] starting road_viewer heartbeat iface={args.iface} port={args.port} "
+    f"interval={args.heartbeat_interval:g}s netlink={monitor.available}",
+    flush=True,
+  )
+  try:
+    if args.once:
+      reporter.step(netlink_event=False)
+      return
+    reporter.run_forever(monitor=monitor)
+  finally:
+    monitor.close()
 
 
 if __name__ == "__main__":

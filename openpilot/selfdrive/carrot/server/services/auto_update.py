@@ -374,60 +374,8 @@ async def _diff_stats(old_head: str, new_head: str) -> tuple[int, int, int]:
 
 
 async def _notify_cwp(old_head: str) -> None:
-  # Best-effort "what changed" push to the CWP NAS, reusing the cweb_push client
-  # helpers. Never raises (caller wraps too) and runs the blocking POST in a
-  # thread so the aiohttp event loop is never stalled by a dead/slow server.
-  from openpilot.common.params import Params
-
-  from ...cweb_push import (
-    _decode_default_report_url,
-    _default_notify_url,
-    device_id,
-    post_json,
-  )
-
-  if not old_head:
-    return
-
-  rc, new_head = await _git(["rev-parse", "HEAD"], GIT_INFO_TIMEOUT)
-  new_head = new_head.strip()
-  if rc != 0 or not new_head or new_head == old_head:
-    return
-
-  _, branch = await _git(["branch", "--show-current"], GIT_INFO_TIMEOUT)
-  branch = branch.strip()
-
-  rc, log_out = await _git(["log", "--pretty=%h|%s", f"{old_head}..{new_head}"], GIT_INFO_TIMEOUT)
-  commits = []
-  if rc == 0:
-    for line in log_out.splitlines():
-      h, sep, subject = line.partition("|")
-      if sep:
-        commits.append({"hash": h.strip(), "subject": subject.strip()})
-  if not commits:
-    return
-
-  files, additions, deletions = await _diff_stats(old_head, new_head)
-
-  report_url = os.environ.get("CWEB_PUSH_REPORT_URL") or _decode_default_report_url()
-  notify_url = os.environ.get("CWEB_PUSH_NOTIFY_URL") or _default_notify_url(report_url)
-
-  payload = {
-    "deviceId": device_id(Params()),
-    "branch": branch,
-    "count": len(commits),
-    "head": new_head[:7],
-    "commits": commits[:10],
-    "files": files,
-    "additions": additions,
-    "deletions": deletions,
-  }
-  token = (os.environ.get("CWEB_PUSH_REPORT_TOKEN") or "").strip()
-  if token:
-    payload["token"] = token
-
-  ok, status, _ = await asyncio.to_thread(post_json, notify_url, payload, NOTIFY_TIMEOUT)
-  print(f"[auto_update] notify {'sent' if ok else 'failed'} commits={len(commits)} http={status}", flush=True)
+  # Disabled: external cwp.jominki354.live/notify push is blocked.
+  return
 
 
 async def _run_git_pull(target_head: str) -> tuple[bool, bool, str]:

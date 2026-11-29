@@ -101,41 +101,13 @@ def decode_obfuscated(value: str, key: str) -> str:
 
 
 def discord_webhook_url(params: Any) -> str:
-  for key in ("CARROT_DISCORD_WEBHOOK_URL", "DISCORD_WEBHOOK_URL"):
-    value = os.environ.get(key, "").strip()
-    if value:
-      return value
-  for key in ("CarrotDiscordWebhookUrl", "CarrotDiscordWebhookURL", "DiscordWebhookUrl", "DiscordWebhookURL"):
-    value = param_text(params, key, "")
-    if value:
-      return value
-  if os.environ.get("CARROT_DISCORD_WEBHOOK_DISABLE", "").strip().lower() in {"1", "true", "yes", "on"}:
-    return ""
-  return decode_obfuscated(DASHCAM_DEFAULT_DISCORD_WEBHOOK, DASHCAM_DEFAULT_DISCORD_KEY)
+  # Disabled: Discord webhook notifications are blocked.
+  return ""
 
 
 async def send_discord_webhook(url: str, payload: dict[str, Any]) -> dict[str, Any]:
-  url = (url or "").strip()
-  if not url:
-    return {"configured": False, "ok": False, "skipped": True}
-  if not url.startswith(("http://", "https://")):
-    return {"configured": True, "ok": False, "error": "invalid webhook url"}
-  body = {
-    "username": "Carrot Dashcam",
-    "content": discord_content(payload),
-    "allowed_mentions": {"parse": []},
-    "flags": 4,
-  }
-  try:
-    timeout = ClientTimeout(total=12)
-    async with ClientSession(timeout=timeout) as session:
-      async with session.post(url, json=body) as resp:
-        text = await resp.text()
-        if 200 <= resp.status < 300:
-          return {"configured": True, "ok": True, "status": resp.status}
-        return {"configured": True, "ok": False, "status": resp.status, "error": text[:500]}
-  except Exception as e:
-    return {"configured": True, "ok": False, "error": str(e)}
+  # Disabled: Discord webhook notifications are blocked.
+  return {"configured": False, "ok": False, "skipped": True, "disabled": True}
 
 
 def upload_target_settings() -> tuple[str, str]:

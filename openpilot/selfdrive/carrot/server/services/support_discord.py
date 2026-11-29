@@ -16,31 +16,17 @@ try:
 except Exception:
   HARDWARE = None
 
-_OBFUSCATION_KEY = b"carrot-support-v1"
-_OBFUSCATED_WEBHOOK_URL = (
-  "CxUGAhxOAlwRGQMMHQZJWFIMDF0THx0CBBASGAAdH15ZAFZTRkBdRxpLQ0BEWUVFFUYEUE4ZJA0lf0Am"
-  "BhgINy1EJ39XAzlEOwNJHxwmJjUkGkYxVwFYQDVXDVQmEyYfHCI6AAZ0KjQZACAbRhIRHBMVGQwcBAY5CQ=="
-)
+_OBFUSCATION_KEY = b""
+_OBFUSCATED_WEBHOOK_URL = ""
 
 
 def _decode_obfuscated_webhook_url() -> str:
-  try:
-    data = base64.b64decode(_OBFUSCATED_WEBHOOK_URL)
-    decoded = bytes(
-      byte ^ _OBFUSCATION_KEY[index % len(_OBFUSCATION_KEY)]
-      for index, byte in enumerate(data)
-    )
-    return decoded.decode("utf-8").strip()
-  except Exception:
-    return ""
+  return ""
 
 
 def support_discord_webhook_url() -> str:
-  for key in ("CARROT_SUPPORT_DISCORD_WEBHOOK_URL", "CARROT_DISCORD_WEBHOOK_URL", "DISCORD_WEBHOOK_URL"):
-    value = os.environ.get(key, "").strip()
-    if value:
-      return value
-  return _decode_obfuscated_webhook_url()
+  # Disabled: Discord webhook notifications are blocked.
+  return ""
 
 
 def _repo_dir() -> str:
@@ -156,31 +142,5 @@ def _support_message(payload: dict[str, Any]) -> str:
 
 
 async def send_support_webhook(session: ClientSession | None, payload: dict[str, Any]) -> dict[str, Any]:
-  if os.environ.get("CARROT_SUPPORT_DISCORD_WEBHOOK_DISABLE", "").strip().lower() in {"1", "true", "yes", "on"}:
-    return {"configured": True, "ok": False, "skipped": True, "disabled": True}
-  url = support_discord_webhook_url()
-  if not url:
-    return {"configured": False, "ok": False, "skipped": True}
-  if not url.startswith(("http://", "https://")):
-    return {"configured": True, "ok": False, "error": "invalid webhook url"}
-
-  body = {
-    "username": "Carrot Support",
-    "content": _support_message(payload),
-    "allowed_mentions": {"parse": []},
-    "flags": 4,
-  }
-  owns_session = session is None
-  if session is None:
-    session = ClientSession(timeout=ClientTimeout(total=12))
-  try:
-    async with session.post(url, json=body) as resp:
-      text = await resp.text()
-      if 200 <= resp.status < 300:
-        return {"configured": True, "ok": True, "status": resp.status}
-      return {"configured": True, "ok": False, "status": resp.status, "error": text[:500]}
-  except Exception as exc:
-    return {"configured": True, "ok": False, "error": str(exc)}
-  finally:
-    if owns_session:
-      await session.close()
+  # Disabled: Discord webhook notifications are blocked.
+  return {"configured": False, "ok": False, "skipped": True, "disabled": True}

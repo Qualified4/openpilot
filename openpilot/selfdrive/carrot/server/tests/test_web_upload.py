@@ -261,13 +261,13 @@ def test_carrot_runtime_contains_no_legacy_ftp_code():
   assert findings == []
 
 
-def test_carrot_man_sends_diagnostics_to_dsm_and_carrot_logs():
+def test_carrot_man_sends_diagnostics_to_road_viewer_only():
   carrot_man = (Path(__file__).resolve().parents[2] / "carrot_man.py").read_text(encoding="utf-8")
-  assert "def send_tmux_web(" in carrot_man
-  assert "def send_tmux_carrot_logs(" in carrot_man
-  assert 'self.send_tmux_carrot_logs("onroad", send_settings = True)' in carrot_man
-  assert "self.send_tmux_carrot_logs(pending_tmux_reason, send_settings = False)" in carrot_man
-  assert 'self.send_tmux_carrot_logs("tmux_send")' in carrot_man
+  assert "def send_road_viewer_snapshot(" in carrot_man
+  assert "def send_road_viewer_event(" in carrot_man
+  assert 'self.send_road_viewer_snapshot(snapshot_id=onroad_snapshot_id, trigger="onroad_60s")' in carrot_man
+  assert "self.send_road_viewer_event(pending_tmux_reason, event_id=pending_event_id)" in carrot_man
+  assert 'self.send_road_viewer_event("tmux_send")' in carrot_man
   assert "using tmux web fallback" not in carrot_man
 
 
@@ -443,26 +443,13 @@ def test_dashcam_upload_completion_notifies_web_server_and_discord(monkeypatch, 
   upload_jobs.jobs().clear()
 
 
-def test_tmux_target_uses_automatic_session_token(monkeypatch):
-  clear_upload_env(monkeypatch)
-  url, headers = web_upload.tmux_web_target({
-    "web_upload_url": "https://upload.example",
-  }, "automatic-session")
-  assert url == "https://upload.example/api/v1/tmux/upload"
-  assert headers == {"Authorization": "Bearer automatic-session"}
-
-
-def test_tmux_target_falls_back_to_direct_web_endpoint_without_token(monkeypatch):
-  clear_upload_env(monkeypatch)
-  monkeypatch.setenv("CARROT_TMUX_WEB_UPLOAD_URL", "https://tmux.example/upload/")
-  assert web_upload.tmux_web_target({}) == ("https://tmux.example/upload", {})
-
-
-def test_carrot_logs_target_is_independent_from_dsm_token(monkeypatch):
+def test_tmux_and_carrot_logs_targets_are_disabled(monkeypatch):
   clear_upload_env(monkeypatch)
   monkeypatch.setenv("CARROT_WEB_UPLOAD_TOKEN", "dsm-token")
   monkeypatch.setenv("CARROT_TMUX_WEB_UPLOAD_URL", "https://tmux.example/upload/")
-  assert web_upload.carrot_logs_web_target() == ("https://tmux.example/upload", {})
+  assert web_upload.tmux_web_target({"web_upload_url": "https://upload.example"}, "automatic-session") == ("", {})
+  assert web_upload.tmux_web_target({}) == ("", {})
+  assert web_upload.carrot_logs_web_target() == ("", {})
 
 
 def test_sync_session_is_issued_automatically_from_device_metadata():
