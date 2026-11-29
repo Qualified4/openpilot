@@ -14,11 +14,14 @@ fn fifo(set: Setter) -> io::Result<()> {
     }
     Ok(())
 }
+/// carrot's radard_dpath: `config_realtime_process(4, Priority.CTRL_LOW)`, the core it shares with plannerd
+/// and radarcan. Core 5 is card's (CTRL_HIGH 53), which would keep radard waiting behind every card cycle.
+const CORE: usize = 4;
 pub(super) fn configure() -> io::Result<()> {
     if Path::new("/TICI").is_file() {
         fifo(libc::sched_setscheduler)?;
         let mut cores = rustix::thread::CpuSet::new();
-        cores.set(5);
+        cores.set(CORE);
         rustix::thread::sched_setaffinity(None, &cores).map_err(io::Error::from)?;
     }
     Ok(())
@@ -47,5 +50,9 @@ mod tests {
         assert_eq!(PID.load(Ordering::SeqCst), 0);
         assert_eq!(POLICY.load(Ordering::SeqCst), libc::SCHED_FIFO);
         assert_eq!(PRIORITY.load(Ordering::SeqCst), 51);
+    }
+    #[test]
+    fn radard_runs_on_the_planner_core_like_radard_dpath() {
+        assert_eq!(CORE, 4);
     }
 }
