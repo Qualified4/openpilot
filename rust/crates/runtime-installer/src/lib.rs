@@ -93,6 +93,9 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
         .map_err(std::io::Error::from)?;
     activation::recover(&root)?;
     if check_installed(&root, &sha).is_ok() {
+        if root.join("rust/.runtime-packages").try_exists()? {
+            activation::clean_orphans(&root)?;
+        }
         return Ok(());
     }
     if options.check {
@@ -101,13 +104,12 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
     ensure_space(&root, options.reserve_bytes, MAX_JSON_BYTES)?;
     let packages = archive::real_directory(&root, Path::new("rust/.runtime-packages"))?;
     activation::clean_pending(&packages)?;
-    activation::clean_orphans(&root)?;
     let staging = tempfile::Builder::new()
         .prefix(".pending-")
         .tempdir_in(&packages)?;
     let descriptor_path = staging.path().join(".runtime-release.json");
     let archive_path = staging.path().join(CACHED_ARCHIVE);
-    let base = format!("https://github.com/bin9208/openpilot-rust/releases/download/runtime-{sha}");
+    let base = format!("{}/runtime-{sha}", transport::RELEASE_ROOT);
     match &options.offline {
         Some((_, descriptor)) => copy_bounded(descriptor, &descriptor_path, MAX_JSON_BYTES)?,
         None => download.download(

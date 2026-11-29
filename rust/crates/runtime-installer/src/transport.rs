@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 
+pub(crate) const RELEASE_ROOT: &str = "https://github.com/Qualified4/openpilot/releases/download";
+
 pub trait Download {
     fn download(&self, url: &str, destination: &Path, max_bytes: u64) -> Result<()>;
 }
@@ -16,7 +18,9 @@ pub trait Download {
 pub struct CurlDownload;
 impl Download for CurlDownload {
     fn download(&self, url: &str, destination: &Path, max_bytes: u64) -> Result<()> {
-        if !url.starts_with("https://github.com/bin9208/openpilot-rust/releases/download/runtime-")
+        if !url
+            .strip_prefix(RELEASE_ROOT)
+            .is_some_and(|path| path.starts_with("/runtime-"))
         {
             return Err(invalid(
                 "download origin is outside runtime release repository",

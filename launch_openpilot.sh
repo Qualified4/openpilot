@@ -2,8 +2,7 @@
 RUST_LAUNCH_ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
 if [[ $(uname -m) == aarch64 ]]; then
   if [[ ! -x "$RUST_LAUNCH_ROOT/rust/bin/openpilot-launch" ]]; then
-    echo 'ccnc-hda1-rust is a development branch. Device startup requires a validated AGNOS runtime package.' >&2
-    exit 1
+    bash "$RUST_LAUNCH_ROOT/rust/tools/ensure_runtime.sh" "$RUST_LAUNCH_ROOT" || exit 1
   fi
   set -- --require-agnos-package "$@"
 fi

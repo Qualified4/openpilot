@@ -79,15 +79,7 @@ pub(crate) fn recover(root: &Path) -> Result<()> {
             clean_generations(root, &journal.generation)
         }
         Ok(_) => Err(invalid("activation journal is not a regular file")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            cleanup_completed(root)?;
-            // Also reap generations retained across the previous activation.
-            if root.join(STORE).try_exists()? {
-                clean_orphans(root)
-            } else {
-                Ok(())
-            }
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => cleanup_completed(root),
         Err(e) => Err(e.into()),
     }
 }
