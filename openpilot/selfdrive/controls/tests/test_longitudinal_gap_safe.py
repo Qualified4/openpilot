@@ -53,8 +53,12 @@ def test_formula_at_full_weight():
   v, vl = V80, 15.0
   d_min = 0.6 * v + v ** 2 / 8.0 - vl ** 2 / 12.0 + STOP
   assert gs.min_distance(v, vl, g, STOP) == pytest.approx(d_min)
-  closing = gs.CLOSING_TIME * (v - vl) + (v ** 2 - vl ** 2) * (1 / 4.8 - 1 / 8.0)
+  dv = v - vl
+  closing = gs.CLOSING_TIME_MOVING * dv + (dv ** 2 + gs.CLOSING_CROSS_WEIGHT * 2.0 * vl * dv) * (1 / 4.8 - 1 / 8.0)
   assert gs.desired_distance(v, vl, g, STOP) == pytest.approx(d_min + ct(v, g) * v + closing)
+  # Stopped lead (v_lead == 0) preserves 100% of original closing margin and d_min (DANGER_FACTOR == 1.0).
+  closing_stopped = gs.CLOSING_TIME * v + (v ** 2) * (1 / 4.8 - 1 / 8.0)
+  assert gs.desired_distance(v, 0.0, g, STOP) == pytest.approx(gs.min_distance(v, 0.0, g, STOP) + ct(v, g) * v + closing_stopped)
   # Steady following (same speed): no closing terms, equivalent TF = (target - stop) / v.
   assert gs.desired_distance(v, v, g, STOP) == pytest.approx(gs.min_distance(v, v, g, STOP) + ct(v, g) * v)
   assert gs.steady_distance(v, v, g, STOP) == pytest.approx(gs.desired_distance(v, v, g, STOP))
@@ -514,7 +518,7 @@ def test_p1_parabolic_landing_and_reaction_attenuation(native):
   mpc = native.LongitudinalMpc()
   n = native.N + 1
   radar = log.RadarState.new_message()
-  radar.leadOne = {"status": True, "radar": True, "radarTrackId": 1, "dRel": 4.2, "vLead": 0.0,
+  radar.leadOne = {"status": True, "radar": True, "radarTrackId": 1, "dRel": 3.9, "vLead": 0.0,
                    "vRel": -1.2, "aLeadK": 0.0, "aLeadTau": 1.5, "modelProb": 1.0}
   c = carrot(v_cruise=15.0)
   for _ in range(5):

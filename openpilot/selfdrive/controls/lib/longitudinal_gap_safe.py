@@ -73,7 +73,10 @@ def clamp_lead_decel(value, default):
   if not math.isfinite(v):
     return float(default)
   return float(np.clip(v, LEAD_DECEL_MIN, LEAD_DECEL_MAX))
-CLOSING_TIME = 1.0         # s x closing speed (v - v_lead)+ added to the comfort target
+CLOSING_TIME = 1.0         # s x closing speed (v - v_lead)+ for stopped lead (100% preserved)
+CLOSING_TIME_MOVING = 0.45 # s x closing speed for moving lead (prevents highway desD pumping/porpoising)
+CLOSING_MOVING_LEAD_SPEEDS = (0.5, 4.0)  # m/s: smooth transition from stopped-lead to moving-lead closing
+CLOSING_CROSS_WEIGHT = 0.45  # weight on moving-lead cross term 2*v_lead*(v - v_lead)+ in comfort_margin
 CUTIN_RECOVER_RATE = 1.5   # m/s the cut-in credit shrinks by
 CUTIN_CLOSING_MAX = 1.5    # m/s: only a cut-in at about ego speed (or faster) gets the credit
 CUTIN_LEAD_ACCEL_MIN = -0.5  # m/s^2: a braking cut-in gets none, and braking later cancels it
@@ -171,13 +174,21 @@ def min_distance(v_ego, v_lead, gap: LeadGap, stop_distance):
 
 
 def comfort_margin(v_ego, v_lead, gap: LeadGap):
-  """Comfort target above d_min: comfort time plus shedding the closing speed at comfort_brake.
+  """Comfort target above d_min: comfort time plus closing margin.
 
+  Preserves 100% of stopped-lead (v_lead == 0) closing margin while attenuating the
+  moving-lead cross term 2*v_lead*(v_ego - v_lead)+ and linear closing time so small
+  lead slowdowns at speed do not cause desired_distance pumping / porpoising.
   It fades out between the COMFORT_FADE_SPEEDS, so near standstill the target is d_min alone, unless
   ego brakes hard (gap.fade_weight)."""
   v_ego = np.maximum(v_ego, 0.0)
   v_lead = np.maximum(v_lead, 0.0)
-  closing = gap.closing_factor * np.maximum(0.0, v_ego**2 - v_lead**2) + gap.closing_time * np.maximum(0.0, v_ego - v_lead)
+  dv = np.maximum(0.0, v_ego - v_lead)
+  w_moving = _smoothstep((v_lead - CLOSING_MOVING_LEAD_SPEEDS[0])
+                         / (CLOSING_MOVING_LEAD_SPEEDS[1] - CLOSING_MOVING_LEAD_SPEEDS[0]))
+  eff_closing_time = gap.closing_time * (1.0 - w_moving * (1.0 - CLOSING_TIME_MOVING / max(CLOSING_TIME, 1e-6)))
+  eff_dv_sq = dv * dv + CLOSING_CROSS_WEIGHT * 2.0 * v_lead * dv
+  closing = gap.closing_factor * eff_dv_sq + eff_closing_time * dv
   margin = comfort_times(v_ego, gap) * v_ego + closing
   return margin * fade(v_ego, gap)
 

@@ -9,18 +9,19 @@ import math
 
 
 DT = 0.02  # SCC_CONTROL is transmitted at 50 Hz
-ENTRY_SPEED = 0.7  # m/s; retain approach braking above the low-speed stop region
+ENTRY_SPEED = 0.18  # m/s; let aReqValue decelerate smoothly below IBS self-lock speed before StopReq=1
+FALLBACK_ENTRY_SPEED = 0.70  # m/s; legacy entry threshold for progress-failure safety fallback
+APPROACH_STALL_TIMEOUT = 1.5  # s; trigger fallback StopReq=1 if speed fails to progress below FALLBACK_ENTRY_SPEED
+APPROACH_MAX_LOW_SPEED_TIME = 4.0  # s; hard upper bound in (ENTRY_SPEED, FALLBACK_ENTRY_SPEED]
+APPROACH_PROGRESS_DELTA = 0.03  # m/s; speed drop required to reset the stall timer
 STOP_SPEED = 0.05
 MOVING_SPEED = 0.10
 STOP_CONFIRM_TIME = 0.2
-APPROACH_ACCEL = -0.45  # matches empirically-verified 0x412 brake-lamp hold floor (-0.45 m/s^2)
+APPROACH_ACCEL = -0.22  # m/s^2; gentle flat approach floor (no forced -0.45 precharge shock)
 GRAVITY = 9.81  # m/s^2
 MAX_UPHILL_SLOPE_COMP = 0.80  # m/s^2 (~8.2% grade cap matching unified_long.py)
 STOP_LOWER_BAND = 0.20  # fixed during active ACC, including before StopReq; never copied from stock
-PRECHARGE_MIN_SPEED = 0.15  # m/s; below this speed, enter StopReq immediately (covers queue_crawl)
-PRECHARGE_HYD_THRESH = -0.44  # m/s^2; hydraulic decel required before non-emergency StopReq (0x412 lamp)
-PRECHARGE_MAX_TIME = 0.26  # s (13 frames at 50 Hz; at 3.0 m/s^3 covers up to +3.5% uphill) max pre-charge dwell
-PRECHARGE_CLOSE_LEAD_DIST = 2.80  # m; bypass pre-charge dwell for close-lead safety
+PRECHARGE_CLOSE_LEAD_DIST = 2.80  # m; close-lead safety distance reference
 
 
 def uphill_gravity_comp(pitch_rad: float = 0.0) -> float:
@@ -71,7 +72,9 @@ class CanfdStopping:
     self.phase = StopPhase.idle
     self.reason = "inactive"
     self.stopped_time = 0.0
-    self.precharge_time = 0.0
+    self.low_speed_approach_time = 0.0
+    self.stall_time = 0.0
+    self.stall_ref_speed = math.inf
 
   def enter(self, phase: StopPhase, reason: str):
     self.phase = phase
@@ -85,28 +88,37 @@ class CanfdStopping:
       self.reset()
       return None
 
-    a_hyd_prev = previous_value + uphill_gravity_comp(pitch_rad)
-    needs_precharge = (
-      PRECHARGE_MIN_SPEED < speed <= ENTRY_SPEED
-      and not soft_hold
-      and not close_lead
-      and a_hyd_prev > PRECHARGE_HYD_THRESH
-    )
-
     if self.phase == StopPhase.idle:
       if speed > ENTRY_SPEED:
         self.enter(StopPhase.approach, "stop_requested")
-      elif needs_precharge:
-        self.precharge_time = DT
-        self.enter(StopPhase.approach, "precharge_guard")
+        if speed <= FALLBACK_ENTRY_SPEED:
+          self.low_speed_approach_time = DT
+          self.stall_time = DT
+          self.stall_ref_speed = speed
       else:
         self.enter(StopPhase.request, "stop_requested")
-    elif self.phase == StopPhase.approach and speed <= ENTRY_SPEED:
-      if needs_precharge and self.precharge_time < PRECHARGE_MAX_TIME - 1e-9:
-        self.precharge_time += DT
-        self.reason = "precharge_guard"
+    elif self.phase == StopPhase.approach:
+      if speed <= ENTRY_SPEED:
+        self.enter(StopPhase.request, "entry_speed")
+      elif speed <= FALLBACK_ENTRY_SPEED:
+        # Progress-failure safety fallback: if persistent creep or speed-channel
+        # offset prevents reaching ENTRY_SPEED (0.18 m/s), fall back to the
+        # proven FALLBACK_ENTRY_SPEED (0.70 m/s) StopReq=1 handover in finite time.
+        self.low_speed_approach_time += DT
+        if speed <= self.stall_ref_speed - APPROACH_PROGRESS_DELTA:
+          self.stall_ref_speed = speed
+          self.stall_time = 0.0
+        else:
+          if not math.isfinite(self.stall_ref_speed):
+            self.stall_ref_speed = speed
+          self.stall_time += DT
+        if (self.stall_time >= APPROACH_STALL_TIMEOUT - 1e-9
+            or self.low_speed_approach_time >= APPROACH_MAX_LOW_SPEED_TIME - 1e-9):
+          self.enter(StopPhase.request, "approach_stall_fallback")
       else:
-        self.enter(StopPhase.request, "precharge_complete" if self.reason == "precharge_guard" else "entry_speed")
+        self.low_speed_approach_time = 0.0
+        self.stall_time = 0.0
+        self.stall_ref_speed = math.inf
 
     self.stopped_time = self.stopped_time + DT if speed <= STOP_SPEED else 0.0
     stopped = (held and speed <= MOVING_SPEED) or self.stopped_time >= STOP_CONFIRM_TIME

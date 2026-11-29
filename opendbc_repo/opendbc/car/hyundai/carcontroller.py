@@ -111,6 +111,18 @@ CANFD_JERK_ERROR_DEADBAND = 0.25
 CANFD_JERK_ERROR_FULL_SCALE = 0.5
 CANFD_JERK_RELEASE_THRESHOLD = 0.1
 CANFD_PRECHARGE_JERK_LOWER = 1.2
+CANFD_COMFORT_JERK_LOWER_GAIN = 2.0
+CANFD_COMFORT_JERK_LOWER_MAX = 2.4
+CANFD_HAZARD_ACCEL_THRESH = -2.5
+CANFD_HAZARD_LEAD_ACCEL_THRESH = -2.5
+CANFD_HAZARD_CLOSE_LEAD_ACCEL_THRESH = -1.8
+CANFD_HAZARD_EGO_DECEL = 4.0
+CANFD_HAZARD_LEAD_DECEL = 4.25
+CANFD_HAZARD_REACTION = 0.6
+CANFD_HAZARD_STOP_DIST = 3.5
+CANFD_HAZARD_TTC_MAX = 3.5
+CANFD_HAZARD_DEEP_DMIN_RATIO = 0.60
+CANFD_HAZARD_STOPPED_LEAD_V = 1.0
 # Some CAN-FD SCC implementations need a higher lower-jerk limit to follow sustained
 # deceleration requests. Keep the historical MPC-jerk limit as the default and blend
 # toward this stock-like feedforward only after measured under-deceleration.
@@ -154,14 +166,51 @@ def rate_limit(x, x_last, lo, hi):
   return clip_float(x, x_last + lo, x_last + hi)
 
 
+def is_canfd_hazard_braking(accel: float, v_ego: float, radar_state=None, fcw: bool = False) -> bool:
+  """Return True on frame 0 for genuine hazard braking so full 4.0x / 5.0 m/s^3 authority is preserved."""
+  if fcw or accel <= CANFD_HAZARD_ACCEL_THRESH:
+    return True
+  lead = getattr(radar_state, "leadOne", None) if radar_state is not None else None
+  if lead is None or not getattr(lead, "status", False):
+    return False
+  d_rel = float(getattr(lead, "dRel", math.inf))
+  v_lead = float(getattr(lead, "vLead", math.inf))
+  a_lead = float(getattr(lead, "aLeadK", 0.0))
+  v_rel = float(getattr(lead, "vRel", v_lead - v_ego))
+  if not (math.isfinite(d_rel) and math.isfinite(v_lead)):
+    return False
+  if math.isfinite(a_lead) and a_lead < CANFD_HAZARD_LEAD_ACCEL_THRESH:
+    return True
+  v_e = max(0.0, float(v_ego)) if math.isfinite(v_ego) else 0.0
+  v_l = max(0.0, v_lead)
+  d_min = (
+    CANFD_HAZARD_REACTION * v_e
+    + (v_e * v_e) / (2.0 * CANFD_HAZARD_EGO_DECEL)
+    - (v_l * v_l) / (2.0 * CANFD_HAZARD_LEAD_DECEL)
+    + CANFD_HAZARD_STOP_DIST
+  )
+  if d_rel <= d_min:
+    ttc = d_rel / (-v_rel) if (math.isfinite(v_rel) and v_rel < -0.5) else math.inf
+    if (v_l <= CANFD_HAZARD_STOPPED_LEAD_V
+        or ttc <= CANFD_HAZARD_TTC_MAX
+        or (math.isfinite(a_lead) and a_lead <= CANFD_HAZARD_CLOSE_LEAD_ACCEL_THRESH)
+        or d_rel <= CANFD_HAZARD_DEEP_DMIN_RATIO * d_min):
+      return True
+  return False
+
+
 def calculate_canfd_jerk_limits(accel: float, jerk: float, tracking_error: float = 0.0,
                                 direct_jerk_upper: float | None = None,
-                                direct_jerk_lower: float | None = None) -> tuple[float, float]:
+                                direct_jerk_lower: float | None = None,
+                                hazard: bool = False) -> tuple[float, float]:
   if direct_jerk_upper is not None:
     jerk_u = np.clip(direct_jerk_upper, CANFD_JERK_UPPER_MIN, CANFD_JERK_LIMIT_MAX)
   else:
     jerk_u = np.clip(jerk * 2.0, CANFD_JERK_UPPER_MIN, CANFD_JERK_LIMIT_MAX)
-  jerk_l_mpc = np.clip(-jerk * 4.0, 1.0, CANFD_JERK_LIMIT_MAX)
+  if hazard or accel <= CANFD_HAZARD_ACCEL_THRESH:
+    jerk_l_mpc = np.clip(-jerk * 4.0, 1.0, CANFD_JERK_LIMIT_MAX)
+  else:
+    jerk_l_mpc = np.clip(-jerk * CANFD_COMFORT_JERK_LOWER_GAIN, 1.0, CANFD_COMFORT_JERK_LOWER_MAX)
 
   # A clearly positive jerk means the plan is releasing deceleration. In that case, or when
   # the vehicle is already tracking the request, return to the historical jerk-based
@@ -1159,7 +1208,7 @@ class HyundaiJerk:
       self.carrot_cruise_accel = CS.out.aEgo
 
   def make_jerk(self, CP, CS, accel, actuators, hud_control, accel_value_last=None, pitch_rad=0.0,
-                stop_req_active=False):
+                stop_req_active=False, fcw=False):
     canfd = bool(CP.flags & HyundaiFlags.CANFD)
     jerk_u_min = CANFD_JERK_UPPER_MIN if canfd else self.jerk_u_min
     if actuators.longControlState == LongCtrlState.stopping:
@@ -1222,9 +1271,16 @@ class HyundaiJerk:
             and (actuators.longControlState == LongCtrlState.stopping
                  or (accel <= a_lamp + 1e-6 and v_ego <= 2.40))):
           direct_lower = CANFD_PRECHARGE_JERK_LOWER
+        hazard = is_canfd_hazard_braking(
+          accel,
+          v_ego,
+          radar_state=getattr(CS, "radarState", None),
+          fcw=bool(fcw or getattr(hud_control, "visualAlert", None) == VisualAlert.fcw),
+        )
         self.jerk_u, self.jerk_l = calculate_canfd_jerk_limits(accel, self.jerk, filtered_tracking_error,
                                                                direct_jerk_upper=direct_upper,
-                                                               direct_jerk_lower=direct_lower)
+                                                               direct_jerk_lower=direct_lower,
+                                                               hazard=hazard)
         self.cb_upper = self.cb_lower = 0.0
       else:
         self.jerk_u = min(max(self.jerk_u_min, self.jerk * 2.0), jerk_max_u)

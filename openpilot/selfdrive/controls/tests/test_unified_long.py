@@ -11,7 +11,7 @@ from opendbc.car.hyundai.hyundaicanfd import apply_accel_jerk_limit
 from opendbc.car.hyundai.stopping import (
   APPROACH_ACCEL,
   CanfdStopping,
-  PRECHARGE_MAX_TIME,
+  ENTRY_SPEED,
   StopPhase,
   DT as SCC_DT,
 )
@@ -129,60 +129,67 @@ def test_four_quadrant_continuity_zero_step_jumps():
   assert max(post_zero_jerks) <= 2.50
 
 
-def test_kinematic_stop_pocket_precharge_prevents_488_seg69_lamp_drop():
-  """In uphill stop pocket (488 seg 69), pre-charge holds a_hyd <= -0.45 until StopReq or departure."""
+def test_gentle_stop_avoids_forced_precharge_while_keeping_uphill_floor():
+  """Gentle stops (-0.25 m/s^2) are never forced down to -0.45/-0.50; uphill slope compensation stays intact."""
   ctrl = UnifiedLongController()
   pitch_rad = math.radians(0.58)
   floor = brake_lamp_floor(pitch_rad)
-  assert floor == pytest.approx(-0.45 - uphill_gravity_comp(pitch_rad))
+  assert floor == pytest.approx(A_HYD_LAMP_FLOOR - uphill_gravity_comp(pitch_rad))
 
-  # Step 1: Braking in stop pocket (v=1.22 m/s, d_rel=5.5 m -> d_rem=1.5 m <= dx_lamp+1.2)
-  out1 = ctrl.update(_make_inp(
-    v_ego=1.22, a_ego=-0.60, a_des=-0.65, a_target=-0.65, d_rel=5.5, v_lead=0.15, pitch_rad=pitch_rad,
-  ))
-  assert out1.precharge_latched is True
-  assert out1.a_cmd <= floor + 1e-9
+  # Flat gentle stop (-0.26 m/s^2 at v=0.55 m/s): must NOT be slammed to -0.45/-0.50!
+  ctrl_flat = UnifiedLongController()
+  ctrl_flat.sync_external_state(a_ref=-0.26, in_stopping=True)
+  for _ in range(30):
+    out_flat = ctrl_flat.update(_make_inp(
+      v_ego=0.55, a_ego=-0.26, a_des=-0.26, a_target=-0.26, should_stop=True,
+      d_rel=4.0, v_lead=0.0, pitch_rad=0.0, stopping_accel_cfg=-0.50,
+    ))
+    assert out_flat.precharge_latched is False
+    assert out_flat.a_cmd >= -0.27
 
-  # Step 2: Lead creeps slightly (0.38 m/s) and planner relaxes to -0.20 -> must hold floor!
-  out2 = ctrl.update(_make_inp(
-    v_ego=1.10, a_ego=-0.45, a_des=-0.20, a_target=-0.20, d_rel=5.3, v_lead=0.38, pitch_rad=pitch_rad,
-  ))
-  assert out2.precharge_latched is True
-  assert out2.a_cmd <= floor + 1e-9
-  assert out2.a_cmd + uphill_gravity_comp(pitch_rad) <= A_HYD_LAMP_FLOOR + 1e-9
-
-  # Step 3: Far from stop pocket (d_rel=12.0 m) -> no premature early stop; smoothly relaxes above floor!
-  ctrl_far = UnifiedLongController()
-  out_far1 = ctrl_far.update(_make_inp(
-    v_ego=1.50, a_ego=-0.60, a_des=-0.60, a_target=-0.60, d_rel=12.0, v_lead=0.0, pitch_rad=pitch_rad,
-  ))
-  assert out_far1.precharge_latched is False
+  # Uphill gentle settle at v=0.18 m/s still respects slope-compensated floor (-0.22 - g_up)
+  ctrl_up = UnifiedLongController()
+  ctrl_up.sync_external_state(a_ref=-0.10, in_stopping=True)
   for _ in range(40):
-    out_far2 = ctrl_far.update(_make_inp(
-      v_ego=1.40, a_ego=-0.30, a_des=-0.20, a_target=-0.20, d_rel=11.5, v_lead=0.0, pitch_rad=pitch_rad,
+    out_up = ctrl_up.update(_make_inp(
+      v_ego=0.18, a_ego=-0.10, a_des=-0.10, a_target=-0.10, should_stop=True,
+      d_rel=4.0, v_lead=0.0, pitch_rad=pitch_rad, stopping_accel_cfg=-0.50,
     ))
-  assert out_far2.precharge_latched is False
-  assert out_far2.a_cmd == pytest.approx(-0.20, abs=1e-3)
-  assert out_far2.a_cmd > floor
+  assert out_up.a_cmd <= floor + 1e-3
 
-  # Step 4a: Decelerating/closing lead (v_lead=0.95 <= v_ego=1.00) must NOT release precharge (P2 decel-aware).
-  out_closing = ctrl.update(_make_inp(
-    v_ego=1.00, a_ego=-0.40, a_des=-0.10, a_target=-0.10, d_rel=5.6, v_lead=0.95, pitch_rad=pitch_rad,
-  ))
-  assert out_closing.precharge_latched is True
-  assert out_closing.a_cmd <= floor + 1e-9
 
-  # Step 4b: Clear lead departure (v_lead > 1.35 m/s) -> 0-tick release of precharge latch and smooth unwind!
-  out_dep = ctrl.update(_make_inp(
-    v_ego=1.00, a_ego=-0.40, a_des=-0.10, a_target=-0.10, d_rel=5.6, v_lead=1.40, pitch_rad=pitch_rad,
-  ))
-  assert out_dep.precharge_latched is False
-  for _ in range(50):
-    out_dep = ctrl.update(_make_inp(
-      v_ego=1.00, a_ego=-0.40, a_des=-0.10, a_target=-0.10, d_rel=5.6, v_lead=1.40, pitch_rad=pitch_rad,
+def test_stop_ease_out_monotonic_no_d_hard_inversion():
+  """Ease-out must be strictly monotonic in d_rel with zero re-enabling inversion toward d_hard (Fable P1)."""
+  # Exact reproducer from Fable P1 review: v=0.70 m/s, a_des=-1.15 m/s^2, d_stop_cfg=3.50 m, stopped lead
+  prev_relief = None
+  relief_turned_off = False
+  prev_a = None
+  for mm in range(5000, 2600, -1):
+    d_rel = mm * 0.001
+    ctrl = UnifiedLongController()
+    ctrl.sync_external_state(a_ref=-1.15, in_stopping=False)
+    out = ctrl.update(_make_inp(
+      v_ego=0.70, a_ego=-1.15, a_des=-1.15, a_target=-1.15, should_stop=True,
+      has_lead=True, d_rel=d_rel, v_lead=0.0, d_stop_cfg=3.50,
     ))
-  assert out_dep.a_cmd == pytest.approx(-0.10, abs=1e-3)
-  assert out_dep.a_cmd > floor
+    if prev_relief is True and not out.stop_relief_active:
+      relief_turned_off = True
+    if relief_turned_off:
+      assert out.stop_relief_active is False, f"Ease-out re-enabled (inversion!) at d_rel={d_rel:.3f}m"
+    if prev_a is not None:
+      assert out.a_cmd <= prev_a + 1e-6, f"Braking weakened as d_rel shrank at {d_rel:.3f}m"
+    prev_relief = out.stop_relief_active
+    prev_a = out.a_cmd
+  assert relief_turned_off is True
+  # Tight clearance near 3.00 m preserves full planner braking (-1.15 m/s^2)
+  ctrl_tight = UnifiedLongController()
+  ctrl_tight.sync_external_state(a_ref=-1.15, in_stopping=False)
+  out_tight = ctrl_tight.update(_make_inp(
+    v_ego=0.70, a_ego=-1.15, a_des=-1.15, a_target=-1.15, should_stop=True,
+    has_lead=True, d_rel=3.10, v_lead=0.0, d_stop_cfg=3.50,
+  ))
+  assert out_tight.stop_relief_active is False
+  assert out_tight.a_cmd == pytest.approx(-1.15)
 
 
 @pytest.mark.parametrize("trigger", ["fcw", "hard_decel", "close_lead", "brake_pedal", "gas_pedal"])
@@ -190,9 +197,7 @@ def test_zero_tick_safety_and_pedal_bypass(trigger):
   """FCW, <-2.5 m/s^2, d_rel <= 2.8 m, and driver pedals bypass all shaping on tick 0."""
   ctrl = UnifiedLongController()
   ctrl.sync_external_state(a_ref=-0.50, in_stopping=False)
-  # Arm precharge first
   ctrl.update(_make_inp(v_ego=1.2, a_ego=-0.50, a_des=-0.60, a_target=-0.60, d_rel=5.2, v_lead=0.0))
-  assert ctrl.state.precharge_latched is True
 
   kwargs = dict(v_ego=1.2, a_ego=-0.50, a_des=-1.8, a_target=-1.8, d_rel=5.2, v_lead=0.0)
   if trigger == "fcw":
@@ -218,40 +223,25 @@ def test_zero_tick_safety_and_pedal_bypass(trigger):
     assert out.a_cmd == pytest.approx(kwargs["a_des"])
 
 
-def test_canfd_stopping_precharge_continuity_guard_and_1to1_jerk_contract():
-  """Late StopReq with unpressurized brakes pre-charges up to 0.16s before asserting StopReq=1."""
-  pitch_rad = math.radians(0.58)
+def test_canfd_stopping_gentle_entry_and_1to1_jerk_contract():
+  """Gentle approach reaches ENTRY_SPEED=0.18 without forced -0.45 precharge; S-curve keeps 1:1 CAN-FD jerk."""
   stopper = CanfdStopping()
-
-  # Unpressurized late entry at v=0.62 m/s (488 seg 69 scenario): a_hyd_prev = -0.24 + 0.10 = -0.14 > -0.38
-  prev_v = -0.24
-  approach_frames = 0
-  stop_req_entry_hyd = None
-  for _ in range(15):
-    cmd = stopper.update(
-      active=True, requested=True, speed=0.60, held=False,
-      accel=-0.55, previous_value=prev_v, jerk_u=1.2, jerk_l=2.5,
-      pitch_rad=pitch_rad, soft_hold=False, close_lead=False,
-    )
-    if cmd.stop_req == 0:
-      approach_frames += 1
-      prev_v = cmd.value
-    else:
-      stop_req_entry_hyd = prev_v + uphill_gravity_comp(pitch_rad)
-      break
-
-  assert 1 <= approach_frames <= int(round(PRECHARGE_MAX_TIME / SCC_DT)) + 1
-  assert stop_req_entry_hyd is not None
-  assert stop_req_entry_hyd <= -0.38
-
-  # Close-lead emergency bypasses pre-charge dwell immediately on frame 0!
-  stopper_emg = CanfdStopping()
-  cmd_emg = stopper_emg.update(
-    active=True, requested=True, speed=0.60, held=False,
-    accel=-0.55, previous_value=-0.20, jerk_u=1.2, jerk_l=2.5,
-    pitch_rad=pitch_rad, soft_hold=False, close_lead=True,
+  cmd_mid = stopper.update(
+    active=True, requested=True, speed=0.50, held=False,
+    accel=-0.25, previous_value=-0.25, jerk_u=1.2, jerk_l=1.2,
+    pitch_rad=0.0, soft_hold=False, close_lead=False,
   )
-  assert cmd_emg.stop_req == 1
+  assert cmd_mid.stop_req == 0
+  assert cmd_mid.raw == pytest.approx(-0.25)
+
+  cmd_entry = stopper.update(
+    active=True, requested=True, speed=ENTRY_SPEED, held=False,
+    accel=-0.25, previous_value=-0.25, jerk_u=1.2, jerk_l=1.2,
+    pitch_rad=0.0, soft_hold=False, close_lead=False,
+  )
+  assert cmd_entry.stop_req == 1
+  assert cmd_entry.raw == pytest.approx(0.0)
+  assert cmd_entry.value == pytest.approx(0.0)
 
   # 1:1 CAN-FD jerk contract: aReqValue matches aReqRaw with zero lag during S-curve launch
   hj = HyundaiJerk.__new__(HyundaiJerk)
@@ -390,7 +380,7 @@ def test_longcontrol_integration_unwinds_stopping_accel_and_preserves_emergency_
   loc.last_output_accel = -1.4
 
   cs = SimpleNamespace(
-    vEgo=1.5, aEgo=-1.2, brakePressed=False, gasPressed=False,
+    vEgo=0.9, aEgo=-1.2, brakePressed=False, gasPressed=False,
     softHoldActive=0, cruiseState=SimpleNamespace(standstill=False),
   )
   plan = SimpleNamespace(
@@ -432,13 +422,13 @@ def test_longcontrol_integration_unwinds_stopping_accel_and_preserves_emergency_
   plan.fcw = False
   plan.aTarget = -1.4
   radar.leadOne.dRel = 7.0
-  cs.vEgo = 0.75
+  cs.vEgo = 0.45
   for _ in range(100):
     accel, _, _ = loc.update(True, cs, plan, [-3.5, 2.0], 0.0, radar)
   assert accel > -0.50
-  cs.vEgo = 0.45
+  cs.vEgo = 0.18
   accel_handover, _, _ = loc.update(True, cs, plan, [-3.5, 2.0], 0.0, radar)
-  assert accel_handover == pytest.approx(-0.50, abs=0.05)
+  assert accel_handover == pytest.approx(A_HYD_LAMP_FLOOR, abs=0.10)
 
 
 def test_uphill_slope_compensation_and_valid_road_pitch_gate():
@@ -477,12 +467,12 @@ def test_solo_e2e_stop_distance_and_longcontrol_integration():
   loc.long_control_state = LongCtrlState.pid
   loc.last_output_accel = -1.4
   cs = SimpleNamespace(
-    vEgo=2.0, aEgo=-1.2, brakePressed=False, gasPressed=False,
+    vEgo=0.9, aEgo=-1.2, brakePressed=False, gasPressed=False,
     softHoldActive=0, cruiseState=SimpleNamespace(standstill=False),
   )
   plan = SimpleNamespace(
-    aTarget=-1.4, vTargetNow=2.0, jTargetNow=0.0, shouldStop=False, fcw=False,
-    xState=3, speeds=[max(0.0, 2.0 - 0.5 * float(t)) for t in CONTROL_N_T_IDX], accels=[-0.5] * len(CONTROL_N_T_IDX),
+    aTarget=-1.4, vTargetNow=1.5, jTargetNow=0.0, shouldStop=False, fcw=False,
+    xState=3, speeds=[max(0.0, 1.5 - 0.35 * float(t)) for t in CONTROL_N_T_IDX], accels=[-0.35] * len(CONTROL_N_T_IDX),
     longitudinalPlanSource="cruise", cruiseTarget=30.0, cruiseCoastingTarget=0.0, cruiseCoastingPercent=0,
   )
   radar = SimpleNamespace(
@@ -595,24 +585,24 @@ def test_p2_flicker_invariant_hold_and_2stage_precharge_jerk():
   assert out_dep.hold_latched is False
   assert out_dep.mode == "pid"
 
-  # 2-stage downward jerk: above a_lamp (-0.45) ramps smoothly at 1.2 m/s^3 (no -3.0 j_cmd slam);
-  # below a_lamp settles at 0.8 m/s^3.
+  # Gentle downward settle: above a_lamp (-0.22) at v<=0.20 m/s ramps smoothly at 1.2 m/s^3 (no -3.0 j_cmd slam);
+  # already below a_lamp (-0.22) does NOT force further downward slamming!
   ctrl2 = UnifiedLongController()
   ctrl2.sync_external_state(a_ref=-0.10, in_stopping=True)
   out_fast = ctrl2.update(_make_inp(
-    v_ego=0.40, a_ego=-0.10, a_des=-0.10, a_target=-0.10, should_stop=True,
+    v_ego=0.18, a_ego=-0.10, a_des=-0.10, a_target=-0.10, should_stop=True,
     stopping_accel_cfg=-0.80, cp_stopping_decel_rate=0.80,
   ))
   assert out_fast.a_cmd == pytest.approx(-0.10 - 1.2 * DT_CTRL)
   assert out_fast.j_cmd == pytest.approx(0.0)
 
   ctrl3 = UnifiedLongController()
-  ctrl3.sync_external_state(a_ref=-0.50, in_stopping=True)
+  ctrl3.sync_external_state(a_ref=-0.26, in_stopping=True)
   out_soft = ctrl3.update(_make_inp(
-    v_ego=0.40, a_ego=-0.50, a_des=-0.50, a_target=-0.50, should_stop=True,
+    v_ego=0.18, a_ego=-0.26, a_des=-0.26, a_target=-0.26, should_stop=True,
     stopping_accel_cfg=-0.80, cp_stopping_decel_rate=0.80,
   ))
-  assert out_soft.a_cmd == pytest.approx(-0.50 - 0.8 * DT_CTRL)
+  assert out_soft.a_cmd == pytest.approx(-0.26)
 
 
 def test_p2_uphill_hold_entry_and_p4b_steep_uphill_breakaway():

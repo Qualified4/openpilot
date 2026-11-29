@@ -21,18 +21,20 @@ import math
 # Physical & safety constants (shared 1:1 with Rust Stage 3 specification)
 GRAVITY = 9.81
 MAX_UPHILL_SLOPE_COMP = 0.80        # m/s^2 (~8.2% grade cap)
-A_HYD_LAMP_FLOOR = -0.45            # m/s^2 flat brake-lamp hydraulic hold floor (0x412)
+A_HYD_LAMP_FLOOR = -0.22            # m/s^2 gentle flat stop-finish floor (no forced -0.45 precharge shock)
 EMERGENCY_DECEL_THRESHOLD = -2.5    # m/s^2 immediate 0-tick emergency bypass
 MIN_SAFE_STOP_DISTANCE = 2.50       # m immutable minimum lead stop clearance
 CLOSE_LEAD_OVERRIDE_DISTANCE = 2.80 # m immediate 0-tick close-lead bypass
 DEFAULT_STOP_DISTANCE = 4.00        # m default configured lead stop distance
-STOP_TOLERANCE_MARGIN = 1.00        # m allowed ease-out tolerance above 2.5 m hard floor
+STOP_TOLERANCE_MARGIN = 0.50        # m tight ease-out tolerance below d_stop_cfg (prevents over-approach)
+STOP_RESPONSE_LAG = 0.25            # s SCC/IBS braking response lag accounted for in ease-out margin
+STOP_MARGIN_MIN_AVAIL = 0.15        # m minimum lag-adjusted tolerance margin to permit ease-out
 LEAD_EMERGENCY_DECEL = 4.00         # m/s^2 equivalent stopping decel for moving lead
 
-# Stop ease-out & kinematic stop-pocket pre-charge constants
-V_EASE_START = 3.50                 # m/s upper speed for low-speed decel relief
-V_EASE_END = 0.70                   # m/s lower speed where ease curve reaches a_lamp
-V_EASE_MIN = 0.50                   # m/s low-speed handover boundary into final hold
+# Stop ease-out constants (aligned with CanfdStopping ENTRY_SPEED = 0.18 m/s)
+V_EASE_START = 2.20                 # m/s upper speed for low-speed decel relief (prevents early over-approach)
+V_EASE_END = 0.20                   # m/s lower speed where ease curve reaches a_lamp
+V_EASE_MIN = 0.18                   # m/s low-speed handover boundary into final hold (matches ENTRY_SPEED)
 EASE_PEAK_DECEL = 1.80              # m/s^2 anchor decel at V_EASE_START
 POCKET_V_MAX = 1.60                 # m/s max speed to arm stop-pocket pre-charge latch
 POCKET_HOLD_V_MAX = 2.40            # m/s max speed to preserve already-pressurized brake-lamp hold in pocket
@@ -314,7 +316,12 @@ class UnifiedLongController:
       d_stop_cfg=inp.d_stop_cfg,
     )
     a_req_hard = -(v_ego * v_ego) / (2.0 * max(d_hard, 0.05)) if d_hard is not None else -1e9
-    a_req_tol = -(v_ego * v_ego) / (2.0 * max(d_tol, 0.05)) if d_tol is not None else -1e9
+    d_avail_tol = (d_tol - v_ego * STOP_RESPONSE_LAG) if d_tol is not None else None
+    a_req_tol = (
+      -(v_ego * v_ego) / (2.0 * d_avail_tol)
+      if (d_avail_tol is not None and d_avail_tol > STOP_MARGIN_MIN_AVAIL)
+      else -1e9
+    )
 
     # 2. Priority #0: 0-tick unconditional safety / emergency bypass
     a_demand = min(inp.a_des, a_target) if inp.should_stop else inp.a_des
@@ -366,26 +373,15 @@ class UnifiedLongController:
       or v_target_now <= 0.5
     )
 
-    # (a) Kinematic stop-pocket hydraulic pre-charge latch (decel-aware lead departure check)
+    # (a) Forced low-speed hydraulic pre-charge latch is disabled to avoid pressurizing
+    # gentle stops (-0.22..-0.28 m/s^2) down to -0.45..-0.50 m/s^2 before StopReq=1.
     lead_pulling_away = (
       inp.has_lead
       and math.isfinite(inp.v_lead)
       and (inp.v_lead > POCKET_LEAD_CLEAR_DEPART_V
            or (inp.v_lead > POCKET_LEAD_DEPART_V and inp.v_lead > v_ego + POCKET_LEAD_PULLAWAY_DV))
     )
-    lead_departing = (
-      lead_pulling_away
-      or (not inp.should_stop and inp.a_des > POCKET_DEPART_ACCEL)
-    )
-    in_pocket = (d_rem is not None and d_rem <= dx_lamp + POCKET_MARGIN_ON) or inp.should_stop
-    out_of_pocket = (d_rem is not None and d_rem > dx_lamp + POCKET_MARGIN_OFF) and not inp.should_stop
-    if lead_departing or out_of_pocket or inp.soft_hold or inp.cruise_standstill:
-      st.precharge_latched = False
-    elif stop_ctx and in_pocket and (
-      (v_ego <= POCKET_HOLD_V_MAX and st.a_ref <= a_lamp + 1e-6)
-      or (v_ego <= POCKET_V_MAX and inp.a_des <= a_lamp + 1e-6 and v_ego > V_EASE_MIN)
-    ):
-      st.precharge_latched = True
+    st.precharge_latched = False
 
     # (b) Hold latch transition & flicker-invariant StopReq 1 -> 0 synchronization
     hold_flicker_guard = (
@@ -416,7 +412,7 @@ class UnifiedLongController:
         st.hold_latched = True
 
     eff_should_stop = inp.should_stop or (st.hold_latched and not inp.soft_hold)
-    hold_cap = min(inp.stopping_accel_cfg, a_lamp) if v_ego <= V_EASE_MIN else a_lamp
+    hold_cap = a_lamp
 
     # (c) Base target acceleration: soft_hold / starting / continuous closed-loop PID
     if inp.soft_hold:
@@ -430,25 +426,22 @@ class UnifiedLongController:
         # Preserve non-increasing peak relative to startAccel when startingState is enabled.
         a_des_eff = min(a_des_eff, inp.cp_start_accel) if inp.cp_start_accel < a_des_eff else inp.cp_start_accel
 
-      # Low-speed stop ease-out (3.5 -> 0.7 m/s, active down to 0.5 m/s)
+      # Low-speed stop ease-out (2.20 -> 0.20 m/s, active down to 0.18 m/s).
+      # Strictly monotonic in lag-adjusted tolerance margin d_avail_tol: never falls back
+      # to d_hard when target stop clearance is tight, preserving full planner braking authority.
       a_goal = a_des_eff
       st.stop_relief_active = False
-      if stop_ctx and V_EASE_MIN < v_ego <= V_EASE_START:
-        # When already in hold_latched with strong prior braking (e.g. a_ref = -1.4),
-        # ease-out applies to min(a_des_eff, a_ref) so stopping decel unwinds smoothly
-        # toward a_lamp instead of holding -1.4 all the way to standstill.
+      tol_margin_ok = d_avail_tol is None or d_avail_tol > STOP_MARGIN_MIN_AVAIL
+      if stop_ctx and tol_margin_ok and V_EASE_MIN < v_ego <= V_EASE_START:
         a_base = min(a_des_eff, st.a_ref) if st.hold_latched else a_des_eff
         if a_base < a_lamp:
           ease_u = smoothstep((v_ego - V_EASE_END) / (V_EASE_START - V_EASE_END))
           a_ease = a_lamp - ease_u * (max(EASE_PEAK_DECEL, abs(a_lamp)) - abs(a_lamp))
-          a_relief = min(a_lamp, a_ease, a_req_tol)
+          a_relief = min(a_lamp, a_ease, a_req_tol) if d_avail_tol is not None else min(a_lamp, a_ease)
           a_goal = max(a_base, a_relief)
           st.stop_relief_active = (a_goal > a_base + 1e-6) or (st.a_ref < a_goal - 1e-6)
 
-      if st.precharge_latched:
-        a_env_max = min(a_env_max, a_lamp)
-
-      # Final low-speed hold settle & precharge cap (v_ego <= 0.70 m/s & eff_should_stop)
+      # Final low-speed hold settle (v_ego <= 0.20 m/s & eff_should_stop)
       low_speed_settle = eff_should_stop and v_ego <= V_EASE_END
       if low_speed_settle:
         a_env_max = min(a_env_max, hold_cap)

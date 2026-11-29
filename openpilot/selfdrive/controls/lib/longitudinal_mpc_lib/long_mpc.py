@@ -852,9 +852,6 @@ class LongitudinalMpc:
       for lead_index, gap in enumerate(lead_gaps):
         if gap is not None:
           comfort[:, lead_index] = gap_safe.comfort_margin(gap_v, cost_lead_speeds[lead_index], gap)
-          if mode == 'acc' and not reset_state:
-            comfort[:, lead_index] += gap_safe.parabolic_landing_margin(
-              gap_v, cost_lead_speeds[lead_index], a_ego, a_lamp=a_lamp)
       margins += comfort
       if mode == 'acc':
         # The weaker positive lead accel of the cost-side prediction.

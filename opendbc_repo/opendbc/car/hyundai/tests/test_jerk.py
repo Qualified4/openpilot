@@ -4,8 +4,10 @@ from types import SimpleNamespace
 import pytest
 
 from opendbc.car import DT_CTRL
-from opendbc.car.hyundai.carcontroller import CANFD_JERK_ERROR_DELAY, CANFD_JERK_ERROR_FILTER_TIME, CarController, HyundaiJerk, LongCtrlState, \
-                                                   calculate_canfd_jerk_limits
+from opendbc.car.hyundai.carcontroller import (
+  CANFD_COMFORT_JERK_LOWER_MAX, CANFD_JERK_ERROR_DELAY, CANFD_JERK_ERROR_FILTER_TIME,
+  CarController, HyundaiJerk, LongCtrlState, calculate_canfd_jerk_limits, is_canfd_hazard_braking,
+)
 from opendbc.car.hyundai.carstate import is_canfd_avh_active, is_canfd_parking_brake_active
 from opendbc.car.hyundai.hyundaicanfd import apply_accel_jerk_limit, create_acc_control, create_acc_control_scc2, create_tcs_messages, \
                                                  longitudinal_interlock_active
@@ -110,9 +112,17 @@ def test_canfd_lower_jerk_does_not_use_accel_without_tracking_error(accel):
 
 
 def test_canfd_lower_jerk_keeps_mpc_transient_authority():
-  _, lower = calculate_canfd_jerk_limits(accel=-1.0, jerk=-1.0)
+  # Non-hazard comfort braking enters gently (2.0x, capped at 2.4 m/s^3 like 15:55 downhill control).
+  _, lower_comfort = calculate_canfd_jerk_limits(accel=-1.0, jerk=-1.0, hazard=False)
+  _, lower_comfort_cap = calculate_canfd_jerk_limits(accel=-1.5, jerk=-2.0, hazard=False)
+  assert lower_comfort == pytest.approx(2.0)
+  assert lower_comfort_cap == pytest.approx(CANFD_COMFORT_JERK_LOWER_MAX)
 
-  assert lower == pytest.approx(4.0)
+  # Hazard braking preserves 100% of legacy 4.0x gain and 5.0 m/s^3 authority on frame 0.
+  _, lower_hazard = calculate_canfd_jerk_limits(accel=-1.0, jerk=-1.0, hazard=True)
+  _, lower_hazard_max = calculate_canfd_jerk_limits(accel=-1.0, jerk=-2.0, hazard=True)
+  assert lower_hazard == pytest.approx(4.0)
+  assert lower_hazard_max == pytest.approx(5.0)
 
 
 def test_canfd_lower_jerk_blends_feedforward_for_tracking_error():
@@ -383,3 +393,100 @@ def test_classic_can_jerk_limits_are_unchanged():
 
   assert controller.jerk_u == pytest.approx(0.5)
   assert controller.jerk_l == pytest.approx(1.0)
+
+
+def _run_mpc_hazard_scenario(*, d_rel_hazard: float, v_lead_hazard: float, a_lead_hazard: float):
+  import numpy as np
+  from openpilot.cereal import log
+  from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib import long_mpc
+
+  v80 = 80.0 / 3.6
+  n = long_mpc.N + 1
+  mpc = long_mpc.LongitudinalMpc()
+  carrot = SimpleNamespace(
+    v_cruise=v80, stop_dist=1000.0, mode="acc",
+    comfort_brake=2.4, stop_distance=3.5,
+    trafficStopDistanceAdjust=100.0, trafficStopModelLeadOffset=0.0,
+    get_T_FOLLOW=lambda *a: 0.62, jerk_factor=1.0,
+    dynamicTFollowLC=0.9, autoNaviSpeedDecelRate=1.0,
+    leadAccelResponse=3, lane_change_active=False, myDrivingMode=3,
+  )
+  # 20 frames of steady following at 80 km/h (gap level 1 = aggressive)
+  radar = log.RadarState.new_message()
+  radar.leadOne = {
+    "status": True, "radar": True, "radarTrackId": 1,
+    "dRel": 25.0, "vLead": v80, "vRel": 0.0, "aLeadK": 0.0, "aLeadTau": 1.5, "modelProb": 1.0,
+  }
+  for _ in range(20):
+    mpc.set_accel_limits(-3.5, 1.6)
+    mpc.set_cur_state(v80, 0.0)
+    mpc.update(carrot, False, radar, v80, np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n),
+               personality=log.LongitudinalPersonality.aggressive)
+    assert mpc.solution_status == 0
+
+  # Frame 0 of hazard event
+  radar_hz = log.RadarState.new_message()
+  radar_hz.leadOne = {
+    "status": True, "radar": True, "radarTrackId": 2 if d_rel_hazard < 20.0 else 1,
+    "dRel": d_rel_hazard, "vLead": v_lead_hazard, "vRel": v_lead_hazard - v80,
+    "aLeadK": a_lead_hazard, "aLeadTau": 1.5, "modelProb": 1.0,
+  }
+  mpc.set_accel_limits(-3.5, 1.6)
+  mpc.set_cur_state(v80, 0.0)
+  mpc.update(carrot, False, radar_hz, v80, np.zeros(n), np.zeros(n), np.zeros(n), np.zeros(n),
+             personality=log.LongitudinalPersonality.aggressive)
+  assert mpc.solution_status == 0
+
+  a_01 = float(np.interp(0.10, long_mpc.T_IDXS, mpc.a_solution))
+  j_00 = float(mpc.j_solution[0])
+
+  hj = build_jerk_controller()
+  cp = SimpleNamespace(flags=HyundaiFlags.CANFD)
+  cs = SimpleNamespace(
+    radarState=radar_hz,
+    out=SimpleNamespace(vEgo=v80, aEgo=0.0, brakePressed=False, gasPressed=False),
+  )
+  act = SimpleNamespace(longControlState=LongCtrlState.pid, jerk=j_00)
+  hj.make_jerk(cp, cs, accel=a_01, actuators=act, hud_control=None)
+
+  legacy_jl = float(np.clip(-j_00 * 4.0, 1.0, 5.0))
+  legacy_areq = apply_accel_jerk_limit(a_01, 0.0, hj.jerk_u, legacy_jl)
+  actual_areq = apply_accel_jerk_limit(a_01, 0.0, hj.jerk_u, hj.jerk_l)
+  return a_01, j_00, hj.jerk_l, legacy_jl, actual_areq, legacy_areq, radar_hz
+
+
+def test_canfd_hazard_80kph_hard_braking_lead_zero_delay_and_zero_jl_loss():
+  """80 km/h gap-1: 25m same-speed lead braking at -6 m/s^2 preserves 100% of 7bc792a97 jL and frame-0 aReqValue."""
+  a_01, j_00, actual_jl, legacy_jl, actual_areq, legacy_areq, radar_hz = _run_mpc_hazard_scenario(
+    d_rel_hazard=25.0, v_lead_hazard=80.0 / 3.6, a_lead_hazard=-6.0,
+  )
+  assert is_canfd_hazard_braking(a_01, 80.0 / 3.6, radar_state=radar_hz) is True
+  assert a_01 < 0.0
+  assert j_00 < 0.0
+  assert actual_jl == pytest.approx(legacy_jl)
+  assert actual_areq == pytest.approx(legacy_areq)
+
+
+def test_canfd_hazard_80kph_close_cutin_zero_delay_and_zero_jl_loss():
+  """80 km/h gap-1: 12m 17m/s cut-in braking at -2 m/s^2 preserves 100% of 7bc792a97 jL=5.0 and frame-0 aReqValue."""
+  a_01, j_00, actual_jl, legacy_jl, actual_areq, legacy_areq, radar_hz = _run_mpc_hazard_scenario(
+    d_rel_hazard=12.0, v_lead_hazard=17.0, a_lead_hazard=-2.0,
+  )
+  assert is_canfd_hazard_braking(a_01, 80.0 / 3.6, radar_state=radar_hz) is True
+  assert a_01 < 0.0
+  assert j_00 < 0.0
+  assert actual_jl == pytest.approx(legacy_jl)
+  assert actual_areq == pytest.approx(legacy_areq)
+
+
+def test_canfd_comfort_following_caps_jl_at_24_without_nose_dive():
+  """Ordinary non-hazard following (62 vs 56 km/h, 18m, aLead=-0.8) stays in comfort band (jL <= 2.4 m/s^3)."""
+  hj = build_jerk_controller()
+  cp = SimpleNamespace(flags=HyundaiFlags.CANFD)
+  v_e, v_l = 62.0 / 3.6, 56.0 / 3.6
+  rs = SimpleNamespace(leadOne=SimpleNamespace(status=True, dRel=18.0, vLead=v_l, vRel=v_l - v_e, aLeadK=-0.8))
+  cs = SimpleNamespace(radarState=rs, out=SimpleNamespace(vEgo=v_e, aEgo=-0.4, brakePressed=False, gasPressed=False))
+  act = SimpleNamespace(longControlState=LongCtrlState.pid, jerk=-1.8)
+  assert is_canfd_hazard_braking(-1.4, v_e, radar_state=rs) is False
+  hj.make_jerk(cp, cs, accel=-1.4, actuators=act, hud_control=None)
+  assert hj.jerk_l == pytest.approx(CANFD_COMFORT_JERK_LOWER_MAX)

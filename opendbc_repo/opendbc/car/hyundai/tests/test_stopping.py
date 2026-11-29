@@ -6,7 +6,11 @@ from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.hyundai import carcontroller
 from opendbc.car.hyundai.hyundaicanfd import create_acc_control, create_acc_control_scc2
-from opendbc.car.hyundai.stopping import CanfdStopping, StopPhase, DT, ENTRY_SPEED, STOP_LOWER_BAND
+from opendbc.car.hyundai.stopping import (
+  APPROACH_ACCEL, APPROACH_MAX_LOW_SPEED_TIME, APPROACH_STALL_TIMEOUT, CanfdStopping,
+  DT, ENTRY_SPEED, FALLBACK_ENTRY_SPEED, GRAVITY, MAX_UPHILL_SLOPE_COMP, STOP_LOWER_BAND,
+  StopPhase, approach_accel_floor,
+)
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
 
 
@@ -29,7 +33,7 @@ def test_controller_enables_canfd_stopping_by_vehicle_scope(monkeypatch, canfd, 
 
 
 def step(controller, **overrides):
-  args = dict(active=True, requested=True, speed=0.3, held=False, accel=-0.5,
+  args = dict(active=True, requested=True, speed=0.15, held=False, accel=-0.5,
               previous_value=-0.5, jerk_u=2.0, jerk_l=1.0)
   args.update(overrides)
   return controller.update(**args)
@@ -38,12 +42,12 @@ def step(controller, **overrides):
 def test_normal_stop_keeps_zero_request_without_toggle():
   controller = CanfdStopping()
   for tick in range(150):
-    cmd = step(controller, speed=max(0, 0.6 - tick * DT * 0.4), held=tick >= 80)
+    cmd = step(controller, speed=max(0, 0.17 - tick * DT * 0.2), held=tick >= 80)
     assert (cmd.stop_req, cmd.raw, cmd.value, cmd.lower) == (1, 0., 0., STOP_LOWER_BAND)
   assert controller.phase == StopPhase.held
 
 
-@pytest.mark.parametrize('speed', [.07, .3, .65])
+@pytest.mark.parametrize('speed', [.07, .12, .18])
 def test_persistent_creep_never_releases_request(speed):
   controller = CanfdStopping()
   for _ in range(1500):  # exceed every old timeout, distance and retry limit
@@ -102,8 +106,8 @@ def make_cs():
   return SimpleNamespace(
     scc_control={"ACC_ObjRelSpd": 0.0, "InfoDisplay": 5, "ZEROS_7": 1, "AccelLimitBandLower": 1.26},
     canfdSccHoldActive=False, softHoldActive=0, paddle_button_prev=0,
-    out=SimpleNamespace(aEgo=0.0, vEgo=0.3, vEgoRaw=0.3,
-                        wheelSpeeds=SimpleNamespace(fl=0.3, fr=0.3, rl=0.3, rr=0.3),
+    out=SimpleNamespace(aEgo=0.0, vEgo=0.15, vEgoRaw=0.15,
+                        wheelSpeeds=SimpleNamespace(fl=0.15, fr=0.15, rl=0.15, rr=0.15),
                         canValid=True, gearShifter="drive", brakePressed=False, gasPressed=False,
                         brakeHoldActive=False, parkingBrake=False, cruiseState=SimpleNamespace(available=True, standstill=True)),
   )
@@ -145,7 +149,7 @@ def test_no_object_state_trial_follows_final_stop_request_without_latching(camer
   stock = dict(cs.scc_control)
   controller = CanfdStopping()
   # shouldStop can be true while the approach gate still sends StopReq=0.
-  for stopping, speed, expected_stop in [(False, 2., 0), (True, 1., 0), (True, .3, 1),
+  for stopping, speed, expected_stop in [(False, 2., 0), (True, 1., 0), (True, .15, 1),
                                           (True, 0., 1), (True, .4, 1), (False, .4, 0)]:
     cs.out.vEgo = cs.out.vEgoRaw = speed
     cs.out.wheelSpeeds = SimpleNamespace(fl=speed, fr=speed, rl=speed, rr=speed)
@@ -229,7 +233,7 @@ def test_lower_band_precedes_stop_and_survives_hold_and_departure(camera, stock_
   stages = [(False, 10., .4, 0), (False, 2., -.5, 0)]
   if approach:
     stages.append((True, 1., -.8, 0))
-  stages += [(True, .3, -.5, 1), (True, 0., -.5, 1),
+  stages += [(True, .15, -.5, 1), (True, 0., -.5, 1),
              (True, .3, -.5, 1), (False, .3, .4, 0)]
   for stopping, speed, accel, stop_req in stages:
     cs.out.vEgo = cs.out.vEgoRaw = speed
@@ -261,18 +265,14 @@ def test_packed_stop_zeros_both_requests_on_first_frame_and_keeps_zero(camera, i
   entered_stop = False
   for tick in range(200):
     # Rebound beyond the entry threshold must not create another release.
-    speed = .3 if tick < 40 else 1.2
+    speed = .15 if tick < 40 else 1.2
     cs.out.vEgo = cs.out.vEgoRaw = speed
     cs.out.wheelSpeeds = SimpleNamespace(fl=speed, fr=speed, rl=speed, rr=speed)
     cs.out.aEgo = -.3 if tick < 40 else .5
     values = send(camera, controller, cs, accel=target, previous_value=previous, previous_target=target)
-    if initial <= -0.44:
-      assert values['StopReq'] == 1
-    if values['StopReq'] == 1:
-      entered_stop = True
-      assert values['aReqRaw'] == values['aReqValue'] == 0.
-    else:
-      assert not entered_stop
+    assert values['StopReq'] == 1
+    entered_stop = True
+    assert values['aReqRaw'] == values['aReqValue'] == 0.
     previous = values['aReqValue']
   assert entered_stop
 
@@ -371,7 +371,7 @@ def test_wheel_motion_overrides_zero_ego_for_initial_entry_but_never_retries(cam
   cs.canfdSccHoldActive = True
   cs.out.wheelSpeeds.fl = 1.
   assert send(camera, controller, cs)['StopReq'] == 0
-  cs.out.wheelSpeeds.fl = .3
+  cs.out.wheelSpeeds.fl = .15
   assert send(camera, controller, cs)['StopReq'] == 1
   cs.out.wheelSpeeds.fl = 1.
   assert send(camera, controller, cs)['StopReq'] == 1
@@ -516,8 +516,8 @@ def test_upper_edge_uses_final_request_after_approach(camera):
   approach = send(camera, controller, cs)
   assert approach['StopReq'] == 0
   assert approach['JerkUpperLimit'] == 2.
-  cs.out.vEgo = cs.out.vEgoRaw = .3
-  cs.out.wheelSpeeds = SimpleNamespace(fl=.3, fr=.3, rl=.3, rr=.3)
+  cs.out.vEgo = cs.out.vEgoRaw = .15
+  cs.out.wheelSpeeds = SimpleNamespace(fl=.15, fr=.15, rl=.15, rr=.15)
   request = send(camera, controller, cs)
   assert request['StopReq'] == 1
   assert request['JerkUpperLimit'] == 2.  # already sent before the real edge
@@ -568,37 +568,107 @@ def test_roll_after_unconfirmed_hold_keeps_stop_request_and_zero_accel():
 
 def test_canfd_stopping_approach_accel_uphill_slope_compensation():
   import math
-  from opendbc.car.hyundai.stopping import APPROACH_ACCEL, GRAVITY, MAX_UPHILL_SLOPE_COMP, approach_accel_floor
 
-  assert APPROACH_ACCEL == pytest.approx(-0.45)
-  assert approach_accel_floor(0.0) == pytest.approx(-0.45)
-  assert approach_accel_floor(-0.05) == pytest.approx(-0.45)
-  assert approach_accel_floor(float("nan")) == pytest.approx(-0.45)
+  assert APPROACH_ACCEL == pytest.approx(-0.22)
+  assert approach_accel_floor(0.0) == pytest.approx(-0.22)
+  assert approach_accel_floor(-0.05) == pytest.approx(-0.22)
+  assert approach_accel_floor(float("nan")) == pytest.approx(-0.22)
 
-  pitch_up = math.radians(0.6)
-  expected_floor = APPROACH_ACCEL - GRAVITY * math.sin(pitch_up)
+  pitch_up = math.radians(5.0)
+  expected_floor = APPROACH_ACCEL - min(MAX_UPHILL_SLOPE_COMP, GRAVITY * math.sin(pitch_up))
   assert approach_accel_floor(pitch_up) == pytest.approx(expected_floor, abs=1e-4)
   assert approach_accel_floor(math.atan(0.20)) == pytest.approx(APPROACH_ACCEL - MAX_UPHILL_SLOPE_COMP)
 
   # Approach phase (speed > ENTRY_SPEED) on uphill holds slope-compensated floor even if accel=-0.20.
   controller = CanfdStopping()
-  cmd = step(controller, speed=1.0, accel=-0.20, previous_value=-0.50, pitch_rad=pitch_up)
+  cmd = step(controller, speed=0.50, accel=-0.20, previous_value=-0.95, pitch_rad=pitch_up)
   assert cmd.stop_req == 0
   assert cmd.raw == pytest.approx(expected_floor, abs=1e-4)
-  assert cmd.value <= -0.50
+  assert cmd.value <= -0.95
 
-  # Verify pitch_rad propagates through create_acc_control_scc2 -> apply_canfd_stopping.
-  cs = make_cs()
-  cs.out.vEgo = cs.out.vEgoRaw = 1.0
-  cs.out.wheelSpeeds = SimpleNamespace(fl=1.0, fr=1.0, rl=1.0, rr=1.0)
-  packer = CANPacker("hyundai_canfd_generated")
-  can = SimpleNamespace(ECAN=0)
-  hud = SimpleNamespace(leadDistanceBars=2, leadVisible=False)
-  jerk = SimpleNamespace(carrot_cruise=0, jerk_u=2.0, jerk_l=2.0)
-  ctrl2 = CanfdStopping()
-  msg, val = create_acc_control_scc2(packer, can, True, -0.55, -0.20, True, False, 30.0, hud, jerk, cs, ctrl2, pitch_rad=pitch_up)
-  parser = CANParser("hyundai_canfd_generated", [("SCC_CONTROL", 50)], 0)
-  parser.update([1_000_000_000, [msg]])
-  assert parser.vl["SCC_CONTROL"]["StopReq"] == 0
-  assert parser.vl["SCC_CONTROL"]["aReqRaw"] == pytest.approx(expected_floor, abs=0.015)
-  assert val <= -0.50
+  # Verify pitch_rad propagates through BOTH create_acc_control_scc2 AND create_acc_control -> apply_canfd_stopping,
+  # and StopReq=1 enforces JerkLowerLimit=1.0 on both packed/decoded paths.
+  for camera in (True, False):
+    cs = make_cs()
+    cs.out.vEgo = cs.out.vEgoRaw = 0.50
+    cs.out.wheelSpeeds = SimpleNamespace(fl=0.50, fr=0.50, rl=0.50, rr=0.50)
+    packer = CANPacker("hyundai_canfd_generated")
+    can = SimpleNamespace(ECAN=0)
+    hud = SimpleNamespace(leadDistanceBars=2, leadVisible=False)
+    jerk = SimpleNamespace(carrot_cruise=0, jerk_u=2.0, jerk_l=3.5)
+    ctrl2 = CanfdStopping()
+    if camera:
+      msg, val = create_acc_control_scc2(packer, can, True, -0.95, -0.20, True, False, 30.0, hud, jerk, cs, ctrl2, pitch_rad=pitch_up)
+    else:
+      msg, val = create_acc_control(packer, can, True, -0.95, -0.20, True, False, 30.0, hud, 2.0, 3.5, cs, ctrl2,
+                                    accel_value_last=-0.95, pitch_rad=pitch_up)
+    parser = CANParser("hyundai_canfd_generated", [("SCC_CONTROL", 50)], 0)
+    parser.update([1_000_000_000, [msg]])
+    assert parser.vl["SCC_CONTROL"]["StopReq"] == 0
+    assert parser.vl["SCC_CONTROL"]["aReqRaw"] == pytest.approx(expected_floor, abs=0.015)
+    assert val <= -0.95
+
+    # Now enter StopReq=1 at <= ENTRY_SPEED and verify JerkLowerLimit == 1.0 even when caller passes jerk_l=3.5.
+    cs.out.vEgo = cs.out.vEgoRaw = 0.15
+    cs.out.wheelSpeeds = SimpleNamespace(fl=0.15, fr=0.15, rl=0.15, rr=0.15)
+    if camera:
+      msg2, val2 = create_acc_control_scc2(packer, can, True, val, -0.20, True, False, 30.0, hud, jerk, cs, ctrl2, pitch_rad=pitch_up)
+    else:
+      msg2, val2 = create_acc_control(packer, can, True, val, -0.20, True, False, 30.0, hud, 2.0, 3.5, cs, ctrl2,
+                                      accel_value_last=val, pitch_rad=pitch_up)
+    parser.update([1_020_000_000, [msg2]])
+    assert parser.vl["SCC_CONTROL"]["StopReq"] == 1
+    assert parser.vl["SCC_CONTROL"]["aReqRaw"] == pytest.approx(0.0)
+    assert parser.vl["SCC_CONTROL"]["aReqValue"] == pytest.approx(0.0)
+    assert parser.vl["SCC_CONTROL"]["JerkLowerLimit"] == pytest.approx(1.0)
+    assert val2 == pytest.approx(0.0)
+
+
+def test_persistent_creep_019_progress_failure_fallback():
+  """Persistent 0.19 m/s creep above ENTRY_SPEED=0.18 triggers finite-time fallback to StopReq=1 and never releases."""
+  controller = CanfdStopping()
+  fallback_frame = None
+  for tick in range(1500):
+    cmd = step(controller, speed=0.19, accel=-0.25, previous_value=-0.25)
+    if cmd.stop_req == 1 and fallback_frame is None:
+      fallback_frame = tick
+      assert controller.reason == "approach_stall_fallback"
+    if fallback_frame is not None:
+      assert (cmd.stop_req, cmd.raw, cmd.value) == (1, 0.0, 0.0)
+  assert fallback_frame is not None
+  assert fallback_frame <= int(round(APPROACH_STALL_TIMEOUT / DT)) + 1
+  assert controller.phase == StopPhase.request
+
+
+def test_oscillating_creep_hits_max_low_speed_fallback():
+  """Oscillating speed in (ENTRY_SPEED, FALLBACK_ENTRY_SPEED] triggers hard-capped fallback StopReq=1."""
+  controller = CanfdStopping()
+  fallback_frame = None
+  for tick in range(300):
+    spd = 0.25 if (tick % 20 < 10) else 0.21
+    cmd = step(controller, speed=spd, accel=-0.25, previous_value=-0.25)
+    if cmd.stop_req == 1:
+      fallback_frame = tick
+      break
+  assert fallback_frame is not None
+  assert fallback_frame <= int(round(APPROACH_MAX_LOW_SPEED_TIME / DT)) + 1
+  assert controller.reason == "approach_stall_fallback"
+
+
+def test_normal_gentle_decel_reaches_entry_speed_without_forced_precharge():
+  """Gentle -0.25 m/s^2 decel from 0.70 to 0.18 m/s stays gentle (no -0.45 slam) and enters cleanly at entry_speed."""
+  controller = CanfdStopping()
+  speed = FALLBACK_ENTRY_SPEED
+  prev_val = -0.25
+  for _ in range(150):
+    cmd = step(controller, speed=speed, accel=-0.25, previous_value=prev_val)
+    if cmd.stop_req == 1:
+      assert controller.reason == "entry_speed"
+      assert speed <= ENTRY_SPEED + 1e-6
+      break
+    assert cmd.raw == pytest.approx(-0.25)
+    assert cmd.value == pytest.approx(-0.25)
+    prev_val = cmd.value
+    speed = max(0.0, speed - 0.25 * DT)
+  else:
+    pytest.fail("Did not reach StopReq=1 during normal gentle deceleration")
