@@ -446,6 +446,90 @@ def test_heartbeat_reporter_ip_change_fast_retry_and_45s_keepalive():
   assert sent_calls[-1]["retry_delays"] == (0.5, 1.0, 2.0)
 
 
+def test_post_signed_json_sets_cloudflare_safe_user_agent():
+  captured_headers = []
+
+  def fake_opener(req, timeout=None):
+    captured_headers.append(dict(req.header_items()))
+    return FakeHTTPResponse(200, {"ok": True})
+
+  res = diagnostics.send_heartbeat(
+    local_ip="10.75.244.106",
+    is_onroad=True,
+    ts=1795950000.0,
+    credentials=TEST_CREDS,
+    opener=fake_opener,
+  )
+  assert res.ok is True
+  assert len(captured_headers) == 1
+  ua = captured_headers[0].get("User-agent") or captured_headers[0].get("User-Agent")
+  assert ua == diagnostics.DEFAULT_USER_AGENT
+  assert "Python-urllib" not in ua
+
+
+def test_heartbeat_reporter_hotspot_switch_disconnect_reconnect_and_backoff():
+  now = [100.0]
+  current_ip = ["192.168.1.133"]
+  params = FakeParams({
+    "IsOnroad": False,
+    "GitBranch": "ccnc-hda1",
+    "GitCommit": "b114e16fc",
+    "CarName": "HYUNDAI_IONIQ_5",
+  })
+  sent_calls = []
+  next_result = [diagnostics.DiagResult(ok=True, status=200, attempts=1)]
+
+  def fake_sender(**kwargs):
+    sent_calls.append(kwargs)
+    return next_result[0]
+
+  reporter = cweb_push.RoadViewerHeartbeatReporter(
+    params=params,
+    ip_getter=lambda _iface: current_ip[0],
+    sender=fake_sender,
+    monotonic_fn=lambda: now[0],
+    time_fn=lambda: 1795950000.0 + now[0],
+    sleep_fn=lambda _s: None,
+  )
+
+  # 1. Home Wi-Fi heartbeat succeeds.
+  assert reporter.step(netlink_event=False) is True
+  assert reporter.last_sent_ip == "192.168.1.133"
+  assert len(sent_calls) == 1
+
+  # 2. Network disconnect (no IPv4) -> skips without clearing last_sent_ip.
+  now[0] += 60.0
+  current_ip[0] = ""
+  assert reporter.step(netlink_event=True) is False
+  assert reporter.last_sent_ip == "192.168.1.133"
+  assert len(sent_calls) == 1
+
+  # 3. Reconnect on phone hotspot (10.75.244.106), initial send fails (e.g. routing/DNS not ready).
+  current_ip[0] = "10.75.244.106"
+  params._values["IsOnroad"] = True
+  next_result[0] = diagnostics.DiagResult(ok=False, status=0, retryable=True, error="unreachable", attempts=4)
+  assert reporter.step(netlink_event=True) is False
+  assert len(sent_calls) == 2
+  assert sent_calls[-1]["local_ip"] == "10.75.244.106"
+  assert sent_calls[-1]["retry_delays"] == (0.5, 1.0, 2.0)
+  assert reporter.last_sent_ip == "192.168.1.133"
+
+  # Even though >45s elapsed since last_sent_at, next_wait_s must back off instead of 0.0 busy-spin.
+  assert reporter.next_wait_s(netlink_available=True) == 5.0
+
+  # 4. After cooldown, hotspot internet is up -> retry succeeds and updates last_sent_ip.
+  now[0] += 5.0
+  assert reporter.next_wait_s(netlink_available=True) == 0.0
+  next_result[0] = diagnostics.DiagResult(ok=True, status=200, attempts=1)
+  assert reporter.step(netlink_event=False) is True
+  assert len(sent_calls) == 3
+  assert sent_calls[-1]["local_ip"] == "10.75.244.106"
+  assert sent_calls[-1]["is_onroad"] is True
+  assert reporter.last_sent_ip == "10.75.244.106"
+  assert reporter.last_failed_at is None
+  assert reporter.next_wait_s(netlink_available=True) == 5.0
+
+
 # ============================================================================
 # 4. Verify Zero Automatic Requests to 6 Blocked External Domains / 4 Discord Webhooks
 # ============================================================================

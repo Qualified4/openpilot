@@ -231,6 +231,7 @@ class RoadViewerHeartbeatReporter:
     self.last_sent_onroad: bool | None = None
     self.last_sent_branch: str | None = None
     self.last_sent_at: float | None = None
+    self.last_failed_at: float | None = None
 
   def _status(self, state: str, **extra: Any) -> None:
     data = {
@@ -299,14 +300,17 @@ class RoadViewerHeartbeatReporter:
       self.last_sent_onroad = is_onroad
       self.last_sent_branch = branch
       self.last_sent_at = self.monotonic_fn()
+      self.last_failed_at = None
       self._status("sent", reason=reason, ip=local_ip, is_onroad=is_onroad, http_status=result.status)
       return True
 
     if result.skipped:
       # Unpaired or invalid IP: update timer so we do not spin tightly.
       self.last_sent_at = self.monotonic_fn()
+      self.last_failed_at = None
       return False
 
+    self.last_failed_at = self.monotonic_fn()
     self._status(
       "failed",
       reason=reason,
@@ -319,9 +323,14 @@ class RoadViewerHeartbeatReporter:
 
   def next_wait_s(self, *, netlink_available: bool) -> float:
     base = self.state_check_interval_s if netlink_available else self.fallback_poll_s
+    now = self.monotonic_fn()
+    if self.last_failed_at is not None:
+      cooldown = base - (now - self.last_failed_at)
+      if cooldown > 0:
+        return cooldown
     if self.last_sent_at is None:
       return min(base, 1.0)
-    remaining = self.heartbeat_interval_s - (self.monotonic_fn() - self.last_sent_at)
+    remaining = self.heartbeat_interval_s - (now - self.last_sent_at)
     if remaining <= 0:
       return 0.0
     return min(base, remaining)

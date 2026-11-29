@@ -59,6 +59,9 @@ NON_RETRYABLE_STATUSES = frozenset((400, 401, 403, 404, 413))
 DEFAULT_DIAG_RETRY_DELAYS = (1.0, 2.0)
 DEFAULT_TIMEOUT_S = 15.0
 HEARTBEAT_TIMEOUT_S = 5.0
+# Explicit User-Agent avoids Cloudflare Browser Integrity Check (HTTP 403 / error 1010)
+# that rejects Python urllib's default "Python-urllib/3.x" header on external routes.
+DEFAULT_USER_AGENT = "CarrotPilot-RoadViewer/1.0"
 
 
 @dataclass
@@ -250,13 +253,16 @@ def post_signed_json(
   last_result = DiagResult(ok=False, retryable=True, error="unreachable")
 
   for attempt in range(1, total_attempts + 1):
-    headers = signed_headers(
-      credentials,
-      "POST",
-      path,
-      body,
-      now=now_fn() if now_fn is not None else None,
-    )
+    headers = {
+      **signed_headers(
+        credentials,
+        "POST",
+        path,
+        body,
+        now=now_fn() if now_fn is not None else None,
+      ),
+      "User-Agent": DEFAULT_USER_AGENT,
+    }
     req = urllib.request.Request(
       url=full_url,
       data=body,
