@@ -110,7 +110,7 @@ impl Preparation {
         )?;
         let frames = vec![0; model.client.info.frame_size];
         let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
-        for index in 0..5 {
+        for index in 0..PROBE_FRAMES {
             if cancelled.load(Ordering::Acquire) {
                 return Err(openpilot_usbgpu::Error::Cancelled.into());
             }
@@ -122,7 +122,7 @@ impl Preparation {
             });
             let started = Instant::now();
             model.infer(&frames, &frames, [identity, identity])?;
-            if index >= 2 && started.elapsed() > Duration::from_millis(50) {
+            if started.elapsed() > probe_frame_limit(index) {
                 return Err(Error::Contract("eGPU recovery probe was missing or late"));
             }
             let delay = Instant::now();
@@ -135,6 +135,18 @@ impl Preparation {
         }
         model.reset_after_probe()?;
         Ok(model)
+    }
+}
+pub const PROBE_FRAMES: usize = 5;
+/// First probe frame compiles/loads tinygrad warp kernels on comma 4 (~1.25s measured);
+/// second warms JIT replay; steady-state frames run 38-45ms idle and need headroom under
+/// live background scheduling while internal modeld + camerad + deleter run.
+#[must_use]
+pub const fn probe_frame_limit(index: usize) -> Duration {
+    match index {
+        0 => Duration::from_secs(15),
+        1 => Duration::from_secs(5),
+        _ => Duration::from_millis(250),
     }
 }
 #[must_use]

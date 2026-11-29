@@ -105,14 +105,38 @@ impl Commands for Native<'_> {
             .map(|o| o.status)
     }
     fn reboot(&mut self, timeout: Duration) -> Result<ExitStatus, CaptureError> {
-        self.0
-            .request(vec![
-                self.0.sudo.clone().into_os_string(),
-                "-n".into(),
-                "reboot".into(),
-            ])
-            .capture(timeout, None)
-            .map(|o| o.status)
+        let sudo = self.0.sudo.clone().into_os_string();
+        let candidates: Vec<Vec<OsString>> = vec![
+            vec![sudo.clone(), "-n".into(), "reboot".into()],
+            vec![sudo.clone(), "-n".into(), "/sbin/reboot".into()],
+            vec![sudo, "-n".into(), "systemctl".into(), "reboot".into()],
+            vec!["systemctl".into(), "reboot".into()],
+            vec!["/sbin/reboot".into()],
+        ];
+        let mut last: Option<Result<ExitStatus, CaptureError>> = None;
+        for argv in candidates {
+            match self.0.request(argv.clone()).capture(timeout, None) {
+                Ok(output) if output.status.success() => return Ok(output.status),
+                Ok(output) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    let detail = stderr.trim();
+                    if detail.is_empty() {
+                        eprintln!("[reboot] {:?} exited with {}", argv, output.status);
+                    } else {
+                        eprintln!(
+                            "[reboot] {:?} exited with {}: {}",
+                            argv, output.status, detail
+                        );
+                    }
+                    last = Some(Ok(output.status));
+                }
+                Err(error) => {
+                    eprintln!("[reboot] {:?} failed: {error}", argv);
+                    last = Some(Err(error));
+                }
+            }
+        }
+        last.expect("reboot candidates non-empty")
     }
     fn notice(&mut self, text: &str) {
         println!("{text}");

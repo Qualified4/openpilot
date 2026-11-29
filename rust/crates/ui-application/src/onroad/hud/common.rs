@@ -206,7 +206,7 @@ pub fn badge(context: &Context, draw: &mut dyn Draw, rect: Rect) -> Result<(), E
         width: math::float(width),
         height: math::float(f64::from(size.y) + pad_y * 2.0),
     };
-    draw.rounded_segments(badge, 0.35, 8, color(0, 0, 0, 150), false)?;
+    draw.rounded_segments(badge, 0.35, 8, color(0, 0, 0, if big { 150 } else { 100 }), false)?;
     draw.rounded_outline(
         badge,
         openpilot_ui_framework::draw::RoundedOutline {

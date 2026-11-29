@@ -27,6 +27,29 @@ impl Hud {
             .map_err(|_| Error::Contract("HUD weekday"))?;
         let date = format!("{}({})", now.format("%m-%d"), weekdays[day]);
         let time = now.format("%H:%M").to_string();
+        let time_full = now.format("%H:%M:%S").to_string();
+        let flat_text = |draw: &mut dyn Draw,
+                         value: &str,
+                         position: [f64; 2],
+                         size: f64,
+                         tint: u32,
+                         border: f64,
+                         anchor: Anchor| {
+            style::text(
+                draw,
+                Text {
+                    value,
+                    position,
+                    size,
+                    font: Font::Display,
+                    color: tint,
+                    anchor,
+                    border,
+                    shadow: 0.0,
+                    y_offset: 0.0,
+                },
+            )
+        };
         match date_mode {
             1 => {
                 let time_font = (f64::from(wheel.height) * 1.05).trunc();
@@ -37,15 +60,16 @@ impl Hud {
                 let total = f64::from(time_size.y) + gap + f64::from(date_size.y);
                 let base_y = y - total / 2.0;
                 let width = f64::from(time_size.x.max(date_size.x));
-                common::styled(
+                flat_text(
                     draw,
                     &time,
                     [time_x + (width - f64::from(time_size.x)) / 2.0, base_y],
                     time_font,
                     color(255, 255, 255, 235),
+                    1.0,
                     Anchor::LeftTop,
                 )?;
-                common::styled(
+                flat_text(
                     draw,
                     &date,
                     [
@@ -54,31 +78,35 @@ impl Hud {
                     ],
                     date_font,
                     color(255, 255, 255, 220),
+                    1.0,
                     Anchor::LeftTop,
                 )?;
                 right = time_x + width;
             }
             2 | 3 => {
-                let (text, size, tint) = if date_mode == 2 {
+                let (text, size, tint, border) = if date_mode == 2 {
                     (
-                        &time,
-                        (f64::from(wheel.height) * 1.1).trunc(),
+                        &time_full,
+                        (f64::from(wheel.height) * 0.72).trunc(),
                         color(255, 255, 255, 235),
+                        2.0,
                     )
                 } else {
                     (
                         &date,
                         (f64::from(wheel.height) * 0.72).trunc(),
                         color(255, 255, 255, 220),
+                        1.0,
                     )
                 };
                 let measured = text_layout::measure(draw, Font::Display, text, size, 0.0);
-                common::styled(
+                flat_text(
                     draw,
                     text,
                     [time_x, y - f64::from(measured.y) / 2.0],
                     size,
                     tint,
+                    border,
                     Anchor::LeftTop,
                 )?;
                 right = time_x + f64::from(measured.x);
@@ -88,60 +116,60 @@ impl Hud {
         if self.traffic(draw, [(right + 12.0).trunc(), y.trunc()])? || debug == 0 {
             return Ok(());
         }
+        // Match ccnc-hda1 mici HUD: five right-aligned compact lines at top-right,
+        // ending at y+137 above the C4 DM inset starting at y+144.
+        self.draw_infos(
+            draw,
+            (f64::from(self.state.rect.x) + f64::from(self.state.rect.width) - 18.0).trunc(),
+            f64::from(self.state.rect.y),
+        )
+    }
+    fn draw_infos(&self, draw: &mut dyn Draw, pos_x: f64, top_y: f64) -> Result<(), Error> {
+        const FONT_SIZE: f64 = 14.0;
+        const LINE_HEIGHT: f64 = FONT_SIZE + 2.0;
         let messages = self.context.messages.borrow();
-        let temps = messages::device_state(&messages.state)?
-            .get_cpu_temp_c()
-            .map_err(crate::Error::from)?;
-        let cpu = if temps.is_empty() {
-            "CPU: --".into()
-        } else {
-            format!(
-                "CPU: {:.0}",
-                temps.iter().map(f64::from).sum::<f64>() / f64::from(temps.len())
-            )
-        };
-        let ratio = format!(
-            "SR: {:.1}",
-            messages::live_parameters(&messages.state)?.get_steer_ratio()
-        );
-        let road = messages::carrot_man(&messages.state)?
-            .get_sz_pos_road_name()
-            .map_err(crate::Error::from)?
-            .to_str()
-            .map_err(crate::Error::from)?;
-        let font = ((f64::from(wheel.height) * 1.1).trunc() * 0.33)
-            .trunc()
-            .max(18.0);
-        let sizes = [&cpu, &ratio, road]
-            .map(|text| text_layout::measure(draw, Font::Medium, text, font, 0.0));
-        let gap = (font * 0.15).trunc().max(4.0);
-        let total = f64::from(sizes[0].y)
-            + gap
-            + f64::from(sizes[1].y)
-            + if road.is_empty() {
-                0.0
-            } else {
-                gap + f64::from(sizes[2].y)
-            };
-        let mut line_y = y - total / 2.0;
-        for (text, size) in [&cpu, &ratio, road].into_iter().zip(sizes) {
-            if !text.is_empty() {
-                style::text(
-                    draw,
-                    Text {
-                        value: text,
-                        position: [right + 25.0, line_y],
-                        size: font,
-                        font: Font::Display,
-                        color: color(255, 255, 255, 210),
-                        anchor: Anchor::LeftTop,
-                        border: 1.0,
-                        shadow: 8.0,
-                        y_offset: 0.0,
-                    },
-                )?;
-                line_y += f64::from(size.y) + gap;
-            }
+        let cpu = messages::device_state(&messages.state)
+            .ok()
+            .and_then(|ds| ds.get_cpu_temp_c().ok())
+            .filter(|temps| !temps.is_empty())
+            .map(|temps| {
+                let avg = temps.iter().map(f64::from).sum::<f64>() / f64::from(temps.len());
+                format!("{avg:.1}")
+            })
+            .unwrap_or_else(|| "--".into());
+        let ld = messages::live_delay(&messages.state)
+            .ok()
+            .map(|d| format!("{:.2}", f64::from(d.get_lateral_delay())))
+            .unwrap_or_else(|| "-.--".into());
+        let sr = messages::live_parameters(&messages.state)
+            .ok()
+            .map(|p| format!("{:.2}", f64::from(p.get_steer_ratio())))
+            .unwrap_or_else(|| "--.-".into());
+        let (af, fr) = messages::live_torque(&messages.state)
+            .ok()
+            .map(|t| {
+                (
+                    format!("{:.3}", f64::from(t.get_lat_accel_factor_filtered())),
+                    format!("{:.3}", f64::from(t.get_friction_coefficient_filtered())),
+                )
+            })
+            .unwrap_or_else(|| ("-.--".into(), "-.--".into()));
+        let lines = [cpu, ld, sr, af, fr];
+        for (index, info_text) in lines.iter().enumerate() {
+            style::text(
+                draw,
+                Text {
+                    value: info_text,
+                    position: [pos_x, top_y + 59.0 + (index as f64) * LINE_HEIGHT],
+                    size: FONT_SIZE,
+                    font: Font::Display,
+                    color: color(230, 230, 230, 255),
+                    anchor: Anchor::RightTop,
+                    border: 2.0,
+                    shadow: 0.0,
+                    y_offset: 0.0,
+                },
+            )?;
         }
         Ok(())
     }
@@ -266,7 +294,7 @@ impl Hud {
                         color: tint,
                         anchor: Anchor::Center,
                         border: 1.0,
-                        shadow: 8.0,
+                        shadow: 0.0,
                         y_offset: 0.0,
                     },
                 )?;
@@ -284,7 +312,7 @@ impl Hud {
                 color: color(255, 255, 255, 235),
                 anchor: Anchor::LeftTop,
                 border: 1.0,
-                shadow: 8.0,
+                shadow: 0.0,
                 y_offset: 0.0,
             },
         )?;

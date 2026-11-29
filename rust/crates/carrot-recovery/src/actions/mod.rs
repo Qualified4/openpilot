@@ -160,7 +160,26 @@ fn log(config: &Config) -> Result<Value, Error> {
 }
 
 fn reboot(config: &Config) -> Result<Value, Error> {
-    for args in [&["sudo", "reboot"][..], &["reboot"][..]] {
+    let sibling = std::env::current_exe()
+        .ok()
+        .map(|path| path.with_file_name("openpilot-reboot"))
+        .filter(|path| path.is_file());
+    if let Some(helper) = sibling.as_deref().and_then(|path| path.to_str()) {
+        if reboot::spawn(config, &[helper]).is_ok() {
+            return Ok(Value::object([
+                ("ok", Value::Bool(true)),
+                ("rebooting", Value::Bool(true)),
+            ]));
+        }
+    }
+    for args in [
+        &["sudo", "-n", "reboot"][..],
+        &["sudo", "-n", "/sbin/reboot"][..],
+        &["sudo", "-n", "systemctl", "reboot"][..],
+        &["systemctl", "reboot"][..],
+        &["/sbin/reboot"][..],
+        &["reboot"][..],
+    ] {
         match reboot::spawn(config, args) {
             Ok(()) => {
                 return Ok(Value::object([

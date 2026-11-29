@@ -155,7 +155,7 @@ impl Client {
         let timeout = if absorbable {
             INFERENCE_TIMEOUT
         } else {
-            Duration::from_secs(if self.first { 20 } else { 1 })
+            Duration::from_secs(if self.first { 30 } else { 5 })
         };
         let response = match self.frame_response(timeout) {
             Err(Error::Contract(TIMED_OUT)) if absorbable => {

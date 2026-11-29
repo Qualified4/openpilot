@@ -64,7 +64,15 @@ impl HardwareControl {
         if self.model.is_none() {
             return platform.print("REBOOT!");
         }
-        check_output(platform, &["openpilot-reboot"])?;
+        let sibling = std::env::current_exe()
+            .ok()
+            .map(|path| path.with_file_name("openpilot-reboot"))
+            .filter(|path| path.is_file());
+        let program = sibling
+            .as_deref()
+            .and_then(|path| path.to_str())
+            .unwrap_or("openpilot-reboot");
+        check_output(platform, &[program])?;
         Ok(())
     }
     pub fn shutdown(&self, platform: &mut impl Platform) -> Result<(), Error> {

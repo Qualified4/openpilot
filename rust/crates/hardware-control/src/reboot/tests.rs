@@ -156,4 +156,18 @@ fn actual_owned_child_deadlines_guards_and_session() {
     assert_eq!(rustix::process::getsid(Some(pid)).unwrap(), pid);
     child.process.kill().unwrap();
     child.process.wait().unwrap();
+
+    // When `sudo -n reboot` fails, Native::reboot falls back to `sudo -n /sbin/reboot`.
+    fs::remove_file(&trace).unwrap();
+    write(
+        &config.sudo,
+        &format!(
+            "#!/bin/sh\nprintf 'sudo:%s %s\\n' \"$1\" \"$2\" >> {quoted}\n[ \"$2\" = '/sbin/reboot' ]\n"
+        ),
+    );
+    reboot(&config).unwrap();
+    assert_eq!(
+        fs::read_to_string(&trace).unwrap(),
+        "sound\nsudo:-n reboot\nsudo:-n /sbin/reboot\n"
+    );
 }

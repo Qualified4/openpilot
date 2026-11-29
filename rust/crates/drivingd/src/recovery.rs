@@ -215,11 +215,16 @@ impl Recovery {
         Ok(())
     }
     fn event(&self, event: &str, detail: &str) {
+        let is_retryable = if event == "retry_failed" {
+            retryable_preparation(detail, &self.runtime_sha256)
+        } else {
+            retryable(detail, &self.runtime_sha256)
+        };
         eprintln!(
             "eGPU {}",
             serde_json::json!({"event":event,"model":self.preparation.model.parent().and_then(Path::file_name).and_then(|name|name.to_str()),
               "attempt":self.policy.budget.attempts,"limit":3,"detail":detail,
-              "retryable":retryable(detail,&self.runtime_sha256),"active_model":if event=="retry_selected" {"eGPU"} else {"internal"}})
+              "retryable":is_retryable,"active_model":if event=="retry_selected" {"eGPU"} else {"internal"}})
         );
     }
 }
@@ -248,9 +253,36 @@ pub fn retryable_preparation(detail: &str, runtime: &str) -> bool {
         });
     retryable(detail, runtime)
         || detail == "eGPU ready wait expired"
+        || detail.contains("eGPU recovery probe was missing or late")
         || failure::gpu_worker_busy(detail)
         || failure::gpu_bootloader_timeout(detail, "load")
         || pcie
+}
+
+#[cfg(test)]
+mod probe_recovery_tests {
+    use super::retryable_preparation;
+    use crate::recovery_prepare::probe_frame_limit;
+    use std::time::Duration;
+
+    #[test]
+    fn recovery_probe_warmup_and_late_retryability() {
+        assert!(probe_frame_limit(0) >= Duration::from_secs(5));
+        assert!(probe_frame_limit(1) >= Duration::from_secs(5));
+        assert!(probe_frame_limit(2) >= Duration::from_millis(200));
+        assert!(retryable_preparation(
+            "driving model contract: eGPU recovery probe was missing or late",
+            ""
+        ));
+        assert!(retryable_preparation(
+            "eGPU recovery probe was missing or late",
+            ""
+        ));
+        assert!(!retryable_preparation(
+            "driving model contract: eGPU recovery artifact changed or rejected",
+            ""
+        ));
+    }
 }
 #[must_use]
 pub fn may_join(

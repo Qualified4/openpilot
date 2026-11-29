@@ -15,6 +15,29 @@ use openpilot_ui_framework::{
     text::Font,
     text_layout,
 };
+fn styled_flat(
+    draw: &mut dyn Draw,
+    value: &str,
+    position: [f64; 2],
+    size: f64,
+    tint: u32,
+    anchor: Anchor,
+) -> Result<(), Error> {
+    style::text(
+        draw,
+        Text {
+            value,
+            position,
+            size,
+            font: Font::Display,
+            color: tint,
+            anchor,
+            border: 1.0,
+            shadow: 0.0,
+            y_offset: 0.0,
+        },
+    )
+}
 impl Hud {
     pub(super) fn panel(&self, draw: &mut dyn Draw) -> Result<(), Error> {
         let rect = self.state.rect;
@@ -67,7 +90,7 @@ impl Hud {
         };
         if !mode.is_empty() {
             let measured = text_layout::measure(draw, Font::SemiBold, &mode, 25.0, 0.0);
-            common::styled(
+            styled_flat(
                 draw,
                 &mode,
                 [
@@ -89,7 +112,7 @@ impl Hud {
             "--".into()
         };
         let measured = text_layout::measure(draw, Font::Display, &set, 40.0, 0.0);
-        common::styled(
+        styled_flat(
             draw,
             &set,
             [
@@ -141,7 +164,7 @@ impl Hud {
             for (text, size, ratio, shift) in [(&set, 40.0, 0.25, 0.0), (&label, 30.0, 0.10, -20.0)]
             {
                 let measured = text_layout::measure(draw, Font::Display, text, size, 0.0);
-                common::styled(
+                styled_flat(
                     draw,
                     text,
                     [
@@ -158,7 +181,7 @@ impl Hud {
             Ok(value) => i64::from(value) + 1,
             Err(_) => 8,
         };
-        common::styled(
+        styled_flat(
             draw,
             &gap.to_string(),
             [(x + width * 0.90).trunc(), (y + height * 0.82).trunc()],
@@ -211,7 +234,7 @@ impl Hud {
                     },
                     anchor: Anchor::LeftTop,
                     border: 1.0,
-                    shadow: 8.0,
+                    shadow: 0.0,
                     y_offset: 0.0,
                 },
             )?;
