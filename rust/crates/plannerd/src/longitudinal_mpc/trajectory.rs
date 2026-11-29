@@ -1,5 +1,5 @@
 use crate::{lead::Lead, standstill_planning::low_speed_lead_creep_suppress};
-use openpilot_control_policy::math::clip;
+use openpilot_control_policy::math::{clip, smoothstep};
 
 const fn times() -> [f64; 13] {
     let mut values = [0.; 13];
@@ -79,6 +79,15 @@ pub(super) fn lead(
             tau
         };
         extrapolate(distance, speed, cost_accel, cost_tau)
+    } else if [distance, speed, acceleration, tau, stop_distance]
+        .into_iter()
+        .all(f64::is_finite)
+        && distance < stop_distance + 10.
+        && speed < 2.2
+        && acceleration < -0.08
+    {
+        let cap = 0.15 + (1.50 - 0.15) * smoothstep((speed - 0.8) / 1.4);
+        extrapolate(distance, speed, acceleration, tau.min(cap))
     } else {
         physical
     };

@@ -114,8 +114,11 @@ impl LongitudinalMpc {
                 } else {
                     0.
                 };
-                self.gap_margins[i][index] =
-                    margin - relief[i] + comfort_margin + approach + cost_shifts[i][index];
+                self.gap_margins[i][index] = margin - relief[i]
+                    + comfort_margin
+                    + approach
+                    + cost_shifts[i][index]
+                    + geometry.landing_margin[i][index];
                 reliefs[i][index] = relief[i];
             }
         }
@@ -141,6 +144,7 @@ impl LongitudinalMpc {
         let margins: [f64; 2] = std::array::from_fn(|index| {
             obstacles.margin(0, index, self.gap_margins[0][index])
                 - geometry.comfort(index, geometry.predicted_speed[0], lead_speeds[index])
+                - geometry.landing_margin[0][index]
         });
         let preferred: [f64; 2] =
             std::array::from_fn(|index| obstacles.rows[0][index] - margins[index]);

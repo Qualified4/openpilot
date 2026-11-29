@@ -96,6 +96,9 @@ pub fn apply_stopping(
         data.insert("AccelLimitBandLower".into(), STOP_LOWER_BAND);
     }
     let stop_req = get(data, "StopReq")?.to_u8().ok_or(Error::Numeric)?;
+    if stop_req == 1 {
+        data.insert("JerkLowerLimit".into(), 1.);
+    }
     let jerk = controller.limit_scc_jerk_upper(stop_req, get(data, "JerkUpperLimit")?);
     data.insert("JerkUpperLimit".into(), jerk);
     let value_text = source_float(get(data, "aReqValue")?);

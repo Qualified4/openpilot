@@ -9,7 +9,7 @@ use super::{
     limits::TorqueLimits,
     state::State,
     state_fields::float32,
-    stopping::CanfdStopping,
+    stopping::{CanfdStopping, StopPhase},
     wire::{CanWriter, Values},
     Error,
 };
@@ -94,6 +94,12 @@ impl Controller {
         let cs = state.out.get_root_as_reader::<car_state::Reader<'_>>()?;
         let actuator = cc.get_actuators()?;
         let hud = cc.get_hud_control()?;
+        let orientation = cc.get_orientation_n_e_d()?;
+        let pitch_rad = if orientation.len() == 3 && orientation.get(1).is_finite() {
+            f64::from(orientation.get(1))
+        } else {
+            0.
+        };
         self.jerk.make(JerkInput {
             canfd: state.config.flags & f::CANFD != 0,
             state: actuator.get_long_control_state()?,
@@ -102,6 +108,12 @@ impl Controller {
             actuator_jerk: f64::from(actuator.get_jerk()),
             brake: cs.get_brake_pressed(),
             gas: cs.get_gas_pressed(),
+            speed: f64::from(cs.get_v_ego()),
+            previous_accel: self.value_last,
+            pitch_rad,
+            stop_req_active: self.stopping.as_ref().is_some_and(|stopping| {
+                matches!(stopping.phase, StopPhase::Request | StopPhase::Held)
+            }),
         })?;
         self.jerk.check_cruise(CruiseInput {
             decel: super::settings_float::read(&state.settings, "CarrotCruiseDecel")?,

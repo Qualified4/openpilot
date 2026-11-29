@@ -91,3 +91,16 @@ pub fn smooth(value: f64, previous: f64, tau: f64) -> f64 {
     };
     alpha * value + (1. - alpha) * previous
 }
+/// Positive uphill gravity component used by the longitudinal brake envelope.
+pub fn smoothstep(value: f64) -> f64 {
+    let u = value.clamp(0., 1.);
+    u * u * (3. - 2. * u)
+}
+
+pub fn uphill_gravity(pitch_rad: f64) -> f64 {
+    if pitch_rad.is_finite() && pitch_rad > 0. {
+        0.80_f64.min(9.81 * pitch_rad.sin())
+    } else {
+        0.
+    }
+}

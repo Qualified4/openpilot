@@ -219,6 +219,7 @@ impl LongitudinalPlanner {
                 gap_enabled,
                 track_frames: self.track_frames,
                 measured_acceleration: car.a_ego,
+                pitch_rad: input.pitch_rad,
                 cutout_enabled: !reset
                     && !car.gas_pressed
                     && !input.force_deceleration

@@ -94,6 +94,7 @@ pub fn jerk_limits(
     jerk: f64,
     error: f64,
     direct_upper: Option<f64>,
+    direct_lower: Option<f64>,
 ) -> Result<[f64; 2], Error> {
     let up = clip(direct_upper.unwrap_or(jerk * 2.), 1., 5.);
     let mpc = clip(-jerk * 4., 1., 5.);
@@ -107,7 +108,10 @@ pub fn jerk_limits(
         &[0., 0.8, 1.2, 1.5, 2., 2.5, 3.2],
         &[1.2, 1.2, 1.2, 1.7, 3., 3.3, 3.7],
     )?;
-    Ok([up, clip(mpc.max(1. + ratio * (feedforward - 1.)), 1., 5.)])
+    let down = mpc
+        .max(1. + ratio * (feedforward - 1.))
+        .max(direct_lower.unwrap_or(1.));
+    Ok([up, clip(down, 1., 5.)])
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]

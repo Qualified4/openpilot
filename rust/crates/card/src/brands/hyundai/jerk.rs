@@ -1,4 +1,4 @@
-use super::{limits, Error};
+use super::{limits, stopping::approach_accel_floor, Error};
 use openpilot_cereal::car_capnp::car_control::actuators::LongControlState;
 use openpilot_control_policy::math::clip;
 use std::collections::VecDeque;
@@ -40,6 +40,10 @@ pub struct JerkInput {
     pub actuator_jerk: f64,
     pub brake: bool,
     pub gas: bool,
+    pub speed: f64,
+    pub previous_accel: f64,
+    pub pitch_rad: f64,
+    pub stop_req_active: bool,
 }
 
 pub struct CruiseInput {
@@ -60,7 +64,7 @@ impl HyundaiJerk {
     pub fn make(&mut self, i: JerkInput) -> Result<(), Error> {
         let min = if i.canfd { 1. } else { 0.5 };
         self.jerk = match i.state {
-            LongControlState::Stopping if i.canfd && i.actuator_jerk > 0. => i.actuator_jerk,
+            LongControlState::Stopping if i.canfd && i.actuator_jerk != 0. => i.actuator_jerk,
             LongControlState::Stopping => min / 2. - i.measured_accel,
             LongControlState::Pid => i.actuator_jerk,
             LongControlState::Starting if i.canfd => i.actuator_jerk,
@@ -103,11 +107,19 @@ impl HyundaiJerk {
                 self.history.clear();
                 self.error_values = [0.; 40];
             }
+            let stopping = i.state == LongControlState::Stopping;
+            let floor = approach_accel_floor(i.pitch_rad);
+            let precharging = !i.stop_req_active
+                && i.previous_accel.is_finite()
+                && i.previous_accel > i.accel.min(floor) + 0.01
+                && !(stopping && i.previous_accel.abs() < 1e-6)
+                && (stopping || (i.accel <= floor + 1e-6 && i.speed <= 2.4));
             [self.jerk_u, self.jerk_l] = limits::jerk_limits(
                 i.accel,
                 self.jerk,
                 filtered,
-                (self.jerk > 0.).then_some(self.jerk),
+                (self.jerk > 0. && i.speed < 14.).then_some(self.jerk),
+                precharging.then_some(1.2),
             )?;
             self.band_upper = 0.;
             self.band_lower = 0.;

@@ -108,6 +108,7 @@ fn uphill_precharge_precedes_zero_areq_and_preserves_bypasses() {
     let frame = send(&mut writer, &state, Some(&mut controller), &input);
     assert_eq!(signal(&writer, &frame, "StopReq"), 1.);
     assert!(signal(&writer, &frame, "aReqValue").abs() < 1e-12);
+    assert_eq!(signal(&writer, &frame, "JerkLowerLimit"), 1.);
     state.gas = true;
     let frame = send(&mut writer, &state, Some(&mut controller), &input);
     assert_eq!(signal(&writer, &frame, "StopReq"), 0.);

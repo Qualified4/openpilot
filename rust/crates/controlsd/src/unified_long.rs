@@ -1,5 +1,6 @@
 //! Continuous longitudinal trajectory and physical envelope from ccnc-hda1 unified_long.py.
 use crate::longitudinal::State;
+use openpilot_control_policy::math::uphill_gravity;
 
 #[cfg(test)]
 #[path = "unified_long_golden.rs"]
@@ -196,11 +197,7 @@ impl UnifiedLongController {
             self.initialized = true;
         }
 
-        let g_up = if i.pitch_rad.is_finite() && i.pitch_rad > 0. {
-            0.8_f64.min(9.81 * i.pitch_rad.sin())
-        } else {
-            0.
-        };
+        let g_up = uphill_gravity(i.pitch_rad);
         let a_lamp = A_HYD_LAMP_FLOOR - g_up;
         let margins = i.stop_margins();
         let required = |index| margins.map_or(-1e9, |d| -(v * v) / (2. * f64::max(d[index], 0.05)));
@@ -218,8 +215,9 @@ impl UnifiedLongController {
             || (a_demand < 0.
                 && v > 0.05
                 && ((i.has_lead && i.d_rel.is_finite() && i.d_rel <= 2.8)
-                    || margins
-                        .is_some_and(|d| d[0] <= 0.20 || a_req_hard <= a_demand.min(a_lamp))));
+                    || (v <= V_EASE_START
+                        && margins
+                            .is_some_and(|d| d[0] <= 0.20 || a_req_hard <= a_demand.min(a_lamp)))));
         self.safety_override = false;
 
         // Pedals take priority over emergency shaping. Both paths apply in the current tick.
@@ -245,7 +243,7 @@ impl UnifiedLongController {
                 )
             } else {
                 self.safety_override = true;
-                let a_out = clip_accel(self.a_ref.min(i.a_des).min(a_target));
+                let a_out = clip_accel(a_demand);
                 if i.soft_hold
                     || (i.should_stop
                         && (i.a_ego > i.stopping_accel_cfg || (i.has_lead && i.d_rel < 4.)))
@@ -254,7 +252,12 @@ impl UnifiedLongController {
                 } else if !i.should_stop && !i.cruise_standstill {
                     self.hold_latched = false;
                 }
-                (a_out, j_target.min((a_out - self.a_ref) / dt))
+                let jerk = if a_out < self.a_ref {
+                    j_target.min((a_out - self.a_ref) / dt)
+                } else {
+                    j_target
+                };
+                (a_out, jerk)
             };
             self.j_ref = (a_out - self.a_ref) / dt;
             self.a_ref = a_out;
@@ -271,22 +274,26 @@ impl UnifiedLongController {
             || i.is_e2e_stop
             || (i.has_lead && i.v_lead.is_finite() && i.v_lead <= 1.5)
             || v_target <= 0.5;
-        let lead_departing = (i.has_lead && i.v_lead.is_finite() && i.v_lead > 0.85)
-            || (!i.should_stop && i.a_des > 0.08);
+        let lead_pulling_away = i.has_lead
+            && i.v_lead.is_finite()
+            && (i.v_lead > 1.35 || (i.v_lead > 0.85 && i.v_lead > v + 0.25));
+        let lead_departing = lead_pulling_away || (!i.should_stop && i.a_des > 0.08);
         let in_pocket = margins.is_some_and(|d| d[2] <= dx_lamp + 1.20) || i.should_stop;
         let out_of_pocket = margins.is_some_and(|d| d[2] > dx_lamp + 2.20) && !i.should_stop;
         if lead_departing || out_of_pocket || i.soft_hold || i.cruise_standstill {
             self.precharge_latched = false;
-        } else if v <= 1.6
-            && stop_ctx
+        } else if stop_ctx
             && in_pocket
-            && (self.a_ref <= a_lamp + 1e-6 || (i.a_des <= a_lamp + 1e-6 && v > V_EASE_MIN))
+            && ((v <= 2.4 && self.a_ref <= a_lamp + 1e-6)
+                || (v <= 1.6 && i.a_des <= a_lamp + 1e-6 && v > V_EASE_MIN))
         {
             self.precharge_latched = true;
         }
 
+        let hold_flicker =
+            i.a_des <= -0.05 && a_target <= -0.05 && v_target <= 0.20 && !lead_pulling_away;
         if self.hold_latched {
-            if !i.should_stop && !i.cruise_standstill && !i.soft_hold {
+            if !i.should_stop && !i.cruise_standstill && !i.soft_hold && !hold_flicker {
                 self.hold_latched = false;
                 // StopReq falling edge seeds the new reference from the downstream release.
                 self.a_ref = finite_or(i.prev_scc_areq_val, 0.).max(0.);
@@ -297,13 +304,18 @@ impl UnifiedLongController {
             }
         } else if i.soft_hold
             || i.cruise_standstill
-            || (i.should_stop && (i.a_ego > i.stopping_accel_cfg || close_lead))
+            || (i.should_stop && (i.a_ego + g_up > i.stopping_accel_cfg || close_lead))
         {
             self.hold_latched = true;
         }
 
         let mut a_env_max = i.accel_max;
-        let hold_cap = i.stopping_accel_cfg.min(a_lamp);
+        let effective_stop = i.should_stop || (self.hold_latched && !i.soft_hold);
+        let hold_cap = if v <= V_EASE_MIN {
+            i.stopping_accel_cfg.min(a_lamp)
+        } else {
+            a_lamp
+        };
         let mut a_goal;
         self.stop_relief_active = false;
         if i.soft_hold {
@@ -337,9 +349,9 @@ impl UnifiedLongController {
             if self.precharge_latched {
                 a_env_max = a_env_max.min(a_lamp);
             }
-            if i.should_stop && v <= V_EASE_MIN {
+            if effective_stop && v <= V_EASE_END {
                 a_env_max = a_env_max.min(hold_cap);
-                if self.hold_latched {
+                if v <= V_EASE_MIN && self.hold_latched {
                     a_goal = if self.a_ref <= hold_cap {
                         self.a_ref
                     } else {
@@ -350,9 +362,17 @@ impl UnifiedLongController {
 
             if !self.hold_latched && a_des > 0. && v <= V_BREAKAWAY {
                 self.tau_stat += dt;
-                let breakaway = smoothstep(self.tau_stat / 0.38) * (0.70 + g_up);
+                let cap = if g_up > 0.25 {
+                    (0.70 + g_up).min(0.65 + 0.80 * g_up)
+                } else {
+                    0.70 + g_up
+                };
+                let breakaway = smoothstep(self.tau_stat / 0.38) * cap;
                 a_env_max = a_env_max.min(breakaway);
             } else {
+                if self.tau_stat > 0. && v > V_BREAKAWAY && !self.hold_latched && a_des > 0. {
+                    self.a_ref = self.a_ref.min(0.70_f64.max(0.65 + 0.80 * g_up));
+                }
                 self.tau_stat = 0.;
             }
         }
@@ -372,13 +392,18 @@ impl UnifiedLongController {
         let mut j_u_shaped = None;
         self.launch_shaping_active = false;
         if da < -1e-9 {
-            if i.should_stop
-                && v <= V_EASE_MIN
+            if effective_stop
+                && v <= V_EASE_END
                 && !i.soft_hold
                 && self.hold_latched
                 && self.a_ref > hold_cap
             {
-                j_dn = 0.1_f64.max(i.cp_stopping_decel_rate);
+                let floor: f64 = if self.a_ref > a_lamp + 1e-6 {
+                    1.20
+                } else {
+                    0.10
+                };
+                j_dn = floor.max(i.cp_stopping_decel_rate);
             }
         } else if da > 1e-9 {
             if self.a_ref < -1e-9 {

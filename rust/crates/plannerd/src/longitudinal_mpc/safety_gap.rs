@@ -1,6 +1,7 @@
 use super::trajectory::{safe_distance, stopped_equivalence};
 use crate::following::LEAD_DECELS;
 use crate::lead::Lead;
+use openpilot_control_policy::math::smoothstep;
 
 const REACTION: f64 = 0.6;
 const EGO_DECEL: f64 = 4.;
@@ -34,11 +35,21 @@ impl SafetyGap {
                 &COMFORT_TIMES,
             )?,
             brake,
-            fade_weight: ((accel + 2.) / 0.5).clamp(0., 1.),
+            fade_weight: 1. - smoothstep((-accel - 2.4) / (2.9 - 2.4)),
         })
     }
 
-    pub const SOLVER_GEOMETRY: [f64; 3] = [REACTION, 1., EGO_DECEL];
+    pub const REACTION: f64 = REACTION;
+
+    pub fn stopping_reaction(ego: f64, lead: f64, accel: f64) -> f64 {
+        REACTION * (1. - 0.92 * landing_weight(ego, lead, accel))
+    }
+
+    pub fn parabolic_margin(ego: f64, lead: f64, accel: f64, a_lamp: f64) -> f64 {
+        let decel = (a_lamp.abs() + 0.25).max(0.80);
+        let coefficient = (1. / (2. * decel) - 1. / (2. * EGO_DECEL)).max(0.);
+        landing_weight(ego, lead, accel) * ego.max(0.).powi(2) * coefficient
+    }
 
     pub fn following(self, ego: f64) -> f64 {
         (REACTION
@@ -62,7 +73,7 @@ impl SafetyGap {
     pub fn comfort_with_closing(self, ego: f64, lead: f64, closing_share: f64) -> f64 {
         let (ego, lead) = (ego.max(0.), lead.max(0.));
         let closing_factor = (1. / (2. * self.brake) - 1. / (2. * EGO_DECEL)).max(0.);
-        let fade = 1. - self.fade_weight * (1. - ((ego - 0.5) / 2.5).clamp(0., 1.));
+        let fade = 1. - self.fade_weight * (1. - smoothstep((ego - 0.8) / (5.2 - 0.8)));
         (self.comfort_time * ego
             + closing_share
                 * (closing_factor * (ego.powi(2) - lead.powi(2)).max(0.) + (ego - lead).max(0.)))
@@ -72,6 +83,16 @@ impl SafetyGap {
     pub fn desired(self, ego: f64, lead: f64, stop: f64) -> f64 {
         self.distance(ego, stop) - self.equivalence(lead) + self.comfort(ego, lead)
     }
+}
+
+fn landing_weight(ego: f64, lead: f64, accel: f64) -> f64 {
+    if !accel.is_finite() {
+        return 0.;
+    }
+    let prebraked = smoothstep((-accel - 0.15) / (0.50 - 0.15));
+    let slow_ego = 1. - smoothstep((ego.max(0.) - 0.40) / (3.00 - 0.40));
+    let slow_lead = 1. - smoothstep((lead.max(0.) - 0.30) / (1.50 - 0.30));
+    prebraked * slow_ego * slow_lead
 }
 
 #[derive(Default)]
@@ -119,6 +140,8 @@ impl CutinCredit {
 pub(super) struct Geometry {
     pub safe: [Option<SafetyGap>; 2],
     pub predicted_speed: [f64; 13],
+    pub reaction: [[f64; 2]; 13],
+    pub landing_margin: [[f64; 2]; 13],
     pub following: f64,
     pub lead_following: f64,
     pub brake: f64,
@@ -154,9 +177,18 @@ impl Geometry {
         factor * self.distance(index, speed)
     }
 
-    pub fn solver_values(&self, column: usize, fallback: f64) -> [f64; 3] {
+    pub fn target_distance(&self, node: usize, lead: usize) -> f64 {
+        safe_distance(
+            self.predicted_speed[node],
+            self.reaction[node][lead],
+            EGO_DECEL,
+            self.stop,
+        )
+    }
+
+    pub fn solver_values(&self, node: usize, column: usize, fallback: f64) -> [f64; 3] {
         if self.safe.get(column).is_some_and(Option::is_some) {
-            SafetyGap::SOLVER_GEOMETRY
+            [self.reaction[node][column], 1., EGO_DECEL]
         } else {
             [self.following, fallback, self.brake]
         }

@@ -31,7 +31,7 @@ struct Sequence {
 struct Tick {
     #[serde(rename = "in")]
     input: TickInput,
-    out: Expected,
+    out: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -67,13 +67,20 @@ fn controller_golden_vectors() {
         PathBuf::from(std::env::var_os("UNIFIED_LONG_GOLDEN_DIR").expect("golden directory"));
     let read = |name: &str| BufReader::new(File::open(root.join(name)).unwrap());
     let manifest: Manifest = serde_json::from_reader(read("manifest.json")).unwrap();
+    // Deltas contain fields re-evaluated by the fixed operation source on the original input stream.
+    let delta_file = std::env::var_os("UNIFIED_LONG_GOLDEN_DELTA").expect("fixed operation delta");
+    let mut deltas: BTreeMap<String, BTreeMap<usize, serde_json::Map<String, serde_json::Value>>> =
+        serde_json::from_reader(BufReader::new(File::open(delta_file).unwrap())).unwrap();
     let mut total = 0;
+    let mut changed_total = 0;
     let mut failures = 0;
     for file in manifest.controller_files {
         let sequence: Sequence = serde_json::from_reader(read(&file.file)).unwrap();
         assert_eq!(sequence.scenario, file.scenario);
         assert_eq!(sequence.n_ticks, file.n_ticks);
         assert_eq!(sequence.ticks.len(), file.n_ticks);
+        let mut delta = deltas.remove(&file.scenario).expect("scenario in delta");
+        let changed = delta.len();
         let mut controller = UnifiedLongController::default();
         let mut canfd = CanfdStopping::default();
         let mut previous = 0.;
@@ -85,11 +92,22 @@ fn controller_golden_vectors() {
             index,
             Tick {
                 input,
-                out: expected,
+                out: mut output,
             },
         ) in sequence.ticks.into_iter().enumerate()
         {
             let mut i = input.control;
+            if let Some(mut fields) = delta.remove(&index) {
+                if let Some(previous) = fields.remove("prev_scc_areq_val") {
+                    assert!(!input.reset);
+                    i.prev_scc_areq_val = previous.as_f64().unwrap();
+                }
+                let expected = output.as_object_mut().unwrap();
+                for (field, value) in fields {
+                    assert!(expected.insert(field, value).is_some());
+                }
+            }
+            let expected: Expected = serde_json::from_value(output).unwrap();
             assert!(
                 [
                     i.dt,
@@ -137,7 +155,8 @@ fn controller_golden_vectors() {
             eq("prev_scc_areq_val", previous, i.prev_scc_areq_val);
             i.prev_scc_areq_val = previous;
             let actual = controller.update(&i);
-            let [ju, jl] = jerk_limits(actual.a_cmd, actual.j_cmd, 0., actual.j_u_shaped).unwrap();
+            let [ju, jl] =
+                jerk_limits(actual.a_cmd, actual.j_cmd, 0., actual.j_u_shaped, None).unwrap();
             let mode = match actual.mode {
                 State::Off => "off",
                 State::Stopping => "stopping",
@@ -217,11 +236,17 @@ fn controller_golden_vectors() {
                 eprintln!("{}:{index}: {bad:?}; input={i:?}; rust={actual:?} stop_req={stop_req:?} phase={phase:?} a_req_value={previous}; expected={expected:?}; controller={controller:?}; canfd={canfd:?}", file.scenario);
             }
         }
-        println!("{} ticks={} mismatch_ticks={mismatch_ticks} mode_mismatches={mode_mismatches} stop_req_mismatches={stop_req_mismatches} max_abs_and_tick={maxima:?}", file.scenario, file.n_ticks);
+        assert!(delta.is_empty());
+        println!("{} ticks={} unchanged={} changed={changed} mismatch_ticks={mismatch_ticks} mode_mismatches={mode_mismatches} stop_req_mismatches={stop_req_mismatches} max_abs_and_tick={maxima:?}", file.scenario, file.n_ticks, file.n_ticks - changed);
         failures += mismatch_ticks;
+        changed_total += changed;
         total += file.n_ticks;
     }
-    println!("controller_ticks={total} mismatch_ticks={failures}");
+    assert!(deltas.is_empty());
+    println!(
+        "controller_ticks={total} unchanged={} changed={changed_total} mismatch_ticks={failures}",
+        total - changed_total
+    );
     assert_eq!(total, manifest.total_controller_ticks);
     assert_eq!(total, 34_393);
     assert_eq!(failures, 0);

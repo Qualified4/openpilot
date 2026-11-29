@@ -48,6 +48,13 @@ impl Decoded {
     ) -> Result<longitudinal_planner::Input<'a>, Error> {
         use openpilot_cereal::car_capnp::car_state::{button_event::Type, GearShifter};
         let control = views.controls()?;
+        let command = views.control()?;
+        let orientation = command.get_orientation_n_e_d()?;
+        let pitch_rad = if orientation.len() == 3 && orientation.get(1).is_finite() {
+            f64::from(orientation.get(1))
+        } else {
+            0.
+        };
         let car = views.car()?;
         let fresh = |service| -> Result<bool, Error> {
             let topic = views.0.topic(service)?;
@@ -102,7 +109,8 @@ impl Decoded {
             experimental: selfdrive.get_experimental_mode(),
             control_state: control.get_long_control_state()?,
             force_deceleration: control.get_force_decel(),
-            actuator_accel: f64::from(views.control()?.get_actuators()?.get_accel()),
+            actuator_accel: f64::from(command.get_actuators()?.get_accel()),
+            pitch_rad,
             desired_curvature: f64::from(control.get_desired_curvature()),
             curvature: f64::from(control.get_curvature()),
             coasting_checks: views.0.all_checks(&[
@@ -114,7 +122,7 @@ impl Decoded {
             ])?,
             navigation_seen: views.0.topic("carrotMan")?.seen,
             tesla: tesla_car(views.car()?)?,
-            long_active_checks: views.control()?.get_long_active()
+            long_active_checks: command.get_long_active()
                 && views.0.all_checks(&[
                     "carState",
                     "carControl",

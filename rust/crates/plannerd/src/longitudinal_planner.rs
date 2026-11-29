@@ -34,6 +34,7 @@ pub struct Input<'a> {
     pub control_state: LongControlState,
     pub force_deceleration: bool,
     pub actuator_accel: f64,
+    pub pitch_rad: f64,
     pub desired_curvature: f64,
     pub curvature: f64,
     pub coasting_checks: bool,

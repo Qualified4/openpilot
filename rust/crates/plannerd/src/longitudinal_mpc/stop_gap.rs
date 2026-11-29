@@ -9,6 +9,12 @@ pub(crate) struct StopGapSample {
     pub lead_end_speed: f64,
     pub gap_excess: f64,
     pub dt: f64,
+    #[serde(default = "default_lamp")]
+    pub a_lamp: f64,
+}
+
+fn default_lamp() -> f64 {
+    -0.45
 }
 
 #[cfg(test)]
@@ -129,6 +135,7 @@ mod tests {
             lead_end_speed: 0.,
             gap_excess: 2.,
             dt: 0.05,
+            a_lamp: -0.45,
         };
         weight.select_lead((0, true, 5));
         for _ in 0..21 {
@@ -176,7 +183,14 @@ impl StopGapWeight {
             *self = Self::default();
             return 1.;
         }
+        let avoid_creep = 0. < i.gap_excess
+            && i.gap_excess <= 0.90
+            && (0. ..=1.8).contains(&i.v_ego)
+            && i.a_lamp.is_finite()
+            && i.a_lamp < -0.1
+            && i.v_ego.powi(2) / (2. * i.a_lamp.abs()) < i.gap_excess - 0.10;
         let target = if i.lead_status
+            && !avoid_creep
             && i.lead_sets_stop
             && [i.v_ego, i.lead_end_speed, i.gap_excess]
                 .into_iter()

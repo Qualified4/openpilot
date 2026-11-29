@@ -75,8 +75,17 @@ impl LongitudinalMpc {
                     self.initial[1],
                     input.carrot.traffic_stop_model_lead_offset,
                 );
-                let mut traffic =
-                    traffic_stop::obstacle_distance(stop_x, cruise_obstacles[0], adjustment)?;
+                let model_offset = input.carrot.traffic_stop_model_lead_offset;
+                let compensation = if model_offset.is_finite() && model_offset > 0. {
+                    0.
+                } else {
+                    geometry.stop
+                };
+                let mut traffic = traffic_stop::obstacle_distance(
+                    stop_x,
+                    cruise_obstacles[0],
+                    adjustment + compensation,
+                )?;
                 // An ego stop endpoint, not a model endpoint or a measured lead:
                 // cancel the standstill gap; it shares the e2e source column.
                 if let Some(distance) = input
@@ -131,9 +140,9 @@ impl LongitudinalMpc {
                     ];
                     result.targets[i] = result.rows[i];
                     for (index, gap) in geometry.safe.iter().enumerate() {
-                        if let Some(gap) = gap {
+                        if gap.is_some() {
                             result.targets[i][index] -=
-                                gap.distance(speed, geometry.stop) - geometry.tf_distance(speed);
+                                geometry.target_distance(i, index) - geometry.tf_distance(speed);
                         }
                     }
                     result.binding[i] = trajectory::argmin(&result.targets[i]);

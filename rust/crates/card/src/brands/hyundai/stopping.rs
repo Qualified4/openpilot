@@ -1,4 +1,5 @@
 //! Pinned Hyundai CAN-FD zero-aReq stopping sequence, without release/retry.
+use openpilot_control_policy::math::uphill_gravity;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 pub const DT: f64 = 0.02;
@@ -7,9 +8,13 @@ pub const MOVING_SPEED: f64 = 0.10;
 const APPROACH_ACCEL: f64 = -0.45;
 pub const STOP_LOWER_BAND: f64 = 0.20;
 pub const PRECHARGE_CLOSE_LEAD_DIST: f64 = 2.80;
-const PRECHARGE_MIN_SPEED: f64 = 0.30;
-const PRECHARGE_HYD_THRESH: f64 = -0.38;
-const PRECHARGE_MAX_TIME: f64 = 0.16;
+const PRECHARGE_MIN_SPEED: f64 = 0.15;
+const PRECHARGE_HYD_THRESH: f64 = -0.44;
+const PRECHARGE_MAX_TIME: f64 = 0.26;
+pub(super) fn approach_accel_floor(pitch_rad: f64) -> f64 {
+    APPROACH_ACCEL - uphill_gravity(pitch_rad)
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StopPhase {
@@ -109,11 +114,7 @@ impl CanfdStopping {
             self.reset();
             return None;
         }
-        let gravity = if i.pitch_rad.is_finite() && i.pitch_rad > 0. {
-            0.80_f64.min(9.81 * i.pitch_rad.sin())
-        } else {
-            0.
-        };
+        let gravity = uphill_gravity(i.pitch_rad);
         let needs_precharge = PRECHARGE_MIN_SPEED < i.speed
             && i.speed <= ENTRY_SPEED
             && !i.soft_hold

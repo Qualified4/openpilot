@@ -9,7 +9,7 @@ use crate::{
     standstill_planning::low_speed_lead_creep_suppress,
     Error,
 };
-use openpilot_control_policy::math::{interp, maximum};
+use openpilot_control_policy::math::{interp, maximum, uphill_gravity};
 
 impl LongitudinalMpc {
     pub fn update(
@@ -79,9 +79,41 @@ impl LongitudinalMpc {
         } else {
             following
         };
+        let a_lamp = -0.45 - uphill_gravity(input.pitch_rad);
+        let trajectories = [lead0, lead1];
+        let cost = [cost0, cost1];
+        let landing_enabled =
+            |index: usize| mode == PlannerMode::Acc && !input.reset && per_lead[index].is_some();
         let geometry = Geometry {
             safe: per_lead,
             predicted_speed,
+            reaction: std::array::from_fn(|node| {
+                std::array::from_fn(|index| {
+                    if landing_enabled(index) {
+                        SafetyGap::stopping_reaction(
+                            predicted_speed[node],
+                            trajectories[index][node][1],
+                            acceleration,
+                        )
+                    } else {
+                        SafetyGap::REACTION
+                    }
+                })
+            }),
+            landing_margin: std::array::from_fn(|node| {
+                std::array::from_fn(|index| {
+                    if landing_enabled(index) {
+                        SafetyGap::parabolic_margin(
+                            predicted_speed[node],
+                            cost[index][node][1],
+                            acceleration,
+                            a_lamp,
+                        )
+                    } else {
+                        0.
+                    }
+                })
+            }),
             following,
             lead_following,
             brake,
@@ -104,13 +136,11 @@ impl LongitudinalMpc {
             self.base_desired_distances[0] - leads[0].d_rel - geometry.comfort(0, speed, speed),
             self.dt,
         );
-        let trajectories = [lead0, lead1];
         let physical = std::array::from_fn(|i| {
             std::array::from_fn(|index| {
                 trajectories[index][i][0] + geometry.equivalence(index, trajectories[index][i][1])
             })
         });
-        let cost = [cost0, cost1];
         let cost_shifts = std::array::from_fn(|i| {
             std::array::from_fn(|lead| {
                 if mode != PlannerMode::Acc {
@@ -210,6 +240,7 @@ impl LongitudinalMpc {
             lead_end_speed: [lead0[12][1], lead1[12][1]][stop_index],
             gap_excess: stop_lead.d_rel - self.base_desired_distances[stop_index],
             dt: self.dt,
+            a_lamp,
         });
         self.set_weights(Weights {
             previous_accel_constraint: input.previous_accel_constraint,
@@ -248,7 +279,7 @@ impl LongitudinalMpc {
                 trajectory::numpy_min(&obstacles.rows[i][..obstacles.columns])
             };
             row[3] = self.previous_acceleration[i];
-            let [follow, danger, brake] = geometry.solver_values(column, row[5]);
+            let [follow, danger, brake] = geometry.solver_values(i, column, row[5]);
             row[4] = follow;
             row[5] = danger;
             row[6] = brake;

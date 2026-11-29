@@ -90,10 +90,9 @@ pub fn entry_allowed(steering_angle: f64) -> bool {
 pub fn distance_adjust(configured: f64, speed: f64, model_lead_offset: f64) -> f64 {
     if model_lead_offset.is_finite() && model_lead_offset > 0. {
         model_lead_offset
-    } else if speed > 0.1 {
-        configured
     } else {
-        -2.
+        let speed = if speed.is_finite() { speed.max(0.) } else { 0. };
+        configured - 0.35 * (1. - openpilot_control_policy::math::smoothstep(speed / 1.5))
     }
 }
 
