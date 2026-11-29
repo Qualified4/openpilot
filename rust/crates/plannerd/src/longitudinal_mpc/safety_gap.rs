@@ -71,23 +71,15 @@ impl SafetyGap {
     }
 
     pub fn comfort_with_closing(self, ego: f64, lead: f64, closing_share: f64) -> f64 {
+        // Same share for a stopped and a moving lead. A smaller moving-lead share (0.45 s, cross term
+        // 0.45) shortened the target by 4-7 m and made 488 replay troughs stronger (-1.17 -> -1.46).
         const CLOSING_TIME: f64 = 1.0;
-        const CLOSING_TIME_MOVING: f64 = 0.45;
-        const CLOSING_MOVING_START: f64 = 0.5;
-        const CLOSING_MOVING_END: f64 = 4.0;
-        const CLOSING_CROSS_WEIGHT: f64 = 0.45;
         let (ego, lead) = (ego.max(0.), lead.max(0.));
         let closing_factor = (1. / (2. * self.brake) - 1. / (2. * EGO_DECEL)).max(0.);
-        let dv = (ego - lead).max(0.);
-        let w_moving =
-            smoothstep((lead - CLOSING_MOVING_START) / (CLOSING_MOVING_END - CLOSING_MOVING_START));
-        let eff_closing_time =
-            CLOSING_TIME * (1. - w_moving * (1. - CLOSING_TIME_MOVING / CLOSING_TIME));
-        let eff_dv_sq = dv * dv + CLOSING_CROSS_WEIGHT * 2. * lead * dv;
+        let closing = closing_factor * (ego.powi(2) - lead.powi(2)).max(0.)
+            + CLOSING_TIME * (ego - lead).max(0.);
         let fade = 1. - self.fade_weight * (1. - smoothstep((ego - 0.8) / (5.2 - 0.8)));
-        (self.comfort_time * ego
-            + closing_share * (closing_factor * eff_dv_sq + eff_closing_time * dv))
-            * fade
+        (self.comfort_time * ego + closing_share * closing) * fade
     }
 
     pub fn desired(self, ego: f64, lead: f64, stop: f64) -> f64 {
@@ -264,5 +256,79 @@ impl Approach {
             return 0.;
         }
         self.weight * (stop + ego.powi(2) / (2. * self.decel) - following).max(0.)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SafetyGap;
+
+    /// Python prototype values (d3-follow-307b scripts/golden_comfort.py, longitudinal_gap_safe.py with
+    /// the 488 closing margin): (lead decel, brake, accel, ego, lead, comfort, desired at 3.5 m).
+    const PYTHON_GOLDEN: [(f64, f64, f64, f64, f64, f64, f64); 7] = [
+        (
+            4.25,
+            2.4,
+            -0.5,
+            16.7,
+            15.0,
+            7.025833333333332,
+            28.93649509803921,
+        ),
+        (
+            4.25,
+            2.4,
+            -1.0,
+            16.7,
+            12.0,
+            16.77583333333333,
+            48.215906862745086,
+        ),
+        (4.25, 2.4, -2.6, 20.0, 10.0, 36.0, 89.73529411764706),
+        (
+            4.25,
+            2.4,
+            -1.0,
+            8.0,
+            0.0,
+            13.733333333333334,
+            30.033333333333335,
+        ),
+        (
+            4.25,
+            2.4,
+            -0.3,
+            3.0,
+            2.5,
+            0.4395833333333334,
+            6.129289215686274,
+        ),
+        (
+            6.5,
+            2.4,
+            0.3,
+            12.0,
+            14.0,
+            3.5999999999999996,
+            17.22307692307692,
+        ),
+        (8.0, 2.4, -3.0, 22.0, 5.0, 62.95, 138.5875),
+    ];
+
+    #[test]
+    fn comfort_and_desired_match_python_golden() {
+        for (lead_decel, brake, accel, ego, lead, comfort, desired) in PYTHON_GOLDEN {
+            let gap = SafetyGap::update(lead_decel, 0.05, brake, accel, &mut None).unwrap();
+            assert!(
+                (gap.comfort(ego, lead) - comfort).abs() < 1e-9,
+                "comfort {ego} {lead}: {} vs {comfort}",
+                gap.comfort(ego, lead)
+            );
+            assert!(
+                (gap.desired(ego, lead, 3.5) - desired).abs() < 1e-9,
+                "desired {ego} {lead}: {} vs {desired}",
+                gap.desired(ego, lead, 3.5)
+            );
+        }
     }
 }
