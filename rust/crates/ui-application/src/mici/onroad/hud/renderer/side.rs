@@ -26,7 +26,6 @@ impl Hud {
         let day = usize::try_from(now.weekday().num_days_from_monday())
             .map_err(|_| Error::Contract("HUD weekday"))?;
         let date = format!("{}({})", now.format("%m-%d"), weekdays[day]);
-        let time = now.format("%H:%M").to_string();
         let time_full = now.format("%H:%M:%S").to_string();
         let flat_text = |draw: &mut dyn Draw,
                          value: &str,
@@ -54,7 +53,7 @@ impl Hud {
             1 => {
                 let time_font = (f64::from(wheel.height) * 1.05).trunc();
                 let date_font = (time_font * 0.58).trunc().max(18.0);
-                let time_size = text_layout::measure(draw, Font::Display, &time, time_font, 0.0);
+                let time_size = text_layout::measure(draw, Font::Display, &time_full, time_font, 0.0);
                 let date_size = text_layout::measure(draw, Font::Display, &date, date_font, 0.0);
                 let gap = (time_font * 0.02).trunc().max(2.0);
                 let total = f64::from(time_size.y) + gap + f64::from(date_size.y);
@@ -62,7 +61,7 @@ impl Hud {
                 let width = f64::from(time_size.x.max(date_size.x));
                 flat_text(
                     draw,
-                    &time,
+                    &time_full,
                     [time_x + (width - f64::from(time_size.x)) / 2.0, base_y],
                     time_font,
                     color(255, 255, 255, 235),

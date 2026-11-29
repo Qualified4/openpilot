@@ -70,6 +70,8 @@ pub struct Hud {
     animation_time: f64,
     animation_started: f64,
     plot: plot::Plot,
+    wall_clock: crate::wall_clock_text::WallClockText,
+    clock_center: f64,
 }
 impl Hud {
     pub fn set_overlay_state(&mut self, state: crate::overlay_state::Shared) {
@@ -121,6 +123,8 @@ impl Hud {
             animation_time: -1.,
             animation_started: 0.,
             plot: plot::Plot::default(),
+            wall_clock: Default::default(),
+            clock_center: 0.0,
         })
     }
     pub fn user_interacting(&self) -> bool {

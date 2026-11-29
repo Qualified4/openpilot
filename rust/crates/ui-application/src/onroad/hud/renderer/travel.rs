@@ -1,32 +1,43 @@
 use super::*;
 use crate::paint::color;
-use chrono::Datelike;
 use openpilot_ui_framework::text_layout;
 impl Hud {
-    pub(super) fn date(&self, draw: &mut dyn Draw) -> Result<(), Error> {
+    pub(super) fn date(&mut self, draw: &mut dyn Draw) -> Result<(), Error> {
         if self.settings[1] <= 0 {
             return Ok(());
         }
-        let now = (self.context.now_wall)();
-        let weekdays = ["월", "화", "수", "목", "금", "토", "일"];
-        let day = usize::try_from(now.weekday().num_days_from_monday())
-            .map_err(|_| Error::Contract("HUD weekday"))?;
-        let date = format!("{}({})", now.format("%m-%d"), weekdays[day]);
         let rect = self.state.rect;
         let x = (f64::from(rect.x) + 170.0).trunc();
         let y = (f64::from(rect.y) + 120.0).trunc();
-        if matches!(self.settings[1], 1 | 2) {
+        if self.wall_clock.refresh(&(self.context.now_wall)()) {
+            // Keep the left edge where the former HH:MM text started so the
+            // wider HH:MM:SS text stays on screen.
+            let width = |text: &str| {
+                f64::from(text_layout::measure(draw, Font::Display, text, 100.0, 0.0).x)
+            };
+            self.clock_center = (width(&self.wall_clock.time) - width("00:00")) / 2.0;
+        }
+        let shown_time = matches!(self.settings[1], 1 | 2);
+        let center = if shown_time { x + self.clock_center } else { x };
+        if shown_time {
             Self::text(
                 draw,
-                &now.format("%H:%M").to_string(),
-                [x, y],
+                &self.wall_clock.time,
+                [center, y],
                 100.0,
                 common::WHITE,
                 [3.0, 8.0],
             )?;
         }
         if matches!(self.settings[1], 1 | 3) {
-            Self::text(draw, &date, [x, y + 70.0], 60.0, common::WHITE, [3.0, 8.0])?;
+            Self::text(
+                draw,
+                &self.wall_clock.date,
+                [center, y + 70.0],
+                60.0,
+                common::WHITE,
+                [3.0, 8.0],
+            )?;
         }
         Ok(())
     }
