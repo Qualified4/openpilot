@@ -36,6 +36,14 @@ impl Image {
         self.layout.len == 0
     }
 
+    /// Pixels read in place (carrot's `VisionBuf.data`), for a consumer that
+    /// copies them out at once, like the eGPU worker's shared input.
+    pub fn pixels(&self) -> &[u8] {
+        // SAFETY: as in `bytes`: the mapping holds `layout.len` bytes at
+        // `address` for longer than this frame lives.
+        unsafe { std::slice::from_raw_parts(self.address as *const u8, self.layout.len) }
+    }
+
     /// A CPU copy, made on first use.
     pub fn bytes(&self) -> &[u8] {
         self.bytes.get_or_init(|| {
@@ -45,7 +53,10 @@ impl Image {
                     spare.len = self.layout.len;
                     spare.bytes = None;
                 }
-                spare.bytes.take().unwrap_or_else(|| vec![0; self.layout.len])
+                spare
+                    .bytes
+                    .take()
+                    .unwrap_or_else(|| vec![0; self.layout.len])
             };
             // SAFETY: the VisionIPC mapping holds `layout.len` pixel bytes at
             // `address` for the client's lifetime, which outlives this frame.
@@ -130,5 +141,37 @@ impl CameraSource for Source {
                 spare: Rc::clone(&self.spare),
             },
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixels_are_the_bytes_a_copy_would_hold() {
+        let source: Vec<u8> = (0..8192u32).map(|v| (v % 251) as u8).collect();
+        let layout = VisionMetadata {
+            width: 128,
+            height: 32,
+            stride: 128,
+            uv_offset: 4096,
+            len: source.len(),
+            frame_id: 0,
+            timestamp_sof: 0,
+            timestamp_eof: 0,
+            valid: true,
+            received: true,
+            index: 0,
+            fd: -1,
+        };
+        let image = Image {
+            layout,
+            address: source.as_ptr() as usize,
+            bytes: OnceCell::new(),
+            spare: Rc::default(),
+        };
+        assert_eq!(image.pixels(), &source[..]);
+        assert_eq!(image.pixels(), image.bytes());
     }
 }

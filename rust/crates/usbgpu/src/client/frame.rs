@@ -5,7 +5,6 @@ use super::{
 use crate::Error;
 use std::{
     io::Write,
-    os::unix::fs::FileExt,
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
@@ -30,6 +29,12 @@ impl Client {
         receive_bounded(stdout, timeout, timeout, &self.cancelled, partial, || None)
     }
 
+    fn map(&self) -> Result<&super::SharedMap, Error> {
+        self.map
+            .as_ref()
+            .ok_or(Error::Contract("worker shared map missing"))
+    }
+
     pub(super) fn drain_pending(&mut self) -> Result<bool, Error> {
         let Some((sent, prepare_only)) = self.live.as_ref().and_then(|live| live.pending) else {
             return Ok(true);
@@ -46,9 +51,7 @@ impl Client {
         match response.as_slice() {
             b"1\n" => {
                 let mut discarded = vec![0; self.output.len()];
-                self.shared
-                    .as_file()
-                    .read_exact_at(&mut discarded, self.info.input_bytes as u64)?;
+                self.map()?.read(self.info.input_bytes, &mut discarded)?;
                 if discarded
                     .chunks_exact(4)
                     .any(|bytes| !f32::from_le_bytes(bytes.try_into().unwrap()).is_finite())
@@ -134,11 +137,14 @@ impl Client {
                 target.copy_from_slice(&value.to_le_bytes());
             }
         }
-        for (name, bytes) in [("img", frame.main), ("big_img", frame.extra)] {
-            let offset = self.info.layout[name].offset;
-            self.packed[offset..offset + bytes.len()].copy_from_slice(bytes);
-        }
-        self.shared.as_file().write_all_at(&self.packed, 0)?;
+        let head = self.packed.len();
+        let map = self
+            .map
+            .as_mut()
+            .ok_or(Error::Contract("worker shared map missing"))?;
+        map.write(0, &self.packed)?;
+        map.write(head, frame.main)?;
+        map.write(head + frame.main.len(), frame.extra)?;
         self.child
             .as_mut()
             .and_then(|child| child.stdin.as_mut())
@@ -186,11 +192,10 @@ impl Client {
             return Err(Error::Contract("invalid model worker response"));
         }
         self.first = false;
-        self.shared.as_file().read_exact_at(
-            &mut self.output,
-            u64::try_from(self.info.input_bytes)
-                .map_err(|_| Error::Contract("worker input offset overflow"))?,
-        )?;
+        self.map
+            .as_ref()
+            .ok_or(Error::Contract("worker shared map missing"))?
+            .read(self.info.input_bytes, &mut self.output)?;
         for (value, bytes) in self.values.iter_mut().zip(self.output.chunks_exact(4)) {
             *value = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         }
