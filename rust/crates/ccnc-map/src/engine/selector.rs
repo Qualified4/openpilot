@@ -4,6 +4,14 @@ use super::EngineSlot;
 
 pub(super) const SIDE_FRONT_LIMIT: f64 = 70.0;
 const STICKY_HYST_M: f64 = 0.8;
+/// A camera-classified pedestrian or motorcycle beyond the adjacent lane (sidewalk, shoulder,
+/// parking row) may take an empty LF/RF slot: up to one more lane out, short of the far band.
+const VULNERABLE_OUTSIDE_MAX_U: f64 = 2.5;
+const VULNERABLE_OUTSIDE_MAX_S: f64 = 50.0;
+
+fn is_vulnerable(o: &TrackedObject) -> bool {
+    matches!(o.kind, VehicleKind::Pedestrian | VehicleKind::Motorcycle)
+}
 
 fn dynamic_side_limit(frame: &RoadFrame) -> f64 {
     let by_curv = (0.45 / (frame.curvature().abs() + 0.005)).clamp(22.0, SIDE_FRONT_LIMIT);
@@ -104,7 +112,27 @@ pub(super) fn select(
                     nearest_cost(a, prev_id[side + 1])
                         .total_cmp(&nearest_cost(b, prev_id[side + 1]))
                 })
-                .map(|o| to_slot(frame, o, false));
+                .map(|o| to_slot(frame, o, false))
+                .or_else(|| {
+                    // No vehicle in the adjacent lane: show a pedestrian or motorcycle that the
+                    // lane and road-edge bounds placed outside (effective_lane == 2 * lane).
+                    objects
+                        .iter()
+                        .filter(|o| {
+                            o.is_confirmed()
+                                && !o.in_rear_zone
+                                && Some(o.obj_id) != ff_id
+                                && o.effective_lane == 2 * lane
+                                && is_vulnerable(o)
+                                && o.lane_u.abs() <= VULNERABLE_OUTSIDE_MAX_U
+                                && (0.0..=side_limit.min(VULNERABLE_OUTSIDE_MAX_S)).contains(&o.s)
+                        })
+                        .min_by(|a, b| {
+                            nearest_cost(a, prev_id[side + 1])
+                                .total_cmp(&nearest_cost(b, prev_id[side + 1]))
+                        })
+                        .map(|o| to_slot(frame, o, false))
+                });
         }
     }
     slots

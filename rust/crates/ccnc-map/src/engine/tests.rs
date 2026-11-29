@@ -3912,3 +3912,58 @@ fn outside_road_edge_stationary_ghost_blocked_while_outer_lane_real_car_preserve
         }
     }
 }
+
+#[test]
+fn a_pedestrian_or_motorcycle_outside_the_lane_takes_only_an_empty_side_slot() {
+    let mut engine = MapEngine::default();
+    let base = confirm(&mut engine, &[radar(40, 20., 3.5, 0.)]);
+    assert!(base.slots[2].is_some());
+    let frame = engine.previous.as_ref().unwrap();
+    let template = engine.tracker.objects[0].clone();
+    let make = |id: u64, s: f64, lane_u: f64, eff: i8, kind: VehicleKind| {
+        let mut o = template.clone();
+        o.obj_id = id;
+        o.state = TrackState::Confirmed;
+        o.s = s;
+        o.d = lane_u * 3.5;
+        o.lane_u = lane_u;
+        o.lane = eff.signum();
+        o.effective_lane = eff;
+        o.kind = kind;
+        o.in_rear_zone = false;
+        o
+    };
+
+    // A pedestrian on the right sidewalk and nothing in the right lane: RF shows the pedestrian.
+    let ped = make(1, 8.0, 1.8, 2, VehicleKind::Pedestrian);
+    let slots = selector::select(frame, &[ped.clone()], [None; 5], None);
+    assert_eq!(slots[2].map(|s| s.obj_id), Some(1));
+    assert_eq!(slots[2].unwrap().kind, VehicleKind::Pedestrian);
+    assert!(slots[1].is_none());
+
+    // A car in the right lane, even farther away, keeps RF.
+    let car = make(2, 25.0, 1.0, 1, VehicleKind::Car);
+    let slots = selector::select(frame, &[ped.clone(), car], slots, None);
+    assert_eq!(slots[2].map(|s| s.obj_id), Some(2));
+
+    // A four-wheeler outside the road edge stays hidden (#294).
+    let parked = make(3, 8.0, 1.8, 2, VehicleKind::Car);
+    let unknown = make(4, 8.0, 1.8, 2, VehicleKind::Unknown);
+    let slots = selector::select(frame, &[parked, unknown], [None; 5], None);
+    assert!(slots[2].is_none());
+
+    // A motorcycle left of the left lane takes LF; one beyond the next lane or in the far band does not.
+    let moto = make(5, 12.0, -1.9, -2, VehicleKind::Motorcycle);
+    let slots = selector::select(frame, &[moto], [None; 5], None);
+    assert_eq!(slots[1].map(|s| s.obj_id), Some(5));
+    let wide = make(6, 12.0, -2.8, -2, VehicleKind::Motorcycle);
+    let far = make(7, 55.0, -1.9, -2, VehicleKind::Motorcycle);
+    let slots = selector::select(frame, &[wide, far], [None; 5], None);
+    assert!(slots[1].is_none());
+
+    // In the rear zone it is not drawn on LR/RR.
+    let mut passed = make(8, -2.0, 1.8, 2, VehicleKind::Pedestrian);
+    passed.in_rear_zone = true;
+    let slots = selector::select(frame, &[passed], [None; 5], None);
+    assert!(slots[2].is_none() && slots[4].is_none());
+}
