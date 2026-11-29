@@ -75,6 +75,7 @@ impl Tracker {
             range_recovered_t: None,
             handoff_until: f64::NEG_INFINITY,
             vision_hits: 0,
+            last_vision_conf: 0.,
             prev_vision_obs: None,
             front_box_t: None,
             stationary_vision_t: None,
@@ -198,6 +199,7 @@ impl Tracker {
                         o.support(1.2);
                         if o.evidence.last_vision_t.is_none_or(|last| t > last) {
                             o.evidence.last_vision_t = Some(t);
+                            o.last_vision_conf = o.last_vision_conf.max(0.60);
                         }
                     }
                 }
@@ -285,7 +287,8 @@ impl Tracker {
                     return None;
                 }
                 let cos_theta = x / x.hypot(y).max(0.5);
-                let is_static = speed > 2.5 && (v + speed * cos_theta).abs() <= static_tol;
+                let v_ground = v + speed * cos_theta;
+                let is_static = speed > 2.5 && v_ground.abs() <= static_tol;
                 let has_vehicle_box = vision.iter().any(|vis| {
                     vis.position && vis.confidence >= 0.45 && (vis.x - x).hypot(vis.y - y) <= 1.2
                 });
@@ -302,7 +305,8 @@ impl Tracker {
                     s,
                     d,
                     speed: v,
-                    moving: (p.motion_state == 2 && v + speed > -0.6) || v + speed > 1.8,
+                    moving: (p.motion_state == 2 && v + speed > -0.6)
+                        || (v_ground > 1.8 && v + speed > 1.8),
                 })
             })
             .collect();
@@ -572,6 +576,7 @@ impl Tracker {
                 if o.is_confirmed() && speed <= 1.5 && o.v_s.abs() <= 0.8 && o.s <= 18. {
                     if o.evidence.last_vision_t.is_none_or(|last| obs.time > last) {
                         o.evidence.last_vision_t = Some(obs.time);
+                        o.last_vision_conf = obs.confidence;
                         o.support(1.25 * obs.confidence);
                     }
                 }
@@ -630,6 +635,7 @@ impl Tracker {
             if obs.position && o.evidence.last_vision_t.is_none_or(|last| obs.time > last) {
                 let prev_obs = o.prev_vision_obs;
                 o.evidence.last_vision_t = Some(obs.time);
+                o.last_vision_conf = obs.confidence;
                 o.vision_hits += 1;
                 if o.vision_hits >= 2 && o.detector_kind == VehicleKind::Pedestrian {
                     o.detector_kind = VehicleKind::Unknown;
@@ -641,19 +647,30 @@ impl Tracker {
                     update_stationary_vision(o, obs, &inside_outer_line);
                 }
                 if o.evidence.last_radar_t.is_none_or(|t| now - t > 0.12) && s <= 15. {
-                    let innovation = s + (o.v_s + speed) * age - o.s;
-                    if let Some((prev_t, _)) = prev_obs {
+                    let s_obs = s + speed * age;
+                    let innovation = s_obs + o.v_s * age - o.s;
+                    if let Some((prev_t, prev_s)) = prev_obs {
                         let dt_vis = obs.time - prev_t;
                         if (0.12..=1.2).contains(&dt_vis) {
-                            o.v_s += 0.38 * (innovation / dt_vis).clamp(-3.0, 3.0);
+                            // Decoupled velocity LPF from consecutive vision observations avoids
+                            // radar-vision bias injection and eliminates alpha-beta oscillation,
+                            // while clamping only the per-step delta so normal overtaking v_s is preserved.
+                            let v_vis = (s_obs - prev_s) / dt_vis;
+                            let mut next_v_s = o.v_s + 0.25 * (v_vis - o.v_s).clamp(-2.5, 2.5);
+                            if o.is_confirmed() && (o.v_s + speed) >= -0.9 {
+                                next_v_s = next_v_s.max(-speed - 0.7);
+                            }
+                            o.v_s = next_v_s;
                         }
                     }
                     o.s += 0.32 * innovation.clamp(-1., 1.);
                     o.d += 0.32 * (d - o.d).clamp(-0.8, 0.8);
-                    o.var_s *= 0.85;
-                    o.var_d *= 0.85;
+                    // Bayesian measurement variance update prevents 1 Hz vision variance divergence
+                    // while keeping a floor (>= 0.60) so radar re-association slack is preserved.
+                    o.var_s = (o.var_s * 1.6) / (o.var_s + 1.6);
+                    o.var_d = ((o.var_d * 1.8) / (o.var_d + 1.8)).max(0.60);
                 }
-                o.prev_vision_obs = Some((obs.time, s));
+                o.prev_vision_obs = Some((obs.time, s + speed * age));
             }
         }
     }
@@ -738,13 +755,17 @@ impl Tracker {
                 let stationary = speed > 5.0
                     && ((o.v_s + speed * cos_theta).abs() < 1.8
                         || (o.v_s + speed) < 1.5 + oblique_margin);
+                let side_idx = usize::from(o.lane_u > 0.0);
+                let outside_edge = side && outside_road_edge(side_idx, o);
                 let w4_parked = speed > 5.0
                     && !o.moved
                     && ((o.v_s + speed * cos_theta).abs() < 1.8 || (o.v_s + speed).abs() < 1.2)
                     && (speed > 8.0
-                        || (o.vision_hits == 0 && o.front_box_t.is_none_or(|t| now - t > 1.5)));
+                        || ((o.vision_hits == 0 || o.last_vision_conf < 0.48)
+                            && o.front_box_t.is_none_or(|t| now - t > 1.5)));
                 let vision_confirmed_queue = (3.0..=8.0).contains(&speed)
-                    && ((o.vision_hits >= 1 && o.radar_hits >= 2)
+                    && !outside_edge
+                    && ((o.vision_hits >= 1 && o.last_vision_conf >= 0.48 && o.radar_hits >= 2)
                         || (o.front_box_t.is_some_and(|t| now - t <= 1.5) && o.radar_hits >= 3))
                     && (0.0..=35.0).contains(&o.s)
                     && o.lane_u.abs() <= 1.35;
@@ -757,7 +778,14 @@ impl Tracker {
                 let ff_motion_ok = !side
                     && (!stationary || o.verified_travel >= 3.0)
                     && (o.motion_hits >= 3 || o.vision_hits >= 3);
-                let vision_moving_ok = o.camera_fresh && (!stationary || o.verified_travel >= 3.0);
+                let vision_moving_ok = o.camera_fresh
+                    && o.last_vision_conf >= 0.48
+                    && !outside_edge
+                    && if speed <= 5.0 {
+                        o.moved || o.motion_hits >= 3 || o.verified_travel >= 3.0
+                    } else {
+                        !stationary || o.verified_travel >= 3.0
+                    };
                 if far_ok
                     && !w4_parked
                     && (has_lead
@@ -792,7 +820,15 @@ impl Tracker {
                     || o.evidence.last_vision_t.is_some_and(|t| now - t <= 0.50);
                 let near_confirmed =
                     (now <= o.handoff_until || o.vision_hits >= 1) && fresh_for_crossing;
-                if o.is_confirmed() && near_confirmed && side && o.s <= 0.0 && o.v_s < -0.25 {
+                let rear_side_idx = usize::from(o.lane_u > 0.0);
+                let stationary_outside_edge = !o.moved && outside_road_edge(rear_side_idx, o);
+                if o.is_confirmed()
+                    && near_confirmed
+                    && side
+                    && !stationary_outside_edge
+                    && o.s <= 0.0
+                    && o.v_s < -0.25
+                {
                     o.in_rear_zone = true;
                     o.rear = true;
                     o.just_crossed_origin = true;
@@ -809,6 +845,10 @@ impl Tracker {
             } else {
                 let bsd_side = usize::from(o.lane_u > 0.0);
                 let limit = o.rear_exit_limit();
+                if !o.bsd_touched && !o.moved && outside_road_edge(bsd_side, o) {
+                    o.existence_log_odds = DROP - 1.0;
+                    continue;
+                }
                 if blind[bsd_side] {
                     o.bsd_touched = true;
                     o.evidence.last_bsd_t = Some(now);
@@ -843,20 +883,18 @@ impl Tracker {
             } else {
                 0.12
             };
-            let observed = o.evidence.last_radar_t == Some(now)
-                || o.evidence.last_lead_t == Some(now)
-                || o.evidence
-                    .last_vision_t
-                    .is_some_and(|t| now - t <= vision_window);
-            if observed {
-                continue;
-            }
             let zero_doppler_hold = speed <= 1.5
                 && o.v_s.abs() <= 0.8
                 && o.is_confirmed()
                 && (0.0..=18.5).contains(&o.s);
             if zero_doppler_hold {
                 o.var_d = o.var_d.min(1.5);
+            }
+            let observed = o.evidence.last_radar_t == Some(now)
+                || o.evidence.last_lead_t == Some(now)
+                || o.evidence.last_vision_t.is_some_and(|t| now - t <= vision_window);
+            if observed {
+                continue;
             }
             let in_bsd = side && (-8. ..=0.).contains(&o.s);
             let bsd = in_bsd && blind[usize::from(o.lane_u > 0.)];
@@ -984,8 +1022,9 @@ impl Tracker {
                 } else {
                     (if was_side { 4.85 } else { 4.70 } + 0.07 * far_slack).min(5.25)
                 };
-                let outside_barrier =
-                    !o.camera_fresh && o.vision_hits == 0 && outside_road_edge(side_idx, o);
+                let motion_or_fresh_vision = (o.moved && o.verified_travel >= 1.5)
+                    || (o.camera_fresh && o.last_vision_conf >= 0.55);
+                let outside_barrier = !motion_or_fresh_vision && outside_road_edge(side_idx, o);
                 if !far_ok || o.lane_u.abs() > max_u || o.d.abs() > max_d || outside_barrier {
                     eff *= 2;
                 } else if same_lane_ahead(o) {
@@ -1075,15 +1114,27 @@ fn update_radar(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, sp
         .max(near * movement);
     let gain_d = o.var_d / (o.var_d + 0.32) * (0.40 + 0.60 * response);
     o.s += gain_s * ds.clamp(-0.40, 0.40);
-    o.d += gain_d * dd.clamp(-0.62, 0.62);
     o.v_s += 0.45 * (m.speed - o.v_s).clamp(-2.6, 2.6);
     // Non-holonomic steering kinematic bound: a vehicle's lateral velocity cannot exceed
     // tan(delta_max) * |v_abs| + sensor floor, preventing stationary reflection crab-walk.
     let v_abs = (o.v_s + speed).abs();
-    let max_v_d = (0.35 * v_abs + 0.05).min(2.7);
-    o.v_d = (o.v_d + (0.3 + 0.3 * response) * dd.clamp(-0.8, 0.8)).clamp(-max_v_d, max_v_d);
+    let standstill_inner_corner = o.is_confirmed()
+        && speed < 0.35
+        && v_abs < 0.35
+        && !m.moving
+        && o.lane.abs() == 1
+        && m.d * o.d > 0.
+        && m.d.abs() < o.d.abs()
+        && m.d.abs() < 2.2;
+    if standstill_inner_corner {
+        o.v_d = 0.;
+    } else {
+        o.d += gain_d * dd.clamp(-0.62, 0.62);
+        let max_v_d = (0.35 * v_abs + 0.05).min(2.7);
+        o.v_d = (o.v_d + (0.3 + 0.3 * response) * dd.clamp(-0.8, 0.8)).clamp(-max_v_d, max_v_d);
+        o.var_d *= 1. - gain_d * (0.62 / dd.abs()).min(1.);
+    }
     o.var_s *= 1. - gain_s * (0.4 / ds.abs()).min(1.);
-    o.var_d *= 1. - gain_d * (0.62 / dd.abs()).min(1.);
     let prior = o.evidence.last_radar_t;
     if o.radar_age(now) > 0.2 {
         o.radar_streak = 0;

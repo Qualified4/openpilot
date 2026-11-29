@@ -89,6 +89,7 @@ impl Controller {
         &mut self,
         input: (car_control::Reader<'_>, &State),
         command: &super::controller_control::Command,
+        lead_one: Option<super::lead::Lead>,
     ) -> Result<(), Error> {
         let (cc, state) = input;
         let cs = state.out.get_root_as_reader::<car_state::Reader<'_>>()?;
@@ -100,6 +101,8 @@ impl Controller {
         } else {
             0.
         };
+        let fcw = hud.get_visual_alert().ok()
+            == Some(openpilot_cereal::car_capnp::car_control::h_u_d_control::VisualAlert::Fcw);
         self.jerk.make(JerkInput {
             canfd: state.config.flags & f::CANFD != 0,
             state: actuator.get_long_control_state()?,
@@ -114,6 +117,8 @@ impl Controller {
             stop_req_active: self.stopping.as_ref().is_some_and(|stopping| {
                 matches!(stopping.phase, StopPhase::Request | StopPhase::Held)
             }),
+            lead_one,
+            fcw,
         })?;
         self.jerk.check_cruise(CruiseInput {
             decel: super::settings_float::read(&state.settings, "CarrotCruiseDecel")?,

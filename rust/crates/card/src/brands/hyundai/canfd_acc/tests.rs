@@ -99,12 +99,15 @@ fn uphill_precharge_precedes_zero_areq_and_preserves_bypasses() {
             camera_acc(&mut writer, &state, Some(&mut controller), &input).unwrap();
         let frame = frame.unwrap();
         assert_eq!(signal(&writer, &frame, "StopReq"), 0.);
-        assert!(signal(&writer, &frame, "aReqRaw") <= -1.22);
+        assert!(signal(&writer, &frame, "aReqRaw") <= -1.07);
         assert!((value + 0.06 * (tick + 1) as f64).abs() < 1e-12);
         assert!((signal(&writer, &frame, "JerkUpperLimit") - 1.6).abs() < 1e-12);
         input.value_last = value;
     }
-    input.close_lead = true;
+    // Below ENTRY_SPEED (0.18 m/s), transition cleanly to StopReq=1 with aReqValue=0 and JerkLowerLimit=1.
+    state.v_ego = 0.16;
+    state.v_ego_raw = 0.16;
+    state.wheels = [0.16; 4];
     let frame = send(&mut writer, &state, Some(&mut controller), &input);
     assert_eq!(signal(&writer, &frame, "StopReq"), 1.);
     assert!(signal(&writer, &frame, "aReqValue").abs() < 1e-12);

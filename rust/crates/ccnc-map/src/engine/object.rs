@@ -69,6 +69,7 @@ pub struct TrackedObject {
     pub(super) range_recovered_t: Option<f64>,
     pub(super) handoff_until: f64,
     pub(super) vision_hits: u32,
+    pub(super) last_vision_conf: f64,
     pub(super) prev_vision_obs: Option<(f64, f64)>,
     pub(super) front_box_t: Option<f64>,
     pub(super) stationary_vision_t: Option<f64>,

@@ -105,7 +105,7 @@ window.CarrotVisionCompact = (() => {
       ["fuelGauge", "f32"], ["ureaGauge", "f32"], ["tpms", "struct", tpms],
       // Appended (must match compact_state.py / native order). Green EV telltale.
       // Decoder is append-tolerant, so shorter recorded frames stay decodable.
-      ["evModeValid", "bool"], ["evModeActive", "bool"],
+      ["evModeValid", "bool"], ["evModeActive", "bool"], ["stockFcw", "bool"],
     ]]],
     [2, ["controlsState", [
       ["enabled", "bool"], ["vCruiseCluster", "f32"], ["activeLaneLine", "bool"],
@@ -151,7 +151,7 @@ window.CarrotVisionCompact = (() => {
       ["tFollow", "f32"], ["desiredDistance", "f32"], ["myDrivingMode", "i32"],
       ["xState", "i32"], ["trafficState", "i32"], ["longitudinalPlanSource", "u8"],
       // Appended (must match compact_state.py / native order). Eco cruise override.
-      ["cruiseTarget", "f32"],
+      ["cruiseTarget", "f32"], ["fcw", "bool"],
     ]]],
     [9, ["modelV2", [
       ["frameId", "u32"], ["frameIdExtra", "u32"], ["position", "struct", xyz],

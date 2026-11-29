@@ -3532,3 +3532,383 @@ fn intersection_turn_resets_lock_and_no_lane_blocks_reentry() {
         "no-lane zone must forbid World-Spine Lock re-entry"
     );
 }
+
+
+#[test]
+fn front_join_completion_does_not_spawn_same_tick_bsd_only_rear() {
+    // Regression for 15:42 (48e--8): when FrontJoin reaches origin_at while blind is still true,
+    // slots[LR] must remain empty during JOIN_DURATION instead of spawning BsdOnly(-20 m) on the
+    // exact same tick.
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(301, 4.5, -3.5, 4.0)]);
+    let base = engine.displayed[1].unwrap();
+    let mut display = rear_display::SideDisplay::default();
+    let mut prev = [None; 5];
+
+    for i in 0..45 {
+        let mut slots = [None; 5];
+        display.update(i as f64 * STEP, 0, true, prev, &mut slots);
+        prev = slots;
+    }
+    let vid = base.obj_id + 50;
+    let mut saw_origin_lf = false;
+    for i in 45..65 {
+        let x = 4.5 + (i - 45) as f64 * 0.25;
+        let cand = EngineSlot { obj_id: vid, s: x, x, v_s: 5.0, radar_seen: true, ..base };
+        let mut slots = [None, Some(cand), None, None, None];
+        display.update(i as f64 * STEP, 0, true, prev, &mut slots);
+        if slots[1].is_some_and(|f| f.obj_id == vid && f.x == 0.) {
+            saw_origin_lf = true;
+            assert!(
+                slots[3].is_none(),
+                "tick {i}: BsdOnly must not spawn on the exact FrontJoin origin tick"
+            );
+        }
+        prev = slots;
+    }
+    assert!(saw_origin_lf, "FrontJoin must publish exact 0 m LF tick");
+}
+
+#[test]
+fn standstill_vision_bias_after_radar_drop_does_not_kill_or_oscillate_lf() {
+    // Regression for 15:47 (2A: LF drop after radar loss + closer vision) and
+    // 17:36 (4: 9.5 s damped oscillation from 1 Hz vision alpha-beta v_s injection).
+    let mut engine = MapEngine::default();
+    let straight: Vec<PathSample> = (0..10).map(|i| PathSample::from((f64::from(i) * 10., 0.))).collect();
+    let mut tick = 0u32;
+
+    // 1. Confirm stopped LF car with radar at 4.9 m (motion_state=2 while arriving, then stopped)
+    //    and 1 Hz vision at 3.2 m (within monocular range gate, matching 15:47/17:36 offset).
+    for k in 0..30u32 {
+        tick += 1;
+        let mut r = radar(46, 4.9, -3.4, if k < 10 { 0.4 } else { 0.0 });
+        r.motion_state = if k < 10 { 2 } else { 0 };
+        let pts = [r];
+        let mut entry = input(tick, &pts);
+        entry.speed = 0.0;
+        entry.road = Some(RoadObservation {
+            time: entry.time,
+            path: &straight,
+            lines: None,
+            road_edge_stds: [2.0, 2.0],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let vis = [VisionObservation {
+            time: entry.time - 0.05,
+            x: 3.2,
+            y: -3.4,
+            kind: VehicleKind::Car,
+            confidence: 0.72,
+            position: true,
+        }];
+        entry.vision = if tick % 18 == 0 { &vis } else { &[] };
+        engine.step(entry);
+    }
+    assert!(engine.displayed[1].is_some(), "LF must be confirmed before radar dropout");
+
+    // 2. Radar drops out (zero-Doppler) for 20 seconds while 1 Hz vision stays steady at 3.2 m.
+    //    LF must never drop (oncoming false-kill) and must converge monotonically without oscillation.
+    let mut xs = Vec::new();
+    for k in 0..400u32 {
+        tick += 1;
+        let mut entry = input(tick, &[]);
+        entry.speed = 0.0;
+        entry.road = Some(RoadObservation {
+            time: entry.time,
+            path: &straight,
+            lines: None,
+            road_edge_stds: [2.0, 2.0],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let vis = [VisionObservation {
+            time: entry.time - 0.05,
+            x: 3.2,
+            y: -3.4,
+            kind: VehicleKind::Car,
+            confidence: 0.72,
+            position: true,
+        }];
+        entry.vision = if k % 19 == 5 { &vis } else { &[] };
+        let out = engine.step(entry);
+        let lf = out.slots[1].unwrap_or_else(|| panic!("LF dropped at dropout tick {k}"));
+        xs.push(lf.x);
+    }
+    let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        min_x >= 3.05 && max_x <= 5.0,
+        "LF must converge monotonically from 4.9 m to 3.2 m without undershoot/oscillation: min={min_x:.3}, max={max_x:.3}"
+    );
+}
+
+#[test]
+fn standstill_inner_bumper_radar_does_not_pull_confirmed_rf_into_ff() {
+    // Regression for 15:47 (2B): confirmed stopped RF car at d=+3.2 m matches a stationary
+    // inner-corner radar echo at d=+1.60 m; non-holonomic standstill lock must preserve lane center.
+    let mut engine = MapEngine::default();
+    let straight: Vec<PathSample> = (0..10).map(|i| PathSample::from((f64::from(i) * 10., 0.))).collect();
+    let mut tick = 0u32;
+
+    // 1. Confirm RF via near-side vision at x=3.1 m, y=+3.2 m (right lane center).
+    for k in 0..60u32 {
+        tick += 1;
+        let mut entry = input(tick, &[]);
+        entry.speed = 0.0;
+        entry.road = Some(RoadObservation {
+            time: entry.time,
+            path: &straight,
+            lines: None,
+            road_edge_stds: [2.0, 2.0],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let vis = [VisionObservation {
+            time: entry.time - 0.05,
+            x: 3.1,
+            y: 3.2,
+            kind: VehicleKind::Car,
+            confidence: 0.78,
+            position: true,
+        }];
+        entry.vision = if k % 15 == 0 { &vis } else { &[] };
+        engine.step(entry);
+    }
+    assert!(engine.displayed[2].is_some(), "RF must be confirmed before inner-corner radar");
+
+    // 2. Stationary inner-corner radar (right-positive d = +1.60 m) appears for 10 seconds.
+    for _ in 0..200 {
+        tick += 1;
+        let mut r = radar(34, 4.75, 1.60, 0.0);
+        r.motion_state = 0;
+        let pts = [r];
+        let mut entry = input(tick, &pts);
+        entry.speed = 0.0;
+        entry.road = Some(RoadObservation {
+            time: entry.time,
+            path: &straight,
+            lines: None,
+            road_edge_stds: [2.0, 2.0],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let out = engine.step(entry);
+        let rf = out.slots[2].expect("RF must remain displayed");
+        assert!(
+            rf.display_d >= 2.5,
+            "RF must stay anchored in right lane instead of pulling onto FF: display_d={:.3}",
+            rf.display_d
+        );
+    }
+}
+
+#[test]
+fn standstill_vision_only_lf_does_not_expire_from_var_d_divergence() {
+    // Regression for 17:27 (490--5): a 1 Hz vision-only stopped LF car at 3.0 m previously
+    // bypassed the var_d.min(1.5) clamp via `if observed { continue; }` and was killed every 3.2 s.
+    let mut engine = MapEngine::default();
+    let straight: Vec<PathSample> = (0..10).map(|i| PathSample::from((f64::from(i) * 10., 0.))).collect();
+    let mut tick = 0u32;
+    let mut confirmed_vid = None;
+
+    for k in 0..400u32 {
+        tick += 1;
+        let mut r_far = radar(38, 9.3, -3.4, 0.0);
+        r_far.motion_state = 0;
+        let pts = [r_far];
+        let mut entry = input(tick, &pts);
+        entry.speed = 0.0;
+        entry.road = Some(RoadObservation {
+            time: entry.time,
+            path: &straight,
+            lines: None,
+            road_edge_stds: [2.0, 2.0],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let vis = [VisionObservation {
+            time: entry.time - 0.05,
+            x: 3.0,
+            y: -3.4,
+            kind: VehicleKind::Car,
+            confidence: 0.78,
+            position: true,
+        }];
+        entry.vision = if k % 18 == 0 { &vis } else { &[] };
+        let out = engine.step(entry);
+        if k >= 55 {
+            let lf = out.slots[1].unwrap_or_else(|| panic!("LF missing at tick {k}"));
+            assert!(
+                lf.x < 4.5,
+                "tick {k}: near 3.0 m vision-only LF expired and jumped to far radar x={:.2}",
+                lf.x
+            );
+            let vid = *confirmed_vid.get_or_insert(lf.obj_id);
+            assert_eq!(lf.obj_id, vid, "tick {k}: LF vid churned {vid} -> {}", lf.obj_id);
+        }
+    }
+}
+
+#[test]
+fn driving_overtake_vision_after_radar_loss_preserves_v_s_and_rear_transition() {
+    // Regression for REVIEW_KO #1: normal driving overtake (30/-8, 15/-6, 12/+6 m/s)
+    // must preserve relative speed v_s and LF->LR origin transition timing without damping.
+    let straight: Vec<PathSample> = (0..12).map(|i| PathSample::from((f64::from(i) * 10., 0.))).collect();
+
+    for (speed, v_rel, expected_lr_tick, expected_v_at_38) in [
+        (30.0_f64, -8.0_f64, Some(43u32), -8.0_f64),
+        (15.0_f64, -6.0_f64, Some(47u32), -6.0_f64),
+        (12.0_f64, 6.0_f64, None, 6.0_f64),
+    ] {
+        let mut engine = MapEngine::default();
+        let mut first_lr_tick = None;
+        let mut v_s_at_38 = None;
+
+        for tick in 1..=50u32 {
+            let t = f64::from(tick) * STEP;
+            let x = 5.1 + v_rel * (t - 1.5);
+            let pts = if tick <= 27 && x > 0.1 {
+                vec![radar(901, x as f32, -3.4, v_rel as f32)]
+            } else {
+                vec![]
+            };
+            let vis = if matches!(tick, 24 | 31 | 38) && x > 0.0 {
+                vec![VisionObservation {
+                    time: t,
+                    x,
+                    y: -3.4,
+                    kind: VehicleKind::Car,
+                    confidence: 0.85,
+                    position: true,
+                }]
+            } else {
+                vec![]
+            };
+            let mut entry = input(tick, &pts);
+            entry.speed = speed;
+            entry.road = Some(RoadObservation {
+                time: t,
+                path: &straight,
+                lines: None,
+                road_edge_stds: [2.0, 2.0],
+                changing_lanes: false,
+                meta: ModelMeta::default(),
+            });
+            entry.vision = &vis;
+            let out = engine.step(entry);
+            if tick == 38 {
+                v_s_at_38 = out.slots[1].map(|s| s.v_s);
+            }
+            if first_lr_tick.is_none() && out.slots[3].is_some() {
+                first_lr_tick = Some(tick);
+            }
+        }
+
+        let got_v = v_s_at_38.unwrap_or_else(|| panic!("speed={speed} v_rel={v_rel}: LF missing at tick 38"));
+        assert!(
+            (got_v - expected_v_at_38).abs() <= 0.35,
+            "speed={speed} v_rel={v_rel}: tick 38 v_s drifted to {got_v:.3} (expected ~{expected_v_at_38:.1})"
+        );
+        if let Some(exp_tick) = expected_lr_tick {
+            assert_eq!(
+                first_lr_tick,
+                Some(exp_tick),
+                "speed={speed} v_rel={v_rel}: LF->LR transition tick {first_lr_tick:?} != baseline {exp_tick}"
+            );
+        }
+    }
+}
+
+#[test]
+fn outside_road_edge_stationary_ghost_blocked_while_outer_lane_real_car_preserved() {
+    use crate::input::model_v2::Line;
+
+    let straight: Vec<PathSample> = (0..10).map(|i| PathSample::from((f64::from(i) * 10., 0.))).collect();
+
+    // 1. Outermost lane (no outer right lane line, right road edge at +2.35 m, std=0.45):
+    //    oblique stationary radar (motion_state=1, v_rel = -speed * cos_theta) + low-conf vision (0.38)
+    //    must never promote into RF or RR.
+    let outermost_model = Model {
+        lane_lines: vec![
+            Line { x: vec![0., 40.], y: vec![-5.25, -5.25] },
+            Line { x: vec![0., 40.], y: vec![-1.75, -1.75] },
+            Line { x: vec![0., 40.], y: vec![1.75, 1.75] },
+            Line { x: vec![0., 40.], y: vec![5.25, 5.25] },
+        ],
+        lane_line_probs: vec![0.8, 0.9, 0.9, 0.05],
+        road_edges: vec![
+            Line { x: vec![0., 40.], y: vec![-5.8, -5.8] },
+            Line { x: vec![0., 40.], y: vec![2.35, 2.35] },
+        ],
+    };
+    let mut engine_ghost = MapEngine::default();
+    for tick in 1..=35u32 {
+        let t = f64::from(tick) * STEP;
+        let speed = 6.0;
+        let x = (8.0 - 0.18 * f64::from(tick)).max(1.0);
+        let y_r = 3.5;
+        let cos_t = x / x.hypot(y_r);
+        let mut r = radar(51, x as f32, y_r as f32, -(speed * cos_t) as f32);
+        r.motion_state = 1;
+        let pts = [r];
+        let vis = if tick == 8 || tick == 16 {
+            vec![VisionObservation {
+                time: t,
+                x,
+                y: y_r,
+                kind: VehicleKind::Car,
+                confidence: 0.38,
+                position: true,
+            }]
+        } else {
+            vec![]
+        };
+        let mut entry = input(tick, &pts);
+        entry.speed = speed;
+        entry.road = Some(RoadObservation {
+            time: t,
+            path: &straight,
+            lines: Some(&outermost_model),
+            road_edge_stds: [0.5, 0.45],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        entry.vision = &vis;
+        let out = engine_ghost.step(entry);
+        assert!(out.slots[2].is_none(), "tick {tick}: outside-road-edge ghost leaked into RF");
+        assert!(out.slots[4].is_none(), "tick {tick}: outside-road-edge ghost leaked into RR");
+    }
+
+    // 2. Trusted outer right lane line exists (prob=0.85 at +5.25 m):
+    //    a real moving right-lane car at d=+3.5 m must stay displayed even if road_edges[1] dips to +2.4 m.
+    let multi_lane_model = Model {
+        lane_lines: [-5.25, -1.75, 1.75, 5.25]
+            .map(|y| Line { x: vec![0., 40.], y: vec![y, y] })
+            .into(),
+        lane_line_probs: vec![0.85, 0.9, 0.9, 0.85],
+        road_edges: vec![
+            Line { x: vec![0., 40.], y: vec![-5.8, -5.8] },
+            Line { x: vec![0., 40.], y: vec![2.4, 2.4] },
+        ],
+    };
+    let mut engine_real = MapEngine::default();
+    for tick in 1..=25u32 {
+        let t = f64::from(tick) * STEP;
+        let pts = [radar(62, 12.0, 3.5, 0.0)];
+        let mut entry = input(tick, &pts);
+        entry.speed = 12.0;
+        entry.road = Some(RoadObservation {
+            time: t,
+            path: &straight,
+            lines: Some(&multi_lane_model),
+            road_edge_stds: [0.5, 1.20],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let out = engine_real.step(entry);
+        if tick >= 12 {
+            assert!(out.slots[2].is_some(), "tick {tick}: real right-lane car blocked despite trusted outer lane line");
+        }
+    }
+}

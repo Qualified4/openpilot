@@ -169,9 +169,12 @@ pub fn clear(path: &Path) -> Result<()> {
     }
 }
 
+pub const DEFAULT_USER_AGENT: &str = "CarrotPilot-RoadViewer/1.0";
+
 pub fn builder() -> Result<reqwest::ClientBuilder> {
     Ok(crate::native_http::builder()
         .map_err(|_| Fault("tls_error"))?
+        .user_agent(DEFAULT_USER_AGENT)
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(15)))
@@ -179,6 +182,7 @@ pub fn builder() -> Result<reqwest::ClientBuilder> {
 
 async fn request(builder: reqwest::RequestBuilder, deadline: u64) -> Result<Value> {
     let mut response = builder
+        .header(reqwest::header::USER_AGENT, DEFAULT_USER_AGENT)
         .timeout(Duration::from_secs(deadline))
         .send()
         .await

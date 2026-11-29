@@ -156,7 +156,8 @@ fn controller_golden_vectors() {
             i.prev_scc_areq_val = previous;
             let actual = controller.update(&i);
             let [ju, jl] =
-                jerk_limits(actual.a_cmd, actual.j_cmd, 0., actual.j_u_shaped, None).unwrap();
+                jerk_limits(actual.a_cmd, actual.j_cmd, 0., actual.j_u_shaped, None, false)
+                    .unwrap();
             let mode = match actual.mode {
                 State::Off => "off",
                 State::Stopping => "stopping",

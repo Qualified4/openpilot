@@ -125,6 +125,10 @@ pub(super) const SERVICES: &[(&str, u8, &[Field])] = &[
                 path: &["evModeActive"],
                 spec: Spec::Bool,
             },
+            Field {
+                path: &["stockFcw"],
+                spec: Spec::Bool,
+            },
         ],
     ),
     (
@@ -489,6 +493,10 @@ pub(super) const SERVICES: &[(&str, u8, &[Field])] = &[
             Field {
                 path: &["cruiseTarget"],
                 spec: Spec::F32,
+            },
+            Field {
+                path: &["fcw"],
+                spec: Spec::Bool,
             },
         ],
     ),

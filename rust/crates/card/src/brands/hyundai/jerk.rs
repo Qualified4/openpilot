@@ -44,6 +44,8 @@ pub struct JerkInput {
     pub previous_accel: f64,
     pub pitch_rad: f64,
     pub stop_req_active: bool,
+    pub lead_one: Option<super::lead::Lead>,
+    pub fcw: bool,
 }
 
 pub struct CruiseInput {
@@ -114,12 +116,15 @@ impl HyundaiJerk {
                 && i.previous_accel > i.accel.min(floor) + 0.01
                 && !(stopping && i.previous_accel.abs() < 1e-6)
                 && (stopping || (i.accel <= floor + 1e-6 && i.speed <= 2.4));
+            let hazard =
+                limits::is_canfd_hazard_braking(i.accel, i.speed, i.lead_one.as_ref(), i.fcw);
             [self.jerk_u, self.jerk_l] = limits::jerk_limits(
                 i.accel,
                 self.jerk,
                 filtered,
                 (self.jerk > 0. && i.speed < 14.).then_some(self.jerk),
                 precharging.then_some(1.2),
+                hazard,
             )?;
             self.band_upper = 0.;
             self.band_lower = 0.;

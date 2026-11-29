@@ -79,7 +79,7 @@ impl LongitudinalMpc {
         } else {
             following
         };
-        let a_lamp = -0.45 - uphill_gravity(input.pitch_rad);
+        let a_lamp = -0.30 - uphill_gravity(input.pitch_rad);
         let trajectories = [lead0, lead1];
         let cost = [cost0, cost1];
         let landing_enabled =
@@ -100,20 +100,7 @@ impl LongitudinalMpc {
                     }
                 })
             }),
-            landing_margin: std::array::from_fn(|node| {
-                std::array::from_fn(|index| {
-                    if landing_enabled(index) {
-                        SafetyGap::parabolic_margin(
-                            predicted_speed[node],
-                            cost[index][node][1],
-                            acceleration,
-                            a_lamp,
-                        )
-                    } else {
-                        0.
-                    }
-                })
-            }),
+            landing_margin: [[0.; 2]; 13],
             following,
             lead_following,
             brake,

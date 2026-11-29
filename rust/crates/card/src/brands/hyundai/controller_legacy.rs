@@ -67,7 +67,7 @@ pub fn messages(
         }
     }
     if c.frame.is_multiple_of(2) && config.longitudinal && c.pedal.is_none() {
-        c.jerk((cc, state), command)?;
+        c.jerk((cc, state), command, None)?;
         let i = LegacyAccInput {
             enabled: cc.get_enabled(),
             accel: command.accel,

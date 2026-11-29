@@ -102,10 +102,12 @@ impl MapLink {
         let vid = map.slots[side + 3].map_or(0, |slot| slot.vid);
         let animated = map.status & STATUS_REAR_ANIMATED[side] != 0;
         let shown = self.rear_distance[side].map_or(target, |(previous, previous_vid)| {
-            if vid != 0
-                && previous_vid != vid
-                && ((previous_vid == 0 && animated) || (previous_vid != 0 && target <= 1.))
-                && previous > target + 1.
+            if previous_vid != vid
+                && ((vid == 0 && animated)
+                    || (vid != 0
+                        && ((previous_vid == 0 && animated)
+                            || (previous_vid != 0 && target <= 1.))
+                        && previous > target + 1.))
             {
                 return target;
             }

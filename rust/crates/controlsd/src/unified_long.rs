@@ -8,10 +8,13 @@ mod golden;
 
 pub(crate) const DEFAULT_STOP_DISTANCE: f64 = 4.;
 pub(crate) const MIN_SAFE_STOP_DISTANCE: f64 = 2.5;
-const A_HYD_LAMP_FLOOR: f64 = -0.45;
-const V_EASE_START: f64 = 3.5;
-const V_EASE_END: f64 = 0.7;
-const V_EASE_MIN: f64 = 0.5;
+const A_HYD_LAMP_FLOOR: f64 = -0.30;
+const STOP_TOLERANCE_MARGIN: f64 = 0.50;
+const STOP_RESPONSE_LAG: f64 = 0.25;
+const STOP_MARGIN_MIN_AVAIL: f64 = 0.15;
+const V_EASE_START: f64 = 2.20;
+const V_EASE_END: f64 = 0.20;
+const V_EASE_MIN: f64 = 0.18;
 const V_BREAKAWAY: f64 = 0.04;
 const SCURVE_RAMP_TIME: f64 = 0.45;
 const CITY_V_END: f64 = 14.;
@@ -121,7 +124,7 @@ impl UnifiedLongInput {
             };
             Some([
                 d_lead_eq - MIN_SAFE_STOP_DISTANCE,
-                d_lead_eq - MIN_SAFE_STOP_DISTANCE.max(d_cfg - 1.),
+                d_lead_eq - MIN_SAFE_STOP_DISTANCE.max(d_cfg - STOP_TOLERANCE_MARGIN),
                 d_lead_eq - d_cfg,
             ])
         } else if self.is_e2e_stop {
@@ -200,9 +203,12 @@ impl UnifiedLongController {
         let g_up = uphill_gravity(i.pitch_rad);
         let a_lamp = A_HYD_LAMP_FLOOR - g_up;
         let margins = i.stop_margins();
-        let required = |index| margins.map_or(-1e9, |d| -(v * v) / (2. * f64::max(d[index], 0.05)));
-        let a_req_hard = required(0);
-        let a_req_tol = required(1);
+        let a_req_hard = margins.map_or(-1e9, |d| -(v * v) / (2. * f64::max(d[0], 0.05)));
+        let d_avail_tol = margins.map(|d| d[1] - v * STOP_RESPONSE_LAG);
+        let a_req_tol = match d_avail_tol {
+            Some(d) if d > STOP_MARGIN_MIN_AVAIL => -(v * v) / (2. * d),
+            _ => -1e9,
+        };
         let a_demand = if i.should_stop {
             i.a_des.min(a_target)
         } else {
@@ -269,7 +275,6 @@ impl UnifiedLongController {
             return self.output(j_out, mode);
         }
 
-        let dx_lamp = (v * v) / (2. * a_lamp.abs());
         let stop_ctx = i.should_stop
             || i.is_e2e_stop
             || (i.has_lead && i.v_lead.is_finite() && i.v_lead <= 1.5)
@@ -277,18 +282,7 @@ impl UnifiedLongController {
         let lead_pulling_away = i.has_lead
             && i.v_lead.is_finite()
             && (i.v_lead > 1.35 || (i.v_lead > 0.85 && i.v_lead > v + 0.25));
-        let lead_departing = lead_pulling_away || (!i.should_stop && i.a_des > 0.08);
-        let in_pocket = margins.is_some_and(|d| d[2] <= dx_lamp + 1.20) || i.should_stop;
-        let out_of_pocket = margins.is_some_and(|d| d[2] > dx_lamp + 2.20) && !i.should_stop;
-        if lead_departing || out_of_pocket || i.soft_hold || i.cruise_standstill {
-            self.precharge_latched = false;
-        } else if stop_ctx
-            && in_pocket
-            && ((v <= 2.4 && self.a_ref <= a_lamp + 1e-6)
-                || (v <= 1.6 && i.a_des <= a_lamp + 1e-6 && v > V_EASE_MIN))
-        {
-            self.precharge_latched = true;
-        }
+        self.precharge_latched = false;
 
         let hold_flicker =
             i.a_des <= -0.05 && a_target <= -0.05 && v_target <= 0.20 && !lead_pulling_away;
@@ -311,11 +305,7 @@ impl UnifiedLongController {
 
         let mut a_env_max = i.accel_max;
         let effective_stop = i.should_stop || (self.hold_latched && !i.soft_hold);
-        let hold_cap = if v <= V_EASE_MIN {
-            i.stopping_accel_cfg.min(a_lamp)
-        } else {
-            a_lamp
-        };
+        let hold_cap = a_lamp;
         let mut a_goal;
         self.stop_relief_active = false;
         if i.soft_hold {
@@ -332,7 +322,8 @@ impl UnifiedLongController {
                 a_des = i.cp_start_accel;
             }
             a_goal = a_des;
-            if stop_ctx && V_EASE_MIN < v && v <= V_EASE_START {
+            let tol_margin_ok = d_avail_tol.is_none_or(|d| d > STOP_MARGIN_MIN_AVAIL);
+            if stop_ctx && tol_margin_ok && V_EASE_MIN < v && v <= V_EASE_START {
                 let a_base = if self.hold_latched {
                     a_des.min(self.a_ref)
                 } else {
@@ -341,14 +332,16 @@ impl UnifiedLongController {
                 if a_base < a_lamp {
                     let ease = smoothstep((v - V_EASE_END) / (V_EASE_START - V_EASE_END));
                     let a_ease = a_lamp - ease * (1.8_f64.max(a_lamp.abs()) - a_lamp.abs());
-                    a_goal = a_base.max(a_lamp.min(a_ease).min(a_req_tol));
+                    let a_relief = if d_avail_tol.is_some() {
+                        a_lamp.min(a_ease).min(a_req_tol)
+                    } else {
+                        a_lamp.min(a_ease)
+                    };
+                    a_goal = a_base.max(a_relief);
                     self.stop_relief_active = a_goal > a_base + 1e-6 || self.a_ref < a_goal - 1e-6;
                 }
             }
 
-            if self.precharge_latched {
-                a_env_max = a_env_max.min(a_lamp);
-            }
             if effective_stop && v <= V_EASE_END {
                 a_env_max = a_env_max.min(hold_cap);
                 if v <= V_EASE_MIN && self.hold_latched {

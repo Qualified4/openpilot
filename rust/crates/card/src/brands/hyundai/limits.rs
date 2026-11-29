@@ -89,15 +89,81 @@ pub fn fault_avoidance(condition: bool, request: bool, count: &mut i32, max_fram
     result
 }
 
+const CANFD_COMFORT_JERK_LOWER_GAIN: f64 = 2.0;
+const CANFD_COMFORT_JERK_LOWER_MAX: f64 = 2.4;
+const CANFD_HAZARD_ACCEL_THRESH: f64 = -2.5;
+const CANFD_HAZARD_LEAD_ACCEL_THRESH: f64 = -2.5;
+const CANFD_HAZARD_CLOSE_LEAD_ACCEL_THRESH: f64 = -1.8;
+const CANFD_HAZARD_EGO_DECEL: f64 = 4.0;
+const CANFD_HAZARD_LEAD_DECEL: f64 = 4.25;
+const CANFD_HAZARD_REACTION: f64 = 0.6;
+const CANFD_HAZARD_STOP_DIST: f64 = 3.5;
+const CANFD_HAZARD_TTC_MAX: f64 = 3.5;
+const CANFD_HAZARD_DEEP_DMIN_RATIO: f64 = 0.60;
+const CANFD_HAZARD_STOPPED_LEAD_V: f64 = 1.0;
+
+pub fn is_canfd_hazard_braking(
+    accel: f64,
+    v_ego: f64,
+    lead_one: Option<&super::lead::Lead>,
+    fcw: bool,
+) -> bool {
+    if fcw || accel <= CANFD_HAZARD_ACCEL_THRESH {
+        return true;
+    }
+    let Some(lead) = lead_one.filter(|l| l.status) else {
+        return false;
+    };
+    if !(lead.d_rel.is_finite() && lead.v_lead.is_finite()) {
+        return false;
+    }
+    if lead.a_lead_k.is_finite() && lead.a_lead_k < CANFD_HAZARD_LEAD_ACCEL_THRESH {
+        return true;
+    }
+    let v_e = if v_ego.is_finite() {
+        v_ego.max(0.0)
+    } else {
+        0.0
+    };
+    let v_l = lead.v_lead.max(0.0);
+    let d_min = CANFD_HAZARD_REACTION * v_e + (v_e * v_e) / (2.0 * CANFD_HAZARD_EGO_DECEL)
+        - (v_l * v_l) / (2.0 * CANFD_HAZARD_LEAD_DECEL)
+        + CANFD_HAZARD_STOP_DIST;
+    if lead.d_rel <= d_min {
+        let ttc = if lead.v_rel.is_finite() && lead.v_rel < -0.5 {
+            lead.d_rel / (-lead.v_rel)
+        } else {
+            f64::INFINITY
+        };
+        if v_l <= CANFD_HAZARD_STOPPED_LEAD_V
+            || ttc <= CANFD_HAZARD_TTC_MAX
+            || (lead.a_lead_k.is_finite() && lead.a_lead_k <= CANFD_HAZARD_CLOSE_LEAD_ACCEL_THRESH)
+            || lead.d_rel <= CANFD_HAZARD_DEEP_DMIN_RATIO * d_min
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn jerk_limits(
     accel: f64,
     jerk: f64,
     error: f64,
     direct_upper: Option<f64>,
     direct_lower: Option<f64>,
+    hazard: bool,
 ) -> Result<[f64; 2], Error> {
     let up = clip(direct_upper.unwrap_or(jerk * 2.), 1., 5.);
-    let mpc = clip(-jerk * 4., 1., 5.);
+    let mpc = if hazard || accel <= CANFD_HAZARD_ACCEL_THRESH {
+        clip(-jerk * 4., 1., 5.)
+    } else {
+        clip(
+            -jerk * CANFD_COMFORT_JERK_LOWER_GAIN,
+            1.,
+            CANFD_COMFORT_JERK_LOWER_MAX,
+        )
+    };
     let ratio = if jerk <= 0.1 {
         clip((error - 0.25) / 0.5, 0., 1.)
     } else {
@@ -164,4 +230,59 @@ pub fn angle_limit(i: AngleInput) -> Result<f64, Error> {
         -i.max_angle,
         i.max_angle,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brands::hyundai::lead::Lead;
+
+    #[test]
+    fn non_hazard_comfort_jerk_lower_is_bounded() {
+        let lead = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 1,
+            d_rel: 35.0,
+            y_rel: 0.0,
+            v_rel: -1.0,
+            v_lead: 19.0,
+            a_lead_k: -0.5,
+        };
+        assert!(!is_canfd_hazard_braking(-1.0, 20.0, Some(&lead), false));
+        let [_, jl] = jerk_limits(-1.0, -1.5, 0.0, None, None, false).unwrap();
+        assert!((jl - 2.4).abs() < 1e-9, "expected comfort cap 2.4, got {jl}");
+    }
+
+    #[test]
+    fn hazard_braking_preserves_full_authority_on_frame_zero() {
+        // Case 1: sudden hard lead braking (a_lead_k < -2.5)
+        let braking_lead = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 2,
+            d_rel: 30.0,
+            y_rel: 0.0,
+            v_rel: -2.0,
+            v_lead: 18.0,
+            a_lead_k: -3.0,
+        };
+        assert!(is_canfd_hazard_braking(-1.2, 20.0, Some(&braking_lead), false));
+        let [_, jl1] = jerk_limits(-1.2, -1.5, 0.0, None, None, true).unwrap();
+        assert!((jl1 - 5.0).abs() < 1e-9, "expected full 5.0 authority, got {jl1}");
+
+        // Case 2: close stopped lead (d_rel <= d_min, v_lead <= 1.0) + FCW
+        let stopped_lead = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 3,
+            d_rel: 10.0,
+            y_rel: 0.0,
+            v_rel: -10.0,
+            v_lead: 0.0,
+            a_lead_k: 0.0,
+        };
+        assert!(is_canfd_hazard_braking(-1.0, 10.0, Some(&stopped_lead), false));
+        assert!(is_canfd_hazard_braking(-0.5, 10.0, None, true));
+    }
 }

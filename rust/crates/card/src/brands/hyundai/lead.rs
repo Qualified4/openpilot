@@ -1,7 +1,7 @@
 use super::Error;
 use openpilot_control_policy::math::{clip, interp};
 
-#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
 pub struct Lead {
     pub status: bool,
     pub radar: bool,
@@ -9,6 +9,10 @@ pub struct Lead {
     pub d_rel: f64,
     pub y_rel: f64,
     pub v_rel: f64,
+    #[serde(default)]
+    pub v_lead: f64,
+    #[serde(default)]
+    pub a_lead_k: f64,
 }
 
 pub fn nearest(leads: &[Lead]) -> Option<&Lead> {

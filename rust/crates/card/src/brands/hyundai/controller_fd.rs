@@ -116,7 +116,7 @@ pub fn messages(
     }
     if config.longitudinal {
         let lateral = c.lateral.update(&model.leads, (&model.x, &model.y))?;
-        c.jerk(input, command)?;
+        c.jerk(input, command, model.leads.first().copied())?;
         if c.frame.is_multiple_of(100) {
             c.lane_check = super::parameters::setting_int(&state.settings, "LaneLineCheck")?;
             c.ccnc_keys = (

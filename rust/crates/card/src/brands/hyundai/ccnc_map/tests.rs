@@ -580,6 +580,7 @@ fn stopped_front_lead_background_is_packed_into_0x161() {
         d_rel: 60.,
         y_rel: 0.,
         v_rel: 0.8,
+        ..Default::default()
     }];
     for (mode, map_ff, enabled, expected) in [
         (0, None, true, 5.),

@@ -71,12 +71,22 @@ impl SafetyGap {
     }
 
     pub fn comfort_with_closing(self, ego: f64, lead: f64, closing_share: f64) -> f64 {
+        const CLOSING_TIME: f64 = 1.0;
+        const CLOSING_TIME_MOVING: f64 = 0.45;
+        const CLOSING_MOVING_START: f64 = 0.5;
+        const CLOSING_MOVING_END: f64 = 4.0;
+        const CLOSING_CROSS_WEIGHT: f64 = 0.45;
         let (ego, lead) = (ego.max(0.), lead.max(0.));
         let closing_factor = (1. / (2. * self.brake) - 1. / (2. * EGO_DECEL)).max(0.);
+        let dv = (ego - lead).max(0.);
+        let w_moving =
+            smoothstep((lead - CLOSING_MOVING_START) / (CLOSING_MOVING_END - CLOSING_MOVING_START));
+        let eff_closing_time =
+            CLOSING_TIME * (1. - w_moving * (1. - CLOSING_TIME_MOVING / CLOSING_TIME));
+        let eff_dv_sq = dv * dv + CLOSING_CROSS_WEIGHT * 2. * lead * dv;
         let fade = 1. - self.fade_weight * (1. - smoothstep((ego - 0.8) / (5.2 - 0.8)));
         (self.comfort_time * ego
-            + closing_share
-                * (closing_factor * (ego.powi(2) - lead.powi(2)).max(0.) + (ego - lead).max(0.)))
+            + closing_share * (closing_factor * eff_dv_sq + eff_closing_time * dv))
             * fade
     }
 

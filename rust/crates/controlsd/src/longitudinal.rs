@@ -314,8 +314,8 @@ mod tests {
         let limits = [-4., 2.];
 
         control.last = -1.3;
-        input.car.speed = 1.7;
-        input.longitudinal.speed = 1.7;
+        input.car.speed = 1.0;
+        input.longitudinal.speed = 1.0;
         input.longitudinal.stop = true;
         input.longitudinal.acceleration = -1.3;
         input.radar.lead.status = true;
@@ -326,7 +326,7 @@ mod tests {
                 .update(&config, &mut params, true, &input, limits)
                 .unwrap()[0];
         }
-        assert!(eased > -1.1 && eased <= -0.42);
+        assert!(eased > -1.1 && eased <= -0.28);
         input.radar.lead.distance = 2.8;
         assert_eq!(
             control

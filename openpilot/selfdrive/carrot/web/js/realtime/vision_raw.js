@@ -253,6 +253,22 @@ function buildCompactStateUrl(services) {
   return `${wsProto}://${location.host}/ws/compact_state?${params.toString()}`;
 }
 
+function syncCompactFcwState() {
+  const effectiveFcw = Boolean(
+    RAW_HUD_STATE.longitudinalPlan?.fcw || RAW_HUD_STATE.carState?.stockFcw,
+  );
+  const leadOne = RAW_OVERLAY_STATE.radarState?.leadOne;
+  if (leadOne && typeof leadOne === "object") {
+    if (leadOne._rawRadarFcw === undefined) {
+      leadOne._rawRadarFcw = Boolean(leadOne.fcw);
+    }
+    leadOne.fcw = Boolean(leadOne._rawRadarFcw || effectiveFcw);
+  }
+  return effectiveFcw;
+}
+
+window.CarrotSyncCompactFcwState = syncCompactFcwState;
+
 function applyCompactFrame(service, decoded, options = {}) {
   if (!decoded || typeof decoded !== "object") return false;
   let applied = false;
@@ -272,6 +288,9 @@ function applyCompactFrame(service, decoded, options = {}) {
   if (isOverlayStateService(service)) {
     if (service === "modelV2") rememberModelFrame(decoded);
     if (service === "roadCameraState") rememberRoadCameraFrame(decoded);
+    if (service === "radarState" && decoded?.leadOne && typeof decoded.leadOne === "object") {
+      decoded.leadOne._rawRadarFcw = Boolean(decoded.leadOne.fcw);
+    }
     RAW_OVERLAY_STATE[service] = decoded;
     window.CarrotOverlayState = RAW_OVERLAY_STATE;
     if (options.updateVisionState !== false) {
@@ -279,6 +298,12 @@ function applyCompactFrame(service, decoded, options = {}) {
     }
     overlayDirty = !RAW_OVERLAY_HUD_ONLY_SERVICES.has(service);
     applied = true;
+  }
+  if (service === "longitudinalPlan" || service === "carState" || service === "radarState") {
+    syncCompactFcwState();
+    if (service === "longitudinalPlan" || service === "carState") {
+      overlayDirty = true;
+    }
   }
   // Vision owns the latency-sensitive presentation request. Schedule it before
   // notifying auxiliary data consumers so an insights subscriber can never

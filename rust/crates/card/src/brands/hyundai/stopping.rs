@@ -3,14 +3,15 @@ use openpilot_control_policy::math::uphill_gravity;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 pub const DT: f64 = 0.02;
-pub const ENTRY_SPEED: f64 = 0.7;
+pub const ENTRY_SPEED: f64 = 0.18;
+pub const FALLBACK_ENTRY_SPEED: f64 = 0.70;
+pub const APPROACH_STALL_TIMEOUT: f64 = 1.5;
+pub const APPROACH_MAX_LOW_SPEED_TIME: f64 = 4.0;
+pub const APPROACH_PROGRESS_DELTA: f64 = 0.03;
 pub const MOVING_SPEED: f64 = 0.10;
-const APPROACH_ACCEL: f64 = -0.45;
+const APPROACH_ACCEL: f64 = -0.30;
 pub const STOP_LOWER_BAND: f64 = 0.20;
 pub const PRECHARGE_CLOSE_LEAD_DIST: f64 = 2.80;
-const PRECHARGE_MIN_SPEED: f64 = 0.15;
-const PRECHARGE_HYD_THRESH: f64 = -0.44;
-const PRECHARGE_MAX_TIME: f64 = 0.26;
 pub(super) fn approach_accel_floor(pitch_rad: f64) -> f64 {
     APPROACH_ACCEL - uphill_gravity(pitch_rad)
 }
@@ -66,7 +67,10 @@ pub struct CanfdStopping {
     pub phase: StopPhase,
     pub reason: Cow<'static, str>,
     pub stopped_time: f64,
-    pub precharge_time: f64,
+    pub low_speed_approach_time: f64,
+    pub stall_time: f64,
+    #[serde(skip)]
+    pub stall_ref_speed: f64,
     #[serde(skip)]
     pub warnings: Vec<String>,
     #[serde(skip)]
@@ -80,7 +84,9 @@ impl Default for CanfdStopping {
             phase: StopPhase::Idle,
             reason: Cow::Borrowed("inactive"),
             stopped_time: 0.,
-            precharge_time: 0.,
+            low_speed_approach_time: 0.,
+            stall_time: 0.,
+            stall_ref_speed: f64::INFINITY,
             warnings: Vec::new(),
             stop_object_active: false,
         }
@@ -103,7 +109,9 @@ impl CanfdStopping {
         self.phase = StopPhase::Idle;
         self.reason = Cow::Borrowed("inactive");
         self.stopped_time = 0.;
-        self.precharge_time = 0.;
+        self.low_speed_approach_time = 0.;
+        self.stall_time = 0.;
+        self.stall_ref_speed = f64::INFINITY;
     }
     pub fn enter(&mut self, phase: StopPhase, reason: impl Into<Cow<'static, str>>) {
         self.phase = phase;
@@ -115,33 +123,43 @@ impl CanfdStopping {
             return None;
         }
         let gravity = uphill_gravity(i.pitch_rad);
-        let needs_precharge = PRECHARGE_MIN_SPEED < i.speed
-            && i.speed <= ENTRY_SPEED
-            && !i.soft_hold
-            && !i.close_lead
-            && i.previous_value + gravity > PRECHARGE_HYD_THRESH;
         if self.phase == StopPhase::Idle {
             if i.speed > ENTRY_SPEED {
                 self.enter(StopPhase::Approach, "stop_requested");
-            } else if needs_precharge {
-                self.precharge_time = DT;
-                self.enter(StopPhase::Approach, "precharge_guard");
+                if i.speed <= FALLBACK_ENTRY_SPEED {
+                    self.low_speed_approach_time = DT;
+                    self.stall_time = DT;
+                    self.stall_ref_speed = i.speed;
+                }
             } else {
                 self.enter(StopPhase::Request, "stop_requested");
             }
-        } else if self.phase == StopPhase::Approach && i.speed <= ENTRY_SPEED {
-            if needs_precharge && self.precharge_time < PRECHARGE_MAX_TIME - 1e-9 {
-                self.precharge_time += DT;
-                self.reason = Cow::Borrowed("precharge_guard");
+        } else if self.phase == StopPhase::Approach {
+            if i.speed <= ENTRY_SPEED {
+                self.enter(StopPhase::Request, "entry_speed");
+            } else if i.speed <= FALLBACK_ENTRY_SPEED {
+                // Progress-failure safety fallback: if persistent creep or speed-channel
+                // offset prevents reaching ENTRY_SPEED (0.18 m/s), fall back to the
+                // proven FALLBACK_ENTRY_SPEED (0.70 m/s) StopReq=1 handover in finite time.
+                self.low_speed_approach_time += DT;
+                if i.speed <= self.stall_ref_speed - APPROACH_PROGRESS_DELTA {
+                    self.stall_ref_speed = i.speed;
+                    self.stall_time = 0.;
+                } else {
+                    if !self.stall_ref_speed.is_finite() {
+                        self.stall_ref_speed = i.speed;
+                    }
+                    self.stall_time += DT;
+                }
+                if self.stall_time >= APPROACH_STALL_TIMEOUT - 1e-9
+                    || self.low_speed_approach_time >= APPROACH_MAX_LOW_SPEED_TIME - 1e-9
+                {
+                    self.enter(StopPhase::Request, "approach_stall_fallback");
+                }
             } else {
-                self.enter(
-                    StopPhase::Request,
-                    if self.reason == "precharge_guard" {
-                        "precharge_complete"
-                    } else {
-                        "entry_speed"
-                    },
-                );
+                self.low_speed_approach_time = 0.;
+                self.stall_time = 0.;
+                self.stall_ref_speed = f64::INFINITY;
             }
         }
         self.stopped_time = if i.speed <= 0.05 {
@@ -178,5 +196,41 @@ impl CanfdStopping {
             value,
             lower: STOP_LOWER_BAND,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approach_stall_fallback_triggers_at_019_mps() {
+        let mut s = CanfdStopping::default();
+        let mut entered = None;
+        for step in 0..100 {
+            let cmd = s
+                .update(StopInput {
+                    active: true,
+                    requested: true,
+                    speed: 0.19, // just above ENTRY_SPEED = 0.18 m/s
+                    held: false,
+                    accel: -0.35,
+                    previous_value: -0.30,
+                    jerk_u: 1.0,
+                    jerk_l: 1.5,
+                    pitch_rad: 0.0,
+                    soft_hold: false,
+                    close_lead: false,
+                })
+                .unwrap();
+            if cmd.stop_req == 1 {
+                entered = Some(step);
+                break;
+            }
+        }
+        let step = entered.expect("must fall back to StopReq=1 at 0.19 m/s stall");
+        assert!(step <= 76, "fallback took too long: step={step}");
+        assert_eq!(s.phase, StopPhase::Request);
+        assert_eq!(s.reason, "approach_stall_fallback");
     }
 }

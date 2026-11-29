@@ -82,6 +82,8 @@ impl Model {
                     d_rel: f64::from(lead.get_d_rel()),
                     y_rel: f64::from(lead.get_y_rel()),
                     v_rel: f64::from(lead.get_v_rel()),
+                    v_lead: f64::from(lead.get_v_lead()),
+                    a_lead_k: f64::from(lead.get_a_lead_k()),
                 });
             }
         }
