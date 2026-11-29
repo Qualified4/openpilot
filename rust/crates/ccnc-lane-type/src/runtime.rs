@@ -143,10 +143,7 @@ pub fn run() -> anyhow::Result<()> {
         if !(0..MAX_HOLD_NS).contains(&(now - stamp)) {
             continue;
         }
-        if daemon
-            .last_stamp
-            .is_some_and(|last| stamp - last >= MAX_HOLD_NS || stamp < last)
-        {
+        if crate::daemon::camera_restarted(daemon.last_stamp, stamp) {
             daemon.invalidate(stamp);
         } else if daemon.last_stamp == Some(stamp) {
             continue;
@@ -207,10 +204,10 @@ pub fn run() -> anyhow::Result<()> {
                     eprintln!("ccnc_lane_type: {error}");
                 }
                 last_error = Some(error);
-                daemon.invalidate(stamp);
             }
-            Step::Stale | Step::Dropped(_) => daemon.invalidate(stamp),
-            Step::Mismatch => {}
+            // step already cleared what marking_daemon.py clears for these
+            // (policy on stale/error, scanner on a late drop); the shown paint stays.
+            Step::Stale | Step::Dropped(_) | Step::Mismatch => {}
         }
     }
     Ok(())

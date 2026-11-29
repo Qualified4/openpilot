@@ -121,6 +121,12 @@ impl<B> FrameBuffer<B> {
 }
 
 /// buffer_drop_reason: 'hold' past MAX_HOLD_NS, 'frame_id' when the slot was republished, else None.
+/// The camera clock went back: a new stream. A forward gap (stale inputs,
+/// slow model) is not one; marking_daemon.py keeps its state across it.
+pub fn camera_restarted(last_stamp: Option<i64>, stamp: i64) -> bool {
+    last_stamp.is_some_and(|last| stamp < last)
+}
+
 pub fn buffer_drop_reason(
     frame_id: u32,
     buf_frame_id: u32,
@@ -380,6 +386,9 @@ impl Daemon {
         Step::Published { packet, raw, frame }
     }
 
+    /// A new camera stream: forget everything and tell card to drop the
+    /// recognised paint (displayResetNs). Not for stale inputs or dropped
+    /// frames, where marking_daemon.py keeps the display.
     pub fn invalidate(&mut self, stamp: i64) {
         self.policy.reset();
         self.recogniser.reset();
@@ -533,6 +542,24 @@ mod tests {
         assert_eq!(buffer_drop_reason(5, 5, 0, MAX_HOLD_NS), Some("hold"));
         assert_eq!(buffer_drop_reason(5, 6, 0, 1), Some("frame_id"));
         assert_eq!(buffer_drop_reason(5, 5, 0, 1), None);
+    }
+
+    #[test]
+    fn only_a_camera_restart_resets_the_display() {
+        // 11-30 drive 496: liveCalibration invalid ~30 times a minute reset the
+        // cluster lines to hidden 14; ccnc-hda1 (drive 490) never resets.
+        let mut d = Daemon::new(Recogniser::new(load_model().unwrap()));
+        let stamp = 2_000_000_000;
+        assert!(!camera_restarted(None, stamp));
+        assert!(!camera_restarted(Some(stamp), stamp + MAX_HOLD_NS + 1));
+        assert!(camera_restarted(Some(stamp), stamp - 1));
+        let packet = |d: &Daemon| {
+            let side = || filter_input("unknown", "unknown", 0., 0., stamp, false, "lane_prob_dip");
+            d.packet(1, stamp, &[side(), side()], &[Confirmed::default(), Confirmed::default()], stamp, json!({}))
+        };
+        assert!(packet(&d)["left"]["displayResetNs"].is_null());
+        d.invalidate(stamp);
+        assert_eq!(packet(&d)["left"]["displayResetNs"], stamp);
     }
 
     #[test]
