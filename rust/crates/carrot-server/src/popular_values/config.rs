@@ -1,4 +1,4 @@
-use super::{defaults, payload::param_text};
+use super::payload::param_text;
 use crate::{params::Backend, Value};
 use num_traits::ToPrimitive;
 
@@ -57,14 +57,10 @@ pub fn endpoint(params: &Backend, popular: bool) -> String {
         return value;
     }
     let base = resolved(params, "CARROT_PARAM_VALUE_URL", "CarrotParamValueUrl");
-    let base = if base.is_empty() {
-        defaults::decode(
-            defaults::DEFAULT_BASE_URL_BYTES,
-            defaults::DEFAULT_BASE_URL_KEY,
-        )
-    } else {
-        base
-    };
+    // ccnc-hda1 #280: no built-in cpv.jominki354.live default.
+    if base.is_empty() {
+        return String::new();
+    }
     format!("{}/api/carrot-settings/{path}", base.trim_end_matches('/'))
 }
 
@@ -75,22 +71,6 @@ pub fn credentials(params: &Backend) -> (String, String) {
         "CARROT_PARAM_VALUE_CF_SECRET",
         "CarrotParamValueCfSecret",
     );
-    (
-        if id.is_empty() {
-            defaults::decode(
-                defaults::DEFAULT_CF_ACCESS_ID_BYTES,
-                defaults::DEFAULT_CF_ACCESS_ID_KEY,
-            )
-        } else {
-            id
-        },
-        if secret.is_empty() {
-            defaults::decode(
-                defaults::DEFAULT_CF_ACCESS_SECRET_BYTES,
-                defaults::DEFAULT_CF_ACCESS_SECRET_KEY,
-            )
-        } else {
-            secret
-        },
-    )
+    // ccnc-hda1 #280: no built-in Cloudflare Access credentials.
+    (id, secret)
 }

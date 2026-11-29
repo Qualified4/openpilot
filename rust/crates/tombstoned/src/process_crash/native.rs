@@ -46,10 +46,6 @@ impl Native {
     }
 }
 impl Provider for Native {
-    fn carrot_logs_configured(&self) -> bool {
-        openpilot_web_upload::Environment::for_runtime()
-            .is_ok_and(|environment| openpilot_web_upload::carrot_logs_configured(&environment))
-    }
     fn capture(&self, event: &Fields) -> io::Result<String> {
         let mut argv = vec![
             self.tmux.clone().into_os_string(),
@@ -156,73 +152,54 @@ impl Provider for Native {
     }
 }
 
+/// Python `process_crash.upload_report` (#280): one signed RV1 crash POST, no retry here;
+/// the collector retries every 60 s until Road Viewer accepts or permanently rejects it.
 pub fn upload_child(target: &str, path: &Path) -> io::Result<bool> {
-    if !matches!(target, "dsm" | "carrot_logs") {
+    if target != "road_viewer" {
         return Err(io::Error::other("invalid crash upload destination"));
     }
     if env::var("FAKEUPLOAD").as_deref() == Ok("1") {
         return Ok(false);
     }
     let report = store::fields(&fs::read(path)?)?;
-    let Some(Value::Object(payload)) = report.get("payload") else {
+    let (Some(Value::Object(event)), Some(Value::Object(payload))) =
+        (report.get("event"), report.get("payload"))
+    else {
         return Err(io::Error::other("invalid crash payload"));
     };
-    let environment = openpilot_web_upload::Environment::for_runtime().map_err(io::Error::other)?;
-    let endpoint = if target == "dsm" {
-        let data = env::var_os("CARROT_DATA_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| "/data/carrot".into());
-        let settings = fs::read(data.join("state/web_settings.json"))
-            .ok()
-            .and_then(|v| store::fields(&v).ok())
-            .unwrap_or_default();
-        let settings = upload_settings(&settings);
-        let (base, mut token) = openpilot_web_upload::web_settings(&settings, &environment)
-            .map_err(io::Error::other)?;
-        if token.is_empty() {
-            token = openpilot_web_upload::create_session_with_purpose(
-                &base,
-                payload,
-                "tmux",
-                openpilot_web_upload::SessionMode::Sync,
-            )
-            .map_err(io::Error::other)?;
-        }
-        openpilot_web_upload::tmux_target(&settings, &environment, &token)
-            .map_err(io::Error::other)?
-    } else {
-        openpilot_web_upload::carrot_logs_target(&environment).map_err(io::Error::other)?
+    let raw = String::from_utf8_lossy(&fs::read(path.with_extension("txt"))?).into_owned();
+    let tmux = match raw.strip_prefix("PROCESS_EXIT ") {
+        Some(rest) => rest.split_once("\n\n").map_or(raw.as_str(), |(_, text)| text),
+        None => raw.as_str(),
     };
-    let response = openpilot_web_upload::TmuxUpload {
-        target: &endpoint,
-        payload,
-        tmux_path: &path.with_extension("txt"),
-        settings_path: None,
-    }
-    .post()
-    .map_err(io::Error::other)?;
-    Ok((200..300).contains(&response.status))
-}
-
-fn upload_settings(raw: &Fields) -> Fields {
-    // Only this normalized setting is consumed by the existing tmux endpoints.
-    // Match read_web_settings, including the old upload-host migration.
-    let value = raw
-        .get("web_upload_url")
-        .or_else(|| raw.get("toss_upload_url"));
-    let value = match value {
-        Some(Value::Text(value)) => value.as_str(),
-        _ => "",
+    let float = |key: &str| match event.get(key) {
+        Some(Value::Float(value)) => Some(*value),
+        Some(Value::Integer(value)) => Some(*value as f64),
+        _ => None,
     };
-    let default = openpilot_web_upload::DEFAULT_WEB_UPLOAD_URL;
-    let mut url =
-        openpilot_web_upload::normalize_base_url(value, default).unwrap_or_else(|_| default.into());
-    if openpilot_web_upload::LEGACY_WEB_UPLOAD_URLS.contains(&url.to_lowercase().as_str()) {
-        url = default.into();
-    }
-    [("web_upload_url".into(), Value::Text(url))]
-        .into_iter()
-        .collect()
+    let field = |key: &str| {
+        store::text(payload, key)
+            .filter(|value| !value.is_empty())
+            .or_else(|| store::text(event, key))
+    };
+    let exit_code = store::integer(event.get("exitcode")).unwrap_or(1);
+    let Some(crash) = openpilot_road_viewer_diag::Crash::new(
+        store::text(event, "name").unwrap_or("unknown"),
+        i64::try_from(exit_code).unwrap_or(1),
+        tmux,
+        float("time").or_else(|| float("captured_at")),
+        store::text(event, "event_id").or_else(|| store::text(event, "id")),
+        store::integer(event.get("pid")).and_then(|pid| i64::try_from(pid).ok()),
+        store::text(event, "signal"),
+        field("git_branch"),
+        field("git_commit"),
+        store::text(payload, "car_name"),
+    ) else {
+        return Err(io::Error::other("invalid process name"));
+    };
+    let result = openpilot_road_viewer_diag::Blocking::default().send_crash(&crash, &[]);
+    // Unpaired is retried later (the pairing may come); 400/413 is never retried.
+    Ok(result.ok || (!result.skipped && result.handled()))
 }
 
 #[cfg(test)]
@@ -283,7 +260,7 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(!native
             .upload(
-                "dsm",
+                "road_viewer",
                 &Fields::new(),
                 &root.path().join("report.txt"),
                 &stop

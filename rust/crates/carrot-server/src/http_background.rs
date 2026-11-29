@@ -20,12 +20,9 @@ pub(crate) struct Background {
 
 impl Background {
     pub fn start(app: &Arc<Application>) -> Self {
-        let (heartbeat_stop, heartbeat_stopped) = watch::channel(false);
-        let heartbeat = app.heartbeat_params.clone().map(|params| {
-            let service = Arc::clone(&app.heartbeat);
-            let backend = crate::params::Backend::native(params, app.config.state.clone());
-            tokio::spawn(async move { service.run_loop(backend, heartbeat_stopped).await })
-        });
+        // ccnc-hda1 #280: no external heartbeat task (shind0.synology.me is blocked).
+        let (heartbeat_stop, _) = watch::channel(false);
+        let heartbeat = None;
         let (git_stop, git_stopped) = watch::channel(false);
         let git_status = app
             .git_status

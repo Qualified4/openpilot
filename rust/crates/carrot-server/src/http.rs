@@ -141,7 +141,8 @@ impl Application {
             ssh_online: Some(Arc::new(crate::ssh_keys::Online::default())),
             ssh_timestamp: None,
             egpu_model: Arc::new(crate::egpu_model::ModelFiles::original(&config.repository)),
-            popular_values: crate::popular_values::Service::new(true),
+            // ccnc-hda1 #280: cpv.jominki354.live snapshot upload and query are blocked.
+            popular_values: crate::popular_values::Service::new(false),
             xiaoge_online: Arc::new(crate::xiaoge::Online::default()),
             bluetooth_http: crate::bluetooth_http::Service::original(),
             screenrecord: crate::screenrecord::Screenrecord::original(&config),

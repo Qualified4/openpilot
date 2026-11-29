@@ -20,6 +20,7 @@ openpilot-params = { path = "../params" }
 openpilot-cereal = { path = "../cereal" }
 openpilot-messaging = { path = "../messaging" }
 openpilot-web-upload = { path = "../web-upload" }
+openpilot-road-viewer-diag = { path = "../road-viewer-diag" }
 openpilot-runtime-core = { path = "../runtime-core" }
 openpilot-logmessaged = { path = "../logmessaged" }
 openpilot-beepd = { path = "../beepd" }

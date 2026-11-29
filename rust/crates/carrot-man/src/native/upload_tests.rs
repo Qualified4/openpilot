@@ -6,7 +6,7 @@ use std::{
 };
 
 #[test]
-fn configured_webdav_failure_does_not_use_the_api_or_export_credentials() {
+fn unpaired_diagnostics_skip_every_network_destination() {
     let root = tempfile::tempdir().unwrap();
     let trap = TcpListener::bind("127.0.0.1:0").unwrap();
     trap.set_nonblocking(true).unwrap();
@@ -42,10 +42,17 @@ fn configured_webdav_failure_does_not_use_the_api_or_export_credentials() {
         config: &config,
         params: &params,
     };
-    assert!(upload.web("fixture", true).is_none());
+    // A configured web upload server and WebDAV account are no longer diagnostic
+    // destinations (#280); without Road Viewer pairing nothing is sent at all.
+    fs::create_dir_all(root.path().join("media")).unwrap();
+    fs::write(root.path().join("media/tmux.log"), "tmux").unwrap();
+    let event = upload.road_viewer_event("exception", Some("evt"));
+    assert!(event.skipped && event.handled() && event.error == "disconnected");
+    let snapshot = upload.road_viewer_snapshot(Some("snap"), "onroad_60s");
+    assert!(snapshot.skipped && snapshot.handled());
+    assert!(!upload.road_viewer_event("bogus", None).handled());
     assert!(matches!(trap.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
-    snapshot::toggles(&params, root.path()).unwrap();
-    let toggles = fs::read_to_string(root.path().join("toggle_values.json")).unwrap();
-    assert!(!toggles.contains("fixture-secret"));
-    assert!(!toggles.contains("fixture-user"));
+    let toggles = snapshot::toggle_values(&params);
+    assert!(!toggles.is_empty());
+    assert!(!serde_json::Value::Object(toggles).to_string().contains("fixture-secret"));
 }

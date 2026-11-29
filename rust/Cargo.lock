@@ -2641,6 +2641,7 @@ dependencies = [
  "openpilot-messaging",
  "openpilot-navd",
  "openpilot-params",
+ "openpilot-road-viewer-diag",
  "openpilot-runtime-core",
  "openpilot-web-upload",
  "percent-encoding",
@@ -3950,6 +3951,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "openpilot-road-viewer-diag"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hex",
+ "hmac",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "openpilot-runtime-core"
 version = "0.1.0"
 dependencies = [
@@ -4238,8 +4256,8 @@ dependencies = [
  "openpilot-managed-entry",
  "openpilot-params",
  "openpilot-process-supervision",
+ "openpilot-road-viewer-diag",
  "openpilot-runtime-version",
- "openpilot-web-upload",
  "rustix",
  "serde",
  "serde_json",

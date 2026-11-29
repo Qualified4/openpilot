@@ -1,7 +1,7 @@
 use crate::Error;
 use openpilot_params::{Params, KEYS};
-use openpilot_web_upload::{Fields, Value, DEFAULT_WEB_UPLOAD_URL};
-use std::{fs, net::Ipv4Addr, path::Path};
+use openpilot_web_upload::{Fields, Value};
+use std::{fs, path::Path};
 
 pub fn utf8_ignore(mut bytes: &[u8]) -> String {
     let mut output = String::new();
@@ -22,57 +22,6 @@ pub fn utf8_ignore(mut bytes: &[u8]) -> String {
     }
     output
 }
-pub fn private_ip(ip: Ipv4Addr) -> bool {
-    let value = u32::from(ip);
-    [
-        ("0.0.0.0", 8),
-        ("10.0.0.0", 8),
-        ("127.0.0.0", 8),
-        ("169.254.0.0", 16),
-        ("172.16.0.0", 12),
-        ("192.0.0.0", 29),
-        ("192.0.0.170", 31),
-        ("192.0.2.0", 24),
-        ("192.168.0.0", 16),
-        ("198.18.0.0", 15),
-        ("198.51.100.0", 24),
-        ("203.0.113.0", 24),
-        ("240.0.0.0", 4),
-    ]
-    .into_iter()
-    .any(|(network, prefix)| {
-        network
-            .parse::<Ipv4Addr>()
-            .is_ok_and(|n| value >> (32 - prefix) == u32::from(n) >> (32 - prefix))
-    })
-}
-
-pub fn web_settings(path: &Path) -> Fields {
-    let raw = fs::read_to_string(path)
-        .ok()
-        .and_then(|s| openpilot_logmessaged::JsonValue::parse(&s).ok())
-        .map(|value| crate::ingress::json::finite_value(&value));
-    let value = raw
-        .as_ref()
-        .filter(|v| v.is_object())
-        .and_then(|v| v.get("web_upload_url").or_else(|| v.get("toss_upload_url")));
-    let text = value
-        .filter(|v| crate::owner::packet::truth(v))
-        .map(crate::owner::packet::py_text)
-        .unwrap_or_default();
-    let url = openpilot_web_upload::normalize_base_url(&text, DEFAULT_WEB_UPLOAD_URL)
-        .unwrap_or_else(|_| DEFAULT_WEB_UPLOAD_URL.into());
-    let url = if openpilot_web_upload::LEGACY_WEB_UPLOAD_URLS.contains(&url.to_lowercase().as_str())
-    {
-        DEFAULT_WEB_UPLOAD_URL.into()
-    } else {
-        url
-    };
-    [("web_upload_url".into(), Value::Text(url))]
-        .into_iter()
-        .collect()
-}
-
 fn cast(kind: u8, raw: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(raw).ok()?;
     match kind {
@@ -112,7 +61,17 @@ fn cast(kind: u8, raw: &[u8]) -> Option<String> {
         _ => None,
     }
 }
-pub fn toggles(params: &Params, data: &Path) -> Result<(), Error> {
+/// `get_all_toggle_values()`: every typed Param, unset ones at their default.
+pub fn toggle_values(params: &Params) -> serde_json::Map<String, serde_json::Value> {
+    toggle_fields(params)
+        .iter()
+        .filter_map(|(key, value)| match value {
+            Value::Text(text) => Some((key.clone(), serde_json::Value::String(text.clone()))),
+            _ => None,
+        })
+        .collect()
+}
+fn toggle_fields(params: &Params) -> Fields {
     let mut values = Fields::new();
     for key in KEYS {
         if matches!(key.kind, 5 | 6) {
@@ -130,6 +89,10 @@ pub fn toggles(params: &Params, data: &Path) -> Result<(), Error> {
             .unwrap_or(default);
         values.insert(key.name.into(), Value::Text(value));
     }
+    values
+}
+pub fn toggles(params: &Params, data: &Path) -> Result<(), Error> {
+    let values = toggle_fields(params);
     let compact = values
         .to_json()
         .map_err(|_| Error::Contract("toggle snapshot JSON"))?;

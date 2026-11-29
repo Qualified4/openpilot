@@ -3,11 +3,9 @@ use super::{
     multipart, snapshot, text, Config,
 };
 use crate::{diagnostic_metadata, stream_proxy::History, Error, Value};
-use openpilot_dashcam_upload::metadata;
 use openpilot_params::Params;
 use std::time::Duration;
 
-include!(concat!(env!("OUT_DIR"), "/vision_diag_defaults.rs"));
 
 pub(super) struct Upload {
     pub bundle: String,
@@ -42,45 +40,9 @@ impl Upload {
         })
     }
 }
-fn url(params: Option<&Params>) -> Result<String, Error> {
-    for key in [
-        "CARROT_VISION_DIAG_DISCORD_WEBHOOK_URL",
-        "CARROT_DISCORD_WEBHOOK_URL",
-        "DISCORD_WEBHOOK_URL",
-    ] {
-        let value = std::env::var(key).unwrap_or_default();
-        let value = value.trim_matches(crate::tools::text::whitespace);
-        if !value.is_empty() {
-            return Ok(value.into());
-        }
-    }
-    let mut logger = openpilot_logging::producer::Factory::for_runtime()
-        .map_err(|error| Error::Source(error.to_string()))?
-        .logger();
-    for key in [
-        "CarrotVisionDiagDiscordWebhookUrl",
-        "CarrotVisionDiagDiscordWebhookURL",
-        "CarrotDiscordWebhookUrl",
-        "CarrotDiscordWebhookURL",
-        "DiscordWebhookUrl",
-        "DiscordWebhookURL",
-    ] {
-        let value = metadata::param_text(params, key, "", &mut logger);
-        if !value.is_empty() {
-            return Ok(value);
-        }
-    }
-    let disabled = std::env::var("CARROT_VISION_DIAG_DISCORD_WEBHOOK_DISABLE").unwrap_or_default();
-    if matches!(
-        disabled
-            .trim_matches(crate::tools::text::whitespace)
-            .to_lowercase()
-            .as_str(),
-        "1" | "true" | "yes" | "on"
-    ) {
-        return Ok(String::new());
-    }
-    Ok(metadata::decode_obfuscated(DEFAULT_WEBHOOK, DEFAULT_KEY))
+/// ccnc-hda1 #280: Vision diagnostics are no longer posted to Discord.
+fn url(_params: Option<&Params>) -> Result<String, Error> {
+    Ok(String::new())
 }
 fn result(files: &Files, outcome: Result<u16, String>, source: &str) -> Value {
     let mut fields = vec![

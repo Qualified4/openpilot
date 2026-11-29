@@ -13,7 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-include!(concat!(env!("OUT_DIR"), "/source_defaults.rs"));
 
 pub(crate) fn strip(value: &str) -> &str {
     value.trim_matches(|character: char| {
@@ -183,40 +182,13 @@ pub fn decode_obfuscated(value: &str, key: &str) -> String {
     }
     strip(&output).into()
 }
+/// ccnc-hda1 #280: the dashcam upload Discord webhook is blocked.
 pub fn webhook_url(
-    params: Option<&Params>,
-    environment: &BTreeMap<String, String>,
-    logger: &mut Logger,
+    _params: Option<&Params>,
+    _environment: &BTreeMap<String, String>,
+    _logger: &mut Logger,
 ) -> String {
-    for key in ["CARROT_DISCORD_WEBHOOK_URL", "DISCORD_WEBHOOK_URL"] {
-        if let Some(value) = environment
-            .get(key)
-            .map(|s| strip(s))
-            .filter(|s| !s.is_empty())
-        {
-            return value.into();
-        }
-    }
-    for key in [
-        "CarrotDiscordWebhookUrl",
-        "CarrotDiscordWebhookURL",
-        "DiscordWebhookUrl",
-        "DiscordWebhookURL",
-    ] {
-        let value = param_text(params, key, "", logger);
-        if !value.is_empty() {
-            return value;
-        }
-    }
-    if environment
-        .get("CARROT_DISCORD_WEBHOOK_DISABLE")
-        .is_some_and(|value| {
-            ["1", "true", "yes", "on"].contains(&strip(value).to_lowercase().as_str())
-        })
-    {
-        return String::new();
-    }
-    decode_obfuscated(DEFAULT_WEBHOOK, DEFAULT_KEY)
+    String::new()
 }
 pub fn fields(value: &Value) -> Result<Fields, Error> {
     serde_json::from_value::<WireValue>(value.clone())
@@ -256,7 +228,7 @@ pub fn target_settings(path: &Path, environment: &Environment) -> Result<(String
 pub fn send_webhook(url: &str, payload: &Value) -> Value {
     let url = strip(url);
     if url.is_empty() {
-        return json!({"configured":false,"ok":false,"skipped":true});
+        return json!({"configured":false,"ok":false,"skipped":true,"disabled":true});
     }
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return json!({"configured":true,"ok":false,"error":"invalid webhook url"});

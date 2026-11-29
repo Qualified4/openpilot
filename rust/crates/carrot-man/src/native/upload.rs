@@ -1,16 +1,13 @@
 use super::{config::Config, parameters};
 use crate::Error;
 use openpilot_params::Params;
-use openpilot_web_upload::{Environment, Fields, Response, SessionMode, TmuxUpload, Value};
+use openpilot_road_viewer_diag::{Blocking, DiagResult, Device, Event, Snapshot};
 use std::{
     fs,
-    io::{Read, Seek, SeekFrom},
     process::{Command, Stdio},
 };
 #[path = "upload_build.rs"]
 mod build;
-#[path = "upload_discord.rs"]
-mod discord;
 #[path = "upload_snapshot.rs"]
 mod snapshot;
 
@@ -63,152 +60,50 @@ impl Upload<'_> {
             eprintln!("carrot_man save_toggle_values: {e}");
         }
     }
-    fn payload(&self, why: &str) -> Fields {
-        let mut payload = Fields::new();
-        payload.insert("tmux_why".into(), Value::Text(why.into()));
-        for (field, key) in [
-            ("car_name", "CarName"),
-            ("git_branch", "GitBranch"),
-            ("github_id", "GithubUsername"),
-            ("git_remote", "GitRemote"),
-            ("git_commit", "GitCommit"),
-            ("git_commit_date", "GitCommitDate"),
-            ("dongle_id", "DongleId"),
-            ("device_serial", "HardwareSerial"),
-        ] {
-            payload.insert(
-                field.into(),
-                Value::Text(
-                    self.params
-                        .get(key)
-                        .ok()
-                        .flatten()
-                        .map(|b| snapshot::utf8_ignore(&b))
-                        .unwrap_or_default(),
-                ),
-            );
-        }
-        let ip = nix::ifaddrs::getifaddrs().ok().and_then(|mut interfaces| {
-            interfaces.find_map(|i| {
-                let ip = i.address.as_ref()?.as_sockaddr_in()?.ip();
-                (i.interface_name == "wlan0" && snapshot::private_ip(ip)).then(|| ip.to_string())
-            })
-        });
-        payload.insert("local_ip".into(), ip.map_or(Value::Null, Value::Text));
-        payload
+    fn tmux_log(&self) -> Option<String> {
+        fs::read(self.config.data_root.join("media/tmux.log"))
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
-    fn post(
-        &self,
-        target: &openpilot_web_upload::Target,
-        payload: &Fields,
-        settings: bool,
-    ) -> Result<Response, Error> {
-        if settings {
-            self.save_toggles();
-        }
-        let tmux = self.config.data_root.join("media/tmux.log");
-        let toggles = self.config.data_root.join("toggle_values.json");
-        Ok(TmuxUpload {
-            target,
-            payload,
-            tmux_path: &tmux,
-            settings_path: settings.then_some(toggles.as_path()),
-        }
-        .post()?)
-    }
-    pub fn web(&self, why: &str, settings: bool) -> Option<Response> {
-        let result = (|| {
-            let private = self
-                .config
-                .web_settings
-                .with_file_name("private_upload.json");
-            if let Some(webdav) = openpilot_web_upload::WebDav::load(&private)
-                .map_err(openpilot_web_upload::Error::from)?
-            {
-                if settings {
-                    snapshot::toggles(self.params, &self.config.data_root)?;
-                }
-                return Ok(webdav.upload_tmux(
-                    &self.payload(why),
-                    &self.config.data_root.join("media/tmux.log"),
-                    settings
-                        .then_some(self.config.data_root.join("toggle_values.json"))
-                        .as_deref(),
-                )?);
-            }
-            let values = snapshot::web_settings(&self.config.web_settings);
-            let environment = Environment::for_runtime()
-                .map_err(|_| Error::Contract("upload environment encoding"))?;
-            let payload = self.payload(why);
-            let (base, token) = openpilot_web_upload::web_settings(&values, &environment)?;
-            let token = if token.is_empty() {
-                openpilot_web_upload::create_session(&base, &payload, SessionMode::Sync)?
-            } else {
-                token
-            };
-            self.post(
-                &openpilot_web_upload::tmux_target(&values, &environment, &token)?,
-                &payload,
-                settings,
-            )
-        })();
-        match result {
-            Ok(response) => Some(response),
-            Err(error) => {
-                eprintln!("carrot_man web tmux sending error: {error}");
-                None
-            }
+    fn device(&self) -> Device {
+        let text = |key| Some(parameters::text(self.params, key));
+        Device {
+            branch: text("GitBranch"),
+            commit: text("GitCommit"),
+            car_name: text("CarName"),
         }
     }
-    pub fn carrot_logs(&self, why: &str, settings: bool) -> Option<Response> {
-        let result = (|| {
-            let environment = Environment::for_runtime()
-                .map_err(|_| Error::Contract("upload environment encoding"))?;
-            if !openpilot_web_upload::carrot_logs_configured(&environment) {
-                return Ok(None);
-            }
-            self.post(
-                &openpilot_web_upload::carrot_logs_target(&environment)?,
-                &self.payload(why),
-                settings,
-            )
-            .map(Some)
-        })();
-        match result {
-            Ok(response) => response,
-            Err(error) => {
-                eprintln!("carrot_man carrot_logs tmux sending error: {error}");
-                None
-            }
+    fn road_viewer(&self) -> Blocking {
+        Blocking {
+            credentials: self.config.web_settings.with_file_name("road_viewer_secret.json"),
         }
     }
-    pub fn discord(
-        &self,
-        why: &str,
-        web_ok: bool,
-        response: Option<&Response>,
-        settings: bool,
-    ) -> bool {
-        discord::send(self, why, web_ok, response, settings)
+    /// ccnc-hda1 #280 `send_road_viewer_event`: the tmux capture goes to the paired Road Viewer only.
+    pub fn road_viewer_event(&self, kind: &str, event_id: Option<&str>) -> DiagResult {
+        let tmux = self.tmux_log().unwrap_or_default();
+        match Event::new(kind, &tmux, None, event_id, None, &self.device()) {
+            Some(event) => self.road_viewer().send_event(&event),
+            None => DiagResult {
+                error: "invalid_event_kind".into(),
+                ..DiagResult::default()
+            },
+        }
+    }
+    /// ccnc-hda1 #280 `send_road_viewer_snapshot` (onroad 60 s): settings and tmux to Road Viewer.
+    pub fn road_viewer_snapshot(&self, snapshot_id: Option<&str>, trigger: &str) -> DiagResult {
+        let toggles = snapshot::toggle_values(self.params);
+        let tmux = self.tmux_log();
+        match Snapshot::new(toggles, None, snapshot_id, trigger, tmux.as_deref(), &self.device()) {
+            Some(snapshot) => self.road_viewer().send_snapshot(&snapshot),
+            None => DiagResult {
+                error: "invalid_snapshot_trigger".into(),
+                ..DiagResult::default()
+            },
+        }
     }
 }
-pub fn ok(response: Option<&Response>) -> bool {
-    response.is_some_and(|r| r.status < 400)
-}
-
-fn attachment(path: &std::path::Path) -> Result<Vec<u8>, Error> {
-    let mut file = fs::File::open(path)?;
-    let size = file.metadata()?.len();
-    let limit = 8 * 1024 * 1024_u64;
-    if size <= limit {
-        return Ok(fs::read(path)?);
-    }
-    let mut output = Vec::new();
-    file.by_ref().take(limit / 2).read_to_end(&mut output)?;
-    output.extend_from_slice(b"\n\n===== DISCORD TMUX TRUNCATED =====\n\n");
-    file.seek(SeekFrom::Start(size.saturating_sub(limit / 2)))?;
-    file.take(limit / 2).read_to_end(&mut output)?;
-    Ok(output)
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 #[cfg(test)]
