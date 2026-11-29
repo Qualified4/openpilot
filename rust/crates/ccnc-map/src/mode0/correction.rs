@@ -253,7 +253,7 @@ impl EgoFollow {
                 }
             }
         }
-        let [left, right] = car.turn_signals;
+        let [left, right] = car.blinkers;
         let moving = |samples: &mut VecDeque<(i64, f64)>| {
             while samples.front().is_some_and(|s| now - s.0 > 30) {
                 samples.pop_front();

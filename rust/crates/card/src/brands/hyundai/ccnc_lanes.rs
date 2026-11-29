@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use ccnc_map::{
+    cmap::{MapOut, STATUS_SPINE_LOCKED},
     input::map_events::CarState,
     mode0::Model,
     radar::lanes::{numpy_interp, valid_curve, GeometryInput},
@@ -273,6 +274,58 @@ pub(super) struct LanePanel {
     change: Option<Change>,
     curvature: Curvature,
     parking: Parking,
+    spine: Spine,
+}
+
+#[derive(Default)]
+struct Spine {
+    previous: Option<f64>,
+    crossed: bool,
+    positions: Option<[f64; 2]>,
+    unlocked_at: Option<f64>,
+}
+
+impl Spine {
+    fn update(&mut self, now: f64, map: Option<&MapOut>) -> Option<[f64; 2]> {
+        let locked = map.and_then(|map| {
+            let u = f64::from(map.ego_lane_coord);
+            let w = f64::from(map.lane_width);
+            (map.status & STATUS_SPINE_LOCKED != 0 && u.is_finite() && (2.5..=4.5).contains(&w))
+                .then_some((u, w))
+        });
+        if let Some((u, width)) = locked {
+            let mut u = u - u.round();
+            if let Some(previous) = self.previous {
+                if (u - previous).abs() > 0.5 {
+                    if u.is_sign_negative() != previous.is_sign_negative() && 0.5 - u.abs() < 0.02 {
+                        u = 0.5_f64.copysign(previous);
+                    } else {
+                        self.crossed = true;
+                    }
+                }
+            }
+            self.previous = Some(u);
+            self.unlocked_at = None;
+            self.positions = Some([width * (0.5 + u), width * (0.5 - u)]);
+            self.positions
+        } else {
+            if self.previous.take().is_some() {
+                self.crossed = false;
+                self.unlocked_at = Some(now);
+            }
+            None
+        }
+    }
+
+    fn blend(&mut self, now: f64) -> Option<(f64, [f64; 2])> {
+        let age = now - self.unlocked_at?;
+        if (0. ..1.80).contains(&age) {
+            self.positions.map(|pos| ((-age / 0.60).exp(), pos))
+        } else {
+            *self = Self::default();
+            None
+        }
+    }
 }
 
 impl Default for LanePanel {
@@ -286,6 +339,7 @@ impl Default for LanePanel {
             change: None,
             curvature: Curvature::default(),
             parking: Parking::default(),
+            spine: Spine::default(),
         }
     }
 }
@@ -301,6 +355,7 @@ impl LanePanel {
         model: Option<&Model>,
         car: CarState,
         steering: f64,
+        map: Option<&MapOut>,
     ) -> LaneOutput {
         let model_lanes_present = model.is_some_and(|model| {
             let geometry = &model.geometry;
@@ -315,6 +370,7 @@ impl LanePanel {
             self.change = None;
             self.parking = Parking::default();
             self.last = None;
+            self.spine = Spine::default();
             return LaneOutput {
                 model_lanes_present,
                 ..Default::default()
@@ -329,16 +385,17 @@ impl LanePanel {
             self.curvature = Curvature::default();
             self.alpha = 0.2;
             self.model_stamp = None;
+            self.spine = Spine::default();
         }
         let dt = elapsed.map_or(0.05, |dt| dt.min(150_000_000) as f64 * 1e-9);
         let stamp = model.map(|m| m.stamp);
         let fresh = stamp.is_some() && stamp != self.model_stamp;
         self.model_stamp = stamp;
         let auto_side = model.and_then(|m| m.lane_change_direction);
-        let blinking = car.turn_signals[0] != car.turn_signals[1];
+        let blinking = car.blinkers[0] != car.blinkers[1];
         let speed = car.speed * 3.6;
         let side = auto_side
-            .or_else(|| (blinking && speed > 20.).then_some(usize::from(!car.turn_signals[0])));
+            .or_else(|| (blinking && speed > 20.).then_some(usize::from(!car.blinkers[0])));
         let target_alpha = if side.is_some() { 0.6 } else { 0.2 };
         self.alpha += (target_alpha - self.alpha).clamp(-2. * dt, 2. * dt);
         let frame = LaneFrame {
@@ -358,9 +415,22 @@ impl LanePanel {
             let y = g.lines.get(i + 1)?.1.first()?.abs();
             (y.is_finite() && (p > 0.3 || auto_side.is_some() || blinking)).then_some(y)
         });
-        let positions = if let Some(g) =
-            geometry.filter(|g| g.lines.len() >= 3 && g.probs.len() >= 3)
-        {
+        let (spine, blend) = if model_lanes_present {
+            (
+                self.spine.update(frame.now, map),
+                self.spine.blend(frame.now),
+            )
+        } else {
+            (None, None)
+        };
+        let positions = if let Some(positions) = spine {
+            self.change = None;
+            self.width = positions[0] + positions[1];
+            for (filter, value) in self.filters.iter_mut().zip(positions) {
+                filter.reset(value);
+            }
+            Some(positions)
+        } else if let Some(g) = geometry.filter(|g| g.lines.len() >= 3 && g.probs.len() >= 3) {
             let targets = match observed {
                 [Some(left), Some(right)] => [left, right],
                 [Some(left), None] => [left, self.width - left],
@@ -382,7 +452,18 @@ impl LanePanel {
                 }
                 [None, None] => [1.5; 2],
             };
-            let positions = if let Some(side) = side {
+            let positions = if let Some((old_weight, old)) = blend {
+                self.change = None;
+                let positions = std::array::from_fn(|i| {
+                    old_weight * old[i]
+                        + (1. - old_weight) * self.filters[i].apply(targets[i], self.alpha)
+                });
+                let width = positions[0] + positions[1];
+                if (2. ..4.6).contains(&width) {
+                    self.width = width;
+                }
+                positions
+            } else if let Some(side) = side {
                 if self
                     .change
                     .as_ref()
@@ -424,8 +505,9 @@ impl LanePanel {
                 positions.is_none(),
             ),
             parked: self.parking.hidden,
-            crossed: self.change.as_ref().is_some_and(|change| change.crossed),
-            auto_side,
+            crossed: (model_lanes_present && self.spine.crossed)
+                || self.change.as_ref().is_some_and(|change| change.crossed),
+            auto_side: if blend.is_some() { None } else { auto_side },
         }
     }
 }
@@ -469,21 +551,25 @@ mod tests {
         let lanes = |i, y| model(tick(i), y, [1.; 2], Some(0));
 
         let at_line = lanes(0, [-0.05, 2.95]);
-        let output = panel.update(tick(0), Some(&at_line), car, 0.);
+        let output = panel.update(tick(0), Some(&at_line), car, 0., None);
         assert!(output.crossed);
         assert_eq!(output.positions, Some([3., 0.]));
         let renamed = lanes(1, [-2.95, 0.05]);
-        panel.update(tick(1), Some(&renamed), car, 0.);
+        panel.update(tick(1), Some(&renamed), car, 0., None);
         let advancing = lanes(2, [-2.75, 0.25]);
-        panel.update(tick(2), Some(&advancing), car, 0.);
-        panel.update(tick(3), Some(&advancing), car, 0.);
+        panel.update(tick(2), Some(&advancing), car, 0., None);
+        panel.update(tick(3), Some(&advancing), car, 0., None);
         assert!(panel.change.as_ref().unwrap().hold.is_some());
         let advancing = lanes(4, [-2.65, 0.35]);
-        let ending = panel.update(tick(4), Some(&advancing), car, 0.);
+        let ending = panel.update(tick(4), Some(&advancing), car, 0., None);
         assert_eq!(ending.positions, Some([2.8, 0.2]));
         assert!(panel.change.as_ref().unwrap().hold.is_none());
         let centered = model(tick(5), [-1.5, 1.5], [1.; 2], None);
-        assert!(!panel.update(tick(5), Some(&centered), car, 0.).crossed);
+        assert!(
+            !panel
+                .update(tick(5), Some(&centered), car, 0., None)
+                .crossed
+        );
     }
 
     #[test]
@@ -496,25 +582,67 @@ mod tests {
         let mut now = 1_000_000_000;
         for _ in 0..40 {
             let centered = model(now, [-1.5, 2.5], [1.; 2], None);
-            panel.update(now, Some(&centered), car, 0.);
+            panel.update(now, Some(&centered), car, 0., None);
             now += 50_000_000;
         }
         let width = panel.width;
         assert!((3.99..4.01).contains(&width));
         let left_lost = model(now, [-4., 2.5], [0., 1.], None);
         let positions = panel
-            .update(now, Some(&left_lost), car, 0.)
+            .update(now, Some(&left_lost), car, 0., None)
             .positions
             .unwrap();
         assert!((positions.iter().sum::<f64>() - width).abs() < 0.01);
         for _ in 0..27 {
             now += 50_000_000;
             let garage = model(now, [-1.5, 1.5], [0.; 2], None);
-            panel.update(now, Some(&garage), car, 0.);
+            panel.update(now, Some(&garage), car, 0., None);
         }
         assert!(panel.parking.hidden);
         car.reverse = true;
-        let reverse = panel.update(now + 50_000_000, None, car, 0.);
+        let reverse = panel.update(now + 50_000_000, None, car, 0., None);
         assert!(!reverse.parked && !reverse.crossed && reverse.positions.is_none());
+    }
+
+    #[test]
+    fn spine_overrides_model_handoff_with_one_wrap_then_blends() {
+        let mut panel = LanePanel::default();
+        let car = CarState {
+            speed: 10.,
+            ..Default::default()
+        };
+        let model = model(1_000_000_000, [-1.5, 1.5], [1.; 2], Some(0));
+        let mut map = MapOut {
+            radar_log_mono_time: 1_000_000_000,
+            generation: 1,
+            status: STATUS_SPINE_LOCKED,
+            ego_lane_coord: 0.48,
+            lane_width: 3.5,
+            slots: [None; 5],
+            valid: true,
+        };
+        let mut frame = |tick: u64, map: Option<&MapOut>| {
+            panel.update(
+                1_000_000_000 + 50_000_000 * tick,
+                Some(&model),
+                car,
+                0.,
+                map,
+            )
+        };
+        let hidden =
+            LanePanel::default().update(map.radar_log_mono_time, None, car, 0., Some(&map));
+        assert!(!hidden.model_lanes_present && hidden.positions.is_none() && !hidden.crossed);
+        assert!(!frame(0, Some(&map)).crossed);
+        map.ego_lane_coord = 0.51;
+        assert_eq!(frame(1, Some(&map)).positions, Some([3.5, 0.]));
+        map.ego_lane_coord = 0.53;
+        let wrapped = frame(2, Some(&map));
+        assert!(wrapped.crossed);
+        assert!(wrapped.positions.unwrap()[0] < 0.2);
+        let first = frame(3, None);
+        assert_eq!(first.positions, wrapped.positions);
+        assert!(!first.crossed);
+        assert!(frame(4, None).positions.unwrap()[0] > first.positions.unwrap()[0]);
     }
 }

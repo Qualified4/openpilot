@@ -89,7 +89,7 @@ impl ClusterState {
         input: mode0::Input<'_>,
         model: Option<(u64, model_data_v2::Reader<'_>)>,
         template: &Values,
-        map_active: bool,
+        map: Option<MapOut>,
         hud: &HudInput,
     ) -> (
         Option<super::ccnc_lanes::LaneOutput>,
@@ -100,13 +100,18 @@ impl ClusterState {
         let lanes = if hud.trailer {
             super::ccnc_lanes::LaneOutput::default()
         } else {
-            self.lane_panel
-                .update(input.now, model, input.car, hud.steering_angle)
+            self.lane_panel.update(
+                input.now,
+                model,
+                input.car,
+                hud.steering_angle,
+                map.as_ref(),
+            )
         };
         let mode = self.local_mode();
         // While mapd owns the five slots, local tracking is paused. Its pose
         // clock will reset the local generation if the gap exceeds 250 ms.
-        let slots = (!map_active).then(|| {
+        let slots = map.is_none().then(|| {
             super::ccnc_map::draw_local(
                 self.local.get_or_insert_with(Default::default),
                 mode,

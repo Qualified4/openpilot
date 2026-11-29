@@ -271,7 +271,8 @@ pub fn messages(
                     accel: f64::from(cs.get_a_ego()),
                     reverse: cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Reverse),
                     blinker: cs.get_left_blinker() || cs.get_right_blinker(),
-                    turn_signals: [cs.get_left_blinker(), cs.get_right_blinker()],
+                    blinkers: [cs.get_left_blinker(), cs.get_right_blinker()],
+                    steering_pressed: cs.get_steering_pressed(),
                     blind: [cs.get_left_blindspot(), cs.get_right_blindspot()],
                     can_valid: cs.get_can_valid(),
                     standstill: cs.get_standstill(),
@@ -296,7 +297,7 @@ pub fn messages(
                     },
                     model_stamp.zip(display_input.model),
                     template,
-                    map.is_some(),
+                    map,
                     &hud,
                 );
             }

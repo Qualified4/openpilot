@@ -2,21 +2,26 @@
 
 use std::collections::VecDeque;
 
-use crate::cmap::{MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT, STATUS_REAR_ANIMATED};
+use crate::cmap::{
+    MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT, STATUS_REAR_ANIMATED, STATUS_SPINE_LOCKED,
+};
 use crate::engine::{
-    EngineInput, MapEngine, PedestrianObservation, RoadObservation, TrackedObject, VehicleKind,
-    VisionObservation,
+    EngineInput, MapEngine, PathSample, PedestrianObservation, RoadObservation, TrackedObject,
+    VehicleKind, VisionObservation,
 };
 use crate::input::{
     live_tracks::{self, EVENT_LIVE_TRACKS},
     map_events::{CarState, DisplayLead, Event, CAR_STATE, LIVE_POSE, RADAR_STATE},
-    model_v2::{self, Model, EVENT_MODEL_V2},
+    model_v2::{self, Model, ModelMeta, EVENT_MODEL_V2},
 };
 use crate::radar::Result;
 use crate::slots::{Slot, VISION_CONFIRMS, VISION_NONE, VISION_ONLY};
 use crate::vision::{
     self,
-    kind::{FrontCam, KIND_CAR, KIND_TRUCK, SIDE_KINDS},
+    kind::{
+        FrontCam, FOCAL as FRONT_FOCAL, KIND_CAR, KIND_MOTORCYCLE, KIND_PEDESTRIAN, KIND_TRUCK,
+        SIDE_KINDS,
+    },
     Cand, FrameView, FrontBox, Geometry, Side, Skipped,
 };
 use crate::world::{STATUS_BLINKER, STATUS_MAP_UNKNOWN, STATUS_NO_LIVE_POSE};
@@ -51,10 +56,11 @@ fn box_overlap_ratio(a: [f64; 4], b: [f64; 4]) -> f64 {
 
 struct Road {
     stamp: u64,
-    path: Vec<(f64, f64)>,
+    path: Vec<PathSample>,
     model: Option<Model>,
     road_edge_stds: [f32; 2],
     changing_lanes: bool,
+    meta: ModelMeta,
 }
 
 pub struct Pipeline {
@@ -136,6 +142,7 @@ impl Pipeline {
             generation: self.generation_base.wrapping_add(self.generation),
             status: self.base_status(stamp),
             ego_lane_coord: 0.,
+            lane_width: 0.,
             slots: [None; 5],
             valid: false,
         }
@@ -204,20 +211,31 @@ impl Pipeline {
                 }
             }
         }
-        // Person (COCO class 0) detections that do not overlap a vehicle box veto roadside radar false positives.
+        // Person (COCO class 0) detections that pass physical size guard (width 0.2..=1.6 m, height 0.9..=2.3 m)
+        // and do not overlap a vehicle/motorcycle box vote for VehicleKind::Pedestrian on matching radar tracks.
         for b in boxes
             .iter()
             .filter(|b| !b.cut && b.detection.class_id == 0 && b.detection.confidence >= 0.45)
         {
-            if vehicle_boxes
-                .iter()
-                .any(|v| box_overlap_ratio(b.detection.xyxy, v.detection.xyxy) >= 0.3)
-            {
+            if vehicle_boxes.iter().any(|v| {
+                if v.detection.class_id == 3 {
+                    // Rider priority: any >= 10% overlap with a motorcycle stays Motorcycle.
+                    box_overlap_ratio(b.detection.xyxy, v.detection.xyxy) >= 0.1
+                        || box_overlap_ratio(v.detection.xyxy, b.detection.xyxy) >= 0.1
+                } else {
+                    box_overlap_ratio(b.detection.xyxy, v.detection.xyxy) >= 0.3
+                }
+            }) {
                 continue;
             }
-            let [x1, _, x2, bottom] = b.detection.xyxy;
+            let [x1, y1, x2, bottom] = b.detection.xyxy;
             if let Some((x, y)) = camera.ground_from_pixel((x1 + x2) / 2., bottom) {
-                if (det_rules::CAM2B..=40.).contains(&x) {
+                let width_m = (x2 - x1) * x / FRONT_FOCAL;
+                let height_m = (bottom - y1) * x / FRONT_FOCAL;
+                if (det_rules::CAM2B..=40.).contains(&x)
+                    && (0.2..=1.6).contains(&width_m)
+                    && (0.9..=2.3).contains(&height_m)
+                {
                     self.engine.observe_pedestrian(PedestrianObservation {
                         time: seconds(time_ns),
                         x: x - det_rules::CAM2B,
@@ -312,6 +330,26 @@ impl Pipeline {
         self.engine.objects()
     }
 
+    #[cfg(test)]
+    pub(crate) fn step_for_test(
+        &mut self,
+        stamp: u64,
+        speed: f64,
+        radar: &[live_tracks::RawPoint],
+    ) -> MapOut {
+        self.car = Some((
+            stamp,
+            CarState {
+                speed,
+                can_valid: true,
+                ..CarState::default()
+            },
+        ));
+        let map = self.update_radar(stamp, radar);
+        self.vision.clear();
+        map
+    }
+
     pub fn ingest(&mut self, bytes: &[u8]) -> Result<Option<MapOut>> {
         let Some(event) = Event::read(bytes) else {
             return Ok(None);
@@ -365,15 +403,31 @@ impl Pipeline {
             }
             EVENT_MODEL_V2 if event.valid && self.road.as_ref().is_none_or(|r| stamp > r.stamp) => {
                 let model = model_v2::parse(bytes);
-                let changing_lanes = crate::engine::model_changing_lanes(bytes);
-                let road_edge_stds = model_v2::road_edge_stds(bytes);
-                if let Some(((x, y), _)) = model_v2::parse_path(bytes) {
+                let meta = model_v2::parse_meta(bytes).unwrap_or_default();
+                let (changing_lanes, road_edge_stds) =
+                    model_v2::road_path_state(bytes).unwrap_or((true, [f32::INFINITY; 2]));
+                if let Some(((x, y), y_std)) = model_v2::parse_path(bytes) {
+                    let path = x
+                        .into_iter()
+                        .zip(y)
+                        .enumerate()
+                        .map(|(i, (px, py))| PathSample {
+                            x: px,
+                            y: py,
+                            y_std: y_std
+                                .get(i)
+                                .copied()
+                                .filter(|v| v.is_finite() && *v >= 0.)
+                                .unwrap_or(0.35),
+                        })
+                        .collect();
                     self.road = Some(Road {
                         stamp,
-                        path: x.into_iter().zip(y).collect(),
+                        path,
                         model,
                         road_edge_stds,
                         changing_lanes,
+                        meta,
                     });
                 }
             }
@@ -427,6 +481,7 @@ impl Pipeline {
                 lines: r.model.as_ref(),
                 road_edge_stds: r.road_edge_stds,
                 changing_lanes: r.changing_lanes,
+                meta: r.meta,
             }),
             radar,
             lead: self
@@ -434,6 +489,8 @@ impl Pipeline {
                 .and_then(|(t, lead)| lead.map(|p| (seconds(t), p))),
             vision: &self.vision,
             blind: car.blind,
+            blinkers: car.blinkers,
+            steering_pressed: car.steering_pressed,
         });
         let asking = self
             .vision_seen
@@ -443,8 +500,10 @@ impl Pipeline {
             let s = selected[index]?;
             let vid = u32::try_from(s.obj_id).ok()?;
             let kind = match s.kind {
-                VehicleKind::Car | VehicleKind::Motorcycle => KIND_CAR,
+                VehicleKind::Car => KIND_CAR,
                 VehicleKind::Heavy => KIND_TRUCK,
+                VehicleKind::Pedestrian => KIND_PEDESTRIAN,
+                VehicleKind::Motorcycle => KIND_MOTORCYCLE,
                 VehicleKind::Unknown => 0,
             };
             let vision = if s.obj_id == 0 {
@@ -468,14 +527,22 @@ impl Pipeline {
                 kind_wanted: index < 3
                     && asking
                     && s.last_track_id.is_some()
-                    && self.engine.kind_wanted(vid, now),
+                    && self.engine.kind_wanted(vid, now, s.x),
                 vision,
             })
         });
         let ego = self.engine.ego_lane_coord();
+        let lane_width = self.engine.lane_width();
+        let spine_locked = self.engine.spine_locked();
         MapOut {
             ego_lane_coord: if ego.is_finite() { ego as f32 } else { 0. },
+            lane_width: if lane_width.is_finite() {
+                lane_width as f32
+            } else {
+                0.
+            },
             status: self.base_status(stamp)
+                | (u8::from(spine_locked) * STATUS_SPINE_LOCKED)
                 | (u8::from(blind[0]) * STATUS_BSD_LEFT)
                 | (u8::from(blind[1]) * STATUS_BSD_RIGHT)
                 | (u8::from(selected[3].is_some_and(|s| s.rear_animated))

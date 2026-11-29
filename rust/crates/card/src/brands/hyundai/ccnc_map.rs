@@ -9,7 +9,7 @@ use ccnc_map::{
     radar::lanes::GeometryInput,
     rear::{Number, Slot as DisplaySlot},
     slots::Slot,
-    vision::kind::{KIND_BUS, KIND_TRUCK},
+    vision::kind::{KIND_BUS, KIND_MOTORCYCLE, KIND_PEDESTRIAN, KIND_TRUCK},
 };
 use openpilot_cereal::log_capnp::{event, model_data_v2, Desire, LaneChangeState};
 
@@ -40,6 +40,7 @@ impl MapLink {
                 .filter(|(_, map)| {
                     map.valid
                         && map.ego_lane_coord.is_finite()
+                        && map.lane_width.is_finite()
                         && map.slots.iter().flatten().all(|slot| {
                             slot.distance.is_finite()
                                 && slot.lateral.is_finite()
@@ -118,9 +119,12 @@ impl MapLink {
 
 fn detect_code(slot: Slot) -> u8 {
     match slot.detect {
-        detect @ (1 | 2) if slot.kind_confirmed && matches!(slot.kind, KIND_TRUCK | KIND_BUS) => {
-            detect + 4
-        }
+        detect @ (1 | 2) if slot.kind_confirmed => match slot.kind {
+            KIND_TRUCK | KIND_BUS => detect + 4,
+            KIND_PEDESTRIAN => detect + 6,
+            KIND_MOTORCYCLE => detect + 8,
+            _ => detect + 2,
+        },
         detect @ (1 | 2) => detect + 2,
         detect => detect,
     }

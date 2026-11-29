@@ -12,7 +12,8 @@ pub struct CarState {
     pub accel: f64,
     pub reverse: bool,
     pub blinker: bool,
-    pub turn_signals: [bool; 2],
+    pub blinkers: [bool; 2],
+    pub steering_pressed: bool,
     pub blind: [bool; 2],
     pub can_valid: bool,
     pub standstill: bool,
@@ -40,12 +41,14 @@ impl DisplayLead {
         if !flag(data, 321) || x <= 0. || ![x, y, v].iter().all(|v| v.is_finite()) {
             return None;
         }
-        // RadarState.LeadData.radarTrackId defaults to -1, so Cap'n Proto XOR encodes it.
+        // RadarState.LeadData.radarTrackId defaults to -1, so the Cap'n Proto field is XOR encoded.
         let id = !i32::from_le_bytes(data_bytes(data, 13 * 4));
+        let track = (id > 0 && flag(data, 322)).then_some(id as u32);
+        let probability = f32_at(data, 12);
         Some(Self {
             motion: (x, y, v),
-            measured_track: (id > 0 && flag(data, 322)).then_some(id as u32),
-            model_prob: f32_at(data, 12),
+            measured_track: track,
+            model_prob: probability,
         })
     }
 }
@@ -82,12 +85,15 @@ impl<'a> Event<'a> {
     pub fn car_state(&self) -> Option<CarState> {
         let car = self.payload()?;
         let data = car.data;
+        let left_blinker = flag(data, 69);
+        let right_blinker = flag(data, 70);
         Some(CarState {
             speed: f32_at(data, 0),
             accel: f32_at(data, 7),
             reverse: u16::from_le_bytes(data_bytes(data, 5 * 2)) == 4,
-            blinker: flag(data, 69) || flag(data, 70),
-            turn_signals: [flag(data, 69), flag(data, 70)],
+            blinker: left_blinker || right_blinker,
+            blinkers: [left_blinker, right_blinker],
+            steering_pressed: flag(data, 66),
             blind: [flag(data, 352), flag(data, 353)],
             can_valid: flag(data, 74),
             standstill: flag(data, 67),
@@ -122,7 +128,7 @@ mod tests {
         let mut data = [0; 56];
         data[..4].copy_from_slice(&4.15f32.to_le_bytes());
         for (id, radar, probability, expected) in [
-            (57_i32, true, 0.99f32, Some(57)),
+            (57, true, 0.99f32, Some(57)),
             (0, true, 0.99, None),
             (57, false, 0.99, None),
             (57, true, 0.5, Some(57)),
@@ -130,7 +136,7 @@ mod tests {
         ] {
             data[40] = 0b10 | ((radar as u8) << 2);
             data[48..52].copy_from_slice(&probability.to_le_bytes());
-            data[52..56].copy_from_slice(&(!id).to_le_bytes());
+            data[52..56].copy_from_slice(&(!id as i32).to_le_bytes());
             assert_eq!(DisplayLead::read(&data).unwrap().measured_track, expected);
         }
     }

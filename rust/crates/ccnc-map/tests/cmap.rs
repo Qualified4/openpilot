@@ -92,6 +92,7 @@ fn cmap_roundtrip_matches_pycapnp() {
         generation: 17,
         status: 11,
         ego_lane_coord: -1.25,
+        lane_width: 0.0,
         slots,
         valid: true,
     };
@@ -140,10 +141,9 @@ fn stale_inputs_mark_invalid() {
 fn a_blind_spot_warning_round_trips_without_creating_a_car() {
     let (_, _, map) = pipeline_fixture();
     let wire = decode(&encode(&map)).unwrap();
-    use ccnc_map::cmap::{STATUS_BSD_LEFT, STATUS_BSD_RIGHT};
     assert_eq!(
-        wire.status & (STATUS_BSD_LEFT | STATUS_BSD_RIGHT),
-        STATUS_BSD_LEFT
+        wire.status & (ccnc_map::cmap::STATUS_BSD_LEFT | ccnc_map::cmap::STATUS_BSD_RIGHT),
+        ccnc_map::cmap::STATUS_BSD_LEFT
     );
     assert_ne!(wire.status & ccnc_map::cmap::STATUS_REAR_ANIMATED[0], 0);
     assert!(
@@ -168,4 +168,34 @@ fn generation_increments_on_reset() {
     let after = pipe.ingest(&frame).unwrap().unwrap();
     assert!(!after.valid);
     assert_eq!(after.generation, before.generation + 1);
+}
+
+#[test]
+fn map_out_zero_overhead_lane_width_and_spine_locked_roundtrip() {
+    let base = MapOut {
+        radar_log_mono_time: 987_654_321,
+        generation: 3,
+        status: 0,
+        ego_lane_coord: 0.0,
+        lane_width: 0.0,
+        slots: [None; 5],
+        valid: true,
+    };
+    let locked = MapOut {
+        status: ccnc_map::cmap::STATUS_SPINE_LOCKED,
+        ego_lane_coord: 0.37,
+        lane_width: 3.45,
+        ..base
+    };
+    let base_bytes = encode(&base);
+    let locked_bytes = encode(&locked);
+    assert_eq!(
+        base_bytes.len(),
+        locked_bytes.len(),
+        "lane_width must add 0 wire bytes"
+    );
+    let decoded = decode(&locked_bytes).expect("decode locked MapOut");
+    assert_eq!(decoded, locked);
+    assert_ne!(decoded.status & ccnc_map::cmap::STATUS_SPINE_LOCKED, 0);
+    assert!((decoded.lane_width - 3.45).abs() < 1e-6);
 }

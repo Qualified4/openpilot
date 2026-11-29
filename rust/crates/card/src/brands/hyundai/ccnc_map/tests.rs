@@ -34,6 +34,7 @@ fn sample(stamp: u64, generation: u32) -> MapOut {
         generation,
         status: 0,
         ego_lane_coord: 0.5,
+        lane_width: 0.,
         slots,
         valid: true,
     }
@@ -225,7 +226,19 @@ fn all_map_slots_are_packed_inside_only_the_ccnc_display_allowlist() {
     let mut input = cluster_input();
     let baseline = messages(&mut writer, &mut ClusterState::default(), &input, &source).unwrap();
 
-    input.map = Some(sample(1, 1));
+    let mut map = sample(1, 1);
+    for (slot, kind, detect) in [
+        (0, KIND_PEDESTRIAN, 2),
+        (2, KIND_MOTORCYCLE, 1),
+        (3, KIND_MOTORCYCLE, 2),
+        (4, KIND_PEDESTRIAN, 1),
+    ] {
+        let slot = map.slots[slot].as_mut().unwrap();
+        slot.kind = kind;
+        slot.kind_confirmed = true;
+        slot.detect = detect;
+    }
+    input.map = Some(map);
     let mut map_writer = CanWriter::from_dbc(std::sync::Arc::clone(&writer.packer.dbc));
     let with_map = messages(
         &mut map_writer,
@@ -259,6 +272,10 @@ fn all_map_slots_are_packed_inside_only_the_ccnc_display_allowlist() {
             assert!(expected[detect] >= 4.);
         }
         assert_eq!(expected["LF_DETECT"], 6.);
+        assert_eq!(expected["FF_DETECT"], 8.);
+        assert_eq!(expected["RF_DETECT"], 9.);
+        assert_eq!(expected["LR_DETECT"], 10.);
+        assert_eq!(expected["RR_DETECT"], 7.);
     }
 
     // The same selection/packer path must clear all previous slot fields.
