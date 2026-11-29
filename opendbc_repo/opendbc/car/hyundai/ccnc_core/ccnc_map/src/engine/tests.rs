@@ -3171,3 +3171,96 @@ fn driving_overtake_vision_after_radar_loss_preserves_v_s_and_rear_transition() 
         }
     }
 }
+
+#[test]
+fn outside_road_edge_stationary_ghost_blocked_while_outer_lane_real_car_preserved() {
+    use crate::input::model_v2::Line;
+
+    let straight: Vec<PathSample> = (0..10).map(|i| PathSample::from((f64::from(i) * 10., 0.))).collect();
+
+    // 1. Outermost lane (no outer right lane line, right road edge at +2.35 m, std=0.45):
+    //    oblique stationary radar (motion_state=1, v_rel = -speed * cos_theta) + low-conf vision (0.38)
+    //    must never promote into RF or RR.
+    let outermost_model = Model {
+        lane_lines: vec![
+            Line { x: vec![0., 40.], y: vec![-5.25, -5.25] },
+            Line { x: vec![0., 40.], y: vec![-1.75, -1.75] },
+            Line { x: vec![0., 40.], y: vec![1.75, 1.75] },
+            Line { x: vec![0., 40.], y: vec![5.25, 5.25] },
+        ],
+        lane_line_probs: vec![0.8, 0.9, 0.9, 0.05],
+        road_edges: vec![
+            Line { x: vec![0., 40.], y: vec![-5.8, -5.8] },
+            Line { x: vec![0., 40.], y: vec![2.35, 2.35] },
+        ],
+    };
+    let mut engine_ghost = MapEngine::default();
+    for tick in 1..=35u32 {
+        let t = f64::from(tick) * STEP;
+        let speed = 6.0;
+        let x = (8.0 - 0.18 * f64::from(tick)).max(1.0);
+        let y_r = 3.5;
+        let cos_t = x / x.hypot(y_r);
+        let mut r = radar(51, x as f32, y_r as f32, -(speed * cos_t) as f32);
+        r.motion_state = 1;
+        let pts = [r];
+        let vis = if tick == 8 || tick == 16 {
+            vec![VisionObservation {
+                time: t,
+                x,
+                y: y_r,
+                kind: VehicleKind::Car,
+                confidence: 0.38,
+                position: true,
+            }]
+        } else {
+            vec![]
+        };
+        let mut entry = input(tick, &pts);
+        entry.speed = speed;
+        entry.road = Some(RoadObservation {
+            time: t,
+            path: &straight,
+            lines: Some(&outermost_model),
+            road_edge_stds: [0.5, 0.45],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        entry.vision = &vis;
+        let out = engine_ghost.step(entry);
+        assert!(out.slots[2].is_none(), "tick {tick}: outside-road-edge ghost leaked into RF");
+        assert!(out.slots[4].is_none(), "tick {tick}: outside-road-edge ghost leaked into RR");
+    }
+
+    // 2. Trusted outer right lane line exists (prob=0.85 at +5.25 m):
+    //    a real moving right-lane car at d=+3.5 m must stay displayed even if road_edges[1] dips to +2.4 m.
+    let multi_lane_model = Model {
+        lane_lines: [-5.25, -1.75, 1.75, 5.25]
+            .map(|y| Line { x: vec![0., 40.], y: vec![y, y] })
+            .into(),
+        lane_line_probs: vec![0.85, 0.9, 0.9, 0.85],
+        road_edges: vec![
+            Line { x: vec![0., 40.], y: vec![-5.8, -5.8] },
+            Line { x: vec![0., 40.], y: vec![2.4, 2.4] },
+        ],
+    };
+    let mut engine_real = MapEngine::default();
+    for tick in 1..=25u32 {
+        let t = f64::from(tick) * STEP;
+        let pts = [radar(62, 12.0, 3.5, 0.0)];
+        let mut entry = input(tick, &pts);
+        entry.speed = 12.0;
+        entry.road = Some(RoadObservation {
+            time: t,
+            path: &straight,
+            lines: Some(&multi_lane_model),
+            road_edge_stds: [0.5, 1.20],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let out = engine_real.step(entry);
+        if tick >= 12 {
+            assert!(out.slots[2].is_some(), "tick {tick}: real right-lane car blocked despite trusted outer lane line");
+        }
+    }
+}

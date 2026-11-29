@@ -1432,17 +1432,50 @@ pub(super) fn outside_road_edge(
     x: f64,
     y: f64,
 ) -> bool {
-    if road.changing_lanes || road.road_edge_stds.get(side).copied().unwrap_or(f32::INFINITY) >= 1.0 {
+    let edge_std = road.road_edge_stds.get(side).copied().unwrap_or(f32::INFINITY);
+    if road.changing_lanes || !edge_std.is_finite() || edge_std >= 1.35 {
         return false;
     }
-    let Some(edge_line) = road.lines.and_then(|model| model.road_edges.get(side)) else {
+    let Some(model) = road.lines else {
         return false;
     };
-    if !line_y(edge_line, 5.).is_some_and(|edge_near| edge_near.abs() < 3.2) {
+    let Some(edge_line) = model.road_edges.get(side) else {
+        return false;
+    };
+    let Some(edge_near) = line_y(edge_line, 5.) else {
+        return false;
+    };
+    let outer_idx = if side == 0 { 0 } else { 3 };
+    let inner_idx = if side == 0 { 1 } else { 2 };
+    let outer_prob = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.);
+    let inner_prob = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.);
+    let has_outer_lane = outer_prob >= 0.45 && model.lane_lines.get(outer_idx).is_some();
+    let outermost_by_inner = !has_outer_lane
+        && inner_prob >= 0.45
+        && model
+            .lane_lines
+            .get(inner_idx)
+            .and_then(|line| line_y(line, 5.))
+            .is_some_and(|inner_y| (edge_near.abs() - inner_y.abs()) <= 0.65 * LANE_WIDTH);
+    if !outermost_by_inner && edge_near.abs() >= 4.2 {
         return false;
     }
     let (wx, wy) = ego.to_world(x, -y);
     let (mx, my) = model_pose.to_ego(wx, wy);
+    let qx = mx.max(0.0);
+    let Some(raw_edge) = line_y(edge_line, qx) else {
+        return false;
+    };
     let sign = if side == 0 { -1. } else { 1. };
-    line_y(edge_line, mx).is_some_and(|edge| sign * (-my - edge) > 0.5)
+    // Protect real adjacent-lane vehicles whenever a trusted outer lane line exists.
+    let edge_eff = if has_outer_lane {
+        match model.lane_lines.get(outer_idx).and_then(|line| line_y(line, qx)) {
+            Some(oy) if sign * oy > 0. => sign * (sign * raw_edge).max(oy.abs() + 0.35),
+            _ => raw_edge,
+        }
+    } else {
+        raw_edge
+    };
+    let margin = 0.50 + 0.65 * f64::from((edge_std - 0.50).max(0.0));
+    sign * (-my - edge_eff) > margin
 }
