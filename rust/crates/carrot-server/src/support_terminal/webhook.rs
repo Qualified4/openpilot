@@ -11,6 +11,59 @@ use num_traits::ToPrimitive;
 fn url() -> String {
     String::new()
 }
+
+fn message(session: &Session, metadata: &Metadata) -> Result<Value, Error> {
+    let session = session.borrow();
+    let created = session
+        .created
+        .to_i64()
+        .and_then(|seconds| Local.timestamp_opt(seconds, 0).single())
+        .ok_or_else(|| Error::Source("support timestamp out of range".into()))?
+        .format("%Y-%m-%d %H:%M:%S");
+    let permission = match session.options.permission {
+        Permission::ApproveEach => "항상 확인",
+        Permission::AllowAll => "전체 허용",
+    };
+    let commit = if metadata.commit.is_empty() || metadata.commit == "unknown" {
+        "unknown".into()
+    } else {
+        format!(
+            "[{}](https://github.com/ajouatom/openpilot/commit/{})",
+            metadata.commit, metadata.commit
+        )
+    };
+    let mut points: Vec<u32> = format!(
+        "# Carrot Remote Terminal\n### Session\n- Time: {created}\n- Session ID: {}\n### Access\n- Link: {}\n- PIN: **__{}__**\n- Expires: {} min\n- Permission: {permission}",
+        session.id, session.url, session.pin, (session.options.ttl / 60).max(1),
+    ).chars().map(u32::from).collect();
+    if session.options.permission == Permission::ApproveEach {
+        points.extend(
+            format!(
+                "\n- Approval timeout: {} sec",
+                session.options.command_timeout
+            )
+            .chars()
+            .map(u32::from),
+        );
+    }
+    let note = match &session.options.note {
+        Value::Text(points) => crate::state::trim(points),
+        _ => &[],
+    };
+    if !note.is_empty() {
+        points.extend("\n### Issue\n- Note: ".chars().map(u32::from));
+        points.extend_from_slice(note);
+    }
+    points.extend(format!("\n### Device\n- Car name: {}\n- DongleId: {}\n- Serial: {}\n- Branch: {}\n- Commit: {commit} ({})", metadata.car, metadata.dongle, metadata.serial, metadata.branch, metadata.date).chars().map(u32::from));
+    Ok(policy::clipped(Value::Text(points), 1900))
+}
+fn failure(error: impl std::fmt::Display) -> Value {
+    Value::object([
+        ("configured", Value::Bool(true)),
+        ("ok", Value::Bool(false)),
+        ("error", Value::text(&error.to_string())),
+    ])
+}
 pub(super) async fn send(
     client: &reqwest::Client,
     session: &Session,
