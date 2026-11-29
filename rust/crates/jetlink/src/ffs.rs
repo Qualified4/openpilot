@@ -265,7 +265,8 @@ fn read_loop(
 ) -> Result<(), Error> {
     let _mask = platform::SignalMask::block_all()?;
     platform::background();
-    if let Err(error) = platform::scheduler(Some(51)) {
+    // carrot `_raise_reader_priority`: realtime at the lowest priority, below modeld/DM.
+    if let Err(error) = platform::scheduler(Some(1)) {
         eprintln!("jetlink reader priority: {error}");
     }
     {

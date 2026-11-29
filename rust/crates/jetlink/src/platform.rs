@@ -56,19 +56,21 @@ pub fn scheduler(priority: Option<i32>) -> io::Result<()> {
     }
     Ok(())
 }
+/// carrot daemon.py: the serving loop, the USB reader and the normal-priority
+/// watchdog all run on cores 0-3, off modeld/DM's core 7.
 pub fn background() {
     if let Err(error) = scheduler(None) {
         eprintln!("jetlink background scheduler: {error}");
     }
-    if let Err(error) = widen_affinity() {
+    if let Err(error) = small_cores(None) {
         eprintln!("jetlink worker affinity: {error}");
     }
 }
 /// carrot's daemon.py `update_affinity`: while onroad the daemon's serving
 /// thread is realtime at the lowest priority, so a request from modeld or a
 /// reply from the peer is not left waiting behind ordinary processes; offroad
-/// it is an ordinary thread again. carrot also confines the daemon to cores
-/// 0-3 at the same point; that part is not applied here (see the hand-off).
+/// it is an ordinary thread again. At the same point every thread of the
+/// daemon is confined to cores 0-3.
 #[derive(Default)]
 pub struct OnroadScheduling {
     applied: Option<bool>,
@@ -98,53 +100,58 @@ impl OnroadScheduling {
             Ok(()) => self.applied = Some(onroad),
             Err(error) => eprintln!("jetlink daemon scheduling: {error}"),
         }
+        if let Err(error) = every_thread_on_small_cores() {
+            eprintln!("jetlink daemon affinity: {error}");
+        }
     }
 }
 
-/// modeld's priority (`config_realtime_process(7, 54)`).
+/// modeld's scheduling (`config_realtime_process(7, 54)`).
 const FRAME_PRIORITY: i32 = 54;
+const FRAME_CORE: usize = 7;
 
 /// Scheduling for the thread that carries one frame to the daemon and back.
 /// carrot's modeld does this exchange on its own realtime thread; here a
 /// separate thread does it while the frame thread waits, so it gets the same
-/// priority. As a normal-priority thread it was woken up to 20 ms late on a
-/// busy device (drive 2026-11-11: 6 of 20 slow frames).
+/// core and priority. It is created before modeld schedules its frame thread,
+/// so both are set here.
 pub fn frame_worker() {
-    if let Err(error) = widen_affinity() {
-        eprintln!("jetlink worker affinity: {error}");
-    }
-    // Only the device grants realtime scheduling; elsewhere keep the default.
+    // Only the device grants realtime scheduling and has core 7; elsewhere keep the default.
     if std::path::Path::new("/TICI").is_file() {
+        let mut core = rustix::thread::CpuSet::new();
+        core.set(FRAME_CORE);
+        if let Err(error) = rustix::thread::sched_setaffinity(None, &core) {
+            eprintln!("jetlink worker affinity: {error}");
+        }
         if let Err(error) = scheduler(Some(FRAME_PRIORITY)) {
             eprintln!("jetlink worker priority: {error}");
         }
     }
 }
-fn widen_affinity() -> io::Result<()> {
-    let inherited = rustix::thread::sched_getaffinity(None)?;
-    let mut all = rustix::thread::CpuSet::new();
-    let mut count = 0;
-    for cpu in 0..1024 {
-        if inherited.is_set(cpu) {
-            count += 1;
-        }
+/// carrot: `os.sched_setaffinity(..., set(range(min(4, os.cpu_count()))))`.
+fn small_cores(thread: Option<rustix::thread::Pid>) -> io::Result<()> {
+    let mut cores = rustix::thread::CpuSet::new();
+    let count = std::thread::available_parallelism().map_or(1, |n| n.get());
+    for cpu in 0..count.min(4) {
+        cores.set(cpu);
     }
-    for entry in std::fs::read_dir("/sys/devices/system/cpu")? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if let Some(cpu) = name
-            .strip_prefix("cpu")
-            .and_then(|v| v.parse::<usize>().ok())
-            .filter(|cpu| *cpu < 1024)
-        {
-            if count != 1 || !inherited.is_set(cpu) {
-                all.set(cpu);
-            }
+    rustix::thread::sched_setaffinity(thread, &cores).map_err(io::Error::from)
+}
+fn every_thread_on_small_cores() -> io::Result<()> {
+    for entry in std::fs::read_dir("/proc/self/task")? {
+        let Some(thread) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .and_then(rustix::thread::Pid::from_raw)
+        else {
+            continue;
+        };
+        match small_cores(Some(thread)) {
+            // A thread may exit between the listing and the call.
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
+            other => other?,
         }
-    }
-    if (0..1024).any(|cpu| all.is_set(cpu)) {
-        rustix::thread::sched_setaffinity(None, &all)?;
     }
     Ok(())
 }
@@ -158,6 +165,11 @@ mod tests {
             let mask = super::SignalMask::block_all().unwrap();
             drop(mask);
             super::scheduler(None).unwrap();
+            // carrot's placement: the daemon's threads stay on cores 0-3.
+            super::small_cores(None).unwrap();
+            let allowed = rustix::thread::sched_getaffinity(None).unwrap();
+            assert!((4..1024).all(|cpu| !allowed.is_set(cpu)));
+            assert!((0..4).any(|cpu| allowed.is_set(cpu)));
         })
         .join()
         .unwrap();
