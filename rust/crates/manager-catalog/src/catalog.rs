@@ -812,8 +812,13 @@ mod tests {
                 .unwrap()
         };
         assert!(!run(Predicate::CcncMap, &mut params, true, false));
+        // Like ccnc-hda1 process_config.enable_ccnc_mapd/visiond: the display
+        // settings and an HDA1 cluster car start the map and the camera. The
+        // retired internal keys are 0 on a device that ran an older Rust build
+        // (drive 496) and must not hold them back.
+        params.put_bool("CcncMapProcess", false).unwrap();
+        params.put("CcncVisionProcess", b"0").unwrap();
         params.put_bool("CcncExtendedDisplay", true).unwrap();
-        params.put_bool("CcncMapProcess", true).unwrap();
         params.put("CcncPosDisplayMode", b"1").unwrap();
         assert!(!run(Predicate::CcncMap, &mut params, true, false));
         params.put("CarParamsPersistent", &supported).unwrap();
@@ -821,17 +826,9 @@ mod tests {
         assert!(!run(Predicate::CcncMap, &mut params, false, false));
         assert!(!run(Predicate::CcncMap, &mut params, true, true));
         let vision = Predicate::CcncVision;
-        assert_eq!(
-            openpilot_params::metadata("CcncVisionProcess")
-                .unwrap()
-                .default,
-            Some("0")
-        );
-        assert!(!run(vision, &mut params, true, false));
-        params.put("CcncVisionProcess", b"2").unwrap();
-        assert!(!run(vision, &mut params, true, false));
-        params.put("CcncVisionProcess", b"1").unwrap();
         assert!(run(vision, &mut params, true, false));
+        assert!(run(Predicate::CcncVisionWarmup, &mut params, false, false));
+        assert!(!run(Predicate::CcncVisionWarmup, &mut params, true, false));
         assert!(!run(vision, &mut params, false, false));
         assert!(!run(vision, &mut params, true, true));
         params.put("CcncPosDisplayMode", b"0").unwrap();
@@ -846,12 +843,9 @@ mod tests {
         let lane_type = Predicate::CcncLaneType;
         assert!(!run(lane_type, &mut params, true, false));
         params.put("CarParams", &supported).unwrap();
-        params.put_bool("CcncMapProcess", false).unwrap();
-        assert!(!run(vision, &mut params, true, false));
         assert!(run(lane_type, &mut params, true, false));
         assert!(!run(lane_type, &mut params, false, false));
         assert!(!run(lane_type, &mut params, true, true));
-        params.put_bool("CcncMapProcess", true).unwrap();
         cp.get_root::<car_params::Builder<'_>>()
             .unwrap()
             .set_flags((1 << 13) | (1 << 3) | 1);

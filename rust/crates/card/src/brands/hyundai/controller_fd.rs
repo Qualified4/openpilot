@@ -151,10 +151,7 @@ pub fn messages(
             } else {
                 0
             };
-            c.cluster.configure_position(
-                position_mode,
-                c.cluster.extended && state.settings.get_bool("CcncMapProcess").unwrap_or(false),
-            );
+            c.cluster.configure_position(position_mode, c.cluster.extended);
         }
         let cs = state.out.get_root_as_reader::<car_state::Reader<'_>>()?;
         let blink_hold = if c.frame.is_multiple_of(5) {

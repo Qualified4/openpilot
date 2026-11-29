@@ -210,8 +210,7 @@ impl Predicate {
                     && params.ccnc_live_hda1_cluster()
             }
             CcncVision => {
-                params.get_int("CcncVisionProcess").ok() == Some(1)
-                    && !paths.exists("/dev/shm/ccnc_visiond.failed")
+                !paths.exists("/dev/shm/ccnc_visiond.failed")
                     && CcncMap.evaluate(state, params, paths)?
             }
             CcncMap | CcncVisionWarmup => {
@@ -219,14 +218,12 @@ impl Predicate {
                     started
                 } else {
                     !started
-                        && params.get_int("CcncVisionProcess").ok() == Some(1)
                         && !paths.exists("/dev/shm/ccnc_visiond.failed")
                         && !paths.exists("/dev/shm/ccnc_visiond.warmup_done")
                 };
                 ready
                     && !not_car
                     && params.get_bool("CcncExtendedDisplay").unwrap_or(false)
-                    && params.get_bool("CcncMapProcess").unwrap_or(false)
                     && params
                         .get_int("CcncPosDisplayMode")
                         .is_ok_and(ccnc_map::activation::position_mode_uses_map)
