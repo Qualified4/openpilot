@@ -1,4 +1,7 @@
-use crate::{address, helpers, http::Http, Error, Payload, Platform, PostResult, Status};
+use crate::{
+    address, helpers, http::Http, road_viewer::Credentials, DeviceState, Error, Payload, Platform,
+    PostResult, Status,
+};
 use openpilot_logging::producer::{Factory, Logger};
 use openpilot_params::Params;
 use std::{
@@ -12,15 +15,21 @@ pub struct Native {
     logger: Logger,
     http: Http,
     stop: Arc<AtomicBool>,
+    credentials: PathBuf,
     pub fixture_ip: Option<PathBuf>,
 }
 impl Native {
-    pub fn new(fixture_ip: Option<PathBuf>, stop: Arc<AtomicBool>) -> Result<Self, Error> {
+    pub fn new(
+        fixture_ip: Option<PathBuf>,
+        credentials: PathBuf,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Self, Error> {
         Ok(Self {
             params: Params::for_runtime()?,
             logger: Factory::for_runtime()?.logger(),
             http: Http::new()?,
             fixture_ip,
+            credentials,
             stop,
         })
     }
@@ -54,27 +63,31 @@ impl Platform for Native {
             None => address::local_ip(iface),
         }
     }
-    fn device_id(&mut self) -> String {
-        let values = [self.param("DongleId"), self.param("HardwareSerial")];
-        for value in values {
-            let id = helpers::meaningful_id(&value);
-            if !id.is_empty() {
-                return id;
-            }
-        }
-        let host = rustix::system::uname()
-            .nodename()
-            .to_string_lossy()
-            .into_owned();
-        if host.is_empty() {
-            "comma".into()
-        } else {
-            host
+    fn device_state(&mut self) -> DeviceState {
+        let onroad = self.param("IsOnroad");
+        DeviceState {
+            is_onroad: matches!(onroad.as_str(), "1" | "true" | "True"),
+            branch: self.param("GitBranch").chars().take(128).collect(),
+            commit: self.param("GitCommit").chars().take(64).collect(),
+            car_name: self.param("CarName").chars().take(128).collect(),
         }
     }
-    fn post(&mut self, url: &str, payload: &Payload, timeout_s: f64) -> Result<PostResult, Error> {
-        self.http
-            .post_stoppable(url, payload, timeout_s, &self.stop)
+    fn post(&mut self, payload: &Payload, timeout_s: f64) -> Result<PostResult, Error> {
+        let skipped = |body: String| {
+            Ok(PostResult {
+                ok: false,
+                status: 0,
+                body,
+            })
+        };
+        match Credentials::load(&self.credentials) {
+            Ok(Some(credentials)) => {
+                self.http
+                    .post_stoppable(&credentials, payload, timeout_s, &self.stop)
+            }
+            Ok(None) => skipped("road_viewer_not_paired".into()),
+            Err(error) => skipped(error),
+        }
     }
     fn emit(&mut self, status: Status) -> Result<(), Error> {
         let mut output = std::io::stdout().lock();

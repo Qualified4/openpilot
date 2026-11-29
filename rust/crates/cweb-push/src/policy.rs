@@ -36,10 +36,15 @@ impl Reporter {
         }
     }
     fn payload(&self, ip: &str, io: &mut impl Platform) -> Payload {
+        let device = io.device_state();
         Payload {
-            device_id: io.device_id(),
-            ip: ip.into(),
+            local_ip: ip.into(),
             port: self.config.port,
+            is_onroad: device.is_onroad,
+            ts: io.wall_seconds() as i64,
+            branch: device.branch,
+            commit: device.commit,
+            car_name: device.car_name,
         }
     }
     pub fn poll_once(&mut self, io: &mut impl Platform) -> Result<bool, Error> {
@@ -82,7 +87,7 @@ impl Reporter {
                 )?;
                 return Ok(true);
             }
-            let result = io.post(&self.config.heartbeat_url, &payload, self.config.timeout_s)?;
+            let result = io.post(&payload, self.config.timeout_s)?;
             let ok = result.ok;
             let kind = if ok {
                 StatusKind::Heartbeat
@@ -103,7 +108,7 @@ impl Reporter {
             io.emit(self.status(StatusKind::DryRun, io).ip(&ip).payload(payload))?;
             return Ok(true);
         }
-        let result = io.post(&self.config.report_url, &payload, self.config.timeout_s)?;
+        let result = io.post(&payload, self.config.timeout_s)?;
         if result.ok {
             self.state.last_success_ip.clone_from(&ip);
             self.state.was_down = false;

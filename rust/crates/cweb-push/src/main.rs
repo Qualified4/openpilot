@@ -33,10 +33,14 @@ fn run() -> Result<(), Error> {
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
-    let mut io = Native::new(options.fixture_ip, Arc::clone(&stop))?;
+    let mut io = Native::new(
+        options.fixture_ip,
+        options.config.credentials.clone().into(),
+        Arc::clone(&stop),
+    )?;
     let mut reporter = Reporter::new(options.config, &mut io);
     println!(
-        "[cweb_push] starting iface={} port={} heartbeat_interval={}s",
+        "[cweb_push] starting road_viewer heartbeat iface={} port={} heartbeat_interval={}s",
         reporter.config.iface, reporter.config.port, reporter.config.heartbeat_interval_s
     );
     std::io::stdout().flush()?;

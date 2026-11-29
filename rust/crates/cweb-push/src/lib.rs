@@ -4,6 +4,7 @@ pub mod helpers;
 pub mod http;
 pub mod native;
 mod policy;
+pub mod road_viewer;
 mod types;
 pub use policy::*;
 pub use types::*;

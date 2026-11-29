@@ -19,8 +19,8 @@ pub enum Error {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub report_url: String,
-    pub heartbeat_url: String,
+    /// Road Viewer pairing file; the heartbeat is skipped while it is absent.
+    pub credentials: String,
     pub iface: String,
     pub port: i64,
     pub timeout_s: f64,
@@ -30,14 +30,12 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Self {
-        let report_url = crate::helpers::default_url();
         Self {
-            heartbeat_url: crate::helpers::heartbeat_url(&report_url),
-            report_url,
+            credentials: crate::road_viewer::DEFAULT_CREDENTIALS.into(),
             iface: "wlan0".into(),
             port: 7000,
             timeout_s: 4.,
-            heartbeat_interval_s: 10.,
+            heartbeat_interval_s: 45.,
             debounce_s: 1.,
             dry_run: false,
         }
@@ -46,10 +44,24 @@ impl Default for Config {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Payload {
-    #[serde(rename = "deviceId")]
-    pub device_id: String,
-    pub ip: String,
+    pub local_ip: String,
     pub port: i64,
+    pub is_onroad: bool,
+    pub ts: i64,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub branch: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub commit: String,
+    #[serde(skip_serializing_if = "String::is_empty", default)]
+    pub car_name: String,
+}
+/// Device fields the Road Viewer heartbeat carries besides the address.
+#[derive(Clone, Debug, Default)]
+pub struct DeviceState {
+    pub is_onroad: bool,
+    pub branch: String,
+    pub commit: String,
+    pub car_name: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PostResult {
@@ -130,7 +142,7 @@ pub trait Platform {
     fn wall_seconds(&self) -> f64;
     fn uniform(&mut self, low: f64, high: f64) -> f64;
     fn local_ip(&mut self, iface: &str) -> String;
-    fn device_id(&mut self) -> String;
-    fn post(&mut self, url: &str, payload: &Payload, timeout_s: f64) -> Result<PostResult, Error>;
+    fn device_state(&mut self) -> DeviceState;
+    fn post(&mut self, payload: &Payload, timeout_s: f64) -> Result<PostResult, Error>;
     fn emit(&mut self, status: Status) -> Result<(), Error>;
 }
