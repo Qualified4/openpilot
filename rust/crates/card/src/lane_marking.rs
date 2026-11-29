@@ -4,6 +4,10 @@ use serde::Deserialize;
 
 pub(crate) const SERVICE: &str = "customReservedRawData2";
 const MAX_AGE_NS: u64 = 500_000_000;
+/// ccnc_lane_marking.HOLD_S: a confirmed head fills a missing one this long.
+const HOLD_S: f64 = 5.;
+/// A packet older than one hold carries nothing the hold could still show.
+const PACKET_HOLD_NS: u64 = 5_000_000_000;
 
 #[derive(Clone, Copy)]
 pub struct LaneMarking {
@@ -91,9 +95,11 @@ impl LaneMarking {
         })
     }
 
-    fn fresh(self, now: u64) -> bool {
+    /// Its heads expire on their own after MAX_AGE_NS; until then and for one
+    /// hold after, the sides keep their memory like SideDisplay.
+    fn live(self, now: u64) -> bool {
         now.checked_sub(self.published)
-            .is_some_and(|age| age <= MAX_AGE_NS)
+            .is_some_and(|age| age <= PACKET_HOLD_NS)
     }
 }
 
@@ -118,7 +124,7 @@ impl Head {
             self.lapsed = false;
         } else if self
             .held_at
-            .is_some_and(|held| slow || changing || now - held <= 5.)
+            .is_some_and(|held| slow || changing || now - held <= HOLD_S)
         {
             if slow || changing {
                 self.held_at = Some(now);
@@ -221,7 +227,7 @@ impl Display {
         now: u64,
         conditions: &Conditions,
     ) -> Option<[u8; 2]> {
-        let Some(packet) = packet.filter(|packet| packet.fresh(now)) else {
+        let Some(packet) = packet.filter(|packet| packet.live(now)) else {
             *self = Self::default();
             return None;
         };
@@ -276,9 +282,31 @@ mod tests {
             Some([6, 14])
         );
         assert_eq!(
-            Display::default().update(Some(mark), t + MAX_AGE_NS + 1, &cond()),
+            Display::default().update(Some(mark), t + PACKET_HOLD_NS + 1, &cond()),
             None
         );
+    }
+
+    #[test]
+    fn ccnc_lane_display_holds_across_a_late_packet() {
+        // 11-30 drive 496: the recogniser paused > 0.5 s about 10 times a minute;
+        // wiping the sides then showed hidden 14 until a colour was confirmed again.
+        let mut display = Display::default();
+        let t = 1_000_000_000;
+        let mut i = cond();
+        let head = json!({"type": "solid", "typeAgeNs": 0, "color": "yellow", "colorAgeNs": 0});
+        let mark = LaneMarking::read(&event(t, head, true));
+        assert_eq!(display.update(mark, t, &i), Some([4, 14]));
+        for step in 1..=20u32 {
+            let now = t + u64::from(step) * 50_000_000;
+            i.frame = step * 5;
+            assert_eq!(display.update(mark, now, &i), Some([4, 14]), "{step}");
+        }
+        let unknown = LaneMarking::read(&event(t + 1_100_000_000, json!({"type": "unknown", "color": "unknown"}), true));
+        i.frame = 110;
+        assert_eq!(display.update(unknown, t + 1_100_000_000, &i), Some([4, 14]));
+        i.frame = 700;
+        assert_eq!(display.update(unknown, t + 7_000_000_000, &i), None);
     }
 
     #[test]

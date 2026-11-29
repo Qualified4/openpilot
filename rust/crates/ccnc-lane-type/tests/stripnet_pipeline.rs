@@ -392,7 +392,12 @@ fn ccnc_stripnet_pipeline() {
     let styled = pack(&mut hud, &i);
     check_frames(&writer, &baseline, &styled, [4, 8]);
 
+    // Expired heads keep their hold (ccnc_lane_marking.SideDisplay, 5 s);
+    // only a packet older than the hold falls back to the base lines.
     i.hud.lane_marking_now = stamp + 500_000_001;
+    let held = pack(&mut hud, &i);
+    check_frames(&writer, &baseline, &held, [4, 8]);
+    i.hud.lane_marking_now = stamp + 5_000_000_001;
     let stale = pack(&mut hud, &i);
     check_frames(&writer, &baseline, &stale, [2, 2]);
     i.hud.lane_marking_now = stamp;
@@ -423,5 +428,5 @@ fn ccnc_stripnet_pipeline() {
             }
         }
     }
-    eprintln!("VisionIPC false/true roundtrip passed; StripNet used {processed} valid=false frames and skipped stale EOF; 0x161 [4, 8]; stale and invalid [2, 2]; 0x162 byte-equal");
+    eprintln!("VisionIPC false/true roundtrip passed; StripNet used {processed} valid=false frames and skipped stale EOF; 0x161 [4, 8], held 0.5 s later; stale (5 s) and invalid [2, 2]; 0x162 byte-equal");
 }
