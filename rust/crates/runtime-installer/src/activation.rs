@@ -20,7 +20,7 @@ struct Journal {
     generation: String,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     let mut parts = name.split('-');
     matches!((parts.next(),parts.next(),parts.next(),parts.next(),parts.next()),(Some("gen"),Some(sha),Some(hash),Some(nonce),None) if identity::hex(sha,40) && identity::hex(hash,64) && !nonce.is_empty() && nonce.len() <= 32 && nonce.bytes().all(|b| b.is_ascii_alphanumeric()))
 }

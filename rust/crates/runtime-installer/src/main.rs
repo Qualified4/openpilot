@@ -29,7 +29,14 @@ fn main() {
             })
     } else {
         openpilot_runtime_installer::Options::parse(args).and_then(|options| {
-            openpilot_runtime_installer::run(&options, &openpilot_runtime_installer::CurlDownload)
+            let result = openpilot_runtime_installer::run(
+                &options,
+                &openpilot_runtime_installer::CurlDownload,
+            );
+            if let (Err(error), Some(path)) = (&result, &options.failure_file) {
+                openpilot_runtime_installer::write_failure(path, error);
+            }
+            result
         })
     };
     match result {

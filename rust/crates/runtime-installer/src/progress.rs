@@ -1,0 +1,242 @@
+//! Boot progress text. Installation never waits on the display: the spinner
+//! pipe is non-blocking and a separate thread renders the current stage.
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::Duration,
+};
+
+/// Best-effort UI bounded independently of the work it reports. A stalled
+/// renderer cannot fill a pipe and block retries; it restarts at most once.
+pub struct Spinner {
+    binary: PathBuf,
+    root: PathBuf,
+    child: Option<Child>,
+    attempts: u8,
+}
+impl Spinner {
+    pub fn new(binary: PathBuf, root: PathBuf) -> Self {
+        Self {
+            binary,
+            root,
+            child: None,
+            attempts: 0,
+        }
+    }
+    fn start(&mut self) -> std::io::Result<()> {
+        if self.attempts >= 2 {
+            return Err(std::io::Error::other("spinner restart limit"));
+        }
+        self.attempts += 1;
+        let child = Command::new(&self.binary)
+            .arg("--source-root")
+            .arg(&self.root)
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let mut child = Some(child);
+        let pipe = child
+            .as_ref()
+            .and_then(|c| c.stdin.as_ref())
+            .ok_or_else(|| std::io::Error::other("spinner stdin missing"))?;
+        let flags = rustix::fs::fcntl_getfl(pipe)?;
+        rustix::fs::fcntl_setfl(pipe, flags | rustix::fs::OFlags::NONBLOCK)?;
+        self.child = child.take();
+        Ok(())
+    }
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    pub fn update(&mut self, text: &str) {
+        // Keep each write within Linux PIPE_BUF, including the delimiter.
+        let mut payload = text.chars().take(1000).collect::<String>();
+        payload.push('\n');
+        for _ in 0..2 {
+            let alive = self
+                .child
+                .as_mut()
+                .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+            if !alive {
+                self.stop();
+                if self.start().is_err() {
+                    return;
+                }
+            }
+            let result = self
+                .child
+                .as_mut()
+                .and_then(|c| c.stdin.as_mut())
+                .map(|p| p.write_all(payload.as_bytes()));
+            match result {
+                Some(Ok(())) => return,
+                Some(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock => return,
+                _ => self.stop(),
+            }
+        }
+    }
+}
+impl Drop for Spinner {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Stage {
+    #[default]
+    Checking,
+    /// `partial` is the file currently being written; its size is added to
+    /// `done_bytes` so progress moves during one long download.
+    Downloading {
+        files_done: usize,
+        files_total: usize,
+        done_bytes: u64,
+        total_bytes: u64,
+        partial: Option<PathBuf>,
+    },
+    Extracting,
+    Linking,
+    Verifying,
+}
+
+impl Stage {
+    pub(crate) fn text(&self) -> String {
+        let detail = match self {
+            Self::Checking => "checking release".to_owned(),
+            Self::Downloading {
+                files_done,
+                files_total,
+                done_bytes,
+                total_bytes,
+                partial,
+            } => {
+                let current = partial
+                    .as_ref()
+                    .and_then(|path| fs::metadata(path).ok())
+                    .map_or(0, |metadata| metadata.len());
+                let done = done_bytes.saturating_add(current).min(*total_bytes);
+                let percent = if *total_bytes == 0 {
+                    100
+                } else {
+                    u128::from(done) * 100 / u128::from(*total_bytes)
+                };
+                format!("downloading {files_done}/{files_total} files {percent}%")
+            }
+            Self::Extracting => "extracting package".to_owned(),
+            Self::Linking => "reusing unchanged files".to_owned(),
+            Self::Verifying => "verifying files".to_owned(),
+        };
+        format!("Runtime update\n{detail}")
+    }
+}
+
+/// Shares the current stage with a renderer thread. Without a spinner the
+/// stage is still printed to the log whenever its text changes.
+pub(crate) struct Progress {
+    stage: Arc<Mutex<Stage>>,
+    stopped: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Progress {
+    pub(crate) fn start(spinner: Option<Spinner>) -> Self {
+        let stage = Arc::new(Mutex::new(Stage::default()));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let stage = Arc::clone(&stage);
+            let stopped = Arc::clone(&stopped);
+            thread::spawn(move || render(&stage, &stopped, spinner))
+        };
+        Self {
+            stage,
+            stopped,
+            worker: Some(worker),
+        }
+    }
+    pub(crate) fn set(&self, stage: Stage) {
+        if let Ok(mut current) = self.stage.lock() {
+            *current = stage;
+        }
+    }
+}
+impl Drop for Progress {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn render(stage: &Mutex<Stage>, stopped: &AtomicBool, mut spinner: Option<Spinner>) {
+    let mut shown = String::new();
+    while !stopped.load(Ordering::Relaxed) {
+        let text = stage.lock().map(|stage| stage.text()).unwrap_or_default();
+        if text != shown {
+            println!("Runtime install progress: {}", text.replace('\n', ": "));
+            if let Some(spinner) = spinner.as_mut() {
+                spinner.update(&text);
+            }
+            shown = text;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_text_names_step_and_counts_partial_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let partial = dir.path().join("part");
+        fs::write(&partial, [0; 25]).unwrap();
+        let stage = Stage::Downloading {
+            files_done: 2,
+            files_total: 5,
+            done_bytes: 25,
+            total_bytes: 100,
+            partial: Some(partial),
+        };
+        assert_eq!(stage.text(), "Runtime update\ndownloading 2/5 files 50%");
+        assert_eq!(
+            Stage::Extracting.text(),
+            "Runtime update\nextracting package"
+        );
+        assert_eq!(Stage::Verifying.text(), "Runtime update\nverifying files");
+    }
+
+    #[test]
+    fn stalled_spinner_does_not_block_progress_updates() {
+        // A renderer that never reads stdin must not stall the installer.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("spinner");
+        fs::write(
+            &script,
+            "#!/bin/sh
+exec sleep 30
+",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut spinner = Spinner::new(script, dir.path().to_path_buf());
+        let started = std::time::Instant::now();
+        let long = "x".repeat(900);
+        for _ in 0..200 {
+            spinner.update(&long);
+        }
+        assert!(spinner.child.is_some());
+        drop(spinner);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}

@@ -4,9 +4,9 @@ use crate::{watchdog::Server, Error};
 use std::{
     env,
     fs::{File, OpenOptions, TryLockError},
-    io::{Read, Write},
+    io::Read,
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Command,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -57,7 +57,11 @@ pub(super) fn prepare(paths: &Paths, stopped: &AtomicBool) -> Result<bool, Error
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
     }
-    let mut spinner = Spinner::new(paths);
+    // Shared with the runtime installer: best effort, never blocks delivery.
+    let mut spinner = openpilot_runtime_installer::progress::Spinner::new(
+        paths.binary("openpilot-spinner"),
+        paths.repository.clone(),
+    );
     spinner.update("USB eGPU model\nchecking model catalog");
     let mut child = Server(
         command(paths, "--prepare-for-startup")
@@ -145,73 +149,6 @@ fn status_text(value: &serde_json::Value) -> Option<String> {
             .map_or_else(|| state.replace('_', " "), str::to_owned)
     };
     Some(format!("USB eGPU model\n{detail}"))
-}
-
-// Best-effort UI is bounded independently of delivery. A stalled renderer cannot
-// fill a pipe and prevent retries/cancellation; restart at most once, like source.
-struct Spinner {
-    binary: PathBuf,
-    root: PathBuf,
-    child: Option<Server>,
-    attempts: u8,
-}
-impl Spinner {
-    fn new(paths: &Paths) -> Self {
-        Self {
-            binary: paths.binary("openpilot-spinner"),
-            root: paths.repository.clone(),
-            child: None,
-            attempts: 0,
-        }
-    }
-    fn start(&mut self) -> std::io::Result<()> {
-        if self.attempts >= 2 {
-            return Err(std::io::Error::other("spinner restart limit"));
-        }
-        self.attempts += 1;
-        let child = Command::new(&self.binary)
-            .arg("--source-root")
-            .arg(&self.root)
-            .stdin(Stdio::piped())
-            .spawn()?;
-        let child = Server(child);
-        let pipe = child
-            .0
-            .stdin
-            .as_ref()
-            .ok_or_else(|| std::io::Error::other("spinner stdin missing"))?;
-        let flags = rustix::fs::fcntl_getfl(pipe)?;
-        rustix::fs::fcntl_setfl(pipe, flags | rustix::fs::OFlags::NONBLOCK)?;
-        self.child = Some(child);
-        Ok(())
-    }
-    fn update(&mut self, text: &str) {
-        // Keep each write within Linux PIPE_BUF, including the delimiter.
-        let mut payload = text.chars().take(1000).collect::<String>();
-        payload.push('\n');
-        for _ in 0..2 {
-            let alive = self
-                .child
-                .as_mut()
-                .is_some_and(|child| matches!(child.0.try_wait(), Ok(None)));
-            if !alive {
-                self.child = None;
-                if self.start().is_err() {
-                    return;
-                }
-            }
-            let result = self
-                .child
-                .as_mut()
-                .and_then(|c| c.0.stdin.as_mut())
-                .map(|p| p.write_all(payload.as_bytes()));
-            match result {
-                Some(Ok(())) => return,
-                Some(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock => return,
-                _ => self.child = None,
-            }
-        }
-    }
 }
 
 #[cfg(test)]

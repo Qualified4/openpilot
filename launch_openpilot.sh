@@ -12,7 +12,16 @@ if [[ $(uname -m) == aarch64 ]]; then
     fi
   fi
   if [[ $_need_runtime -eq 1 ]]; then
-    "$RUST_LAUNCH_ROOT/rust/tools/ensure_runtime.sh" "$RUST_LAUNCH_ROOT" || exit 1
+    _failure=${TMPDIR:-/tmp}/carrot_runtime_install_failure
+    rm -f -- "$_failure"
+    if ! CARROT_RUNTIME_INSTALL_FAILURE_FILE="$_failure" "$RUST_LAUNCH_ROOT/rust/tools/ensure_runtime.sh" "$RUST_LAUNCH_ROOT"; then
+      _reason=$(head -n 1 -- "$_failure" 2>/dev/null | cut -c1-300)
+      echo "runtime install failed: ${_reason:-unknown error}" >&2
+      # The installed generation serves recovery (:6999) and Carrot Web (:7000)
+      # with the reason; without any launcher there is nothing to show yet.
+      [[ -x "$RUST_LAUNCH_ROOT/rust/bin/openpilot-launch" ]] || { sleep 30; exit 1; }
+      export CARROT_RUNTIME_INSTALL_FAILURE="${_reason:-runtime install failed}"
+    fi
   fi
   set -- --require-agnos-package "$@"
 fi
