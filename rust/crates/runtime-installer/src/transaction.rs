@@ -623,6 +623,9 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
             check: false,
             offline,
             reserve_bytes: options.reserve,
+            spinner: None,
+            failure_file: None,
+            reuse: vec![root.clone()],
         },
         download,
     )?;
@@ -728,6 +731,9 @@ pub fn adopt(options: StageOptions, download: &impl super::Download) -> Result<S
             check: false,
             offline: options.offline,
             reserve_bytes: options.reserve,
+            spinner: None,
+            failure_file: None,
+            reuse: vec![root.clone()],
         },
         download,
     )?;

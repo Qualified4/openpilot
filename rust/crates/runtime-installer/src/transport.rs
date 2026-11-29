@@ -4,11 +4,38 @@ use std::{
     io::Read,
     path::Path,
     process::{Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(crate) const RELEASE_ROOT: &str = "https://github.com/Qualified4/openpilot/releases/download";
+
+/// Time one installer process may spend on failed attempts and retry pauses
+/// before it reports the network as unavailable. Boot then reaches the
+/// recovery screen instead of waiting behind the logo indefinitely.
+pub(crate) struct NetworkBudget {
+    waited_ms: AtomicU64,
+    limit: Duration,
+}
+impl NetworkBudget {
+    pub(crate) const fn new(limit: Duration) -> Self {
+        Self {
+            waited_ms: AtomicU64::new(0),
+            limit,
+        }
+    }
+    fn spend(&self, elapsed: Duration) -> Duration {
+        let added = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        Duration::from_millis(
+            self.waited_ms
+                .fetch_add(added, Ordering::Relaxed)
+                .saturating_add(added),
+        )
+    }
+}
+static PROCESS_BUDGET: NetworkBudget = NetworkBudget::new(Duration::from_secs(180));
+const RETRY_PAUSE: Duration = Duration::from_secs(5);
 
 pub trait Download {
     fn download(&self, url: &str, destination: &Path, max_bytes: u64) -> Result<()>;
@@ -26,11 +53,18 @@ impl Download for CurlDownload {
                 "download origin is outside runtime release repository",
             ));
         }
-        curl_download(url, destination, max_bytes, true)
+        curl_download(url, destination, max_bytes, true, &PROCESS_BUDGET)
     }
 }
-fn curl_download(url: &str, destination: &Path, max_bytes: u64, https_only: bool) -> Result<()> {
+pub(crate) fn curl_download(
+    url: &str,
+    destination: &Path,
+    max_bytes: u64,
+    https_only: bool,
+    budget: &NetworkBudget,
+) -> Result<()> {
     loop {
+        let started = Instant::now();
         let (status, http_status) = curl_attempt(url, destination, max_bytes, https_only)?;
         if status.success() {
             return Ok(());
@@ -39,10 +73,17 @@ fn curl_download(url: &str, destination: &Path, max_bytes: u64, https_only: bool
             (Some(code @ (5 | 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56 | 60)), _)
             | (Some(code @ 22), Some(408 | 429 | 500 | 502 | 503 | 504)) => {
                 std::fs::remove_file(destination)?;
+                let waited = budget.spend(started.elapsed() + RETRY_PAUSE);
+                if waited > budget.limit {
+                    return Err(invalid(format!(
+                        "network unavailable: runtime download retries exhausted after {}s (curl_exit={code} http_status={http_status:?})",
+                        waited.as_secs()
+                    )));
+                }
                 println!(
                     "Runtime download waiting for network/time; curl_exit={code} http_status={http_status:?} retry_seconds=5"
                 );
-                thread::sleep(Duration::from_secs(5));
+                thread::sleep(RETRY_PAUSE);
             }
             _ => return Err(invalid(format!("runtime download failed: {status}"))),
         }
@@ -192,7 +233,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("asset");
         // When the real curl transport handles the download.
-        let result = curl_download(&server.url(), &path, 8, false);
+        let result = curl_download(
+            &server.url(),
+            &path,
+            8,
+            false,
+            &NetworkBudget::new(Duration::from_secs(180)),
+        );
         // Then only complete second-attempt bytes remain.
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(std::fs::read(path).unwrap(), b"complete");
@@ -211,7 +258,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("asset");
         let started = std::time::Instant::now();
-        let result = curl_download(&server.url(), &path, 8, false);
+        let result = curl_download(
+            &server.url(),
+            &path,
+            8,
+            false,
+            &NetworkBudget::new(Duration::from_secs(180)),
+        );
         assert!(result.is_ok(), "{result:?}");
         assert!(started.elapsed() >= std::time::Duration::from_secs(20));
         assert_eq!(std::fs::read(path).unwrap(), b"complete");
@@ -230,7 +283,13 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("asset");
-        let result = curl_download(&server.url(), &path, 8, false);
+        let result = curl_download(
+            &server.url(),
+            &path,
+            8,
+            false,
+            &NetworkBudget::new(Duration::from_secs(180)),
+        );
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(std::fs::read(path).unwrap(), b"complete");
     }
@@ -242,7 +301,13 @@ mod tests {
         ]);
         let dir = tempfile::tempdir().unwrap();
         // When the transport tries to download it.
-        let result = curl_download(&server.url(), &dir.path().join("asset"), 8, false);
+        let result = curl_download(
+            &server.url(),
+            &dir.path().join("asset"),
+            8,
+            false,
+            &NetworkBudget::new(Duration::from_secs(180)),
+        );
         // Then installation receives a failure.
         assert!(result.is_err());
         assert_eq!(server.requests.load(Ordering::SeqCst), 1);
@@ -256,10 +321,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("asset");
         // When downloading under an eight-byte descriptor bound.
-        let result = curl_download(&server.url(), &path, 8, false);
+        let result = curl_download(
+            &server.url(),
+            &path,
+            8,
+            false,
+            &NetworkBudget::new(Duration::from_secs(180)),
+        );
         // Then the overrun is rejected without storing the full body.
         assert!(result.is_err());
         assert!(std::fs::metadata(path).unwrap().len() <= 9);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    }
+    #[test]
+    fn network_wait_is_bounded_for_recovery() {
+        // Given a server that stays unavailable.
+        let server = Server::new(vec![
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let budget = NetworkBudget::new(Duration::from_secs(1));
+        // When the wait budget is smaller than one retry pause.
+        let result = curl_download(&server.url(), &dir.path().join("asset"), 8, false, &budget);
+        // Then the download reports the network instead of retrying forever.
+        let error = result.unwrap_err().to_string();
+        assert!(error.starts_with("network unavailable"), "{error}");
         assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     }
 }

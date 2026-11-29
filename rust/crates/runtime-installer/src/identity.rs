@@ -60,6 +60,22 @@ pub(crate) struct Descriptor {
     pub agnos_version: String,
     pub manifest_sha256: String,
     pub archive: Archive,
+    /// Per-file release assets (`blob-<sha256>.gz`) for delta installs. Older
+    /// descriptors omit it and always use the full archive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blobs: Vec<Blob>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Blob {
+    pub sha256: String,
+    pub bytes: u64,
+    pub packed_bytes: u64,
+}
+impl Blob {
+    pub fn asset(&self) -> String {
+        format!("blob-{}.gz", self.sha256)
+    }
 }
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +103,18 @@ impl Descriptor {
             return Err(invalid(
                 "invalid runtime release identity, schema, archive name or size",
             ));
+        }
+        let mut seen = BTreeSet::new();
+        if self.blobs.len() > 10000
+            || !self.blobs.iter().all(|blob| {
+                hex(&blob.sha256, 64)
+                    && seen.insert(blob.sha256.as_str())
+                    && blob.bytes <= MAX_UNPACKED_BYTES
+                    && blob.packed_bytes > 0
+                    && blob.packed_bytes <= MAX_UNPACKED_BYTES
+            })
+        {
+            return Err(invalid("invalid runtime release delta index"));
         }
         Ok(())
     }

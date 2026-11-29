@@ -1,6 +1,11 @@
 mod activation;
 mod archive;
+mod delta;
+#[cfg(test)]
+mod delta_tests;
 mod identity;
+pub mod pack;
+pub mod progress;
 pub mod transaction;
 mod transport;
 
@@ -29,6 +34,12 @@ pub struct Options {
     pub check: bool,
     pub offline: Option<(PathBuf, PathBuf)>,
     pub reserve_bytes: u64,
+    /// Boot spinner shown while installing (best effort, never blocks).
+    pub spinner: Option<PathBuf>,
+    /// Receives the one-line failure reason for the recovery screen.
+    pub failure_file: Option<PathBuf>,
+    /// Further checkouts whose generations may supply unchanged files.
+    pub reuse: Vec<PathBuf>,
 }
 const DEFAULT_RESERVE: u64 = 2 * 1024 * 1024 * 1024;
 pub(crate) const CACHED_ARCHIVE: &str = ".archive.tar.gz";
@@ -41,6 +52,8 @@ impl Options {
         let mut descriptor = None;
         let mut check = false;
         let mut reserve_bytes = DEFAULT_RESERVE;
+        let mut spinner = None;
+        let mut failure_file = None;
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--root") if root.is_none() => root = Some(PathBuf::from(value(&mut args)?)),
@@ -48,7 +61,9 @@ impl Options {
                 Some("--descriptor") if descriptor.is_none() => descriptor = Some(PathBuf::from(value(&mut args)?)),
                 Some("--reserve-bytes") => reserve_bytes = value(&mut args)?.to_str().ok_or_else(|| invalid("invalid reserve"))?.parse().map_err(|_| invalid("invalid reserve"))?,
                 Some("--check") if !check => check = true,
-                _ => return Err(invalid("usage: openpilot-runtime-install --root ROOT [--check | --archive PATH --descriptor PATH] [--reserve-bytes BYTES]")),
+                Some("--spinner") if spinner.is_none() => spinner = Some(PathBuf::from(value(&mut args)?)),
+                Some("--failure-file") if failure_file.is_none() => failure_file = Some(PathBuf::from(value(&mut args)?)),
+                _ => return Err(invalid("usage: openpilot-runtime-install --root ROOT [--check | --archive PATH --descriptor PATH] [--reserve-bytes BYTES] [--spinner PATH] [--failure-file PATH]")),
             }
         }
         let offline = match (archive, descriptor) {
@@ -65,6 +80,9 @@ impl Options {
             check,
             offline,
             reserve_bytes,
+            spinner,
+            failure_file,
+            reuse: Vec::new(),
         })
     }
 }
@@ -108,7 +126,6 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
         .prefix(".pending-")
         .tempdir_in(&packages)?;
     let descriptor_path = staging.path().join(".runtime-release.json");
-    let archive_path = staging.path().join(CACHED_ARCHIVE);
     let base = format!("{}/runtime-{sha}", transport::RELEASE_ROOT);
     match &options.offline {
         Some((_, descriptor)) => copy_bounded(descriptor, &descriptor_path, MAX_JSON_BYTES)?,
@@ -128,26 +145,96 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
         .and_then(|n| n.checked_add(source_growth))
         .ok_or_else(|| invalid("package size overflow"))?;
     ensure_space(&root, options.reserve_bytes, growth)?;
-    match &options.offline {
-        Some((archive, _)) => copy_bounded(archive, &archive_path, descriptor.archive.bytes)?,
-        None => download.download(
-            &format!("{base}/{}", descriptor.archive.name),
-            &archive_path,
-            descriptor.archive.bytes,
-        )?,
+    let progress = progress::Progress::start(
+        options
+            .spinner
+            .as_ref()
+            .filter(|binary| binary.is_file())
+            .map(|binary| progress::Spinner::new(binary.clone(), root.clone())),
+    );
+    let mut staging = staging;
+    let mut delta_installed = false;
+    if options.offline.is_none() && !descriptor.blobs.is_empty() {
+        let mut reuse = vec![root.clone()];
+        reuse.extend(options.reuse.iter().cloned());
+        match delta::install(
+            &root,
+            &reuse,
+            staging.path(),
+            &descriptor,
+            &base,
+            download,
+            &progress,
+        ) {
+            Ok(summary) => {
+                println!(
+                    "Runtime delta install: reused {} files, downloaded {} files ({} bytes)",
+                    summary.reused_files, summary.downloaded_files, summary.downloaded_bytes
+                );
+                delta_installed = true;
+            }
+            Err(error) => {
+                eprintln!("Runtime delta install unavailable; using the full package: {error}");
+                let descriptor_bytes = fs::read(&descriptor_path)?;
+                staging = tempfile::Builder::new()
+                    .prefix(".pending-")
+                    .tempdir_in(&packages)?;
+                fs::write(
+                    staging.path().join(".runtime-release.json"),
+                    descriptor_bytes,
+                )?;
+            }
+        }
     }
-    if fs::metadata(&archive_path)?.len() != descriptor.archive.bytes
-        || identity::digest(&archive_path)? != descriptor.archive.sha256
-    {
-        return Err(invalid("archive bytes or SHA-256 mismatch"));
+    if !delta_installed {
+        let archive_path = staging.path().join(CACHED_ARCHIVE);
+        progress.set(progress::Stage::Downloading {
+            files_done: 0,
+            files_total: 1,
+            done_bytes: 0,
+            total_bytes: descriptor.archive.bytes,
+            partial: Some(archive_path.clone()),
+        });
+        match &options.offline {
+            Some((archive, _)) => copy_bounded(archive, &archive_path, descriptor.archive.bytes)?,
+            None => download.download(
+                &format!("{base}/{}", descriptor.archive.name),
+                &archive_path,
+                descriptor.archive.bytes,
+            )?,
+        }
+        if fs::metadata(&archive_path)?.len() != descriptor.archive.bytes
+            || identity::digest(&archive_path)? != descriptor.archive.sha256
+        {
+            return Err(invalid("archive bytes or SHA-256 mismatch"));
+        }
+        progress.set(progress::Stage::Extracting);
+        // Keep exactly this generation's verified compressed package for offline
+        // repair. The space reservation above already includes these bytes; normal
+        // generation cleanup also retires the cache with its owning generation.
+        archive::extract(&archive_path, staging.path(), &descriptor)?;
     }
-    archive::extract(&archive_path, staging.path(), &descriptor)?;
-    // Keep exactly this generation's verified compressed package for offline
-    // repair. The space reservation above already includes these bytes; normal
-    // generation cleanup also retires the cache with its owning generation.
+    progress.set(progress::Stage::Verifying);
     identity::verify_generation(staging.path(), &descriptor)?;
     activation::activate(&root, staging, &descriptor)?;
-    check_installed(&root, &sha)
+    check_installed(&root, &sha)?;
+    delta::clean_store(&root);
+    Ok(())
+}
+
+/// One line for the recovery screen; the full error stays in the log.
+pub fn write_failure(path: &Path, error: &Error) {
+    let line: String = error
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect();
+    if let Err(write) = fs::write(path, format!("{line}\n")) {
+        eprintln!("runtime installer failure note {}: {write}", path.display());
+    }
 }
 
 /// Only reuse a complete, regular, exact-source archive; active executables may

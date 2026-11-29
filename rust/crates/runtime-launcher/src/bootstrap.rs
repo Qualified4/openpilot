@@ -41,6 +41,39 @@ fn error_screen(paths: &Paths, message: &str, stopped: &AtomicBool) {
     }
 }
 
+/// Set by launch_openpilot.sh when ensure_runtime.sh failed; the value is
+/// the one-line reason. The previous generation's launcher then serves
+/// recovery instead of the boot logo waiting for a package that is not there.
+const INSTALL_FAILURE: &str = "CARROT_RUNTIME_INSTALL_FAILURE";
+
+fn install_failure_message(reason: &str) -> String {
+    let reason: String = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let reason: String = reason.chars().take(300).collect();
+    let reason = if reason.is_empty() {
+        "unknown error".to_owned()
+    } else {
+        reason
+    };
+    format!("Runtime update failed: {reason}\n\nRecovery: port 6999 / Carrot Web: port 7000")
+}
+
+fn install_failure(paths: &Paths, reason: &str, stopped: &AtomicBool) {
+    if let Err(error) = system::enable_recovery_ssh(paths) {
+        eprintln!("recovery ssh: {error}");
+    }
+    recovery(paths);
+    if let Err(error) = background(
+        paths,
+        "openpilot-carrot-web-watchdog",
+        vec![paths.repository.clone().into_os_string()],
+        "carrot_server.log",
+    ) {
+        eprintln!("carrot web startup: {error}");
+    }
+    error_screen(paths, &install_failure_message(reason), stopped);
+    wait(stopped);
+}
+
 fn verify_agnos_package(paths: &Paths) -> Result<String, Error> {
     if !paths.system.join("AGNOS").is_file() {
         return Err(Error::Configuration("AGNOS runtime required".into()));
@@ -87,7 +120,10 @@ fn verified_manifest_identity(repository: &std::path::Path) -> Result<String, Er
     Ok(digest)
 }
 
-fn model_boot_fallback(status: std::process::ExitStatus, delivery_failed: bool) -> Result<bool, Error> {
+fn model_boot_fallback(
+    status: std::process::ExitStatus,
+    delivery_failed: bool,
+) -> Result<bool, Error> {
     match status.code() {
         Some(0) => Ok(delivery_failed),
         // EX_TEMPFAIL is reserved by openpilot-usbgpu-model --boot for a
@@ -230,6 +266,11 @@ pub fn main() -> Result<(), Error> {
         signal_hook::consts::SIGINT,
         signal_hook::consts::SIGTERM,
     ])?;
+    if let Some(reason) = env::var_os(INSTALL_FAILURE) {
+        env::remove_var(INSTALL_FAILURE);
+        install_failure(&paths, &reason.to_string_lossy(), &stopped);
+        return Ok(());
+    }
     let Some(lock) = acquire(&paths, &stopped)? else {
         if !stopped.load(Ordering::Relaxed) {
             recovery(&paths);
@@ -283,10 +324,21 @@ pub fn main() -> Result<(), Error> {
     Ok(())
 }
 
-
 #[cfg(test)]
 mod boot_fallback_tests {
-    use super::model_boot_fallback;
+    use super::{install_failure_message, model_boot_fallback};
+
+    #[test]
+    fn install_failure_screen_names_reason_and_recovery_ports() {
+        let message = install_failure_message("network unavailable:\n retries exhausted");
+        assert_eq!(
+            message.lines().next(),
+            Some("Runtime update failed: network unavailable: retries exhausted")
+        );
+        assert!(message.contains("port 6999") && message.contains("port 7000"));
+        assert!(install_failure_message(&"x".repeat(500)).len() < 400);
+        assert!(install_failure_message("").contains("unknown error"));
+    }
     use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
 
     #[test]

@@ -1,0 +1,459 @@
+//! Delta install against real sealed packages built by `pack::run`.
+use crate::{
+    activation, delta::BLOB_STORE, identity, pack, run, transport, Download, Options, Result,
+};
+use flate2::{write::GzEncoder, Compression};
+use std::{
+    cell::RefCell,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+fn git(root: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn commit(root: &Path) -> String {
+    git(root, &["commit", "--allow-empty", "-q", "-m", "release"]);
+    git(root, &["rev-parse", "HEAD"])
+}
+
+fn elf(tag: &str) -> Vec<u8> {
+    let mut bytes = vec![0_u8; 64];
+    bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+    bytes[18..20].copy_from_slice(&183_u16.to_le_bytes());
+    bytes[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    bytes[52..54].copy_from_slice(&64_u16.to_le_bytes());
+    bytes.extend_from_slice(tag.as_bytes());
+    bytes
+}
+
+const BINARIES: [&str; 16] = [
+    "openpilot-launch",
+    "openpilot-runtime-install",
+    "openpilot-manager",
+    "openpilot-process-child",
+    "openpilot-reboot",
+    "openpilot-startup-recovery",
+    "openpilot-carrot-recovery",
+    "openpilot-carrot-web-watchdog",
+    "openpilot-carrot-server",
+    "openpilot-agnos",
+    "openpilot-agnos-updater",
+    "openpilot-text-window",
+    "openpilot-usbgpu-model",
+    "openpilot-bootlog",
+    "openpilot-usbgpu-worker",
+    "openpilot-usbgpu-probe",
+];
+
+/// Package members for one release; `changed` binaries get new bytes.
+fn members(version: &str, changed: &[&str]) -> Vec<(String, Vec<u8>, bool)> {
+    let mut files: Vec<_> = BINARIES
+        .iter()
+        .map(|name| {
+            let tag = if changed.contains(name) {
+                version
+            } else {
+                "base"
+            };
+            (
+                format!("rust/bin/{name}"),
+                elf(&format!("{name}-{tag}")),
+                true,
+            )
+        })
+        .collect();
+    files.push((
+        "rust/bin/usbgpu-assets/model.bin".into(),
+        format!(
+            "weights-{}",
+            if changed.contains(&"assets") {
+                version
+            } else {
+                "base"
+            }
+        )
+        .repeat(1000)
+        .into_bytes(),
+        false,
+    ));
+    files
+}
+
+/// Seals a package exactly like the release recipe, then indexes it.
+fn release(sha: &str, files: &[(String, Vec<u8>, bool)], indexed: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "schema": 1,
+        "source_commit": sha,
+        "agnos_version": "19.8-carrot-bt1",
+        "files": files.iter().map(|(path, data, executable)| serde_json::json!({
+            "path": path,
+            "sha256": format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(data)),
+            "executable": executable,
+        })).collect::<Vec<_>>(),
+    });
+    let manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+    let name = format!("openpilot-rust-{sha}-aarch64.tar.gz");
+    let mut builder = tar::Builder::new(GzEncoder::new(
+        fs::File::create(dir.path().join(&name)).unwrap(),
+        Compression::fast(),
+    ));
+    let mut unpacked = manifest.len() as u64;
+    let mut append = |path: &str, data: &[u8], mode: u32| {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(mode);
+        header.set_cksum();
+        builder.append_data(&mut header, path, data).unwrap();
+    };
+    for (path, data, executable) in files {
+        append(path, data, if *executable { 0o755 } else { 0o644 });
+        unpacked += data.len() as u64;
+    }
+    append("rust/runtime-manifest.json", &manifest, 0o644);
+    builder.into_inner().unwrap().finish().unwrap();
+    fs::write(dir.path().join("runtime-manifest.json"), &manifest).unwrap();
+    let archive = dir.path().join(&name);
+    let descriptor = serde_json::json!({
+        "schema": 1,
+        "source_commit": sha,
+        "architecture": "aarch64",
+        "agnos_version": "19.8-carrot-bt1",
+        "manifest_sha256": format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&manifest)),
+        "archive": {
+            "name": name,
+            "sha256": identity::digest(&archive).unwrap(),
+            "bytes": fs::metadata(&archive).unwrap().len(),
+            "unpacked_bytes": unpacked,
+        },
+    });
+    fs::write(
+        dir.path().join("runtime-release.json"),
+        serde_json::to_vec(&descriptor).unwrap(),
+    )
+    .unwrap();
+    if indexed {
+        pack::run(dir.path(), dir.path()).unwrap();
+    }
+    dir
+}
+
+/// Serves one release directory by asset name and records every request.
+struct Mirror {
+    dir: PathBuf,
+    requests: RefCell<Vec<String>>,
+    fail_blobs_after: Option<usize>,
+    fail_archive: bool,
+    corrupt: Option<String>,
+}
+impl Mirror {
+    fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            requests: RefCell::default(),
+            fail_blobs_after: None,
+            fail_archive: false,
+            corrupt: None,
+        }
+    }
+    fn blobs(&self) -> usize {
+        self.requests
+            .borrow()
+            .iter()
+            .filter(|n| n.starts_with("blob-"))
+            .count()
+    }
+    fn archive(&self) -> bool {
+        self.requests
+            .borrow()
+            .iter()
+            .any(|n| n.ends_with(".tar.gz"))
+    }
+}
+impl Download for Mirror {
+    fn download(&self, url: &str, destination: &Path, max_bytes: u64) -> Result<()> {
+        let name = url.rsplit('/').next().unwrap().to_owned();
+        self.requests.borrow_mut().push(name.clone());
+        if name.starts_with("blob-") && self.fail_blobs_after.is_some_and(|n| self.blobs() > n) {
+            return Err(crate::invalid("simulated interruption"));
+        }
+        if name.ends_with(".tar.gz") && self.fail_archive {
+            return Err(crate::invalid("simulated network loss"));
+        }
+        let mut data = fs::read(self.dir.join(&name))?;
+        if self.corrupt.as_deref() == Some(name.as_str()) {
+            let middle = data.len() / 2;
+            data[middle] ^= 0xff;
+        }
+        if data.len() as u64 > max_bytes {
+            return Err(crate::invalid("too large"));
+        }
+        fs::write(destination, data)?;
+        Ok(())
+    }
+}
+
+fn options(root: &Path) -> Options {
+    Options {
+        root: root.to_path_buf(),
+        check: false,
+        offline: None,
+        reserve_bytes: 0,
+        spinner: None,
+        failure_file: None,
+        reuse: Vec::new(),
+    }
+}
+
+fn checkout() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    git(root.path(), &["init", "-q"]);
+    root
+}
+
+/// Installs v1 in full and returns the checkout plus the v1 manifest files.
+fn installed() -> (tempfile::TempDir, Vec<(String, Vec<u8>, bool)>) {
+    let root = checkout();
+    let sha = commit(root.path());
+    let files = members("v1", &[]);
+    let published = release(&sha, &files, false);
+    let mirror = Mirror::new(published.path());
+    run(&options(root.path()), &mirror).unwrap();
+    assert!(mirror.archive());
+    (root, files)
+}
+
+fn assert_installed(root: &Path, files: &[(String, Vec<u8>, bool)]) {
+    for (path, data, _) in files {
+        assert_eq!(&fs::read(root.join(path)).unwrap(), data, "{path}");
+    }
+    let mut check = options(root);
+    check.check = true;
+    run(&check, &Mirror::new(Path::new("/nonexistent"))).unwrap();
+    assert!(!root.join(BLOB_STORE).exists(), "delta store retained");
+}
+
+#[test]
+fn unchanged_release_downloads_no_files() {
+    let (root, files) = installed();
+    let sha = commit(root.path());
+    let published = release(&sha, &files, true);
+    let mirror = Mirror::new(published.path());
+    run(&options(root.path()), &mirror).unwrap();
+    assert_eq!(mirror.blobs(), 0);
+    assert!(!mirror.archive());
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn one_changed_binary_downloads_one_file_and_links_the_rest() {
+    let (root, _) = installed();
+    let unchanged = root.path().join("rust/bin/openpilot-manager");
+    let before = fs::metadata(&unchanged).unwrap().ino();
+    let sha = commit(root.path());
+    let files = members("v2", &["openpilot-carrot-server"]);
+    let published = release(&sha, &files, true);
+    let mirror = Mirror::new(published.path());
+    run(&options(root.path()), &mirror).unwrap();
+    assert_eq!(mirror.blobs(), 1);
+    assert!(!mirror.archive());
+    // The unchanged executable is the same inode, hard-linked from v1.
+    assert_eq!(fs::metadata(&unchanged).unwrap().ino(), before);
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn all_changed_files_are_downloaded() {
+    let (root, _) = installed();
+    let sha = commit(root.path());
+    let mut changed: Vec<&str> = BINARIES.to_vec();
+    changed.push("assets");
+    let files = members("v2", &changed);
+    let published = release(&sha, &files, true);
+    let mirror = Mirror::new(published.path());
+    run(&options(root.path()), &mirror).unwrap();
+    assert_eq!(mirror.blobs(), files.len());
+    assert!(!mirror.archive());
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn damaged_download_is_rejected_and_full_package_installs() {
+    let (root, _) = installed();
+    let sha = commit(root.path());
+    let files = members("v2", &["openpilot-manager"]);
+    let published = release(&sha, &files, true);
+    let changed = format!(
+        "blob-{:x}.gz",
+        <sha2::Sha256 as sha2::Digest>::digest(&files[2].1)
+    );
+    let mut mirror = Mirror::new(published.path());
+    mirror.corrupt = Some(changed);
+    run(&options(root.path()), &mirror).unwrap();
+    assert!(mirror.archive(), "full package fallback not used");
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn damaged_local_file_is_downloaded_instead_of_linked() {
+    let (root, files) = installed();
+    // Damage v1's copy of an executable that v2 does not change.
+    let generation = activation::active_generation(root.path()).unwrap();
+    fs::write(generation.join("rust/bin/openpilot-reboot"), elf("damaged")).unwrap();
+    let sha = commit(root.path());
+    let published = release(&sha, &files, true);
+    let mirror = Mirror::new(published.path());
+    run(&options(root.path()), &mirror).unwrap();
+    assert_eq!(mirror.blobs(), 1);
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn interrupted_delta_resumes_with_remaining_files() {
+    let (root, _) = installed();
+    let sha = commit(root.path());
+    let changed = [
+        "openpilot-manager",
+        "openpilot-launch",
+        "openpilot-reboot",
+        "assets",
+    ];
+    let files = members("v2", &changed);
+    let published = release(&sha, &files, true);
+    let mut first = Mirror::new(published.path());
+    first.fail_blobs_after = Some(2);
+    first.fail_archive = true;
+    assert!(run(&options(root.path()), &first).is_err());
+    let kept = fs::read_dir(root.path().join(BLOB_STORE)).unwrap().count();
+    assert_eq!(kept, 2, "verified downloads must survive the interruption");
+    let second = Mirror::new(published.path());
+    run(&options(root.path()), &second).unwrap();
+    assert_eq!(second.blobs(), changed.len() - 2);
+    assert!(!second.archive());
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn release_without_index_or_manifest_uses_full_package() {
+    let (root, _) = installed();
+    let sha = commit(root.path());
+    let files = members("v2", &["openpilot-manager"]);
+    let plain = release(&sha, &files, false);
+    let mirror = Mirror::new(plain.path());
+    run(&options(root.path()), &mirror).unwrap();
+    assert!(mirror.archive());
+    assert_eq!(mirror.blobs(), 0);
+    assert_installed(root.path(), &files);
+
+    let sha = commit(root.path());
+    let files = members("v3", &["openpilot-launch"]);
+    let published = release(&sha, &files, true);
+    fs::remove_file(published.path().join("runtime-manifest.json")).unwrap();
+    let mirror = Mirror::new(published.path());
+    run(&options(root.path()), &mirror).unwrap();
+    assert!(mirror.archive());
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn failure_note_is_one_bounded_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("failure");
+    crate::write_failure(
+        &path,
+        &crate::invalid(format!("network\nunavailable {}", "x".repeat(400))),
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.starts_with("network unavailable "));
+    assert!(text.trim_end().chars().count() <= 300);
+}
+
+/// One end-to-end pass over real curl and a local HTTP server.
+#[test]
+fn delta_install_over_local_http() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+    let (root, _) = installed();
+    let sha = commit(root.path());
+    let files = members("v2", &["openpilot-carrot-server", "assets"]);
+    let published = release(&sha, &files, true);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let served = published.path().to_path_buf();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let server_log = std::sync::Arc::clone(&log);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut header = String::new();
+            while reader.read_line(&mut header).is_ok_and(|n| n > 0) && header != "\r\n" {
+                header.clear();
+            }
+            let name = line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_owned();
+            server_log.lock().unwrap().push(name.clone());
+            let response = match fs::read(served.join(&name)) {
+                Ok(body) => [
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes(),
+                    body,
+                ]
+                .concat(),
+                Err(_) => {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_vec()
+                }
+            };
+            let _ = stream.write_all(&response);
+        }
+    });
+    struct Http(String);
+    impl Download for Http {
+        fn download(&self, url: &str, destination: &Path, max_bytes: u64) -> Result<()> {
+            let path = url.strip_prefix(transport::RELEASE_ROOT).unwrap();
+            let budget = transport::NetworkBudget::new(std::time::Duration::from_secs(30));
+            transport::curl_download(
+                &format!("{}{path}", self.0),
+                destination,
+                max_bytes,
+                false,
+                &budget,
+            )
+        }
+    }
+    run(&options(root.path()), &Http(format!("http://{address}"))).unwrap();
+    let requests = log.lock().unwrap().clone();
+    assert_eq!(
+        requests.iter().filter(|n| n.starts_with("blob-")).count(),
+        2,
+        "{requests:?}"
+    );
+    assert!(!requests.iter().any(|n| n.ends_with(".tar.gz")));
+    assert_installed(root.path(), &files);
+}

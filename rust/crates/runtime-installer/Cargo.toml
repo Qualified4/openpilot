@@ -22,3 +22,7 @@ thiserror = "2"
 [[bin]]
 name = "openpilot-runtime-install"
 path = "src/main.rs"
+
+[[bin]]
+name = "openpilot-runtime-delta-pack"
+path = "src/bin/delta_pack.rs"
