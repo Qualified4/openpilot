@@ -1,67 +1,22 @@
-use crate::{road_viewer, road_viewer::Credentials, Error, Payload, PostResult};
-use reqwest::{header, Client};
+//! Stoppable reqwest transport for the shared RV1 client.
+use openpilot_road_viewer_diag::Transport;
+use reqwest::Client;
 use std::{
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-pub struct Http(tokio::runtime::Runtime);
-impl Http {
-    pub fn new() -> std::io::Result<Self> {
-        Ok(Self(
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()?,
-        ))
-    }
-    pub fn post(&self, credentials: &Credentials, payload: &Payload, seconds: f64) -> PostResult {
-        outcome(self.0.block_on(request(credentials, payload, seconds)))
-    }
-    pub fn post_stoppable(
-        &self,
-        credentials: &Credentials,
-        payload: &Payload,
-        seconds: f64,
-        stop: &AtomicBool,
-    ) -> Result<PostResult, Error> {
-        self.0.block_on(async {
-            let mut pending = std::pin::pin!(request(credentials, payload, seconds));
-            loop {
-                if stop.load(Ordering::Relaxed) {
-                    return Err(Error::Stopped);
-                }
-                if let Ok(result) =
-                    tokio::time::timeout(Duration::from_millis(20), pending.as_mut()).await
-                {
-                    return Ok(outcome(result));
-                }
-            }
-        })
-    }
-}
-
-fn outcome(result: Result<PostResult, String>) -> PostResult {
-    result.unwrap_or_else(|body| PostResult {
-        ok: false,
-        status: 0,
-        body,
-    })
-}
-
-fn transport_error(error: reqwest::Error) -> String {
-    if error.is_timeout() {
-        "timed out".into()
-    } else {
-        error.to_string()
-    }
+pub struct Http<'a> {
+    pub runtime: &'a tokio::runtime::Runtime,
+    pub stop: &'a AtomicBool,
 }
 
 async fn request(
-    credentials: &Credentials,
-    payload: &Payload,
-    seconds: f64,
-) -> Result<PostResult, String> {
-    let timeout = Duration::try_from_secs_f64(seconds).map_err(|error| error.to_string())?;
+    url: &str,
+    headers: &[(&'static str, String)],
+    body: &[u8],
+    timeout: Duration,
+) -> Result<(u16, Vec<u8>), String> {
     let client = Client::builder()
         .connect_timeout(timeout)
         .read_timeout(timeout)
@@ -73,31 +28,55 @@ async fn request(
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .build()
-        .map_err(transport_error)?;
-    let body = serde_json::to_vec(payload).map_err(|error| error.to_string())?;
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_secs();
+        .map_err(|error| error.to_string())?;
     let mut request = client
-        .post(credentials.endpoint())
-        .header(header::USER_AGENT, road_viewer::USER_AGENT)
-        .header(header::ACCEPT_ENCODING, "identity")
-        .header(header::CONNECTION, "close")
-        .header(header::CONTENT_TYPE, "application/json");
-    for (name, value) in credentials.headers(timestamp, &road_viewer::nonce(), &body) {
-        request = request.header(name, value);
+        .post(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .header(reqwest::header::CONNECTION, "close");
+    for (name, value) in headers {
+        request = request.header(*name, value);
     }
-    let response = request.body(body).send().await.map_err(transport_error)?;
+    let response = request
+        .body(body.to_vec())
+        .send()
+        .await
+        .map_err(|error| if error.is_timeout() { "timed out".into() } else { error.to_string() })?;
     let status = response.status().as_u16();
-    let bytes = match response.bytes().await {
-        Ok(bytes) => bytes.to_vec(),
-        Err(_) if !(200..300).contains(&status) => Vec::new(),
-        Err(error) => return Err(transport_error(error)),
-    };
-    Ok(PostResult {
-        ok: (200..300).contains(&status),
-        status,
-        body: String::from_utf8_lossy(&bytes).into_owned(),
-    })
+    let bytes = response.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+    Ok((status, bytes))
+}
+
+impl Transport for Http<'_> {
+    fn post(
+        &mut self,
+        url: &str,
+        headers: &[(&'static str, String)],
+        body: &[u8],
+        timeout_s: f64,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let timeout = Duration::try_from_secs_f64(timeout_s).map_err(|e| e.to_string())?;
+        self.runtime.block_on(async {
+            let mut pending = std::pin::pin!(request(url, headers, body, timeout));
+            loop {
+                if self.stop.load(Ordering::Relaxed) {
+                    return Err("stopped".into());
+                }
+                if let Ok(result) =
+                    tokio::time::timeout(Duration::from_millis(20), pending.as_mut()).await
+                {
+                    return result;
+                }
+            }
+        })
+    }
+    fn sleep(&mut self, seconds: f64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs_f64(seconds.max(0.));
+        while Instant::now() < deadline {
+            if self.stop.load(Ordering::Relaxed) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !self.stop.load(Ordering::Relaxed)
+    }
 }

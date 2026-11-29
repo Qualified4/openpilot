@@ -2999,24 +2999,19 @@ dependencies = [
 name = "openpilot-cweb-push"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "hex",
- "hmac",
  "libc",
  "openpilot-logging",
  "openpilot-managed-entry",
  "openpilot-params",
  "openpilot-params-typed",
- "rand 0.9.5",
+ "openpilot-road-viewer-diag",
  "reqwest",
  "rustix",
  "serde",
  "serde_json",
- "sha2",
  "signal-hook",
  "thiserror 2.0.21",
  "tokio",
- "url",
 ]
 
 [[package]]

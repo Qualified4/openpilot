@@ -1,6 +1,4 @@
-use openpilot_cweb_push::{
-    cli::Options, helpers, native::Native, Error, Platform, Reporter, StatusKind,
-};
+use openpilot_cweb_push::{cli::Options, native::Native, netlink::Monitor, Error, Reporter};
 use std::{
     io::Write,
     process::ExitCode,
@@ -8,24 +6,8 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, Instant},
 };
 
-fn sleep(seconds: f64, stop: &AtomicBool) -> Result<(), Error> {
-    let duration =
-        Duration::try_from_secs_f64(seconds).map_err(|error| Error::Contract(error.to_string()))?;
-    let deadline = Instant::now()
-        .checked_add(duration)
-        .ok_or_else(|| Error::Contract("sleep duration overflow".into()))?;
-    while !stop.load(Ordering::Relaxed) {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        std::thread::sleep(remaining.min(Duration::from_millis(50)));
-    }
-    Ok(())
-}
 fn run() -> Result<(), Error> {
     let Some(options) = Options::parse()? else {
         return Ok(());
@@ -38,28 +20,28 @@ fn run() -> Result<(), Error> {
         options.config.credentials.clone().into(),
         Arc::clone(&stop),
     )?;
-    let mut reporter = Reporter::new(options.config, &mut io);
+    let mut reporter = Reporter::new(options.config);
+    let monitor = Monitor::open();
     println!(
-        "[cweb_push] starting road_viewer heartbeat iface={} port={} heartbeat_interval={}s",
-        reporter.config.iface, reporter.config.port, reporter.config.heartbeat_interval_s
+        "[cweb_push] starting road_viewer heartbeat iface={} port={} interval={}s netlink={}",
+        reporter.config.iface,
+        reporter.config.port,
+        reporter.config.heartbeat_interval_s,
+        if monitor.available() { "True" } else { "False" }
     );
     std::io::stdout().flush()?;
+    reporter.step(&mut io, false)?;
     if options.once {
-        let deadline = io.monotonic() + helpers::maximum(reporter.config.debounce_s + 2., 3.);
-        while io.monotonic() < deadline && !stop.load(Ordering::Relaxed) {
-            if reporter.poll_once(&mut io)? {
-                return Ok(());
-            }
-            sleep(helpers::minimum(options.interval, 0.5), &stop)?;
+        return Ok(());
+    }
+    // ccnc-hda1 run_forever: wake on a Netlink IPv4 change or the next state check.
+    while !stop.load(Ordering::Relaxed) {
+        let wait = reporter.next_wait_s(&io, monitor.available());
+        let event = monitor.wait(wait, &stop);
+        if stop.load(Ordering::Relaxed) {
+            break;
         }
-        if !stop.load(Ordering::Relaxed) {
-            io.emit(reporter.status(StatusKind::OnceNoReport, &io))?;
-        }
-    } else {
-        while !stop.load(Ordering::Relaxed) {
-            reporter.poll_once(&mut io)?;
-            sleep(helpers::maximum(options.interval, 1.), &stop)?;
-        }
+        reporter.step(&mut io, event)?;
     }
     Ok(())
 }

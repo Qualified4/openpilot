@@ -1,19 +1,20 @@
-use crate::{
-    address, helpers, http::Http, road_viewer::Credentials, DeviceState, Error, Payload, Platform,
-    PostResult, Status,
-};
+use crate::{address, helpers, http::Http, DeviceState, DiagResult, Error, Payload, Platform, Status};
 use openpilot_logging::producer::{Factory, Logger};
 use openpilot_params::Params;
+use openpilot_road_viewer_diag::{post_signed_json, HEARTBEAT_PATH, MAX_HEARTBEAT_BODY_BYTES};
 use std::{
     io::Write,
     path::PathBuf,
-    sync::{atomic::AtomicBool, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 pub struct Native {
     params: Params,
     logger: Logger,
-    http: Http,
+    runtime: tokio::runtime::Runtime,
     stop: Arc<AtomicBool>,
     credentials: PathBuf,
     pub fixture_ip: Option<PathBuf>,
@@ -27,7 +28,9 @@ impl Native {
         Ok(Self {
             params: Params::for_runtime()?,
             logger: Factory::for_runtime()?.logger(),
-            http: Http::new()?,
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?,
             fixture_ip,
             credentials,
             stop,
@@ -52,9 +55,6 @@ impl Platform for Native {
     fn wall_seconds(&self) -> f64 {
         clock(rustix::time::ClockId::Realtime)
     }
-    fn uniform(&mut self, low: f64, high: f64) -> f64 {
-        low + (high - low) * rand::random::<f64>()
-    }
     fn local_ip(&mut self, iface: &str) -> String {
         match &self.fixture_ip {
             Some(path) => std::fs::read_to_string(path)
@@ -66,28 +66,31 @@ impl Platform for Native {
     fn device_state(&mut self) -> DeviceState {
         let onroad = self.param("IsOnroad");
         DeviceState {
-            is_onroad: matches!(onroad.as_str(), "1" | "true" | "True"),
-            branch: self.param("GitBranch").chars().take(128).collect(),
-            commit: self.param("GitCommit").chars().take(64).collect(),
-            car_name: self.param("CarName").chars().take(128).collect(),
+            is_onroad: matches!(onroad.to_lowercase().as_str(), "1" | "true" | "yes" | "on"),
+            branch: self.param("GitBranch"),
+            commit: self.param("GitCommit"),
+            car_name: self.param("CarName"),
         }
     }
-    fn post(&mut self, payload: &Payload, timeout_s: f64) -> Result<PostResult, Error> {
-        let skipped = |body: String| {
-            Ok(PostResult {
-                ok: false,
-                status: 0,
-                body,
-            })
+    fn post(&mut self, payload: &Payload, timeout_s: f64, retry_delays: &[f64]) -> Result<DiagResult, Error> {
+        let body = openpilot_road_viewer_diag::body(payload);
+        let mut transport = Http {
+            runtime: &self.runtime,
+            stop: &self.stop,
         };
-        match Credentials::load(&self.credentials) {
-            Ok(Some(credentials)) => {
-                self.http
-                    .post_stoppable(&credentials, payload, timeout_s, &self.stop)
-            }
-            Ok(None) => skipped("road_viewer_not_paired".into()),
-            Err(error) => skipped(error),
+        let result = post_signed_json(
+            &mut transport,
+            &self.credentials,
+            HEARTBEAT_PATH,
+            &body,
+            MAX_HEARTBEAT_BODY_BYTES,
+            timeout_s,
+            retry_delays,
+        );
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(Error::Stopped);
         }
+        Ok(result)
     }
     fn emit(&mut self, status: Status) -> Result<(), Error> {
         let mut output = std::io::stdout().lock();

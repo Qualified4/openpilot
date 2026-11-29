@@ -4,7 +4,6 @@ use std::path::PathBuf;
 pub struct Options {
     pub config: Config,
     pub once: bool,
-    pub interval: f64,
     pub fixture_ip: Option<PathBuf>,
 }
 fn variable(name: &str, default: &str) -> String {
@@ -20,15 +19,13 @@ impl Options {
         let mut config = Config {
             iface: variable("CWEB_PUSH_IFACE", "wlan0"),
             port: number("port", &variable("CWEB_PUSH_PORT", "7000"))?,
-            timeout_s: number("timeout", &variable("CWEB_PUSH_TIMEOUT_S", "4"))?,
+            timeout_s: number("timeout", &variable("CWEB_PUSH_TIMEOUT_S", "5"))?,
             heartbeat_interval_s: number(
                 "heartbeat interval",
                 &variable("CWEB_PUSH_HEARTBEAT_INTERVAL_S", "45"),
             )?,
-            debounce_s: number("debounce", &variable("CWEB_PUSH_DEBOUNCE_S", "1"))?,
             ..Config::default()
         };
-        let mut interval = number("interval", &variable("CWEB_PUSH_INTERVAL_S", "5"))?;
         let mut once = false;
         let mut fixture_ip = None;
         let mut arguments = std::env::args().skip(1);
@@ -43,7 +40,7 @@ impl Options {
             }
             match name {
                 "--help" | "-h" => {
-                    println!("openpilot-cweb-push [--once] [--dry-run] [--credentials FILE] [--iface IFACE] [--port PORT] [--interval SECONDS] [--heartbeat-interval SECONDS] [--debounce SECONDS] [--timeout SECONDS]\n--fixture-ip FILE redirects address discovery to an owned file (test only).");
+                    println!("openpilot-cweb-push [--once] [--dry-run] [--credentials FILE] [--iface IFACE] [--port PORT] [--heartbeat-interval SECONDS] [--timeout SECONDS]\n--fixture-ip FILE redirects address discovery to an owned file (test only).");
                     return Ok(None);
                 }
                 "--once" => once = true,
@@ -57,11 +54,9 @@ impl Options {
                         "--credentials" => config.credentials = value,
                         "--iface" => config.iface = value,
                         "--port" => config.port = number(name, &value)?,
-                        "--interval" => interval = number(name, &value)?,
                         "--heartbeat-interval" => {
                             config.heartbeat_interval_s = number(name, &value)?
                         }
-                        "--debounce" => config.debounce_s = number(name, &value)?,
                         "--timeout" => config.timeout_s = number(name, &value)?,
                         "--fixture-ip" => fixture_ip = Some(PathBuf::from(value)),
                         _ => return Err(Error::Contract(format!("unknown option: {name}"))),
@@ -72,7 +67,6 @@ impl Options {
         Ok(Some(Self {
             config,
             once,
-            interval,
             fixture_ip,
         }))
     }
