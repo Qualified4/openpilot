@@ -363,6 +363,11 @@ impl Client {
     }
     /// Only a handed-over native generic worker may absorb slow live replies.
     /// Boot smoke and recovery probes require every reply.
+    /// The worker process, so the frame thread can give it the live
+    /// scheduling it was loaded without.
+    pub fn worker_id(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
     pub fn enter_live(&mut self) {
         if self.native_generic && self.live.is_none() {
             self.live = Some(Live::default());

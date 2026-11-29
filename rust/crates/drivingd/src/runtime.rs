@@ -312,6 +312,9 @@ impl<'a> DrivingRuntime<'a> {
         model.client.enter_live();
         self.usb = Some(model);
     }
+    pub fn usb_worker_id(&self) -> Option<u32> {
+        self.usb.as_ref().and_then(|usb| usb.client.worker_id())
+    }
     pub fn uses_usb(&self) -> bool {
         self.usb.is_some()
     }

@@ -253,6 +253,61 @@ impl<T: Candidate> Drop for Task<T> {
         }
     }
 }
+/// modeld's live frame scheduling (carrot's `config_realtime_process(7, 54)`).
+pub const LIVE_PRIORITY: i32 = 54;
+pub const LIVE_CORE: usize = 7;
+
+/// Give a claimed eGPU worker modeld's live scheduling. It was loaded on the
+/// background task, so it inherited SCHED_OTHER, cores 0-3 and nice 10. carrot
+/// starts its worker from the already-realtime modeld, so the worker inherits
+/// SCHED_FIFO 54 on core 7; every per-frame USB exchange runs in that worker.
+/// Scheduling is per thread on Linux, so every existing thread is changed;
+/// threads the worker starts later inherit from them.
+pub fn live_worker_scheduling(pid: u32) -> std::io::Result<()> {
+    schedule_worker(pid, LIVE_CORE)
+}
+
+fn schedule_worker(pid: u32, core: usize) -> std::io::Result<()> {
+    for tid in worker_threads(std::path::Path::new(&format!("/proc/{pid}/task")))? {
+        schedule_thread(tid, core)?;
+    }
+    Ok(())
+}
+
+fn worker_threads(tasks: &std::path::Path) -> std::io::Result<Vec<i32>> {
+    let mut threads = Vec::new();
+    for entry in std::fs::read_dir(tasks)? {
+        if let Some(tid) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        {
+            threads.push(tid);
+        }
+    }
+    Ok(threads)
+}
+
+fn schedule_thread(tid: i32, core: usize) -> std::io::Result<()> {
+    // SAFETY: PRIO_PROCESS with a thread id changes only that thread's nice value.
+    if unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut cores = rustix::thread::CpuSet::new();
+    cores.set(core);
+    let thread = rustix::thread::Pid::from_raw(tid)
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    rustix::thread::sched_setaffinity(Some(thread), &cores).map_err(std::io::Error::from)?;
+    // SAFETY: sched_param is all integers; it is read only during this call.
+    let mut settings: libc::sched_param = unsafe { std::mem::zeroed() };
+    settings.sched_priority = LIVE_PRIORITY;
+    // SAFETY: as above; tid names one thread of the worker process.
+    if unsafe { libc::sched_setscheduler(tid, libc::SCHED_FIFO, &settings) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub(crate) fn background_scheduling() -> std::io::Result<()> {
     // SAFETY: GNU/MUSL sched_param contains only C integers, integer timespecs,
     // and reserved storage; all-zero is valid for every field.
@@ -290,6 +345,47 @@ mod tests {
     fn started(hold: bool) -> Task<Worker> {
         // Health::default() is not healthy: the internal model has published nothing.
         Task::start_with_schedule(Arc::new(Health::default()), |_| Ok(Worker), || Ok(()), hold)
+    }
+
+    #[test]
+    fn every_thread_of_the_worker_is_listed() {
+        let tasks = tempfile::tempdir().unwrap();
+        for name in ["4100", "4101", "4107", "not-a-thread"] {
+            std::fs::create_dir(tasks.path().join(name)).unwrap();
+        }
+        let mut threads = super::worker_threads(tasks.path()).unwrap();
+        threads.sort_unstable();
+        assert_eq!(threads, [4100, 4101, 4107]);
+    }
+
+    #[test]
+    fn a_live_worker_thread_runs_with_modeld_scheduling() {
+        // Core 0 exists on every host; core 7 is checked on the device. An
+        // unprivileged host may refuse SCHED_FIFO after the affinity is set.
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let result = super::schedule_worker(pid, 0);
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        match result {
+            Ok(()) => {
+                assert!(status.contains("Cpus_allowed_list:\t0\n"), "{status}");
+                // stat fields after the command: 18 priority, 19 nice, 40 rt_priority, 41 policy.
+                let fields: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
+                assert_eq!(fields[16], "0", "nice");
+                assert_eq!(fields[37], super::LIVE_PRIORITY.to_string(), "rt_priority");
+                assert_eq!(fields[38], libc::SCHED_FIFO.to_string(), "policy");
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+                assert!(status.contains("Cpus_allowed_list:\t0\n"), "{status}");
+            }
+        }
     }
 
     #[test]

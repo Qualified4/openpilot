@@ -570,6 +570,7 @@ pub fn run(
                 match recovered {
                     Ok(Some(model)) => {
                         runtime.enable_usb(model);
+                        process::live_worker(logger, runtime.usb_worker_id())?;
                         usb_first_publication = true;
                         params.put_bool("UsbGpuStartupFailed", false)?;
                         params.put_bool("UsbGpuLoading", true)?;

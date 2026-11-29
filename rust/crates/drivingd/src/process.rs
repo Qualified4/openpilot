@@ -21,15 +21,40 @@ pub fn configure() -> Result<(), Error> {
     if std::path::Path::new("/TICI").is_file() {
         // SAFETY: sched_param contains integers/timespecs; zero initializes musl's additional fields.
         let mut settings: libc::sched_param = unsafe { std::mem::zeroed() };
-        settings.sched_priority = 54;
+        settings.sched_priority = openpilot_driving_modeld::recovery_task::LIVE_PRIORITY;
         // SAFETY: sched_setscheduler borrows the initialized parameter only during this call.
         if unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO, &settings) } != 0 {
             return Err(std::io::Error::last_os_error().into());
         }
         let mut cores = rustix::thread::CpuSet::new();
-        cores.set(7);
+        cores.set(openpilot_driving_modeld::recovery_task::LIVE_CORE);
         rustix::thread::sched_setaffinity(None, &cores).map_err(std::io::Error::from)?;
     }
+    Ok(())
+}
+
+/// A claimed eGPU worker runs every frame's USB exchange, so it gets modeld's
+/// live scheduling. A refusal is logged and driving continues on the slower
+/// background scheduling the worker was loaded with.
+pub fn live_worker(logger: &mut Logger, worker: Option<u32>) -> Result<(), Error> {
+    let Some(pid) = worker.filter(|_| std::path::Path::new("/TICI").is_file()) else {
+        return Ok(());
+    };
+    let record = match openpilot_driving_modeld::recovery_task::live_worker_scheduling(pid) {
+        Ok(()) => Record::text(
+            Level::Info,
+            format!(
+                "eGPU worker {pid}: SCHED_FIFO {} on core {}",
+                openpilot_driving_modeld::recovery_task::LIVE_PRIORITY,
+                openpilot_driving_modeld::recovery_task::LIVE_CORE
+            ),
+        ),
+        Err(error) => Record::text(
+            Level::Error,
+            format!("eGPU worker {pid} kept background scheduling: {error}"),
+        ),
+    };
+    logger.emit(log_site!(), record)?;
     Ok(())
 }
 
