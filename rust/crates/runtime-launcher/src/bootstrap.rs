@@ -87,6 +87,16 @@ fn verified_manifest_identity(repository: &std::path::Path) -> Result<String, Er
     Ok(digest)
 }
 
+fn model_boot_fallback(status: std::process::ExitStatus, delivery_failed: bool) -> Result<bool, Error> {
+    match status.code() {
+        Some(0) => Ok(delivery_failed),
+        // EX_TEMPFAIL is reserved by openpilot-usbgpu-model --boot for a
+        // bounded smoke timeout; use the existing internal-model startup path.
+        Some(75) => Ok(true),
+        _ => Err(Error::Configuration("native model readiness failed".into())),
+    }
+}
+
 fn ready(
     paths: &Paths,
     lock: &File,
@@ -109,7 +119,7 @@ fn ready(
             "carrot_server.log",
         )?;
     }
-    let startup_failed = model::prepare(paths, stopped)?;
+    let mut startup_failed = model::prepare(paths, stopped)?;
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -126,8 +136,9 @@ fn ready(
         .arg("--identity-root")
         .arg(&paths.system)
         .current_dir(&paths.repository);
-    if !Server(model.spawn()?).finish(stopped)?.success() && !stopped.load(Ordering::Relaxed) {
-        return Err(Error::Configuration("native model readiness failed".into()));
+    let model_status = Server(model.spawn()?).finish(stopped)?;
+    if !stopped.load(Ordering::Relaxed) {
+        startup_failed = model_boot_fallback(model_status, startup_failed)?;
     }
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
@@ -270,4 +281,20 @@ pub fn main() -> Result<(), Error> {
     }
     wait(&stopped);
     Ok(())
+}
+
+
+#[cfg(test)]
+mod boot_fallback_tests {
+    use super::model_boot_fallback;
+    use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+
+    #[test]
+    fn model_smoke_timeout_allows_internal_manager_start() {
+        let status = |code: i32| ExitStatus::from_raw(code << 8);
+        assert!(!model_boot_fallback(status(0), false).unwrap());
+        assert!(model_boot_fallback(status(0), true).unwrap());
+        assert!(model_boot_fallback(status(75), false).unwrap());
+        assert!(model_boot_fallback(status(1), false).is_err());
+    }
 }

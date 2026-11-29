@@ -146,8 +146,16 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             emit(serde_json::to_string_pretty(&reports)?)?;
         }
         "--boot" => {
-            let prepared = boot::prepare(&boot::Config {paths, worker, runner: std::env::current_exe()?, devices, identity_root}, &cancelled)?;
-            emit(serde_json::json!({"prepared":prepared}))?;
+            let preparation = boot::prepare(
+                &boot::Config { paths, worker, runner: std::env::current_exe()?, devices, identity_root },
+                &cancelled,
+            )?;
+            emit(serde_json::json!({"prepared": preparation == boot::Preparation::Ready}))?;
+            if preparation == boot::Preparation::TimedOut {
+                // The launcher recognizes EX_TEMPFAIL from --boot as a request
+                // for its existing internal-model fallback for this boot.
+                return Ok(ExitCode::from(75));
+            }
         }
         "--prepare-for-startup" => {
             let delivered = model_delivery::background::prepare_for_startup(&paths, &manifest_url, retry_network, &cancelled)?;

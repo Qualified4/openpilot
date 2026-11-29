@@ -1,4 +1,4 @@
-use super::{wait, OwnedChild};
+use super::{wait, OwnedChild, BOOT_SMOKE_BUDGET};
 use crate::model_delivery::Error;
 use rustix::process::{set_child_subreaper, waitpid, Pid, WaitOptions};
 use std::{
@@ -78,7 +78,7 @@ fn timeout_reaps_runner_and_terminates_noncooperative_worker() -> std::io::Resul
         "{}",
         serde_json::json!({"runner":runner,"worker":raw,"worker_start_time":start_time,
             "runner_reaped":true,"worker_reaped":reaped,"seconds":started.elapsed().as_secs_f64(),
-            "helper_limit_ms":50,"production_limit_seconds":300})
+            "helper_limit_ms":50,"production_limit_seconds":BOOT_SMOKE_BUDGET.as_secs()})
     );
     Ok(())
 }

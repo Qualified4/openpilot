@@ -57,8 +57,8 @@ struct Live {
 /// native runtime never ran on a real eGPU (IONIQ 9 / comma four failed in it
 /// while the same user's eGPU worked on carrot-wip), so the original path is
 /// used unless USBGPU_NATIVE_WORKER=1.
-fn python_worker(worker: &Path, model: &Path) -> Option<(PathBuf, PathBuf)> {
-    if std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|value| value == "1") {
+fn python_worker(worker: &Path, model: &Path, force_native: bool) -> Option<(PathBuf, PathBuf)> {
+    if force_native {
         return None;
     }
     let directory = model.parent()?;
@@ -68,14 +68,22 @@ fn python_worker(worker: &Path, model: &Path) -> Option<(PathBuf, PathBuf)> {
     if !directory.join(runtime).is_dir() {
         return None;
     }
-    // worker = <repo>/rust/bin/openpilot-usbgpu-worker
-    let repository = worker.parent()?.parent()?.parent()?.to_path_buf();
+    // current_exe can resolve rust/bin into an activated read-only generation.
+    let package = worker.parent()?.parent()?.parent()?;
+    let repository = package
+        .parent()
+        .filter(|store| store.file_name().is_some_and(|name| name == ".runtime-packages"))
+        .and_then(Path::parent)
+        .filter(|rust| rust.file_name().is_some_and(|name| name == "rust"))
+        .and_then(Path::parent)
+        .unwrap_or(package);
     let script = repository.join("openpilot/selfdrive/modeld/precompiled_worker.py");
-    script.is_file().then_some((script, repository))
+    script.is_file().then(|| (script, repository.to_path_buf()))
 }
 
 fn worker_command(worker: &Path, model: &Path) -> (Command, bool) {
-    match python_worker(worker, model) {
+    let force_native = std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|value| value == "1");
+    match python_worker(worker, model, force_native) {
         Some((script, repository)) => {
             // Loaded in the background while driving (carrot loads it before
             // modeld runs): on the 3.5 GiB comma four the kernel must kill this
@@ -484,12 +492,18 @@ mod worker_choice_tests {
         )
         .unwrap();
         let model = installed.join("model.pkl");
-        let (chosen, repo) = python_worker(&worker, &model).expect("carrot worker");
+        let (chosen, repo) = python_worker(&worker, &model, false).expect("carrot worker");
         assert_eq!(chosen, script);
         assert_eq!(repo, repository);
+        let packaged = repository.join("rust/.runtime-packages/gen-test/rust/bin/openpilot-usbgpu-worker");
+        fs::create_dir_all(packaged.parent().unwrap()).unwrap();
+        fs::write(&packaged, "").unwrap();
+        assert_eq!(python_worker(&packaged.canonicalize().unwrap(), &model, false),
+                   Some((script, repository)));
+        assert!(python_worker(&packaged, &model, true).is_none());
         // Without the extracted runtime (or for a native/local artifact) the
         // Rust worker stays in use.
         fs::remove_dir(installed.join("runtime-0123456789abcdef")).unwrap();
-        assert!(python_worker(&worker, &model).is_none());
+        assert!(python_worker(&worker, &model, false).is_none());
     }
 }

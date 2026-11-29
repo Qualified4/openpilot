@@ -13,6 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Keep the boot-only budget below the live worker load cap. The existing
+// load inactivity limit is also the maximum wait for this optional startup check.
+const BOOT_SMOKE_BUDGET: Duration = crate::client::LOAD_INACTIVITY;
+
 #[cfg(test)]
 #[path = "runner_tests.rs"]
 mod tests;
@@ -87,9 +91,22 @@ impl OwnedChild {
         }
         // Keep the leader unreaped until the last group signal reserves its numeric PGID.
         self.signal(Signal::KILL)?;
-        self.child.wait()?;
         self.stopped = true;
-        Ok(())
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if self.child.try_wait()?.is_some() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                // SIGKILL is pending if the kernel has the runner in D state.
+                // This optional boot check cannot wait for the device driver.
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "eGPU smoke runner did not exit after SIGKILL",
+                ));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 impl Drop for OwnedChild {
@@ -156,7 +173,7 @@ pub(super) fn validate(
             .spawn()?,
         stopped: false,
     };
-    let result = wait(&mut child, cancelled, Duration::from_secs(300));
+    let result = wait(&mut child, cancelled, BOOT_SMOKE_BUDGET);
     if matches!(result, Err(Error::Native(crate::Error::Cancelled))) {
         return result.map(|_| None);
     }
@@ -182,7 +199,12 @@ pub(super) fn validate(
             let mut failed = Failed::from(error);
             failed.worker = worker.or(failed.worker);
             if !detail.is_empty() {
-                failed.detail = detail;
+                if matches!(failed.kind, Kind::Timeout) {
+                    failed.detail.push_str("\n");
+                    failed.detail.push_str(&detail);
+                } else {
+                    failed.detail = detail;
+                }
             }
             Ok(Some(failed))
         }

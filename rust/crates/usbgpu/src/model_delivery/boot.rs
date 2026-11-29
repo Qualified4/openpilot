@@ -111,9 +111,16 @@ fn installed_attempt(
     Ok(None)
 }
 
-pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<bool, Error> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preparation {
+    Ready,
+    Unavailable,
+    TimedOut,
+}
+
+pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, Error> {
     let Some(model) = model::selected_manifest(&config.paths) else {
-        return Ok(false);
+        return Ok(Preparation::Unavailable);
     };
     let installed = precompiled::ensure_fallible(
         &super::agent(8),
@@ -154,20 +161,31 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<bool, Error> {
     });
     if let Some(path) = installed {
         let failed = match installed_attempt(config, &model, &path, cancelled) {
-            Ok(None) => return Ok(true),
+            Ok(None) => return Ok(Preparation::Ready),
             Ok(Some(failed)) => failed,
             Err(error @ Error::Native(crate::Error::Cancelled)) => return Err(error),
             Err(error) => Failed::from(error),
         };
-        let rejected = failure::record_with_worker(
+        let recorded = failure::record_with_worker(
             &path,
             &failed.detail,
             failed.kind,
             "boot_validation",
             smoke::wall_time()?,
             failed.worker.as_ref(),
-        )?;
-        if !rejected {
+        );
+        if matches!(failed.kind, failure::Kind::Timeout) {
+            if let Err(error) = recorded {
+                eprintln!("Could not save the eGPU smoke timeout: {error}");
+            }
+            let detail = "eGPU boot validation timed out; using internal model this boot";
+            if let Err(error) = write(config, &model, Phase::Error, detail) {
+                eprintln!("Could not publish the eGPU smoke timeout: {error}");
+            }
+            eprintln!("{detail}");
+            return Ok(Preparation::TimedOut);
+        }
+        if !recorded? {
             // Not verified: the check failed in a way that may pass later
             // (timeout, PCIe not up). The drive starts on the internal model
             // and retries the eGPU in the background.
@@ -181,7 +199,7 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<bool, Error> {
                 Phase::WaitingForIgnition,
                 "precompiled model validation did not finish; retried in the background while driving",
             )?;
-            return Ok(true);
+            return Ok(Preparation::Unavailable);
         }
     }
     let detail = if model.precompiled_only() {
@@ -190,5 +208,5 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<bool, Error> {
         "converted native local run_policy package unavailable; using internal model"
     };
     write(config, &model, Phase::Error, detail)?;
-    Ok(false)
+    Ok(Preparation::Unavailable)
 }
