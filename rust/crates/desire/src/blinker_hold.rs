@@ -183,3 +183,66 @@ impl BlinkerHold {
         }
     }
 }
+
+#[cfg(test)]
+mod golden {
+    //! Replays `blinker_hold_golden.json.zst`: ccnc-hda1 blinker_hold.py run
+    //! unchanged by `j-port-blinker/scripts/golden_blinker_hold.py`.
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn blinker_hold_matches_ccnc_hda1() {
+        let raw = zstd::decode_all(&include_bytes!("blinker_hold_golden.json.zst")[..]).unwrap();
+        let rows: Vec<Value> = serde_json::from_slice(&raw).unwrap();
+        let mut run = -1;
+        let mut hold = BlinkerHold::default();
+        fn admit(_: &crate::types::Car, _: &crate::types::Model, _: u8, _: f64) -> bool {
+            false
+        }
+        let mut indicator = BoundaryIndicator::new(None, admit, 0.);
+        for (n, row) in rows.iter().enumerate() {
+            if row["run"].as_i64().unwrap() != run {
+                run = row["run"].as_i64().unwrap();
+                hold = BlinkerHold::default();
+            }
+            let i = &row["input"];
+            // the harness indicator: `blocked` as the original left it (own() and the dark-1 s clear)
+            indicator.blocked = i["blocked_in"].as_u64().unwrap() as u8;
+            let lines: Vec<Vec<f64>> = i["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect())
+                .collect();
+            let state = match i["state"].as_u64().unwrap() {
+                1 => State::PreLaneChange,
+                2 => State::Starting,
+                3 => State::Finishing,
+                _ => State::Off,
+            };
+            let side = hold.update(
+                &mut indicator,
+                &Inputs {
+                    now: i["now"].as_f64().unwrap(),
+                    hold_change: i["hold_change"].as_bool().unwrap(),
+                    hold_wait: i["hold_wait"].as_bool().unwrap(),
+                    state,
+                    driver_enabled: i["driver_enabled"].as_bool().unwrap(),
+                    driver_st: i["driver_st"].as_u64().unwrap() as u8,
+                    blinker_state: i["blinker_state"].as_u64().unwrap() as u8,
+                    left_blinker: i["left"].as_bool().unwrap(),
+                    right_blinker: i["right"].as_bool().unwrap(),
+                    lever: i["lever"].as_u64().unwrap() as u8,
+                    drive: i["drive"].as_bool().unwrap(),
+                    lane_lines: &lines,
+                    crossed: i["crossed"].as_bool().unwrap(),
+                },
+            );
+            assert_eq!(u64::from(side), row["side"].as_u64().unwrap(), "row {n}");
+            assert_eq!(hold.reason, row["reason"].as_str().unwrap(), "row {n}");
+            assert_eq!(u64::from(indicator.blocked), row["blocked"].as_u64().unwrap(), "row {n}");
+        }
+        assert_eq!(rows.len(), 20420);
+    }
+}
