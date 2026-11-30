@@ -26,9 +26,54 @@ fail() {
 
 args=(--root "$root" --failure-file "$failure_file")
 # The previous generation's spinner shows install progress (best effort).
+spinner=
 if [[ -x $root/rust/bin/openpilot-spinner ]]; then
-  args+=(--spinner "$root/rust/bin/openpilot-spinner")
+  spinner=$root/rust/bin/openpilot-spinner
+  args+=(--spinner "$spinner")
 fi
+# Boot can reach this before Wi-Fi or the hotspot is up. Wait for the network
+# (no route, DNS, connect, TLS/clock, cut transfer, 408/429/5xx) for at most
+# network_wait seconds, showing the remaining time, then go to recovery.
+network_wait=600
+spin_fd=
+spin_pid=
+spin() {
+  [[ -n $spinner ]] || return 0
+  if [[ -z $spin_fd ]]; then
+    exec {spin_fd}> >(exec "$spinner" --source-root "$root" 2>/dev/null)
+    spin_pid=$!
+  fi
+  printf '%s\n' "$1" >&"$spin_fd" 2>/dev/null || true
+}
+spin_stop() {
+  [[ -n $spin_fd ]] || return 0
+  exec {spin_fd}>&-
+  kill "$spin_pid" 2>/dev/null || true
+  wait "$spin_pid" 2>/dev/null || true
+  spin_fd=
+}
+trap '' PIPE
+download_installer() {
+  local url=$1 deadline=$((SECONDS + network_wait)) code http
+  while :; do
+    code=0
+    http=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --connect-timeout 20 --max-time 120 --max-filesize 16777216 --output "$tmp/$asset" \
+      --write-out '%{http_code}' "$url") || code=$?
+    [[ $code -eq 0 ]] && return 0
+    case $code:$http in
+      5:*|6:*|7:*|18:*|28:*|35:*|52:*|55:*|56:*|60:*|22:408|22:429|22:5??) ;;
+      *) echo "curl exit $code http ${http:-none}"; return 1 ;;
+    esac
+    if (( SECONDS >= deadline )); then
+      echo "curl exit $code http ${http:-none} after ${network_wait}s"
+      return 1
+    fi
+    echo "runtime installer download waiting for network: curl exit $code http ${http:-none}, $((deadline - SECONDS))s left" >&2
+    spin "Waiting for network to download the runtime ($((deadline - SECONDS)) s left)"
+    sleep 5
+  done
+}
 if [[ -e $cache || -L $cache ]]; then
   [[ -d $cache && ! -L $cache_parent && ! -L $cache ]]
   for name in "$asset" "$archive" runtime-release.json; do
@@ -37,11 +82,12 @@ if [[ -e $cache || -L $cache ]]; then
   cp -- "$cache/$asset" "$tmp/$asset"
   args+=(--archive "$cache/$archive" --descriptor "$cache/runtime-release.json")
 else
-  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --connect-timeout 20 --max-time 120 --retry 4 --retry-delay 5 --retry-max-time 180 \
-    --max-filesize 16777216 --output "$tmp/$asset" \
-    "https://github.com/Qualified4/openpilot/releases/download/runtime-$sha/$asset" \
-    || fail "network unavailable: runtime installer download failed"
+  spin "Downloading the runtime installer"
+  if ! detail=$(download_installer "https://github.com/Qualified4/openpilot/releases/download/runtime-$sha/$asset"); then
+    spin_stop
+    fail "network unavailable: runtime installer download failed ($detail)"
+  fi
+  spin_stop
 fi
 digest=$(sha256sum < "$tmp/$asset")
 if [[ $digest != "$installer_sha  -" ]]; then

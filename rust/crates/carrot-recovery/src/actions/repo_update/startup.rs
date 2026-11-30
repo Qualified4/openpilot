@@ -47,6 +47,17 @@ impl Native {
         }
     }
 }
+/// The installed runtime belongs to `head` (or was built on this device).
+fn runtime_matches(repository: &std::path::Path, head: &str) -> bool {
+    if repository.join("rust/.device-built").exists() {
+        return true;
+    }
+    std::fs::read(repository.join("rust/runtime-manifest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|manifest| manifest.get("source_commit")?.as_str().map(str::to_owned))
+        .is_some_and(|commit| commit == head.trim())
+}
 impl Backend for Native {
     // Set GIT_TERMINAL_PROMPT=0 in the isolated action process before it starts
     // its progress publisher; never mutate the UI process environment here.
@@ -90,7 +101,10 @@ impl Backend for Native {
                 detail
             });
         }
-        let changed = before != target;
+        // A boot whose runtime install failed (no network yet) leaves HEAD ahead
+        // of the installed runtime. Once the fetch above has proved the network,
+        // stage HEAD's own package and reboot without waiting for a new commit.
+        let changed = before != target || !runtime_matches(&self.config.repository, &before);
         if !self.automatic || changed || self.pending_reboot.as_ref() == Some(&target) {
             Self::prepared(
                 stage(&self.config, &target, None, true, lock).map_err(|e| e.to_string())?,
@@ -112,5 +126,29 @@ impl Backend for Native {
             callback()?;
         }
         reboot::reboot(&self.reboot).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::runtime_matches;
+    #[test]
+    fn runtime_left_behind_by_a_failed_boot_install_is_detected() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (old, head) = ("a".repeat(40), "b".repeat(40));
+        // No runtime at all.
+        assert!(!runtime_matches(root, &head));
+        std::fs::create_dir_all(root.join("rust")).unwrap();
+        let manifest = |commit: &str| format!("{{\"schema\":1,\"source_commit\":\"{commit}\"}}");
+        // The previous generation is still installed after a failed boot install.
+        std::fs::write(root.join("rust/runtime-manifest.json"), manifest(&old)).unwrap();
+        assert!(!runtime_matches(root, &head));
+        std::fs::write(root.join("rust/runtime-manifest.json"), manifest(&head)).unwrap();
+        assert!(runtime_matches(root, &format!("{head}\n")));
+        // A device build has no package manifest and is never re-staged.
+        std::fs::remove_file(root.join("rust/runtime-manifest.json")).unwrap();
+        std::fs::write(root.join("rust/.device-built"), &head).unwrap();
+        assert!(runtime_matches(root, &head));
     }
 }
