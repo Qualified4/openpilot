@@ -228,6 +228,7 @@ window.CarrotTranslations.register("ko", {
     egpu_model_blocked_verify: "검증 실패로 이 모델이 차단됐습니다. 다음 재부팅에 한 번 재검증하도록 예약할 수 있습니다. 파일·출력 검사는 유지되며 다시 실패하면 내부 모델을 사용합니다.",
     egpu_model_blocked_missing: "모델이 차단됐지만 진단 기록이 없거나 식별값이 맞지 않습니다. 진단 보고서를 보내 주세요. 자동 해제는 지원하지 않습니다.",
     egpu_model_failure_runtime: "eGPU를 사용할 수 없어 내부 모델을 선택했습니다.",
+    egpu_model_failure_environment: "이 소프트웨어 버전에서 eGPU 작업 프로그램이 시작되지 못했습니다. 모델 자체는 정상입니다. 내부 모델을 선택했습니다. 다음 업데이트 뒤 재시작해 주세요.",
     egpu_model_failure_pcie: "eGPU 연결을 시작하지 못해 내부 모델을 선택했습니다.",
     egpu_model_failure_timeout: "eGPU 응답이 늦어 내부 모델을 선택했습니다.",
     egpu_model_failure_usb: "eGPU와 통신이 끊겨 내부 모델을 선택했습니다.",

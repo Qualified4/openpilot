@@ -5,6 +5,7 @@ use num_traits::{ToPrimitive, Zero};
 use openpilot_usbgpu::{
     hardware::USB_IDS,
     model::{self, Manifest, Paths},
+    model_delivery::failure,
 };
 use std::{
     env, fs,
@@ -336,14 +337,13 @@ impl ModelFiles {
         let active = boolean("UsbGpuActive") && !boolean("UsbGpuLoading");
         let mut error_code = status.get("error_code").clone();
         let mut detail = status.get("detail").clone();
-        let blocked = manifest.as_ref().is_some_and(|manifest| {
-            self.paths
-                .cache
-                .join("precompiled")
-                .join(&manifest.sha256)
-                .join("rejected")
-                .exists()
-        });
+        let root = manifest
+            .as_ref()
+            .map(|manifest| self.paths.cache.join("precompiled").join(&manifest.sha256));
+        let quarantine = root.as_deref().and_then(failure::quarantine);
+        // Boot preparation lifts a quarantine the worker's environment caused,
+        // so only a model quarantine keeps the restart (reboot) button off.
+        let blocked = quarantine == Some(failure::Cause::Model);
         if boolean("UsbGpuStartupFailed") && !active {
             let failure = manifest.as_ref().map_or_else(
                 || Value::Object(Vec::new()),
@@ -369,6 +369,19 @@ impl ModelFiles {
                 _ => Value::Null,
             };
         }
+        if !active {
+            // The eGPU could not start on this software: say why, in one line.
+            let boot = fs::read_to_string(&self.telemetry.boot_id).unwrap_or_default();
+            let boot = (quarantine != Some(failure::Cause::Environment)).then_some(boot.trim());
+            if let Some(reason) = root
+                .as_deref()
+                .and_then(|root| failure::environment_failure(root, boot))
+            {
+                state = Value::text("error");
+                error_code = Value::text("environment");
+                detail = Value::text(&reason);
+            }
+        }
         let recovery = if active {
             Value::Object(Vec::new())
         } else {
@@ -390,11 +403,13 @@ impl ModelFiles {
             error_code = Value::Null;
             detail = Value::Null;
         }
+        // A worker that could not start is retried by a reboot even with the model compiled.
+        let environment = error_code.text_eq("environment");
         let can_restart = !blocked
             && !error_code.text_eq("rejected")
             && !recovery.truth()
             && same_model
-            && !compiled
+            && (!compiled || environment)
             && !engaged
             && !BUSY.iter().any(|phase| state.text_eq(phase));
         Ok(Value::object([

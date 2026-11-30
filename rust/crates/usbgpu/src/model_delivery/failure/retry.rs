@@ -81,6 +81,40 @@ pub fn reconsider(root: &Path) -> Result<bool, Error> {
     Ok(true)
 }
 
+/// What an installed model's quarantine rests on, judged as boot preparation judges it.
+/// `None` when there is no quarantine; a quarantine without a matching saved failure is `Model`.
+#[must_use]
+pub fn quarantine(root: &Path) -> Option<Cause> {
+    let digest = fs::read_to_string(root.join("rejected")).ok()?;
+    Some(match last_failure(root) {
+        Some(failure)
+            if failure["rejected"] == true && failure["pickle_sha256"] == digest.as_str() =>
+        {
+            recorded_cause(root, &failure).unwrap_or(Cause::Model)
+        }
+        _ => Cause::Model,
+    })
+}
+
+/// The last line of the saved failure when the worker's environment caused it,
+/// limited to failures of `boot` when given. The web shows it as the reason.
+#[must_use]
+pub fn environment_failure(root: &Path, boot: Option<&str>) -> Option<String> {
+    let failure = last_failure(root)?;
+    if boot.is_some_and(|boot| boot.is_empty() || failure["boot_id"] != boot) {
+        return None;
+    }
+    if recorded_cause(root, &failure)? != Cause::Environment {
+        return None;
+    }
+    let line = failure["error"]
+        .as_str()?
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())?;
+    Some(line.chars().take(200).collect())
+}
+
 #[must_use]
 pub fn retry_rejection(root: &Path, digest: &str, current_boot: &str) -> bool {
     let Some(failure) = last_failure(root) else {

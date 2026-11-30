@@ -113,6 +113,14 @@ test("delivery failures explain automatic recovery and installed files do not im
     assert.match(elements.get("egpuModelRecovery").textContent, /parked.*User \/ System.*Reboot once.*screenshot/);
     assert.equal(elements.get("btnEgpuCompileRestart").hidden, true);
   }
+  // The worker could not start (2026-11-30: no pyserial): the reason shows and restart stays usable.
+  CarrotEgpuModel.render({ available: true, state: "error", error_code: "environment", active: false, compiled: true,
+    detail: "ModuleNotFoundError: No module named 'serial'", can_restart: true });
+  assert.match(elements.get("egpuModelDetail").textContent, /model itself is fine.*No module named 'serial'/);
+  assert.equal(elements.get("egpuModelState").textContent, "eGPU unavailable");
+  assert.equal(elements.get("egpuModelRecovery").hidden, false);
+  assert.equal(elements.get("btnEgpuCompileRestart").hidden, false);
+  assert.equal(elements.get("btnEgpuCompileRestart").disabled, false);
   CarrotEgpuModel.render({ available: true, state: "compiled", compiled: true, active: true });
   assert.equal(elements.get("egpuModelRecovery").hidden, true);
   assert.equal(elements.get("egpuModelRecovery").textContent, "");

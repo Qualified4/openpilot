@@ -138,3 +138,36 @@ fn a_quarantine_for_another_model_hash_is_left_alone() {
     assert!(!reconsider(&root).unwrap());
     assert!(root.join("rejected").exists());
 }
+
+#[test]
+fn the_web_sees_an_environment_quarantine_and_its_reason() {
+    let (_directory, root) = install();
+    assert_eq!(quarantine(&root), None);
+    device_quarantine(&root, DEVICE_IMPORT_FAILURE, None);
+    assert_eq!(quarantine(&root), Some(Cause::Environment));
+    let reason = "ModuleNotFoundError: No module named 'serial'";
+    assert_eq!(environment_failure(&root, None).as_deref(), Some(reason));
+    assert_eq!(
+        environment_failure(&root, Some("05eda544-3001-4fe7-84a2-85adf06703a5")).as_deref(),
+        Some(reason)
+    );
+    // A failure from another boot is history, not the current state.
+    assert_eq!(environment_failure(&root, Some("another-boot")), None);
+    assert_eq!(environment_failure(&root, Some("")), None);
+    // Lifted at boot: no quarantine, the reason stays in the report.
+    assert!(reconsider(&root).unwrap());
+    assert_eq!(quarantine(&root), None);
+    assert_eq!(environment_failure(&root, None).as_deref(), Some(reason));
+}
+
+#[test]
+fn the_web_keeps_a_model_quarantine_blocked() {
+    let (_directory, root) = install();
+    let checksum = "Traceback (most recent call last):\n  File \"w.py\", line 63, in main\nValueError: precompiled PKL checksum mismatch\n";
+    device_quarantine(&root, checksum, Some("verify_model"));
+    assert_eq!(quarantine(&root), Some(Cause::Model));
+    assert_eq!(environment_failure(&root, None), None);
+    // A quarantine whose report is missing stays a model quarantine.
+    fs::remove_file(root.join("last_failure.json")).unwrap();
+    assert_eq!(quarantine(&root), Some(Cause::Model));
+}

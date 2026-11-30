@@ -50,6 +50,7 @@ const FALLBACK_STRINGS = {
   blocked_verify: "This model is blocked after a failed check. You can schedule one new verification after reboot. File and output checks remain mandatory; another failure falls back to the internal model.",
   blocked_missing: "This model is blocked, but its diagnostic identity is missing or inconsistent. Send the diagnostic report for support; automatic release is unavailable.",
   failure_runtime: "The eGPU could not start or continue running. The internal model is selected.",
+  failure_environment: "The eGPU worker could not start on this software version; the model itself is fine. The internal model is selected. Restart after the next update.",
   failure_pcie: "The eGPU connection could not start. The internal model is selected.",
   failure_timeout: "The eGPU took too long to respond. The internal model is selected.",
   failure_usb: "Communication with the eGPU was interrupted. The internal model is selected.",
@@ -228,7 +229,7 @@ function renderStatus(status) {
   card.classList.toggle("is-running", running);
   document.getElementById("egpuModelTitle").textContent = modelDisplayTitle(status);
   const active = status.active && ["compiled", "installed"].includes(state);
-  const runtimeFailure = state === "error" && ["runtime", "pcie", "timeout", "usb"].includes(status.error_code);
+  const runtimeFailure = state === "error" && ["runtime", "pcie", "timeout", "usb", "environment"].includes(status.error_code);
   stateEl.textContent = t(active ? "active" : runtimeFailure ? "runtime_error" : state);
   const failureKey = `failure_${status.error_code}`;
   // Raw worker stages and exception messages remain in the API and saved logs.
@@ -236,6 +237,8 @@ function renderStatus(status) {
   detailEl.textContent = status.error_code
     ? t(Object.hasOwn(FALLBACK_STRINGS, failureKey) ? failureKey : "error_detail")
     : t(active ? "active_detail" : `${state}_detail`);
+  // Not the model: the one-line reason (e.g. a missing Python module) is what to report.
+  if (status.error_code === "environment" && status.detail) detailEl.textContent += ` · ${status.detail}`;
   recoveryEl.hidden = !runtimeFailure;
   recoveryEl.textContent = runtimeFailure ? t("recovery_restart") : "";
   if (blocked) {
@@ -255,7 +258,8 @@ function renderStatus(status) {
     : (state === "compiling" ? elapsedText(status.started_at) : "");
 
   action.textContent = restartPending ? t("checking") : t("restart");
-  action.hidden = !["ready", "waiting_for_ignition", "error"].includes(state) || status.compiled || status.error_code === "rejected";
+  action.hidden = !["ready", "waiting_for_ignition", "error"].includes(state)
+    || (status.compiled && status.error_code !== "environment") || status.error_code === "rejected";
   action.disabled = restartPending || !status.can_restart;
 }
 

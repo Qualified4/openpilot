@@ -201,6 +201,7 @@ window.CarrotTranslations.register("en", {
     egpu_model_blocked_verify: "This model is blocked after a failed check. You can schedule one new verification after reboot. File and output checks remain mandatory; another failure falls back to the internal model.",
     egpu_model_blocked_missing: "This model is blocked, but its diagnostic identity is missing or inconsistent. Send the diagnostic report for support; automatic release is unavailable.",
     egpu_model_failure_runtime: "The eGPU could not start or continue running. The internal model is selected.",
+    egpu_model_failure_environment: "The eGPU worker could not start on this software version; the model itself is fine. The internal model is selected. Restart after the next update.",
     egpu_model_failure_pcie: "The eGPU connection could not start. The internal model is selected.",
     egpu_model_failure_timeout: "The eGPU took too long to respond. The internal model is selected.",
     egpu_model_failure_usb: "Communication with the eGPU was interrupted. The internal model is selected.",
