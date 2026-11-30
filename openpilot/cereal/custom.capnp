@@ -45,22 +45,21 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	vehicleNaviSpeed @30 : Int32;
 	vehicleNaviSectionActive @31 : Bool;
 	vehicleNaviAvailable @32 : Bool;
-	# Fork diagnostics: append after upstream vehicle-navigation fields.
-	naviOwner @33 : Text;
-	naviSessionId @34 : Text;
-	naviSequence @35 : UInt64;
-	naviOwnerAgeMs @36 : Int32;
-	naviSafetyAgeMs @37 : Int32;
-	naviLifecycle @38 : Text;
-	naviControlAllowed @39 : Bool;
-	naviSafetyRejection @40 : Text;
-	decelProvider @41 : Text;
-	decelReason @42 : Text;
-	# Upstream GPS additions append here to preserve existing fork wire ordinals.
-	positionFixMonoTime @43 :UInt64;
-	positionMonoTime @44 :UInt64;
-	positionSource @45 :Text;
-	positionHeadingValid @46 :Bool;
+	positionFixMonoTime @33 : UInt64; # original fix receipt, never renewed by dead reckoning
+	positionMonoTime @34 : UInt64; # time of the fused/predicted position
+	positionSource @35 :Text;
+	positionHeadingValid @36 :Bool;
+	# Rust-only diagnostics, numbered after the ccnc-hda1 fields (cda210086 ends at @36).
+	naviOwner @37 : Text;
+	naviSessionId @38 : Text;
+	naviSequence @39 : UInt64;
+	naviOwnerAgeMs @40 : Int32;
+	naviSafetyAgeMs @41 : Int32;
+	naviLifecycle @42 : Text;
+	naviControlAllowed @43 : Bool;
+	naviSafetyRejection @44 : Text;
+	decelProvider @45 : Text;
+	decelReason @46 : Text;
 }
 
 struct CarrotNaviState @0xaedffd8f31e7b55d {

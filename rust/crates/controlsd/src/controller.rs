@@ -120,6 +120,11 @@ impl Controls {
             physical_hold,
         })
     }
+    /// controlsState.lanelessCenteringAccel (m/s²) and lanelessCenteringBlock.
+    pub fn laneless_centering(&self) -> (f64, u32) {
+        let centering = &self.model_centering.centering;
+        (centering.accel_out, centering.block)
+    }
     pub fn control(
         &mut self,
         input: &Inputs,

@@ -160,17 +160,16 @@ struct OnroadEvent @0xc4fa6047f024e718 {
 
     torqueNNLoad @118;
     updateRebootRequired @125;
-    jetlinkLost @126;
+    driverMonitorFallback @126;
     systemReady @127;
     impactDetected @128;
     impactDashcamReboot @129;
-    # Native allocation: source e8e152db uses @126, already jetlinkLost here.
-    # Source-log adapters must map semantic names instead of copying raw ordinals.
-    driverMonitorFallback @130;
-    teslaTrafficStopWarning @134;
+    teslaTrafficStopWarning @130;
     teslaTrafficStopTakeover @131;
     pandaCanFault @132;
     stockSccFault @133;
+    # Rust only, after the ccnc-hda1 events (cda210086 ends at @133).
+    jetlinkLost @134;
 
     soundsUnavailableDEPRECATED @47;
   }
@@ -871,6 +870,10 @@ struct ControlsState @0x97ff69c53601abf1 {
   forceDecel @51 :Bool;
 
   activeLaneLine @67 : Bool;
+  # Lane centering added to the laneless target (laneless_centering.py): lateral acceleration
+  # in m/s² (+ = right, as curvature) and the bit mask of laneless_centering.BLOCK_REASONS holding it off.
+  lanelessCenteringAccel @68 :Float32;
+  lanelessCenteringBlock @69 :UInt32;
 
   lateralControlState :union {
     pidState @53 :LateralPIDState;
@@ -1140,12 +1143,9 @@ struct ModelDataV2 {
     indicatorJournalMonoTime @32 :UInt64;
     indicatorPrepareDirection @33 :LaneChangeDirection; # Display only; never an actuation request.
     indicatorPrepareSource @34 :Text;
-    assistantLaneSignalId @35 :Text; # Set only after ordinary lane-change admission; direction is laneChangeDirection.
-    assistantLaneSignalRoute @36 :Text; # Empty outside voice maneuvers, otherwise ordinary, native or the selected adapter instance.
-    laneChangeDouble @37 :Bool; # joongyu01: a double one-touch queued a second lane change (until it starts); cluster message
-    cameraYawTrim @38 :Int32; # Applied CameraYawTrimDeg in hundredths of a degree.
-    calibrationYaw @39 :Float32; # Yaw in radians used for this frame's camera warp.
-    calibrationYawValid @40 :Bool; # Set once a liveCalibration warp has been applied.
+    assistantLaneSignalId @38 :Text; # Set only after ordinary lane-change admission; direction is laneChangeDirection.
+    assistantLaneSignalRoute @39 :Text; # Empty outside voice maneuvers, otherwise ordinary, native or the selected adapter instance.
+    laneChangeDouble @40 :Bool; # carrot-wip @37 (ours: cameraYawTrim/calibrationYaw* @35..37, assistantLaneSignal* @38/39) moved to @40. joongyu01: a double one-touch queued a second lane change (until it starts); cluster message
 
 
     deprecated :group {
@@ -1153,6 +1153,9 @@ struct ModelDataV2 {
       gasDisengageProb @3 :Float32;
       steerOverrideProb @4 :Float32;
     }
+    cameraYawTrim @35 :Int32; # applied CameraYawTrimDeg, units of 0.01 degree; zero until calibrated
+    calibrationYaw @36 :Float32; # radians, after trim, used for this frame's camera warp
+    calibrationYawValid @37 :Bool; # false until a liveCalibration warp has been applied (also false in old logs)
   }
 
   enum ConfidenceClass {
@@ -1395,14 +1398,14 @@ struct LateralPlan @0xe1e9318e2ae8b51e {
 
   latDebugText @34 :Text;
 
-  # Opt-in HDA1 model-path corner correction (same fields as ccnc-hda1).
-  cornerCenterCurvature @37 :Float32;
-  cornerCenterActive @38 :Bool;
-  cornerCenterGate @39 :Float32;
-  cornerCenterBlock @40 :UInt32;
-
   position @35 :XYZTData;
   distances @36 :List(Float32);
+
+  # Removed corner centering (LatCornerCenterBlend); replaced by controlsState.lanelessCentering*.
+  cornerCenterCurvatureDEPRECATED @37 :Float32;
+  cornerCenterActiveDEPRECATED @38 :Bool;
+  cornerCenterGateDEPRECATED @39 :Float32;
+  cornerCenterBlockDEPRECATED @40 :UInt32;
 
   struct SolverState {
     x @0 :List(List(Float32));

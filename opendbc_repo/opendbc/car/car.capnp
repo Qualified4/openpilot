@@ -456,7 +456,7 @@ struct RadarData @0x888ad6581cf0aacb {
     jLead @9 :Float32; # m/s^3
     radarSource @10 :RadarSource;
     trackState @11 :UInt8; # radar-native object state; 0 when unavailable
-    motionState @12 :UInt8; # display only: 1 never moved, 2 moving or moved, 0 unavailable
+    motionState @12 :UInt8; # radar-native motion class (Hyundai CAN-FD: 1 never moved, 2 moving or moved); 0 when unavailable
 
     enum RadarSource {
       frontRadar @0;
@@ -563,9 +563,9 @@ struct CarControl {
 
     driverMonitoringAlert @22: UInt8;  # 0=none, 1=initial, 2=audible, 3=terminal; fresh enabled DM only
     physicalBlinkerHold @23: UInt8;  # 0=legacy, 1=release, 2=left hold, 3=right hold; fresh USB-CAN lease
-    signalStopObject @24 :Bool; # request only; final SCC interlocks own application
-    # joongyu01: @24..@27 until carrot-wip took @24 (2026-11-09)
-    trafficState @25: Int16;  # longitudinalPlan.trafficState: 0=off, 1=red, 2=green
+    trafficState @24: Int16;  # longitudinalPlan.trafficState: 0=off, 1=red, 2=green
+    signalStopObject @25 :Bool; # request only; final SCC interlocks own application
+    # carrot-wip: signalStopObject @24 / trafficState @25; ours keeps trafficState @24 / signalStopObject @25 (rlogs)
     latHudState @26: UInt8;  # 0=lat off, 1=laneless, 2=lane mode, 3=angle error > 3 deg for 0.3 s, 4=saturated
     desiredDistance @27: Float32;  # longitudinalPlan.desiredDistance (m): the gap openpilot keeps, cluster target ring
     alertType @28: Text;  # selfdriveState.alertType ("eventName/eventType"): cluster text popups
