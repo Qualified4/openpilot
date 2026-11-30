@@ -768,3 +768,55 @@ fn ccnc_extended_hud_priorities_and_capture_reset() {
     assert_eq!(field(&restored, "LCA_LEFT_ICON"), 3.);
     assert_eq!(field(&restored, "BACKGROUND"), 6.);
 }
+
+/// ccnc-hda1 `update_lanes` (cda210086, 24b97bd49) run by
+/// `scripts/hdp_alert_golden.py`: the HDP-ready alert (ALERTS_5 19) for 100
+/// sends at start and once per model outage, never over a stock ALERTS_5.
+/// Compared on the encoded 0x161 bytes.
+#[test]
+fn ccnc_hdp_ready_alert_matches_ccnc_hda1() {
+    use crate::brands::hyundai::ccnc_lanes::LaneOutput;
+    let golden: serde_json::Value =
+        serde_json::from_str(include_str!("hdp_alert_golden.json")).unwrap();
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let vehicles = signals(&writer, "CCNC_0x162");
+    let dbc = std::sync::Arc::clone(&writer.packer.dbc);
+    let signal = dbc
+        .message("ADRV_0x161")
+        .unwrap()
+        .signals
+        .iter()
+        .find(|s| s.name == "ALERTS_5")
+        .unwrap()
+        .clone();
+    let mut state = ClusterState::default();
+    let mut input = cluster_input();
+    let sequence = golden["sequence"].as_array().unwrap();
+    let expected = golden["alerts_5"].as_array().unwrap();
+    assert_eq!(sequence.len(), expected.len());
+    for (call, (step, want)) in sequence.iter().zip(expected).enumerate() {
+        let present = step[0].as_bool() == Some(true);
+        let mut camera = signals(&writer, "ADRV_0x161");
+        camera.insert("ALERTS_5".into(), step[1].as_f64().unwrap());
+        input.lanes = Some(LaneOutput {
+            model_lanes_present: present,
+            ..Default::default()
+        });
+        let frame = call as u32 * 5;
+        input.hud.frame = frame;
+        state.select_map(u64::from(frame) * 10_000_000, true, None);
+        let source = ClusterMessages {
+            adrv161: Some(&camera),
+            ccnc162: Some(&vehicles),
+            ..Default::default()
+        };
+        let frames = messages(&mut writer, &mut state, &input, &source).unwrap();
+        let bytes = &frames.iter().find(|f| f.address == 0x161).unwrap().data;
+        let got = signal.physical(&signal.raw(bytes).unwrap()).unwrap();
+        assert_eq!(got, want.as_f64().unwrap(), "call {call}");
+    }
+}

@@ -1,7 +1,7 @@
 use super::values;
 use crate::{
-    corner_center, lane_departure::Warning, lateral_planner::LateralPlanner, model::ModelMeta,
-    number::float32, Error,
+    lane_departure::Warning, lateral_planner::LateralPlanner, model::ModelMeta, number::float32,
+    Error,
 };
 use capnp::{message::Builder, serialize};
 use openpilot_cereal::log_capnp::event;
@@ -55,21 +55,7 @@ pub fn lateral(
     values(position.reborrow().init_y(33), &output.position[1])?;
     values(position.reborrow().init_z(33), &output.position[2])?;
     plan.set_lat_debug_text(&output.debug_text);
-    if let Some(corner) = owner.corner {
-        publish_corner(&mut plan, corner)?;
-    }
     Ok(serialize::write_message_to_words(&message))
-}
-
-pub(crate) fn publish_corner(
-    plan: &mut openpilot_cereal::log_capnp::lateral_plan::Builder<'_>,
-    corner: corner_center::Output,
-) -> Result<(), Error> {
-    plan.set_corner_center_curvature(float32(corner.curvature)?);
-    plan.set_corner_center_active(corner.curvature != 0.);
-    plan.set_corner_center_gate(float32(corner.gate)?);
-    plan.set_corner_center_block(corner.block);
-    Ok(())
 }
 
 pub fn assistance(warning: Warning, now_ns: u64, valid: bool) -> Vec<u8> {

@@ -1,6 +1,5 @@
 use crate::{
     car_state::CarState,
-    corner_center,
     lane_model_speed::LaneModelSpeedGuard,
     lane_planner::{LanePathInput, LanePlanner},
     lateral_mpc::{LateralInput, LateralMpc},
@@ -56,7 +55,6 @@ pub struct LateralPlanner {
     pub y: [f64; 33],
     pub mpc: LateralMpc,
     pub(crate) mpc_ok: bool,
-    pub(crate) corner: Option<corner_center::Output>,
     pub initial: [f64; 4],
     pub curve_speed: f64,
     model_speed_guard: LaneModelSpeedGuard,
@@ -118,7 +116,6 @@ impl LateralPlanner {
             y: [0.; 33],
             mpc,
             mpc_ok: false,
-            corner: None,
             initial: [0.; 4],
             curve_speed: 0.,
             model_speed_guard: LaneModelSpeedGuard::new(20),

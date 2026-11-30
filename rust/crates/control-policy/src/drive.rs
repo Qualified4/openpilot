@@ -84,15 +84,20 @@ pub fn lag_adjusted(speed: f64, delay: f64, plan: Plan<'_>) -> Result<f64, Error
     let rate = 5. / speed.powi(2);
     Ok(clip(desired, first - rate * 0.05, first + rate * 0.05))
 }
+/// The largest curvature change one 100 Hz step may make (ISO lateral jerk 5 m/s³).
+pub fn curvature_step_limit(speed: f64) -> f64 {
+    5. / maximum(speed, 1.).powi(2) * 0.01
+}
+
 pub fn clip_curvature(
     speed: f64,
     previous: f64,
     new: f64,
     roll: f64,
 ) -> Result<(f64, bool), Error> {
+    let step = curvature_step_limit(speed);
     let speed = maximum(speed, 1.);
-    let rate = 5. / speed.powi(2);
-    let rate_limited = clip(new, previous - rate * 0.01, previous + rate * 0.01);
+    let rate_limited = clip(new, previous - step, previous + step);
     let allowed = interp(speed, &[80. / 3.6, 120. / 3.6], &[4.5, 3.])?;
     let low = (-allowed + roll * 9.81) / speed.powi(2);
     let high = (allowed + roll * 9.81) / speed.powi(2);

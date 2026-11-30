@@ -50,7 +50,7 @@ def load_source(device):
   tree = ast.fix_missing_locations(ast.Module(body=[annotations, *nodes], type_ignores=[]))
   exec(compile(tree, str(source), 'exec'), namespace)
   # Final pinned source retains this historical event with no banner/categories.
-  # Map by schema name: upstream126 collides with native jetlinkLost126.
+  # Map by schema name; native ordinals follow ccnc-hda1 (driverMonitorFallback 126, jetlinkLost 134).
   namespace['EVENTS'][int(log.OnroadEvent.EventName.driverMonitorFallback)] = {}
   return namespace
 
@@ -88,8 +88,8 @@ def generate():
   return {'sources': {path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in paths},
           'tici': catalog('tici'), 'mici': catalog('mici'),
           'dm2_event_mapping': {'source': 'e8e152dbcfd9574a1791ed12026d1880e87689b3',
-                                'event': 'driverMonitorFallback', 'source_ordinal': 126, 'native_ordinal': 130,
-                                'reason': 'native ordinal126 already jetlinkLost; source event has no alert categories'}}
+                                'event': 'driverMonitorFallback', 'source_ordinal': 126, 'native_ordinal': 126,
+                                'reason': 'native ordinals follow ccnc-hda1 cda210086; jetlinkLost moved to 134; source event has no alert categories'}}
 
 
 def main():

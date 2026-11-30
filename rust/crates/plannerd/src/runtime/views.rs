@@ -58,12 +58,6 @@ impl<'a> Views<'a> {
         custom_capnp::carrot_man::Reader<'a>
     );
     view!(pose, "livePose", LivePose, log_capnp::live_pose::Reader<'a>);
-    view!(
-        delay,
-        "liveDelay",
-        LiveDelay,
-        log_capnp::live_delay_data::Reader<'a>
-    );
 
     pub fn available(&self, names: &[&str]) -> Result<bool, Error> {
         for name in names {

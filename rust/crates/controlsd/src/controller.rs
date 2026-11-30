@@ -10,7 +10,6 @@ use crate::{
     Error,
 };
 use openpilot_control_policy::{
-    corner_center::supported,
     drive::{self, Plan},
     math::{interp, maximum, smooth},
     pid::{Gain, Gains, Multiplicative, Pid, Step},
@@ -44,6 +43,11 @@ pub struct Controls {
     pub meb: Option<Pid>,
     pub curvature: f64,
     pub desired: f64,
+    /// The model's (or lane plan's) curvature after the jerk and lateral
+    /// acceleration limits, without the laneless centring correction.
+    pub model_curvature: f64,
+    /// The centring correction added to `model_curvature` last step.
+    pub centering_curvature: f64,
     pub safety_limited: bool,
     pub lateral_startup: openpilot_control_policy::lateral_readiness::Gate,
     pub lateral_started: bool,
@@ -102,6 +106,8 @@ impl Controls {
             meb,
             curvature: 0.,
             desired: 0.,
+            model_curvature: 0.,
+            centering_curvature: 0.,
             safety_limited: false,
             lateral_startup: Default::default(),
             lateral_started: false,
@@ -113,6 +119,11 @@ impl Controls {
             pose: None,
             physical_hold,
         })
+    }
+    /// controlsState.lanelessCenteringAccel (m/s²) and lanelessCenteringBlock.
+    pub fn laneless_centering(&self) -> (f64, u32) {
+        let centering = &self.model_centering.centering;
+        (centering.accel_out, centering.block)
     }
     pub fn control(
         &mut self,
@@ -176,6 +187,8 @@ impl Controls {
         }
         if lateral && !self.lateral_started {
             self.desired = self.curvature;
+            self.model_curvature = self.curvature;
+            self.centering_curvature = 0.;
             self.lateral_started = true;
         }
         if !longitudinal {
@@ -210,11 +223,16 @@ impl Controls {
                 },
             )
         };
+        // ccnc-hda1 controlsd (e4fe0dbf6): the model curvature and the
+        // centring correction are smoothed and limited apart, so a side that
+        // closes can take the correction back in one step.
+        let mut correction = 0.;
+        let mut correction_limits = None;
         let new = if !lateral {
             self.curvature
         } else if self.config.meb() {
             if input.lateral.lane_lines && !input.lateral.curvatures.is_empty() {
-                smooth(lag()?, self.desired, tau)
+                smooth(lag()?, self.model_curvature, tau)
             } else {
                 input.model.desired_curvature
             }
@@ -222,22 +240,50 @@ impl Controls {
             if input.lateral.curvatures.is_empty() {
                 self.curvature
             } else {
-                smooth(lag()?, self.desired, tau)
+                smooth(lag()?, self.model_curvature, tau)
             }
         } else {
-            self.model_centering.model_target(
-                input,
-                params,
-                supported(&self.config.brand, self.config.flags),
-                self.desired,
-            )?
+            let raw = self.model_centering.correction(input, params)?;
+            correction_limits = Some(self.model_centering.centering.curvature_limits);
+            correction = smooth(raw, self.centering_curvature, 0.05);
+            // τ 0.05 s: 0.1 delays corner entry and overturns the exit (ccnc-hda1 item 106).
+            smooth(input.model.desired_curvature, self.model_curvature, 0.05)
         };
         if !lateral || self.lane_lines || self.config.meb() {
-            self.model_centering.reset(input.model_time);
+            self.model_centering.reset();
         }
-        let (desired, curvature_limited) =
-            drive::clip_curvature(cs.speed, self.desired, new, live.roll)?;
-        self.desired = desired;
+        let model_prev = self.model_curvature;
+        let (model_curvature, mut curvature_limited) =
+            drive::clip_curvature(cs.speed, model_prev, new, live.roll)?;
+        self.model_curvature = model_curvature;
+        if let Some((left, right)) = correction_limits.filter(|_| correction != 0.) {
+            // Leave room to remove the correction in one step if a side
+            // closes, with 20 % of the step kept for changes in model rate and speed.
+            let step = 0.8 * drive::curvature_step_limit(cs.speed);
+            let model_step = model_curvature - model_prev;
+            let low = left.max(0f64.min(0f64.max(model_step) - step));
+            let high = right.min(0f64.max(0f64.min(model_step) + step));
+            correction = if correction < low {
+                low
+            } else if correction > high {
+                high
+            } else {
+                correction
+            };
+        }
+        if correction != 0. || self.centering_curvature != 0. {
+            let (command, limited) = drive::clip_curvature(
+                cs.speed,
+                self.desired,
+                model_curvature + correction,
+                live.roll,
+            )?;
+            curvature_limited = limited;
+            correction = command - model_curvature;
+        }
+        self.centering_curvature = correction;
+        self.desired = model_curvature + correction;
+        let desired = self.desired;
         let mut curvature = desired;
         if let Some(pid) = &mut self.meb {
             if !lateral {

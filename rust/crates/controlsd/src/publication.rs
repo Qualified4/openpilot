@@ -112,6 +112,11 @@ pub fn publish(
         cs.set_uf_accel_cmd(controls.longitudinal.pid.f as f32);
         write_monitoring_decel(input, cs.reborrow());
         cs.set_active_lane_line(controls.lane_lines);
+        // ccnc-hda1 controlsState.lanelessCenteringAccel/Block: what the
+        // centring added this step (m/s²) and why it is off or ramping out.
+        let (accel, block) = controls.laneless_centering();
+        cs.set_laneless_centering_accel(accel as f32);
+        cs.set_laneless_centering_block(block);
         lateral(controls, &command.log, cs.init_lateral_control_state());
     }
     car.get_root::<event::Builder<'_>>()?

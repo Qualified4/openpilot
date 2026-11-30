@@ -8,6 +8,9 @@ pub struct ImportConfig {
     pub carrot_web_external: bool,
     pub darwin: bool,
     pub bodyteleop_available: bool,
+    /// `COMMA_CONNECT_ENABLED=1`: comma connect (athenad) is opt-in, as in
+    /// ccnc-hda1 `common/api.py` `comma_connect_enabled()`.
+    pub comma_connect: bool,
 }
 impl ImportConfig {
     /// Capture once, as the original module does at import. Bodyteleop module
@@ -22,6 +25,8 @@ impl ImportConfig {
                 .is_some_and(|value| value == "1"),
             darwin: cfg!(target_os = "macos"),
             bodyteleop_available,
+            comma_connect: std::env::var_os("COMMA_CONNECT_ENABLED")
+                .is_some_and(|value| value == "1"),
         }
     }
 }
@@ -179,7 +184,7 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
                 pid_key: "AthenadPid",
             },
             Always,
-            true,
+            config.comma_connect,
             false,
         ),
         Descriptor::new(
@@ -865,6 +870,7 @@ mod tests {
             carrot_web_external: false,
             darwin: false,
             bodyteleop_available: false,
+            comma_connect: false,
         })
         .into_iter()
         .find(|descriptor| descriptor.name == "carrot_man")
@@ -922,6 +928,7 @@ mod tests {
             carrot_web_external: false,
             darwin: false,
             bodyteleop_available: false,
+            comma_connect: false,
         })
         .into_iter()
         .find(|descriptor| descriptor.name == "signalcolord")
@@ -952,5 +959,65 @@ mod tests {
         assert!(run(true, Ok(1)) && run(true, Ok(2)));
         assert!(!run(true, Ok(0)) && !run(true, Ok(3)) && !run(true, Err(())));
         assert!(!run(false, Ok(1)));
+    }
+
+    #[test]
+    fn athenad_runs_only_with_comma_connect_enabled() {
+        for comma_connect in [false, true] {
+            let athenad = catalog(ImportConfig {
+                pc: false,
+                tici: true,
+                webcam: false,
+                carrot_web_external: false,
+                darwin: false,
+                bodyteleop_available: false,
+                comma_connect,
+            })
+            .into_iter()
+            .find(|descriptor| descriptor.name == "manage_athenad")
+            .expect("registered athenad");
+            assert_eq!(athenad.enabled, comma_connect);
+        }
+    }
+
+    #[test]
+    fn updated_never_starts_while_driving() {
+        use crate::{Error, GpsPaths, Parameters, Predicate, State};
+        struct Menu;
+        impl Parameters for Menu {
+            fn get_bool(&mut self, key: &str) -> Result<bool, Error> {
+                assert_eq!(key, "SoftwareMenu");
+                Ok(true)
+            }
+            fn get_int(&mut self, _key: &str) -> Result<i32, Error> {
+                Ok(0)
+            }
+            fn get_bool_default(&mut self, _key: &str) -> Result<bool, Error> {
+                Ok(false)
+            }
+            fn put_bool(&mut self, _key: &str, _value: bool) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        struct NoPaths;
+        impl GpsPaths for NoPaths {
+            fn exists(&mut self, _path: &str) -> bool {
+                false
+            }
+        }
+        let run = |started| {
+            Predicate::Updated
+                .evaluate(
+                    State {
+                        started,
+                        not_car: false,
+                    },
+                    &mut Menu,
+                    &mut NoPaths,
+                )
+                .unwrap()
+        };
+        assert!(run(false));
+        assert!(!run(true));
     }
 }

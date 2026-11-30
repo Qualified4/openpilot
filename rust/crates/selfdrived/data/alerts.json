@@ -2509,7 +2509,7 @@
       ]
     },
     {
-      "event": 126,
+      "event": 134,
       "name": "jetlinkLost",
       "definitions": [
         {
@@ -3966,7 +3966,7 @@
       ]
     },
     {
-      "event": 130,
+      "event": 126,
       "name": "driverMonitorFallback",
       "definitions": []
     },
@@ -4197,7 +4197,7 @@
       ]
     },
     {
-      "event": 134,
+      "event": 130,
       "name": "teslaTrafficStopWarning",
       "definitions": []
     },
@@ -6711,7 +6711,7 @@
       ]
     },
     {
-      "event": 126,
+      "event": 134,
       "name": "jetlinkLost",
       "definitions": [
         {
@@ -8168,7 +8168,7 @@
       ]
     },
     {
-      "event": 130,
+      "event": 126,
       "name": "driverMonitorFallback",
       "definitions": []
     },
@@ -8399,7 +8399,7 @@
       ]
     },
     {
-      "event": 134,
+      "event": 130,
       "name": "teslaTrafficStopWarning",
       "definitions": []
     },
@@ -8413,7 +8413,7 @@
     "source": "e8e152dbcfd9574a1791ed12026d1880e87689b3",
     "event": "driverMonitorFallback",
     "source_ordinal": 126,
-    "native_ordinal": 130,
-    "reason": "native ordinal126 already jetlinkLost; source event has no alert categories"
+    "native_ordinal": 126,
+    "reason": "native ordinals follow ccnc-hda1 cda210086; jetlinkLost moved to 134; source event has no alert categories"
   }
 }
