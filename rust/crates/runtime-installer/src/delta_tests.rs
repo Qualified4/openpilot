@@ -572,6 +572,8 @@ fn index_of_another_package_is_refused() {
 /// release's descriptor must stay readable by both.
 #[test]
 fn older_installers_still_parse_the_commit_release_descriptor() {
+    // Copied from 4fce2440 identity.rs: the installer on devices that refused
+    // b7966234a's indexed descriptor with "unknown field `blobs`".
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     #[allow(dead_code)]
@@ -581,8 +583,29 @@ fn older_installers_still_parse_the_commit_release_descriptor() {
         architecture: String,
         agnos_version: String,
         manifest_sha256: String,
-        archive: serde_json::Value,
+        archive: Pre0817Archive,
     }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Pre0817Archive {
+        name: String,
+        sha256: String,
+        bytes: u64,
+        unpacked_bytes: u64,
+    }
+    // The legacy indexed layout is exactly what those installers refuse.
+    let root = checkout();
+    let sha = commit(root.path());
+    let legacy_release = release(&sha, &members("v1", &[]), true);
+    legacy(legacy_release.path());
+    let error = serde_json::from_slice::<Pre0817>(
+        &fs::read(legacy_release.path().join("runtime-release.json")).unwrap(),
+    )
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(error.contains("unknown field `blobs`"), "{error}");
     let root = checkout();
     let sha = commit(root.path());
     let published = release(&sha, &members("v1", &[]), true);
