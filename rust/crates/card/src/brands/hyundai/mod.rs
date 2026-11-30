@@ -14,6 +14,8 @@ mod ccnc_lanes;
 mod ccnc_map;
 pub mod cluster_fields;
 pub mod cluster_hud;
+#[cfg(test)]
+mod cluster_replay;
 pub mod config;
 pub mod controller;
 mod controller_buttons;
