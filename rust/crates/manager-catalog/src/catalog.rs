@@ -979,4 +979,45 @@ mod tests {
             assert_eq!(athenad.enabled, comma_connect);
         }
     }
+
+    #[test]
+    fn updated_never_starts_while_driving() {
+        use crate::{Error, GpsPaths, Parameters, Predicate, State};
+        struct Menu;
+        impl Parameters for Menu {
+            fn get_bool(&mut self, key: &str) -> Result<bool, Error> {
+                assert_eq!(key, "SoftwareMenu");
+                Ok(true)
+            }
+            fn get_int(&mut self, _key: &str) -> Result<i32, Error> {
+                Ok(0)
+            }
+            fn get_bool_default(&mut self, _key: &str) -> Result<bool, Error> {
+                Ok(false)
+            }
+            fn put_bool(&mut self, _key: &str, _value: bool) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        struct NoPaths;
+        impl GpsPaths for NoPaths {
+            fn exists(&mut self, _path: &str) -> bool {
+                false
+            }
+        }
+        let run = |started| {
+            Predicate::Updated
+                .evaluate(
+                    State {
+                        started,
+                        not_car: false,
+                    },
+                    &mut Menu,
+                    &mut NoPaths,
+                )
+                .unwrap()
+        };
+        assert!(run(false));
+        assert!(!run(true));
+    }
 }

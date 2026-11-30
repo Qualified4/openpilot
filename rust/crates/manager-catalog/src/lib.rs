@@ -181,7 +181,8 @@ impl Predicate {
             Always => true,
             Onroad => started,
             Offroad => !started,
-            Updated => params.get_bool("SoftwareMenu")?,
+            // ccnc-hda1 enable_updated: never while driving.
+            Updated => !started && params.get_bool("SoftwareMenu")?,
             DriverMonitoring => started || params.get_bool("IsDriverViewEnabled")?,
             DriverMonitoringModel => {
                 (started
