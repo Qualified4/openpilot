@@ -190,9 +190,6 @@ impl Service {
         } else {
             &single
         };
-        if !(1..=50).contains(&selected.len()) {
-            return Err(Fault("invalid_segments"));
-        }
         let retry_id = body["retry_job_id"].as_str().filter(|id| !id.is_empty());
         let mut segments = Vec::new();
         let mut seen = HashSet::new();

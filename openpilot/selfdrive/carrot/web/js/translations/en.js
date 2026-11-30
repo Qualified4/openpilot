@@ -51,7 +51,7 @@ window.CarrotTranslations.register("en", {
     rv_error_local_file_error: "A source file is missing or cannot be read. Select the segment again.",
     rv_error_credentials_corrupt: "Saved credentials cannot be read. Pair again.",
     rv_error_disconnected: "Connect Road Viewer from the log menu first.",
-    rv_error_invalid_segments: "Select between 1 and 50 completed segments.",
+    rv_error_invalid_segments: "Select completed segments.",
     rv_error_invalid_segment: "This segment name is not supported by Road Viewer.",
     rv_error_retry_unavailable: "Retry information is no longer available. Select the segments again.",
     rv_error_upload_running: "An upload is already running. Wait or cancel it first.",

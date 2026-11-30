@@ -51,7 +51,7 @@ window.CarrotTranslations.register("ko", {
     rv_error_local_file_error: "원본 파일이 없거나 읽을 수 없습니다. 구간을 다시 선택하세요.",
     rv_error_credentials_corrupt: "저장된 인증 정보를 읽을 수 없습니다. 다시 연결하세요.",
     rv_error_disconnected: "로그 메뉴에서 Road Viewer를 먼저 연결하세요.",
-    rv_error_invalid_segments: "완료된 구간을 1~50개 선택하세요.",
+    rv_error_invalid_segments: "완료된 구간을 선택하세요.",
     rv_error_invalid_segment: "Road Viewer에서 지원하지 않는 구간 이름입니다.",
     rv_error_retry_unavailable: "재시도 정보가 만료되었거나 연결이 변경되었습니다. 구간을 다시 선택하세요.",
     rv_error_upload_running: "이미 전송 중입니다. 완료될 때까지 기다리거나 먼저 취소하세요.",

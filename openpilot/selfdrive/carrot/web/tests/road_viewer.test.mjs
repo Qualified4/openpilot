@@ -160,18 +160,19 @@ test("log menu sends the selection across routes, including collapsed routes", a
 });
 
 
-test("Road Viewer rejects more than 50 selected segments before pairing or sending", async () => {
+test("Road Viewer goes on to pairing for a selection larger than the old 50-segment cap", async () => {
   const source = readFileSync(new URL("../src/features/logs/dashcam.js", import.meta.url), "utf8");
   const fn = source.slice(source.indexOf("async function uploadDashcamSegments("), source.indexOf("async function uploadRecentDashcamSegments("));
   const messages = [];
+  let paired = 0;
   const upload = runInNewContext(`${fn}; uploadDashcamSegments`, {
     dashcamUploadActiveJobId: null, getRememberedDashcamUploadJob: () => null,
     roadViewerError: (code) => code, showAppToast: (message) => messages.push(message),
-    ensureRoadViewerConnection: () => assert.fail("Oversized selection must not pair"),
-    postJson: () => assert.fail("Oversized selection must not send"),
+    ensureRoadViewerConnection: async () => { paired += 1; return false; },
   });
   await upload(Array.from({ length: 51 }, (_, i) => `route--${i}`), { destination: "road_viewer" });
-  assert.deepEqual(messages, ["invalid_segments"]);
+  assert.equal(paired, 1);
+  assert.deepEqual(messages, []);
 });
 
 test('video choices default off, can be selected independently, and cancel sends nothing', async (t) => {

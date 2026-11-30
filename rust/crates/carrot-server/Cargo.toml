@@ -79,6 +79,9 @@ futures-util = { version = "=0.3.34", features = ["sink"] }
 nix = { version = "=0.31.3", features = ["sched", "process", "hostname"], default-features = false }
 tempfile = "3"
 
+[dev-dependencies]
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+
 [[bin]]
 name = "openpilot-carrot-server"
 path = "src/main.rs"

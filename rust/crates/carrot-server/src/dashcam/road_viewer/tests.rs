@@ -115,3 +115,107 @@ async fn isolated_rv1_fixture() {
     let _ = connections.shutdown().await;
     assert!(Path::new(&root.join("carrot.sock")).exists());
 }
+
+/// More segments than the old 50-segment cap are all accepted, queued in one
+/// job and sent one batch at a time, in order, with at most `PARALLEL` admitted.
+#[tokio::test]
+async fn sends_every_selected_segment_in_order_without_a_count_cap() {
+    use http_body_util::BodyExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+
+    const COUNT: usize = 60;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("segments");
+    let route = "2026-12-01--10-00-00";
+    let segments: Vec<String> = (0..COUNT).map(|i| format!("{route}--{i}")).collect();
+    for segment in &segments {
+        std::fs::create_dir_all(root.join(segment)).unwrap();
+        std::fs::write(root.join(segment).join("rlog.zst"), segment.as_bytes()).unwrap();
+    }
+    let state = temp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("road_viewer_secret.json"),
+        json!({"url":"https://localhost","device_id":"1".repeat(32),"device_secret":"2".repeat(64)}).to_string(),
+    )
+    .unwrap();
+
+    let tls = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from_pem_slice(include_bytes!("test_tls/server.pem")).unwrap()],
+        PrivateKeyDer::from_pem_slice(include_bytes!("test_tls/server.key")).unwrap(),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+    let socket = temp.path().join("peer.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let begun = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let open = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let server = {
+        let (begun, open, peak) = (Arc::clone(&begun), Arc::clone(&open), Arc::clone(&peak));
+        tokio::spawn(async move {
+            let mut connections = JoinSet::new();
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let acceptor = acceptor.clone();
+                let (begun, open, peak) = (Arc::clone(&begun), Arc::clone(&open), Arc::clone(&peak));
+                connections.spawn(async move {
+                    let Ok(stream) = acceptor.accept(stream).await else { return };
+                    let reply = service_fn(move |request: Request<hyper::body::Incoming>| {
+                        let (begun, open, peak) = (Arc::clone(&begun), Arc::clone(&open), Arc::clone(&peak));
+                        async move {
+                            assert_eq!(request.uri().path(), "/api/device/uploads");
+                            let body = request.into_body().collect().await.unwrap().to_bytes();
+                            let manifest: Json = serde_json::from_slice(&body).unwrap();
+                            let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                            peak.fetch_max(now, Ordering::SeqCst);
+                            begun.lock().unwrap().push(manifest["segments"][0]["segment"].as_u64().unwrap());
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                            open.fetch_sub(1, Ordering::SeqCst);
+                            let receipt = json!({"state":"completed","result":{"logs":[],"updated":[],"duplicates":[]}});
+                            Ok::<_, Infallible>(hyper::Response::new(http_body_util::Full::new(
+                                hyper::body::Bytes::from(receipt.to_string()),
+                            )))
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), reply)
+                        .await;
+                });
+            }
+        })
+    };
+
+    let uploads = Uploads::for_test(root.clone(), root.join("unused-worker"), None);
+    let mut service = Service::new(root, state, Arc::clone(&uploads));
+    let ca = reqwest::Certificate::from_pem(include_bytes!("test_tls/ca.pem")).unwrap();
+    Arc::get_mut(&mut service).unwrap().test_client = Some(
+        client::builder().unwrap().tls_certs_only([ca]).unix_socket(socket).build().unwrap(),
+    );
+
+    let body = json!({ "segments": segments });
+    let (status, summary) = service.operate("summary", &body).await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(summary["summaries"].as_array().unwrap().len(), COUNT);
+    let (status, started) = service.operate("start", &body).await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(started["segments"].as_array().unwrap().len(), COUNT);
+    let (id, task) = service.control.lock().await.active.take().unwrap();
+    tokio::time::timeout(Duration::from_secs(60), task).await.unwrap().unwrap();
+
+    assert_eq!(*begun.lock().unwrap(), (0..COUNT as u64).collect::<Vec<_>>());
+    assert!(peak.load(Ordering::SeqCst) <= transfer::PARALLEL);
+    let snapshot = uploads.snapshot(id).await.unwrap().encode().unwrap();
+    let snapshot: Json = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(snapshot["result"]["uploaded"], COUNT);
+    assert_eq!(snapshot["result"]["total"], COUNT);
+    server.abort();
+    service.shutdown().await;
+}

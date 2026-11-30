@@ -22,7 +22,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-const PARALLEL: usize = 3;
+pub(super) const PARALLEL: usize = 3;
 const RETRIES: usize = 7;
 
 #[derive(Clone)]

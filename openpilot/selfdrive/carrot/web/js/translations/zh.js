@@ -51,7 +51,7 @@ window.CarrotTranslations.register("zh", {
     rv_error_local_file_error: "源文件不存在或无法读取，请重新选择片段。",
     rv_error_credentials_corrupt: "无法读取已保存的凭据，请重新配对。",
     rv_error_disconnected: "请先从日志菜单连接 Road Viewer。",
-    rv_error_invalid_segments: "请选择1至50个已完成的片段。",
+    rv_error_invalid_segments: "请选择已完成的片段。",
     rv_error_invalid_segment: "Road Viewer 不支持此片段名称。",
     rv_error_retry_unavailable: "重试信息已失效或连接已更改，请重新选择片段。",
     rv_error_upload_running: "上传已在进行，请等待或先取消。",
