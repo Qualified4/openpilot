@@ -208,6 +208,9 @@ fn checked_git(config: &Config, args: &[&str], lock: &File) -> Result<String, Er
     }
     Ok(output.stdout.trim().into())
 }
+/// The installer ends downloads that stop moving; this only bounds a full
+/// package on a slow link.
+const STAGE_CAP_SECONDS: u64 = 3 * 60 * 60;
 fn stage(
     config: &Config,
     target: &str,
@@ -233,7 +236,7 @@ fn stage(
         argv.push("--ff-only".into());
     }
     let borrowed: Vec<_> = argv.iter().map(String::as_str).collect();
-    let output = native_capture(config, &borrowed, 900, lock)?;
+    let output = native_capture(config, &borrowed, STAGE_CAP_SECONDS, lock)?;
     print!("{}", output.combined());
     if output.code == 0 {
         println!("Verified source/package update staged; reboot to activate.");

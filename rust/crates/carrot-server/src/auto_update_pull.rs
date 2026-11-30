@@ -11,7 +11,9 @@ use tokio::sync::watch;
 pub use update::{Policy, Update, UpdateFailure};
 
 const INFO_TIMEOUT: Duration = Duration::from_secs(10);
-const STAGE_TIMEOUT: Duration = Duration::from_secs(900);
+// The installer ends downloads that stop moving (curl speed limit and its
+// no-progress budget); this only bounds a full package on a slow link.
+const STAGE_TIMEOUT: Duration = Duration::from_secs(3 * 60 * 60);
 #[derive(Clone)]
 pub struct Pull {
     service: Arc<git_status::Service>,

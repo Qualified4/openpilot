@@ -6,6 +6,10 @@ use super::{
 use crate::{Error, Value};
 use std::{os::fd::AsFd, sync::Arc};
 
+/// Longest a staged update may run at all, and without any progress.
+pub(super) const STAGE_CAP_SECONDS: u64 = 3 * 60 * 60;
+pub(super) const STAGE_STALL_SECONDS: u64 = 300;
+
 impl Context {
     pub async fn repair(
         &self,
@@ -113,7 +117,9 @@ impl Context {
         if ff_only {
             args.push("--ff-only".into());
         }
-        let output = self.bounded(&args, 900).await?;
+        // A 476 MB full package on a slow hotspot outlasts any fixed limit, so
+        // the job ends only when it stops making progress (or after 3 hours).
+        let output = self.watched(&args, STAGE_CAP_SECONDS, STAGE_STALL_SECONDS).await?;
         self.append(&output.output)?;
         Ok(output)
     }

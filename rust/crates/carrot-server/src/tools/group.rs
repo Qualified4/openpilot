@@ -4,7 +4,17 @@ use super::{
 };
 use crate::{Error, Value};
 use openpilot_process_supervision::{CapturedChild, CapturedCommand};
-use std::{io::Read, os::fd::AsFd, process::ExitStatus, sync::Arc, time::Duration};
+use std::{
+    io::Read,
+    os::fd::AsFd,
+    path::PathBuf,
+    process::ExitStatus,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
 use tokio::{
     io::unix::AsyncFd,
     signal::unix::{signal, Signal, SignalKind},
@@ -38,6 +48,7 @@ impl Group {
         pipe: &AsyncFd<std::io::PipeReader>,
         output: &mut Vec<u8>,
         log: &Option<(Arc<Store>, String)>,
+        progress: &AtomicU64,
     ) -> Result<(), Failure> {
         self.send(rustix::process::Signal::TERM)?;
         let observed = self.observed;
@@ -45,7 +56,7 @@ impl Group {
             if observed {
                 self.wait(changed).await?;
             } else {
-                tokio::try_join!(self.wait(changed), read(pipe, output, log))?;
+                tokio::try_join!(self.wait(changed), read(pipe, output, log, progress))?;
             }
             Ok::<_, Failure>(())
         };
@@ -74,6 +85,7 @@ async fn read(
     pipe: &AsyncFd<std::io::PipeReader>,
     output: &mut Vec<u8>,
     log: &Option<(Arc<Store>, String)>,
+    progress: &AtomicU64,
 ) -> Result<(), Failure> {
     let mut buffer = [0; 1024];
     loop {
@@ -84,6 +96,7 @@ async fn read(
         }) {
             Ok(Ok(0)) => return Ok(()),
             Ok(Ok(count)) => {
+                progress.fetch_add(count as u64, Ordering::Relaxed);
                 if let Some((store, id)) = log {
                     store.append(id, &Value::text(&String::from_utf8_lossy(&buffer[..count])))?;
                 } else {
@@ -96,10 +109,38 @@ async fn read(
         }
     }
 }
+/// Ends a job that makes no progress for `limit`: no output and no change of
+/// more than 1 MiB in the free space of the filesystem holding `filesystem`
+/// (downloads and checkout copies grow it without printing anything).
+pub struct Stall {
+    pub limit: Duration,
+    pub filesystem: PathBuf,
+}
+fn free_bytes(path: &std::path::Path) -> u64 {
+    rustix::fs::statvfs(path)
+        .map(|stat| stat.f_bavail.saturating_mul(stat.f_frsize))
+        .unwrap_or(0)
+}
+async fn stalled(stall: &Stall, progress: &AtomicU64) {
+    const SAMPLE: Duration = Duration::from_secs(5);
+    let mut last = (progress.load(Ordering::Relaxed), free_bytes(&stall.filesystem));
+    let mut moved = Instant::now();
+    loop {
+        tokio::time::sleep(SAMPLE).await;
+        let now = (progress.load(Ordering::Relaxed), free_bytes(&stall.filesystem));
+        if now.0 != last.0 || now.1.abs_diff(last.1) > 1024 * 1024 {
+            last = now;
+            moved = Instant::now();
+        } else if moved.elapsed() >= stall.limit {
+            return;
+        }
+    }
+}
 pub(super) async fn run(
     runner: &Runner,
     command: Command<'_>,
     log: Option<(Arc<Store>, String)>,
+    stall: Option<Stall>,
 ) -> Result<Completed, Failure> {
     let mut stopped = runner.stopped.clone();
     if *stopped.borrow() {
@@ -140,15 +181,26 @@ pub(super) async fn run(
         .map_err(Error::from)?;
     let pipe = AsyncFd::new(pipe).map_err(Error::from)?;
     let mut output = Vec::new();
+    let progress = AtomicU64::new(0);
     let complete = async {
-        let ((), status) =
-            tokio::try_join!(read(&pipe, &mut output, &log), group.wait(&mut changed))?;
+        let ((), status) = tokio::try_join!(
+            read(&pipe, &mut output, &log, &progress),
+            group.wait(&mut changed)
+        )?;
         Ok::<_, Failure>(status)
     };
+    let mut no_progress = false;
     let completed = {
         tokio::pin!(complete);
+        let watch = async {
+            match &stall {
+                Some(stall) => stalled(stall, &progress).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             result=async { match command.timeout {Some(timeout)=>tokio::time::timeout(timeout,complete).await.map_err(|_|Failure::Timeout)?,None=>complete.await} }=>Some(result),
+            ()=watch=>{ no_progress = true; Some(Err(Failure::Timeout)) },
             _=stopped.changed()=>None,
         }
     };
@@ -164,13 +216,20 @@ pub(super) async fn run(
             })
         }
         result => {
-            group.stop(&mut changed, &pipe, &mut output, &log).await?;
-            read(&pipe, &mut output, &log).await?;
+            group.stop(&mut changed, &pipe, &mut output, &log, &progress).await?;
+            read(&pipe, &mut output, &log, &progress).await?;
             match result {
                 Some(Err(error)) => {
                     if matches!(error, Failure::Timeout) {
                         if let Some((store, id)) = log {
-                            store.append(&id, &Value::text("\n[timeout]\n"))?;
+                            let line = match &stall {
+                                Some(stall) if no_progress => format!(
+                                    "\n[timeout: no progress for {} seconds]\n",
+                                    stall.limit.as_secs()
+                                ),
+                                _ => "\n[timeout]\n".to_owned(),
+                            };
+                            store.append(&id, &Value::text(&line))?;
                         }
                     }
                     Err(error)

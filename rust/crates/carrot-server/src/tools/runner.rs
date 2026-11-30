@@ -1,4 +1,5 @@
 //! Source Tools merged session pipe for jobs; separate strict streams for synchronous subprocess.run.
+pub use super::group::Stall;
 use super::{group, jobs::Store};
 use crate::Error;
 use std::{fs::File, os::unix::process::ExitStatusExt, path::PathBuf, sync::Arc, time::Duration};
@@ -42,7 +43,16 @@ impl Runner {
         command: Command<'_>,
         log: Option<(Arc<Store>, String)>,
     ) -> Result<Completed, Failure> {
-        group::run(self, command, log).await
+        group::run(self, command, log, None).await
+    }
+    /// Like `job`, but also ends the job after `stall.limit` without progress.
+    pub async fn watched_job(
+        &self,
+        command: Command<'_>,
+        log: Option<(Arc<Store>, String)>,
+        stall: Stall,
+    ) -> Result<Completed, Failure> {
+        group::run(self, command, log, Some(stall)).await
     }
     pub async fn sync(&self, command: Command<'_>) -> Result<Completed, Failure> {
         let output = super::sync_capture::run(self, command).await?;

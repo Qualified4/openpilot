@@ -146,6 +146,29 @@ impl Context {
             self.runner.sync(command).await
         }
     }
+    /// Runs a long native update step: it ends after `stall` without output or
+    /// free-space change on the checkout's filesystem, and after `cap` in any case.
+    pub async fn watched(
+        &self,
+        args: &[String],
+        cap: u64,
+        stall: u64,
+    ) -> Result<Completed, Failure> {
+        let command = runner::Command {
+            argv: args,
+            cwd: Some(&self.config.paths.repository),
+            timeout: Some(Duration::from_secs(cap)),
+        };
+        if self.streaming() {
+            let stall = runner::Stall {
+                limit: Duration::from_secs(stall),
+                filesystem: self.config.paths.repository.clone(),
+            };
+            self.runner.watched_job(command, None, stall).await
+        } else {
+            self.runner.sync(command).await
+        }
+    }
     pub async fn git(
         &self,
         args: &[&str],

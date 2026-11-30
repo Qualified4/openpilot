@@ -12,8 +12,9 @@ use std::{
 pub(crate) const RELEASE_ROOT: &str = "https://github.com/Qualified4/openpilot/releases/download";
 
 /// Time one installer process may spend on failed attempts and retry pauses
-/// before it reports the network as unavailable. Boot then reaches the
-/// recovery screen instead of waiting behind the logo indefinitely.
+/// without receiving any bytes before it reports the network as unavailable.
+/// Boot then reaches the recovery screen instead of waiting behind the logo
+/// indefinitely; a slow but moving download is never cut off.
 pub(crate) struct NetworkBudget {
     waited_ms: AtomicU64,
     limit: Duration,
@@ -24,6 +25,10 @@ impl NetworkBudget {
             waited_ms: AtomicU64::new(0),
             limit,
         }
+    }
+    /// An attempt that received bytes was progress, not waiting.
+    fn progressed(&self) {
+        self.waited_ms.store(0, Ordering::Relaxed);
     }
     fn spend(&self, elapsed: Duration) -> Duration {
         let added = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
@@ -63,17 +68,33 @@ pub(crate) fn curl_download(
     https_only: bool,
     budget: &NetworkBudget,
 ) -> Result<()> {
+    // An interrupted transfer keeps its bytes and the next attempt asks for the
+    // rest (HTTP Range). Callers verify size and SHA-256 of the whole file.
+    let mut offset = 0_u64;
     loop {
         let started = Instant::now();
-        let (status, http_status) = curl_attempt(url, destination, max_bytes, https_only)?;
+        let (status, http_status) = curl_attempt(url, destination, max_bytes, https_only, offset)?;
         if status.success() {
             return Ok(());
         }
+        let received = std::fs::metadata(destination).map_or(0, |m| m.len());
         match (status.code(), http_status) {
             (Some(code @ (5 | 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56 | 60)), _)
             | (Some(code @ 22), Some(408 | 429 | 500 | 502 | 503 | 504)) => {
-                std::fs::remove_file(destination)?;
-                let waited = budget.spend(started.elapsed() + RETRY_PAUSE);
+                // Only time without new bytes counts against the network budget.
+                let progressed = received > offset;
+                if progressed {
+                    budget.progressed();
+                }
+                let waited = budget.spend(if progressed {
+                    RETRY_PAUSE
+                } else {
+                    started.elapsed() + RETRY_PAUSE
+                });
+                offset = if received < max_bytes { received } else { 0 };
+                if offset == 0 {
+                    std::fs::remove_file(destination)?;
+                }
                 if waited > budget.limit {
                     return Err(invalid(format!(
                         "network unavailable: runtime download retries exhausted after {}s (curl_exit={code} http_status={http_status:?})",
@@ -81,9 +102,15 @@ pub(crate) fn curl_download(
                     )));
                 }
                 println!(
-                    "Runtime download waiting for network/time; curl_exit={code} http_status={http_status:?} retry_seconds=5"
+                    "Runtime download waiting for network/time; curl_exit={code} http_status={http_status:?} resume_bytes={offset} retry_seconds=5"
                 );
                 thread::sleep(RETRY_PAUSE);
+            }
+            // The server ignored or refused the range (whole file again is
+            // larger than the rest, 63): start the file again.
+            (Some(33 | 63), _) | (Some(22), Some(416)) if offset > 0 => {
+                offset = 0;
+                std::fs::remove_file(destination)?;
             }
             _ => return Err(invalid(format!("runtime download failed: {status}"))),
         }
@@ -94,14 +121,30 @@ fn curl_attempt(
     destination: &Path,
     max_bytes: u64,
     https_only: bool,
+    offset: u64,
 ) -> Result<(ExitStatus, Option<u16>)> {
     let protocol = if https_only { "=https" } else { "=http,https" };
-    let bound = max_bytes
+    let remaining = max_bytes
+        .checked_sub(offset)
+        .ok_or_else(|| invalid("resume offset beyond byte bound"))?;
+    let bound = remaining
         .checked_add(1)
         .ok_or_else(|| invalid("download size overflow"))?;
-    let mut file = File::create(destination)?;
+    let mut file = if offset == 0 {
+        File::create(destination)?
+    } else {
+        let file = std::fs::OpenOptions::new().append(true).open(destination)?;
+        if file.metadata()?.len() != offset {
+            return Err(invalid("partial download changed before resume"));
+        }
+        file
+    };
     let headers = tempfile::NamedTempFile::new()?;
-    let mut child = Command::new("curl")
+    let mut command = Command::new("curl");
+    if offset > 0 {
+        command.arg("--continue-at").arg(offset.to_string());
+    }
+    let mut child = command
         .args([
             "--fail",
             "--silent",
@@ -115,8 +158,14 @@ fn curl_attempt(
             "20",
             "--max-time",
             "1800",
+            // A connection that delivers nothing for a minute is dropped and
+            // resumed instead of waiting for --max-time.
+            "--speed-limit",
+            "1",
+            "--speed-time",
+            "60",
             "--max-filesize",
-            &max_bytes.to_string(),
+            &remaining.to_string(),
             url,
         ])
         .arg("--dump-header")
@@ -132,7 +181,7 @@ fn curl_attempt(
     let copied = std::io::copy(&mut output, &mut file);
     drop(output);
     match copied {
-        Ok(n) if n <= max_bytes => {
+        Ok(n) if n <= remaining => {
             let status = child.wait()?;
             if status.success() {
                 file.sync_all()?;
@@ -245,19 +294,22 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), b"complete");
     }
     #[test]
-    fn delayed_network_recovery_outlasts_three_attempts() {
-        let partial =
-            b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\npar".to_vec();
+    fn delayed_network_recovery_resumes_partial_bytes() {
+        // Given a transfer cut after three bytes, an outage longer than the old
+        // curl retries, then a server that honours the range request.
+        let unavailable =
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
         let server = Server::new(vec![
-            partial.clone(),
-            partial.clone(),
-            partial.clone(),
-            partial,
-            b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\ncomplete".to_vec(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\ncom".to_vec(),
+            unavailable.clone(),
+            unavailable.clone(),
+            unavailable,
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 5\r\nConnection: close\r\n\r\nplete".to_vec(),
         ]);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("asset");
         let started = std::time::Instant::now();
+        // When the real curl transport handles the download.
         let result = curl_download(
             &server.url(),
             &path,
@@ -265,8 +317,34 @@ mod tests {
             false,
             &NetworkBudget::new(Duration::from_secs(180)),
         );
+        // Then it waited through the outage and kept the first three bytes.
         assert!(result.is_ok(), "{result:?}");
         assert!(started.elapsed() >= std::time::Duration::from_secs(20));
+        assert_eq!(std::fs::read(path).unwrap(), b"complete");
+        assert_eq!(server.requests.load(Ordering::SeqCst), 5);
+    }
+    #[test]
+    fn progress_resets_the_network_budget() {
+        // Given a link that drops after every two bytes, longer in total than
+        // the budget allows for waiting without progress.
+        let server = Server::new(vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\nco".to_vec(),
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2-7/8\r\nContent-Length: 6\r\nConnection: close\r\n\r\nmp".to_vec(),
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-7/8\r\nContent-Length: 4\r\nConnection: close\r\n\r\nle".to_vec(),
+            b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 6-7/8\r\nContent-Length: 2\r\nConnection: close\r\n\r\nte".to_vec(),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("asset");
+        // When each retry pause alone (5 s) exceeds a 6 s budget twice over.
+        let result = curl_download(
+            &server.url(),
+            &path,
+            8,
+            false,
+            &NetworkBudget::new(Duration::from_secs(6)),
+        );
+        // Then the moving download is never cut off.
+        assert!(result.is_ok(), "{result:?}");
         assert_eq!(std::fs::read(path).unwrap(), b"complete");
     }
     #[test]
