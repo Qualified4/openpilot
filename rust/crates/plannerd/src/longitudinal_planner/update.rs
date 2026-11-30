@@ -3,7 +3,7 @@ use crate::{
     lead_obstacles, longitudinal_mpc, standstill_planning,
     turn_accel::{self, TurnInput},
     types::PlannerMode,
-    Error,
+    vision_lead, Error,
 };
 use num_traits::ToPrimitive;
 use openpilot_control_policy::math::{clip, maximum, minimum};
@@ -199,10 +199,11 @@ impl LongitudinalPlanner {
         let change_cost_starting = carrot.config.change_cost_starting;
         let gap_enabled =
             !reset && !car.gas_pressed && !input.force_deceleration && !carrot.lane_change_active;
+        let vision_radar = vision_lead::mpc_radar(input.carrot.radar, input.carrot.model);
         let warning = self.mpc.update(
             longitudinal_mpc::Input {
                 carrot,
-                radar: input.carrot.radar,
+                radar: vision_radar.as_ref().unwrap_or(input.carrot.radar),
                 reset,
                 cruise,
                 reference,

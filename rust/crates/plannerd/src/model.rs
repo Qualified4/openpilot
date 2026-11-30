@@ -16,6 +16,7 @@ pub struct ModelLead {
     pub prob: f64,
     pub x: Vec<f64>,
     pub v: Vec<f64>,
+    pub a: Vec<f64>,
     pub x_std: Vec<f64>,
     pub y_std: Vec<f64>,
     pub v_std: Vec<f64>,

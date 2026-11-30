@@ -53,6 +53,7 @@ pub mod tesla_traffic_stop;
 pub mod traffic_stop;
 pub mod turn_accel;
 pub mod types;
+pub mod vision_lead;
 pub mod window;
 
 #[cfg_attr(
