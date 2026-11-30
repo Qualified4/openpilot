@@ -26,6 +26,8 @@ pub struct Hyundai {
     pub spas: super::spas_signals::SpasSignals,
     spas_logged: (String, f64),
     pub kick: super::kick::Kick,
+    /// ccnc-hda1 carcontroller blinker output (CanfdBlinkerKick and the holds).
+    pub lane_kick: super::lane_kick::LaneKick,
 }
 
 impl Hyundai {
@@ -55,12 +57,14 @@ impl Hyundai {
             state.config.kick && state.config.flags & f::CANFD != 0,
             state.config.bus,
         );
+        let lane_kick = super::lane_kick::LaneKick::new(state.config.bus);
         Ok(Self {
             state,
             controller,
             spas,
             spas_logged: (String::new(), 0.),
             kick,
+            lane_kick,
         })
     }
 
@@ -72,6 +76,9 @@ impl Hyundai {
         let mut message = self.state.update(packets, now_ns)?;
         let now = now_ns as f64 * 1e-9;
         self.spas.observe(packets, now);
+        if self.state.config.flags & f::CANFD != 0 {
+            self.lane_kick.observe(packets);
+        }
         if self.kick.configured {
             self.kick.refresh(&self.state.settings, now);
             self.kick
@@ -145,6 +152,9 @@ impl Hyundai {
                 )?);
             }
         }
+        if self.state.config.flags & f::CANFD != 0 {
+            spas_sends.extend(self.lane_kick_sends(&input)?);
+        }
         let isolation_mask = input
             .model
             .and_then(|model| model.get_meta().ok())
@@ -166,6 +176,24 @@ impl Hyundai {
         }
         Ok(output)
     }
+    /// ccnc-hda1 carcontroller (CAN-FD): settings every 50 frames, then the
+    /// APRK/SPAS block unless the HDA2 blinker path or the SPAS lease owns it,
+    /// then CanfdBvmView.
+    fn lane_kick_sends(&mut self, input: &super::ApplyInput<'_>) -> Result<Vec<openpilot_can::Frame>, Error> {
+        let frame = self.controller.frame;
+        if frame.is_multiple_of(50) {
+            self.lane_kick.settings = super::lane_kick::Settings::read(&self.state.settings)?;
+        }
+        let flags = self.state.config.flags;
+        let hda2_blinkers = flags & f::HDA2 != 0 && flags & f::ENABLE_BLINKERS != 0;
+        let aprk = !hda2_blinkers && flags & f::CANFD_SPAS_BLINKERS == 0;
+        let cs = self.state.out.get_root_as_reader::<car_state::Reader<'_>>()?;
+        let car = super::lane_kick::car_input(cs, input.lane_marking.as_ref(), input.monotonic_ns);
+        let model = super::lane_kick::model_input(input.model);
+        let sends = self.lane_kick.sends(&car, &model, i64::from(frame), aprk);
+        super::lane_kick::LaneKick::pack(&mut self.controller.writer, self.state.config.bus, sends)
+    }
+
     /// carrot card.py `cloudlog.event('hyundai_spas', ...)`: on every status
     /// change, and once a second while a session or a parked trial runs.
     fn log_spas(&mut self, blinkers: (bool, bool), now: f64) {

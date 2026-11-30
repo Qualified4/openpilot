@@ -67,4 +67,6 @@ pub mod safety {
     /// Observed SPAS + stalk contract on the camera-SCC harness: panda
     /// admits the Kick ids behind stock SPAS frames.
     pub const CANFD_BLINKER_KICK: u16 = 32768;
+    /// CanfdBlinkerKickMode 2/3: queue SPAS frames directly, no piggyback.
+    pub const CANFD_SPAS_DIRECT: u16 = 1024;
 }

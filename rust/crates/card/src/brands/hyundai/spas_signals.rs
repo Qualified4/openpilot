@@ -18,6 +18,9 @@ use openpilot_cereal::{
 };
 use openpilot_messaging::state::State as Subscribers;
 use openpilot_params::Params;
+
+/// ccnc-hda1 (cda210086) panda: no SPAS solo lease (424f8b059 / e4e817ab4 removed).
+const SOLO_DRIVE_IN_PANDA: bool = false;
 use std::collections::BTreeMap;
 
 const LEVER: u32 = 0x3c1;
@@ -476,7 +479,10 @@ impl SpasSignals {
         }
         // A car with no stock SPAS sender lights automatic lane changes
         // directly, until the lane change completes (owner's car only).
-        let solo_ready = self.hold_supported
+        // ccnc-hda1's panda has no solo lease for a car without a stock SPAS
+        // sender, so this drive never starts (panda would refuse its frames).
+        let solo_ready = SOLO_DRIVE_IN_PANDA
+            && self.hold_supported
             && self.test_request.is_none()
             && self.test_setting == 0
             && now >= self.direct_cooldown
