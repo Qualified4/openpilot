@@ -499,6 +499,36 @@ fn fast_pass_crosses_the_origin_before_the_next_car_appears() {
 }
 
 #[test]
+fn a_drawn_side_car_the_radar_lost_before_zero_moves_on_to_the_rear_slot() {
+    // 497-4 13 s: the radar last measured the RF car 1.7 m ahead at -3.2 m/s, 0.55 s before it reached 0 m.
+    for (rear, y) in [(3, -3.5), (4, 3.5)] {
+        let front = rear - 2;
+        let mut engine = MapEngine::default();
+        let mut vid = None;
+        let mut last_x = None;
+        let mut rear_ticks = 0;
+        for tick in 0..130 {
+            let x = 12. - tick as f32 * 0.16;
+            let points: Vec<_> = (x >= 1.75).then(|| radar(40, x, y, -3.2)).into_iter().collect();
+            let mut frame = input(tick, &points);
+            frame.speed = 13.5;
+            let out = engine.step(frame);
+            let shown = out.slots[front].or(out.slots[rear]);
+            if x <= 6. && x > -5. {
+                let slot = shown.unwrap();
+                assert_eq!(slot.obj_id, *vid.get_or_insert(slot.obj_id));
+                if let Some(last) = last_x {
+                    assert!((-0.25..=0.).contains(&(slot.x - last)));
+                }
+                last_x = Some(slot.x);
+            }
+            rear_ticks += usize::from(out.slots[rear].is_some_and(|s| Some(s.obj_id) == vid));
+        }
+        assert!(rear_ticks >= 30);
+    }
+}
+
+#[test]
 fn adjacent_pass_keeps_its_settled_lateral_anchor_through_rear_coasting() {
     for (rear, center) in [(3, -3.5_f32), (4, 3.5)] {
         let front = rear - 2;

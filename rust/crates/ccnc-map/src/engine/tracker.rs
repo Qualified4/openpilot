@@ -841,9 +841,12 @@ impl Tracker {
             if !o.in_rear_zone {
                 let fresh_for_crossing = o.radar_age(now) <= 0.50
                     || o.evidence.last_vision_t.is_some_and(|t| now - t <= 0.50);
-                let near_confirmed =
-                    (now <= o.handoff_until || o.vision_hits >= 1) && fresh_for_crossing;
                 let rear_side_idx = usize::from(o.lane_u > 0.0);
+                // A car drawn in this side's front slot moves on to the rear slot however old its last
+                // measurement is: the radar loses a side car within about 2 m, before it reaches 0 m.
+                let drawn_front = previous_displayed[1 + rear_side_idx] == Some(o.obj_id);
+                let near_confirmed = drawn_front
+                    || (now <= o.handoff_until || o.vision_hits >= 1) && fresh_for_crossing;
                 let stationary_outside_edge = !o.moved && outside_road_edge(rear_side_idx, o);
                 if o.is_confirmed()
                     && near_confirmed
