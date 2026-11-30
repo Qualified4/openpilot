@@ -74,6 +74,17 @@ fn install_failure(paths: &Paths, reason: &str, stopped: &AtomicBool) {
     wait(stopped);
 }
 
+/// Boot text over the logo until the returned spinner is dropped, so no step
+/// before the manager's UI leaves a silent logo (best effort, never blocks).
+fn status(paths: &Paths, text: &str) -> openpilot_runtime_installer::progress::Spinner {
+    let mut spinner = openpilot_runtime_installer::progress::Spinner::new(
+        paths.binary("openpilot-spinner"),
+        paths.repository.clone(),
+    );
+    spinner.update(text);
+    spinner
+}
+
 fn verify_agnos_package(paths: &Paths) -> Result<String, Error> {
     if !paths.system.join("AGNOS").is_file() {
         return Err(Error::Configuration("AGNOS runtime required".into()));
@@ -159,6 +170,8 @@ fn ready(
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
+    // The boot smoke can take minutes on the first boot of a new runtime.
+    let spinner = status(paths, "USB eGPU model\nchecking the eGPU for this boot");
     let mut model = Command::new(paths.binary("openpilot-usbgpu-model"));
     model.env_remove("CARROT_BIG_MODEL_STARTUP_FAILED");
     if startup_failed {
@@ -173,6 +186,7 @@ fn ready(
         .arg(&paths.system)
         .current_dir(&paths.repository);
     let model_status = Server(model.spawn()?).finish(stopped)?;
+    drop(spinner);
     if !stopped.load(Ordering::Relaxed) {
         startup_failed = model_boot_fallback(model_status, startup_failed)?;
     }
@@ -302,14 +316,18 @@ pub fn main() -> Result<(), Error> {
     system::enable_recovery_ssh(&paths)?;
     recovery(&paths);
     let result = (|| {
+        let spinner = status(&paths, "Starting openpilot\nchecking the runtime package");
         let package_digest = require_agnos_package
             .then(|| verify_agnos_package(&paths))
             .transpose()?;
+        // An AGNOS update draws its own updater UI.
+        drop(spinner);
         system::agnos(&paths, &stopped)?;
         if stopped.load(Ordering::Relaxed) {
             return Ok(());
         }
         clock::prepare(&paths)?;
+        // ready() shows its own steps; the manager's UI replaces the logo.
         ready(&paths, &lock, &stopped, &mut signals, package_digest)
     })();
     lock.unlock()?;
