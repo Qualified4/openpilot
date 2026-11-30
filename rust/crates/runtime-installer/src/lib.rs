@@ -154,18 +154,43 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
     );
     let mut staging = staging;
     let mut delta_installed = false;
-    if options.offline.is_none() && !descriptor.blobs.is_empty() {
+    if options.offline.is_none() {
         let mut reuse = vec![root.clone()];
         reuse.extend(options.reuse.iter().cloned());
-        match delta::install(
-            &root,
-            &reuse,
-            staging.path(),
-            &descriptor,
-            &base,
-            download,
-            &progress,
-        ) {
+        // Legacy releases embed the index; newer ones publish runtime-delta.json
+        // (absent on releases without a delta index: full package).
+        let attempt = (|| {
+            if !descriptor.blobs.is_empty() {
+                return delta::install(
+                    &root,
+                    &reuse,
+                    staging.path(),
+                    &descriptor,
+                    delta::Source::Release,
+                    download,
+                    &progress,
+                );
+            }
+            let index_path = staging.path().join(".runtime-delta.json");
+            download.download(
+                &format!("{base}/{}", delta::INDEX_ASSET),
+                &index_path,
+                MAX_JSON_BYTES,
+            )?;
+            let index: identity::DeltaIndex = identity::read_json(&index_path)?;
+            fs::remove_file(&index_path)?;
+            index.validate(&descriptor)?;
+            delta::install(
+                &root,
+                &reuse,
+                staging.path(),
+                &descriptor,
+                delta::Source::Store(&index),
+                download,
+                &progress,
+            )
+        })();
+        match attempt {
             Ok(summary) => {
                 println!(
                     "Runtime delta install: reused {} files, downloaded {} files ({} bytes)",

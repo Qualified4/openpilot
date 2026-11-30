@@ -1,10 +1,14 @@
 //! Release side of delta installs: split a sealed package into per-file
-//! `blob-<sha256>.gz` assets and add their index to `runtime-release.json`.
-//! The sealed archive and manifest are not changed, so full installs and
-//! older descriptors keep working.
+//! `blob-<sha256>.gz` assets for the shared store and write their index,
+//! `runtime-delta.json`. The sealed archive, manifest and descriptor are not
+//! changed, so full installs and older installers keep working.
+//!
+//! `delta-assets.txt` lists `<store release tag>\t<asset>` per blob; the
+//! upload script takes the tag from here and never computes shards itself.
+pub use crate::identity::BlobStore;
 use crate::{
-    delta::MANIFEST_ASSET,
-    identity::{self, Blob, Descriptor, Manifest},
+    delta::{INDEX_ASSET, MANIFEST_ASSET},
+    identity::{self, Blob, DeltaIndex, Descriptor, Manifest, RELEASE_ASSET_LIMIT},
     invalid, Result,
 };
 use flate2::{read::MultiGzDecoder, write::GzEncoder, Compression};
@@ -21,6 +25,23 @@ pub struct Report {
     pub files: usize,
     pub blobs: usize,
     pub packed_bytes: u64,
+    /// Most blobs one store shard receives from this package.
+    pub fullest_shard: usize,
+}
+
+/// Blob count per store release tag. A single package must fit every shard
+/// on its own; the upload script adds what the store already holds.
+pub fn shard_counts(store: BlobStore, shas: &[&str]) -> Result<BTreeMap<String, usize>> {
+    let mut counts = BTreeMap::new();
+    for sha in shas {
+        *counts.entry(store.tag(sha)).or_insert(0) += 1;
+    }
+    if let Some((tag, count)) = counts.iter().find(|(_, n)| **n > RELEASE_ASSET_LIMIT) {
+        return Err(invalid(format!(
+            "{tag} would hold {count} blobs, over the {RELEASE_ASSET_LIMIT}-asset release limit; use more shard digits"
+        )));
+    }
+    Ok(counts)
 }
 
 struct Hashing<W> {
@@ -41,9 +62,15 @@ impl<W: Write> Write for Hashing<W> {
 }
 
 /// Reads `artifacts/{runtime-release.json, runtime-manifest.json, <archive>}`
-/// and writes the blobs plus the indexed descriptor into `out`.
-pub fn run(artifacts: &Path, out: &Path) -> Result<Report> {
-    let mut descriptor: Descriptor = identity::read_json(&artifacts.join("runtime-release.json"))?;
+/// and writes the blobs, `runtime-delta.json` and `delta-assets.txt` into `out`.
+pub fn run(artifacts: &Path, out: &Path, store: BlobStore) -> Result<Report> {
+    store.validate()?;
+    let descriptor: Descriptor = identity::read_json(&artifacts.join("runtime-release.json"))?;
+    if !descriptor.blobs.is_empty() {
+        return Err(invalid(
+            "descriptor is not the sealed one (already indexed)",
+        ));
+    }
     descriptor.validate(&descriptor.source_commit.clone())?;
     let manifest_path = artifacts.join(MANIFEST_ASSET);
     if identity::digest(&manifest_path)? != descriptor.manifest_sha256 {
@@ -105,27 +132,41 @@ pub fn run(artifacts: &Path, out: &Path) -> Result<Report> {
         return Err(invalid("manifest file absent from archive"));
     }
     report.blobs = blobs.len();
-    descriptor.blobs = blobs.into_values().collect();
-    descriptor.validate(&descriptor.source_commit.clone())?;
-    let mut text = serde_json::to_vec_pretty(&descriptor)?;
+    let shas: Vec<&str> = blobs.keys().map(String::as_str).collect();
+    report.fullest_shard = shard_counts(store, &shas)?.into_values().max().unwrap_or(0);
+    let index = DeltaIndex {
+        schema: 1,
+        source_commit: descriptor.source_commit.clone(),
+        manifest_sha256: descriptor.manifest_sha256.clone(),
+        archive_sha256: descriptor.archive.sha256.clone(),
+        store,
+        blobs: blobs.into_values().collect(),
+    };
+    index.validate(&descriptor)?;
+    let mut text = serde_json::to_vec_pretty(&index)?;
     text.push(b'\n');
-    fs::write(out.join("runtime-release.json"), text)?;
+    fs::write(out.join(INDEX_ASSET), text)?;
     let mut assets = File::create(out.join("delta-assets.txt"))?;
-    for blob in &descriptor.blobs {
-        writeln!(assets, "{}", blob.asset())?;
+    for blob in &index.blobs {
+        writeln!(assets, "{}\t{}", store.tag(&blob.sha256), blob.asset())?;
     }
     Ok(report)
 }
 
 /// Bytes a device holding `old` downloads for `new`: packed sizes of blobs
-/// whose SHA-256 is not already present.
-pub fn delta_bytes(old_manifest: &Path, descriptor: &Path) -> Result<(usize, u64)> {
+/// whose SHA-256 is not already present. `index` is a `runtime-delta.json`
+/// or a legacy indexed descriptor.
+pub fn delta_bytes(old_manifest: &Path, index: &Path) -> Result<(usize, u64)> {
+    #[derive(serde::Deserialize)]
+    struct Blobs {
+        blobs: Vec<Blob>,
+    }
     let mut bytes = Vec::new();
     File::open(old_manifest)?.read_to_end(&mut bytes)?;
     let old: Manifest = serde_json::from_slice(&bytes)?;
     let have: BTreeSet<_> = old.files.iter().map(|f| f.sha256.as_str()).collect();
-    let descriptor: Descriptor = identity::read_json(descriptor)?;
-    let missing: Vec<_> = descriptor
+    let index: Blobs = identity::read_json(index)?;
+    let missing: Vec<_> = index
         .blobs
         .iter()
         .filter(|blob| !have.contains(blob.sha256.as_str()))

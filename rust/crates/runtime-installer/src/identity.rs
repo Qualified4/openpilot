@@ -60,10 +60,93 @@ pub(crate) struct Descriptor {
     pub agnos_version: String,
     pub manifest_sha256: String,
     pub archive: Archive,
-    /// Per-file release assets (`blob-<sha256>.gz`) for delta installs. Older
-    /// descriptors omit it and always use the full archive.
+    /// Legacy delta index (0817ebb46, b7966234a): blobs are assets of this
+    /// commit's own release. New releases leave it empty and publish
+    /// `runtime-delta.json` instead, so every older installer still parses
+    /// the descriptor and takes the full archive.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blobs: Vec<Blob>,
+}
+
+/// GitHub refuses more than this many assets in one release.
+pub(crate) const RELEASE_ASSET_LIMIT: usize = 1000;
+
+/// Where shared blobs live: release `runtime-blobs-<generation>-<first
+/// shard_digits hex of the SHA-256>`. Installer, packer and upload script all
+/// take the tag from [`BlobStore::tag`]. A new generation starts an empty set
+/// of shards when one fills up; older indexes keep their own generation.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BlobStore {
+    pub generation: u32,
+    pub shard_digits: u8,
+}
+impl BlobStore {
+    pub const CURRENT: Self = Self {
+        generation: 1,
+        shard_digits: 1,
+    };
+    pub fn validate(&self) -> Result<()> {
+        if !(1..=999).contains(&self.generation) || !(1..=2).contains(&self.shard_digits) {
+            return Err(invalid("invalid shared blob store layout"));
+        }
+        Ok(())
+    }
+    pub fn shards(&self) -> usize {
+        16_usize.pow(u32::from(self.shard_digits))
+    }
+    /// Release tag holding `blob-<sha256>.gz`.
+    pub fn tag(&self, sha256: &str) -> String {
+        format!(
+            "runtime-blobs-{}-{}",
+            self.generation,
+            &sha256[..usize::from(self.shard_digits)]
+        )
+    }
+}
+
+/// `runtime-delta.json` in the commit release: the per-file index whose
+/// blobs live in the shared store. It is bound to the sealed descriptor by
+/// commit, manifest and archive SHA-256.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeltaIndex {
+    pub schema: u32,
+    pub source_commit: String,
+    pub manifest_sha256: String,
+    pub archive_sha256: String,
+    pub store: BlobStore,
+    pub blobs: Vec<Blob>,
+}
+impl DeltaIndex {
+    pub(crate) fn validate(&self, descriptor: &Descriptor) -> Result<()> {
+        if self.schema != 1
+            || self.source_commit != descriptor.source_commit
+            || self.manifest_sha256 != descriptor.manifest_sha256
+            || self.archive_sha256 != descriptor.archive.sha256
+            || self.blobs.is_empty()
+        {
+            return Err(invalid("delta index does not match the sealed release"));
+        }
+        self.store.validate()?;
+        validate_blobs(&self.blobs)
+    }
+}
+
+fn validate_blobs(blobs: &[Blob]) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    if blobs.len() > 10000
+        || !blobs.iter().all(|blob| {
+            hex(&blob.sha256, 64)
+                && seen.insert(blob.sha256.as_str())
+                && blob.bytes <= MAX_UNPACKED_BYTES
+                && blob.packed_bytes > 0
+                && blob.packed_bytes <= MAX_UNPACKED_BYTES
+        })
+    {
+        return Err(invalid("invalid runtime release delta index"));
+    }
+    Ok(())
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -104,19 +187,7 @@ impl Descriptor {
                 "invalid runtime release identity, schema, archive name or size",
             ));
         }
-        let mut seen = BTreeSet::new();
-        if self.blobs.len() > 10000
-            || !self.blobs.iter().all(|blob| {
-                hex(&blob.sha256, 64)
-                    && seen.insert(blob.sha256.as_str())
-                    && blob.bytes <= MAX_UNPACKED_BYTES
-                    && blob.packed_bytes > 0
-                    && blob.packed_bytes <= MAX_UNPACKED_BYTES
-            })
-        {
-            return Err(invalid("invalid runtime release delta index"));
-        }
-        Ok(())
+        validate_blobs(&self.blobs)
     }
 }
 #[derive(Debug, Deserialize)]

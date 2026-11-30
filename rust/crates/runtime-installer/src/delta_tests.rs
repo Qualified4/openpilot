@@ -144,28 +144,59 @@ fn release(sha: &str, files: &[(String, Vec<u8>, bool)], indexed: bool) -> tempf
     )
     .unwrap();
     if indexed {
-        pack::run(dir.path(), dir.path()).unwrap();
+        pack::run(dir.path(), dir.path(), identity::BlobStore::CURRENT).unwrap();
     }
     dir
+}
+
+/// Rewrites an indexed release into the 0817ebb46/b7966234a layout: the
+/// index sits in `runtime-release.json` and there is no `runtime-delta.json`.
+fn legacy(dir: &Path) {
+    let index: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("runtime-delta.json")).unwrap()).unwrap();
+    let path = dir.join("runtime-release.json");
+    let mut descriptor: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    descriptor["blobs"] = index["blobs"].clone();
+    fs::write(&path, serde_json::to_vec(&descriptor).unwrap()).unwrap();
+    fs::remove_file(dir.join("runtime-delta.json")).unwrap();
+}
+
+fn blob_name(data: &[u8]) -> String {
+    format!("blob-{:x}.gz", <sha2::Sha256 as sha2::Digest>::digest(data))
 }
 
 /// Serves one release directory by asset name and records every request.
 struct Mirror {
     dir: PathBuf,
     requests: RefCell<Vec<String>>,
+    /// `<release tag>/<asset>` per request.
+    urls: RefCell<Vec<String>>,
     fail_blobs_after: Option<usize>,
     fail_archive: bool,
     corrupt: Option<String>,
+    missing: Option<String>,
 }
 impl Mirror {
     fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_path_buf(),
             requests: RefCell::default(),
+            urls: RefCell::default(),
             fail_blobs_after: None,
             fail_archive: false,
             corrupt: None,
+            missing: None,
         }
+    }
+    /// Release tags blobs were requested from.
+    fn blob_tags(&self) -> Vec<String> {
+        self.urls
+            .borrow()
+            .iter()
+            .filter(|u| u.contains("/blob-"))
+            .map(|u| u.split('/').next().unwrap().to_owned())
+            .collect()
     }
     fn blobs(&self) -> usize {
         self.requests
@@ -184,7 +215,14 @@ impl Mirror {
 impl Download for Mirror {
     fn download(&self, url: &str, destination: &Path, max_bytes: u64) -> Result<()> {
         let name = url.rsplit('/').next().unwrap().to_owned();
+        let path = url.strip_prefix(transport::RELEASE_ROOT).unwrap();
+        self.urls
+            .borrow_mut()
+            .push(path.trim_start_matches('/').to_owned());
         self.requests.borrow_mut().push(name.clone());
+        if self.missing.as_deref() == Some(name.as_str()) {
+            return Err(crate::invalid("simulated 404"));
+        }
         if name.starts_with("blob-") && self.fail_blobs_after.is_some_and(|n| self.blobs() > n) {
             return Err(crate::invalid("simulated interruption"));
         }
@@ -294,10 +332,7 @@ fn damaged_download_is_rejected_and_full_package_installs() {
     let sha = commit(root.path());
     let files = members("v2", &["openpilot-manager"]);
     let published = release(&sha, &files, true);
-    let changed = format!(
-        "blob-{:x}.gz",
-        <sha2::Sha256 as sha2::Digest>::digest(&files[2].1)
-    );
+    let changed = blob_name(&files[2].1);
     let mut mirror = Mirror::new(published.path());
     mirror.corrupt = Some(changed);
     run(&options(root.path()), &mirror).unwrap();
@@ -456,4 +491,159 @@ fn delta_install_over_local_http() {
     );
     assert!(!requests.iter().any(|n| n.ends_with(".tar.gz")));
     assert_installed(root.path(), &files);
+}
+
+#[test]
+fn blobs_come_from_the_shared_store_shard() {
+    let (root, _) = installed();
+    let sha = commit(root.path());
+    let files = members("v2", &["openpilot-carrot-server"]);
+    let published = release(&sha, &files, true);
+    // The commit release keeps the sealed descriptor: no index inside.
+    let descriptor: identity::Descriptor =
+        identity::read_json(&published.path().join("runtime-release.json")).unwrap();
+    assert!(descriptor.blobs.is_empty());
+    let mirror = Mirror::new(published.path());
+    run(&options(root.path()), &mirror).unwrap();
+    let changed = <sha2::Sha256 as sha2::Digest>::digest(&files[8].1);
+    let changed = format!("{changed:x}");
+    assert_eq!(files[8].0, "rust/bin/openpilot-carrot-server");
+    assert_eq!(
+        mirror.blob_tags(),
+        vec![identity::BlobStore::CURRENT.tag(&changed)]
+    );
+    assert!(mirror.blob_tags()[0].starts_with("runtime-blobs-1-"));
+    assert!(!mirror.archive());
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn legacy_indexed_descriptor_still_installs_from_its_release() {
+    let (root, _) = installed();
+    let sha = commit(root.path());
+    let files = members("v2", &["openpilot-manager"]);
+    let published = release(&sha, &files, true);
+    legacy(published.path());
+    let mirror = Mirror::new(published.path());
+    run(&options(root.path()), &mirror).unwrap();
+    assert_eq!(mirror.blob_tags(), vec![format!("runtime-{sha}")]);
+    assert!(!mirror
+        .requests
+        .borrow()
+        .iter()
+        .any(|n| n == "runtime-delta.json"));
+    assert!(!mirror.archive());
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn missing_store_blob_falls_back_to_full_package() {
+    let (root, _) = installed();
+    let sha = commit(root.path());
+    let files = members("v2", &["openpilot-manager"]);
+    let published = release(&sha, &files, true);
+    let mut mirror = Mirror::new(published.path());
+    mirror.missing = Some(blob_name(&files[2].1));
+    run(&options(root.path()), &mirror).unwrap();
+    assert_eq!(mirror.blobs(), 1);
+    assert!(mirror.archive(), "full package fallback not used");
+    assert_installed(root.path(), &files);
+}
+
+#[test]
+fn index_of_another_package_is_refused() {
+    let (root, _) = installed();
+    let sha = commit(root.path());
+    let files = members("v2", &["openpilot-manager"]);
+    let published = release(&sha, &files, true);
+    let path = published.path().join("runtime-delta.json");
+    let mut index: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    index["archive_sha256"] = serde_json::json!("0".repeat(64));
+    fs::write(&path, serde_json::to_vec(&index).unwrap()).unwrap();
+    let mirror = Mirror::new(published.path());
+    run(&options(root.path()), &mirror).unwrap();
+    assert_eq!(mirror.blobs(), 0);
+    assert!(mirror.archive());
+    assert_installed(root.path(), &files);
+}
+
+/// Installers up to 4fce2440 parse the descriptor with these exact fields and
+/// `deny_unknown_fields`; 0817ebb46/b7966234a add only `blobs`. The commit
+/// release's descriptor must stay readable by both.
+#[test]
+fn older_installers_still_parse_the_commit_release_descriptor() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Pre0817 {
+        schema: u32,
+        source_commit: String,
+        architecture: String,
+        agnos_version: String,
+        manifest_sha256: String,
+        archive: serde_json::Value,
+    }
+    let root = checkout();
+    let sha = commit(root.path());
+    let published = release(&sha, &members("v1", &[]), true);
+    let bytes = fs::read(published.path().join("runtime-release.json")).unwrap();
+    serde_json::from_slice::<Pre0817>(&bytes).unwrap();
+    let current: identity::Descriptor = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        current.blobs.is_empty(),
+        "b7966234a installer would look for blobs in the commit release"
+    );
+}
+
+#[test]
+fn shard_tag_is_the_leading_hex_of_the_hash() {
+    let store = identity::BlobStore::CURRENT;
+    assert_eq!(
+        store.tag(&format!("0{}", "1".repeat(63))),
+        "runtime-blobs-1-0"
+    );
+    assert_eq!(store.tag(&"f".repeat(64)), "runtime-blobs-1-f");
+    assert_eq!(store.shards(), 16);
+    let wide = identity::BlobStore {
+        generation: 2,
+        shard_digits: 2,
+    };
+    assert_eq!(
+        wide.tag(&format!("a7{}", "0".repeat(62))),
+        "runtime-blobs-2-a7"
+    );
+    assert_eq!(wide.shards(), 256);
+    for bad in [
+        identity::BlobStore {
+            generation: 0,
+            shard_digits: 1,
+        },
+        identity::BlobStore {
+            generation: 1,
+            shard_digits: 0,
+        },
+        identity::BlobStore {
+            generation: 1,
+            shard_digits: 3,
+        },
+    ] {
+        assert!(bad.validate().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn one_shard_holds_at_most_the_release_asset_limit() {
+    let store = identity::BlobStore::CURRENT;
+    let shas: Vec<String> = (0..=identity::RELEASE_ASSET_LIMIT)
+        .map(|n| format!("7{n:063x}"))
+        .collect();
+    let refs: Vec<&str> = shas.iter().map(String::as_str).collect();
+    let limit = identity::RELEASE_ASSET_LIMIT;
+    let counts = pack::shard_counts(store, &refs[..limit]).unwrap();
+    assert_eq!(counts["runtime-blobs-1-7"], limit);
+    let error = pack::shard_counts(store, &refs).unwrap_err().to_string();
+    assert!(
+        error.contains("runtime-blobs-1-7 would hold 1001"),
+        "{error}"
+    );
 }

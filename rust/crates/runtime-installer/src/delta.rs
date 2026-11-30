@@ -9,10 +9,10 @@ use crate::{
     activation::{sync_directory, valid_name},
     archive::real_directory,
     copy_bounded,
-    identity::{self, Blob, Descriptor, Manifest, MAX_JSON_BYTES},
+    identity::{self, Blob, DeltaIndex, Descriptor, Manifest, MAX_JSON_BYTES},
     invalid,
     progress::{Progress, Stage},
-    transport::Download,
+    transport::{Download, RELEASE_ROOT},
     Result,
 };
 use flate2::read::GzDecoder;
@@ -26,6 +26,35 @@ use std::{
 
 pub(crate) const BLOB_STORE: &str = "rust/.runtime-packages/.delta-blobs";
 pub(crate) const MANIFEST_ASSET: &str = "runtime-manifest.json";
+pub(crate) const INDEX_ASSET: &str = "runtime-delta.json";
+
+/// The per-file index and where its blobs are downloaded from.
+#[derive(Clone, Copy)]
+pub(crate) enum Source<'a> {
+    /// Legacy layout (0817ebb46, b7966234a): index in the descriptor, blobs
+    /// in the commit release.
+    Release,
+    /// `runtime-delta.json`: blobs in the shared store, one release per shard.
+    Store(&'a DeltaIndex),
+}
+impl<'a> Source<'a> {
+    fn blobs(self, descriptor: &'a Descriptor) -> &'a [Blob] {
+        match self {
+            Source::Release => &descriptor.blobs,
+            Source::Store(index) => &index.blobs,
+        }
+    }
+    fn url(self, base: &str, blob: &Blob) -> String {
+        match self {
+            Source::Release => format!("{base}/{}", blob.asset()),
+            Source::Store(index) => format!(
+                "{RELEASE_ROOT}/{}/{}",
+                index.store.tag(&blob.sha256),
+                blob.asset()
+            ),
+        }
+    }
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Summary {
@@ -47,11 +76,13 @@ pub(crate) fn install(
     reuse: &[PathBuf],
     staging: &Path,
     descriptor: &Descriptor,
-    base: &str,
+    source: Source<'_>,
     download: &impl Download,
     progress: &Progress,
 ) -> Result<Summary> {
-    if descriptor.blobs.is_empty() {
+    let index = source.blobs(descriptor);
+    let base = format!("{RELEASE_ROOT}/runtime-{}", descriptor.source_commit);
+    if index.is_empty() {
         return Err(invalid("release has no per-file delta index"));
     }
     real_directory(staging, Path::new("rust"))?;
@@ -66,8 +97,7 @@ pub(crate) fn install(
     }
     let manifest: Manifest = identity::read_json(&manifest_path)?;
     manifest.validate(&descriptor.source_commit)?;
-    let blobs: HashMap<&str, &Blob> = descriptor
-        .blobs
+    let blobs: HashMap<&str, &Blob> = index
         .iter()
         .map(|blob| (blob.sha256.as_str(), blob))
         .collect();
@@ -118,7 +148,7 @@ pub(crate) fn install(
         });
         local.insert(
             (*sha).to_owned(),
-            fetch(&store, base, blob, *mode, download)?,
+            fetch(&store, &source.url(&base, blob), blob, *mode, download)?,
         );
         summary.downloaded_files += 1;
         summary.downloaded_bytes += blob.packed_bytes;
@@ -195,7 +225,7 @@ fn matches(path: &Path, blob: &Blob) -> bool {
 
 fn fetch(
     store: &Path,
-    base: &str,
+    url: &str,
     blob: &Blob,
     mode: u32,
     download: &impl Download,
@@ -203,11 +233,7 @@ fn fetch(
     let part = store.join(format!(".part-{}", blob.sha256));
     let unpacked = store.join(format!(".tmp-{}", blob.sha256));
     let result = (|| {
-        download.download(
-            &format!("{base}/{}", blob.asset()),
-            &part,
-            blob.packed_bytes,
-        )?;
+        download.download(url, &part, blob.packed_bytes)?;
         if fs::metadata(&part)?.len() != blob.packed_bytes {
             return Err(invalid(format!("{} size mismatch", blob.asset())));
         }
