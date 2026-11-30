@@ -357,6 +357,98 @@ fn require_fresh_start(root: &Path) -> Result<()> {
     Ok(())
 }
 
+const INSTALLER_ASSET: &str = "openpilot-runtime-install";
+const INSTALLER_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Install the candidate's runtime with the installer its own checkout pins
+/// (`installer_sha=` in rust/tools/ensure_runtime.sh, the same trust anchor as
+/// the boot path), so a release whose package format is newer than this
+/// installer is still installed the way the release expects (delta, shared
+/// blob store). This installer does it itself when the pin is this binary,
+/// the package is offline, or the pinned installer cannot be fetched, does not
+/// match, fails or predates `--reuse`. `publish_ready` verifies either result.
+fn install_candidate(
+    root: &Path,
+    candidate: &Path,
+    offline: Option<(PathBuf, PathBuf)>,
+    reserve: u64,
+    scratch: &Path,
+    download: &impl super::Download,
+) -> Result<()> {
+    if offline.is_none() {
+        match delegate(root, candidate, reserve, scratch, download) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => println!("Target installer not used ({error}); installing with this installer"),
+        }
+    }
+    super::run(
+        &Options {
+            root: candidate.to_path_buf(),
+            check: false,
+            offline,
+            reserve_bytes: reserve,
+            spinner: None,
+            failure_file: None,
+            reuse: vec![root.to_path_buf()],
+        },
+        download,
+    )
+}
+fn pinned_installer(candidate: &Path) -> Result<Option<String>> {
+    let script = match fs::read_to_string(candidate.join("rust/tools/ensure_runtime.sh")) {
+        Ok(script) => script,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(script
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("installer_sha="))
+        .filter(|sha| identity::hex(sha, 64))
+        .map(str::to_owned))
+}
+fn delegate(
+    root: &Path,
+    candidate: &Path,
+    reserve: u64,
+    scratch: &Path,
+    download: &impl super::Download,
+) -> Result<bool> {
+    let Some(pinned) = pinned_installer(candidate)? else {
+        return Ok(false);
+    };
+    if identity::digest(Path::new("/proc/self/exe"))? == pinned {
+        return Ok(false);
+    }
+    let target = checkout_sha(candidate)?;
+    let installer = scratch.join(INSTALLER_ASSET);
+    download.download(
+        &format!("{}/runtime-{target}/{INSTALLER_ASSET}", super::transport::RELEASE_ROOT),
+        &installer,
+        INSTALLER_MAX_BYTES,
+    )?;
+    if identity::digest(&installer)? != pinned {
+        return Err(invalid("target installer SHA-256 does not match its checkout pin"));
+    }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&installer, fs::Permissions::from_mode(0o700))?;
+    }
+    println!("Installing the runtime with the target commit's installer {}", &pinned[..12]);
+    let status = Command::new(&installer)
+        .arg("--root")
+        .arg(candidate)
+        .arg("--reuse")
+        .arg(root)
+        .arg("--reserve-bytes")
+        .arg(reserve.to_string())
+        .status()?;
+    if !status.success() {
+        return Err(invalid(format!("target installer failed: {status}")));
+    }
+    Ok(true)
+}
+
 /// Prepare an immutable source/package pair without changing active HEAD or bins.
 pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result<String> {
     let root = options.root.canonicalize()?;
@@ -638,16 +730,12 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
             }
         })
     });
-    super::run(
-        &Options {
-            root: candidate.clone(),
-            check: false,
-            offline,
-            reserve_bytes: options.reserve,
-            spinner: None,
-            failure_file: None,
-            reuse: vec![root.clone()],
-        },
+    install_candidate(
+        &root,
+        &candidate,
+        offline,
+        options.reserve,
+        pending.path(),
         download,
     )?;
     let nonce = pending
@@ -746,18 +834,19 @@ pub fn adopt(options: StageOptions, download: &impl super::Download) -> Result<S
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.into()),
     }
-    super::run(
-        &Options {
-            root: candidate.clone(),
-            check: false,
-            offline: options.offline,
-            reserve_bytes: options.reserve,
-            spinner: None,
-            failure_file: None,
-            reuse: vec![root.clone()],
-        },
+    let scratch = tempfile::Builder::new()
+        .prefix(PENDING_PREFIX)
+        .rand_bytes(PENDING_NONCE_LENGTH)
+        .tempdir_in(&staging)?;
+    install_candidate(
+        &root,
+        &candidate,
+        options.offline,
+        options.reserve,
+        scratch.path(),
         download,
     )?;
+    drop(scratch);
     let token = tempfile::Builder::new()
         .prefix(".update-token-")
         .tempfile_in(&staging)?;
@@ -921,5 +1010,81 @@ mod tests {
         // HEAD moved elsewhere (manual merge): removed.
         clean_unreachable(&finalized, &b).unwrap();
         assert!(!finalized.exists());
+    }
+    struct Serve(Vec<u8>, std::cell::RefCell<Vec<String>>);
+    impl crate::Download for Serve {
+        fn download(&self, url: &str, destination: &Path, _max: u64) -> Result<()> {
+            self.1.borrow_mut().push(url.to_owned());
+            fs::write(destination, &self.0)?;
+            Ok(())
+        }
+    }
+    fn pinned_candidate(pin: &str) -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("rust/tools")).unwrap();
+        fs::write(
+            root.join("rust/tools/ensure_runtime.sh"),
+            format!("#!/usr/bin/env bash\ninstaller_sha={pin}\n"),
+        )
+        .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "t"],
+        ] {
+            assert!(Command::new("git").args(args).current_dir(root).status().unwrap().success());
+        }
+        temp
+    }
+    fn sha(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        format!("{:x}", Sha256::digest(bytes))
+    }
+    #[test]
+    fn target_installer_runs_as_child_with_reuse() {
+        let scratch = tempfile::tempdir().unwrap();
+        let log = scratch.path().join("args");
+        let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", log.display());
+        let candidate = pinned_candidate(&sha(script.as_bytes()));
+        let serve = Serve(script.into_bytes(), Default::default());
+        let used = delegate(Path::new("/active"), candidate.path(), 7, scratch.path(), &serve).unwrap();
+        assert!(used);
+        let target = checkout_sha(candidate.path()).unwrap();
+        assert_eq!(
+            serve.1.borrow().as_slice(),
+            [format!("{}/runtime-{target}/openpilot-runtime-install", crate::transport::RELEASE_ROOT)]
+        );
+        let args = fs::read_to_string(log).unwrap();
+        let expected = format!("--root\n{}\n--reuse\n/active\n--reserve-bytes\n7\n", candidate.path().display());
+        assert_eq!(args, expected);
+    }
+    #[test]
+    fn target_installer_with_wrong_bytes_is_not_run() {
+        let scratch = tempfile::tempdir().unwrap();
+        let candidate = pinned_candidate(&sha(b"expected"));
+        let serve = Serve(b"#!/bin/sh\nexit 0\n".to_vec(), Default::default());
+        let error = delegate(Path::new("/active"), candidate.path(), 0, scratch.path(), &serve).unwrap_err();
+        assert!(error.to_string().contains("does not match"), "{error}");
+    }
+    #[test]
+    fn same_installer_or_missing_pin_installs_in_process() {
+        let scratch = tempfile::tempdir().unwrap();
+        let own = identity::digest(Path::new("/proc/self/exe")).unwrap();
+        let serve = Serve(Vec::new(), Default::default());
+        let candidate = pinned_candidate(&own);
+        assert!(!delegate(Path::new("/active"), candidate.path(), 0, scratch.path(), &serve).unwrap());
+        let bare = tempfile::tempdir().unwrap();
+        assert!(!delegate(Path::new("/active"), bare.path(), 0, scratch.path(), &serve).unwrap());
+        assert!(serve.1.borrow().is_empty());
+    }
+    #[test]
+    fn failing_target_installer_is_reported_for_fallback() {
+        let scratch = tempfile::tempdir().unwrap();
+        // An installer from before --reuse rejects the argument with exit 1.
+        let script = b"#!/bin/sh\necho 'usage: openpilot-runtime-install' >&2\nexit 1\n".to_vec();
+        let candidate = pinned_candidate(&sha(&script));
+        let serve = Serve(script, Default::default());
+        let error = delegate(Path::new("/active"), candidate.path(), 0, scratch.path(), &serve).unwrap_err();
+        assert!(error.to_string().contains("target installer failed"), "{error}");
     }
 }

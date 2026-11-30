@@ -54,6 +54,7 @@ impl Options {
         let mut reserve_bytes = DEFAULT_RESERVE;
         let mut spinner = None;
         let mut failure_file = None;
+        let mut reuse = Vec::new();
         while let Some(arg) = args.next() {
             match arg.to_str() {
                 Some("--root") if root.is_none() => root = Some(PathBuf::from(value(&mut args)?)),
@@ -63,7 +64,8 @@ impl Options {
                 Some("--check") if !check => check = true,
                 Some("--spinner") if spinner.is_none() => spinner = Some(PathBuf::from(value(&mut args)?)),
                 Some("--failure-file") if failure_file.is_none() => failure_file = Some(PathBuf::from(value(&mut args)?)),
-                _ => return Err(invalid("usage: openpilot-runtime-install --root ROOT [--check | --archive PATH --descriptor PATH] [--reserve-bytes BYTES] [--spinner PATH] [--failure-file PATH]")),
+                Some("--reuse") => reuse.push(PathBuf::from(value(&mut args)?)),
+                _ => return Err(invalid("usage: openpilot-runtime-install --root ROOT [--check | --archive PATH --descriptor PATH] [--reserve-bytes BYTES] [--spinner PATH] [--failure-file PATH] [--reuse CHECKOUT]...")),
             }
         }
         let offline = match (archive, descriptor) {
@@ -82,7 +84,7 @@ impl Options {
             reserve_bytes,
             spinner,
             failure_file,
-            reuse: Vec::new(),
+            reuse,
         })
     }
 }
