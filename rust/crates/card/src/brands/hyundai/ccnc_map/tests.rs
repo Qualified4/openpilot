@@ -469,6 +469,8 @@ fn cluster_input() -> ClusterInput<'static> {
             blinker: [false; 2],
             desire: 0,
             standstill: true,
+            accel: 0.,
+            drive_mode: None,
             stop_intent: false,
             lane_marking: None,
             lane_marking_now: 0,
@@ -872,4 +874,132 @@ fn ccnc_hdp_ready_alert_matches_ccnc_hda1() {
         let got = signal.physical(&signal.raw(bytes).unwrap()).unwrap();
         assert_eq!(got, want.as_f64().unwrap(), "call {call}");
     }
+}
+
+/// Drive 0x161 through the extended display (lanes present) for each step,
+/// keeping the ClusterState, and read back the named fields.
+fn extended_steps(
+    steps: &[(&dyn Fn(&mut ClusterInput<'static>), &[&str])],
+    camera: &[(&str, f64)],
+) -> Vec<Vec<f64>> {
+    use crate::brands::hyundai::ccnc_lanes::LaneOutput;
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let mut original = signals(&writer, "ADRV_0x161");
+    for (key, value) in camera {
+        original.insert((*key).into(), *value);
+    }
+    let definition = writer.packer.dbc.message("ADRV_0x161").unwrap().clone();
+    let source = ClusterMessages {
+        adrv161: Some(&original),
+        ..Default::default()
+    };
+    let mut state = ClusterState::default();
+    let mut out = Vec::new();
+    for (apply, fields) in steps {
+        let mut input = cluster_input();
+        input.hud.enabled = true;
+        input.hud.active = true;
+        input.hud.lat_enabled = true;
+        input.hud.main_enabled = true;
+        input.hud.standstill = false;
+        input.hud.lane_visible = [true; 2];
+        input.lanes = Some(LaneOutput {
+            model_lanes_present: true,
+            positions: Some([1.5, 1.5]),
+            curvature: None,
+            parked: false,
+            crossed: false,
+            auto_side: None,
+        });
+        apply(&mut input);
+        let frame = messages(&mut writer, &mut state, &input, &source).unwrap();
+        out.push(
+            fields
+                .iter()
+                .map(|name| {
+                    let signal = definition.signals.iter().find(|s| s.name == *name).unwrap();
+                    signal
+                        .physical(&signal.raw(&frame[0].data).unwrap())
+                        .unwrap()
+                })
+                .collect(),
+        );
+    }
+    out
+}
+
+/// ccnc-hda1 drives 00000488/490 (extended display): LKA_ICON is the
+/// camera's 1 on every engaged frame; draw_161 never writes it.
+#[test]
+fn extended_display_keeps_the_camera_lka_icon_as_ccnc_hda1() {
+    let keep: &dyn Fn(&mut ClusterInput<'static>) = &|_| {};
+    let off: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
+        input.hud.active = false;
+        input.hud.enabled = false;
+    };
+    let plain: &dyn Fn(&mut ClusterInput<'static>) = &|input| input.lanes = None;
+    let got = extended_steps(
+        &[(keep, &["LKA_ICON"]), (off, &["LKA_ICON"]), (plain, &["LKA_ICON"])],
+        &[("LKA_ICON", 1.)],
+    );
+    assert_eq!(got, vec![vec![1.], vec![1.], vec![4.]]);
+}
+
+/// ccnc-hda1 lane_positions.rs `highlight`: MyDrivingMode 3 (the owner's)
+/// leaves the patch off until hard braking (< -10 km/h/s) paints it 4, held
+/// while still braking; mode < 3 is 3, mode 4 is 5; the length is
+/// 3 + 57 (v/80)^1.5 m (488: 30..600 raw at 0.1 m). Outside drive the
+/// camera's values stay.
+#[test]
+fn drive_mode_lane_highlight_follows_ccnc_hda1() {
+    let fields: &[&str] = &["LANE_HIGHLIGHT", "LANE_HIGHLIGHT_DISTANCE"];
+    let cruise: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
+        input.hud.drive_mode = Some(3);
+        input.speed = 80. / 3.6;
+    };
+    let brake: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
+        input.hud.drive_mode = Some(3);
+        input.speed = 40. / 3.6;
+        input.hud.accel = -3.;
+    };
+    let ease: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
+        input.hud.drive_mode = Some(3);
+        input.speed = 20. / 3.6;
+        input.hud.accel = -0.5;
+    };
+    let eco: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
+        input.hud.drive_mode = Some(1);
+        input.speed = 0.;
+    };
+    let sport: &dyn Fn(&mut ClusterInput<'static>) = &|input| {
+        input.hud.drive_mode = Some(4);
+        input.speed = 100. / 3.6;
+    };
+    let park: &dyn Fn(&mut ClusterInput<'static>) = &|input| input.hud.drive_mode = None;
+    let got = extended_steps(
+        &[
+            (cruise, fields),
+            (brake, fields),
+            (ease, fields),
+            (eco, fields),
+            (sport, fields),
+            (park, fields),
+        ],
+        &[("LANE_HIGHLIGHT", 2.), ("LANE_HIGHLIGHT_DISTANCE", 15.)],
+    );
+    assert_eq!(
+        got,
+        vec![
+            vec![0., 60.],
+            vec![4., 23.],
+            vec![4., 10.],
+            vec![3., 3.],
+            vec![5., 60.],
+            vec![2., 15.],
+        ]
+    );
 }

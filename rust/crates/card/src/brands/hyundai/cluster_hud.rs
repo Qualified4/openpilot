@@ -43,6 +43,10 @@ pub struct HudInput {
     pub blinker: [bool; 2],
     pub desire: u16,
     pub standstill: bool,
+    /// CarState.aEgo (m/s^2).
+    pub accel: f64,
+    /// MyDrivingMode while in drive (ccnc-hda1 reads it only in drive).
+    pub drive_mode: Option<i32>,
     pub stop_intent: bool,
     pub lane_marking: Option<LaneMarking>,
     pub lane_marking_now: u64,
@@ -55,9 +59,40 @@ pub struct HudInput {
 pub(super) struct ExtendedHud {
     model_warning: ModelWarning,
     markings: Display,
+    drive_lane_color: i64,
 }
 
 impl ExtendedHud {
+    /// ccnc-hda1 `lane_positions::draw`: in drive, the lane patch shows the
+    /// driving mode and hard acceleration or braking (MyDrivingMode < 3: sky
+    /// blue 3, mode 4 or > 10 km/h/s: red 5, < -10 km/h/s: 4), its length
+    /// growing with speed.
+    fn drive_highlight(&mut self, data: &mut Values, mode: i32, accel: f64, speed: f64) {
+        let (accel, speed, mode) = (accel * 3.6, speed * 3.6, i64::from(mode));
+        let previous = self.drive_lane_color;
+        self.drive_lane_color = if (previous == 4 && accel < -1. && speed > 1.)
+            || (previous == 5 && mode != 4 && accel > 5.)
+        {
+            previous
+        } else if accel < -10. {
+            4
+        } else if mode == 4 || accel > 10. {
+            5
+        } else if mode < 3 {
+            3
+        } else {
+            0
+        };
+        let scaled = (speed / 80.).clamp(0., 1.);
+        set(
+            data,
+            &[
+                ("LANE_HIGHLIGHT_DISTANCE", (3. + 57. * scaled.powf(1.5)).trunc()),
+                ("LANE_HIGHLIGHT", self.drive_lane_color as f64),
+            ],
+        );
+    }
+
     fn alerts(
         &mut self,
         data: &mut Values,
@@ -279,19 +314,23 @@ pub(super) fn hud(
                     0.
                 },
             ),
-            (
-                "LKA_ICON",
-                if lat_icon {
-                    4.
-                } else if i.lat_enabled {
-                    3.
-                } else {
-                    0.
-                },
-            ),
             ("FCA_ALT_ICON", 0.),
         ],
     );
+    // The extended display keeps the camera's LKA icon: ccnc-hda1's
+    // draw_161 never writes it.
+    if !extended {
+        data.insert(
+            "LKA_ICON".into(),
+            if lat_icon {
+                4.
+            } else if i.lat_enabled {
+                3.
+            } else {
+                0.
+            },
+        );
+    }
     display.speed_limit(
         data,
         i.enabled,
@@ -330,6 +369,9 @@ pub(super) fn hud(
     cluster_fields::hide_alerts(data, true, i.soft_hold, i.trailer && !extended)?;
     let mut marking_codes = None;
     if let Some((extension, lanes)) = extension {
+        if let Some(mode) = i.drive_mode.filter(|_| !i.trailer) {
+            extension.drive_highlight(data, mode, i.accel, speed);
+        }
         marking_codes = extension.markings.update(
             i.lane_marking.filter(|_| !i.trailer),
             i.lane_marking_now,
