@@ -1,6 +1,6 @@
 use crate::{
-    carrot::CarrotPlanner, config::Config, corner_center::CornerCenter,
-    fast_radar::FastRadarOverlay, lane_departure::LaneDeparture, lateral_planner::LateralPlanner,
+    carrot::CarrotPlanner, config::Config, fast_radar::FastRadarOverlay,
+    lane_departure::LaneDeparture, lateral_planner::LateralPlanner,
     longitudinal_planner::LongitudinalPlanner, parameters::Parameters,
     stopping_lead::StoppingLeadFilter, Error,
 };
@@ -40,7 +40,6 @@ pub struct Planner {
     config: Config,
     pub longitudinal: LongitudinalPlanner,
     pub lateral: LateralPlanner,
-    corner: CornerCenter,
     pub carrot: CarrotPlanner,
     fast: FastRadarOverlay,
     stopping: StoppingLeadFilter,
@@ -85,7 +84,6 @@ impl Planner {
                 config,
                 longitudinal,
                 lateral,
-                corner: CornerCenter::default(),
                 carrot,
                 fast,
                 stopping,

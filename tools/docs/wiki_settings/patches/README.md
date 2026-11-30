@@ -97,12 +97,14 @@ Regenerate with the staged directory as `--wiki-dir` and validate the output.
 When existing pages already have manual content, merge only the corresponding
 manual regions using the setting key to identify each page.
 
-## HDA1 saved corner centering
+## Laneless centering beside traffic
 
-`hda1-corner-centering.patch` updates the manual explanation for
-`LanelessCentering` in Korean, English and Chinese. Generate the staging pages
-with the current catalog, apply it there with `git apply --unidiff-zero` and validate the edited pages.
-The previous corner setting is read from saved Params on supported HDA1 cars.
+`laneless-centering-side.patch` adds the Korean and English MANUAL behavior
+explanation for `LanelessCentering`: the return toward the lane centre beside
+traffic and the BSD block. It replaces the former HDA1 corner-centering note
+(`LatCornerCenterBlend` is removed, as on ccnc-hda1). Generate the staging
+pages with the current catalog, apply it with `git apply --unidiff-zero` and
+validate the edited pages.
 
 ## Lead response and final stopping gap
 
