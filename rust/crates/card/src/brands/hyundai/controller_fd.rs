@@ -167,8 +167,7 @@ pub fn messages(
                 config.ext_flags,
                 config.longitudinal,
             ) && config.ext_flags & f::ext::CANFD_INDICATOR_HOLD != 0
-                && config.flags & f::CANFD_SPAS_BLINKERS == 0
-                && !config.kick;
+                && config.flags & f::CANFD_SPAS_BLINKERS == 0;
             let hold = if hda1 {
                 let now = display_input.monotonic_ns as f64 * 1e-9;
                 let fresh = ["carControl", "modelV2"].iter().all(|name| {

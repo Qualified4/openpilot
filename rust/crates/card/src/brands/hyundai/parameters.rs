@@ -70,17 +70,6 @@ pub fn parameters(input: ParamsInput<'_>) -> Result<Builder<HeapAllocator>, Erro
         detection.flags |= flags::CLUSTER_DIRECT_TX;
         detection.safety_param |= flags::safety::CLUSTER_DIRECT_TX;
     }
-    // carrot interface.py (6af3073e3): select the Kick by the observed
-    // protocol and harness, never the model name. Runtime CRC/counter/driver
-    // checks still precede each new Kick request.
-    let ecan_size = |address| super::bus::size(input.fingerprints, detection.bus.ecan, address);
-    let kick = detection.flags & flags::CANFD != 0
-        && super::spas::kick_compatible_with(
-            ecan_size,
-            detection.bus.ecan,
-            detection.flags & flags::CAMERA_SCC != 0,
-        )
-        && input.settings.get_bool("CanfdBlinkerKick")?;
     if detection.flags & flags::CANFD != 0
         && detection.flags & flags::CAMERA_SCC != 0
         && super::bus::size(input.fingerprints, detection.bus.cam, 0x1ea) == Some(32)
@@ -113,7 +102,6 @@ pub fn parameters(input: ParamsInput<'_>) -> Result<Builder<HeapAllocator>, Erro
     // inert and panda admits 0x7B1/0x165/0x16A whenever the lease is off.
     // CanfdBlinkerKickMode 2/3: panda queues our SPAS frames directly instead
     // of holding them for the stock frame; read at fingerprint time.
-    let _ = kick;
     if detection.flags & flags::CANFD != 0
         && (input.settings.get_bool("CanfdBlinkerKick")?
             || input.settings.get_bool("CanfdBlinkerHoldChange")?
