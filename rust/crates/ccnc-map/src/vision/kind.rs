@@ -13,6 +13,10 @@
 //! * one truck or bus answer of `SURE_TRUCK` about a box at least `SURE_TALL_M` tall confirms the truck shape alone;
 //! * a truck or bus answer below `MIN_PROB_TRUCK` (but at least `MIN_PROB`) is not counted, yet it ends a run of
 //!   car answers: it still says "not a car";
+//! * a vid not confirmed yet is confirmed a truck (or bus) by the detector alone after `N_TALL_BODY` road frames whose
+//!   truck or bus box on its track, of any score, is a whole tall body there (`tall_body`): the classifier is asked
+//!   only about boxes the detector is sure of, and at night a box truck's body is a truck of 0.1-0.2 while the
+//!   classifier answers car about the bumper box under it (498 segment 1, 0:16);
 //! * a confirmed shape changes after `N_FLIP` agreeing answers of the other shape within `FLIP_WINDOW_S`;
 //! * one box answers every radar track of its car (`SAME_CAR_*`): a truck the radar sees as two tracks, two vids,
 //!   gets the answer on both, so the slot keeps its shape when FF moves between them;
@@ -71,6 +75,18 @@ pub const TALL_M: f64 = 2.3;
 /// waiting ego: 0.976 at 3.0 m, then one road frame in 3 s).
 pub const SURE_TRUCK: f64 = 0.95;
 pub const SURE_TALL_M: f64 = 2.5;
+/// A truck or bus box of the detector is a tall body (`tall_body`) when it is this tall at its track's distance, this
+/// much taller than wide, the track is this close and the box is cut neither at the bonnet nor at a side of the frame.
+/// The 47d/47c/479/497/498 replays: such boxes on vids confirmed as cars are 2.07 m tall at the 90th percentile and
+/// reach 3 m on 22 of 209 vids, mostly once; on 3 frames, within 35 m and away from the frame's sides, only the 498
+/// box truck (3.4-3.6 m) and an unconfirmed 47d bus (3.5-4.4 m) do, no car. Beyond 35 m the boxes are small and their
+/// track is less sure (`NEAR_WAKE_RANGE_M`); a box at a side of the frame is cut there (a tall van beside the ego).
+pub const TALL_BODY_M: f64 = 3.0;
+pub const TALL_BODY_ASPECT: f64 = 1.1;
+pub const TALL_BODY_RANGE_M: f64 = 35.0;
+pub const N_TALL_BODY: u32 = 3;
+/// A box this close to the left or right side of the 1344 px road frame is cut there.
+const SIDE_EDGE_PX: f64 = 2.0;
 /// A road camera box is not tied to a track at whose distance it would be taller than this (Korean road law's
 /// tallest vehicle is 4.0 m): such a track is a farther car seen through the box. The other tracks of the box's
 /// car (`SAME_CAR_*`, a truck's cab) take its answer and height as before.
@@ -243,6 +259,19 @@ pub fn side_gate(cand: &Cand, track: &Track) -> Option<f64> {
     (dx <= SIDE_MATCH_X && dy <= SIDE_MATCH_Y).then_some(dx + dy)
 }
 
+/// Whether a detector box on `track` is a tall vehicle's whole body (`TALL_BODY_M`).
+fn tall_body(track: &Track, xyxy: &[f64; 4]) -> bool {
+    let [x1, y1, x2, y2] = *xyxy;
+    let scale = (track.d_rel + CAM2B) / FOCAL;
+    let (height, width) = ((y2 - y1) * scale, (x2 - x1) * scale);
+    height >= TALL_BODY_M
+        && height >= TALL_BODY_ASPECT * width
+        && track.d_rel <= TALL_BODY_RANGE_M
+        && y2 < FRONT_BOTTOM
+        && x1 > SIDE_EDGE_PX
+        && x2 < 2. * CENTER.0 - SIDE_EDGE_PX
+}
+
 /// The cluster shape of a kind: car, or truck (truck and bus).
 fn shape(kind: u8) -> u8 {
     if kind == KIND_CAR {
@@ -286,6 +315,8 @@ struct Vote {
     prob: f64,
     /// Taken from another vid of the same car.
     inherited: bool,
+    /// Road frames with a tall body on this vid (`tall_body`) while not confirmed, and the last one's time.
+    bodies: (u32, f64),
     /// Whether a new vid may take it: a confirmed vote taken from another vid is passed on again only after one of
     /// this vid's own answers agrees (in a standing queue beside a bus, taken votes went on from car to car).
     relay: bool,
@@ -303,7 +334,29 @@ impl Vote {
             prob: 0.,
             inherited: false,
             relay: true,
+            bodies: (0, f64::NEG_INFINITY),
         }
+    }
+
+    /// A road frame at `t` with a tall body of COCO `class` on this vid; whether it confirmed the truck shape.
+    fn observe_body(&mut self, t: f64, class: u8) -> bool {
+        if self.confirmed() || t - self.bodies.1 < GAP_S {
+            return false;
+        }
+        let count = if t - self.bodies.1 > MAX_GAP_S {
+            1
+        } else {
+            self.bodies.0 + 1
+        };
+        self.bodies = (count, t);
+        if count < N_TALL_BODY {
+            return false;
+        }
+        self.shown = if class == COCO_BUS { KIND_BUS } else { KIND_TRUCK };
+        self.confirmed_at = t;
+        self.streak = (0, 0);
+        self.relay = true;
+        true
     }
 
     fn confirmed(&self) -> bool {
@@ -382,14 +435,16 @@ impl Vote {
         let sure =
             !confirmed && answer == KIND_TRUCK && prob >= SURE_TRUCK && height >= SURE_TALL_M;
         let can_confirm = allow_car_confirm || answer != KIND_CAR;
-        if can_confirm
+        // Whether this answer confirms its shape: not `confirmed_at == t`, which a confirmation by the detector at
+        // this answer's frame (`observe_body`) also makes true.
+        let confirms = can_confirm
             && (self.streak.1 >= need || sure)
-            && (!confirmed || answer != shape(self.shown))
-        {
+            && (!confirmed || answer != shape(self.shown));
+        if confirms {
             self.confirmed_at = t;
             self.streak = (0, 0);
         }
-        if answer == shape(self.shown) || self.confirmed_at == t {
+        if answer == shape(self.shown) || confirms {
             // The shown kind follows the latest answer of the shown shape (truck or bus).
             self.shown = kind;
             self.prob = prob;
@@ -516,6 +571,10 @@ impl Ask {
         false
     }
 }
+
+/// COCO classes of the detector's bus and truck boxes.
+pub(crate) const COCO_BUS: u8 = 5;
+pub(crate) const COCO_TRUCK: u8 = 7;
 
 /// Every vid's vote and asking.
 pub struct Kinds {
@@ -790,6 +849,13 @@ impl Kinds {
     pub(crate) fn retain(&mut self, mut tracked: impl FnMut(u32) -> bool) {
         self.votes.retain(|vid, _| tracked(*vid));
         self.asks.retain(|vid, _| tracked(*vid));
+    }
+
+    /// A truck or bus box of the detector (COCO `class`, any score) on `vid`'s track `track` in a road frame at `t`.
+    pub(crate) fn observe_body(&mut self, vid: u32, t: f64, class: u8, track: &Track, xyxy: &[f64; 4]) {
+        if tall_body(track, xyxy) {
+            self.votes.entry(vid).or_insert_with(Vote::new).observe_body(t, class);
+        }
     }
 
     /// A road camera frame (its frame time) reached the map: it serves the recheck under way.
@@ -2008,5 +2074,84 @@ mod tests {
             k2.observe_matches(&res, &cam, |t| Some((t, vec![tr])), |_, _| None);
         }
         assert_eq!(k2.confirmed_kind(77), Some(KIND_TRUCK));
+    }
+
+    /// A night box truck: the detector finds its body only as an unsure truck, the classifier answers car about the
+    /// bumper box under it (498 segment 1, 0:16).
+    #[test]
+    fn three_tall_bodies_confirm_a_truck_the_classifier_calls_a_car() {
+        let cam = FrontCam::new([0.0, 0.0, 0.0], 1.22).unwrap();
+        let track = |d_rel| Track {
+            id: 143,
+            d_rel,
+            y_rel: 0.0,
+            v_rel: 0.0,
+        };
+        let body = |d_rel| box_at(&cam, d_rel, 0.0, 2.6, 3.4);
+        let bumper = |d_rel| box_at(&cam, d_rel, 0.0, 1.8, 1.0);
+        let answer = |kinds: &mut Kinds, t: f64, d_rel: f64| {
+            let result = KindResult {
+                time_ns: (t * 1e9) as u64,
+                view: KindView::Front,
+                xyxy: bumper(d_rel),
+                kind: KIND_CAR,
+                prob: 0.95,
+            };
+            kinds.observe_matches(&[result], &cam, |t| Some((t, vec![track(d_rel)])), |_, _| None);
+        };
+        let mut kinds = Kinds::default();
+        kinds.observe_body(143, 1.0, 5, &track(26.0), &body(26.0));
+        answer(&mut kinds, 1.6, 24.0);
+        kinds.observe_body(143, 1.6, 5, &track(23.0), &body(23.0));
+        assert_eq!(kinds.confirmed_kind(143), None, "two tall bodies and a car answer");
+        kinds.observe_body(143, 3.6, 7, &track(13.0), &body(13.0));
+        assert_eq!(kinds.confirmed_kind(143), Some(KIND_TRUCK));
+        // The classifier's car answer about the same frame comes after it: it does not turn the truck into a car.
+        answer(&mut kinds, 3.6, 13.0);
+        answer(&mut kinds, 4.4, 10.0);
+        assert_eq!(kinds.confirmed_kind(143), Some(KIND_TRUCK));
+    }
+
+    #[test]
+    fn only_a_whole_tall_body_near_and_inside_the_frame_counts() {
+        let cam = FrontCam::new([0.0, 0.0, 0.0], 1.22).unwrap();
+        let track = |d_rel| Track {
+            id: 7,
+            d_rel,
+            y_rel: 0.0,
+            v_rel: 0.0,
+        };
+        let confirms = |d_rel: f64, xyxy: [f64; 4]| {
+            let mut kinds = Kinds::default();
+            for t in [1.0, 2.0, 3.0] {
+                kinds.observe_body(7, t, 7, &track(d_rel), &xyxy);
+            }
+            kinds.confirmed_kind(7)
+        };
+        assert_eq!(confirms(20.0, box_at(&cam, 20.0, 0.0, 2.6, 3.4)), Some(KIND_TRUCK));
+        assert_eq!(confirms(20.0, box_at(&cam, 20.0, 0.0, 2.6, 2.8)), None, "lower than TALL_BODY_M");
+        assert_eq!(confirms(20.0, box_at(&cam, 20.0, 0.0, 3.3, 3.4)), None, "a wide box: two cars side by side");
+        assert_eq!(confirms(40.0, box_at(&cam, 40.0, 0.0, 2.6, 3.4)), None, "beyond TALL_BODY_RANGE_M");
+        let mut side = box_at(&cam, 20.0, 0.0, 2.6, 3.4);
+        side[2] = 1344.0;
+        assert_eq!(confirms(20.0, side), None, "cut at the frame's side");
+        let mut bonnet = box_at(&cam, 20.0, 0.0, 2.6, 3.4);
+        bonnet[3] = FRONT_BOTTOM;
+        assert_eq!(confirms(20.0, bonnet), None, "cut at the bonnet");
+        // Two bodies, then one more 10 s later: they are not one run.
+        let mut kinds = Kinds::default();
+        let body = box_at(&cam, 20.0, 0.0, 2.6, 3.4);
+        for t in [1.0, 2.0, 12.5] {
+            kinds.observe_body(7, t, 7, &track(20.0), &body);
+        }
+        assert_eq!(kinds.confirmed_kind(7), None);
+        // A confirmed car is left to the classifier's flip rule.
+        let mut car = Kinds::default();
+        car.count(7, 0.0, KIND_CAR, 0.95, 1.5);
+        car.count(7, 1.0, KIND_CAR, 0.95, 1.5);
+        for t in [2.0, 3.0, 4.0] {
+            car.observe_body(7, t, 7, &track(20.0), &body);
+        }
+        assert_eq!(car.confirmed_kind(7), Some(KIND_CAR));
     }
 }

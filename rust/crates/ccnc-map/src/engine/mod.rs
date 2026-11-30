@@ -219,8 +219,10 @@ impl MapEngine {
         }
     }
 
-    pub(crate) fn kind_frame(&mut self, time_ns: u64) {
+    /// A road camera frame reached the map with the detector's truck and bus boxes.
+    pub(crate) fn kind_frame(&mut self, time_ns: u64, camera: &FrontCam, heavy: &[crate::vision::Box]) {
         self.tracker.kinds.front_frame(time_ns);
+        self.tracker.heavy_boxes(time_ns, camera, heavy);
     }
 
     pub(crate) fn kind_wanted(&mut self, vid: u32, now: f64, range_m: f64) -> bool {

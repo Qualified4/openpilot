@@ -207,6 +207,29 @@ impl Tracker {
         }
     }
 
+    /// The detector's truck and bus boxes of a road frame, whatever their score: each on the track it is placed at
+    /// (as `front_boxes`) for the kind vote, which measures it at that track's distance (`Kinds::observe_body`).
+    pub fn heavy_boxes(&mut self, capture: u64, camera: &FrontCam, boxes: &[crate::vision::Box]) {
+        let Some((_, tracks)) = camera_tracks(&self.camera_history, capture) else {
+            return;
+        };
+        let t = capture as f64 * 1e-9;
+        for b in boxes {
+            let Some(track) = tracks
+                .iter()
+                .filter(|track| !(front_height(track, &b.xyxy) > MAX_TALL_M))
+                .filter_map(|track| front_gate(camera, track, &b.xyxy).map(|cost| (track, cost)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(track, _)| *track)
+            else {
+                continue;
+            };
+            if let Ok(vid) = u32::try_from(track.id) {
+                self.kinds.observe_body(vid, t, b.class_id, &track, &b.xyxy);
+            }
+        }
+    }
+
     pub fn predict(
         &mut self,
         dt: f64,
