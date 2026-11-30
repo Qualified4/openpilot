@@ -840,6 +840,7 @@ window.CarrotTranslations.register("ko", {
     loading: "로딩 중...",
     tool_queued: "대기열에 추가됨...",
     tool_queued_detail: "대기 중: {command}",
+    tool_job_reconnecting: "기기와 연결이 끊겼습니다. 기기에서는 계속 진행 중이며 다시 연결하는 중입니다...",
     just_now: "방금 전",
     minutes_ago: "{count}분 전",
     hours_ago: "{count}시간 전",

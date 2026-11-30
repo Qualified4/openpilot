@@ -726,6 +726,7 @@ window.CarrotTranslations.register("zh", {
     loading: "加载中...",
     tool_queued: "已加入队列...",
     tool_queued_detail: "等待中：{command}",
+    tool_job_reconnecting: "与设备的连接已断开。设备仍在继续处理，正在重新连接...",
     just_now: "刚刚",
     minutes_ago: "{count} 分钟前",
     hours_ago: "{count} 小时前",

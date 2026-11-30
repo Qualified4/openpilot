@@ -895,6 +895,16 @@ async function runTool(action, payload) {
   return queuedRun;
 }
 
+// The phone sleeping, switching apps or losing the hotspot ends one poll, not
+// the job: the device keeps working, so ask again by job id for this long.
+const TOOL_JOB_RECONNECT_LIMIT_MS = 30 * 60 * 1000;
+const TOOL_JOB_RECONNECT_PAUSE_MS = 2000;
+
+function isToolJobConnectionLoss(error) {
+  const status = Number(error?.status || 0);
+  return !status || status === 408 || status === 429 || status >= 500;
+}
+
 async function runToolNow(action, payload) {
   const labels = getActionLabel(action);
   const runToken = ++activeToolRunToken;
@@ -924,9 +934,20 @@ async function runToolNow(action, payload) {
     renderToolsOut();
     pulseToolsLogPanel();
     let snapshot = null;
+    let lostSince = 0;
 
     while (runToken === activeToolRunToken) {
-      snapshot = await getJson(`/api/tools/job?id=${encodeURIComponent(jobId)}`);
+      try {
+        snapshot = await getJson(`/api/tools/job?id=${encodeURIComponent(jobId)}`);
+      } catch (error) {
+        if (!isToolJobConnectionLoss(error)) throw error;
+        lostSince ||= Date.now();
+        if (Date.now() - lostSince > TOOL_JOB_RECONNECT_LIMIT_MS) throw error;
+        toolsMetaSet(getUIText("tool_job_reconnecting", "Connection to the device was lost. The device keeps working; reconnecting..."));
+        await waitMs(TOOL_JOB_RECONNECT_PAUSE_MS);
+        continue;
+      }
+      lostSince = 0;
       upsertToolNotificationJob(snapshot);
       renderToolsOut();
       pulseToolsLogPanel();
@@ -940,7 +961,8 @@ async function runToolNow(action, payload) {
       const result = snapshot.result || snapshot;
       if (!result.ok) {
         const errMsg = friendlyError(result) || result.error || snapshot.error || labels.failed;
-        toolsMetaSet(labels.failed);
+        const reason = window.CarrotToolsNotifications?.stageFailureLine?.(snapshot) || "";
+        toolsMetaSet(reason ? `${labels.failed}: ${reason}` : labels.failed);
         toolsProgressSet(null, { active: false });
         refreshToolsNotificationJobs().catch(() => {});
         throw new Error(errMsg);

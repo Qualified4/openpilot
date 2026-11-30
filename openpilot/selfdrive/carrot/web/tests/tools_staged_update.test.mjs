@@ -66,3 +66,9 @@ test("legacy results without native staging flags retain their original message"
   const value = { action: "git_checkout", status: "done", result: { ok: true, summary_key: "git_result_checkout_done", summary_vars: { branch: "legacy" } } };
   assert.equal(view.localizedResultSummary(value), "Branch changed: legacy");
 });
+test("failed native staging names the installer's last line", () => {
+  const view = notifications();
+  const value = job("git_pull", { ok: false, staged: false, reboot_required: false, out: "Fetching origin\nruntime installer: insufficient disk space for the update\n" });
+  value.status = "failed";
+  assert.ok(view.makeJobEntry(value, 0).summary.endsWith(": runtime installer: insufficient disk space for the update"));
+});

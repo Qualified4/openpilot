@@ -411,6 +411,14 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     return result.summary_vars && typeof result.summary_vars === "object" ? result.summary_vars : {};
   }
 
+  // The installer prints its error as the last line ("runtime installer: ...").
+  function stageFailureLine(job) {
+    const result = job?.result && typeof job.result === "object" ? job.result : {};
+    if (typeof result.staged !== "boolean" || result.staged) return "";
+    const lines = String(result.out || job?.log || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    return (lines[lines.length - 1] || "").slice(0, 300);
+  }
+
   function nativeUpdateSummary(job) {
     const result = job?.result && typeof job.result === "object" ? job.result : {};
     if (typeof result.staged !== "boolean") return "";
@@ -576,6 +584,8 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
       summary = String(job?.message || "").trim() || actionRunningLabel(action) || summary;
     } else if (status === "failed") {
       summary = actionFailedLabel(action) || summary;
+      const reason = stageFailureLine(job);
+      if (reason) summary = `${summary}: ${reason}`;
     } else if (isNotice) {
       summary = entrySummary(text);
     } else if (updateSummary) {
@@ -1450,6 +1460,7 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   }
 
   global.CarrotToolsNotifications = {
+    stageFailureLine,
     bindPanelDrag,
     bindStatusGesture,
     unreadCount,

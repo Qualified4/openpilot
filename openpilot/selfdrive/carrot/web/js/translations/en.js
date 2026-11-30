@@ -813,6 +813,7 @@ window.CarrotTranslations.register("en", {
     loading: "Loading...",
     tool_queued: "Queued...",
     tool_queued_detail: "Queued: {command}",
+    tool_job_reconnecting: "Connection to the device was lost. The device keeps working; reconnecting...",
     just_now: "just now",
     minutes_ago: "{count} min ago",
     hours_ago: "{count} hr ago",
