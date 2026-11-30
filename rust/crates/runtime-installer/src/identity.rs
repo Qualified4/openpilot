@@ -1,6 +1,5 @@
 use crate::{invalid, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -282,18 +281,25 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T
     }
     Ok(serde_json::from_reader(file.take(MAX_JSON_BYTES))?)
 }
+/// SHA-256 of a file. On the device the software `sha2` hashed about 80 MB/s, 12 s for each pass
+/// over the 980 MB runtime; ring uses the ARMv8 SHA-256 instructions.
 pub(crate) fn digest(path: &Path) -> Result<String> {
+    use std::fmt::Write as _;
     let mut file = File::open(path)?;
-    let mut digest = Sha256::new();
-    let mut buffer = [0; 65536];
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0; 1 << 20];
     loop {
         let n = file.read(&mut buffer)?;
         if n == 0 {
             break;
         }
-        digest.update(&buffer[..n]);
+        context.update(&buffer[..n]);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    let mut text = String::with_capacity(64);
+    for byte in context.finish().as_ref() {
+        let _ = write!(text, "{byte:02x}");
+    }
+    Ok(text)
 }
 pub(crate) fn verify_generation(root: &Path, descriptor: &Descriptor) -> Result<Manifest> {
     let path = root.join("rust/runtime-manifest.json");
@@ -342,9 +348,20 @@ pub(crate) fn verify_generation(root: &Path, descriptor: &Descriptor) -> Result<
     Ok(manifest)
 }
 pub(crate) fn verify_files(root: &Path, manifest: &Manifest) -> Result<()> {
+    verify_selected(root, manifest, true)
+}
+/// Source assets the checkout carries outside `rust/bin`. The caller has
+/// verified `rust/bin` itself through the generation it resolves to.
+pub(crate) fn verify_files_outside_bin(root: &Path, manifest: &Manifest) -> Result<()> {
+    verify_selected(root, manifest, false)
+}
+fn verify_selected(root: &Path, manifest: &Manifest, bin: bool) -> Result<()> {
     let root = root.canonicalize()?;
     let expected: BTreeSet<_> = manifest.files.iter().map(|f| f.path.clone()).collect();
     for artifact in &manifest.files {
+        if !bin && artifact.path.starts_with("rust/bin") {
+            continue;
+        }
         let path = root.join(&artifact.path).canonicalize()?;
         if !path.starts_with(&root) {
             return Err(invalid("artifact escapes package root"));
@@ -367,7 +384,10 @@ pub(crate) fn verify_files(root: &Path, manifest: &Manifest) -> Result<()> {
         }
         verify_elf(&path, artifact.executable)?;
     }
-    verify_tree(&root, Path::new("rust/bin"), &expected)
+    if bin {
+        verify_tree(&root, Path::new("rust/bin"), &expected)?;
+    }
+    Ok(())
 }
 fn verify_elf(path: &Path, executable: bool) -> Result<()> {
     let mut bytes = [0; 64];
@@ -413,4 +433,19 @@ fn verify_tree(root: &Path, relative: &Path, expected: &BTreeSet<PathBuf>) -> Re
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod digest_tests {
+    #[test]
+    fn file_digest_matches_sha2() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        for size in [0_usize, 1, 63, 64, 65_537, (1 << 20) + 3, 3 << 20] {
+            let data: Vec<u8> = (0..size).map(|i| (i * 31 % 251) as u8).collect();
+            let path = dir.path().join(format!("f{size}"));
+            std::fs::write(&path, &data).unwrap();
+            assert_eq!(super::digest(&path).unwrap(), format!("{:x}", Sha256::digest(&data)), "{size}");
+        }
+    }
 }

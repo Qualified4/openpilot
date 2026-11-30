@@ -947,8 +947,16 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
                 .ok_or_else(|| invalid("active root has no parent"))?,
         )?;
         sync_directory(staging)?;
+        // The exchange moved the directory verified above, unchanged by
+        // identity, into place: confirm the swap instead of hashing it again.
+        unchanged_directory(root, candidate_identity)?;
+        if read_ready(root)? != ready || checkout_sha(root)? != ready.target_commit {
+            return Err(invalid("exchanged checkout is not the verified update"));
+        }
+    } else {
+        // Exchanged by an interrupted earlier boot: verify everything again.
+        verify(root, &ready)?;
     }
-    verify(root, &ready)?;
     let backup = ready.backup(staging);
     if finalized.try_exists()? {
         if backup.try_exists()? || checkout_sha(&finalized)? != ready.previous_commit {

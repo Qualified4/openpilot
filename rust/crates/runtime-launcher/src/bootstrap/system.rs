@@ -57,7 +57,11 @@ pub(super) fn enable_recovery_ssh(paths: &Paths) -> Result<(), Error> {
     Ok(())
 }
 
-pub(super) fn agnos(paths: &Paths, stopped: &AtomicBool) -> Result<(), Error> {
+pub(super) fn agnos(
+    paths: &Paths,
+    stopped: &AtomicBool,
+    spinner: &mut openpilot_runtime_installer::progress::Spinner,
+) -> Result<(), Error> {
     if !paths.system.join("AGNOS").is_file() {
         return Ok(());
     }
@@ -111,6 +115,7 @@ pub(super) fn agnos(paths: &Paths, stopped: &AtomicBool) -> Result<(), Error> {
         .join("openpilot/system/hardware/tici")
         .join(filename);
     let updater = paths.binary("openpilot-agnos");
+    spinner.update("Starting openpilot\nchecking AGNOS");
     let verify = Command::new(&updater)
         .arg("--verify")
         .arg(&manifest)
@@ -127,6 +132,8 @@ pub(super) fn agnos(paths: &Paths, stopped: &AtomicBool) -> Result<(), Error> {
             "verified AGNOS update is ready, but reboot failed".into(),
         ));
     }
+    // The AGNOS updater draws its own UI.
+    spinner.hide();
     let log = paths.data.join("agnos-updater-ui.log");
     fs::write(&log, "")?;
     for attempt in 1..=3 {

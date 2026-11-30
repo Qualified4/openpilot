@@ -150,6 +150,7 @@ fn ready(
     stopped: &AtomicBool,
     signals: &mut signal_hook::iterator::Signals,
     package_digest: Option<String>,
+    spinner: &mut openpilot_runtime_installer::progress::Spinner,
 ) -> Result<(), Error> {
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
@@ -166,12 +167,12 @@ fn ready(
             "carrot_server.log",
         )?;
     }
-    let mut startup_failed = model::prepare(paths, stopped)?;
+    let mut startup_failed = model::prepare(paths, stopped, spinner)?;
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
     // The boot smoke can take minutes on the first boot of a new runtime.
-    let spinner = status(paths, "USB eGPU model\nchecking the eGPU for this boot");
+    spinner.update("USB eGPU model\nchecking the eGPU for this boot");
     let mut model = Command::new(paths.binary("openpilot-usbgpu-model"));
     model.env_remove("CARROT_BIG_MODEL_STARTUP_FAILED");
     if startup_failed {
@@ -186,7 +187,6 @@ fn ready(
         .arg(&paths.system)
         .current_dir(&paths.repository);
     let model_status = Server(model.spawn()?).finish(stopped)?;
-    drop(spinner);
     if !stopped.load(Ordering::Relaxed) {
         startup_failed = model_boot_fallback(model_status, startup_failed)?;
     }
@@ -199,6 +199,8 @@ fn ready(
         .stdout(Stdio::from(capture))
         .status();
     model_update(paths)?;
+    // The manager's UI needs the display; the logo shows until it draws.
+    spinner.hide();
     let mut manager = if paths.system.join("AGNOS").is_file() {
         let mut command = Command::new("taskset");
         command
@@ -292,13 +294,19 @@ pub fn main() -> Result<(), Error> {
         }
         return Ok(());
     };
+    // One spinner for every step until the manager's UI, so no step leaves a
+    // silent logo and the screen is not reinitialized between steps.
+    let mut spinner = status(&paths, "Starting openpilot");
     system::cleanup_lfs(&paths)?;
-    if overlay::activate(
-        &paths.repository,
-        &paths.data.join("safe_staging"),
-        require_agnos_package,
-    )? == overlay::Outcome::Activated
-    {
+    let staging = paths.data.join("safe_staging");
+    if staging.join("finalized").exists() || staging.join(".runtime-update-journal.json").exists() {
+        // Checking a downloaded update hashes its whole runtime and checkout.
+        spinner.update("Installing the update\nchecking the downloaded update");
+    }
+    let activated = overlay::activate(&paths.repository, &staging, require_agnos_package)?;
+    if activated == overlay::Outcome::Activated {
+        // The new checkout's launcher shows its own steps.
+        drop(spinner);
         let temporary = tempfile::NamedTempFile::new_in(&paths.temporary)?;
         serde_json::to_writer(temporary.as_file(), &paths)?;
         let mut command = Command::new(paths.binary("openpilot-launch"));
@@ -315,21 +323,21 @@ pub fn main() -> Result<(), Error> {
     }
     system::enable_recovery_ssh(&paths)?;
     recovery(&paths);
+    spinner.update("Starting openpilot\nchecking the runtime package");
     let result = (|| {
-        let spinner = status(&paths, "Starting openpilot\nchecking the runtime package");
         let package_digest = require_agnos_package
             .then(|| verify_agnos_package(&paths))
             .transpose()?;
-        // An AGNOS update draws its own updater UI.
-        drop(spinner);
-        system::agnos(&paths, &stopped)?;
+        system::agnos(&paths, &stopped, &mut spinner)?;
         if stopped.load(Ordering::Relaxed) {
             return Ok(());
         }
+        spinner.update("Starting openpilot\nchecking the clock");
         clock::prepare(&paths)?;
-        // ready() shows its own steps; the manager's UI replaces the logo.
-        ready(&paths, &lock, &stopped, &mut signals, package_digest)
+        ready(&paths, &lock, &stopped, &mut signals, package_digest, &mut spinner)
     })();
+    // The error screen draws its own UI.
+    drop(spinner);
     lock.unlock()?;
     if let Err(error) = result {
         error_screen(

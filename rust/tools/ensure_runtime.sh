@@ -40,7 +40,9 @@ spin_pid=
 spin() {
   [[ -n $spinner ]] || return 0
   if [[ -z $spin_fd ]]; then
-    exec {spin_fd}> >(exec "$spinner" --source-root "$root" 2>/dev/null)
+    # Its raylib plugin is in the package's bin/lib (no RUNPATH), which
+    # launch_openpilot.sh exports only after this script.
+    exec {spin_fd}> >(LD_LIBRARY_PATH="$root/rust/bin/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$spinner" --source-root "$root")
     spin_pid=$!
   fi
   printf '%s\n' "$1" >&"$spin_fd" 2>/dev/null || true
@@ -70,8 +72,10 @@ download_installer() {
       return 1
     fi
     echo "runtime installer download waiting for network: curl exit $code http ${http:-none}, $((deadline - SECONDS))s left" >&2
-    spin "Waiting for network to download the runtime ($((deadline - SECONDS)) s left)"
+    # After the pause: the spinner holds back a line that follows another
+    # within one frame (here "Downloading the runtime installer").
     sleep 5
+    spin "Waiting for network to download the runtime ($((deadline - SECONDS)) s left)"
   done
 }
 if [[ -e $cache || -L $cache ]]; then

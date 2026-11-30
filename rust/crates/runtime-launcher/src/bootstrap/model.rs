@@ -26,7 +26,12 @@ fn command(paths: &Paths, mode: &str) -> Command {
 }
 
 /// Returns true only for a terminal delivery failure. Cancellation never starts manager.
-pub(super) fn prepare(paths: &Paths, stopped: &AtomicBool) -> Result<bool, Error> {
+pub(super) fn prepare(
+    paths: &Paths,
+    stopped: &AtomicBool,
+    spinner: &mut openpilot_runtime_installer::progress::Spinner,
+) -> Result<bool, Error> {
+    spinner.update("USB eGPU model\nchecking the selected model");
     // carrot launch: accept the pending external model once per real boot,
     // before delivery, modeld or jetlinkd read the selection.
     if !Server(command(paths, "--freeze-boot").spawn()?)
@@ -57,11 +62,6 @@ pub(super) fn prepare(paths: &Paths, stopped: &AtomicBool) -> Result<bool, Error
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
     }
-    // Shared with the runtime installer: best effort, never blocks delivery.
-    let mut spinner = openpilot_runtime_installer::progress::Spinner::new(
-        paths.binary("openpilot-spinner"),
-        paths.repository.clone(),
-    );
     spinner.update("USB eGPU model\nchecking model catalog");
     let mut child = Server(
         command(paths, "--prepare-for-startup")

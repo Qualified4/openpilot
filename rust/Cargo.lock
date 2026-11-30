@@ -3977,6 +3977,7 @@ name = "openpilot-runtime-installer"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "ring",
  "rustix",
  "serde",
  "serde_json",

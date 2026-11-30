@@ -35,11 +35,15 @@ impl Spinner {
             return Err(std::io::Error::other("spinner restart limit"));
         }
         self.attempts += 1;
-        let child = Command::new(&self.binary)
+        let mut command = Command::new(&self.binary);
+        command
             .arg("--source-root")
             .arg(&self.root)
-            .stdin(Stdio::piped())
-            .spawn()?;
+            .stdin(Stdio::piped());
+        if let Some(libraries) = library_path(&self.binary) {
+            command.env("LD_LIBRARY_PATH", libraries);
+        }
+        let child = command.spawn()?;
         let mut child = Some(child);
         let pipe = child
             .as_ref()
@@ -56,9 +60,18 @@ impl Spinner {
             let _ = child.wait();
         }
     }
+    /// Take the spinner off the screen so another UI can draw; a later
+    /// `update` shows it again.
+    pub fn hide(&mut self) {
+        self.stop();
+        self.attempts = 0;
+    }
     pub fn update(&mut self, text: &str) {
+        // The spinner shows one stdin line per frame and keeps a second line
+        // that arrived in the same read buffered until the next write: send
+        // the text as one line, and let a frame pass before the next one.
         // Keep each write within Linux PIPE_BUF, including the delimiter.
-        let mut payload = text.chars().take(1000).collect::<String>();
+        let mut payload = text.replace('\n', ": ").chars().take(1000).collect::<String>();
         payload.push('\n');
         for _ in 0..2 {
             let alive = self
@@ -77,7 +90,11 @@ impl Spinner {
                 .and_then(|c| c.stdin.as_mut())
                 .map(|p| p.write_all(payload.as_bytes()));
             match result {
-                Some(Ok(())) => return,
+                Some(Ok(())) => {
+                    // The spinner draws at 20 frames per second.
+                    thread::sleep(Duration::from_millis(80));
+                    return;
+                }
                 Some(Err(error)) if error.kind() == std::io::ErrorKind::WouldBlock => return,
                 _ => self.stop(),
             }
@@ -88,6 +105,21 @@ impl Drop for Spinner {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The spinner dlopens its raylib plugin from the package's `bin/lib`, which
+/// has no RUNPATH. Boot runs this before launch_openpilot.sh exports that
+/// directory, so the spinner gets it here or it exits before drawing.
+fn library_path(binary: &std::path::Path) -> Option<std::ffi::OsString> {
+    let native = binary.parent()?.join("lib");
+    if !native.is_dir() {
+        return None;
+    }
+    let mut libraries = vec![native.clone()];
+    if let Some(previous) = std::env::var_os("LD_LIBRARY_PATH") {
+        libraries.extend(std::env::split_paths(&previous).filter(|path| path != &native));
+    }
+    std::env::join_paths(libraries).ok()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -187,15 +219,22 @@ impl Drop for Progress {
 
 fn render(stage: &Mutex<Stage>, stopped: &AtomicBool, mut spinner: Option<Spinner>) {
     let mut shown = String::new();
+    let mut sent = std::time::Instant::now();
     while !stopped.load(Ordering::Relaxed) {
         let text = stage.lock().map(|stage| stage.text()).unwrap_or_default();
-        if text != shown {
+        let changed = text != shown;
+        if changed {
             println!("Runtime install progress: {}", text.replace('\n', ": "));
+        }
+        // Resending the same step every second brings the screen up to date
+        // when the spinner started late or held a line back.
+        if changed || sent.elapsed() >= Duration::from_secs(1) {
             if let Some(spinner) = spinner.as_mut() {
                 spinner.update(&text);
             }
-            shown = text;
+            sent = std::time::Instant::now();
         }
+        shown = text;
         thread::sleep(Duration::from_millis(250));
     }
 }
@@ -241,6 +280,39 @@ mod tests {
     }
 
     #[test]
+    fn spinner_finds_its_package_libraries_without_the_launch_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("rust/bin");
+        fs::create_dir_all(bin.join("lib")).unwrap();
+        let seen = dir.path().join("seen");
+        let script = bin.join("openpilot-spinner");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s' \"$LD_LIBRARY_PATH\" > {}\nexec cat > /dev/null\n",
+                seen.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut spinner = Spinner::new(script, dir.path().to_path_buf());
+        spinner.update("Runtime update\nchecking release");
+        let started = std::time::Instant::now();
+        while !seen.is_file() && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(50));
+        let value = fs::read_to_string(&seen).unwrap();
+        assert_eq!(
+            std::env::split_paths(&value).next(),
+            Some(bin.join("lib")),
+            "{value}"
+        );
+        drop(spinner);
+    }
+
+    #[test]
     fn stalled_spinner_does_not_block_progress_updates() {
         // A renderer that never reads stdin must not stall the installer.
         use std::os::unix::fs::PermissionsExt;
@@ -262,6 +334,7 @@ exec sleep 30
         }
         assert!(spinner.child.is_some());
         drop(spinner);
-        assert!(started.elapsed() < Duration::from_secs(5));
+        // About 70 writes fit in the pipe, each followed by one 80 ms frame.
+        assert!(started.elapsed() < Duration::from_secs(15));
     }
 }

@@ -121,6 +121,14 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
     if options.check {
         return check_installed(&root, &sha);
     }
+    // Before the first network request: the release check is already on screen.
+    let progress = progress::Progress::start(
+        options
+            .spinner
+            .as_ref()
+            .filter(|binary| binary.is_file())
+            .map(|binary| progress::Spinner::new(binary.clone(), root.clone())),
+    );
     ensure_space(&root, options.reserve_bytes, MAX_JSON_BYTES)?;
     let packages = archive::real_directory(&root, Path::new("rust/.runtime-packages"))?;
     activation::clean_pending(&packages)?;
@@ -147,13 +155,6 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
         .and_then(|n| n.checked_add(source_growth))
         .ok_or_else(|| invalid("package size overflow"))?;
     ensure_space(&root, options.reserve_bytes, growth)?;
-    let progress = progress::Progress::start(
-        options
-            .spinner
-            .as_ref()
-            .filter(|binary| binary.is_file())
-            .map(|binary| progress::Spinner::new(binary.clone(), root.clone())),
-    );
     let mut staging = staging;
     let mut delta_installed = false;
     if options.offline.is_none() {
@@ -325,26 +326,27 @@ pub(crate) fn checkout_sha(root: &Path) -> Result<String> {
 fn check_installed(root: &Path, sha: &str) -> Result<()> {
     let manifest: Manifest = identity::read_json(&root.join("rust/runtime-manifest.json"))?;
     manifest.validate(sha)?;
-    identity::verify_files(root, &manifest)?;
-    if fs::symlink_metadata(root.join("rust/.runtime-active")).is_ok() {
-        let generation = activation::active_generation(root)?;
-        let descriptor: Descriptor =
-            identity::read_json(&generation.join(".runtime-release.json"))?;
-        descriptor.validate(sha)?;
-        identity::verify_generation(&generation, &descriptor)?;
-        for (path, expected) in [
-            ("rust/bin", generation.join("rust/bin")),
-            (
-                "rust/runtime-manifest.json",
-                generation.join("rust/runtime-manifest.json"),
-            ),
-        ] {
-            if root.join(path).canonicalize()? != expected.canonicalize()? {
-                return Err(invalid("runtime paths do not refer to active generation"));
-            }
+    if fs::symlink_metadata(root.join("rust/.runtime-active")).is_err() {
+        return identity::verify_files(root, &manifest);
+    }
+    let generation = activation::active_generation(root)?;
+    let descriptor: Descriptor = identity::read_json(&generation.join(".runtime-release.json"))?;
+    descriptor.validate(sha)?;
+    for (path, expected) in [
+        ("rust/bin", generation.join("rust/bin")),
+        (
+            "rust/runtime-manifest.json",
+            generation.join("rust/runtime-manifest.json"),
+        ),
+    ] {
+        if root.join(path).canonicalize()? != expected.canonicalize()? {
+            return Err(invalid("runtime paths do not refer to active generation"));
         }
     }
-    Ok(())
+    // `rust/bin` and the manifest are the generation's own files, so hashing
+    // the generation covers them; hash only the checkout's other assets again.
+    identity::verify_generation(&generation, &descriptor)?;
+    identity::verify_files_outside_bin(root, &manifest)
 }
 
 fn ensure_space(root: &Path, reserve: u64, growth: u64) -> Result<()> {
