@@ -236,48 +236,50 @@ pub struct YellowSolid {
     heads: Option<[[Option<(bool, u64)>; 2]; 2]>,
 }
 
-#[derive(Deserialize)]
-struct PlainPacket<'a> {
-    #[serde(rename = "type")]
-    name: Option<&'a str>,
-    version: Option<u64>,
-    #[serde(borrow)]
-    left: Option<PlainSide<'a>>,
-    #[serde(borrow)]
-    right: Option<PlainSide<'a>>,
-}
-
-#[derive(Deserialize)]
-struct PlainSide<'a> {
-    #[serde(rename = "type")]
-    kind: Option<&'a str>,
-    color: Option<&'a str>,
-    #[serde(rename = "typeAgeNs")]
-    kind_age: Option<serde_json::Value>,
-    #[serde(rename = "colorAgeNs")]
-    color_age: Option<serde_json::Value>,
-}
-
 impl YellowSolid {
+    /// `marking.parse`: a packet with any malformed side or head raises there
+    /// (modeld then drops the whole packet), so it is None here too.
     pub fn parse_payload(payload: &[u8], received_ns: u64) -> Option<[[Option<(bool, u64)>; 2]; 2]> {
-        let packet: PlainPacket<'_> = serde_json::from_slice(payload).ok()?;
-        if packet.name != Some("ccncLaneMarking") || packet.version != Some(1) {
+        use serde_json::Value;
+        let data: Value = serde_json::from_slice(payload).ok()?;
+        let data = data.as_object()?;
+        if data.get("type") != Some(&Value::from("ccncLaneMarking")) || data.get("version") != Some(&Value::from(1)) {
             return None;
         }
-        let head = |value: Option<&str>, age: &Option<serde_json::Value>, classes: [&str; 2], wanted: &str| {
-            let value = value.filter(|v| classes.contains(v))?;
-            let age = age.as_ref()?.as_i64().filter(|a| (0..=MAX_AGE_NS as i64).contains(a))?;
-            let expiry = (received_ns as i128 - i128::from(age) + i128::from(MAX_AGE_NS as i64)) as u64;
-            Some((value == wanted, expiry))
-        };
-        let side = |side: Option<PlainSide<'_>>| match side {
-            None => [None, None],
-            Some(s) => [
-                head(s.kind, &s.kind_age, ["dashed", "solid"], "solid"),
-                head(s.color, &s.color_age, ["white", "yellow"], "yellow"),
-            ],
-        };
-        Some([side(packet.left), side(packet.right)])
+        // Python's `type(age) is int`: a JSON integer, not a float or a bool
+        let int = |v: &Value| v.as_i64().filter(|_| v.is_i64() || v.is_u64());
+        let mut out = [[None; 2]; 2];
+        for (index, side) in ["left", "right"].into_iter().enumerate() {
+            let entry = match data.get(side) {
+                None | Some(Value::Null) => continue,
+                Some(Value::Object(entry)) => entry,
+                Some(_) => return None,
+            };
+            for (head, (classes, wanted)) in [(["dashed", "solid"], "solid"), (["white", "yellow"], "yellow")].into_iter().enumerate() {
+                let name = if head == 0 { "type" } else { "color" };
+                let value = match entry.get(name) {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(v)) => Some(v.as_str()),
+                    Some(_) => return None,
+                };
+                let age = match entry.get(&format!("{name}AgeNs")) {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(int(v)?),
+                };
+                if let (Some(value), Some(age)) = (value.filter(|v| classes.contains(v)), age) {
+                    if (0..=MAX_AGE_NS as i64).contains(&age) {
+                        let expiry = i128::from(received_ns) - i128::from(age) + i128::from(MAX_AGE_NS as i64);
+                        out[index][head] = Some((value == wanted, expiry as u64));
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// A packet already parsed (None: it failed and clears the marking).
+    pub fn set(&mut self, parsed: Option<[[Option<(bool, u64)>; 2]; 2]>) {
+        self.heads = parsed;
     }
 
     pub fn receive(&mut self, received: Result<Option<&[u8]>, &openpilot_msgq::Error>, now: u64) {
@@ -301,4 +303,72 @@ fn parse_event(mut bytes: &[u8], now: u64) -> Option<[[Option<(bool, u64)>; 2]; 
         return None;
     };
     YellowSolid::parse_payload(data, now)
+}
+
+#[cfg(test)]
+mod yellow_golden {
+    //! Replays `yellow_solid_golden.json.zst`: the ccnc-hda1 DesireHelper run
+    //! unchanged (j-port-blinker/scripts/golden_yellow_solid.py) on lane change
+    //! scenarios with StripNet packets. The packet goes through
+    //! `YellowSolid` (marking.parse/current) and the daemon's gate, then the
+    //! Rust helper; laneChangeState, direction and desire must match.
+    use super::YellowSolid;
+    use openpilot_desire::{
+        helper::DesireHelper,
+        types::{Car, Config, Input, Model},
+    };
+    use serde_json::Value;
+
+    #[test]
+    fn yellow_solid_matches_ccnc_hda1_desire_helper() {
+        let raw = zstd::decode_all(&include_bytes!("yellow_solid_golden.json.zst")[..]).unwrap();
+        let scenarios: Vec<Value> = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(scenarios.len(), 14);
+        let mut frames = 0;
+        for scenario in &scenarios {
+            let name = scenario["name"].as_str().unwrap();
+            let s = &scenario["settings"];
+            let config = Config {
+                need_torque: s["LaneChangeNeedTorque"].as_i64().unwrap() as i32,
+                bsd: s["LaneChangeBsd"].as_i64().unwrap() as i32,
+                line_check: s["LaneLineCheck"].as_i64().unwrap() as i32,
+                yellow_solid: s["LaneChangeYellowSolid"].as_bool().unwrap(),
+                ..Config::default()
+            };
+            let display = s["CcncExtendedDisplay"].as_bool().unwrap();
+            let mut helper = DesireHelper::new(false, None);
+            let mut yellow = YellowSolid::default();
+            for row in scenario["rows"].as_array().unwrap() {
+                let now = row["now_ns"].as_u64().unwrap();
+                let packet = row["packet"].as_str().map(|p| YellowSolid::parse_payload(p.as_bytes(), now));
+                if let Some(parsed) = packet {
+                    yellow.set(parsed);
+                }
+                let car: Car = serde_json::from_value(row["car"].clone()).unwrap();
+                let mut input = Input {
+                    car,
+                    model: Model { frame_id: row["frame"].as_u64().unwrap() as u32, ..Model::default() },
+                    lane_change_prob: row["lane_change_prob"].as_f64().unwrap(),
+                    ..Input::default()
+                };
+                input.indicator.now = now as f64 * 1e-9;
+                // daemon.rs: StripNet on (CcncExtendedDisplay, HDA1) and the helper's setting
+                input.yellow_solid = if display && helper.config_yellow_solid() {
+                    yellow.current(now)
+                } else {
+                    [false; 2]
+                };
+                helper.update(&input, || config.clone(), |_| None).unwrap();
+                let got = [
+                    helper.lane_change_state as i64,
+                    i64::from(helper.lane_change_direction),
+                    i64::from(helper.desire),
+                ];
+                let expected: Vec<i64> = row["expected"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+                assert_eq!(got.to_vec(), expected, "{name} frame {}", row["frame"]);
+                frames += 1;
+            }
+        }
+        assert_eq!(frames, 14 * 320);
+    }
 }
