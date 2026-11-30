@@ -65,6 +65,9 @@ pub struct DesireHelper {
     /// modelV2.meta.laneChangeBlinkerHold
     #[serde(skip)]
     pub blinker_hold_direction: u8,
+    /// ccnc-hda1 CanfdBlinkerHoldChange / CanfdBlinkerHoldWait.
+    #[serde(skip)]
+    pub blinker_hold: crate::blinker_hold::BlinkerHold,
     /// modelV2.meta.leverTurn: the turn desire comes from a latched lever.
     #[serde(skip)]
     pub lever_turn: bool,
@@ -159,6 +162,7 @@ impl Default for DesireHelper {
             lever_forced_turn: LeverForcedTurn::default(),
             crossing: LaneCrossing::default(),
             blinker_hold_direction: 0,
+            blinker_hold: crate::blinker_hold::BlinkerHold::default(),
             lever_turn: false,
             indicator_supported: false,
             kick_supported: false,
@@ -509,6 +513,11 @@ impl DesireHelper {
     }
 
     /// `indicatorPrepareDirection/Source`: display only, never actuation.
+    /// LaneChangeYellowSolid as last read (drivingd gates StripNet with it).
+    pub fn config_yellow_solid(&self) -> bool {
+        self.config.yellow_solid
+    }
+
     pub fn indicator_preparation(&self) -> (u8, &'static str) {
         if self.model_indicator.active.is_some() {
             return (0, "");
@@ -673,6 +682,9 @@ impl DesireHelper {
             } else {
                 side.lane_line_info_raw.div_euclid(10) != 2
             };
+            // ccnc-hda1: a StripNet yellow solid on that side waits like the
+            // camera's yellow line (LaneChangeYellowSolid, gated in drivingd).
+            let line_allowed = line_allowed && !(self.config.yellow_solid && input.yellow_solid[index]);
             side.compute_available(line_allowed, self.config.bsd < 0);
             side.update_triggers();
         }
@@ -1059,7 +1071,6 @@ impl DesireHelper {
                                             == self.tesla.signal_request_id);
                                 let mut can_start = gate
                                     && start
-                                    && (!input.yellow_solid[usize::from(blinker == 2)] || torque)
                                     && !lever_undecided
                                     && signal_ready
                                     && (!below_speed
@@ -1087,6 +1098,16 @@ impl DesireHelper {
                                     self.lane_change_direction = 0;
                                 }
                                 if can_start {
+                                    if self.config.kick_model
+                                        && !driver_enabled
+                                        && !(car.left_blinker || car.right_blinker)
+                                    {
+                                        // The carcontroller kicks this side on the Starting
+                                        // edge only when this mask bit rides in the same
+                                        // modelV2: the kicked lamp never reads back as the
+                                        // driver's blinker.
+                                        self.boundary_indicator.own(now, blinker);
+                                    }
                                     self.lane_change_state = State::Starting;
                                 }
                             }
@@ -1165,6 +1186,27 @@ impl DesireHelper {
             self.queued_lane_change = 0;
         }
         let hold = self.lever_wait.update_hold(self.lane_change_state, blinker);
+        // After every FSM decision of this frame (cancel included); a release
+        // masks the side from the next frame on.
+        let own_hold = self.blinker_hold.update(
+            &mut self.boundary_indicator,
+            &crate::blinker_hold::Inputs {
+                now,
+                hold_change: self.config.hold_change,
+                hold_wait: self.config.hold_wait,
+                state: self.lane_change_state,
+                driver_enabled,
+                driver_st: driver,
+                blinker_state: blinker,
+                left_blinker: car.left_blinker,
+                right_blinker: car.right_blinker,
+                lever,
+                drive: car.drive,
+                lane_lines: &input.model.lane_lines,
+                crossed: self.crossing.since >= 0.,
+            },
+        );
+        let hold = if hold == 0 { own_hold } else { hold };
         self.blinker_hold_direction = if self.queued_lane_change != 0 {
             self.queued_lane_change
         } else {

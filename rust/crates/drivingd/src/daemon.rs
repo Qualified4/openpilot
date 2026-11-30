@@ -221,6 +221,7 @@ pub fn run(
     let mut camera_gap = openpilot_driving_modeld::camera_gap::CameraGapTrace::default();
     let mut diagnostics = RuntimeDiagnostics::new("modeld", 1.0);
     let mut markings = lane_marking::LaneMarking::new(process::timestamp()?);
+    let mut yellow = lane_marking::YellowSolid::default();
     while !stop.load(Ordering::Relaxed) {
         if let Some(candidate) = usb_discovery.as_ref().and_then(|rx| rx.try_recv().ok()) {
             recovery = Some(candidate);
@@ -461,12 +462,20 @@ pub fn run(
             } else {
                 None
             };
-            let yellow_solid = markings.update(
+            let _ = markings.update(
                 now,
                 camera,
                 changing,
                 marking.as_ref().map(|bytes| bytes.as_deref()),
             );
+            // ccnc-hda1 DesireHelper: LaneChangeYellowSolid with the StripNet
+            // mode on reads modeld's latest parsed packet (lane_type/marking.py).
+            yellow.receive(marking.as_ref().map(|bytes| bytes.as_deref()), now);
+            let yellow_solid = if stripnet_enabled && publication.desire.config_yellow_solid() {
+                yellow.current(now)
+            } else {
+                [false; 2]
+            };
             let mut messages = publication.build(
                 &mut state,
                 Output {

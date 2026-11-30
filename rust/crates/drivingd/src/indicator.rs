@@ -79,7 +79,9 @@ fn flag(params: &Params, key: &str) -> Result<bool, Error> {
 fn config(params: &Params, support: Support) -> Result<IndicatorConfig, Error> {
     let mode = parameters::integer(params, "AutoBlinkerControl")?;
     let kick = flag(params, "CanfdBlinkerKick")?;
-    let supported = if kick { support.kick } else { support.external };
+    // ccnc-hda1 DesireHelper: the KickOutput lamp replaces the external one
+    // only where it runs (kick support); otherwise the external output stays.
+    let supported = if kick && support.kick { support.kick } else { support.external };
     let lamp = supported && matches!(mode, 1 | 2) && !flag(params, "CanfdBlinkerControl")?;
     Ok(IndicatorConfig {
         manual_minimum: if support.kick && kick { 2. } else { 0. },

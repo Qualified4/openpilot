@@ -92,9 +92,15 @@ impl BoundaryIndicator {
     }
 
     pub fn own(&mut self, now: f64, direction: u8) {
+        self.own_isolated(now, direction, ISOLATE_SEC);
+    }
+
+    /// ccnc-hda1 `own(now, direction, isolate)`: a shorter isolation for a
+    /// lamp the driver asked for himself (blinker_hold.rs).
+    pub fn own_isolated(&mut self, now: f64, direction: u8, isolate: f64) {
         self.blocked |= direction;
         self.block_until = self.block_until.max(now + QUIET_SEC);
-        self.isolate_until = self.isolate_until.max(now + ISOLATE_SEC);
+        self.isolate_until = self.isolate_until.max(now + isolate);
         self.dark_since = None;
     }
 

@@ -68,6 +68,7 @@ pub fn settings(params: &Params) -> Result<Settings, Error> {
 }
 
 pub fn desire_config(params: &Params) -> Result<Config, Error> {
+    let flag = |key: &str| -> Result<bool, Error> { Ok(params.get(key)?.is_some_and(|value| value == b"1")) };
     Ok(Config {
         need_torque: integer(params, "LaneChangeNeedTorque")?,
         bsd: integer(params, "LaneChangeBsd")?,
@@ -77,5 +78,9 @@ pub fn desire_config(params: &Params) -> Result<Config, Error> {
         lever_wait: params
             .get("LaneChangeLeverWait")?
             .is_some_and(|value| value == b"1"),
+        kick_model: flag("CanfdBlinkerKick")? && flag("CanfdBlinkerKickModel")?,
+        hold_change: flag("CanfdBlinkerHoldChange")?,
+        hold_wait: flag("CanfdBlinkerHoldWait")?,
+        yellow_solid: flag("LaneChangeYellowSolid")?,
     })
 }

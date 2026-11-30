@@ -224,3 +224,81 @@ impl LaneMarking {
             .map(|stamp| stamp.is_some_and(|stamp| fresh(now, stamp)))
     }
 }
+
+/// ccnc-hda1 `lane_type/marking.py` `parse` + `current` as DesireHelper uses
+/// them for LaneChangeYellowSolid: each head expires at its receive time minus
+/// its age at publish plus MAX_AGE_NS; a side blocks only while both its type
+/// `solid` and its colour `yellow` are unexpired. A packet that fails to parse
+/// clears the marking; no packet keeps the last one.
+#[derive(Default)]
+pub struct YellowSolid {
+    /// Per side: (type is solid, expiry), (colour is yellow, expiry).
+    heads: Option<[[Option<(bool, u64)>; 2]; 2]>,
+}
+
+#[derive(Deserialize)]
+struct PlainPacket<'a> {
+    #[serde(rename = "type")]
+    name: Option<&'a str>,
+    version: Option<u64>,
+    #[serde(borrow)]
+    left: Option<PlainSide<'a>>,
+    #[serde(borrow)]
+    right: Option<PlainSide<'a>>,
+}
+
+#[derive(Deserialize)]
+struct PlainSide<'a> {
+    #[serde(rename = "type")]
+    kind: Option<&'a str>,
+    color: Option<&'a str>,
+    #[serde(rename = "typeAgeNs")]
+    kind_age: Option<serde_json::Value>,
+    #[serde(rename = "colorAgeNs")]
+    color_age: Option<serde_json::Value>,
+}
+
+impl YellowSolid {
+    pub fn parse_payload(payload: &[u8], received_ns: u64) -> Option<[[Option<(bool, u64)>; 2]; 2]> {
+        let packet: PlainPacket<'_> = serde_json::from_slice(payload).ok()?;
+        if packet.name != Some("ccncLaneMarking") || packet.version != Some(1) {
+            return None;
+        }
+        let head = |value: Option<&str>, age: &Option<serde_json::Value>, classes: [&str; 2], wanted: &str| {
+            let value = value.filter(|v| classes.contains(v))?;
+            let age = age.as_ref()?.as_i64().filter(|a| (0..=MAX_AGE_NS as i64).contains(a))?;
+            let expiry = (received_ns as i128 - i128::from(age) + i128::from(MAX_AGE_NS as i64)) as u64;
+            Some((value == wanted, expiry))
+        };
+        let side = |side: Option<PlainSide<'_>>| match side {
+            None => [None, None],
+            Some(s) => [
+                head(s.kind, &s.kind_age, ["dashed", "solid"], "solid"),
+                head(s.color, &s.color_age, ["white", "yellow"], "yellow"),
+            ],
+        };
+        Some([side(packet.left), side(packet.right)])
+    }
+
+    pub fn receive(&mut self, received: Result<Option<&[u8]>, &openpilot_msgq::Error>, now: u64) {
+        match received {
+            Ok(Some(bytes)) => self.heads = parse_event(bytes, now),
+            Ok(None) => {}
+            Err(_) => self.heads = None,
+        }
+    }
+
+    pub fn current(&self, now: u64) -> [bool; 2] {
+        let Some(heads) = self.heads else { return [false; 2] };
+        heads.map(|side| side.iter().all(|h| h.is_some_and(|(hit, expiry)| hit && now <= expiry)))
+    }
+}
+
+fn parse_event(mut bytes: &[u8], now: u64) -> Option<[[Option<(bool, u64)>; 2]; 2]> {
+    let message = capnp::serialize::read_message_from_flat_slice(&mut bytes, Default::default()).ok()?;
+    let event = message.get_root::<event::Reader<'_>>().ok()?;
+    let event::Which::CustomReservedRawData2(Ok(data)) = event.which().ok()? else {
+        return None;
+    };
+    YellowSolid::parse_payload(data, now)
+}
