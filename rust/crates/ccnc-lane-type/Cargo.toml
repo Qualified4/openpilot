@@ -20,6 +20,12 @@ sha2 = "=0.10.9"
 signal-hook = "0.3"
 tract-onnx = { version = "=0.23.10", default-features = false }
 
+# camerad shares frames as ION buffers on the device. Ask for ION here so the
+# binary can map them however it is built; a build of this package without
+# camerad's features otherwise rejects every frame descriptor.
+[target.'cfg(all(target_os = "linux", target_arch = "aarch64"))'.dependencies]
+openpilot-msgq = { path = "../msgq", features = ["visionipc-ion"] }
+
 [dev-dependencies]
 openpilot-can = { path = "../can" }
 openpilot-card = { path = "../card", features = ["native"] }
