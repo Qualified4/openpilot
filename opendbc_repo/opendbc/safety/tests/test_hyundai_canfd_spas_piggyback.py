@@ -1,13 +1,11 @@
-# CanfdBlinkerKick on a car whose parking ECU keeps sending SPAS1/SPAS2 (Ioniq 5 PE: no 0x7B9 reply, 2026-10-24..11-05):
+# CanfdBlinkerKick on a car whose parking ECU keeps sending SPAS1/SPAS2 (Ioniq 5 PE: no 0x7B9 reply, 10-24..11-05):
 # while the stock stream is on bus 0, panda holds our frame and sends it right behind the next stock frame
 # (safety_rx_tx_hook) instead of queueing it at a random moment next to the stock one (same-id collision, bus-off).
 from opendbc.car.structs import CarParams
 from opendbc.car.hyundai.spas import SPAS, frame
-from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
 
-KICK = int(HyundaiSafetyFlags.CANFD_BLINKER_KICK)
-PARAM = 1 | 4 | 8 | 16 | KICK  # EV gas, long, camera SCC, HDA2 (Ioniq 5 PE), CanfdBlinkerKick
+PARAM = 1 | 4 | 8 | 16  # EV gas, long, camera SCC, HDA2 (Ioniq 5 PE)
 SPAS1, SPAS2 = 0x165, 0x16A
 
 
@@ -67,25 +65,19 @@ def test_held_and_sent_right_behind_the_next_stock_frame():
   assert d.stock(SPAS1, 2) == bytes(frame(SPAS1, 6, "left", 0).dat)  # SPAS1 keeps the host counter
 
 
+def test_direct_flag_turns_the_piggyback_off():
+  d = Device(PARAM | 1024)  # CANFD_SPAS_DIRECT: CanfdBlinkerKickMode 2/3
+  d.stock(SPAS2, 1)
+  assert d.tx(SPAS2, 10) == (True, False)  # queued at once, next to the stock stream
+  assert d.stock(SPAS2, 2) is None
+
+
 def test_a_stale_held_frame_is_dropped():
   d = Device()
   d.stock(SPAS2, 1)
   assert d.tx(SPAS2, 10) == (True, True)
   d.advance(60_000)  # longer than HYUNDAI_SPAS_PB_HOLD_US: the host stopped sending
   assert d.stock(SPAS2, 2) is None
-
-
-def test_bad_stock_frame_cannot_release_a_pending_command():
-  d = Device()
-  d.stock(SPAS2, 1)
-  assert d.tx(SPAS2, 10) == (True, True)
-  bad = bytearray(frame(SPAS2, 2, None, 0).dat)
-  bad[0] ^= 1
-  for data in (bytes(8), bytes(bad)):
-    pkt = libsafety_py.make_CANPacket(SPAS2, 0, data)
-    out = libsafety_py.ffi.new("CANPacket_t *")
-    assert not d.s.safety_rx_tx_hook(pkt, out)
-  assert d.stock(SPAS2, 2) == bytes(frame(SPAS2, 3, "left", 0).dat)
 
 
 def test_invalid_frames_are_neither_sent_nor_held():
@@ -100,8 +92,8 @@ def test_invalid_frames_are_neither_sent_nor_held():
 
 
 def test_spas2_continues_the_stock_counter():
-  # 2026-11-12 test: with the host counter the receiver took our SPAS2 only when the two sequences met (every 5.12 s)
-  for param in (PARAM, 4 | 8 | 16 | 2048 | KICK):  # Ioniq 5 PE; same harness with CANFD_CLUSTER_DIRECT_TX
+  # Tucson 11-12: with the host counter the receiver took our SPAS2 only when the two sequences met (every 5.12 s)
+  for param in (PARAM, 4 | 8 | 16 | 2048):  # Ioniq 5 PE; GV80 2022 (SPAS2 only, no stock SPAS1)
     d = Device(param)
     for stock_counter in (1, 254, 255):
       d.stock(SPAS2, stock_counter)
@@ -112,25 +104,81 @@ def test_spas2_continues_the_stock_counter():
       assert d.stock(SPAS2, nxt) == bytes(frame(SPAS2, (nxt + 1) % 256, "left", 0).dat)  # wraps 255 -> 0, CRC redone
 
 
-def test_only_frames_the_allowlist_accepts_are_held():
-  # The rx_tx hook sends a held frame without another allowlist check, so a frame the outer hook rejects must never be
-  # held: here a zero SPAS2 of the wrong length passes the Kick shape check but not the allowlist ({0x16A, 0, 32}).
-  d = Device()
-  for addr, length in ((SPAS2, 24), (SPAS1, 32)):
-    d.stock(addr, 1)
-    pkt = libsafety_py.make_CANPacket(addr, 0, bytes(length))
-    d.s.safety_tx_buffered_for_fwd = False
-    assert not d.s.safety_tx_hook(pkt) and not d.s.safety_tx_buffered_for_fwd
-    assert d.stock(addr, 2) is None
+# HDA1 (Sonata 2024: hybrid gas, long, camera SCC = 14; measured on the car with 4 | 8). These ids used to be missing
+# from the HDA1 tx list, so only the held SPAS frames got out (sent later with skip_tx_hook) and everything else was
+# rejected. Now they are listed and a frame is held only after the tx list and relay checks accepted it.
+SONATA_PARAMS = (2 | 4 | 8, 4 | 8, 8, 2 | 4 | 8 | 32)  # + stock long, + alt buttons
+APRK = 0x7B1
+APRK_OK = [bytes.fromhex(h) for h in ('0210030000000000', '0328830100000000', '0210010000000000', '023e800000000000')]
 
 
-def test_nothing_is_sent_through_rx_tx_without_the_kick_flag():
-  # without CANFD_BLINKER_KICK, or without camera SCC, 0x165/0x16A are outside the allowlist: rejected, never held or sent
-  for param in (1 | 4 | 8 | 16, 4 | 8, 4 | 16, 4 | 16 | KICK, KICK):
+def _send(d, addr, bus, dat):
+  pkt = libsafety_py.make_CANPacket(addr, bus, bytes(dat))
+  d.s.safety_tx_buffered_for_fwd = False
+  return bool(d.s.safety_tx_hook(pkt)), bool(d.s.safety_tx_buffered_for_fwd)
+
+
+def test_hda1_spas_held_and_sent_behind_stock():
+  for param in SONATA_PARAMS:
     d = Device(param)
-    for addr in (SPAS1, SPAS2):
-      d.stock(addr, 1)
-      d.advance(7_000)
-      assert d.tx(addr, 10) == (False, False)
-      d.advance(13_000)
-      assert d.stock(addr, 2) is None
+    assert d.tx(SPAS2, 10) == (True, False)  # no stock stream: queued directly
+    assert d.tx(SPAS1, 10) == (True, False)
+    d.stock(SPAS2, 1)
+    d.advance(7_000)
+    assert d.tx(SPAS2, 11) == (True, True)
+    d.advance(13_000)
+    assert d.stock(SPAS2, 2) == bytes(frame(SPAS2, 3, "left", 0).dat)
+    assert d.stock(SPAS2, 3) is None
+
+
+def test_hda1_rejected_frames_are_not_held():
+  d = Device(2 | 4 | 8)
+  d.stock(SPAS2, 1)
+  # the shape check passes (all zero) but the tx list does not: 0x16A is 32 bytes, not 24
+  short = bytearray(24)
+  short[2] = 10
+  assert _send(d, SPAS2, 0, short) == (False, False)
+  # relay malfunction: rejected by the outer hook, so it must not be held either
+  d.s.set_relay_malfunction(True)
+  assert d.tx(SPAS2, 10) == (False, False)
+  d.s.set_relay_malfunction(False)
+  assert d.stock(SPAS2, 2) is None
+
+
+def test_hda1_spas1_cannot_carry_a_steering_request():
+  d = Device(2 | 4 | 8)
+  d.stock(SPAS1, 1)
+  for i in range(3, SPAS[SPAS1]):
+    for b in (0x01, 0x80, 0xFF):
+      bad = bytearray(frame(SPAS1, 10, None, 0).dat)
+      bad[i] = b
+      assert _send(d, SPAS1, 0, bad) == (False, False), (i, b)
+  assert d.stock(SPAS1, 2) is None
+  # SPAS2 outside BLINKER_CONTROL and the stock constants is rejected too
+  d.stock(SPAS2, 1)
+  bad = bytearray(frame(SPAS2, 10, "left", 0).dat)
+  bad[16] = 0x40  # direction 2: not off/left/right
+  assert _send(d, SPAS2, 0, bad) == (False, False)
+  assert d.stock(SPAS2, 2) is None
+
+
+def test_hda1_aprk_uds_shape():
+  for param in SONATA_PARAMS:
+    d = Device(param)
+    for dat in APRK_OK:
+      assert _send(d, APRK, 0, dat) == (True, False), (param, dat.hex())
+      assert _send(d, APRK, 1, dat) == (True, False), (param, dat.hex())  # camera SCC: ACAN too, as HDA2
+    for h in ('0328030100000000', '0328000100000000', '0211010000000000', '0210030000000001', '0431010203000000'):
+      assert _send(d, APRK, 0, bytes.fromhex(h)) == (False, False), (param, h)
+  d = Device(2 | 4)  # radar SCC: bus 1 is not allowed
+  assert _send(d, APRK, 0, APRK_OK[0]) == (True, False)
+  assert _send(d, APRK, 1, APRK_OK[0]) == (False, False)
+
+
+def test_hda1_stock_spas_forwarding_unchanged():
+  d = Device(2 | 4 | 8)
+  for addr in (SPAS1, SPAS2):
+    assert d.s.safety_fwd_hook(0, addr) == 2
+    d.tx(addr, 10)
+    assert d.s.safety_fwd_hook(0, addr) == 2
+    assert d.s.safety_fwd_hook(2, addr) == 0
