@@ -214,6 +214,26 @@ fn clean_pending(staging: &Path) -> Result<()> {
     sync_directory(staging)
 }
 
+// Startup activates a prepared checkout only while HEAD is still its previous
+// commit. After HEAD moved another way (a manual merge or reset) the update can
+// never apply as prepared, but it holds gigabytes and would apply unexpectedly
+// if HEAD ever returned. The staging lock is held, so no preparer owns it.
+fn clean_unreachable(finalized: &Path, head: &str) -> Result<()> {
+    let Ok(ready) = read_ready(finalized) else {
+        return Ok(());
+    };
+    if ready.previous_commit == head {
+        return Ok(());
+    }
+    println!(
+        "Removing a prepared update for {} made on top of {}; the active checkout is now {head}",
+        ready.target_commit, ready.previous_commit
+    );
+    directory_identity(finalized)?;
+    fs::remove_dir_all(finalized)?;
+    sync_directory(finalized.parent().ok_or_else(|| invalid("staging has no parent"))?)
+}
+
 fn write_json(path: &Path, ready: &Ready) -> Result<()> {
     let parent = path
         .parent()
@@ -440,6 +460,7 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
     }
     clean_pending(&staging)?;
     let finalized = staging.join("finalized");
+    clean_unreachable(&finalized, &previous)?;
     let previous_candidate = if finalized.try_exists()? {
         Some(directory_identity(&finalized)?)
     } else {
@@ -877,5 +898,28 @@ mod tests {
             fs::read_to_string(root.join("source")).unwrap(),
             "replacement source"
         );
+    }
+    #[test]
+    fn prepared_update_on_another_head_is_removed_and_matching_one_kept() {
+        let temp = tempfile::tempdir().unwrap();
+        let finalized = temp.path().join("finalized");
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        // No ready marker: not a prepared update, left alone.
+        fs::create_dir(&finalized).unwrap();
+        clean_unreachable(&finalized, &a).unwrap();
+        assert!(finalized.is_dir());
+        let ready = Ready {
+            schema: 1,
+            previous_commit: a.clone(),
+            target_commit: "c".repeat(40),
+            nonce: "abc123".into(),
+        };
+        write_json(&finalized.join(READY), &ready).unwrap();
+        // HEAD is still the previous commit: kept for activation.
+        clean_unreachable(&finalized, &a).unwrap();
+        assert!(finalized.join(READY).is_file());
+        // HEAD moved elsewhere (manual merge): removed.
+        clean_unreachable(&finalized, &b).unwrap();
+        assert!(!finalized.exists());
     }
 }
