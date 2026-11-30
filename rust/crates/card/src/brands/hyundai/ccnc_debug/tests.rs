@@ -75,7 +75,6 @@ impl Rig {
             wheelbase: 2.84,
             steer_ratio: 13.27,
             bus: CanBus::with_offset(0, false, 1),
-            kick: false,
         };
         let mut state = State::new(
             config,
