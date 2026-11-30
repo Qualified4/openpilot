@@ -544,10 +544,9 @@ pub fn run(
                     f64::from(sources.car.get_v_ego()),
                     sources.car.get_steering_pressed(),
                 );
-                let join = join
-                    && !external_frame
-                    && !sources.control.get_lat_active()
-                    && !sources.control.get_long_active();
+                // carrot's EgpuRecovery.tick joins on model_join.may_join alone:
+                // standstill or steering pressed, engaged or not.
+                let join = join && !external_frame;
                 let previous = active_recovery.policy.state;
                 let recovered = active_recovery
                     .observe(now, healthy, now - camera_ready, dropped.dropped > 0)

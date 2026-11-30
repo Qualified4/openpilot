@@ -10,14 +10,20 @@ use openpilot_usbgpu::model_delivery::failure;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 pub const STATUS: &str = "/dev/shm/carrot-egpu-recovery.json";
 pub const BUDGET: &str = "/dev/shm/carrot-egpu-recovery-budget.json";
 
+type Prepare = Arc<dyn Fn(Arc<AtomicBool>, bool) -> Result<UsbModel, String> + Send + Sync>;
+
 pub struct Recovery {
     pub policy: Policy,
     preparation: Preparation,
+    prepare: Prepare,
     runtime_sha256: String,
     generic: bool,
     task: Option<Task<UsbModel>>,
@@ -28,12 +34,66 @@ pub struct Recovery {
     next_status: f64,
     last_wait_reason: Option<&'static str>,
     next_wait_log: f64,
+    trace: Trace,
+}
+/// Internal output while a candidate is prepared, for the eGPU transition log.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Trace {
+    pub frames: u32,
+    pub late_work: u32,
+    pub dropped: u32,
+    pub missing: u32,
+    pub max_gap: f64,
+    pub max_work: f64,
+    last: Option<f64>,
+    ready_at: Option<f64>,
+    next_ready_log: f64,
+}
+impl Trace {
+    fn observe(&mut self, now: f64, published: bool, work: f64, dropped: bool) {
+        self.frames += 1;
+        if let Some(last) = self.last {
+            self.max_gap = self.max_gap.max(now - last);
+        }
+        if published {
+            self.last = Some(now);
+            self.max_work = self.max_work.max(work);
+            if !(0. ..=MAX_INTERNAL_WORK).contains(&work) {
+                self.late_work += 1;
+            }
+        } else {
+            self.missing += 1;
+        }
+        if dropped {
+            self.dropped += 1;
+        }
+    }
+    fn json(&self, started: f64, now: f64) -> serde_json::Value {
+        serde_json::json!({"t":round3(now),"since_start_s":round3(now-started),"frames":self.frames,
+          "late_work_frames":self.late_work,"dropped_frames":self.dropped,"unpublished_frames":self.missing,
+          "max_gap_ms":round3(self.max_gap*1e3),"max_work_ms":round3(self.max_work*1e3)})
+    }
+}
+fn round3(value: f64) -> f64 {
+    (value * 1e3).round() / 1e3
 }
 impl Recovery {
     pub fn new(preparation: Preparation) -> Result<Self, Error> {
         Self::at(preparation, Path::new(STATUS), Path::new(BUDGET))
     }
     pub fn at(preparation: Preparation, status: &Path, budget: &Path) -> Result<Self, Error> {
+        let source = preparation.clone();
+        let prepare: Prepare =
+            Arc::new(move |cancel, startup| source.clone().prepare(cancel, startup));
+        Self::with_prepare(preparation, status, budget, prepare)
+    }
+    /// `prepare` loads and probes a candidate; production uses `Preparation::prepare`.
+    pub fn with_prepare(
+        preparation: Preparation,
+        status: &Path,
+        budget: &Path,
+        prepare: Prepare,
+    ) -> Result<Self, Error> {
         let saved = match fs::read(budget) {
             Ok(bytes) => Budget::parse(&bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Budget::default(),
@@ -53,6 +113,7 @@ impl Recovery {
         Ok(Self {
             policy: Policy::new(saved),
             preparation,
+            prepare,
             runtime_sha256,
             generic,
             task: None,
@@ -63,6 +124,7 @@ impl Recovery {
             next_status: 0.,
             last_wait_reason: None,
             next_wait_log: 0.,
+            trace: Trace::default(),
         })
     }
     fn save(&self) -> Result<(), Error> {
@@ -83,7 +145,11 @@ impl Recovery {
         if self.policy.state == State::Stopped {
             self.save()?;
         }
-        self.event("fallback", detail);
+        self.event_with(
+            "fallback",
+            detail,
+            serde_json::json!({"t":round3(now),"state":self.policy.state,"reason":self.policy.reason}),
+        );
         if self.policy.state == State::Waiting {
             self.event(
                 "retry_scheduled",
@@ -104,20 +170,26 @@ impl Recovery {
             && !dropped
             && self.policy.healthy(now);
         self.health.observe(good);
+        if self.task.is_some() {
+            self.trace.observe(now, published, work, dropped);
+        }
         let was_stopped = self.policy.state == State::Stopped;
-        // A loaded startup worker waiting for handover is idle; only a load in
-        // progress can delay the internal model.
-        let loading = self
-            .task
-            .as_ref()
-            .is_some_and(|task| !(task.hold && task.ready()));
-        if self.policy.observe(now, published, work, dropped, loading) {
+        let gap = self.policy.last_publication().map(|last| now - last);
+        // Only a recovery retry yields to a late internal model. The drive's
+        // first start is judged by its own load, as carrot loads it before the
+        // internal model runs.
+        let retrying = self.task.as_ref().is_some_and(|task| !task.hold);
+        if self.policy.observe(now, published, work, dropped, retrying) {
             if let Some(task) = &self.task {
                 task.cancelled.store(true, Ordering::Release);
             }
             if !was_stopped {
                 self.save()?;
-                self.event("retry_stopped", "internal_delayed");
+                let mut fields = self.trace.json(self.task_started, now);
+                fields["trigger"] = serde_json::json!({"published":published,"work_ms":round3(work*1e3),
+                  "gap_ms":gap.map(|gap|round3(gap*1e3)),"dropped":dropped,
+                  "limits":{"work_ms":MAX_INTERNAL_WORK*1e3,"gap_ms":crate::recovery_policy::MAX_PUBLICATION_GAP*1e3}});
+                self.event_with("retry_stopped", "internal_delayed", fields);
             }
         }
         Ok(())
@@ -144,8 +216,9 @@ impl Recovery {
                 let detail = task
                     .error()
                     .unwrap_or_else(|| "worker ended without handover".into());
+                let fields = self.trace.json(self.task_started, now);
                 self.task = None;
-                self.event("retry_failed", &detail);
+                self.event_with("retry_failed", &detail, fields);
                 self.policy
                     .completed(now, retryable_preparation(&detail, &self.runtime_sha256));
                 self.save()?;
@@ -158,17 +231,41 @@ impl Recovery {
             } else if task.ready() {
                 if self.policy.state != State::Ready {
                     self.policy.state = State::Ready;
-                    self.event(
+                    self.trace.ready_at = Some(now);
+                    self.trace.next_ready_log = now + 5.;
+                    let mut fields = self.trace.json(self.task_started, now);
+                    fields["load_s"] = serde_json::json!(task.load_seconds().map(round3));
+                    self.event_with(
                         "retry_ready",
                         "probe passed; waiting for handover permission",
+                        fields,
                     );
                 }
                 if let Some(model) = (may_join && present).then(|| task.claim()).flatten() {
+                    let mut fields = self.trace.json(self.task_started, now);
+                    fields["load_s"] = serde_json::json!(task.load_seconds().map(round3));
+                    fields["ready_wait_s"] =
+                        serde_json::json!(self.trace.ready_at.map(|ready| round3(now - ready)));
                     self.task = None;
                     self.policy.state = State::Idle;
-                    self.event("retry_selected", "prepared worker handed to modeld");
+                    self.event_with("retry_selected", "prepared worker handed to modeld", fields);
                     self.publish(now, true)?;
                     return Ok(Some(model));
+                }
+                if now >= self.trace.next_ready_log {
+                    // Handover needs standstill (or steering pressed) and no active
+                    // lateral/longitudinal control, with fresh vehicle state.
+                    self.trace.next_ready_log = now + 5.;
+                    let mut fields = self.trace.json(self.task_started, now);
+                    fields["may_join"] = serde_json::json!(may_join);
+                    fields["present"] = serde_json::json!(present);
+                    fields["internal_published"] =
+                        serde_json::json!(self.health.published_recently());
+                    self.event_with(
+                        "handover_waiting",
+                        "waiting for standstill and inactive controls",
+                        fields,
+                    );
                 }
             }
         }
@@ -176,15 +273,20 @@ impl Recovery {
         if self.policy.begin(now, present, self.task.is_some()) {
             // Persist consumption before any preparer thread or child can start.
             self.save()?;
-            let preparation = self.preparation.clone();
-            let prepare = move |cancel| preparation.prepare(cancel, startup);
+            let source = Arc::clone(&self.prepare);
+            let prepare = move |cancel| source(cancel, startup);
             self.task = Some(if startup {
                 Task::start_held(Arc::clone(&self.health), prepare)
             } else {
                 Task::start(Arc::clone(&self.health), prepare)
             });
             self.task_started = now;
-            self.event("retry_started", "internal model remains active");
+            self.trace = Trace::default();
+            self.event_with(
+                "retry_started",
+                "internal model remains active",
+                serde_json::json!({"t":round3(now),"first_start":startup}),
+            );
         }
         if self.policy.state == State::Waiting {
             let reason = if !present {
@@ -215,6 +317,9 @@ impl Recovery {
         Ok(())
     }
     fn event(&self, event: &str, detail: &str) {
+        self.event_with(event, detail, serde_json::Value::Null);
+    }
+    fn event_with(&self, event: &str, detail: &str, fields: serde_json::Value) {
         let is_retryable = if event == "retry_failed" {
             retryable_preparation(detail, &self.runtime_sha256)
         } else {
@@ -224,7 +329,8 @@ impl Recovery {
             "eGPU {}",
             serde_json::json!({"event":event,"model":self.preparation.model.parent().and_then(Path::file_name).and_then(|name|name.to_str()),
               "attempt":self.policy.budget.attempts,"limit":3,"detail":detail,
-              "retryable":is_retryable,"active_model":if event=="retry_selected" {"eGPU"} else {"internal"}})
+              "retryable":is_retryable,"active_model":if event=="retry_selected" {"eGPU"} else {"internal"},
+              "trace":fields})
         );
     }
 }
@@ -299,3 +405,6 @@ pub fn may_join(
         .all(|(valid, received)| valid && (0. ..0.25).contains(&(now - received)))
         && ((standstill && v_ego.abs() < 0.01) || steering_pressed)
 }
+
+#[cfg(test)]
+mod handover_tests;

@@ -92,6 +92,9 @@ impl Policy {
             self.next_attempt = now + DELAYS[self.budget.attempts];
         }
     }
+    pub fn last_publication(&self) -> Option<f64> {
+        self.last_publication
+    }
     pub fn healthy(&self, now: f64) -> bool {
         self.last_publication
             .is_some_and(|last| (0. ..=MAX_PUBLICATION_GAP).contains(&(now - last)))
@@ -130,16 +133,14 @@ impl Policy {
                 .is_some_and(|start| now - start >= HEALTH_SECONDS)
     }
     /// Persist the resulting budget before spawning the candidate worker.
+    /// The drive's first start waits only for the USB device, as carrot loads it
+    /// before the internal model runs; a recovery retry waits for 3 s of healthy
+    /// internal output and its backoff delay.
     pub fn begin(&mut self, now: f64, present: bool, task: bool) -> bool {
-        if self.state != State::Waiting
-            || task
-            || !present
-            || !self.healthy(now)
-            || !self
-                .healthy_since
-                .is_some_and(|start| now - start >= HEALTH_SECONDS)
-            || now < self.next_attempt
-        {
+        if self.state != State::Waiting || task || !present {
+            return false;
+        }
+        if !self.first_start && (!self.healthy_for_preparation(now) || now < self.next_attempt) {
             return false;
         }
         if !std::mem::take(&mut self.first_start) {
@@ -162,5 +163,72 @@ impl Policy {
             self.state = State::Waiting;
             self.next_attempt = now + DELAYS[self.budget.attempts];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Budget, Policy, State};
+
+    /// Drive 00000452 (03c33e4f2, 11-30 night): the first eGPU start began while
+    /// the internal model was still settling; camera drops and late internal
+    /// frames during the 16.3 s worker load stopped eGPU for the whole boot.
+    /// The first start is judged only by its own load, as carrot loads it before
+    /// the internal model runs.
+    #[test]
+    fn late_internal_frames_during_the_first_load_do_not_stop_it() {
+        let mut policy = Policy::new(Budget::default());
+        policy.startup();
+        assert!(policy.starting());
+        // The first internal frame: no 3 s health is needed for the first start.
+        policy.observe(0.0, true, 0.03, true, false);
+        assert!(policy.begin(0.0, true, false));
+        assert_eq!(policy.state, State::Recovering);
+        assert_eq!(policy.budget.attempts, 0, "the first start is not a retry");
+        let mut now: f64 = 0.0;
+        while now < 16.4 {
+            now += 0.05;
+            let frame = (now * 20.0).round() as u64;
+            // Every 7th frame 80 ms late, every 30th dropped, one 300 ms gap.
+            let published = !(5.0..5.3).contains(&now);
+            let work = if frame % 7 == 0 { 0.08 } else { 0.03 };
+            let stopped = policy.observe(now, published, work, frame % 30 == 0, false);
+            assert!(!stopped, "stopped at {now:.2}");
+        }
+        assert_eq!(policy.state, State::Recovering);
+        assert!(!policy.budget.stopped);
+    }
+
+    /// After a handover failure, a retry behaves as carrot's EgpuRecovery: it
+    /// starts after its backoff and 3 s of healthy internal output, and a late
+    /// internal frame while it loads stops eGPU for the boot.
+    #[test]
+    fn a_retry_after_a_runtime_failure_still_yields_to_the_internal_model() {
+        let mut policy = Policy::new(Budget::default());
+        policy.startup();
+        policy.observe(0.0, true, 0.03, false, false);
+        assert!(policy.begin(0.0, true, false));
+        policy.state = State::Idle; // handed over
+        policy.failed(100.0, true, false, true);
+        assert_eq!(policy.state, State::Waiting);
+        assert_eq!(policy.next_attempt, 110.0);
+        // Healthy internal output during the backoff counts toward the 3 s.
+        let mut now: f64 = 100.0;
+        while now < 109.9 {
+            now += 0.05;
+            policy.observe(now, true, 0.03, false, false);
+            assert!(!policy.begin(now, true, false), "began at {now:.2}");
+        }
+        while !policy.begin(now, true, false) {
+            now += 0.05;
+            policy.observe(now, true, 0.03, false, false);
+            assert!(now < 110.2);
+        }
+        assert_eq!(policy.budget.attempts, 1);
+        now += 0.05;
+        assert!(policy.observe(now, true, 0.08, false, true));
+        assert_eq!(policy.state, State::Stopped);
+        assert_eq!(policy.reason, "internal_delayed");
+        assert!(policy.budget.stopped);
     }
 }

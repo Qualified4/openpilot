@@ -59,7 +59,8 @@ impl Client {
                     return Err(Error::Contract("non-finite model output"));
                 }
             }
-            b"0\n" if prepare_only => {}
+            // carrot's worker answers '0' when it restored history and holds output.
+            b"0\n" if prepare_only || self.python => {}
             _ => return Err(Error::Contract("invalid model worker response")),
         }
         // The recurrent graph consumed the request, but this output belongs to

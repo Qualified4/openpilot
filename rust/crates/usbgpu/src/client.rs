@@ -3,6 +3,8 @@ use crate::{
     Error,
 };
 mod frame;
+#[cfg(test)]
+mod late_reply_tests;
 mod protocol;
 #[cfg(test)]
 mod shared_bytes_tests;
@@ -79,7 +81,11 @@ fn python_worker(worker: &Path, model: &Path, force_native: bool) -> Option<(Pat
     let package = worker.parent()?.parent()?.parent()?;
     let repository = package
         .parent()
-        .filter(|store| store.file_name().is_some_and(|name| name == ".runtime-packages"))
+        .filter(|store| {
+            store
+                .file_name()
+                .is_some_and(|name| name == ".runtime-packages")
+        })
         .and_then(Path::parent)
         .filter(|rust| rust.file_name().is_some_and(|name| name == "rust"))
         .and_then(Path::parent)
@@ -242,6 +248,16 @@ impl Client {
         })();
         result.map_err(|error| self.fail(error))
     }
+    /// A stand-in for carrot's precompiled_worker.py (host tests of the handover).
+    pub fn load_python_command(
+        command: Command,
+        model: &Path,
+        camera: [u32; 2],
+    ) -> Result<Self, Error> {
+        let mut client = Self::load_command(command, model, camera)?;
+        client.python = true;
+        Ok(client)
+    }
     pub fn load_command(command: Command, model: &Path, camera: [u32; 2]) -> Result<Self, Error> {
         Self::from_command(
             command,
@@ -384,7 +400,9 @@ impl Client {
         self.child.as_ref().map(Child::id)
     }
     pub fn enter_live(&mut self) {
-        if self.native_generic && self.live.is_none() {
+        // carrot's precompiled_runner absorbs late replies for its python
+        // worker too (INFERENCE_TIMEOUT / LATE_RESPONSE_LIMIT / LATE_LIMIT_COUNT).
+        if (self.native_generic || self.python) && self.live.is_none() {
             self.live = Some(Live::default());
         }
     }
@@ -515,11 +533,14 @@ mod worker_choice_tests {
         let (chosen, repo) = python_worker(&worker, &model, false).expect("carrot worker");
         assert_eq!(chosen, script);
         assert_eq!(repo, repository);
-        let packaged = repository.join("rust/.runtime-packages/gen-test/rust/bin/openpilot-usbgpu-worker");
+        let packaged =
+            repository.join("rust/.runtime-packages/gen-test/rust/bin/openpilot-usbgpu-worker");
         fs::create_dir_all(packaged.parent().unwrap()).unwrap();
         fs::write(&packaged, "").unwrap();
-        assert_eq!(python_worker(&packaged.canonicalize().unwrap(), &model, false),
-                   Some((script, repository)));
+        assert_eq!(
+            python_worker(&packaged.canonicalize().unwrap(), &model, false),
+            Some((script, repository))
+        );
         assert!(python_worker(&packaged, &model, true).is_none());
         // Without the extracted runtime (or for a native/local artifact) the
         // Rust worker stays in use.

@@ -26,18 +26,27 @@ impl Default for Health {
 impl Health {
     pub fn observe(&self, good: bool) {
         self.published.store(
-            self.origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64,
+            self.origin
+                .elapsed()
+                .as_nanos()
+                .clamp(1, u128::from(u64::MAX)) as u64,
             Ordering::Release,
         );
         self.good.store(good, Ordering::Release);
     }
     fn healthy(&self) -> bool {
-        self.good.load(Ordering::Acquire)
+        self.good.load(Ordering::Acquire) && self.published_recently()
+    }
+    /// carrot's `EgpuRecovery.healthy()`: the internal model published within
+    /// MAX_PUBLICATION_GAP, whatever that frame's work time was.
+    pub fn published_recently(&self) -> bool {
+        let published = self.published.load(Ordering::Acquire);
+        published != 0
             && self
                 .origin
                 .elapsed()
                 .as_nanos()
-                .saturating_sub(u128::from(self.published.load(Ordering::Acquire)))
+                .saturating_sub(u128::from(published))
                 <= (MAX_PUBLICATION_GAP * 1e9) as u128
     }
 }
@@ -52,6 +61,7 @@ impl Candidate for crate::usb_model::UsbModel {
 struct Shared<T> {
     candidate: Option<T>,
     ready_at: Option<Instant>,
+    load_seconds: Option<f64>,
     error: Option<String>,
     claimed: bool,
 }
@@ -88,6 +98,7 @@ impl<T: Candidate> Task<T> {
         let shared = Arc::new(Mutex::new(Shared {
             candidate: None,
             ready_at: None,
+            load_seconds: None,
             error: None,
             claimed: false,
         }));
@@ -118,10 +129,11 @@ impl<T: Candidate> Task<T> {
                                 if state.claimed {
                                     return;
                                 }
-                                // A held, loaded worker is idle: it no longer
-                                // competes with the internal model or times out.
-                                let held = hold && state.ready_at.is_some();
-                                let error = if !watch_health.healthy() && !held {
+                                // The drive's first eGPU start (hold) is judged
+                                // only by its own load, as carrot loads it before
+                                // the internal model runs. Only a recovery retry
+                                // yields to a late internal model.
+                                let error = if !hold && !watch_health.healthy() {
                                     Some("internal model publication delayed")
                                 } else if started.elapsed().as_secs_f64() >= TASK_SECONDS
                                     && state.ready_at.is_none()
@@ -163,6 +175,7 @@ impl<T: Candidate> Task<T> {
                             let mut state = worker_shared.lock().unwrap();
                             state.candidate = Some(candidate);
                             state.ready_at = Some(Instant::now());
+                            state.load_seconds = Some(started.elapsed().as_secs_f64());
                         }
                     }
                     Err(error) => {
@@ -220,7 +233,7 @@ impl<T: Candidate> Task<T> {
     pub fn claim(&self) -> Option<T> {
         let mut state = self.shared.try_lock().ok()?;
         if self.cancelled.load(Ordering::Acquire)
-            || !self.health.healthy()
+            || !self.health.published_recently()
             || state
                 .ready_at
                 .is_none_or(|ready| !self.hold && ready.elapsed().as_secs_f64() >= READY_SECONDS)
@@ -238,6 +251,10 @@ impl<T: Candidate> Task<T> {
                 .shared
                 .try_lock()
                 .is_ok_and(|state| state.candidate.is_some() && state.ready_at.is_some())
+    }
+    /// Seconds from the task's start until its candidate was loaded and probed.
+    pub fn load_seconds(&self) -> Option<f64> {
+        self.shared.try_lock().ok()?.load_seconds
     }
     pub fn finished(&self) -> bool {
         self.done.load(Ordering::Acquire)
@@ -293,7 +310,10 @@ fn schedule_worker(pid: u32, core: usize) -> std::io::Result<()> {
 fn descendants(proc: &std::path::Path, root: u32) -> std::io::Result<Vec<u32>> {
     let mut parent_of = Vec::new();
     for entry in std::fs::read_dir(proc)? {
-        let Some(pid) = entry?.file_name().to_str().and_then(|name| name.parse::<u32>().ok())
+        let Some(pid) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
         else {
             continue;
         };
@@ -313,7 +333,12 @@ fn descendants(proc: &std::path::Path, root: u32) -> std::io::Result<Vec<u32>> {
     let mut next = 0;
     while next < found.len() {
         let parent = found[next];
-        found.extend(parent_of.iter().filter(|(_, p)| *p == parent).map(|(pid, _)| *pid));
+        found.extend(
+            parent_of
+                .iter()
+                .filter(|(_, p)| *p == parent)
+                .map(|(pid, _)| *pid),
+        );
         next += 1;
     }
     found.remove(0);
@@ -467,5 +492,38 @@ mod tests {
         assert!(retry.finished());
         // Handover itself still requires a healthy internal model.
         assert!(held.claim().is_none());
+    }
+
+    #[test]
+    fn a_first_start_still_loading_ignores_a_late_internal_model() {
+        // The internal model publishes, but every frame is late (bad).
+        let health = Arc::new(Health::default());
+        let feed = Arc::clone(&health);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let feeding = Arc::clone(&stop);
+        let feeder = thread::spawn(move || {
+            while !feeding.load(std::sync::atomic::Ordering::Relaxed) {
+                feed.observe(false);
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let slow = |_| {
+            thread::sleep(Duration::from_millis(400));
+            Ok(Worker)
+        };
+        let held = Task::start_with_schedule(Arc::clone(&health), slow, || Ok(()), true);
+        let retry = Task::start_with_schedule(Arc::clone(&health), slow, || Ok(()), false);
+        thread::sleep(Duration::from_millis(700));
+        assert!(held.ready(), "first start must finish its load");
+        assert!(held.load_seconds().is_some_and(|seconds| seconds >= 0.4));
+        assert!(retry.finished());
+        assert_eq!(
+            retry.error().as_deref(),
+            Some("internal model publication delayed")
+        );
+        // As carrot's take(): the internal model published within 100 ms.
+        assert!(held.claim().is_some());
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        feeder.join().unwrap();
     }
 }
