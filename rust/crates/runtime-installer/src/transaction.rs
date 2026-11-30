@@ -1041,9 +1041,40 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
     } else if !backup.is_dir() {
         return Err(invalid("native update backup is missing"));
     }
+    arm_trial(root, &backup, &ready)?;
     fs::remove_file(journal)?;
     sync_directory(staging)?;
     Ok(true)
+}
+
+/// `<data>/safe_staging/.update-trial`: the first boots of an exchanged
+/// checkout are on trial until its launcher reaches the manager. While it is
+/// there, launch_openpilot.sh hands a failed or repeated startup to
+/// scripts/runtime_rollback.sh, which exchanges the previous checkout back.
+pub fn trial_marker(root: &Path) -> PathBuf {
+    root.parent()
+        .unwrap_or(Path::new("/data"))
+        .join("safe_staging/.update-trial")
+}
+
+fn arm_trial(root: &Path, backup: &Path, ready: &Ready) -> Result<()> {
+    let marker = trial_marker(root);
+    let parent = marker
+        .parent()
+        .ok_or_else(|| invalid("trial marker has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let _ = fs::remove_file(parent.join(".update-trial.attempts"));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    write!(
+        file,
+        "backup={}\nprevious={}\ntarget={}\n",
+        backup.canonicalize()?.display(),
+        ready.previous_commit,
+        ready.target_commit
+    )?;
+    file.as_file().sync_all()?;
+    file.persist(&marker).map_err(|e| e.error)?;
+    sync_directory(parent)
 }
 
 #[cfg(test)]

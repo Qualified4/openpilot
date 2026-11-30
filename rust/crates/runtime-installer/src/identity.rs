@@ -65,6 +65,13 @@ pub(crate) struct Descriptor {
     /// the descriptor and takes the full archive.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blobs: Vec<Blob>,
+    /// Installers before this field cannot stage the release: their launchers
+    /// (83943dfdd..1229106a2) refuse the startup exchange while their own boot
+    /// spinner runs, and would leave the device at the logo. Their parse error
+    /// names this field; those devices move with this script over SSH, which
+    /// stages and exchanges with this release's own installer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_launchers_use_terminal_transition: Option<String>,
 }
 
 /// GitHub refuses more than this many assets in one release.
@@ -167,6 +174,9 @@ pub(crate) struct Archive {
     pub bytes: u64,
     pub unpacked_bytes: u64,
 }
+/// The script older devices run to stage and exchange a release with its own installer.
+pub const TERMINAL_TRANSITION: &str = "scripts/runtime_transition.sh";
+
 impl Descriptor {
     pub fn validate(&self, sha: &str) -> Result<()> {
         if self.schema != 1
@@ -181,6 +191,10 @@ impl Descriptor {
             || self.archive.bytes > MAX_UNPACKED_BYTES
             || self.archive.unpacked_bytes == 0
             || self.archive.unpacked_bytes > MAX_UNPACKED_BYTES
+            || self
+                .older_launchers_use_terminal_transition
+                .as_ref()
+                .is_some_and(|script| script != TERMINAL_TRANSITION)
         {
             return Err(invalid(
                 "invalid runtime release identity, schema, archive name or size",

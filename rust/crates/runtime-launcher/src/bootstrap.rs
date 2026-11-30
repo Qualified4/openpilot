@@ -85,6 +85,23 @@ fn status(paths: &Paths, text: &str) -> openpilot_runtime_installer::progress::S
     spinner
 }
 
+fn on_trial(paths: &Paths) -> bool {
+    openpilot_runtime_installer::transaction::trial_marker(&paths.repository).is_file()
+}
+
+/// This checkout started: its update is no longer on trial. The record stays
+/// as `.update-last` for scripts/runtime_rollback.sh.
+fn end_trial(paths: &Paths) {
+    let marker = openpilot_runtime_installer::transaction::trial_marker(&paths.repository);
+    if !marker.is_file() {
+        return;
+    }
+    let _ = fs::remove_file(marker.with_extension("attempts"));
+    if let Err(error) = fs::rename(&marker, marker.with_file_name(".update-last")) {
+        eprintln!("update trial: {error}");
+    }
+}
+
 fn verify_agnos_package(paths: &Paths) -> Result<String, Error> {
     if !paths.system.join("AGNOS").is_file() {
         return Err(Error::Configuration("AGNOS runtime required".into()));
@@ -199,6 +216,7 @@ fn ready(
         .stdout(Stdio::from(capture))
         .status();
     model_update(paths)?;
+    end_trial(paths);
     // The manager's UI needs the display; the logo shows until it draws.
     spinner.hide();
     let mut manager = if paths.system.join("AGNOS").is_file() {
@@ -381,6 +399,10 @@ pub fn main() -> Result<(), Error> {
     drop(spinner);
     lock.unlock()?;
     if let Err(error) = result {
+        if on_trial(&paths) {
+            // launch_openpilot.sh returns to the previous checkout.
+            return Err(error);
+        }
         error_screen(
             &paths,
             &format!("Native startup failed.\n\n{error}\n\nRecovery: port 6999"),

@@ -92,7 +92,7 @@ fn value(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<std::ffi
     args.next()
         .ok_or_else(|| invalid("argument requires a value"))
 }
-pub(crate) fn invalid(message: impl Into<String>) -> Error {
+pub fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
 }
 
