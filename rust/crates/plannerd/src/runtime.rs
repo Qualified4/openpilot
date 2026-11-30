@@ -20,7 +20,7 @@ pub use daemon::run;
 pub use process::Tick;
 pub use signals::Inputs as SignalInputs;
 
-pub const SERVICES: [&str; 12] = [
+pub const SERVICES: [&str; 11] = [
     "carControl",
     "carState",
     "controlsState",
@@ -32,7 +32,6 @@ pub const SERVICES: [&str; 12] = [
     "carrotMan",
     "livePose",
     "carrotNavi",
-    "liveDelay",
 ];
 pub const PUBLICATIONS: [&str; 3] = ["longitudinalPlan", "driverAssistance", "lateralPlan"];
 
@@ -175,9 +174,7 @@ fn options(live_tracks: bool) -> Options {
         } else {
             Poll::One("modelV2".into())
         },
-        ignore_alive: vec!["liveDelay".into()],
-        ignore_frequency: vec!["radarState".into(), "liveDelay".into()],
-        ignore_valid: vec!["liveDelay".into()],
+        ignore_frequency: vec!["radarState".into()],
         ..Options::default()
     }
 }
