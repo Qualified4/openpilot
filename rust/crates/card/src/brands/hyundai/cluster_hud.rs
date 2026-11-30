@@ -21,6 +21,10 @@ pub struct HudInput {
     pub navi_available: bool,
     pub hdp_use: i32,
     pub set_speed: f64,
+    /// CarState.vCruiseCluster: the driver's set speed.
+    pub cruise_cluster: f64,
+    /// Stock CCNC_0x162 SPEEDLIMIT, when that message is captured.
+    pub stock_speed_limit: Option<f64>,
     pub gap: f64,
     pub lead_visible: bool,
     pub lead_distance: f64,
@@ -288,6 +292,13 @@ pub(super) fn hud(
             ("FCA_ALT_ICON", 0.),
         ],
     );
+    display.speed_limit(
+        data,
+        i.enabled,
+        i.cruise_cluster,
+        i.stock_speed_limit,
+        i.frame,
+    )?;
     if ccnc.display {
         // Blue when engaged, white otherwise; the ring marks the gap
         // openpilot keeps while engaged, else the stock value stays.

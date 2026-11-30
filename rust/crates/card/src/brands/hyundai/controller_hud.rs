@@ -32,6 +32,12 @@ pub fn input(
         navi_available: cs.get_vehicle_navi_available(),
         hdp_use: super::parameters::setting_int(&state.settings, "HDPuse")?,
         set_speed: command.speed,
+        cruise_cluster: f64::from(cs.get_v_cruise_cluster()),
+        stock_speed_limit: state
+            .inputs
+            .captured("ccnc_0x162")?
+            .map(|data| super::wire::get(&data, "SPEEDLIMIT"))
+            .transpose()?,
         gap: f64::from(hud.get_lead_distance_bars()),
         lead_visible: display.is_some(),
         lead_distance: display.map_or(0., |lead| lead.d_rel.clamp(0.1, 204.5)),

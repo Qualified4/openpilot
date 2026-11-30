@@ -198,6 +198,7 @@ pub struct CcncDisplay {
     chime_until: u32,
     gap_bars: Option<f64>,
     gap_popup_until: u32,
+    speed_limit_since: Option<u32>,
 }
 
 impl CcncDisplay {
@@ -304,6 +305,42 @@ impl CcncDisplay {
         }
         Ok(())
     }
+
+    /// ccnc-hda1 `update_speed_limit`: engaged below the driver's set speed
+    /// (camera, curve, map), the set speed turns green (2) and the limit
+    /// icon shows 2 s in every 3.5 s. Otherwise a lit stock limit icon says
+    /// whether the road limit is above (3) or below (4) the set speed.
+    pub fn speed_limit(
+        &mut self,
+        data: &mut Values,
+        enabled: bool,
+        cruise_cluster: f64,
+        stock_limit: Option<f64>,
+        frame: u32,
+    ) -> Result<(), Error> {
+        if enabled && cruise_cluster > super::wire::get(data, "vSetDis")? {
+            let since = *self.speed_limit_since.get_or_insert(frame);
+            let seconds = f64::from(frame.wrapping_sub(since)) / 100.;
+            data.insert("SETSPEED".into(), 2.);
+            data.insert("SETSPEED_HUD".into(), 2.);
+            data.insert("SLA_ICON".into(), if seconds % 3.5 < 2. { 2. } else { 0. });
+            return Ok(());
+        }
+        self.speed_limit_since = None;
+        if let Some(limit) = stock_limit.filter(|_| enabled) {
+            if super::wire::get(data, "SLA_ICON")? > 0. {
+                let icon = if limit > cruise_cluster {
+                    3.
+                } else if limit < cruise_cluster {
+                    4.
+                } else {
+                    0.
+                };
+                data.insert("SLA_ICON".into(), icon);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Lane highlight after the lane lines are decided (CcncClusterDisplay).
@@ -379,6 +416,62 @@ mod tests {
             .iter()
             .map(|(k, v)| (std::sync::Arc::<str>::from(*k), *v))
             .collect()
+    }
+
+    /// Values from ccnc-hda1 drive 00000488 seg 17 (sendcan 0x161): set 80,
+    /// applied 73-78 -> SETSPEED/SETSPEED_HUD 2, SLA_ICON 2 for 2 s then 0.
+    #[test]
+    fn engaged_below_the_set_speed_turns_the_set_speed_green_as_ccnc_hda1() {
+        let mut d = CcncDisplay::default();
+        let fields = |set: f64, sla: f64| {
+            values(&[
+                ("SETSPEED", 3.),
+                ("SETSPEED_HUD", 3.),
+                ("vSetDis", set),
+                ("SLA_ICON", sla),
+            ])
+        };
+        let mut data = fields(75., 0.);
+        d.speed_limit(&mut data, true, 80., Some(80.), 1000)
+            .unwrap();
+        assert_eq!(
+            (data["SETSPEED"], data["SETSPEED_HUD"], data["SLA_ICON"]),
+            (2., 2., 2.)
+        );
+        let mut data = fields(74., 0.);
+        d.speed_limit(&mut data, true, 80., Some(80.), 1199)
+            .unwrap();
+        assert_eq!(data["SLA_ICON"], 2.);
+        d.speed_limit(&mut data, true, 80., Some(80.), 1200)
+            .unwrap();
+        assert_eq!((data["SETSPEED"], data["SLA_ICON"]), (2., 0.));
+        d.speed_limit(&mut data, true, 80., Some(80.), 1350)
+            .unwrap();
+        assert_eq!(data["SLA_ICON"], 2., "blinks again after 3.5 s");
+
+        // Back at the set speed: the colour stays as built, the stock icon
+        // compares the road limit with the set speed (00000488: 4 below).
+        let mut data = fields(80., 4.);
+        d.speed_limit(&mut data, true, 80., Some(60.), 1400)
+            .unwrap();
+        assert_eq!((data["SETSPEED"], data["SLA_ICON"]), (3., 4.));
+        let mut data = fields(80., 1.);
+        d.speed_limit(&mut data, true, 80., Some(100.), 1401)
+            .unwrap();
+        assert_eq!(data["SLA_ICON"], 3.);
+        // The blink restarts with the next slowdown.
+        let mut data = fields(70., 0.);
+        d.speed_limit(&mut data, true, 80., None, 5000).unwrap();
+        assert_eq!(data["SLA_ICON"], 2.);
+
+        // Not engaged: nothing changes.
+        let mut data = fields(70., 4.);
+        d.speed_limit(&mut data, false, 80., Some(60.), 6000)
+            .unwrap();
+        assert_eq!(
+            (data["SETSPEED"], data["SETSPEED_HUD"], data["SLA_ICON"]),
+            (3., 3., 4.)
+        );
     }
 
     #[test]

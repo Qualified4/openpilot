@@ -449,6 +449,8 @@ fn cluster_input() -> ClusterInput<'static> {
             navi_available: false,
             hdp_use: 0,
             set_speed: 0.,
+            cruise_cluster: 0.,
+            stock_speed_limit: None,
             gap: 1.,
             lead_visible: false,
             lead_distance: 0.,
