@@ -390,11 +390,9 @@ pub(super) fn hud(
         } else {
             i.lane_lines[index].div_euclid(10) == 2
         };
-        let color = if warn || i.blindspot[index] {
-            4.
-        } else {
-            color
-        };
+        // Orange is the camera's lane warning only: ccnc-hda1 dropped the
+        // blind-spot orange (73bb59219); the blind spot shows on LCA_*_ICON.
+        let color = if warn { 4. } else { color };
         let lane = if lanes.is_some_and(|lane| lane.parked) {
             LANE_LINE_UNSEEN
         } else if i.trailer {
@@ -422,12 +420,7 @@ pub(super) fn hud(
             0.
         };
         data.insert(LANE_FIELDS[index].into(), lane);
-        if !lanes.is_some_and(|lane| lane.parked)
-            && !i.trailer
-            && !i.lane_depart[index]
-            && !warn
-            && !i.blindspot[index]
-        {
+        if !lanes.is_some_and(|lane| lane.parked) && !i.trailer && !i.lane_depart[index] && !warn {
             marking_overlay[index] = marking_codes.map(|codes| {
                 if i.lane_visible[index] {
                     f64::from(codes[index])

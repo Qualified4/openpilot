@@ -551,6 +551,57 @@ fn ccnc_extended_lane_fields_prioritize_parking_and_keep_the_blindspot_icon() {
     assert_eq!(field("LCA_RIGHT_ICON", new), 1.);
 }
 
+/// ccnc-hda1 drives 00000488/490: with the blind spot lit and no blinker the
+/// lane keeps its colour (8/2/10, never 4) and only LCA_*_ICON turns 1.
+#[test]
+fn blind_spot_keeps_the_lane_colour_and_lights_the_icon_as_ccnc_hda1() {
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let original = signals(&writer, "ADRV_0x161");
+    let source = ClusterMessages {
+        adrv161: Some(&original),
+        ..Default::default()
+    };
+    let mut input = cluster_input();
+    input.hud.enabled = true;
+    input.hud.active = true;
+    input.hud.lat_enabled = true;
+    input.hud.standstill = false;
+    input.hud.lane_visible = [true; 2];
+    input.hud.change_available = [true; 2];
+    input.hud.blindspot = [true, true];
+    let definition = writer.packer.dbc.message("ADRV_0x161").unwrap().clone();
+    let frame = messages(&mut writer, &mut ClusterState::default(), &input, &source).unwrap();
+    let field = |name| {
+        let signal = definition.signals.iter().find(|s| s.name == name).unwrap();
+        signal
+            .physical(&signal.raw(&frame[0].data).unwrap())
+            .unwrap()
+    };
+    assert_eq!(field("LANELINE_LEFT"), 6.);
+    assert_eq!(field("LANELINE_RIGHT"), 6.);
+    assert_eq!(field("LCA_LEFT_ICON"), 1.);
+    assert_eq!(field("LCA_RIGHT_ICON"), 1.);
+
+    // The camera's lane warning still turns the line orange.
+    input.hud.lane_lines = [21, 0];
+    let frame = messages(&mut writer, &mut ClusterState::default(), &input, &source).unwrap();
+    let signal = definition
+        .signals
+        .iter()
+        .find(|s| s.name == "LANELINE_LEFT")
+        .unwrap();
+    assert_eq!(
+        signal
+            .physical(&signal.raw(&frame[0].data).unwrap())
+            .unwrap(),
+        4.
+    );
+}
+
 #[test]
 fn stopped_front_lead_background_is_packed_into_0x161() {
     let mut writer = CanWriter::new(
