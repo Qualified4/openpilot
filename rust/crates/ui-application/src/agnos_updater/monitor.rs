@@ -69,7 +69,7 @@ impl Drop for Monitor {
 }
 fn run(state: Arc<State>, mut urls: Vec<String>, launcher: std::path::PathBuf) {
     if urls.is_empty() {
-        urls.push("https://openpilot.comma.ai".into());
+        urls.push("https://github.com".into());
     }
     let roots: ureq::tls::RootCerts = rustls_native_certs::load_native_certs()
         .certs

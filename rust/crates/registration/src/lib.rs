@@ -16,10 +16,9 @@ use std::{
 };
 mod api;
 mod hardware;
-mod identity;
+pub use api::response_text;
 pub use hardware::NativeHardware;
 pub mod utf7;
-pub use api::{api_get, response_text, Response};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -149,8 +148,6 @@ pub fn registration_expiration(seconds: i64) -> Result<i64, Error> {
 pub struct Registration<'a> {
     pub params: &'a Params,
     pub persist: &'a Path,
-    pub api_host: &'a str,
-    pub source_root: &'a Path,
     pub logger: &'a mut Logger,
 }
 impl Registration<'_> {
@@ -160,121 +157,32 @@ impl Registration<'_> {
                 .is_some_and(|id| id != UNREGISTERED_DONGLE_ID),
         )
     }
+    /// Offline identity only, as ccnc-hda1 `registration.register()` without comma Connect: keep the
+    /// stored or factory dongle id for local logs, otherwise `UnregisteredDevice`. The comma API is
+    /// never contacted (#320), so there is no key check, spinner or retry loop.
     pub fn register(
         &mut self,
-        hardware: &mut dyn Hardware,
-        clock: &mut dyn Clock,
-        mut spinner: Option<&mut dyn Spinner>,
+        _hardware: &mut dyn Hardware,
+        _clock: &mut dyn Clock,
+        _spinner: Option<&mut dyn Spinner>,
     ) -> Result<JsonValue, Error> {
         let mut identity =
-            openpilot_params_typed::get_string(self.params, "DongleId", self.logger)?
-                .map(|id| JsonValue::text(&id));
+            openpilot_params_typed::get_string(self.params, "DongleId", self.logger)?;
         let fallback = self.persist.join("comma/dongle_id");
         if identity.is_none() && fallback_is_file(&fallback)? {
-            identity = Some(JsonValue::text(
+            identity = Some(
                 read_text(&mut File::open(fallback)?)?
-                    .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')),
-            ));
+                    .trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
+                    .to_owned(),
+            );
         }
-        let pair = get_key_pair(self.persist)?;
-        if pair.as_ref().is_none_or(|pair| pair.public.is_empty()) {
-            identity = Some(JsonValue::text(UNREGISTERED_DONGLE_ID));
-            self.logger.emit(
-                log_site!(),
-                Record::text(Level::Warning, "missing public key".into()),
-            )?;
-        } else if identity.is_none() {
-            if let Some(spinner) = spinner.as_deref_mut() {
-                spinner.start()?;
-                spinner.update("registering device")?;
-            }
-            let serial = hardware.serial()?;
-            let started = clock.monotonic();
-            let mut imei1 = JsonValue::parse("null")?;
-            let mut imei2 = JsonValue::parse("null")?;
-            while matches!(imei1.view(), JsonView::Null) && matches!(imei2.view(), JsonView::Null) {
-                match hardware
-                    .imei(0)
-                    .and_then(|first| hardware.imei(1).map(|second| (first, second)))
-                {
-                    Ok((first, second)) => {
-                        imei1 = first;
-                        imei2 = second;
-                    }
-                    Err(error) => {
-                        self.exception("Error getting imei, trying again...", &error)?;
-                        clock.sleep(Duration::from_secs(1))?;
-                    }
-                }
-                if clock.monotonic() - started > 60.0 {
-                    update_spinner(&mut spinner, &serial, &imei1, &imei2)?;
-                }
-            }
-            let mut backoff = 0;
-            let started = clock.monotonic();
-            let pair = pair.ok_or(Error::Contract("registration key unavailable"))?;
-            let key = SigningKey::from_pem(pair.algorithm, pair.private.into_bytes());
-            loop {
-                let result =
-                    (|| {
-                        let expiration = registration_expiration(clock.unix_seconds()?)?;
-                        let token = key
-                            .token_claims(&serde_json::json!({"register":true,"exp":expiration}))?;
-                        self.logger.emit(
-                            log_site!(),
-                            Record::text(Level::Info, "getting pilotauth".into()),
-                        )?;
-                        let first = identity::query_values(&imei1)?;
-                        let second = identity::query_values(&imei2)?;
-                        let mut query: Vec<(&str, Option<&str>)> = first
-                            .iter()
-                            .map(|value| ("imei", Some(value.as_str())))
-                            .chain(second.iter().map(|value| ("imei2", Some(value.as_str()))))
-                            .collect();
-                        query.extend([
-                            ("serial", Some(serial.as_str())),
-                            ("public_key", Some(pair.public.as_str())),
-                            ("register_token", Some(token.as_str())),
-                        ]);
-                        let response =
-                            api_get(self.api_host, self.source_root, "v2/pilotauth/", &query)?;
-                        if matches!(response.status, 402 | 403) {
-                            self.logger.emit(
-                                log_site!(),
-                                Record::text(
-                                    Level::Info,
-                                    format!("Unable to register device, got {}", response.status),
-                                ),
-                            )?;
-                            Ok(JsonValue::text(UNREGISTERED_DONGLE_ID))
-                        } else {
-                            JsonValue::parse(&response.text)?.get("dongle_id").ok_or(
-                                Error::Contract("registration response has no dongle_id key"),
-                            )
-                        }
-                    })();
-                match result {
-                    Ok(id) => {
-                        identity = Some(id);
-                        break;
-                    }
-                    Err(error) => {
-                        self.exception("failed to authenticate", &error)?;
-                        backoff = (backoff + 1).min(15);
-                        clock.sleep(Duration::from_secs(backoff))?;
-                    }
-                }
-                if clock.monotonic() - started > 60.0 {
-                    update_spinner(&mut spinner, &serial, &imei1, &imei2)?;
-                }
-            }
-            if let Some(spinner) = spinner {
-                spinner.close()?;
-            }
-        }
-        let identity = identity.ok_or(Error::Contract("registration identity unavailable"))?;
-        if truthy(&identity) {
-            let text = identity.to_utf8().ok_or(Error::IdentityType)?;
+        let identity = JsonValue::text(
+            identity
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .unwrap_or(UNREGISTERED_DONGLE_ID),
+        );
+        if let Some(text) = identity.to_utf8().filter(|id| id != UNREGISTERED_DONGLE_ID) {
             // The Cython STRING conversion can raise, but it ignores Params::put's I/O status.
             match self.params.put("DongleId", text.as_bytes()) {
                 Ok(()) | Err(openpilot_params::Error::Io(_)) => {}
@@ -283,41 +191,7 @@ impl Registration<'_> {
         }
         Ok(identity)
     }
-    fn exception(&mut self, text: &str, error: &Error) -> Result<(), Error> {
-        self.logger.emit(
-            log_site!(),
-            Record::text(Level::Error, text.into()).with_exception(format!("{error}\n")),
-        )?;
-        Ok(())
-    }
 }
-fn update_spinner(
-    spinner: &mut Option<&mut dyn Spinner>,
-    serial: &str,
-    first: &JsonValue,
-    second: &JsonValue,
-) -> Result<(), Error> {
-    if let Some(spinner) = spinner.as_deref_mut() {
-        spinner.update(&format!(
-            "registering device - serial: {serial}, IMEI: ({}, {})",
-            identity::text(first)?,
-            identity::text(second)?
-        ))?;
-    }
-    Ok(())
-}
-fn truthy(value: &JsonValue) -> bool {
-    match value.view() {
-        JsonView::Null => false,
-        JsonView::Bool(value) => value,
-        JsonView::Integer(value) => value != "0",
-        JsonView::Float(value) => value != 0.0,
-        JsonView::Text(value) => !value.is_empty(),
-        JsonView::Array(value) => !value.is_empty(),
-        JsonView::Object(value) => !value.is_empty(),
-    }
-}
-
 fn fallback_is_file(path: &Path) -> Result<bool, Error> {
     match std::fs::metadata(path) {
         Ok(metadata) => Ok(metadata.is_file()),

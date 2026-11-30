@@ -22,7 +22,6 @@ pub struct NativeStartup<'a, S, I, B> {
     pub launcher: &'a Path,
     pub params: &'a openpilot_params::Params,
     pub persist: &'a Path,
-    pub api_host: &'a str,
     pub hardware: &'a mut dyn Hardware,
     pub device_type: &'a str,
     pub clock: &'a mut dyn Clock,
@@ -57,8 +56,6 @@ impl<S: Sdk, I: Inputs, B: BootBoundary> Startup for NativeStartup<'_, S, I, B> 
         let mut registration = Registration {
             params: self.params,
             persist: self.persist,
-            api_host: self.api_host,
-            source_root: self.source_root,
             logger: &mut logger,
         };
         let spinner = self

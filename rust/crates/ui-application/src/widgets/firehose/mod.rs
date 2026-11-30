@@ -3,7 +3,7 @@ mod count;
 mod render;
 use crate::{
     context::Context,
-    services::{firehose::Firehose as Service, polling::Poller},
+    services::firehose,
     state::messages,
 };
 use openpilot_logmessaged::JsonValue;
@@ -29,14 +29,13 @@ pub struct Firehose {
     modern: ScrollPanel,
     content_height: f64,
     offset: Rc<Cell<f64>>,
-    _worker: Poller,
 }
 impl Firehose {
     pub fn new(context: Context) -> Result<Self, Error> {
-        let service = Service::new(context.params.raw.clone(), context.api.clone())
-            .map_err(|error| Error::Io(std::io::Error::other(error)))?;
-        let count = service.count.clone();
-        let worker = service.start(context.poll_gate.clone())?;
+        let count = Arc::new(Mutex::new(
+            firehose::initial(&context.params.raw)
+                .map_err(|error| Error::Io(std::io::Error::other(error)))?,
+        ));
         Ok(Self {
             state: WidgetState::default(),
             count,
@@ -45,7 +44,6 @@ impl Firehose {
             content_height: 0.0,
             offset: Rc::default(),
             context,
-            _worker: worker,
         })
     }
     pub fn navigation(self, canvas: &Canvas) -> NavWidget {

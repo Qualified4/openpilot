@@ -15,18 +15,6 @@ pub enum Project {
     Selfdrive,
     SelfdriveNative,
 }
-impl Project {
-    pub const fn dsn(self) -> &'static str {
-        match self {
-            Self::Selfdrive => {
-                "https://6f3c7076c1e14b2aa10f5dde6dda0cc4@o33823.ingest.sentry.io/77924"
-            }
-            Self::SelfdriveNative => {
-                "https://3e4b586ed21a4479ad5d85083b639bc6@o33823.ingest.sentry.io/157615"
-            }
-        }
-    }
-}
 #[derive(Clone, Debug, Serialize)]
 pub struct Configuration {
     pub project: Project,
@@ -69,56 +57,10 @@ pub struct Reporter<S, I> {
     pub logger: Logger,
 }
 impl<S: Sdk, I: Inputs> Reporter<S, I> {
-    /// Initialize only for a comma remote, registered device and non-PC hardware, in that order.
-    pub fn init(&mut self, project: Project) -> Result<bool, Error> {
-        let build = self.inputs.build_metadata()?;
-        if !build.openpilot.comma_remote()? {
-            return Ok(false);
-        }
-        let origin = build
-            .openpilot
-            .git_origin
-            .to_utf8()
-            .ok_or(Error::Unicode("git origin"))?;
-        if !origin.contains("commaai") {
-            return Ok(false);
-        }
-        let registered = self
-            .inputs
-            .dongle_id(&mut self.logger)?
-            .is_some_and(|id| id != "UnregisteredDevice");
-        if !registered || self.inputs.is_pc() {
-            return Ok(false);
-        }
-        let id = self.inputs.dongle_id(&mut self.logger)?;
-        self.sdk.init(Configuration {
-            project,
-            release: self.inputs.version()?,
-            environment: if build.tested_channel() {
-                "release"
-            } else {
-                "master"
-            },
-            default_integrations: false,
-            threading_requested: project == Project::Selfdrive,
-            traces_sample_rate: 1.0,
-            max_value_length: 8192,
-        })?;
-        self.sdk.set_user(id)?;
-        self.sdk.set_tag(
-            "dirty",
-            &JsonValue::parse(if build.openpilot.is_dirty {
-                "true"
-            } else {
-                "false"
-            })?,
-        )?;
-        self.sdk.set_tag("origin", &build.openpilot.git_origin)?;
-        self.sdk.set_tag("branch", &build.channel)?;
-        self.sdk.set_tag("commit", &build.openpilot.git_commit)?;
-        self.sdk
-            .set_tag("device", &JsonValue::text(&self.inputs.device_type()?))?;
-        Ok(true)
+    /// comma crash reporting (Sentry) is removed from this branch (#320): never initializes, so no
+    /// event leaves the device whatever the origin, registration or environment.
+    pub fn init(&mut self, _project: Project) -> Result<bool, Error> {
+        Ok(false)
     }
     pub fn set_tag(&mut self, key: &str, value: &JsonValue) -> Result<(), Error> {
         self.sdk.set_tag(key, value)

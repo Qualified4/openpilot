@@ -89,11 +89,7 @@ impl Runtime {
                 .map_err(|error| Error::Io(std::io::Error::other(error)))?,
             ),
             prime: Arc::new(PrimeStatus::new(prime)),
-            api: services::Api::new(
-                std::env::var("API_HOST").unwrap_or_else(|_| "https://api.commadotai.com".into()),
-                root.into(),
-                persist_root.clone(),
-            ),
+            api: services::Api::new(),
             poll_gate: Arc::default(),
             actions: Actions::default(),
             big: graphics.large_viewport,

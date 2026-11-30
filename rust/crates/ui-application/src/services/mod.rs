@@ -3,13 +3,9 @@ pub mod firehose;
 pub mod polling;
 pub mod prime;
 pub mod ssh;
-use crate::api::{self, http, TokenCache, TokenPaths};
+use crate::api::{self, http};
 use openpilot_timed::clock::{Clock, SystemClock};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Arc};
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -27,48 +23,24 @@ pub enum Error {
     #[error("UI API contract: {0}")]
     Contract(&'static str),
 }
+/// Clock inputs for the UI services. The comma API (prime status, firehose stats) is not
+/// contacted: comma server connections were removed from this branch (#320).
 #[derive(Clone)]
 pub struct Api {
-    pub host: String,
-    pub source_root: PathBuf,
-    pub persist: PathBuf,
     pub systemd: PathBuf,
     pub clock: Arc<dyn Clock + Send + Sync>,
-    cache: Arc<Mutex<TokenCache>>,
 }
 impl Api {
-    pub fn new(host: String, source_root: PathBuf, persist: PathBuf) -> Self {
+    pub fn new() -> Self {
         Self {
-            host,
-            source_root,
-            persist,
             systemd: "/lib/systemd/systemd".into(),
             clock: Arc::new(SystemClock),
-            cache: Arc::default(),
         }
     }
-    pub fn session(&self, timeout: Option<Duration>) -> Result<http::Session, Error> {
-        Ok(http::Session::new(
-            format!(
-                "openpilot-{}",
-                openpilot_runtime_version::get_version(&self.source_root)?
-            ),
-            timeout,
-        ))
-    }
-    pub fn token(&self, identity: &str) -> Result<String, Error> {
-        Ok(self
-            .cache
-            .lock()
-            .map_err(|_| Error::Contract("token cache poisoned"))?
-            .get(
-                identity,
-                self.clock.as_ref(),
-                TokenPaths {
-                    persist: &self.persist,
-                    systemd: &self.systemd,
-                },
-            )?)
+}
+impl Default for Api {
+    fn default() -> Self {
+        Self::new()
     }
 }
 pub fn truthy(value: &openpilot_logmessaged::JsonValue) -> bool {

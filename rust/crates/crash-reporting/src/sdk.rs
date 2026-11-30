@@ -105,10 +105,11 @@ fn set<T>(fields: &mut Vec<(String, T)>, key: &str, value: T) {
 }
 impl Sdk for NativeSdk {
     fn init(&mut self, configuration: Configuration) -> Result<(), Error> {
-        let dsn = self
-            .dsn_override
-            .as_deref()
-            .unwrap_or(configuration.project.dsn())
+        // Only a loopback capture DSN given by host validation; there is no comma DSN (#320).
+        let Some(dsn) = self.dsn_override.as_deref() else {
+            return Ok(());
+        };
+        let dsn = dsn
             .parse()
             .map_err(|error| Error::Sdk {
                 operation: "dsn",

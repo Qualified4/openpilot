@@ -1,5 +1,4 @@
 mod application;
-mod startup_api;
 mod startup_display;
 mod startup_failure;
 

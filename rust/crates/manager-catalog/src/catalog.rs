@@ -8,9 +8,6 @@ pub struct ImportConfig {
     pub carrot_web_external: bool,
     pub darwin: bool,
     pub bodyteleop_available: bool,
-    /// `COMMA_CONNECT_ENABLED=1`: comma connect (athenad) is opt-in, as in
-    /// ccnc-hda1 `common/api.py` `comma_connect_enabled()`.
-    pub comma_connect: bool,
 }
 impl ImportConfig {
     /// Capture once, as the original module does at import. Bodyteleop module
@@ -25,8 +22,6 @@ impl ImportConfig {
                 .is_some_and(|value| value == "1"),
             darwin: cfg!(target_os = "macos"),
             bodyteleop_available,
-            comma_connect: std::env::var_os("COMMA_CONNECT_ENABLED")
-                .is_some_and(|value| value == "1"),
         }
     }
 }
@@ -184,7 +179,9 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
                 pid_key: "AthenadPid",
             },
             Always,
-            config.comma_connect,
+            // comma Connect is removed from this branch (#320): never started, whatever the
+            // Params or environment. ccnc-hda1 gates it on COMMA_CONNECT_ENABLED=1.
+            false,
             false,
         ),
         Descriptor::new(
@@ -870,7 +867,6 @@ mod tests {
             carrot_web_external: false,
             darwin: false,
             bodyteleop_available: false,
-            comma_connect: false,
         })
         .into_iter()
         .find(|descriptor| descriptor.name == "carrot_man")
@@ -928,7 +924,6 @@ mod tests {
             carrot_web_external: false,
             darwin: false,
             bodyteleop_available: false,
-            comma_connect: false,
         })
         .into_iter()
         .find(|descriptor| descriptor.name == "signalcolord")
@@ -962,22 +957,67 @@ mod tests {
     }
 
     #[test]
-    fn athenad_runs_only_with_comma_connect_enabled() {
-        for comma_connect in [false, true] {
-            let athenad = catalog(ImportConfig {
-                pc: false,
-                tici: true,
-                webcam: false,
-                carrot_web_external: false,
-                darwin: false,
-                bodyteleop_available: false,
-                comma_connect,
-            })
-            .into_iter()
-            .find(|descriptor| descriptor.name == "manage_athenad")
-            .expect("registered athenad");
-            assert_eq!(athenad.enabled, comma_connect);
+    fn nothing_that_talks_to_comma_ever_runs() {
+        use crate::{Error, GpsPaths, Parameters, State};
+        // Every setting on: booleans true, integers 1 and 2.
+        struct AllOn(i32);
+        impl Parameters for AllOn {
+            fn get_bool(&mut self, _key: &str) -> Result<bool, Error> {
+                Ok(true)
+            }
+            fn get_int(&mut self, _key: &str) -> Result<i32, Error> {
+                Ok(self.0)
+            }
+            fn get_bool_default(&mut self, _key: &str) -> Result<bool, Error> {
+                Ok(true)
+            }
+            fn put_bool(&mut self, _key: &str, _value: bool) -> Result<(), Error> {
+                Ok(())
+            }
         }
+        struct AllPaths;
+        impl GpsPaths for AllPaths {
+            fn exists(&mut self, _path: &str) -> bool {
+                true
+            }
+        }
+        let comma = ["manage_athenad", "athenad", "uploader", "registration", "statsd_remote"];
+        let mut seen_athenad = 0;
+        for bits in 0..64u8 {
+            let config = ImportConfig {
+                pc: bits & 1 != 0,
+                tici: bits & 2 != 0,
+                webcam: bits & 4 != 0,
+                carrot_web_external: bits & 8 != 0,
+                darwin: bits & 16 != 0,
+                bodyteleop_available: bits & 32 != 0,
+            };
+            for descriptor in catalog(config) {
+                let package = match availability(descriptor.name) {
+                    RustAvailability::Candidate { package, .. } => package,
+                    _ => "",
+                };
+                if !comma.contains(&descriptor.name)
+                    && !matches!(package, "openpilot-athena" | "openpilot-uploader")
+                {
+                    continue;
+                }
+                seen_athenad += usize::from(descriptor.name == "manage_athenad");
+                for started in [false, true] {
+                    for not_car in [false, true] {
+                        for value in [1, 2] {
+                            let wanted = descriptor.enabled
+                                && descriptor
+                                    .predicate
+                                    .evaluate(State { started, not_car }, &mut AllOn(value), &mut AllPaths)
+                                    .unwrap_or(false);
+                            assert!(!wanted, "{} would run", descriptor.name);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(seen_athenad, 64, "manage_athenad stays registered, disabled");
     }
 
     #[test]

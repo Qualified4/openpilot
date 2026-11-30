@@ -1,11 +1,5 @@
-use crate::{
-    logging, runtime,
-    state::{Config, Shared, Stop},
-    supervisor, Error,
-};
-use openpilot_crash_reporting::{sdk::NativeSdk, Project, Reporter, RuntimeInputs};
-use openpilot_managed_entry::StepError;
-use std::{process::ExitCode, sync::Arc};
+use crate::Error;
+use std::process::ExitCode;
 
 pub fn main(supervise: bool) -> ExitCode {
     match run(supervise) {
@@ -25,35 +19,9 @@ fn run(supervise: bool) -> Result<(), Error> {
     if !args.is_empty() {
         return Err(Error::Contract("unexpected argument"));
     }
-    let stop = Stop::default();
-    signal_hook::flag::register(signal_hook::consts::SIGINT, stop.signal_flag())?;
-    signal_hook::flag::register(signal_hook::consts::SIGTERM, stop.signal_flag())?;
-    let shared = Arc::new(Shared::new(Config::for_runtime()?)?);
-    if supervise {
-        return supervisor::run(&shared, &stop);
-    }
-    logging::inherit(&shared)?;
-    shared.factory.bind_global(
-        [(
-            "daemon".into(),
-            openpilot_logging::Value::Text("athenad".into()),
-        )]
-        .into_iter()
-        .collect(),
-    )?;
-    let mut reporter = Reporter {
-        sdk: NativeSdk::default(),
-        inputs: RuntimeInputs::new(shared.config.basedir.clone()),
-        logger: shared.factory.logger(),
-    };
-    reporter.init(Project::Selfdrive)?;
-    openpilot_managed_entry::launch(
-        &mut reporter,
-        "openpilot.system.athena.athenad",
-        "athenad",
-        || Ok(()),
-        |()| Ok(shared),
-        |shared, _| runtime::run(shared, &stop).map_err(StepError::raised),
-    )?;
+    // comma Connect is removed from this branch (#320): athenad and manage_athenad never connect,
+    // whatever the Params or environment. The manager does not start them either.
+    eprintln!("athena: comma connect is removed from this build; not connecting");
+    let _ = supervise;
     Ok(())
 }

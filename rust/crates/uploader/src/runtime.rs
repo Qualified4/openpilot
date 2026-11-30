@@ -97,7 +97,8 @@ pub fn run(cycles: Option<u64>) -> Result<(), Error> {
     };
     let mut subscriptions = SubMaster::for_runtime(&["deviceState"], Options::default())?;
     let transfer = HttpTransfer {
-        api_host: env::var("API_HOST").unwrap_or_else(|_| "https://api.commadotai.com".into()),
+        // comma upload is removed from this branch (#320): no API server address.
+        api_host: String::new(),
         dongle_id,
         key: SigningKey::load(&persist_root()?)?,
         version_header: env::current_dir()?.join("openpilot/common/version.h"),

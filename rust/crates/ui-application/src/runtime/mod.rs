@@ -30,7 +30,6 @@ pub struct Runtime {
     scheduler: scheduling::Scheduler,
     platform: scheduling::Native,
     effects: actions::Effects,
-    prime: Option<crate::services::polling::Poller>,
     network: openpilot_ui_framework::network::WifiSession,
     pub app: Application,
     impact: RefCell<crate::impact_prompt::Prompt>,
@@ -105,7 +104,6 @@ impl Runtime {
                 app.diagnostics.options.show_touches,
                 app.diagnostics.options.show_fps,
             )?,
-            prime: None,
             network: resources.network.session,
             app,
         };
@@ -131,7 +129,6 @@ impl Runtime {
             scheduler,
             platform,
             effects,
-            prime,
             network,
             impact,
         } = self;
@@ -147,15 +144,6 @@ impl Runtime {
                 }
                 effects.drain(root, frame, canvas, diagnostics, stack, hardware.as_mut())?;
                 recording.set(diagnostics.is_recording());
-                if prime.is_none() {
-                    let service = crate::services::prime::Prime::new(
-                        context.prime.clone(),
-                        context.params.raw.clone(),
-                        context.api.clone(),
-                    )
-                    .map_err(|error| Error::Io(std::io::Error::other(error)))?;
-                    *prime = Some(service.start(context.poll_gate.clone())?);
-                }
                 context
                     .messages
                     .borrow_mut()
@@ -247,7 +235,6 @@ impl Runtime {
     }
     pub fn close(&mut self) -> Result<(), Error> {
         self.context.poll_gate.update(true, false);
-        self.prime.take();
         self.app.request_close();
         self.app.clear_widgets();
         self.app.diagnostics.stop_recording()?;

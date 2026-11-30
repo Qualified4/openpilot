@@ -28,7 +28,8 @@ impl Config {
     pub fn for_runtime() -> Result<Self, Error> {
         let paths = Paths::default();
         Ok(Self {
-            host: std::env::var("ATHENA_HOST").unwrap_or_else(|_| "wss://athena.comma.ai".into()),
+            // comma Connect is removed from this branch (#320): no Athena server address.
+            host: String::new(),
             handlers: std::env::var("HANDLER_THREADS")
                 .unwrap_or_else(|_| "4".into())
                 .parse::<i64>()

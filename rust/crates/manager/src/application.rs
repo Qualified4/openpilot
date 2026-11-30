@@ -93,13 +93,11 @@ pub fn run(installation: &Installation) -> Result<(), Error> {
         .persist_root()
         .map_err(|error| Error::Io(std::io::Error::other(error)))?;
     let mut spinner = crate::startup_display::Display::new(windows.clone());
-    let api_host = crate::startup_api::host(std::env::var_os("API_HOST"))?;
     let mut startup = NativeStartup {
         source_root: &installation.root,
         launcher: &launcher,
         params: &params,
         persist: Path::new(&persist),
-        api_host: &api_host,
         hardware: &mut hardware,
         device_type: &device,
         clock: &mut clock,
