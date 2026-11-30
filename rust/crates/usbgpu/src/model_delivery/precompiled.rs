@@ -66,6 +66,30 @@ pub fn installed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option
         }
         return Ok(None);
     };
+    let Some(path) = present(&root, &catalog)? else {
+        return Ok(None);
+    };
+    package(&catalog, assets)?;
+    Ok(Some(path))
+}
+
+/// `installed` without checksumming the native companions: the files ccnc-hda1's
+/// precompiled_model.installed() looks at. For status shown every few seconds; loading still uses `installed`.
+pub fn listed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option<PathBuf>, Error> {
+    let root = root(model, cache);
+    let Some(catalog) = marker(&root, model)? else {
+        if native_worker_forced() {
+            return packaged::installed(model, cache, assets);
+        }
+        return Ok(None);
+    };
+    if !catalog.generic {
+        return Ok(None);
+    }
+    present(&root, &catalog)
+}
+
+fn present(root: &Path, catalog: &Catalog) -> Result<Option<PathBuf>, Error> {
     if root.join("rejected").exists() {
         return Ok(None);
     }
@@ -77,7 +101,6 @@ pub fn installed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option
     if catalog.value["runtime_directory"] != directory || !root.join(&directory).is_dir() {
         return Ok(None);
     }
-    package(&catalog, assets)?;
     Ok(Some(path))
 }
 
@@ -232,4 +255,58 @@ fn ensure_original(
         Err(error) => return Err(error.into()),
     }
     Ok(Some(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const DIGEST: &str = "b4dead3ee091d66ab002a6b8e716c26f4f79e3c931e4be5f48e017ba92f6e960";
+
+    /// A generic precompiled install whose catalog passes `Catalog::parse`, without native companions.
+    fn install(cache: &Path) -> (Manifest, PathBuf) {
+        let model = Manifest {
+            model_id: "test".into(),
+            filename: "model.onnx".into(),
+            size: 1,
+            sha256: DIGEST.into(),
+            url: "https://models.example/m/model.onnx".into(),
+        };
+        let root = root(&model, cache);
+        let runtime = "0".repeat(64);
+        fs::create_dir_all(root.join(format!("runtime-{}", &runtime[..16]))).unwrap();
+        fs::write(root.join("model.pkl"), b"model").unwrap();
+        let value = json!({
+            "catalog_url": "https://models.example/m/precompiled.json",
+            "format": "comma-generic-onnx", "protocol": 1, "model_sha256": DIGEST,
+            "gpu_arch": "gfx1200", "frame_skip": 4,
+            "camera_resolutions": [[1928, 1208], [1344, 760]],
+            "pickle": {"url": "model.pkl", "size": 5, "sha256": DIGEST},
+            "runtime": {"url": "runtime.tar.gz", "size": 1, "sha256": runtime},
+            "runtime_directory": format!("runtime-{}", &runtime[..16]),
+        });
+        fs::write(root.join("installed.json"), value.to_string()).unwrap();
+        (model, root)
+    }
+
+    #[test]
+    fn status_reads_the_installed_files_and_loading_still_checks_the_companions() {
+        let directory = tempfile::tempdir().unwrap();
+        let (cache, assets) = (directory.path().join("cache"), directory.path().join("assets"));
+        fs::create_dir_all(&assets).unwrap();
+        let (model, root) = install(&cache);
+        assert_eq!(
+            listed(&model, &cache, &assets).unwrap(),
+            Some(root.join("model.pkl"))
+        );
+        // No native companions in `assets`: loading refuses the install.
+        assert!(installed(&model, &cache, &assets).is_err());
+        // The same file checks as before: a quarantine or a partial pickle is not ready.
+        fs::write(root.join("rejected"), DIGEST).unwrap();
+        assert_eq!(listed(&model, &cache, &assets).unwrap(), None);
+        fs::remove_file(root.join("rejected")).unwrap();
+        fs::write(root.join("model.pkl"), b"mod").unwrap();
+        assert_eq!(listed(&model, &cache, &assets).unwrap(), None);
+    }
 }

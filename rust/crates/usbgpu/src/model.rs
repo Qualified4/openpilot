@@ -161,14 +161,29 @@ pub fn installed(paths: &Paths, model: &Manifest) -> Option<PathBuf> {
     crate::model_delivery::precompiled::installed(model, &paths.cache, &paths.assets)
         .unwrap_or_default()
 }
+/// What the UI shows every 5 s. Like ccnc-hda1's ui_state (active_usbgpu_compiled_path,
+/// usbgpu_compile_pending) it only looks at the installed files; checksumming the native
+/// companions here held the UI thread for about 0.5 s each time.
 pub fn status(paths: &Paths) -> Result<ModelStatus, Error> {
+    let listed = |paths: &Paths, model: &Manifest| {
+        crate::model_delivery::precompiled::listed(model, &paths.cache, &paths.assets)
+            .unwrap_or_default()
+    };
+    let ready = compiled_with(paths, listed).is_some();
     Ok(ModelStatus {
-        compiled: compiled_path(paths).is_some(),
-        compile_pending: active_manifest(paths).is_some() && active_compiled_path(paths).is_none(),
+        compiled: ready,
+        compile_pending: active_manifest(paths).is_some() && !ready,
     })
 }
 
 pub fn active_compiled_path(paths: &Paths) -> Option<PathBuf> {
+    compiled_with(paths, installed)
+}
+
+fn compiled_with(
+    paths: &Paths,
+    installed: impl Fn(&Paths, &Manifest) -> Option<PathBuf>,
+) -> Option<PathBuf> {
     let model = selected_manifest(paths)?;
     if let Some(path) = installed(paths, &model) {
         return Some(path);
