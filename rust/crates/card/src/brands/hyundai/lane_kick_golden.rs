@@ -138,3 +138,29 @@ fn spas_pack_sets_blinker_control() {
         assert_eq!(frames[1].data[16] >> 5, code);
     }
 }
+
+/// `spas_packer_golden.json.zst`: 300 SPAS1/SPAS2 pairs from the ccnc-hda1
+/// CANPacker as `create_spas_messages` makes them on a non-GV80 car
+/// (j-port-blinker/scripts/golden_spas_packer.py). Same address, bus and
+/// bytes, CRC and the advancing counter included.
+#[test]
+fn spas_frames_match_the_ccnc_hda1_canpacker() {
+    let raw = zstd::decode_all(&include_bytes!("spas_packer_golden.json.zst")[..]).unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&raw).unwrap();
+    let mut writer = CanWriter::new(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let bus = CanBus { ecan: 0, acan: 1, cam: 2 };
+    for (n, row) in rows.iter().enumerate() {
+        let (left, right) = (row["left"].as_bool().unwrap(), row["right"].as_bool().unwrap());
+        let frames = LaneKick::pack(&mut writer, bus, vec![Send::Spas { left, right }]).unwrap();
+        let got: Vec<Value> = frames
+            .iter()
+            .map(|f| serde_json::json!([f.address, f.data, f.bus]))
+            .collect();
+        assert_eq!(&got, row["frames"].as_array().unwrap(), "pair {n}");
+    }
+    assert_eq!(rows.len(), 300);
+}
