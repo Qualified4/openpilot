@@ -205,7 +205,11 @@ impl State {
     }
 
     pub fn commit(&mut self, reader: car_state::Reader<'_>) -> Result<(), Error> {
-        self.out.set_root(reader)?;
+        // set_root on a kept Builder leaves the old root in its arena, so card grew
+        // by two CarStates a frame (~5 MB/min) until selfdrived's lowMemory.
+        let mut out = Builder::new_default();
+        out.set_root(reader)?;
+        self.out = out;
         Ok(())
     }
 
@@ -274,5 +278,54 @@ impl State {
         ret.set_button_enable(enabled);
         self.commit(ret.into_reader())?;
         Ok(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brands::hyundai::{bus::CanBus, flags};
+
+    #[test]
+    fn committing_every_frame_keeps_the_state_builder_one_car_state_large() {
+        // Given a CAN-FD Sonata state and a CarState with lists, like card's 100 Hz loop.
+        let dir = tempfile::tempdir().unwrap();
+        let dbc = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
+        let config = CarConfig {
+            candidate: "HYUNDAI_SONATA".into(),
+            flags: flags::CAMERA_SCC | flags::CANFD,
+            ext_flags: 0,
+            bsm: true,
+            longitudinal: true,
+            pcm: false,
+            wheel_speed_factor: 1.,
+            wheelbase: 2.84,
+            steer_ratio: 13.27,
+            bus: CanBus::with_offset(0, false, 1),
+        };
+        let can = CanSetup {
+            path: &dbc,
+            fingerprints: &[],
+            now_ns: 0,
+        };
+        let mut state = State::new(config, Params::open(dir.path(), "d").unwrap(), can).unwrap();
+        let mut frame = Builder::new_default();
+        let mut car = frame.init_root::<car_state::Builder>();
+        car.set_v_ego(20.);
+        car.reborrow().init_button_events(4);
+        state.commit(frame.get_root_as_reader().unwrap()).unwrap();
+        let one = state.out.size_in_words();
+
+        // When card commits it two times a frame for one minute.
+        for _ in 0..12_000 {
+            state.commit(frame.get_root_as_reader().unwrap()).unwrap();
+        }
+
+        // Then the builder still holds one CarState, not one per commit.
+        assert_eq!(state.out.size_in_words(), one);
+        let out = state.out.get_root_as_reader::<car_state::Reader>().unwrap();
+        assert_eq!(out.get_v_ego(), 20.);
+        assert_eq!(out.get_button_events().unwrap().len(), 4);
     }
 }
