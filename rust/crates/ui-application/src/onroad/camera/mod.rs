@@ -113,22 +113,6 @@ impl CameraView {
         });
         Ok(())
     }
-    /// Reset the passive stream without entering driver-view mode or retaining old EGL images.
-    pub fn reset_stream(&mut self, draw: &mut dyn Draw) -> Result<(), Error> {
-        self.textures = Textures::new(!self.context.pc, draw)?;
-        self.overlay_identity = self.overlay_identity.wrapping_add(1);
-        self.client =
-            Some(VisionClient::new(&self.config.name, self.config.stream, true).map_err(error)?);
-        self.target = None;
-        self.prepared = false;
-        self.last_attempt = 0.0;
-        self.available_streams.clear();
-        self.transition.take();
-        Ok(())
-    }
-    pub fn discard_frame(&mut self) {
-        self.textures.frame = None;
-    }
     /// Poll existing VisionIPC once without waiting; callers own their polling cadence.
     pub fn poll(&mut self, now: f64, draw: &mut dyn Draw) -> Result<(), Error> {
         if self.ensure_connection(now, draw)? {
