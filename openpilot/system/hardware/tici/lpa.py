@@ -6,7 +6,6 @@ import fcntl
 import hashlib
 import os
 import requests
-import serial
 import subprocess
 import sys
 import termios
@@ -14,7 +13,10 @@ import time
 
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+  import serial
 
 from pathlib import Path
 
@@ -133,7 +135,7 @@ class AtClient:
     self._device = device
     self._baud = baud
     self._timeout = timeout
-    self._serial: serial.Serial | None = None
+    self._serial: 'serial.Serial | None' = None
 
   def send_raw(self, data: bytes) -> None:
     self._ensure_serial()
@@ -185,9 +187,14 @@ class AtClient:
         pass
       self._serial = None
     if self._serial is None:
+      # pyserial is imported here, not with the module: everything that
+      # imports openpilot.system.hardware (swaglog, the eGPU model worker)
+      # reaches this file, and only the modem's AT channel needs pyserial.
+      import serial
       self._serial = serial.Serial(self._device, baudrate=self._baud, timeout=self._timeout)
 
   def query(self, cmd: str) -> list[str]:
+    import serial
     self._ensure_serial()
     try:
       self._send(cmd)
@@ -208,7 +215,7 @@ class AtClient:
     if self._serial:
       try:
         self._serial.reset_input_buffer()
-      except (OSError, serial.SerialException, termios.error):
+      except (OSError, termios.error):
         self._ensure_serial(reconnect=True)
     for line in self.query(f'AT+CCHO="{ISDR_AID}"'):
       if line.startswith("+CCHO:") and (ch := line.split(":", 1)[1].strip()):
@@ -226,6 +233,7 @@ class AtClient:
     subprocess.run(['/usr/comma/lte/lte.sh', 'start'], capture_output=True)
 
   def open_isdr(self) -> None:
+    import serial
     for attempt in range(OPEN_ISDR_RETRIES):
       try:
         self._open_isdr_once()
