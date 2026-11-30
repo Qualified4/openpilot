@@ -122,6 +122,14 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
     let Some(model) = model::selected_manifest(&config.paths) else {
         return Ok(Preparation::Unavailable);
     };
+    match failure::reconsider(&precompiled::root(&model, &config.paths.cache)) {
+        Ok(true) => writeln!(
+            std::io::stdout().lock(),
+            "Revalidating the eGPU model: its quarantine was a worker environment failure"
+        )?,
+        Ok(false) => {}
+        Err(error) => eprintln!("Could not reconsider the eGPU model quarantine: {error}"),
+    }
     let installed = precompiled::ensure_fallible(
         &super::agent(8),
         &super::agent(30),
@@ -185,7 +193,23 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
             eprintln!("{detail}");
             return Ok(Preparation::TimedOut);
         }
-        if !recorded? {
+        let cause = recorded?;
+        if cause == failure::Cause::Environment {
+            // The worker could not start here (interpreter, checkout modules).
+            // The model is kept; the next boot or runtime update tries again.
+            eprintln!(
+                "eGPU worker environment failed before reading the model; using internal model: {}",
+                failed.detail
+            );
+            write(
+                config,
+                &model,
+                Phase::Error,
+                "eGPU worker could not start (runtime environment, not the model); internal model this boot",
+            )?;
+            return Ok(Preparation::Unavailable);
+        }
+        if !cause.rejects() {
             // Not verified: the check failed in a way that may pass later
             // (timeout, PCIe not up). The drive starts on the internal model
             // and retries the eGPU in the background.

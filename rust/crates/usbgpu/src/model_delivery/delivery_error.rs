@@ -27,6 +27,10 @@ pub fn tls(error: &rustls::Error) -> Classification {
     }
 }
 pub fn io(error: &io::Error) -> Classification {
+    // No DNS yet (no SIM data, Wi-Fi not joined) is the network being absent.
+    if openpilot_http_transport::is_name_resolution(error) {
+        return class("dns", true);
+    }
     if let Some(inner) = error.get_ref() {
         if let Some(error) = inner.downcast_ref::<ureq::Error>() {
             return http(error);

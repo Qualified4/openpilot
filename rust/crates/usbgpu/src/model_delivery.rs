@@ -62,5 +62,5 @@ pub fn agent(seconds: u64) -> ureq::Agent {
         .accept_encoding(ureq::config::AutoHeaderValue::None)
         .max_redirects(10)
         .build();
-    openpilot_http_transport::socket_timeout_agent(config, Duration::from_secs(seconds))
+    openpilot_http_transport::socket_timeout_agent_typed_dns(config, Duration::from_secs(seconds))
 }

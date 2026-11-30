@@ -13,6 +13,22 @@ pub fn socket_timeout_agent(config: ureq::config::Config, timeout: Duration) -> 
     )
 }
 
+mod dns;
+pub use dns::{is_name_resolution, NameResolution};
+
+/// As [`socket_timeout_agent`], with failed host lookups typed as [`NameResolution`]
+/// so a caller can wait for the network instead of treating them as fatal.
+pub fn socket_timeout_agent_typed_dns(
+    config: ureq::config::Config,
+    timeout: Duration,
+) -> ureq::Agent {
+    ureq::Agent::with_parts(
+        config,
+        SocketTimeoutConnector(timeout),
+        dns::TypedResolver::default(),
+    )
+}
+
 #[derive(Debug)]
 struct SocketTimeoutConnector(Duration);
 impl Connector for SocketTimeoutConnector {

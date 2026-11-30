@@ -49,9 +49,15 @@ pub fn catalog_url(model: &Manifest) -> Result<String, Error> {
         .map_err(|error| Error::Invalid(error.to_string()))
 }
 
+/// Where a model's precompiled artifacts and quarantine live.
+#[must_use]
+pub fn root(model: &Manifest, cache: &Path) -> PathBuf {
+    cache.join("precompiled").join(&model.sha256)
+}
+
 /// Check native readiness without treating a Python import as an execution provider.
 pub fn installed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option<PathBuf>, Error> {
-    let root = cache.join("precompiled").join(&model.sha256);
+    let root = root(model, cache);
     let Some(catalog) = marker(&root, model)? else {
         // A native-package-only install would run the Rust native worker;
         // wait for carrot's artifacts instead unless that worker is forced.
@@ -155,7 +161,7 @@ fn ensure_original(
 ) -> Result<Option<PathBuf>, Error> {
     let url = catalog_url(model)?;
     let catalog = Catalog::fetch(catalog_agent, &model.sha256, url.as_str())?;
-    let root = cache.join("precompiled").join(&model.sha256);
+    let root = root(model, cache);
     let rejected = root.join("rejected");
     if rejected.is_file() && fs::read_to_string(&rejected)? == catalog.pickle.sha256 {
         if !super::failure::retry_rejection(

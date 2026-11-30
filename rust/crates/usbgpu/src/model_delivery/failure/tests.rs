@@ -1,0 +1,140 @@
+use super::*;
+use serde_json::{json, Value};
+
+/// `last_failure.json` "error" from the device, 2026-11-30 (egpu-diagnostics-20261130.json).
+pub(crate) const DEVICE_IMPORT_FAILURE: &str = "eGPU worker: carrot precompiled_worker.py (pinned tinygrad runtime)\nTraceback (most recent call last):\n  File \"/data/openpilot/openpilot/selfdrive/modeld/precompiled_worker.py\", line 206, in <module>\n    main()\n  File \"/data/openpilot/openpilot/selfdrive/modeld/precompiled_worker.py\", line 86, in main\n    from openpilot.common.swaglog import cloudlog\n  File \"/data/openpilot/openpilot/common/swaglog.py\", line 11, in <module>\n    from openpilot.system.hardware.hw import Paths\n  File \"/data/openpilot/openpilot/system/hardware/__init__.py\", line 5, in <module>\n    from openpilot.system.hardware.tici.hardware import Tici\n  File \"/data/openpilot/openpilot/system/hardware/tici/hardware.py\", line 15, in <module>\n    from openpilot.system.hardware.tici.lpa import TiciLPA\n  File \"/data/openpilot/openpilot/system/hardware/tici/lpa.py\", line 9, in <module>\n    import serial\nModuleNotFoundError: No module named 'serial'\n\n";
+
+const DIGEST: &str = "b4dead3ee091d66ab002a6b8e716c26f4f79e3c931e4be5f48e017ba92f6e960";
+
+fn install() -> (tempfile::TempDir, std::path::PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("precompiled").join(DIGEST);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("installed.json"),
+        json!({"pickle": {"sha256": DIGEST}, "runtime": {"sha256": "0".repeat(64)}}).to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("model.pkl"), b"model").unwrap();
+    (directory, root)
+}
+
+/// What the code before this change left on the device: a quarantine for an import error.
+fn device_quarantine(root: &Path, error: &str, stage: Option<&str>) {
+    let mut worker = json!({"pid": 53206, "wchan": "0"});
+    if let Some(stage) = stage {
+        worker["stage"] = json!(stage);
+    }
+    fs::write(
+        root.join("last_failure.json"),
+        json!({"time": 1796036564.7964625, "phase": "boot_validation", "rejected": true,
+            "pickle_sha256": DIGEST, "error": error,
+            "boot_id": "05eda544-3001-4fe7-84a2-85adf06703a5", "worker": worker})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("rejected"), DIGEST).unwrap();
+    fs::write(root.join("boot_validation.json"), "{}").unwrap();
+}
+
+fn saved(root: &Path) -> Value {
+    serde_json::from_slice(&fs::read(root.join("last_failure.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn the_devices_import_failure_quarantine_lifts_at_the_next_boot() {
+    let (_directory, root) = install();
+    device_quarantine(&root, DEVICE_IMPORT_FAILURE, None);
+    // precompiled::installed() refuses the local model while this file exists.
+    assert!(root.join("rejected").exists());
+    assert!(reconsider(&root).unwrap());
+    assert!(!root.join("rejected").exists());
+    assert!(!root.join("boot_validation.json").exists());
+    let failure = saved(&root);
+    assert_eq!(failure["rejected"], false);
+    assert_eq!(failure["cause"], "environment");
+    // The traceback stays for the diagnostic report.
+    assert_eq!(failure["error"], DEVICE_IMPORT_FAILURE);
+    assert_eq!(failure["worker"]["pid"], 53206);
+    // Nothing left to lift.
+    assert!(!reconsider(&root).unwrap());
+    // The online path agrees, even within the same boot.
+    device_quarantine(&root, DEVICE_IMPORT_FAILURE, None);
+    assert!(retry_rejection(
+        &root,
+        DIGEST,
+        "05eda544-3001-4fe7-84a2-85adf06703a5"
+    ));
+}
+
+#[test]
+fn the_same_failure_now_is_saved_without_a_quarantine() {
+    let (_directory, root) = install();
+    let worker = json!({"pid": 53206, "stage": "verify_model"});
+    let cause = record_with_worker(
+        &root.join("model.pkl"),
+        DEVICE_IMPORT_FAILURE,
+        Kind::Detail,
+        "boot_validation",
+        1.0,
+        Some(&worker),
+    )
+    .unwrap();
+    assert_eq!(cause, Cause::Environment);
+    assert!(!root.join("rejected").exists());
+    let failure = saved(&root);
+    assert_eq!(failure["rejected"], false);
+    assert_eq!(failure["cause"], "environment");
+    // A worker that died before it reached the model, with no traceback at all.
+    let starting = json!({"pid": 9, "stage": "starting"});
+    assert_eq!(
+        record_with_worker(
+            &root.join("model.pkl"),
+            "Fatal Python error: init_fs_encoding",
+            Kind::Detail,
+            "load",
+            2.0,
+            Some(&starting),
+        )
+        .unwrap(),
+        Cause::Environment
+    );
+    assert!(!root.join("rejected").exists());
+}
+
+#[test]
+fn a_real_model_defect_stays_quarantined() {
+    let (_directory, root) = install();
+    let checksum = "eGPU worker: carrot precompiled_worker.py (pinned tinygrad runtime)\nTraceback (most recent call last):\n  File \"/data/openpilot/openpilot/selfdrive/modeld/precompiled_worker.py\", line 63, in main\n    raise ValueError('precompiled PKL checksum mismatch')\nValueError: precompiled PKL checksum mismatch\n";
+    let worker = json!({"pid": 1, "stage": "verify_model"});
+    assert_eq!(
+        record_with_worker(
+            &root.join("model.pkl"),
+            checksum,
+            Kind::Detail,
+            "boot_validation",
+            1.0,
+            Some(&worker),
+        )
+        .unwrap(),
+        Cause::Model
+    );
+    assert_eq!(fs::read_to_string(root.join("rejected")).unwrap(), DIGEST);
+    assert_eq!(saved(&root)["cause"], "model");
+    assert!(!reconsider(&root).unwrap());
+    assert!(root.join("rejected").exists());
+    assert!(!retry_rejection(&root, DIGEST, "another-boot"));
+    // An old-style record of the same defect (no cause, stage) also stays.
+    device_quarantine(&root, checksum, Some("verify_model"));
+    assert!(!reconsider(&root).unwrap());
+    assert!(root.join("rejected").exists());
+}
+
+#[test]
+fn a_quarantine_for_another_model_hash_is_left_alone() {
+    let (_directory, root) = install();
+    device_quarantine(&root, DEVICE_IMPORT_FAILURE, None);
+    fs::write(root.join("rejected"), "f".repeat(64)).unwrap();
+    assert!(!reconsider(&root).unwrap());
+    assert!(root.join("rejected").exists());
+}

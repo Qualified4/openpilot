@@ -1,16 +1,97 @@
 //! A previous boot's recoverable failure permits revalidation, never a receipt.
-use super::{gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure};
+use super::{
+    classify, gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable,
+    gpu_usb_link_failure, Cause, Evidence, Kind,
+};
+use crate::Error;
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
+
+fn last_failure(root: &Path) -> Option<Value> {
+    fs::read(root.join("last_failure.json"))
+        .ok()
+        .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
+}
+
+fn manifest(root: &Path) -> Option<Value> {
+    fs::read(root.join("installed.json"))
+        .or_else(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                fs::read(root.join("native-provider.json"))
+            } else {
+                Err(error)
+            }
+        })
+        .ok()
+        .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
+}
+
+/// Judge a saved failure again with the current rules, whatever cause it was saved with.
+fn recorded_cause(root: &Path, failure: &Value) -> Option<Cause> {
+    let manifest = manifest(root);
+    Some(classify(&Evidence {
+        detail: failure["error"].as_str()?,
+        kind: Kind::Detail,
+        phase: failure["phase"].as_str().unwrap_or(""),
+        runtime_sha256: manifest.as_ref().map_or("", super::runtime_sha256),
+        worker: failure.get("worker"),
+    }))
+}
+
+fn remove(path: &Path) -> Result<(), Error> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Lift a quarantine whose saved failure was the worker's environment, not the model.
+/// Needs no network: boot preparation calls this before it looks for the installed model.
+/// Quarantines saved before failures had causes (an import error from a checkout
+/// without pyserial, 2026-11-30) are judged again from their saved traceback.
+pub fn reconsider(root: &Path) -> Result<bool, Error> {
+    let digest = match fs::read_to_string(root.join("rejected")) {
+        Ok(digest) => digest,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let Some(mut failure) = last_failure(root) else {
+        return Ok(false);
+    };
+    if failure["rejected"] != true
+        || failure["pickle_sha256"] != digest.as_str()
+        || recorded_cause(root, &failure) != Some(Cause::Environment)
+    {
+        return Ok(false);
+    }
+    // The quarantine goes first: an interrupted lift must not leave it in place.
+    remove(&root.join("rejected"))?;
+    remove(&root.join("boot_validation.json"))?;
+    failure["rejected"] = Value::Bool(false);
+    failure["cause"] = serde_json::to_value(Cause::Environment)?;
+    let mut staging = tempfile::Builder::new()
+        .prefix(".failure-")
+        .tempfile_in(root)?;
+    serde_json::to_writer(&mut staging, &failure)?;
+    staging.flush()?;
+    staging
+        .persist(root.join("last_failure.json"))
+        .map_err(|error| error.error)?;
+    Ok(true)
+}
 
 #[must_use]
 pub fn retry_rejection(root: &Path, digest: &str, current_boot: &str) -> bool {
-    let Some(failure) = fs::read(root.join("last_failure.json"))
-        .ok()
-        .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-    else {
+    let Some(failure) = last_failure(root) else {
         return false;
     };
+    if failure["rejected"] == true
+        && failure["pickle_sha256"] == digest
+        && recorded_cause(root, &failure) == Some(Cause::Environment)
+    {
+        return true;
+    }
     let phase = failure["phase"].as_str().unwrap_or("");
     let boot = failure["boot_id"].as_str().unwrap_or("");
     let Some(detail) = failure["error"].as_str() else {
@@ -33,16 +114,7 @@ pub fn retry_rejection(root: &Path, digest: &str, current_boot: &str) -> bool {
     {
         return true;
     }
-    let manifest = fs::read(root.join("installed.json"))
-        .or_else(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                fs::read(root.join("native-provider.json"))
-            } else {
-                Err(error)
-            }
-        })
-        .ok()
-        .and_then(|v| serde_json::from_slice::<Value>(&v).ok());
+    let manifest = manifest(root);
     if manifest.as_ref().is_some_and(|v| {
         v["pickle"]["sha256"] == digest
             && gpu_usb_link_failure(

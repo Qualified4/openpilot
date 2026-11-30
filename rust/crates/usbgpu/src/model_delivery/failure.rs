@@ -1,7 +1,11 @@
 //! Preserve transient artifacts and reject persistent model failures.
+mod cause;
 mod retry;
 mod terminal;
-pub use retry::retry_rejection;
+#[cfg(test)]
+mod tests;
+pub use cause::{classify, Cause, Evidence};
+pub use retry::{reconsider, retry_rejection};
 pub use terminal::{
     gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
     gpu_worker_busy,
@@ -58,7 +62,7 @@ pub fn record(
     kind: Kind,
     phase: &str,
     wall_time: f64,
-) -> Result<bool, Error> {
+) -> Result<Cause, Error> {
     record_with_worker(path, detail, kind, phase, wall_time, None)
 }
 
@@ -67,7 +71,7 @@ pub fn record_error(
     error: &Error,
     phase: &str,
     wall_time: f64,
-) -> Result<bool, Error> {
+) -> Result<Cause, Error> {
     let kind = match error.worker_cause() {
         Error::Io(value) if value.kind() == std::io::ErrorKind::TimedOut => Kind::Timeout,
         Error::Io(value) if value.kind() == std::io::ErrorKind::BrokenPipe => Kind::BrokenPipe,
@@ -90,9 +94,11 @@ pub fn record_with_worker(
     phase: &str,
     wall_time: f64,
     worker: Option<&serde_json::Value>,
-) -> Result<bool, Error> {
+) -> Result<Cause, Error> {
     if crate::local_artifact::is_local(path) {
-        return crate::local_artifact::validation::record(path, detail, kind, phase, wall_time);
+        let rejected =
+            crate::local_artifact::validation::record(path, detail, kind, phase, wall_time)?;
+        return Ok(if rejected { Cause::Model } else { Cause::Device });
     }
     let root = path
         .parent()
@@ -103,25 +109,21 @@ pub fn record_with_worker(
     let digest = value["pickle"]["sha256"]
         .as_str()
         .ok_or(Error::Contract("installed model hash missing"))?;
-    let rejected = !(transient(detail, kind)
-        || gpu_bootloader_timeout(detail, phase)
-        || gpu_worker_busy(detail)
-        || gpu_transport_failure(detail)
-        || gpu_unreachable(detail)
-        || gpu_usb_link_failure(
-            detail,
-            value["runtime"]["sha256"]
-                .as_str()
-                .or_else(|| value["runtime_archive_sha256"].as_str())
-                .unwrap_or(""),
-        ));
+    let cause = classify(&Evidence {
+        detail,
+        kind,
+        phase,
+        runtime_sha256: runtime_sha256(&value),
+        worker,
+    });
+    let rejected = cause.rejects();
     let start = detail
         .char_indices()
         .rev()
         .nth(16383)
         .map_or(0, |(index, _)| index);
     let mut failure = serde_json::json!({"time":wall_time,"phase":phase,"rejected":rejected,
-        "pickle_sha256":digest,"boot_id":boot_identity(),"error":&detail[start..]});
+        "cause":cause,"pickle_sha256":digest,"boot_id":boot_identity(),"error":&detail[start..]});
     if let Some(worker) = worker {
         failure["worker"] = worker.clone();
     }
@@ -149,7 +151,15 @@ pub fn record_with_worker(
     if rejected {
         fs::write(root.join("rejected"), digest)?;
     }
-    Ok(rejected)
+    Ok(cause)
+}
+
+/// The pinned runtime an installed model's failures are judged against.
+fn runtime_sha256(identity: &serde_json::Value) -> &str {
+    identity["runtime"]["sha256"]
+        .as_str()
+        .or_else(|| identity["runtime_archive_sha256"].as_str())
+        .unwrap_or("")
 }
 
 /// A missing boot identity cannot authorize cross-boot rejection migration.

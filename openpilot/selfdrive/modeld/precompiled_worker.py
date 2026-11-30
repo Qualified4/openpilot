@@ -54,8 +54,16 @@ def main():
   background_recovery = sys.argv[5:] == ['--recovery']
   # This entry point is executed by filename; keep early diagnostics stdlib-only.
   from egpu_worker_progress import WorkerProgress
-  progress = WorkerProgress(Path(str(shared_path) + '.progress'))
+  # The supervisor reads the stage from its own record; a failure while still
+  # 'starting' never read the model and does not quarantine it.
+  progress = WorkerProgress(Path(os.environ.get('USBGPU_PROGRESS_PATH') or str(shared_path) + '.progress'))
   threading.Thread(target=watch_parent, args=(parent, progress), daemon=True).start()
+  # Checkout and system modules load before the model is touched (stage 'starting').
+  import numpy as np
+  from openpilot.selfdrive.modeld.output_validation import validate_compiled_output
+  from openpilot.common.runtime_diagnostics import RuntimeDiagnostics
+  from openpilot.common.swaglog import cloudlog
+  from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
   manifest = json.loads((pkl.parent / 'installed.json').read_text())
   progress.mark('verify_model')
   with pkl.open('rb') as f:
@@ -65,8 +73,6 @@ def main():
   runtime = pkl.parent / ('runtime-' + manifest['runtime']['sha256'][:16])
   sys.path.insert(0, str(runtime))
   os.environ.update(DEV='USB+AMD:LLVM', GMMU='0', JIT_BATCH_SIZE='0')
-  import numpy as np
-  from openpilot.selfdrive.modeld.output_validation import validate_compiled_output
   generic = manifest['format'] == 'comma-generic-onnx'
   if background_recovery and not generic:
     raise ValueError('background recovery requires generic AMD model')
@@ -82,9 +88,6 @@ def main():
   from openpilot.selfdrive.modeld.egpu_usb_wrap import configure_usb_wrap
   configure_usb_wrap(manifest)
   from openpilot.selfdrive.modeld.precompiled_artifact import load_artifact
-  from openpilot.common.runtime_diagnostics import RuntimeDiagnostics
-  from openpilot.common.swaglog import cloudlog
-  from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
   progress.mark('load_model')
   jits = load_artifact(pkl, manifest.get('serialization', 'oob-v1'))

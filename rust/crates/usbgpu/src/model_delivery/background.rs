@@ -379,3 +379,6 @@ fn deliver(
     }
     Ok(false)
 }
+
+#[cfg(test)]
+mod tests;
