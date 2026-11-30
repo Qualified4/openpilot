@@ -99,11 +99,7 @@ pub fn run(frames: Option<u64>, assets: &Path, numerics: &Path) -> Result<(), Er
     while !stop.load(Ordering::Relaxed) {
         subscriber.update(Duration::from_millis(15))?;
         if subscriber.state.topic("modelV2")?.updated {
-            use crate::parameters::Parameters;
-            model = crate::input_decode::decode_model(
-                &subscriber.state,
-                params.integer("LanelessCentering")? > 0,
-            )?;
+            model = crate::input_decode::decode_model(&subscriber.state)?;
         }
         let input = crate::input_decode::decode_with_model(
             &subscriber.state,

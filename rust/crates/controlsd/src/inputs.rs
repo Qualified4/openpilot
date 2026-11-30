@@ -26,6 +26,10 @@ pub struct CarState {
     pub cluster: f64,
     pub cluster_ratio: f64,
     pub steer_curvature: f64,
+    pub left_blinker: bool,
+    pub right_blinker: bool,
+    pub left_blindspot: bool,
+    pub right_blindspot: bool,
 }
 pub use openpilot_control_policy::lateral_readiness::LiveParameters;
 #[derive(Default)]
@@ -61,13 +65,21 @@ pub struct Model {
     pub orientation_x: Vec<f64>,
     pub orientation_y: Vec<f64>,
     pub acceleration_y: Vec<f64>,
-    /// Ego lane lines (laneLines[1] left, [2] right) and the plan, for
-    /// laneless centring.
-    pub lane_x: Vec<f64>,
+    /// modelV2.frameId and meta.desire (raw).
+    pub frame_id: u32,
+    pub desire_raw: u16,
+    /// Ego lane lines (laneLines[1] left, [2] right), their probabilities and
+    /// stds, and the plan, for laneless centring. `lanes` is set when modelV2
+    /// has four lines, probabilities and stds and two path points.
+    pub lanes: bool,
+    pub left_x: Vec<f64>,
     pub left_y: Vec<f64>,
+    pub right_x: Vec<f64>,
     pub right_y: Vec<f64>,
     pub left_prob: f64,
     pub right_prob: f64,
+    pub left_std: f64,
+    pub right_std: f64,
     pub path_x: Vec<f64>,
     pub path_y: Vec<f64>,
 }
@@ -114,6 +126,10 @@ pub struct Radar {
     pub lead: Lead,
     pub lead_two: bool,
     pub cut_in: bool,
+    pub leads_left: Vec<crate::centering::SideLead>,
+    pub leads_right: Vec<crate::centering::SideLead>,
+    /// radarState seen, valid and received within the last 0.2 s.
+    pub fresh: bool,
 }
 #[derive(Default)]
 pub struct Carrot {

@@ -16,6 +16,21 @@ macro_rules! service {
 fn floats(values: capnp::primitive_list::Reader<'_, f32>) -> Vec<f64> {
     values.iter().map(f64::from).collect()
 }
+fn side_leads(
+    leads: capnp::struct_list::Reader<'_, log_capnp::radar_state::lead_data::Owned>,
+) -> Vec<crate::centering::SideLead> {
+    leads
+        .iter()
+        .map(|lead| crate::centering::SideLead {
+            status: lead.get_status(),
+            radar: lead.get_radar(),
+            d_rel: f64::from(lead.get_d_rel()),
+            y_rel: f64::from(lead.get_y_rel()),
+            v_lead: f64::from(lead.get_v_lead()),
+            v_lat: f64::from(lead.get_v_lat()),
+        })
+        .collect()
+}
 fn ordinal<T: Into<u16>>(value: Result<T, capnp::NotInSchema>) -> u16 {
     match value {
         Ok(v) => v.into(),
@@ -23,7 +38,7 @@ fn ordinal<T: Into<u16>>(value: Result<T, capnp::NotInSchema>) -> u16 {
     }
 }
 
-pub fn decode_model(state: &State, centering: bool) -> Result<Model, Error> {
+pub fn decode_model(state: &State) -> Result<Model, Error> {
     let model = service!(state, "modelV2", ModelV2);
     let meta = model.get_meta()?;
     let jetlink = model.get_jetlink()?;
@@ -50,34 +65,34 @@ pub fn decode_model(state: &State, centering: bool) -> Result<Model, Error> {
         orientation_x: floats(model.get_orientation()?.get_x()?),
         orientation_y: floats(model.get_orientation()?.get_y()?),
         acceleration_y: floats(model.get_acceleration()?.get_y()?),
+        frame_id: model.get_frame_id(),
+        desire_raw: ordinal(meta.get_desire()),
         ..Model::default()
     };
-    if centering {
-        let lines = model.get_lane_lines()?;
-        if lines.len() > 1 {
-            let left = lines.get(1);
-            value.lane_x = floats(left.get_x()?);
-            value.left_y = floats(left.get_y()?);
-        }
-        if lines.len() > 2 {
-            value.right_y = floats(lines.get(2).get_y()?);
-        }
-        let probs = model.get_lane_line_probs()?;
-        if probs.len() > 1 {
-            value.left_prob = f64::from(probs.get(1));
-        }
-        if probs.len() > 2 {
-            value.right_prob = f64::from(probs.get(2));
-        }
-        let position = model.get_position()?;
-        value.path_x = floats(position.get_x()?);
-        value.path_y = floats(position.get_y()?);
+    let lines = model.get_lane_lines()?;
+    let probs = model.get_lane_line_probs()?;
+    let stds = model.get_lane_line_stds()?;
+    let position = model.get_position()?;
+    value.path_x = floats(position.get_x()?);
+    value.path_y = floats(position.get_y()?);
+    value.lanes =
+        lines.len() >= 4 && probs.len() >= 4 && stds.len() >= 4 && value.path_x.len() >= 2;
+    if value.lanes {
+        let (left, right) = (lines.get(1), lines.get(2));
+        value.left_x = floats(left.get_x()?);
+        value.left_y = floats(left.get_y()?);
+        value.right_x = floats(right.get_x()?);
+        value.right_y = floats(right.get_y()?);
+        value.left_prob = f64::from(probs.get(1));
+        value.right_prob = f64::from(probs.get(2));
+        value.left_std = f64::from(stds.get(1));
+        value.right_std = f64::from(stds.get(2));
     }
     Ok(value)
 }
 
 pub fn decode(state: &State, now: f64) -> Result<Inputs, Error> {
-    decode_with_model(state, now, decode_model(state, true)?)
+    decode_with_model(state, now, decode_model(state)?)
 }
 
 pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs, Error> {
@@ -116,6 +131,10 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         cluster: f64::from(car.get_v_cruise_cluster()),
         cluster_ratio: f64::from(car.get_v_clu_ratio()),
         steer_curvature: f64::from(car.get_steering_curvature()),
+        left_blinker: car.get_left_blinker(),
+        right_blinker: car.get_right_blinker(),
+        left_blindspot: car.get_left_blindspot(),
+        right_blindspot: car.get_right_blindspot(),
     };
     let live = service!(state, "liveParameters", LiveParameters);
     let center_to_front_ratio = f64::from(live.get_center_to_front_ratio());
@@ -189,6 +208,12 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         },
         lead_two: radar.get_lead_two()?.get_status(),
         cut_in: radar.get_lead_cut_in_risk()?.get_status(),
+        leads_left: side_leads(radar.get_leads_left()?),
+        leads_right: side_leads(radar.get_leads_right()?),
+        fresh: {
+            let topic = state.topic("radarState")?;
+            topic.seen && topic.valid && state.frame() - topic.receive_frame <= 20
+        },
     };
     let output = service!(state, "carOutput", CarOutput).get_actuators_output()?;
     let carrot = service!(state, "carrotMan", CarrotMan);
