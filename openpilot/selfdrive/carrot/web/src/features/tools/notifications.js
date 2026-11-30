@@ -354,7 +354,7 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   function jobFallbackMessage(job) {
     const status = String(job?.status || "");
     if (status === "running") {
-      return String(job?.message || "").trim() || uiText("tools_notifications_running", "Running");
+      return installProgressText(job?.message) || uiText("tools_notifications_running", "Running");
     }
     if (status === "failed") {
       return String(job?.error || job?.error_detail || "").trim() || uiText("tools_notifications_failed", "Failed");
@@ -391,7 +391,14 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
 
   function jobOutput(job) {
     const result = job?.result && typeof job.result === "object" ? job.result : {};
-    return normalizeText(job?.log || result.out || job?.error_detail || job?.error || job?.message || "");
+    // A running installer's step is shown in place on the card, not as output.
+    const message = installProgress(job) ? "" : job?.message;
+    const sources = [job?.log, result.out, job?.error_detail, job?.error, message];
+    for (const source of sources) {
+      const text = normalizeText(withoutInstallProgress(source));
+      if (text.trim()) return text;
+    }
+    return "";
   }
 
   function publishUnreadCount(state = lastState) {
@@ -415,15 +422,40 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   function stageFailureLine(job) {
     const result = job?.result && typeof job.result === "object" ? job.result : {};
     if (typeof result.staged !== "boolean" || result.staged) return "";
-    const lines = String(result.out || job?.log || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const lines = withoutInstallProgress(result.out || job?.log || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     return (lines[lines.length - 1] || "").slice(0, 300);
   }
 
   const megabytes = (bytes) => (Number(bytes) / 1e6).toFixed(1);
 
+  // The installer reprints "Runtime install progress: Runtime update: <step>" on
+  // every change. The card keeps only the newest step, so the log drops them all.
+  const INSTALL_PROGRESS_PREFIX = "Runtime install progress:";
+
+  function isInstallProgressLine(line) {
+    return String(line || "").trim().startsWith(INSTALL_PROGRESS_PREFIX);
+  }
+
+  function withoutInstallProgress(text) {
+    const value = String(text ?? "");
+    if (!value.includes(INSTALL_PROGRESS_PREFIX)) return value;
+    return value.split(/\r?\n|\r/).filter((line) => !isInstallProgressLine(line)).join("\n");
+  }
+
+  function installStep(text) {
+    return String(text || "").trim()
+      .replace(/^Runtime install progress:\s*/, "")
+      .replace(/^Runtime update:\s*/, "")
+      .trim();
+  }
+
   // The installer's step line (relayed as the job message while it runs).
   function installProgressText(message) {
-    const text = String(message || "").trim();
+    return installStepText(installStep(message)) || installStep(message);
+  }
+
+  // Translated text for a known installer step, or "" for anything else.
+  function installStepText(text) {
     let m;
     if ((m = text.match(/^downloading changed files (\d+)\/(\d+) \d+% \(([\d.]+)\/([\d.]+) MB\)$/))) {
       return uiText("tools_install_delta", "Downloading changed files {done}/{total} · {mb_done}/{mb_total} MB", { done: m[1], total: m[2], mb_done: m[3], mb_total: m[4] });
@@ -441,7 +473,27 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
       "reusing unchanged files": ["tools_install_linking", "Reusing unchanged files"],
       "verifying files": ["tools_install_verifying", "Verifying files"],
     };
-    return steps[text] ? uiText(steps[text][0], steps[text][1]) : text;
+    return steps[text] ? uiText(steps[text][0], steps[text][1]) : "";
+  }
+
+  // The newest installer step of a running job: its text and percent, if any.
+  function installProgress(job) {
+    if (String(job?.status || "") !== "running") return null;
+    let step = installStep(job?.message);
+    let text = installStepText(step);
+    if (!text) {
+      const lines = String(job?.log || "").split(/\r?\n|\r/).filter(isInstallProgressLine);
+      step = installStep(lines[lines.length - 1]);
+      text = installStepText(step);
+    }
+    if (!text) return null;
+    const parsed = step.match(/(\d+)%/);
+    const reported = Number(job?.progress);
+    let percent = null;
+    if (parsed) percent = Number(parsed[1]);
+    else if (step.startsWith("downloading") && reported > 0) percent = reported;
+    if (percent !== null) percent = Math.max(0, Math.min(100, Math.round(percent)));
+    return { text, percent };
   }
 
   // The installer's closing line: what this update downloaded.
@@ -623,8 +675,9 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     const entryId = `job-${job?.id || index}`;
     const ackId = updateSummary ? `${entryId}:${updateSummary.after || updateSummary.before || ""}` : "";
     let summary = jobFallbackMessage(job);
+    const progress = installProgress(job);
     if (status === "running") {
-      summary = String(job?.message || "").trim() || actionRunningLabel(action) || summary;
+      summary = progress?.text || installProgressText(job?.message) || actionRunningLabel(action) || summary;
     } else if (status === "failed") {
       summary = actionFailedLabel(action) || summary;
       const reason = stageFailureLine(job);
@@ -649,6 +702,9 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
         stats: updateText.stats || null,
       } : null,
       status,
+      action,
+      isNotice,
+      progress,
       highlight: Boolean(updateSummary?.updated && status === "done" && !acknowledgedUpdateIds.has(ackId)),
       updateKind: updateSummary ? "git_pull" : "",
       timestamp,
@@ -878,6 +934,7 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
         updateCard: entry.updateCard || null,
         text: entry.text,
         status: entry.status || "",
+        progress: entry.progress || null,
         highlight: Boolean(entry.highlight),
         updateKind: entry.updateKind || "",
         hasTime: Number(entry.timestamp || 0) > 0,
@@ -917,10 +974,70 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     return node;
   }
 
+  // One line updated in place: step (files, MB), bar and percent.
+  function renderProgressBody(body, progress) {
+    const row = document.createElement("span");
+    row.className = "tools-console-log__progress";
+    appendTextNode(row, "tools-console-log__progressText", progress.text);
+    const track = document.createElement("span");
+    track.className = "tools-console-log__progressTrack";
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    const bar = document.createElement("span");
+    bar.className = "tools-console-log__progressBar";
+    if (progress.percent === null) {
+      track.classList.add("is-indeterminate");
+    } else {
+      track.setAttribute("aria-valuenow", String(progress.percent));
+      bar.style.width = `${progress.percent}%`;
+    }
+    track.appendChild(bar);
+    row.appendChild(track);
+    if (progress.percent !== null) appendTextNode(row, "tools-console-log__progressPercent", `${progress.percent}%`);
+    body.appendChild(row);
+  }
+
+  function statusIconState(entry) {
+    if (!entry || entry.isNotice) return "";
+    const status = String(entry.status || "");
+    return ["running", "done", "failed"].includes(status) ? status : "";
+  }
+
+  // Running shows a spinner, done a check and failed an error mark.
+  function syncStatusIcon(head, entry) {
+    if (!head) return;
+    const state = statusIconState(entry);
+    let icon = head.querySelector(".tools-console-log__status");
+    if (!state) {
+      icon?.remove();
+      return;
+    }
+    if (!icon) {
+      icon = document.createElement("span");
+      icon.className = "tools-console-log__status";
+      icon.setAttribute("role", "img");
+      head.insertBefore(icon, head.firstChild);
+    }
+    if (icon.dataset.status === state) return;
+    icon.dataset.status = state;
+    const labels = {
+      running: actionRunningLabel(entry.action) || uiText("tools_notifications_running", "Running"),
+      done: actionDoneLabel(entry.action) || uiText("tools_notifications_done", "Done"),
+      failed: actionFailedLabel(entry.action) || uiText("tools_notifications_failed", "Failed"),
+    };
+    icon.setAttribute("aria-label", labels[state]);
+    icon.textContent = state === "done" ? "\u2713" : (state === "failed" ? "!" : "");
+  }
+
   function renderSummaryBody(body, entry) {
     if (!body) return;
     body.replaceChildren();
     body.classList.toggle("tools-console-log__cardBody--update", Boolean(entry.updateCard));
+    if (entry.progress && !entry.updateCard) {
+      renderProgressBody(body, entry.progress);
+      return;
+    }
     if (!entry.updateCard) {
       body.textContent = entry.summary;
       return;
@@ -963,6 +1080,7 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
 
     setNodeText(card.querySelector(".tools-console-log__cardTitle"), entry.title);
     const head = card.querySelector(".tools-console-log__cardHead");
+    syncStatusIcon(head, entry);
     let time = card.querySelector(".tools-console-log__cardTime");
     if (entry.timeLabel) {
       if (!time && head) {
@@ -1280,6 +1398,7 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     const head = document.createElement("span");
     head.className = "tools-console-log__cardHead";
     head.appendChild(title);
+    syncStatusIcon(head, entry);
 
     if (entry.timeLabel) {
       const time = document.createElement("span");

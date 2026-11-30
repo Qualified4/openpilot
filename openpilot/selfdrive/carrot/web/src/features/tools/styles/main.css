@@ -635,6 +635,115 @@
   white-space: nowrap;
 }
 
+/* Job state mark: spinner while running, check when done, error mark on failure. */
+.tools-console-log__status {
+  flex: 0 0 auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.tools-console-log__status + .tools-console-log__cardTitle {
+  flex: 1 1 auto;
+}
+
+.tools-console-log__status[data-status="running"] {
+  border: 2px solid color-mix(in srgb, var(--md-primary) 24%, transparent);
+  border-top-color: var(--md-primary);
+  animation: tools-status-spin .9s linear infinite;
+}
+
+.tools-console-log__status[data-status="done"] {
+  background: color-mix(in srgb, #46d17f 18%, transparent);
+  color: color-mix(in srgb, #68e49a 84%, var(--md-on-surface));
+}
+
+.tools-console-log__status[data-status="failed"] {
+  background: var(--md-error);
+  color: var(--md-on-error);
+}
+
+@keyframes tools-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* A running installer's step: one line updated in place. */
+.tools-console-log__progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.tools-console-log__progressText {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tools-console-log__progressTrack {
+  position: relative;
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--md-on-surface) 10%, transparent);
+}
+
+.tools-console-log__progressTrack.is-indeterminate {
+  grid-column: 1 / -1;
+}
+
+.tools-console-log__progressBar {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--md-primary);
+  transition: width 180ms ease;
+}
+
+.tools-console-log__progressTrack.is-indeterminate .tools-console-log__progressBar {
+  width: 34%;
+  animation: tools-progress-sweep 1.1s linear infinite;
+}
+
+.tools-console-log__progressPercent {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+/* An update in progress is not an error: neutral, pulsing badge. */
+.git-pull-btn .git-pull-btn__badge[data-state="waiting"] {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+  color: var(--md-on-surface-var);
+  animation: git-pull-badge-wait 1.2s ease-in-out infinite;
+}
+
+@keyframes git-pull-badge-wait {
+  50% {
+    opacity: .45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tools-console-log__status[data-status="running"],
+  .git-pull-btn .git-pull-btn__badge[data-state="waiting"] {
+    animation: none;
+  }
+}
+
 .tools-console-log__cardBody {
   display: block;
   color: inherit;

@@ -298,8 +298,14 @@ function renderGitPullStatus(status = {}) {
   const autoUpdate = status.auto_update || {};
   const autoUpdateStatus = String(autoUpdate.status || "");
   const hasAutoUpdateError = ["error", "reboot_blocked"].includes(autoUpdateStatus);
-  const waiting = (state === "busy" || autoUpdateStatus === "waiting") && !hasAutoUpdateError;
-  const hasError = Boolean(state && !["ok", "busy"].includes(state)) || hasAutoUpdateError;
+  // While this page's update runs, the checkout is being replaced and Git may
+  // read as broken; show it as in progress, not as an error.
+  const jobs = typeof toolsNotificationJobs !== "undefined" && Array.isArray(toolsNotificationJobs) ? toolsNotificationJobs : [];
+  const updateRunning = jobs.some((job) => (
+    String(job?.status || "") === "running" && /^(git_|rebuild_all$)/.test(String(job?.action || ""))
+  ));
+  const waiting = updateRunning || ((state === "busy" || autoUpdateStatus === "waiting") && !hasAutoUpdateError);
+  const hasError = !updateRunning && (Boolean(state && !["ok", "busy"].includes(state)) || hasAutoUpdateError);
   const hasUpdates = behind > 0 && !hasError && !waiting;
   const label = waiting ? "…" : (hasUpdates ? (behind > 99 ? "99+" : String(behind)) : (hasError ? "X" : "✓"));
   button.classList.toggle("has-updates", hasUpdates);
