@@ -10,6 +10,8 @@ use ccnc_map::{
 };
 
 mod curvature;
+#[cfg(test)]
+mod replay;
 use curvature::Curvature;
 
 #[derive(Clone, Copy, Default)]
@@ -275,46 +277,154 @@ pub(super) struct LanePanel {
     curvature: Curvature,
     parking: Parking,
     spine: Spine,
+    shown: Option<[f64; 2]>,
 }
 
+/// The fastest the car moves across the locked lanes: 1.5 m/s in the quickest lane change on the
+/// 11-30 drives. Faster means the locked spine no longer follows the road (2.4 to 10 m/s on 00000497).
+const SPINE_MAX_LATERAL_SPEED: f64 = 2.0;
+const SPINE_SPEED_WINDOW: f64 = 0.5;
+const SPINE_SPEED_MIN_SPAN: f64 = 0.25;
+
+/// The car crossed a lane line when the model renames its inner lines: both jump the same way by
+/// most of a lane within half a second, and the line on that side was under the car just before.
+#[derive(Default)]
+struct LineCrossing {
+    lines: VecDeque<(f64, [f64; 2])>,
+    last: Option<f64>,
+}
+
+impl LineCrossing {
+    /// Returns the crossed side: 0 left, 1 right.
+    fn observe(&mut self, now: f64, lines: [f64; 2]) -> Option<usize> {
+        if !lines.iter().all(|y| y.is_finite()) {
+            self.lines.clear();
+            return None;
+        }
+        self.lines.push_back((now, lines));
+        while self.lines.len() > 2 && now - self.lines[1].0 >= 0.5 {
+            self.lines.pop_front();
+        }
+        let (_, before) = self.lines[0];
+        let moved = [lines[0] - before[0], lines[1] - before[1]];
+        let side = if moved.iter().all(|&d| d <= -1.5) && before[0].abs() < 1.2 {
+            0
+        } else if moved.iter().all(|&d| d >= 1.5) && before[1].abs() < 1.2 {
+            1
+        } else {
+            return None;
+        };
+        if self.last.is_some_and(|last| now - last < 2.5) {
+            return None;
+        }
+        self.last = Some(now);
+        self.lines.clear();
+        Some(side)
+    }
+}
+
+/// ccnc_mapd's World-Spine Lock position in lane widths: the car's motion across the road held
+/// from before the lane change. mapd re-centres its coordinate by a whole lane past 0.55, so it is
+/// unwrapped into one continuous coordinate. The lock starts from where the cluster shows the car
+/// (`anchor`), and the car changes lane on the cluster only when the model sees it cross a line,
+/// where it moves to that line seen from the new lane: one crossing, one wrap.
 #[derive(Default)]
 struct Spine {
-    previous: Option<f64>,
+    anchor: Option<f64>,
+    lanes: VecDeque<(f64, f64)>,
+    crossing: LineCrossing,
+    rejected: bool,
     crossed: bool,
     positions: Option<[f64; 2]>,
     unlocked_at: Option<f64>,
 }
 
+/// Lane positions on the line just crossed to `side` (0 left, 1 right), seen from the new lane.
+fn on_line(side: usize, width: f64) -> [f64; 2] {
+    if side == 0 {
+        [width, 0.]
+    } else {
+        [0., width]
+    }
+}
+
+fn lane_coordinate(positions: [f64; 2]) -> f64 {
+    let width = positions[0] + positions[1];
+    if positions.iter().all(|v| v.is_finite()) && width > 1. {
+        (positions[0] / width - 0.5).clamp(-0.5, 0.5)
+    } else {
+        0.
+    }
+}
+
 impl Spine {
-    fn update(&mut self, now: f64, map: Option<&MapOut>) -> Option<[f64; 2]> {
+    fn update(
+        &mut self,
+        now: f64,
+        map: Option<&MapOut>,
+        shown: [f64; 2],
+        lines: Option<[f64; 2]>,
+    ) -> Option<[f64; 2]> {
+        let crossing = lines.and_then(|lines| self.crossing.observe(now, lines));
         let locked = map.and_then(|map| {
             let u = f64::from(map.ego_lane_coord);
             let w = f64::from(map.lane_width);
             (map.status & STATUS_SPINE_LOCKED != 0 && u.is_finite() && (2.5..=4.5).contains(&w))
                 .then_some((u, w))
         });
-        if let Some((u, width)) = locked {
-            let mut u = u - u.round();
-            if let Some(previous) = self.previous {
-                if (u - previous).abs() > 0.5 {
-                    if u.is_sign_negative() != previous.is_sign_negative() && 0.5 - u.abs() < 0.02 {
-                        u = 0.5_f64.copysign(previous);
-                    } else {
-                        self.crossed = true;
-                    }
+        let Some((u, width)) = locked.filter(|_| !self.rejected) else {
+            if locked.is_none() {
+                self.rejected = false;
+                if self.anchor.is_some() {
+                    self.release(now);
                 }
             }
-            self.previous = Some(u);
-            self.unlocked_at = None;
-            self.positions = Some([width * (0.5 + u), width * (0.5 - u)]);
-            self.positions
-        } else {
-            if self.previous.take().is_some() {
-                self.crossed = false;
+            // A crossing while handing back to the model starts the hand-back again from the line.
+            if let (Some(side), Some(_), Some(old)) = (crossing, self.unlocked_at, self.positions) {
+                self.positions = Some(on_line(side, old[0] + old[1]));
                 self.unlocked_at = Some(now);
             }
-            None
+            return None;
+        };
+        let coordinate = self
+            .lanes
+            .back()
+            .map_or(u, |&(_, last)| u + (last - u).round());
+        if self.lanes.len() == 16 {
+            self.lanes.pop_front();
         }
+        self.lanes.push_back((now, coordinate));
+        while self.lanes.len() > 2 && now - self.lanes[1].0 >= SPINE_SPEED_WINDOW {
+            self.lanes.pop_front();
+        }
+        let (since, start) = self.lanes[0];
+        if now - since >= SPINE_SPEED_MIN_SPAN
+            && (coordinate - start).abs() * width > SPINE_MAX_LATERAL_SPEED * (now - since)
+        {
+            self.rejected = true;
+            self.release(now);
+            return None;
+        }
+        let anchor = *self
+            .anchor
+            .get_or_insert_with(|| lane_coordinate(shown) - coordinate);
+        self.unlocked_at = None;
+        self.positions = Some(if let Some(side) = crossing {
+            self.crossed = true;
+            self.anchor = Some(if side == 0 { 0.5 } else { -0.5 } - coordinate);
+            on_line(side, width)
+        } else {
+            let u = (coordinate + anchor).clamp(-0.5, 0.5);
+            [width * (0.5 + u), width * (0.5 - u)]
+        });
+        self.positions
+    }
+
+    fn release(&mut self, now: f64) {
+        self.anchor = None;
+        self.lanes.clear();
+        self.crossed = false;
+        self.unlocked_at = self.positions.is_some().then_some(now);
     }
 
     fn blend(&mut self, now: f64) -> Option<(f64, [f64; 2])> {
@@ -322,7 +432,8 @@ impl Spine {
         if (0. ..1.80).contains(&age) {
             self.positions.map(|pos| ((-age / 0.60).exp(), pos))
         } else {
-            *self = Self::default();
+            self.unlocked_at = None;
+            self.positions = None;
             None
         }
     }
@@ -340,6 +451,7 @@ impl Default for LanePanel {
             curvature: Curvature::default(),
             parking: Parking::default(),
             spine: Spine::default(),
+            shown: None,
         }
     }
 }
@@ -371,6 +483,7 @@ impl LanePanel {
             self.parking = Parking::default();
             self.last = None;
             self.spine = Spine::default();
+            self.shown = None;
             return LaneOutput {
                 model_lanes_present,
                 ..Default::default()
@@ -415,9 +528,18 @@ impl LanePanel {
             let y = g.lines.get(i + 1)?.1.first()?.abs();
             (y.is_finite() && (p > 0.3 || auto_side.is_some() || blinking)).then_some(y)
         });
+        let lines = geometry.filter(|_| fresh).and_then(|g| {
+            let y = |i: usize| g.lines.get(i).and_then(|line| line.1.first().copied());
+            Some([y(1)?, y(2)?])
+        });
         let (spine, blend) = if model_lanes_present {
             (
-                self.spine.update(frame.now, map),
+                self.spine.update(
+                    frame.now,
+                    map,
+                    self.shown.unwrap_or_else(|| self.positions()),
+                    lines,
+                ),
                 self.spine.blend(frame.now),
             )
         } else {
@@ -493,6 +615,7 @@ impl LanePanel {
             self.change = None;
             None
         };
+        self.shown = positions;
         LaneOutput {
             model_lanes_present,
             positions,
@@ -604,45 +727,132 @@ mod tests {
         assert!(!reverse.parked && !reverse.crossed && reverse.positions.is_none());
     }
 
+    fn spine_map(u: f32) -> MapOut {
+        MapOut {
+            radar_log_mono_time: 1_000_000_000,
+            generation: 1,
+            status: STATUS_SPINE_LOCKED,
+            ego_lane_coord: u,
+            lane_width: 3.5,
+            slots: [None; 5],
+            valid: true,
+        }
+    }
+
+    /// Feeds one mapd coordinate and model inner lines per 50 ms tick; returns the left positions.
+    fn spine_run(panel: &mut LanePanel, ticks: &[(f32, [f64; 2])], start: u64) -> Vec<f64> {
+        let car = CarState {
+            speed: 10.,
+            ..Default::default()
+        };
+        ticks
+            .iter()
+            .enumerate()
+            .map(|(i, &(u, lines))| {
+                let now = 1_000_000_000 + 50_000_000 * (start + i as u64);
+                let model = model(now, lines, [1.; 2], None);
+                let map = spine_map(u);
+                panel
+                    .update(now, Some(&model), car, 0., Some(&map))
+                    .positions
+                    .unwrap()[0]
+            })
+            .collect()
+    }
+
+    fn wraps(left: &[f64]) -> usize {
+        left.windows(2)
+            .filter(|w| (w[0] - w[1]).abs() >= 2.)
+            .count()
+    }
+
+    /// mapd's coordinate re-centred by a lane past 0.55, as on the wire.
+    fn wire(u: f32) -> f32 {
+        u - (u + 0.45).floor()
+    }
+
     #[test]
-    fn spine_overrides_model_handoff_with_one_wrap_then_blends() {
+    fn spine_changes_lane_once_where_the_model_sees_the_line_crossed() {
         let mut panel = LanePanel::default();
         let car = CarState {
             speed: 10.,
             ..Default::default()
         };
-        let model = model(1_000_000_000, [-1.5, 1.5], [1.; 2], Some(0));
-        let mut map = MapOut {
-            radar_log_mono_time: 1_000_000_000,
-            generation: 1,
-            status: STATUS_SPINE_LOCKED,
-            ego_lane_coord: 0.48,
-            lane_width: 3.5,
-            slots: [None; 5],
-            valid: true,
-        };
-        let mut frame = |tick: u64, map: Option<&MapOut>| {
+        let hidden =
+            LanePanel::default().update(1_000_000_000, None, car, 0., Some(&spine_map(0.)));
+        assert!(!hidden.model_lanes_present && hidden.positions.is_none() && !hidden.crossed);
+
+        // 0.8 m/s to the right; the locked road puts the car past the line before the model does.
+        let ticks: Vec<(f32, [f64; 2])> = (0..60)
+            .map(|i| {
+                let u = 0.012 * i as f32;
+                let y = 3.5 * f64::from(u);
+                let lines = if i < 50 {
+                    [-1.75 - y, 1.75 - y]
+                } else {
+                    [1.75 - y, 5.25 - y]
+                };
+                (wire(u), lines)
+            })
+            .collect();
+        let left = spine_run(&mut panel, &ticks, 0);
+        assert_eq!(left[0], 1.75, "starts where the cluster showed the car");
+        assert_eq!(left[49], 3.5, "on the line until the model crosses it");
+        assert_eq!(wraps(&left), 1);
+        assert!(left[50] < 1.);
+        assert!(panel.spine.crossed);
+
+        let last = *left.last().unwrap();
+        let model = model(
+            1_000_000_000 + 50_000_000 * 60,
+            [-0.35, 3.15],
+            [1.; 2],
+            None,
+        );
+        let mut frame = |tick: u64| {
             panel.update(
                 1_000_000_000 + 50_000_000 * tick,
                 Some(&model),
                 car,
                 0.,
-                map,
+                None,
             )
         };
-        let hidden =
-            LanePanel::default().update(map.radar_log_mono_time, None, car, 0., Some(&map));
-        assert!(!hidden.model_lanes_present && hidden.positions.is_none() && !hidden.crossed);
-        assert!(!frame(0, Some(&map)).crossed);
-        map.ego_lane_coord = 0.51;
-        assert_eq!(frame(1, Some(&map)).positions, Some([3.5, 0.]));
-        map.ego_lane_coord = 0.53;
-        let wrapped = frame(2, Some(&map));
-        assert!(wrapped.crossed);
-        assert!(wrapped.positions.unwrap()[0] < 0.2);
-        let first = frame(3, None);
-        assert_eq!(first.positions, wrapped.positions);
+        let first = frame(60);
+        assert!((first.positions.unwrap()[0] - last).abs() < 1e-9);
         assert!(!first.crossed);
-        assert!(frame(4, None).positions.unwrap()[0] > first.positions.unwrap()[0]);
+    }
+
+    #[test]
+    fn spine_never_changes_lane_without_the_model_crossing_a_line() {
+        let mut panel = LanePanel::default();
+        let ticks: Vec<(f32, [f64; 2])> = (0..30)
+            .map(|i| i as f32 / 60.)
+            .chain((0..60).map(|i| 0.5 + 0.08 * if i % 6 < 3 { 1. } else { -1. }))
+            .map(|u| (wire(u), [-1.5, 1.5]))
+            .collect();
+        assert_eq!(wraps(&spine_run(&mut panel, &ticks, 0)), 0);
+    }
+
+    #[test]
+    fn spine_that_outruns_the_car_hands_back_to_the_model_until_the_lock_ends() {
+        // 00000497 20:13: 10 lanes in 12 s on a ramp without a blinker.
+        let mut panel = LanePanel::default();
+        let ticks: Vec<(f32, [f64; 2])> = (0..120)
+            .map(|i| (wire(0.1 + 0.05 * i as f32), [-1.5, 1.5]))
+            .collect();
+        let left = spine_run(&mut panel, &ticks, 0);
+        assert_eq!(wraps(&left), 0);
+        assert!(panel.spine.rejected);
+        assert!((left[119] - 1.5).abs() < 0.1, "model lanes after the blend");
+
+        let car = CarState {
+            speed: 10.,
+            ..Default::default()
+        };
+        let now = 1_000_000_000 + 50_000_000 * 120;
+        let model = model(now, [-1.5, 1.5], [1.; 2], None);
+        panel.update(now, Some(&model), car, 0., None);
+        assert!(!panel.spine.rejected);
     }
 }
