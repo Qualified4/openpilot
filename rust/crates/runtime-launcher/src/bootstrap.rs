@@ -282,10 +282,24 @@ pub fn main() -> Result<(), Error> {
         signal_hook::consts::SIGINT,
         signal_hook::consts::SIGTERM,
     ])?;
+    let mut notice = None;
     if let Some(reason) = env::var_os(INSTALL_FAILURE) {
         env::remove_var(INSTALL_FAILURE);
-        install_failure(&paths, &reason.to_string_lossy(), &stopped);
-        return Ok(());
+        let reason = reason.to_string_lossy().into_owned();
+        match system::checkout_installed_pair(&paths) {
+            Ok(commit) => {
+                eprintln!("runtime install failed ({reason}); booting the installed runtime's commit {commit}");
+                notice = Some(format!(
+                    "Runtime update failed: {reason}\nstarting the installed version {}",
+                    &commit[..7]
+                ));
+            }
+            Err(error) => {
+                eprintln!("installed runtime commit not restored: {error}");
+                install_failure(&paths, &reason, &stopped);
+                return Ok(());
+            }
+        }
     }
     let Some(lock) = acquire(&paths, &stopped)? else {
         if !stopped.load(Ordering::Relaxed) {
@@ -297,15 +311,44 @@ pub fn main() -> Result<(), Error> {
     // One spinner for every step until the manager's UI, so no step leaves a
     // silent logo and the screen is not reinitialized between steps.
     let mut spinner = status(&paths, "Starting openpilot");
-    system::cleanup_lfs(&paths)?;
+    if let Some(notice) = notice {
+        spinner.update(&notice);
+        pause(Duration::from_secs(5), &stopped);
+    }
+    if let Err(error) = system::cleanup_lfs(&paths) {
+        eprintln!("git-lfs hook cleanup: {error}");
+    }
+    // Recovery before the update exchange: a prepared update that cannot be
+    // installed must never leave the device without SSH and port 6999.
+    if let Err(error) = system::enable_recovery_ssh(&paths) {
+        eprintln!("recovery ssh: {error}");
+    }
+    recovery(&paths);
     let staging = paths.data.join("safe_staging");
     if staging.join("finalized").exists() || staging.join(".runtime-update-journal.json").exists() {
         // Checking a downloaded update hashes its whole runtime and checkout.
         spinner.update("Installing the update\nchecking the downloaded update");
     }
-    let activated = overlay::activate(&paths.repository, &staging, require_agnos_package)?;
+    let activated = match overlay::activate(&paths.repository, &staging, require_agnos_package) {
+        Ok(activated) => activated,
+        Err(error) => {
+            // Keep booting the current checkout and its installed runtime.
+            let reason = format!("Update not installed: {error}");
+            eprintln!("{reason}");
+            match openpilot_runtime_installer::transaction::reject(&staging, &reason) {
+                Ok(rejected) => eprintln!("prepared update moved to {}", rejected.display()),
+                Err(error) => eprintln!("prepared update left in place: {error}"),
+            }
+            spinner.update(&format!("{reason}\nstarting the current version"));
+            pause(Duration::from_secs(5), &stopped);
+            overlay::Outcome::Unchanged
+        }
+    };
     if activated == overlay::Outcome::Activated {
-        // The new checkout's launcher shows its own steps.
+        spinner.update("Installing the update\nstarting the new version");
+        // The boot UI and recovery run from the previous checkout's runtime;
+        // the new checkout's launcher starts its own.
+        system::stop_own_services();
         drop(spinner);
         let temporary = tempfile::NamedTempFile::new_in(&paths.temporary)?;
         serde_json::to_writer(temporary.as_file(), &paths)?;
@@ -321,8 +364,6 @@ pub fn main() -> Result<(), Error> {
         handoff::run_locked_with_signals(command, &lock, &stopped, &mut signals)?;
         return Ok(());
     }
-    system::enable_recovery_ssh(&paths)?;
-    recovery(&paths);
     spinner.update("Starting openpilot\nchecking the runtime package");
     let result = (|| {
         let package_digest = require_agnos_package

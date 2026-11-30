@@ -497,6 +497,9 @@ def main() -> None:
           cloudlog.info("skipping fetch, connection metered")
         elif wait_helper.user_request == UserRequest.CHECK:
           cloudlog.info("skipping fetch, only checking")
+        elif os.path.isdir(os.path.join(STAGING_ROOT, f"rejected-{updater.branches.get(updater.target_branch)}")):
+          # Startup could not install this head (the launcher moved it aside); do not prepare it again.
+          cloudlog.info("skipping fetch, startup rejected this head")
         else:
           updater.fetch_update()
           write_time_to_param(params, "UpdaterLastFetchTime")

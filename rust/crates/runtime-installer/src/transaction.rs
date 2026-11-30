@@ -343,6 +343,11 @@ fn require_fresh_start(root: &Path) -> Result<()> {
         {
             continue;
         }
+        // The boot-locked launcher's own boot UI and recovery server: it stops
+        // them itself before handing off to the exchanged checkout.
+        if descends_from(pid, std::process::id()) {
+            continue;
+        }
         return Err(invalid(format!(
             "live old runtime owner {pid} at {} prevents source exchange; reboot required",
             executable.display()
@@ -355,6 +360,73 @@ fn require_fresh_start(root: &Path) -> Result<()> {
         eprintln!("native activation inventory could not inspect some OS processes; normal reboot boundary remains required");
     }
     Ok(())
+}
+
+fn parent(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // "pid (comm) state ppid ...": comm may contain spaces and parentheses.
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn descends_from(pid: u32, ancestor: u32) -> bool {
+    let mut current = pid;
+    for _ in 0..64 {
+        match parent(current) {
+            Some(next) if next == ancestor => return true,
+            Some(next) if next > 1 && next != current => current = next,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Every live process started (directly or not) by this process.
+pub fn own_descendants() -> Vec<u32> {
+    let me = std::process::id();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&pid| pid != me && descends_from(pid, me))
+        .collect()
+}
+
+const REJECTED_PREFIX: &str = "rejected-";
+
+/// The directory a startup that could not activate a prepared update moves it
+/// to; updaters never prepare the same head again while it exists.
+pub fn rejected_path(staging: &Path, target: &str) -> PathBuf {
+    staging.join(format!("{REJECTED_PREFIX}{target}"))
+}
+
+/// Move a prepared update that failed to activate out of the startup path,
+/// with its reason, so the current checkout and runtime keep booting.
+/// Returns the rejected directory.
+pub fn reject(staging: &Path, reason: &str) -> Result<PathBuf> {
+    let _lock = acquire(staging)?;
+    let journal = staging.join(JOURNAL);
+    let finalized = staging.join("finalized");
+    let target = identity::read_json::<Ready>(&journal)
+        .or_else(|_| read_ready(&finalized))
+        .ok()
+        .filter(|ready| ready.validate().is_ok())
+        .map_or_else(|| "unknown".to_owned(), |ready| ready.target_commit);
+    let rejected = rejected_path(staging, &target);
+    if fs::symlink_metadata(&rejected).is_ok() {
+        fs::remove_dir_all(&rejected)?;
+    }
+    if fs::symlink_metadata(&finalized).is_ok_and(|m| m.is_dir()) {
+        fs::rename(&finalized, &rejected)?;
+    } else {
+        fs::create_dir(&rejected)?;
+    }
+    if fs::symlink_metadata(&journal).is_ok() {
+        fs::rename(&journal, rejected.join(JOURNAL))?;
+    }
+    fs::write(rejected.join("reason.txt"), format!("{reason}\n"))?;
+    sync_directory(staging)?;
+    Ok(rejected)
 }
 
 const INSTALLER_ASSET: &str = "openpilot-runtime-install";
@@ -997,6 +1069,43 @@ mod tests {
             fs::read_to_string(root.join("source")).unwrap(),
             "replacement source"
         );
+    }
+    #[test]
+    fn rejected_update_leaves_the_startup_path_with_its_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let staging = &temp.path().join("staging");
+        fs::create_dir(staging).unwrap();
+        let finalized = staging.join("finalized");
+        fs::create_dir(&finalized).unwrap();
+        let ready = Ready {
+            schema: 1,
+            previous_commit: "a".repeat(40),
+            target_commit: "c".repeat(40),
+            nonce: "abc123".into(),
+        };
+        write_json(&finalized.join(READY), &ready).unwrap();
+        write_json(&staging.join(JOURNAL), &ready).unwrap();
+        let rejected = reject(staging, "Update not installed: test").unwrap();
+        assert_eq!(rejected, rejected_path(staging, &"c".repeat(40)));
+        assert!(!finalized.exists() && !staging.join(JOURNAL).exists());
+        assert!(rejected.join(READY).is_file() && rejected.join(JOURNAL).is_file());
+        assert_eq!(
+            fs::read_to_string(rejected.join("reason.txt")).unwrap(),
+            "Update not installed: test\n"
+        );
+        // Startup then sees nothing to activate.
+        let root = temp.path().join("root");
+        fs::create_dir(&root).unwrap();
+        assert!(!activate(&root, staging, staging).unwrap());
+    }
+    #[test]
+    fn own_children_are_not_live_old_runtime_owners() {
+        let mut child = Command::new("sleep").arg("5").spawn().unwrap();
+        assert!(own_descendants().contains(&child.id()));
+        assert!(descends_from(child.id(), std::process::id()));
+        assert!(!descends_from(std::process::id(), child.id()));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
     #[test]
     fn prepared_update_on_another_head_is_removed_and_matching_one_kept() {

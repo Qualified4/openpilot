@@ -158,3 +158,66 @@ pub(super) fn agnos(
     }
     Err(Error::Configuration("AGNOS automatic updater stopped three times; inspect agnos-updater-ui.log and use recovery port 6999".into()))
 }
+
+/// Stop every process this launcher started (boot UI, recovery services)
+/// before handing off to an exchanged checkout: they run the previous runtime.
+pub(super) fn stop_own_services() {
+    use rustix::process::{kill_process, Pid, Signal};
+    use std::time::{Duration, Instant};
+    for (signal, wait) in [(Signal::TERM, Duration::from_secs(2)), (Signal::KILL, Duration::from_secs(1))] {
+        let pids = openpilot_runtime_installer::transaction::own_descendants();
+        if pids.is_empty() {
+            return;
+        }
+        for pid in pids {
+            if let Some(pid) = Pid::from_raw(pid as i32) {
+                let _ = kill_process(pid, signal);
+            }
+        }
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline
+            && !openpilot_runtime_installer::transaction::own_descendants().is_empty()
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// After a manual `git pull`/`reset` whose runtime could not be installed
+/// (no network), go back to the commit the installed runtime was built from,
+/// so the device boots a matching pair instead of waiting for a download.
+/// Only a clean tracked tree is moved; nothing local is discarded.
+pub(super) fn checkout_installed_pair(paths: &Paths) -> Result<String, Error> {
+    let manifest: serde_json::Value = serde_json::from_reader(fs::File::open(
+        paths.repository.join("rust/runtime-manifest.json"),
+    )?)?;
+    let commit = manifest
+        .get("source_commit")
+        .and_then(serde_json::Value::as_str)
+        .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| Error::Configuration("installed runtime has no source commit".into()))?
+        .to_owned();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+            .args(args)
+            .current_dir(&paths.repository)
+            .output()
+    };
+    let status = git(&["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])?;
+    if !status.status.success() || !status.stdout.is_empty() {
+        return Err(Error::Configuration("checkout has local changes".into()));
+    }
+    if !git(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?.status.success() {
+        return Err(Error::Configuration(format!("installed runtime commit {commit} is not in the checkout")));
+    }
+    let reset = git(&["reset", "--quiet", "--keep", &commit])?;
+    if !reset.status.success() {
+        return Err(Error::Configuration(format!(
+            "git reset to {commit} failed: {}",
+            String::from_utf8_lossy(&reset.stderr).trim()
+        )));
+    }
+    Ok(commit)
+}
+

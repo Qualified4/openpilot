@@ -1,6 +1,6 @@
 //! Readiness/cooldown and locked checkout revalidation from _attempt_update.
 mod locked;
-use super::{Failure, Pull};
+use super::{events, Failure, Pull};
 use crate::{auto_update, git_status, repo_update, Error, Value};
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -15,6 +15,34 @@ pub struct Update {
     recovery: Arc<repo_update::Recovery>,
     policy: Policy,
     last_pull_at: f64,
+    rejected_reported: Option<String>,
+}
+
+/// Where prepared updates live (the launcher's `/data/safe_staging`).
+fn staging(repository: &std::path::Path) -> std::path::PathBuf {
+    std::env::var_os("STAGING_ROOT")
+        .or_else(|| std::env::var_os("UPDATER_STAGING_ROOT"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            repository
+                .parent()
+                .unwrap_or(std::path::Path::new("/data"))
+                .join("safe_staging")
+        })
+}
+
+/// Startup could not install this head and moved it to `rejected-<head>`
+/// with its reason; preparing it again would only reboot into the same
+/// failure. Returns the recorded reason.
+pub(crate) fn rejected_reason(repository: &std::path::Path, head: &str) -> Option<String> {
+    let rejected = staging(repository).join(format!("rejected-{head}"));
+    if !rejected.is_dir() {
+        return None;
+    }
+    Some(
+        std::fs::read_to_string(rejected.join("reason.txt"))
+            .map_or_else(|_| "startup could not install it".into(), |r| r.trim().to_owned()),
+    )
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +67,7 @@ impl Update {
             recovery,
             policy,
             last_pull_at: f64::NEG_INFINITY,
+            rejected_reported: None,
         }
     }
 
@@ -76,10 +105,25 @@ impl Update {
                 Value::text(status.target_head.as_deref().unwrap_or("")),
             ),
         ]);
-        let (behind, _) = auto_update::verified_update_target(&value)?;
+        let (behind, head) = auto_update::verified_update_target(&value)?;
         if behind == num_bigint::BigInt::from(0)
             || (self.policy.monotonic)() - self.last_pull_at < auto_update::COOLDOWN
         {
+            return Ok(unchanged());
+        }
+        let head = head.string().map_err(Error::from)?;
+        if let Some(reason) = rejected_reason(&self.pull.service.repository().directory, &head) {
+            if self.rejected_reported.as_deref() != Some(head.as_str()) {
+                self.rejected_reported = Some(head.clone());
+                self.pull.error(
+                    "update_rejected",
+                    events::ErrorEvent {
+                        detail: format!("{head}: {reason}"),
+                        blocked: false,
+                        fields: Value::object([("target_head", Value::text(&head))]),
+                    },
+                )?;
+            }
             return Ok(unchanged());
         }
         let result = self.locked(&status, stopped).await;
@@ -112,5 +156,28 @@ impl Update {
         }
         println!("[auto_update] waiting: {message}");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_head_rejected_by_startup_is_not_prepared_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = temp.path().join("openpilot");
+        let (rejected, other) = ("c".repeat(40), "d".repeat(40));
+        assert_eq!(super::rejected_reason(&repository, &rejected), None);
+        let directory = temp.path().join("safe_staging").join(format!("rejected-{rejected}"));
+        std::fs::create_dir_all(&directory).unwrap();
+        assert_eq!(
+            super::rejected_reason(&repository, &rejected).as_deref(),
+            Some("startup could not install it")
+        );
+        std::fs::write(directory.join("reason.txt"), "Update not installed: x\n").unwrap();
+        assert_eq!(
+            super::rejected_reason(&repository, &rejected).as_deref(),
+            Some("Update not installed: x")
+        );
+        assert_eq!(super::rejected_reason(&repository, &other), None);
     }
 }
