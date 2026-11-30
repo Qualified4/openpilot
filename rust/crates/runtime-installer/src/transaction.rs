@@ -621,6 +621,8 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
         .rand_bytes(PENDING_NONCE_LENGTH)
         .tempdir_in(&staging)?;
     let candidate = pending.path().join("checkout");
+    // Same line format as the install stages, for Carrot Web's progress.
+    println!("Runtime install progress: Runtime update: preparing the checkout");
     output(
         git_command(&source)
             .args([

@@ -12,7 +12,7 @@ function notifications(language = "en") {
   vm.runInContext(readFileSync(new URL(`../js/translations/${language}.js`, import.meta.url), "utf8"), context);
   const source = readFileSync(new URL("../src/features/tools/notifications.js", import.meta.url), "utf8")
     .replace('import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";', "")
-    .replace("  global.CarrotToolsNotifications = {", "  global.contract = { localizedResultSummary, friendlyEmptyOutput, formatGitUpdateSummary, makeJobEntry };\n  global.CarrotToolsNotifications = {");
+    .replace("  global.CarrotToolsNotifications = {", "  global.contract = { localizedResultSummary, friendlyEmptyOutput, formatGitUpdateSummary, makeJobEntry, installProgressText, installSummaryText };\n  global.CarrotToolsNotifications = {");
   vm.runInContext(source, context);
   return window.contract;
 }
@@ -71,4 +71,16 @@ test("failed native staging names the installer's last line", () => {
   const value = job("git_pull", { ok: false, staged: false, reboot_required: false, out: "Fetching origin\nruntime installer: insufficient disk space for the update\n" });
   value.status = "failed";
   assert.ok(view.makeJobEntry(value, 0).summary.endsWith(": runtime installer: insufficient disk space for the update"));
+});
+test("installer steps and the closing summary read in the owner's language", () => {
+  const ko = notifications("ko");
+  assert.equal(ko.installProgressText("downloading changed files 2/5 40% (0.7/1.8 MB)"), "바뀐 파일 내려받는 중 2/5개 · 0.7/1.8 MB");
+  assert.equal(ko.installProgressText("downloading full package 50% (238.0/476.5 MB)"), "전체 패키지 내려받는 중 · 238.0/476.5 MB");
+  assert.equal(ko.installProgressText("downloading 2/5 files 50%"), "내려받는 중 2/5개");
+  assert.equal(ko.installProgressText("verifying files"), "파일 검증 중");
+  assert.equal(ko.installProgressText("prepare verified native source and package"), "prepare verified native source and package");
+  const value = job("git_pull", { out: "Runtime delta install: reused 838 files, downloaded 3 files (1826746 bytes)\nComplete native source/package update staged" });
+  assert.equal(ko.installSummaryText(value), "바뀐 파일만 받음: 재사용 838개, 받은 파일 3개 (1.8 MB)");
+  assert.equal(notifications().installSummaryText(job("git_pull", { out: "Runtime full install: downloaded the full package (476475091 bytes)" })), "Downloaded the full package (476.5 MB)");
+  assert.ok(notifications().localizedResultSummary(value).endsWith("Changed files only: reused 838, downloaded 3 (1.8 MB)"));
 });

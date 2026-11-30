@@ -419,13 +419,56 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     return (lines[lines.length - 1] || "").slice(0, 300);
   }
 
+  const megabytes = (bytes) => (Number(bytes) / 1e6).toFixed(1);
+
+  // The installer's step line (relayed as the job message while it runs).
+  function installProgressText(message) {
+    const text = String(message || "").trim();
+    let m;
+    if ((m = text.match(/^downloading changed files (\d+)\/(\d+) \d+% \(([\d.]+)\/([\d.]+) MB\)$/))) {
+      return uiText("tools_install_delta", "Downloading changed files {done}/{total} · {mb_done}/{mb_total} MB", { done: m[1], total: m[2], mb_done: m[3], mb_total: m[4] });
+    }
+    if ((m = text.match(/^downloading full package \d+% \(([\d.]+)\/([\d.]+) MB\)$/))) {
+      return uiText("tools_install_full", "Downloading the full package · {mb_done}/{mb_total} MB", { mb_done: m[1], mb_total: m[2] });
+    }
+    if ((m = text.match(/^downloading (\d+)\/(\d+) files \d+%$/))) {
+      return uiText("tools_install_files", "Downloading {done}/{total} files", { done: m[1], total: m[2] });
+    }
+    const steps = {
+      "checking release": ["tools_install_checking", "Checking the release"],
+      "preparing the checkout": ["tools_install_preparing", "Copying the checkout for the update"],
+      "extracting package": ["tools_install_extracting", "Unpacking the package"],
+      "reusing unchanged files": ["tools_install_linking", "Reusing unchanged files"],
+      "verifying files": ["tools_install_verifying", "Verifying files"],
+    };
+    return steps[text] ? uiText(steps[text][0], steps[text][1]) : text;
+  }
+
+  // The installer's closing line: what this update downloaded.
+  function installSummaryText(job) {
+    const result = job?.result && typeof job.result === "object" ? job.result : {};
+    const out = String(result.out || job?.log || "");
+    let m;
+    if ((m = out.match(/Runtime delta install: reused (\d+) files, downloaded (\d+) files \((\d+) bytes\)/))) {
+      return uiText("tools_install_summary_delta", "Changed files only: reused {reused}, downloaded {downloaded} ({mb} MB)", { reused: m[1], downloaded: m[2], mb: megabytes(m[3]) });
+    }
+    if ((m = out.match(/Runtime full install: downloaded the full package \((\d+) bytes\)/))) {
+      return uiText("tools_install_summary_full", "Downloaded the full package ({mb} MB)", { mb: megabytes(m[1]) });
+    }
+    return "";
+  }
+
   function nativeUpdateSummary(job) {
     const result = job?.result && typeof job.result === "object" ? job.result : {};
     if (typeof result.staged !== "boolean") return "";
     if (!result.staged) return uiText("git_result_native_not_staged", "Update was not staged.");
     if (result.ok === false || job?.status === "failed" || job?.status === "running") return "";
     if (result.rebooting) return uiText("git_result_native_staged_rebooting", "Verified package repair staged. Reboot requested.");
-    if (result.reboot_required) return uiText("git_result_native_staged", "Verified update staged. Reboot to apply.");
+    if (result.reboot_required) {
+      const staged = uiText("git_result_native_staged", "Verified update staged. Reboot to apply.");
+      const installed = installSummaryText(job);
+      return installed ? `${staged} ${installed}` : staged;
+    }
     return "";
   }
 
@@ -1461,6 +1504,8 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
 
   global.CarrotToolsNotifications = {
     stageFailureLine,
+    installProgressText,
+    installSummaryText,
     bindPanelDrag,
     bindStatusGesture,
     unreadCount,

@@ -145,6 +145,7 @@ pub(crate) fn install(
             done_bytes: summary.downloaded_bytes,
             total_bytes,
             partial: Some(part.clone()),
+            full: false,
         });
         local.insert(
             (*sha).to_owned(),

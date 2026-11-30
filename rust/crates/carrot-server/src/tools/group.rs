@@ -56,7 +56,7 @@ impl Group {
             if observed {
                 self.wait(changed).await?;
             } else {
-                tokio::try_join!(self.wait(changed), read(pipe, output, log, progress))?;
+                tokio::try_join!(self.wait(changed), read(pipe, output, log, progress, None))?;
             }
             Ok::<_, Failure>(())
         };
@@ -81,11 +81,13 @@ impl Drop for Group {
         }
     }
 }
+type Tap<'a> = Option<&'a (dyn Fn(&str) + Send + Sync)>;
 async fn read(
     pipe: &AsyncFd<std::io::PipeReader>,
     output: &mut Vec<u8>,
     log: &Option<(Arc<Store>, String)>,
     progress: &AtomicU64,
+    tap: Tap<'_>,
 ) -> Result<(), Failure> {
     let mut buffer = [0; 1024];
     loop {
@@ -97,6 +99,9 @@ async fn read(
             Ok(Ok(0)) => return Ok(()),
             Ok(Ok(count)) => {
                 progress.fetch_add(count as u64, Ordering::Relaxed);
+                if let Some(tap) = tap {
+                    tap(&String::from_utf8_lossy(&buffer[..count]));
+                }
                 if let Some((store, id)) = log {
                     store.append(id, &Value::text(&String::from_utf8_lossy(&buffer[..count])))?;
                 } else {
@@ -115,6 +120,8 @@ async fn read(
 pub struct Stall {
     pub limit: Duration,
     pub filesystem: PathBuf,
+    /// Sees each chunk of output as it arrives (live progress for the job).
+    pub on_output: Option<Box<dyn Fn(&str) + Send + Sync>>,
 }
 fn free_bytes(path: &std::path::Path) -> u64 {
     rustix::fs::statvfs(path)
@@ -182,9 +189,10 @@ pub(super) async fn run(
     let pipe = AsyncFd::new(pipe).map_err(Error::from)?;
     let mut output = Vec::new();
     let progress = AtomicU64::new(0);
+    let tap = stall.as_ref().and_then(|stall| stall.on_output.as_deref());
     let complete = async {
         let ((), status) = tokio::try_join!(
-            read(&pipe, &mut output, &log, &progress),
+            read(&pipe, &mut output, &log, &progress, tap),
             group.wait(&mut changed)
         )?;
         Ok::<_, Failure>(status)
@@ -217,7 +225,7 @@ pub(super) async fn run(
         }
         result => {
             group.stop(&mut changed, &pipe, &mut output, &log, &progress).await?;
-            read(&pipe, &mut output, &log, &progress).await?;
+            read(&pipe, &mut output, &log, &progress, None).await?;
             match result {
                 Some(Err(error)) => {
                     if matches!(error, Failure::Timeout) {

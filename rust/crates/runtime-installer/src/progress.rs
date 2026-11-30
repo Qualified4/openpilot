@@ -102,6 +102,8 @@ pub(crate) enum Stage {
         done_bytes: u64,
         total_bytes: u64,
         partial: Option<PathBuf>,
+        /// The whole package archive rather than changed files only.
+        full: bool,
     },
     Extracting,
     Linking,
@@ -118,6 +120,7 @@ impl Stage {
                 done_bytes,
                 total_bytes,
                 partial,
+                full,
             } => {
                 let current = partial
                     .as_ref()
@@ -129,7 +132,13 @@ impl Stage {
                 } else {
                     u128::from(done) * 100 / u128::from(*total_bytes)
                 };
-                format!("downloading {files_done}/{files_total} files {percent}%")
+                let megabytes = |bytes: u64| format!("{:.1}", bytes as f64 / 1_000_000.0);
+                let (done, total) = (megabytes(done), megabytes(*total_bytes));
+                if *full {
+                    format!("downloading full package {percent}% ({done}/{total} MB)")
+                } else {
+                    format!("downloading changed files {files_done}/{files_total} {percent}% ({done}/{total} MB)")
+                }
             }
             Self::Extracting => "extracting package".to_owned(),
             Self::Linking => "reusing unchanged files".to_owned(),
@@ -204,10 +213,26 @@ mod tests {
             files_done: 2,
             files_total: 5,
             done_bytes: 25,
-            total_bytes: 100,
+            total_bytes: 100_000_000,
             partial: Some(partial),
+            full: false,
         };
-        assert_eq!(stage.text(), "Runtime update\ndownloading 2/5 files 50%");
+        assert_eq!(
+            stage.text(),
+            "Runtime update\ndownloading changed files 2/5 0% (0.0/100.0 MB)"
+        );
+        let stage = Stage::Downloading {
+            files_done: 0,
+            files_total: 1,
+            done_bytes: 238_000_000,
+            total_bytes: 476_000_000,
+            partial: None,
+            full: true,
+        };
+        assert_eq!(
+            stage.text(),
+            "Runtime update\ndownloading full package 50% (238.0/476.0 MB)"
+        );
         assert_eq!(
             Stage::Extracting.text(),
             "Runtime update\nextracting package"

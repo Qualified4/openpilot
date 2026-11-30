@@ -855,7 +855,8 @@ let toolsRunQueueTail = Promise.resolve();
 let toolsRunQueueLength = 0;
 
 function updateToolsRunningState(labels, snapshot) {
-  const message = String(snapshot?.message || labels.running || "");
+  const raw = String(snapshot?.message || labels.running || "");
+  const message = window.CarrotToolsNotifications?.installProgressText?.(raw) || raw;
   const stepCurrent = Number(snapshot?.step_current || 0);
   const stepTotal = Number(snapshot?.step_total || 0);
   const progressValue = Number(snapshot?.progress);
@@ -968,7 +969,8 @@ async function runToolNow(action, payload) {
         throw new Error(errMsg);
       }
 
-      toolsMetaSet(labels.done);
+      const installed = window.CarrotToolsNotifications?.installSummaryText?.(snapshot) || "";
+      toolsMetaSet(installed ? `${labels.done} · ${installed}` : labels.done);
       toolsProgressSet(100, { active: true, indeterminate: false });
       refreshToolsNotificationJobs().catch(() => {});
       window.setTimeout(() => {

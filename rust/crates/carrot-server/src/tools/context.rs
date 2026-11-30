@@ -160,9 +160,24 @@ impl Context {
             timeout: Some(Duration::from_secs(cap)),
         };
         if self.streaming() {
+            let jobs = Arc::clone(&self.jobs);
+            let id = self.id.clone();
             let stall = runner::Stall {
                 limit: Duration::from_secs(stall),
                 filesystem: self.config.paths.repository.clone(),
+                on_output: Some(Box::new(move |chunk: &str| {
+                    let (Some(id), Some((message, percent))) = (&id, install_progress(chunk)) else {
+                        return;
+                    };
+                    let progress = Progress {
+                        message: Some(message),
+                        current: percent,
+                        total: percent.map(|_| 100),
+                    };
+                    if let Err(error) = jobs.progress(id, progress) {
+                        eprintln!("Tools install progress: {error}");
+                    }
+                })),
             };
             self.runner.watched_job(command, None, stall).await
         } else {
@@ -222,5 +237,44 @@ impl Context {
                 .map_err(|error| Error::Source(error.to_string()))?;
         }
         Ok(())
+    }
+}
+
+/// The installer prints `Runtime install progress: Runtime update: <step>` whenever
+/// its step changes (`downloading changed files 2/5 40% (0.7/1.8 MB)`, `verifying
+/// files`, ...). Returns the newest step in `chunk` and its percent, if any.
+pub(super) fn install_progress(chunk: &str) -> Option<(&str, Option<i64>)> {
+    let line = chunk
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("Runtime install progress: "))?;
+    let step = line.strip_prefix("Runtime update: ").unwrap_or(line);
+    let percent = step
+        .split_whitespace()
+        .find_map(|word| word.strip_suffix('%')?.parse::<i64>().ok());
+    Some((step, percent))
+}
+
+#[cfg(test)]
+mod install_progress_tests {
+    use super::install_progress;
+    #[test]
+    fn newest_installer_step_and_percent_are_read() {
+        let chunk = "Runtime install progress: Runtime update: checking release\n\
+            Runtime install progress: Runtime update: downloading changed files 2/5 40% (0.7/1.8 MB)\n";
+        assert_eq!(
+            install_progress(chunk),
+            Some(("downloading changed files 2/5 40% (0.7/1.8 MB)", Some(40)))
+        );
+        // The previous installer's shorter line still gives a percent.
+        assert_eq!(
+            install_progress("Runtime install progress: Runtime update: downloading 2/5 files 50%"),
+            Some(("downloading 2/5 files 50%", Some(50)))
+        );
+        assert_eq!(
+            install_progress("Runtime install progress: Runtime update: verifying files\n"),
+            Some(("verifying files", None))
+        );
+        assert_eq!(install_progress("Fetching origin\n"), None);
     }
 }

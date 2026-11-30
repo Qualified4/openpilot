@@ -221,6 +221,7 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
             done_bytes: 0,
             total_bytes: descriptor.archive.bytes,
             partial: Some(archive_path.clone()),
+            full: true,
         });
         match &options.offline {
             Some((archive, _)) => copy_bounded(archive, &archive_path, descriptor.archive.bytes)?,
@@ -234,6 +235,12 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
             || identity::digest(&archive_path)? != descriptor.archive.sha256
         {
             return Err(invalid("archive bytes or SHA-256 mismatch"));
+        }
+        if options.offline.is_none() {
+            println!(
+                "Runtime full install: downloaded the full package ({} bytes)",
+                descriptor.archive.bytes
+            );
         }
         progress.set(progress::Stage::Extracting);
         // Keep exactly this generation's verified compressed package for offline
