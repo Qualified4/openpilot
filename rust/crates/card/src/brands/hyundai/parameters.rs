@@ -70,25 +70,18 @@ pub fn parameters(input: ParamsInput<'_>) -> Result<Builder<HeapAllocator>, Erro
         detection.flags |= flags::CLUSTER_DIRECT_TX;
         detection.safety_param |= flags::safety::CLUSTER_DIRECT_TX;
     }
-    // carrot interface.py (6af3073e3): select the Kick by the observed
-    // protocol and harness, never the model name. Runtime CRC/counter/driver
-    // checks still precede each new Kick request.
-    let ecan_size = |address| super::bus::size(input.fingerprints, detection.bus.ecan, address);
-    let kick = detection.flags & flags::CANFD != 0
-        && super::spas::kick_compatible_with(
-            ecan_size,
-            detection.bus.ecan,
-            detection.flags & flags::CAMERA_SCC != 0,
-        )
-        && input.settings.get_bool("CanfdBlinkerKick")?;
     if detection.flags & flags::CANFD != 0
         && detection.flags & flags::CAMERA_SCC != 0
         && super::bus::size(input.fingerprints, detection.bus.cam, 0x1ea) == Some(32)
     {
         detection.ext_flags |= flags::ext::CANFD_INDICATOR_HOLD;
     }
-    if kick && input.settings.get_bool("CanfdBlinkerControl")? {
-        // The Kick and the SPAS lease are exclusive; the Kick wins.
+    // ccnc-hda1 interface.py: CanfdBlinkerKick (carcontroller path, any CAN-FD
+    // car) and the SPAS lease both pause APRK and send 0x16A; the Kick wins.
+    if detection.flags & flags::CANFD != 0
+        && input.settings.get_bool("CanfdBlinkerKick")?
+        && input.settings.get_bool("CanfdBlinkerControl")?
+    {
         input.settings.put_bool("CanfdBlinkerControl", false)?;
     }
     // carrot interface.py: opt-in SPAS indicators need both exact ECAN SPAS
@@ -97,17 +90,25 @@ pub fn parameters(input: ParamsInput<'_>) -> Result<Builder<HeapAllocator>, Erro
         && input.settings.get_bool("CanfdBlinkerControl")?
         && {
             let size = |address| super::bus::size(input.fingerprints, detection.bus.ecan, address);
-            super::spas::compatible_with(size) || super::spas::absent_with(size)
+            // ccnc-hda1 interface.py: both exact ECAN SPAS messages only
+            super::spas::compatible_with(size)
         }
         && detection.flags & flags::ENABLE_BLINKERS == 0
     {
         detection.flags |= flags::CANFD_SPAS_BLINKERS;
         detection.safety_param |= flags::safety::CANFD_SPAS_BLINKERS;
     }
-    if kick {
-        // panda admits the Kick ids only with this flag; read at fingerprint
-        // time, so switching it on applies from the next onroad start.
-        detection.safety_param |= flags::safety::CANFD_BLINKER_KICK;
+    // ccnc-hda1 sets no CANFD_BLINKER_KICK: carrot-wip's KickOutput stays
+    // inert and panda admits 0x7B1/0x165/0x16A whenever the lease is off.
+    // CanfdBlinkerKickMode 2/3: panda queues our SPAS frames directly instead
+    // of holding them for the stock frame; read at fingerprint time.
+    if detection.flags & flags::CANFD != 0
+        && (input.settings.get_bool("CanfdBlinkerKick")?
+            || input.settings.get_bool("CanfdBlinkerHoldChange")?
+            || input.settings.get_bool("CanfdBlinkerHoldWait")?)
+        && matches!(setting_int(input.settings, "CanfdBlinkerKickMode")?, 2 | 3)
+    {
+        detection.safety_param |= flags::safety::CANFD_SPAS_DIRECT;
     }
     cp.set_brand("hyundai");
     cp.set_flags(detection.flags);

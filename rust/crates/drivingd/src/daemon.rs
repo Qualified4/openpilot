@@ -1,6 +1,6 @@
 use crate::{process, Options};
 use openpilot_cereal::car_capnp::car_params;
-use openpilot_desire::{command::CommandReader, helper::DesireHelper, types::State as DesireState};
+use openpilot_desire::{command::CommandReader, helper::DesireHelper};
 use openpilot_driving_modeld::{
     bus::{self, Inputs},
     diagnostics::{thread_cpu, FrameTiming},
@@ -220,7 +220,7 @@ pub fn run(
     let mut internal_stale = false;
     let mut camera_gap = openpilot_driving_modeld::camera_gap::CameraGapTrace::default();
     let mut diagnostics = RuntimeDiagnostics::new("modeld", 1.0);
-    let mut markings = lane_marking::LaneMarking::new(process::timestamp()?);
+    let mut yellow = lane_marking::YellowSolid::default();
     while !stop.load(Ordering::Relaxed) {
         if let Some(candidate) = usb_discovery.as_ref().and_then(|rx| rx.try_recv().ok()) {
             recovery = Some(candidate);
@@ -451,22 +451,14 @@ pub fn run(
                 .as_mut()
                 .map_or(Ok(None), |subscriber| subscriber.receive(Duration::ZERO));
             let now = process::timestamp()?;
-            let changing = matches!(
-                publication.desire.lane_change_state,
-                DesireState::Starting | DesireState::Finishing
-            );
-            // Live camerad leaves the VIPC valid bit false. live_camera checks EOF freshness.
-            let camera = if stripnet_enabled && !simulation && calibration.seen() {
-                lane_marking::live_camera(frame.metadata.frame_id, frame.metadata.timestamp_eof)
+            // ccnc-hda1 DesireHelper: LaneChangeYellowSolid with the StripNet
+            // mode on reads modeld's latest parsed packet (lane_type/marking.py).
+            yellow.receive(marking.as_ref().map(|bytes| bytes.as_deref()), now);
+            let yellow_solid = if stripnet_enabled && publication.desire.config_yellow_solid() {
+                yellow.current(now)
             } else {
-                None
+                [false; 2]
             };
-            let yellow_solid = markings.update(
-                now,
-                camera,
-                changing,
-                marking.as_ref().map(|bytes| bytes.as_deref()),
-            );
             let mut messages = publication.build(
                 &mut state,
                 Output {

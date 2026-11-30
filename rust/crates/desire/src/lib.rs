@@ -1,3 +1,4 @@
+pub mod blinker_hold;
 pub mod command;
 pub mod helper;
 pub mod indicator;

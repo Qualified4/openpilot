@@ -32,6 +32,14 @@ pub struct Config {
     /// BlinkerLatchedTurn in m/s, 0 = off.
     pub latched_turn: f64,
     pub lever_wait: bool,
+    /// CanfdBlinkerKick and CanfdBlinkerKickModel: own the lamp of a model
+    /// lane change start for the carcontroller kick.
+    pub kick_model: bool,
+    /// CanfdBlinkerHoldChange / CanfdBlinkerHoldWait (blinker_hold.rs).
+    pub hold_change: bool,
+    pub hold_wait: bool,
+    /// LaneChangeYellowSolid: a confirmed StripNet yellow solid blocks that side.
+    pub yellow_solid: bool,
 }
 
 /// Physical-indicator observer switches, read every 20 frames on supported

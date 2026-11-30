@@ -175,7 +175,7 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 | ONNX 차선·BSD | `ShareData`, `OnnxBsdEnabled`, `OnnxLaneThreshold`, `OnnxLaneIntervalMs`, `OnnxBsdThreshold`, `OnnxBsdSmoothingMs`, `OnnxBsdIntervalMs` | 차선 종류 인식과 별도 카메라 BSD 실행 및 세부 조정 |
 | 중앙 보정 | `PathOffset`, `CameraYawTrimDeg` | 레인모드 경로의 좌우 위치와 카메라 YAW 미세 보정 |
 | 조향감 | `SteerActuatorDelay`, `LatSmoothSec`, `LatSuspendAngleDeg`, `CustomSR`, `SteerRatioRate` | 조향 시점, 평활화, 일시중지 각도와 조향비 |
-| [차로 변경](lane-change.md)·자동 턴 | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeBsd`, `LaneLineCheck`, `AutoTurnControl`, `AutoTurnControlRightLaneChange`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange` | 차로 변경 진입 조건과 ATC 동작 |
+| [차로 변경](lane-change.md)·자동 턴 | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeBsd`, `LaneChangeYellowSolid`, `LaneLineCheck`, `AutoTurnControl`, `AutoTurnControlRightLaneChange`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange` | 차로 변경 진입 조건과 ATC 동작 |
 | 레인모드 | `LatMpcPathCost`, `LatMpcMotionCost`, `LatMpcAccelCost`, `LatMpcJerkCost`, `LatMpcSteeringRateCost`, `LatMpcInputOffset`, `UseLaneLineSpeed`, `UseLaneLineCurveSpeed`, `AdjustLaneOffset`, `LanelessCentering` | 레인모드 MPC 가중치와 차선 사용 조건, 레인리스 차선중앙 보정 |
 | 고급 토크·토크 계수 | `LateralTorqueCustom`, `LateralTorqueAccelFactor`, `LateralTorqueFriction`, `LateralTorqueKpV`, `LateralTorqueKiV`, `LateralTorqueKf`, `LateralTorqueKd` | 커스텀 토크 제어 계수 |
 | 고급 토크·검색 전용 | `NNFF` | 토크 조향의 신경망 피드포워드 옵션 |
@@ -321,10 +321,6 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 
 설정 > 차량·하드웨어 > 깜박이 제어에 자동 점등, 출력 장치, 레버 동작을 모았습니다. 자동 점등에는 `AutoBlinkerControl`, `ManualLaneChangeIndicator`, `ManualTurnIndicator`, `ModelDesireIndicator`, `ModelPathIndicator`가 있습니다. 출력 장치에는 `CanfdBlinkerKick`, `CanfdBlinkerKickMode`, `CanfdBlinkerControl`, `CanfdBlinkerTest`가 있으며 레버 동작에는 `BlinkerLatchedTurn`, `LaneChangeLeverWait`가 있습니다.
 
-**Panda/SPAS 깜박이 출력** (`CanfdBlinkerKick`)은 공통 판단이 만든 깜박이 요청을 Panda로 송신합니다. 차종명 제한 없이 ECAN의 SPAS 0x165(24바이트)·0x16A(32바이트)와 레버 0x3C1(8바이트)가 확인된 카메라 SCC CAN-FD 구성에서 지원합니다. 수동 차로변경·수동 회전·모델 관찰·내비 회전·음성 차로변경의 시작과 유지, 종료는 기존 공통 설정을 따릅니다. 실제 레버 조작과 오래된 입력은 출력을 중단하며, 종료된 요청은 새 요청 없이 재개하지 않습니다.
-
-`CanfdBlinkerKickMode`는 ECU 응답 후 송신하는 0과 응답이 없을 때 순정 프레임 뒤에 송신하는 1을 선택합니다. 켜기는 다음 OnRoad 시작부터 적용되며 갱신된 Panda 펌웨어가 필요합니다. 끄기는 즉시 적용됩니다. Kick을 켜면 USB2CAN·BT2CAN 출력이 중단되고 잔여 명령 만료와 독점 소유권을 확인합니다. 다음 OnRoad 시작 때 `CanfdBlinkerControl`이 꺼집니다.
-
 기존 출력 설정값과 공통 자동 점등 설정값은 유지합니다. `AutoBlinkerControl=0`이면 자동 점등이 꺼져 있으므로 필요한 공통 기능을 선택하세요. D단에서 명시적인 블루투스 깜박이 버튼은 단발 요청으로 처리합니다. 이전 `CanfdBlinkerKickModelMode`의 독립적인 유지·3/5/7회 설정은 제거했습니다. SPAS 요청 종료 후 실제 램프의 잔여 점멸은 차량에 따라 달라집니다.
 
 수동 차로변경·수동 회전의 정상 완료가 빨라도 Panda/SPAS 출력은 첫 송신 요청부터 최소 2초 유지합니다. 송신 준비 중에는 관찰 시작부터 최대 2초 동안 정상 완료를 늦춥니다. 실제 레버 조작, 크루즈 취소, 기능 끄기, 반대 방향 램프, 입력·차선 오류는 즉시 종료 조건입니다. 실제 점멸 횟수는 차량에서 확인해야 합니다.
@@ -353,6 +349,19 @@ Bosch MRRevo14F 수신을 지원하는 버전에서 Bosch MRRevo14F 후보 차�
 `HardwareC3xLite`는 일반 C3/C3X에서는 반드시 꺼 두고 C3X Lite에서만 켠 뒤 기기를 재부팅하세요. 이 설정을 켜면 존재하지 않는 앰프를 초기화하지 않아 I2C 재시도로 인한 시작 지연을 없애고, 경고음을 GPIO 부저로 출력합니다. 또한 `micd`, `soundd`, `loggerd`를 실행하지 않고 `RecordAudio`를 끄므로 이 하드웨어 모드에서는 일반 주행 로그 기록을 사용할 수 없습니다.
 
 <a id="ccnc-display"></a>
+### 차로변경 깜빡이 자동 (CAN-FD, 시험)
+
+설정 > 차량·하드웨어 > 깜박이 제어 > 출력 장치. 여섯 항목 모두 기본은 꺼짐(송신 방식은 1)이며, 꺼져 있으면 주차 ECU(0x7B1)나 SPAS(0x165/0x16A) 프레임을 보내지 않습니다.
+
+- `CanfdBlinkerKick`(차로변경 깜빡이 자동): 운전자가 깜빡이 없이 차선을 넘기 시작하면 그 방향 깜빡이를 약 1초 켭니다. 모델 차선 기준이며 D단이면 속도와 상관없이, 모델 차로변경 중에는 쉽니다. 켜면 다음 부팅 때 `CanfdBlinkerControl`이 자동으로 꺼집니다.
+- `CanfdBlinkerKickMode`(송신 방식): 0 ECU 응답 뒤에만, 1 panda 피기백(기본, 순정 SPAS 프레임 바로 뒤에 붙여 보냄), 2 직접 25 Hz, 3 직접 100 Hz. 2·3은 CAN 오류가 날 수 있으며 1↔2/3 변경은 다음 OnRoad 시작 때 적용됩니다.
+- `CanfdBlinkerKickModel`(모델 차로변경 깜빡이): 리모컨·앱·음성·내비가 시작한 모델 차로변경이 시작될 때 한 번 깜빡이를 켭니다. 그 뒤 최소 12초 같은 쪽 레버 입력을 무시합니다.
+- `CanfdBlinkerMenuTest`(깜빡이 명령 테스트): 0 끔, 1 왼쪽, 2 오른쪽. 속도·기어와 상관없이 주차 ECU를 멈추고 깜빡이 명령을 계속 보냅니다. 시험 후 0으로 돌리고, 재부팅하면 0이 됩니다.
+- `CanfdBlinkerHoldChange`(차로변경 깜빡이 유지): 운전자가 레버를 살짝 쳐서(원터치) 시작한 차로변경이 끝날 때까지 같은 방향 깜빡이를 이어서 켭니다. 차가 새 차로로 70% 넘어가면, 마무리 단계가 되면, 시작 후 10초가 되면(먼저 오는 쪽) 끄고, 취소·비상등·D단 아님이면 바로 끕니다. 끈 뒤 그쪽 깜빡이가 1초 이상 꺼질 때까지(최대 5초) 그쪽 깜빡이를 무시합니다.
+- `CanfdBlinkerHoldWait`(차로변경 대기 중 깜빡이 유지): 운전자가 원터치로 요청한 차로변경이 옆 차(BSD) 등으로 기다리는 동안 깜빡이를 최대 15초 이어서 켭니다. 변경이 시작되면 위 설정이 이어받고, 꺼져 있으면 시작 순간 끕니다. 두 설정 모두 `CanfdBlinkerKick`과 따로 켤 수 있고 같은 송신 방식을 씁니다.
+
+panda 펌웨어가 바뀝니다. 실차 점등은 아이오닉5 PE에서 확인됐고, 쏘나타 2024에서도 11-14 주행에서 켜지는 것을 확인했습니다. 터널·회전교차로 판단은 해당 차량 정보가 있을 때만 동작합니다. 황색선(중앙선)은 순정 카메라 색 또는 CCNC 차선 판별 결과(`CcncExtendedDisplay`) 기준으로, 그 쪽에서 최근 2초 안에 노란 선을 봤으면 깜빡이를 켜지 않습니다.
+
 ### CCNC 계기판 표시
 
 현대·기아·제네시스의 CAN-FD 카메라 SCC와 오픈파일럿 롱컨을 쓰고 계기판 프레임 0x161이 수신되는 차량에 적용합니다. 확장 표시와 HDP 아이콘에는 0x162 수신도 필요합니다.

@@ -48,6 +48,15 @@ struct WireSide<'a> {
 }
 
 impl LaneMarking {
+    /// ccnc_lane_marking.heads(marking, side, now_ns)[1] == "yellow": a colour
+    /// head that has not expired.
+    pub(crate) fn color_yellow(&self, side: usize, now_ns: u64) -> bool {
+        self.sides
+            .get(side)
+            .and_then(|s| s.color)
+            .is_some_and(|(yellow, expires)| yellow && now_ns <= expires)
+    }
+
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
         if bytes.len() > 16 * 1024 {
             return None;

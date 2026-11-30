@@ -175,7 +175,7 @@ Volkswagen's separate `SET` button sets current speed and `RES` restores the pre
 | ONNX Lane and BSD | `ShareData`, `OnnxBsdEnabled`, `OnnxLaneThreshold`, `OnnxLaneIntervalMs`, `OnnxBsdThreshold`, `OnnxBsdSmoothingMs`, `OnnxBsdIntervalMs` | Lane-type detection plus separately controlled camera BSD and tuning |
 | Centering | `PathOffset`, `CameraYawTrimDeg` | Path position and camera-yaw trim |
 | Steering feel | `SteerActuatorDelay`, `LatSmoothSec`, `LatSuspendAngleDeg`, `CustomSR`, `SteerRatioRate` | Timing, smoothing, suspension angle, and steering ratio |
-| [Lane change](lane-change.md) and automatic turn | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeBsd`, `LaneLineCheck`, `AutoTurnControl`, `AutoTurnControlRightLaneChange`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange` | Lane-change entry conditions and ATC behavior |
+| [Lane change](lane-change.md) and automatic turn | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeBsd`, `LaneChangeYellowSolid`, `LaneLineCheck`, `AutoTurnControl`, `AutoTurnControlRightLaneChange`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange` | Lane-change entry conditions and ATC behavior |
 | Lane mode | `LatMpcPathCost`, `LatMpcMotionCost`, `LatMpcAccelCost`, `LatMpcJerkCost`, `LatMpcSteeringRateCost`, `LatMpcInputOffset`, `UseLaneLineSpeed`, `UseLaneLineCurveSpeed`, `AdjustLaneOffset`, `LanelessCentering` | Lane-mode MPC weights and lane-line conditions, laneless lane centring |
 | Advanced torque | `LateralTorqueCustom`, `LateralTorqueAccelFactor`, `LateralTorqueFriction`, `LateralTorqueKpV`, `LateralTorqueKiV`, `LateralTorqueKf`, `LateralTorqueKd` | Custom torque-control gains |
 | Advanced torque, search only | `NNFF` | Neural-network feedforward for torque steering |
@@ -322,10 +322,6 @@ Manual lane-change detection retains an established approach when valid width re
 
 Settings > Vehicle & Hardware > Indicator Control contains Automatic Indication, Output Device and Lever Behavior. Automatic Indication contains `AutoBlinkerControl`, `ManualLaneChangeIndicator`, `ManualTurnIndicator`, `ModelDesireIndicator` and `ModelPathIndicator`. Output Device contains `CanfdBlinkerKick`, `CanfdBlinkerKickMode`, `CanfdBlinkerControl` and `CanfdBlinkerTest`. Lever Behavior contains `BlinkerLatchedTurn` and `LaneChangeLeverWait`.
 
-**Panda/SPAS Indicator Output** (`CanfdBlinkerKick`) transmits requests from the common indication policy through Panda. It supports camera-SCC CAN-FD with ECAN SPAS 0x165 (24 bytes), 0x16A (32 bytes) and stalk 0x3C1 (8 bytes), without a model-name restriction. Manual lane changes, manual turns, model observations, navigation turns and voice lane changes use the existing common settings for starting, holding and ending indication. Physical lever input and stale inputs stop transmission. An ended request requires a new request to restart.
-
-`CanfdBlinkerKickMode` selects ECU-acknowledged transmission with 0 or the existing stock-frame piggyback fallback with 1. Enabling applies on the next onroad start and requires updated Panda firmware. Disabling applies immediately. Enabling Kick suspends USB2CAN/BT2CAN output and waits for outstanding commands and exclusive ownership. It disables `CanfdBlinkerControl` on the next onroad start.
-
 Saved output and common indication settings are retained. `AutoBlinkerControl=0` disables automatic indication, so select the desired common features. Explicit Bluetooth indicator buttons produce a single tap in D. The independent hold/3/5/7-flash `CanfdBlinkerKickModelMode` setting is retired. Residual physical flashing after a SPAS request ends depends on the vehicle.
 
 For manual lane changes and manual turns, Panda/SPAS delays normal completion until two seconds after the first transmission request. While transmission is preparing, normal completion can wait up to two seconds from observation start. Physical lever input, cruise cancellation, disabling the feature, opposite lamps and input or lane errors end the request immediately. Actual flash count requires vehicle verification.
@@ -357,6 +353,19 @@ A saved change takes effect at the **next vehicle-parameter initialization**; it
 `HardwareC3xLite` must remain off on standard C3 and C3X hardware. Enable it only on a C3X Lite, then reboot the device. The setting skips the unavailable amplifier so startup is not delayed by I2C retries, uses the GPIO buzzer for alerts, disables `micd`, `soundd`, and `loggerd`, and turns off `RecordAudio`. Normal route logging is unavailable while this hardware mode is enabled.
 
 <a id="ccnc-display"></a>
+### Lane Change Auto Blinker (CAN-FD, trial)
+
+Settings > Vehicle & Hardware > Indicator Control > Output Device. All six are off by default (send mode 1); while off, no parking-ECU (0x7B1) or SPAS (0x165/0x16A) frame is sent.
+
+- `CanfdBlinkerKick` (Lane Change Auto Blinker): flashes the blinker for about 1 s toward the side the driver starts crossing a lane line without signalling. Uses the model lane lines; any speed in D; paused while a model lane change runs. Turning it on switches `CanfdBlinkerControl` off at the next boot.
+- `CanfdBlinkerKickMode` (send mode): 0 only after the ECU answers, 1 panda piggyback (default, sent right behind each stock SPAS frame), 2 direct 25 Hz, 3 direct 100 Hz. Modes 2/3 can cause CAN errors; switching between 1 and 2/3 applies at the next onroad start.
+- `CanfdBlinkerKickModel` (Auto Blinker for Model Lane Changes): one flash as a model lane change started by the remote, app, voice or navigation begins. The same-side lever is then ignored for at least 12 s.
+- `CanfdBlinkerMenuTest` (Blinker Command Test): 0 off, 1 left, 2 right. Pauses the parking ECU and keeps sending the blinker command at any speed or gear. Set it back to 0 after the test; it resets to 0 on reboot.
+- `CanfdBlinkerHoldChange` (Hold the Lane Change Blinker): keeps the blinker of a lane change the driver started with a light tap of the lever (one-touch) on until the change is done. Off once the car is 70 % into the new lane, in the finishing phase or 10 s after the start (whichever comes first), and at once on a cancel, the hazard lights or out of D. That side's blinker is then ignored until it has been off for 1 s (at most 5 s).
+- `CanfdBlinkerHoldWait` (Hold the Blinker While a Lane Change Waits): keeps the blinker on for up to 15 s while a lane change the driver asked for with a one-touch tap waits (car in the blind spot...). When the change starts the setting above takes over, or the blinker stops if it is off. Both can be turned on without `CanfdBlinkerKick` and use the same send mode.
+
+Changes the panda firmware. The lamp has been verified on the Ioniq 5 PE, and on the Sonata 2024 in the 11-14 drive. The tunnel and roundabout guards only work where the car provides that information. The yellow (centre) line guard uses the stock camera colour or the CCNC lane marking result (`CcncExtendedDisplay`): no flash toward a side where a yellow line was seen in the last 2 s.
+
 ### CCNC cluster display
 
 Applies to Hyundai, Kia and Genesis CAN-FD vehicles with camera SCC, openpilot longitudinal control and reception of cluster frame 0x161. Extended display and the HDP icon also require frame 0x162.
