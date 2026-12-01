@@ -151,11 +151,13 @@ impl Change {
         width: f64,
         frame: LaneFrame,
         allow_crossing: bool,
+        signed_crossing: bool,
     ) -> [f64; 2] {
         let side = self.side;
         if !self.crossed && allow_crossing {
             let raw = targets[side];
-            let shifted = raw < 0.1 || (self.minimum < 0.5 && raw - self.minimum > 0.3);
+            let shifted =
+                signed_crossing || raw < 0.1 || (self.minimum < 0.5 && raw - self.minimum > 0.3);
             self.minimum = self.minimum.min(raw);
             if shifted {
                 self.hold = Some((frame.now, self.crossing_speed(frame.now)));
@@ -285,8 +287,8 @@ pub(super) struct LanePanel {
     shown: Option<[f64; 2]>,
 }
 
-/// After a crossing with the blinker still on, require a fresh, continuous approach
-/// to the next line. A model relabel alone can look like another crossing.
+/// Track the indicated line as it approaches the car. Repeated manual wraps
+/// need new crossing evidence because model relabels can recur during a single maneuver.
 #[derive(Default)]
 struct ManualCrossing {
     side: Option<usize>,
@@ -296,16 +298,19 @@ struct ManualCrossing {
 }
 
 impl ManualCrossing {
-    fn observe(&mut self, side: Option<usize>, frame: LaneFrame, geometry: Option<&GeometryInput>) {
+    fn observe(
+        &mut self,
+        side: Option<usize>,
+        frame: LaneFrame,
+        geometry: Option<&GeometryInput>,
+    ) -> Option<usize> {
         if self.side != side {
             *self = Self {
                 side,
                 ..Self::default()
             };
         }
-        let Some(side) = side.filter(|_| frame.fresh && self.crossed) else {
-            return;
-        };
+        let side = side.filter(|_| frame.fresh)?;
         let distance = geometry.and_then(|g| {
             let y = *g.lines.get(side + 1)?.1.first()?;
             let distance = if side == 0 { -y } else { y };
@@ -313,24 +318,32 @@ impl ManualCrossing {
         });
         let Some(distance) = distance else {
             self.approach = None;
-            return;
+            return None;
         };
-        let start = self
-            .approach
-            .filter(|&(time, previous, _)| {
-                let dt = frame.now - time;
-                (0. ..=0.15).contains(&dt)
-                    && (distance - previous).abs() <= SPINE_MAX_LATERAL_SPEED * dt + 0.12
-            })
-            .map_or(distance, |(_, _, start)| start.max(distance));
+        let previous = self.approach.filter(|&(time, previous, _)| {
+            let dt = frame.now - time;
+            (0. ..=0.15).contains(&dt)
+                && (distance - previous).abs() <= SPINE_MAX_LATERAL_SPEED * dt + 0.12
+        });
+        let start = previous.map_or(distance, |(_, _, start)| start.max(distance));
         self.approach = Some((frame.now, distance, start));
         if (-0.25..=0.25).contains(&distance) && start - distance >= 0.6 {
             self.ready_until = Some(frame.now + 0.5);
+            // With no map, the actual signed line can pass between two model frames:
+            // the absolute distances in Change::positions may both miss the origin.
+            return previous
+                .is_some_and(|(_, previous, _)| previous > 0. && distance <= 0.)
+                .then_some(side);
         }
+        None
+    }
+
+    fn ready(&self, side: usize, now: f64) -> bool {
+        self.side == Some(side) && self.ready_until.is_some_and(|until| now <= until)
     }
 
     fn allows(&self, side: usize, auto_side: Option<usize>, now: f64) -> bool {
-        !self.is_repeat(side, auto_side) || self.ready_until.is_some_and(|until| now <= until)
+        !self.is_repeat(side, auto_side) || self.ready(side, now)
     }
 
     fn is_repeat(&self, side: usize, auto_side: Option<usize>) -> bool {
@@ -361,15 +374,7 @@ struct LineCrossing {
 }
 
 impl LineCrossing {
-    /// Returns the crossed side: 0 left, 1 right.
-    fn observe(
-        &mut self,
-        now: f64,
-        lines: [f64; 2],
-        manual: &ManualCrossing,
-        auto_side: Option<usize>,
-        spine_crossing: Option<usize>,
-    ) -> Option<usize> {
+    fn model_relabel(&mut self, now: f64, lines: [f64; 2]) -> Option<usize> {
         if !lines.iter().all(|y| y.is_finite()) {
             self.lines.clear();
             return None;
@@ -380,13 +385,28 @@ impl LineCrossing {
         }
         let (_, before) = self.lines[0];
         let moved = [lines[0] - before[0], lines[1] - before[1]];
-        let side = if moved.iter().all(|&d| d <= -1.5) && before[0].abs() < 1.2 {
-            0
+        if moved.iter().all(|&d| d <= -1.5) && before[0].abs() < 1.2 {
+            Some(0)
         } else if moved.iter().all(|&d| d >= 1.5) && before[1].abs() < 1.2 {
-            1
+            Some(1)
         } else {
-            return None;
-        };
+            None
+        }
+    }
+
+    /// Returns the crossed side: 0 left, 1 right.
+    fn observe(
+        &mut self,
+        now: f64,
+        lines: Option<[f64; 2]>,
+        manual: &ManualCrossing,
+        auto_side: Option<usize>,
+        spine_crossing: Option<usize>,
+        gradual_crossing: Option<usize>,
+    ) -> Option<usize> {
+        let side = lines
+            .and_then(|lines| self.model_relabel(now, lines))
+            .or(gradual_crossing)?;
         let model_approach = manual.allows(side, auto_side, now);
         if !model_approach && spine_crossing != Some(side) {
             self.lines.clear();
@@ -407,12 +427,12 @@ impl LineCrossing {
 /// ccnc_mapd's World-Spine Lock position in lane widths: the car's motion across the road held
 /// from before the lane change. mapd re-centres its coordinate by a whole lane past 0.55, so it is
 /// unwrapped into one continuous coordinate. The lock starts from where the cluster shows the car
-/// (`anchor`), and the car changes lane on the cluster only when the model sees it cross a line,
-/// where it moves to that line seen from the new lane: one crossing, one wrap.
+/// (`anchor`). A crossing moves it to the same line seen from the new lane: one crossing, one wrap.
 #[derive(Default)]
 struct Spine {
     anchor: Option<f64>,
     lanes: VecDeque<(f64, f64)>,
+    recent_seam: Option<(f64, usize)>,
     crossing: LineCrossing,
     rejected: bool,
     crossed: bool,
@@ -483,10 +503,29 @@ impl Spine {
             (coordinate, width, crossing, too_fast)
         });
         let spine_crossing = motion.and_then(|(_, _, crossing, _)| crossing);
-        let crossing = lines.and_then(|lines| {
-            self.crossing
-                .observe(now, lines, manual, auto_side, spine_crossing)
-        });
+        if let Some(side) = spine_crossing {
+            self.recent_seam = Some((now, side));
+        }
+        // A gradual model relabel can stay below the jump threshold. The physical
+        // seam and tracked approach can confirm it even just after map hand-back.
+        let rejecting_now = !self.rejected && motion.is_some_and(|(_, _, _, too_fast)| too_fast);
+        let gradual_crossing = self
+            .recent_seam
+            .filter(|&(time, side)| {
+                !rejecting_now
+                    && now - time <= 0.20
+                    && manual.ready(side, now)
+                    && shown[side] <= 0.65
+            })
+            .map(|(_, side)| side);
+        let crossing = self.crossing.observe(
+            now,
+            lines,
+            manual,
+            auto_side,
+            spine_crossing,
+            gradual_crossing,
+        );
         let Some((coordinate, width, _, too_fast)) = motion.filter(|_| !self.rejected) else {
             if locked.is_none() {
                 self.rejected = false;
@@ -627,7 +666,7 @@ impl LanePanel {
         self.parking.update(frame, model, car.speed, parking_guard);
 
         let geometry = model.map(|m| &m.geometry);
-        self.manual_crossing.observe(blinker_side, frame, geometry);
+        let signed_crossing = self.manual_crossing.observe(blinker_side, frame, geometry);
         let observed: [Option<f64>; 2] = std::array::from_fn(|i| {
             let g = geometry?;
             let &p = g.probs.get(i + 1)?;
@@ -704,8 +743,14 @@ impl LanePanel {
                 let change = self.change.as_mut().unwrap();
                 let crossed = change.crossed;
                 let allowed = self.manual_crossing.allows(side, auto_side, frame.now);
-                let positions =
-                    change.positions(&mut self.filters, targets, self.width, frame, allowed);
+                let positions = change.positions(
+                    &mut self.filters,
+                    targets,
+                    self.width,
+                    frame,
+                    allowed,
+                    signed_crossing == Some(side),
+                );
                 if !crossed && change.crossed {
                     self.manual_crossing.accept(side);
                 }
@@ -935,6 +980,65 @@ mod tests {
         let first = frame(60);
         assert!((first.positions.unwrap()[0] - last).abs() < 1e-9);
         assert!(!first.crossed);
+    }
+
+    #[test]
+    fn physical_boundary_wraps_during_a_gradual_model_relabel() {
+        let car = CarState {
+            speed: 10.,
+            blinkers: [false, true],
+            ..Default::default()
+        };
+        for (crosses_boundary, loses_lock) in [(true, false), (true, true), (false, true)] {
+            let mut panel = LanePanel::default();
+            let mut left = Vec::new();
+            for i in 0..90 {
+                let now = 1_000_000_000 + i * 50_000_000;
+                let right = if i <= 44 {
+                    1.75 - 0.0355 * i as f64
+                } else {
+                    0.188 + 0.058 * (i - 44) as f64
+                };
+                let model = model(now, [right - 3.5, right], [0.8; 2], None);
+                let coordinate = 0.012 * i as f32;
+                let map = spine_map(wire(if crosses_boundary {
+                    coordinate
+                } else {
+                    coordinate.min(0.40)
+                }));
+                let locked = !loses_lock || i <= 42;
+                let output = panel.update(now, Some(&model), car, 0., locked.then_some(&map));
+                left.push(output.positions.unwrap()[0].clamp(0., 3.));
+            }
+            assert_eq!(wraps(&left), usize::from(crosses_boundary));
+            if crosses_boundary {
+                assert!(left[42] >= 2.8 && left[44] < 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn model_only_panel_keeps_the_sign_of_a_tracked_line_between_frames() {
+        let car = CarState {
+            speed: 10.,
+            blinkers: [false, true],
+            ..Default::default()
+        };
+        let mut panel = LanePanel::default();
+        for i in 0..20 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let right = if i < 19 {
+                1.185 - 0.06 * i as f64
+            } else {
+                -0.105
+            };
+            let model = model(now, [right - 3.5, right], [0.8; 2], None);
+            let output = panel.update(now, Some(&model), car, 0., None);
+            assert_eq!(output.crossed, i == 19);
+            if i == 19 {
+                assert_eq!(output.positions.unwrap()[0], 0.);
+            }
+        }
     }
 
     #[test]
