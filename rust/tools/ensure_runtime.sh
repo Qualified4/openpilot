@@ -7,10 +7,12 @@ root=$1
 sha=$(git -C "$root" rev-parse --verify HEAD)
 [[ $sha =~ ^[0-9a-f]{40}$ ]]
 installer_sha=cd47c70f8cac3da5074e1fc6139a48c47225b8087b5081f11e81167e4c2ccba8
+bootstrap_spinner_sha=f76cb3248b1e946b726d298dba911eef0a9ee648ba9bebeb5d82a5c49ca378f8
 cache_parent=/data/ccnc-rust-runtime-cache
 cache="$cache_parent/$sha"
 asset=openpilot-runtime-install
 archive="openpilot-rust-$sha-aarch64.tar.gz"
+release="https://github.com/Qualified4/openpilot/releases/download/runtime-$sha"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 129' HUP
@@ -31,6 +33,10 @@ if [[ -x $root/rust/bin/openpilot-spinner ]]; then
   spinner=$root/rust/bin/openpilot-spinner
   args+=(--spinner "$spinner")
 fi
+spinner_root=$root
+spinner_lib=$root/rust/bin/lib
+bootstrap=0
+install_pid=
 # Boot can reach this before Wi-Fi or the hotspot is up. Wait for the network
 # (no route, DNS, connect, TLS/clock, cut transfer, 408/429/5xx) for at most
 # network_wait seconds, showing the remaining time, then go to recovery.
@@ -42,19 +48,66 @@ spin() {
   if [[ -z $spin_fd ]]; then
     # Its raylib plugin is in the package's bin/lib (no RUNPATH), which
     # launch_openpilot.sh exports only after this script.
-    exec {spin_fd}> >(LD_LIBRARY_PATH="$root/rust/bin/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$spinner" --source-root "$root")
+    if ! exec {spin_fd}> >(LD_LIBRARY_PATH="$spinner_lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$spinner" --source-root "$spinner_root"); then
+      return 0
+    fi
     spin_pid=$!
   fi
-  printf '%s\n' "$1" >&"$spin_fd" 2>/dev/null || true
+  if ! printf '%s\n' "$1" 2>/dev/null >&"$spin_fd" && (( bootstrap )); then
+    echo "warning: bootstrap spinner could not display progress" >&2
+  fi
 }
 spin_stop() {
   [[ -n $spin_fd ]] || return 0
   exec {spin_fd}>&-
-  kill "$spin_pid" 2>/dev/null || true
+  if (( bootstrap )); then
+    kill -KILL "$spin_pid" 2>/dev/null || true
+  else
+    kill "$spin_pid" 2>/dev/null || true
+  fi
   wait "$spin_pid" 2>/dev/null || true
   spin_fd=
 }
+cleanup() {
+  spin_stop
+  # A signal to this shell alone must stop rendering immediately while still
+  # allowing the installer to finish, as in the foreground install path.
+  if [[ -n $install_pid ]]; then
+    wait "$install_pid" 2>/dev/null || true
+  fi
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
 trap '' PIPE
+prepare_bootstrap_spinner() {
+  local bundle=$tmp/openpilot-spinner-bootstrap-aarch64.tar.gz digest
+  local dir=$tmp/spinner
+  # One bounded attempt, followed by the established installer retry path.
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 5 --max-time 20 --max-filesize 8388608 \
+    --output "$bundle" "$release/${bundle##*/}" || return 1
+  digest=$(sha256sum < "$bundle") || return 1
+  if [[ $digest != "$bootstrap_spinner_sha  -" ]]; then
+    echo "warning: bootstrap spinner bundle SHA-256 mismatch" >&2
+    return 1
+  fi
+  # Use the private install directory so every invocation verifies its own
+  # bundle before unpacking it and removes it on exit.
+  mkdir -- "$dir" && tar --no-same-owner -xzf "$bundle" -C "$dir" &&
+    [[ -x $dir/openpilot-spinner ]] || return 1
+  # The installer accepts a command via --spinner. Its stdin is forwarded to
+  # the renderer that already shows the installer download.
+  cat > "$tmp/spinner-progress" <<'EOF' || return 1
+#!/bin/bash
+exec cat >&"$BOOTSTRAP_SPINNER_FD"
+EOF
+  chmod 700 "$tmp/spinner-progress" || return 1
+  spinner=$dir/openpilot-spinner
+  spinner_root=$dir
+  spinner_lib=$dir/lib
+  bootstrap=1
+  echo "Verified bootstrap spinner bundle" >&2
+}
 download_installer() {
   local url=$1 deadline=$((SECONDS + network_wait)) code http
   while :; do
@@ -86,16 +139,41 @@ if [[ -e $cache || -L $cache ]]; then
   cp -- "$cache/$asset" "$tmp/$asset"
   args+=(--archive "$cache/$archive" --descriptor "$cache/runtime-release.json")
 else
+  if [[ ! -e $root/rust/bin/openpilot-spinner && ! -L $root/rust/bin/openpilot-spinner ]]; then
+    if ! prepare_bootstrap_spinner; then
+      echo "warning: bootstrap spinner unavailable; continuing runtime installation" >&2
+    fi
+  fi
   spin "Downloading the runtime installer"
-  if ! detail=$(download_installer "https://github.com/Qualified4/openpilot/releases/download/runtime-$sha/$asset"); then
+  if (( bootstrap )); then
+    # Set O_NONBLOCK on the pipe shared by the shell and the installer relay.
+    if [[ -n $spin_fd ]] && dd if=/dev/null oflag=nonblock status=none 2>/dev/null >&"$spin_fd"; then
+      args+=(--spinner "$tmp/spinner-progress")
+    else
+      echo "warning: bootstrap spinner pipe unavailable; continuing runtime installation" >&2
+      spin_stop
+      bootstrap=0
+      spinner=
+    fi
+  fi
+  if ! detail=$(download_installer "$release/$asset"); then
     spin_stop
     fail "network unavailable: runtime installer download failed ($detail)"
   fi
-  spin_stop
+  if (( ! bootstrap )); then
+    spin_stop
+  fi
 fi
 digest=$(sha256sum < "$tmp/$asset")
 if [[ $digest != "$installer_sha  -" ]]; then
   fail 'AGNOS runtime bootstrap installer SHA-256 mismatch'
 fi
 chmod 700 "$tmp/$asset"
-"$tmp/$asset" "${args[@]}"
+if (( bootstrap )); then
+  BOOTSTRAP_SPINNER_FD=$spin_fd "$tmp/$asset" "${args[@]}" &
+  install_pid=$!
+  wait "$install_pid"
+  install_pid=
+else
+  "$tmp/$asset" "${args[@]}"
+fi
