@@ -1130,6 +1130,35 @@ mod tests {
         assert!(!activate(&root, staging, staging).unwrap());
     }
     #[test]
+    fn exchange_puts_the_new_checkout_on_trial_with_the_previous_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("openpilot");
+        let backup = temp.path().join("safe_staging/transition/old_openpilot.abc123");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        let ready = Ready {
+            schema: 1,
+            previous_commit: "a".repeat(40),
+            target_commit: "c".repeat(40),
+            nonce: "abc123".into(),
+        };
+        fs::write(temp.path().join("safe_staging/.update-trial.attempts"), "boot\n").unwrap();
+        arm_trial(&root, &backup, &ready).unwrap();
+        let marker = trial_marker(&root);
+        assert_eq!(marker, temp.path().join("safe_staging/.update-trial"));
+        // scripts/runtime_rollback.sh reads these lines with sed.
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            format!(
+                "backup={}\nprevious={}\ntarget={}\n",
+                backup.canonicalize().unwrap().display(),
+                "a".repeat(40),
+                "c".repeat(40)
+            )
+        );
+        assert!(!temp.path().join("safe_staging/.update-trial.attempts").exists());
+    }
+    #[test]
     fn own_children_are_not_live_old_runtime_owners() {
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();
         assert!(own_descendants().contains(&child.id()));

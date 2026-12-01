@@ -463,3 +463,37 @@ mod digest_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod descriptor_tests {
+    use super::{Descriptor, TERMINAL_TRANSITION};
+
+    fn descriptor(extra: &str) -> String {
+        let sha = "c".repeat(40);
+        format!(
+            r#"{{"schema":1,"source_commit":"{sha}","architecture":"aarch64","agnos_version":"19.8-carrot-bt1","manifest_sha256":"{m}","archive":{{"name":"openpilot-rust-{sha}-aarch64.tar.gz","sha256":"{m}","bytes":10,"unpacked_bytes":20}}{extra}}}"#,
+            m = "d".repeat(64)
+        )
+    }
+
+    #[test]
+    fn terminal_transition_field_is_read_and_checked() {
+        let sha = "c".repeat(40);
+        let plain: Descriptor = serde_json::from_str(&descriptor("")).unwrap();
+        assert!(plain.validate(&sha).is_ok());
+        let marked: Descriptor = serde_json::from_str(&descriptor(&format!(
+            r#","older_launchers_use_terminal_transition":"{TERMINAL_TRANSITION}""#
+        )))
+        .unwrap();
+        assert!(marked.validate(&sha).is_ok());
+        // Written back unchanged (the installed generation keeps the descriptor).
+        assert!(serde_json::to_string(&marked)
+            .unwrap()
+            .contains("older_launchers_use_terminal_transition"));
+        let wrong: Descriptor = serde_json::from_str(&descriptor(
+            r#","older_launchers_use_terminal_transition":"other.sh""#,
+        ))
+        .unwrap();
+        assert!(wrong.validate(&sha).is_err());
+    }
+}
