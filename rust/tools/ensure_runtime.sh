@@ -6,7 +6,7 @@ umask 077
 root=$1
 sha=$(git -C "$root" rev-parse --verify HEAD)
 [[ $sha =~ ^[0-9a-f]{40}$ ]]
-installer_sha=737d2bf345e569dc6bd8f7a680529b1e6f5b80af4806fc451783c12ba236d9cc
+installer_sha=cd47c70f8cac3da5074e1fc6139a48c47225b8087b5081f11e81167e4c2ccba8
 cache_parent=/data/ccnc-rust-runtime-cache
 cache="$cache_parent/$sha"
 asset=openpilot-runtime-install
