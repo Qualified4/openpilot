@@ -95,10 +95,12 @@ git -C "$root" cat-file -e "$target^{commit}" 2>/dev/null || fail "대상 커밋
 git -C "$root" merge-base --is-ancestor "$previous" "$target" || fail "대상 커밋이 지금 버전의 다음 버전이 아닙니다"
 onroad && fail "시동이 켜져 있습니다(주행 중). 시동을 끄고 다시 실행하세요"
 pid=$$
-while [[ $pid -gt 1 ]]; do
+while [[ $pid =~ ^[0-9]+$ && $pid -gt 1 ]]; do
   exe=$(readlink "/proc/$pid/exe" 2>/dev/null)
   [[ ${exe% (deleted)} == "$root"/* ]] && fail "openpilot 안의 터미널에서 실행했습니다. SSH로 접속해 실행하세요"
-  pid=$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null) || break
+  stat=$(cat "/proc/$pid/stat" 2>/dev/null) || break
+  stat=${stat##*) }
+  read -r _ pid _ <<< "$stat" || break
 done
 exec 9>"${CARROT_REPO_LOCK_PATH:-/tmp/carrot_repo_update.lock}"
 flock -w 120 9 || fail "다른 업데이트 작업이 끝나지 않습니다"
