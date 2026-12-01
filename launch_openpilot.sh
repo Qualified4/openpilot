@@ -26,9 +26,9 @@ if [[ $(uname -m) == aarch64 ]]; then
   set -- --require-agnos-package "$@"
 fi
 export LD_LIBRARY_PATH="$RUST_LAUNCH_ROOT/rust/bin/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-# An exchanged checkout is on trial until its launcher reaches the manager
+# An exchanged checkout is on trial until its manager has run for two minutes
 # (the installer writes the marker, the launcher retires it). A launcher that
-# exits during the trial, or a third boot still on trial, returns to the
+# fails during the trial, or a third boot still on trial, returns to the
 # previous checkout. The marker can also appear while the launcher runs (an
 # exchange during this boot), so the launcher is not exec'd.
 _trial="$(dirname -- "$RUST_LAUNCH_ROOT")/safe_staging/.update-trial"
@@ -43,7 +43,7 @@ _launcher=$!
 trap 'kill -TERM "$_launcher" 2>/dev/null' TERM INT HUP
 # wait returns early for a trapped signal; keep waiting until the launcher exits.
 while :; do wait "$_launcher"; _status=$?; kill -0 "$_launcher" 2>/dev/null || break; done
-if [[ -f $_trial ]]; then
+if [[ -f $_trial ]] && (( _status != 0 )); then
   bash "$RUST_LAUNCH_ROOT/scripts/runtime_rollback.sh" --auto "the updated version stopped while starting (exit $_status)"
 fi
 exit "$_status"

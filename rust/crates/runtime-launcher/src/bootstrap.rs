@@ -85,11 +85,14 @@ fn status(paths: &Paths, text: &str) -> openpilot_runtime_installer::progress::S
     spinner
 }
 
+const TRIAL_MANAGER_RUN: Duration = Duration::from_secs(120);
+
 fn on_trial(paths: &Paths) -> bool {
     openpilot_runtime_installer::transaction::trial_marker(&paths.repository).is_file()
 }
 
-/// This checkout started: its update is no longer on trial. The record stays
+/// This checkout started (its manager ran for TRIAL_MANAGER_RUN): its update
+/// is no longer on trial. The record stays
 /// as `.update-last` for scripts/runtime_rollback.sh.
 fn end_trial(paths: &Paths) {
     let marker = openpilot_runtime_installer::transaction::trial_marker(&paths.repository);
@@ -216,7 +219,6 @@ fn ready(
         .stdout(Stdio::from(capture))
         .status();
     model_update(paths)?;
-    end_trial(paths);
     // The manager's UI needs the display; the logo shows until it draws.
     spinner.hide();
     let mut manager = if paths.system.join("AGNOS").is_file() {
@@ -241,7 +243,23 @@ fn ready(
         &mut manager,
         &paths.temporary.join("carrot_startup_failure.log"),
     )?;
+    // An update on trial passes once its manager has run for two minutes; a
+    // manager that stops before then is a failed start (see launch_openpilot.sh).
+    let manager_done = Arc::new(AtomicBool::new(false));
+    let trial = on_trial(paths).then(|| {
+        let (paths, done) = (paths.clone(), Arc::clone(&manager_done));
+        thread::spawn(move || {
+            pause(TRIAL_MANAGER_RUN, &done);
+            if !done.load(Ordering::Relaxed) {
+                end_trial(&paths);
+            }
+        })
+    });
     let result = handoff::run_locked_with_signals(manager, lock, stopped, signals);
+    manager_done.store(true, Ordering::Relaxed);
+    if let Some(trial) = trial {
+        let _ = trial.join();
+    }
     capture.finish()?;
     let status = result?;
     if !status.success() && !stopped.load(Ordering::Relaxed) {
@@ -380,6 +398,10 @@ pub fn main() -> Result<(), Error> {
             command.arg("--require-agnos-package");
         }
         handoff::run_locked_with_signals(command, &lock, &stopped, &mut signals)?;
+        if on_trial(&paths) && !stopped.load(Ordering::Relaxed) {
+            // launch_openpilot.sh returns to the previous checkout.
+            return Err(Error::Configuration("the updated checkout did not start".into()));
+        }
         return Ok(());
     }
     spinner.update("Starting openpilot\nchecking the runtime package");

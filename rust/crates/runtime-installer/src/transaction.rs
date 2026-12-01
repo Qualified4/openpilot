@@ -1048,7 +1048,7 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
 }
 
 /// `<data>/safe_staging/.update-trial`: the first boots of an exchanged
-/// checkout are on trial until its launcher reaches the manager. While it is
+/// checkout are on trial until its manager has run for two minutes. While it is
 /// there, launch_openpilot.sh hands a failed or repeated startup to
 /// scripts/runtime_rollback.sh, which exchanges the previous checkout back.
 pub fn trial_marker(root: &Path) -> PathBuf {
