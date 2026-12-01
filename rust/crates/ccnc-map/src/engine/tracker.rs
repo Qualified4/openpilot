@@ -4,7 +4,7 @@ use super::road_frame::{RoadFrame, LANE_WIDTH};
 use super::{selector, VehicleKind, VisionObservation};
 use crate::input::{live_tracks::RawPoint, map_events::DisplayLead};
 use crate::vision::kind::{
-    front_gate, front_height, FrontCam, KindResult, Kinds, COCO_BUS, COCO_TRUCK, KIND_CAR, MAX_TALL_M, SAME_TRUCK_LON_M,
+    front_gate, front_height, FrontCam, KindResult, Kinds, COCO_BUS, COCO_TRUCK, KIND_CAR, MAX_TALL_M, SAME_CAR_LON_M, SAME_TRUCK_LON_M,
 };
 use crate::world::PoseAt;
 use det_rules::{Track, CAM2B};
@@ -14,6 +14,8 @@ pub(super) const CONFIRM: f64 = 0.85;
 const SIDE_CONFIRM: f64 = 1.35;
 const DROP: f64 = -1.8;
 const MAX_OBJECTS: usize = 80;
+// Bound how long a radar ID can be reserved after the last return on the original object.
+const SIDE_REFLECTION_MAX_RADAR_AGE_S: f64 = 3.5;
 // Keep the capture-time radar history for asynchronous visiond classifier answers.
 const CAMERA_HISTORY_NS: u64 = 4_000_000_000;
 const CAMERA_MATCH_NS: u64 = 150_000_000;
@@ -405,6 +407,16 @@ impl Tracker {
                 }) {
                     // Keep the origin trajectory and remember only the radar reflection motion.
                     owner.side_reflection = Some((now, [m.x, m.y, m.speed]));
+                    continue;
+                }
+                // A continuous body return outside the normal association gate still belongs
+                // to its original front object, independent of the display slot or lane.
+                if let Some((owner, seen)) = self.objects.iter_mut().zip(&mut seen_object)
+                    .find(|(o, seen)| !**seen && !o.in_rear_zone && is_recent_body_reflection(o, m, now))
+                {
+                    *seen = true;
+                    update_radar(owner, m, now, ego, speed);
+                    camera.push(camera_track(owner, m));
                     continue;
                 }
                 let u = frame.lane_u(m.s, m.d);
@@ -1133,6 +1145,7 @@ fn follows_side_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool 
     o.evidence.last_track_id == Some(m.id)
         && (0.0..=9.0).contains(&m.s)
         && m.s - o.s <= SAME_TRUCK_LON_M
+        && o.radar_age(now) <= SIDE_REFLECTION_MAX_RADAR_AGE_S
         && o.side_reflection.is_some_and(|(time, [x, y, v])| {
             let dt = now - time;
             dt <= 0.25
@@ -1144,17 +1157,42 @@ fn follows_side_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool 
 
 fn starts_side_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool {
     let [_, y, _] = o.last_radar_motion;
+    let heavy = o.kind == VehicleKind::Heavy;
+    let separation = m.s - o.s;
+    let crossing = o.just_crossed_origin
+        && (heavy || o.v_s < -1.5 && o.radar_age(now) <= 0.5 && separation <= SAME_CAR_LON_M);
+    let approaching = heavy && !o.in_rear_zone
+        && (0.0..=3.5).contains(&o.s) && o.radar_age(now) <= 0.35;
+    let continuous_near_origin = (-2.0..=3.5).contains(&o.s)
+        && o.v_s < -1.5 && is_recent_body_reflection(o, m, now);
     o.is_confirmed()
         && o.evidence.last_track_id == Some(m.id)
         && o.lane.abs() == 1
-        && (o.just_crossed_origin
-            || (o.kind == VehicleKind::Heavy && !o.in_rear_zone
-                && (0.0..=3.5).contains(&o.s) && o.radar_age(now) <= 0.35))
+        && o.radar_age(now) <= SIDE_REFLECTION_MAX_RADAR_AGE_S
+        && (crossing || approaching || continuous_near_origin)
         && o.v_s < -0.25
         && (0.0..=9.0).contains(&m.s)
-        && (1.5..=SAME_TRUCK_LON_M).contains(&(m.s - o.s))
+        && (1.5..=SAME_TRUCK_LON_M).contains(&separation)
         && (m.y - y).abs() <= 1.15
         && (m.speed - o.v_s).abs() <= 2.5
+}
+
+fn is_recent_body_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool {
+    let age = o.radar_age(now);
+    let [x, y, v] = o.last_radar_motion;
+    let jump = (m.x - x - v * age).abs();
+    let length = if o.kind == VehicleKind::Heavy {
+        SAME_TRUCK_LON_M
+    } else {
+        SAME_CAR_LON_M
+    };
+    o.is_confirmed()
+        && o.evidence.last_track_id == Some(m.id)
+        && o.same_track_streak >= 3
+        && age > 0.0 && age <= 0.15
+        && (2.8..=length).contains(&jump)
+        && (m.y - y).abs() <= 1.15
+        && (m.speed - v).abs() <= 2.5
 }
 
 fn update_stationary_vision(
@@ -1338,5 +1376,71 @@ fn update_motion(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, s
         o.moved |= o.motion_time >= need_time && o.verified_travel >= need_travel;
     } else {
         o.motion_time = 0.;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reflection_reservation_expires_with_the_original_radar_return() {
+        let mut tracker = Tracker::default();
+        let o = tracker.create(-4., 3.5, -3., 1.).unwrap();
+        o.evidence.last_track_id = Some(11);
+        o.evidence.last_radar_t = Some(1.0);
+        o.side_reflection = Some((4.45, [4., 3.5, -3.]));
+        let m = Measurement { id: 11, x: 3.8, y: 3.5, s: 3.8, d: 3.5, speed: -3., moving: true };
+
+        assert!(follows_side_reflection(o, m, 4.49));
+        assert!(!follows_side_reflection(o, m, 4.51));
+    }
+
+    #[test]
+    fn a_continuous_body_return_is_recognized_in_left_center_and_right_lanes() {
+        for y in [-3.5, 0., 3.5] {
+            let mut tracker = Tracker::default();
+            let o = tracker.create(3., y, -3., y / 3.5).unwrap();
+            o.state = TrackState::Confirmed;
+            o.same_track_streak = 3;
+            o.evidence.last_track_id = Some(11);
+            o.evidence.last_radar_t = Some(0.95);
+            o.last_radar_motion = [3., y, -3.];
+            let m = Measurement { id: 11, x: 7., y, s: 7., d: y, speed: -3., moving: true };
+
+            assert!(is_recent_body_reflection(o, m, 1.0));
+            assert!(!is_recent_body_reflection(o, Measurement { id: 12, ..m }, 1.0));
+            assert!(!is_recent_body_reflection(o, Measurement { speed: 2., ..m }, 1.0));
+            assert!(!is_recent_body_reflection(o, m, 1.5));
+        }
+    }
+
+    #[test]
+    fn slow_passenger_handoff_does_not_reserve_a_reused_radar_id() {
+        let mut tracker = Tracker::default();
+        let o = tracker.create(0., 3.5, -0.8, 1.).unwrap();
+        o.state = TrackState::Confirmed;
+        o.kind = VehicleKind::Car;
+        o.in_rear_zone = true;
+        o.just_crossed_origin = true;
+        o.evidence.last_track_id = Some(11);
+        o.evidence.last_radar_t = Some(0.9);
+        o.last_radar_motion = [0.2, 3.5, -0.8];
+        let m = Measurement { id: 11, x: 4., y: 3.5, s: 4., d: 3.5, speed: -0.8, moving: true };
+
+        assert!(!starts_side_reflection(o, m, 1.0));
+        o.kind = VehicleKind::Heavy;
+        assert!(starts_side_reflection(o, m, 1.0));
+
+        o.kind = VehicleKind::Unknown;
+        o.v_s = -3.;
+        let m = Measurement { speed: -3., ..m };
+        assert!(starts_side_reflection(o, m, 1.0));
+        assert!(!starts_side_reflection(o, m, 1.5));
+        o.just_crossed_origin = false;
+        o.s = -0.7;
+        o.same_track_streak = 3;
+        o.last_radar_motion[2] = -3.0;
+        assert!(starts_side_reflection(o, m, 1.0));
     }
 }

@@ -97,6 +97,9 @@ const BODY_PEAK_SCORE: f64 = 0.70;
 /// from detector-only reclassification (for example, an SUV carrying a roof box).
 const SURE_CAR: f64 = 0.95;
 const BODY_STREAK_GAP_S: f64 = 1.5;
+// Match the capture-time radar association tolerance without carrying weak conflicts forward
+// into the next normal detector frame.
+const BODY_CAPTURE_SLACK_S: f64 = 0.15;
 const BODY_RANGE_M: f64 = 40.0;
 /// A road camera box is not tied to a track at whose distance it would be taller than this (Korean road law's
 /// tallest vehicle is 4.0 m): such a track is a farther car seen through the box. The other tracks of the box's
@@ -480,7 +483,7 @@ impl Vote {
             self.streak = (0, 0);
         }
         if answer == KIND_CAR && allow_car_confirm && prob >= SURE_CAR {
-            self.sure_car |= t - self.last_sure_car <= MAX_GAP_S;
+            self.sure_car |= (GAP_S..=MAX_GAP_S).contains(&(t - self.last_sure_car));
             self.last_sure_car = t;
         } else if answer == KIND_TRUCK {
             self.last_sure_car = f64::NEG_INFINITY;
@@ -515,7 +518,7 @@ impl Vote {
         let weak_car_on_body = prob < SURE_CAR
             && height >= MIN_TRUCK_HEIGHT_M
             && body_count >= 2
-            && t == body_time;
+            && (t - body_time).abs() <= BODY_CAPTURE_SLACK_S;
         let can_confirm = answer != KIND_CAR || allow_car_confirm && !weak_car_on_body;
         // Whether this answer confirms its shape: not `confirmed_at == t`, which a confirmation by the detector at
         // this answer's frame (`observe_body`) also makes true.
@@ -2307,12 +2310,27 @@ mod tests {
         vote.observe(0.6, KIND_CAR, 0.737, 2.18);
         vote.observe_strong_body(1.2, COCO_TRUCK, 0.60);
         vote.observe_strong_body(1.8, COCO_TRUCK, 0.596);
-        assert!(vote.observe(1.8, KIND_CAR, 0.859, 2.18));
+        let mut outside_window = vote;
+        assert!(outside_window.observe(2.0, KIND_CAR, 0.859, 2.18));
+        assert!(outside_window.confirmed());
+        assert!(vote.observe(1.86, KIND_CAR, 0.859, 2.18));
         assert!(!vote.confirmed());
 
         vote.observe_strong_body(2.4, COCO_TRUCK, 0.729);
         assert!(vote.confirmed());
         assert_eq!(vote.shown, KIND_TRUCK);
+    }
+
+    #[test]
+    fn passenger_protection_requires_two_distinct_capture_times() {
+        let mut vote = Vote::new();
+        assert!(vote.observe(1.0, KIND_CAR, 0.99, 2.12));
+        assert!(!vote.observe(1.0, KIND_CAR, 0.99, 2.12));
+        assert!(!vote.observe(1.2, KIND_CAR, 0.99, 2.12));
+        assert!(!vote.observe(0.9, KIND_CAR, 0.99, 2.12));
+        assert!(!vote.sure_car);
+        assert!(vote.observe(1.6, KIND_CAR, 0.99, 2.12));
+        assert!(vote.sure_car);
     }
 
     #[test]
