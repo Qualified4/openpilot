@@ -150,9 +150,10 @@ impl Change {
         mut targets: [f64; 2],
         width: f64,
         frame: LaneFrame,
+        allow_crossing: bool,
     ) -> [f64; 2] {
         let side = self.side;
-        if !self.crossed {
+        if !self.crossed && allow_crossing {
             let raw = targets[side];
             let shifted = raw < 0.1 || (self.minimum < 0.5 && raw - self.minimum > 0.3);
             self.minimum = self.minimum.min(raw);
@@ -185,7 +186,10 @@ impl Change {
             }
             return targets;
         }
-        if self.crossed {
+        if self.crossed || !allow_crossing {
+            if !self.crossed {
+                self.minimum = 10.;
+            }
             for (target, filter) in targets.iter_mut().zip(filters.iter()) {
                 let step = 3. * frame.dt;
                 *target = filter.value + (*target - filter.value).clamp(-step, step);
@@ -274,10 +278,72 @@ pub(super) struct LanePanel {
     last: Option<u64>,
     model_stamp: Option<u64>,
     change: Option<Change>,
+    manual_crossing: ManualCrossing,
     curvature: Curvature,
     parking: Parking,
     spine: Spine,
     shown: Option<[f64; 2]>,
+}
+
+/// After a crossing with the blinker still on, require a fresh, continuous approach
+/// to the next line. A model relabel alone can look like another crossing.
+#[derive(Default)]
+struct ManualCrossing {
+    side: Option<usize>,
+    crossed: bool,
+    approach: Option<(f64, f64, f64)>,
+    ready_until: Option<f64>,
+}
+
+impl ManualCrossing {
+    fn observe(&mut self, side: Option<usize>, frame: LaneFrame, geometry: Option<&GeometryInput>) {
+        if self.side != side {
+            *self = Self {
+                side,
+                ..Self::default()
+            };
+        }
+        let Some(side) = side.filter(|_| frame.fresh && self.crossed) else {
+            return;
+        };
+        let distance = geometry.and_then(|g| {
+            let y = *g.lines.get(side + 1)?.1.first()?;
+            let distance = if side == 0 { -y } else { y };
+            (distance.is_finite() && *g.probs.get(side + 1)? >= 0.3).then_some(distance)
+        });
+        let Some(distance) = distance else {
+            self.approach = None;
+            return;
+        };
+        let start = self
+            .approach
+            .filter(|&(time, previous, _)| {
+                let dt = frame.now - time;
+                (0. ..=0.15).contains(&dt)
+                    && (distance - previous).abs() <= SPINE_MAX_LATERAL_SPEED * dt + 0.12
+            })
+            .map_or(distance, |(_, _, start)| start.max(distance));
+        self.approach = Some((frame.now, distance, start));
+        if (-0.25..=0.25).contains(&distance) && start - distance >= 0.6 {
+            self.ready_until = Some(frame.now + 0.5);
+        }
+    }
+
+    fn allows(&self, side: usize, auto_side: Option<usize>, now: f64) -> bool {
+        !self.is_repeat(side, auto_side) || self.ready_until.is_some_and(|until| now <= until)
+    }
+
+    fn is_repeat(&self, side: usize, auto_side: Option<usize>) -> bool {
+        self.side == Some(side) && self.crossed && auto_side != Some(side)
+    }
+
+    fn accept(&mut self, side: usize) {
+        if self.side == Some(side) {
+            self.crossed = true;
+            self.approach = None;
+            self.ready_until = None;
+        }
+    }
 }
 
 /// The fastest the car moves across the locked lanes: 1.5 m/s in the quickest lane change on the
@@ -291,12 +357,19 @@ const SPINE_SPEED_MIN_SPAN: f64 = 0.25;
 #[derive(Default)]
 struct LineCrossing {
     lines: VecDeque<(f64, [f64; 2])>,
-    last: Option<f64>,
+    last: Option<(f64, usize)>,
 }
 
 impl LineCrossing {
     /// Returns the crossed side: 0 left, 1 right.
-    fn observe(&mut self, now: f64, lines: [f64; 2]) -> Option<usize> {
+    fn observe(
+        &mut self,
+        now: f64,
+        lines: [f64; 2],
+        manual: &ManualCrossing,
+        auto_side: Option<usize>,
+        spine_crossing: Option<usize>,
+    ) -> Option<usize> {
         if !lines.iter().all(|y| y.is_finite()) {
             self.lines.clear();
             return None;
@@ -314,10 +387,18 @@ impl LineCrossing {
         } else {
             return None;
         };
-        if self.last.is_some_and(|last| now - last < 2.5) {
+        let model_approach = manual.allows(side, auto_side, now);
+        if !model_approach && spine_crossing != Some(side) {
+            self.lines.clear();
             return None;
         }
-        self.last = Some(now);
+        if self.last.is_some_and(|(last, last_side)| {
+            now - last < 2.5
+                && !(model_approach && last_side == side && manual.is_repeat(side, auto_side))
+        }) {
+            return None;
+        }
+        self.last = Some((now, side));
         self.lines.clear();
         Some(side)
     }
@@ -364,17 +445,52 @@ impl Spine {
         map: Option<&MapOut>,
         shown: [f64; 2],
         lines: Option<[f64; 2]>,
+        manual: &mut ManualCrossing,
+        auto_side: Option<usize>,
     ) -> Option<[f64; 2]> {
-        let crossing = lines.and_then(|lines| self.crossing.observe(now, lines));
         let locked = map.and_then(|map| {
             let u = f64::from(map.ego_lane_coord);
             let w = f64::from(map.lane_width);
             (map.status & STATUS_SPINE_LOCKED != 0 && u.is_finite() && (2.5..=4.5).contains(&w))
                 .then_some((u, w))
         });
-        let Some((u, width)) = locked.filter(|_| !self.rejected) else {
+        let motion = locked.map(|(u, width)| {
+            let coordinate = self
+                .lanes
+                .back()
+                .map_or(u, |&(_, last)| u + (last - u).round());
+            if self.lanes.len() == 16 {
+                self.lanes.pop_front();
+            }
+            self.lanes.push_back((now, coordinate));
+            while self.lanes.len() > 2 && now - self.lanes[1].0 >= SPINE_SPEED_WINDOW {
+                self.lanes.pop_front();
+            }
+            let (since, start) = self.lanes[0];
+            let span = now - since;
+            let travel = (coordinate - start).abs();
+            let speed = travel * width / span.max(SPINE_SPEED_MIN_SPAN);
+            // During hand-back, use the locked coordinate only as crossing evidence.
+            // The 497 left change exceeds the display's 2 m/s limit (2.3 m/s here).
+            let start_lane = (start + 0.5).floor();
+            let lane = (coordinate + 0.5).floor();
+            let crossing = (span >= SPINE_SPEED_MIN_SPAN
+                && speed <= 2.5
+                && lane != start_lane
+                && travel >= 0.10)
+                .then_some(usize::from(lane > start_lane));
+            let too_fast = span >= SPINE_SPEED_MIN_SPAN && speed > SPINE_MAX_LATERAL_SPEED;
+            (coordinate, width, crossing, too_fast)
+        });
+        let spine_crossing = motion.and_then(|(_, _, crossing, _)| crossing);
+        let crossing = lines.and_then(|lines| {
+            self.crossing
+                .observe(now, lines, manual, auto_side, spine_crossing)
+        });
+        let Some((coordinate, width, _, too_fast)) = motion.filter(|_| !self.rejected) else {
             if locked.is_none() {
                 self.rejected = false;
+                self.lanes.clear();
                 if self.anchor.is_some() {
                     self.release(now);
                 }
@@ -383,24 +499,11 @@ impl Spine {
             if let (Some(side), Some(_), Some(old)) = (crossing, self.unlocked_at, self.positions) {
                 self.positions = Some(on_line(side, old[0] + old[1]));
                 self.unlocked_at = Some(now);
+                manual.accept(side);
             }
             return None;
         };
-        let coordinate = self
-            .lanes
-            .back()
-            .map_or(u, |&(_, last)| u + (last - u).round());
-        if self.lanes.len() == 16 {
-            self.lanes.pop_front();
-        }
-        self.lanes.push_back((now, coordinate));
-        while self.lanes.len() > 2 && now - self.lanes[1].0 >= SPINE_SPEED_WINDOW {
-            self.lanes.pop_front();
-        }
-        let (since, start) = self.lanes[0];
-        if now - since >= SPINE_SPEED_MIN_SPAN
-            && (coordinate - start).abs() * width > SPINE_MAX_LATERAL_SPEED * (now - since)
-        {
+        if too_fast {
             self.rejected = true;
             self.release(now);
             return None;
@@ -410,6 +513,7 @@ impl Spine {
             .get_or_insert_with(|| lane_coordinate(shown) - coordinate);
         self.unlocked_at = None;
         self.positions = Some(if let Some(side) = crossing {
+            manual.accept(side);
             self.crossed = true;
             self.anchor = Some(if side == 0 { 0.5 } else { -0.5 } - coordinate);
             on_line(side, width)
@@ -422,7 +526,6 @@ impl Spine {
 
     fn release(&mut self, now: f64) {
         self.anchor = None;
-        self.lanes.clear();
         self.crossed = false;
         self.unlocked_at = self.positions.is_some().then_some(now);
     }
@@ -448,6 +551,7 @@ impl Default for LanePanel {
             last: None,
             model_stamp: None,
             change: None,
+            manual_crossing: ManualCrossing::default(),
             curvature: Curvature::default(),
             parking: Parking::default(),
             spine: Spine::default(),
@@ -480,6 +584,7 @@ impl LanePanel {
         });
         if car.reverse || !car.speed.is_finite() {
             self.change = None;
+            self.manual_crossing = ManualCrossing::default();
             self.parking = Parking::default();
             self.last = None;
             self.spine = Spine::default();
@@ -506,9 +611,9 @@ impl LanePanel {
         self.model_stamp = stamp;
         let auto_side = model.and_then(|m| m.lane_change_direction);
         let blinking = car.blinkers[0] != car.blinkers[1];
+        let blinker_side = blinking.then_some(usize::from(!car.blinkers[0]));
         let speed = car.speed * 3.6;
-        let side = auto_side
-            .or_else(|| (blinking && speed > 20.).then_some(usize::from(!car.blinkers[0])));
+        let side = auto_side.or(blinker_side.filter(|_| speed > 20.));
         let target_alpha = if side.is_some() { 0.6 } else { 0.2 };
         self.alpha += (target_alpha - self.alpha).clamp(-2. * dt, 2. * dt);
         let frame = LaneFrame {
@@ -522,6 +627,7 @@ impl LanePanel {
         self.parking.update(frame, model, car.speed, parking_guard);
 
         let geometry = model.map(|m| &m.geometry);
+        self.manual_crossing.observe(blinker_side, frame, geometry);
         let observed: [Option<f64>; 2] = std::array::from_fn(|i| {
             let g = geometry?;
             let &p = g.probs.get(i + 1)?;
@@ -539,6 +645,8 @@ impl LanePanel {
                     map,
                     self.shown.unwrap_or_else(|| self.positions()),
                     lines,
+                    &mut self.manual_crossing,
+                    auto_side,
                 ),
                 self.spine.blend(frame.now),
             )
@@ -594,7 +702,13 @@ impl LanePanel {
                     self.change = Some(Change::new(side));
                 }
                 let change = self.change.as_mut().unwrap();
-                let positions = change.positions(&mut self.filters, targets, self.width, frame);
+                let crossed = change.crossed;
+                let allowed = self.manual_crossing.allows(side, auto_side, frame.now);
+                let positions =
+                    change.positions(&mut self.filters, targets, self.width, frame, allowed);
+                if !crossed && change.crossed {
+                    self.manual_crossing.accept(side);
+                }
                 change.observe(g, fresh, frame.now, car.speed);
                 if auto_side.is_none() && (positions[0] - positions[1]).abs() < self.width / 5. {
                     self.change = None;
@@ -821,6 +935,49 @@ mod tests {
         let first = frame(60);
         assert!((first.positions.unwrap()[0] - last).abs() < 1e-9);
         assert!(!first.crossed);
+    }
+
+    #[test]
+    fn held_blinker_needs_a_new_tracked_approach_for_a_second_wrap() {
+        let car = CarState {
+            speed: 10.,
+            blinkers: [false, true],
+            ..Default::default()
+        };
+        for (locked, reliable_second_line, spine_confirms) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+            (true, false, true),
+        ] {
+            let mut panel = LanePanel::default();
+            let mut left = Vec::new();
+            for i in 0..100 {
+                let now = 1_000_000_000 + i * 50_000_000;
+                let travel = i as f64 * if reliable_second_line { 0.075 } else { 0.0625 };
+                let right = (1.75 - travel).rem_euclid(3.5);
+                let probs = if !reliable_second_line && (4.25..=5.25).contains(&travel) {
+                    [0.05; 2]
+                } else {
+                    [1.; 2]
+                };
+                let model = model(now, [right - 3.5, right], probs, None);
+                let spine_travel = if spine_confirms {
+                    travel
+                } else {
+                    travel.min(4.2)
+                };
+                let map = spine_map(wire((spine_travel / 3.5) as f32));
+                let output = panel.update(now, Some(&model), car, 0., locked.then_some(&map));
+                left.push(output.positions.unwrap()[0].clamp(0., 3.));
+            }
+            assert_eq!(
+                wraps(&left),
+                1 + usize::from(reliable_second_line || spine_confirms),
+                "locked={locked}, reliable second line={reliable_second_line}, spine confirms={spine_confirms}",
+            );
+        }
     }
 
     #[test]
