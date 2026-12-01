@@ -22,17 +22,17 @@
 
 | 기능 | 추가·변경 내용 | 안내 |
 |---|---|---|
-| 노란 실선 차로 변경 대기 | 차선 인식과 `LaneChangeYellowSolid`가 켜져 있으면 유효한 노란 실선이 확인된 방향의 자동 차로 변경을 대기시킵니다. 차선 종류와 색상 모두 유효한 동안 적용됩니다. | [차로 변경 설정](docs/user/ko/lane-change.md) · [판정 구현](rust/crates/drivingd/src/lane_marking.rs) |
+| 노란 실선 차로 변경 대기 | 차선 인식과 `LaneChangeYellowSolid`가 켜져 있으면 유효한 노란 실선이 확인된 방향의 자동 차로 변경을 대기시킵니다. 차선 종류와 색상 모두 유효한 동안 적용됩니다. | [설정 안내](docs/user/ko/settings.md) · [판정 구현](rust/crates/drivingd/src/lane_marking.rs) |
 | CAN-FD 차로 변경 깜빡이 | 수동 차선 통과 감지와 모델 차로 변경 시작에 맞춰 깜빡이를 켜는 옵션을 제공합니다. 지원 경로에서는 송신 방식을 선택하거나 Carrot Web에서 깜빡이 명령을 시험할 수 있습니다. | [CAN-FD 설정](docs/user/ko/settings.md#ccnc-display) |
 | 원터치 깜빡이 유지 | 운전자의 원터치 요청을 차로 변경 대기·진행 중 이어줍니다. 변경 진행도·취소·제한 시간 등에 따라 유지 요청을 끝냅니다. | [CAN-FD 설정](docs/user/ko/settings.md#ccnc-display) |
 | BVM 표시 | 호환되는 순정 서라운드 뷰 메시지가 들어오는 차량에서 `CanfdBvmView`로 후측방 영상 표시 모드를 선택할 수 있습니다. | [BVM 구현](rust/crates/card/src/brands/hyundai/lane_kick.rs) |
 
-CAN-FD 깜빡이와 BVM은 차량 구성과 설정에 따라 적용 범위가 달라집니다. 차종별 조건과 알려진 제한은 설정 안내에서 확인하세요.
+CAN-FD 깜빡이와 BVM은 차량 구성과 설정에 따라 적용 범위가 달라집니다. 깜빡이 옵션은 위 설정 안내를 참고하고, BVM 모드는 Carrot Web의 깜빡이·BVM 테스트 도구에서 확인하세요.
 
 ### 로그·Road Viewer
 
 - **Road Viewer 연결·전송**은 Carrot Web에서 설정합니다. 여러 주행에서 선택한 구간을 한 번에 전송할 수 있으며, 구간별 완료 처리와 중단 후 이어 올리기를 지원합니다. [전송 구현](rust/crates/carrot-server/src/dashcam/road_viewer/transfer.rs)
-- **기기 로그는 로컬에 기록**합니다. Rust 런타임은 comma 서버 등록, 원격 연결과 자동 로그 업로드 경로를 제거했습니다. Road Viewer로 보낸 영상의 변환·보관·재생은 별도 홈 서버에서 처리합니다. [Road Viewer](https://github.com/Qualified4/roadviewer-ha)
+- **기기 로그는 로컬에 기록**합니다. Rust 런타임은 comma 서버에 등록하거나 원격 연결 서비스를 시작하지 않으며, 주행 로그를 comma 서버로 자동 업로드하지 않습니다. Road Viewer로 보낸 영상의 변환·보관·재생은 별도 홈 서버에서 처리합니다. [Road Viewer](https://github.com/Qualified4/roadviewer-ha)
 
 ### 주행 응답·실행 안정성
 
