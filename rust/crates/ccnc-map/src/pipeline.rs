@@ -19,7 +19,7 @@ use crate::slots::{Slot, VISION_CONFIRMS, VISION_NONE, VISION_ONLY};
 use crate::vision::{
     self,
     kind::{
-        FrontCam, COCO_BUS, COCO_TRUCK, FOCAL as FRONT_FOCAL, KIND_CAR, KIND_MOTORCYCLE, KIND_PEDESTRIAN, KIND_TRUCK,
+        FrontCam, FOCAL as FRONT_FOCAL, KIND_CAR, KIND_MOTORCYCLE, KIND_PEDESTRIAN, KIND_TRUCK,
         SIDE_KINDS,
     },
     Cand, FrameView, FrontBox, Geometry, Side, Skipped,
@@ -181,12 +181,7 @@ impl Pipeline {
         let Some(camera) = front_camera(calibration, dp) else {
             return;
         };
-        let heavy: Vec<vision::Box> = boxes
-            .iter()
-            .filter(|b| matches!(b.detection.class_id, COCO_BUS | COCO_TRUCK))
-            .map(|b| b.detection)
-            .collect();
-        self.engine.kind_frame(time_ns, &camera, &heavy);
+        self.engine.kind_frame(time_ns, &camera, boxes);
         let vehicle_boxes: Vec<&FrontBox> = boxes
             .iter()
             .filter(|b| det_rules::VEH.contains(&i32::from(b.detection.class_id)))

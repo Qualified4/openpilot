@@ -4067,3 +4067,72 @@ fn lane_evidence_needs_a_sustained_crawl_without_lines_and_returns_with_lines_or
     assert!(run(&mut gate, 4.1, 3.0, Some(0.1)));
     assert!(!run(&mut gate, 0.05, 9.5, Some(0.1)));
 }
+
+#[test]
+fn a_near_truck_reflection_cannot_spawn_a_second_object_across_origin() {
+    let mut engine = MapEngine::default();
+    let cam = FrontCam::new([0.; 3], 1.22).unwrap();
+    let range = |tick| 13.0 - 3.0 * STEP * f64::from(tick);
+    let mut origin = false;
+    let mut two_vehicles = false;
+    for tick in 0..110 {
+        if tick == 18 {
+            let capture = tick - 1;
+            let answer = front_kind(&cam, capture, range(capture), 3.5, crate::vision::kind::KIND_BUS, 3.);
+            engine.observe_front_kinds(u64::from(tick) * 50_000_000, &cam, &[answer]);
+        }
+        let near = range(tick);
+        let echo = near + if near < 2.8 { 5.2 } else { 0.0 };
+        let points = [radar(1, echo as f32, 3.5, -3.), radar(2, (near + 15.) as f32, 3.5, -3.)];
+        let mut step = input(tick, &points);
+        step.speed = 15.;
+        step.blind[1] = near <= 0.;
+        let out = engine.step(step);
+        assert!(out.objects.iter().filter(|o| o.evidence.last_track_id == Some(1)).count() <= 1);
+        if let Some(rear) = out.slots[4].filter(|r| r.last_track_id == Some(1)) {
+            if rear.x == 0. {
+                origin = true;
+                assert!(out.slots[2].is_none());
+            }
+            if out.slots[2].is_some_and(|f| f.last_track_id == Some(2)) {
+                two_vehicles = true;
+            }
+        }
+    }
+    assert!(origin && two_vehicles);
+}
+
+#[test]
+fn a_side_incumbent_has_two_ticks_of_grace_at_the_range_limit() {
+    let mut engine = MapEngine::default();
+    let pts = [radar(1, 15., 3.5, 0.)];
+    let out = confirm(&mut engine, &pts);
+    let id = out.slots[2].unwrap().obj_id;
+    let frame = engine.previous.as_ref().unwrap();
+    let previous = engine.displayed;
+    let o = engine.tracker.objects.iter_mut().find(|o| o.obj_id == id).unwrap();
+    o.s = selector::dynamic_side_limit(frame) + 0.5;
+    o.moved = true;
+    o.range_consistent = true;
+    o.verified_travel = 10.;
+    let mut previous = previous;
+    for (tick, hold) in [(8, true), (9, true), (10, false)] {
+        let now = f64::from(tick) * STEP;
+        engine.tracker.objects[0].evidence.last_radar_t = Some(now);
+        engine.tracker.lifecycle(
+            now, STEP, 10., false, frame, &engine.barrier, &[], [false; 2],
+            previous.map(|s| s.map(|slot| slot.obj_id)), None, |_| false, |_, _| false,
+        );
+        previous = selector::select(frame, &engine.tracker.objects, previous, None, false);
+        assert_eq!(previous[2].map(|s| s.obj_id), hold.then_some(id));
+    }
+
+    // A physical edge overrides even the first tick of a marginal range loss.
+    let now = 11. * STEP;
+    engine.tracker.objects[0].evidence.last_radar_t = Some(now);
+    engine.tracker.lifecycle(
+        now, STEP, 10., false, frame, &engine.barrier, &[], [false; 2],
+        engine.displayed.map(|s| s.map(|slot| slot.obj_id)), None, |_| false, |_, _| true,
+    );
+    assert!(selector::select(frame, &engine.tracker.objects, engine.displayed, None, false)[2].is_none());
+}

@@ -1,10 +1,10 @@
 use super::barrier::BarrierMap;
 use super::object::{Evidence, RadarSample, TrackState, TrackedObject, STATIONARY_VISION_WINDOW};
 use super::road_frame::{RoadFrame, LANE_WIDTH};
-use super::{VehicleKind, VisionObservation};
+use super::{selector, VehicleKind, VisionObservation};
 use crate::input::{live_tracks::RawPoint, map_events::DisplayLead};
 use crate::vision::kind::{
-    front_gate, front_height, FrontCam, KindResult, Kinds, KIND_CAR, MAX_TALL_M,
+    front_gate, front_height, FrontCam, KindResult, Kinds, COCO_BUS, COCO_TRUCK, KIND_CAR, MAX_TALL_M, SAME_TRUCK_LON_M,
 };
 use crate::world::PoseAt;
 use det_rules::{Track, CAM2B};
@@ -88,6 +88,8 @@ impl Tracker {
             in_rear_zone: s < 0.,
             just_crossed_origin: false,
             virtual_rear_until: f64::NEG_INFINITY,
+            side_reflection: None,
+            side_front_misses: 0,
             bsd_touched: false,
             split_until: f64::NEG_INFINITY,
             detector_kind: VehicleKind::Unknown,
@@ -209,23 +211,24 @@ impl Tracker {
 
     /// The detector's truck and bus boxes of a road frame, whatever their score: each on the track it is placed at
     /// (as `front_boxes`) for the kind vote, which measures it at that track's distance (`Kinds::observe_body`).
-    pub fn heavy_boxes(&mut self, capture: u64, camera: &FrontCam, boxes: &[crate::vision::Box]) {
+    pub fn heavy_boxes(&mut self, capture: u64, camera: &FrontCam, boxes: &[crate::vision::FrontBox]) {
         let Some((_, tracks)) = camera_tracks(&self.camera_history, capture) else {
             return;
         };
         let t = capture as f64 * 1e-9;
-        for b in boxes {
+        for b in boxes.iter().filter(|b| matches!(b.detection.class_id, COCO_BUS | COCO_TRUCK)) {
+            let detection = &b.detection;
             let Some(track) = tracks
                 .iter()
-                .filter(|track| !(front_height(track, &b.xyxy) > MAX_TALL_M))
-                .filter_map(|track| front_gate(camera, track, &b.xyxy).map(|cost| (track, cost)))
+                .filter(|track| !(front_height(track, &detection.xyxy) > MAX_TALL_M))
+                .filter_map(|track| front_gate(camera, track, &detection.xyxy).map(|cost| (track, cost)))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(track, _)| *track)
             else {
                 continue;
             };
             if let Ok(vid) = u32::try_from(track.id) {
-                self.kinds.observe_body(vid, t, b.class_id, &track, &b.xyxy);
+                self.kinds.observe_detector_body(vid, t, &track, b);
             }
         }
     }
@@ -338,6 +341,11 @@ impl Tracker {
         // ponytail: on crowded splits, a globally optimal assignment could recover crossed matches.
         let mut pairs = Vec::new();
         for (mi, m) in measurements.iter().enumerate() {
+            if (0.0..=9.0).contains(&m.s)
+                && self.objects.iter().any(|o| follows_side_reflection(o, *m, now))
+            {
+                continue;
+            }
             for (oi, o) in self.objects.iter().enumerate() {
                 let same = o.evidence.last_track_id == Some(m.id);
                 let (mut ds, mut dd, dv) = (
@@ -392,6 +400,13 @@ impl Tracker {
         }
         for (i, &m) in measurements.iter().enumerate() {
             if !seen_point[i] {
+                if let Some(owner) = self.objects.iter_mut().find(|o| {
+                    follows_side_reflection(o, m, now) || starts_side_reflection(o, m, now)
+                }) {
+                    // Keep the origin trajectory and remember only the radar reflection motion.
+                    owner.side_reflection = Some((now, [m.x, m.y, m.speed]));
+                    continue;
+                }
                 let u = frame.lane_u(m.s, m.d);
                 if let Some(o) = self.create(m.s, m.d, m.speed, u) {
                     update_radar(o, m, now, ego, speed);
@@ -706,6 +721,7 @@ impl Tracker {
         speed: f64,
         changing_lanes: bool,
         frame: &RoadFrame,
+        barrier: &BarrierMap,
         radar: &[(f64, f64)],
         blind: [bool; 2],
         previous_displayed: [Option<u64>; 5],
@@ -1013,7 +1029,10 @@ impl Tracker {
                 })
                 .map(|o| o.obj_id)
         });
+        let side_limit = selector::dynamic_side_limit(frame);
+        let mut grace = [None; 2];
         for o in &mut self.objects {
+            let previous_misses = std::mem::take(&mut o.side_front_misses);
             let mut eff = o.effective_lane;
             let displaced_ff = ff_winner.is_some_and(|wid| wid != o.obj_id);
             let ff_handoff = o.last_ff_t.is_some_and(|t| now - t <= 1.8)
@@ -1051,13 +1070,46 @@ impl Tracker {
                 let motion_or_fresh_vision = (o.moved && o.verified_travel >= 1.5)
                     || (o.camera_fresh && o.last_vision_conf >= 0.55);
                 let outside_barrier = !motion_or_fresh_vision && outside_road_edge(side_idx, o);
-                if !far_ok || o.lane_u.abs() > max_u || o.d.abs() > max_d || outside_barrier {
+                let outside_bounds = o.lane_u.abs() > max_u || o.d.abs() > max_d;
+                let excluded = !far_ok || outside_bounds || outside_barrier;
+                if excluded {
                     eff *= 2;
                 } else if same_lane_ahead(o) {
                     eff = 0;
                 }
+                // Only bridge a slight lapse by the same adjacent-lane incumbent. Hard road-edge
+                // and wall checks, far motion evidence, and a move into FF still apply immediately.
+                if was_side
+                    && o.lane == if side_idx == 0 { -1 } else { 1 }
+                    && eff != 0
+                    && (outside_bounds || o.s > side_limit)
+                    && far_ok
+                    && dt <= 0.10
+                    && o.s > 0.
+                    && o.s <= side_limit + 2.0
+                    && o.lane_u.abs() <= max_u + 0.10
+                    && o.d.abs() <= max_d + 0.35
+                    && !outside_road_edge(side_idx, o)
+                    && (!excluded || !same_lane_ahead(o))
+                {
+                    o.side_front_misses = previous_misses.saturating_add(1);
+                    if o.side_front_misses <= selector::SIDE_FRONT_GRACE_TICKS {
+                        grace[side_idx] = Some(o.obj_id);
+                    }
+                }
             }
             o.effective_lane = eff;
+        }
+        for id in grace.into_iter().flatten() {
+            let index = self.objects.iter().position(|o| o.obj_id == id).unwrap();
+            let o = &self.objects[index];
+            let static_return = (o.v_s + speed).abs() <= (0.06 * speed).max(1.3);
+            // Apply the wall model to the estimated position even when the raw return was lost.
+            if barrier.absorbs_static_clutter(o.s, o.d, static_return, o.camera_fresh)
+                || barrier.rejects_beyond_or_mirror(o.s, o.d, o.v_s, o.camera_fresh, &self.objects)
+            {
+                self.objects[index].side_front_misses = u8::MAX;
+            }
         }
         self.kinds
             .retain(|vid| self.objects.iter().any(|o| o.obj_id == u64::from(vid)));
@@ -1072,6 +1124,37 @@ impl Tracker {
             };
         }
     }
+}
+
+// The same raw track can jump from the near end of a long vehicle to a point
+// farther ahead while we are overtaking it. Reserve that return while its own
+// motion remains continuous, so it cannot start a second object behind the first.
+fn follows_side_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool {
+    o.evidence.last_track_id == Some(m.id)
+        && (0.0..=9.0).contains(&m.s)
+        && m.s - o.s <= SAME_TRUCK_LON_M
+        && o.side_reflection.is_some_and(|(time, [x, y, v])| {
+            let dt = now - time;
+            dt <= 0.25
+                && (m.x - x - v * dt).abs() <= 2.0
+                && (m.y - y).abs() <= 1.15
+                && (m.speed - v).abs() <= 3.0
+        })
+}
+
+fn starts_side_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool {
+    let [_, y, _] = o.last_radar_motion;
+    o.is_confirmed()
+        && o.evidence.last_track_id == Some(m.id)
+        && o.lane.abs() == 1
+        && (o.just_crossed_origin
+            || (o.kind == VehicleKind::Heavy && !o.in_rear_zone
+                && (0.0..=3.5).contains(&o.s) && o.radar_age(now) <= 0.35))
+        && o.v_s < -0.25
+        && (0.0..=9.0).contains(&m.s)
+        && (1.5..=SAME_TRUCK_LON_M).contains(&(m.s - o.s))
+        && (m.y - y).abs() <= 1.15
+        && (m.speed - o.v_s).abs() <= 2.5
 }
 
 fn update_stationary_vision(
@@ -1127,6 +1210,7 @@ fn camera_track(o: &TrackedObject, m: Measurement) -> Track {
 
 fn update_radar(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, speed: f64) {
     update_motion(o, m, now, ego, speed);
+    o.side_reflection = None;
     let ds = m.s - o.s;
     let dd = m.d - o.d;
     // Huber influence bounds the displacement from a single inconsistent reflection.

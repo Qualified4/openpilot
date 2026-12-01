@@ -17,6 +17,10 @@
 //!   truck or bus box on its track, of any score, is a whole tall body there (`tall_body`): the classifier is asked
 //!   only about boxes the detector is sure of, and at night a box truck's body is a truck of 0.1-0.2 while the
 //!   classifier answers car about the bumper box under it (498 segment 1, 0:16);
+//! * repeated, confident uncut truck or bus detections with plausible dimensions can also confirm
+//!   the heavy shape or revise weak passenger votes. Two confident classifier answers on distinct
+//!   captures protect a confirmed passenger vehicle from detector-only reclassification;
+//! * a weak passenger answer cannot confirm on a frame that repeats credible heavy-body evidence;
 //! * a confirmed shape changes after `N_FLIP` agreeing answers of the other shape within `FLIP_WINDOW_S`;
 //! * one box answers every radar track of its car (`SAME_CAR_*`): a truck the radar sees as two tracks, two vids,
 //!   gets the answer on both, so the slot keeps its shape when FF moves between them;
@@ -35,7 +39,7 @@
 
 use std::collections::HashMap;
 
-use super::Side;
+use super::{FrontBox, Side};
 use crate::vehicles::{Kind, Vehicle};
 use det_rules::{Cand, Track, CAM2B};
 
@@ -87,6 +91,13 @@ pub const TALL_BODY_RANGE_M: f64 = 35.0;
 pub const N_TALL_BODY: u32 = 3;
 /// A box this close to the left or right side of the 1344 px road frame is cut there.
 const SIDE_EDGE_PX: f64 = 2.0;
+const BODY_MIN_SCORE: f64 = 0.58;
+const BODY_PEAK_SCORE: f64 = 0.70;
+/// Two independent, confident classifier answers protect a confirmed passenger shape
+/// from detector-only reclassification (for example, an SUV carrying a roof box).
+const SURE_CAR: f64 = 0.95;
+const BODY_STREAK_GAP_S: f64 = 1.5;
+const BODY_RANGE_M: f64 = 40.0;
 /// A road camera box is not tied to a track at whose distance it would be taller than this (Korean road law's
 /// tallest vehicle is 4.0 m): such a track is a farther car seen through the box. The other tracks of the box's
 /// car (`SAME_CAR_*`, a truck's cab) take its answer and height as before.
@@ -272,6 +283,24 @@ fn tall_body(track: &Track, xyxy: &[f64; 4]) -> bool {
         && x2 < 2. * CENTER.0 - SIDE_EDGE_PX
 }
 
+/// A top- and side-clipped close box can span the side of a long vehicle. Its nearest
+/// visible ground contact is closer than the radar reflector used by front_height.
+fn clipped_front_height(cam: &FrontCam, track: &Track, bbox: &[f64; 4]) -> Option<f64> {
+    let [x1, y1, x2, y2] = *bbox;
+    if track.d_rel > 12.0
+        || y1 > 4.0
+        || y2 >= FRONT_BOTTOM
+        || (x1 > 4.0 && x2 < 2.0 * CENTER.0 - 4.0)
+    {
+        return None;
+    }
+    let (x, _) = cam.ground_from_pixel(0.5 * (x1 + x2), y2)?;
+    let depth_ratio = x / (track.d_rel + CAM2B);
+    let height = (y2 - y1) * x / FOCAL;
+    ((0.5..=1.0).contains(&depth_ratio) && (SURE_TALL_M..=MAX_TALL_M).contains(&height))
+        .then_some(height)
+}
+
 /// The cluster shape of a kind: car, or truck (truck and bus).
 fn shape(kind: u8) -> u8 {
     if kind == KIND_CAR {
@@ -317,6 +346,10 @@ struct Vote {
     inherited: bool,
     /// Road frames with a tall body on this vid (`tall_body`) while not confirmed, and the last one's time.
     bodies: (u32, f64),
+    /// Count, latest capture time and peak confidence for consecutive strong detector bodies.
+    strong_bodies: (u32, f64, f64),
+    last_sure_car: f64,
+    sure_car: bool,
     /// Whether a new vid may take it: a confirmed vote taken from another vid is passed on again only after one of
     /// this vid's own answers agrees (in a standing queue beside a bus, taken votes went on from car to car).
     relay: bool,
@@ -335,6 +368,9 @@ impl Vote {
             inherited: false,
             relay: true,
             bodies: (0, f64::NEG_INFINITY),
+            strong_bodies: (0, f64::NEG_INFINITY, 0.0),
+            last_sure_car: f64::NEG_INFINITY,
+            sure_car: false,
         }
     }
 
@@ -352,11 +388,37 @@ impl Vote {
         if count < N_TALL_BODY {
             return false;
         }
+        self.confirm_body(t, class);
+        true
+    }
+
+    fn observe_strong_body(&mut self, t: f64, class: u8, confidence: f64) {
+        let (mut count, last, mut peak) = self.strong_bodies;
+        if t < last || (t > last && t - last < GAP_S) {
+            return;
+        }
+        if t - last > BODY_STREAK_GAP_S {
+            count = 0;
+            peak = 0.0;
+        }
+        count += u32::from(t > last);
+        peak = peak.max(confidence);
+        self.strong_bodies = (count, t, peak);
+        if count >= N_TALL_BODY && peak >= BODY_PEAK_SCORE
+            && (!self.confirmed() || self.shown == KIND_CAR && !self.sure_car)
+        {
+            self.confirm_body(t, class);
+        }
+    }
+
+    fn confirm_body(&mut self, t: f64, class: u8) {
         self.shown = if class == COCO_BUS { KIND_BUS } else { KIND_TRUCK };
         self.confirmed_at = t;
         self.streak = (0, 0);
         self.relay = true;
-        true
+        self.inherited = false;
+        self.last_sure_car = f64::NEG_INFINITY;
+        self.sure_car = false;
     }
 
     fn confirmed(&self) -> bool {
@@ -389,8 +451,15 @@ impl Vote {
         if answer == KIND_TRUCK && height.is_finite() && height < MIN_TRUCK_HEIGHT_M {
             return false;
         }
-        if answer == KIND_CAR && height.is_finite() && height > MAX_CAR_CONFIRM_HEIGHT_M {
-            return false;
+        if answer == KIND_CAR {
+            let (count, last, peak) = self.strong_bodies;
+            if height > MAX_CAR_CONFIRM_HEIGHT_M
+                || (count >= N_TALL_BODY && peak >= BODY_PEAK_SCORE
+                    && (t - last).abs() <= BODY_STREAK_GAP_S
+                    && !(self.shown == KIND_CAR && self.sure_car))
+            {
+                return false;
+            }
         }
         if !(prob >= min_prob(answer, height)) {
             // Too unsure a truck to count, but not a car either.
@@ -409,6 +478,12 @@ impl Vote {
         }
         if confirmed && t - self.streak_from > FLIP_WINDOW_S {
             self.streak = (0, 0);
+        }
+        if answer == KIND_CAR && allow_car_confirm && prob >= SURE_CAR {
+            self.sure_car |= t - self.last_sure_car <= MAX_GAP_S;
+            self.last_sure_car = t;
+        } else if answer == KIND_TRUCK {
+            self.last_sure_car = f64::NEG_INFINITY;
         }
         self.last = t;
         self.counted += 1;
@@ -434,7 +509,14 @@ impl Vote {
         };
         let sure =
             !confirmed && answer == KIND_TRUCK && prob >= SURE_TRUCK && height >= SURE_TALL_M;
-        let can_confirm = allow_car_confirm || answer != KIND_CAR;
+        let (body_count, body_time, _) = self.strong_bodies;
+        // Front detector boxes arrive at their capture time before the asynchronous classifier.
+        // A weak answer can count towards a streak but cannot settle a tall, contested shape.
+        let weak_car_on_body = prob < SURE_CAR
+            && height >= MIN_TRUCK_HEIGHT_M
+            && body_count >= 2
+            && t == body_time;
+        let can_confirm = answer != KIND_CAR || allow_car_confirm && !weak_car_on_body;
         // Whether this answer confirms its shape: not `confirmed_at == t`, which a confirmation by the detector at
         // this answer's frame (`observe_body`) also makes true.
         let confirms = can_confirm
@@ -443,6 +525,9 @@ impl Vote {
         if confirms {
             self.confirmed_at = t;
             self.streak = (0, 0);
+            if answer == KIND_TRUCK {
+                self.sure_car = false;
+            }
         }
         if answer == shape(self.shown) || confirms {
             // The shown kind follows the latest answer of the shown shape (truck or bus).
@@ -459,6 +544,9 @@ impl Vote {
             streak_from: f64::NEG_INFINITY,
             inherited: true,
             relay: false,
+            strong_bodies: (0, f64::NEG_INFINITY, 0.0),
+            last_sure_car: f64::NEG_INFINITY,
+            sure_car: false,
             ..self
         }
     }
@@ -687,7 +775,15 @@ impl Kinds {
             };
             // A road camera box is not the car of a track it would be too tall at (a farther car seen through it).
             let height = |t: &Track| match result.view {
-                KindView::Front => front_height(t, &result.xyxy),
+                KindView::Front => {
+                    let height = front_height(t, &result.xyxy);
+                    if height > MAX_TALL_M && is_truck(result.kind) && result.prob >= SURE_TRUCK {
+                        cam.and_then(|camera| clipped_front_height(camera, t, &result.xyxy))
+                            .unwrap_or(height)
+                    } else {
+                        height
+                    }
+                },
                 KindView::Side(_) => {
                     let range = (t.d_rel + CAM2B).hypot(t.y_rel);
                     (result.xyxy[3] - result.xyxy[1]) * range / SIDE_FOCAL
@@ -852,10 +948,33 @@ impl Kinds {
     }
 
     /// A truck or bus box of the detector (COCO `class`, any score) on `vid`'s track `track` in a road frame at `t`.
-    pub(crate) fn observe_body(&mut self, vid: u32, t: f64, class: u8, track: &Track, xyxy: &[f64; 4]) {
+    fn observe_body(&mut self, vid: u32, t: f64, class: u8, track: &Track, xyxy: &[f64; 4]) {
         if tall_body(track, xyxy) {
             self.votes.entry(vid).or_insert_with(Vote::new).observe_body(t, class);
         }
+    }
+
+    /// Repeated confident, uncut truck/bus detections may correct a passenger classifier vote.
+    /// Keep the lower-score path for the tall bodies of poorly lit vehicles.
+    pub(crate) fn observe_detector_body(&mut self, vid: u32, t: f64, track: &Track, b: &FrontBox) {
+        let detection = b.detection;
+        let [x1, y1, x2, y2] = detection.xyxy;
+        let height = front_height(track, &detection.xyxy);
+        let min_aspect = if height >= 2.8 { 0.75 } else { 0.85 };
+        if !b.cut
+            && detection.confidence >= BODY_MIN_SCORE
+            && (MIN_TRUCK_HEIGHT_M..=MAX_TALL_M).contains(&height)
+            && y2 - y1 >= min_aspect * (x2 - x1)
+            && track.d_rel <= BODY_RANGE_M
+            && y1 > SIDE_EDGE_PX
+            && y2 < FRONT_BOTTOM
+            && x1 > SIDE_EDGE_PX
+            && x2 < 2.0 * CENTER.0 - SIDE_EDGE_PX
+        {
+            self.votes.entry(vid).or_insert_with(Vote::new)
+                .observe_strong_body(t, detection.class_id, detection.confidence);
+        }
+        self.observe_body(vid, t, detection.class_id, track, &detection.xyxy);
     }
 
     /// A road camera frame (its frame time) reached the map: it serves the recheck under way.
@@ -2153,5 +2272,80 @@ mod tests {
             car.observe_body(7, t, 7, &track(20.0), &body);
         }
         assert_eq!(car.confirmed_kind(7), Some(KIND_CAR));
+    }
+
+    #[test]
+    fn repeated_detector_bodies_correct_car_votes_and_preserve_short_vans() {
+        let cam = FrontCam::new([0.0; 3], 1.22).unwrap();
+        let track = |d_rel| Track { id: 7, d_rel, y_rel: 0., v_rel: 0. };
+        for (height, aspect, distance, scores, want) in [
+            (2.93, 1.05, 18.0, [0.78, 0.84, 0.87], KIND_TRUCK),
+            (3.3, 0.83, 15.0, [0.60, 0.72, 0.80], KIND_TRUCK),
+            (2.65, 1.14, 24.0, [0.74, 0.80, 0.76], KIND_TRUCK),
+            (2.18, 0.92, 36.0, [0.60, 0.596, 0.73], KIND_TRUCK),
+            (1.99, 0.92, 30.0, [0.85, 0.90, 0.92], KIND_CAR),
+            (2.18, 0.92, 30.0, [0.60, 0.60, 0.60], KIND_CAR),
+        ] {
+            let mut kinds = Kinds::default();
+            kinds.count(7, 0.0, KIND_CAR, 0.74, 1.9);
+            kinds.count(7, 0.5, KIND_CAR, 0.86, 1.9);
+            for (i, confidence) in scores.into_iter().enumerate() {
+                let t = 1.0 + 0.6 * i as f64;
+                let bbox = box_at(&cam, distance, 0., height / aspect, height);
+                kinds.observe_detector_body(7, t, &track(distance), &FrontBox {
+                    detection: crate::vision::Box { xyxy: bbox, confidence, class_id: COCO_TRUCK },
+                    cut: false,
+                });
+            }
+            assert_eq!(kinds.confirmed_kind(7), Some(want), "height {height}, aspect {aspect}, scores {scores:?}");
+        }
+    }
+
+    #[test]
+    fn a_weak_car_answer_on_a_repeated_truck_body_does_not_confirm() {
+        let mut vote = Vote::new();
+        vote.observe(0.6, KIND_CAR, 0.737, 2.18);
+        vote.observe_strong_body(1.2, COCO_TRUCK, 0.60);
+        vote.observe_strong_body(1.8, COCO_TRUCK, 0.596);
+        assert!(vote.observe(1.8, KIND_CAR, 0.859, 2.18));
+        assert!(!vote.confirmed());
+
+        vote.observe_strong_body(2.4, COCO_TRUCK, 0.729);
+        assert!(vote.confirmed());
+        assert_eq!(vote.shown, KIND_TRUCK);
+    }
+
+    #[test]
+    fn a_roof_box_cannot_override_a_confident_passenger_classification() {
+        let cam = FrontCam::new([0.0; 3], 1.22).unwrap();
+        let track = Track { id: 7, d_rel: 29., y_rel: 0., v_rel: 0. };
+        let xyxy = box_at(&cam, track.d_rel, 0.0, 1.9, 2.12);
+        let mut kinds = Kinds::default();
+        kinds.count(7, 0.0, KIND_CAR, 0.99, 2.12);
+        kinds.count(7, 0.6, KIND_CAR, 0.98, 2.12);
+        for t in [1.2, 1.8, 2.4, 3.0, 3.6] {
+            let detection = crate::vision::Box { xyxy, confidence: 0.75, class_id: COCO_BUS };
+            kinds.observe_detector_body(7, t, &track, &FrontBox { detection, cut: false });
+            assert_eq!(kinds.confirmed_kind(7), Some(KIND_CAR));
+        }
+    }
+
+    #[test]
+    fn a_clipped_close_bus_uses_the_visible_ground_contact_for_its_height() {
+        let cam = FrontCam::new([0., -0.008, 0.], 1.22).unwrap();
+        let track = Track { id: 7, d_rel: 8.25, y_rel: -3.15, v_rel: 3.7 };
+        let bbox = [813.8, 2.2, 1341.2, 601.1];
+        assert!(front_height(&track, &bbox) > MAX_TALL_M);
+        let answer = KindResult {
+            time_ns: 1_000_000_000, view: KindView::Front, xyxy: bbox, kind: KIND_BUS, prob: 0.96,
+        };
+        let mut kinds = Kinds::default();
+        kinds.observe_matches(&[answer], &cam, |t| Some((t, vec![track])), |_, _| None);
+        assert_eq!(kinds.confirmed_kind(7), Some(KIND_BUS));
+
+        let mut kinds = Kinds::default();
+        let farther = Track { d_rel: 15.0, ..track };
+        kinds.observe_matches(&[answer], &cam, |t| Some((t, vec![farther])), |_, _| None);
+        assert_eq!(kinds.confirmed_kind(7), None);
     }
 }

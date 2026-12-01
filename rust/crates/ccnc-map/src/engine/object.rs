@@ -83,6 +83,8 @@ pub struct TrackedObject {
     pub(super) in_rear_zone: bool,
     pub(super) just_crossed_origin: bool,
     pub(super) virtual_rear_until: f64,
+    pub(super) side_reflection: Option<(f64, [f64; 3])>,
+    pub(super) side_front_misses: u8,
     pub(super) bsd_touched: bool,
     pub(super) split_until: f64,
     pub(super) detector_kind: VehicleKind,
