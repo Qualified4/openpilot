@@ -82,7 +82,7 @@ trap '' PIPE
 prepare_bootstrap_spinner() {
   local bundle=$tmp/openpilot-spinner-bootstrap-aarch64.tar.gz digest
   local dir=$tmp/spinner
-  # One bounded attempt, followed by the established installer retry path.
+  # Bound each attempt so the optional renderer cannot hold up installation.
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --connect-timeout 5 --max-time 20 --max-filesize 8388608 \
     --output "$bundle" "$release/${bundle##*/}" || return 1
@@ -93,7 +93,7 @@ prepare_bootstrap_spinner() {
   fi
   # Use the private install directory so every invocation verifies its own
   # bundle before unpacking it and removes it on exit.
-  mkdir -- "$dir" && tar --no-same-owner -xzf "$bundle" -C "$dir" &&
+  mkdir -p -- "$dir" && tar --no-same-owner -xzf "$bundle" -C "$dir" &&
     [[ -x $dir/openpilot-spinner ]] || return 1
   # The installer accepts a command via --spinner. Its stdin is forwarded to
   # the renderer that already shows the installer download.
@@ -107,6 +107,23 @@ EOF
   spinner_lib=$dir/lib
   bootstrap=1
   echo "Verified bootstrap spinner bundle" >&2
+}
+try_bootstrap_spinner() {
+  [[ -z $spinner && ! -e $root/rust/bin/openpilot-spinner && ! -L $root/rust/bin/openpilot-spinner ]] || return 0
+  if ! prepare_bootstrap_spinner; then
+    echo "warning: bootstrap spinner unavailable; continuing runtime installation" >&2
+    return 0
+  fi
+  spin "$1"
+  # Set O_NONBLOCK on the pipe shared by the shell and the installer relay.
+  if [[ -n $spin_fd ]] && dd if=/dev/null oflag=nonblock status=none 2>/dev/null >&"$spin_fd"; then
+    args+=(--spinner "$tmp/spinner-progress")
+  else
+    echo "warning: bootstrap spinner pipe unavailable; continuing runtime installation" >&2
+    spin_stop
+    bootstrap=0
+    spinner=
+  fi
 }
 download_installer() {
   local url=$1 deadline=$((SECONDS + network_wait)) code http
@@ -139,27 +156,17 @@ if [[ -e $cache || -L $cache ]]; then
   cp -- "$cache/$asset" "$tmp/$asset"
   args+=(--archive "$cache/$archive" --descriptor "$cache/runtime-release.json")
 else
-  if [[ ! -e $root/rust/bin/openpilot-spinner && ! -L $root/rust/bin/openpilot-spinner ]]; then
-    if ! prepare_bootstrap_spinner; then
-      echo "warning: bootstrap spinner unavailable; continuing runtime installation" >&2
-    fi
-  fi
-  spin "Downloading the runtime installer"
-  if (( bootstrap )); then
-    # Set O_NONBLOCK on the pipe shared by the shell and the installer relay.
-    if [[ -n $spin_fd ]] && dd if=/dev/null oflag=nonblock status=none 2>/dev/null >&"$spin_fd"; then
-      args+=(--spinner "$tmp/spinner-progress")
-    else
-      echo "warning: bootstrap spinner pipe unavailable; continuing runtime installation" >&2
-      spin_stop
-      bootstrap=0
-      spinner=
-    fi
+  if [[ -n $spinner ]]; then
+    spin "Downloading the runtime installer"
+  else
+    try_bootstrap_spinner "Downloading the runtime installer"
   fi
   if ! detail=$(download_installer "$release/$asset"); then
     spin_stop
     fail "network unavailable: runtime installer download failed ($detail)"
   fi
+  # Wi-Fi may have come up while the installer was retrying.
+  try_bootstrap_spinner "Runtime update: checking release"
   if (( ! bootstrap )); then
     spin_stop
   fi
