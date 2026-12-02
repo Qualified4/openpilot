@@ -15,11 +15,11 @@
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__tabs {
   --segmented-control-gap: 0;
-  --segmented-control-padding: 0;
-  --segmented-control-item-min-height: var(--control-min-height);
+  --segmented-control-padding: 4px;
+  --segmented-control-item-min-height: 44px;
   --segmented-control-item-padding: 0 var(--sp-sm);
   --segmented-control-item-flex: 1 1 0;
-  --segmented-control-item-font-size: var(--fs-label-md);
+  --segmented-control-item-font-size: 14px;
   --segmented-control-item-radius: 0;
   --segmented-control-item-border: transparent;
   --segmented-control-item-bg: transparent;
@@ -42,7 +42,7 @@
   gap: 5px;
   overflow: hidden;
   font-family: inherit;
-  font-weight: 850;
+  font-weight: 600;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
   transition:
@@ -342,9 +342,7 @@
   }
 
   .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__tabs {
-    --segmented-control-item-min-height: 42px;
     --segmented-control-item-padding: 0 var(--sp-xs);
-    --segmented-control-item-font-size: var(--fs-label-sm);
   }
 
   .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__content {

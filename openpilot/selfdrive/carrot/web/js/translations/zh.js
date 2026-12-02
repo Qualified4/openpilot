@@ -36,6 +36,8 @@ window.CarrotTranslations.register("zh", {
     nordic_theme_auto: "自动",
     nordic_theme_dark: "深色",
     nordic_theme_light: "浅色",
+    nordic_nav_settings: "驾驶设置",
+    nordic_nav_logs: "驾驶记录",
     nordic_settings: "驾驶设置",
     nordic_logs: "驾驶记录",
     nordic_device: "设备",

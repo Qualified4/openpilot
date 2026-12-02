@@ -36,6 +36,8 @@ window.CarrotTranslations.register("ko", {
     nordic_theme_auto: "자동",
     nordic_theme_dark: "다크",
     nordic_theme_light: "라이트",
+    nordic_nav_settings: "주행 설정",
+    nordic_nav_logs: "주행 기록",
     nordic_settings: "주행 설정",
     nordic_logs: "주행 기록",
     nordic_device: "기기",

@@ -31,8 +31,8 @@
   --r-md: 8px;
   --r-lg: 8px;
   --r-xl: 8px;
-  --nav-bar-height: 60px;
-  --nav-bar-height-desktop: 60px;
+  --nav-bar-height: 52px;
+  --nav-bar-height-desktop: 52px;
   --nav-rail-width: 0px;
 }
 
@@ -45,29 +45,33 @@ body {
 :focus-visible { outline: 2px solid var(--nordic-accent); outline-offset: 2px; }
 
 nav.topbar {
-  --nordic-nav-height: calc(60px + env(safe-area-inset-bottom, 0px));
+  --nordic-nav-height: calc(52px + env(safe-area-inset-bottom, 0px));
   inset: auto 0 0;
   flex-direction: row;
-  align-items: stretch;
-  justify-content: space-around;
+  align-items: center;
+  gap: 4px;
   width: auto;
   height: var(--nordic-nav-height);
   min-height: var(--nordic-nav-height);
   max-height: var(--nordic-nav-height);
-  padding: 0 0 env(safe-area-inset-bottom, 0px);
+  padding: 0 8px env(safe-area-inset-bottom, 0px);
   border: 0;
   border-top: 1px solid var(--nordic-line);
   background: var(--nordic-surface);
 }
 
 nav.topbar .nav-btn {
-  height: 59px;
+  flex: 1 0 auto;
+  height: 44px;
   min-height: 44px;
-  padding: 0 4px;
-  font-size: 14px;
-  font-weight: 650;
+  padding: 0;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
 }
-nav.topbar .nav-btn.active { color: var(--nordic-accent); background: transparent; }
+nav.topbar .nav-btn.active { color: var(--nordic-accent); background: var(--nordic-tint); font-weight: 700; }
 nav.topbar .nav-btn > span:last-child { line-height: 1.25; white-space: nowrap; }
 nav.topbar .nav-btn.active > span:last-child::after { display: none; }
 nav.topbar .nav-btn.active::before {
@@ -293,6 +297,7 @@ nav.topbar .nordic-wordmark { display: none; }
 .nordic-route-progress::-moz-progress-bar { background: var(--nordic-ok); }
 .nordic-route-send.btn { min-height: 44px; width: 100%; color: var(--nordic-accent); white-space: normal; }
 #pageLogs :is(.logs-menu__button, .dashcam-expand-btn, .dashcam-menu-btn, .dashcam-selection-row button, .logs-tabs button) { min-height: 44px; }
+#logsTabs { --segmented-control-item-font-size: 15px; --segmented-control-item-font-weight: 600; }
 #pageLogs .dashcam-selection-row { flex-wrap: wrap; }
 #pageLogs .dashcam-rv-status { width: fit-content; background: var(--nordic-tint); color: var(--nordic-accent); border-radius: 8px; }
 #pageTools :is(button.btn, button.smallBtn, .tools-group__toggle) { min-height: 44px; }
@@ -304,19 +309,19 @@ nav.topbar .nordic-wordmark { display: none; }
 }
 
 @media (min-width: 768px) {
-  :root { --nav-bar-height: 0px; --nav-bar-height-desktop: 0px; --nordic-top-height: calc(60px + env(safe-area-inset-top, 0px)); }
+  :root { --nav-bar-height: 0px; --nav-bar-height-desktop: 0px; --nordic-top-height: calc(52px + env(safe-area-inset-top, 0px)); }
   nav.topbar {
     --nordic-nav-height: var(--nordic-top-height);
     inset: 0 0 auto;
-    justify-content: center;
-    gap: 0;
+    justify-content: flex-start;
+    gap: 8px;
     padding: env(safe-area-inset-top, 0px) max(24px, calc((100vw - 1000px) / 2)) 0;
     border: 0;
     border-bottom: 1px solid var(--nordic-line);
   }
-  nav.topbar .nordic-wordmark { display: block; align-self: center; margin-right: auto; }
-  nav.topbar .nav-btn { flex: 0 0 clamp(96px, 14vw, 132px); }
-  nav.topbar .nav-btn.active::before { inset: auto 14% 0; }
+  nav.topbar .nordic-wordmark { display: block; align-self: center; margin-right: 8px; }
+  nav.topbar .nav-btn { flex: 0 0 auto; min-width: 44px; padding: 0 16px; }
+  nav.topbar .nav-btn.active::before { inset: auto 22% 0; }
   #swipeContainer { margin-top: var(--nordic-top-height); }
   #pageHome { padding-bottom: 32px; }
   .nordic-hero { grid-template-columns: minmax(0, 1fr) minmax(300px, 1.15fr); align-items: center; gap: 16px; }
@@ -403,11 +408,6 @@ nav.topbar .nordic-wordmark { display: none; }
 .v2-title, #pageTools .page-title, #pageLogs .page-title, .nordic-hero h1 {
   margin: 0 0 14px; font-size: 26px; font-weight: 500; line-height: 1.25;
 }
-nav.topbar .nav-btn { font-size: 13.5px; font-weight: 500; }
-@media (max-width: 767px) {
-  nav.topbar { --nordic-nav-height: calc(62px + env(safe-area-inset-bottom, 0px)); }
-  nav.topbar .nav-btn { height: 61px; }
-}
 .v2-card { min-width: 0; padding: 16px; border: 1px solid var(--nordic-line); border-radius: 12px; background: var(--nordic-surface); }
 .v2-card h3, #nordicMaster h3, .v2-recent-title, .nordic-home-grid h2, #nordicRecent h2 {
   margin: 0 0 8px; font-size: 11.5px; letter-spacing: .12em; font-weight: 500; color: var(--nordic-secondary);
@@ -449,7 +449,12 @@ nav.topbar .nav-btn { font-size: 13.5px; font-weight: 500; }
 .nordic-segment-bar { display: flex; gap: 2px; height: 4px; margin: 6px 0; }
 .nordic-segment-bar i { flex: 1; background: var(--nordic-line); }
 .nordic-segment-bar .sent { background: var(--nordic-ok); }
-.rv-scope { border: 0; padding: 0; margin: 12px 0; }
+#appDialogBody:has(.rv-scope, .rv-original) {
+  --accent-primary: var(--nordic-accent);
+  accent-color: var(--accent-primary);
+  white-space: normal;
+}
+.rv-scope { border: 0; padding: 0; margin: 8px 0; }
 .rv-scope label, .rv-original { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 @media(min-width:768px) {
   #pageSetting #settingScreenHost > #settingScreenGroups { padding-inline-start: 24px; }

@@ -15,7 +15,7 @@
     }
     for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
       const light = mode === "auto" ? meta.media.includes("light") : theme === "light";
-      meta.content = light ? "#F4F5F7" : "#0A0B0E";
+      meta.content = light ? "#F4F5F7" : "#111214";
     }
     const select = document.getElementById("nordicThemeMode");
     if (select) select.value = mode;
