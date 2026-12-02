@@ -25,8 +25,10 @@ export function offValues(values) {
   return TESTS.filter(({ param }) => Number(values?.[param] || 0) !== 0).map(({ param }) => [param, 0]);
 }
 
+const panelTitle = '깜빡이·카메라 시험<span class="ccnc-test-english"> / Blinker / camera tests</span>';
+
 function render(root) {
-  root.innerHTML = `<summary>${label('깜빡이·카메라 시험', 'Blinker / camera tests')}</summary><div class="ccnc-debug-body">
+  root.innerHTML = `<summary>${panelTitle}</summary><div class="ccnc-debug-body">
     <p class="ccnc-debug-note">${label('재부팅하면 모두 꺼집니다. 이 칸을 접으면 켜 둔 시험을 끕니다.', 'All reset on reboot. Folding this panel turns them off.')}</p>
     ${TESTS.map(({ param, title, note, options }) => `<fieldset><legend>${title}</legend>
       <p class="ccnc-debug-note">${note}</p>
@@ -40,7 +42,7 @@ function mount() {
   if (!stack) return;
   const root = document.createElement('details');
   root.className = 'section ccnc-debug';
-  root.innerHTML = `<summary>${label('깜빡이·카메라 시험', 'Blinker / camera tests')}</summary>`;
+  root.innerHTML = `<summary>${panelTitle}</summary>`;
   stack.append(root);
   const values = {};
   const status = text => { const out = root.querySelector('[data-test-status]'); if (out) out.textContent = text; };

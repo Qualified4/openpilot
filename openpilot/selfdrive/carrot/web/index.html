@@ -223,18 +223,6 @@
       <div class="page-fab-layer page-fab-layer--setting">
         <div id="settingFabMenu" class="setting-fab-menu">
           <div id="settingFabActions" class="setting-fab-actions" role="menu" aria-labelledby="btnSettingSearch" hidden>
-            <button id="btnSettingFabProfileAdd" class="setting-fab-action" type="button" role="menuitem">
-              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path fill="currentColor" d="M15 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4m-8-2V7H4V5h3V2h2v3h3v2H9v3zm8 4c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4"/>
-              </svg>
-              <span id="settingFabProfileAddLabel">프로필 추가</span>
-            </button>
-            <button id="btnSettingFabResetDefaults" class="setting-fab-action" type="button" role="menuitem">
-              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path fill="currentColor" d="M12 5V2L7 7l5 5V9c3.31 0 6 2.69 6 6 0 1.01-.25 1.96-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 15c0-4.42-3.58-8-8-8m-6 4.74A7.93 7.93 0 0 0 4 15c0 4.42 3.58 8 8 8v-2c-3.31 0-6-2.69-6-6 0-1.01.25-1.96.7-2.8z"/>
-              </svg>
-              <span id="settingFabResetDefaultsLabel">설정 초기화</span>
-            </button>
             <!-- Retired overlay-search entry point: hidden until the page's
                  SETTING_OVERLAY_SEARCH_ENABLED flag re-enables it. The inline
                  "설정 찾기" field is the active search. -->
@@ -301,6 +289,9 @@
             </div>
             <div id="nordicMaster" hidden></div>
             <div id="groupList"></div>
+            <button id="btnSettingFabProfileAdd" class="btn" type="button" aria-haspopup="dialog">
+              <span id="settingFabProfileAddLabel">프로필 추가</span>
+            </button>
           </div>
 
           <!-- Device tab content (hidden by default) -->
@@ -452,6 +443,9 @@
               <button id="btnQrRestoreSettings" class="btn">QR Restore</button>
               <button id="btnCopySettings" class="btn">Copy</button>
               <button id="btnViewSettings" class="btn">View</button>
+              <button id="btnSettingFabResetDefaults" class="btn btn--danger" type="button" aria-haspopup="dialog">
+                <span id="settingFabResetDefaultsLabel">설정 초기화</span>
+              </button>
             </div>
           </div>
         </div>

@@ -364,7 +364,10 @@ nav.topbar .nordic-wordmark { display: none; }
   #pageLogs .nordic-route-play svg { width: 22px; height: 22px; }
 }
 
-#pageSetting .page-fab-layer--setting { display: none; }
+#pageSetting .page-fab-layer--setting,
+#carrotTabContent.is-inline-search #btnSettingFabProfileAdd,
+:lang(ko) > .ccnc-test-english { display: none; }
+#btnSettingFabProfileAdd { width: 100%; min-height: 44px; margin-top: 8px; }
 #pageLogs .nordic-logs-title { margin: 0; padding: 12px var(--logs-content-inline) 0; letter-spacing: -.025em; }
 #pageLogs .nordic-route-send { flex: none; margin-block: 10px; }
 #pageLogs .dashcam-segment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -387,4 +390,9 @@ nav.topbar .nordic-wordmark { display: none; }
   #pageTools:not(.has-notifications):not(.tools-log-expanded) { grid-template-columns: minmax(0, 1fr); }
   #pageTools:not(.has-notifications):not(.tools-log-expanded) > .tools-console-dock { display: none; }
   #pageTools #toolsPrimaryActions { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
+}
+
+@media (min-width: 768px) and (max-width: 900px) {
+  #pageLogs .dashcam-selection-row { gap: 3px; }
+  #pageLogs .dashcam-selection-row .smallBtn { padding-inline: 4px; }
 }
