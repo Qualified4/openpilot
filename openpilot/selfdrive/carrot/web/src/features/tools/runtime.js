@@ -1073,8 +1073,7 @@ function initToolsPage() {
       if (!toggle || !body) return;
 
       const groupName = group.dataset.toolsGroup;
-      const savedState = localStorage.getItem("tools_group_" + groupName);
-      const shouldOpen = savedState !== null ? savedState === "true" : groupName !== "git";
+      const shouldOpen = localStorage.getItem("tools_group_nordic_" + groupName) === "true";
 
       // Open/close is driven by the .is-open class so the body can animate its
       // height (grid-template-rows 1fr↔0fr). Using `hidden` (display:none) would
@@ -1095,7 +1094,7 @@ function initToolsPage() {
         body.inert = !nextOpen;
         group.classList.add(nextOpen ? "is-expanding" : "is-collapsing");
         toggle.setAttribute("aria-expanded", nextOpen ? "true" : "false");
-        localStorage.setItem("tools_group_" + groupName, nextOpen ? "true" : "false");
+        localStorage.setItem("tools_group_nordic_" + groupName, nextOpen ? "true" : "false");
         group.__toolsGroupMotionTimer = window.setTimeout(() => {
           group.classList.remove("is-expanding", "is-collapsing");
           group.__toolsGroupMotionTimer = null;

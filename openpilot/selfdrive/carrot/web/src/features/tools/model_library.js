@@ -60,7 +60,7 @@ function internalLastLine(internal) {
   if (last.selected !== internal.selected) return `${running} · ${internalModelName(internal, internal.selected)} ${t("internal_pending")}`;
   return running;
 }
-export function renderLibrary(library, force = false, host = null) {
+export function renderLibrary(library, force = false, host = null, activeModel = null) {
   if (!library?.models) return;
   const root = document.getElementById("externalModelLibrary");
   if (!root) return;
@@ -70,7 +70,6 @@ export function renderLibrary(library, force = false, host = null) {
   // Keep the submitted choice stable until its response arrives.
   if (!force && (editor.dataset.busy || editor.querySelector("select")?.disabled)) return;
   const effective = library.models.find(m => m.id === library.effective);
-  const selected = library.models.find(m => m.id === library.selected);
   const effectiveName = effective?.name || library.effective_name || library.effective;
   const hostText = hostLine(library, host);
   if (!root.querySelector("button")) {
@@ -87,7 +86,8 @@ export function renderLibrary(library, force = false, host = null) {
     root.append(summary, button);
     document.getElementById("btnCloseModelLibrary").addEventListener("click", () => dialog.close());
   }
-  root.querySelector("strong").textContent = selected?.name || library.selected;
+  const selected = library.models.find(m => m.id === library.selected);
+  root.querySelector("strong").textContent = activeModel || selected?.name || library.selected;
   const card = document.getElementById("egpuModelCard");
   const internal = library.internal_model;
   const internalName = internalModelName(internal, internal?.selected);

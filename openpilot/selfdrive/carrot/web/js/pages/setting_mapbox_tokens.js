@@ -135,9 +135,10 @@
 
   function ensureCard() {
     const root = sectionRoot();
-    if (!root) return null;
-    const settingsCard = Array.from(root.children).find((child) => child.classList?.contains("setting-group-card"));
-    const settingsBody = settingsCard?.querySelector(".setting-group-card__body");
+    const anchor = document.getElementById("nordicMapbox");
+    if (!root && !anchor) return null;
+    const settingsCard = Array.from(root?.children || []).find((child) => child.classList?.contains("setting-group-card"));
+    const settingsBody = anchor || settingsCard?.querySelector(".setting-group-card__body");
     if (!settingsBody) return null;
 
     let card = document.getElementById(CARD_ID);

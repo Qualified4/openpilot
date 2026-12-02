@@ -121,7 +121,7 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-The catalog has **224 setting definitions**. Carrot Web puts tool shortcuts and search at the top, followed by these menus.
+The catalog has **224 setting definitions**. Driving settings shows recent changes and frequently used settings below the search field. Tap a switch to save immediately, or expand General, Protected or Advanced to see their settings.
 
 | Menu | Definitions | What you can find |
 |---|---:|---|

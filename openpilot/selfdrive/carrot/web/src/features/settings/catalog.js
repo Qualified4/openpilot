@@ -49,6 +49,7 @@ function projectSettingsMenu(catalog, menu) {
 
   const categories = menu.map(({ groups, ...category }) => ({
     ...category,
+    menuCount: groups.reduce((sum, group) => sum + (group.groups || [group]).reduce((n, section) => n + section.params.length, 0), 0),
     groups: groups.flatMap(({ params, groups: subsections, ...group }) => {
       const sections = (subsections || [{ id: group.id, params }]).map(({ params, ...section }) => ({
         ...section,

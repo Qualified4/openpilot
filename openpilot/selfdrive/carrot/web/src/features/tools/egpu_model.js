@@ -149,9 +149,16 @@ function modelDisplayTitle(status, fallbackTitle = t("title")) {
   return name ? `${name} · eGPU` : fallbackTitle;
 }
 
+function activeModelName(status) {
+  const internal = status?.library?.internal_model;
+  const id = internal?.last?.running || internal?.selected;
+  return status?.active ? modelDisplayName(status)
+    : internal?.models?.find(item => item.id === id)?.name || id;
+}
+
 function render(status = lastStatus) {
   renderStatus(status);
-  renderLibrary(status?.library, false, status?.jetlink);
+  renderLibrary(status?.library, false, status?.jetlink, activeModelName(status));
 }
 
 function renderStatus(status) {
@@ -323,7 +330,7 @@ function init() {
   if (!pollTimer) refresh();
 }
 
-const CarrotEgpuModel = Object.freeze({ init, refresh, render });
+const CarrotEgpuModel = Object.freeze({ init, refresh, render, activeModelName });
 globalThis.CarrotEgpuModel = CarrotEgpuModel;
 
 export { CarrotEgpuModel, modelDisplayName, modelDisplayTitle };

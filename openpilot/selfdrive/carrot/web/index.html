@@ -27,6 +27,10 @@
         if (miniHudRequested) {
           startPage = "carrot";
         } else if (setting === "last") {
+          if (!localStorage.getItem("carrot_web_nordic_v2_seen")) {
+            localStorage.setItem("carrot_web_last_page", "home");
+            localStorage.setItem("carrot_web_nordic_v2_seen", "1");
+          }
           var lastPage = localStorage.getItem("carrot_web_last_page");
           startPage = primaryPages[lastPage] ? lastPage : "home";
         } else {
@@ -153,8 +157,8 @@
     <main id="pageHome" class="page nordic-page" hidden style="display:none;">
       <div class="nordic-hero">
         <div>
-          <div class="nordic-wordmark">CarrotPilot</div>
-          <h1 data-nordic-text="nordic_home">홈</h1>
+          <div id="nordicCarName" class="nordic-wordmark">CarrotPilot</div>
+          <h1 id="nordicHomeTitle">홈</h1>
           <p id="nordicHomeStatus" class="nordic-hero-status" aria-live="polite">—</p>
         </div>
         <svg class="nordic-sedan" viewBox="0 0 400 132" aria-hidden="true">
@@ -170,7 +174,7 @@
         <section class="nordic-card nordic-unsent">
           <h2 data-nordic-text="nordic_unsent">미전송 주행 기록</h2>
           <p id="nordicUnsentCount" class="nordic-metric" aria-live="polite">—</p>
-          <button id="nordicHomeLogs" type="button" class="btn btn--filled" data-nordic-text="nordic_view_logs">주행 기록 보기</button>
+          <button id="nordicHomeLogs" type="button" class="btn btn--filled">주행 기록 보기</button>
         </section>
         <section class="nordic-quick">
           <h2 data-nordic-text="nordic_quick">내 주행 감각</h2>
@@ -252,10 +256,7 @@
 
       <div class="muted mb-sm" id="settingsMeta" hidden aria-live="polite"></div>
 
-      <section id="nordicRecent" class="nordic-recent" hidden>
-        <h2 data-nordic-text="nordic_recent">방금 바꾼 설정</h2>
-        <div id="nordicRecentRows"></div>
-      </section>
+
       <div id="settingScreenHost" class="screen-host">
         <!-- Groups Screen -->
         <div id="settingScreenGroups" class="screen">
@@ -270,6 +271,7 @@
 
           <!-- CarrotPilot Groups -->
           <div id="carrotTabContent">
+            <h1 class="v2-title" data-nordic-text="nordic_settings">주행 설정</h1>
             <div id="nordicSearchSlot">
             <form id="settingInlineSearch" class="setting-inline-search" role="search">
               <div class="setting-inline-search__field">
@@ -282,6 +284,10 @@
               <output id="settingInlineSearchStatus" class="setting-inline-search__status" aria-live="polite"></output>
             </form>
             </div>
+                  <section id="nordicRecent" class="nordic-recent" hidden>
+        <h2 data-nordic-text="nordic_recent">방금 바꾼 설정</h2>
+        <div id="nordicRecentRows"></div>
+      </section>
             <div id="settingToolShortcuts" class="setting-tool-shortcuts">
               <button type="button" class="btn" data-setting-shortcut="roadViewer" aria-haspopup="dialog"></button>
               <button type="button" class="btn" data-setting-shortcut="models" aria-haspopup="dialog"></button>
@@ -296,6 +302,7 @@
 
           <!-- Device tab content (hidden by default) -->
           <div id="deviceTabContent" hidden>
+            <button type="button" class="btn" id="nordicSettingsBack">‹ 주행 설정</button>
             <div id="deviceGroupList"></div>
           </div>
         </div>
@@ -336,18 +343,30 @@
         <div class="page-header nordic-device-header">
           <h2 id="toolsTitle" class="page-title">Tools</h2>
         </div>
-        <div class="nordic-device-entries">
-          <button id="nordicDeviceUpdate" type="button" class="btn nordic-entry" data-nordic-text="nordic_check_update">업데이트 확인</button>
+        <div class="v2-device-grid">
+          <section class="v2-card"><h3 data-nordic-text="v2_software">소프트웨어</h3><strong id="deviceVersion">—</strong><p id="deviceUpdateState">—</p>
+            <button id="nordicDeviceUpdate" data-nordic-text="nordic_check_update" class="btn" type="button">업데이트 확인</button>
+              <button id="btnGitPull" class="btn git-pull-btn" type="button">
+                <span id="gitPullLabel">업데이트 받기</span>
+                <span id="gitPullBadge" class="git-pull-btn__badge" hidden aria-label="pending commits">0</span>
+              </button>
+          </section>
+          <section class="v2-card"><h3 data-nordic-text="nordic_model">주행 모델</h3>
+            <section id="externalModelLibrary" class="model-library" hidden></section>
+          </section>
+          <section class="v2-card"><h3 data-nordic-text="v2_device_state">기기 상태</h3><dl class="device-metrics">
+            <div><dt data-nordic-text="v2_network">네트워크</dt><dd id="deviceNetwork">—</dd></div>
+            <div><dt>Road Viewer</dt><dd id="deviceRvStatus">—</dd></div>
+          </dl></section>
+          <section class="v2-card device-tools"><h3 data-nordic-text="v2_tools">도구 · 관리</h3>
           <button id="nordicDeviceRoadViewer" type="button" class="btn nordic-entry" data-nordic-text="rv_settings">Road Viewer 연결</button>
-          <button id="nordicDeviceProfiles" type="button" class="btn nordic-entry" data-nordic-text="setting_profiles">프로필</button>
+          <button id="nordicDeviceProfiles" type="button" class="btn nordic-entry" data-nordic-text="v2_profile">프로필 관리</button>
           <button id="btnTerminal" type="button" class="btn nordic-entry">
             <span id="navTerminalStatusBadges" class="nav-status-badges" aria-hidden="true">
               <span id="navRemoteStatusBadge" class="nav-status-badge nav-status-badge--remote" hidden>REMOTE</span>
             </span>
             <span>터미널</span>
           </button>
-        </div>
-        <section id="externalModelLibrary" class="model-library" hidden></section>
         <dialog id="modelLibraryDialog" class="model-library-dialog" aria-labelledby="modelLibraryTitle">
           <div class="model-library-dialog__heading">
             <h2 id="modelLibraryTitle"></h2>
@@ -375,42 +394,18 @@
           </section>
         </dialog>
 
+        <details class="device-options"><summary data-nordic-text="v2_options">차량 · 언어 · 지도 · 연결 설정</summary>
         <div id="toolsPrimaryActions" class="tools-primary-actions ui-action-grid ui-action-grid--quick mb-md" role="group" aria-label="Tools shortcuts">
           <a class="btn" href="/navigation" target="_blank" rel="noopener">지도 검색</a>
           <button id="btnToolsCarSelect" class="btn" type="button">Car Select</button>
           <button id="btnToolsLanguage" class="btn" type="button" aria-haspopup="dialog">Language</button>
           <button id="btnToolsWebSettings" class="btn" type="button">Web Settings</button>
+          <button type="button" class="btn" id="nordicDeviceSettings" data-nordic-text="v2_device_settings">디바이스 설정</button>
           <button id="btnDeviceInfo" class="btn" type="button">Info</button>
           <button id="btnToolsBluetooth" class="btn" type="button" aria-haspopup="dialog">Bluetooth</button>
           <button id="btnToolsAssistant" class="btn" type="button" aria-haspopup="dialog"><span aria-hidden="true">&#9881;</span> <span id="toolsAssistantLabel">ChatGPT 설정 도우미</span></button>
         </div>
-
-        <div class="section tools-group" data-tools-group="git">
-          <button class="tools-group__toggle" type="button" aria-expanded="false" aria-controls="toolsGroupBodyGit">
-            <span id="gitCommandsTitle" class="section-title tools-group__title">Git Commands</span>
-            <span class="tools-group__chevron" aria-hidden="true"></span>
-          </button>
-          <div id="toolsGroupBodyGit" class="tools-group__body" inert>
-            <div class="tools-group__bodyInner ui-action-grid">
-              <button id="btnGitPull" class="btn git-pull-btn" type="button">
-                <span id="gitPullLabel">업데이트 받기</span>
-                <span id="gitPullBadge" class="git-pull-btn__badge" hidden aria-label="pending commits">0</span>
-              </button>
-              <button id="btnGitSync" class="btn">git sync</button>
-              <button id="btnGitReset" class="btn">git reset</button>
-              <button id="btnGitLog" class="btn">git log</button>
-              <button id="btnGitBranch" class="btn">change branch</button>
-              <button id="btnGitResetRepo" class="btn btn--danger">reset repo</button>
-              <button id="btnResetCalib" class="btn btn--danger">Reset Calib</button>
-              <button id="btnSendTmuxLog" class="btn">capture tmux</button>
-              <button id="btnSendTmuxServerLog" class="btn">send tmux</button>
-              <button id="btnRebuildAll" class="smallBtn btn--danger">Rebuild All</button>
-            </div>
-          </div>
-        </div>
-
-        <hr class="divider">
-
+        </details>
         <div class="section tools-group" data-tools-group="system">
           <button class="tools-group__toggle" type="button" aria-expanded="false" aria-controls="toolsGroupBodySystem">
             <span id="userSystemTitle" class="section-title tools-group__title">User / System</span>
@@ -448,6 +443,30 @@
               </button>
             </div>
           </div>
+        </div>
+          </section>
+          <details id="nordicDeveloper" class="v2-card"><summary data-nordic-text="v2_dev">고급 개발자 도구</summary>
+        <div class="section tools-group" data-tools-group="git">
+          <button class="tools-group__toggle" type="button" aria-expanded="false" aria-controls="toolsGroupBodyGit">
+            <span id="gitCommandsTitle" class="section-title tools-group__title">Git Commands</span>
+            <span class="tools-group__chevron" aria-hidden="true"></span>
+          </button>
+          <div id="toolsGroupBodyGit" class="tools-group__body" inert>
+            <div class="tools-group__bodyInner ui-action-grid">
+
+              <button id="btnGitSync" class="btn">git sync</button>
+              <button id="btnGitReset" class="btn">git reset</button>
+              <button id="btnGitLog" class="btn">git log</button>
+              <button id="btnGitBranch" class="btn">change branch</button>
+              <button id="btnGitResetRepo" class="btn btn--danger">reset repo</button>
+              <button id="btnResetCalib" class="btn btn--danger">Reset Calib</button>
+              <button id="btnSendTmuxLog" class="btn">capture tmux</button>
+              <button id="btnSendTmuxServerLog" class="btn">send tmux</button>
+              <button id="btnRebuildAll" class="smallBtn btn--danger">Rebuild All</button>
+            </div>
+          </div>
+        </div>
+          </details>
         </div>
 
 
@@ -535,6 +554,7 @@
     <div id="pageLogs" class="page page--full page--logs" hidden style="display:none;">
       <div class="logs-shell">
         <h2 class="page-title nordic-logs-title" data-nordic-text="nordic_logs">주행 기록</h2>
+        <section id="nordicPending" class="v2-card"><h3 data-nordic-text="nordic_unsent">미전송 주행 기록</h3><p id="pendingTotal">—</p><button id="sendAllPending" class="btn" disabled data-nordic-text="v2_send_all">미전송 구간 모두 보내기</button></section>
         <div class="logs-tabbar">
           <div id="logsTabs" class="logs-tabs c-segmented-control c-segmented-control--equal"
                role="tablist" aria-label="로그">
@@ -565,6 +585,7 @@
 
         <section id="logsDashcamPanel" class="logs-panel" role="tabpanel" aria-labelledby="logsTabDashcam">
           <div id="dashcamStatus" class="dashcam-status" hidden></div>
+          <h3 class="v2-recent-title" data-nordic-text="v2_recent_drives">최근 주행</h3>
           <div id="dashcamRoutes" class="dashcam-routes"></div>
         </section>
 

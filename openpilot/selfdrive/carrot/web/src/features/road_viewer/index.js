@@ -70,18 +70,20 @@ export async function ensureRoadViewerConnection() {
 // Keep only user-selected originals. Hashing/upload runs on the device; no video conversion here.
 export async function chooseRoadViewerVideos(segments = null) {
   const options = { include_front: false, include_wide: false };
+  if (segments) options.only_unuploaded = true;
   const choices = [
     ['include_front', 'rv_high_quality_front', 'High-quality front video'],
     ['include_wide', 'rv_wide_video', 'Wide video'],
   ];
   const result = openAppDialog({
     mode: 'confirm',
-    title: segments ? getUIText('rv_send_unuploaded', 'Send unsent to Road Viewer') : getUIText('rv_send', 'Send to Road Viewer'),
+    title: getUIText('rv_send', 'Send to Road Viewer'),
     html: true,
-    messageHtml: `<p>${escapeHtml(segments
-      ? getUIText('rv_unuploaded_video_hint', 'The default rlog and qcamera determine the Sent badge. Selecting originals adds unsent videos and can use more mobile data.')
-      : getUIText('rv_video_options_hint', 'rlog and qcamera are always included when available. Add optional original videos below. Missing videos are skipped. Large videos use more mobile data and take longer.'))}</p>` +
-      choices.map(([key, label, fallback]) => `<label style="display:flex;align-items:center;gap:12px;padding:12px 0"><input id="rv-${key}" type="checkbox">${escapeHtml(getUIText(label, fallback))}</label>`).join('') +
+    messageHtml: (segments ? `<fieldset class="rv-scope"><legend>${escapeHtml(getUIText('v2_mode', 'Transfer mode'))}</legend>
+      <label><input type="radio" name="rv-mode" id="rv-new" checked>${escapeHtml(getUIText('v2_new', 'Send unsent files only'))}</label>
+      <label><input type="radio" name="rv-mode" id="rv-all">${escapeHtml(getUIText('v2_all', 'Resend all files, including sent files'))}</label>
+      </fieldset><p><label><input type="checkbox" checked disabled>${escapeHtml(getUIText('v2_base', 'Drive data and summary video'))} (rlog · qcamera)</label></p>` : '') +
+      choices.map(([key, label, fallback]) => `<label class="rv-original"><input id="rv-${key}" type="checkbox">${escapeHtml(getUIText(label, fallback))} (${key === 'include_front' ? 'fcamera' : 'ecamera'})</label>`).join('') +
       (segments ? '<p id="rv-upload-summary" role="status"></p>' : ''),
     confirmLabel: segments ? getUIText('upload_send', 'Send') : getUIText('next', 'Next'),
   });
@@ -104,26 +106,29 @@ export async function chooseRoadViewerVideos(segments = null) {
       if (!isCurrent()) return;
       try {
         const preview = await postJson('/api/road-viewer/summary', {
-          segments, ...options, only_unuploaded: true,
+          segments, ...options,
         });
         if (!isCurrent()) return;
         summary = preview;
-        const message = preview.already_all_uploaded
-          ? getUIText('rv_scope_uploaded', 'Everything in the selected scope has already been sent.')
-          : preview.queued_segments > 0
-            ? getUIText('rv_scope_counts', 'Skip {skipped} sent segments · Send {queued} unsent segments', {
-                skipped: preview.skipped_segments, queued: preview.queued_segments,
-              })
-            : '';
+        const queued = preview.queued_files ?? preview.queued_segments;
+        const message = getUIText("v2_counts", "Skip {skipped} · Send {queued} files", { skipped: preview.skipped_files ?? 0, queued });
         const unavailable = preview.skipped?.length
           ? getUIText('rv_skipped_segments', '{count} segments that are still recording or have a missing or unreadable log are left out.', { count: preview.skipped.length })
           : '';
         status.textContent = [message, unavailable].filter(Boolean).join(' · ');
-        confirm.disabled = preview.already_all_uploaded || !preview.queued_segments;
+        confirm.disabled = !queued;
       } catch (error) {
         if (isCurrent()) status.textContent = roadViewerError(error);
       }
     });
+  }
+  if (segments) {
+    for (const id of ['rv-new', 'rv-all']) {
+      document.getElementById(id)?.addEventListener('change', () => {
+        options.only_unuploaded = id === 'rv-new';
+        refreshSummary();
+      });
+    }
   }
   for (const [key] of choices) {
     const input = document.getElementById(`rv-${key}`);
@@ -135,6 +140,6 @@ export async function chooseRoadViewerVideos(segments = null) {
   refreshSummary();
   const accepted = await result;
   revision += 1;
-  if (!accepted || (segments && (!summary?.queued_segments || summary.already_all_uploaded))) return null;
+  if (!accepted || (segments && !(summary?.queued_files ?? summary?.queued_segments))) return null;
   return segments ? { ...options, summary } : options;
 }

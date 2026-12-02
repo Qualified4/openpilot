@@ -92,9 +92,9 @@ Recorded replay may stop automatically when real driving begins.
 
 ## Settings page
 
-**Driving settings** is divided into `Device` and `carrotpilot` tabs.
+**Driving settings** lists current values by category. Expand General, Protected or Advanced to see their settings.
 
-- Select a group, then an item, to change its value.
+- Tap a switch to save immediately. Tap a number or choice to open its detail view. Wide screens keep the list beside the editor.
 - Search by setting name or description. Opening an advanced search result expands its group.
 - For a numeric setting, scrub the ruler or tap a one-step or five-step button. Tap the large number to enter a value in the displayed unit. **Restore default** applies to the current setting.
 - Use **Recently changed** to reopen a setting or undo its most recent change.
@@ -179,7 +179,8 @@ The command field at the bottom of the Device tab accepts only server-allowliste
 
 ### Dashcam
 
-- Check each drive’s time range and Road Viewer progress. **Select all and send unsent** opens the upload preview. It includes driving logs and summary footage, with optional full-resolution front and wide video. The **Sent** badge is based on the rlog and qcamera files. Expand the card to resend an already uploaded segment.
+- **Send all unsent segments** selects waiting segments across drives. In **Recent drives**, choose **Send** or **Add originals · Resend** to open the same dialog for one drive.
+- The **Sent** badge covers rlog and qcamera. Adding front or wide originals updates the file count. The default skips previously sent files. Choose **Resend all files, including sent files** for a full transfer.
 - Expand a card to see segments of about one minute each.
 - Select a segment to play its road video.
 - The segment menu offers recorded-drive replay, log upload, and `qcamera`, `rlog`, or `qlog` download.

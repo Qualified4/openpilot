@@ -1005,6 +1005,10 @@ const CarrotLogsRuntime = Object.freeze({
     render: renderDashcamRoutes,
     summarizeUnsent: loadRoadViewerRouteSummary,
     uploadUnsent: uploadUnsentDashcamRoute,
+    async uploadAllUnsent() {
+      const { names } = await loadRoadViewerRouteSummary(true);
+      await uploadDashcamSegments(names, { destination: "road_viewer", onlyUnuploaded: true });
+    },
   }),
   screenrecord: Object.freeze({
     load: loadScreenrecordVideos,

@@ -1,6 +1,6 @@
 // Tools > test panel next to CCNC Debug: one-shot CAN-FD trials that write their own Params (cleared on reboot).
 // Each select writes its value at once through the shared setParam; folding the panel turns every trial off.
-const label = (ko, en) => `${ko} / ${en}`;
+const label = (ko, en) => globalThis.LANG === 'en' ? en : ko;
 const OFF_LEFT_RIGHT = [[0, label('끔', 'Off')], [1, label('왼쪽', 'Left')], [2, label('오른쪽', 'Right')]];
 
 export const TESTS = Object.freeze([
@@ -38,7 +38,7 @@ function render(root) {
 }
 
 function mount() {
-  const stack = document.querySelector('#pageTools .tools-scroll-stack');
+  const stack = document.querySelector('#nordicDeveloper');
   if (!stack) return;
   const root = document.createElement('details');
   root.className = 'section ccnc-debug';

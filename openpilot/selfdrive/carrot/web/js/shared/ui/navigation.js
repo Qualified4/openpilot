@@ -756,6 +756,12 @@ function showSettingScreen(which, pushHistory = false) {
 }
 
 async function goToSettingParent() {
+  if (history.state?.nordicList && CURRENT_SETTING_DETAIL) {
+    CURRENT_SETTING_DETAIL = null;
+    CURRENT_GROUP = null;
+    resetSettingPageToRoot();
+    return;
+  }
   if (
     CURRENT_SETTING_DETAIL
     && typeof SETTING_INLINE_SEARCH_GROUP !== "undefined"

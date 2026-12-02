@@ -44,7 +44,7 @@ test("direct upload selects only its supported file scope and contacts only its 
       dashcamUploadActiveJobId: null,
       getRememberedDashcamUploadJob: () => null,
       ensureRoadViewerConnection: async () => { calls.push("connection"); return true; },
-      chooseRoadViewerVideos: async () => { calls.push('video-options'); return { include_front: true, include_wide: false }; },
+      chooseRoadViewerVideos: async () => { calls.push('video-options'); return null; },
       postJson: async (url, body) => { if (destination) assert.equal(body.include_front, true); calls.push(url); return { summaries: [{}] }; },
       dashcamUploadStats: () => ({}),
       dashcamUploadConfirmHtml: () => "summary",
@@ -61,7 +61,7 @@ test("direct upload selects only its supported file scope and contacts only its 
     const upload = runInNewContext(`${fn}; uploadDashcamSegments`, context);
     await upload(["route--0"], destination ? { destination } : {});
     assert.deepEqual(calls, destination
-      ? ["connection", "video-options", "/api/road-viewer/summary", "confirmation"]
+      ? ["connection", "video-options"]
       : ["file-scope", "/api/dashcam/upload/summary", "confirmation"]);
   }
 });
@@ -226,11 +226,12 @@ test('unsent upload preview coalesces changes and confirms only the current scop
   set('escapeHtml', String);
   const status = { isConnected: true, textContent: '' };
   const confirm = { disabled: false };
-  const inputs = Object.fromEntries(['front', 'wide'].map((side) => [side, {
+  const inputs = Object.fromEntries(['front', 'wide', 'all', 'new'].map((side) => [side, {
     checked: false,
     addEventListener(_name, change) { this.change = change; },
   }]));
   set('document', { getElementById: (id) => ({
+    'rv-all': inputs.all, 'rv-new': inputs.new,
     'rv-upload-summary': status,
     appDialogConfirm: confirm,
     'rv-include_front': inputs.front,
@@ -242,7 +243,7 @@ test('unsent upload preview coalesces changes and confirms only the current scop
   const pending = [];
   set('postJson', (path, body) => {
     assert.equal(path, '/api/road-viewer/summary');
-    assert.equal(body.only_unuploaded, true);
+
     return new Promise(resolve => pending.push({ body, resolve }));
   });
 
@@ -267,6 +268,47 @@ test('unsent upload preview coalesces changes and confirms only the current scop
   pending[1].resolve(summary);
   await new Promise(setImmediate);
   assert.equal(confirm.disabled, false);
+  inputs.all.change();
+  await new Promise(setImmediate);
+  assert.equal(pending[2].body.only_unuploaded, false);
+  assert.equal(confirm.disabled, true);
+  pending[2].resolve(summary);
+  await new Promise(setImmediate);
+  assert.equal(confirm.disabled, false);
   accept(true);
-  assert.deepEqual(await choice, { include_front: true, include_wide: true, summary });
+  assert.deepEqual(await choice, { include_front: true, include_wide: true, only_unuploaded: false, summary });
+});
+
+test("a sent drive opens the picker and selecting fcamera queues the missing original", async (t) => {
+  const set = setup(t);
+  set("escapeHtml", String);
+  const controls = new Map();
+  set("document", { getElementById(id) {
+    if (!controls.has(id)) controls.set(id, { isConnected: true, addEventListener(_, fn) { this.change = fn; } });
+    return controls.get(id);
+  } });
+  let accept;
+  set("openAppDialog", () => new Promise(resolve => { accept = resolve; }));
+  const previews = [];
+  set("postJson", async (_, options) => {
+    previews.push({...options});
+    const queued = !options.only_unuploaded ? 3 : options.include_front ? 2 : 0;
+    return { queued_files: queued, queued_segments: Number(queued > 0), already_all_uploaded: !queued };
+  });
+  const choice = chooseRoadViewerVideos(["route--0"]);
+  await new Promise(setImmediate);
+  const confirm = controls.get("appDialogConfirm");
+  assert.equal(confirm.disabled, true);
+  const front = controls.get("rv-include_front");
+  front.checked = true;
+  front.change();
+  await new Promise(setImmediate);
+  assert.equal(previews.at(-1).only_unuploaded, true);
+  assert.equal(previews.at(-1).include_front, true);
+  assert.equal(confirm.disabled, false);
+  controls.get("rv-all").change();
+  await new Promise(setImmediate);
+  assert.equal(confirm.disabled, false);
+  accept(true);
+  assert.equal((await choice).only_unuploaded, false);
 });

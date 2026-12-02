@@ -304,7 +304,7 @@ function applyRestoredSettingValuesToRenderedItems(values, options = {}) {
   const master = document.getElementById("nordicMaster");
   for (const row of master?.querySelectorAll("[data-nordic-setting]") || []) {
     const name = row.dataset.nordicSetting;
-    if (name in values) row.lastElementChild.textContent = formatSettingDisplayValue({ name }, values[name]);
+    if (name in values) paintNordicRow(row, values[name]);
   }
   return updated;
 }
@@ -630,6 +630,7 @@ function renderGroups(options = {}) {
   });
   const restoreSearchFocus = settingInlineSearchView.isFocused();
   settingViewRuntime.renderGroupList(box, plan, { animate: animateGroups });
+  globalThis.renderNordicMaster?.();
   mountSettingInlineSearch();
   if (restoreSearchFocus) settingInlineSearchView.focus();
   scheduleSettingOverflowSync(box);
@@ -1999,7 +2000,7 @@ function syncSettingGroupChrome(group = CURRENT_GROUP) {
     if (meta && group) meta.textContent = "1";
     if (group) {
       settingTitle.textContent = (UI_STRINGS[LANG].setting || "Setting") + " - " + detailTitle;
-      setSettingItemsTitle(groupLabel);
+      setSettingItemsTitle(getUIText("nordic_settings", "Driving settings"));
     }
     return;
   }
@@ -2661,13 +2662,14 @@ async function renderItems(group, options = {}) {
   if (screenItems) screenItems.classList.toggle("setting-screen-items--profile", Boolean(profile));
   if (screenItems) screenItems.classList.toggle("setting-screen-items--detail", detailMode);
   CURRENT_SETTING_DETAIL = detailMode ? detailName : null;
+  screenItems?.classList.toggle("nordic-list-only", !detailMode && !profile && group !== SETTING_INLINE_SEARCH_GROUP && !isSettingFavoritesGroup(group));
   const groupLabel = getSettingGroupLabel(group);
   const detailTitle = detailMode && list[0] ? getSettingDetailTitle(list[0]) : "";
   if (group === SETTING_INLINE_SEARCH_GROUP) {
     history.replaceState({ ...history.state, inlineSearchQuery: settingInlineSearchQuery }, "");
   }
   settingTitle.textContent = (UI_STRINGS[LANG].setting || "Setting") + " - " + (detailTitle || groupLabel);
-  setSettingItemsTitle(groupLabel);
+  setSettingItemsTitle(detailMode ? getUIText("nordic_settings", "Driving settings") : groupLabel);
   if (meta) {
     meta.classList.remove("setting-profile-meta");
     meta.textContent = group === SETTING_INLINE_SEARCH_GROUP && !detailMode ? getSettingInlineSearchCountLabel()

@@ -24,26 +24,104 @@ async function openNordicSetting(name) {
   }
 }
 
-function renderNordicMaster(group, entries, values) {
+function renderNordicMaster() {
   const root = document.getElementById("nordicMaster");
-  root.hidden = !isSettingSplitMode() || !entries.length;
-  root.replaceChildren();
-  if (root.hidden) return;
-  for (const { item } of entries) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.nordicSetting = item.name;
-    if (item.name === CURRENT_SETTING_DETAIL) button.setAttribute("aria-current", "true");
-    const name = document.createElement("span");
-    name.textContent = settingItemTitle(item, item.name);
-    const value = document.createElement("strong");
-    value.textContent = formatSettingDisplayValue(item, values[item.name] ?? window.CarrotNordicSettings.nordicDefault(item));
-    button.append(name, value);
-    button.onclick = () => selectSettingDetail(group, item.name).catch(reportNordicError);
-    root.appendChild(button);
+  const catalog = getSettingGroupsForDisplay();
+  const groups = catalog.filter(group => !group.virtual);
+  if (!groups.length) return;
+  const signature = JSON.stringify([LANG, groups.map(({group}) => [
+    group, getSettingItemEntriesForGroup(group).map(({item}) => item.name),
+  ])]);
+  if (root.dataset.signature !== signature) {
+    root.dataset.signature = signature;
+    root.hidden = false;
+    root.replaceChildren();
+    const sections = new Map();
+    const names = new Set();
+    for (const group of groups) {
+      const entries = getSettingItemEntriesForGroup(group.group);
+      if (!entries.length && group.group !== "SYS_NET") continue;
+      let section = root;
+      if (group.category && group.category !== "FOCUS") {
+        if (!sections.has(group.category)) {
+          const details = document.createElement("details");
+          const heading = document.createElement("summary");
+          const category = SETTINGS.categories.find(item => item.id === group.category);
+          const count = category?.menuCount ?? category?.groups.reduce((sum, item) => sum + item.count, 0);
+          heading.textContent = `${category?.[LANG] || group.category} (${count})`;
+          details.appendChild(heading);
+          root.appendChild(details);
+          sections.set(group.category, details);
+        }
+        section = sections.get(group.category);
+      }
+      const heading = document.createElement("h3");
+      heading.textContent = getSettingGroupLabel(group.group);
+      section.appendChild(heading);
+      for (const {item} of entries) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.nordicSetting = item.name;
+        button.dataset.groupId = group.group;
+        const label = document.createElement("span");
+        label.textContent = settingItemTitle(item, item.name);
+        const value = document.createElement("strong");
+        value.textContent = "—";
+        button.append(label, value);
+        if (getSettingControlConfig(item).kind === "toggle") {
+          button.setAttribute("role", "switch");
+          button.disabled = true;
+        }
+        button.onclick = async () => {
+          try {
+            if (button.getAttribute("role") === "switch") {
+              button.disabled = true;
+              const receipt = await writeParam(item.name, button.getAttribute("aria-checked") === "true" ? 0 : 1);
+              cacheSettingValue(item.name, receipt.value, group.group);
+              paintNordicRow(button, receipt.value);
+            } else {
+              showSettingScreen("items", false);
+              await selectSettingDetail(group.group, item.name);
+              history.replaceState({ ...history.state, nordicList: true }, "");
+            }
+          } catch (error) { reportNordicError(error); }
+          finally { button.disabled = false; }
+        };
+        section.appendChild(button);
+        names.add(item.name);
+      }
+      if (group.group === "SYS_NET") {
+        const anchor = document.createElement("div");
+        anchor.id = "nordicMapbox";
+        section.appendChild(anchor);
+      }
+    }
+    bulkGet([...names]).then(values => {
+      if (root.dataset.signature !== signature) return;
+      for (const row of root.querySelectorAll("[data-nordic-setting]")) {
+        paintNordicRow(row, values[row.dataset.nordicSetting]);
+      }
+    }).catch(reportNordicError);
+    window.CarrotMapboxTokenSettings?.sync();
   }
-  const selected = root.querySelector('[aria-current="true"]');
-  if (selected) root.scrollTop = selected.offsetTop - (root.clientHeight - selected.offsetHeight) / 2;
+  const matches = settingInlineSearchQuery ? new Set(getSettingInlineSearchResults().entries.map(entry => entry.item.name)) : null;
+  for (const row of root.querySelectorAll("[data-nordic-setting]")) {
+    const selected = row.dataset.nordicSetting === CURRENT_SETTING_DETAIL;
+    row.setAttribute("aria-current", String(selected));
+    if ((selected || matches?.has(row.dataset.nordicSetting)) && row.closest("details")) row.closest("details").open = true;
+  }
+}
+
+function paintNordicRow(row, raw) {
+  const item = findSettingItemByName(row.dataset.nordicSetting)?.item;
+  if (!item) return;
+  if (row.getAttribute("role") === "switch") {
+    row.setAttribute("aria-checked", String(raw === true || Number(raw) === 1));
+    row.disabled = raw == null;
+    row.lastElementChild.textContent = "";
+  } else {
+    row.lastElementChild.textContent = formatSettingDisplayValue(item, raw);
+  }
 }
 
 function reportNordicError(error) {
@@ -131,13 +209,14 @@ function paintNordicUpdateStatus(status) {
   const message = busy ? nordicText("nordic_update_busy")
     : state?.available ? count ? nordicText("nordic_update_count", { count }) : nordicText("nordic_latest")
       : nordicText("nordic_update_unknown");
+  setText("deviceUpdateState", message);
   setText("nordicUpdateStatus", message);
   document.getElementById("nordicUpdateStatus").dataset.available = String(Boolean(count && !busy));
 }
 
 async function refreshNordicHome({ full = false } = {}) {
   const request = ++nordicHomeRequest;
-  const preferences = [...nordicQuickKeys, "IsOnroad", "IsOffroad", "GitBranch", "GitCommit"];
+  const preferences = [...nordicQuickKeys, "IsOnroad", "IsOffroad", "CarSelected3", "CarName", "GitBranch", "GitCommit"];
   const [snapshot, params, model, git, summary] = await Promise.allSettled([
     window.CarrotSettingsStore.preload(),
     bulkGet(preferences),
@@ -155,8 +234,7 @@ async function refreshNordicHome({ full = false } = {}) {
     : ["1", "true"].includes(on) ? nordicText("nordic_onroad")
       : ["1", "true"].includes(off) ? nordicText("nordic_offroad") : nordicText("nordic_online");
   const modelStatus = model.value;
-  const library = modelStatus?.library;
-  const currentModel = library?.models?.find(item => item.id === library.effective)?.name || library?.effective_name;
+  const currentModel = window.CarrotEgpuModel.activeModelName(modelStatus);
   const egpuLabel = modelStatus?.active ? nordicText("nordic_egpu_active")
     : modelStatus?.jetlink?.severity === "ok" ? nordicText("nordic_egpu_online")
       : modelStatus ? nordicText(modelStatus.available ? "nordic_egpu_standby" : "nordic_egpu_offline") : "";
@@ -166,6 +244,8 @@ async function refreshNordicHome({ full = false } = {}) {
   const pending = Number(git.value?.behind) || 0;
   const state = document.getElementById("nordicHomeStatus");
   state.dataset.online = String(online);
+  setText("nordicCarName", resolveCurrentCarLabel(values) || "CarrotPilot");
+  setText("nordicHomeTitle", on === "1" || on === "true" ? nordicText("v2_driving") : off === "1" || off === "true" ? nordicText("v2_ready") : nordicText("nordic_home"));
   state.textContent = [driveStatus, currentModel, egpuLabel, [branch, commit].filter(Boolean).join(" · "),
     pending > 0 ? nordicText("nordic_update_count", { count: pending }) : ""].filter(Boolean).join(" · ");
   paintNordicUpdateStatus(git.value);
@@ -243,17 +323,54 @@ document.getElementById("nordicLiveDrive").onclick = () => showPage("carrot", tr
 document.getElementById("nordicCheckUpdate").onclick = () => checkNordicUpdate().catch(reportNordicError);
 document.getElementById("nordicDeviceUpdate").onclick = () => checkNordicUpdate().catch(reportNordicError);
 document.getElementById("nordicDeviceRoadViewer").onclick = () => window.CarrotToolsRuntime.openRoadViewerSettings();
+document.getElementById("nordicDeviceSettings").onclick = async () => {
+  showPage("setting", true);
+  await switchSettingTab("device");
+};
+document.getElementById("nordicSettingsBack").onclick = async () => {
+  await switchSettingTab("carrot");
+  resetSettingPageToRoot();
+};
 document.getElementById("nordicDeviceProfiles").onclick = async () => {
   showPage("setting", true);
   await loadSettings();
   if (!isCarrotSettingTabActive()) await switchSettingTab("carrot");
   const divider = document.querySelector("#groupList .setting-profile-divider:not(.setting-category-divider)");
   if (divider) divider.scrollIntoView({ block: "start" });
-  else await createSettingProfileFromCurrent();
+  else document.getElementById("btnSettingFabProfileAdd").focus();
 };
 bindDeviceAction(document, "nordicPowerOff", "/api/poweroff", getUIText("power_off_confirm", "Power off device?"));
+async function refreshNordicDevice() {
+  const [device, roadViewer, update, params] = await Promise.allSettled([
+    getJson("/api/tools/device_info"), getJson("/api/road-viewer/status"),
+    window.CarrotToolsRuntime.refreshGitPullStatus(), bulkGet(["GitBranch", "GitCommit"]),
+  ]);
+  const info = device.value?.info;
+  const software = info?.software;
+  setText("deviceVersion", [software?.branch || params.value?.GitBranch, (software?.commit || params.value?.GitCommit)?.slice(0, 8)].filter(Boolean).join(" · ") || "—");
+  setText("deviceNetwork", [info?.connectivity?.technology, info?.connectivity?.state].filter(Boolean).join(" · ") || "—");
+  const state = roadViewer.value?.state;
+  setText("deviceRvStatus", state === "connected" ? nordicText("v2_connected") : state === "disconnected" ? nordicText("v2_disconnected") : "—");
+  paintNordicUpdateStatus(update.value);
+}
+
+const sendAll = document.getElementById("sendAllPending");
+async function refreshPending() {
+  sendAll.disabled = true;
+  const { count } = await window.CarrotLogsRuntime.dashcam.summarizeUnsent();
+  setText("pendingTotal", nordicText("v2_pending", { count }));
+  sendAll.disabled = !count;
+}
+sendAll.onclick = async () => {
+  sendAll.disabled = true;
+  try { await window.CarrotLogsRuntime.dashcam.uploadAllUnsent(); }
+  catch (error) { reportNordicError(error); }
+  finally { refreshPending().catch(reportNordicError); }
+};
 window.addEventListener("carrot:pagechange", () => {
   clearInterval(nordicHomeTimer);
+  if (CURRENT_PAGE === "tools") refreshNordicDevice().catch(reportNordicError);
+  if (CURRENT_PAGE === "logs") refreshPending().catch(reportNordicError);
   if (CURRENT_PAGE === "home") {
     refreshNordicHome({ full: true }).catch(reportNordicError);
     nordicHomeTimer = setInterval(() => {
@@ -273,4 +390,4 @@ window.addEventListener("carrot:languagechange", () => {
   if (CURRENT_PAGE === "home") refreshNordicHome({ full: true }).catch(() => {});
 });
 
-Object.assign(globalThis, { expandNordicAdvanced, renderNordicMaster, refreshNordicRecent });
+Object.assign(globalThis, { expandNordicAdvanced, renderNordicMaster, paintNordicRow, refreshNordicRecent });
