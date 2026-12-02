@@ -1,9 +1,10 @@
 use crate::{
-    Error, common,
+    common,
     process::args,
     report,
     signals::{UserRequest, Wake},
     updater::Updater,
+    Error,
 };
 use openpilot_logging::{
     log_site,
@@ -79,7 +80,7 @@ impl LoopState {
             } else if wake.request()? == UserRequest::Check {
                 report::info(updater.context.logger, "skipping fetch, only checking")?;
             } else {
-                updater.fetch_update()?;
+                updater.fetch_update_observed(user_fetch)?;
                 updater
                     .params
                     .put_date("UpdaterLastFetchTime", updater.context.now()?)?;

@@ -6,6 +6,9 @@ pub mod native;
 pub mod netlink;
 mod policy;
 mod types;
+mod update_markers;
+mod update_outbox;
+pub mod update_sender;
 pub use policy::*;
 pub use types::*;
 

@@ -2762,6 +2762,7 @@ dependencies = [
  "openpilot-params",
  "openpilot-process-supervision",
  "openpilot-runtime-core",
+ "openpilot-update-notify",
  "openpilot-usbgpu",
  "openpilot-web-upload",
  "percent-encoding",
@@ -3000,19 +3001,25 @@ dependencies = [
 name = "openpilot-cweb-push"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "httpdate",
  "libc",
  "openpilot-logging",
  "openpilot-managed-entry",
  "openpilot-params",
  "openpilot-params-typed",
  "openpilot-road-viewer-diag",
+ "openpilot-update-notify",
  "reqwest",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "signal-hook",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -3978,6 +3985,7 @@ name = "openpilot-runtime-installer"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "openpilot-update-notify",
  "ring",
  "rustix",
  "serde",
@@ -3999,6 +4007,7 @@ dependencies = [
  "openpilot-runtime-installer",
  "openpilot-runtime-version",
  "openpilot-startup-recovery",
+ "openpilot-update-notify",
  "rustix",
  "serde",
  "serde_json",
@@ -4380,6 +4389,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "openpilot-update-notify"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openpilot-updated"
 version = "0.1.0"
 dependencies = [
@@ -4397,6 +4416,7 @@ dependencies = [
  "openpilot-runtime-core",
  "openpilot-runtime-version",
  "openpilot-timed",
+ "openpilot-update-notify",
  "rustix",
  "serde",
  "serde_json",

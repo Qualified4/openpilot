@@ -120,6 +120,7 @@ pub(super) async fn stage_update(
         "--target".into(),
         target.into(),
         "--ff-only".into(),
+        "--notify-context=auto_update:".into(),
     ];
     run_program(context, argv, timeout).await
 }

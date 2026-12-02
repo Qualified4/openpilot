@@ -670,3 +670,92 @@ fn one_shard_holds_at_most_the_release_asset_limit() {
         "{error}"
     );
 }
+
+#[test]
+fn source_transaction_and_rollback_continue_when_notifications_cannot_be_saved() {
+    use openpilot_update_notify::{self as notify, Kind, Producer, Trigger};
+    use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("openpilot");
+    let staging = notify::staging(&root);
+    let queue = staging.join(notify::DIRECTORY);
+    fs::create_dir_all(root.join("rust")).unwrap();
+    fs::create_dir_all(&queue).unwrap();
+    git(&root, &["init", "-q"]);
+    let previous = commit(&root);
+    fs::write(root.join("new"), "candidate only").unwrap();
+    git(&root, &["add", "new"]);
+    let target = commit(&root);
+    git(&root, &["reset", "--hard", &previous]);
+    let package = release(&target, &members("target", &["openpilot-launch"]), false);
+    let download = Mirror::new(package.path());
+
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/runtime_rollback.sh");
+    let test_bins = temp.path().join("test-bins");
+    fs::create_dir(&test_bins).unwrap();
+    for command in ["sudo", "sync"] {
+        std::os::unix::fs::symlink("/bin/true", test_bins.join(command)).unwrap();
+    }
+    let rollback_path = std::env::join_paths(
+        std::iter::once(test_bins).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+
+    for fault in ["no_socket", "full_socket_readonly_outbox"] {
+        let socket_file = queue.join(notify::SOCKET);
+        let _socket = if fault == "no_socket" {
+            None
+        } else {
+            // The notification owner cannot persist anything here, and its
+            // queue is saturated before the first real installer signal.
+            let socket = UnixDatagram::bind(&socket_file).unwrap();
+            let producer = Producer::new(staging.clone(), Trigger::Boot);
+            for _ in 0..512 {
+                producer.emit(Kind::Prepare);
+            }
+            fs::set_permissions(&queue, fs::Permissions::from_mode(0o500)).unwrap();
+            Some(socket)
+        };
+        let started = std::time::Instant::now();
+        let options = crate::transaction::StageOptions::parse(
+            [
+                "--root".into(),
+                root.clone().into_os_string(),
+                "--target".into(),
+                target.clone().into(),
+                "--reserve-bytes".into(),
+                "0".into(),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::transaction::prepare(options, &download).unwrap(),
+            target
+        );
+        assert!(crate::transaction::activate(&root, &staging, &staging).unwrap());
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), target);
+        let trial = crate::transaction::trial_marker(&root);
+        let last = trial.with_file_name(".update-last");
+        fs::rename(trial, &last).unwrap();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        let copied_script = root.join("scripts/runtime_rollback.sh");
+        fs::copy(&script, &copied_script).unwrap();
+        let output = Command::new("bash")
+            .arg(copied_script)
+            .env("PATH", &rollback_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.status);
+        assert_eq!(git(&root, &["rev-parse", "HEAD"]), previous);
+        assert!(!last.exists());
+        assert!(staging
+            .join(format!("rejected-{target}/reason.txt"))
+            .is_file());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        if _socket.is_some() {
+            fs::set_permissions(&queue, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}

@@ -97,6 +97,39 @@ pub fn invalid(message: impl Into<String>) -> Error {
 }
 
 pub fn run(options: &Options, download: &impl Download) -> Result<()> {
+    use openpilot_update_notify::{self as notify, Producer, Trigger};
+    if options.check {
+        return run_observed(options, download, None);
+    }
+    let staging = std::env::var_os("CARROT_UPDATE_NOTIFY_STAGING")
+        .map_or_else(|| notify::staging(&options.root), PathBuf::from);
+    let context = std::env::var(notify::CONTEXT_ENV).ok();
+    let mut producer = Producer::from_context(staging, context.as_deref(), Trigger::Boot);
+    producer.from = std::env::var("CARROT_UPDATE_NOTIFY_PREVIOUS").ok();
+    let delegated = std::env::var_os("CARROT_UPDATE_NOTIFY_DELEGATED").is_some();
+    let result = run_observed(options, download, Some(&producer));
+    if delegated {
+        result
+    } else {
+        producer.report(result, notify_failure)
+    }
+}
+
+fn notify_failure(error: &Error) -> openpilot_update_notify::Kind {
+    use openpilot_update_notify::Kind;
+    match error {
+        Error::Io(error) if error.raw_os_error() == Some(28) => Kind::DiskSpace,
+        Error::Invalid(reason) if reason.contains("free space") => Kind::DiskSpace,
+        Error::Invalid(reason) if reason.contains("SHA-256") => Kind::ChecksumMismatch,
+        _ => Kind::Failed,
+    }
+}
+
+fn run_observed(
+    options: &Options,
+    download: &impl Download,
+    producer: Option<&openpilot_update_notify::Producer>,
+) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let root = options.root.canonicalize()?;
     let sha = checkout_sha(&root)?;
@@ -121,6 +154,10 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
     if options.check {
         return check_installed(&root, &sha);
     }
+    let producer = producer.cloned().map(|mut producer| {
+        producer.to = Some(sha.clone());
+        producer
+    });
     // Before the first network request: the release check is already on screen.
     let progress = progress::Progress::start(
         options
@@ -128,6 +165,7 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
             .as_ref()
             .filter(|binary| binary.is_file())
             .map(|binary| progress::Spinner::new(binary.clone(), root.clone())),
+        producer.as_ref(),
     );
     ensure_space(&root, options.reserve_bytes, MAX_JSON_BYTES)?;
     let packages = archive::real_directory(&root, Path::new("rust/.runtime-packages"))?;
@@ -231,6 +269,11 @@ pub fn run(options: &Options, download: &impl Download) -> Result<()> {
                 &archive_path,
                 descriptor.archive.bytes,
             )?,
+        }
+        if let Some(producer) = &producer {
+            let mut event = producer.event(openpilot_update_notify::Kind::Verify);
+            event.component = Some(openpilot_update_notify::Component::FullArchive);
+            producer.send(event);
         }
         if fs::metadata(&archive_path)?.len() != descriptor.archive.bytes
             || identity::digest(&archive_path)? != descriptor.archive.sha256

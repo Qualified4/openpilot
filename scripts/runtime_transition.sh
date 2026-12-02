@@ -52,12 +52,22 @@ tools="$data/safe_staging/transition-tools"
 params="$data/params/d"
 previous=
 stopped=0
+notify_started=0
+notify_epoch=${EPOCHREALTIME:-$RANDOM}
+export CARROT_UPDATE_NOTIFY_CONTEXT="ssh_transition:ssh-$$-${notify_epoch//[^0-9]/}"
+notify() {
+  "$root/rust/bin/openpilot-cweb-push" --update-notify-signal \
+    "$root" "$CARROT_UPDATE_NOTIFY_CONTEXT" "$1" "$previous" "$target" "${2:-}" "${3:-}" </dev/null >/dev/null 2>&1 &
+}
 
 say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 
 fail() {
   local reason=$1 head
   head=$(git -C "$root" rev-parse HEAD 2>/dev/null)
+  if (( notify_started )); then
+    if (( stopped )); then notify exchange_failed; else notify failed; fi
+  fi
   if [[ -n $previous && $head == "$previous" ]]; then
     rm -rf -- "$staging" "$tools"
     sync
@@ -80,7 +90,14 @@ owners() {
     pid=${entry#/proc/}
     exe=$(readlink "$entry/exe" 2>/dev/null) || continue
     exe=${exe% (deleted)}
-    [[ $exe == "$root"/* ]] && echo "$pid"
+    [[ $exe == "$root"/* ]] || continue
+    if [[ $exe == "$root/rust/bin/openpilot-cweb-push" ||
+          $exe == "$root"/rust/.runtime-packages/gen-*/rust/bin/openpilot-cweb-push ]] &&
+        { IFS= read -r -d '' _ && IFS= read -r -d '' mode; } < "$entry/cmdline" 2>/dev/null &&
+        [[ $mode == --update-notify-only ]]; then
+      continue
+    fi
+    echo "$pid"
   done
 }
 
@@ -108,16 +125,20 @@ rm -rf -- "$staging" "$tools"
 mkdir -p "$tools" || fail "$tools 를 만들 수 없습니다"
 
 # 2. installer
+notify_started=1
+notify prepare
 say "[2/5] 새 버전의 설치기를 받습니다"
 pin=$(git -C "$root" show "$target:rust/tools/ensure_runtime.sh" | sed -n 's/^installer_sha=\([0-9a-f]\{64\}\)$/\1/p')
 [[ -n $pin ]] || fail "대상 커밋에 설치기 고정값이 없습니다"
 installer="$tools/openpilot-runtime-install"
+notify download installer "$installer.part"
 for attempt in $(seq 1 30); do
   [[ -f $installer.part && $(sha256sum < "$installer.part" | cut -d' ' -f1) == "$pin" ]] && break
   curl -fL --connect-timeout 20 --speed-limit 1 --speed-time 60 -C - --progress-bar \
     -o "$installer.part" "$release_root/runtime-$target/openpilot-runtime-install" ||
-    { say "설치기 받기가 끊겼습니다. 5초 뒤 이어 받습니다($attempt/30)."; sleep 5; }
+    { notify waiting_network installer; say "설치기 받기가 끊겼습니다. 5초 뒤 이어 받습니다($attempt/30)."; sleep 5; notify download installer "$installer.part"; }
 done
+notify verify installer
 [[ $(sha256sum < "$installer.part" | cut -d' ' -f1) == "$pin" ]] || fail "설치기를 받지 못했거나 고정값과 다릅니다"
 mv "$installer.part" "$installer" && chmod 700 "$installer" || fail "설치기를 저장하지 못했습니다"
 
@@ -152,6 +173,9 @@ done
 [[ -z $(owners) ]] || fail "멈추지 않는 프로그램이 있습니다: $(owners | tr '\n' ' ')"
 
 # 5. exchange
+if [[ -x $root/rust/bin/openpilot-cweb-push ]]; then
+  "$root/rust/bin/openpilot-cweb-push" --update-notify-only "$root" </dev/null >/dev/null 2>&1 &
+fi
 say "[5/5] 새 버전으로 바꿉니다"
 exchange=$("$installer" --activate-update --root "$root" --staging "$staging" 2>&1)
 status=$?
@@ -161,4 +185,5 @@ printf '%s\n' "$exchange"
 rm -rf -- "$tools"
 sync
 say "전환 완료: 새 버전 ${target:0:9} 으로 재부팅합니다. 새 버전이 시작하지 못하면 스스로 ${previous:0:9} 으로 돌아옵니다."
+notify reboot
 sudo reboot

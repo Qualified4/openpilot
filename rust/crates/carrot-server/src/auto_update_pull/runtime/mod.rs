@@ -208,7 +208,11 @@ impl Runtime {
                         .params
                         .as_ref()
                         .ok_or_else(|| Error::Source("Params unavailable".into()))?;
-                    recipients::param_result(params.put_bool("DoReboot", true))
+                    recipients::param_result(params.put_bool("DoReboot", true))?;
+                    openpilot_update_notify::reboot_requested(
+                        openpilot_update_notify::Trigger::AutoUpdate,
+                    );
+                    Ok(())
                 },
             )? {
                 return Ok(());

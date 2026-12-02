@@ -1,4 +1,4 @@
-use crate::{Error, common, process::args, report, updater::Updater};
+use crate::{common, process::args, report, updater::Updater, Error};
 use std::{
     fs::{self, File, OpenOptions},
     os::unix::fs::{DirBuilderExt, MetadataExt},
@@ -194,6 +194,13 @@ impl Updater<'_> {
         Err(error)
     }
     pub fn finalize_update(&mut self) -> Result<(), Error> {
+        self.finalize_update_observed(None)
+    }
+
+    pub(crate) fn finalize_update_observed(
+        &mut self,
+        producer: Option<&openpilot_update_notify::Producer>,
+    ) -> Result<(), Error> {
         report::info(
             self.context.logger,
             "creating finalized version of the overlay",
@@ -204,23 +211,24 @@ impl Updater<'_> {
                 &args(&["git", "rev-parse", "--verify", "HEAD^{commit}"]),
                 Some(&paths.merged()),
             )?;
-            self.context.commands.run(
-                &args(&[
-                    text(&paths.base.join("rust/bin/openpilot-runtime-install"))?,
-                    "--stage-update",
-                    "--root",
-                    text(&paths.base)?,
-                    "--source",
-                    text(&paths.merged())?,
-                    "--target",
-                    target.trim(),
-                    "--staging",
-                    text(&paths.staging)?,
-                    "--params-root",
-                    text(&paths.system("/data/params"))?,
-                ]),
-                Some(&paths.base),
-            )?;
+            let mut command = args(&[
+                text(&paths.base.join("rust/bin/openpilot-runtime-install"))?,
+                "--stage-update",
+                "--root",
+                text(&paths.base)?,
+                "--source",
+                text(&paths.merged())?,
+                "--target",
+                target.trim(),
+                "--staging",
+                text(&paths.staging)?,
+                "--params-root",
+                text(&paths.system("/data/params"))?,
+            ]);
+            let context =
+                producer.map_or_else(|| "auto_update:".into(), |producer| producer.context());
+            command.push(format!("--notify-context={context}"));
+            self.context.commands.run(&command, Some(&paths.base))?;
             report::info(
                 self.context.logger,
                 "verified native source/package update staged for reboot",

@@ -100,8 +100,13 @@ fn end_trial(paths: &Paths) {
         return;
     }
     let _ = fs::remove_file(marker.with_extension("attempts"));
-    if let Err(error) = fs::rename(&marker, marker.with_file_name(".update-last")) {
-        eprintln!("update trial: {error}");
+    match fs::rename(&marker, marker.with_file_name(".update-last")) {
+        Ok(()) => openpilot_update_notify::Observation::new(
+            openpilot_update_notify::Kind::Rescan,
+            openpilot_update_notify::Trigger::Boot,
+        )
+        .send(&openpilot_update_notify::staging(&paths.repository)),
+        Err(error) => eprintln!("update trial: {error}"),
     }
 }
 
@@ -309,6 +314,7 @@ pub fn main() -> Result<(), Error> {
         return Ok(());
     }
     paths.environment()?;
+    openpilot_update_notify::start_sender(&paths.repository);
     fs::create_dir_all(&paths.temporary)?;
     let stopped = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
@@ -384,7 +390,7 @@ pub fn main() -> Result<(), Error> {
         spinner.update("Installing the update\nstarting the new version");
         // The boot UI and recovery run from the previous checkout's runtime;
         // the new checkout's launcher starts its own.
-        system::stop_own_services();
+        system::stop_own_services(&paths.repository);
         drop(spinner);
         let temporary = tempfile::NamedTempFile::new_in(&paths.temporary)?;
         serde_json::to_writer(temporary.as_file(), &paths)?;
@@ -400,7 +406,9 @@ pub fn main() -> Result<(), Error> {
         handoff::run_locked_with_signals(command, &lock, &stopped, &mut signals)?;
         if on_trial(&paths) && !stopped.load(Ordering::Relaxed) {
             // launch_openpilot.sh returns to the previous checkout.
-            return Err(Error::Configuration("the updated checkout did not start".into()));
+            return Err(Error::Configuration(
+                "the updated checkout did not start".into(),
+            ));
         }
         return Ok(());
     }
@@ -415,7 +423,14 @@ pub fn main() -> Result<(), Error> {
         }
         spinner.update("Starting openpilot\nchecking the clock");
         clock::prepare(&paths)?;
-        ready(&paths, &lock, &stopped, &mut signals, package_digest, &mut spinner)
+        ready(
+            &paths,
+            &lock,
+            &stopped,
+            &mut signals,
+            package_digest,
+            &mut spinner,
+        )
     })();
     // The error screen draws its own UI.
     drop(spinner);

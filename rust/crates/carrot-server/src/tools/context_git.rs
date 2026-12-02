@@ -117,9 +117,12 @@ impl Context {
         if ff_only {
             args.push("--ff-only".into());
         }
+        args.push("--notify-context=carrot_web:".into());
         // A 476 MB full package on a slow hotspot outlasts any fixed limit, so
         // the job ends only when it stops making progress (or after 3 hours).
-        let output = self.watched(&args, STAGE_CAP_SECONDS, STAGE_STALL_SECONDS).await?;
+        let output = self
+            .watched(&args, STAGE_CAP_SECONDS, STAGE_STALL_SECONDS)
+            .await?;
         self.append(&output.output)?;
         Ok(output)
     }

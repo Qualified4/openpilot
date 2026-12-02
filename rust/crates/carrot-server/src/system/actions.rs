@@ -35,6 +35,7 @@ pub fn run(action: Action, params: &mut Backend, engaged: bool) -> Result<Value,
     match action {
         Action::Reboot => {
             params.put("DoReboot", &Value::Bool(true), None)?;
+            openpilot_update_notify::reboot_requested(openpilot_update_notify::Trigger::CarrotWeb);
             // Fallback in case manager is stopped or stuck during shutdown.
             if std::path::Path::new("/AGNOS").exists() || std::path::Path::new("/TICI").exists() {
                 if let Err(error) = spawn_reboot(5.0) {

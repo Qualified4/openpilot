@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 RUST_LAUNCH_ROOT=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd) || exit 1
+_start_update_observer() {
+  if [[ -x $RUST_LAUNCH_ROOT/rust/bin/openpilot-cweb-push ]]; then
+    "$RUST_LAUNCH_ROOT/rust/bin/openpilot-cweb-push" --update-notify-only "$RUST_LAUNCH_ROOT" </dev/null >/dev/null 2>&1 &
+  fi
+}
 if [[ $(uname -m) == aarch64 ]]; then
   _need_runtime=0
   if [[ ! -x "$RUST_LAUNCH_ROOT/rust/bin/openpilot-launch" || ! -f "$RUST_LAUNCH_ROOT/rust/runtime-manifest.json" ]]; then
@@ -12,6 +17,8 @@ if [[ $(uname -m) == aarch64 ]]; then
     fi
   fi
   if [[ $_need_runtime -eq 1 ]]; then
+    # Background observer for the install before the native launcher is available.
+    _start_update_observer
     _failure=${TMPDIR:-/tmp}/carrot_runtime_install_failure
     rm -f -- "$_failure"
     if ! CARROT_RUNTIME_INSTALL_FAILURE_FILE="$_failure" "$RUST_LAUNCH_ROOT/rust/tools/ensure_runtime.sh" "$RUST_LAUNCH_ROOT"; then
@@ -32,10 +39,16 @@ export LD_LIBRARY_PATH="$RUST_LAUNCH_ROOT/rust/bin/lib${LD_LIBRARY_PATH:+:$LD_LI
 # previous checkout. The marker can also appear while the launcher runs (an
 # exchange during this boot), so the launcher is not exec'd.
 _trial="$(dirname -- "$RUST_LAUNCH_ROOT")/safe_staging/.update-trial"
+_rollback_notice() {
+  "$RUST_LAUNCH_ROOT/rust/bin/openpilot-cweb-push" --update-notify-signal \
+    "$RUST_LAUNCH_ROOT" automatic_rollback: "$1" '' '' </dev/null >/dev/null 2>&1 &
+}
 if [[ -f $_trial ]]; then
   echo boot >> "$_trial.attempts"
   if (( $(wc -l < "$_trial.attempts") >= 3 )); then
-    bash "$RUST_LAUNCH_ROOT/scripts/runtime_rollback.sh" --auto "the updated version did not start in two boots"
+    _start_update_observer
+    _rollback_notice rollback
+    bash "$RUST_LAUNCH_ROOT/scripts/runtime_rollback.sh" --auto "the updated version did not start in two boots" || _rollback_notice rollback_failed
   fi
 fi
 "$RUST_LAUNCH_ROOT/rust/bin/openpilot-launch" --root "$RUST_LAUNCH_ROOT" "$@" &
@@ -44,6 +57,7 @@ trap 'kill -TERM "$_launcher" 2>/dev/null' TERM INT HUP
 # wait returns early for a trapped signal; keep waiting until the launcher exits.
 while :; do wait "$_launcher"; _status=$?; kill -0 "$_launcher" 2>/dev/null || break; done
 if [[ -f $_trial ]] && (( _status != 0 )); then
-  bash "$RUST_LAUNCH_ROOT/scripts/runtime_rollback.sh" --auto "the updated version stopped while starting (exit $_status)"
+  _rollback_notice rollback
+  bash "$RUST_LAUNCH_ROOT/scripts/runtime_rollback.sh" --auto "the updated version stopped while starting (exit $_status)" || _rollback_notice rollback_failed
 fi
 exit "$_status"

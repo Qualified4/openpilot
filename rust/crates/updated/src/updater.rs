@@ -1,10 +1,9 @@
 use crate::{
-    Error,
     agnos::Agnos,
     params::Params,
     paths::Paths,
-    process::{Commands, args},
-    report,
+    process::{args, Commands},
+    report, Error,
 };
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
@@ -187,6 +186,29 @@ impl<'a> Updater<'a> {
         Ok(())
     }
     pub fn fetch_update(&mut self) -> Result<(), Error> {
+        self.fetch_update_observed(false)
+    }
+
+    pub(crate) fn fetch_update_observed(&mut self, user_fetch: bool) -> Result<(), Error> {
+        use openpilot_update_notify::{self as notify, Kind, Producer, Trigger};
+        let producer = user_fetch.then(|| {
+            Producer::new(
+                notify::staging(&self.context.paths.base),
+                Trigger::SoftwareMenu,
+            )
+        });
+        let result = self.fetch_update_inner(producer.as_ref());
+        if let Some(producer) = producer {
+            producer.report(result, |_| Kind::Failed)
+        } else {
+            result
+        }
+    }
+
+    fn fetch_update_inner(
+        &mut self,
+        producer: Option<&openpilot_update_notify::Producer>,
+    ) -> Result<(), Error> {
         report::info(
             self.context.logger,
             "attempting git fetch inside staging overlay",
@@ -208,6 +230,13 @@ impl<'a> Updater<'a> {
             Some(&merged),
         )?;
         let branch = self.target_branch()?;
+        if let Some(producer) = producer {
+            use openpilot_update_notify::{Component, Kind};
+            producer.emit(Kind::Prepare);
+            let mut event = producer.event(Kind::Download);
+            event.component = Some(Component::Git);
+            producer.send(event);
+        }
         let output = self
             .context
             .commands
@@ -256,7 +285,7 @@ impl<'a> Updater<'a> {
             self.handle_agnos_update()?;
         }
         self.params.put("UpdaterState", b"finalizing update...")?;
-        self.finalize_update()?;
+        self.finalize_update_observed(producer)?;
         report::info(self.context.logger, "finalize success!")?;
         Ok(())
     }

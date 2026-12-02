@@ -1,5 +1,8 @@
 //! Stage source and its matching native package together; switch only at startup.
 use crate::{activation::sync_directory, checkout_sha, identity, invalid, Options, Result};
+use openpilot_update_notify::{
+    self as notify, Component, Identity, Kind, Observation, Producer, Trigger,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -231,7 +234,11 @@ fn clean_unreachable(finalized: &Path, head: &str) -> Result<()> {
     );
     directory_identity(finalized)?;
     fs::remove_dir_all(finalized)?;
-    sync_directory(finalized.parent().ok_or_else(|| invalid("staging has no parent"))?)
+    sync_directory(
+        finalized
+            .parent()
+            .ok_or_else(|| invalid("staging has no parent"))?,
+    )
 }
 
 fn write_json(path: &Path, ready: &Ready) -> Result<()> {
@@ -307,7 +314,7 @@ fn sync_tree(root: &Path) -> Result<()> {
 
 // Source exchange moves the old executable store to a rollback path. Its live
 // daemons would no longer be provably same-store owners to the new bootstrap.
-// Refuse that exchange; only this boot-locked launcher may cross it and hand off.
+// The boot-locked launcher and the outbox-only sender can cross the exchange.
 fn require_fresh_start(root: &Path) -> Result<()> {
     let root = root.canonicalize()?;
     let mut inaccessible = false;
@@ -322,7 +329,7 @@ fn require_fresh_start(root: &Path) -> Result<()> {
         };
         let executable = match fs::read_link(entry.path().join("exe")) {
             Ok(path) => path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) if process_gone(&error) => continue,
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 inaccessible = true;
                 continue;
@@ -345,7 +352,9 @@ fn require_fresh_start(root: &Path) -> Result<()> {
         }
         // The boot-locked launcher's own boot UI and recovery server: it stops
         // them itself before handing off to the exchanged checkout.
-        if descends_from(pid, std::process::id()) {
+        if descends_from(pid, std::process::id())
+            || !live_runtime_owner(&entry.path(), &root, executable)
+        {
             continue;
         }
         return Err(invalid(format!(
@@ -362,10 +371,36 @@ fn require_fresh_start(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn process_gone(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+        || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error())
+}
+
+fn live_runtime_owner(process: &Path, root: &Path, executable: &Path) -> bool {
+    match notify::is_checkout_sender(process, root, executable) {
+        Ok(true) => return false,
+        Err(error) if process_gone(&error) => return false,
+        _ => (),
+    }
+    // The executable link may have been read just before exit. A reaped
+    // process has no stat file, while a zombie can still have a stat entry.
+    match fs::read_to_string(process.join("stat")) {
+        Ok(stat) => !stat.rsplit_once(')').is_some_and(|(_, rest)| {
+            matches!(rest.split_whitespace().next(), Some("Z" | "X" | "x"))
+        }),
+        Err(error) => !process_gone(&error),
+    }
+}
+
 fn parent(pid: u32) -> Option<u32> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // "pid (comm) state ppid ...": comm may contain spaces and parentheses.
-    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
 }
 
 fn descends_from(pid: u32, ancestor: u32) -> bool {
@@ -392,6 +427,25 @@ pub fn own_descendants() -> Vec<u32> {
         .collect()
 }
 
+/// Launcher services to stop after the exchange. The notification sender
+/// and its marker-reading subprocesses belong to the next boot's outbox.
+pub fn own_runtime_descendants(root: &Path) -> Vec<u32> {
+    let owned = own_descendants();
+    let senders: Vec<_> = owned
+        .iter()
+        .copied()
+        .filter(|pid| notify::is_moved_sender(*pid, root))
+        .collect();
+    owned
+        .into_iter()
+        .filter(|pid| {
+            !senders
+                .iter()
+                .any(|sender| pid == sender || descends_from(*pid, *sender))
+        })
+        .collect()
+}
+
 const REJECTED_PREFIX: &str = "rejected-";
 
 /// The directory a startup that could not activate a prepared update moves it
@@ -407,26 +461,46 @@ pub fn reject(staging: &Path, reason: &str) -> Result<PathBuf> {
     let _lock = acquire(staging)?;
     let journal = staging.join(JOURNAL);
     let finalized = staging.join("finalized");
-    let target = identity::read_json::<Ready>(&journal)
+    let ready = identity::read_json::<Ready>(&journal)
         .or_else(|_| read_ready(&finalized))
         .ok()
-        .filter(|ready| ready.validate().is_ok())
-        .map_or_else(|| "unknown".to_owned(), |ready| ready.target_commit);
-    let rejected = rejected_path(staging, &target);
-    if fs::symlink_metadata(&rejected).is_ok() {
-        fs::remove_dir_all(&rejected)?;
+        .filter(|ready| ready.validate().is_ok());
+    let target = ready
+        .as_ref()
+        .map_or("unknown", |ready| &ready.target_commit);
+    let rejected = rejected_path(staging, target);
+    let result: Result<_> = (|| {
+        if fs::symlink_metadata(&rejected).is_ok() {
+            fs::remove_dir_all(&rejected)?;
+        }
+        if fs::symlink_metadata(&finalized).is_ok_and(|m| m.is_dir()) {
+            fs::rename(&finalized, &rejected)?;
+        } else {
+            fs::create_dir(&rejected)?;
+        }
+        if fs::symlink_metadata(&journal).is_ok() {
+            fs::rename(&journal, rejected.join(JOURNAL))?;
+        }
+        fs::write(rejected.join("reason.txt"), format!("{reason}\n"))?;
+        sync_directory(staging)?;
+        Ok(rejected)
+    })();
+    if let Some(ready) = ready {
+        let kind = if result.is_ok() {
+            Kind::Rejected
+        } else {
+            Kind::ExchangeFailed
+        };
+        let notify_staging = if staging.file_name().is_some_and(|name| name == "transition") {
+            staging.parent().unwrap_or(staging)
+        } else {
+            staging
+        };
+        Observation::new(kind, Trigger::Boot)
+            .identity(&identity(&ready))
+            .send(notify_staging);
     }
-    if fs::symlink_metadata(&finalized).is_ok_and(|m| m.is_dir()) {
-        fs::rename(&finalized, &rejected)?;
-    } else {
-        fs::create_dir(&rejected)?;
-    }
-    if fs::symlink_metadata(&journal).is_ok() {
-        fs::rename(&journal, rejected.join(JOURNAL))?;
-    }
-    fs::write(rejected.join("reason.txt"), format!("{reason}\n"))?;
-    sync_directory(staging)?;
-    Ok(rejected)
+    result
 }
 
 const INSTALLER_ASSET: &str = "openpilot-runtime-install";
@@ -445,16 +519,19 @@ fn install_candidate(
     offline: Option<(PathBuf, PathBuf)>,
     reserve: u64,
     scratch: &Path,
+    producer: &Producer,
     download: &impl super::Download,
 ) -> Result<()> {
     if offline.is_none() {
-        match delegate(root, candidate, reserve, scratch, download) {
+        match delegate(root, candidate, reserve, scratch, producer, download) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
-            Err(error) => println!("Target installer not used ({error}); installing with this installer"),
+            Err(error) => {
+                println!("Target installer not used ({error}); installing with this installer")
+            }
         }
     }
-    super::run(
+    super::run_observed(
         &Options {
             root: candidate.to_path_buf(),
             check: false,
@@ -465,6 +542,7 @@ fn install_candidate(
             reuse: vec![root.to_path_buf()],
         },
         download,
+        Some(producer),
     )
 }
 fn pinned_installer(candidate: &Path) -> Result<Option<String>> {
@@ -484,6 +562,7 @@ fn delegate(
     candidate: &Path,
     reserve: u64,
     scratch: &Path,
+    producer: &Producer,
     download: &impl super::Download,
 ) -> Result<bool> {
     let Some(pinned) = pinned_installer(candidate)? else {
@@ -494,20 +573,42 @@ fn delegate(
     }
     let target = checkout_sha(candidate)?;
     let installer = scratch.join(INSTALLER_ASSET);
+    let mut event = producer.event(Kind::Download);
+    event.component = Some(Component::Installer);
+    event.partial = Some(installer.clone());
+    producer.send(event);
     download.download(
-        &format!("{}/runtime-{target}/{INSTALLER_ASSET}", super::transport::RELEASE_ROOT),
+        &format!(
+            "{}/runtime-{target}/{INSTALLER_ASSET}",
+            super::transport::RELEASE_ROOT
+        ),
         &installer,
         INSTALLER_MAX_BYTES,
     )?;
+    let mut event = producer.event(Kind::Verify);
+    event.component = Some(Component::Installer);
+    producer.send(event);
     if identity::digest(&installer)? != pinned {
-        return Err(invalid("target installer SHA-256 does not match its checkout pin"));
+        return Err(invalid(
+            "target installer SHA-256 does not match its checkout pin",
+        ));
     }
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&installer, fs::Permissions::from_mode(0o700))?;
     }
-    println!("Installing the runtime with the target commit's installer {}", &pinned[..12]);
+    println!(
+        "Installing the runtime with the target commit's installer {}",
+        &pinned[..12]
+    );
     let status = Command::new(&installer)
+        .env(notify::CONTEXT_ENV, producer.context())
+        .env("CARROT_UPDATE_NOTIFY_STAGING", notify::staging(root))
+        .env(
+            "CARROT_UPDATE_NOTIFY_PREVIOUS",
+            producer.from.as_deref().unwrap_or_default(),
+        )
+        .env("CARROT_UPDATE_NOTIFY_DELEGATED", "1")
         .arg("--root")
         .arg(candidate)
         .arg("--reuse")
@@ -662,195 +763,232 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
             return Ok(target);
         }
     }
-    let common = PathBuf::from(
-        git(
+    let producer = stage_producer(&root, &previous, &target);
+    producer.emit(Kind::Prepare);
+    let result = (|| {
+        let common = PathBuf::from(
+            git(
+                &source,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?
+            .trim(),
+        );
+        let source_bytes = git(&source, &["ls-tree", "-r", "-l", &target])?
+            .lines()
+            .try_fold(0_u64, |bytes, line| {
+                let size = line
+                    .split_whitespace()
+                    .nth(3)
+                    .and_then(|size| size.parse::<u64>().ok())
+                    .unwrap_or(0);
+                bytes
+                    .checked_add(size)
+                    .ok_or_else(|| invalid("source size overflow"))
+            })?;
+        super::ensure_space(
+            &staging,
+            options.reserve,
+            tree_bytes(&common)?
+                .checked_add(source_bytes)
+                .ok_or_else(|| invalid("source size overflow"))?,
+        )?;
+        let pending = tempfile::Builder::new()
+            .prefix(PENDING_PREFIX)
+            .rand_bytes(PENDING_NONCE_LENGTH)
+            .tempdir_in(&staging)?;
+        let candidate = pending.path().join("checkout");
+        let mut event = producer.event(Kind::Download);
+        event.component = Some(Component::Git);
+        producer.send(event);
+        // Same line format as the install stages, for Carrot Web's progress.
+        println!("Runtime install progress: Runtime update: preparing the checkout");
+        output(
+            git_command(&source)
+                .args([
+                    "clone",
+                    "--no-hardlinks",
+                    "--no-checkout",
+                    "--dissociate",
+                    "--",
+                ])
+                .arg(&source)
+                .arg(&candidate),
+        )?;
+        // A local clone invents origin refs from local heads. They are not the
+        // upstream branch inventory used by maintenance/UI, so replace that namespace
+        // with the source's actual fetched remote refs before selecting a branch.
+        git(&candidate, &["remote", "remove", "origin"])?;
+        for (key, value) in &remotes {
+            git(&candidate, &["config", "--local", "--add", key, value])?;
+        }
+        for (key, value) in config_values(&root, "^branch\\.")? {
+            git(&candidate, &["config", "--local", "--add", &key, &value])?;
+        }
+        let upstreams = git(
             &source,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?
-        .trim(),
-    );
-    let source_bytes = git(&source, &["ls-tree", "-r", "-l", &target])?
-        .lines()
-        .try_fold(0_u64, |bytes, line| {
-            let size = line
-                .split_whitespace()
-                .nth(3)
-                .and_then(|size| size.parse::<u64>().ok())
-                .unwrap_or(0);
-            bytes
-                .checked_add(size)
-                .ok_or_else(|| invalid("source size overflow"))
-        })?;
-    super::ensure_space(
-        &staging,
-        options.reserve,
-        tree_bytes(&common)?
-            .checked_add(source_bytes)
-            .ok_or_else(|| invalid("source size overflow"))?,
-    )?;
-    let pending = tempfile::Builder::new()
-        .prefix(PENDING_PREFIX)
-        .rand_bytes(PENDING_NONCE_LENGTH)
-        .tempdir_in(&staging)?;
-    let candidate = pending.path().join("checkout");
-    // Same line format as the install stages, for Carrot Web's progress.
-    println!("Runtime install progress: Runtime update: preparing the checkout");
-    output(
-        git_command(&source)
-            .args([
-                "clone",
-                "--no-hardlinks",
-                "--no-checkout",
-                "--dissociate",
-                "--",
-            ])
-            .arg(&source)
-            .arg(&candidate),
-    )?;
-    // A local clone invents origin refs from local heads. They are not the
-    // upstream branch inventory used by maintenance/UI, so replace that namespace
-    // with the source's actual fetched remote refs before selecting a branch.
-    git(&candidate, &["remote", "remove", "origin"])?;
-    for (key, value) in &remotes {
-        git(&candidate, &["config", "--local", "--add", key, value])?;
-    }
-    for (key, value) in config_values(&root, "^branch\\.")? {
-        git(&candidate, &["config", "--local", "--add", &key, &value])?;
-    }
-    let upstreams = git(
-        &source,
-        &[
-            "for-each-ref",
-            "--format=%(objectname)%09%(refname)%09%(symref)",
-            "refs/remotes/",
-        ],
-    )?;
-    for symbolic in [false, true] {
-        for line in upstreams.lines() {
-            let fields: Vec<_> = line.split('\t').collect();
-            if fields.len() != 3
-                || !identity::hex(fields[0], 40)
-                || !fields[1].starts_with("refs/remotes/")
-                || (!fields[2].is_empty() && !fields[2].starts_with("refs/remotes/"))
-            {
-                return Err(invalid("invalid upstream branch identity"));
-            }
-            if symbolic && !fields[2].is_empty() {
-                git(&candidate, &["symbolic-ref", fields[1], fields[2]])?;
-            } else if !symbolic && fields[2].is_empty() {
-                git(&candidate, &["update-ref", fields[1], fields[0]])?;
+            &[
+                "for-each-ref",
+                "--format=%(objectname)%09%(refname)%09%(symref)",
+                "refs/remotes/",
+            ],
+        )?;
+        for symbolic in [false, true] {
+            for line in upstreams.lines() {
+                let fields: Vec<_> = line.split('\t').collect();
+                if fields.len() != 3
+                    || !identity::hex(fields[0], 40)
+                    || !fields[1].starts_with("refs/remotes/")
+                    || (!fields[2].is_empty() && !fields[2].starts_with("refs/remotes/"))
+                {
+                    return Err(invalid("invalid upstream branch identity"));
+                }
+                if symbolic && !fields[2].is_empty() {
+                    git(&candidate, &["symbolic-ref", fields[1], fields[2]])?;
+                } else if !symbolic && fields[2].is_empty() {
+                    git(&candidate, &["update-ref", fields[1], fields[0]])?;
+                }
             }
         }
-    }
-    // Clone normally turns the other local branches into remote-tracking refs.
-    // Keep the user's local branch names and commits in the new active checkout.
-    let heads = git(
-        &root,
-        &[
-            "for-each-ref",
-            "--format=%(objectname)%09%(refname)",
-            "refs/heads/",
-        ],
-    )?;
-    for line in heads.lines() {
-        let (sha, reference) = line
-            .split_once('\t')
-            .ok_or_else(|| invalid("invalid source branch reference"))?;
-        if !identity::hex(sha, 40) || !reference.starts_with("refs/heads/") {
-            return Err(invalid("invalid source branch identity"));
+        // Clone normally turns the other local branches into remote-tracking refs.
+        // Keep the user's local branch names and commits in the new active checkout.
+        let heads = git(
+            &root,
+            &[
+                "for-each-ref",
+                "--format=%(objectname)%09%(refname)",
+                "refs/heads/",
+            ],
+        )?;
+        for line in heads.lines() {
+            let (sha, reference) = line
+                .split_once('\t')
+                .ok_or_else(|| invalid("invalid source branch reference"))?;
+            if !identity::hex(sha, 40) || !reference.starts_with("refs/heads/") {
+                return Err(invalid("invalid source branch identity"));
+            }
+            git(&candidate, &["update-ref", reference, sha])?;
         }
-        git(&candidate, &["update-ref", reference, sha])?;
-    }
 
-    // The durable selection stamp is generated state, not a local source edit.
-    let mut exclude = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(candidate.join(".git/info/exclude"))?;
-    writeln!(exclude, "\n/{READY}")?;
-    drop(exclude);
-    if let Some(branch) = &branch {
-        git(&candidate, &["check-ref-format", "--branch", branch])?;
-        git(&candidate, &["checkout", "-B", branch, &target])?;
-        if let Some((remote, merge)) = &tracking {
-            git(
-                &candidate,
-                &[
-                    "config",
-                    "--replace-all",
-                    &format!("branch.{branch}.remote"),
-                    remote,
-                ],
-            )?;
-            git(
-                &candidate,
-                &[
-                    "config",
-                    "--replace-all",
-                    &format!("branch.{branch}.merge"),
-                    merge,
-                ],
-            )?;
-        }
-    } else {
-        git(&candidate, &["checkout", "--detach", &target])?;
-    }
-    let offline = options.offline.or_else(|| {
-        super::repair_package(&finalized, &target).or_else(|| {
-            if target == previous {
-                super::repair_package(&root, &target)
-            } else {
-                None
+        // The durable selection stamp is generated state, not a local source edit.
+        let mut exclude = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(candidate.join(".git/info/exclude"))?;
+        writeln!(exclude, "\n/{READY}")?;
+        drop(exclude);
+        if let Some(branch) = &branch {
+            git(&candidate, &["check-ref-format", "--branch", branch])?;
+            git(&candidate, &["checkout", "-B", branch, &target])?;
+            if let Some((remote, merge)) = &tracking {
+                git(
+                    &candidate,
+                    &[
+                        "config",
+                        "--replace-all",
+                        &format!("branch.{branch}.remote"),
+                        remote,
+                    ],
+                )?;
+                git(
+                    &candidate,
+                    &[
+                        "config",
+                        "--replace-all",
+                        &format!("branch.{branch}.merge"),
+                        merge,
+                    ],
+                )?;
             }
-        })
-    });
-    install_candidate(
-        &root,
-        &candidate,
-        offline,
-        options.reserve,
-        pending.path(),
-        download,
-    )?;
-    let nonce = pending
-        .path()
-        .file_name()
-        .and_then(|s| s.to_str())
-        .and_then(pending_nonce)
-        .ok_or_else(|| invalid("invalid update transaction nonce"))?
-        .to_owned();
-    let ready = Ready {
-        schema: 1,
-        previous_commit: previous,
-        target_commit: target.clone(),
-        nonce,
-    };
-    publish_ready(&root, &candidate, &ready)?;
-    if let Some(identity) = previous_candidate {
-        unchanged_directory(&finalized, identity)?;
-        rustix::fs::renameat_with(
-            rustix::fs::CWD,
+        } else {
+            git(&candidate, &["checkout", "--detach", &target])?;
+        }
+        let offline = options.offline.or_else(|| {
+            super::repair_package(&finalized, &target).or_else(|| {
+                if target == previous {
+                    super::repair_package(&root, &target)
+                } else {
+                    None
+                }
+            })
+        });
+        install_candidate(
+            &root,
             &candidate,
-            rustix::fs::CWD,
-            &finalized,
-            rustix::fs::RenameFlags::EXCHANGE,
-        )
-        .map_err(std::io::Error::from)?;
-    } else {
-        rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            &candidate,
-            rustix::fs::CWD,
-            &finalized,
-            rustix::fs::RenameFlags::NOREPLACE,
-        )
-        .map_err(std::io::Error::from)?;
+            offline,
+            options.reserve,
+            pending.path(),
+            &producer,
+            download,
+        )?;
+        let nonce = pending
+            .path()
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(pending_nonce)
+            .ok_or_else(|| invalid("invalid update transaction nonce"))?
+            .to_owned();
+        let ready = Ready {
+            schema: 1,
+            previous_commit: previous,
+            target_commit: target.clone(),
+            nonce,
+        };
+        producer.emit(Kind::Verify);
+        publish_ready(&root, &candidate, &ready)?;
+        if let Some(identity) = previous_candidate {
+            unchanged_directory(&finalized, identity)?;
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                &candidate,
+                rustix::fs::CWD,
+                &finalized,
+                rustix::fs::RenameFlags::EXCHANGE,
+            )
+            .map_err(std::io::Error::from)?;
+        } else {
+            rustix::fs::renameat_with(
+                rustix::fs::CWD,
+                &candidate,
+                rustix::fs::CWD,
+                &finalized,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )
+            .map_err(std::io::Error::from)?;
+        }
+        sync_directory(pending.path())?;
+        sync_directory(&staging)?;
+        pending.close()?;
+        sync_directory(&staging)?;
+        prepared(&producer, &ready);
+        Ok(target)
+    })();
+    producer.report(result, super::notify_failure)
+}
+
+fn stage_producer(root: &Path, previous: &str, target: &str) -> Producer {
+    let context = std::env::var(notify::CONTEXT_ENV).ok();
+    let mut producer = Producer::from_context(
+        notify::staging(root),
+        context.as_deref(),
+        Trigger::SshTransition,
+    );
+    producer.from = Some(previous.into());
+    producer.to = Some(target.into());
+    producer
+}
+
+fn identity(ready: &Ready) -> Identity {
+    Identity {
+        previous: ready.previous_commit.clone(),
+        target: ready.target_commit.clone(),
+        nonce: ready.nonce.clone(),
     }
-    sync_directory(pending.path())?;
-    sync_directory(&staging)?;
-    pending.close()?;
-    sync_directory(&staging)?;
-    Ok(target)
+}
+
+fn prepared(producer: &Producer, ready: &Ready) {
+    let mut event = producer.event(Kind::Prepared).identity(&identity(ready));
+    event.running = Some(ready.previous_commit.clone());
+    producer.send(event);
 }
 
 fn publish_ready(root: &Path, candidate: &Path, ready: &Ready) -> Result<()> {
@@ -903,42 +1041,50 @@ pub fn adopt(options: StageOptions, download: &impl super::Download) -> Result<S
         verify(&candidate, &ready)?;
         return Ok(target);
     }
-    match fs::remove_file(candidate.join(".overlay_consistent")) {
-        Ok(()) => sync_directory(&candidate)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(error) => return Err(error.into()),
-    }
-    let scratch = tempfile::Builder::new()
-        .prefix(PENDING_PREFIX)
-        .rand_bytes(PENDING_NONCE_LENGTH)
-        .tempdir_in(&staging)?;
-    install_candidate(
-        &root,
-        &candidate,
-        options.offline,
-        options.reserve,
-        scratch.path(),
-        download,
-    )?;
-    drop(scratch);
-    let token = tempfile::Builder::new()
-        .prefix(".update-token-")
-        .tempfile_in(&staging)?;
-    let nonce = token
-        .path()
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix(".update-token-"))
-        .ok_or_else(|| invalid("invalid update token"))?
-        .to_owned();
-    let ready = Ready {
-        schema: 1,
-        previous_commit: previous,
-        target_commit: target.clone(),
-        nonce,
-    };
-    publish_ready(&root, &candidate, &ready)?;
-    Ok(target)
+    let producer = stage_producer(&root, &previous, &target);
+    producer.emit(Kind::Prepare);
+    let result = (|| {
+        match fs::remove_file(candidate.join(".overlay_consistent")) {
+            Ok(()) => sync_directory(&candidate)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        let scratch = tempfile::Builder::new()
+            .prefix(PENDING_PREFIX)
+            .rand_bytes(PENDING_NONCE_LENGTH)
+            .tempdir_in(&staging)?;
+        install_candidate(
+            &root,
+            &candidate,
+            options.offline,
+            options.reserve,
+            scratch.path(),
+            &producer,
+            download,
+        )?;
+        drop(scratch);
+        let token = tempfile::Builder::new()
+            .prefix(".update-token-")
+            .tempfile_in(&staging)?;
+        let nonce = token
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(".update-token-"))
+            .ok_or_else(|| invalid("invalid update token"))?
+            .to_owned();
+        let ready = Ready {
+            schema: 1,
+            previous_commit: previous,
+            target_commit: target.clone(),
+            nonce,
+        };
+        producer.emit(Kind::Verify);
+        publish_ready(&root, &candidate, &ready)?;
+        prepared(&producer, &ready);
+        Ok(target)
+    })();
+    producer.report(result, super::notify_failure)
 }
 
 /// Called by the native launcher before starting children, under its boot lock.
@@ -980,6 +1126,11 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
         }
     };
     ready.validate()?;
+    let notice = |kind, running| {
+        let mut event = Observation::new(kind, Trigger::Boot).identity(&identity(&ready));
+        event.running = running;
+        event.send(&notify::staging(root));
+    };
     let exchanged = read_ready(root).is_ok_and(|actual| actual == ready);
     if !exchanged {
         if checkout_sha(root)? != ready.previous_commit {
@@ -988,6 +1139,7 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
                     "active source changed during native update recovery",
                 ));
             }
+            notice(Kind::Deferred, None);
             eprintln!("native update postponed: active source changed since staging");
             return Ok(false);
         }
@@ -995,11 +1147,13 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
             return Err(invalid("native update readiness does not match journal"));
         }
         let candidate_identity = directory_identity(&finalized)?;
+        notice(Kind::Verify, Some(ready.previous_commit.clone()));
         verify(&finalized, &ready)?;
         require_fresh_start(root)?;
         if !recovering {
             write_json(&journal, &ready)?;
         }
+        notice(Kind::Exchange, Some(ready.previous_commit.clone()));
         // Recheck namespace identity immediately before exchange. The owned
         // transaction/boot locks exclude cooperating writers; do not exchange a
         // checkout or staging path replaced during Git/package verification.
@@ -1044,6 +1198,8 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
     arm_trial(root, &backup, &ready)?;
     fs::remove_file(journal)?;
     sync_directory(staging)?;
+    notice(Kind::Exchanged, Some(ready.target_commit.clone()));
+    notice(Kind::Stabilize, Some(ready.target_commit.clone()));
     Ok(true)
 }
 
@@ -1080,6 +1236,21 @@ fn arm_trial(root: &Path, backup: &Path, ready: &Ready) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clean_pending_keeps_the_notification_outbox() {
+        let temp = tempfile::tempdir().unwrap();
+        let queue = temp.path().join(notify::DIRECTORY);
+        fs::create_dir(&queue).unwrap();
+        fs::write(queue.join("event-1-1.json"), b"queued").unwrap();
+        let pending = temp.path().join(".pending-update-abc123");
+        fs::create_dir(&pending).unwrap();
+
+        clean_pending(temp.path()).unwrap();
+
+        assert!(!pending.exists());
+        assert_eq!(fs::read(queue.join("event-1-1.json")).unwrap(), b"queued");
+    }
+
     #[test]
     fn changed_directory_identity_is_rejected_without_removing_either_checkout() {
         let temp = tempfile::tempdir().unwrap();
@@ -1133,7 +1304,9 @@ mod tests {
     fn exchange_puts_the_new_checkout_on_trial_with_the_previous_one() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("openpilot");
-        let backup = temp.path().join("safe_staging/transition/old_openpilot.abc123");
+        let backup = temp
+            .path()
+            .join("safe_staging/transition/old_openpilot.abc123");
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(&backup).unwrap();
         let ready = Ready {
@@ -1142,7 +1315,11 @@ mod tests {
             target_commit: "c".repeat(40),
             nonce: "abc123".into(),
         };
-        fs::write(temp.path().join("safe_staging/.update-trial.attempts"), "boot\n").unwrap();
+        fs::write(
+            temp.path().join("safe_staging/.update-trial.attempts"),
+            "boot\n",
+        )
+        .unwrap();
         arm_trial(&root, &backup, &ready).unwrap();
         let marker = trial_marker(&root);
         assert_eq!(marker, temp.path().join("safe_staging/.update-trial"));
@@ -1156,8 +1333,33 @@ mod tests {
                 "c".repeat(40)
             )
         );
-        assert!(!temp.path().join("safe_staging/.update-trial.attempts").exists());
+        assert!(!temp
+            .path()
+            .join("safe_staging/.update-trial.attempts")
+            .exists());
     }
+    #[test]
+    fn process_that_exits_after_the_executable_read_does_not_block_exchange() {
+        let process = tempfile::tempdir().unwrap();
+        let root = Path::new("/data/openpilot");
+        let sender = root.join("rust/bin/openpilot-cweb-push");
+        let ordinary = root.join("rust/bin/openpilot-manager");
+        // The inventory already has the executable path but procfs has removed
+        // cmdline (the sender case) or stat (the ordinary owner case).
+        assert!(!live_runtime_owner(process.path(), root, &sender));
+        assert!(!live_runtime_owner(process.path(), root, &ordinary));
+        assert!(process_gone(&std::io::Error::from_raw_os_error(
+            rustix::io::Errno::SRCH.raw_os_error()
+        )));
+
+        fs::write(process.path().join("cmdline"), b"openpilot-cweb-push\0").unwrap();
+        fs::write(process.path().join("stat"), "15 (name with )) S 1").unwrap();
+        assert!(live_runtime_owner(process.path(), root, &sender));
+        assert!(live_runtime_owner(process.path(), root, &ordinary));
+        fs::write(process.path().join("stat"), "15 (name with )) Z 1").unwrap();
+        assert!(!live_runtime_owner(process.path(), root, &ordinary));
+    }
+
     #[test]
     fn own_children_are_not_live_old_runtime_owners() {
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();
@@ -1209,9 +1411,24 @@ mod tests {
         .unwrap();
         for args in [
             &["init", "-q"][..],
-            &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "t"],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "t",
+            ],
         ] {
-            assert!(Command::new("git").args(args).current_dir(root).status().unwrap().success());
+            assert!(Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .status()
+                .unwrap()
+                .success());
         }
         temp
     }
@@ -1226,15 +1443,29 @@ mod tests {
         let script = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", log.display());
         let candidate = pinned_candidate(&sha(script.as_bytes()));
         let serve = Serve(script.into_bytes(), Default::default());
-        let used = delegate(Path::new("/active"), candidate.path(), 7, scratch.path(), &serve).unwrap();
+        let used = delegate(
+            Path::new("/active"),
+            candidate.path(),
+            7,
+            scratch.path(),
+            &Producer::new(scratch.path().into(), Trigger::Boot),
+            &serve,
+        )
+        .unwrap();
         assert!(used);
         let target = checkout_sha(candidate.path()).unwrap();
         assert_eq!(
             serve.1.borrow().as_slice(),
-            [format!("{}/runtime-{target}/openpilot-runtime-install", crate::transport::RELEASE_ROOT)]
+            [format!(
+                "{}/runtime-{target}/openpilot-runtime-install",
+                crate::transport::RELEASE_ROOT
+            )]
         );
         let args = fs::read_to_string(log).unwrap();
-        let expected = format!("--root\n{}\n--reuse\n/active\n--reserve-bytes\n7\n", candidate.path().display());
+        let expected = format!(
+            "--root\n{}\n--reuse\n/active\n--reserve-bytes\n7\n",
+            candidate.path().display()
+        );
         assert_eq!(args, expected);
     }
     #[test]
@@ -1242,7 +1473,15 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let candidate = pinned_candidate(&sha(b"expected"));
         let serve = Serve(b"#!/bin/sh\nexit 0\n".to_vec(), Default::default());
-        let error = delegate(Path::new("/active"), candidate.path(), 0, scratch.path(), &serve).unwrap_err();
+        let error = delegate(
+            Path::new("/active"),
+            candidate.path(),
+            0,
+            scratch.path(),
+            &Producer::new(scratch.path().into(), Trigger::Boot),
+            &serve,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("does not match"), "{error}");
     }
     #[test]
@@ -1251,9 +1490,25 @@ mod tests {
         let own = identity::digest(Path::new("/proc/self/exe")).unwrap();
         let serve = Serve(Vec::new(), Default::default());
         let candidate = pinned_candidate(&own);
-        assert!(!delegate(Path::new("/active"), candidate.path(), 0, scratch.path(), &serve).unwrap());
+        assert!(!delegate(
+            Path::new("/active"),
+            candidate.path(),
+            0,
+            scratch.path(),
+            &Producer::new(scratch.path().into(), Trigger::Boot),
+            &serve
+        )
+        .unwrap());
         let bare = tempfile::tempdir().unwrap();
-        assert!(!delegate(Path::new("/active"), bare.path(), 0, scratch.path(), &serve).unwrap());
+        assert!(!delegate(
+            Path::new("/active"),
+            bare.path(),
+            0,
+            scratch.path(),
+            &Producer::new(scratch.path().into(), Trigger::Boot),
+            &serve
+        )
+        .unwrap());
         assert!(serve.1.borrow().is_empty());
     }
     #[test]
@@ -1263,7 +1518,18 @@ mod tests {
         let script = b"#!/bin/sh\necho 'usage: openpilot-runtime-install' >&2\nexit 1\n".to_vec();
         let candidate = pinned_candidate(&sha(&script));
         let serve = Serve(script, Default::default());
-        let error = delegate(Path::new("/active"), candidate.path(), 0, scratch.path(), &serve).unwrap_err();
-        assert!(error.to_string().contains("target installer failed"), "{error}");
+        let error = delegate(
+            Path::new("/active"),
+            candidate.path(),
+            0,
+            scratch.path(),
+            &Producer::new(scratch.path().into(), Trigger::Boot),
+            &serve,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("target installer failed"),
+            "{error}"
+        );
     }
 }

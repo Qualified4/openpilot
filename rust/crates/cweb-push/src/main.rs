@@ -15,6 +15,11 @@ fn run() -> Result<(), Error> {
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
+    if !options.once && !options.config.dry_run {
+        let root = std::env::var_os("OPENPILOT_ROOT")
+            .unwrap_or_else(|| openpilot_update_notify::ROOT.into());
+        openpilot_cweb_push::update_sender::managed(root.into(), Arc::clone(&stop));
+    }
     let mut io = Native::new(
         options.fixture_ip,
         options.config.credentials.clone().into(),
@@ -46,6 +51,27 @@ fn run() -> Result<(), Error> {
     Ok(())
 }
 fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some(openpilot_update_notify::SENDER_MODE) => {
+            let Some(root) = args.next() else {
+                return ExitCode::FAILURE;
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+                if signal_hook::flag::register(signal, Arc::clone(&stop)).is_err() {
+                    return ExitCode::FAILURE;
+                }
+            }
+            openpilot_cweb_push::update_sender::run(root.into(), true, &stop);
+            return ExitCode::SUCCESS;
+        }
+        Some("--update-notify-signal") => {
+            openpilot_cweb_push::update_sender::shell_signal(args);
+            return ExitCode::SUCCESS;
+        }
+        _ => (),
+    }
     match openpilot_managed_entry::runtime(
         "openpilot.selfdrive.carrot.cweb_push",
         "cweb_push",

@@ -71,7 +71,11 @@ impl Spinner {
         // that arrived in the same read buffered until the next write: send
         // the text as one line, and let a frame pass before the next one.
         // Keep each write within Linux PIPE_BUF, including the delimiter.
-        let mut payload = text.replace('\n', ": ").chars().take(1000).collect::<String>();
+        let mut payload = text
+            .replace('\n', ": ")
+            .chars()
+            .take(1000)
+            .collect::<String>();
         payload.push('\n');
         for _ in 0..2 {
             let alive = self
@@ -186,9 +190,13 @@ pub(crate) struct Progress {
     stage: Arc<Mutex<Stage>>,
     stopped: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
+    producer: Option<openpilot_update_notify::Producer>,
 }
 impl Progress {
-    pub(crate) fn start(spinner: Option<Spinner>) -> Self {
+    pub(crate) fn start(
+        spinner: Option<Spinner>,
+        producer: Option<&openpilot_update_notify::Producer>,
+    ) -> Self {
         let stage = Arc::new(Mutex::new(Stage::default()));
         let stopped = Arc::new(AtomicBool::new(false));
         let worker = {
@@ -200,9 +208,37 @@ impl Progress {
             stage,
             stopped,
             worker: Some(worker),
+            producer: producer.cloned(),
         }
     }
     pub(crate) fn set(&self, stage: Stage) {
+        use openpilot_update_notify::{Component, Kind};
+        if let Some(producer) = &self.producer {
+            match &stage {
+                Stage::Downloading {
+                    done_bytes,
+                    total_bytes,
+                    partial,
+                    full,
+                    ..
+                } => {
+                    let mut event = producer.event(Kind::Download);
+                    event.component = Some(if *full {
+                        Component::FullArchive
+                    } else {
+                        Component::Delta
+                    });
+                    event.done = Some(*done_bytes);
+                    event.total = Some(*total_bytes);
+                    event.partial.clone_from(partial);
+                    producer.send(event);
+                }
+                Stage::Extracting | Stage::Linking | Stage::Verifying => {
+                    producer.emit(Kind::Verify)
+                }
+                Stage::Checking => (),
+            }
+        }
         if let Ok(mut current) = self.stage.lock() {
             *current = stage;
         }

@@ -1,11 +1,25 @@
 fn main() {
-    let mut args = std::env::args_os().skip(1).peekable();
+    use openpilot_update_notify::CONTEXT_ENV;
+
+    // Optional launcher metadata stays outside the transaction's argument/schema.
+    let mut arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(context) = arguments
+        .last()
+        .and_then(|arg| arg.to_str())
+        .and_then(|arg| arg.strip_prefix("--notify-context="))
+    {
+        std::env::set_var(CONTEXT_ENV, context);
+        arguments.pop();
+    }
+    let mut args = arguments.into_iter().peekable();
     let mode = args
         .peek()
         .and_then(|arg| arg.to_str())
         .filter(|arg| *arg == "--stage-update" || *arg == "--adopt-update")
         .map(str::to_owned);
-    let activate = std::env::args_os().nth(1).is_some_and(|arg| arg == "--activate-update");
+    let activate = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--activate-update");
     if activate {
         if let Err(error) = activate_update(args.skip(1)) {
             eprintln!("runtime installer: {error}");
@@ -78,7 +92,10 @@ fn activate_update(
         }
     }
     let (root, staging) = (root.ok_or_else(usage)?, staging.ok_or_else(usage)?);
-    let params = root.parent().unwrap_or(std::path::Path::new("/data")).join("params");
+    let params = root
+        .parent()
+        .unwrap_or(std::path::Path::new("/data"))
+        .join("params");
     use openpilot_runtime_installer::transaction;
     match transaction::activate(&root, &staging, &params) {
         Ok(true) => {
@@ -98,4 +115,3 @@ fn activate_update(
         }
     }
 }
-

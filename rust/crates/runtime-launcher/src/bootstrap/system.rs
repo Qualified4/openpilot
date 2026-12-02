@@ -159,13 +159,16 @@ pub(super) fn agnos(
     Err(Error::Configuration("AGNOS automatic updater stopped three times; inspect agnos-updater-ui.log and use recovery port 6999".into()))
 }
 
-/// Stop every process this launcher started (boot UI, recovery services)
-/// before handing off to an exchanged checkout: they run the previous runtime.
-pub(super) fn stop_own_services() {
+/// Stop the previous checkout's boot UI and recovery services before handoff.
+pub(super) fn stop_own_services(root: &std::path::Path) {
     use rustix::process::{kill_process, Pid, Signal};
     use std::time::{Duration, Instant};
-    for (signal, wait) in [(Signal::TERM, Duration::from_secs(2)), (Signal::KILL, Duration::from_secs(1))] {
-        let pids = openpilot_runtime_installer::transaction::own_descendants();
+    let descendants = || openpilot_runtime_installer::transaction::own_runtime_descendants(root);
+    for (signal, wait) in [
+        (Signal::TERM, Duration::from_secs(2)),
+        (Signal::KILL, Duration::from_secs(1)),
+    ] {
+        let pids = descendants();
         if pids.is_empty() {
             return;
         }
@@ -175,9 +178,7 @@ pub(super) fn stop_own_services() {
             }
         }
         let deadline = Instant::now() + wait;
-        while Instant::now() < deadline
-            && !openpilot_runtime_installer::transaction::own_descendants().is_empty()
-        {
+        while Instant::now() < deadline && !descendants().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -199,17 +200,32 @@ pub(super) fn checkout_installed_pair(paths: &Paths) -> Result<String, Error> {
         .to_owned();
     let git = |args: &[&str]| {
         Command::new("git")
-            .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+            ])
             .args(args)
             .current_dir(&paths.repository)
             .output()
     };
-    let status = git(&["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])?;
+    let status = git(&[
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+        "--ignore-submodules=all",
+    ])?;
     if !status.status.success() || !status.stdout.is_empty() {
         return Err(Error::Configuration("checkout has local changes".into()));
     }
-    if !git(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?.status.success() {
-        return Err(Error::Configuration(format!("installed runtime commit {commit} is not in the checkout")));
+    if !git(&["cat-file", "-e", &format!("{commit}^{{commit}}")])?
+        .status
+        .success()
+    {
+        return Err(Error::Configuration(format!(
+            "installed runtime commit {commit} is not in the checkout"
+        )));
     }
     let reset = git(&["reset", "--quiet", "--keep", &commit])?;
     if !reset.status.success() {
@@ -220,4 +236,3 @@ pub(super) fn checkout_installed_pair(paths: &Paths) -> Result<String, Error> {
     }
     Ok(commit)
 }
-

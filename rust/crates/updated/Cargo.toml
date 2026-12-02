@@ -10,6 +10,7 @@ publish = false
 workspace = true
 
 [dependencies]
+openpilot-update-notify = { path = "../update-notify" }
 openpilot-managed-entry = { path = "../managed-entry" }
 openpilot-deleter = { path = "../deleter" }
 openpilot-agnos = { path = "../agnos" }

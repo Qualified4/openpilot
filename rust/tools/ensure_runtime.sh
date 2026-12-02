@@ -26,6 +26,13 @@ fail() {
   exit 1
 }
 
+notify_epoch=${EPOCHREALTIME:-$RANDOM}
+export CARROT_UPDATE_NOTIFY_CONTEXT="boot:boot-$$-${notify_epoch//[^0-9]/}"
+notify() {
+  "$root/rust/bin/openpilot-cweb-push" --update-notify-signal \
+    "$root" "$CARROT_UPDATE_NOTIFY_CONTEXT" "$1" '' "$sha" "${2:-}" "${3:-}" </dev/null >/dev/null 2>&1 &
+}
+notify prepare
 args=(--root "$root" --failure-file "$failure_file")
 # The previous generation's spinner shows install progress (best effort).
 spinner=
@@ -82,10 +89,12 @@ trap '' PIPE
 prepare_bootstrap_spinner() {
   local bundle=$tmp/openpilot-spinner-bootstrap-aarch64.tar.gz digest
   local dir=$tmp/spinner
+  notify download bootstrap_spinner "$bundle"
   # Bound each attempt so the optional renderer cannot hold up installation.
   curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
     --connect-timeout 5 --max-time 20 --max-filesize 8388608 \
     --output "$bundle" "$release/${bundle##*/}" || return 1
+  notify verify bootstrap_spinner
   digest=$(sha256sum < "$bundle") || return 1
   if [[ $digest != "$bootstrap_spinner_sha  -" ]]; then
     echo "warning: bootstrap spinner bundle SHA-256 mismatch" >&2
@@ -129,6 +138,7 @@ download_installer() {
   local url=$1 deadline=$((SECONDS + network_wait)) code http
   while :; do
     code=0
+    notify download installer "$tmp/$asset"
     http=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --connect-timeout 20 --max-time 120 --max-filesize 16777216 --output "$tmp/$asset" \
       --write-out '%{http_code}' "$url") || code=$?
@@ -144,6 +154,7 @@ download_installer() {
     echo "runtime installer download waiting for network: curl exit $code http ${http:-none}, $((deadline - SECONDS))s left" >&2
     # After the pause: the spinner holds back a line that follows another
     # within one frame (here "Downloading the runtime installer").
+    notify waiting_network installer
     sleep 5
     spin "Waiting for network to download the runtime ($((deadline - SECONDS)) s left)"
   done
@@ -163,6 +174,7 @@ else
   fi
   if ! detail=$(download_installer "$release/$asset"); then
     spin_stop
+    notify failed
     fail "network unavailable: runtime installer download failed ($detail)"
   fi
   # Wi-Fi may have come up while the installer was retrying.
@@ -171,8 +183,10 @@ else
     spin_stop
   fi
 fi
+notify verify installer
 digest=$(sha256sum < "$tmp/$asset")
 if [[ $digest != "$installer_sha  -" ]]; then
+  notify checksum_mismatch
   fail 'AGNOS runtime bootstrap installer SHA-256 mismatch'
 fi
 chmod 700 "$tmp/$asset"
