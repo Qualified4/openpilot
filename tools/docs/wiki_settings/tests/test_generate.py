@@ -85,13 +85,19 @@ class WikiSettingsGeneratorTest(unittest.TestCase):
       catalog_commit=COMMIT,
       generated_at=STAMP,
     )
-    self.assertEqual(len(result.generated_settings), 212)
+    self.assertEqual(len(result.generated_settings), 224)
     self.assertIn("TeslaAutoTurnSignals", result.index["settings"])
     self.assertIn("NNFF", result.index["settings"])
     self.assertIn("CommaPedalEnabled", result.index["settings"])
     self.assertIn("AutoBlinkerControl", result.index["settings"])
     self.assertIn("ManualLaneChangeIndicator", result.index["settings"])
     self.assertIn("ManualTurnIndicator", result.index["settings"])
+    listing = result.pages[GENERATOR.CATALOG_PAGE_NAME]
+    self.assertNotIn("`AutoBlinkerControl`", listing)
+    self.assertNotIn("`ShowCameraWithCluster`", listing)
+    self.assertIn("`CanfdBlinkerKick`", listing)
+    self.assertIn("`CruiseMaxVals6`", listing)
+    self.assertLess(listing.index("자주 쓰는 설정"), listing.index("보호 (차량·안전)"))
     self.assertIn("AutoTurnControlRightLaneChange", result.index["settings"])
     self.assertNotIn("CenterToFrontRatioEnabled", result.index["settings"])
     self.assertIn("CenterToFrontRatio", result.index["settings"])
@@ -101,15 +107,15 @@ class WikiSettingsGeneratorTest(unittest.TestCase):
     self.assertIn("RadarTrackFlip", result.index["settings"])
     for retired in ("ClusterHudPriority", "ClusterHudCoreMode", "ClusterHudLiveFps", "CanfdStopRetry"):
       self.assertNotIn(retired, result.index["settings"])
-    self.assertEqual(result.index["review"], {"current": 0, "needs_review": 212})
+    self.assertEqual(result.index["review"], {"current": 0, "needs_review": 224})
     self.assertEqual(result.index["locales"], ["ko", "en", "zh"])
-    self.assertEqual(len(result.pages), (212 * 3) + 2)
+    self.assertEqual(len(result.pages), (224 * 3) + 2)
     setting_pages = {
       name: text
       for name, text in result.pages.items()
       if GENERATOR.GENERATED_PAGE_RE.fullmatch(name)
     }
-    self.assertEqual(len(setting_pages), 212 * 3)
+    self.assertEqual(len(setting_pages), 224 * 3)
     self.assertTrue(all(text.count("<!-- CARROT:SETTING:BEGIN ") == 1 for text in setting_pages.values()))
     for name, text in result.pages.items():
       if name.endswith(".md"):
@@ -137,7 +143,7 @@ class WikiSettingsGeneratorTest(unittest.TestCase):
       + quote("KO-상시-조향", safe="-._~"),
       catalog_page,
     )
-    self.assertIn("### 주행 제어\n\n#### 시작·오토\n\n##### 시작 동작", catalog_page)
+    self.assertIn("### 자주 쓰는 설정\n\n#### 조향·차로", catalog_page)
 
   def test_manual_region_is_byte_preserved_and_semantic_change_requires_review(self):
     with tempfile.TemporaryDirectory() as temp:

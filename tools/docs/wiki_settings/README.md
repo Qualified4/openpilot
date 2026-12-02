@@ -31,7 +31,10 @@ Wiki의 설정별 설명은 장문 가이드를 복사하지 않는다. 필요�
 - 문서 생성과 삭제는 `carrot-wip`의 현재 설정 목록만 기준으로 한다.
 - `carrot-wip`에서 삭제된 설정은 Wiki 생성 결과·인덱스에서 삭제하며 별도 보관하지 않는다.
 - 설정별 파일명·페이지 제목·목록과 메뉴 계층은 Carrot Web이 각 언어에서 실제로
-  표시하는 `title`, `etitle`, `ctitle`과 `menu` 구조를 기준으로 한다.
+  표시하는 `title`, `etitle`, `ctitle`을 기준으로 한다. 이 브랜치에서는
+  `openpilot/selfdrive/carrot/web/src/features/settings/menu.json`의 순서와 메뉴
+  계층을 사용한다. 기본 메뉴 제외 설정은 개별 설명과 조회 인덱스에 보존하며, 메뉴
+  목록과 한국어 사이드바에는 표시하지 않는다.
 - 기존 수동 Wiki 문서는 수정하지 않는다. `_Sidebar.md`에는 기존 구조를 유지한 채
   `사용 설명서 > 설정 이해하기 > 전체 설정` 아래에 Carrot Web과 같은 순서의
   한국어 메뉴 계층과 설정 링크를 생성기가 관리한다.

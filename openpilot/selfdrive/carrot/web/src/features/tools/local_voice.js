@@ -39,7 +39,7 @@ export function createLocalVoice(openSetting, driveEnabled, drive, now = Date.no
     start(action, id, expires) {
       if (!['lane_left', 'lane_right', 'blinker_settings'].includes(action)) return false;
       return start(id, expires, async () => {
-        if (action === 'blinker_settings') return await openSetting('AutoBlinkerControl') === 'opened' ? 'opened' : 'unavailable';
+        if (action === 'blinker_settings') return await openSetting('CanfdBlinkerKick') === 'opened' ? 'opened' : 'unavailable';
         if (!driveEnabled()) return 'permission';
         if (now() - lastDrive < 10000) return 'duplicate';
         lastDrive = now();

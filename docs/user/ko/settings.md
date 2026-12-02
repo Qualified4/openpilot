@@ -119,18 +119,21 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 
 ## 전체 설정 지도
 
-현재 `carrot_settings.json`에는 **219개 파라미터**가 있습니다. 운전자 감시 예외 설정과 `NNFF` 2개는 검색으로만 표시되며, 나머지는 아래 메뉴에 표시됩니다.
+카탈로그에는 **224개** 설정 정의가 있습니다. Carrot Web은 상단에 도구 바로가기와 설정 검색을 두고 그 아래에 다음 메뉴를 표시합니다.
 
-| 대분류 | 항목 수 | 중분류 |
+| 메뉴 | 정의 수 | 화면 |
 |---|---:|---|
-| 주행 제어 | 142 | 시작·오토, Tesla, 버튼·프리셋, 차량 조향, 속도·감속, 크루즈·차간 |
-| 차량·하드웨어 | 32 | 현대·기아, CANFD·HDA, 레이더, 운전자 모니터링, 차량 보조, 기기 하드웨어 |
-| 화면 표시 | 34 | 정보 표시, 경로 표시, 밝기·주행화면, 외부 HUD |
-| 시스템 | 9 | 녹화·전원, 네트워크·지도, 사운드, 소프트웨어 |
+| 자주 쓰는 설정 | 54 | 조향·차로, 차간·가속, 속도·내비, CCNC·깜빡이, 녹화·기기 |
+| 일반 | 40 | 속도별 가속값(10~140 km/h), 화면 표시, 네트워크·지도 등 |
+| 보호 (차량·안전) | 21 | 조향 제한, 깜빡이 송신 방식, CANFD·HDA, 레이더, 카메라, 운전자 모니터링 등 |
+| 고급 | 61 | 기본 접힘. 고급을 펼치거나 설정 검색에서 찾을 수 있습니다. |
+| 기본 메뉴 제외 | 48 | Tesla, 레인모드, ONNX, 외부 HUD, 시험 깜빡이 등. 기본 검색에도 표시되지 않습니다. |
+
+두 검색 전용 항목과 상세 화면의 하위 항목도 집계에 포함됩니다. 실제 표시 항목은 차량과 하드웨어에 따라 달라집니다. 제외 항목의 저장값과 기존 프로필 복원은 유지됩니다. 아래 기능 설명에는 카탈로그의 제외 항목도 포함됩니다.
 
 ## 주행 제어
 
-주행 제어는 주행 동작에 영향을 줄 수 있는 137개 항목입니다. 한 번에 여러 값을 변경하지 마세요.
+주행 제어 설정은 한 번에 한 항목씩 변경하세요.
 
 <a id="start-auto"></a>
 ### 시작·오토 — 9개; Tesla — 6개
@@ -138,7 +141,7 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 | 세부 구역 | 파라미터 | 용도 |
 |---|---|---|
 | 시작 동작 | `AlwaysLateral`, `AutoEngage`, `DisableMinSteerSpeed` | 상시 조향, 주행 시작 시 자동 활성화, 저속 조향 제한 |
-| 주행 제어 > Tesla 전용 > Tesla 기능 | `TeslaAutoTurnSignals`, `TeslaCanTrafficStop`, `TeslaManualLaneSignals`, `TeslaModelDesireSignals`, `TeslaModelPathSignals`, `TeslaAutoSpeedLimit` | 여섯 독립 스위치, 기본 꺼짐, 변경 후 전체 재시작 |
+| Tesla 기능 (기본 메뉴 제외) | `TeslaAutoTurnSignals`, `TeslaCanTrafficStop`, `TeslaManualLaneSignals`, `TeslaModelDesireSignals`, `TeslaModelPathSignals`, `TeslaAutoSpeedLimit` | 여섯 독립 스위치, 기본 꺼짐, 변경 후 전체 재시작 |
 | 오토크루즈 | `AutoCruiseControl`, `AutoGasTokSpeed`, `AutoGasCancelSpeed`, `AutoGasSyncSpeed`, `CruiseOnDist` | 크루즈 자동 활성화와 가속 페달 입력 시 동작 |
 
 - `AlwaysLateral`: 크루즈가 켜져 있지 않아도 조향 제어를 허용합니다. Tesla 화면의 세 손가락 접촉으로 실험 모드 대신 이 설정을 즉시 전환합니다. 끄더라도 활성 주행 제어의 조향까지 해제하지는 않습니다. 지원 Tesla 차량에서는 전진 기어의 실제 정차 상태에서도 조향할 수 있으며, 최소 조향 속도 이하로 이동할 때의 제한은 유지됩니다. [Tesla 제어 진입](tesla.md#engagement-and-standstill)을 참고하세요.
@@ -317,7 +320,7 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 
 수동 차선변경 감지에서 순간적인 차로 폭 오류는 마지막 유효 관측부터 0.15초 이내에 정상 관측이 돌아올 때 기존 추적을 이어갑니다. 송신 단계는 감지 단계가 확정한 차선 판단을 사용합니다. [자세한 동작](lane-change.md)
 
-설정 > 차량·하드웨어 > 깜박이 제어에 자동 점등, 출력 장치, 레버 동작을 모았습니다. 자동 점등에는 `AutoBlinkerControl`, `ManualLaneChangeIndicator`, `ManualTurnIndicator`, `ModelDesireIndicator`, `ModelPathIndicator`가 있습니다. 출력 장치에는 `CanfdBlinkerKick`, `CanfdBlinkerKickMode`, `CanfdBlinkerControl`, `CanfdBlinkerTest`가 있으며 레버 동작에는 `BlinkerLatchedTurn`, `LaneChangeLeverWait`가 있습니다.
+깜빡이 유지·킥 설정은 자주 쓰는 설정 → CCNC·깜빡이에 있습니다. 차량·CAN과 관련된 송신 방식은 보호 (차량·안전)에 있습니다. 블루투스 리모컨 자동 점등과 시험 항목 네 개는 기본 메뉴와 검색에서 제외됩니다. 음성의 깜빡이 설정 바로가기는 차로변경 깜빡이 자동을 엽니다.
 
 기존 출력 설정값과 공통 자동 점등 설정값은 유지합니다. `AutoBlinkerControl=0`이면 자동 점등이 꺼져 있으므로 필요한 공통 기능을 선택하세요. D단에서 명시적인 블루투스 깜박이 버튼은 단발 요청으로 처리합니다. 이전 `CanfdBlinkerKickModelMode`의 독립적인 유지·3/5/7회 설정은 제거했습니다. SPAS 요청 종료 후 실제 램프의 잔여 점멸은 차량에 따라 달라집니다.
 
@@ -349,7 +352,7 @@ Bosch MRRevo14F 수신을 지원하는 버전에서 Bosch MRRevo14F 후보 차�
 <a id="ccnc-display"></a>
 ### 차로변경 깜빡이 자동 (CAN-FD, 시험)
 
-설정 > 차량·하드웨어 > 깜박이 제어 > 출력 장치. 여섯 항목 모두 기본은 꺼짐(송신 방식은 1)이며, 꺼져 있으면 주차 ECU(0x7B1)나 SPAS(0x165/0x16A) 프레임을 보내지 않습니다.
+차로변경 깜빡이 자동은 모델 차로변경 깜빡이의 상위 스위치입니다. 차량 호환성을 확인한 뒤 주차 중에 변경하세요. 차로변경 깜빡이 송신 방식은 보호 (차량·안전)에 있습니다. 이 묶음의 스위치는 기본이 꺼짐이고 송신 방식 기본값은 1입니다.
 
 - `CanfdBlinkerKick`(차로변경 깜빡이 자동): 운전자가 깜빡이 없이 차선을 넘기 시작하면 그 방향 깜빡이를 약 1초 켭니다. 모델 차선 기준이며 D단이면 속도와 상관없이, 모델 차로변경 중에는 쉽니다. 켜면 다음 부팅 때 `CanfdBlinkerControl`이 자동으로 꺼집니다.
 - `CanfdBlinkerKickMode`(송신 방식): 0 ECU 응답 뒤에만, 1 panda 피기백(기본, 순정 SPAS 프레임 바로 뒤에 붙여 보냄), 2 직접 25 Hz, 3 직접 100 Hz. 2·3은 CAN 오류가 날 수 있으며 1↔2/3 변경은 다음 OnRoad 시작 때 적용됩니다.
@@ -555,7 +558,7 @@ CCNC 계기판(`CcncClusterDisplay`에 적은 차량):
 
 ### carrot-wip의 Nav 지도와 목적지
 
-Carrot Web의 **도구 → Nav Map / 내비 지도**에서 지도를 보고 목적지를 검색·선택하거나 취소합니다. **설정 → 네트워크 → Mapbox**에 Public 키를 먼저 등록하세요. Secret 키는 이 기능에 필요하지 않습니다. 목적지는 재시작 후에도 유지하며, 외부 네비가 연결되어 있으면 외부 TBT와 경로를 우선합니다. 외부 경로가 없을 때 저장된 Mapbox 경로를 섞어 쓰지 않습니다.
+Carrot Web의 **도구 → Nav Map / 내비 지도**에서 지도를 보고 목적지를 검색·선택하거나 취소합니다. **설정 → 일반 → 네트워크·지도 → Mapbox**에 Public 키를 먼저 등록하세요. Secret 키는 이 기능에 필요하지 않습니다. 목적지는 재시작 후에도 유지하며, 외부 네비가 연결되어 있으면 외부 TBT와 경로를 우선합니다. 외부 경로가 없을 때 저장된 Mapbox 경로를 섞어 쓰지 않습니다.
 
 지도는 onroad에서 위치와 안내가 유효할 때 생성됩니다. USB 화면은 `ClusterHudScreenMode=7`로 주행 화면 오른쪽에 같은 이미지를 표시합니다. N16 Nav는 eGPU와 Jetson 모두에서 내비 경로 입력을 사용합니다. Flip Flop, Light speed, Light speed 2는 NOO를 지원하지 않으며 내부 모델(CD210, Cheddar 또는 POPv2, 당근웹에서 선택)과 운전자 감시 모델은 별도로 유지됩니다. Mapbox 검색·경로·타일은 네트워크와 사용 가능한 계정/키가 필요하며, 저장 가능한 검색 결과를 요청하므로 Permanent Geocoding 권한이 필요합니다. [설계·검증 범위](../../nav_model_integration_20261012.md)를 참고하세요.
 # 앞차 브레이크등 관찰 (시험)
@@ -569,7 +572,7 @@ Carrot Web의 **도구 → Nav Map / 내비 지도**에서 지도를 보고 목�
 
 ## 깜박이 자동제어 (시험 브랜치)
 
-`AutoBlinkerControl` — 설정 > 차량·하드웨어 > 깜박이 제어 > 자동 점등. 기본값은 0입니다. 외부 출력은 기존 지원 USB2CAN·B1 조합을 사용하며, 지원 차종에서는 Panda/SPAS 출력도 선택할 수 있습니다. 크루즈 CANCEL을 누르면 자동 깜빡이 요청과 유지가 중단됩니다. 주차 중 핸들을 돌려도 새로 켜지지 않으며, SET/RES 또는 +/−로 기존 크루즈 취소 상태를 해제하면 새 동작부터 재개합니다. 직접 쓰는 레버와 블루투스 깜빡이 버튼은 계속 사용할 수 있습니다.
+`AutoBlinkerControl` — 기본 메뉴와 검색에서 제외됩니다. 기본값은 0입니다. 외부 출력은 기존 지원 USB2CAN·B1 조합을 사용하며, 지원 차종에서는 Panda/SPAS 출력도 선택할 수 있습니다. 크루즈 CANCEL을 누르면 자동 깜빡이 요청과 유지가 중단됩니다. 주차 중 핸들을 돌려도 새로 켜지지 않으며, SET/RES 또는 +/−로 기존 크루즈 취소 상태를 해제하면 새 동작부터 재개합니다. 직접 쓰는 레버와 블루투스 깜빡이 버튼은 계속 사용할 수 있습니다.
 
 USB2CAN·BT2CAN에서 전송 승인과 점등을 확인한 TBT 유지에는 기존 수신기 driver_override 처리가 적용됩니다. Panda/SPAS에서 확인한 실제 레버 조작은 TBT 유지도 종료합니다.
 

@@ -37,7 +37,7 @@ export function collectSettingSearchMatches(entries, options = {}) {
   for (const entry of list) {
     if (!entry || typeof entry.haystack !== "string"
       || !settingSearchMatches(entry.haystack, entry.chosung, keywords)) continue;
-    if (profileId !== null && !(entry.source === "profile" && entry.profileId === profileId)) continue;
+    if (profileId === null ? entry.profileOnly : !(entry.source === "profile" && entry.profileId === profileId)) continue;
     total += 1;
     if (matches.length < limit) matches.push(entry);
   }

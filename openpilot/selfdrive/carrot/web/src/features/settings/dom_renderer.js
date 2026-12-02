@@ -22,6 +22,7 @@ export function createSettingsGroupRenderPlan(options = {}) {
     ? options.getGroupLabel
     : (group) => String(group || "");
   const profilesLabel = String(options.profilesLabel || "Profiles");
+  const advancedOpen = options.advancedOpen === true;
 
   const entries = groups.map((entry, index) => {
     const group = String(entry?.group || "");
@@ -41,6 +42,8 @@ export function createSettingsGroupRenderPlan(options = {}) {
         key: group || `divider:${index}`,
         label,
         categoryDivider,
+        advancedToggle: entry.category === "ADVANCED",
+        advancedOpen,
         index,
       });
     }
@@ -56,6 +59,7 @@ export function createSettingsGroupRenderPlan(options = {}) {
       favorite: group === ids.favoritesGroup,
       profile: isProfileGroup(group, ids.profileGroupPrefix || ""),
       active: group === currentGroup,
+      hidden: entry.category === "ADVANCED" && !advancedOpen,
       index,
     });
   });
@@ -64,7 +68,7 @@ export function createSettingsGroupRenderPlan(options = {}) {
   // the existing semantic elements and only update their state.
   const signature = JSON.stringify(entries.map((entry) => (
     entry.kind === "divider"
-      ? [entry.kind, entry.key, entry.label, entry.categoryDivider]
+      ? [entry.kind, entry.key, entry.label, entry.categoryDivider, entry.advancedToggle]
       : [entry.kind, entry.key, entry.label, entry.count, entry.favorite, entry.profile]
   )));
 
@@ -95,6 +99,11 @@ function applyGroupElement(element, entry, animate) {
     // rest of the group list, so it must reveal with its neighbours instead of
     // popping in while every other row animates.
     element.className = joinClassNames("setting-inline-search-slot", animate && "ui-stagger-item");
+  } else if (entry.advancedToggle) {
+    element.className = "btn groupBtn setting-advanced-toggle";
+    element.dataset.settingAdvancedToggle = "";
+    element.setAttribute("aria-expanded", String(entry.advancedOpen));
+    element.textContent = entry.label;
   } else if (entry.kind === "divider") {
     element.className = joinClassNames(
       "setting-profile-divider",
@@ -114,6 +123,7 @@ function applyGroupElement(element, entry, animate) {
       animate && "ui-stagger-item",
     );
     element.dataset.group = entry.group;
+    element.hidden = entry.hidden;
     element.title = entry.title;
     replaceGroupContent(element, entry.title);
   }
@@ -137,8 +147,9 @@ export function renderSettingsGroupList(root, plan, options = {}) {
 
   const fragment = root.ownerDocument.createDocumentFragment();
   entries.forEach((entry) => {
-    const element = root.ownerDocument.createElement(entry.kind === "group" ? "button" : "div");
-    if (entry.kind === "group") element.type = "button";
+    const isButton = entry.kind === "group" || entry.advancedToggle;
+    const element = root.ownerDocument.createElement(isButton ? "button" : "div");
+    if (isButton) element.type = "button";
     applyGroupElement(element, entry, animate);
     fragment.appendChild(element);
   });

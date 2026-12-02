@@ -17,7 +17,7 @@ Voice Tools operations require separate **Allow Tools panels and actions** permi
 > [!NOTE]
 > This is the canonical English user guide maintained with the `carrot-wip` code. When user-visible behavior changes, update this document together with the related code and tests.
 
-Use **Carrot Web** to view and change all carrotpilot-specific settings. The device settings screen remains useful for Wi-Fi, device information, standard openpilot toggles, and software updates. Parameters defined by `carrot_settings.json` belong in the **Settings** screen in Carrot Web.
+Use **Carrot Web** to view and change the settings shown in its menus and search. The device settings screen remains useful for Wi-Fi, device information, standard openpilot toggles, and software updates. Parameters defined by `carrot_settings.json` belong in the **Settings** screen in Carrot Web.
 
 An accelerometer-detected suspected horizontal impact of at least 1.5g displays a warning and a ten-second cancellation notice. Without a touch, it saves `OpenpilotEnabledToggle` OFF and reboots into Dashcam mode, preventing control until manually enabled again. See [detection, cancellation, recovery, and recording interruption](dashcam-log-sharing.md#automatic-dashcam-mode-after-a-suspected-impact).
 
@@ -119,18 +119,21 @@ Ignoring `x0.01`, `x0.001`, `cm`, `km/h`, or `%` can make a value appear one hun
 
 ## Settings map
 
-The current `carrot_settings.json` contains **217 parameters**. The driver-monitoring exception and `NNFF` are search only; the remaining entries appear in these menus:
+The catalog has **224 setting definitions**. Carrot Web puts tool shortcuts and search at the top, followed by these menus.
 
-| Category | Count | Groups |
+| Menu | Definitions | What you can find |
 |---|---:|---|
-| Driving control | 142 | Startup and auto, Tesla, buttons and presets, steering, speed and deceleration, cruise and following gap |
-| Vehicle and hardware | 32 | Hyundai/Kia, CAN FD/HDA, radar, driver monitoring, vehicle assistance, device hardware |
-| Display | 34 | Information, path, brightness/on-road view, external HUD |
-| System | 9 | Recording/power, network/map, sound, software |
+| Frequently used | 54 | Steering & lanes, Following gap & acceleration, Speed & navigation, CCNC & turn signals, Recording & device |
+| General | 40 | Acceleration by speed (10–140 km/h), display, network and map settings, and more |
+| Protected (vehicle & safety) | 21 | Steering limits, indicator send mode, CANFD/HDA, radar, camera, driver monitoring, and more |
+| Advanced | 61 | Collapsed by default. Expand Advanced or use settings search. |
+| Excluded from the default menu | 48 | Tesla, lane mode, ONNX, external HUD, trial turn signals, and others. These are also excluded from default search. |
+
+The counts include two search-only settings and controls on detail screens. The displayed settings depend on the vehicle and hardware. Excluded settings keep their saved values and still restore from existing profiles. The feature reference below also covers excluded settings.
 
 ## Driving control
 
-These 137 settings can affect driving behavior. Change one item at a time.
+Change one driving-control setting at a time.
 
 <a id="start-auto"></a>
 ### Startup and auto — 9 settings; Tesla — 6 settings
@@ -138,7 +141,7 @@ These 137 settings can affect driving behavior. Change one item at a time.
 | Section | Parameters | Purpose |
 |---|---|---|
 | Startup | `AlwaysLateral`, `AutoEngage`, `DisableMinSteerSpeed` | Always-on lateral control, automatic engagement, and low-speed steering limits |
-| Driving > Tesla > Tesla Features | `TeslaAutoTurnSignals`, `TeslaCanTrafficStop`, `TeslaManualLaneSignals`, `TeslaModelDesireSignals`, `TeslaModelPathSignals`, `TeslaAutoSpeedLimit` | Six independent default-OFF switches; restart required |
+| Tesla features (excluded from the default menu) | `TeslaAutoTurnSignals`, `TeslaCanTrafficStop`, `TeslaManualLaneSignals`, `TeslaModelDesireSignals`, `TeslaModelPathSignals`, `TeslaAutoSpeedLimit` | Six independent default-OFF switches; restart required |
 | Auto cruise | `AutoCruiseControl`, `AutoGasTokSpeed`, `AutoGasCancelSpeed`, `AutoGasSyncSpeed`, `CruiseOnDist` | Automatic cruise activation and accelerator-pedal behavior |
 
 - `AlwaysLateral` permits lateral control even when cruise is not engaged. Tesla's three-finger screen contact toggles it live instead of Experimental Mode; OFF does not disengage steering under active driving control. On supported Tesla vehicles it can also steer at true standstill in a forward-driving gear; moving below the minimum steering speed remains restricted. See [Tesla engagement](tesla.md#engagement-and-standstill).
@@ -318,7 +321,7 @@ See [Radar tracks and corner radar](radar.md) before changing radar modes.
 
 Manual lane-change detection retains an established approach when valid width returns within 0.15s of the last valid observation. The output stage uses the detector’s lane-admission decision. [Detailed behavior](lane-change.md)
 
-Settings > Vehicle & Hardware > Indicator Control contains Automatic Indication, Output Device and Lever Behavior. Automatic Indication contains `AutoBlinkerControl`, `ManualLaneChangeIndicator`, `ManualTurnIndicator`, `ModelDesireIndicator` and `ModelPathIndicator`. Output Device contains `CanfdBlinkerKick`, `CanfdBlinkerKickMode`, `CanfdBlinkerControl` and `CanfdBlinkerTest`. Lever Behavior contains `BlinkerLatchedTurn` and `LaneChangeLeverWait`.
+Find the hold and kick controls in Frequently used → CCNC & turn signals. The vehicle/CAN send mode is under Protected (vehicle & safety). Bluetooth remote automatic indication and its four trial controls are excluded from the default menu and search. The voice shortcut opens Lane Change Auto Blinker.
 
 Saved output and common indication settings are retained. `AutoBlinkerControl=0` disables automatic indication, so select the desired common features. Explicit Bluetooth indicator buttons produce a single tap in D. The independent hold/3/5/7-flash `CanfdBlinkerKickModelMode` setting is retired. Residual physical flashing after a SPAS request ends depends on the vehicle.
 
@@ -353,7 +356,7 @@ A saved change takes effect at the **next vehicle-parameter initialization**; it
 <a id="ccnc-display"></a>
 ### Lane Change Auto Blinker (CAN-FD, trial)
 
-Settings > Vehicle & Hardware > Indicator Control > Output Device. All six are off by default (send mode 1); while off, no parking-ECU (0x7B1) or SPAS (0x165/0x16A) frame is sent.
+Lane Change Auto Blinker is the parent switch for Auto Blinker for Model Lane Changes. Verify vehicle compatibility and change it while parked. The send mode is under Protected (vehicle & safety). The switches default to off, and send mode defaults to 1.
 
 - `CanfdBlinkerKick` (Lane Change Auto Blinker): flashes the blinker for about 1 s toward the side the driver starts crossing a lane line without signalling. Uses the model lane lines; any speed in D; paused while a model lane change runs. Turning it on switches `CanfdBlinkerControl` off at the next boot.
 - `CanfdBlinkerKickMode` (send mode): 0 only after the ECU answers, 1 panda piggyback (default, sent right behind each stock SPAS frame), 2 direct 25 Hz, 3 direct 100 Hz. Modes 2/3 can cause CAN errors; switching between 1 and 2/3 applies at the next onroad start.
@@ -542,7 +545,7 @@ camera supplies 20fps. Reduced processing overhead does not establish sustained
 
 ## Automatic turn signals (supported vehicles)
 
-`AutoBlinkerControl` — Settings > Vehicle & Hardware > Indicator Control > Automatic Indication. Default: 0. External output uses the existing supported USB2CAN/B1 profiles. Supported vehicles can also select Panda/SPAS output. Cruise CANCEL stops automatic indicator requests and releases an automatic hold. Parking maneuvers no longer trigger an indication until SET/RES or +/− clears the cruise cancel state. The stock lever and explicit Bluetooth indicator buttons remain available.
+`AutoBlinkerControl` — Excluded from the default menu and search. Default: 0. External output uses the existing supported USB2CAN/B1 profiles. Supported vehicles can also select Panda/SPAS output. Cruise CANCEL stops automatic indicator requests and releases an automatic hold. Parking maneuvers no longer trigger an indication until SET/RES or +/− clears the cruise cancel state. The stock lever and explicit Bluetooth indicator buttons remain available.
 
 Confirmed USB2CAN/BT2CAN TBT holds retain the existing receiver driver_override handling. A verified physical lever operation on Panda/SPAS ends the TBT hold.
 

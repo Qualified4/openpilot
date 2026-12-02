@@ -108,7 +108,9 @@ See [Understanding Settings](settings.md) for ranges, units, and a safe tuning o
 ## Tools page
 
 Tools contains management actions that can immediately change device or repository state.
-Manage `ONNX Lane and BSD Detection` in **Settings → Driving → Steering → ONNX Lane & BSD**, not through a Tools shortcut.
+`ONNX Lane and BSD Detection` and its detail controls are hidden from the default Carrot Web menu and search.
+
+The **Road Viewer connection**, **Model selection**, and **Software updates** shortcuts at the top of Settings open the existing connection dialog, model picker, and device software menu. When the device hides the software menu, the shortcut takes you to the existing update controls in Tools.
 
 ### Jetson connection, IP and temperature
 
@@ -264,7 +266,7 @@ model. Only the selected model is loaded into GPU memory.
 
 ### Navigation map and destination search (`/navigation`)
 
-Open it with **Nav Map / 지도 검색** on the main page. With a Mapbox Public key saved under Settings → Network,
+Open it with **Nav Map / 지도 검색** on the main page. With a Mapbox Public key saved under Settings → General → Network & Map,
 search for a destination and select it. The selected place is used only for the current drive and is cleared
 when the drive ends or the device restarts; **Clear Mapbox destination** clears it at once.
 

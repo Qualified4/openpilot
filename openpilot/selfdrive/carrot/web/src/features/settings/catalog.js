@@ -43,17 +43,40 @@ export function normalizeSettingsCatalog(catalog) {
   return catalog;
 }
 
-export function createSettingsCatalogState() {
+function projectSettingsMenu(catalog, menu) {
+  const items = new Map(Object.values(catalog.items_by_group || {})
+    .flat().map((item) => [item.name, item]));
+
+  const categories = menu.map(({ groups, ...category }) => ({
+    ...category,
+    groups: groups.flatMap(({ params, groups: subsections, ...group }) => {
+      const sections = (subsections || [{ id: group.id, params }]).map(({ params, ...section }) => ({
+        ...section,
+        items: params.filter((name) => items.has(name)),
+      })).filter((section) => section.items.length);
+      const count = sections.flatMap((section) => section.items).filter((name) => {
+        const item = items.get(name);
+        return !item.detail_parent && !item.search_only;
+      }).length;
+      return sections.length ? [{ ...group, sections, count }] : [];
+    }),
+  })).filter((category) => category.groups.length);
+  return normalizeSettingsCatalog({ ...catalog, categories });
+}
+
+export function createSettingsCatalogState(menu = null) {
   let currentCatalog = null;
+  let currentSource = null;
   let currentSnapshot = null;
 
   function commit(catalog, snapshot = null) {
     if (!catalog || typeof catalog !== "object") throw new TypeError("Settings catalog must be an object");
-    if (currentCatalog === catalog && currentSnapshot === snapshot) {
+    if ((currentSource === catalog || currentCatalog === catalog) && currentSnapshot === snapshot) {
       return { catalog: currentCatalog, changed: false };
     }
 
-    currentCatalog = normalizeSettingsCatalog(catalog);
+    currentSource = catalog;
+    currentCatalog = menu ? projectSettingsMenu(catalog, menu) : normalizeSettingsCatalog(catalog);
     currentSnapshot = snapshot;
     return { catalog: currentCatalog, changed: true };
   }

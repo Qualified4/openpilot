@@ -526,3 +526,40 @@
   border-bottom-right-radius: calc(var(--r-xl) - 1px);
   border-bottom: none;
 }
+
+.setting-tool-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-sm);
+  margin-block-end: var(--sp-sm);
+}
+
+.setting-tool-shortcuts .btn,
+.setting-advanced-toggle {
+  min-height: 44px;
+}
+
+#groupList .groupBtn[hidden] {
+  display: none;
+}
+
+.setting-advanced-toggle::after {
+  content: "";
+  width: 0.5em;
+  height: 0.5em;
+  margin-inline-start: 0.75em;
+  border-inline-end: 2px solid currentColor;
+  border-block-end: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+
+.setting-advanced-toggle[aria-expanded="true"]::after {
+  transform: rotate(225deg);
+}
+
+.setting-protection-notice {
+  margin: 0 0 var(--sp-md);
+  padding: var(--sp-sm) var(--sp-md);
+  border: 1px solid currentColor;
+  border-radius: var(--radius-md);
+}

@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CATALOG = REPO_ROOT / "openpilot" / "selfdrive" / "carrot_settings.json"
+WEB_MENU_RELATIVE = Path("carrot/web/src/features/settings/menu.json")
 INDEX_NAME = "Settings-Catalog.json"
 CATALOG_PAGE_NAME = "Settings-Catalog.md"
 SIDEBAR_NAME = "_Sidebar.md"
@@ -422,8 +423,19 @@ def load_catalog(path: Path, locales: Iterable[str] = DEFAULT_LOCALES) -> tuple[
   if not isinstance(payload, dict) or not isinstance(payload.get("menu"), list) or not isinstance(payload.get("params"), list):
     raise GenerationError("catalog must contain menu and params arrays")
 
+  menu = payload["menu"]
+  web_menu = path.parent / WEB_MENU_RELATIVE
+  use_web_menu = web_menu.is_file()
+  if use_web_menu:
+    try:
+      menu = json.loads(web_menu.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+      raise GenerationError(f"cannot read Web menu {web_menu}: {error}") from error
+    if not isinstance(menu, list):
+      raise GenerationError("Web menu must be an array")
+
   leaves: list[MenuLeaf] = []
-  for node in payload["menu"]:
+  for node in menu:
     if not isinstance(node, dict):
       raise GenerationError("catalog menu entries must be objects")
     _walk_menu(node, parent_ids=(), parent_labels={}, leaves=leaves)
@@ -458,7 +470,11 @@ def load_catalog(path: Path, locales: Iterable[str] = DEFAULT_LOCALES) -> tuple[
     CatalogSetting(order=index, raw=raw, leaf=placement[name])
     for name, (index, raw) in by_name.items()
   ]
-  settings.sort(key=lambda item: item.order)
+  if use_web_menu:
+    menu_order = {param: index for index, param in enumerate(placement)}
+    settings.sort(key=lambda item: menu_order[item.param])
+  else:
+    settings.sort(key=lambda item: item.order)
   return settings, leaves
 
 
@@ -643,6 +659,8 @@ def _render_catalog_page(
     lines.extend((f"## {labels['catalog_title']} · `{locale}`", "", labels["catalog_intro"], ""))
     previous_labels: tuple[str, ...] = ()
     for leaf in leaves:
+      if leaf.ids[0] == "EXCLUDED":
+        continue
       leaf_settings = [setting for setting in settings if setting.leaf.id == leaf.id]
       if not leaf_settings:
         continue
@@ -686,6 +704,8 @@ def _render_sidebar_catalog(
   previous_labels: tuple[str, ...] = ()
   rendered_settings = 0
   for leaf in leaves:
+    if leaf.ids[0] == "EXCLUDED":
+      continue
     leaf_settings = [setting for setting in settings if setting.leaf.id == leaf.id]
     if not leaf_settings:
       continue

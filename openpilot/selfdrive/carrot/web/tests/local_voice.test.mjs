@@ -15,7 +15,7 @@ test('phone commands need no relay session and make one origin-bound request', a
     return voice.result(id);
   };
   assert.equal(await run('blinker_settings','a'), 'opened');
-  assert.deepEqual(opened,['AutoBlinkerControl']);
+  assert.deepEqual(opened,['CanfdBlinkerKick']);
   assert.equal(await run('lane_left','b'), 'permission');
   assert.equal(sent.length,0);
   allowed = true;

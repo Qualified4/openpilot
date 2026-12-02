@@ -1,0 +1,882 @@
+[
+  {
+    "id": "FOCUS",
+    "ko": "자주 쓰는 설정",
+    "en": "Frequently used",
+    "zh": "常用设置",
+    "groups": [
+      {
+        "id": "FOCUS_STEER",
+        "ko": "조향·차로",
+        "en": "Steering & lanes",
+        "zh": "转向与车道",
+        "params": [
+          "AlwaysLateral",
+          "LanelessCentering",
+          "SteerActuatorDelay",
+          "LatSmoothSec",
+          "LaneChangeYellowSolid",
+          "CustomSR",
+          "LaneChangeDelay",
+          "AutoTurnControl",
+          "AutoTurnControlRightLaneChange",
+          "LateralTorqueCustom",
+          "LateralTorqueAccelFactor",
+          "LateralTorqueFriction",
+          "LateralTorqueKpV",
+          "LateralTorqueKiV",
+          "LateralTorqueKf"
+        ]
+      },
+      {
+        "id": "FOCUS_GAP",
+        "ko": "차간·가속",
+        "en": "Following gap & acceleration",
+        "zh": "车距与加速",
+        "params": [
+          "MyDrivingMode",
+          "CruiseGapLevels",
+          "LeadDecelGap1",
+          "LeadAccelResponse",
+          "DynamicTFollowLC",
+          "AutoGasTokSpeed",
+          "CruiseOnDist",
+          "CruiseSpeedUnitBasic",
+          "MyDrivingModeAuto",
+          "StopDistanceCarrot",
+          "LeadDecelGap2",
+          "LeadDecelGap3",
+          "LeadDecelGap4",
+          "LeadAccelResponseTF1",
+          "LeadAccelResponseTF2",
+          "LeadAccelResponseTF3",
+          "LeadAccelResponseTF4"
+        ]
+      },
+      {
+        "id": "FOCUS_SPEED",
+        "ko": "속도·내비",
+        "en": "Speed & navigation",
+        "zh": "速度与导航",
+        "params": [
+          "VehicleNaviCanControl",
+          "VehicleNaviSectionAvgControl",
+          "AutoNaviSpeedCtrlEnd",
+          "AutoCurveSpeedFactor",
+          "AutoNaviSpeedCtrlMode",
+          "AutoNaviSpeedDecelRate",
+          "AutoRoadSpeedAdjust",
+          "AutoSpeedUptoRoadSpeedLimit",
+          "AutoNaviSpeedBumpSpeed",
+          "TurnSpeedControlMode",
+          "MapTurnSpeedFactor",
+          "CarrotCruiseAtcDecel"
+        ]
+      },
+      {
+        "id": "FOCUS_CCNC",
+        "ko": "CCNC·깜빡이",
+        "en": "CCNC & turn signals",
+        "zh": "CCNC与转向灯",
+        "params": [
+          "CcncExtendedDisplay",
+          "CanfdBlinkerHoldChange",
+          "CanfdBlinkerKick",
+          "CanfdBlinkerKickModel",
+          "CanfdBlinkerHoldWait",
+          "CcncClusterDisplay",
+          "CcncTrafficBackground"
+        ]
+      },
+      {
+        "id": "FOCUS_DEVICE",
+        "ko": "녹화·기기",
+        "en": "Recording & device",
+        "zh": "录制与设备",
+        "params": [
+          "RecordRoadCam",
+          "SoundVolumeAdjust",
+          "SoundVolumeAdjustEngage"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "GENERAL",
+    "ko": "일반",
+    "en": "General",
+    "zh": "常规",
+    "groups": [
+      {
+        "id": "CRUISE_SPEED_ACCEL",
+        "ko": "속도별 가속값",
+        "en": "Acceleration by speed",
+        "zh": "各速度的加速度",
+        "params": [
+          "CruiseMaxVals1",
+          "CruiseMaxVals2",
+          "CruiseMaxVals3",
+          "CruiseMaxVals4",
+          "CruiseMaxVals5",
+          "CruiseMaxVals6"
+        ]
+      },
+      {
+        "id": "GENERAL_START_AUTO",
+        "ko": "시작·오토",
+        "en": "Start & Auto",
+        "zh": "启动·自动",
+        "groups": [
+          {
+            "id": "GENERAL_BASIC_START",
+            "ko": "시작 동작",
+            "en": "Engage",
+            "zh": "起步动作",
+            "params": [
+              "AutoEngage"
+            ]
+          },
+          {
+            "id": "GENERAL_BASIC_AUTOCRUISE",
+            "ko": "오토크루즈",
+            "en": "Auto Cruise",
+            "zh": "自动巡航",
+            "params": [
+              "AutoCruiseControl",
+              "SoftHoldOnCancel"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GENERAL_BUTTON_PRESET",
+        "ko": "버튼·프리셋",
+        "en": "Buttons & Presets",
+        "zh": "按钮·预设",
+        "groups": [
+          {
+            "id": "GENERAL_BUTTON_MODE",
+            "ko": "버튼 모드",
+            "en": "Button Modes",
+            "zh": "按钮模式",
+            "params": [
+              "CruiseButtonMode",
+              "CancelButtonMode",
+              "LfaButtonMode"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GENERAL_STEER",
+        "ko": "차량 조향",
+        "en": "Steering",
+        "zh": "转向",
+        "groups": [
+          {
+            "id": "GENERAL_STEER_CENTER",
+            "ko": "중앙 보정",
+            "en": "Centering",
+            "zh": "居中校正",
+            "params": [
+              "PathOffset"
+            ]
+          },
+          {
+            "id": "GENERAL_STEER_LANECHANGE",
+            "ko": "차로 변경 (자동 턴)",
+            "en": "Lane Change (Auto Turn)",
+            "zh": "变道 (自动转向)",
+            "params": [
+              "LaneChangeNeedTorque",
+              "LaneChangeBsd",
+              "LaneLineCheck",
+              "AutoTurnControlSpeedTurn"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GENERAL_SPEED",
+        "ko": "속도·감속",
+        "en": "Speed & Decel",
+        "zh": "速度与减速",
+        "groups": [
+          {
+            "id": "GENERAL_SPEED_CAMERA",
+            "ko": "과속카메라",
+            "en": "Speed Camera",
+            "zh": "测速摄像头",
+            "params": [
+              "VehicleSpeedCameraControlMode",
+              "AutoNaviCountDownMode"
+            ]
+          },
+          {
+            "id": "GENERAL_SPEED_LIMIT",
+            "ko": "제한속도",
+            "en": "Speed Limit",
+            "zh": "限速",
+            "params": [
+              "AutoRoadSpeedLimitOffset"
+            ]
+          },
+          {
+            "id": "GENERAL_SPEED_TRAFFIC",
+            "ko": "신호감지",
+            "en": "Traffic Light",
+            "zh": "信号灯",
+            "params": [
+              "TrafficLightDetectMode"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GENERAL_CRUISE",
+        "ko": "크루즈·차간",
+        "en": "Cruise & Gap",
+        "zh": "巡航与车距",
+        "groups": [
+          {
+            "id": "GENERAL_CRUISE_CARROT",
+            "ko": "당근 크루즈",
+            "en": "Carrot Cruise",
+            "zh": "Carrot巡航",
+            "params": [
+              "CruiseEcoControl",
+              "CruiseCoastingPercent",
+              "CarrotCruiseDecel"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GENERAL_VEH_HYUNDAI",
+        "ko": "현대·기아",
+        "en": "Hyundai·Kia",
+        "zh": "现代·起亚",
+        "params": [
+          "HapticFeedbackWhenSpeedCamera"
+        ]
+      },
+      {
+        "id": "GENERAL_VEH_DM",
+        "ko": "운전자 모니터링",
+        "en": "Driver Monitor",
+        "zh": "驾驶员监控",
+        "params": [
+          "CarrotVisionEnabled"
+        ]
+      },
+      {
+        "id": "GENERAL_DISP_SCREEN",
+        "ko": "정보 표시",
+        "en": "On-screen Info",
+        "zh": "信息显示",
+        "params": [
+          "ShowDebugUI",
+          "ShowTpms",
+          "ShowDateTime",
+          "ShowDeviceState",
+          "ShowLaneInfo",
+          "ShowRadarInfo",
+          "ShowNavMap"
+        ]
+      },
+      {
+        "id": "GENERAL_DISP_BRIGHT",
+        "ko": "밝기·주행화면",
+        "en": "Brightness & View",
+        "zh": "亮度与视图",
+        "params": [
+          "ShowCustomBrightness"
+        ]
+      },
+      {
+        "id": "GENERAL_DISP_HUD",
+        "ko": "외부 HUD",
+        "en": "External HUD",
+        "zh": "外部HUD",
+        "groups": [
+          {
+            "id": "GENERAL_HUD_BASIC",
+            "ko": "기본",
+            "en": "Basic",
+            "zh": "基本",
+            "params": [
+              "ClusterNaviMapTheme",
+              "ClusterNaviMapType"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GENERAL_SYS_RECORD",
+        "ko": "녹화·전원",
+        "en": "Record & Power",
+        "zh": "录制与电源",
+        "groups": [
+          {
+            "id": "GENERAL_SYS_RECORD_BASIC",
+            "ko": "녹화·전원",
+            "en": "Record & Power",
+            "zh": "录制与电源",
+            "params": [
+              "MaxTimeOffroadMin"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "SYS_NET",
+        "ko": "네트워크·지도",
+        "en": "Network & Map",
+        "zh": "网络与地图",
+        "groups": [
+          {
+            "id": "SYS_NET",
+            "ko": "지도 연결",
+            "en": "Map connection",
+            "zh": "地图连接",
+            "params": [
+              "HotspotOnBoot"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "GENERAL_SYS_SOUND",
+        "ko": "사운드",
+        "en": "Sound",
+        "zh": "声音",
+        "params": [
+          "SoundLanguageSetting"
+        ]
+      },
+      {
+        "id": "GENERAL_SYS_SW",
+        "ko": "소프트웨어",
+        "en": "Software",
+        "zh": "软件",
+        "params": [
+          "SoftwareMenu"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "PROTECTED",
+    "ko": "보호 (차량·안전)",
+    "en": "Protected (vehicle & safety)",
+    "zh": "保护（车辆与安全）",
+    "groups": [
+      {
+        "id": "PROTECT_START_AUTO",
+        "ko": "시작·오토",
+        "en": "Start & Auto",
+        "zh": "启动·自动",
+        "groups": [
+          {
+            "id": "PROTECT_BASIC_START",
+            "ko": "시작 동작",
+            "en": "Engage",
+            "zh": "起步动作",
+            "params": [
+              "DisableMinSteerSpeed"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "PROTECT_STEER",
+        "ko": "차량 조향",
+        "en": "Steering",
+        "zh": "转向",
+        "groups": [
+          {
+            "id": "PROTECT_STEER_FEEL",
+            "ko": "조향감",
+            "en": "Steering Feel",
+            "zh": "转向手感",
+            "params": [
+              "CenterToFrontRatio"
+            ]
+          },
+          {
+            "id": "PROTECT_STEER_TORQUE_LIMIT",
+            "ko": "고급 토크 · 조향 제한",
+            "en": "Advanced Torque · Steering Limits",
+            "zh": "高级扭矩 · 转向限制",
+            "params": [
+              "CustomSteerMax",
+              "CustomSteerDeltaUp",
+              "CustomSteerDeltaDown",
+              "CustomSteerDeltaUpLC",
+              "CustomSteerDeltaDownLC"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "PROTECT_VEH_HYUNDAI",
+        "ko": "현대·기아",
+        "en": "Hyundai·Kia",
+        "zh": "现代·起亚",
+        "params": [
+          "HyundaiCameraSCC",
+          "IsLdwsCar"
+        ]
+      },
+      {
+        "id": "PROTECT_VEH_INDICATORS",
+        "ko": "깜박이 제어",
+        "en": "Indicator Control",
+        "zh": "转向灯控制",
+        "groups": [
+          {
+            "id": "PROTECT_INDICATOR_OUTPUT",
+            "ko": "출력 장치",
+            "en": "Output Device",
+            "zh": "输出设备",
+            "params": [
+              "CanfdBlinkerKickMode",
+              "CanfdBlinkerControl"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "PROTECT_VEH_CANFD",
+        "ko": "CANFD·HDA",
+        "en": "CANFD·HDA",
+        "zh": "CANFD·HDA",
+        "params": [
+          "CanfdHDA2",
+          "HyundaiCanfdClusterDirectTx"
+        ]
+      },
+      {
+        "id": "PROTECT_VEH_RADAR",
+        "ko": "레이더",
+        "en": "Radar",
+        "zh": "雷达",
+        "params": [
+          "EnableRadarTracks",
+          "RadarTrackFlip",
+          "EnableCornerRadar"
+        ]
+      },
+      {
+        "id": "PROTECT_VEH_DM",
+        "ko": "운전자 모니터링",
+        "en": "Driver Monitor",
+        "zh": "驾驶员监控",
+        "params": [
+          "DriverMonitoringEnabled",
+          "DriverMonitoringMode"
+        ]
+      },
+      {
+        "id": "PROTECT_VEH_AUX",
+        "ko": "차량 보조",
+        "en": "Vehicle Aux",
+        "zh": "车辆辅助",
+        "params": [
+          "MaxAngleFrames",
+          "SpeedFromPCM"
+        ]
+      },
+      {
+        "id": "PROTECT_SYS_CAMERA",
+        "ko": "카메라",
+        "en": "Camera",
+        "zh": "摄像头",
+        "params": [
+          "UseWideCamera"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "ADVANCED",
+    "ko": "고급",
+    "en": "Advanced",
+    "zh": "高级",
+    "groups": [
+      {
+        "id": "HIDE_START_AUTO",
+        "ko": "시작·오토",
+        "en": "Start & Auto",
+        "zh": "启动·自动",
+        "groups": [
+          {
+            "id": "HIDE_BASIC_AUTOCRUISE",
+            "ko": "오토크루즈",
+            "en": "Auto Cruise",
+            "zh": "自动巡航",
+            "params": [
+              "AutoGasCancelSpeed",
+              "AutoGasSyncSpeed"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "HIDE_BUTTON_PRESET",
+        "ko": "버튼·프리셋",
+        "en": "Buttons & Presets",
+        "zh": "按钮·预设",
+        "groups": [
+          {
+            "id": "HIDE_BUTTON_UNIT",
+            "ko": "속도 단위",
+            "en": "Speed Units",
+            "zh": "速度单位",
+            "params": [
+              "CruiseSpeedUnit",
+              "CruiseButtonLongDelay"
+            ]
+          },
+          {
+            "id": "HIDE_BUTTON_TEST",
+            "ko": "버튼 테스트",
+            "en": "Button Test",
+            "zh": "按钮测试",
+            "params": [
+              "CruiseButtonTest1",
+              "CruiseButtonTest2",
+              "CruiseButtonTest3"
+            ]
+          },
+          {
+            "id": "HIDE_BASIC_SPEEDTABLE",
+            "ko": "속도 프리셋",
+            "en": "Speed Presets",
+            "zh": "速度预设",
+            "params": [
+              "CruiseSpeed1",
+              "CruiseSpeed2",
+              "CruiseSpeed3",
+              "CruiseSpeed4",
+              "CruiseSpeed5"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "HIDE_STEER",
+        "ko": "차량 조향",
+        "en": "Steering",
+        "zh": "转向",
+        "groups": [
+          {
+            "id": "HIDE_STEER_CENTER",
+            "ko": "중앙 보정",
+            "en": "Centering",
+            "zh": "居中校正",
+            "params": [
+              "CameraYawTrimDeg"
+            ]
+          },
+          {
+            "id": "HIDE_STEER_FEEL",
+            "ko": "조향감",
+            "en": "Steering Feel",
+            "zh": "转向手感",
+            "params": [
+              "LatSuspendAngleDeg",
+              "SteerRatioRate"
+            ]
+          },
+          {
+            "id": "HIDE_STEER_LANECHANGE",
+            "ko": "차로 변경 (자동 턴)",
+            "en": "Lane Change (Auto Turn)",
+            "zh": "变道 (自动转向)",
+            "params": [
+              "AutoTurnControlTurnEnd",
+              "AutoTurnMapChange"
+            ]
+          },
+          {
+            "id": "HIDE_STEER_TORQUE_COEFF",
+            "ko": "고급 토크 · 토크 계수",
+            "en": "Advanced Torque · Torque Coefficients",
+            "zh": "高级扭矩 · 扭矩系数",
+            "params": [
+              "NNFF",
+              "LateralTorqueKd"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "HIDE_SPEED",
+        "ko": "속도·감속",
+        "en": "Speed & Decel",
+        "zh": "速度与减速",
+        "groups": [
+          {
+            "id": "HIDE_SPEED_CAMERA",
+            "ko": "과속카메라",
+            "en": "Speed Camera",
+            "zh": "测速摄像头",
+            "params": [
+              "VehicleNaviSchoolZoneControl",
+              "VehicleNaviDecelCancel",
+              "VehicleNaviDecelCancelBox",
+              "VehicleNaviDecelCancelMobileZone",
+              "VehicleNaviDecelCancelBump",
+              "VehicleNaviDecelCancelUnknown",
+              "VehicleNaviDecelCancelEarlyWarning",
+              "VehicleSpeedCameraDistanceTime",
+              "AutoNaviRearCameraHoldDistance",
+              "AutoNaviSpeedSafetyFactor"
+            ]
+          },
+          {
+            "id": "HIDE_SPEED_BUMP",
+            "ko": "방지턱",
+            "en": "Speed Bump",
+            "zh": "减速带",
+            "params": [
+              "AutoNaviSpeedBumpTime",
+              "AutoNaviSpeedBumpEndDistance"
+            ]
+          },
+          {
+            "id": "HIDE_SPEED_CURVE",
+            "ko": "커브·턴",
+            "en": "Curve & Turn",
+            "zh": "弯道与转弯",
+            "params": [
+              "AutoCurveSpeedLowerLimit",
+              "ApplyModelSpeed"
+            ]
+          },
+          {
+            "id": "HIDE_SPEED_TRAFFIC",
+            "ko": "신호감지",
+            "en": "Traffic Light",
+            "zh": "信号灯",
+            "params": [
+              "SignalAssistMode",
+              "LeadBrakeLights",
+              "TrafficStopDistanceAdjust"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "HIDE_CRUISE",
+        "ko": "크루즈·차간",
+        "en": "Cruise & Gap",
+        "zh": "巡航与车距",
+        "groups": [
+          {
+            "id": "HIDE_CRUISE_ACCEL_TABLE",
+            "ko": "가속 성향 · 속도별 가속값",
+            "en": "Accel Profile · Speed Accel Table",
+            "zh": "加速特性 · 速度加速表",
+            "params": [
+              "CruiseMaxVals0"
+            ]
+          },
+          {
+            "id": "HIDE_CRUISE_STOPGO",
+            "ko": "정차·재출발",
+            "en": "Stop & Resume",
+            "zh": "停车与再起步",
+            "params": [
+              "StoppingAccel",
+              "VEgoStopping",
+              "AChangeCostStarting"
+            ]
+          },
+          {
+            "id": "HIDE_CRUISE_LONGTUNE",
+            "ko": "가감속 튜닝",
+            "en": "Accel/Brake Tuning",
+            "zh": "加减速调校",
+            "params": [
+              "LongTuningKpV",
+              "LongTuningKiV",
+              "LongTuningKf",
+              "LongActuatorDelay"
+            ]
+          },
+          {
+            "id": "HIDE_CRUISE_GAP",
+            "ko": "차간거리",
+            "en": "Follow Gap",
+            "zh": "车距",
+            "params": [
+              "TFollowDecelBoost"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "HIDE_VEH_INDICATORS",
+        "ko": "깜박이 제어",
+        "en": "Indicator Control",
+        "zh": "转向灯控制",
+        "groups": [
+          {
+            "id": "HIDE_INDICATOR_OUTPUT",
+            "ko": "출력 장치",
+            "en": "Output Device",
+            "zh": "输出设备",
+            "params": [
+              "CanfdBlinkerMenuTest",
+              "CanfdBlinkerTest"
+            ]
+          },
+          {
+            "id": "HIDE_INDICATOR_LEVER",
+            "ko": "레버 동작",
+            "en": "Lever Behavior",
+            "zh": "拨杆操作",
+            "params": [
+              "BlinkerLatchedTurn",
+              "LaneChangeLeverWait"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "HIDE_VEH_CANFD",
+        "ko": "CANFD·HDA",
+        "en": "CANFD·HDA",
+        "zh": "CANFD·HDA",
+        "params": [
+          "CanfdDebug",
+          "HDPuse"
+        ]
+      },
+      {
+        "id": "HIDE_VEH_DM",
+        "ko": "운전자 모니터링",
+        "en": "Driver Monitor",
+        "zh": "驾驶员监控",
+        "params": [
+          "MuteDoor",
+          "MuteSeatbelt"
+        ]
+      },
+      {
+        "id": "HIDE_DISP_SCREEN",
+        "ko": "정보 표시",
+        "en": "On-screen Info",
+        "zh": "信息显示",
+        "params": [
+          "ShowPathEnd",
+          "ShowPlotMode"
+        ]
+      },
+      {
+        "id": "HIDE_DISP_PATH",
+        "ko": "경로 표시",
+        "en": "Path Display",
+        "zh": "路径显示",
+        "params": [
+          "CarrotTireTrajectory",
+          "ShowPathMode",
+          "ShowPathColor",
+          "ShowPathColorCruiseOff"
+        ]
+      },
+      {
+        "id": "HIDE_DISP_BRIGHT",
+        "ko": "밝기·주행화면",
+        "en": "Brightness & View",
+        "zh": "亮度与视图",
+        "params": [
+          "ShowModelView"
+        ]
+      },
+      {
+        "id": "HIDE_DISP_HUD",
+        "ko": "외부 HUD",
+        "en": "External HUD",
+        "zh": "外部HUD",
+        "groups": [
+          {
+            "id": "HIDE_HUD_BASIC",
+            "ko": "기본",
+            "en": "Basic",
+            "zh": "基本",
+            "params": [
+              "ClusterNaviMapFps"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "EXCLUDED",
+    "ko": "기본 메뉴 제외",
+    "en": "Excluded from the default menu",
+    "zh": "从默认菜单隐藏",
+    "groups": [
+      {
+        "id": "EXCLUDED_SETTINGS",
+        "ko": "숨긴 설정",
+        "en": "Hidden settings",
+        "zh": "隐藏设置",
+        "params": [
+          "TeslaAutoTurnSignals",
+          "TeslaCanTrafficStop",
+          "TeslaManualLaneSignals",
+          "TeslaModelDesireSignals",
+          "TeslaModelPathSignals",
+          "TeslaAutoSpeedLimit",
+          "PaddleMode",
+          "ShareData",
+          "OnnxBsdEnabled",
+          "OnnxLaneThreshold",
+          "OnnxLaneIntervalMs",
+          "OnnxBsdThreshold",
+          "OnnxBsdSmoothingMs",
+          "OnnxBsdIntervalMs",
+          "LatMpcPathCost",
+          "LatMpcMotionCost",
+          "LatMpcAccelCost",
+          "LatMpcJerkCost",
+          "LatMpcSteeringRateCost",
+          "LatMpcInputOffset",
+          "UseLaneLineSpeed",
+          "UseLaneLineCurveSpeed",
+          "AdjustLaneOffset",
+          "AutoBlinkerControl",
+          "ManualLaneChangeIndicator",
+          "ManualTurnIndicator",
+          "ModelDesireIndicator",
+          "ModelPathIndicator",
+          "CommaPedalEnabled",
+          "HardwareC3xLite",
+          "ShowRouteInfo",
+          "ShowPathModeLane",
+          "ShowPathColorLane",
+          "ShowCameraWithCluster",
+          "ClusterHud",
+          "ClusterHudBrightness",
+          "ClusterHudOrientation",
+          "ClusterHudMirror",
+          "ClusterHudTheme",
+          "ClusterHudEncoder",
+          "ClusterHudScreenMode",
+          "ClusterHudPanelLayout",
+          "ClusterHudCameraViewMode",
+          "ClusterHudRadarInfo",
+          "ClusterHudRadarDisplay",
+          "ClusterHudRadarSourceColor",
+          "ClusterHudDebug",
+          "MapboxStyle"
+        ]
+      }
+    ]
+  }
+]

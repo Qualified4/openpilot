@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import catalogSource from "../../../carrot_settings.json" with { type: "json" };
+import settingsMenu from "../src/features/settings/menu.json" with { type: "json" };
+import { createSettingsDerivedModel, SETTING_DERIVED_IDS } from "../src/features/settings/derived_model.js";
+import { createSettingsGroupRenderPlan, createSettingsItemLayoutPlan } from "../src/features/settings/dom_renderer.js";
+import { filterSettingSearchEntries } from "../src/features/settings/search/entries.js";
+
 
 import {
   createSettingsCatalogState,
@@ -108,4 +114,54 @@ test("commit rejects a non-object catalog", () => {
   assert.throws(() => state.commit(null), TypeError);
   assert.throws(() => state.commit("catalog"), TypeError);
   assert.equal(state.peek(), null);
+});
+
+test("presentation uses the full catalog without overwriting API definitions", () => {
+  const source = { items_by_group: { original: catalogSource.params } };
+  const { catalog } = createSettingsCatalogState(settingsMenu).commit(source);
+  assert.equal(source.items_by_group.original.length, 224);
+  const definitions = Object.values(catalog.items_by_group).flat()
+    .map(({ __section, ...rest }) => rest);
+  const byName = (items) => Object.fromEntries(items.map((item) => [item.name, item]));
+  assert.deepEqual(byName(definitions), byName(catalogSource.params));
+  assert.deepEqual(catalog.categories.map(({ id }) => id), ["FOCUS", "GENERAL", "PROTECTED", "ADVANCED", "EXCLUDED"]);
+
+  const model = createSettingsDerivedModel({
+    catalog,
+    favorites: ["AutoBlinkerControl", "AlwaysLateral"],
+    profiles: [{ id: "saved", values: { AutoBlinkerControl: 1, AlwaysLateral: 1 } }],
+  });
+  assert.equal(model.getGroupsForDisplay()[0].category, "FOCUS");
+  assert.equal(model.getGroupsForDisplay().some((entry) => entry.category === "EXCLUDED"), false);
+  assert.equal(model.searchItemEntries("AutoBlinkerControl").entries.some(({ item }) => item.name === "AutoBlinkerControl"), false);
+  const search = model.buildSearchEntries();
+  const excluded = new Set(settingsMenu.at(-1).groups[0].params);
+  assert.equal(excluded.size, 48);
+  assert.ok(search.filter(({ source }) => source === "carrot").every(({ name }) => !excluded.has(name)));
+  assert.equal(filterSettingSearchEntries(search, { query: "AutoBlinkerControl" }).some(({ name }) => name === "AutoBlinkerControl"), false);
+  const scope = { type: "profile", profileId: "saved" };
+  assert.deepEqual(filterSettingSearchEntries(search, { query: "AutoBlinkerControl", scope }).map(({ name }) => name), ["AutoBlinkerControl"]);
+  assert.deepEqual(model.getFavoriteEntries().map(({ item }) => item.name), ["AlwaysLateral"]);
+  assert.deepEqual(model.getValidFavoriteNames(), ["AutoBlinkerControl", "AlwaysLateral"]);
+  assert.deepEqual(model.getItemEntriesForGroup("FOCUS_CCNC").slice(1, 4).map(({ item }) => item.name),
+    ["CanfdBlinkerHoldChange", "CanfdBlinkerKick", "CanfdBlinkerKickModel"]);
+  assert.deepEqual(model.getDetailEntries("FOCUS_STEER", "AutoTurnControl").map(({ item }) => item.name),
+    ["AutoTurnControl", "AutoTurnControlRightLaneChange"]);
+  assert.equal(model.getGroupMeta(model.findItemByName("CanfdBlinkerKickMode").group).category, "PROTECTED");
+  assert.deepEqual(model.getItemEntriesForGroup("CRUISE_SPEED_ACCEL").map(({ item }) => item.name),
+    Array.from({ length: 6 }, (_, i) => "CruiseMaxVals" + (i + 1)));
+  const anchors = createSettingsItemLayoutPlan({ entries: model.getItemEntriesForGroup("SYS_NET"), group: "SYS_NET" });
+  assert.equal(anchors.rows[0].section.key, "SYS_NET");
+
+  const renderPlan = (advancedOpen) => createSettingsGroupRenderPlan({
+    groups: model.getGroupsForDisplay(), ids: SETTING_DERIVED_IDS, advancedOpen,
+  });
+  const advanced = (plan) => plan.entries.filter((entry) => entry.group?.startsWith("HIDE_"));
+  assert.ok(advanced(renderPlan(false)).length > 0);
+  assert.ok(advanced(renderPlan(false)).every(({ hidden }) => hidden));
+  assert.ok(advanced(renderPlan(true)).every(({ hidden }) => !hidden));
+
+  const nonCcnc = { items_by_group: { original: catalogSource.params.filter(({ name }) => !name.startsWith("Ccnc")) } };
+  const filtered = createSettingsCatalogState(settingsMenu).commit(nonCcnc).catalog;
+  assert.equal(createSettingsDerivedModel({ catalog: filtered }).findItemByName("CcncExtendedDisplay"), null);
 });

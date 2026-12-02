@@ -41,6 +41,7 @@ export function createSettingsDerivedModel(options = {}) {
   groups.forEach((entry, index) => {
     if (!groupIndex.has(entry?.group)) groupIndex.set(entry?.group, { entry, index });
   });
+  const isExcluded = (group) => groupIndex.get(group)?.entry.category === "EXCLUDED";
   const itemIndex = new Map();
   const itemOrder = new Map();
   Object.entries(itemsByGroup).forEach(([group, items]) => {
@@ -84,9 +85,10 @@ export function createSettingsDerivedModel(options = {}) {
     return itemIndex.get(String(name || "").trim()) || null;
   }
 
-  function getFavoriteEntries() {
+  function getFavoriteEntries({ includeExcluded = false } = {}) {
     return favorites.map(findItemByName)
-      .filter((entry) => entry && !entry.item?.detail_parent && !entry.item?.search_only);
+      .filter((entry) => entry && (includeExcluded || !isExcluded(entry.group))
+        && !entry.item.detail_parent && !entry.item.search_only);
   }
 
   function getProfileEntries(profile) {
@@ -106,23 +108,27 @@ export function createSettingsDerivedModel(options = {}) {
   }
 
   function getValidFavoriteNames() {
-    return getFavoriteEntries().map((entry) => entry.item.name).filter(Boolean);
+    return getFavoriteEntries({ includeExcluded: true }).map((entry) => entry.item.name).filter(Boolean);
   }
 
   function getGroupsForDisplay() {
-    const displayGroups = [{
+    const favoritesEntry = {
       group: SETTING_DERIVED_IDS.favoritesGroup,
       count: getFavoriteEntries().length,
       virtual: true,
-    }];
+    };
+    const displayGroups = [];
     const categories = catalog?.categories;
     if (Array.isArray(categories) && categories.length) {
+      if (categories[0].id !== "FOCUS") displayGroups.push(favoritesEntry);
       categories.forEach((category) => {
+        if (category.id === "EXCLUDED") return;
         displayGroups.push({
           group: SETTING_DERIVED_IDS.categoryDividerPrefix + (category.id || ""),
           label: localizedSettingNodeLabel(category, language),
           divider: true,
           virtual: true,
+          category: category.id,
         });
         (category.groups || []).forEach((group) => {
           displayGroups.push({
@@ -134,9 +140,10 @@ export function createSettingsDerivedModel(options = {}) {
             category: category.id,
           });
         });
+        if (category.id === "FOCUS") displayGroups.push(favoritesEntry);
       });
     } else {
-      displayGroups.push(...groups);
+      displayGroups.push(favoritesEntry, ...groups);
     }
 
     if (profiles.length) {
@@ -230,7 +237,8 @@ export function createSettingsDerivedModel(options = {}) {
         ? [node.name, node.title, node.etitle, node.ctitle, node.descr, node.edescr, node.cdescr]
         : [];
       const seen = new Set();
-      const ordered = groups.flatMap(({ group }) => (itemsByGroup[group] || []).map((item) => ({ group, item })))
+      const ordered = groups.filter(({ group }) => !isExcluded(group))
+        .flatMap(({ group }) => (itemsByGroup[group] || []).map((item) => ({ group, item })))
         .filter(({ item }) => {
           if (!item?.name || seen.has(item.name)) return false;
           seen.add(item.name);
@@ -283,6 +291,7 @@ export function createSettingsDerivedModel(options = {}) {
       .toLowerCase();
     return {
       source: isProfile ? "profile" : "carrot",
+      ...(isExcluded(group) ? { profileOnly: true } : {}),
       sourceLabel,
       profileId: isProfile ? profile.id : "",
       profileName,
@@ -314,6 +323,7 @@ export function createSettingsDerivedModel(options = {}) {
     const entries = [];
     groups.forEach((groupMeta) => {
       const group = groupMeta.group;
+      if (isExcluded(group)) return;
       const items = itemsByGroup[group] || [];
       const childrenByParent = new Map();
       items.forEach((item) => {

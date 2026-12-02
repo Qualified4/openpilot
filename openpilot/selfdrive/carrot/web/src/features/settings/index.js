@@ -1,6 +1,7 @@
 import { createSettingsAuxLoaders, createSettingsSnapshotLoader } from "./api.js";
 import { createSettingsAuxState } from "./aux_state.js";
 import { createSettingsCatalogState } from "./catalog.js";
+import settingsMenu from "./menu.json" with { type: "json" };
 import {
   createSettingsDerivedModel,
   createSettingsDerivedModelMemo,
@@ -99,7 +100,7 @@ export function installSettingsRuntimeFacade(target = globalThis, options = {}) 
   const runtime = Object.freeze({
     store,
     aux,
-    catalog: createSettingsCatalogState(),
+    catalog: createSettingsCatalogState(settingsMenu),
     derived: Object.freeze({
       createModel: createSettingsDerivedModel,
       getModel: derivedModelMemo.get,

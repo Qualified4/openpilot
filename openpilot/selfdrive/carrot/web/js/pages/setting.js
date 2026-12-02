@@ -145,7 +145,7 @@ function getSettingProfilesLabel() {
 
 function getSettingGroupsForDisplay() {
   const groups = getSettingDerivedModel().getGroupsForDisplay();
-  // Search leads the menu; favorites follows directly below it.
+  // Keep the search field mounted above the settings groups.
   groups.unshift({ group: SETTING_INLINE_SEARCH_GROUP, virtual: true });
   return groups;
 }
@@ -274,7 +274,7 @@ function getSettingGroupParamNames(group) {
       : getSettingItemEntriesForGroup(group);
     return entries.map((entry) => entry.item.name);
   }
-  if (isSettingFavoritesGroup(group)) return getValidSettingFavoriteNames();
+  if (isSettingFavoritesGroup(group)) return getSettingItemEntriesForGroup(group).map(({ item }) => item.name);
   const profile = getSettingProfileByGroup(group);
   if (profile) return getProfileSettingEntries(profile).map((entry) => entry.item.name).filter(Boolean);
   const list = SETTINGS?.items_by_group?.[group] || [];
@@ -552,13 +552,63 @@ function initSettingOverflowObservers() {
   });
 }
 
+let settingAdvancedOpen = false;
+
+function renderSettingToolShortcuts() {
+  const shortcuts = document.getElementById("settingToolShortcuts");
+  if (!shortcuts) return;
+  const labels = {
+    roadViewer: getUIText("rv_settings", "Road Viewer connection"),
+    models: getUIText("setting_shortcut_models", "Model selection"),
+    updates: getUIText("setting_shortcut_updates", "Software updates"),
+  };
+  shortcuts.querySelectorAll("[data-setting-shortcut]").forEach((button) => {
+    button.textContent = labels[button.dataset.settingShortcut];
+  });
+  shortcuts.onclick = async (event) => {
+    const action = event.target.closest("[data-setting-shortcut]")?.dataset.settingShortcut;
+    try {
+      if (action === "roadViewer") await window.CarrotToolsRuntime.openRoadViewerSettings();
+      if (action === "models") {
+        if (!document.getElementById("btnChangeModel")) await window.CarrotEgpuModel.refresh();
+        if (CURRENT_PAGE !== "setting" || !isCarrotSettingTabActive()) return;
+        const button = document.getElementById("btnChangeModel");
+        if (!button) throw new Error(getUIText("setting_shortcut_models_unavailable", "Model selection is unavailable."));
+        showPage("tools", true);
+        button.click();
+      }
+      if (action === "updates") {
+        await loadDeviceParams("Device");
+        if (CURRENT_PAGE !== "setting" || !isCarrotSettingTabActive()) return;
+        if (getVisibleDeviceGroups().some(({ id }) => id === "Software")) {
+          await switchSettingTab("device");
+          await selectDeviceGroup("Software");
+        } else {
+          showPage("tools", true);
+          const git = document.querySelector('[data-tools-group="git"]');
+          if (!git.classList.contains("is-open")) git.querySelector(".tools-group__toggle").click();
+          document.getElementById("btnGitPull").focus();
+        }
+      }
+    } catch (error) {
+      showAppToast(error.message, { tone: "error" });
+    }
+  };
+}
+
 function renderGroups(options = {}) {
   const box = document.getElementById("groupList");
   const animateGroups = options.animateGroups !== false;
   if (!box) return;
+  renderSettingToolShortcuts();
   if (box.dataset.settingGroupSelectionBound !== "1") {
     box.dataset.settingGroupSelectionBound = "1";
     box.addEventListener("click", (event) => {
+      if (event.target.closest("button[data-setting-advanced-toggle]")) {
+        settingAdvancedOpen = !settingAdvancedOpen;
+        renderGroups({ animateGroups: false });
+        return;
+      }
       const button = event.target.closest("button[data-group]");
       if (!button || !box.contains(button)) return;
       selectGroup(button.dataset.group);
@@ -568,6 +618,7 @@ function renderGroups(options = {}) {
   const plan = settingViewRuntime.createGroupPlan({
     groups: getSettingGroupsForDisplay(),
     currentGroup: CURRENT_GROUP,
+    advancedOpen: settingAdvancedOpen,
     ids: settingDerivedRuntime.ids,
     profilesLabel: getSettingProfilesLabel(),
     getGroupLabel: getSettingGroupLabel,
@@ -1213,6 +1264,9 @@ function isCompactLandscapeMode() {
 function getLandscapeDefaultSettingGroup() {
   const groups = SETTINGS?.groups || [];
   if (!groups.length) return null;
+
+  const focus = groups.find((entry) => entry.category === "FOCUS");
+  if (focus) return focus.group;
 
   const match = groups.find((entry) => {
     const raw = String(entry.group || "").trim().toLowerCase();
@@ -1925,7 +1979,7 @@ function syncSettingGroupChrome(group = CURRENT_GROUP) {
   if (CURRENT_SETTING_DETAIL) {
     const detailEntry = getSettingDetailEntry(group, CURRENT_SETTING_DETAIL);
     const detailTitle = detailEntry?.item ? getSettingDetailTitle(detailEntry.item) : CURRENT_SETTING_DETAIL;
-    if (meta && group) meta.textContent = `${group} / 1`;
+    if (meta && group) meta.textContent = "1";
     if (group) {
       settingTitle.textContent = (UI_STRINGS[LANG].setting || "Setting") + " - " + detailTitle;
       setSettingItemsTitle(detailTitle);
@@ -1935,7 +1989,7 @@ function syncSettingGroupChrome(group = CURRENT_GROUP) {
   if (meta && group) {
     meta.classList.remove("setting-profile-meta");
     meta.textContent = group === SETTING_INLINE_SEARCH_GROUP ? getSettingInlineSearchCountLabel()
-      : profile ? "" : `${group} / ${list.length}`;
+      : profile ? "" : String(list.length);
   }
   if (group) {
     settingTitle.textContent = (UI_STRINGS[LANG].setting || "Setting") + " - " + groupLabel;
@@ -2598,7 +2652,7 @@ async function renderItems(group, options = {}) {
   if (meta) {
     meta.classList.remove("setting-profile-meta");
     meta.textContent = group === SETTING_INLINE_SEARCH_GROUP && !detailMode ? getSettingInlineSearchCountLabel()
-      : profile && !detailMode ? "" : `${group} / ${detailMode ? "1" : list.length}`;
+      : profile && !detailMode ? "" : String(detailMode ? 1 : list.length);
   }
 
   let values = {};
@@ -2653,6 +2707,16 @@ async function renderItems(group, options = {}) {
   }
 
   if (profile && !detailMode) appendSettingProfileHeader(profile, itemsBox);
+
+  if (!detailMode && getSettingDerivedModel().getGroupMeta(group)?.category === "PROTECTED") {
+    const notice = document.createElement("p");
+    notice.className = "setting-protection-notice";
+    notice.textContent = getUIText(
+      "setting_protection_notice",
+      "These settings affect vehicle hardware or safety. Confirm compatibility and change them only while parked.",
+    );
+    itemsBox.appendChild(notice);
+  }
 
   if (!list.length && group === SETTING_INLINE_SEARCH_GROUP) {
     settingViewRuntime.renderEmptyState(itemsBox, {

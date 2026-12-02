@@ -1,3 +1,4 @@
+import { openRoadViewerSettings } from "../road_viewer/index.js";
 import { localVoice } from './local_voice.js';
 "use strict";
 
@@ -1602,6 +1603,7 @@ function initToolsPage() {
 }
 
 const CarrotToolsRuntime = Object.freeze({
+  openRoadViewerSettings,
   init: initToolsPage,
   refreshGitPullStatus,
   renderLanguage: rerenderPageLangUi,
