@@ -18,7 +18,7 @@ window.CarrotTranslations.register("ko", {
     rv_send_unuploaded: "미전송 구간만 전송",
     rv_choose_video_scope: "영상 범위 선택",
     rv_resend: "선택 구간 전체 전송(재전송)",
-    rv_unuploaded_video_hint: "기본은 rlog와 qcamera입니다. 원본 영상은 모바일 데이터를 더 사용합니다. 원본을 추가하면 일부 전송 구간도 포함될 수 있습니다.",
+    rv_unuploaded_video_hint: "전송됨 배지는 기본 파일인 rlog와 qcamera 기준입니다. 원본 영상을 선택하면 아직 보내지 않은 원본도 추가돼 모바일 데이터를 더 쓸 수 있습니다.",
     rv_scope_uploaded: "선택한 범위는 이미 모두 전송됐습니다.",
     rv_scope_counts: "이미 전송된 {skipped}개 구간 제외 · 미전송 {queued}개 구간 전송",
     rv_uploaded: "전송됨",

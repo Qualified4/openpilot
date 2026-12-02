@@ -18,7 +18,7 @@ window.CarrotTranslations.register("en", {
     rv_send_unuploaded: "Send unsent to Road Viewer",
     rv_choose_video_scope: "Choose videos",
     rv_resend: "Send all selected to Road Viewer",
-    rv_unuploaded_video_hint: "rlog and qcamera are selected by default. Original videos use more mobile data. Adding them may include partly sent segments.",
+    rv_unuploaded_video_hint: "The default rlog and qcamera determine the Sent badge. Selecting originals adds unsent videos and can use more mobile data.",
     rv_scope_uploaded: "Everything in the selected scope has already been sent.",
     rv_scope_counts: "Skip {skipped} sent segments · Send {queued} unsent segments",
     rv_uploaded: "Sent",

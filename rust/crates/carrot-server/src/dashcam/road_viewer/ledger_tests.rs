@@ -259,6 +259,62 @@ fn status(service: &Arc<Service>, dashcam: &super::super::cache::Service) -> Jso
 }
 
 #[tokio::test]
+async fn badges_count_default_files_while_selected_originals_remain_queued() {
+    let peer = Fixture::new().await;
+    let service = peer.service();
+    peer.pair(&service, "https://localhost", "1");
+    let segment = format!("{ROAD}--0");
+    peer.put_source(0, "rlog.zst", b"log");
+    peer.put_source(0, "qcamera.ts", b"camera");
+    peer.put_source(0, "fcamera.hevc", b"front");
+    let dashcam = super::super::cache::Service::for_test(
+        service.root.clone(),
+        peer.temp.path().join("read.json"),
+        None,
+        None,
+    );
+    assert_eq!(
+        status(&service, &dashcam)["segments"][&segment],
+        "unuploaded"
+    );
+    start(
+        &service,
+        &json!({"segments":[segment],"only_unuploaded":true}),
+    )
+    .await;
+    assert_eq!(
+        peer.sent(),
+        vec![(0, "qcamera.ts".into()), (0, "rlog.zst".into())]
+    );
+
+    let routes = super::super::pages::routes_payload(&dashcam, &service, 0, 1, 1, false).unwrap();
+    let routes: Json = serde_json::from_str(&routes.encode().unwrap()).unwrap();
+    let badge = &routes["routes"][0]["road_viewer"];
+    assert_eq!(badge["status"], "uploaded");
+    assert_eq!(badge["uploaded_segments"], 1);
+    assert_eq!(badge["total_segments"], 1);
+    assert_eq!(badge["segments"][&segment], "uploaded");
+    assert_eq!(status(&service, &dashcam)["segments"][&segment], "uploaded");
+
+    let (_, preview) = service
+        .operate(
+            "summary",
+            &json!({
+                "segments":[segment],"only_unuploaded":true,"include_front":true,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(preview["queued_segments"], 1);
+    assert_eq!(preview["queued_files"], 2);
+    let files = preview["summaries"][0]["files"].as_array().unwrap();
+    assert!(files.iter().any(|file| file["name"] == "fcamera.hevc"));
+
+    peer.put_source(0, "qcamera.ts", b"changed camera");
+    assert_eq!(status(&service, &dashcam)["segments"][&segment], "partial");
+}
+
+#[tokio::test]
 async fn persists_confirmed_files_and_sends_only_new_or_changed_sources() {
     use std::os::unix::fs::PermissionsExt;
     let peer = Fixture::new().await;
@@ -318,7 +374,7 @@ async fn persists_confirmed_files_and_sends_only_new_or_changed_sources() {
     peer.put_source(0, "fcamera.hevc", b"front");
     assert_eq!(
         status(&service, &dashcam)["segments"][format!("{ROAD}--0")],
-        "partial"
+        "uploaded"
     );
     let (added, _) = start(&service, &selection(4, true)).await;
     assert_eq!(added["queued_files"], 2);
@@ -348,7 +404,7 @@ async fn persists_confirmed_files_and_sends_only_new_or_changed_sources() {
     );
     assert_eq!(
         status(&service, &dashcam)["segments"][format!("{ROAD}--0")],
-        "partial"
+        "uploaded"
     );
     peer.receiver.lock().unwrap().duplicate_video_differs = Some(false);
     start(&service, &selection(4, true)).await;

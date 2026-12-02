@@ -79,7 +79,7 @@ export async function chooseRoadViewerVideos(segments = null) {
     title: segments ? getUIText('rv_send_unuploaded', 'Send unsent to Road Viewer') : getUIText('rv_send', 'Send to Road Viewer'),
     html: true,
     messageHtml: `<p>${escapeHtml(segments
-      ? getUIText('rv_unuploaded_video_hint', 'rlog and qcamera are selected by default. Original videos use more mobile data. Adding them may include partly sent segments.')
+      ? getUIText('rv_unuploaded_video_hint', 'The default rlog and qcamera determine the Sent badge. Selecting originals adds unsent videos and can use more mobile data.')
       : getUIText('rv_video_options_hint', 'rlog and qcamera are always included when available. Add optional original videos below. Missing videos are skipped. Large videos use more mobile data and take longer.'))}</p>` +
       choices.map(([key, label, fallback]) => `<label style="display:flex;align-items:center;gap:12px;padding:12px 0"><input id="rv-${key}" type="checkbox">${escapeHtml(getUIText(label, fallback))}</label>`).join('') +
       (segments ? '<p id="rv-upload-summary" role="status"></p>' : ''),

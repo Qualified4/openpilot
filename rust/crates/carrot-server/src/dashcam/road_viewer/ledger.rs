@@ -164,14 +164,7 @@ impl Ledger {
 
     pub(in crate::dashcam) fn status(&self, root: &Path, segment: &str) -> &'static str {
         if self.segments.contains_key(segment) {
-            if let Ok(summary) = source::discover(
-                root,
-                segment,
-                Options {
-                    front: true,
-                    wide: true,
-                },
-            ) {
+            if let Ok(summary) = source::discover(root, segment, Options::default()) {
                 let confirmed = summary
                     .files
                     .iter()
