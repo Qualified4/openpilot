@@ -47,9 +47,14 @@ function renderNordicMaster() {
           const details = document.createElement("details");
           const heading = document.createElement("summary");
           const category = SETTINGS.categories.find(item => item.id === group.category);
-          const count = category?.menuCount ?? category?.groups.reduce((sum, item) => sum + item.count, 0);
-          heading.textContent = `${category?.[LANG] || group.category} (${count})`;
+          heading.textContent = category?.[LANG] || group.category;
           details.appendChild(heading);
+          if (group.category === "PROTECTED") {
+            const notice = document.createElement("p");
+            notice.className = "setting-protection-notice";
+            notice.textContent = getUIText("setting_protection_notice");
+            details.appendChild(notice);
+          }
           root.appendChild(details);
           sections.set(group.category, details);
         }
@@ -95,6 +100,9 @@ function renderNordicMaster() {
         anchor.id = "nordicMapbox";
         section.appendChild(anchor);
       }
+    }
+    for (const section of sections.values()) {
+      section.querySelector("summary").append(` (${section.querySelectorAll("[data-nordic-setting]").length})`);
     }
     bulkGet([...names]).then(values => {
       if (root.dataset.signature !== signature) return;
@@ -335,6 +343,7 @@ document.getElementById("nordicDeviceProfiles").onclick = async () => {
   showPage("setting", true);
   await loadSettings();
   if (!isCarrotSettingTabActive()) await switchSettingTab("carrot");
+  resetSettingPageToRoot();
   const divider = document.querySelector("#groupList .setting-profile-divider:not(.setting-category-divider)");
   if (divider) divider.scrollIntoView({ block: "start" });
   else document.getElementById("btnSettingFabProfileAdd").focus();
@@ -354,18 +363,29 @@ async function refreshNordicDevice() {
   paintNordicUpdateStatus(update.value);
 }
 
+const themeMode = document.getElementById("nordicThemeMode");
+themeMode.value = document.documentElement.dataset.themeMode;
+themeMode.onchange = () => window.setNordicThemeMode(themeMode.value);
+
 const sendAll = document.getElementById("sendAllPending");
+let pendingRevision = 0;
 async function refreshPending() {
+  const revision = ++pendingRevision;
   sendAll.disabled = true;
   const { count } = await window.CarrotLogsRuntime.dashcam.summarizeUnsent();
+  if (revision !== pendingRevision) return;
   setText("pendingTotal", nordicText("v2_pending", { count }));
   sendAll.disabled = !count;
 }
+window.addEventListener("carrot:roadviewercomplete", () => {
+  if (CURRENT_PAGE === "logs") refreshPending().catch(reportNordicError);
+});
 sendAll.onclick = async () => {
+  const revision = pendingRevision;
   sendAll.disabled = true;
   try { await window.CarrotLogsRuntime.dashcam.uploadAllUnsent(); }
   catch (error) { reportNordicError(error); }
-  finally { refreshPending().catch(reportNordicError); }
+  finally { if (revision === pendingRevision) refreshPending().catch(reportNordicError); }
 };
 window.addEventListener("carrot:pagechange", () => {
   clearInterval(nordicHomeTimer);

@@ -27,42 +27,42 @@
       "kind": "bundle",
       "source": "src/entries/settings.js",
       "path": "js/generated/settings.js",
-      "hash": "ba9d581be9b4b4e01ca385680f62c2fc49d54edaa451be687e394dfa7008acee"
+      "hash": "64ab53b2f58b1b6c79d32ec6a27d9dfd07cbc06782fecbc7a54a4abf8c2bafee"
     },
     {
       "id": "nordic.runtime",
       "kind": "bundle",
       "source": "src/entries/nordic.js",
       "path": "js/generated/nordic.js",
-      "hash": "85210298cea4b86be25970f25d92b7cf5e8b3de127956c98b4f868ff34dc05c2"
+      "hash": "b335e3872019d9724840a9aa5406bdebc238f841b8778990c53ee16630641151"
     },
     {
       "id": "nordic.styles",
       "kind": "bundle",
       "source": "css/pages/nordic.css",
       "path": "css/generated/nordic.css",
-      "hash": "0a454e012718944068e51d22065850aed7de66e3235573edd31be28d97bec8a4"
+      "hash": "bc3874c02b9ed7eefc77c06c707f19043a5c6b54975b47ebc2a289b0f5695586"
     },
     {
       "id": "tools.runtime",
       "kind": "bundle",
       "source": "src/entries/tools.js",
       "path": "js/generated/tools.js",
-      "hash": "c7ec7be970b2dc49e4c5bb5804137b7fd2244666218316863fac3c59c3b9ee64"
+      "hash": "9deeeb1d16801f992a89b05a1b5a06a96867c062522eb078063d7e867ff8c9c8"
     },
     {
       "id": "logs.runtime",
       "kind": "bundle",
       "source": "src/entries/logs.js",
       "path": "js/generated/logs.js",
-      "hash": "906d12eb02bc83e2d10ce4c13c01b39c7594a640eb9778e33ec600a5078a82a8"
+      "hash": "f37f288e5f7653bb323c29c70359c6ee4da9fc5a2346407b818585e5ab546fca"
     },
     {
       "id": "terminal.runtime",
       "kind": "bundle",
       "source": "src/entries/terminal.js",
       "path": "js/generated/terminal.js",
-      "hash": "4515d91426b99de8f461a4d78791a91127ec80e237f482f91499af6bd718c6f1"
+      "hash": "e1a5fa624be3a4a197682b28797497ade008b4eb7290e474a0b0bd96823b919e"
     },
     {
       "id": "terminal.shared",
@@ -83,7 +83,7 @@
       "kind": "bundle",
       "source": "src/entries/terminal_guest.js",
       "path": "js/generated/terminal-guest.js",
-      "hash": "d2601c53cb5fb40122cd1e794ab8aadb9c45579e6b19404dffe6b443e64a2bfb"
+      "hash": "7cf5f9c1b74a3657b0458a49160b18a4f9500ca75b03c544173a12c31dd05144"
     },
     {
       "id": "intro.runtime",
@@ -132,7 +132,7 @@
       "kind": "bundle",
       "source": "src/entries/tools.css",
       "path": "css/generated/tools.css",
-      "hash": "efc1a4057b9248dd7e4f503e18dc6e1db2d2d388166ade4ea8cba593e4223dfc"
+      "hash": "26c051b5a1b1ddf30986c22a6b4fba36ea003f2261302f02e25484e4996d5b6f"
     },
     {
       "id": "logs.styles",
@@ -153,7 +153,7 @@
       "kind": "bundle",
       "source": "src/entries/terminal_guest.css",
       "path": "css/generated/terminal-guest.css",
-      "hash": "34712d13cfc153448800e53ced1f0150c3dd2240f08aa82cc601b8dd41685160"
+      "hash": "1d894c6b2dea22423fa810c9e188ad294785876bf5985add549e2852e68da730"
     },
     {
       "id": "intro.styles",

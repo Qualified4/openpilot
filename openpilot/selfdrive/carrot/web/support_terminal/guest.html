@@ -3,7 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
+  <meta name="supported-color-schemes" content="dark light">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0A0B0E">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4F5F7">
+  <style>
+    :root { color-scheme: dark light; }
+    html[data-theme="dark"] { color-scheme: dark; background-color: #0A0B0E; }
+    html[data-theme="light"] { color-scheme: light; background-color: #F4F5F7; }
+    html[data-theme-mode="light"] { color-scheme: only light; }
+  </style>
+  <script src="/support-terminal-assets/guest.js"></script>
   <title>Carrot Remote Terminal</title>
   <!-- Keep the remote surface on the same visual stack as the local terminal. -->
   <link rel="stylesheet" href="/support-terminal-assets/design-tokens.css">
@@ -72,6 +82,5 @@
   <script src="/support-terminal-assets/xterm-addon-webgl.js"></script>
   <script src="/support-terminal-assets/xterm-addon-canvas.js"></script>
   <script src="/support-terminal-assets/terminal_typing_indicator.js"></script>
-  <script src="/support-terminal-assets/guest.js"></script>
 </body>
 </html>

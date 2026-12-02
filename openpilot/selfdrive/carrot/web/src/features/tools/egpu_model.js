@@ -216,7 +216,7 @@ function renderStatus(status) {
     hostEl.textContent = `${host.label} · ${usbBlocked ? t("host_usb_error") : t(`host_${severity}`)} · ${t("host_ip")}: ${(host.addresses || []).join(", ") || t("host_no_ip")}`
       + (Number.isFinite(host.temp_c) ? ` · ${host.temp_c.toFixed(1)} °C` : "")
         + (host.reason ? ` · ${hostReason(host.reason)}` : "");
-    hostEl.style.color = severity === "error" ? "#ff7474" : severity === "warning" ? "#ffd166" : "";
+    hostEl.style.color = severity === "error" ? "var(--md-error)" : severity === "warning" ? "var(--md-warning)" : "";
   }
   if (!status.available) {
     card.hidden = false;

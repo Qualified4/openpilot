@@ -1281,7 +1281,7 @@ function initToolsPage() {
             ? ` <span class="app-branch-picker__badge">${getUIText("branch_current", "Current")}</span>`
             : "";
           return {
-            labelHtml: `<span class="app-branch-picker__label"><span style="color:#4caf50;font-weight:700;font-family:monospace;margin-right:8px;">${escapeHtml(c.hash)}</span>${escapeHtml(c.message)}</span>${badgeHtml}`,
+            labelHtml: `<span class="app-branch-picker__label"><span style="color:var(--md-success);font-weight:700;font-family:monospace;margin-right:8px;">${escapeHtml(c.hash)}</span>${escapeHtml(c.message)}</span>${badgeHtml}`,
             value: c.hash,
             className: isCurrent ? "is-current" : "",
           };

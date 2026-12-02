@@ -166,3 +166,5 @@ body[data-page="terminal"] .terminal-xterm .xterm-viewport {
     overflow-x: auto;
   }
 }
+
+html[data-theme="light"] .terminal-xterm { background: var(--nordic-surface); }

@@ -171,6 +171,8 @@ The page provides file backup/restore, QR backup/restore, setting-value copy, an
 
 ### System command field
 
+Under **Device status → Display theme**, choose Automatic, Dark, or Light. Automatic follows your system appearance. The selection is saved in this browser.
+
 The command field at the bottom of the Device tab accepts only server-allowlisted Git management or inspection commands and diagnostics such as `df`, `free`, and `uptime`. Output appears in the panel below it. Prefer the prepared buttons for routine device operations.
 
 ## Logs page

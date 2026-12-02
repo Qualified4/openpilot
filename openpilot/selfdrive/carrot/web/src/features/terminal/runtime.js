@@ -400,6 +400,20 @@ function bindTerminalDprObserver(onChange) {
   terminalDprMediaQuery = { media, listener };
 }
 
+function terminalTheme() {
+  return {
+    background: terminalOpaqueBackground(),
+    foreground: readCssVar("--md-on-surface", "#e6e9ef"),
+    cursor: readCssVar("--md-primary", "#7ee0a0"),
+    cursorAccent: readCssVar("--md-surface", "#0b0f14"),
+    selectionBackground: "rgba(120,160,255,0.35)",
+  };
+}
+
+window.addEventListener("carrot:themechange", () => {
+  if (terminalXterm) terminalXterm.options.theme = terminalTheme();
+});
+
 function ensureTerminalXterm() {
   if (terminalXterm) return terminalXterm;
   if (!terminalXtermSupported()) return null;
@@ -412,13 +426,8 @@ function ensureTerminalXterm() {
     convertEol: false,
     allowProposedApi: true,
     allowTransparency: false,
-    theme: {
-      background: terminalOpaqueBackground(),
-      foreground: readCssVar("--md-on-surface", "#e6e9ef"),
-      cursor: readCssVar("--md-primary", "#7ee0a0"),
-      cursorAccent: readCssVar("--md-surface", "#0b0f14"),
-      selectionBackground: "rgba(120,160,255,0.35)",
-    },
+    theme: terminalTheme(),
+    minimumContrastRatio: 4.5,
   });
   term.open(terminalXtermEl);
   attachTerminalRenderer(term);

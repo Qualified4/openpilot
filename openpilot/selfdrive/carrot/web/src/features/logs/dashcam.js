@@ -1272,6 +1272,7 @@ function openDashcamPlayer(route, segment) {
         showSuccessToast: false,
       }),
       onSegmentRoadViewerSend: (target) => uploadDashcamSegments([target], {
+        onlyUnuploaded: false,
         destination: "road_viewer",
         showProgress: true,
         showResult: true,
@@ -1735,10 +1736,14 @@ async function fetchDashcamUploadJobSnapshot(jobId) {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   const timer = controller ? setTimeout(() => controller.abort(), DASHCAM_UPLOAD_POLL_TIMEOUT_MS) : null;
   try {
-    return await requestJson(`/api/dashcam/upload/job?id=${encodeURIComponent(jobId)}`, {
+    const snapshot = await requestJson(`/api/dashcam/upload/job?id=${encodeURIComponent(jobId)}`, {
       cache: "no-store",
       ...(controller ? { signal: controller.signal } : {}),
     });
+    if (snapshot.done && snapshot.result?.target === "road_viewer") {
+      window.dispatchEvent(new Event("carrot:roadviewercomplete"));
+    }
+    return snapshot;
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -1882,7 +1887,7 @@ function showRoadViewerSelectionResult(result) {
 
 async function uploadDashcamSegments(segments, options = {}) {
   const roadViewer = options.destination === "road_viewer";
-  let onlyUnuploaded = roadViewer && options.onlyUnuploaded === true;
+  let onlyUnuploaded = roadViewer && (options.onlyUnuploaded ?? !options.retryJobId);
   const api = roadViewer ? "/api/road-viewer" : "/api/dashcam/upload";
   if (dashcamUploadActiveJobId) {
     if (showDashcamUploadProgressIfRunning()) return;
@@ -1911,13 +1916,17 @@ async function uploadDashcamSegments(segments, options = {}) {
   let includeAllFiles = false;
   const roadViewerOptions = roadViewer ? { only_unuploaded: onlyUnuploaded } : {};
   if (roadViewer && options.confirm !== false) {
-    const choice = await chooseRoadViewerVideos(targets);
+    const choice = await chooseRoadViewerVideos(targets, { initialOnlyUnuploaded: onlyUnuploaded });
     if (!choice) return;
     const { summary, ...videos } = choice;
     onlyUnuploaded = videos.only_unuploaded;
     Object.assign(roadViewerOptions, videos);
     uploadStats = dashcamUploadStats(summary.summaries);
-    if (summary.skipped?.length) uploadStats.skipped = summary.skipped;
+    if (summary.skipped?.length) {
+      uploadStats.skipped = summary.skipped;
+      targets = summary.summaries.map(item => item.segment);
+      if (!targets.length) return;
+    }
   } else if (options.confirm !== false) {
     const scope = await openAppDialog({
       mode: "choice",
@@ -2124,7 +2133,7 @@ async function showDashcamSegmentMenu(route, segment, options = {}) {
     await openDashcamDriveReplay(route, segment);
   } else if (selected === "play" && typeof options.activePlayerClose !== "function") openDashcamPlayer(route, segment);
   else if (selected === "upload") await uploadDashcamSegments([segment]);
-  else if (selected === "upload_road_viewer") await uploadDashcamSegments([segment], { destination: "road_viewer" });
+  else if (selected === "upload_road_viewer") await uploadDashcamSegments([segment], { destination: "road_viewer", onlyUnuploaded: false });
   else if (selected?.startsWith?.("download_")) {
     const kind = selected.replace("download_", "");
     window.open(dashcamApiPath(`download/${encodeURIComponent(segment)}`, kind), "_blank", "noopener");

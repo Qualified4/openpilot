@@ -1,6 +1,6 @@
 "use strict";
 
-(function () {
+document.addEventListener("DOMContentLoaded", () => {
   const sessionId = document.documentElement.dataset.sessionId || location.pathname.split("/").pop() || "";
   const els = {
     meta: document.getElementById("terminalMeta"),
@@ -349,6 +349,20 @@
     if (!attachCanvasRenderer(terminal)) console.log("[Guest] renderer: dom (fallback)");
   }
 
+  function guestTheme() {
+    return {
+      background: opaqueBackground(),
+      foreground: readCssVar("--md-on-surface", "#e6e9ef"),
+      cursor: readCssVar("--md-primary", "#7ee0a0"),
+      cursorAccent: readCssVar("--md-surface", "#0b0f14"),
+      selectionBackground: "rgba(120,160,255,0.35)",
+    };
+  }
+
+  window.addEventListener("carrot:themechange", () => {
+    if (state.terminal) state.terminal.options.theme = guestTheme();
+  });
+
   function ensureTerminal() {
     if (state.terminal) return state.terminal;
     if (typeof window.Terminal !== "function") throw new Error("xterm unavailable");
@@ -362,13 +376,8 @@
       allowProposedApi: true,
       allowTransparency: false,
       disableStdin: true,
-      theme: {
-        background: opaqueBackground(),
-        foreground: readCssVar("--md-on-surface", "#e6e9ef"),
-        cursor: readCssVar("--md-primary", "#7ee0a0"),
-        cursorAccent: readCssVar("--md-surface", "#0b0f14"),
-        selectionBackground: "rgba(120,160,255,0.35)",
-      },
+      theme: guestTheme(),
+      minimumContrastRatio: 4.5,
     });
     terminal.open(els.xterm);
     attachRenderer(terminal);
@@ -951,4 +960,4 @@
   showAuth();
   // Catch devtools that is already open at load, before any PIN can be entered.
   checkDevToolsOpen();
-})();
+}, { once: true });

@@ -20,3 +20,18 @@ test('folding the panel turns off only the trials that are on', () => {
   assert.deepEqual(offValues({}), []);
   assert.deepEqual(offValues(undefined), []);
 });
+
+test('test labels follow the active document language after loading', (t) => {
+  const previous = globalThis.document;
+  t.after(() => { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; });
+  globalThis.document = { documentElement: { lang: 'ko-KR' } };
+  for (const [lang, title, right] of [
+    ['ko-KR', '깜빡이 명령 테스트', '오른쪽'],
+    ['en-US', 'Blinker command test', 'Right'],
+    ['zh-CN', '转向灯指令测试', '右'],
+  ]) {
+    document.documentElement.lang = lang;
+    assert.equal(TESTS[0].title, title);
+    assert.equal(TESTS[0].options[2][1], right);
+  }
+});

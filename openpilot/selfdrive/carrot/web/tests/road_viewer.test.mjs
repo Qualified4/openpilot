@@ -312,3 +312,61 @@ test("a sent drive opens the picker and selecting fcamera queues the missing ori
   accept(true);
   assert.equal((await choice).only_unuploaded, false);
 });
+
+for (const onlyUnuploaded of [true, false]) {
+  test(`confirmed picker starts an upload with onlyUnuploaded=${onlyUnuploaded}`, async (t) => {
+    const set = setup(t);
+    set("escapeHtml", String);
+    const controls = new Map();
+    set("document", { getElementById(id) {
+      if (!controls.has(id)) controls.set(id, { isConnected: true, addEventListener(_, fn) { this.change = fn; } });
+      return controls.get(id);
+    } });
+    let accept;
+    set("openAppDialog", ({ messageHtml }) => {
+      assert.ok(messageHtml.includes(`id="${onlyUnuploaded ? "rv-new" : "rv-all"}" checked`));
+      return new Promise(resolve => { accept = resolve; });
+    });
+    const ready = "route--0";
+    const previews = [];
+    set("postJson", async (url, options) => {
+      assert.equal(url, "/api/road-viewer/summary");
+      previews.push(options);
+      return { queued_files: 2, summaries: [{segment: ready}], skipped: [{segment: "recording--1"}] };
+    });
+    const starts = [];
+    const source = readFileSync(new URL("../src/features/logs/dashcam.js", import.meta.url), "utf8");
+    const fn = source.slice(source.indexOf("async function uploadDashcamSegments("), source.indexOf("async function uploadRecentDashcamSegments("));
+    const upload = runInNewContext(`${fn}; uploadDashcamSegments`, {
+      dashcamUploadActiveJobId: null, getRememberedDashcamUploadJob: () => null,
+      ensureRoadViewerConnection: async () => true, chooseRoadViewerVideos, dashcamUploadStats: () => ({}),
+      postJson: async (url, body) => {
+        starts.push({ url, ...body, segments: Array.from(body.segments) });
+        return { job_id: "job", queued_segments: 1, segments: [ready] };
+      },
+      showRoadViewerSelectionResult() {}, dashcamState: { selected: new Set(), routes: [] },
+      pollDashcamUploadJob: async (_job, _progress, total) => {
+        assert.equal(total, 1);
+        return { ok: true, results: [] };
+      },
+      rememberDashcamUploadJob() {}, clearRememberedDashcamUploadJob() {},
+      isLogsPageActive: () => false, getUIText: globalThis.getUIText,
+    });
+    const done = upload([ready, "recording--1"], {
+      destination: "road_viewer", onlyUnuploaded, showProgress: false, showResult: false, showSuccessToast: false,
+    });
+    await new Promise(setImmediate);
+    assert.equal(previews[0].only_unuploaded, onlyUnuploaded);
+    const original = controls.get(onlyUnuploaded ? "rv-include_front" : "rv-include_wide");
+    original.checked = true;
+    original.change();
+    await new Promise(setImmediate);
+    assert.equal(controls.get("appDialogConfirm").disabled, false);
+    accept(true);
+    await done;
+    assert.deepEqual(starts, [{
+      url: "/api/road-viewer/start", segments: [ready], include_front: onlyUnuploaded,
+      include_wide: !onlyUnuploaded, only_unuploaded: onlyUnuploaded,
+    }]);
+  });
+}

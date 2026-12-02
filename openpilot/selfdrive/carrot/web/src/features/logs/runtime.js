@@ -159,7 +159,7 @@ async function runLogsMenuAction(selected) {
   const [action, argument] = String(selected || "").split(":");
   if (action === "road_viewer") await openRoadViewerSettings();
   else if (action === "upload_selected_road_viewer") {
-    await uploadDashcamSegments(Array.from(dashcamState.selected), { destination: "road_viewer" });
+    await uploadDashcamSegments(Array.from(dashcamState.selected), { destination: "road_viewer", onlyUnuploaded: false });
   }
   else if (action === LOGS_MENU_SORT) await setDashcamSort(argument === "desc" ? "desc" : "asc");
   else if (action === LOGS_MENU_UPLOAD) await uploadRecentDashcamSegments(Number(argument) || 0);

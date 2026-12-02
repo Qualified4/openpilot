@@ -1,0 +1,58 @@
+/* Shared light palette for the main app, navigation and terminal guest. */
+html[data-theme="light"] {
+  --nordic-base: #f4f5f7;
+  --nordic-surface: #fff;
+  --nordic-raised: #eceef2;
+  --nordic-line: #dce0e8;
+  --nordic-text: #111318;
+  --nordic-secondary: #525866;
+  /* Deeper inks keep small labels above 4.5:1 on secondary surfaces. */
+  --nordic-muted: #626978;
+  --nordic-accent: #865403;
+  --nordic-mark: #b57409;
+  --nordic-tint: #f7ecd9;
+  --nordic-road-line: #747b8a;
+  --nordic-ok: #306744;
+  --md-surface: var(--nordic-base);
+  --md-surface-cont: var(--nordic-surface);
+  --md-surface-cont-h: var(--nordic-raised);
+  --md-on-surface: var(--nordic-text);
+  --md-on-surface-var: var(--nordic-secondary);
+  --md-primary: var(--nordic-accent);
+  --md-outline: var(--nordic-muted);
+  --md-stroke-soft: var(--nordic-line);
+  --md-surface-container: var(--nordic-surface);
+  --md-surface-cont-l: var(--nordic-surface);
+  --md-surface-cont-hh: #e3e6eb;
+  --md-surface-bright: var(--nordic-surface);
+  --md-stroke-strong: #747b8a;
+  --md-action-filled: #e5a93b;
+  --md-on-action-filled: var(--nordic-text);
+  --md-on-primary: #fff;
+  --md-success: var(--nordic-ok);
+  --md-success-strong: var(--nordic-ok);
+  --md-warning: var(--nordic-accent);
+  --md-warning-strong: var(--nordic-accent);
+  --md-info: #215e82;
+  --md-info-strong: var(--md-info);
+  --md-error: #a1282f;
+  --md-danger: var(--md-error);
+  --md-danger-strong: var(--md-error);
+  --md-error-cont: #fbe4e5;
+  --md-on-error: #fff;
+  --md-on-error-cont: var(--md-error);
+  --popup-bg: var(--nordic-surface);
+  --popup-backdrop: rgb(17 19 24 / 38%);
+  --shadow-1: 0 1px 4px rgb(17 19 24 / 8%);
+  --toast-bg: var(--nordic-surface);
+  --toast-fg: var(--nordic-text);
+  --setting-restored-ink: var(--md-success);
+  --setting-info-ink: var(--md-info);
+  --setting-disabled-ink: var(--nordic-secondary);
+  --setting-disabled-label: var(--nordic-muted);
+  --setting-disabled-label-hover: var(--nordic-secondary);
+  --setting-disabled-surface-top: var(--nordic-raised);
+  --setting-disabled-surface-bottom: var(--nordic-raised);
+  --setting-disabled-surface-top-hover: var(--nordic-raised);
+  --setting-disabled-surface-bottom-hover: var(--nordic-raised);
+}

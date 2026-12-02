@@ -68,9 +68,9 @@ export async function ensureRoadViewerConnection() {
 }
 
 // Keep only user-selected originals. Hashing/upload runs on the device; no video conversion here.
-export async function chooseRoadViewerVideos(segments = null) {
+export async function chooseRoadViewerVideos(segments = null, { initialOnlyUnuploaded = true } = {}) {
   const options = { include_front: false, include_wide: false };
-  if (segments) options.only_unuploaded = true;
+  if (segments) options.only_unuploaded = initialOnlyUnuploaded;
   const choices = [
     ['include_front', 'rv_high_quality_front', 'High-quality front video'],
     ['include_wide', 'rv_wide_video', 'Wide video'],
@@ -80,8 +80,8 @@ export async function chooseRoadViewerVideos(segments = null) {
     title: getUIText('rv_send', 'Send to Road Viewer'),
     html: true,
     messageHtml: (segments ? `<fieldset class="rv-scope"><legend>${escapeHtml(getUIText('v2_mode', 'Transfer mode'))}</legend>
-      <label><input type="radio" name="rv-mode" id="rv-new" checked>${escapeHtml(getUIText('v2_new', 'Send unsent files only'))}</label>
-      <label><input type="radio" name="rv-mode" id="rv-all">${escapeHtml(getUIText('v2_all', 'Resend all files, including sent files'))}</label>
+      <label><input type="radio" name="rv-mode" id="rv-new"${initialOnlyUnuploaded ? " checked" : ""}>${escapeHtml(getUIText('v2_new', 'Send unsent files only'))}</label>
+      <label><input type="radio" name="rv-mode" id="rv-all"${initialOnlyUnuploaded ? "" : " checked"}>${escapeHtml(getUIText('v2_all', 'Resend all files, including sent files'))}</label>
       </fieldset><p><label><input type="checkbox" checked disabled>${escapeHtml(getUIText('v2_base', 'Drive data and summary video'))} (rlog · qcamera)</label></p>` : '') +
       choices.map(([key, label, fallback]) => `<label class="rv-original"><input id="rv-${key}" type="checkbox">${escapeHtml(getUIText(label, fallback))} (${key === 'include_front' ? 'fcamera' : 'ecamera'})</label>`).join('') +
       (segments ? '<p id="rv-upload-summary" role="status"></p>' : ''),

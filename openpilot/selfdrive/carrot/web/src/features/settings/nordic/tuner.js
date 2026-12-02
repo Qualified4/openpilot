@@ -17,7 +17,7 @@ function roadSvg(model, value, fraction, text, escape) {
   let body;
   if (model.viz === "gap" || model.viz === "camera") {
     const ahead = 125 + fraction * 138;
-    const mark = model.viz === "gap" ? topCar(ahead, 44, "#6a6964")
+    const mark = model.viz === "gap" ? topCar(ahead, 44, "var(--nordic-muted)")
       : `<path d="M${ahead} 22v44" stroke="${amber}" stroke-width="2" stroke-dasharray="4 4"/>`;
     body = `<rect y="8" width="320" height="72" rx="8" fill="${road}"/>
       <path d="M14 20H306M14 68H306" stroke="${line}" stroke-width="2" stroke-dasharray="14 12"/>

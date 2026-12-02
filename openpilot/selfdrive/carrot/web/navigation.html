@@ -1,14 +1,26 @@
 <!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="supported-color-schemes" content="dark light">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0A0B0E">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#F4F5F7">
+  <style>
+    :root { color-scheme: dark light; }
+    html[data-theme="dark"] { color-scheme: dark; background-color: #0A0B0E; }
+    html[data-theme="light"] { color-scheme: light; background-color: #F4F5F7; }
+    html[data-theme-mode="light"] { color-scheme: only light; }
+  </style>
+  <script src="/js/shared/theme.js"></script>
+  <link rel="stylesheet" href="/css/pages/nordic-theme.css">
 <title>Carrot · Navigation</title>
 <style>
-:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#10151c;color:#ecf0f5}*{box-sizing:border-box}
+:root{font:16px/1.5 system-ui,sans-serif;background:var(--nordic-base,#10151c);color:var(--nordic-text,#ecf0f5)}*{box-sizing:border-box}
 body{margin:0}main{max-width:1000px;margin:auto;padding:24px}header{display:flex;align-items:center;justify-content:space-between}
-h1{font-size:24px}a{color:#ffb36b}section{padding:22px;border:1px solid #33404f;border-radius:16px;background:#18212c}
+h1{font-size:24px}a{color:var(--nordic-accent,#ffb36b)}section{padding:22px;border:1px solid var(--nordic-line,#33404f);border-radius:16px;background:var(--nordic-surface,#18212c)}
 .layout{display:grid;grid-template-columns:1fr 1fr;gap:20px}form{display:flex;gap:8px}input{min-width:0;width:100%}
-input,button{font:inherit;border-radius:8px;padding:12px;border:1px solid #516072;background:#10151c;color:inherit}
-button{cursor:pointer;white-space:nowrap;flex-shrink:0}button:hover{border-color:#ffa25b}button:disabled{opacity:.5;cursor:wait}li{list-style:none;margin:10px 0}li button{width:100%;text-align:left;white-space:normal}
-ul{padding:0}.map-frame{position:relative;aspect-ratio:1;background:#10151c}#map{display:block;width:100%;height:100%;image-rendering:auto}#map[hidden]{display:none}small,.note{color:#aab7c6}
+input,button{font:inherit;border-radius:8px;padding:12px;border:1px solid var(--nordic-muted,#516072);background:var(--nordic-base,#10151c);color:inherit}
+button{cursor:pointer;white-space:nowrap;flex-shrink:0}button:hover{border-color:var(--nordic-accent,#ffa25b)}button:disabled{opacity:.5;cursor:wait}li{list-style:none;margin:10px 0}li button{width:100%;text-align:left;white-space:normal}
+ul{padding:0}.map-frame{position:relative;aspect-ratio:1;background:var(--nordic-base,#10151c)}#map{display:block;width:100%;height:100%;image-rendering:auto}#map[hidden]{display:none}small,.note{color:var(--nordic-secondary,#aab7c6)}
 #mapStatus{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;margin:0;padding:24px;text-align:center}#mapStatus[hidden]{display:none}
 #status{min-height:3em}#clear{margin-top:12px} @media(max-width:700px){.layout{grid-template-columns:1fr}main{padding:14px}}
 </style></head><body><main><header><h1 id="title">Carrot 내비게이션</h1><a href="/">Carrot Web ↗</a></header>

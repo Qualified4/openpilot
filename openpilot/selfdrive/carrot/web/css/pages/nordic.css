@@ -1,3 +1,5 @@
+@import "./nordic-theme.css";
+
 /* Nordic Precision surfaces for the four primary pages and their shared controls. */
 :root {
   --nordic-base: #111214;
@@ -128,7 +130,7 @@ nav.topbar .nordic-wordmark { display: none; }
   stroke-linejoin: round;
 }
 .nordic-sedan ellipse { stroke: none; }
-.nordic-sedan-light { stroke: var(--nordic-accent); stroke-width: 2.4; }
+.nordic-sedan-light { stroke: var(--nordic-mark, var(--nordic-accent)); stroke-width: 2.4; }
 
 .nordic-home-grid { display: grid; gap: 16px; }
 .nordic-card { display: grid; min-width: 0; padding: 18px; gap: 12px; border: 1px solid var(--nordic-line); background: var(--nordic-surface); border-radius: 8px; }
@@ -433,7 +435,7 @@ nav.topbar .nav-btn { font-size: 13.5px; font-weight: 500; }
 #nordicDeveloper { grid-column: 1/-1; }
 #nordicPending { margin: 0 var(--logs-content-inline); }
 #nordicPending p { margin: 4px 0 12px; font-size: 22px; }
-#sendAllPending { background: var(--nordic-accent); color: #161310; }
+#sendAllPending { background: var(--md-action-filled); color: var(--md-on-action-filled); }
 .v2-recent-title { margin: 8px var(--logs-content-inline); }
 #pageLogs .dashcam-route-card { display: block; height: auto; margin: 0; border: 0; border-bottom: 1px solid var(--nordic-line); border-radius: 0; background: var(--nordic-surface); }
 #pageLogs .dashcam-route-main { display: grid; grid-template-columns: minmax(0,1fr) auto; height: auto; padding: 8px; align-items: center; }
@@ -450,6 +452,7 @@ nav.topbar .nav-btn { font-size: 13.5px; font-weight: 500; }
 .rv-scope { border: 0; padding: 0; margin: 12px 0; }
 .rv-scope label, .rv-original { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 @media(min-width:768px) {
+  #pageSetting #settingScreenHost > #settingScreenGroups { padding-inline-start: 24px; }
   .v2-device-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   #pageSetting #settingScreenHost:has(#settingScreenItems.nordic-list-only) { grid-template-columns: minmax(0,1fr); }
 }
@@ -485,3 +488,24 @@ nav.topbar .nav-btn { font-size: 13.5px; font-weight: 500; }
   #pageLogs .nordic-route-send { grid-row: 2; justify-self: end; margin-top: -8px; }
   #pageLogs .dashcam-segments { grid-row: 3; }
 }
+
+.nordic-theme-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+.nordic-theme-row select { min-height: 44px; padding: 0 12px; border: 1px solid var(--nordic-line); border-radius: 8px; background: var(--nordic-surface); color: var(--nordic-text); font: inherit; }
+
+html[data-theme="light"] :is(.v2-card,.nordic-card) { box-shadow: var(--shadow-1); }
+html[data-theme="light"] .nordic-unsent { background: var(--nordic-surface); border-color: var(--nordic-line); }
+html[data-theme="light"] .egpu-model-card__state { color: var(--nordic-accent); background: var(--nordic-tint); }
+html[data-theme="light"] .egpu-model-card[data-state="compiled"] .egpu-model-card__state { color: var(--md-success); background: var(--md-success-cont); }
+html[data-theme="light"] :is(.egpu-model-card[data-state="error"] .egpu-model-card__state, .model-library[data-state="error"] .model-library__summary p) { color: var(--md-error); }
+html[data-theme="light"] .terminal-support-open.has-pending { color: var(--md-warning); }
+html[data-theme="light"] :is(.terminal-head,.terminal-xterm,.terminal-shell,.terminal-screen) { background: var(--nordic-surface); }
+
+html[data-theme="light"] { accent-color: var(--nordic-accent); }
+html[data-theme="light"] nav.topbar .nav-btn.active::before { background: var(--nordic-mark); }
+html[data-theme="light"] .tools-console-log__clearBtn { color: var(--nordic-text); background: var(--nordic-raised); }
+html[data-theme="light"] :is(.tools-console-log__updateStat--add, .tools-console-log__status[data-status="done"]) { color: var(--md-success); }
+html[data-theme="light"] .tools-console-log__updateStat--delete { color: var(--md-error); }
+html[data-theme="light"] .intro { --md-outline-var: var(--nordic-secondary); }
+html[data-theme="light"] #pageSetting .setting-doc-markdown pre { background: var(--nordic-raised); }
+html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-action-filled); color: var(--md-on-action-filled); }
+#appDialogConfirm:disabled { background: var(--nordic-raised); color: var(--nordic-muted); cursor: default; }
