@@ -1,7 +1,7 @@
 use super::client::{Fault, Result, LOCAL_FILE};
 use openpilot_dashcam_upload::catalog::{self, SourceFile};
 use rustix::fs::{self, Mode, OFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{fs::File, os::unix::fs::MetadataExt, path::Path, sync::OnceLock};
 
 const INCOMPLETE: Fault = Fault("segment_incomplete");
@@ -23,6 +23,13 @@ pub struct Summary {
     pub files: Vec<SourceFile>,
     pub total_size: u64,
     pub total_size_label: String,
+}
+
+impl Summary {
+    pub(super) fn refresh_size(&mut self) {
+        self.total_size = self.files.iter().map(|file| file.size).sum();
+        self.total_size_label = size_label(self.total_size);
+    }
 }
 
 fn size_label(size: u64) -> String {
@@ -117,10 +124,10 @@ pub fn discover(root: &Path, segment: &str, options: Options) -> Result<Summary>
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Fingerprint {
     id: (u64, u64),
-    size: u64,
+    pub(super) size: u64,
     modified: (i64, i64),
     changed: (i64, i64),
 }

@@ -220,3 +220,53 @@ test('partial segment completion keeps successful rows and identifies only unfin
   assert.ok(html.includes('Waiting for this segment to be verified and registered'));
   assert.ok(html.includes('Retry resumes unfinished segments'));
 });
+
+test('unsent upload preview coalesces changes and confirms only the current scope', async (t) => {
+  const set = setup(t);
+  set('escapeHtml', String);
+  const status = { isConnected: true, textContent: '' };
+  const confirm = { disabled: false };
+  const inputs = Object.fromEntries(['front', 'wide'].map((side) => [side, {
+    checked: false,
+    addEventListener(_name, change) { this.change = change; },
+  }]));
+  set('document', { getElementById: (id) => ({
+    'rv-upload-summary': status,
+    appDialogConfirm: confirm,
+    'rv-include_front': inputs.front,
+    'rv-include_wide': inputs.wide,
+  }[id]) });
+  let accept;
+  const dialog = new Promise(resolve => { accept = resolve; });
+  set('openAppDialog', () => dialog);
+  const pending = [];
+  set('postJson', (path, body) => {
+    assert.equal(path, '/api/road-viewer/summary');
+    assert.equal(body.only_unuploaded, true);
+    return new Promise(resolve => pending.push({ body, resolve }));
+  });
+
+  const choice = chooseRoadViewerVideos(['route--0']);
+  await Promise.resolve();
+  assert.equal(confirm.disabled, true);
+  assert.equal(pending[0].body.include_front, false);
+  assert.equal(pending[0].body.include_wide, false);
+  inputs.front.checked = true;
+  inputs.front.change();
+  inputs.wide.checked = true;
+  inputs.wide.change();
+  pending[0].resolve({ already_all_uploaded: true, queued_segments: 0 });
+
+  await new Promise(setImmediate);
+  assert.equal(status.textContent, 'Loading...');
+  assert.equal(confirm.disabled, true);
+  assert.equal(pending.length, 2);
+  assert.equal(pending[1].body.include_front, true);
+  assert.equal(pending[1].body.include_wide, true);
+  const summary = { already_all_uploaded: false, queued_segments: 1, skipped_segments: 0 };
+  pending[1].resolve(summary);
+  await new Promise(setImmediate);
+  assert.equal(confirm.disabled, false);
+  accept(true);
+  assert.deepEqual(await choice, { include_front: true, include_wide: true, summary });
+});

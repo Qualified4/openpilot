@@ -126,7 +126,11 @@ async fn write_state(
         Ok(Err(Failure::Http { .. } | Failure::Runtime(_))) | Err(_) => failed(head),
     }
 }
-pub async fn handle(request: Request<RequestBody>, service: Arc<Service>) -> Response<Body> {
+pub async fn handle(
+    request: Request<RequestBody>,
+    service: Arc<Service>,
+    road_viewer: Arc<super::road_viewer::Service>,
+) -> Response<Body> {
     let head = request.method() == Method::HEAD;
     let Some(route) = route(request.uri().path()) else {
         return text(StatusCode::NOT_FOUND, "404: Not Found", head);
@@ -164,7 +168,14 @@ pub async fn handle(request: Request<RequestBody>, service: Arc<Service>) -> Res
                 pages::bounded(query(&request, "segment_limit"), "segment_limit", 10, 2000);
             (
                 tokio::task::spawn_blocking(move || {
-                    pages::routes_payload(&service, offset, limit, segment_limit, descending)
+                    pages::routes_payload(
+                        &service,
+                        &road_viewer,
+                        offset,
+                        limit,
+                        segment_limit,
+                        descending,
+                    )
                 })
                 .await,
                 false,
@@ -176,7 +187,7 @@ pub async fn handle(request: Request<RequestBody>, service: Arc<Service>) -> Res
                 .into_owned();
             let limit = pages::bounded(query(&request, "limit"), "limit", 10, 2000);
             let result = tokio::task::spawn_blocking(move || {
-                pages::segments_payload(&service, &route, offset, limit, descending)
+                pages::segments_payload(&service, &road_viewer, &route, offset, limit, descending)
             })
             .await;
             return match result {

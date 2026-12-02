@@ -924,10 +924,13 @@ function bindLogsPage() {
       } else if (action === "select-route") {
         const shouldClear = actionEl.dataset.selected === "1";
         toggleDashcamRouteSelectAll(route, shouldClear).catch(() => {});
-      } else if (action === "upload-selected" || action === "upload-road-viewer") {
+      } else if (action === "upload-selected" || action === "upload-road-viewer" || action === "upload-road-viewer-new") {
         const entry = dashcamState.routes.find((item) => item.route === route);
         const targets = dashcamSelectedForRoute(entry || { segmentFolders: [] });
-        uploadDashcamSegments(targets, { destination: action === "upload-road-viewer" ? "road_viewer" : "web" }).catch(() => {});
+        uploadDashcamSegments(targets, {
+          destination: action === "upload-selected" ? "web" : "road_viewer",
+          onlyUnuploaded: action === "upload-road-viewer-new",
+        }).catch(() => {});
       }
     });
     routesHost.addEventListener("change", (ev) => {

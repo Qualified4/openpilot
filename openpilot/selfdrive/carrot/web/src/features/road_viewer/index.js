@@ -68,22 +68,73 @@ export async function ensureRoadViewerConnection() {
 }
 
 // Keep only user-selected originals. Hashing/upload runs on the device; no video conversion here.
-export async function chooseRoadViewerVideos() {
+export async function chooseRoadViewerVideos(segments = null) {
   const options = { include_front: false, include_wide: false };
   const choices = [
     ['include_front', 'rv_high_quality_front', 'High-quality front video'],
     ['include_wide', 'rv_wide_video', 'Wide video'],
   ];
   const result = openAppDialog({
-    mode: 'confirm', title: getUIText('rv_send', 'Send to Road Viewer'), html: true,
-    messageHtml: `<p>${escapeHtml(getUIText('rv_video_options_hint', 'rlog and qcamera are always included when available. Add optional original videos below. Missing videos are skipped. Large videos use more mobile data and take longer.'))}</p>` +
-      choices.map(([key, label, fallback]) => `<label style="display:flex;align-items:center;gap:12px;padding:12px 0"><input id="rv-${key}" type="checkbox">${escapeHtml(getUIText(label, fallback))}</label>`).join(''),
-    confirmLabel: getUIText('next', 'Next'),
+    mode: 'confirm',
+    title: segments ? getUIText('rv_send_unuploaded', 'Send unsent to Road Viewer') : getUIText('rv_send', 'Send to Road Viewer'),
+    html: true,
+    messageHtml: `<p>${escapeHtml(segments
+      ? getUIText('rv_unuploaded_video_hint', 'rlog and qcamera are selected by default. Original videos use more mobile data. Adding them may include partly sent segments.')
+      : getUIText('rv_video_options_hint', 'rlog and qcamera are always included when available. Add optional original videos below. Missing videos are skipped. Large videos use more mobile data and take longer.'))}</p>` +
+      choices.map(([key, label, fallback]) => `<label style="display:flex;align-items:center;gap:12px;padding:12px 0"><input id="rv-${key}" type="checkbox">${escapeHtml(getUIText(label, fallback))}</label>`).join('') +
+      (segments ? '<p id="rv-upload-summary" role="status"></p>' : ''),
+    confirmLabel: segments ? getUIText('upload_send', 'Send') : getUIText('next', 'Next'),
   });
-  // The dialog is mounted synchronously; capture choices before its close animation removes it.
+  // The shared dialog mounts synchronously and reuses its confirm button.
+  const status = segments && document.getElementById('rv-upload-summary');
+  const confirm = status && document.getElementById('appDialogConfirm');
+  let summary = null;
+  let revision = 0;
+  let requests = Promise.resolve();
+  function refreshSummary() {
+    if (!status || !confirm) return;
+    const current = ++revision;
+    const isCurrent = () => current === revision && status.isConnected;
+    confirm.disabled = true;
+    summary = null;
+    status.textContent = getUIText('loading', 'Loading...');
+    // The backend handles one Road Viewer operation at a time. A queued
+    // preview fetches only the latest choices after an in-flight fetch ends.
+    requests = requests.then(async () => {
+      if (!isCurrent()) return;
+      try {
+        const preview = await postJson('/api/road-viewer/summary', {
+          segments, ...options, only_unuploaded: true,
+        });
+        if (!isCurrent()) return;
+        summary = preview;
+        const message = preview.already_all_uploaded
+          ? getUIText('rv_scope_uploaded', 'Everything in the selected scope has already been sent.')
+          : preview.queued_segments > 0
+            ? getUIText('rv_scope_counts', 'Skip {skipped} sent segments · Send {queued} unsent segments', {
+                skipped: preview.skipped_segments, queued: preview.queued_segments,
+              })
+            : '';
+        const unavailable = preview.skipped?.length
+          ? getUIText('rv_skipped_segments', '{count} segments that are still recording or have a missing or unreadable log are left out.', { count: preview.skipped.length })
+          : '';
+        status.textContent = [message, unavailable].filter(Boolean).join(' · ');
+        confirm.disabled = preview.already_all_uploaded || !preview.queued_segments;
+      } catch (error) {
+        if (isCurrent()) status.textContent = roadViewerError(error);
+      }
+    });
+  }
   for (const [key] of choices) {
     const input = document.getElementById(`rv-${key}`);
-    input?.addEventListener('change', () => { options[key] = input.checked; });
+    input?.addEventListener('change', () => {
+      options[key] = input.checked;
+      refreshSummary();
+    });
   }
-  return await result ? options : null;
+  refreshSummary();
+  const accepted = await result;
+  revision += 1;
+  if (!accepted || (segments && (!summary?.queued_segments || summary.already_all_uploaded))) return null;
+  return segments ? { ...options, summary } : options;
 }

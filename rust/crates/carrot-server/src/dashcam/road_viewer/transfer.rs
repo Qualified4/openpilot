@@ -2,6 +2,7 @@ use super::{
     client::{
         self, Credentials, Fault, Result, Session, CANCELED, INVALID, LOCAL_FILE, MAX_CHUNK, STREAM,
     },
+    ledger::Store,
     source::{self, Fingerprint, Options, Summary, CHANGED},
 };
 use futures_util::{stream, StreamExt, TryStreamExt};
@@ -51,18 +52,26 @@ struct Batch {
     session: Option<Session>,
     received: Vec<u64>,
     complete: bool,
+    digests: Vec<String>,
+    unconfirmed_files: usize,
 }
 
 pub struct Checkpoint {
     pub device_id: String,
     pub url: String,
     pub options: Options,
+    pub only_unuploaded: bool,
     pub summaries: Vec<Summary>,
     batches: Vec<Mutex<Batch>>,
 }
 
 impl Checkpoint {
-    pub fn new(credentials: &Credentials, options: Options, summaries: Vec<Summary>) -> Self {
+    pub fn new(
+        credentials: &Credentials,
+        options: Options,
+        summaries: Vec<Summary>,
+        only_unuploaded: bool,
+    ) -> Self {
         let batches = (0..summaries.len())
             .map(|_| Mutex::new(Batch::default()))
             .collect();
@@ -70,6 +79,7 @@ impl Checkpoint {
             device_id: credentials.device_id.clone(),
             url: credentials.url.clone(),
             options,
+            only_unuploaded,
             summaries,
             batches,
         }
@@ -101,6 +111,7 @@ impl Checkpoint {
             device_id: self.device_id.clone(),
             url: self.url.clone(),
             options: self.options,
+            only_unuploaded: self.only_unuploaded,
             summaries,
             batches,
         }
@@ -117,6 +128,12 @@ impl Checkpoint {
                 batch.session = None;
             }
         }
+    }
+
+    pub fn unconfirmed_files(&self) -> usize {
+        (0..self.summaries.len())
+            .map(|index| self.batch(index).unconfirmed_files)
+            .sum()
     }
 
     pub fn results(&self) -> (Vec<Value>, usize, u64) {
@@ -174,6 +191,7 @@ pub struct Run {
     root: PathBuf,
     http: Client,
     credentials: Credentials,
+    ledger: Arc<Store>,
     slots: Semaphore,
     meter: Mutex<Meter>,
 }
@@ -185,6 +203,7 @@ impl Run {
         root: PathBuf,
         http: Client,
         credentials: Credentials,
+        ledger: Arc<Store>,
     ) -> Self {
         Self {
             checkpoint,
@@ -192,6 +211,7 @@ impl Run {
             root,
             http,
             credentials,
+            ledger,
             slots: Semaphore::new(PARALLEL),
             meter: Mutex::default(),
         }
@@ -379,7 +399,7 @@ impl Run {
         if reply["state"] == "completed" {
             validate_result(&reply["result"])?;
             admitted.send_replace(true);
-            return Ok(Sent::Receipt);
+            return Ok(Sent::Receipt(reply["result"].clone()));
         }
         let session = Session::parse(reply.clone())?;
         self.checkpoint.batch(index).session = Some(session.clone());
@@ -403,6 +423,7 @@ impl Run {
         } else {
             None
         };
+        self.checkpoint.batch(index).digests = hashes;
         Ok(Sent::Finish(session, body))
     }
 
@@ -512,7 +533,7 @@ impl Run {
         index: usize,
         session: &Session,
         body: &Option<Vec<u8>>,
-    ) -> Result<()> {
+    ) -> Result<Value> {
         let summary = &self.checkpoint.summaries[index];
         let plan = self.checkpoint.batch(index).plan.clone().ok_or(INVALID)?;
         for (item, identity) in summary.files.iter().zip(&plan.sources) {
@@ -533,14 +554,46 @@ impl Run {
                 )
             })
             .await?;
-        validate_result(&result)
+        validate_result(&result)?;
+        Ok(result)
     }
 
-    fn completed(&self, index: usize) {
-        {
+    async fn completed(&self, index: usize, receipt: Value) {
+        let summary = &self.checkpoint.summaries[index];
+        let confirmed = {
             let mut batch = self.checkpoint.batch(index);
+            let mut confirmed = Vec::new();
+            if let Some(plan) = &batch.plan {
+                for (file_index, (file, fingerprint)) in
+                    summary.files.iter().zip(&plan.sources).enumerate()
+                {
+                    let digest = batch
+                        .digests
+                        .get(file_index)
+                        .map(String::as_str)
+                        .or(plan.hashes[file_index].as_deref());
+                    if confirms(&receipt, &file.name, digest) {
+                        confirmed.push((file.name.clone(), *fingerprint));
+                    }
+                }
+            }
+            batch.unconfirmed_files = summary.files.len() - confirmed.len();
             batch.complete = true;
             batch.session = None;
+            confirmed
+        };
+        let ledger = Arc::clone(&self.ledger);
+        let credentials = self.credentials.clone();
+        let segment = summary.segment.clone();
+        // Persist each confirmed segment before a later batch or cancellation can end the job.
+        match tokio::task::spawn_blocking(move || {
+            ledger.record(&credentials, &segment, confirmed.into_iter())
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("Road Viewer upload ledger write: {}", error.kind()),
+            Err(_) => eprintln!("Road Viewer upload ledger task failed"),
         }
         self.job.update(|job| {
             job.append(
@@ -593,15 +646,15 @@ impl Run {
                 }
                 self.ensure_active()?;
                 match sent {
-                    Sent::Receipt => self.completed(index),
+                    Sent::Receipt(receipt) => self.completed(index, receipt).await,
                     Sent::Finish(session, body) => {
                         if let Some(next) = queue.front_mut() {
                             // Like the reference, admit the next session before
                             // registration takes the receiver's storage lock.
                             let _ = next.ready.wait_for(|ready| *ready).await;
                         }
-                        self.register(index, &session, &body).await?;
-                        self.completed(index);
+                        let receipt = self.register(index, &session, &body).await?;
+                        self.completed(index, receipt).await;
                     }
                     Sent::Deferred => return Err(INVALID),
                 }
@@ -673,8 +726,21 @@ impl Drop for Pending {
 
 enum Sent {
     Deferred,
-    Receipt,
+    Receipt(Value),
     Finish(Session, Option<Vec<u8>>),
+}
+
+// Each batch contains one segment. A duplicate matches the rlog hash, but
+// 2.4.2 can decline to replace an existing video with a different version.
+fn confirms(receipt: &Value, name: &str, digest: Option<&str>) -> bool {
+    let rows = |field| receipt[field].as_array().into_iter().flatten();
+    rows("logs")
+        .chain(rows("updated"))
+        .any(|record| digest.is_some_and(|sha| record["content_hashes"][name]["sha256"] == sha))
+        || rows("duplicates").any(|record| {
+            record["id"].as_str().is_some_and(|id| !id.is_empty())
+                && (name == "rlog.zst" || record["video_differs"] == false)
+        })
 }
 
 fn validate_result(response: &Value) -> Result<()> {

@@ -325,7 +325,7 @@ export function createDialogController(environment = {}) {
   }
 
   async function confirmAppDialog() {
-    if (!activeDialog || activeDialog.submitting) return;
+    if (!activeDialog || activeDialog.submitting || appDialogConfirm?.disabled) return;
     const state = activeDialog;
     const isInputMode = state.mode === "prompt" || state.mode === "form";
     const result = isInputMode ? (appDialogInput ? appDialogInput.value : "") : true;

@@ -1,4 +1,6 @@
 mod client;
+mod ledger;
+pub(super) use ledger::Ledger;
 mod source;
 mod transfer;
 
@@ -42,6 +44,7 @@ struct Control {
 pub struct Service {
     root: PathBuf,
     path: PathBuf,
+    ledger: Arc<ledger::Store>,
     uploads: Arc<Uploads>,
     control: AsyncMutex<Control>,
     retries: Mutex<VecDeque<Retry>>,
@@ -55,6 +58,7 @@ impl Service {
         Arc::new(Self {
             root,
             path: state.join("road_viewer_secret.json"),
+            ledger: Arc::new(ledger::Store::new(state.join("road_viewer_uploaded.json"))),
             uploads,
             control: AsyncMutex::default(),
             retries: Mutex::default(),
@@ -178,6 +182,18 @@ impl Service {
         Ok((StatusCode::OK, status))
     }
 
+    pub(super) fn with_upload_status<T>(
+        &self,
+        f: impl FnOnce(bool, Option<&ledger::Ledger>) -> T,
+    ) -> T {
+        let credentials = Credentials::load(&self.path).ok().flatten();
+        let ledger = self.ledger.read();
+        let matched = credentials
+            .as_ref()
+            .is_some_and(|credentials| ledger.matches(credentials));
+        f(credentials.is_some(), matched.then_some(&*ledger))
+    }
+
     async fn select(
         self: &Arc<Self>,
         action: &str,
@@ -209,6 +225,12 @@ impl Service {
             return Err(Fault("invalid_segments"));
         }
         let credentials = Credentials::load(&self.path)?.ok_or(DISCONNECTED)?;
+        if let ("start", Some((id, _))) = (action, &control.active) {
+            return Ok((
+                StatusCode::CONFLICT,
+                json!({"ok":false,"error":"upload_running","job_id":id}),
+            ));
+        }
         let option = |name| match body.get(name) {
             Some(value) => value.as_bool().ok_or(Fault("invalid_file")),
             None => Ok(false),
@@ -217,8 +239,10 @@ impl Service {
             front: option("include_front")?,
             wide: option("include_wide")?,
         };
+        let only_unuploaded = option("only_unuploaded")?;
         let mut summaries = Vec::new();
         let mut skipped = Vec::new();
+        let mut counts = SelectionCounts::default();
         let checkpoint = if let Some(id) = retry_id {
             let (previous, expired) = self
                 .retries()
@@ -256,9 +280,16 @@ impl Service {
                 if previous.complete(index) {
                     refreshed.push(summary.clone());
                 } else {
-                    let summary = source::discover(&self.root, &summary.segment, previous.options)?;
-                    summaries.push(summary.clone());
-                    refreshed.push(summary);
+                    let mut current =
+                        source::discover(&self.root, &summary.segment, previous.options)?;
+                    if previous.only_unuploaded {
+                        current
+                            .files
+                            .retain(|file| summary.files.iter().any(|old| old.name == file.name));
+                        current.refresh_size();
+                    }
+                    summaries.push(current.clone());
+                    refreshed.push(current);
                 }
             }
             let copy = Arc::new(previous.resume(refreshed));
@@ -268,17 +299,37 @@ impl Service {
             copy
         } else {
             let root = self.root.clone();
-            (summaries, skipped) =
-                tokio::task::spawn_blocking(move || partition(&root, &segments, options))
-                    .await
-                    .map_err(|_| LOCAL_FILE)??;
-            Arc::new(Checkpoint::new(&credentials, options, summaries.clone()))
+            let ledger = Arc::clone(&self.ledger);
+            let target = credentials.clone();
+            (summaries, skipped, counts) = tokio::task::spawn_blocking(move || {
+                let ledger = ledger.read();
+                let filter = (only_unuploaded && ledger.matches(&target)).then_some(&*ledger);
+                partition(&root, &segments, options, filter)
+            })
+            .await
+            .map_err(|_| LOCAL_FILE)??;
+            Arc::new(Checkpoint::new(
+                &credentials,
+                options,
+                summaries.clone(),
+                only_unuploaded,
+            ))
         };
+        let mut payload = json!({
+            "ok":true, "skipped":skipped,
+            "queued_segments":summaries.len(),
+            "queued_files":summaries.iter().map(|summary| summary.files.len()).sum::<usize>(),
+            "skipped_segments":counts.segments,
+            "skipped_files":counts.files,
+            "already_all_uploaded":summaries.is_empty() && skipped.is_empty() && counts.segments > 0,
+        });
         if action == "summary" {
-            return Ok((
-                StatusCode::OK,
-                json!({"ok":true,"summaries":summaries,"skipped":skipped}),
-            ));
+            payload["summaries"] = json!(summaries);
+            return Ok((StatusCode::OK, payload));
+        }
+        if checkpoint.summaries.is_empty() {
+            payload["segments"] = json!([]);
+            return Ok((StatusCode::OK, payload));
         }
         let segments: Vec<_> = checkpoint
             .summaries
@@ -304,14 +355,15 @@ impl Service {
             self.root.clone(),
             http,
             credentials,
+            Arc::clone(&self.ledger),
         ));
         let service = Arc::clone(self);
         let task = tokio::spawn(async move { service.run(run).await });
         control.active = Some((id.clone(), task));
-        Ok((
-            StatusCode::OK,
-            json!({"ok":true,"job_id":id,"status":"running","segments":segments,"skipped":skipped}),
-        ))
+        payload["job_id"] = json!(id);
+        payload["status"] = json!("running");
+        payload["segments"] = json!(segments);
+        Ok((StatusCode::OK, payload))
     }
 
     async fn run(&self, run: Arc<Run>) {
@@ -323,6 +375,7 @@ impl Service {
         let mut result = json!({
             "ok":outcome.is_ok(),"target":"road_viewer","uploaded":uploaded,
             "total":run.checkpoint.summaries.len(),"results":results,"bytes_received":received,
+            "unconfirmed_files":run.checkpoint.unconfirmed_files(),
             "error":error.map(|e|e.0),"canceled":canceled,
             "message":error.map_or(if canceled { "Upload canceled" } else { "Upload complete" }, |e|e.0),
         });
@@ -353,17 +406,32 @@ impl Service {
     }
 }
 
+#[derive(Default)]
+struct SelectionCounts {
+    segments: usize,
+    files: usize,
+}
+
 fn partition(
     root: &std::path::Path,
     segments: &[String],
     options: Options,
-) -> Result<(Vec<Summary>, Vec<Json>)> {
+    ledger: Option<&ledger::Ledger>,
+) -> Result<(Vec<Summary>, Vec<Json>, SelectionCounts)> {
     let mut summaries = Vec::new();
     let mut skipped = Vec::new();
     let mut first_error = LOCAL_FILE;
+    let mut counts = SelectionCounts::default();
     for segment in segments {
         match source::discover(root, segment, options) {
-            Ok(summary) => summaries.push(summary),
+            Ok(mut summary) => {
+                counts.files += ledger.map_or(0, |ledger| ledger.filter(root, &mut summary));
+                if summary.files.is_empty() {
+                    counts.segments += 1;
+                } else {
+                    summaries.push(summary);
+                }
+            }
             Err(error) => {
                 if skipped.is_empty() {
                     first_error = error;
@@ -372,10 +440,10 @@ fn partition(
             }
         }
     }
-    if summaries.is_empty() {
+    if summaries.is_empty() && counts.segments == 0 {
         Err(first_error)
     } else {
-        Ok((summaries, skipped))
+        Ok((summaries, skipped, counts))
     }
 }
 
@@ -476,3 +544,6 @@ pub async fn handle(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod ledger_tests;

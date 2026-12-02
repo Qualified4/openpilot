@@ -1,4 +1,4 @@
-use super::{cache::Service, paths, Failure};
+use super::{cache::Service, paths, road_viewer, Failure};
 use crate::{Error, Value};
 use num_traits::ToPrimitive;
 
@@ -13,6 +13,7 @@ pub(super) fn segments(entry: &Value) -> Result<&[Value], Failure> {
 }
 fn route_page(
     service: &Service,
+    (paired, ledger): (bool, Option<&road_viewer::Ledger>),
     entry: &Value,
     offset: usize,
     limit: usize,
@@ -48,15 +49,50 @@ fn route_page(
             }
         }
     }
-    let (start, stop) = service.catalog.route_time_bounds(all)?;
+    let (start, end_epoch) = service.catalog.route_time_bounds(all)?;
     let count = if entry.get("segmentCount").truth() {
         entry.get("segmentCount").int().map_err(Error::from)?
     } else {
         total.into()
     };
+    let mut uploaded = 0;
+    let mut partial = 0;
+    let mut states = Vec::with_capacity(page.len());
+    for (index, segment) in all.iter().enumerate() {
+        let status = ledger
+            .and_then(|ledger| {
+                segment
+                    .string()
+                    .ok()
+                    .map(|name| ledger.status(&service.root, &name))
+            })
+            .unwrap_or("unuploaded");
+        uploaded += usize::from(status == "uploaded");
+        partial += usize::from(status == "partial");
+        if status != "unuploaded" || (begin..stop).contains(&index) {
+            states.push((crate::json_fields::key(segment)?, Value::text(status)));
+        }
+    }
+    let rv_status = Value::object([
+        ("paired", Value::Bool(paired)),
+        ("uploaded_segments", Value::integer(uploaded)),
+        ("total_segments", Value::integer(total)),
+        (
+            "status",
+            Value::text(if uploaded == total && total > 0 {
+                "uploaded"
+            } else if uploaded + partial > 0 {
+                "partial"
+            } else {
+                "unuploaded"
+            }),
+        ),
+        ("segments", Value::Object(states)),
+    ]);
     let mut result = entry.clone();
     for (name, value) in [
         ("segmentFolders", Value::Array(page)),
+        ("road_viewer", rv_status),
         ("segmentTimes", Value::Object(ordered_times)),
         ("segmentCount", Value::Integer(count)),
         ("segmentOffset", Value::integer(offset)),
@@ -71,11 +107,11 @@ fn route_page(
         ),
         ("segmentsHasMore", Value::Bool(end < total)),
         ("routeStartEpoch", Value::integer(start)),
-        ("routeEndEpoch", Value::integer(stop)),
-        ("latestModifiedEpoch", Value::integer(stop)),
+        ("routeEndEpoch", Value::integer(end_epoch)),
+        ("latestModifiedEpoch", Value::integer(end_epoch)),
         (
             "latestModifiedLabel",
-            Value::text(&paths::relative_time(stop, service.wall())),
+            Value::text(&paths::relative_time(end_epoch, service.wall())),
         ),
     ] {
         crate::json_fields::set(&mut result, name, value)?;
@@ -84,6 +120,7 @@ fn route_page(
 }
 pub(super) fn routes_payload(
     service: &Service,
+    road_viewer: &road_viewer::Service,
     offset: usize,
     limit: usize,
     segment_limit: usize,
@@ -92,10 +129,21 @@ pub(super) fn routes_payload(
     let routes = service.visible_routes()?;
     let total = routes.len();
     let end = offset.saturating_add(limit).min(total);
-    let page = routes[offset.min(total)..end]
-        .iter()
-        .map(|entry| route_page(service, entry, 0, segment_limit, descending))
-        .collect::<Result<Vec<_>, _>>()?;
+    let page = road_viewer.with_upload_status(|paired, ledger| {
+        routes[offset.min(total)..end]
+            .iter()
+            .map(|entry| {
+                route_page(
+                    service,
+                    (paired, ledger),
+                    entry,
+                    0,
+                    segment_limit,
+                    descending,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })?;
     Ok(Value::object([
         ("ok", Value::Bool(true)),
         ("routes", Value::Array(page)),
@@ -117,6 +165,7 @@ pub(super) fn routes_payload(
 }
 pub(super) fn segments_payload(
     service: &Service,
+    road_viewer: &road_viewer::Service,
     route: &str,
     offset: usize,
     limit: usize,
@@ -132,12 +181,15 @@ pub(super) fn segments_payload(
     else {
         return Ok(None);
     };
-    let page = route_page(service, entry, offset, limit, descending)?;
+    let page = road_viewer.with_upload_status(|paired, ledger| {
+        route_page(service, (paired, ledger), entry, offset, limit, descending)
+    })?;
     Ok(Some(Value::object([
         ("ok", Value::Bool(true)),
         ("route", Value::text(route)),
         ("segments", page.get("segmentFolders").clone()),
         ("segmentTimes", page.get("segmentTimes").clone()),
+        ("road_viewer", page.get("road_viewer").clone()),
         ("offset", page.get("segmentOffset").clone()),
         ("limit", page.get("segmentLimit").clone()),
         ("total", page.get("segmentCount").clone()),
