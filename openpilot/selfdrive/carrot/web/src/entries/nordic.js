@@ -201,25 +201,11 @@ async function refreshNordicRecent() {
 
 const nordicQuickKeys = window.CarrotNordicSettings.quickSettings;
 let nordicFirstUnsentRoute = null;
-let nordicUpdateState = null;
 let nordicHomeTimer;
 let nordicHomeRequest = 0;
 
 function nordicText(key, vars) {
   return getUIText(key, "", vars);
-}
-
-function paintNordicUpdateStatus(status) {
-  if (status) nordicUpdateState = status;
-  const state = nordicUpdateState;
-  const busy = state?.state === "busy" || ["waiting", "running", "pulling", "rebooting"].includes(state?.auto_update?.status);
-  const count = Math.max(0, Number(state?.behind) || 0);
-  const message = busy ? nordicText("nordic_update_busy")
-    : state?.available ? count ? nordicText("nordic_update_count", { count }) : nordicText("nordic_latest")
-      : nordicText("nordic_update_unknown");
-  setText("deviceUpdateState", message);
-  setText("nordicUpdateStatus", message);
-  document.getElementById("nordicUpdateStatus").dataset.available = String(Boolean(count && !busy));
 }
 
 async function refreshNordicHome({ full = false } = {}) {
@@ -229,7 +215,7 @@ async function refreshNordicHome({ full = false } = {}) {
     window.CarrotSettingsStore.preload(),
     bulkGet(preferences),
     getJson("/api/egpu/model"),
-    full ? window.CarrotToolsRuntime.refreshGitPullStatus({ ttlMs: 0 }) : Promise.resolve(nordicUpdateState),
+    full ? window.CarrotToolsRuntime.refreshGitPullStatus({ ttlMs: 0 }) : Promise.resolve(window.CarrotToolsRuntime.gitStatus),
     full ? window.CarrotLogsRuntime.dashcam.summarizeUnsent() : Promise.resolve(null),
   ]);
   if (CURRENT_PAGE !== "home" || request !== nordicHomeRequest) return;
@@ -249,14 +235,11 @@ async function refreshNordicHome({ full = false } = {}) {
   const branch = values.GitBranch || git.value?.branch;
   const fullCommit = typeof values.GitCommit === "string" && values.GitCommit || git.value?.head || "";
   const commit = fullCommit.slice(0, 7);
-  const pending = Number(git.value?.behind) || 0;
   const state = document.getElementById("nordicHomeStatus");
   state.dataset.online = String(online);
   setText("nordicCarName", resolveCurrentCarLabel(values) || "CarrotPilot");
   setText("nordicHomeTitle", on === "1" || on === "true" ? nordicText("v2_driving") : off === "1" || off === "true" ? nordicText("v2_ready") : nordicText("nordic_home"));
-  state.textContent = [driveStatus, currentModel, egpuLabel, [branch, commit].filter(Boolean).join(" · "),
-    pending > 0 ? nordicText("nordic_update_count", { count: pending }) : ""].filter(Boolean).join(" · ");
-  paintNordicUpdateStatus(git.value);
+  state.textContent = [driveStatus, currentModel, egpuLabel, [branch, commit].filter(Boolean).join(" · ")].filter(Boolean).join(" · ");
 
   const catalog = snapshot.value?.settings?.items_by_group || {};
   const definitions = new Map(Object.values(catalog).flat().map(item => [item.name, item]));
@@ -297,15 +280,13 @@ async function checkNordicUpdate() {
   const button = document.getElementById(CURRENT_PAGE === "home" ? "nordicCheckUpdate" : "nordicDeviceUpdate");
   button.disabled = true;
   try {
-    const status = await window.CarrotToolsRuntime.refreshGitPullStatus({ force: true });
-    paintNordicUpdateStatus(status);
-    if (!status?.available) {
-      showAppToast(nordicText("nordic_update_unknown"), { tone: "error" });
-    } else if (Number(status.behind) > 0) {
+    await window.CarrotToolsRuntime.refreshGitPullStatus({ force: true });
+    const view = window.CarrotToolsRuntime.updateView;
+    if (view.ready || view.hasUpdates) {
       showPage("tools", true);
       document.getElementById("btnGitPull").focus();
     } else {
-      showAppToast(nordicText(status.state === "busy" ? "nordic_update_busy" : "nordic_latest"));
+      showAppToast(view.message, view.hasError ? { tone: "error" } : {});
     }
   } finally {
     button.disabled = false;
@@ -350,7 +331,7 @@ document.getElementById("nordicDeviceProfiles").onclick = async () => {
 };
 bindDeviceAction(document, "nordicPowerOff", "/api/poweroff", getUIText("power_off_confirm", "Power off device?"));
 async function refreshNordicDevice() {
-  const [device, roadViewer, update, params] = await Promise.allSettled([
+  const [device, roadViewer, , params] = await Promise.allSettled([
     getJson("/api/tools/device_info"), getJson("/api/road-viewer/status"),
     window.CarrotToolsRuntime.refreshGitPullStatus(), bulkGet(["GitBranch", "GitCommit"]),
   ]);
@@ -360,7 +341,6 @@ async function refreshNordicDevice() {
   setText("deviceNetwork", [info?.connectivity?.technology, info?.connectivity?.state].filter(Boolean).join(" · ") || "—");
   const state = roadViewer.value?.state;
   setText("deviceRvStatus", state === "connected" ? nordicText("v2_connected") : state === "disconnected" ? nordicText("v2_disconnected") : "—");
-  paintNordicUpdateStatus(update.value);
 }
 
 const themeMode = document.getElementById("nordicThemeMode");

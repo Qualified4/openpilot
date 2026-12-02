@@ -1,4 +1,5 @@
 //! Original Tools Git status GET route from features/tools/routes.py (#225).
+mod staged;
 use crate::{
     git_state::Store,
     git_status::{Service, State, Status},
@@ -24,7 +25,7 @@ fn force<T>(request: &Request<T>) -> bool {
     })
 }
 
-fn payload(status: Status, store: &Store) -> Value {
+fn payload(status: Status, store: &Store, repository: &std::path::Path) -> Value {
     let state = match status.state {
         State::Error => "error",
         State::Busy => "busy",
@@ -32,8 +33,12 @@ fn payload(status: Status, store: &Store) -> Value {
         State::Ok => "ok",
         State::FetchError => "fetch_error",
     };
+    let staging = std::env::var_os("STAGING_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| openpilot_update_notify::staging(repository));
     let mut fields = vec![
         ("ok", Value::Bool(true)),
+        ("staged_update", staged::status(repository, &staging)),
         ("available", Value::Bool(status.available)),
         ("state", Value::text(state)),
         ("behind", Value::integer(status.behind)),
@@ -86,11 +91,16 @@ pub async fn handle<T>(
     }
     let result = service.get(force(request)).await;
     match result {
-        Ok(status) => json_response(StatusCode::OK, payload(status, store), head, "")
-            .unwrap_or_else(|error| {
-                eprintln!("Git status response: {error}");
-                unavailable(head)
-            }),
+        Ok(status) => json_response(
+            StatusCode::OK,
+            payload(status, store, &service.repository().directory),
+            head,
+            "",
+        )
+        .unwrap_or_else(|error| {
+            eprintln!("Git status response: {error}");
+            unavailable(head)
+        }),
         Err(error) => {
             eprintln!("Git status request: {error}");
             unavailable(head)

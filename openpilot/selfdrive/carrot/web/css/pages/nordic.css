@@ -378,7 +378,7 @@ nav.topbar .nordic-wordmark { display: none; }
 #pageLogs .nordic-logs-title { margin: 0; padding: 12px var(--logs-content-inline) 0; letter-spacing: -.025em; }
 #pageLogs .nordic-route-send { flex: none; margin-block: 10px; }
 #pageLogs .dashcam-segment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#pageTools :is(#toolsMeta, #toolsProgress, #gitPullBadge)[hidden] { display: none; }
+#pageTools :is(#toolsMeta, #toolsProgress, #gitPullBadge, #btnGitPull)[hidden] { display: none; }
 #toolsPrimaryActions a.btn { display: grid; place-items: center; text-decoration: none; }
 #btnToolsAssistant { word-break: keep-all; }
 
@@ -484,7 +484,6 @@ nav.topbar .nordic-wordmark { display: none; }
 #pageLogs .dashcam-selection-row .nordic-route-play { display: inline-grid; }
 #pageLogs .nordic-route-play svg { width: 20px; height: 20px; }
 #pageLogs .dashcam-route-card .dashcam-route-subtitle, #pageLogs .dashcam-route-card .dashcam-rv-status { display: inline-block; margin-right: 5px; }
-#pageTools .v2-card #btnGitPull:not(.has-updates) { display: none; }
 #pageTools .device-tools #btnTerminal { justify-content: space-between; }
 #pageTools #btnTerminal .nav-status-badges:empty, #pageTools #btnTerminal .nav-status-badges:not(:has(:not([hidden]))) { display: none; }
 @media(max-width:767px) {

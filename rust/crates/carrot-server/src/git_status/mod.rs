@@ -271,3 +271,55 @@ impl Service {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+    use std::fs;
+
+    #[tokio::test]
+    async fn warm_status_reads_finalized_marker_on_every_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("active");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        let from = "a".repeat(40);
+        let target = "b".repeat(40);
+        fs::write(root.join(".git/HEAD"), &from).unwrap();
+        let service = Service::with_clock(
+            Repository {
+                directory: root.clone(),
+                lock: tmp.path().join("lock"),
+                launcher: "unused".into(),
+            },
+            || 100.,
+        );
+        let mut cached = Status::error("", 100.).unwrap();
+        cached.state = State::Ok;
+        cached.available = true;
+        cached.head = Some(from.clone());
+        *service.cache.lock().unwrap() = Some(cached);
+        let store = crate::git_state::Store::new(tmp.path().join("state"));
+        let request = hyper::Request::get("/api/tools/git_status")
+            .body(())
+            .unwrap();
+        let read = || async {
+            let response = crate::tools_git_status::handle(&request, &service, &store).await;
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["checked_at"], 100);
+            value["staged_update"]["ready"].as_bool().unwrap()
+        };
+        assert!(!read().await);
+        let dir = tmp.path().join("safe_staging/finalized");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".runtime-update-ready.json"), serde_json::json!({"schema":1,"previous_commit":from,"target_commit":target,"nonce":"abc123"}).to_string()).unwrap();
+        fs::write(dir.join(".overlay_consistent"), "").unwrap();
+        assert!(read().await);
+        fs::write(root.join(".git/HEAD"), &target).unwrap();
+        assert!(!read().await);
+        fs::write(root.join(".git/HEAD"), &from).unwrap();
+        fs::remove_file(dir.join(".runtime-update-ready.json")).unwrap();
+        assert!(!read().await);
+    }
+}

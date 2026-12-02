@@ -254,7 +254,6 @@ function renderUIText() {
   setText("btnToolsWebSettings", getUIText("web_settings", "Web Settings"));
   setText("toolsAssistantLabel", getUIText("assistant_title", "ChatGPT assistant"));
   setText("btnDeviceInfo", getUIText("info", "Info"));
-  setText("gitPullLabel", getUIText("dev_pull", "Pull updates"));
   setText("btnGitSync", getUIText("dev_sync", "Sync branch"));
   setText("btnGitReset", getUIText("dev_reset", "Reset changes"));
   setText("btnGitLog", getUIText("dev_log", "Commit history"));

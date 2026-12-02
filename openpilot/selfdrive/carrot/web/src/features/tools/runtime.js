@@ -17,6 +17,8 @@ import {
 let toolsMetaLoadPromise = null;
 let toolsMetaLoadedAt = 0;
 let toolsMetaLastValues = null;
+let gitPullStatus = null;
+let gitPullStatusRevision = 0;
 let gitPullStatusPromise = null;
 let gitPullStatusLoadedAt = 0;
 let gitPullStatusTimer = null;
@@ -295,68 +297,86 @@ function renderGitPullStatus(status = {}) {
   const navButton = (typeof btnTools !== "undefined" && btnTools) ? btnTools : document.getElementById("btnTools");
   if (!button || !badge) return;
 
-  const behind = Math.max(0, Number(status.behind || 0));
-  const state = String(status.state || "");
-  const autoUpdate = status.auto_update || {};
-  const autoUpdateStatus = String(autoUpdate.status || "");
-  const hasAutoUpdateError = ["error", "reboot_blocked"].includes(autoUpdateStatus);
-  // While this page's update runs, the checkout is being replaced and Git may
-  // read as broken; show it as in progress, not as an error.
-  const jobs = typeof toolsNotificationJobs !== "undefined" && Array.isArray(toolsNotificationJobs) ? toolsNotificationJobs : [];
-  const updateRunning = jobs.some((job) => (
-    String(job?.status || "") === "running" && /^(git_|rebuild_all$)/.test(String(job?.action || ""))
-  ));
-  const waiting = updateRunning || ((state === "busy" || autoUpdateStatus === "waiting") && !hasAutoUpdateError);
-  const hasError = !updateRunning && (Boolean(state && !["ok", "busy"].includes(state)) || hasAutoUpdateError);
-  const hasUpdates = behind > 0 && !hasError && !waiting;
-  const label = waiting ? "…" : (hasUpdates ? (behind > 99 ? "99+" : String(behind)) : (hasError ? "X" : "✓"));
+  const { ready, behind, waiting, hasError, hasUpdates, message } = gitUpdateView(status);
+  const label = waiting ? "…" : hasUpdates ? String(behind) : hasError ? "X" : "✓";
+  button.hidden = !ready && !hasUpdates;
   button.classList.toggle("has-updates", hasUpdates);
-  button.classList.toggle("is-current", !hasUpdates && !hasError && !waiting);
-  button.classList.toggle("has-git-error", !hasUpdates && hasError);
-  badge.hidden = !hasUpdates && !waiting;
+  button.title = message;
+  document.getElementById("gitPullLabel").textContent = ready
+    ? getUIText("nordic_reboot_apply", "Reboot to apply") : getUIText("dev_pull", "Download update");
+  badge.hidden = !hasUpdates;
   badge.textContent = label;
-  badge.dataset.state = waiting ? "waiting" : (hasUpdates ? "updates" : (hasError ? "error" : "current"));
+  badge.dataset.state = waiting ? "waiting" : hasUpdates ? "updates" : hasError ? "error" : "current";
 
   if (navButton) {
     navButton.classList.toggle("has-git-updates", hasUpdates);
     if (hasUpdates) navButton.dataset.gitBehind = label;
     else navButton.removeAttribute("data-git-behind");
   }
-
-  if (waiting) {
-    button.title = getUIText("web_auto_update_waiting", "Waiting for startup or another update to finish.");
-  } else if (hasUpdates) {
-    const upstream = String(status.upstream || "").trim();
-    const suffix = upstream ? ` (${upstream})` : "";
-    button.title = `${behind} commits available${suffix}`;
-  } else if (hasError) {
-    button.title = autoUpdate.error || autoUpdate.error_code || status.error || status.fetch_error || "git status unavailable";
-  } else {
-    button.title = "Up to date";
+  for (const id of ["deviceUpdateState", "nordicUpdateStatus"]) {
+    const element = document.getElementById(id);
+    if (element) {
+      element.textContent = message;
+      element.dataset.available = String(hasUpdates);
+    }
   }
+}
+
+function gitUpdateView(status = {}) {
+  const auto = status.auto_update || {};
+  const behind = status.behind;
+  const failed = ["error", "reboot_blocked"].includes(auto.status);
+  const jobs = typeof toolsNotificationJobs === "undefined" ? [] : toolsNotificationJobs;
+  const waiting = jobs.some(job => job?.status === "running" && /^(git_|rebuild_all$)/.test(job.action)) ||
+    (!failed && (status.state === "busy" || auto.status === "waiting"));
+  const differentTarget = target => Boolean(status.head && target && target !== status.head);
+  const ready = status.available === true && (status.staged_update?.ready === true ||
+    (auto.status === "reboot_pending" && differentTarget(auto.target_head)) ||
+    differentTarget(status.manualStagedCommit) ||
+    (!("staged_update" in status) && status.legacyReady === true));
+  const hasError = !ready && (status.available === false || failed ||
+    (status.state && status.state !== "ok" && status.state !== "busy") ||
+    !Number.isSafeInteger(behind) || behind < 0);
+  const hasUpdates = behind > 0 && !hasError && !waiting && !ready && status.available === true;
+  const message = ready ? getUIText("nordic_update_ready", "Update ready · Awaiting reboot")
+    : hasUpdates ? getUIText("nordic_update_count", "{count} updates available", { count: behind })
+    : !hasError && !waiting && status.available === true && behind === 0 ? getUIText("nordic_latest", "Software up to date")
+    : getUIText("nordic_update_unknown", "Update status unavailable");
+  return { ready, behind, waiting, hasError, hasUpdates, message };
 }
 
 async function refreshGitPullStatus(options = {}) {
   const force = options.force === true;
   const ttlMs = Number.isFinite(options.ttlMs) ? options.ttlMs : 60000;
   if (!force && gitPullStatusPromise) return gitPullStatusPromise;
-  if (!force && hasFreshPageData(gitPullStatusLoadedAt, ttlMs)) return null;
+  if (!force && hasFreshPageData(gitPullStatusLoadedAt, ttlMs)) return gitPullStatus;
 
+  const revision = ++gitPullStatusRevision;
   const url = `/api/tools/git_status${force ? "?force=1" : ""}`;
   gitPullStatusPromise = getJson(url)
-    .then((status) => {
+    .then(async (status) => {
+      if (status?.available && !("staged_update" in status)) {
+        const values = await bulkGet(["UpdateAvailable"]).catch(() => ({}));
+        status.legacyReady = ["1", "true"].includes(String(values.UpdateAvailable));
+        if (status.head === gitPullStatus?.head) status.manualStagedCommit = gitPullStatus?.manualStagedCommit;
+      }
+      if (revision !== gitPullStatusRevision) return gitPullStatus;
+      gitPullStatus = status || { available: false };
       gitPullStatusLoadedAt = Date.now();
-      renderGitPullStatus(status);
-      if (typeof handleWebAutoUpdateStatus === "function") handleWebAutoUpdateStatus(status);
-      return status;
+      renderGitPullStatus(gitPullStatus);
+      handleWebAutoUpdateStatus(gitPullStatus);
+      return gitPullStatus;
     })
-    .catch((error) => {
-      console.log("[GitStatus] check failed:", error);
-      renderGitPullStatus({ behind: 0 });
-      return null;
+    .catch(() => {
+      if (revision === gitPullStatusRevision) {
+        gitPullStatus = { available: false };
+        gitPullStatusLoadedAt = 0;
+        renderGitPullStatus(gitPullStatus);
+      }
+      return gitPullStatus;
     })
     .finally(() => {
-      gitPullStatusPromise = null;
+      if (revision === gitPullStatusRevision) gitPullStatusPromise = null;
     });
   return gitPullStatusPromise;
 }
@@ -691,6 +711,7 @@ function syncToolsMetaStatusLocale() {
 }
 
 function rerenderPageLangUi() {
+  renderGitPullStatus(gitPullStatus || {});
   syncToolsMetaStatusLocale();
   renderToolsMeta();
   renderToolsShortcuts();
@@ -994,22 +1015,19 @@ async function runToolNow(action, payload) {
   }
 }
 
-function didGitPullUpdate(result) {
-  const body = normalizeToolsOutText(result?.out || result?.log || "");
-  if (!body) return false;
-  const lower = body.toLowerCase();
-  if (lower.includes("already up to date") || lower.includes("already up-to-date")) {
-    return false;
-  }
-  return (
-    lower.includes("fast-forward") ||
-    lower.includes("merge made by") ||
-    lower.includes("updating ") ||
-    /[0-9]+\s+files?\s+changed/.test(lower) ||
-    lower.includes("create mode ") ||
-    lower.includes("delete mode ") ||
-    lower.includes("rewrite ")
-  );
+function didGitPullUpdate(result, head) {
+  return result?.ok !== false && (result?.staged === true || result?.reboot_required === true) &&
+    Boolean(head && result.staged_commit && result.staged_commit !== head);
+}
+
+function showManualStagedUpdate(result, originalHead) {
+  const head = gitPullStatus?.head || originalHead;
+  if (!didGitPullUpdate(result, head)) return false;
+  ++gitPullStatusRevision;
+  gitPullStatusPromise = null;
+  gitPullStatus = { ...gitPullStatus, head, available: true, manualStagedCommit: result.staged_commit };
+  renderGitPullStatus(gitPullStatus);
+  return true;
 }
 
 async function confirmText(msg, placeholder = "") {
@@ -1199,15 +1217,14 @@ function initToolsPage() {
 
   bindOnce("btnGitPull", async () => {
     try {
-      const result = await runTool("git_pull");
-      await refreshToolsMetaInfo();
-      await refreshGitPullStatus({ force: true });
-      if (!didGitPullUpdate(result)) return;
-      if (await appConfirm(UI_STRINGS[LANG].confirm_reboot || "Reboot now?", {
-        title: UI_STRINGS[LANG].reboot || "Reboot",
-      })) {
-        await runTool("reboot");
+      if (gitUpdateView(gitPullStatus || {}).ready) {
+        document.getElementById("btnReboot").click();
+        return;
       }
+      const originalHead = gitPullStatus?.head;
+      const result = await runTool("git_pull");
+      if (showManualStagedUpdate(result, originalHead)) document.getElementById("btnReboot").click();
+      await Promise.all([refreshToolsMetaInfo(), refreshGitPullStatus({ ttlMs: 0 })]);
     } catch (e) {
       showError("git_pull", e);
     }
@@ -1607,6 +1624,8 @@ function initToolsPage() {
 
 const CarrotToolsRuntime = Object.freeze({
   openRoadViewerSettings,
+  get gitStatus() { return gitPullStatus; },
+  get updateView() { return gitUpdateView(gitPullStatus || {}); },
   init: initToolsPage,
   refreshGitPullStatus,
   renderLanguage: rerenderPageLangUi,
