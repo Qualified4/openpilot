@@ -1,4 +1,4 @@
-import { rulerBounds, snapRulerValue, stepRulerValue } from "./display.js";
+import { directRulerValue, displayRaw, nordicDefault, rulerBounds, snapRulerValue, stepRulerValue } from "./display.js";
 
 function topCar(x, y, color, angle = 0, opacity = 1) {
   return `<g transform="translate(${x} ${y}) rotate(${angle})" opacity="${opacity}">
@@ -52,7 +52,7 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   const tickWidth = 10;
   const tickCount = Math.min(1000, trackSize);
   const rulerScale = tickCount / trackSize;
-  const rawDefault = Number(def.default);
+  const rawDefault = Number(nordicDefault(def));
   const clampedDefault = Math.max(min, Math.min(max, rawDefault));
   const root = document.createElement("section");
   root.className = "nordic-tuner";
@@ -81,13 +81,13 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   for (let tick = 0; tick <= tickCount; tick += labelEvery) {
     const label = document.createElement("span");
     label.style.left = `${tick * tickWidth}px`;
-    label.textContent = model.number(snapRulerValue(min + tick * step / rulerScale, def));
+    label.textContent = model.entryText(snapRulerValue(min + tick * step / rulerScale, def));
     strip.appendChild(label);
   }
   ruler.setAttribute("aria-valuemin", model.number(min));
   ruler.setAttribute("aria-valuemax", model.number(max));
 
-  let stored = Number(initial);
+  let stored = Number(displayRaw(def, initial));
   let preview = stored;
   let drag = null;
   let saving = false;
@@ -163,16 +163,16 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   }
   number.addEventListener("click", async () => {
     if (saving) return;
-    const result = await prompt(model.number(stored), model.label(min), model.label(max));
-    if (result === null) return;
+    const result = await prompt(model.entryText(stored), model.label(min), model.label(max));
+    if (result === null || result === model.entryText(stored)) return;
     const input = result.trim().replace(",", ".");
     if (!input || !Number.isFinite(Number(input))) return invalid();
-    await save(snapRulerValue(Number(input) * model.scale, def));
+    await save(directRulerValue(Number(input) * model.scale, def));
   });
 
   paint(stored);
   return { root, sync(value) {
-    stored = Number(value);
+    stored = Number(displayRaw(def, value));
     if (!drag) paint(stored);
   } };
 }

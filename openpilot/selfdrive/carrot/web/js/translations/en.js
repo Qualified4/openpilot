@@ -398,7 +398,7 @@ window.CarrotTranslations.register("en", {
     items: "Items",
     back: "Back",
     change: "Change",
-    git_commands: "Git Commands",
+    git_commands: "Advanced developer tools",
     user_system: "User / System",
     reboot: "Reboot",
     backup: "Backup Settings",

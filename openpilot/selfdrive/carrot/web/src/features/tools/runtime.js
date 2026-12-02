@@ -192,6 +192,7 @@ function renderToolsOut() {
   const historyText = normalizeToolsOutText(toolsOutHistory);
   const currentText = normalizeToolsOutText(toolsOutCurrentBlock);
 
+  document.getElementById("pageTools").classList.toggle("has-notifications", Boolean(toolsNotificationJobs.length || historyText || currentText));
   if (window.CarrotToolsNotifications?.render) {
     window.CarrotToolsNotifications.render(out, {
       jobs: toolsNotificationJobs,
@@ -312,7 +313,7 @@ function renderGitPullStatus(status = {}) {
   button.classList.toggle("has-updates", hasUpdates);
   button.classList.toggle("is-current", !hasUpdates && !hasError && !waiting);
   button.classList.toggle("has-git-error", !hasUpdates && hasError);
-  badge.hidden = false;
+  badge.hidden = !hasUpdates && !waiting;
   badge.textContent = label;
   badge.dataset.state = waiting ? "waiting" : (hasUpdates ? "updates" : (hasError ? "error" : "current"));
 
@@ -840,9 +841,10 @@ function toolsProgressSet(percent = null, opts = {}) {
 
   const active = opts.active !== false;
   const indeterminate = Boolean(opts.indeterminate);
+  document.getElementById("toolsMeta").hidden = !active;
   if (!active) {
-    host.hidden = false;
-    host.setAttribute("aria-hidden", "false");
+    host.hidden = true;
+    host.setAttribute("aria-hidden", "true");
     host.classList.remove("is-indeterminate");
     bar.style.width = "0%";
     return;
@@ -1072,12 +1074,13 @@ function initToolsPage() {
 
       const groupName = group.dataset.toolsGroup;
       const savedState = localStorage.getItem("tools_group_" + groupName);
-      const shouldOpen = savedState !== null ? savedState === "true" : true;
+      const shouldOpen = savedState !== null ? savedState === "true" : groupName !== "git";
 
       // Open/close is driven by the .is-open class so the body can animate its
       // height (grid-template-rows 1fr↔0fr). Using `hidden` (display:none) would
       // break the transition, so it is no longer toggled here.
       group.classList.toggle("is-open", shouldOpen);
+      body.inert = !shouldOpen;
       toggle.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
 
       bindNodeOnce(toggle, "toolsGroupToggle", () => {
@@ -1089,6 +1092,7 @@ function initToolsPage() {
         if (group.__toolsGroupMotionTimer) clearTimeout(group.__toolsGroupMotionTimer);
         void group.offsetWidth;
         group.classList.toggle("is-open", nextOpen);
+        body.inert = !nextOpen;
         group.classList.add(nextOpen ? "is-expanding" : "is-collapsing");
         toggle.setAttribute("aria-expanded", nextOpen ? "true" : "false");
         localStorage.setItem("tools_group_" + groupName, nextOpen ? "true" : "false");

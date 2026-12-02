@@ -951,13 +951,14 @@ function formatSettingRangeMeta(p) {
   if (String(p?.name || "") === "SoundLanguageSetting") {
     return "";
   }
-  if (p?.options && getDeclaredSettingOptionLabel(p.name, p.default) !== null) {
-    return `${getUIText("default_value", "Default")}: ${formatSettingDisplayValue(p, p.default)}`;
+  const defaultValue = window.CarrotNordicSettings.nordicDefault(p);
+  if (p?.options && getDeclaredSettingOptionLabel(p.name, defaultValue) !== null) {
+    return `${getUIText("default_value", "Default")}: ${formatSettingDisplayValue(p, defaultValue)}`;
   }
   return [
     `min=${formatSettingDisplayValue(p, p?.min)}`,
     `max=${formatSettingDisplayValue(p, p?.max)}`,
-    `default=${formatSettingDisplayValue(p, p?.default)}`,
+    `default=${formatSettingDisplayValue(p, defaultValue)}`,
   ].join(", ");
 }
 
@@ -2020,28 +2021,6 @@ function getSettingDetailEntry(group, name) {
   return entries.find((entry) => entry?.item?.name === target) || null;
 }
 
-function hasNordicVolumeDefault(def) {
-  return Number(def.default) === 0 && Number(def.min) > 0 &&
-    ["SoundVolumeAdjust", "SoundVolumeAdjustEngage"].includes(def.name);
-}
-
-async function writeNordicSetting(def, value, options) {
-  if (!hasNordicVolumeDefault(def) || Number(value) !== 0) return writeParam(def.name, value, options);
-
-  // The catalog uses 0 for the factory volume outside the manual adjustment
-  // range. Use the existing single-value backup restore path for this default.
-  const data = new FormData();
-  data.append("file", new Blob([JSON.stringify({ [def.name]: 0 })], { type: "application/json" }), "params_backup.json");
-  const result = await requestJson("/api/params_restore", { method: "POST", body: data });
-  if (result.result?.ok_cnt !== 1) throw new Error(getUIText("failed", "Failed"));
-  const values = await bulkGet([def.name]);
-  const stored = values[def.name];
-  window.dispatchEvent(new CustomEvent("carrot:paramchange", {
-    detail: { name: def.name, value: stored, source: "restore" },
-  }));
-  return { value: stored };
-}
-
 function getSettingDetailTitle(item) {
   return settingItemTitle(item, item?.name || "");
 }
@@ -2802,6 +2781,7 @@ async function renderItems(group, options = {}) {
     }
 
     const model = window.CarrotNordicSettings.displaySetting(p, LANG);
+    const defaultValue = window.CarrotNordicSettings.nordicDefault(p);
     const title = settingItemTitle(p, name);
     const fullDescription = formatItemText(p, "descr", "edescr", "");
     const descr = model.description || fullDescription;
@@ -2896,7 +2876,7 @@ async function renderItems(group, options = {}) {
     el.appendChild(top);
     el.appendChild(d);
 
-    const cur = (name in values) ? values[name] : p.default;
+    const cur = (name in values) ? values[name] : defaultValue;
     if (useRuler) {
       const tuner = window.CarrotNordicSettings.createTuner({
         document, def: p, model, title, text: getUIText, escape: escapeHtml, initial: cur,
@@ -2976,7 +2956,7 @@ async function renderItems(group, options = {}) {
       sampleBtn.onclick = async (event) => {
         event.stopPropagation();
         try {
-          await playSoundLanguageSample(val.dataset.rawValue ?? p.default);
+          await playSoundLanguageSample(val.dataset.rawValue ?? defaultValue);
         } catch (e) {
           showAppToast(e?.message || getUIText("failed", "Failed"), { tone: "error" });
         }
@@ -2990,8 +2970,8 @@ async function renderItems(group, options = {}) {
     defaultBtn.setAttribute("aria-label", getUIText("setting_reset_default_aria", "Reset to default"));
     defaultBtn.onclick = async (event) => {
       event.stopPropagation();
-      const normalizedDefault = normalizeSettingValue(p.default);
-      const target = hasNordicVolumeDefault(p) || normalizedDefault === null ? p.default : normalizedDefault;
+      const normalizedDefault = normalizeSettingValue(defaultValue);
+      const target = normalizedDefault ?? defaultValue;
       const current = val.dataset.committedValue ?? val.dataset.rawValue;
       if (String(target) === String(current)) {
         showAppToast(getUIText("setting_already_default", "Already at default"));
@@ -3010,27 +2990,28 @@ async function renderItems(group, options = {}) {
       if (!ok) return;
       const stored = await commitSettingValue(target);
       if (stored === undefined) return;
-      if (String(stored) === String(p.default)) showAppToast(getUIText("setting_reset_default_done", "Restored to default"));
+      if (String(stored) === String(defaultValue)) showAppToast(getUIText("setting_reset_default_done", "Restored to default"));
       else showAppToast(getUIText("nordic_adjusted", "Device saved {value}", { value: model.label(stored) }));
     };
     actions.appendChild(defaultBtn);
     el.classList.add("setting--has-actions");
     el.appendChild(actions);
     if (detailMode) {
+      const more = document.createElement("details");
+      more.className = "nordic-setting-notes";
+      const summary = document.createElement("summary");
+      summary.textContent = getUIText("nordic_setting_notes", "Operating details");
+      more.appendChild(summary);
       if (fullDescription && fullDescription !== descr) {
-        const more = document.createElement("details");
-        more.className = "nordic-setting-notes";
-        const summary = document.createElement("summary");
-        summary.textContent = getUIText("nordic_setting_notes", "Operating details");
         const description = document.createElement("p");
         description.textContent = fullDescription;
-        more.append(summary, description);
-        el.appendChild(more);
+        more.appendChild(description);
       }
       const key = document.createElement("small");
       key.className = "nordic-setting-key";
       key.textContent = name;
-      el.appendChild(key);
+      more.appendChild(key);
+      el.appendChild(more);
     }
 
     currentItemContainer.appendChild(el);
@@ -3104,7 +3085,7 @@ async function renderItems(group, options = {}) {
         button.onclick = async (event) => {
           event.stopPropagation();
           const previous = button.dataset.settingHistoryUndo;
-          const target = previous === "0" && hasNordicVolumeDefault(p) ? 0 : normalizeSettingValue(previous);
+          const target = normalizeSettingValue(previous);
           if (target === null) return;
           button.disabled = true;
           try {
@@ -3129,7 +3110,7 @@ async function renderItems(group, options = {}) {
             profile.values = nextValues;
           }
         } else {
-          const receipt = await writeNordicSetting(p, next, commitOptions);
+          const receipt = await writeParam(name, next, commitOptions);
           next = receipt.value;
         }
         syncSettingControlState(el, next);
@@ -3189,7 +3170,7 @@ async function renderItems(group, options = {}) {
         minusButton: btnMinus,
         plusButton: btnPlus,
         getValue: () => Number(val.dataset.rawValue),
-        getFallback: () => Number(p.default),
+        getFallback: () => Number(defaultValue),
         getStep: () => getSettingUnitValue(name),
         getRange: () => ({ min: Number(p.min), max: Number(p.max) }),
         commit: (next) => commitSettingValue(normalizeSettingNumericValue(next, p, Number(val.dataset.rawValue))),
@@ -3201,15 +3182,15 @@ async function renderItems(group, options = {}) {
         rangeMeta,
         {
           title: title || name,
-          defaultValue: model.number(val.dataset.rawValue ?? p.default),
-          placeholder: model.number(p.default),
+          defaultValue: model.entryText(val.dataset.rawValue ?? defaultValue),
+          placeholder: model.entryText(defaultValue),
           inputMode: "decimal",
           confirmLabel: getUIText("ok", "OK"),
           cancelLabel: getUIText("cancel", "Cancel"),
           showCancel: true,
         },
       );
-      if (input === null) return;
+      if (input === null || input === model.entryText(val.dataset.rawValue ?? defaultValue)) return;
       const clean = input.trim().replace(",", ".");
       const next = clean ? normalizeSettingValue(Number(clean) * model.scale) : null;
       if (next === null) {
@@ -3221,7 +3202,7 @@ async function renderItems(group, options = {}) {
     }
 
     async function promptSettingChoice() {
-      const current = String(val.dataset.rawValue ?? p.default);
+      const current = String(val.dataset.rawValue ?? defaultValue);
       const choices = getSettingOptionValues(name, controlConfig).map((optionValue) => {
         const optionText = String(optionValue);
         const isCurrent = optionText === current;

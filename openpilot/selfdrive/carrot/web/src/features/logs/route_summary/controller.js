@@ -67,8 +67,8 @@ export async function openRouteSummary(route) {
           const ratio = totalBytes > 0 ? loadedBytes / totalBytes : (total > 0 ? completed / total : NaN);
           const percent = Number.isFinite(ratio) ? Math.round(Math.max(0, Math.min(1, ratio)) * 100) : 0;
           const description = totalBytes > 0
-            ? text("summary_progress_percent", "세그먼트 {completed}/{total} · {percent}%", { completed, total, percent })
-            : text("summary_progress", "세그먼트 {completed}/{total}", { completed, total });
+            ? text("summary_progress_percent", "구간 {completed}/{total} · {percent}%", { completed, total, percent })
+            : text("summary_progress", "구간 {completed}/{total}", { completed, total });
           state.update(ratio, description);
         },
       });

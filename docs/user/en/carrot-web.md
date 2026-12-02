@@ -111,7 +111,7 @@ See [Understanding Settings](settings.md) for ranges, units, and a safe tuning o
 The **Device** tab contains management actions that can immediately change device or repository state.
 `ONNX Lane and BSD Detection` and its detail controls are hidden from the default Carrot Web menu and search.
 
-The **Road Viewer connection**, **Model selection**, and **Software updates** shortcuts at the top of Settings open the existing connection dialog, model picker, and device software menu. When the device hides the software menu, the shortcut takes you to the existing update controls in Tools.
+On wide screens, open **Device** to connect Road Viewer, change the model, or check for updates.
 
 ### Jetson connection, IP and temperature
 
@@ -140,7 +140,7 @@ notice for physical validation limits of each installation path.
 - `Web Settings`: configure the Drive layout, video, HUD, AR, and other web-only display options.
 - `Info`: view and copy the device type, branch, commit, identifiers, and network information.
 
-### Git Commands
+### Advanced developer tools
 
 - `git pull`: fetch and integrate new commits for the current branch.
 - `git sync`: synchronize with the remote branch; local work may be cleaned up.
@@ -151,8 +151,6 @@ notice for physical validation limits of each installation path.
 
 > [!CAUTION]
 > `git sync`, `git reset`, and `reset repo` can discard local code changes. If you do not understand the action, do not run it. For a support request, read the current branch and commit from `Info` instead.
-
-### User / System
 
 - `Reset Calib`: clear camera calibration and start calibration again.
 - `capture tmux`: capture the current tmux log and download it through the browser.

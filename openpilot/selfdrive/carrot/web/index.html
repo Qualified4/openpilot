@@ -336,7 +336,7 @@
 
     <!-- ════════════ TOOLS ════════════ -->
     <div id="pageTools" class="page page--full page--split page--tools" hidden style="display:none;">
-      <div class="muted mb-md" id="toolsMeta">-</div>
+      <div class="muted mb-md" id="toolsMeta" hidden>-</div>
       <div id="toolsProgress" class="tools-progress" hidden aria-hidden="true">
         <div id="toolsProgressBar" class="tools-progress__bar"></div>
       </div>
@@ -385,7 +385,7 @@
         </dialog>
 
         <div id="toolsPrimaryActions" class="tools-primary-actions ui-action-grid ui-action-grid--quick mb-md" role="group" aria-label="Tools shortcuts">
-          <a class="btn" href="/navigation" target="_blank" rel="noopener">Nav Map / 지도 검색</a>
+          <a class="btn" href="/navigation" target="_blank" rel="noopener">지도 검색</a>
           <button id="btnToolsCarSelect" class="btn" type="button">Car Select</button>
           <button id="btnToolsLanguage" class="btn" type="button" aria-haspopup="dialog">Language</button>
           <button id="btnToolsWebSettings" class="btn" type="button">Web Settings</button>
@@ -394,15 +394,15 @@
           <button id="btnToolsAssistant" class="btn" type="button" aria-haspopup="dialog"><span aria-hidden="true">&#9881;</span> <span id="toolsAssistantLabel">ChatGPT 설정 도우미</span></button>
         </div>
 
-        <div class="section tools-group is-open" data-tools-group="git">
-          <button class="tools-group__toggle" type="button" aria-expanded="true" aria-controls="toolsGroupBodyGit">
+        <div class="section tools-group" data-tools-group="git">
+          <button class="tools-group__toggle" type="button" aria-expanded="false" aria-controls="toolsGroupBodyGit">
             <span id="gitCommandsTitle" class="section-title tools-group__title">Git Commands</span>
             <span class="tools-group__chevron" aria-hidden="true"></span>
           </button>
-          <div id="toolsGroupBodyGit" class="tools-group__body">
+          <div id="toolsGroupBodyGit" class="tools-group__body" inert>
             <div class="tools-group__bodyInner ui-action-grid">
               <button id="btnGitPull" class="btn git-pull-btn" type="button">
-                <span>git pull</span>
+                <span id="gitPullLabel">업데이트 받기</span>
                 <span id="gitPullBadge" class="git-pull-btn__badge" hidden aria-label="pending commits">0</span>
               </button>
               <button id="btnGitSync" class="btn">git sync</button>
@@ -410,6 +410,10 @@
               <button id="btnGitLog" class="btn">git log</button>
               <button id="btnGitBranch" class="btn">change branch</button>
               <button id="btnGitResetRepo" class="btn btn--danger">reset repo</button>
+              <button id="btnResetCalib" class="btn btn--danger">Reset Calib</button>
+              <button id="btnSendTmuxLog" class="btn">capture tmux</button>
+              <button id="btnSendTmuxServerLog" class="btn">send tmux</button>
+              <button id="btnRebuildAll" class="smallBtn btn--danger">Rebuild All</button>
             </div>
           </div>
         </div>
@@ -425,12 +429,8 @@
             <div class="tools-group__bodyInner ui-action-grid">
               <button id="btnRecordToggle" class="btn" type="button" aria-label="Record">Record</button>
               <button id="btnDeviceLang" class="btn" hidden style="display:none;">Device Lang</button>
-              <button id="btnResetCalib" class="btn btn--danger">Reset Calib</button>
-              <button id="btnSendTmuxLog" class="btn">capture tmux</button>
-              <button id="btnSendTmuxServerLog" class="btn">send tmux</button>
               <button id="btnDeleteVideos" class="btn btn--danger">delete all videos</button>
               <button id="btnDeleteLogs" class="btn btn--danger">delete all logs</button>
-              <button id="btnRebuildAll" class="smallBtn btn--danger">Rebuild All</button>
               <button id="btnReboot" class="btn">reboot</button>
               <button id="nordicPowerOff" type="button" class="btn btn--danger" data-nordic-text="power_off">전원 끄기</button>
             </div>
@@ -540,6 +540,7 @@
     <!-- ════════════ LOGS ════════════ -->
     <div id="pageLogs" class="page page--full page--logs" hidden style="display:none;">
       <div class="logs-shell">
+        <h2 class="page-title nordic-logs-title" data-nordic-text="nordic_logs">주행 기록</h2>
         <div class="logs-tabbar">
           <div id="logsTabs" class="logs-tabs c-segmented-control c-segmented-control--equal"
                role="tablist" aria-label="로그">

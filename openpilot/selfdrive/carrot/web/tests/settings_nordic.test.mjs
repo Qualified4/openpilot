@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import menu from "../src/features/settings/menu.json" with { type: "json" };
-import { displaySetting, nordicFocus, rulerBounds, snapRulerValue, stepRulerValue } from "../src/features/settings/nordic/display.js";
+import { directRulerValue, displaySetting, nordicDefault, nordicFocus, rulerBounds, snapRulerValue, stepRulerValue } from "../src/features/settings/nordic/display.js";
 
 const schema = JSON.parse(readFileSync(new URL("../../../carrot_settings.json", import.meta.url)));
 const definitions = new Map(schema.params.map(item => [item.name, item]));
@@ -25,6 +25,10 @@ test("all 54 focus settings use the original storage schema and product labels",
 
 test("physical units and localized choices agree with the original storage values", () => {
   const cases = [
+    ["AutoRoadSpeedAdjust", -1, "항상 도로 제한속도로"],
+    ["AutoTurnControl", 1, "차로 변경·회전"],
+    ["AutoNaviSpeedCtrlMode", 2, "방지턱 포함"],
+    ["TurnSpeedControlMode", 1, "카메라"],
     ["MyDrivingMode", 3, "일반"],
     ["CanfdBlinkerHoldChange", false, "꺼짐"],
     ["StopDistanceCarrot", 550, "5.5 m"],
@@ -38,16 +42,18 @@ test("physical units and localized choices agree with the original storage value
     ["AutoNaviSpeedCtrlEnd", 6, "6 초"],
     ["AutoNaviSpeedDecelRate", 120, "1.20 m/s²"],
   ];
+  assert.equal(displaySetting(definitions.get("CarrotCruiseAtcDecel"), "ko").entryText(-1), "기존 동작");
   for (const [name, raw, expected] of cases) {
     assert.equal(displaySetting(definitions.get(name), "ko").label(raw), expected, name);
   }
 });
 
-test("four step buttons and decimal entry clamp to integer storage steps", () => {
+test("step buttons and drag snapping respect limits and sentinel values", () => {
   const distance = definitions.get("StopDistanceCarrot");
   const display = displaySetting(distance, "ko");
   assert.equal(stepRulerValue(distance.default, 5, distance), 650);
   assert.equal(stepRulerValue(650, -1, distance), 640);
+  assert.equal(directRulerValue(5.46 * display.scale, distance), 546);
   assert.equal(snapRulerValue(5.46 * display.scale, distance), 550);
   assert.equal(snapRulerValue(1.25 * display.scale, distance), 200);
   assert.equal(snapRulerValue(11.65 * display.scale, distance), 1000);
@@ -60,4 +66,33 @@ test("four step buttons and decimal entry clamp to integer storage steps", () =>
   const gap = { min: 0, max: 69, unit: 1, nonzero_min: 31 };
   assert.equal(stepRulerValue(0, 1, gap), 31);
   assert.equal(stepRulerValue(31, -1, gap), 0);
+});
+
+test("volume reset uses the device defaults within the normal param_set range", () => {
+  for (const [name, expected] of [["SoundVolumeAdjust", 100], ["SoundVolumeAdjustEngage", 10]]) {
+    const def = definitions.get(name);
+    assert.equal(nordicDefault(def), expected);
+    assert.equal(directRulerValue(expected, def), expected);
+  }
+});
+
+test("direct input preserves storage integers and ruler steps use a zero-based grid", () => {
+  for (const prefix of ["CruiseSpeed", "CruiseMaxVals"]) {
+    const speed = prefix === "CruiseSpeed";
+    for (let i = speed ? 2 : 0; i <= (speed ? 5 : 6); i++) {
+      const def = definitions.get(prefix + i);
+      assert.equal(directRulerValue(100, def), 100);
+      const next = stepRulerValue(100, 1, def);
+      assert.equal(next, speed ? 110 : 105);
+      assert.equal(stepRulerValue(next, -1, def), 100);
+    }
+  }
+  const def = definitions.get("TrafficStopDistanceAdjust");
+  assert.equal(directRulerValue(-1.5 * displaySetting(def, "ko").scale, def), -150);
+  assert.equal(directRulerValue(-900, def), -600);
+  for (let gap = 1; gap <= 4; gap++) {
+    const def = definitions.get("LeadDecelGap" + gap);
+    const model = displaySetting(def, "ko");
+    for (const missing of [null, 0, undefined, 2000]) assert.equal(model.label(missing), model.label(def.default));
+  }
 });

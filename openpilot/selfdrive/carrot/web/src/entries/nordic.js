@@ -37,7 +37,7 @@ function renderNordicMaster(group, entries, values) {
     const name = document.createElement("span");
     name.textContent = settingItemTitle(item, item.name);
     const value = document.createElement("strong");
-    value.textContent = formatSettingDisplayValue(item, values[item.name] ?? item.default);
+    value.textContent = formatSettingDisplayValue(item, values[item.name] ?? window.CarrotNordicSettings.nordicDefault(item));
     button.append(name, value);
     button.onclick = () => selectSettingDetail(group, item.name).catch(reportNordicError);
     root.appendChild(button);
@@ -95,7 +95,9 @@ async function refreshNordicRecent() {
           await refreshNordicRecent();
           return;
         }
-        const receipt = await writeNordicSetting(entry.item, change.prev, { source: "undo" });
+        const previous = Number.isFinite(Number(entry.item.min)) && Number.isFinite(Number(change.prev))
+          ? normalizeSettingNumericValue(change.prev, entry.item) : change.prev;
+        const receipt = await writeParam(change.name, previous, { source: "undo" });
         cacheSettingValue(change.name, receipt.value, entry.group);
         applyRestoredSettingValuesToRenderedItems({ [change.name]: receipt.value }, { animate: true });
       } catch (error) {

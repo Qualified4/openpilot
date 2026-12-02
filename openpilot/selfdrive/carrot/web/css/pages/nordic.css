@@ -323,9 +323,7 @@ nav.topbar .nordic-wordmark { display: none; }
   .nordic-quick-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #pageSetting.page--setting { --setting-landscape-page-inset: 8px; height: calc(var(--app-vv-height, 100dvh) - var(--nordic-top-height)); min-height: 0; }
   #pageSetting #settingScreenHost { grid-template-columns: minmax(240px, .88fr) minmax(0, 1.12fr); }
-  #pageSetting .nordic-recent { padding-inline: 12px; }
-  #pageSetting .setting-fab-menu { left: auto; right: 18px; bottom: 14px; }
-  #pageSetting .setting-fab-actions { left: auto; right: 0; }
+
   #pageTools { --tools-page-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-top-height)); }
   #pageLogs .logs-shell, #pageTerminal { max-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-top-height)); }
 }
@@ -364,4 +362,29 @@ nav.topbar .nordic-wordmark { display: none; }
   #pageLogs .dashcam-route-head button { width: 44px; min-width: 44px; }
   #pageLogs .nordic-route-play.btn { display: inline-grid; place-items: center; min-height: 44px; padding: 0; }
   #pageLogs .nordic-route-play svg { width: 22px; height: 22px; }
+}
+
+#pageSetting .page-fab-layer--setting { display: none; }
+#pageLogs .nordic-logs-title { margin: 0; padding: 12px var(--logs-content-inline) 0; letter-spacing: -.025em; }
+#pageLogs .nordic-route-send { flex: none; margin-block: 10px; }
+#pageLogs .dashcam-segment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pageTools :is(#toolsMeta, #toolsProgress, #gitPullBadge)[hidden] { display: none; }
+#toolsPrimaryActions a.btn { display: grid; place-items: center; text-decoration: none; }
+#btnToolsAssistant { word-break: keep-all; }
+
+@media (min-width: 768px) {
+  #pageSetting #settingToolShortcuts { display: none; }
+  #pageSetting #nordicMaster { max-height: none; overflow: visible; }
+  #pageSetting .nordic-recent { padding: 16px max(24px, calc((100vw - 1000px) / 2)) 8px; }
+  #pageSetting #settingScreenGroups { --setting-landscape-fab-reserve: 0px; }
+  #pageLogs .dashcam-route-card { height: auto; }
+  #pageLogs .dashcam-route-main { min-width: 0; height: auto; padding: 0 12px 12px; }
+  #pageLogs .dashcam-segments { display: flex; flex-direction: column; gap: 10px; }
+  #pageLogs .dashcam-selection-row { order: 1; flex-flow: row wrap; height: auto; justify-content: flex-start; border: 0; padding: 0; }
+  #pageLogs .dashcam-selection-row .smallBtn { width: auto; white-space: nowrap; }
+  #pageLogs .dashcam-segment-list { max-height: 210px; flex: auto; }
+  #pageLogs .dashcam-route-preview { min-height: 110px; }
+  #pageTools:not(.has-notifications):not(.tools-log-expanded) { grid-template-columns: minmax(0, 1fr); }
+  #pageTools:not(.has-notifications):not(.tools-log-expanded) > .tools-console-dock { display: none; }
+  #pageTools #toolsPrimaryActions { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
 }

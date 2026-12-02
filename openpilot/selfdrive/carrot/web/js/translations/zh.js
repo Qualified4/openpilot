@@ -311,7 +311,7 @@ window.CarrotTranslations.register("zh", {
     items: "项",
     back: "返回",
     change: "修改",
-    git_commands: "Git Commands",
+    git_commands: "高级开发者工具",
     user_system: "User / System",
     reboot: "重启",
     backup: "备份设置",

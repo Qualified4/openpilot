@@ -131,7 +131,7 @@ export function mountRouteSummary(root, model) {
   const metadataList = element("dl", "route-summary-metadata__list");
   const metadataRows = [
     [text("report_source", "분석 소스"), model.metadata.source],
-    [text("report_segments", "세그먼트"), `${model.metadata.processed}/${model.metadata.requested}`],
+    [text("report_segments", "구간"), `${model.metadata.processed}/${model.metadata.requested}`],
     [text("summary_partial_segments", "부분 분석"), String(model.metadata.partial)],
     [text("summary_policy_version", "정책 버전"), String(model.metadata.policyVersion)],
     [text("summary_route_id", "경로 ID"), model.route],

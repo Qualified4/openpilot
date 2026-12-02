@@ -54,7 +54,7 @@ Carrot Web provides:
 - **Category navigation** through category, group, and section
 - **Search** by display title or parameter name
 - **Favorites** by holding an item or tapping the star on its detail screen
-- **Numeric controls** with a ruler and controls for adjusting by one or five steps. Tap the number to enter a value in the displayed unit. Values snap to the supported range and step. **Restore default** applies to the current setting.
+- **Numeric controls** with a ruler and controls for adjusting by one or five steps. Tap the number to enter a value in the displayed unit. Direct entry rounds to the nearest storage integer within the supported range. **Restore default** applies to the current setting.
 - **Recently changed** to reopen a setting or undo its latest change
 - **Profiles** to save and restore named groups of values
 - **Compare** to inspect a profile or backup before applying it

@@ -1,4 +1,4 @@
-/* Presentation only. Limits, storage steps and defaults come from the server catalog. */
+/* Storage units follow the server catalog. Volume defaults follow params_keys.h. */
 export const quickSettings = ["MyDrivingMode", "StopDistanceCarrot", "LanelessCentering", "CanfdBlinkerHoldChange"];
 
 const focus = {
@@ -50,7 +50,7 @@ const focus = {
   SoundVolumeAdjustEngage: ["주행 보조 시작·해제 소리", "주행 보조를 켜거나 끌 때 나는 소리의 음량입니다."],
 };
 for (let gap = 1; gap <= 4; gap += 1) {
-  focus[`LeadDecelGap${gap}`] = [`차간 거리 ${gap}단계`, "앞차 급제동을 가정한 감속도입니다. 값이 클수록 간격이 넓어집니다.", "가깝게", "여유롭게", "gap"];
+  focus[`LeadDecelGap${gap}`] = [`차간 ${gap}단계 감속 여유`, "앞차 급제동을 가정한 감속도입니다. 값이 클수록 간격이 넓어집니다.", "가깝게", "여유롭게", "gap"];
   focus[`LeadAccelResponseTF${gap}`] = [`앞차 따라가는 반응 ${gap}단계`, `차간 거리 ${gap}단계에서만 적용할 추종 반응입니다.`];
 }
 
@@ -67,12 +67,27 @@ const units = {
 };
 
 const choiceLabels = {
+  AutoTurnControl: [["끄기", "차로 변경·회전", "차로 변경·회전과 감속", "감속만"], ["Off", "Lane change and turn", "Lane change, turn and speed", "Speed only"], ["关闭", "变道和转向", "变道、转向和减速", "仅减速"]],
+  AutoNaviSpeedCtrlMode: [["끄기", "과속카메라", "방지턱 포함", "이동식 단속까지"], ["Off", "Speed cameras", "Include speed bumps", "Include mobile cameras"], ["关闭", "测速摄像头", "含减速带", "含移动测速"]],
+  TurnSpeedControlMode: [["끄기", "카메라", "카메라·경로", "항상 경로"], ["Off", "Camera", "Camera and route", "Always route"], ["关闭", "摄像头", "摄像头和路线", "始终按路线"]],
   MyDrivingMode: [["에코", "안전", "일반", "고속"], ["Eco", "Safe", "Normal", "Highway"], ["节能", "安全", "普通", "高速"]],
   RecordRoadCam: [["끄기", "전방", "전방 + 광각"], ["Off", "Front", "Front + wide"], ["关闭", "前方", "前方和广角"]],
   MyDrivingModeAuto: [["수동", "일반 ↔ 안전", "에코 ↔ 안전"], ["Manual", "Normal ↔ Safe", "Eco ↔ Safe"], ["手动", "普通 ↔ 安全", "节能 ↔ 安全"]],
 };
 
 export const nordicFocus = Object.freeze(focus);
+
+export function nordicDefault(def) {
+  if (def.name === "SoundVolumeAdjust") return 100;
+  if (def.name === "SoundVolumeAdjustEngage") return 10;
+  return def.default;
+}
+
+export function displayRaw(def, value) {
+  if (/^LeadDecelGap[1-4]$/.test(def.name) &&
+      !(Number(value) >= def.min && Number(value) <= def.max)) return def.default;
+  return value;
+}
 
 export function displaySetting(def, lang) {
   const [title, description, lower, upper, viz, divisor, forcedUnit] = focus[def.name] || [];
@@ -85,6 +100,8 @@ export function displaySetting(def, lang) {
   const digits = new Intl.NumberFormat("en", { useGrouping: false, minimumFractionDigits: minimum, maximumFractionDigits: precision });
   const number = value => digits.format(Number(value) / scale);
   const label = value => {
+    value = displayRaw(def, value);
+    if (Number(value) === -1 && def.name === "AutoRoadSpeedAdjust") return ["항상 도로 제한속도로", "Always use road limit", "始终按道路限速"][lc - 1];
     const zero = Number(value) === 0 && def.zero_label;
     if (Number(value) === 0 && !zero && (def.name === "SteerActuatorDelay" || def.name === "CustomSR")) {
       return (lc === 1 ? "자동" : lc === 3 ? "自动" : "Auto");
@@ -104,7 +121,7 @@ export function displaySetting(def, lang) {
     return number(value) + (suffix && suffix !== "%" && suffix !== "°" ? " " : "") + suffix;
   };
   return {
-    title: lang === "ko" ? title : undefined,
+    title: lang === "ko" ? title || (def.name === "TrafficStopDistanceAdjust" ? "신호 정차 위치 보정" : undefined) : undefined,
     description: lang === "ko" ? description : undefined,
     lower: lang === "ko" ? lower : undefined,
     upper: lang === "ko" ? upper : undefined,
@@ -112,6 +129,7 @@ export function displaySetting(def, lang) {
     scale,
     suffix,
     number,
+    entryText: value => Number(value) === -1 && def.name === "CarrotCruiseAtcDecel" ? label(value) : number(value),
     label,
   };
 }
@@ -120,26 +138,25 @@ export function rulerBounds(def) {
   const min = Number(def.min);
   const max = Number(def.max);
   const step = Math.max(1, Number(def.unit) || 1);
-  const base = min < 0 && min + 1 === 0 ? 0 : min;
-  return { min, max, step, base };
+  return { min, max, step };
+}
+
+export function directRulerValue(raw, def) {
+  const value = Math.max(def.min, Math.min(def.max, Math.round(raw)));
+  return value > 0 && value < def.nonzero_min ? Number(def.nonzero_min) : value;
 }
 
 export function snapRulerValue(raw, def) {
-  const { min, max, step, base } = rulerBounds(def);
+  const { min, max, step } = rulerBounds(def);
   if (raw <= min) return min;
   if (raw >= max) return max;
-  const snapped = base + Math.round((raw - base) / step) * step;
-  const value = Math.max(min, Math.min(max, snapped));
-  const nonzeroMin = Number(def.nonzero_min);
-  return value > 0 && value < nonzeroMin ? nonzeroMin : value;
+  return directRulerValue(Math.round(raw / step) * step, def);
 }
 
 export function stepRulerValue(raw, ticks, def) {
-  const { min, max, step, base } = rulerBounds(def);
-  if (ticks < 0 && raw <= min || ticks > 0 && raw >= max) return raw;
-  const index = (raw - base) / step;
-  const first = ticks > 0 ? Math.floor(index) : Math.ceil(index);
-  const next = base + (first + ticks) * step;
+  const { step } = rulerBounds(def);
+  const index = ticks > 0 ? Math.floor(raw / step) : Math.ceil(raw / step);
+  const next = (index + ticks) * step;
   if (ticks < 0 && next > 0 && next < Number(def.nonzero_min)) return 0;
-  return snapRulerValue(next, def);
+  return directRulerValue(next, def);
 }

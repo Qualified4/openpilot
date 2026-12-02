@@ -565,7 +565,7 @@ function formatDashcamClock(epochSeconds) {
 
 function formatDashcamSegmentTimeLabel(entry, segment) {
   const time = dashcamSegmentTime(entry, segment);
-  return formatDashcamClock(time?.startEpoch) || `SEG ${dashcamSegmentIndex(segment)}`;
+  return formatDashcamClock(time?.startEpoch) || getUIText("segment_label", "Segment");
 }
 
 function formatDashcamSegmentFullTime(entry, segment) {
@@ -829,7 +829,7 @@ function dashcamSegmentTileHtml(route, segment, segmentIndex, options = {}) {
         ${roadViewerStatusBadge(entry, segment)}
         <span class="dashcam-segment-read-status"${readStatus ? "" : " hidden"}>${readStatus}</span>
       </div>
-      <div class="dashcam-segment-name">${segAttr}</div>
+      <div class="dashcam-segment-name" title="${segAttr}">${escapeHtml(getUIText("segment_label", "Segment"))} ${dashcamSegmentIndex(segment)}</div>
     </div>
     <button class="dashcam-menu-btn" type="button" data-action="segment-menu" data-route="${routeAttr}" data-segment="${segAttr}" aria-label="${escapeHtml(getUIText("segment_menu", "Segment menu"))}" title="${escapeHtml(getUIText("segment_menu", "Segment menu"))}">
       <svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4m0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4m0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4"/></svg>
@@ -857,10 +857,11 @@ function dashcamRouteCardHtml(entry, index = 0, options = {}) {
     : getUIText("select_all", "Select all");
   const representative = segments[0] || "";
   const routeAttr = escapeHtml(route);
-  const title = escapeHtml(entry.title || dashcamRouteTitle(route));
+  const sequence = /^(\d+)--[a-z0-9]+$/i.exec(route);
+  const title = escapeHtml(sequence ? getUIText("drive_number", "Drive {number}", { number: Number(sequence[1]) }) : entry.title || dashcamRouteTitle(route));
   const latest = escapeHtml(formatRelativeEpoch(entry.latestModifiedEpoch) || localizeRelativeLabel(entry.latestModifiedLabel) || "-");
   const routeTimeRange = formatDashcamTimeRange(entry.routeStartEpoch, entry.routeEndEpoch, { multiline: true });
-  const routeDate = escapeHtml(routeTimeRange.replace("\n", " · ") || entry.dateLabel || route);
+  const routeDate = escapeHtml(routeTimeRange.replace("\n", " · ") || entry.dateLabel || "—");
   const counts = escapeHtml(getUIText("segment_count", "{count} segments", { count: segmentCount }));
   const routeTimestamp = routeTimeRange
     ? `<div class="dashcam-route-preview__timestamp">${escapeHtml(routeTimeRange).replace("\n", "<br>")}</div>`
