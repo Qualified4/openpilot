@@ -30,7 +30,7 @@ const WEB_SETTINGS_GROUPS = [
         descKey: "web_start_page_desc",
         options: [
           { value: "last", labelKey: "web_start_page_last" },
-          { value: "carrot", labelKey: "home" },
+          { value: "carrot", labelKey: "nordic_live" },
           { value: "setting", labelKey: "setting" },
           { value: "tools", labelKey: "tools" },
           { value: "logs", labelKey: "logs" },

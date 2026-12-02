@@ -155,7 +155,7 @@ function updateAppViewportMetrics() {
       } else if (rectHeight > 0) {
         const visibleTop = Math.max(0, Math.round(rect.top));
         const visibleBottom = Math.min(height, Math.round(rect.bottom));
-        navBottomGap = Math.max(0, visibleBottom - visibleTop);
+        if (visibleTop > height / 2) navBottomGap = Math.max(0, visibleBottom - visibleTop);
       }
     }
   }

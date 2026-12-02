@@ -45,7 +45,7 @@ See [Carrot Web](https://github.com/ajouatom/openpilot/wiki/Guide-Carrot-Web) fo
 
 ### Web layout defaults
 
-On a fresh install, `Tools > Web Settings > Layout` starts with **Area 1 full screen** in both orientations: Area 1 is **Carrot Vision** and Area 2 is **Carrot Navi**. **Default** restores both orientations to Area 1 full screen with Carrot Vision in Area 1 and Carrot Navi in Area 2. See [Carrot Web layout](carrot-web.md#layout) for the per-screen details.
+On a fresh install, `Device > Web Settings > Layout` starts with **Area 1 full screen** in both orientations: Area 1 is **Carrot Vision** and Area 2 is **Carrot Navi**. **Default** restores both orientations to Area 1 full screen with Carrot Vision in Area 1 and Carrot Navi in Area 2. See [Carrot Web layout](carrot-web.md#layout) for the per-screen details.
 
 ## Using the Settings screen
 
@@ -53,11 +53,13 @@ Carrot Web provides:
 
 - **Category navigation** through category, group, and section
 - **Search** by display title or parameter name
-- **Favorites** by pressing and holding an item
+- **Favorites** by holding an item or tapping the star on its detail screen
+- **Numeric controls** with a ruler and controls for adjusting by one or five steps. Tap the number to enter a value in the displayed unit. Values snap to the supported range and step. **Restore default** applies to the current setting.
+- **Recently changed** to reopen a setting or undo its latest change
 - **Profiles** to save and restore named groups of values
 - **Compare** to inspect a profile or backup before applying it
 - **Reset** to restore the catalog defaults
-- **File and QR backups** from the tools screen
+- **File and QR backups** from the Device tab
 
 A full reset or a backup from another vehicle can change many values at once. Save the current settings as both a profile and a file first.
 

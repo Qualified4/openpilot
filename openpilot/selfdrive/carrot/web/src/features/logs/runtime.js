@@ -18,6 +18,8 @@ import {
   dashcamWindowNeedsRender,
   loadDashcamReadState,
   loadDashcamRoutes,
+  loadRoadViewerRouteSummary,
+  uploadUnsentDashcamRoute,
   markDashcamScrollBusy,
   maybeLoadMoreDashcamRoutes,
   openDashcamPlayer,
@@ -921,6 +923,9 @@ function bindLogsPage() {
       } else if (action === "route-menu") {
         ev.stopPropagation();
         showDashcamRouteMenu(route).catch(() => {});
+      } else if (action === "upload-route-unuploaded") {
+        actionEl.disabled = true;
+        uploadUnsentDashcamRoute(route).finally(() => { actionEl.disabled = false; });
       } else if (action === "select-route") {
         const shouldClear = actionEl.dataset.selected === "1";
         toggleDashcamRouteSelectAll(route, shouldClear).catch(() => {});
@@ -998,6 +1003,8 @@ const CarrotLogsRuntime = Object.freeze({
   dashcam: Object.freeze({
     load: loadDashcamRoutes,
     render: renderDashcamRoutes,
+    summarizeUnsent: loadRoadViewerRouteSummary,
+    uploadUnsent: uploadUnsentDashcamRoute,
   }),
   screenrecord: Object.freeze({
     load: loadScreenrecordVideos,

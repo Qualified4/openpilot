@@ -45,7 +45,7 @@ function createSearchView({ split = false, query = "", previousQuery = "", curre
     history,
     requestAnimationFrame: (fn) => fn(),
     isCarrotSettingTabActive: () => true,
-    isCompactLandscapeMode: () => split,
+    isSettingSplitMode: () => split,
     isSettingInlineSearchSurfaceActive: () => calls.push(["surfaceActive"]),
     getSettingDerivedModel: () => ({ getGroupMeta: (group) => (group ? { group } : null) }),
     settingValueRepository: { invalidateGroup: (group) => calls.push(["invalidate", group]) },

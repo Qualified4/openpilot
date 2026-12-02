@@ -21,7 +21,7 @@ function createVisibleSearchSurface() {
     SETTING_INLINE_SEARCH_GROUP: "search", settingInlineSearchQuery: "감속",
     screenGroups: { style: { display: "" }, classList: { contains: () => false } },
     document: { hidden: false, getElementById: (id) => elements[id] },
-    isCompactLandscapeMode: () => false, isSettingItemsScreenActive: () => false,
+    isSettingSplitMode: () => false, isSettingItemsScreenActive: () => false,
     isCarrotSettingTabActive: () => true, getSettingProfileByGroup: () => null,
     mountSettingInlineSearch() {}, scheduleSettingLiveRefresh: (delay) => calls.push(delay),
     renderItems: async () => { throw new Error("cached rows should keep their DOM"); },

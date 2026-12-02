@@ -223,10 +223,9 @@ function renderUIText() {
   document.title = "CarrotPilot";
 
   // Nav bar (nested spans — set last child text)
-  setNavText("btnHome", s.home);
-  setNavText("btnSetting", s.setting);
-  setNavText("btnTools", s.tools);
-  setNavText("btnLogs", s.logs);
+  for (const element of document.querySelectorAll("[data-nordic-text]")) {
+    element.textContent = getUIText(element.dataset.nordicText, element.textContent);
+  }
   setNavText("btnTerminal", s.terminal);
   setText("carrotTitle", "CarrotPilot");
 
@@ -245,7 +244,7 @@ function renderUIText() {
   setText("itemsTitle", s.items);
 
   // Tools
-  setText("toolsTitle", s.tools);
+  setText("toolsTitle", getUIText("nordic_device", s.tools));
   setText("gitCommandsTitle", getUIText("git_commands", "Git Commands"));
   setText("userSystemTitle", getUIText("user_system", "User / System"));
   setText("toolsQuickLinkTitle", getUIText("quick_link", "Link"));

@@ -12,7 +12,7 @@ import {
 // values live on the device; last-page history stays browser-local by design.
 
 const WEB_LAST_PAGE_KEY = "carrot_web_last_page";
-const WEB_PRIMARY_PAGES = new Set(["carrot", "setting", "tools", "logs", "terminal"]);
+const WEB_PRIMARY_PAGES = new Set(["home", "carrot", "setting", "tools", "logs", "terminal"]);
 
 // Spec from the backend bootstrap: [{ key, type: "bool"|"enum"|"str", default, choices? }].
 // If it is somehow absent, state is still fully seeded from bootstrap.webSettings
@@ -290,9 +290,9 @@ function getWebStartPage() {
   if (setting !== "last") return setting;
   try {
     const lastPage = localStorage.getItem(WEB_LAST_PAGE_KEY);
-    return WEB_PRIMARY_PAGES.has(lastPage) ? lastPage : "carrot";
+    return WEB_PRIMARY_PAGES.has(lastPage) ? lastPage : "home";
   } catch {
-    return "carrot";
+    return "home";
   }
 }
 

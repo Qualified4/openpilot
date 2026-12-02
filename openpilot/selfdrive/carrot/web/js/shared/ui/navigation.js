@@ -252,9 +252,13 @@ function syncPageDataset(page) {
 }
 
 function syncNavActivePage(page) {
-  setElementClass(btnHome, "active", page === "carrot");
+  setElementClass(btnHome, "active", page === "home" || page === "carrot");
   setElementClass(btnSetting, "active", page === "setting");
-  setElementClass(btnTools, "active", page === "tools");
+  setElementClass(btnTools, "active", ["tools", "terminal", "car", "branch"].includes(page));
+  for (const button of [btnHome, btnSetting, btnLogs, btnTools]) {
+    if (button.classList.contains("active")) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
   setElementClass(btnLogs, "active", page === "logs");
   setElementClass(btnTerminal, "active", page === "terminal");
 }
@@ -262,8 +266,8 @@ function syncNavActivePage(page) {
 function shouldUseSettingSplitLayout(page = CURRENT_PAGE) {
   return Boolean(
     page === "setting" &&
-    typeof isCompactLandscapeMode === "function" &&
-    isCompactLandscapeMode()
+    typeof isSettingSplitMode === "function" &&
+    isSettingSplitMode()
   );
 }
 
@@ -308,13 +312,13 @@ function getPageHistoryState(page) {
   if (page === "tools") return { page: "tools" };
   if (page === "logs") return { page: "logs" };
   if (page === "terminal") return { page: "terminal" };
-  if (page === "carrot") return { page: "carrot" };
+  if (page === "carrot" || page === "home") return { page };
   if (page === "branch") return { page: "branch" };
   return { page: "carrot" };
 }
 
 function resolveWebStartPage() {
-  const fallback = "carrot";
+  const fallback = "home";
   let page = fallback;
   try {
     page = typeof window.getWebStartPage === "function" ? window.getWebStartPage() : fallback;
@@ -688,7 +692,7 @@ function showSettingScreen(which, pushHistory = false) {
   const currentGroupLabel = (!isGroups && CURRENT_GROUP && typeof getSettingGroupLabel === "function")
     ? getSettingGroupLabel(CURRENT_GROUP)
     : (CURRENT_GROUP || "");
-  const splitLandscape = (CURRENT_PAGE === "setting" && typeof isCompactLandscapeMode === "function" && isCompactLandscapeMode());
+  const splitLandscape = (CURRENT_PAGE === "setting" && typeof isSettingSplitMode === "function" && isSettingSplitMode());
   const transitionToken = ++settingScreenTransitionToken;
 
   settingScreenHideTimer = clearPendingScreenHide(settingScreenHideTimer);
@@ -757,8 +761,8 @@ async function goToSettingParent() {
     && typeof SETTING_INLINE_SEARCH_GROUP !== "undefined"
     && CURRENT_GROUP === SETTING_INLINE_SEARCH_GROUP
     && typeof showSettingInlineSearchResultsInGroups === "function"
-    && typeof isCompactLandscapeMode === "function"
-    && !isCompactLandscapeMode()
+    && typeof isSettingSplitMode === "function"
+    && !isSettingSplitMode()
   ) {
     // Single-column search: the results sit on the group screen below this
     // detail, so return to them instead of re-rendering the items list.
@@ -878,7 +882,7 @@ function cleanupSettingBackFrame() {
 
 /* ── Page navigation bindings ───────────────────────────── */
 btnTools.onclick = () => showPage("tools", true, getSwipeTransition(CURRENT_PAGE, "tools"));
-btnHome.onclick = () => showPage("carrot", true, getSwipeTransition(CURRENT_PAGE, "carrot"));
+btnHome.onclick = () => showPage("home", true, getSwipeTransition(CURRENT_PAGE, "home"));
 btnRecordToggle.onclick = () => { if (typeof toggleRecord === "function") toggleRecord(); };
 btnSetting.onclick = () => {
   if (CURRENT_PAGE === "setting") {
@@ -901,8 +905,8 @@ modelTitle.onclick = () => showCarScreen("makers");
 function goBackUnlessSettingSplit() {
   if (
     CURRENT_PAGE === "setting" &&
-    typeof isCompactLandscapeMode === "function" &&
-    isCompactLandscapeMode()
+    typeof isSettingSplitMode === "function" &&
+    isSettingSplitMode()
   ) {
     return;
   }

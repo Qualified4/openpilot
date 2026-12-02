@@ -100,6 +100,8 @@ function settingNodeLabel(node) {
 // A parameter item stores its title in title/etitle/ctitle, not ko/en/zh, so
 // it needs the item text resolver, not the node label one.
 function settingItemTitle(item, fallback = "") {
+  const title = item && window.CarrotNordicSettings.displaySetting(item, LANG).title;
+  if (title) return title;
   return settingDerivedRuntime.localizedItemText(item, "title", "etitle", fallback, LANG);
 }
 
@@ -144,10 +146,7 @@ function getSettingProfilesLabel() {
 }
 
 function getSettingGroupsForDisplay() {
-  const groups = getSettingDerivedModel().getGroupsForDisplay();
-  // Keep the search field mounted above the settings groups.
-  groups.unshift({ group: SETTING_INLINE_SEARCH_GROUP, virtual: true });
-  return groups;
+  return getSettingDerivedModel().getGroupsForDisplay();
 }
 
 function getSettingItemEntriesForGroup(group) {
@@ -295,12 +294,18 @@ function applyRestoredSettingValuesToRenderedItems(values, options = {}) {
     const valueButton = row.querySelector(".val");
     if (!valueButton) return;
     syncSettingControlState(row, values[name]);
+    valueButton.dataset.committedValue = String(values[name]);
     if (animate) {
       row.classList.add("is-restored-live");
       window.setTimeout(() => row.classList.remove("is-restored-live"), 900);
     }
     updated = true;
   });
+  const master = document.getElementById("nordicMaster");
+  for (const row of master?.querySelectorAll("[data-nordic-setting]") || []) {
+    const name = row.dataset.nordicSetting;
+    if (name in values) row.lastElementChild.textContent = formatSettingDisplayValue({ name }, values[name]);
+  }
   return updated;
 }
 
@@ -646,10 +651,10 @@ function getSettingInlineSearchCountLabel() {
 }
 
 function mountSettingInlineSearch(screen = null) {
-  // The field always stays in the group-list slot: on phones the results render
+  // The field always stays in its slot: on phones the results render
   // below it in place (#settingInlineSearchResults), so while typing it must
   // never be reparented — moving a focused input drops the mobile keyboard.
-  const slot = document.querySelector(".setting-inline-search-slot");
+  const slot = document.getElementById("nordicSearchSlot");
   if (!slot) return;
   settingInlineSearchView.mount(slot, null);
   settingInlineSearchView.refresh();
@@ -675,7 +680,7 @@ function getSettingInlineSearchResultsBox() {
 }
 
 function isSettingInlineSearchSurfaceActive() {
-  if (isCompactLandscapeMode()) return isSettingItemsScreenActive();
+  if (isSettingSplitMode()) return isSettingItemsScreenActive();
   const content = document.getElementById("carrotTabContent");
   return Boolean(
     content?.classList.contains("is-inline-search")
@@ -697,12 +702,12 @@ function hasRenderedInlineSearchResults() {
 // Generic renders (params restored, live sync) must follow the surface that is
 // actually showing the search group; null keeps the default items screen.
 function getSettingItemRenderContainer(group = CURRENT_GROUP) {
-  if (group !== SETTING_INLINE_SEARCH_GROUP || isCompactLandscapeMode()) return null;
+  if (group !== SETTING_INLINE_SEARCH_GROUP || isSettingSplitMode()) return null;
   return isSettingInlineSearchSurfaceActive() ? document.getElementById("settingInlineSearchResults") : null;
 }
 
 async function showSettingInlineSearchResultsInGroups(options = {}) {
-  if (isCompactLandscapeMode()) return false;
+  if (isSettingSplitMode()) return false;
   const content = document.getElementById("carrotTabContent");
   const box = getSettingInlineSearchResultsBox();
   if (!content || !box) return false;
@@ -795,7 +800,7 @@ async function applySettingInlineSearch(query = settingInlineSearchView.getQuery
         ? settingInlineSearchPreviousGroup
         : null;
       exitSettingInlineSearchSurface({ keepFocus: true });
-      if (isCompactLandscapeMode()) {
+      if (isSettingSplitMode()) {
         const group = previous || SETTING_FAVORITES_GROUP;
         await activateSettingGroup(group, false, { scrollMode: "restore", animateItems: false });
       } else {
@@ -814,7 +819,7 @@ async function applySettingInlineSearch(query = settingInlineSearchView.getQuery
     saveCurrentSettingScrollPosition();
   }
 
-  if (!isCompactLandscapeMode()) {
+  if (!isSettingSplitMode()) {
     if (!wasSearching) {
       history.pushState({ page: "setting", screen: "items", group: SETTING_INLINE_SEARCH_GROUP }, "");
     }
@@ -928,6 +933,10 @@ function formatSettingDisplayValue(p, value) {
   }
   const declaredOptionLabel = getDeclaredSettingOptionLabel(p?.name, value);
   if (declaredOptionLabel !== null) return declaredOptionLabel;
+  const item = Number.isFinite(Number(p?.min)) ? p : globalThis.CarrotNordicSettings && findSettingItemByName(p?.name)?.item;
+  if (globalThis.CarrotNordicSettings && item?.name && item.name !== "SoundLanguageSetting" && Number.isFinite(Number(item.min))) {
+    return window.CarrotNordicSettings.displaySetting(item, LANG).label(value);
+  }
   const unitType = p?.display_unit || (typeof getSettingDisplayType === "function" ? getSettingDisplayType(p?.name) : "raw");
   const unit = getSettingDisplayUnit(p?.name);
   if (unitType === "decelMps2" && Number.isFinite(Number(value))) {
@@ -1201,8 +1210,11 @@ function getSettingOptionLabel(name, value) {
   return formatSettingDisplayValue({ name }, value);
 }
 
+const nordicTuners = new WeakMap();
+
 function syncSettingControlState(row, value) {
   if (!row) return;
+  nordicTuners.get(row)?.sync(value);
   const text = String(value);
   const valueButton = row.querySelector(".val");
   if (valueButton) {
@@ -1253,6 +1265,10 @@ const settingPageRoot = document.getElementById("pageSetting");
 let settingFabMenuOpen = false;
 let CURRENT_SETTING_DETAIL = null;
 
+function isSettingSplitMode() {
+  return window.matchMedia("(min-width: 768px)").matches;
+}
+
 function isCompactLandscapeMode() {
   // Wide layout = nav rail + two-column split. Shared with the whole app via
   // CarrotLayout so fold/large-panel detection matches CSS.
@@ -1280,7 +1296,7 @@ function getLandscapeDefaultSettingGroup() {
 function primeSettingsSnapshotForFirstEntry(snapshot = window.CarrotSettingsStore?.peek?.()) {
   hydrateSettingUnitIndex(snapshot?.unit_index);
   const catalog = settingEntryController.primeSnapshot(snapshot);
-  if (!catalog || !isCompactLandscapeMode()) return catalog;
+  if (!catalog || !isSettingSplitMode()) return catalog;
 
   const initialGroup = getLandscapeDefaultSettingGroup();
   if (initialGroup) fetchSettingGroupValues(initialGroup).catch(() => {});
@@ -1728,6 +1744,7 @@ function highlightSettingSearchText(text, query) {
 
 async function selectSettingSearchEntry(entry) {
   try {
+    expandNordicAdvanced(entry.originalGroup || entry.group);
     const detailParent = String(entry.detailParent || "");
     if (entry.source === "profile" && entry.profileId && entry.originalGroup) {
       settingProfileSectionExpandedState.set(`${entry.profileId}:${entry.originalGroup}`, true);
@@ -1873,7 +1890,7 @@ let settingViewportLayoutSignature = null;
 function getSettingViewportLayoutSignature() {
   const width = Math.round(window.innerWidth || document.documentElement.clientWidth || 0);
   return {
-    compactLandscape: isCompactLandscapeMode(),
+    compactLandscape: isSettingSplitMode(),
     width,
   };
 }
@@ -1890,12 +1907,11 @@ function hasSettingViewportLayoutChanged() {
 }
 
 function isPortraitInternalScrollMode() {
-  if (window.CarrotLayout?.isWide?.()) return false;
-  return Boolean(window.matchMedia && window.matchMedia("(max-width: 640px), (aspect-ratio < 13/10) and (max-width: 639px), (aspect-ratio < 13/10) and (max-height: 649px)").matches);
+  return !isSettingSplitMode();
 }
 
 function getSettingItemsScrollContainer() {
-  if (isCompactLandscapeMode() && screenItems) return screenItems;
+  if (isSettingSplitMode() && screenItems) return screenItems;
   // 세로 구조(뷰포트 고정 높이 + 화면 내부 스크롤)에서는 활성 화면이 스크롤러다.
   if (isPortraitInternalScrollMode()) {
     if (screenItems && screenItems.style.display !== "none" && !screenItems.classList.contains("hidden")) return screenItems;
@@ -1956,11 +1972,11 @@ function resetSettingItemsViewport() {
   setSettingItemsScrollTop(0);
 }
 
-function hasRenderedSettingItems(group = CURRENT_GROUP) {
+function hasRenderedSettingItems(group = CURRENT_GROUP, detail = "") {
   const itemsBox = getSettingItemRenderContainer(group) || document.getElementById("items");
   if (!itemsBox || !group) return false;
   if (group === SETTING_INLINE_SEARCH_GROUP && itemsBox.dataset.renderedSearchQuery !== settingInlineSearchQuery) return false;
-  return itemsBox.dataset.renderedGroup === group && !itemsBox.dataset.renderedDetail && itemsBox.childElementCount > 0;
+  return itemsBox.dataset.renderedGroup === group && (itemsBox.dataset.renderedDetail || "") === (detail || "") && itemsBox.childElementCount > 0;
 }
 
 function isCarrotSettingTabActive() {
@@ -1982,7 +1998,7 @@ function syncSettingGroupChrome(group = CURRENT_GROUP) {
     if (meta && group) meta.textContent = "1";
     if (group) {
       settingTitle.textContent = (UI_STRINGS[LANG].setting || "Setting") + " - " + detailTitle;
-      setSettingItemsTitle(detailTitle);
+      setSettingItemsTitle(groupLabel);
     }
     return;
   }
@@ -2004,8 +2020,30 @@ function getSettingDetailEntry(group, name) {
   return entries.find((entry) => entry?.item?.name === target) || null;
 }
 
+function hasNordicVolumeDefault(def) {
+  return Number(def.default) === 0 && Number(def.min) > 0 &&
+    ["SoundVolumeAdjust", "SoundVolumeAdjustEngage"].includes(def.name);
+}
+
+async function writeNordicSetting(def, value, options) {
+  if (!hasNordicVolumeDefault(def) || Number(value) !== 0) return writeParam(def.name, value, options);
+
+  // The catalog uses 0 for the factory volume outside the manual adjustment
+  // range. Use the existing single-value backup restore path for this default.
+  const data = new FormData();
+  data.append("file", new Blob([JSON.stringify({ [def.name]: 0 })], { type: "application/json" }), "params_backup.json");
+  const result = await requestJson("/api/params_restore", { method: "POST", body: data });
+  if (result.result?.ok_cnt !== 1) throw new Error(getUIText("failed", "Failed"));
+  const values = await bulkGet([def.name]);
+  const stored = values[def.name];
+  window.dispatchEvent(new CustomEvent("carrot:paramchange", {
+    detail: { name: def.name, value: stored, source: "restore" },
+  }));
+  return { value: stored };
+}
+
 function getSettingDetailTitle(item) {
-  return formatItemText(item, "title", "etitle", item?.name || "");
+  return settingItemTitle(item, item?.name || "");
 }
 
 function isSettingInlineControlTarget(target) {
@@ -2034,11 +2072,13 @@ async function selectSettingDetail(group, name, pushHistory = true) {
   const targetName = String(name || "").trim();
   if (!targetGroup || !targetName) return;
 
+  const entry = getSettingDetailEntry(targetGroup, targetName);
+  expandNordicAdvanced(entry?.group || targetGroup);
   saveCurrentSettingScrollPosition(targetGroup);
   CURRENT_GROUP = targetGroup;
   CURRENT_SETTING_DETAIL = targetName;
   if (targetGroup === SETTING_INLINE_SEARCH_GROUP) settingValueRepository.invalidateGroup(targetGroup);
-  if (targetGroup === SETTING_INLINE_SEARCH_GROUP && !isCompactLandscapeMode()) {
+  if (targetGroup === SETTING_INLINE_SEARCH_GROUP && !isSettingSplitMode()) {
     // The detail opens on the items screen; the search field (and its
     // keyboard) must not hover over it from behind.
     document.getElementById("settingInlineSearchInput")?.blur();
@@ -2423,7 +2463,7 @@ async function transitionSettingItemsContent(renderContent, direction = "forward
   const canAnimate =
     !window.__CARROT_WEB_BOOTSTRAPPING &&
     !reduceMotion &&
-    !isCompactLandscapeMode() &&
+    !isSettingSplitMode() &&
     !settingGroupTransitionLock &&
     settingScreenHost &&
     screenItems &&
@@ -2506,7 +2546,7 @@ async function activateSettingGroup(group, pushHistory = true, options = {}) {
   if (!isCarrotSettingTabActive()) return;
   if (
     group === SETTING_INLINE_SEARCH_GROUP
-    && !isCompactLandscapeMode()
+    && !isSettingSplitMode()
     && typeof showSettingInlineSearchResultsInGroups === "function"
   ) {
     // Single-column layout: the search group is shown in place under its field.
@@ -2533,7 +2573,7 @@ async function activateSettingGroup(group, pushHistory = true, options = {}) {
   // 드릴인 시 그룹 목록을 재생성/재-stagger 하지 않는다 — 그 변화가 '슬라이드로 나가는 중인'
   // 최상위 메뉴에 보여서 어색했다. 활성 표시만 제자리 갱신(reuse 경로)한다.
   renderGroups({ animateGroups: false });
-  if (isCompactLandscapeMode() && CURRENT_PAGE === "setting") {
+  if (isSettingSplitMode() && CURRENT_PAGE === "setting") {
     showSettingScreen("items", false);
     history.replaceState({ page: "setting", screen: "items", group: CURRENT_GROUP || null }, "");
     syncSettingGroupChrome(group);
@@ -2591,8 +2631,8 @@ async function activateSettingGroup(group, pushHistory = true, options = {}) {
 
 function selectGroup(group, pushHistory = true) {
   exitSettingInlineSearchSurface();
-  const shouldPush = pushHistory && !(isCompactLandscapeMode() && CURRENT_PAGE === "setting");
-  const options = (isCompactLandscapeMode() && CURRENT_PAGE === "setting")
+  const shouldPush = pushHistory && !(isSettingSplitMode() && CURRENT_PAGE === "setting");
+  const options = (isSettingSplitMode() && CURRENT_PAGE === "setting")
     ? { animateGroups: false }
     : {};
   activateSettingGroup(group, shouldPush, options).catch((e) => console.log("[Setting] selectGroup failed:", e));
@@ -2648,7 +2688,7 @@ async function renderItems(group, options = {}) {
     history.replaceState({ ...history.state, inlineSearchQuery: settingInlineSearchQuery }, "");
   }
   settingTitle.textContent = (UI_STRINGS[LANG].setting || "Setting") + " - " + (detailTitle || groupLabel);
-  setSettingItemsTitle(detailTitle || groupLabel);
+  setSettingItemsTitle(groupLabel);
   if (meta) {
     meta.classList.remove("setting-profile-meta");
     meta.textContent = group === SETTING_INLINE_SEARCH_GROUP && !detailMode ? getSettingInlineSearchCountLabel()
@@ -2658,7 +2698,7 @@ async function renderItems(group, options = {}) {
   let values = {};
   try {
     values = await fetchSettingGroupValues(group, {
-      force: options.forceValues === true,
+      force: detailMode || options.forceValues === true,
       ttlMs: Number.isFinite(options.ttlMs) ? options.ttlMs : SETTING_VALUES_TTL_MS,
     });
   } catch (e) {
@@ -2761,12 +2801,11 @@ async function renderItems(group, options = {}) {
       }
     }
 
-    const title = formatItemText(p, "title", "etitle", "");
-    const descr = formatItemText(p, "descr", "edescr", "");
+    const model = window.CarrotNordicSettings.displaySetting(p, LANG);
+    const title = settingItemTitle(p, name);
+    const fullDescription = formatItemText(p, "descr", "edescr", "");
+    const descr = model.description || fullDescription;
     const rangeMeta = formatSettingRangeMeta(p);
-    const rangeMetaHtml = rangeMeta
-      ? `<div class="muted mt-sm">${escapeHtml(rangeMeta)}</div>`
-      : "";
 
     const el = document.createElement("div");
     el.className = animateItems ? "setting ui-stagger-item" : "setting";
@@ -2795,13 +2834,12 @@ async function renderItems(group, options = {}) {
         ${riskBadge}
         ${renderSettingFavoriteMark(name)}
       </div>
-      ${settingMarqueeHtml(name, "name")}
-      ${rangeMetaHtml}
     `;
 
     const controlConfig = getSettingControlConfig(p);
     top.classList.toggle("settingTop--choices", controlConfig.kind === "segmented" && Boolean(p.options));
     const compactNumeric = controlConfig.kind === "slider";
+    const useRuler = detailMode && compactNumeric && controlConfig.max > controlConfig.min;
     // The markup comes from the shared component; this file keeps the wiring.
     const control = window.CarrotUI.settingRow.createControl({
       document,
@@ -2835,6 +2873,21 @@ async function renderItems(group, options = {}) {
 
     top.appendChild(left);
     top.appendChild(ctrl);
+    ctrl.hidden = useRuler;
+    if (detailMode && index === 0 && !profile && !p.detail_parent && !p.search_only && getSettingDerivedModel().getGroupMeta(originGroup)?.category !== "EXCLUDED") {
+      const favorite = document.createElement("button");
+      favorite.type = "button";
+      favorite.className = "btn nordic-favorite";
+      favorite.textContent = isSettingFavorite(name) ? "★" : "☆";
+      favorite.setAttribute("aria-label", getSettingFavoritesLabel());
+      favorite.setAttribute("aria-pressed", String(isSettingFavorite(name)));
+      favorite.onclick = async () => {
+        await toggleSettingFavorite(name);
+        favorite.textContent = isSettingFavorite(name) ? "★" : "☆";
+        favorite.setAttribute("aria-pressed", String(isSettingFavorite(name)));
+      };
+      top.appendChild(favorite);
+    }
 
     const d = document.createElement("div");
     d.className = "descr";
@@ -2842,6 +2895,20 @@ async function renderItems(group, options = {}) {
 
     el.appendChild(top);
     el.appendChild(d);
+
+    const cur = (name in values) ? values[name] : p.default;
+    if (useRuler) {
+      const tuner = window.CarrotNordicSettings.createTuner({
+        document, def: p, model, title, text: getUIText, escape: escapeHtml, initial: cur,
+        commit: commitSettingValue,
+        prompt: (value, min, max) => appPrompt(`${min} – ${max}`, {
+          title, defaultValue: value, showCancel: true, inputMode: "decimal",
+        }),
+        invalid: () => showAppToast(getUIText("setting_value_invalid", "Enter a valid number."), { tone: "error" }),
+      });
+      nordicTuners.set(el, tuner);
+      el.appendChild(tuner.root);
+    }
 
     const popularTopValues = Array.isArray(popularEntry?.top_values) ? popularEntry.top_values : [];
     let contextPanel = null;
@@ -2896,7 +2963,7 @@ async function renderItems(group, options = {}) {
       popularChip.setAttribute("aria-label", popularText);
       actions.appendChild(popularChip);
     }
-    if (unitBtn) {
+    if (unitBtn && !useRuler) {
       el.classList.add("setting--has-unit-cycle");
       actions.appendChild(unitBtn);
     }
@@ -2919,18 +2986,18 @@ async function renderItems(group, options = {}) {
     const defaultBtn = document.createElement("button");
     defaultBtn.type = "button";
     defaultBtn.className = "setting-default-reset";
-    defaultBtn.textContent = getUIText("setting_reset_default", "Default");
+    defaultBtn.textContent = detailMode ? getUIText("nordic_restore_default", "Restore default") : getUIText("setting_reset_default", "Default");
     defaultBtn.setAttribute("aria-label", getUIText("setting_reset_default_aria", "Reset to default"));
     defaultBtn.onclick = async (event) => {
       event.stopPropagation();
       const normalizedDefault = normalizeSettingValue(p.default);
-      const target = normalizedDefault === null ? p.default : normalizedDefault;
+      const target = hasNordicVolumeDefault(p) || normalizedDefault === null ? p.default : normalizedDefault;
       const current = val.dataset.committedValue ?? val.dataset.rawValue;
       if (String(target) === String(current)) {
         showAppToast(getUIText("setting_already_default", "Already at default"));
         return;
       }
-      const ok = await appConfirm(
+      const ok = detailMode || await appConfirm(
         getUIText("setting_reset_default_confirm", "Reset to default ({value})?", {
           value: formatSettingDisplayValue(p, target),
         }),
@@ -2941,12 +3008,30 @@ async function renderItems(group, options = {}) {
         },
       );
       if (!ok) return;
-      await commitSettingValue(target);
-      showAppToast(getUIText("setting_reset_default_done", "Restored to default"));
+      const stored = await commitSettingValue(target);
+      if (stored === undefined) return;
+      if (String(stored) === String(p.default)) showAppToast(getUIText("setting_reset_default_done", "Restored to default"));
+      else showAppToast(getUIText("nordic_adjusted", "Device saved {value}", { value: model.label(stored) }));
     };
     actions.appendChild(defaultBtn);
     el.classList.add("setting--has-actions");
     el.appendChild(actions);
+    if (detailMode) {
+      if (fullDescription && fullDescription !== descr) {
+        const more = document.createElement("details");
+        more.className = "nordic-setting-notes";
+        const summary = document.createElement("summary");
+        summary.textContent = getUIText("nordic_setting_notes", "Operating details");
+        const description = document.createElement("p");
+        description.textContent = fullDescription;
+        more.append(summary, description);
+        el.appendChild(more);
+      }
+      const key = document.createElement("small");
+      key.className = "nordic-setting-key";
+      key.textContent = name;
+      el.appendChild(key);
+    }
 
     currentItemContainer.appendChild(el);
     if (contextPanel) {
@@ -2957,7 +3042,6 @@ async function renderItems(group, options = {}) {
       loadSettingDocumentationPanel(contextPanel, name, renderToken);
     }
 
-    const cur = (name in values) ? values[name] : p.default;
     syncSettingControlState(el, cur);
     val.dataset.committedValue = String(cur);
 
@@ -3019,7 +3103,8 @@ async function renderItems(group, options = {}) {
       contextPanel?.root.querySelectorAll("[data-setting-history-undo]").forEach((button) => {
         button.onclick = async (event) => {
           event.stopPropagation();
-          const target = normalizeSettingValue(button.dataset.settingHistoryUndo);
+          const previous = button.dataset.settingHistoryUndo;
+          const target = previous === "0" && hasNordicVolumeDefault(p) ? 0 : normalizeSettingValue(previous);
           if (target === null) return;
           button.disabled = true;
           try {
@@ -3044,15 +3129,18 @@ async function renderItems(group, options = {}) {
             profile.values = nextValues;
           }
         } else {
-          await setParam(name, next, commitOptions);
+          const receipt = await writeNordicSetting(p, next, commitOptions);
+          next = receipt.value;
         }
         syncSettingControlState(el, next);
         val.dataset.committedValue = String(next);
         if (!profile) {
           cacheSettingValue(name, next, group);
           if (originGroup !== group) cacheSettingValue(name, next, originGroup);
+          applyRestoredSettingValuesToRenderedItems({ [name]: next }, { animate: false });
           refreshSettingHistory();
         }
+        return next;
       } catch (e) {
         showAppToast((UI_STRINGS[LANG].set_failed || "set failed: ") + e.message, { tone: "error" });
       }
@@ -3113,15 +3201,17 @@ async function renderItems(group, options = {}) {
         rangeMeta,
         {
           title: title || name,
-          defaultValue: val.dataset.rawValue ?? String(p.default),
-          placeholder: String(p.default),
+          defaultValue: model.number(val.dataset.rawValue ?? p.default),
+          placeholder: model.number(p.default),
+          inputMode: "decimal",
           confirmLabel: getUIText("ok", "OK"),
           cancelLabel: getUIText("cancel", "Cancel"),
           showCancel: true,
         },
       );
       if (input === null) return;
-      const next = normalizeSettingValue(input);
+      const clean = input.trim().replace(",", ".");
+      const next = clean ? normalizeSettingValue(Number(clean) * model.scale) : null;
       if (next === null) {
         showAppToast(getUIText("setting_value_invalid", "Enter a valid number."), { tone: "error" });
         return;
@@ -3228,6 +3318,14 @@ async function renderItems(group, options = {}) {
     }
 
     if (!detailMode) {
+      const titleRow = left.querySelector(".setting-title-row");
+      titleRow.tabIndex = 0;
+      titleRow.setAttribute("role", "button");
+      titleRow.onkeydown = event => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        titleRow.click();
+      };
       el.onclick = (event) => {
         if (el.dataset.settingSuppressClick === "1") return;
         if (isSettingValueControlHit(event, el)) return;
@@ -3239,6 +3337,7 @@ async function renderItems(group, options = {}) {
 
   itemsBox.dataset.renderedGroup = group;
   if (detailMode) itemsBox.dataset.renderedDetail = detailName;
+  renderNordicMaster(group, allEntries, values);
   scheduleSettingOverflowSync(itemsBox);
   window.CarrotSettingsExtensions?.sync?.({ group, detailMode, detailName, root: itemsBox });
   // Legacy panels are migrated into CarrotSettingsExtensions in later phases.
@@ -3436,7 +3535,7 @@ async function syncSettingViewportLayout(options = {}) {
   settingViewportLayoutSignature = getSettingViewportLayoutSignature();
   const animateChrome = options.animateChrome === true;
   const animateItems = options.animateItems === true || animateChrome;
-  const splitLandscape = isCompactLandscapeMode();
+  const splitLandscape = isSettingSplitMode();
   if (typeof syncSettingSplitLayoutClass === "function") {
     syncSettingSplitLayoutClass(splitLandscape);
   }
@@ -3474,7 +3573,7 @@ async function syncSettingViewportLayout(options = {}) {
     CURRENT_GROUP = targetGroup;
     showSettingScreen("items", false);
     syncSettingGroupChrome(targetGroup);
-    if (!hasRenderedSettingItems(targetGroup)) {
+    if (!hasRenderedSettingItems(targetGroup, CURRENT_SETTING_DETAIL)) {
       await renderItems(targetGroup, {
         detailName: CURRENT_SETTING_DETAIL || "",
         scrollMode: "restore",
@@ -3487,7 +3586,7 @@ async function syncSettingViewportLayout(options = {}) {
   if (CURRENT_GROUP) {
     syncSettingGroupChrome(CURRENT_GROUP);
     showSettingScreen("items", false);
-    if (!hasRenderedSettingItems(CURRENT_GROUP)) {
+    if (!hasRenderedSettingItems(CURRENT_GROUP, CURRENT_SETTING_DETAIL)) {
       await renderItems(CURRENT_GROUP, {
         detailName: CURRENT_SETTING_DETAIL || "",
         scrollMode: "restore",
@@ -3576,7 +3675,7 @@ function shouldRefreshSettingValues() {
     !document.hidden &&
     Boolean(CURRENT_GROUP) &&
     (isSettingItemsScreenActive() || isSettingInlineSearchSurfaceActive()) &&
-    hasRenderedSettingItems(CURRENT_GROUP) &&
+    hasRenderedSettingItems(CURRENT_GROUP, CURRENT_SETTING_DETAIL) &&
     !getSettingProfileByGroup(CURRENT_GROUP)
   );
 }

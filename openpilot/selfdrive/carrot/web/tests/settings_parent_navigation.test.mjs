@@ -25,7 +25,7 @@ function createView({ split = false, detail = null, group = "Cruise", previousPa
     CURRENT_PAGE: "setting", CURRENT_GROUP: group, CURRENT_SETTING_DETAIL: detail,
     SETTING_INLINE_SEARCH_GROUP: "search", itemsTitle: {}, history,
     window: { scrollTo() {} }, requestAnimationFrame: (fn) => fn(),
-    shouldUseSettingSplitLayout: () => split, isCompactLandscapeMode: () => split,
+    shouldUseSettingSplitLayout: () => split, isSettingSplitMode: () => split,
     isCarrotSettingTabActive: () => true,
     closeSettingSearchPanel: (options) => calls.push(["closeSearch", options.syncHistory]),
     syncSettingViewportLayout: async () => calls.push(["splitRoot"]),

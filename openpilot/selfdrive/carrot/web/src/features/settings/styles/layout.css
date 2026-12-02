@@ -13,7 +13,7 @@
   }
 }
 
-@media (aspect-ratio < 13/10) and (max-width: 639px), (aspect-ratio < 13/10) and (max-height: 649px) {
+@media (width < 768px) {
   .page--setting .settingTop {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -52,7 +52,7 @@
    Narrow layout (aspect-ratio < 13/10) covers portrait phones AND near-square
    foldables ??the complement of the wide (>= 13/10) split block below, so the
    two stay mutually exclusive and exhaustive (no square-aspect gap). */
-@media (aspect-ratio < 13/10) and (max-width: 639px), (aspect-ratio < 13/10) and (max-height: 649px) {
+@media (width < 768px) {
   .page--setting :is(#settingScreenItems, #settingInlineSearchResults) {
     padding-top: 0;
   }
@@ -150,7 +150,7 @@
 /* Wide layout ??two-column split (group list | detail). Complement of the
    narrow single-column block above; only engages at aspect-ratio >= 13/10 so
    near-square foldables don't get the cramped split. */
-@media (min-aspect-ratio: 13/10), (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2), (min-width: 640px) and (min-height: 650px) {
+@media (min-width: 768px) {
   .page.page--setting {
     --setting-landscape-left-width: clamp(208px, 28vw, 260px);
     --setting-landscape-gap: 12px;

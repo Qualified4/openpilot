@@ -158,6 +158,8 @@ function syncSettingTabPanels(tab = CURRENT_SETTING_TAB) {
 
 function syncSettingTabState(tab = CURRENT_SETTING_TAB) {
   CURRENT_SETTING_TAB = tab === "device" ? "device" : "carrot";
+  if (CURRENT_SETTING_TAB === "device") document.getElementById("nordicRecent").hidden = true;
+  else globalThis.refreshNordicRecent?.().catch(() => {});
   syncSettingTabChrome(CURRENT_SETTING_TAB);
   syncSettingTabPanels(CURRENT_SETTING_TAB);
 }
@@ -289,7 +291,7 @@ async function renderDeviceTab(options = {}) {
       if (CURRENT_SETTING_TAB === "device") renderDeviceGroups({ animateGroups: false });
     });
   }
-  if (typeof isCompactLandscapeMode === "function" && isCompactLandscapeMode()) {
+  if (typeof isSettingSplitMode === "function" && isSettingSplitMode()) {
     await renderDeviceItems(CURRENT_DEVICE_GROUP, false, { animateItems });
   }
 }
@@ -303,7 +305,7 @@ async function selectDeviceGroup(groupId, pushHistory = true) {
   // the title back-chevron / device back button return to the device groups
   // screen. Skip in compact-landscape split (it always shows items).
   const splitLandscape =
-    typeof isCompactLandscapeMode === "function" && isCompactLandscapeMode() && CURRENT_PAGE === "setting";
+    typeof isSettingSplitMode === "function" && isSettingSplitMode() && CURRENT_PAGE === "setting";
   if (pushHistory && !splitLandscape) {
     history.pushState({ page: "setting", tab: "device", screen: "items", deviceGroup: CURRENT_DEVICE_GROUP }, "");
   }
@@ -613,7 +615,7 @@ async function switchSettingTab(tab) {
 
   if (nextTab === "device") {
     await renderDeviceTab();
-    if (!(typeof isCompactLandscapeMode === "function" && isCompactLandscapeMode()) && typeof showSettingScreen === "function") {
+    if (!(typeof isSettingSplitMode === "function" && isSettingSplitMode()) && typeof showSettingScreen === "function") {
       showSettingScreen("groups", false);
       // Mark the device-groups base entry so back from a device submenu returns
       // here (not to the CarrotPilot groups). Mirrors the CarrotPilot flow.
@@ -624,7 +626,7 @@ async function switchSettingTab(tab) {
     return;
   }
 
-  if (typeof isCompactLandscapeMode === "function" && isCompactLandscapeMode() && typeof activateSettingGroup === "function") {
+  if (typeof isSettingSplitMode === "function" && isSettingSplitMode() && typeof activateSettingGroup === "function") {
     const targetGroup = CURRENT_GROUP || (typeof getLandscapeDefaultSettingGroup === "function" ? getLandscapeDefaultSettingGroup() : null);
     if (targetGroup) {
       await activateSettingGroup(targetGroup, false, {
@@ -648,7 +650,7 @@ async function switchSettingTab(tab) {
     if (typeof renderGroups === "function") renderGroups({ animateGroups: true });
     // Re-sync history to the CarrotPilot groups so back/forward stays in step
     // with the visible tab after a tab switch.
-    if (!(typeof isCompactLandscapeMode === "function" && isCompactLandscapeMode())) {
+    if (!(typeof isSettingSplitMode === "function" && isSettingSplitMode())) {
       history.replaceState({ page: "setting", screen: "groups", group: null }, "");
     }
   }

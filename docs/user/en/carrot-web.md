@@ -23,21 +23,20 @@ Carrot Web is a local device-management interface. Do not expose it directly to 
 
 ## Pages at a glance
 
-Navigation may appear as a left rail on a wide display or a bottom bar on a portrait phone.
+The navigation bar sits at the bottom below 768 px and at the top from 768 px.
 
-| Page | Main purpose |
+| Tab | Main purpose |
 |---|---|
-| Drive | Live road video, HUD and driving data, screen-recording control, and recorded-log replay |
-| Settings | carrotpilot and device settings, search, favorites, profiles, and change history |
-| Tools | Vehicle and language selection, web layout, Git management, backup/restore, and system actions |
-| Logs | Dashcam routes, playback, analysis and upload, plus screen-recording playback and download |
-| Terminal | Device terminal and time-limited remote-support sessions |
+| Home | Device and model status, unsent recordings, four common settings, and live drive view |
+| Driving settings | Search, numeric ruler, favorites, profiles, and change history |
+| Drive recordings | Dashcam playback, analysis and upload, plus screen-recording playback and download |
+| Device | Models, updates, vehicle selection, backup and restore, diagnostics, and the terminal |
 
 Some controls or content may be absent depending on device type, driving state, branch, and browser capabilities.
 
 ## Drive page
 
-The Drive page displays live video and driving state. Its usual layout contains road video and an auxiliary information area. Use `Tools > Web Settings` to adjust split direction, visible areas, and content.
+Open **Home → Live drive view** to see live video and driving state. Its usual layout contains road video and an auxiliary information area. Use `Device > Web Settings` to adjust split direction, visible areas, and content.
 
 ### Live video and HUD
 
@@ -45,7 +44,7 @@ With `CarrotVisionEnabled` on, you can start the web camera view while the exter
 
 - Select `Start Drive Vision` to begin connecting to the camera stream.
 - The HUD may show vehicle speed, set speed, speed limit, following gap, lead vehicle, and driving alerts.
-- Enable or disable AR in `Tools > Web Settings`.
+- Enable or disable AR in `Device > Web Settings`.
 - If another browser owns the video stream, the page may say that it is in use elsewhere. Select `Use here` only when you intend to move the stream to the current browser.
 - A parked device or unavailable camera/driving data produces a waiting state instead of live video.
 
@@ -55,13 +54,13 @@ The following-distance bar and its 25 m label show the current dynamically adjus
 
 ### AR display and diagnostics
 
-- Enabling **Show AR** in `Tools > Web Settings` overlays Carrot Navi driving guidance on the Carrot Vision video and requests additional real-time pose and position data only while it is enabled.
+- Enabling **Show AR** in `Device > Web Settings` overlays Carrot Navi driving guidance on the Carrot Vision video and requests additional real-time pose and position data only while it is enabled.
 - **AR debug** shows sign, anchor, and draw counts plus the current blocking reason, and can copy or save its diagnostic history.
 - The replay event timeline distinguishes recorded Carrot Navi connection changes, current and next maneuvers, lane guidance, road-safety alerts, average-speed zones, traffic signals, and intersection guidance.
 
 ### Layout
 
-`Tools > Web Settings > Layout` controls:
+`Device > Web Settings > Layout` controls:
 
 - horizontal or vertical split;
 - split view, Area 1 full screen, or Area 2 full screen;
@@ -81,22 +80,24 @@ The `Record` button on the Drive page toggles the device `ScreenRecord` state.
 1. Select `Record` to start.
 2. Confirm that a `REC` badge appears on the Drive navigation button.
 3. Select `Record` again after capturing the required behavior.
-4. Open `Logs > Screen Record` to play or download the saved file.
+4. Open `Drive recordings > Screen Record` to play or download the saved file.
 
 A screen recording helps explain what was visible, but it does not replace the raw driving log required for vehicle-control analysis. Use [Sending Dashcam Logs for Analysis](dashcam-log-sharing.md) for abnormal driving behavior.
 
 ### Replaying a recorded drive
 
-From `Logs > Dashcam`, open a segment menu and select `Replay` to display the saved road video with recorded driving data on the Drive page. Previous/next segment navigation, playback speed, HUD, events, graphs, sensor views, and raw-log analysis depend on the data stored in that segment and browser support.
+From `Drive recordings > Dashcam`, open a segment menu and select `Replay` to display the saved road video with recorded driving data on the Drive page. Previous/next segment navigation, playback speed, HUD, events, graphs, sensor views, and raw-log analysis depend on the data stored in that segment and browser support.
 
 Recorded replay may stop automatically when real driving begins.
 
 ## Settings page
 
-The Settings page is divided into `Device` and `carrotpilot` tabs.
+**Driving settings** is divided into `Device` and `carrotpilot` tabs.
 
 - Select a group, then an item, to change its value.
-- Search by setting name or description.
+- Search by setting name or description. Opening an advanced search result expands its group.
+- For a numeric setting, scrub the ruler or tap a one-step or five-step button. Tap the large number to enter a value in the displayed unit. **Restore default** applies to the current setting.
+- Use **Recently changed** to reopen a setting or undo its most recent change.
 - Long-press a setting to add or remove it from Favorites.
 - Profiles save a group of values and allow selected values to be applied later.
 - A setting detail page can show popular values, recent change history, and a verified Wiki guide.
@@ -107,7 +108,7 @@ See [Understanding Settings](settings.md) for ranges, units, and a safe tuning o
 
 ## Tools page
 
-Tools contains management actions that can immediately change device or repository state.
+The **Device** tab contains management actions that can immediately change device or repository state.
 `ONNX Lane and BSD Detection` and its detail controls are hidden from the default Carrot Web menu and search.
 
 The **Road Viewer connection**, **Model selection**, and **Software updates** shortcuts at the top of Settings open the existing connection dialog, model picker, and device software menu. When the device hides the software menu, the shortcut takes you to the existing update controls in Tools.
@@ -172,15 +173,15 @@ The page provides file backup/restore, QR backup/restore, setting-value copy, an
 
 ### System command field
 
-The command field at the bottom of Tools accepts only server-allowlisted Git management or inspection commands and diagnostics such as `df`, `free`, and `uptime`. Output appears in the panel below it. Prefer the prepared buttons for routine device operations.
+The command field at the bottom of the Device tab accepts only server-allowlisted Git management or inspection commands and diagnostics such as `df`, `free`, and `uptime`. Output appears in the panel below it. Prefer the prepared buttons for routine device operations.
 
 ## Logs page
 
-Logs has `Dashcam` and `Screen Record` tabs.
+**Drive recordings** has `Dashcam` and `Screen Record` tabs.
 
 ### Dashcam
 
-- View a card and time range for each drive.
+- Check each drive’s time range and Road Viewer progress. **Select all and send unsent** opens the upload preview. It includes driving logs and summary footage, with optional full-resolution front and wide video. The **Sent** badge is based on the rlog and qcamera files. Expand the card to resend an already uploaded segment.
 - Expand a card to see segments of about one minute each.
 - Select a segment to play its road video.
 - The segment menu offers recorded-drive replay, log upload, and `qcamera`, `rlog`, or `qlog` download.
@@ -196,7 +197,7 @@ The newest files appear first with name, saved time, and size. Select a row to p
 
 ## Terminal page
 
-Terminal connects to the device's `carrot-terminal` tmux session. It provides reconnect, clear display, `Ctrl+C`, arrows, Tab, and other mobile-friendly helper keys.
+**Device → Terminal** connects to the device's `carrot-terminal` tmux session. It provides reconnect, clear display, `Ctrl+C`, arrows, Tab, and other mobile-friendly helper keys.
 
 Terminal commands run immediately on the device and can have a much wider impact than prepared Tools actions. Do not enter a command you do not understand. If disconnected, try `Reconnect` first. `Clear` only clears the visible terminal display; it does not delete device files.
 

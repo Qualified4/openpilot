@@ -1,0 +1,178 @@
+import { rulerBounds, snapRulerValue, stepRulerValue } from "./display.js";
+
+function topCar(x, y, color, angle = 0, opacity = 1) {
+  return `<g transform="translate(${x} ${y}) rotate(${angle})" opacity="${opacity}">
+    <rect x="-26" y="-12" width="52" height="24" rx="8" fill="${color}"/>
+    <rect x="2" y="-9" width="10" height="18" rx="3" fill="#0006"/>
+    <rect x="-18" y="-8" width="7" height="16" rx="3" fill="#0004"/>
+  </g>`;
+}
+
+// Each diagram is relative to the setting's range, independent of live sensors.
+function roadSvg(model, value, fraction, text, escape) {
+  const amber = "var(--nordic-accent)";
+  const road = "var(--nordic-raised)";
+  const line = "var(--nordic-road-line)";
+  const caption = escape(model.label(value));
+  let body;
+  if (model.viz === "gap" || model.viz === "camera") {
+    const ahead = 125 + fraction * 138;
+    const mark = model.viz === "gap" ? topCar(ahead, 44, "#6a6964")
+      : `<path d="M${ahead} 22v44" stroke="${amber}" stroke-width="2" stroke-dasharray="4 4"/>`;
+    body = `<rect y="8" width="320" height="72" rx="8" fill="${road}"/>
+      <path d="M14 20H306M14 68H306" stroke="${line}" stroke-width="2" stroke-dasharray="14 12"/>
+      ${topCar(46, 44, amber)}${mark}
+      <path d="M74 94H${ahead - 28}M74 89v10M${ahead - 28} 89v10" stroke="${line}"/>
+      <text x="${(ahead + 46) / 2}" y="113" text-anchor="middle">${caption}</text>`;
+  } else if (model.viz === "lane") {
+    const y = x => 58 + 21 * Math.exp(-fraction * 9 * (x - 42) / 260);
+    const path = Array.from({ length: 27 }, (_, i) => `${i ? "L" : "M"}${42 + 10 * i} ${y(42 + 10 * i).toFixed(1)}`).join("");
+    body = `<rect y="6" width="320" height="106" rx="8" fill="${road}"/>
+      <path d="M14 22H306M14 96H306" stroke="${line}" stroke-width="2"/>
+      <path d="M14 58H306" stroke="${line}" stroke-dasharray="3 9"/>
+      <path d="${path}" fill="none" stroke="${amber}" stroke-width="3"/>
+      ${topCar(48, y(48), amber, -fraction * 27)}${topCar(282, y(282), amber, 0, .35)}`;
+  } else {
+    const depth = model.viz === "early" ? (0.35 - fraction) * 30 : fraction * 19;
+    const track = "M8 92C140 92 216 80 307 16";
+    const path = `M8 92C140 92 216 ${80 + depth} 307 16`;
+    body = `<path d="${track}" stroke="${line}" stroke-width="48" fill="none"/>
+      <path d="${track}" stroke="${road}" stroke-width="44" fill="none"/>
+      <path d="${track}" stroke="${line}" stroke-dasharray="3 9" fill="none"/>
+      <path d="${path}" stroke="${amber}" stroke-width="3" ${model.viz === "speed" ? `stroke-dasharray="3 ${5 + fraction * 13}" stroke-linecap="round"` : ""} fill="none"/>
+      ${topCar(50, 90, amber, -4)}
+      <text x="14" y="23">${caption}</text>`;
+  }
+  return `<svg viewBox="0 0 320 118" role="img" aria-label="${escape(text("nordic_preview", "Illustrative setting preview"))}">${body}</svg>`;
+}
+
+export function createNordicTuner({ document, def, model, title, text, escape, initial, commit, prompt, invalid }) {
+  const { min, max, step } = rulerBounds(def);
+  const trackSize = (max - min) / step;
+  const tickWidth = 10;
+  const tickCount = Math.min(1000, trackSize);
+  const rulerScale = tickCount / trackSize;
+  const rawDefault = Number(def.default);
+  const clampedDefault = Math.max(min, Math.min(max, rawDefault));
+  const root = document.createElement("section");
+  root.className = "nordic-tuner";
+  root.innerHTML = `
+    ${model.viz ? '<div class="nordic-road"></div>' : ""}
+    <button type="button" class="nordic-number"><strong></strong><small></small><span>${escape(text("nordic_direct", "Tap to enter a number"))}</span></button>
+    <p class="nordic-compare"></p>
+    <div class="nordic-ruler" role="slider" tabindex="0" aria-label="${escape(title)}">
+      <div class="nordic-ticks" aria-hidden="true"><i>${escape(text("nordic_default_mark", "Default"))}</i></div><span class="nordic-needle" aria-hidden="true"></span>
+    </div>
+    <div class="nordic-ends"><span>${escape(model.lower || model.label(min))}</span><span>${escape(model.upper || model.label(max))}</span></div>
+    <div class="nordic-steps">${[-5, -1, 1, 5].map(ticks => `<button type="button" class="btn" data-ticks="${ticks}">${escape(text("nordic_ticks", "{steps} steps", { steps: (ticks > 0 ? "+" : "−") + Math.abs(ticks) }))}</button>`).join("")}</div>
+  `;
+  const number = root.querySelector(".nordic-number");
+  const valueText = number.querySelector("strong");
+  const unitText = number.querySelector("small");
+  const compare = root.querySelector(".nordic-compare");
+  const ruler = root.querySelector(".nordic-ruler");
+  const strip = root.querySelector(".nordic-ticks");
+  const visual = root.querySelector(".nordic-road");
+  const buttons = [...root.querySelectorAll("[data-ticks]")];
+  const position = value => (Math.max(min, Math.min(max, value)) - min) / step * rulerScale * tickWidth;
+  strip.style.width = `${tickCount * tickWidth + 1}px`;
+  strip.querySelector("i").style.left = `${position(clampedDefault)}px`;
+  const labelEvery = tickCount > 80 ? 10 : 5;
+  for (let tick = 0; tick <= tickCount; tick += labelEvery) {
+    const label = document.createElement("span");
+    label.style.left = `${tick * tickWidth}px`;
+    label.textContent = model.number(snapRulerValue(min + tick * step / rulerScale, def));
+    strip.appendChild(label);
+  }
+  ruler.setAttribute("aria-valuemin", model.number(min));
+  ruler.setAttribute("aria-valuemax", model.number(max));
+
+  let stored = Number(initial);
+  let preview = stored;
+  let drag = null;
+  let saving = false;
+  function paint(value) {
+    preview = value;
+    const label = model.label(value);
+    const numericLabel = model.number(value);
+    const showUnit = Boolean(model.suffix && label.startsWith(numericLabel) && label.endsWith(model.suffix));
+    valueText.textContent = showUnit ? numericLabel : label;
+    unitText.textContent = showUnit ? model.suffix : "";
+    const direction = value < rawDefault ? model.lower : model.upper;
+    const difference = model.number(Math.abs(value - rawDefault));
+    compare.textContent = value === rawDefault
+      ? text("nordic_at_default", "At default")
+      : direction
+        ? text("nordic_difference", "{value} {direction} than default", {
+          value: [difference, model.suffix].filter(Boolean).join(" "), direction,
+        })
+        : text("nordic_compare", "Default {value}", { value: model.label(rawDefault) });
+    ruler.setAttribute("aria-valuenow", model.number(Math.max(min, Math.min(max, value))));
+    ruler.setAttribute("aria-valuetext", label);
+    strip.style.transform = `translateX(${-position(value)}px)`;
+    buttons.forEach(button => {
+      button.disabled = saving || stepRulerValue(value, Number(button.dataset.ticks), def) === value;
+    });
+    if (visual) visual.innerHTML = roadSvg(model, value, (Math.max(min, Math.min(max, value)) - min) / (max - min), text, escape);
+  }
+
+  async function save(value) {
+    if (saving || value === stored || !root.isConnected) return paint(stored);
+    saving = true;
+    paint(value);
+    try { await commit(value); }
+    finally {
+      saving = false;
+      paint(stored);
+    }
+  }
+
+  ruler.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.button !== 0 || saving) return;
+    event.stopPropagation();
+    drag = { id: event.pointerId, x: event.clientX, value: stored };
+    ruler.setPointerCapture(event.pointerId);
+  });
+  ruler.addEventListener("pointermove", event => {
+    if (drag?.id !== event.pointerId) return;
+    const ticks = Math.round((drag.x - event.clientX) / tickWidth);
+    paint(ticks ? stepRulerValue(drag.value, ticks, def) : drag.value);
+  });
+  ruler.addEventListener("pointerup", event => {
+    if (drag?.id !== event.pointerId) return;
+    drag = null;
+    void save(preview);
+  });
+  for (const eventName of ["pointercancel", "lostpointercapture"]) {
+    ruler.addEventListener(eventName, event => {
+      if (drag?.id !== event.pointerId) return;
+      drag = null;
+      paint(stored);
+    });
+  }
+  ruler.addEventListener("keydown", event => {
+    if (saving) return;
+    const ticks = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -5, PageUp: 5 }[event.key];
+    const value = ticks ? stepRulerValue(stored, ticks, def) : { Home: min, End: max }[event.key];
+    if (typeof value !== "number") return;
+    event.preventDefault();
+    void save(value);
+  });
+  for (const button of buttons) {
+    button.addEventListener("click", () => void save(stepRulerValue(stored, Number(button.dataset.ticks), def)));
+  }
+  number.addEventListener("click", async () => {
+    if (saving) return;
+    const result = await prompt(model.number(stored), model.label(min), model.label(max));
+    if (result === null) return;
+    const input = result.trim().replace(",", ".");
+    if (!input || !Number.isFinite(Number(input))) return invalid();
+    await save(snapRulerValue(Number(input) * model.scale, def));
+  });
+
+  paint(stored);
+  return { root, sync(value) {
+    stored = Number(value);
+    if (!drag) paint(stored);
+  } };
+}

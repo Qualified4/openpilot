@@ -1,3 +1,4 @@
+import { nordicFocus } from "./nordic/display.js";
 import {
   extractSettingChosung,
   settingSearchKeywords,
@@ -234,7 +235,7 @@ export function createSettingsDerivedModel(options = {}) {
     if (!keywords.length) return { entries: [], total: 0 };
     if (!inlineSearchIndex) {
       const text = (node) => node
-        ? [node.name, node.title, node.etitle, node.ctitle, node.descr, node.edescr, node.cdescr]
+        ? [node.name, node.title, node.etitle, node.ctitle, node.descr, node.edescr, node.cdescr, ...((nordicFocus[node.name] || []).slice(0, 2))]
         : [];
       const seen = new Set();
       const ordered = groups.filter(({ group }) => !isExcluded(group))
@@ -253,7 +254,7 @@ export function createSettingsDerivedModel(options = {}) {
           .filter(Boolean).join("\n").normalize("NFC").toLowerCase();
         return {
           entry,
-          title: [item.title, item.etitle, item.ctitle].filter(Boolean).join("\n").normalize("NFC").toLowerCase(),
+          title: [item.title, item.etitle, item.ctitle, nordicFocus[item.name]?.[0]].filter(Boolean).join("\n").normalize("NFC").toLowerCase(),
           haystack,
           // Precomputed Korean initial-consonant projection (초성 검색).
           chosung: extractSettingChosung(haystack),
@@ -284,7 +285,7 @@ export function createSettingsDerivedModel(options = {}) {
     // NFC so a decomposed query (some IMEs, macOS) still matches; the shared
     // matcher normalizes its query the same way. A child also carries the
     // parent's text so the feature name finds its nested controls.
-    const haystack = [sourceLabel, profileName, groupLabel, contextGroupLabel, item.name, title, descr,
+    const haystack = [sourceLabel, profileName, groupLabel, contextGroupLabel, item.name, title, descr, ...(nordicFocus[item.name] || []).slice(0, 2),
       parentItem?.name, parentTitle, parentDescr]
       .join("\n")
       .normalize("NFC")

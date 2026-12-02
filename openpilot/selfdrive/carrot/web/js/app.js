@@ -15,7 +15,7 @@ window.addEventListener("popstate", async (ev) => {
   if (st.page === "home" || st.page === "carrot") {
     CURRENT_GROUP = null;
     CURRENT_MAKER = null;
-    showPage("carrot", false);
+    showPage(st.page, false);
     return;
   }
 
@@ -35,7 +35,7 @@ window.addEventListener("popstate", async (ev) => {
     CURRENT_GROUP = st.group || null;
     showPage("setting", false);
 
-    if (isCompactLandscapeMode()) {
+    if (isSettingSplitMode()) {
       const targetGroup = CURRENT_GROUP || getLandscapeDefaultSettingGroup();
       if (targetGroup) {
         CURRENT_GROUP = targetGroup;
