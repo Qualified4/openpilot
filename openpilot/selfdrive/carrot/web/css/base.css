@@ -244,12 +244,15 @@ body:has(.page-transitioning) {
   pointer-events: none;
 }
 
+.topbar .nav-btn.has-git-updates:not(.is-working) {
+  flex-direction: row;
+  gap: 4px;
+}
+
 .topbar .nav-btn.has-git-updates:not(.is-working)::after {
   content: attr(data-git-behind);
-  position: absolute;
-  top: 6px;
-  right: 9px;
-  min-width: 22px;
+  flex: none;
+  min-width: 20px;
   height: 20px;
   padding: 0 6px;
   border-radius: 999px;

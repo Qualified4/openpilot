@@ -330,15 +330,16 @@ function gitUpdateView(status = {}) {
   const waiting = jobs.some(job => job?.status === "running" && /^(git_|rebuild_all$)/.test(job.action)) ||
     (!failed && (status.state === "busy" || auto.status === "waiting"));
   const differentTarget = target => Boolean(status.head && target && target !== status.head);
-  const ready = status.available === true && (status.staged_update?.ready === true ||
+  const ready = status.staged_update?.ready === true || (status.available === true && (
     (auto.status === "reboot_pending" && differentTarget(auto.target_head)) ||
     differentTarget(status.manualStagedCommit) ||
-    (!("staged_update" in status) && status.legacyReady === true));
+    (!("staged_update" in status) && status.legacyReady === true)));
   const hasError = !ready && (status.available === false || failed ||
     (status.state && status.state !== "ok" && status.state !== "busy") ||
     !Number.isSafeInteger(behind) || behind < 0);
   const hasUpdates = behind > 0 && !hasError && !waiting && !ready && status.available === true;
   const message = ready ? getUIText("nordic_update_ready", "Update ready · Awaiting reboot")
+    : waiting ? getUIText("nordic_update_busy", "Update in progress")
     : hasUpdates ? getUIText("nordic_update_count", "{count} updates available", { count: behind })
     : !hasError && !waiting && status.available === true && behind === 0 ? getUIText("nordic_latest", "Software up to date")
     : getUIText("nordic_update_unknown", "Update status unavailable");

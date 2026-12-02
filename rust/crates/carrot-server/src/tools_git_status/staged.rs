@@ -3,7 +3,7 @@ use openpilot_update_notify::{is_sha, Identity};
 use serde::Deserialize;
 use std::{
     fs,
-    io::{BufReader, Read},
+    io::{BufRead, BufReader, ErrorKind, Read},
     os::unix::fs::OpenOptionsExt,
     path::{Component, Path},
     process::Command,
@@ -40,8 +40,7 @@ fn marker(finalized: &Path) -> Option<Identity> {
     (marker.schema == 1 && id.valid()).then_some(id)
 }
 
-// Detached HEAD and loose branches cover device checkouts. Let Git resolve
-// packed refs, symbolic ref chains and linked worktrees.
+// Let Git resolve symbolic ref chains and linked worktrees.
 fn running_head(repository: &Path) -> Option<String> {
     let git = repository.join(".git");
     if let Ok(head) = fs::read_to_string(git.join("HEAD")) {
@@ -54,10 +53,23 @@ fn running_head(repository: &Path) -> Option<String> {
             if path.starts_with("refs")
                 && path.components().all(|c| matches!(c, Component::Normal(_)))
             {
-                if let Ok(sha) = fs::read_to_string(git.join(path)) {
-                    if is_sha(sha.trim()) {
-                        return Some(sha.trim().to_owned());
+                match fs::read_to_string(git.join(path)) {
+                    Ok(sha) if is_sha(sha.trim()) => return Some(sha.trim().to_owned()),
+                    Err(err) if err.kind() == ErrorKind::NotFound => {
+                        if let Ok(file) = fs::File::open(git.join("packed-refs")) {
+                            for line in BufReader::new(file).split(b'\n').map_while(Result::ok) {
+                                if let Some(sha) = line
+                                    .strip_suffix(reference.as_bytes())
+                                    .and_then(|prefix| prefix.strip_suffix(b" "))
+                                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                                    .filter(|sha| is_sha(sha))
+                                {
+                                    return Some(sha.to_owned());
+                                }
+                            }
+                        }
                     }
+                    _ => {}
                 }
             }
         }
@@ -123,6 +135,20 @@ mod tests {
             fs::write(dir.join(".overlay_consistent"), "").unwrap();
         }
         status(root, root)
+    }
+
+    #[test]
+    fn reads_exact_branch_from_packed_refs_without_git_objects() {
+        let temp = tempfile::tempdir().unwrap();
+        let git = temp.path().join(".git");
+        fs::create_dir(&git).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let other = "a".repeat(40);
+        let head = "b".repeat(40);
+        fs::write(git.join("packed-refs"), format!(
+            "# pack-refs with: peeled\n{other} refs/heads/main-old\n^{other}\n{head} refs/heads/main\n"
+        )).unwrap();
+        assert_eq!(running_head(temp.path()), Some(head));
     }
 
     #[test]

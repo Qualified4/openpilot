@@ -167,6 +167,11 @@
   padding-right: 8px;
 }
 
+.git-pull-btn:has(> .git-pull-btn__badge[hidden]) {
+  justify-content: center;
+  padding: 0 16px;
+}
+
 .git-pull-btn__badge {
   display: inline-flex;
   align-items: center;

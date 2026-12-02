@@ -69,11 +69,21 @@ test("marker, automatic pending and legacy readiness are qualified by their sour
     [{ ...latest, auto_update: { status: "reboot_pending", target_head: latest.head } }, "nordic_latest"],
     [{ available: true, behind: 0, head: "old" }, "nordic_update_ready"],
     [latest, "nordic_latest"],
-    [{ ...latest, staged_update: { ready: true }, available: false }, "nordic_update_unknown"],
+    [{ available: false, state: "fetch_error", staged_update: { ready: true } }, "nordic_update_ready"],
+    [{ available: false, state: "fetch_error", staged_update: { ready: false } }, "nordic_update_unknown"],
   ]) {
     ctx.getJson = async () => status;
     await ctx.refreshGitPullStatus({ force: true });
     expectUi(message, message === "nordic_update_ready" ? "nordic_reboot_apply" : undefined);
+  }
+});
+
+test("busy and automatic waiting show progress on both cards", async () => {
+  const { ctx, expectUi } = fixture();
+  for (const status of [{ available: false, state: "busy" }, { ...latest, behind: 1, auto_update: { status: "waiting" } }]) {
+    ctx.getJson = async () => status;
+    await ctx.refreshGitPullStatus({ force: true });
+    expectUi("nordic_update_busy");
   }
 });
 
