@@ -88,10 +88,18 @@ fn init_boottime_offset(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameEofAction {
+    Process,
+    Duplicate,
+    Restarted,
+}
+
 fn sync_boottime_offset<B>(
     offset: &mut BoottimeOffset,
     frames: &mut FrameBuffer<B>,
     daemon: &mut Daemon,
+    last_eof_boot: &mut Option<u64>,
     mut monotonic: impl FnMut() -> i64,
     boottime: impl FnMut() -> i64,
 ) -> Option<i64> {
@@ -101,18 +109,37 @@ fn sync_boottime_offset<B>(
         return Some(now);
     };
     let jumped = sampled.abs_diff(offset.value) > OFFSET_JUMP_THRESHOLD_NS;
-    let was_uncalibrated = !offset.calibrated;
-    offset.value = sampled;
-    offset.calibrated = true;
     if jumped {
+        offset.value = sampled;
+        offset.calibrated = true;
         frames.clear();
+        *last_eof_boot = None;
         daemon.invalidate(now);
         return None;
     }
-    if was_uncalibrated {
+    if !offset.calibrated {
+        offset.value = sampled;
+        offset.calibrated = true;
         frames.clear();
     }
     Some(now)
+}
+
+fn check_camera_eof(
+    last_eof_boot: &mut Option<u64>,
+    daemon: &mut Daemon,
+    eof_boot: u64,
+    stamp: i64,
+) -> FrameEofAction {
+    if last_eof_boot.is_some_and(|last| eof_boot < last) {
+        daemon.invalidate(stamp);
+        *last_eof_boot = None;
+        FrameEofAction::Restarted
+    } else if *last_eof_boot == Some(eof_boot) {
+        FrameEofAction::Duplicate
+    } else {
+        FrameEofAction::Process
+    }
 }
 
 pub(crate) fn load_model() -> anyhow::Result<StripModel> {
@@ -157,6 +184,7 @@ pub fn run() -> anyhow::Result<()> {
     let mut daemon = Daemon::new(Recogniser::new(model));
     let mut last_error = None;
     let mut offset = init_boottime_offset(monotonic_ns, || clock_ns(ClockId::Boottime));
+    let mut last_eof_boot: Option<u64> = None;
     while !stopping.load(Ordering::Relaxed) {
         let mut model = None;
         for message in input.receive(Duration::from_millis(100))? {
@@ -172,6 +200,7 @@ pub fn run() -> anyhow::Result<()> {
             if !frames.frames.is_empty() {
                 daemon.invalidate(monotonic_ns());
                 frames.clear();
+                last_eof_boot = None;
             }
             if !camera.connect()? {
                 continue;
@@ -199,6 +228,7 @@ pub fn run() -> anyhow::Result<()> {
             &mut offset,
             &mut frames,
             &mut daemon,
+            &mut last_eof_boot,
             monotonic_ns,
             || clock_ns(ClockId::Boottime),
         ) else {
@@ -214,8 +244,9 @@ pub fn run() -> anyhow::Result<()> {
         let Some((frame, kind)) = frames.select(model.frame_id, model.timestamp_eof) else {
             continue;
         };
+        let frame_eof_boot = frame.eof;
         let (Ok(eof), Ok(model_eof)) =
-            (i64::try_from(frame.eof), i64::try_from(model.timestamp_eof))
+            (i64::try_from(frame_eof_boot), i64::try_from(model.timestamp_eof))
         else {
             continue;
         };
@@ -223,9 +254,10 @@ pub fn run() -> anyhow::Result<()> {
         if !(0..MAX_HOLD_NS).contains(&(now - stamp)) {
             continue;
         }
-        if crate::daemon::camera_restarted(daemon.last_stamp, stamp) {
-            daemon.invalidate(stamp);
-        } else if daemon.last_stamp == Some(stamp) {
+        if matches!(
+            check_camera_eof(&mut last_eof_boot, &mut daemon, frame_eof_boot, stamp),
+            FrameEofAction::Duplicate
+        ) {
             continue;
         }
         let Ok(model_eof) = (model_eof - offset.value).try_into() else {
@@ -262,13 +294,17 @@ pub fn run() -> anyhow::Result<()> {
         ) else {
             continue;
         };
-        match daemon.step(
+        let step = daemon.step(
             &model,
             now,
             Some((frame.frame_id, stamp as u64, &image, kind, frame.recv_ns)),
             monotonic_ns,
             |now| (now - stamp >= MAX_HOLD_NS).then_some("hold"),
-        ) {
+        );
+        if daemon.last_stamp == Some(stamp) {
+            last_eof_boot = Some(frame_eof_boot);
+        }
+        match step {
             Step::Published { packet, .. } => {
                 let publish_time = packet["publishMonoTimeNanos"]
                     .as_u64()
@@ -370,6 +406,7 @@ mod tests {
             value: 5_000_000_000,
             calibrated: true,
         };
+        let mut last_eof_boot = Some(15_000_000_000u64);
 
         // 1. All 3 attempts preempted with strictly monotonic MONOTONIC timestamps and
         //    120 ms brackets whose midpoint error is -60 ms (> 50 ms jump threshold).
@@ -389,6 +426,7 @@ mod tests {
             &mut offset,
             &mut frames,
             &mut daemon,
+            &mut last_eof_boot,
             || m.next().unwrap(),
             || b.next().unwrap(),
         );
@@ -401,16 +439,19 @@ mod tests {
             }
         );
         assert_eq!(frames.frames.len(), 1);
+        assert_eq!(last_eof_boot, Some(15_000_000_000));
         assert_eq!(daemon.last_stamp, Some(initial_stamp));
 
-        // 2. Tight bracket within 50 ms threshold (exact boundary +50_000_000 ns) ->
-        //    silently updates offset without clearing frames or invalidating daemon.
+        // 2. Tight bracket within 50 ms threshold (exact boundary +50_000_000 ns) while
+        //    already calibrated -> keeps calibrated offset stable without clearing frames
+        //    or invalidating daemon.
         let mut m = [11_000_000_000i64, 11_000_020_000, 11_000_030_000].into_iter();
         let mut b = [16_050_010_000i64].into_iter();
         let now = sync_boottime_offset(
             &mut offset,
             &mut frames,
             &mut daemon,
+            &mut last_eof_boot,
             || m.next().unwrap(),
             || b.next().unwrap(),
         );
@@ -418,16 +459,17 @@ mod tests {
         assert_eq!(
             offset,
             BoottimeOffset {
-                value: 5_050_000_000,
+                value: 5_000_000_000,
                 calibrated: true,
             }
         );
         assert_eq!(frames.frames.len(), 1);
+        assert_eq!(last_eof_boot, Some(15_000_000_000));
         assert_eq!(daemon.last_stamp, Some(initial_stamp));
 
         // 3. Attempt 1 preempted (3 ms), attempt 2 tight with strictly monotonic timestamps
         //    and genuine suspend jump (+50_000_001 ns > 50 ms) -> updates offset, clears
-        //    frames, and invalidates daemon.
+        //    frames & last_eof_boot, and invalidates daemon.
         let jump_now = 12_004_100_000i64;
         let mut m = [
             12_000_000_000i64,
@@ -438,14 +480,15 @@ mod tests {
         ]
         .into_iter();
         let mut b = [
-            17_050_000_000i64,
-            17_104_020_001, // offset = 5_100_000_001 (+50_000_001 ns > 50 ms)
+            17_000_000_000i64,
+            17_054_020_001, // offset = 5_050_000_001 (+50_000_001 ns > 50 ms)
         ]
         .into_iter();
         let res = sync_boottime_offset(
             &mut offset,
             &mut frames,
             &mut daemon,
+            &mut last_eof_boot,
             || m.next().unwrap(),
             || b.next().unwrap(),
         );
@@ -453,11 +496,12 @@ mod tests {
         assert_eq!(
             offset,
             BoottimeOffset {
-                value: 5_100_000_001,
+                value: 5_050_000_001,
                 calibrated: true,
             }
         );
         assert!(frames.frames.is_empty());
+        assert!(last_eof_boot.is_none());
         assert!(daemon.last_stamp.is_none());
         let side = || filter_input("unknown", "unknown", 0., 0., jump_now, false, "lane_prob_dip");
         let pkt = daemon.packet(
@@ -507,6 +551,7 @@ mod tests {
         let mut daemon = Daemon::new(Recogniser::new(load_model().unwrap()));
         let initial_stamp = 10_500_000_000i64;
         daemon.last_stamp = Some(initial_stamp);
+        let mut last_eof_boot: Option<u64> = None;
         let mut frames: FrameBuffer<usize> = FrameBuffer::default();
         frames.push(Buffered {
             frame_id: 1,
@@ -524,6 +569,7 @@ mod tests {
             &mut offset,
             &mut frames,
             &mut daemon,
+            &mut last_eof_boot,
             || m1.next().unwrap(),
             || b1.next().unwrap(),
         );
@@ -564,6 +610,7 @@ mod tests {
             &mut offset,
             &mut frames,
             &mut daemon,
+            &mut last_eof_boot,
             || m2.next().unwrap(),
             || b2.next().unwrap(),
         )
@@ -575,5 +622,107 @@ mod tests {
         let age = now2 - stamp;
         assert_eq!(age, 20_030_000);
         assert!((0..MAX_HOLD_NS).contains(&age));
+    }
+
+    #[test]
+    fn nearest_reselection_under_tight_jitter_skips_duplicate_and_real_eof_regression_restarts() {
+        let true_offset = 5_000_000_000i64;
+        let mut offset = BoottimeOffset {
+            value: true_offset,
+            calibrated: true,
+        };
+        let mut daemon = Daemon::new(Recogniser::new(load_model().unwrap()));
+        let mut frames: FrameBuffer<usize> = FrameBuffer::default();
+        let mut last_eof_boot: Option<u64> = None;
+
+        // Frame 42 buffered and selected exact on first model input.
+        let frame42_mono = 10_000_000_000i64;
+        let frame42_eof = (frame42_mono + true_offset) as u64;
+        frames.push(Buffered {
+            frame_id: 42,
+            eof: frame42_eof,
+            buf: 0,
+            recv_ns: frame42_mono + 5_000_000,
+        });
+        let (f, kind) = frames.select(42, frame42_eof).unwrap();
+        assert_eq!((f.frame_id, kind), (42, "exact"));
+        let stamp42 = (f.eof as i64) - offset.value;
+        assert_eq!(
+            check_camera_eof(&mut last_eof_boot, &mut daemon, f.eof, stamp42),
+            FrameEofAction::Process
+        );
+        daemon.last_stamp = Some(stamp42);
+        last_eof_boot = Some(f.eof);
+
+        // Next model input arrives 49 ms later without frame 43 -> selects frame 42 as `nearest`.
+        // Tight 20 us brackets jitter +1 us then -1 us: calibrated offset stays fixed,
+        // frame 42 is skipped as Duplicate, and daemon is never invalidated.
+        for (idx, jitter_ns) in [1_000i64, -1_000i64].into_iter().enumerate() {
+            let base_m = 10_060_000_000 + (idx as i64) * 5_000_000;
+            let mut m = [base_m, base_m + 20_000, base_m + 30_000].into_iter();
+            let mut b = [base_m + 10_000 + true_offset + jitter_ns].into_iter();
+            let now = sync_boottime_offset(
+                &mut offset,
+                &mut frames,
+                &mut daemon,
+                &mut last_eof_boot,
+                || m.next().unwrap(),
+                || b.next().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(offset.value, true_offset);
+            let (selected, match_kind) = frames
+                .select(43 + idx as u32, frame42_eof + 49_000_000)
+                .unwrap();
+            assert_eq!((selected.frame_id, match_kind), (42, "nearest"));
+            let stamp = (selected.eof as i64) - offset.value;
+            assert!((0..MAX_HOLD_NS).contains(&(now - stamp)));
+            assert_eq!(
+                check_camera_eof(&mut last_eof_boot, &mut daemon, selected.eof, stamp),
+                FrameEofAction::Duplicate
+            );
+            assert_eq!(daemon.last_stamp, Some(stamp42));
+            assert_eq!(last_eof_boot, Some(frame42_eof));
+        }
+
+        // Defense B independently prevents false restart even if converted `stamp` shifts
+        // by -1 us while raw BOOTTIME EOF is identical.
+        assert_eq!(
+            check_camera_eof(&mut last_eof_boot, &mut daemon, frame42_eof, stamp42 - 1_000),
+            FrameEofAction::Duplicate
+        );
+        assert_eq!(daemon.last_stamp, Some(stamp42));
+
+        // Genuine camera restart: raw BOOTTIME EOF goes backward -> invalidates daemon
+        // and updates displayResetNs.
+        let restart_eof = frame42_eof - 1_000_000;
+        let restart_stamp = (restart_eof as i64) - offset.value;
+        assert_eq!(
+            check_camera_eof(&mut last_eof_boot, &mut daemon, restart_eof, restart_stamp),
+            FrameEofAction::Restarted
+        );
+        assert!(daemon.last_stamp.is_none());
+        assert!(last_eof_boot.is_none());
+        let side = || {
+            filter_input(
+                "unknown",
+                "unknown",
+                0.,
+                0.,
+                restart_stamp,
+                false,
+                "lane_prob_dip",
+            )
+        };
+        let pkt = daemon.packet(
+            1,
+            restart_stamp,
+            &[side(), side()],
+            &[Confirmed::default(), Confirmed::default()],
+            restart_stamp,
+            json!({}),
+        );
+        assert_eq!(pkt["left"]["displayResetNs"], restart_stamp);
+        assert_eq!(pkt["right"]["displayResetNs"], restart_stamp);
     }
 }
