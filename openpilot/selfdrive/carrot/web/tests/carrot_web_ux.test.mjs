@@ -15,6 +15,10 @@ function element() {
   const listeners = new Set();
   return {
     classes, listeners, style: {}, offsetWidth: 80, offsetHeight: 44, offsetLeft: 0, offsetTop: 4,
+    clientLeft: 0, clientTop: 0, scrollLeft: 0, scrollTop: 0,
+    getBoundingClientRect() {
+      return { left: this.offsetLeft, top: this.offsetTop, width: this.offsetWidth, height: this.offsetHeight };
+    },
     classList: {
       add: (...names) => names.forEach(name => classes.add(name)),
       remove: (...names) => names.forEach(name => classes.delete(name)),
@@ -117,7 +121,7 @@ test("the tab bar indicator follows the active tab and first appears without sli
   const indicator = Object.assign(element(), { hidden: true });
   const tabs = { home: Object.assign(element(), { offsetLeft: 8 }), logs: Object.assign(element(), { offsetLeft: 196, offsetWidth: 92 }) };
   let active = null;
-  const bar = Object.assign(element(), { querySelector: selector => selector === ".tab-indicator" ? indicator : active });
+  const bar = Object.assign(element(), { offsetTop: 0, querySelector: selector => selector === ".tab-indicator" ? indicator : active });
 
   assert.equal(motion.syncIndicator(bar, ".nav-btn.active"), false);
   assert.equal(indicator.hidden, true);

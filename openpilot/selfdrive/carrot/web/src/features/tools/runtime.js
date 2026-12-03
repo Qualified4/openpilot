@@ -321,9 +321,11 @@ function renderGitPullStatus(status = {}) {
   badge.dataset.state = waiting ? "waiting" : hasUpdates ? "updates" : hasError ? "error" : "current";
 
   if (navButton) {
+    const previousCount = navButton.dataset.gitBehind;
     navButton.classList.toggle("has-git-updates", hasUpdates);
     if (hasUpdates) navButton.dataset.gitBehind = label;
     else navButton.removeAttribute("data-git-behind");
+    if (previousCount !== navButton.dataset.gitBehind) globalThis.realignNavIndicator?.();
   }
   for (const id of ["deviceUpdateState", "nordicUpdateStatus"]) {
     const element = document.getElementById(id);

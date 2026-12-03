@@ -184,12 +184,19 @@ function syncNavActivePage(page) {
   syncNavIndicator();
 }
 
-function syncNavIndicator() {
-  window.CarrotTabMotion?.syncIndicator(document.querySelector("nav.topbar"), ".nav-btn.active");
+function syncNavIndicator(immediate = false) {
+  window.CarrotTabMotion?.syncIndicator(document.querySelector("nav.topbar"), ".nav-btn.active", immediate);
 }
-window.addEventListener("resize", syncNavIndicator, { passive: true });
-window.addEventListener("carrot:languagechange", () => requestAnimationFrame(syncNavIndicator));
-document.fonts?.ready?.then(syncNavIndicator);
+function realignNavIndicator() {
+  syncNavIndicator(true);
+}
+if (window.ResizeObserver) {
+  const observer = new ResizeObserver(realignNavIndicator);
+  document.querySelectorAll("nav.topbar .nav-btn").forEach(button => observer.observe(button, { box: "border-box" }));
+}
+window.addEventListener("resize", realignNavIndicator, { passive: true });
+window.addEventListener("carrot:languagechange", () => requestAnimationFrame(realignNavIndicator));
+document.fonts?.ready?.then(realignNavIndicator);
 
 function shouldUseSettingSplitLayout(page = CURRENT_PAGE) {
   return Boolean(

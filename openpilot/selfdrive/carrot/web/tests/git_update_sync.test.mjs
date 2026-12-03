@@ -46,6 +46,14 @@ function fixture() {
 }
 
 const latest = { available: true, head: "old", behind: 0, staged_update: { ready: false } };
+test("changing the device badge realigns the indicator after the count is rendered", () => {
+  const { ctx } = fixture();
+  const counts = [];
+  ctx.realignNavIndicator = () => counts.push(ctx.document.getElementById("btnTools").dataset.gitBehind);
+  for (const behind of [0, 3, 12, 12, 0]) ctx.renderGitPullStatus({ ...latest, behind });
+  assert.deepEqual(counts, ["3", "12", undefined]);
+});
+
 test("poll, TTL hit, manual completion, reboot and disconnect keep both cards and badges together", async () => {
   const { ctx, expectUi } = fixture();
   ctx.getJson = async () => latest;

@@ -52,23 +52,28 @@
 
   // Moves the bar's indicator under the active tab. The first placement and
   // any placement without an active tab happen without a slide.
-  function syncIndicator(bar, activeSelector = ".active") {
+  function syncIndicator(bar, activeSelector = ".active", immediate = false) {
     const indicator = bar?.querySelector?.(".tab-indicator");
     if (!indicator) return false;
     const active = bar.querySelector(activeSelector);
-    if (!active || !active.offsetWidth) {
+    const rect = active?.getBoundingClientRect();
+    if (!rect?.width) {
       indicator.hidden = true;
       bar.classList.remove("has-tab-indicator");
       return false;
     }
     const first = indicator.hidden || !bar.classList.contains("has-tab-indicator");
-    if (first) indicator.style.transition = "none";
+    const origin = bar.getBoundingClientRect();
+    const left = rect.left - origin.left - bar.clientLeft + bar.scrollLeft;
+    const top = rect.top - origin.top - bar.clientTop + bar.scrollTop;
+    const previousTransform = indicator.style.transform;
     indicator.hidden = false;
-    indicator.style.width = `${active.offsetWidth}px`;
-    indicator.style.height = `${active.offsetHeight}px`;
-    indicator.style.transform = `translate3d(${active.offsetLeft}px, ${active.offsetTop}px, 0)`;
+    indicator.style.width = `${rect.width}px`;
+    indicator.style.height = `${rect.height}px`;
+    indicator.style.transform = `translate3d(${left}px, ${top}px, 0)`;
     bar.classList.add("has-tab-indicator");
-    if (first) {
+    if (first || (immediate && previousTransform !== indicator.style.transform)) {
+      indicator.style.transition = "none";
       void indicator.offsetWidth;
       indicator.style.transition = "";
     }
