@@ -377,11 +377,6 @@ impl Daemon {
             "frameOffsetMs": offset_s * 1e3, "frameMatch": kind, "extractMs": t.extract_ms, "inferMs": t.infer_ms,
             "engine": "rust",
         });
-        for side in 0..2 {
-            if raw[side].tracking_reset {
-                self.display_reset[side] = Some(stamp);
-            }
-        }
         let packet = self.packet(model.frame_id, stamp, &raw, &confirmed, now, timing);
         Step::Published { packet, raw, frame }
     }
@@ -569,5 +564,155 @@ mod tests {
         assert_eq!(road_camera("mici", "unknown"), None);
         let k = intrinsics((1344, 760, 1141.5), 1344, 760);
         assert_eq!(k[0], [1141.5, 0., 672.]);
+    }
+
+    fn synthetic_road_nv12() -> (Vec<u8>, usize, usize, usize, usize) {
+        let (width, height, stride) = (1344, 760, 1408);
+        let uv_offset = stride * height + 128;
+        let len = uv_offset + stride * height / 2;
+        let mut pixels = vec![117u8; len];
+        for y in 0..height {
+            let distance = 1141.5 * 1.22 / (y as f64 - 380.).max(0.1);
+            for x in 0..width {
+                let lateral = (x as f64 - 672.) * distance / 1141.5;
+                let left = y >= 390 && (lateral + 1.75).abs() < 0.075;
+                let right = y >= 390 && (lateral - 1.75).abs() < 0.075 && distance % 7. < 3.;
+                pixels[y * stride + x] = if left {
+                    217
+                } else if right {
+                    220
+                } else {
+                    87
+                };
+                if y % 2 == 0 && x % 2 == 0 {
+                    let chroma = uv_offset + (y / 2) * stride + x;
+                    pixels[chroma..chroma + 2].copy_from_slice(if left {
+                        &[67, 162]
+                    } else {
+                        &[128, 128]
+                    });
+                }
+            }
+        }
+        (pixels, width, height, stride, uv_offset)
+    }
+
+    fn lane_line(y: f32) -> crate::messages::Line {
+        crate::messages::Line {
+            x: vec![0., 5., 10., 15., 21., 40.],
+            y: vec![y; 6],
+            z: vec![1.22; 6],
+        }
+    }
+
+    #[test]
+    fn tracking_reset_from_crossed_and_lifecycle_preserves_display_reset() {
+        let (pixels, width, height, stride, uv_offset) = synthetic_road_nv12();
+        let image = Nv12::from_buffer(&pixels, width, height, stride, uv_offset).unwrap();
+        let mut d = Daemon::new(Recogniser::new(load_model().unwrap()));
+
+        let step_frame = |d: &mut Daemon,
+                              frame_id: u32,
+                              stamp: i64,
+                              v_ego: f32,
+                              blinker: bool,
+                              y_left: f32,
+                              y_right: f32| {
+            d.latest.calibration = Some((
+                Calibration {
+                    cal_status: 1,
+                    rpy_calib: vec![0., 0., 0.],
+                },
+                true,
+                stamp,
+            ));
+            d.latest.car = Some((
+                CarState {
+                    v_ego,
+                    left_blinker: blinker,
+                    right_blinker: false,
+                },
+                stamp,
+            ));
+            d.latest.device = Some((
+                DeviceState {
+                    started: true,
+                    device_type: 7, // mici
+                },
+                stamp,
+            ));
+            d.latest.sensor = Some(3); // os04c10
+            let model = ModelV2 {
+                frame_id,
+                timestamp_eof: stamp as u64,
+                lane_lines: vec![lane_line(-5.25), lane_line(y_left), lane_line(y_right)],
+                lane_line_probs: vec![0.95, 0.95, 0.95],
+                lane_change_state: 0,
+            };
+            match d.step(
+                &model,
+                stamp,
+                Some((frame_id, stamp as u64, &image, "exact", stamp)),
+                || stamp + 10_000_000,
+                |_| None,
+            ) {
+                Step::Published { packet, raw, .. } => (packet, raw),
+                _ => panic!("expected Step::Published for frame {frame_id}"),
+            }
+        };
+
+        // 1. Initial boot & two-frame confirmation under blinker at >= 24 km/h (sets lc_seen).
+        let t0 = 10_000_000_000i64;
+        let (p0, _) = step_frame(&mut d, 1, t0, 10.0, true, -1.75, 1.75);
+        assert_eq!(p0["left"]["displayResetNs"], t0);
+        assert_eq!(p0["right"]["displayResetNs"], t0);
+
+        let (p1, _) = step_frame(&mut d, 2, t0 + 50_000_000, 10.0, true, -1.75, 1.75);
+        assert_eq!(p1["left"]["type"], "solid");
+        assert_eq!(p1["left"]["color"], "yellow");
+        assert_eq!(p1["right"]["type"], "dashed");
+        assert_eq!(p1["right"]["color"], "white");
+        assert_eq!(p1["left"]["displayResetNs"], t0);
+        assert_eq!(p1["right"]["displayResetNs"], t0);
+
+        // 2. Lane crossing (`crossed` -> tracking_reset == true) resets DisplayPolicy
+        //    but MUST NOT update displayResetNs.
+        let (p_cross, raw_cross) = step_frame(&mut d, 3, t0 + 100_000_000, 10.0, true, 1.75, 5.25);
+        assert!(raw_cross[0].tracking_reset && raw_cross[1].tracking_reset);
+        assert_eq!(p_cross["left"]["type"], "unknown");
+        assert_eq!(p_cross["left"]["color"], "unknown");
+        assert_eq!(p_cross["right"]["type"], "unknown");
+        assert_eq!(p_cross["right"]["color"], "unknown");
+        assert_eq!(p_cross["left"]["displayResetNs"], t0);
+        assert_eq!(p_cross["right"]["displayResetNs"], t0);
+
+        // 3. Re-confirm under blinker at >= 24 km/h, then decelerate below 24 km/h
+        //    (`lifecycle_resets` -> tracking_reset == true, reason == "lane_change").
+        let _ = step_frame(&mut d, 4, t0 + 500_000_000, 10.0, true, -1.75, 1.75);
+        let (p_reconf, _) = step_frame(&mut d, 5, t0 + 550_000_000, 10.0, true, -1.75, 1.75);
+        assert_eq!(p_reconf["left"]["color"], "yellow");
+        assert_eq!(p_reconf["right"]["color"], "white");
+        assert_eq!(p_reconf["left"]["displayResetNs"], t0);
+        assert_eq!(p_reconf["right"]["displayResetNs"], t0);
+
+        let t_slow = t0 + 600_000_000;
+        let (p_slow, raw_slow) = step_frame(&mut d, 6, t_slow, 6.5, true, -1.75, 1.75);
+        assert!(raw_slow[0].tracking_reset && raw_slow[1].tracking_reset);
+        assert_eq!(raw_slow[0].reason, "lane_change");
+        assert_eq!(raw_slow[1].reason, "lane_change");
+        assert_eq!(p_slow["left"]["type"], "unknown");
+        assert_eq!(p_slow["left"]["color"], "unknown");
+        assert_eq!(p_slow["right"]["type"], "unknown");
+        assert_eq!(p_slow["right"]["color"], "unknown");
+        assert_eq!(p_slow["left"]["displayResetNs"], t0);
+        assert_eq!(p_slow["right"]["displayResetNs"], t0);
+
+        // 4. Genuine camera restart (`stamp < last_stamp` -> `invalidate`) MUST update displayResetNs.
+        let t_restart = t_slow - 100_000_000;
+        assert!(camera_restarted(d.last_stamp, t_restart));
+        d.invalidate(t_restart);
+        let (p_restart, _) = step_frame(&mut d, 7, t_restart, 10.0, false, -1.75, 1.75);
+        assert_eq!(p_restart["left"]["displayResetNs"], t_restart);
+        assert_eq!(p_restart["right"]["displayResetNs"], t_restart);
     }
 }

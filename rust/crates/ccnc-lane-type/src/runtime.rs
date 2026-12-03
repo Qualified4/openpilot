@@ -26,6 +26,10 @@ const INPUTS: [&str; 6] = [
     "radarState",
 ];
 
+const OFFSET_BRACKET_MAX_NS: i64 = 200_000;
+const OFFSET_SAMPLE_ATTEMPTS: usize = 3;
+const OFFSET_JUMP_THRESHOLD_NS: u64 = 50_000_000;
+
 fn clock_ns(clock: ClockId) -> i64 {
     let time = clock_gettime(clock);
     time.tv_sec * 1_000_000_000 + time.tv_nsec
@@ -33,6 +37,64 @@ fn clock_ns(clock: ClockId) -> i64 {
 
 fn monotonic_ns() -> i64 {
     clock_ns(ClockId::Monotonic)
+}
+
+fn sample_boottime_offset_raw(
+    mut monotonic: impl FnMut() -> i64,
+    mut boottime: impl FnMut() -> i64,
+) -> (Option<i64>, i64) {
+    let mut last = 0;
+    for _ in 0..OFFSET_SAMPLE_ATTEMPTS {
+        let m1 = monotonic();
+        let b = boottime();
+        let m2 = monotonic();
+        let span = m2.saturating_sub(m1);
+        let mid = m1.saturating_add(span / 2);
+        last = b.saturating_sub(mid);
+        if (0..=OFFSET_BRACKET_MAX_NS).contains(&span) {
+            return (Some(last), last);
+        }
+    }
+    (None, last)
+}
+
+fn sample_boottime_offset(
+    monotonic: impl FnMut() -> i64,
+    boottime: impl FnMut() -> i64,
+) -> Option<i64> {
+    sample_boottime_offset_raw(monotonic, boottime).0
+}
+
+fn init_boottime_offset(
+    monotonic: impl FnMut() -> i64,
+    boottime: impl FnMut() -> i64,
+) -> i64 {
+    let (clean, last) = sample_boottime_offset_raw(monotonic, boottime);
+    clean.unwrap_or(last)
+}
+
+fn sync_boottime_offset<B>(
+    offset: &mut i64,
+    frames: &mut FrameBuffer<B>,
+    daemon: &mut Daemon,
+    mut monotonic: impl FnMut() -> i64,
+    boottime: impl FnMut() -> i64,
+) -> Option<i64> {
+    let jumped = sample_boottime_offset(&mut monotonic, boottime).is_some_and(|sampled| {
+        if sampled.abs_diff(*offset) > OFFSET_JUMP_THRESHOLD_NS {
+            *offset = sampled;
+            true
+        } else {
+            false
+        }
+    });
+    let now = monotonic();
+    if jumped {
+        frames.clear();
+        daemon.invalidate(now);
+        return None;
+    }
+    Some(now)
 }
 
 pub(crate) fn load_model() -> anyhow::Result<StripModel> {
@@ -76,7 +138,7 @@ pub fn run() -> anyhow::Result<()> {
     let mut pixels = Vec::new();
     let mut daemon = Daemon::new(Recogniser::new(model));
     let mut last_error = None;
-    let mut offset = clock_ns(ClockId::Boottime) - monotonic_ns();
+    let mut offset = init_boottime_offset(monotonic_ns, || clock_ns(ClockId::Boottime));
     while !stopping.load(Ordering::Relaxed) {
         let mut model = None;
         for message in input.receive(Duration::from_millis(100))? {
@@ -113,17 +175,17 @@ pub fn run() -> anyhow::Result<()> {
         let Some((published, mut model)) = model else {
             continue;
         };
-        let boot_now = clock_ns(ClockId::Boottime);
-        let now = monotonic_ns();
         // Native camerad and modelV2 EOF share BOOTTIME. Match in that domain,
         // then move both timestamps to cereal's MONOTONIC for ages and resets.
-        let sampled_offset = boot_now - now;
-        if sampled_offset.abs_diff(offset) > 1_000_000 {
-            offset = sampled_offset;
-            frames.clear();
-            daemon.invalidate(now);
+        let Some(now) = sync_boottime_offset(
+            &mut offset,
+            &mut frames,
+            &mut daemon,
+            monotonic_ns,
+            || clock_ns(ClockId::Boottime),
+        ) else {
             continue;
-        }
+        };
         if !u64::try_from(now)
             .ok()
             .and_then(|t| t.checked_sub(published))
@@ -211,4 +273,146 @@ pub fn run() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display::Confirmed;
+    use crate::result::filter_input;
+    use serde_json::json;
+
+    #[test]
+    fn sample_boottime_offset_brackets_and_retries() {
+        // Attempt 1 preempted (m2 - m1 = 200_001 ns > 200_000 ns),
+        // attempt 2 tight (m2 - m1 = 200_000 ns <= 200_000 ns) -> adopts attempt 2.
+        let mut mono = [
+            1_000_000_000i64,
+            1_000_200_001,
+            2_000_000_000,
+            2_000_200_000,
+            3_000_000_000,
+            3_000_000_010,
+        ]
+        .into_iter();
+        let mut boot = [6_500_000_000i64, 7_000_100_000, 9_999_999_999].into_iter();
+        let sampled = sample_boottime_offset(|| mono.next().unwrap(), || boot.next().unwrap());
+        assert_eq!(sampled, Some(5_000_000_000));
+        // Attempt 3 must not be consumed once attempt 2 succeeded.
+        assert_eq!(mono.count(), 2);
+        assert_eq!(boot.count(), 1);
+
+        // All 3 attempts preempted -> sample returns None, init falls back to 3rd midpoint.
+        let samples = [
+            (1_000_000_000i64, 6_000_000_000i64, 1_002_000_000i64),
+            (2_000_000_000, 7_000_000_000, 2_005_000_000),
+            (3_000_000_000, 8_002_000_000, 3_004_000_000),
+        ];
+        let mut m = samples.iter().flat_map(|&(m1, _, m2)| [m1, m2]);
+        let mut b = samples.iter().map(|&(_, boot, _)| boot);
+        assert_eq!(
+            sample_boottime_offset(|| m.next().unwrap(), || b.next().unwrap()),
+            None
+        );
+
+        let mut m = samples.iter().flat_map(|&(m1, _, m2)| [m1, m2]);
+        let mut b = samples.iter().map(|&(_, boot, _)| boot);
+        assert_eq!(
+            init_boottime_offset(|| m.next().unwrap(), || b.next().unwrap()),
+            5_000_000_000
+        );
+    }
+
+    #[test]
+    fn sync_boottime_offset_ignores_preemption_and_invalidates_only_on_suspend_jump() {
+        let mut daemon = Daemon::new(Recogniser::new(load_model().unwrap()));
+        let initial_stamp = 10_000_000_000i64;
+        daemon.last_stamp = Some(initial_stamp);
+        let mut frames: FrameBuffer<usize> = FrameBuffer::default();
+        frames.push(Buffered {
+            frame_id: 42,
+            eof: 15_000_000_000,
+            buf: 0,
+            recv_ns: initial_stamp,
+        });
+        let mut offset = 5_000_000_000i64;
+
+        // 1. All 3 attempts preempted with large apparent offset error -> no invalidate.
+        let mut m = [
+            10_000_000_000i64,
+            10_080_000_000,
+            10_081_000_000,
+            10_160_000_000,
+            10_161_000_000,
+            10_240_000_000,
+            10_241_000_000, // final `now`
+        ]
+        .into_iter();
+        let mut b = [15_000_000_000i64, 15_081_000_000, 15_161_000_000].into_iter();
+        let now = sync_boottime_offset(
+            &mut offset,
+            &mut frames,
+            &mut daemon,
+            || m.next().unwrap(),
+            || b.next().unwrap(),
+        );
+        assert_eq!(now, Some(10_241_000_000));
+        assert_eq!(offset, 5_000_000_000);
+        assert_eq!(frames.frames.len(), 1);
+        assert_eq!(daemon.last_stamp, Some(initial_stamp));
+
+        // 2. Tight bracket within 50 ms threshold (exact boundary 50_000_000 ns) -> no invalidate.
+        let mut m = [11_000_000_000i64, 11_000_020_000, 11_000_030_000].into_iter();
+        let mut b = [16_050_010_000i64].into_iter();
+        let now = sync_boottime_offset(
+            &mut offset,
+            &mut frames,
+            &mut daemon,
+            || m.next().unwrap(),
+            || b.next().unwrap(),
+        );
+        assert_eq!(now, Some(11_000_030_000));
+        assert_eq!(offset, 5_000_000_000);
+        assert_eq!(frames.frames.len(), 1);
+        assert_eq!(daemon.last_stamp, Some(initial_stamp));
+
+        // 3. Attempt 1 preempted, attempt 2 tight with genuine suspend jump (> 50 ms)
+        //    -> updates offset, clears frames, invalidates daemon.
+        let jump_now = 12_000_500_000i64;
+        let mut m = [
+            12_000_000_000i64,
+            12_003_000_000, // attempt 1 preempted (3 ms)
+            12_000_400_000,
+            12_000_440_000, // attempt 2 tight (40 us), mid = 12_000_420_000
+            jump_now,       // final `now`
+        ]
+        .into_iter();
+        let mut b = [
+            17_000_000_000i64,
+            17_050_420_001, // offset = 5_050_000_001 (+50_000_001 ns > 50 ms)
+        ]
+        .into_iter();
+        let res = sync_boottime_offset(
+            &mut offset,
+            &mut frames,
+            &mut daemon,
+            || m.next().unwrap(),
+            || b.next().unwrap(),
+        );
+        assert_eq!(res, None);
+        assert_eq!(offset, 5_050_000_001);
+        assert!(frames.frames.is_empty());
+        assert!(daemon.last_stamp.is_none());
+        let side = || filter_input("unknown", "unknown", 0., 0., jump_now, false, "lane_prob_dip");
+        let pkt = daemon.packet(
+            1,
+            jump_now,
+            &[side(), side()],
+            &[Confirmed::default(), Confirmed::default()],
+            jump_now,
+            json!({}),
+        );
+        assert_eq!(pkt["left"]["displayResetNs"], jump_now);
+        assert_eq!(pkt["right"]["displayResetNs"], jump_now);
+    }
 }
