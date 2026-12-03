@@ -106,7 +106,7 @@ def disposable(path):
     def git(*args):
         return subprocess.run(["git", "-C", path, *args], capture_output=True, check=True).stdout
     git("diff", "--cached", "--quiet", "HEAD", "--")
-    names = git("diff", "--name-only", "-z", "HEAD", "--") + git("ls-files", "--others", "-z", "--exclude=rust/.runtime-packages/")
+    names = git("diff", "--name-only", "-z", "HEAD", "--") + git("ls-files", "--others", "--exclude-standard", "-z", "--exclude=rust/.runtime-packages/")
     known = {".runtime-update-ready.json", ".overlay_consistent", ".overlay_init", inside.name,
              "rust/.runtime-active", "rust/.runtime-install.lock", "rust/runtime-manifest.json", "rust/bin"}
     # Source files delivered by the package may differ from Git's LFS pointers.

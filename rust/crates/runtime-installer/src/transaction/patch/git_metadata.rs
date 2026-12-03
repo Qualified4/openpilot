@@ -36,9 +36,6 @@ pub(super) fn locks(root: &Path, p: &Plan) -> Result<Vec<PathBuf>> {
     Ok(names)
 }
 pub(super) fn clean_git_locks(root: &Path, p: &Plan, j: &Journal) -> Result<()> {
-    if !j.git_tx_active {
-        return Ok(());
-    }
     let git = gitdir(root)?;
     let expected = locks(root, p)?;
     if expected != j.lock_paths {

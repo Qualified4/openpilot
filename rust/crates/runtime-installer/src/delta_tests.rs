@@ -1035,6 +1035,45 @@ mod checkout_delta {
         assert_eq!(fs::read(unrelated).unwrap(), b"foreign");
     }
     #[test]
+    fn third_boot_recovers_only_idle_registered_trial_locks() {
+        if std::env::var_os("DELTA_PRIVATE_PROC").is_none() {
+            let out = Command::new("unshare")
+                .args(["--user", "--map-root-user", "--pid", "--fork", "--mount-proc"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", "delta_tests::checkout_delta::third_boot_recovers_only_idle_registered_trial_locks", "--nocapture"])
+                .env("DELTA_PRIVATE_PROC", "1").output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            return;
+        }
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        let index = fs::read(f.root.join(".git/index")).unwrap();
+        assert!(f.boot());
+        f.child("", "boot", 0);
+        f.child("", "boot", 0);
+        let gd = f.root.join(".git");
+        let names = [
+            "HEAD.lock",
+            "index.lock",
+            "refs/heads/main.lock",
+            "other.lock",
+        ];
+        for name in names {
+            fs::write(gd.join(name), b"lock").unwrap();
+        }
+        let held = fs::File::open(gd.join("HEAD.lock")).unwrap();
+        f.child("", "boot", 101);
+        assert!(gd.join("HEAD.lock").exists());
+        drop(held);
+        f.child("", "boot", 0);
+        f.check_old(&index);
+        for name in &names[..3] {
+            assert!(!gd.join(name).exists());
+        }
+        assert_eq!(fs::read(gd.join("other.lock")).unwrap(), b"lock");
+    }
+
+    #[test]
     fn skipped_releases_replace_only_after_publication() {
         let f = Fixture::new();
         f.stage(&f.commits[0], 0).unwrap();
@@ -1125,6 +1164,93 @@ mod checkout_delta {
         assert!(f.root.join("launch_openpilot.sh").is_file());
     }
     #[test]
+    fn rollback_preserves_changed_addition_and_untracked_directory_contents() {
+        let f = Fixture::new();
+        git(&f.root, &["rm", "version"]);
+        fs::create_dir(f.root.join("version")).unwrap();
+        fs::write(f.root.join("version/child"), "nested").unwrap();
+        git(&f.root, &["add", "version/child"]);
+        let target = commit(&f.root);
+        git(&f.root, &["reset", "--hard", &f.previous]);
+        f.stage(&target, 0).unwrap();
+        let nonce = f.delta().file_name().unwrap().to_owned();
+        let index = fs::read(f.root.join(".git/index")).unwrap();
+        assert!(f.boot());
+        fs::write(f.root.join("version/child"), "edited").unwrap();
+        fs::create_dir(f.root.join("version/__pycache__")).unwrap();
+        fs::write(f.root.join("version/__pycache__/x.pyc"), "local").unwrap();
+        f.child("R1", "rollback", 86);
+        f.child("", "boot", 0);
+        f.check_old(&index);
+        let saved = f.staging.join(format!("preserved-{target}")).join(nonce);
+        assert_eq!(
+            fs::read(saved.join("added/version/child")).unwrap(),
+            b"edited"
+        );
+        assert_eq!(
+            fs::read(saved.join("directories/version/__pycache__/x.pyc")).unwrap(),
+            b"local"
+        );
+    }
+
+    #[test]
+    fn rejection_prune_error_does_not_hold_rollback_journal() {
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        let journal = f.delta().join("journal.json");
+        let index = fs::read(f.root.join(".git/index")).unwrap();
+        assert!(f.boot());
+        // Git returns a non-UTF8 path while pruning this oversized legacy checkout.
+        let old = f.staging.join(format!("rejected-{}", "f".repeat(40)));
+        fs::create_dir(&old).unwrap();
+        git(&old, &["init", "-q"]);
+        commit(&old);
+        use std::os::unix::ffi::OsStrExt;
+        let user_file = old.join(std::ffi::OsStr::from_bytes(b"local-\xff"));
+        fs::write(&user_file, vec![0; 128 * 1024]).unwrap();
+        transaction::rollback_delta(&f.root, &f.staging, "test").unwrap();
+        assert!(user_file.is_file());
+        assert!(old.is_dir());
+        assert!(!journal.exists());
+        f.check_old(&index);
+    }
+
+    #[test]
+    fn committed_legacy_cleanup_error_keeps_retry_marker_only() {
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        let journal = f.delta().join("journal.json");
+        assert!(f.boot());
+        let transition = f.staging.join("transition");
+        fs::write(&transition, "invalid cleanup directory").unwrap();
+        f.confirm();
+        assert!(!journal.exists());
+        assert!(f.staging.join(".legacy-cleanup-pending").is_file());
+        fs::remove_file(transition).unwrap();
+        assert!(!transaction::retry_legacy_cleanup(&f.root).unwrap());
+    }
+
+    #[test]
+    fn parked_cleanup_skips_ignored_outputs_and_preserves_user_files() {
+        let f = Fixture::new();
+        let backup = f.staging.join("old_openpilot.abc123");
+        fs::create_dir_all(&backup).unwrap();
+        git(&backup, &["init", "-q"]);
+        fs::write(backup.join(".gitignore"), "*.br\n*.gz\n*.pyc\n").unwrap();
+        git(&backup, &["add", ".gitignore"]);
+        commit(&backup);
+        for name in ["app.br", "app.gz", "cache.pyc", "user.txt"] {
+            fs::write(backup.join(name), "saved").unwrap();
+        }
+        fs::write(f.staging.join(".legacy-cleanup-pending"), "1").unwrap();
+        assert!(transaction::retry_legacy_cleanup(&f.root).unwrap());
+        assert_eq!(fs::read(backup.join("user.txt")).unwrap(), b"saved");
+        fs::remove_file(backup.join("user.txt")).unwrap();
+        assert!(!transaction::retry_legacy_cleanup(&f.root).unwrap());
+        assert!(!backup.exists());
+    }
+
+    #[test]
     fn file_directory_transitions_survive_repeated_rollback() {
         let f = Fixture::new();
         git(&f.root, &["rm", "version"]);
@@ -1203,6 +1329,10 @@ mod checkout_delta {
                 fs::create_dir_all(f.root.join("scripts")).unwrap();
                 let dest = f.root.join("scripts/runtime_rollback.sh");
                 fs::copy(script, &dest).unwrap();
+                // The legacy shell must discard deployed, ignored web assets too.
+                fs::write(f.root.join(".git/info/exclude"), "*.br\n*.gz\n").unwrap();
+                fs::write(f.root.join("page.br"), "packed").unwrap();
+                fs::write(f.root.join("page.gz"), "packed").unwrap();
                 let bin = f.data.path().join("test-bin");
                 fs::create_dir(&bin).unwrap();
                 symlink("/bin/true", bin.join("sudo")).unwrap();

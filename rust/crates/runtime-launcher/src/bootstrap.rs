@@ -74,6 +74,14 @@ fn install_failure(paths: &Paths, reason: &str, stopped: &AtomicBool) {
     wait(stopped);
 }
 
+fn delta_failure(paths: &Paths, lock: &File, error: &Error, stopped: &AtomicBool) {
+    // A parent launcher may still hold a duplicate of this lock after handoff.
+    if let Err(error) = lock.unlock() {
+        eprintln!("recovery checkout unlock: {error}");
+    }
+    install_failure(paths, &format!("delta recovery pending: {error}"), stopped);
+}
+
 /// Boot text over the logo until the returned spinner is dropped, so no step
 /// before the manager's UI leaves a silent logo (best effort, never blocks).
 fn status(paths: &Paths, text: &str) -> openpilot_runtime_installer::progress::Spinner {
@@ -319,7 +327,10 @@ pub fn main() -> Result<(), Error> {
     paths.environment()?;
     let staging = paths.data.join("safe_staging");
     let delta_boot = openpilot_runtime_installer::transaction::requires_delta_boot(&staging)
-        .map_err(|e| Error::Configuration(e.to_string()))?;
+        .unwrap_or_else(|error| {
+            eprintln!("cannot inspect delta boot state: {error}");
+            true
+        });
     if !delta_boot {
         openpilot_update_notify::start_sender(&paths.repository);
     }
@@ -364,7 +375,8 @@ pub fn main() -> Result<(), Error> {
         delta_boot.then(|| overlay::activate(&paths.repository, &staging, require_agnos_package));
     if let Some(Err(e)) = &early {
         if openpilot_runtime_installer::transaction::delta_pending(&staging).unwrap_or(true) {
-            return Err(Error::Configuration(format!("delta recovery pending: {e}")));
+            delta_failure(&paths, &lock, e, &stopped);
+            return Ok(());
         }
     }
     if delta_boot {
@@ -398,9 +410,9 @@ pub fn main() -> Result<(), Error> {
         Ok(activated) => activated,
         Err(error) => {
             if openpilot_runtime_installer::transaction::delta_pending(&staging).unwrap_or(true) {
-                return Err(Error::Configuration(format!(
-                    "delta recovery pending: {error}"
-                )));
+                drop(spinner);
+                delta_failure(&paths, &lock, &error, &stopped);
+                return Ok(());
             }
             // Keep booting the current checkout and its installed runtime.
             let reason = format!("Update not installed: {error}");

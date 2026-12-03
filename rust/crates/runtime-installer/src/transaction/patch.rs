@@ -422,7 +422,34 @@ fn write_live(source: &Path, root: &Path, p: &Path, nonce: &str) -> Result<()> {
     fs::rename(&tmp, &dest)?;
     sync_directory(parent)
 }
-fn files(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Result<()> {
+// Keep trial edits outside the disposable rejection records. Separate added
+// entries from residual directories so preserving a/b never collides with a.
+fn preserve_trial_entry(
+    root: &Path,
+    staging: &Path,
+    p: &Plan,
+    path: &Path,
+    group: &str,
+) -> Result<()> {
+    let relative = PathBuf::from(format!("preserved-{}", p.target))
+        .join(&p.nonce)
+        .join(group)
+        .join(path);
+    archive::real_directory(staging, relative.parent().unwrap())?;
+    let live = root.join(path);
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        &live,
+        rustix::fs::CWD,
+        staging.join(relative),
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(std::io::Error::from)?;
+    // Persist both sides of the move, including newly created ancestors.
+    syncfs(staging)
+}
+
+fn files(root: &Path, staging: &Path, dir: &Path, p: &Plan, restore: bool) -> Result<()> {
     let deleted = if restore { 'A' } else { 'D' };
     let installing: std::collections::BTreeSet<_> = p
         .entries
@@ -446,13 +473,22 @@ fn files(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Result<()> {
         {
             continue;
         }
-        if restore && exists(&path)? && digest(&path)? != e.sha256 {
-            return Err(invalid("new file changed during trial; preserving it"));
-        }
         if path.parent().unwrap().is_dir() {
             unlink(&path.parent().unwrap().join(scratch_name(&p.nonce)))?;
         }
-        unlink(&path)?;
+        let changed = if restore && exists(&path)? {
+            let m = fs::symlink_metadata(&path)?;
+            m.is_symlink() != e.is_symlink
+                || (!m.is_symlink() && m.mode() != e.mode)
+                || digest(&path)? != e.sha256
+        } else {
+            false
+        };
+        if changed {
+            preserve_trial_entry(root, staging, p, &e.path, "added")?;
+        } else {
+            unlink(&path)?;
+        }
         let mut parent = path.parent().unwrap();
         while parent != root {
             match fs::remove_dir(parent) {
@@ -469,6 +505,9 @@ fn files(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Result<()> {
     for (i, e) in p.entries.iter().filter(|e| e.op != deleted).enumerate() {
         verify_parents(root, &e.path)?;
         verify_parents(&source, &e.path)?;
+        if restore && fs::symlink_metadata(root.join(&e.path)).is_ok_and(|m| m.is_dir()) {
+            preserve_trial_entry(root, staging, p, &e.path, "directories")?;
+        }
         write_live(&source.join(&e.path), root, &e.path, &p.nonce)?;
         #[cfg(test)]
         if i == installing.len() / 2 {
@@ -581,6 +620,7 @@ fn rollback(
     p: &Plan,
     j: &mut Journal,
     reason: &str,
+    early_boot: bool,
 ) -> Result<()> {
     if !dir.join("backup/COMPLETE").is_file() {
         return Err(invalid("delta backup is incomplete"));
@@ -589,7 +629,9 @@ fn rollback(
         .get_or_insert_with(|| reason.chars().take(500).collect());
     j.state = "ROLLING_BACK".into();
     json(&dir.join("journal.json"), j)?;
-    clean_git_locks(root, p, j)?;
+    if j.git_tx_active || (early_boot && !j.lock_paths.is_empty()) {
+        clean_git_locks(root, p, j)?;
+    }
     if !j.git_tx_active {
         let gd = gitdir(root)?;
         j.lock_paths = locks(root, p)?;
@@ -602,14 +644,16 @@ fn rollback(
         json(&dir.join("journal.json"), j)?;
     }
     switch(root, &p.old_gen, &p.nonce)?;
-    files(root, dir, p, true)?;
+    files(root, staging, dir, p, true)?;
     change_git(root, dir, p, true)?;
-    record_rejection(
+    if let Err(error) = record_rejection(
         root,
         staging,
         &p.ready(),
         j.reason.as_deref().unwrap_or(reason),
-    )?;
+    ) {
+        eprintln!("delta rollback rejection record: {error}");
+    }
     unlink(&staging.join(".update-trial"))?;
     unlink(&staging.join(".update-trial.attempts"))?;
     remove_tree(&staging.join("finalized"))?;
@@ -647,7 +691,7 @@ pub fn rollback_delta(root: &Path, staging: &Path, reason: &str) -> Result<()> {
     if !matches!(j.state.as_str(), "TRIAL" | "ROLLING_BACK" | "APPLYING") {
         return Err(invalid("update already committed"));
     }
-    rollback(root, staging, &dir, &p, &mut j, reason)
+    rollback(root, staging, &dir, &p, &mut j, reason, false)
 }
 pub(super) fn mounted_below(path: &Path) -> Result<bool> {
     let path = path.canonicalize()?;
@@ -668,8 +712,7 @@ pub(super) fn mounted_below(path: &Path) -> Result<bool> {
     Ok(false)
 }
 pub(super) fn disposable_checkout(path: &Path) -> Result<bool> {
-    // Older backups can contain the owner's edits or ignored private files.
-    // Only the installer-owned generation and deployment records are disposable.
+    // Preserve tracked edits and ordinary untracked files in older backups.
     if !git_command(path)
         .args(["diff", "--cached", "--quiet", "HEAD", "--"])
         .status()?
@@ -683,6 +726,7 @@ pub(super) fn disposable_checkout(path: &Path) -> Result<bool> {
         &[
             "ls-files",
             "--others",
+            "--exclude-standard",
             "-z",
             "--exclude=rust/.runtime-packages/",
         ],
@@ -843,7 +887,9 @@ fn committed(root: &Path, staging: &Path, dir: &Path, j: &Journal) -> Result<()>
     }
     remove_tree(&root.join(delta::BLOB_STORE))?;
     atomic(&staging.join(".legacy-cleanup-pending"), b"1")?;
-    legacy_cleanup(root, staging)?;
+    if let Err(error) = legacy_cleanup(root, staging) {
+        eprintln!("legacy checkout cleanup deferred: {error}");
+    }
     Observation::new(Kind::Stable, Trigger::Boot)
         .identity(&identity(&r))
         .send(staging);
@@ -956,7 +1002,15 @@ pub(super) fn boot(root: &Path, staging: &Path) -> Result<Option<bool>> {
                     }
                     return Err(invalid("incomplete delta backup"));
                 }
-                rollback(root, staging, &dir, &p, &mut j, "interrupted update")?;
+                rollback(
+                    root,
+                    staging,
+                    &dir,
+                    &p,
+                    &mut j,
+                    "interrupted update",
+                    std::env::var_os("CARROT_DELTA_BOOT").is_some(),
+                )?;
                 return Ok(Some(true));
             }
             "TRIAL" => {
@@ -974,6 +1028,7 @@ pub(super) fn boot(root: &Path, staging: &Path) -> Result<Option<bool>> {
                             &p,
                             &mut j,
                             "the updated version did not start in three boots",
+                            true,
                         )?;
                         return Ok(Some(true));
                     }
@@ -1026,7 +1081,7 @@ pub(super) fn boot(root: &Path, staging: &Path) -> Result<Option<bool>> {
     json(&journal, &j)?;
     #[cfg(test)]
     cut("A1");
-    files(root, &dir, &p, false)?;
+    files(root, staging, &dir, &p, false)?;
     j.lock_paths = locks(root, &p)?;
     let gd = gitdir(root)?;
     for n in &j.lock_paths {
