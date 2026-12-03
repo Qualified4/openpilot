@@ -65,34 +65,52 @@ fn sample_boottime_offset(
     sample_boottime_offset_raw(monotonic, boottime).0
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BoottimeOffset {
+    value: i64,
+    calibrated: bool,
+}
+
 fn init_boottime_offset(
     monotonic: impl FnMut() -> i64,
     boottime: impl FnMut() -> i64,
-) -> i64 {
+) -> BoottimeOffset {
     let (clean, last) = sample_boottime_offset_raw(monotonic, boottime);
-    clean.unwrap_or(last)
+    match clean {
+        Some(value) => BoottimeOffset {
+            value,
+            calibrated: true,
+        },
+        None => BoottimeOffset {
+            value: last,
+            calibrated: false,
+        },
+    }
 }
 
 fn sync_boottime_offset<B>(
-    offset: &mut i64,
+    offset: &mut BoottimeOffset,
     frames: &mut FrameBuffer<B>,
     daemon: &mut Daemon,
     mut monotonic: impl FnMut() -> i64,
     boottime: impl FnMut() -> i64,
 ) -> Option<i64> {
-    let jumped = sample_boottime_offset(&mut monotonic, boottime).is_some_and(|sampled| {
-        if sampled.abs_diff(*offset) > OFFSET_JUMP_THRESHOLD_NS {
-            *offset = sampled;
-            true
-        } else {
-            false
-        }
-    });
+    let sampled = sample_boottime_offset(&mut monotonic, boottime);
     let now = monotonic();
+    let Some(sampled) = sampled else {
+        return Some(now);
+    };
+    let jumped = sampled.abs_diff(offset.value) > OFFSET_JUMP_THRESHOLD_NS;
+    let was_uncalibrated = !offset.calibrated;
+    offset.value = sampled;
+    offset.calibrated = true;
     if jumped {
         frames.clear();
         daemon.invalidate(now);
         return None;
+    }
+    if was_uncalibrated {
+        frames.clear();
     }
     Some(now)
 }
@@ -201,7 +219,7 @@ pub fn run() -> anyhow::Result<()> {
         else {
             continue;
         };
-        let stamp = eof - offset;
+        let stamp = eof - offset.value;
         if !(0..MAX_HOLD_NS).contains(&(now - stamp)) {
             continue;
         }
@@ -210,7 +228,7 @@ pub fn run() -> anyhow::Result<()> {
         } else if daemon.last_stamp == Some(stamp) {
             continue;
         }
-        let Ok(model_eof) = (model_eof - offset).try_into() else {
+        let Ok(model_eof) = (model_eof - offset.value).try_into() else {
             continue;
         };
         model.timestamp_eof = model_eof;
@@ -319,7 +337,20 @@ mod tests {
         let mut b = samples.iter().map(|&(_, boot, _)| boot);
         assert_eq!(
             init_boottime_offset(|| m.next().unwrap(), || b.next().unwrap()),
-            5_000_000_000
+            BoottimeOffset {
+                value: 5_000_000_000,
+                calibrated: false,
+            }
+        );
+
+        let mut m = [4_000_000_000i64, 4_000_020_000].into_iter();
+        let mut b = [9_000_010_000i64].into_iter();
+        assert_eq!(
+            init_boottime_offset(|| m.next().unwrap(), || b.next().unwrap()),
+            BoottimeOffset {
+                value: 5_000_000_000,
+                calibrated: true,
+            }
         );
     }
 
@@ -335,20 +366,25 @@ mod tests {
             buf: 0,
             recv_ns: initial_stamp,
         });
-        let mut offset = 5_000_000_000i64;
+        let mut offset = BoottimeOffset {
+            value: 5_000_000_000,
+            calibrated: true,
+        };
 
-        // 1. All 3 attempts preempted with large apparent offset error -> no invalidate.
+        // 1. All 3 attempts preempted with strictly monotonic MONOTONIC timestamps and
+        //    120 ms brackets whose midpoint error is -60 ms (> 50 ms jump threshold).
+        //    Proves the 200 us bracket filter rejects preemption independently of the 50 ms gate.
         let mut m = [
             10_000_000_000i64,
-            10_080_000_000,
-            10_081_000_000,
-            10_160_000_000,
-            10_161_000_000,
-            10_240_000_000,
-            10_241_000_000, // final `now`
+            10_120_000_000,
+            10_121_000_000,
+            10_241_000_000,
+            10_242_000_000,
+            10_362_000_000,
+            10_363_000_000, // final `now`
         ]
         .into_iter();
-        let mut b = [15_000_000_000i64, 15_081_000_000, 15_161_000_000].into_iter();
+        let mut b = [15_000_000_000i64, 15_121_000_000, 15_242_000_000].into_iter();
         let now = sync_boottime_offset(
             &mut offset,
             &mut frames,
@@ -356,12 +392,19 @@ mod tests {
             || m.next().unwrap(),
             || b.next().unwrap(),
         );
-        assert_eq!(now, Some(10_241_000_000));
-        assert_eq!(offset, 5_000_000_000);
+        assert_eq!(now, Some(10_363_000_000));
+        assert_eq!(
+            offset,
+            BoottimeOffset {
+                value: 5_000_000_000,
+                calibrated: true,
+            }
+        );
         assert_eq!(frames.frames.len(), 1);
         assert_eq!(daemon.last_stamp, Some(initial_stamp));
 
-        // 2. Tight bracket within 50 ms threshold (exact boundary 50_000_000 ns) -> no invalidate.
+        // 2. Tight bracket within 50 ms threshold (exact boundary +50_000_000 ns) ->
+        //    silently updates offset without clearing frames or invalidating daemon.
         let mut m = [11_000_000_000i64, 11_000_020_000, 11_000_030_000].into_iter();
         let mut b = [16_050_010_000i64].into_iter();
         let now = sync_boottime_offset(
@@ -372,24 +415,31 @@ mod tests {
             || b.next().unwrap(),
         );
         assert_eq!(now, Some(11_000_030_000));
-        assert_eq!(offset, 5_000_000_000);
+        assert_eq!(
+            offset,
+            BoottimeOffset {
+                value: 5_050_000_000,
+                calibrated: true,
+            }
+        );
         assert_eq!(frames.frames.len(), 1);
         assert_eq!(daemon.last_stamp, Some(initial_stamp));
 
-        // 3. Attempt 1 preempted, attempt 2 tight with genuine suspend jump (> 50 ms)
-        //    -> updates offset, clears frames, invalidates daemon.
-        let jump_now = 12_000_500_000i64;
+        // 3. Attempt 1 preempted (3 ms), attempt 2 tight with strictly monotonic timestamps
+        //    and genuine suspend jump (+50_000_001 ns > 50 ms) -> updates offset, clears
+        //    frames, and invalidates daemon.
+        let jump_now = 12_004_100_000i64;
         let mut m = [
             12_000_000_000i64,
             12_003_000_000, // attempt 1 preempted (3 ms)
-            12_000_400_000,
-            12_000_440_000, // attempt 2 tight (40 us), mid = 12_000_420_000
+            12_004_000_000,
+            12_004_040_000, // attempt 2 tight (40 us), mid = 12_004_020_000
             jump_now,       // final `now`
         ]
         .into_iter();
         let mut b = [
-            17_000_000_000i64,
-            17_050_420_001, // offset = 5_050_000_001 (+50_000_001 ns > 50 ms)
+            17_050_000_000i64,
+            17_104_020_001, // offset = 5_100_000_001 (+50_000_001 ns > 50 ms)
         ]
         .into_iter();
         let res = sync_boottime_offset(
@@ -400,7 +450,13 @@ mod tests {
             || b.next().unwrap(),
         );
         assert_eq!(res, None);
-        assert_eq!(offset, 5_050_000_001);
+        assert_eq!(
+            offset,
+            BoottimeOffset {
+                value: 5_100_000_001,
+                calibrated: true,
+            }
+        );
         assert!(frames.frames.is_empty());
         assert!(daemon.last_stamp.is_none());
         let side = || filter_input("unknown", "unknown", 0., 0., jump_now, false, "lane_prob_dip");
@@ -414,5 +470,110 @@ mod tests {
         );
         assert_eq!(pkt["left"]["displayResetNs"], jump_now);
         assert_eq!(pkt["right"]["displayResetNs"], jump_now);
+    }
+
+    #[test]
+    fn initial_fallback_error_is_silently_calibrated_on_first_tight_sample() {
+        let true_offset = 5_000_000_000i64;
+        // Startup: 3 consecutive 90 ms wide brackets (strictly monotonic) produce a
+        // -45 ms fallback error with calibrated == false.
+        let mut init_m = [
+            10_000_000_000i64,
+            10_090_000_000,
+            10_091_000_000,
+            10_181_000_000,
+            10_182_000_000,
+            10_272_000_000,
+        ]
+        .into_iter();
+        let mut init_b = [
+            10_000_000_000 + true_offset,
+            10_091_000_000 + true_offset,
+            10_182_000_000 + true_offset,
+        ]
+        .into_iter();
+        let mut offset = init_boottime_offset(
+            || init_m.next().unwrap(),
+            || init_b.next().unwrap(),
+        );
+        assert_eq!(
+            offset,
+            BoottimeOffset {
+                value: true_offset - 45_000_000,
+                calibrated: false,
+            }
+        );
+
+        let mut daemon = Daemon::new(Recogniser::new(load_model().unwrap()));
+        let initial_stamp = 10_500_000_000i64;
+        daemon.last_stamp = Some(initial_stamp);
+        let mut frames: FrameBuffer<usize> = FrameBuffer::default();
+        frames.push(Buffered {
+            frame_id: 1,
+            eof: (10_480_000_000 + true_offset) as u64,
+            buf: 0,
+            recv_ns: initial_stamp,
+        });
+
+        // First normal 20 us tight bracket: immediately corrects the -45 ms error,
+        // clears stale pre-calibration frames once, sets calibrated = true, and
+        // never invalidates daemon.
+        let mut m1 = [11_000_000_000i64, 11_000_020_000, 11_000_030_000].into_iter();
+        let mut b1 = [11_000_010_000 + true_offset].into_iter();
+        let now1 = sync_boottime_offset(
+            &mut offset,
+            &mut frames,
+            &mut daemon,
+            || m1.next().unwrap(),
+            || b1.next().unwrap(),
+        );
+        assert_eq!(now1, Some(11_000_030_000));
+        assert_eq!(
+            offset,
+            BoottimeOffset {
+                value: true_offset,
+                calibrated: true,
+            }
+        );
+        assert!(frames.frames.is_empty());
+        assert_eq!(daemon.last_stamp, Some(initial_stamp));
+        let side = || filter_input("unknown", "unknown", 0., 0., initial_stamp, false, "lane_prob_dip");
+        let pkt = daemon.packet(
+            1,
+            initial_stamp,
+            &[side(), side()],
+            &[Confirmed::default(), Confirmed::default()],
+            initial_stamp,
+            json!({}),
+        );
+        assert!(pkt["left"]["displayResetNs"].is_null());
+        assert!(pkt["right"]["displayResetNs"].is_null());
+
+        // Subsequent frame with 20 ms camera EOF latency is preserved and passes the
+        // `0..MAX_HOLD_NS` age gate (previously rejected at -25 ms before calibration).
+        let frame_eof = (11_030_000_000 + true_offset) as u64;
+        frames.push(Buffered {
+            frame_id: 2,
+            eof: frame_eof,
+            buf: 1,
+            recv_ns: 11_035_000_000,
+        });
+        let mut m2 = [11_050_000_000i64, 11_050_020_000, 11_050_030_000].into_iter();
+        let mut b2 = [11_050_010_000 + true_offset].into_iter();
+        let now2 = sync_boottime_offset(
+            &mut offset,
+            &mut frames,
+            &mut daemon,
+            || m2.next().unwrap(),
+            || b2.next().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(now2, 11_050_030_000);
+        assert_eq!(frames.frames.len(), 1);
+        assert_eq!(daemon.last_stamp, Some(initial_stamp));
+        let stamp = (frame_eof as i64) - offset.value;
+        let age = now2 - stamp;
+        assert_eq!(age, 20_030_000);
+        assert!((0..MAX_HOLD_NS).contains(&age));
     }
 }
