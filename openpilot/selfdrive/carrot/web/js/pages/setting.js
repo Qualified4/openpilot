@@ -592,7 +592,7 @@ function renderSettingToolShortcuts() {
           showPage("tools", true);
           const git = document.querySelector('[data-tools-group="git"]');
           if (!git.classList.contains("is-open")) git.querySelector(".tools-group__toggle").click();
-          document.getElementById("btnGitPull").focus();
+          document.getElementById(window.CarrotToolsRuntime.updateView.ready ? "btnUpdateReboot" : "btnGitPull").focus();
         }
       }
     } catch (error) {

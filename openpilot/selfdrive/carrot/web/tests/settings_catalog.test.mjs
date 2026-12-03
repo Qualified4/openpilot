@@ -144,7 +144,7 @@ test("presentation uses the full catalog without overwriting API definitions", (
   assert.deepEqual(model.getFavoriteEntries().map(({ item }) => item.name), ["AlwaysLateral"]);
   assert.deepEqual(model.getValidFavoriteNames(), ["AutoBlinkerControl", "AlwaysLateral"]);
   assert.deepEqual(model.getItemEntriesForGroup("FOCUS_CCNC").slice(1, 4).map(({ item }) => item.name),
-    ["CanfdBlinkerHoldChange", "CanfdBlinkerKick", "CanfdBlinkerKickModel"]);
+    ["CcncClusterDisplay", "CcncTrafficBackground", "CanfdBlinkerKick"]);
   assert.deepEqual(model.getDetailEntries("FOCUS_STEER", "AutoTurnControl").map(({ item }) => item.name),
     ["AutoTurnControl", "AutoTurnControlRightLaneChange"]);
   assert.equal(model.getGroupMeta(model.findItemByName("CanfdBlinkerKickMode").group).category, "PROTECTED");

@@ -15,9 +15,9 @@
           "LanelessCentering",
           "SteerActuatorDelay",
           "LatSmoothSec",
-          "LaneChangeYellowSolid",
           "CustomSR",
           "LaneChangeDelay",
+          "LaneChangeYellowSolid",
           "AutoTurnControl",
           "AutoTurnControlRightLaneChange",
           "LateralTorqueCustom",
@@ -35,22 +35,22 @@
         "zh": "车距与加速",
         "params": [
           "MyDrivingMode",
+          "MyDrivingModeAuto",
           "CruiseGapLevels",
           "LeadDecelGap1",
-          "LeadAccelResponse",
-          "DynamicTFollowLC",
-          "AutoGasTokSpeed",
-          "CruiseOnDist",
-          "CruiseSpeedUnitBasic",
-          "MyDrivingModeAuto",
-          "StopDistanceCarrot",
           "LeadDecelGap2",
           "LeadDecelGap3",
           "LeadDecelGap4",
+          "LeadAccelResponse",
           "LeadAccelResponseTF1",
           "LeadAccelResponseTF2",
           "LeadAccelResponseTF3",
-          "LeadAccelResponseTF4"
+          "LeadAccelResponseTF4",
+          "DynamicTFollowLC",
+          "StopDistanceCarrot",
+          "CruiseOnDist",
+          "AutoGasTokSpeed",
+          "CruiseSpeedUnitBasic"
         ]
       },
       {
@@ -59,15 +59,15 @@
         "en": "Speed & navigation",
         "zh": "速度与导航",
         "params": [
+          "AutoNaviSpeedCtrlMode",
           "VehicleNaviCanControl",
           "VehicleNaviSectionAvgControl",
-          "AutoNaviSpeedCtrlEnd",
-          "AutoCurveSpeedFactor",
-          "AutoNaviSpeedCtrlMode",
           "AutoNaviSpeedDecelRate",
+          "AutoNaviSpeedCtrlEnd",
+          "AutoNaviSpeedBumpSpeed",
           "AutoRoadSpeedAdjust",
           "AutoSpeedUptoRoadSpeedLimit",
-          "AutoNaviSpeedBumpSpeed",
+          "AutoCurveSpeedFactor",
           "TurnSpeedControlMode",
           "MapTurnSpeedFactor",
           "CarrotCruiseAtcDecel"
@@ -80,12 +80,12 @@
         "zh": "CCNC与转向灯",
         "params": [
           "CcncExtendedDisplay",
-          "CanfdBlinkerHoldChange",
+          "CcncClusterDisplay",
+          "CcncTrafficBackground",
           "CanfdBlinkerKick",
           "CanfdBlinkerKickModel",
-          "CanfdBlinkerHoldWait",
-          "CcncClusterDisplay",
-          "CcncTrafficBackground"
+          "CanfdBlinkerHoldChange",
+          "CanfdBlinkerHoldWait"
         ]
       },
       {
@@ -107,20 +107,6 @@
     "en": "General",
     "zh": "常规",
     "groups": [
-      {
-        "id": "CRUISE_SPEED_ACCEL",
-        "ko": "속도별 가속값",
-        "en": "Acceleration by speed",
-        "zh": "各速度的加速度",
-        "params": [
-          "CruiseMaxVals1",
-          "CruiseMaxVals2",
-          "CruiseMaxVals3",
-          "CruiseMaxVals4",
-          "CruiseMaxVals5",
-          "CruiseMaxVals6"
-        ]
-      },
       {
         "id": "GENERAL_START_AUTO",
         "ko": "시작·오토",
@@ -252,6 +238,20 @@
         ]
       },
       {
+        "id": "CRUISE_SPEED_ACCEL",
+        "ko": "속도별 가속값",
+        "en": "Acceleration by speed",
+        "zh": "各速度的加速度",
+        "params": [
+          "CruiseMaxVals1",
+          "CruiseMaxVals2",
+          "CruiseMaxVals3",
+          "CruiseMaxVals4",
+          "CruiseMaxVals5",
+          "CruiseMaxVals6"
+        ]
+      },
+      {
         "id": "GENERAL_VEH_HYUNDAI",
         "ko": "현대·기아",
         "en": "Hyundai·Kia",
@@ -275,13 +275,13 @@
         "en": "On-screen Info",
         "zh": "信息显示",
         "params": [
-          "ShowDebugUI",
-          "ShowTpms",
           "ShowDateTime",
           "ShowDeviceState",
+          "ShowTpms",
           "ShowLaneInfo",
           "ShowRadarInfo",
-          "ShowNavMap"
+          "ShowNavMap",
+          "ShowDebugUI"
         ]
       },
       {

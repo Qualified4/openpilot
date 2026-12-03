@@ -13,6 +13,28 @@
   --nordic-tint: #e8a23422;
   --nordic-road-line: #f3f1ec55;
   --nordic-ok: #9cc5a1;
+  /* Home vehicle illustration: body, glass, wheels, lamps and ground. */
+  --nordic-car-body-hi: #646b77;
+  --nordic-car-body: #3c414a;
+  --nordic-car-body-lo: #25282e;
+  --nordic-car-outline: #a3a8b2;
+  --nordic-car-seam: #17191d;
+  --nordic-car-glass-hi: #566070;
+  --nordic-car-glass: #14161a;
+  --nordic-car-chrome: #b6bbc4;
+  --nordic-car-trim: #191b1f;
+  --nordic-car-tire: #0a0b0c;
+  --nordic-car-tire-edge: #41454d;
+  --nordic-car-rim-hi: #d3d7dd;
+  --nordic-car-rim-lo: #858b96;
+  --nordic-car-rim-well: #1c1e22;
+  --nordic-car-lamp: #ffd9a0;
+  --nordic-car-lamp-off: #7d828c;
+  --nordic-car-tail: #c85a5a;
+  --nordic-car-glow: var(--nordic-accent);
+  --nordic-car-shadow: #000;
+  --nordic-car-shadow-strength: .55;
+  --nordic-car-reflect: #ffffff14;
   --md-bg: var(--nordic-base);
   --md-surface: var(--nordic-base);
   --md-surface-cont: var(--nordic-surface);
@@ -83,6 +105,47 @@ nav.topbar .nav-btn.active::before {
 }
 nav.topbar .nordic-wordmark { display: none; }
 
+/* Sliding indicator: one pill that glides to the active tab instead of each
+   tab painting its own highlight. Only its transform is animated. */
+.tab-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: 10px;
+  background: var(--nordic-tint);
+  pointer-events: none;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.tab-indicator[hidden] { display: none; }
+.tab-indicator::before {
+  content: "";
+  position: absolute;
+  inset: 0 22% auto;
+  height: 2px;
+  background: var(--nordic-mark, var(--nordic-accent));
+}
+nav.topbar .nav-btn { z-index: 1; transition: color 160ms ease; }
+nav.topbar.has-tab-indicator .nav-btn.active { background: transparent; }
+nav.topbar.has-tab-indicator .nav-btn.active::before { display: none; }
+
+/* Tab enter: the revealed page or panel settles in from the side its tab is
+   on. Transform and opacity only, so nothing reflows or jumps. */
+.tab-enter { animation: nordicTabEnter 160ms cubic-bezier(0.22, 1, 0.36, 1) both; will-change: transform, opacity; }
+.tab-enter--forward { --tab-enter-x: 14px; }
+.tab-enter--backward { --tab-enter-x: -14px; }
+@keyframes nordicTabEnter {
+  from { opacity: 0; transform: translate3d(var(--tab-enter-x, 0), 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+#pageLogs .logs-panel { overflow-x: clip; }
+.c-segmented-control__item { transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease; }
+@media (prefers-reduced-motion: reduce) {
+  .tab-enter { animation: none; }
+  .tab-indicator { transition: none; }
+}
+
 .nordic-wordmark {
   color: var(--nordic-accent);
   font-size: .81rem;
@@ -124,17 +187,54 @@ nav.topbar .nordic-wordmark { display: none; }
 .nordic-hero-status[data-online="true"]::before { background: var(--nordic-ok); }
 .nordic-sedan {
   display: block;
-  width: min(100%, 430px);
+  width: min(100%, 460px);
+  height: auto;
   justify-self: center;
-  color: var(--nordic-secondary);
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1.35;
+  stroke: none;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.nordic-sedan ellipse { stroke: none; }
-.nordic-sedan-light { stroke: var(--nordic-mark, var(--nordic-accent)); stroke-width: 2.4; }
+.nordic-car-stop-hi { stop-color: var(--nordic-car-body-hi); }
+.nordic-car-stop-mid { stop-color: var(--nordic-car-body); }
+.nordic-car-stop-lo { stop-color: var(--nordic-car-body-lo); }
+.nordic-car-stop-glass-hi { stop-color: var(--nordic-car-glass-hi); }
+.nordic-car-stop-glass { stop-color: var(--nordic-car-glass); }
+.nordic-car-stop-rim-hi { stop-color: var(--nordic-car-rim-hi); }
+.nordic-car-stop-rim-lo { stop-color: var(--nordic-car-rim-lo); }
+.nordic-car-stop-glow { stop-color: var(--nordic-car-glow); }
+.nordic-car-stop-shadow { stop-color: var(--nordic-car-shadow); }
+.nordic-car-shadow { opacity: var(--nordic-car-shadow-strength); }
+.nordic-car-body { stroke: var(--nordic-car-seam); stroke-width: .6; }
+.nordic-car-arch, .nordic-car-rim-well, .nordic-car-grille { fill: var(--nordic-car-rim-well); }
+.nordic-car-trim { fill: var(--nordic-car-trim); }
+.nordic-car-tire { fill: var(--nordic-car-tire); stroke: var(--nordic-car-tire-edge); stroke-width: .9; }
+.nordic-car-rim-edge { stroke: var(--nordic-car-rim-lo); stroke-width: 1.6; }
+.nordic-car-reflect, .nordic-car-sheen { fill: var(--nordic-car-reflect); }
+.nordic-car-pillar { fill: var(--nordic-car-trim); }
+.nordic-car-chrome { stroke: var(--nordic-car-chrome); stroke-width: 1.1; }
+.nordic-car-seam { stroke: var(--nordic-car-seam); stroke-width: .9; opacity: .8; }
+.nordic-car-crease { stroke: var(--nordic-car-seam); stroke-width: 1; opacity: .55; }
+.nordic-car-shoulder { stroke: var(--nordic-car-outline); stroke-width: .9; opacity: .5; }
+.nordic-car-outline { stroke: var(--nordic-car-outline); stroke-width: 1.2; }
+.nordic-car-mirror { fill: var(--nordic-car-body); stroke: var(--nordic-car-seam); stroke-width: .7; }
+.nordic-car-handle { stroke: var(--nordic-car-chrome); stroke-width: 2.6; opacity: .75; }
+.nordic-car-tail { stroke: var(--nordic-car-tail); stroke-width: 2.4; }
+.nordic-car-tail-glow { stroke: var(--nordic-car-tail); stroke-width: 7; opacity: 0; }
+.nordic-car-lamp { stroke: var(--nordic-car-lamp-off); stroke-width: 2.6; }
+.nordic-car-lamp-glow { stroke: var(--nordic-car-glow); stroke-width: 8; opacity: 0; }
+.nordic-car-ground { stroke: var(--nordic-line); stroke-width: 1; }
+.nordic-car-egpu { stroke: var(--nordic-car-glow); stroke-width: 2; opacity: 0; }
+.nordic-car-glow { opacity: 0; }
+:is(.nordic-car-glow, .nordic-car-lamp-glow, .nordic-car-tail-glow, .nordic-car-egpu) { transition: opacity 240ms ease; }
+.nordic-car-lamp { transition: stroke 240ms ease; }
+/* Parked and reachable: lamps on, a faint glow. Driving: full glow. */
+.nordic-hero:not([data-drive="offline"]) .nordic-car-lamp { stroke: var(--nordic-car-lamp); }
+.nordic-hero:not([data-drive="offline"]) .nordic-car-glow { opacity: .3; }
+.nordic-hero[data-drive="onroad"] .nordic-car-glow { opacity: .75; }
+.nordic-hero[data-drive="onroad"] :is(.nordic-car-lamp-glow, .nordic-car-tail-glow) { opacity: .28; }
+.nordic-hero[data-egpu="online"] .nordic-car-egpu { opacity: .45; }
+.nordic-hero[data-egpu="active"] .nordic-car-egpu { opacity: 1; }
 
 .nordic-home-grid { display: grid; gap: 16px; }
 .nordic-card { display: grid; min-width: 0; padding: 18px; gap: 12px; border: 1px solid var(--nordic-line); background: var(--nordic-surface); border-radius: 8px; }
@@ -144,6 +244,12 @@ nav.topbar .nordic-wordmark { display: none; }
 .nordic-unsent .nordic-metric { color: var(--nordic-accent); font-size: 36px; letter-spacing: -.045em; line-height: 1.12; }
 .nordic-quick h2 { margin-bottom: 9px; }
 .nordic-quick-grid, .nordic-actions, .nordic-device-entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+/* Update check, download and "reboot to apply" share one row at every width. */
+.nordic-update-actions { display: flex; min-width: 0; gap: 8px; }
+.nordic-update-actions > .btn { flex: 1 1 0; min-width: 0; min-height: 44px; margin: 0; padding-inline: 8px; white-space: normal; overflow-wrap: anywhere; word-break: keep-all; line-height: 1.25; }
+.nordic-update-actions > [hidden] { display: none; }
+.nordic-update-actions > :is(.nordic-apply, [data-ready="true"]) { border-color: transparent; background: var(--md-action-filled); color: var(--md-on-action-filled); font-weight: 700; }
+.nordic-subgroup { margin: 0; padding: 12px 12px 4px; color: var(--nordic-muted); font-size: 12px; font-weight: 600; line-height: 1.4; background: var(--nordic-surface); }
 .nordic-card .btn, .nordic-entry, .nordic-quick-value { min-height: 48px; border-radius: 8px; white-space: normal; }
 .nordic-quick-value.btn {
   min-width: 0;
@@ -322,6 +428,7 @@ nav.topbar .nordic-wordmark { display: none; }
   nav.topbar .nordic-wordmark { display: block; align-self: center; margin-right: 8px; }
   nav.topbar .nav-btn { flex: 0 0 auto; min-width: 44px; padding: 0 16px; }
   nav.topbar .nav-btn.active::before { inset: auto 22% 0; }
+  .tab-indicator::before { inset: auto 22% 0; }
   #swipeContainer { margin-top: var(--nordic-top-height); }
   #pageHome { padding-bottom: 32px; }
   .nordic-hero { grid-template-columns: minmax(0, 1fr) minmax(300px, 1.15fr); align-items: center; gap: 16px; }

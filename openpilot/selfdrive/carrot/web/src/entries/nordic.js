@@ -63,7 +63,17 @@ function renderNordicMaster() {
       const heading = document.createElement("h3");
       heading.textContent = getSettingGroupLabel(group.group);
       section.appendChild(heading);
+      let subgroup = "";
       for (const {item} of entries) {
+        // Related settings sit together under a small label of their own.
+        const related = window.CarrotNordicSettings.subgroupLabel(item.name, LANG);
+        if (related && related !== subgroup) {
+          const subheading = document.createElement("h4");
+          subheading.className = "nordic-subgroup";
+          subheading.textContent = related;
+          section.appendChild(subheading);
+        }
+        subgroup = related;
         const button = document.createElement("button");
         button.type = "button";
         button.dataset.nordicSetting = item.name;
@@ -237,6 +247,9 @@ async function refreshNordicHome({ full = false } = {}) {
   const commit = fullCommit.slice(0, 7);
   const state = document.getElementById("nordicHomeStatus");
   state.dataset.online = String(online);
+  const hero = document.getElementById("nordicHero");
+  hero.dataset.drive = !online ? "offline" : ["1", "true"].includes(on) ? "onroad" : ["1", "true"].includes(off) ? "offroad" : "online";
+  hero.dataset.egpu = modelStatus?.active ? "active" : modelStatus?.jetlink?.severity === "ok" ? "online" : "off";
   setText("nordicCarName", resolveCurrentCarLabel(values) || "CarrotPilot");
   setText("nordicHomeTitle", on === "1" || on === "true" ? nordicText("v2_driving") : off === "1" || off === "true" ? nordicText("v2_ready") : nordicText("nordic_home"));
   state.textContent = [driveStatus, currentModel, egpuLabel, [branch, commit].filter(Boolean).join(" · ")].filter(Boolean).join(" · ");
@@ -284,7 +297,7 @@ async function checkNordicUpdate() {
     const view = window.CarrotToolsRuntime.updateView;
     if (view.ready || view.hasUpdates) {
       showPage("tools", true);
-      document.getElementById("btnGitPull").focus();
+      document.getElementById(view.ready ? "btnUpdateReboot" : "btnGitPull").focus();
     } else {
       showAppToast(view.message, view.hasError ? { tone: "error" } : {});
     }

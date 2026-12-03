@@ -29,8 +29,15 @@ function fixture() {
   function expectUi(message, label, count) {
     const node = id => document.getElementById(id);
     for (const id of ["nordicUpdateStatus", "deviceUpdateState"]) assert.equal(node(id).textContent, message);
-    assert.equal(node("btnGitPull").hidden, !label);
-    if (label) assert.equal(node("gitPullLabel").textContent, label);
+    // Download and "reboot to apply" are separate buttons in one row, and the
+    // home restart button becomes the apply action once an update is staged.
+    const ready = label === "nordic_reboot_apply";
+    assert.equal(node("btnGitPull").hidden, !label || ready);
+    assert.equal(node("btnUpdateReboot").hidden, !ready);
+    assert.equal(node("nordicHomeReboot").dataset.ready, String(ready));
+    assert.equal(node("nordicHomeReboot").textContent, ready ? label : "nordic_reboot");
+    if (ready) assert.equal(node("btnUpdateReboot").textContent, label);
+    else if (label) assert.equal(node("gitPullLabel").textContent, label);
     assert.equal(node("btnTools").dataset.gitBehind, count);
     assert.equal(node("gitPullBadge").hidden, !count);
     if (count) assert.equal(node("gitPullBadge").textContent, count);

@@ -1,7 +1,5 @@
 "use strict";
 
-let pageTransitionTimer = null;
-let pageTransitionToken = 0;
 let CURRENT_PAGE = "carrot";
 let settingScreenHideTimer = null;
 let settingScreenTransitionToken = 0;
@@ -157,84 +155,6 @@ function prepareSwipeFrame(host, fromEl, toEl = null) {
   return frame;
 }
 
-function animatePageTransition(fromPage, toPage, transition, onComplete = null) {
-  const fromEl = PAGE_ELEMENTS[fromPage];
-  const toEl = PAGE_ELEMENTS[toPage];
-  if (!swipeContainer || !fromEl || !toEl || fromEl === toEl || !transition) {
-    setDisplayedPage(toPage);
-    if (typeof onComplete === "function") onComplete();
-    return null;
-  }
-
-  pageTransitionToken += 1;
-  const token = pageTransitionToken;
-
-  if (pageTransitionTimer) {
-    clearTimeout(pageTransitionTimer);
-    pageTransitionTimer = null;
-  }
-
-  const metrics = getSwipeViewportMetrics(swipeContainer);
-  const frame = { host: swipeContainer, fromEl, toEl, metrics, width: metrics.width };
-
-  // Both pages render simultaneously during the transition. Pin them
-  // to the same host box before animation so page-specific gutters or
-  // full-bleed rules can't resize the visible layer mid-transition.
-  Object.values(PAGE_ELEMENTS).forEach((el) => {
-    if (!el) return;
-    clearPageTransitionClasses(el);
-    resetPageRuntimeStyles(el);
-    setPageRendered(el, el === fromEl || el === toEl);
-  });
-
-  fromEl.classList.add("page-transitioning", "page-active");
-  fromEl.style.willChange = "transform, opacity";
-  pinSwipeLayer(fromEl, metrics);
-
-  toEl.classList.add(
-    "page-transitioning",
-    transition === "forward" ? "page-enter-from-right" : "page-enter-from-left",
-  );
-  toEl.style.willChange = "transform, opacity";
-  pinSwipeLayer(toEl, metrics);
-  updateSwipeFrameHeight(frame);
-
-  // Force the initial frame so the browser commits the "from" state
-  // before the transition rule kicks in.
-  void toEl.offsetWidth;
-
-  requestAnimationFrame(() => {
-    requestAnimationFrame(() => {
-      if (token !== pageTransitionToken) return;
-      toEl.classList.add("page-active");
-      toEl.classList.remove(
-        transition === "forward" ? "page-enter-from-right" : "page-enter-from-left",
-      );
-      fromEl.classList.add(
-        transition === "forward" ? "page-exit-to-left" : "page-exit-to-right",
-      );
-    });
-  });
-
-  pageTransitionTimer = setTimeout(() => {
-    if (token !== pageTransitionToken) return;
-    setDisplayedPage(toPage);
-    pageTransitionTimer = null;
-    if (typeof onComplete === "function") onComplete(token);
-  }, PAGE_TRANSITION_MS);
-
-  return token;
-}
-
-function stopPageTransition() {
-  if (pageTransitionTimer) {
-    clearTimeout(pageTransitionTimer);
-    pageTransitionTimer = null;
-  }
-  pageTransitionToken += 1;
-  setDisplayedPage(CURRENT_PAGE);
-}
-
 function setElementClass(el, className, enabled) {
   if (!el) return;
   if (el.classList.contains(className) !== enabled) {
@@ -261,7 +181,15 @@ function syncNavActivePage(page) {
   }
   setElementClass(btnLogs, "active", page === "logs");
   setElementClass(btnTerminal, "active", page === "terminal");
+  syncNavIndicator();
 }
+
+function syncNavIndicator() {
+  window.CarrotTabMotion?.syncIndicator(document.querySelector("nav.topbar"), ".nav-btn.active");
+}
+window.addEventListener("resize", syncNavIndicator, { passive: true });
+window.addEventListener("carrot:languagechange", () => requestAnimationFrame(syncNavIndicator));
+document.fonts?.ready?.then(syncNavIndicator);
 
 function shouldUseSettingSplitLayout(page = CURRENT_PAGE) {
   return Boolean(
@@ -431,7 +359,7 @@ function runPageEnter(page, prevPage, pushHistory) {
   }
 }
 
-function commitPageChange(page, prevPage, pushHistory, options = {}) {
+function commitPageChange(page, prevPage, pushHistory) {
   CURRENT_PAGE = page;
   if (!window.__CARROT_WEB_BOOTSTRAPPING && typeof window.recordWebLastPage === "function") window.recordWebLastPage(page);
   syncPageDataset(page);
@@ -442,7 +370,7 @@ function commitPageChange(page, prevPage, pushHistory, options = {}) {
     updateAppViewportMetrics();
   }
 
-  if (!options.displaySettled) setDisplayedPage(page);
+  setDisplayedPage(page);
 
   window.dispatchEvent(new CustomEvent("carrot:pagechange", { detail: { page, prevPage } }));
 
@@ -456,7 +384,7 @@ function commitPageChange(page, prevPage, pushHistory, options = {}) {
 
   runPageEnter(page, prevPage, pushHistory);
 
-  if (!options.deferTerminalTeardown && prevPage === "terminal" && page !== "terminal" && typeof teardownTerminalPage === "function") {
+  if (prevPage === "terminal" && page !== "terminal" && typeof teardownTerminalPage === "function") {
     teardownTerminalPage();
   }
 
@@ -579,32 +507,17 @@ function showPage(page, pushHistory = false, transition = null) {
     closeSettingSearchPanel({ clear: false });
   }
 
-  if (pageTransitionTimer) {
-    stopPageTransition();
-  }
-
-  const shouldTransition = Boolean(transition && prevPage !== page);
-  if (shouldTransition) {
-    animatePageTransition(prevPage, page, transition, () => {
-      if (prevPage === "terminal" && page !== "terminal" && typeof teardownTerminalPage === "function") {
-        teardownTerminalPage();
-      }
-    });
-    commitPageChange(page, prevPage, pushHistory, {
-      displaySettled: true,
-      deferTerminalTeardown: true,
-    });
-    return;
-  }
-
+  // The outgoing page is replaced at once and only the incoming page moves:
+  // a short directional slide and fade, restarted safely on repeated taps.
+  window.CarrotTabMotion?.cancel(PAGE_ELEMENTS[prevPage]);
   commitPageChange(page, prevPage, pushHistory);
+  window.CarrotTabMotion?.enter(PAGE_ELEMENTS[page], transition);
 }
 
-/* One UI 기본 모션 곡선(공식): 빠르게 가속 후 천천히 감속.
-   전체 화면 좌우 슬라이드라 제스처 릴리스(기본 220ms ease-out)보다 살짝
-   길게(320ms) 잡아 또렷하고 의도적으로 보이게 한다. */
-const SETTING_SCREEN_SLIDE_MS = 320;
-const SETTING_SCREEN_SLIDE_EASE = "cubic-bezier(0.22, 0.25, 0, 1)";
+/* 설정 목록 ↔ 상세 좌우 슬라이드. 탭 전환과 같은 감속 곡선을 쓰고,
+   굼떠 보이지 않도록 180ms 안에 끝낸다. */
+const SETTING_SCREEN_SLIDE_MS = 180;
+const SETTING_SCREEN_SLIDE_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 /* groups ↔ items 단계 전환을 탭으로 들어갈 때 One UI 식 좌우 슬라이드로 재생.
    방향: 들어갈 때(items) forward, 나올 때(groups) backward. */

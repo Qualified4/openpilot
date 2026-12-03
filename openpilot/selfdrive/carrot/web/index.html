@@ -166,19 +166,82 @@
 <body class="notranslate" translate="no">
   <div class="wrap swipe-container" id="swipeContainer">
     <main id="pageHome" class="page nordic-page" hidden style="display:none;">
-      <div class="nordic-hero">
+      <div id="nordicHero" class="nordic-hero" data-drive="offline" data-egpu="off">
         <div>
           <div id="nordicCarName" class="nordic-wordmark">CarrotPilot</div>
           <h1 id="nordicHomeTitle">홈</h1>
           <p id="nordicHomeStatus" class="nordic-hero-status" aria-live="polite">—</p>
         </div>
-        <svg class="nordic-sedan" viewBox="0 0 400 132" aria-hidden="true">
-          <ellipse cx="200" cy="118" rx="178" ry="9" fill="currentColor" opacity=".12"/>
-          <path d="M20 92C20 80 28 74 48 70L98 62C120 44 150 34 190 32H232C262 33 288 44 310 60L352 66C372 70 382 78 382 90V96C382 100 378 102 374 102H340A28 28 0 0 0 284 102H128A28 28 0 0 0 72 102H30C24 102 20 98 20 92Z"/>
-          <path d="M112 62C130 48 152 40 188 39H226C250 40 272 48 292 61ZM204 39V100M136 76h14M228 76h14"/>
-          <path class="nordic-sedan-light" d="M360 74l16 5M24 82l12-4"/>
-          <circle cx="100" cy="102" r="22"/><circle cx="100" cy="102" r="10"/>
-          <circle cx="312" cy="102" r="22"/><circle cx="312" cy="102" r="10"/>
+        <svg class="nordic-sedan" viewBox="0 0 480 168" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="nordicCarBody" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" class="nordic-car-stop-hi"/>
+              <stop offset=".46" class="nordic-car-stop-mid"/>
+              <stop offset="1" class="nordic-car-stop-lo"/>
+            </linearGradient>
+            <linearGradient id="nordicCarGlass" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" class="nordic-car-stop-glass-hi"/>
+              <stop offset=".7" class="nordic-car-stop-glass"/>
+            </linearGradient>
+            <linearGradient id="nordicCarRim" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" class="nordic-car-stop-rim-hi"/>
+              <stop offset="1" class="nordic-car-stop-rim-lo"/>
+            </linearGradient>
+            <radialGradient id="nordicCarGlow">
+              <stop offset="0" class="nordic-car-stop-glow"/>
+              <stop offset="1" class="nordic-car-stop-glow" stop-opacity="0"/>
+            </radialGradient>
+            <radialGradient id="nordicCarShadow">
+              <stop offset=".35" class="nordic-car-stop-shadow"/>
+              <stop offset="1" class="nordic-car-stop-shadow" stop-opacity="0"/>
+            </radialGradient>
+            <clipPath id="nordicCarGlassClip">
+              <path d="M104 62C140 42 178 27 224 26C258 25 284 37 316 62C250 61 170 60 104 62Z"/>
+            </clipPath>
+            <path id="nordicCarSpoke" d="M-2.6-5.5L-4.6-20.4H4.6L2.6-5.5Z"/>
+            <g id="nordicCarWheel">
+              <circle r="30" class="nordic-car-tire"/>
+              <circle r="21.6" class="nordic-car-rim-well"/>
+              <g fill="url(#nordicCarRim)">
+                <use href="#nordicCarSpoke"/>
+                <use href="#nordicCarSpoke" transform="rotate(72)"/>
+                <use href="#nordicCarSpoke" transform="rotate(144)"/>
+                <use href="#nordicCarSpoke" transform="rotate(216)"/>
+                <use href="#nordicCarSpoke" transform="rotate(288)"/>
+                <circle r="5.6"/>
+              </g>
+              <circle r="21" class="nordic-car-rim-edge"/>
+              <circle r="1.9" class="nordic-car-rim-well"/>
+            </g>
+          </defs>
+          <ellipse class="nordic-car-shadow" cx="240" cy="147" rx="226" ry="9" fill="url(#nordicCarShadow)"/>
+          <ellipse class="nordic-car-glow" cx="240" cy="147" rx="204" ry="15" fill="url(#nordicCarGlow)"/>
+          <circle class="nordic-car-arch" cx="122" cy="116" r="34"/>
+          <circle class="nordic-car-arch" cx="372" cy="116" r="34"/>
+          <path class="nordic-car-body" fill="url(#nordicCarBody)" d="M26 124C22 118 21 108 22 100C23 91 26 83 33 77L40 72C58 69 74 67 90 63C128 42 172 21 224 19C262 18 292 31 328 59C372 63 414 71 437 81C449 86 457 94 458 106C459 116 457 124 452 129L402 132A34 34 0 1 0 342 132H152A34 34 0 1 0 92 132L34 130C30 129 28 127 26 124Z"/>
+          <path class="nordic-car-trim" d="M23 113C44 120 70 122 89 126L92 132L34 130C30 129 28 127 26 124C24 121 23 117 23 113ZM156 126C210 122 280 122 340 126L342 132H152ZM404 128C412 124 425 120 440 118L458 113C458 120 456 125 452 129L402 132Z"/>
+          <path class="nordic-car-grille" d="M457.6 103C458.6 110 458 116 456 121L447 120C449.6 115 450.4 109 450 104Z"/>
+          <path class="nordic-car-glass" fill="url(#nordicCarGlass)" d="M104 62C140 42 178 27 224 26C258 25 284 37 316 62C250 61 170 60 104 62Z"/>
+          <g clip-path="url(#nordicCarGlassClip)">
+            <path class="nordic-car-reflect" d="M152 18H190L152 66H114ZM264 18H278L242 66H228Z"/>
+            <path class="nordic-car-pillar" d="M224 22H233L230 64H222ZM174 30L178 31L169 63L165 62Z"/>
+          </g>
+          <path class="nordic-car-chrome" d="M104 62C140 42 178 27 224 26C258 25 284 37 316 62"/>
+          <path class="nordic-car-seam" d="M226 62C225 86 226 108 228 126M316 62C322 84 322 106 318 126M166 61C160 80 160 100 170 126"/>
+          <path class="nordic-car-crease" d="M150 112C220 106 300 106 342 110"/>
+          <path class="nordic-car-sheen" d="M44 86C130 77 300 73 432 90C300 81 130 85 46 93Z"/>
+          <path class="nordic-car-shoulder" d="M36 82C120 72 300 68 440 86"/>
+          <path class="nordic-car-outline" d="M33 77L40 72C58 69 74 67 90 63C128 42 172 21 224 19C262 18 292 31 328 59C372 63 414 71 437 81C449 86 457 94 458 106"/>
+          <path class="nordic-car-mirror" d="M300 60C300 54 304 51 310 51L318 52C321 53 321 57 318 59L306 62Z"/>
+          <path class="nordic-car-handle" d="M186 73.7h20M250 73.7h20"/>
+          <path class="nordic-car-tail-glow" d="M23 96C24 89 27 82 33 77.5"/>
+          <path class="nordic-car-tail" d="M23 96C24 89 27 82 33 77.5M26 87.5L47 84.5"/>
+          <path class="nordic-car-lamp-glow" d="M436 81.5C447 86 454 92 457 100"/>
+          <path class="nordic-car-lamp" d="M436 81.5C447 86 454 92 457 100"/>
+          <use href="#nordicCarWheel" x="122" y="116"/>
+          <use href="#nordicCarWheel" x="372" y="116"/>
+          <path class="nordic-car-ground" d="M10 146.5H470"/>
+          <path class="nordic-car-egpu" d="M176 139.5H318"/>
         </svg>
       </div>
       <div class="nordic-home-grid">
@@ -194,11 +257,11 @@
         <section class="nordic-card">
           <h2 data-nordic-text="nordic_device_update">기기·업데이트</h2>
           <p id="nordicUpdateStatus" class="nordic-metric">—</p>
-          <button id="nordicCheckUpdate" type="button" class="btn" data-nordic-text="nordic_check_update">업데이트 확인</button>
-          <div class="nordic-actions">
-            <button id="nordicHomeModel" type="button" class="btn" data-nordic-text="nordic_model">주행 모델</button>
-            <button id="nordicHomeReboot" type="button" class="btn" data-nordic-text="nordic_reboot">재부팅</button>
+          <div class="nordic-update-actions">
+            <button id="nordicCheckUpdate" type="button" class="btn" data-nordic-text="nordic_check_update">업데이트 확인</button>
+            <button id="nordicHomeReboot" type="button" class="btn" data-ready="false">재부팅</button>
           </div>
+          <button id="nordicHomeModel" type="button" class="btn" data-nordic-text="nordic_model">주행 모델</button>
         </section>
       </div>
       <button id="nordicLiveDrive" type="button" class="btn nordic-entry" data-nordic-text="nordic_live">실시간 주행 화면</button>
@@ -356,11 +419,14 @@
         </div>
         <div class="v2-device-grid">
           <section class="v2-card"><h3 data-nordic-text="v2_software">소프트웨어</h3><strong id="deviceVersion">—</strong><p id="deviceUpdateState">—</p>
-            <button id="nordicDeviceUpdate" data-nordic-text="nordic_check_update" class="btn" type="button">업데이트 확인</button>
+            <div class="nordic-update-actions">
+              <button id="nordicDeviceUpdate" data-nordic-text="nordic_check_update" class="btn" type="button">업데이트 확인</button>
               <button id="btnGitPull" hidden class="btn git-pull-btn" type="button">
                 <span id="gitPullLabel">업데이트 받기</span>
                 <span id="gitPullBadge" class="git-pull-btn__badge" hidden aria-label="pending commits">0</span>
               </button>
+              <button id="btnUpdateReboot" hidden class="btn nordic-apply" type="button" data-nordic-text="nordic_reboot_apply">재부팅해서 적용</button>
+            </div>
           </section>
           <section class="v2-card"><h3 data-nordic-text="nordic_model">주행 모델</h3>
             <section id="externalModelLibrary" class="model-library" hidden></section>
@@ -962,6 +1028,7 @@
   <video id="rtcVideo" class="rtcVideo rtcVideo--shared" autoplay playsinline muted disablepictureinpicture></video>
 
   <nav class="topbar" aria-label="CarrotPilot">
+    <span class="tab-indicator" hidden aria-hidden="true"></span>
     <div class="nordic-wordmark">CarrotPilot</div>
     <button id="btnHome" class="nav-btn">
       <span id="navHomeStatusBadges" class="nav-status-badges" aria-hidden="true">
@@ -1046,6 +1113,7 @@
   <script src="/js/shared/ui/setting_form.js"></script>
   <script src="/js/shared/ui/viewport.js"></script>
   <script src="/js/shared/ui/media_transport.js"></script>
+  <script src="/js/shared/ui/tab_motion.js"></script>
   <script src="/js/shared/ui/navigation.js"></script>
   <script src="/js/pages/car.js"></script>
   <script src="/js/pages/setting_mapbox_tokens.js"></script>

@@ -299,11 +299,23 @@ function renderGitPullStatus(status = {}) {
 
   const { ready, behind, waiting, hasError, hasUpdates, message } = gitUpdateView(status);
   const label = waiting ? "…" : hasUpdates ? String(behind) : hasError ? "X" : "✓";
-  button.hidden = !ready && !hasUpdates;
+  // Downloading and applying are separate buttons: once an update is staged,
+  // the download button gives way to "reboot to apply" beside the update check.
+  button.hidden = !hasUpdates;
   button.classList.toggle("has-updates", hasUpdates);
   button.title = message;
-  document.getElementById("gitPullLabel").textContent = ready
-    ? getUIText("nordic_reboot_apply", "Reboot to apply") : getUIText("dev_pull", "Download update");
+  document.getElementById("gitPullLabel").textContent = getUIText("dev_pull", "Download update");
+  const applyLabel = getUIText("nordic_reboot_apply", "Reboot to apply");
+  const apply = document.getElementById("btnUpdateReboot");
+  if (apply) {
+    apply.hidden = !ready;
+    apply.textContent = applyLabel;
+  }
+  const homeReboot = document.getElementById("nordicHomeReboot");
+  if (homeReboot) {
+    homeReboot.dataset.ready = String(ready);
+    homeReboot.textContent = ready ? applyLabel : getUIText("nordic_reboot", "Restart");
+  }
   badge.hidden = !hasUpdates;
   badge.textContent = label;
   badge.dataset.state = waiting ? "waiting" : hasUpdates ? "updates" : hasError ? "error" : "current";
@@ -1218,10 +1230,6 @@ function initToolsPage() {
 
   bindOnce("btnGitPull", async () => {
     try {
-      if (gitUpdateView(gitPullStatus || {}).ready) {
-        document.getElementById("btnReboot").click();
-        return;
-      }
       const originalHead = gitPullStatus?.head;
       const result = await runTool("git_pull");
       if (showManualStagedUpdate(result, originalHead)) document.getElementById("btnReboot").click();
@@ -1230,6 +1238,9 @@ function initToolsPage() {
       showError("git_pull", e);
     }
   });
+
+  // Applying a staged update goes through the same confirmation as a reboot.
+  bindOnce("btnUpdateReboot", () => document.getElementById("btnReboot").click());
 
   bindOnce("btnGitSync", async () => {
     if (!await appConfirm(UI_STRINGS[LANG].git_sync_confirm || "Run git sync?", { title: "git sync" })) return;

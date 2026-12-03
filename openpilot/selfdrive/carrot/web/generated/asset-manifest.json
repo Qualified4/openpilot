@@ -27,35 +27,35 @@
       "kind": "bundle",
       "source": "src/entries/settings.js",
       "path": "js/generated/settings.js",
-      "hash": "64ab53b2f58b1b6c79d32ec6a27d9dfd07cbc06782fecbc7a54a4abf8c2bafee"
+      "hash": "5711f1ff37e94a36f83f512495ddb75288b140abf8f500135335f31a4f706188"
     },
     {
       "id": "nordic.runtime",
       "kind": "bundle",
       "source": "src/entries/nordic.js",
       "path": "js/generated/nordic.js",
-      "hash": "0deb07054fdd61eed3bbd3e5d9e843ad122ad7da774d518cbcc615fc497bb259"
+      "hash": "ef4c15e65a6137aca590f964c3fc67e7055cb881a31ab0714758eb7fe51c257c"
     },
     {
       "id": "nordic.styles",
       "kind": "bundle",
       "source": "css/pages/nordic.css",
       "path": "css/generated/nordic.css",
-      "hash": "79200d23064f5e4e2c00119554c4f2cf50d2913cd5d5a78a142170f1e368dd06"
+      "hash": "7a3c178f9b5921a3656ea0400f6fccceee277e31270a207383cf12f91ff2eaaf"
     },
     {
       "id": "tools.runtime",
       "kind": "bundle",
       "source": "src/entries/tools.js",
       "path": "js/generated/tools.js",
-      "hash": "cc553d0d440d2a5a17dd8e5f0af695b1b45c56065021409d3e406c3a23c00f01"
+      "hash": "195e3a79ccca23f3e8a66cc0dcf46a8d63ac5491ec2dd071a8de8362e66e9aa8"
     },
     {
       "id": "logs.runtime",
       "kind": "bundle",
       "source": "src/entries/logs.js",
       "path": "js/generated/logs.js",
-      "hash": "adbe089c2bb0a215e39246946dcc030ee559350426f8008966449645b541cc2c"
+      "hash": "b0cfa685f81a23fb43af0d809eeeb26571f59722b5d1dd826f8e002c62acc73b"
     },
     {
       "id": "terminal.runtime",
@@ -153,7 +153,7 @@
       "kind": "bundle",
       "source": "src/entries/terminal_guest.css",
       "path": "css/generated/terminal-guest.css",
-      "hash": "8b9fca3cda14c2d623dc234b05819361af217fb11dbb9223cd884e328fb90c2c"
+      "hash": "d7d82608ea3d6de9325dd482aa113fd5b812b088aeda239ce54663409228f9d2"
     },
     {
       "id": "intro.styles",

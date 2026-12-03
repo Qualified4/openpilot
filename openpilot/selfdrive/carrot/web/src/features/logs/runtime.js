@@ -771,6 +771,8 @@ function openLogsVideoPlayer(title, src, options = {}) {
 function activateLogsTab(tab, options = {}) {
   const nextTab = normalizeLogsTab(tab);
   const shouldLoad = options.load !== false;
+  const order = logsTabItems().map((item) => normalizeLogsTab(item.dataset.logsTab));
+  const way = globalThis.CarrotTabMotion?.direction(order, logsActiveTab, nextTab);
   if (nextTab !== logsActiveTab) saveLogsScrollTop(logsActiveTab);
   logsActiveTab = nextTab;
 
@@ -781,7 +783,11 @@ function activateLogsTab(tab, options = {}) {
     item.classList.toggle("is-active", selected);
     item.setAttribute("aria-selected", selected ? "true" : "false");
     const panel = document.getElementById(item.getAttribute("aria-controls") || "");
-    if (panel) panel.hidden = !selected;
+    if (!panel) continue;
+    panel.hidden = !selected;
+    // The revealed panel slides in from the side its tab sits on.
+    if (selected) globalThis.CarrotTabMotion?.enter(panel, way);
+    else globalThis.CarrotTabMotion?.cancel(panel);
   }
   logsTabsController?.sync();
 

@@ -77,6 +77,30 @@ const choiceLabels = {
 
 export const nordicFocus = Object.freeze(focus);
 
+// Related focus settings are listed next to each other; each run gets a small
+// label ([ko, en, zh]) in the settings list. The storage keys are unchanged.
+export const nordicSubgroups = Object.freeze([
+  [["조향 기본", "Steering basics", "转向基础"], ["AlwaysLateral", "LanelessCentering"]],
+  [["조향 반응", "Steering response", "转向响应"], ["SteerActuatorDelay", "LatSmoothSec", "CustomSR"]],
+  [["차로 변경·자동 회전", "Lane change & auto turn", "变道与自动转向"], ["LaneChangeDelay", "LaneChangeYellowSolid", "AutoTurnControl", "AutoTurnControlRightLaneChange"]],
+  [["조향 토크", "Steering torque", "转向扭矩"], ["LateralTorqueCustom", "LateralTorqueAccelFactor", "LateralTorqueFriction", "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf"]],
+  [["주행 모드", "Driving mode", "驾驶模式"], ["MyDrivingMode", "MyDrivingModeAuto"]],
+  [["차간 단계별 거리", "Following gap by level", "各档车距"], ["CruiseGapLevels", "LeadDecelGap1", "LeadDecelGap2", "LeadDecelGap3", "LeadDecelGap4"]],
+  [["앞차 추종 반응", "Lead follow response", "跟车响应"], ["LeadAccelResponse", "LeadAccelResponseTF1", "LeadAccelResponseTF2", "LeadAccelResponseTF3", "LeadAccelResponseTF4", "DynamicTFollowLC"]],
+  [["정차·크루즈 시작", "Stopping & cruise start", "停车与巡航启动"], ["StopDistanceCarrot", "CruiseOnDist", "AutoGasTokSpeed", "CruiseSpeedUnitBasic"]],
+  [["내비·과속카메라 감속", "Navigation & camera slowing", "导航与测速减速"], ["AutoNaviSpeedCtrlMode", "VehicleNaviCanControl", "VehicleNaviSectionAvgControl", "AutoNaviSpeedDecelRate", "AutoNaviSpeedCtrlEnd", "AutoNaviSpeedBumpSpeed"]],
+  [["도로 제한속도", "Road speed limit", "道路限速"], ["AutoRoadSpeedAdjust", "AutoSpeedUptoRoadSpeedLimit"]],
+  [["커브·회전 속도", "Curve & turn speed", "弯道与转弯速度"], ["AutoCurveSpeedFactor", "TurnSpeedControlMode", "MapTurnSpeedFactor", "CarrotCruiseAtcDecel"]],
+  [["계기판 표시", "Cluster display", "仪表显示"], ["CcncExtendedDisplay", "CcncClusterDisplay", "CcncTrafficBackground"]],
+  [["차로 변경 깜빡이", "Lane change signals", "变道转向灯"], ["CanfdBlinkerKick", "CanfdBlinkerKickModel", "CanfdBlinkerHoldChange", "CanfdBlinkerHoldWait"]],
+]);
+const subgroupByName = new Map(nordicSubgroups.flatMap(([labels, names]) => names.map(name => [name, labels])));
+
+export function subgroupLabel(name, lang) {
+  const labels = subgroupByName.get(name);
+  return labels ? labels[lang === "ko" ? 0 : lang === "zh" ? 2 : 1] : "";
+}
+
 export function nordicDefault(def) {
   if (def.name === "SoundVolumeAdjust") return 100;
   if (def.name === "SoundVolumeAdjustEngage") return 10;
