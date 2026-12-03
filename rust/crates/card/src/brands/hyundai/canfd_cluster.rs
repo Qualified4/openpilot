@@ -290,7 +290,8 @@ pub fn messages(
                 &mut state.display,
                 i.speed,
                 stopped_ff,
-                i.lanes.map(|lanes| (&mut state.extended_hud, lanes)),
+                &mut state.extended_hud,
+                i.lanes,
             )?;
             result.push(writer.frame("ADRV_0x161", i.bus.ecan, &data, counter)?);
         }

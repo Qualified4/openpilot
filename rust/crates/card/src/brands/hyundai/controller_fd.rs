@@ -252,12 +252,10 @@ pub fn messages(
         if c.frame.is_multiple_of(5) {
             hud.stop_intent = hud.ccnc.traffic_background
                 && controller_hud::stop_intent(display_input.subscribers, now);
+            hud.lane_marking = display_input.lane_marking;
+            hud.lane_marking_now = now;
             if let Some(template) = template {
                 use openpilot_cereal::log_capnp::LaneChangeState;
-                hud.lane_marking = display_input.lane_marking.filter(|_| {
-                    cs.get_gear_shifter().ok() != Some(car_state::GearShifter::Reverse)
-                });
-                hud.lane_marking_now = now;
                 hud.model_lane_changing = display_input
                     .model
                     .and_then(|model| model.get_meta().ok()?.get_lane_change_state().ok())
@@ -265,7 +263,7 @@ pub fn messages(
                 let car = ::ccnc_map::input::map_events::CarState {
                     speed: f64::from(cs.get_v_ego()),
                     accel: f64::from(cs.get_a_ego()),
-                    reverse: cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Reverse),
+                    reverse: hud.reverse,
                     blinker: cs.get_left_blinker() || cs.get_right_blinker(),
                     blinkers: [cs.get_left_blinker(), cs.get_right_blinker()],
                     steering_pressed: cs.get_steering_pressed(),

@@ -233,6 +233,7 @@ fn cluster_replay() {
                         steering_angle: f64::from(cs.get_steering_angle_deg()),
                         soft_hold: 0,
                         trailer: false,
+                        reverse: cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Reverse),
                         lane_check: param(&params, "LaneLineCheck"),
                         lane_lines: [cs.get_left_lane_line(), cs.get_right_lane_line()],
                         lane_visible: [hud.get_left_lane_visible(), hud.get_right_lane_visible()],
@@ -268,19 +269,17 @@ fn cluster_replay() {
                     let template = values.get(&0x162).filter(|_| cluster.extended && values.contains_key(&0x161));
                     let map = cluster.select_map(mono, template.is_some(), latest.get("map").map(|b| &b[..]));
                     let (mut lanes, mut local_slots) = (None, None);
+                    hud_input.lane_marking = lane_marking;
+                    hud_input.lane_marking_now = mono;
                     if let Some(template) = template {
                         use openpilot_cereal::log_capnp::LaneChangeState;
-                        hud_input.lane_marking = lane_marking.filter(|_| {
-                            cs.get_gear_shifter().ok() != Some(car_state::GearShifter::Reverse)
-                        });
-                        hud_input.lane_marking_now = mono;
                         hud_input.model_lane_changing = model_reader
                             .and_then(|m| m.get_meta().ok()?.get_lane_change_state().ok())
                             .is_some_and(|s| s != LaneChangeState::Off);
                         let car = ::ccnc_map::input::map_events::CarState {
                             speed: f64::from(cs.get_v_ego()),
                             accel: f64::from(cs.get_a_ego()),
-                            reverse: cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Reverse),
+                            reverse: hud_input.reverse,
                             blinker: cs.get_left_blinker() || cs.get_right_blinker(),
                             blinkers: [cs.get_left_blinker(), cs.get_right_blinker()],
                             steering_pressed: cs.get_steering_pressed(),

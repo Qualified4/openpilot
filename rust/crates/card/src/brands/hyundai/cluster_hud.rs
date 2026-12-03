@@ -34,6 +34,7 @@ pub struct HudInput {
     pub steering_angle: f64,
     pub soft_hold: u8,
     pub trailer: bool,
+    pub reverse: bool,
     pub lane_check: i32,
     pub lane_lines: [i16; 2],
     pub lane_visible: [bool; 2],
@@ -147,10 +148,10 @@ pub(super) fn hud(
     display: &mut CcncDisplay,
     speed: f64,
     stopped_ff: bool,
-    extension: Option<(&mut ExtendedHud, LaneOutput)>,
+    extension: &mut ExtendedHud,
+    lanes: Option<LaneOutput>,
 ) -> Result<(), Error> {
-    let extended = extension.is_some();
-    let lanes = extension.as_ref().map(|(_, lanes)| *lanes);
+    let extended = lanes.is_some();
     let stock = data.clone();
     let hdp = match i.hdp_use {
         1 => i.enabled && i.nav_active,
@@ -367,25 +368,24 @@ pub(super) fn hud(
         data.insert("TARGET_DISTANCE".into(), i.lead_distance);
     }
     cluster_fields::hide_alerts(data, true, i.soft_hold, i.trailer && !extended)?;
-    let mut marking_codes = None;
-    if let Some((extension, lanes)) = extension {
+    let marking_codes = extension.markings.update(
+        i.lane_marking.filter(|_| !i.trailer && !i.reverse),
+        i.lane_marking_now,
+        &Conditions {
+            frame: i.frame,
+            speed,
+            available: i.change_available,
+            probs: ccnc.lane_probs,
+            changing: i.model_lane_changing
+                || matches!(i.desire, 3 | 4)
+                || i.blinker.contains(&true),
+            lat_active: i.active,
+        },
+    );
+    if let Some(lanes) = lanes {
         if let Some(mode) = i.drive_mode.filter(|_| !i.trailer) {
             extension.drive_highlight(data, mode, i.accel, speed);
         }
-        marking_codes = extension.markings.update(
-            i.lane_marking.filter(|_| !i.trailer),
-            i.lane_marking_now,
-            &Conditions {
-                frame: i.frame,
-                speed,
-                available: i.change_available,
-                probs: ccnc.lane_probs,
-                changing: i.model_lane_changing
-                    || matches!(i.desire, 3 | 4)
-                    || i.blinker.contains(&true),
-                lat_active: i.active,
-            },
-        );
         extension.alerts(data, &stock, i, display, hdp, lanes)?;
     } else {
         if ccnc.display {
@@ -426,7 +426,6 @@ pub(super) fn hud(
     let mut marking_overlay = [None; 2];
     const LANE_FIELDS: [&str; 2] = ["LANELINE_LEFT", "LANELINE_RIGHT"];
     for (side, index) in [("LEFT", 0), ("RIGHT", 1)] {
-        let color = if i.change_available[index] { 6. } else { 2. };
         let warn = if i.lane_check >= 1 {
             !matches!(i.lane_lines[index].rem_euclid(10), 0 | 5)
         } else {
@@ -434,11 +433,23 @@ pub(super) fn hud(
         };
         // Orange is the camera's lane warning only: ccnc-hda1 dropped the
         // blind-spot orange (73bb59219); the blind spot shows on LCA_*_ICON.
-        let color = if warn { 4. } else { color };
+        // With a live extended overlay, resolve each side after the normal D highlight.
+        let unseen = marking_codes.is_none_or(|codes| !extended && f64::from(codes[index]) == LANE_LINE_UNSEEN);
+        let color = if warn {
+            4.
+        } else if unseen {
+            LANE_LINE_UNSEEN
+        } else if i.change_available[index] {
+            6.
+        } else {
+            2.
+        };
         let lane = if lanes.is_some_and(|lane| lane.parked) {
             LANE_LINE_UNSEEN
         } else if i.trailer {
-            if i.lane_visible[index] {
+            if i.reverse {
+                LANE_LINE_UNSEEN
+            } else if i.lane_visible[index] {
                 2.
             } else {
                 0.
@@ -462,7 +473,7 @@ pub(super) fn hud(
             0.
         };
         data.insert(LANE_FIELDS[index].into(), lane);
-        if !lanes.is_some_and(|lane| lane.parked) && !i.trailer && !i.lane_depart[index] && !warn {
+        if lanes.is_some_and(|lane| !lane.parked) && !i.trailer && !i.lane_depart[index] && !warn {
             marking_overlay[index] = marking_codes.map(|codes| {
                 if i.lane_visible[index] {
                     f64::from(codes[index])

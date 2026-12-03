@@ -220,11 +220,11 @@ struct Parking {
 }
 
 impl Parking {
-    fn update(&mut self, frame: LaneFrame, model: Option<&Model>, speed: f64, changing: bool) {
+    fn update(&mut self, now: f64, dt: f64, model: Option<&Model>, speed: f64, changing: bool) {
         let Some((probs, edges)) =
             model.and_then(|m| Some((m.geometry.probs.get(1..3)?, m.road_edge_stds.get(..2)?)))
         else {
-            self.no_model_s += frame.dt;
+            self.no_model_s += dt;
             if self.no_model_s >= 1. {
                 self.hidden = false;
                 self.distance = 0.;
@@ -233,16 +233,16 @@ impl Parking {
         };
         self.no_model_s = 0.;
         if changing {
-            self.guard_until = Some(frame.now + 3.);
+            self.guard_until = Some(now + 3.);
         }
         let probability = probs[0].max(probs[1]);
         if !self.hidden {
-            if self.guard_until.is_some_and(|until| frame.now < until) {
+            if self.guard_until.is_some_and(|until| now < until) {
                 self.distance = 0.;
             } else if speed >= 0.5 {
                 let lot = probability < 0.2 && edges[0].min(edges[1]) > 1.5 && speed <= 4.5;
                 self.distance = if lot {
-                    self.distance + speed * frame.dt
+                    self.distance + speed * dt
                 } else {
                     0.
                 };
@@ -254,13 +254,13 @@ impl Parking {
             }
         } else {
             self.fast_s = if speed >= 24. / 3.6 {
-                self.fast_s + frame.dt
+                self.fast_s + dt
             } else {
                 0.
             };
             if speed >= 0.5 {
                 self.exit_distance = if probability >= 0.5 {
-                    self.exit_distance + speed * frame.dt
+                    self.exit_distance + speed * dt
                 } else {
                     0.
                 };
@@ -621,49 +621,52 @@ impl LanePanel {
                         .all(|line| line.1.first().is_some_and(|y| y.is_finite()))
                 })
         });
-        if car.reverse || !car.speed.is_finite() {
-            self.change = None;
-            self.manual_crossing = ManualCrossing::default();
-            self.parking = Parking::default();
-            self.last = None;
-            self.spine = Spine::default();
-            self.shown = None;
-            return LaneOutput {
-                model_lanes_present,
-                ..Default::default()
-            };
-        }
         let elapsed = self
             .last
             .replace(now)
             .and_then(|last| now.checked_sub(last));
-        if elapsed.is_none_or(|dt| dt > 150_000_000) {
+        let dt = elapsed.map_or(0.05, |dt| dt.min(150_000_000) as f64 * 1e-9);
+        let auto_side = model.and_then(|m| m.lane_change_direction);
+        let blinking = car.blinkers[0] != car.blinkers[1];
+        let parking_guard =
+            blinking || auto_side.is_some() || model.is_some_and(|model| model.lane_change_pending);
+        let seconds = now as f64 * 1e-9;
+        if car.speed.is_finite() {
+            self.parking.update(seconds, dt, model, car.speed, parking_guard);
+        } else {
+            self.parking = Parking::default();
+        }
+        let reset_motion = car.reverse || !car.speed.is_finite();
+        if reset_motion || elapsed.is_none_or(|dt| dt > 150_000_000) {
             self.change = None;
             self.curvature = Curvature::default();
             self.alpha = 0.2;
             self.model_stamp = None;
             self.spine = Spine::default();
         }
-        let dt = elapsed.map_or(0.05, |dt| dt.min(150_000_000) as f64 * 1e-9);
+        if reset_motion {
+            self.manual_crossing = ManualCrossing::default();
+            self.shown = None;
+            return LaneOutput {
+                parked: self.parking.hidden,
+                model_lanes_present,
+                ..Default::default()
+            };
+        }
         let stamp = model.map(|m| m.stamp);
         let fresh = stamp.is_some() && stamp != self.model_stamp;
         self.model_stamp = stamp;
-        let auto_side = model.and_then(|m| m.lane_change_direction);
-        let blinking = car.blinkers[0] != car.blinkers[1];
         let blinker_side = blinking.then_some(usize::from(!car.blinkers[0]));
         let speed = car.speed * 3.6;
         let side = auto_side.or(blinker_side.filter(|_| speed > 20.));
         let target_alpha = if side.is_some() { 0.6 } else { 0.2 };
         self.alpha += (target_alpha - self.alpha).clamp(-2. * dt, 2. * dt);
         let frame = LaneFrame {
-            now: now as f64 * 1e-9,
+            now: seconds,
             dt,
             fresh,
             alpha: self.alpha,
         };
-        let parking_guard =
-            blinking || auto_side.is_some() || model.is_some_and(|model| model.lane_change_pending);
-        self.parking.update(frame, model, car.speed, parking_guard);
 
         let geometry = model.map(|m| &m.geometry);
         let signed_crossing = self.manual_crossing.observe(blinker_side, frame, geometry);
@@ -855,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn ccnc_lane_panel_preserves_width_with_one_line_and_reverses_out_of_parking() {
+    fn ccnc_lane_panel_preserves_width_with_one_line_and_keeps_parking_hidden_in_reverse() {
         let mut car = CarState {
             speed: 4.,
             ..Default::default()
@@ -883,7 +886,12 @@ mod tests {
         assert!(panel.parking.hidden);
         car.reverse = true;
         let reverse = panel.update(now + 50_000_000, None, car, 0., None);
-        assert!(!reverse.parked && !reverse.crossed && reverse.positions.is_none());
+        assert!(reverse.parked && !reverse.crossed && reverse.positions.is_none());
+        // Losing the model for a full second still releases parking in reverse.
+        for step in 2..=21 {
+            panel.update(now + step * 50_000_000, None, car, 0., None);
+        }
+        assert!(!panel.parking.hidden);
     }
 
     fn spine_map(u: f32) -> MapOut {

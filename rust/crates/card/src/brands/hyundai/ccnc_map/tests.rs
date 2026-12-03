@@ -460,6 +460,7 @@ fn cluster_input() -> ClusterInput<'static> {
             steering_angle: 0.,
             soft_hold: 0,
             trailer: false,
+            reverse: false,
             lane_check: 0,
             lane_lines: [0; 2],
             lane_visible: [false; 2],
@@ -553,6 +554,87 @@ fn ccnc_extended_lane_fields_prioritize_parking_and_keep_the_blindspot_icon() {
     assert_eq!(field("LCA_RIGHT_ICON", new), 1.);
 }
 
+fn white_lane_marking(stamp: u64) -> crate::lane_marking::LaneMarking {
+    use openpilot_cereal::log_capnp::event;
+    let mut message = capnp::message::Builder::new_default();
+    let mut event = message.init_root::<event::Builder<'_>>();
+    event.set_log_mono_time(stamp);
+    event.set_valid(true);
+    event.set_custom_reserved_raw_data2(br#"{"type":"ccncLaneMarking","version":1,"left":{"color":"white","colorAgeNs":0},"right":{"color":"white","colorAgeNs":0}}"#);
+    crate::lane_marking::LaneMarking::read(&capnp::serialize::write_message_to_words(&message))
+        .unwrap()
+}
+
+#[test]
+fn packed_lane_lines_hide_at_startup_and_after_shifting_to_reverse() {
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let mut stock = signals(&writer, "ADRV_0x161");
+    stock.insert("LANELINE_LEFT".into(), 2.);
+    stock.insert("LANELINE_RIGHT".into(), 2.);
+    let source = ClusterMessages {
+        adrv161: Some(&stock),
+        ..Default::default()
+    };
+    let dbc = writer.packer.dbc.clone();
+    for lanes in [None, Some(Default::default())] {
+        let mut state = ClusterState::default();
+        let mut input = cluster_input();
+        input.lanes = lanes;
+        input.hud.lane_visible = [true; 2];
+        input.hud.ccnc.display = true;
+        input.hud.lane_marking_now = TICK;
+        let mut packed = |input: &ClusterInput| {
+            let frame = &messages(&mut writer, &mut state, input, &source).unwrap()[0];
+            assert_eq!(frame.address, 0x161);
+            ["LANELINE_LEFT", "LANELINE_RIGHT"].map(|name| {
+                let signal = dbc
+                    .message("ADRV_0x161")
+                    .unwrap()
+                    .signals
+                    .iter()
+                    .find(|s| s.name == name)
+                    .unwrap();
+                signal.physical(&signal.raw(&frame.data).unwrap()).unwrap()
+            })
+        };
+        assert_eq!(packed(&input), [14.; 2]);
+        input.hud.lane_marking = Some(white_lane_marking(TICK));
+        input.hud.frame = 5;
+        assert_eq!(packed(&input), [2.; 2]);
+        input.hud.reverse = true;
+        input.hud.frame = 10;
+        assert_eq!(packed(&input), [14.; 2]);
+        if lanes.is_some() {
+            use crate::brands::hyundai::ccnc_lanes::LanePanel;
+            use ccnc_map::input::map_events::CarState;
+
+            let mut message = capnp::message::Builder::new_default();
+            let mut model = message.init_root::<model_data_v2::Builder<'_>>();
+            model.reborrow().init_lane_line_probs(4);
+            model.reborrow().set_road_edge_stds(&[2., 2.][..]).unwrap();
+            let model = read_model(TICK, model.into_reader()).unwrap();
+            let mut panel = LanePanel::default();
+            let mut car = CarState { speed: 4., ..Default::default() };
+            for step in 1..=26 {
+                input.lanes = Some(panel.update(step * TICK, Some(&model), car, 0., None));
+            }
+            input.hud.reverse = false;
+            input.hud.lane_depart = [true; 2];
+            assert!(input.lanes.unwrap().parked);
+            assert_eq!(packed(&input), [14.; 2]);
+            car.reverse = true;
+            input.hud.reverse = car.reverse;
+            input.lanes = Some(panel.update(27 * TICK, Some(&model), car, 0., None));
+            assert!(input.lanes.unwrap().parked);
+            assert_eq!(packed(&input), [14.; 2]);
+        }
+    }
+}
+
 /// ccnc-hda1 drives 00000488/490: with the blind spot lit and no blinker the
 /// lane keeps its colour (8/2/10, never 4) and only LCA_*_ICON turns 1.
 #[test]
@@ -575,6 +657,8 @@ fn blind_spot_keeps_the_lane_colour_and_lights_the_icon_as_ccnc_hda1() {
     input.hud.lane_visible = [true; 2];
     input.hud.change_available = [true; 2];
     input.hud.blindspot = [true, true];
+    input.hud.lane_marking = Some(white_lane_marking(TICK));
+    input.hud.lane_marking_now = TICK;
     let definition = writer.packer.dbc.message("ADRV_0x161").unwrap().clone();
     let frame = messages(&mut writer, &mut ClusterState::default(), &input, &source).unwrap();
     let field = |name| {

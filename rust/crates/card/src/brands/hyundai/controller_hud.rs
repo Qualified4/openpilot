@@ -47,6 +47,7 @@ pub fn input(
         steering_angle: f64::from(cs.get_steering_angle_deg()),
         soft_hold: u8::try_from(state.soft_hold).map_err(|_| Error::Numeric)?,
         trailer: state.trailer_connected,
+        reverse: cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Reverse),
         lane_check,
         lane_lines: [cs.get_left_lane_line(), cs.get_right_lane_line()],
         lane_visible: [hud.get_left_lane_visible(), hud.get_right_lane_visible()],
