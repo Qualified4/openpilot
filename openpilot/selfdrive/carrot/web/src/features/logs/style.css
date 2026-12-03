@@ -160,7 +160,7 @@
 }
 
 .dashcam-status.is-error {
-  color: #ffb4ab;
+  color: var(--md-error);
 }
 
 .logs-empty-state {
@@ -312,9 +312,9 @@
   z-index: 1;
   padding: 5px 8px;
   border-radius: 7px;
-  background: rgba(0,0,0,.48);
+  background: var(--media-control-bg);
   border: 1px solid rgba(255,255,255,.16);
-  color: #fff;
+  color: var(--media-control-fg);
   font-size: 12px;
   font-weight: 700;
   line-height: 1.35;
@@ -331,15 +331,15 @@
   z-index: 3;
   width: 36px;
   height: 36px;
-  color: #fff;
-  background: rgba(0,0,0,.48);
+  color: var(--media-control-fg);
+  background: var(--media-control-bg);
   border: 1px solid rgba(255,255,255,.16);
   box-shadow: 0 3px 12px rgba(0,0,0,.2);
   backdrop-filter: blur(8px);
 }
 
 .dashcam-route-preview .dashcam-route-preview__menu:hover {
-  background: rgba(0,0,0,.64);
+  background: var(--media-control-bg);
 }
 
 .dashcam-chip {
@@ -348,9 +348,9 @@
   min-height: 26px;
   padding: 0 10px;
   border-radius: 999px;
-  background: rgba(0,0,0,.42);
+  background: var(--media-control-bg);
   border: 1px solid rgba(255,255,255,.16);
-  color: #fff;
+  color: var(--media-control-fg);
   font-size: 12px;
   font-weight: 750;
   backdrop-filter: blur(10px);
@@ -368,8 +368,8 @@
   height: 54px;
   padding: 11px;
   border-radius: 999px;
-  color: #fff;
-  background: rgba(0,0,0,.36);
+  color: var(--media-control-fg);
+  background: var(--media-control-bg);
   border: 1px solid rgba(255,255,255,.18);
   box-shadow: 0 8px 24px rgba(0,0,0,.26);
 }
@@ -809,7 +809,7 @@
   display: grid;
   place-items: center;
   padding: 16px;
-  background: rgba(0,0,0,.68);
+  background: var(--popup-backdrop);
   opacity: 0;
   transition: opacity .16s ease;
 }
@@ -949,7 +949,7 @@
   align-items: center;
   gap: 8px;
   padding: 10px;
-  background: linear-gradient(180deg, rgba(0,0,0,.62), transparent);
+  background: var(--media-control-bg);
   pointer-events: none;
   transition: opacity .2s ease, transform .2s ease;
 }
@@ -962,8 +962,8 @@
   z-index: 5;
   padding: 12px 22px;
   border-radius: 999px;
-  background: rgba(0,0,0,.74);
-  color: #fff;
+  background: var(--media-control-bg);
+  color: var(--media-control-fg);
   font-weight: 700;
   font-size: 18px;
   letter-spacing: .02em;
@@ -984,7 +984,7 @@
 .dashcam-player-title {
   min-width: 0;
   flex: 1;
-  color: #fff;
+  color: var(--media-control-fg);
   font-weight: 800;
   font-size: 14px;
   white-space: nowrap;
@@ -999,7 +999,7 @@
 
 .dashcam-player-subtitle {
   margin-top: 2px;
-  color: rgba(255,255,255,.8);
+  color: var(--media-control-fg);
   font-size: 11px;
   font-weight: 650;
   line-height: 1.25;
@@ -1022,8 +1022,8 @@
   height: var(--close-size, 32px);
   border: 1px solid color-mix(in srgb, var(--md-outline-var) 40%, transparent);
   border-radius: var(--close-radius, 10px);
-  color: #fff;
-  background: color-mix(in srgb, var(--md-surface-cont) 82%, #000);
+  color: var(--media-control-fg);
+  background: var(--media-control-bg);
   pointer-events: auto;
   transition: background var(--motion-quick) var(--ease-standard),
               border-color var(--motion-quick) var(--ease-standard),
@@ -1044,9 +1044,9 @@
 }
 
 .dashcam-player-action:hover {
-  background: color-mix(in srgb, var(--md-primary) 14%, var(--md-surface-cont));
+  background: var(--media-control-bg);
   border-color: color-mix(in srgb, var(--md-primary) 32%, var(--md-outline-var));
-  color: #fff;
+  color: var(--media-control-fg);
 }
 
 .dashcam-player-action:disabled {

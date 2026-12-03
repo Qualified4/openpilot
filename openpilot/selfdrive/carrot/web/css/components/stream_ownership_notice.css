@@ -1,8 +1,8 @@
 .stream-ownership-notice {
   --stream-ownership-text: var(--md-on-surface);
   --stream-ownership-feature-color: var(--md-on-surface);
-  --stream-ownership-title-color: color-mix(in srgb, var(--md-on-surface-var) 82%, var(--md-surface));
-  --stream-ownership-description-color: color-mix(in srgb, var(--md-on-surface-var) 78%, transparent);
+  --stream-ownership-title-color: var(--md-on-surface-var);
+  --stream-ownership-description-color: var(--md-on-surface-var);
   --stream-ownership-font-weight: 700;
   --stream-ownership-overlay-bg: color-mix(in srgb, var(--md-surface) 84%, var(--drive-workspace-bg));
   --stream-ownership-max-width: 42ch;

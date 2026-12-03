@@ -1,7 +1,7 @@
 .drive-content-intro {
   --drive-content-intro-bg: color-mix(in srgb, var(--md-surface) 84%, var(--drive-workspace-bg));
   --drive-content-intro-feature-color: var(--md-on-surface);
-  --drive-content-intro-status-color: color-mix(in srgb, var(--md-on-surface-var) 82%, var(--md-surface));
+  --drive-content-intro-status-color: var(--md-on-surface-var);
   --drive-content-intro-max-width: 42ch;
   --drive-content-intro-feature-size-min: 30px;
   --drive-content-intro-feature-size-max: 50px;

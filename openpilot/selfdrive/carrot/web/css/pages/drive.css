@@ -303,10 +303,8 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
   place-items: center;
   border: 1px solid color-mix(in srgb, var(--md-primary) 62%, rgba(255, 255, 255, 0.18));
   border-radius: 999px;
-  background:
-    linear-gradient(180deg, rgba(255, 177, 42, 0.18), rgba(255, 177, 42, 0.07)),
-    rgba(8, 12, 16, 0.82);
-  color: var(--md-primary);
+  background: var(--media-control-bg);
+  color: var(--media-control-fg);
   box-shadow: 0 8px 20px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.06);
   font-size: 17px;
   font-weight: 900;
@@ -325,13 +323,8 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
 
 .vision-start-overlay .btn--filled {
   border-color: color-mix(in srgb, var(--md-primary) 82%, rgba(255, 255, 255, 0.22));
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--md-primary) 96%, #fff 4%),
-      color-mix(in srgb, var(--md-primary) 82%, #ff8b37)
-    );
-  color: var(--md-on-primary);
+  background: var(--md-action-filled);
+  color: var(--md-on-action-filled);
   box-shadow:
     0 1px 0 color-mix(in srgb, #fff 28%, transparent) inset,
     0 14px 34px rgba(255, 176, 109, 0.18),
@@ -341,12 +334,7 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
 .vision-start-overlay .btn--filled:hover,
 .vision-start-overlay .btn--filled:focus-visible {
   border-color: color-mix(in srgb, var(--md-primary) 90%, rgba(255, 255, 255, 0.28));
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--md-primary) 88%, #fff 12%),
-      color-mix(in srgb, var(--md-primary) 90%, #ff9f55)
-    );
+  background: var(--md-action-filled);
 }
 
 .vision-start-overlay__message::after {
@@ -359,10 +347,8 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
   padding: 7px 10px;
   border: 1px solid color-mix(in srgb, var(--md-primary) 28%, rgba(255,255,255,.14));
   border-radius: 7px;
-  background:
-    linear-gradient(180deg, rgba(255, 177, 42, 0.08), rgba(255, 177, 42, 0.03)),
-    rgba(9, 13, 18, 0.94);
-  color: rgba(255, 244, 220, 0.94);
+  background: var(--media-control-bg);
+  color: var(--media-control-fg);
   font-size: 12px;
   font-weight: 800;
   line-height: 1.25;
@@ -391,8 +377,8 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
   opacity: 1;
   filter: none;
   border-color: color-mix(in srgb, var(--md-outline-var) 42%, transparent);
-  background: color-mix(in srgb, var(--md-on-surface) 8%, transparent);
-  color: color-mix(in srgb, var(--md-on-surface-var) 72%, var(--md-outline-var));
+  background: var(--md-surface-cont-h);
+  color: var(--md-on-surface-var);
   box-shadow: none;
   cursor: not-allowed;
 }
@@ -426,7 +412,7 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
   gap: 10px;
   padding: 18px 20px;
   border-radius: 24px;
-  background: rgba(8, 12, 16, 0.58);
+  background: var(--media-control-bg);
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 18px 36px rgba(0, 0, 0, 0.34);
 }
@@ -454,7 +440,7 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
 
 .carrot-stage__loadingText {
   width: 100%;
-  color: rgba(255, 255, 255, 0.96);
+  color: var(--media-control-fg);
   font-size: 16px;
   font-weight: 900;
   letter-spacing: 0;
@@ -469,7 +455,7 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
   width: 100%;
   max-width: 100%;
   min-height: 16px;
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--media-control-fg);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0;
@@ -510,7 +496,7 @@ html[lang^="zh"] .carrot-stage__loadingDetail {
   min-height: 38px;
   margin: 0;
   padding: 8px 12px;
-  background: color-mix(in srgb, var(--md-surface-cont-h) 84%, transparent);
+  background: var(--md-surface-cont-h);
 }
 
 .carrot-stage__loadingAction:disabled {
@@ -663,8 +649,8 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--overlay .hudWrap {
   padding: 0;
   border: 1px solid color-mix(in srgb, var(--md-outline-var) 58%, rgba(255, 255, 255, 0.18));
   border-radius: 12px;
-  background: color-mix(in srgb, var(--md-surface-cont-h) 80%, rgba(0, 0, 0, 0.5));
-  color: rgba(255, 255, 255, 0.96);
+  background: var(--md-surface-cont-h);
+  color: var(--md-on-surface);
   cursor: pointer;
   pointer-events: auto;
   -webkit-backdrop-filter: blur(10px) saturate(118%);
@@ -706,7 +692,7 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--overlay .hudWrap {
   padding: clamp(4px, 0.8vh, 7px) clamp(11px, 1.4vw, 16px);
   border: 1px solid color-mix(in srgb, var(--md-primary) 30%, rgba(255, 255, 255, 0.14));
   border-radius: 999px;
-  background: color-mix(in srgb, var(--md-surface-cont-h) 82%, rgba(0, 0, 0, 0.55));
+  background: var(--md-surface-cont-h);
   color: var(--md-primary);
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: clamp(14px, 1.4vw, 19px);
@@ -757,8 +743,8 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   bottom: 12px;
   padding: 5px 10px;
   border-radius: 999px;
-  background: rgba(0, 0, 0, 0.46);
-  color: var(--md-primary);
+  background: var(--media-control-bg);
+  color: var(--media-control-fg);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -1025,8 +1011,8 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   justify-content: center;
   border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--md-outline-var) 58%, rgba(255, 255, 255, 0.16));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 82%, rgba(0, 0, 0, 0.52));
-  color: rgba(255, 255, 255, 0.96);
+  background: var(--md-surface-cont-h);
+  color: var(--md-on-surface);
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 900;
@@ -1072,8 +1058,8 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
 
 .carrot-stage__controlBtn--sound.is-active {
   border-color: color-mix(in srgb, #49dd82 72%, rgba(255, 255, 255, 0.22));
-  background: color-mix(in srgb, #49dd82 18%, var(--md-surface-cont-h));
-  color: #b9ffd2;
+  background: var(--md-surface-cont-h);
+  color: var(--md-success);
   box-shadow: 0 0 0 1px rgba(73, 221, 130, 0.12), 0 0 14px rgba(73, 221, 130, 0.12), 0 8px 22px rgba(0, 0, 0, 0.24);
 }
 
@@ -1224,8 +1210,8 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
 
 .carrot-stage__controlBtn--record.active {
   border-color: color-mix(in srgb, #ff6b6b 64%, rgba(255, 255, 255, 0.22));
-  background: color-mix(in srgb, #ff6b6b 18%, var(--md-surface-cont-h));
-  color: #fff6f1;
+  background: var(--md-surface-cont-h);
+  color: var(--md-error);
   box-shadow: 0 0 0 1px rgba(255, 107, 107, 0.14), 0 0 14px rgba(255, 107, 107, 0.14), 0 8px 22px rgba(0, 0, 0, 0.24);
 }
 

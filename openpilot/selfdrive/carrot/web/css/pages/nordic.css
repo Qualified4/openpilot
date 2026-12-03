@@ -506,9 +506,6 @@ html[data-theme="light"] :is(.terminal-head,.terminal-xterm,.terminal-shell,.ter
 
 html[data-theme="light"] { accent-color: var(--nordic-accent); }
 html[data-theme="light"] nav.topbar .nav-btn.active::before { background: var(--nordic-mark); }
-html[data-theme="light"] .tools-console-log__clearBtn { color: var(--nordic-text); background: var(--nordic-raised); }
-html[data-theme="light"] :is(.tools-console-log__updateStat--add, .tools-console-log__status[data-status="done"]) { color: var(--md-success); }
-html[data-theme="light"] .tools-console-log__updateStat--delete { color: var(--md-error); }
 html[data-theme="light"] .intro { --md-outline-var: var(--nordic-secondary); }
 html[data-theme="light"] #pageSetting .setting-doc-markdown pre { background: var(--nordic-raised); }
 html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-action-filled); color: var(--md-on-action-filled); }

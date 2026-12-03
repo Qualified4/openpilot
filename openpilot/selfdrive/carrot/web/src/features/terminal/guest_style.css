@@ -134,8 +134,8 @@ body[data-page="terminal"] .terminal-xterm .xterm-viewport {
   padding: 0 clamp(24px, 5dvw, 38px);
   border: 0;
   border-left: 1px solid color-mix(in srgb, var(--md-stroke-soft) 44%, transparent);
-  background: color-mix(in srgb, var(--md-primary) 86%, #000 14%);
-  color: #fff;
+  background: var(--md-primary);
+  color: var(--md-on-primary);
   font-size: clamp(16px, 2.8dvw, 20px);
   font-weight: 850;
   cursor: pointer;

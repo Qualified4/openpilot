@@ -402,6 +402,11 @@
   display: none !important;
 }
 
+.app-dialog__input::placeholder {
+  color: var(--md-on-surface-var);
+  opacity: 1;
+}
+
 .app-dialog__input {
   width: 100%;
   min-width: 0;

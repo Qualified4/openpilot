@@ -9,7 +9,7 @@
   --route-summary-surface: var(--md-surface-cont-l);
   --route-summary-surface-raised: var(--md-surface-cont-h);
   --route-summary-text: var(--md-on-surface);
-  --route-summary-muted: color-mix(in srgb, var(--md-on-surface-var) 76%, transparent);
+  --route-summary-muted: var(--md-on-surface-var);
   --route-summary-accent: var(--md-primary);
   --route-summary-accent-soft: var(--md-primary-state-soft);
   --route-summary-auto: var(--md-info);

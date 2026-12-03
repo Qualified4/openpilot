@@ -26,7 +26,7 @@
   --logs-player-summary-gap: var(--sp-sm);
   --logs-player-summary-count-surface: var(--md-primary-state-soft);
   --logs-player-summary-count-ink: var(--md-primary);
-  --logs-player-summary-muted: color-mix(in srgb, var(--md-on-surface-var) 72%, transparent);
+  --logs-player-summary-muted: var(--md-on-surface-var);
   --logs-player-segment-list-gap: var(--sp-xs);
   --logs-player-segment-list-padding: var(--sp-sm);
   --logs-player-segment-item-min-height: 4.5rem;
@@ -40,5 +40,5 @@
   --logs-player-segment-thumb-width: 5.5rem;
   --logs-player-segment-thumb-radius: var(--r-xs);
   --logs-player-segment-thumb-surface: var(--md-surface-cont-h);
-  --logs-player-segment-muted: color-mix(in srgb, var(--md-on-surface-var) 70%, transparent);
+  --logs-player-segment-muted: var(--md-on-surface-var);
 }

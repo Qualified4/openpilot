@@ -171,7 +171,7 @@
 .model-library__summary { min-width: 0; overflow-wrap: anywhere; }
 .model-library__summary strong { font-size: 15px; }
 .model-library__summary p { margin: 4px 0 0; font-size: 12px; color: var(--md-on-surface-var); }
-.model-library[data-state="error"] .model-library__summary p { color: #ff7474; }
+.model-library[data-state="error"] .model-library__summary p { color: var(--md-error); }
 .model-library > .btn { flex: 0 0 auto; }
 .model-library-dialog {
   box-sizing: border-box;
@@ -184,7 +184,7 @@
   background: var(--md-surface-container);
   color: var(--md-on-surface);
 }
-.model-library-dialog::backdrop { background: #0009; }
+.model-library-dialog::backdrop { background: var(--popup-backdrop); }
 .model-library-dialog__heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .model-library-dialog h2 { margin: 0; font-size: 18px; }
 .model-library-dialog p { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }

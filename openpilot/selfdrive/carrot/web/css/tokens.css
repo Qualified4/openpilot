@@ -63,6 +63,8 @@
      dialogs are unchanged — only non-dialog popups (e.g. the
      dropdown menu) are pulled onto this surface. Size stays per
      component (width/height are NOT tokenized here). */
+  --media-control-bg: rgb(8 12 16 / 82%);
+  --media-control-fg: #fff;
   --popup-bg: color-mix(in srgb, var(--md-surface-cont) 96%, #000);
   --popup-border-color: color-mix(in srgb, var(--md-stroke-soft) 92%, transparent);
   --popup-radius: var(--dialog-sheet-radius);

@@ -7,8 +7,8 @@
   --carrot-media-action-icon-size: 30px;
   --carrot-media-action-gap: 32px;
   --carrot-media-action-border: rgba(255, 255, 255, 0.78);
-  --carrot-media-action-surface: rgba(22, 27, 34, 0.46);
-  --carrot-media-action-surface-hover: rgba(22, 27, 34, 0.62);
+  --carrot-media-action-surface: var(--media-control-bg);
+  --carrot-media-action-surface-hover: rgb(22 27 34 / 95%);
   --carrot-media-action-shadow: 0 5px 18px rgba(0, 0, 0, 0.34);
   --carrot-media-action-fade: 110ms cubic-bezier(0, 0, 0.2, 1);
   --carrot-media-action-hover-scale: 1.05;
@@ -26,7 +26,7 @@
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: #fff;
+  color: var(--media-control-fg);
   opacity: 1;
   cursor: pointer;
   transition: opacity var(--carrot-media-control-fade);
@@ -86,7 +86,7 @@
   border: 1.5px solid var(--carrot-media-action-border);
   border-radius: 50%;
   background: var(--carrot-media-action-surface);
-  color: #fff;
+  color: var(--media-control-fg);
   box-shadow: var(--carrot-media-action-shadow);
   text-shadow: 0 2px 8px rgba(0, 0, 0, 0.72);
   opacity: 1;
@@ -113,7 +113,7 @@
 .carrot-media-action-button:not(:disabled):hover,
 .carrot-media-action-button:not(:disabled):focus-visible {
   background: var(--carrot-media-action-surface-hover);
-  border-color: #fff;
+  border-color: var(--media-control-fg);
   transform: scale(var(--carrot-media-action-hover-scale));
 }
 

@@ -152,7 +152,7 @@
   margin: 0;
   font-size: var(--intro-lead);
   line-height: 1.55;
-  color: var(--md-outline-var);
+  color: var(--md-on-surface-var);
   max-width: 32ch;
   text-wrap: balance;
 }
@@ -218,7 +218,7 @@
   font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.25;
-  color: var(--md-outline-var);
+  color: var(--md-on-surface-var);
   cursor: pointer;
   text-align: center;
   transition: color var(--motion-base) var(--ease-standard);
@@ -241,12 +241,12 @@
   font-weight: 400;
   letter-spacing: 0;
   line-height: 1.5;
-  color: color-mix(in srgb, var(--md-outline-var) 82%, transparent);
+  color: var(--md-on-surface-var);
   transition: color var(--motion-base) var(--ease-standard);
 }
 .intro-opt:hover .intro-opt__d,
 .intro-opt.is-picked .intro-opt__d {
-  color: var(--md-outline-var);
+  color: var(--md-on-surface-var);
 }
 
 /* 목록형(차량 제조사/모델) — 행이 많아 크기를 한 단 낮춘다 */
@@ -281,7 +281,7 @@
   gap: var(--sp-sm);
   font-size: var(--intro-meta);
   font-weight: 600;
-  color: color-mix(in srgb, var(--md-outline-var) 68%, transparent);
+  color: var(--md-on-surface-var);
   padding-bottom: var(--sp-sm);
   margin-bottom: var(--sp-xs);
   border-bottom: 1px solid color-mix(in srgb, var(--md-outline-var) 18%, transparent);
@@ -316,11 +316,11 @@
   flex: none;
   font-size: var(--intro-meta);
   font-weight: 500;
-  color: color-mix(in srgb, var(--md-outline-var) 76%, transparent);
+  color: var(--md-on-surface-var);
   font-variant-numeric: tabular-nums;
   transition: color var(--motion-base) var(--ease-standard);
 }
-.intro-opt:hover .intro-list__count { color: var(--md-outline-var); }
+.intro-opt:hover .intro-list__count { color: var(--md-on-surface-var); }
 
 /* 보조 액션 — 본 선택지보다 확실히 아래 위계 */
 .intro-ghost {
@@ -332,7 +332,7 @@
   font-family: inherit;
   font-size: var(--intro-ghost);
   font-weight: 600;
-  color: color-mix(in srgb, var(--md-outline-var) 78%, transparent);
+  color: var(--md-on-surface-var);
   cursor: pointer;
   transition: color var(--motion-base) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
@@ -361,7 +361,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 .intro-cta:hover { opacity: 0.78; }
-.intro-cta:disabled { opacity: 0.4; cursor: default; }
+.intro-cta:disabled { color: var(--md-on-surface-var); cursor: default; }
 .intro-cta:focus-visible {
   outline: 2px solid var(--md-primary);
   outline-offset: 6px;
@@ -382,7 +382,7 @@
   font-family: inherit;
   font-size: var(--intro-ghost);
   font-weight: 600;
-  color: color-mix(in srgb, var(--md-outline-var) 72%, transparent);
+  color: var(--md-on-surface-var);
   cursor: pointer;
   display: flex;
   align-items: center;

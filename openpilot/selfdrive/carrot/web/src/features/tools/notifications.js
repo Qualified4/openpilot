@@ -1357,10 +1357,10 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   }
 
   function renderDetail(entry) {
-    const wrap = document.createElement("span");
+    const wrap = document.createElement("div");
     wrap.className = "tools-console-log__detailWrap";
 
-    const inner = document.createElement("span");
+    const inner = document.createElement("div");
     inner.className = "tools-console-log__detailInner";
 
     const title = document.createElement("span");
@@ -1368,7 +1368,7 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     title.textContent = uiText("tools_notification_detail", "Detail log");
     inner.appendChild(title);
 
-    const detail = document.createElement("span");
+    const detail = document.createElement("pre");
     detail.className = "tools-console-log__detail";
     detail.textContent = entry.text;
     bindDetailScroller(detail, entry);

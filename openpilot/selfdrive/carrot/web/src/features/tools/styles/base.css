@@ -25,10 +25,7 @@
   );
   --tools-console-height: var(--tools-console-log-height);
   --tools-console-inline: var(--sp-lg);
-  --tools-console-bg: #080b10;
-  --tools-console-surface: #0c131b;
-  --tools-console-current: #d9f1ff;
-  --tools-console-history: #7f95a7;
+  --tools-console-bg: var(--md-surface);
   --tools-console-divider: color-mix(in srgb, var(--md-outline-var) 24%, transparent);
   --tools-log-scroll-gap: 6px;
   --tools-detail-scroll-gap: 8px;

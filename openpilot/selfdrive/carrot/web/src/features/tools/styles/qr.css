@@ -36,7 +36,7 @@
   padding: 4px;
   border: 1px solid color-mix(in srgb, var(--md-outline-var) 42%, transparent);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--md-surface-cont-h) 70%, #000);
+  background: var(--md-surface-cont-h);
 }
 
 .tools-qr-action-btn {
@@ -60,8 +60,8 @@
 .tools-qr-action-btn--camera.is-disabled,
 .tools-qr-action-btn--camera:disabled {
   cursor: not-allowed;
-  opacity: 0.56;
-  color: color-mix(in srgb, var(--md-on-surface-var) 82%, transparent);
+  opacity: 1;
+  color: var(--md-on-surface-var);
   background: color-mix(in srgb, var(--md-on-surface) 5%, transparent);
 }
 
@@ -299,7 +299,7 @@
   padding: 2px 0;
   border-radius: 999px;
   background: transparent;
-  color: color-mix(in srgb, #8fdc9b 82%, var(--md-on-surface));
+  color: var(--md-success);
   font-size: 11px;
   font-weight: 800;
   line-height: 1.1;
@@ -342,19 +342,19 @@
 }
 
 .tools-qr-diff__value--old {
-  color: color-mix(in srgb, #ff8a80 74%, var(--md-on-surface));
+  color: var(--md-error);
 }
 
 .tools-qr-diff__value--new {
-  color: color-mix(in srgb, #8fdc9b 78%, var(--md-on-surface));
+  color: var(--md-success);
 }
 
 .tools-qr-diff__value--old code {
-  color: color-mix(in srgb, #ff8a80 76%, var(--md-on-surface));
+  color: var(--md-error);
 }
 
 .tools-qr-diff__value--new code {
-  color: color-mix(in srgb, #8fdc9b 82%, var(--md-on-surface));
+  color: var(--md-success);
 }
 
 .tools-qr-diff__arrow {
