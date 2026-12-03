@@ -193,6 +193,170 @@ fn refs_tx(root: &Path, reference: &str, new: Option<&str>, expected: Option<&st
     }
     Ok(())
 }
+fn copy_file_preserve_mtime(source: &Path, dest: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(source)?;
+    if !meta.is_file() {
+        return Err(invalid("expected regular Git metadata file"));
+    }
+    let parent = dest.parent().unwrap();
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::copy(&mut File::open(source)?, tmp.as_file_mut())?;
+    tmp.as_file().set_permissions(meta.permissions())?;
+    let times = fs::FileTimes::new()
+        .set_accessed(meta.accessed()?)
+        .set_modified(meta.modified()?);
+    tmp.as_file().set_times(times)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dest).map_err(|e| e.error)?;
+    sync_directory(parent)
+}
+
+fn git_hash_len(root: &Path) -> Result<usize> {
+    match git(root, &["rev-parse", "--show-object-format"])?.trim() {
+        "sha1" => Ok(20),
+        "sha256" => Ok(32),
+        _ => Err(invalid("unsupported Git object format")),
+    }
+}
+
+fn validate_git_index(root: &Path, index: &Path, expected_tree: &str) -> Result<()> {
+    let meta = fs::symlink_metadata(index)?;
+    if !meta.is_file() {
+        return Err(invalid("Git index is not a regular file"));
+    }
+    let bytes = fs::read(index)?;
+    let hash_len = git_hash_len(root)?;
+    if bytes.len() < 12 + hash_len || &bytes[0..4] != b"DIRC" {
+        return Err(invalid("corrupt Git index header"));
+    }
+    let version = u32::from_be_bytes(bytes[4..8].try_into().unwrap());
+    if !matches!(version, 2..=4) {
+        return Err(invalid("unsupported Git index version"));
+    }
+    let (body, checksum) = bytes.split_at(bytes.len() - hash_len);
+    if checksum.iter().any(|&b| b != 0) {
+        let alg = if hash_len == 32 {
+            &ring::digest::SHA256
+        } else {
+            &ring::digest::SHA1_FOR_LEGACY_USE_ONLY
+        };
+        if ring::digest::digest(alg, body).as_ref() != checksum {
+            return Err(invalid("corrupt Git index checksum"));
+        }
+    }
+    let out = git_command(root)
+        .env("GIT_INDEX_FILE", index)
+        .args(["diff-index", "--cached", "--quiet", expected_tree, "--"])
+        .output()?;
+    if !out.status.success() {
+        return Err(invalid("Git index failed tree validation"));
+    }
+    Ok(())
+}
+
+pub(super) fn verify_backup_git(root: &Path, dir: &Path, p: &Plan) -> Result<()> {
+    let meta = dir.join("backup/git");
+    for name in ["HEAD", "index", "refs.json", "tracking.json"] {
+        let path = meta.join(name);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err(invalid(format!("missing or invalid backup Git {name}")));
+        }
+    }
+    let _: RefBackup = identity::read_json(&meta.join("refs.json"))?;
+    let _: Vec<(String, Vec<String>)> = identity::read_json(&meta.join("tracking.json"))?;
+    let index = meta.join("index");
+    let sha_path = meta.join("index.sha256");
+    if exists(&sha_path)? {
+        if !fs::symlink_metadata(&sha_path)?.is_file() {
+            return Err(invalid("backup Git index digest is not a regular file"));
+        }
+        let expected = fs::read_to_string(&sha_path)?;
+        let expected = expected.trim();
+        if !identity::hex(expected, 64) || identity::digest(&index)? != expected {
+            return Err(invalid("backup Git index digest mismatch"));
+        }
+    }
+    validate_git_index(root, &index, &p.previous)
+}
+
+fn git_config_bool(root: &Path, key: &str) -> Result<Option<bool>> {
+    let out = git_command(root)
+        .args(["config", "--bool", "--get", key])
+        .output()?;
+    if out.status.code() == Some(1) {
+        return Ok(None);
+    }
+    if !out.status.success() {
+        return Err(invalid(format!("cannot read Git config {key}")));
+    }
+    match String::from_utf8_lossy(&out.stdout).trim() {
+        "true" => Ok(Some(true)),
+        "false" => Ok(Some(false)),
+        _ => Err(invalid(format!("invalid boolean Git config {key}"))),
+    }
+}
+
+fn git_config_str(root: &Path, key: &str) -> Result<Option<String>> {
+    let out = git_command(root).args(["config", "--get", key]).output()?;
+    if out.status.code() == Some(1) {
+        return Ok(None);
+    }
+    if !out.status.success() {
+        return Err(invalid(format!("cannot read Git config {key}")));
+    }
+    Ok(Some(
+        String::from_utf8(out.stdout)
+            .map_err(|_| invalid(format!("invalid Git config {key}")))?
+            .trim()
+            .to_owned(),
+    ))
+}
+
+fn can_seed_index(root: &Path, gd: &Path, backup_index: &Path, p: &Plan) -> Result<bool> {
+    if p.entries.iter().any(|e| e.is_source_asset) {
+        return Ok(false);
+    }
+    if git_config_bool(root, "core.splitIndex")? == Some(true)
+        || git_config_bool(root, "core.sparseCheckout")? == Some(true)
+        || git_config_bool(root, "index.sparse")? == Some(true)
+        || git_config_bool(root, "core.trustctime")? == Some(false)
+        || git_config_bool(root, "core.fileMode")? == Some(false)
+    {
+        return Ok(false);
+    }
+    if let Some(check_stat) = git_config_str(root, "core.checkStat")? {
+        if !check_stat.eq_ignore_ascii_case("default") {
+            return Ok(false);
+        }
+    }
+    for item in fs::read_dir(gd)? {
+        let item = item?;
+        if item
+            .file_name()
+            .to_string_lossy()
+            .starts_with("sharedindex.")
+        {
+            return Ok(false);
+        }
+    }
+    let out = git_command(root)
+        .env("GIT_INDEX_FILE", backup_index)
+        .args(["ls-files", "-v", "--sparse", "-z"])
+        .output()?;
+    if !out.status.success() {
+        return Ok(false);
+    }
+    for entry in out.stdout.split(|&b| b == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        if !entry.starts_with(b"H ") || entry.ends_with(b"/") {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn backup(root: &Path, dir: &Path, p: &Plan) -> Result<()> {
     if checkout_sha(root)? != p.previous
         || activation::active_generation(root)?.file_name() != Some(p.old_gen.as_ref())
@@ -250,9 +414,15 @@ pub(super) fn backup(root: &Path, dir: &Path, p: &Plan) -> Result<()> {
             return Err(invalid("pre-existing Git lock"));
         }
     }
-    for n in ["HEAD", "index"] {
-        copy_entry(&gd.join(n), &meta, Path::new(n))?;
+    if !fs::symlink_metadata(gd.join("HEAD"))?.is_file() {
+        return Err(invalid("Git HEAD is not a regular file"));
     }
+    copy_entry(&gd.join("HEAD"), &meta, Path::new("HEAD"))?;
+    let backup_index = meta.join("index");
+    copy_file_preserve_mtime(&gd.join("index"), &backup_index)?;
+    validate_git_index(root, &backup_index, &p.previous)?;
+    let index_sha = identity::digest(&backup_index)?;
+    atomic(&meta.join("index.sha256"), format!("{index_sha}\n").as_bytes())?;
     let reference = refname(root, p)?;
     let oid = reference
         .as_ref()
@@ -401,14 +571,15 @@ pub(super) fn change_git(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Re
         }
     }
     if restore {
-        for n in ["HEAD", "index"] {
-            write_live(&meta.join(n), &gd, Path::new(n), &p.nonce)?;
-        }
+        verify_backup_git(root, dir, p)?;
+        write_live(&meta.join("HEAD"), &gd, Path::new("HEAD"), &p.nonce)?;
+        write_live_preserving_mtime(&meta.join("index"), &gd, Path::new("index"), &p.nonce)?;
         let saved: Vec<(String, Vec<String>)> = identity::read_json(&meta.join("tracking.json"))?;
         if tracking(root, p)? != saved {
             set_tracking(root, dir, &saved)?;
         }
     } else {
+        verify_backup_git(root, dir, p)?;
         let head = refs
             .reference
             .as_ref()
@@ -422,12 +593,34 @@ pub(super) fn change_git(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Re
         let idx = dir.join("target-index");
         unlink(&idx)?;
         unlink(&dir.join("target-index.lock"))?;
-        output(git_command(root).env("GIT_INDEX_FILE", &idx).args([
-            "read-tree",
-            "--reset",
-            &p.target,
-        ]))?;
-        write_live(&idx, &gd, Path::new("index"), &p.nonce)?;
+        let backup_index = meta.join("index");
+        let run_read_tree = |index_path: &Path| {
+            output(
+                git_command(root)
+                    .env("GIT_INDEX_FILE", index_path)
+                    .args(["read-tree", "--reset", &p.target]),
+            )
+        };
+        if can_seed_index(root, &gd, &backup_index, p)? {
+            #[cfg(test)]
+            cut("before-private-index-copy");
+            copy_file_preserve_mtime(&backup_index, &idx)?;
+            #[cfg(test)]
+            cut("before-read-tree");
+            if run_read_tree(&idx).is_err() {
+                unlink(&idx)?;
+                unlink(&dir.join("target-index.lock"))?;
+                run_read_tree(&idx)?;
+            }
+        } else {
+            #[cfg(test)]
+            cut("before-read-tree");
+            run_read_tree(&idx)?;
+        }
+        validate_git_index(root, &idx, &p.target)?;
+        #[cfg(test)]
+        cut("before-index-publish");
+        write_live_preserving_mtime(&idx, &gd, Path::new("index"), &p.nonce)?;
         if let (Some(b), Some((remote, merge))) = (&p.branch, &p.tracking) {
             let values = vec![
                 (format!("branch.{b}.remote"), vec![remote.clone()]),

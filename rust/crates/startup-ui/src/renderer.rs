@@ -126,43 +126,49 @@ impl Renderer {
         } else {
             "Inter-Medium"
         };
+        let font_dir = assets.join("fonts");
+        let load_unifont_eager =
+            !spinner && matches!(language.as_str(), "ja" | "zh-CHS" | "zh-CHT" | "th");
         let mut fonts = HashMap::new();
         let names = if spinner {
             vec![normal_name, "Pretendard-SemiBold"]
         } else {
-            vec![
+            let mut list = vec![
                 normal_name,
                 "Inter-Medium",
                 "Inter-Bold",
                 "Inter-SemiBold",
                 "Pretendard-SemiBold",
-                "unifont",
                 "Inter-Regular",
                 "KaiGenGothicKR-Bold",
-            ]
+            ];
+            if load_unifont_eager {
+                list.push("unifont");
+            }
+            list
         };
         for name in names {
             if fonts.contains_key(name) {
                 continue;
             }
-            let source = resolve_font(&assets.join("fonts"), name);
-            let points = font_points(name);
-            let id = surface.pin_mut().font(
-                source
-                    .to_str()
-                    .ok_or(Error::Contract("font path is not UTF-8"))?,
-                if name == "unifont" {
-                    16
-                } else if name == "KaiGenGothicKR-Bold" {
-                    48
-                } else {
-                    200
-                },
-                &points,
-                source.extension().is_some_and(|ext| ext == "fnt"),
-                name != "unifont",
-            )?;
+            let id = load_font_with_fallback(surface.pin_mut(), &font_dir, name)?;
             fonts.insert(name, id);
+        }
+        if !spinner {
+            let primary_src = resolve_source_font(&font_dir, "KaiGenGothicKR-Bold")
+                .and_then(|p| p.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            let secondary_src = resolve_source_font(&font_dir, "unifont")
+                .and_then(|p| p.to_str().map(str::to_owned))
+                .unwrap_or_default();
+            surface
+                .pin_mut()
+                .set_fallback_sources(&primary_src, 48, true, &secondary_src, 16, false);
+            if !load_unifont_eager {
+                if let Some(dir) = font_dir.to_str() {
+                    surface.pin_mut().set_deferred_font_dir(dir);
+                }
+            }
         }
         let normal = *fonts
             .get(normal_name)
@@ -207,7 +213,7 @@ mod assets;
 mod fonts;
 mod frame;
 mod paint;
-use fonts::{font_points, resolve_font};
+use fonts::{load_font_with_fallback, resolve_source_font};
 use paint::convert;
 
 mod camera;

@@ -151,8 +151,13 @@ fn verified_package_identity(repository: &std::path::Path) -> Result<String, Err
     // Compiled on this device by rust/tools/device_build.sh, like the original
     // SCons build: the source commit is the identity and there is no package.
     if let Ok(commit) = fs::read(repository.join("rust/.device-built")) {
-        use sha2::Digest;
-        return Ok(format!("{:x}", sha2::Sha256::digest(commit)));
+        let digest = ring::digest::digest(&ring::digest::SHA256, &commit);
+        let mut hex = String::with_capacity(64);
+        for byte in digest.as_ref() {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        return Ok(hex);
     }
     verified_manifest_identity(repository)
 }
@@ -287,11 +292,47 @@ fn ready(
     Ok(())
 }
 
+fn exec_delta_relaunch(
+    paths: &Paths,
+    lock: File,
+    forwarded_args: &[std::ffi::OsString],
+) -> Result<(), Error> {
+    // The transaction is durable. Replace this process so it cannot
+    // keep the retired generation's executable mapped during trial.
+    // The normal entry point takes a fresh boot lock before any work.
+    use std::os::unix::process::CommandExt;
+    lock.unlock()?;
+    drop(lock);
+    Err(Command::new(paths.binary("openpilot-launch"))
+        .args(forwarded_args)
+        .env_remove("CARROT_DELTA_BOOT")
+        .env_remove("CARROT_BOOT_LOCK_SOCKET")
+        .env_remove("AGNOS_VERSION")
+        .current_dir(&paths.repository)
+        .exec()
+        .into())
+}
+
+fn should_skip_update_check_banner(
+    paths: &Paths,
+    staging: &std::path::Path,
+    early: Option<&Result<overlay::Outcome, Error>>,
+) -> bool {
+    matches!(early, Some(Ok(overlay::Outcome::Unchanged)))
+        && openpilot_runtime_installer::transaction::delta_trial_active(&paths.repository, staging)
+            .unwrap_or(false)
+}
+
 pub fn main() -> Result<(), Error> {
+    let raw_args: Vec<std::ffi::OsString> = env::args_os().skip(1).collect();
+    run_with_args(raw_args)
+}
+
+fn run_with_args(raw_args: Vec<std::ffi::OsString>) -> Result<(), Error> {
     let mut paths = Paths::default();
     let mut verification_only = false;
     let mut require_agnos_package = false;
-    let mut arguments = env::args_os().skip(1);
+    let mut arguments = raw_args.iter().cloned();
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
             Some("--verify-package") => verification_only = true,
@@ -382,6 +423,14 @@ pub fn main() -> Result<(), Error> {
     if delta_boot {
         openpilot_update_notify::start_sender(&paths.repository);
     }
+    if matches!(early, Some(Ok(overlay::Outcome::Activated))) {
+        if !openpilot_runtime_installer::transaction::own_runtime_descendants(&paths.repository)
+            .is_empty()
+        {
+            system::stop_own_services(&paths.repository);
+        }
+        return exec_delta_relaunch(&paths, lock, &raw_args);
+    }
     // One spinner for every step until the manager's UI, so no step leaves a
     // silent logo and the screen is not reinitialized between steps.
     let mut spinner = status(&paths, "Starting openpilot");
@@ -400,7 +449,10 @@ pub fn main() -> Result<(), Error> {
     if !delta_boot {
         recovery(&paths);
     }
-    if staging.join("finalized").exists() || staging.join(".runtime-update-journal.json").exists() {
+    if !should_skip_update_check_banner(&paths, &staging, early.as_ref())
+        && (staging.join("finalized").exists()
+            || staging.join(".runtime-update-journal.json").exists())
+    {
         // Checking a downloaded update hashes its whole runtime and checkout.
         spinner.update("Installing the update\nchecking the downloaded update");
     }
@@ -437,20 +489,7 @@ pub fn main() -> Result<(), Error> {
         system::stop_own_services(&paths.repository);
         drop(spinner);
         if delta_boot {
-            // The transaction is durable. Replace this process so it cannot
-            // keep the retired generation's executable mapped during trial.
-            // The normal entry point takes a fresh boot lock before any work.
-            use std::os::unix::process::CommandExt;
-            lock.unlock()?;
-            drop(lock);
-            return Err(Command::new(paths.binary("openpilot-launch"))
-                .args(env::args_os().skip(1))
-                .env_remove("CARROT_DELTA_BOOT")
-                .env_remove("CARROT_BOOT_LOCK_SOCKET")
-                .env_remove("AGNOS_VERSION")
-                .current_dir(&paths.repository)
-                .exec()
-                .into());
+            return exec_delta_relaunch(&paths, lock, &raw_args);
         }
         let temporary = tempfile::NamedTempFile::new_in(&paths.temporary)?;
         serde_json::to_writer(temporary.as_file(), &paths)?;
@@ -637,5 +676,557 @@ mod manager_trial_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod p0_4_launcher_tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn write_script(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn write_paths_json(temp: &Path, paths: &Paths) -> PathBuf {
+        let p = temp.join("paths.json");
+        fs::write(&p, serde_json::to_vec(paths).unwrap()).unwrap();
+        p
+    }
+
+    #[test]
+    fn launcher_test_child() {
+        let mode = env::var("P04_TEST_MODE").unwrap_or_default();
+        if mode == "process_child" {
+            let req = env::var_os("P04_REQ_FILE").unwrap();
+            openpilot_process_supervision::run_child(File::open(req).unwrap()).unwrap();
+            return;
+        }
+        if mode == "handoff_child" {
+            let log = PathBuf::from(env::var_os("P04_TEST_LOG").unwrap());
+            let tag = env::var("P04_TEST_TAG").unwrap_or_else(|_| "HANDOFF".into());
+            let mut stream = std::os::unix::net::UnixStream::connect(
+                env::var_os("CARROT_BOOT_LOCK_SOCKET").unwrap(),
+            )
+            .unwrap();
+            let fd = openpilot_process_supervision::receive_boot_lock(&mut stream).unwrap();
+            fd.unlock().unwrap();
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .unwrap();
+            writeln!(file, "{tag}:PID={}", std::process::id()).unwrap();
+            if env::var("P04_KILL_PARENT").as_deref() == Ok("1") {
+                let ppid = rustix::process::getppid().unwrap();
+                let _ = rustix::process::kill_process(ppid, rustix::process::Signal::TERM);
+            }
+            return;
+        }
+        let Some(paths_file) = env::var_os("P04_TEST_PATHS") else {
+            return;
+        };
+        if mode == "exec_only" {
+            let paths: Paths = serde_json::from_reader(File::open(&paths_file).unwrap()).unwrap();
+            let lock = File::create(paths.lock()).unwrap();
+            lock.lock().unwrap();
+            let args = vec![
+                std::ffi::OsString::from("--paths"),
+                paths_file,
+                std::ffi::OsString::from("--sentinel"),
+                std::ffi::OsString::from("kept-arg"),
+            ];
+            let err = exec_delta_relaunch(&paths, lock, &args).unwrap_err();
+            eprintln!("exec_delta_relaunch error: {err}");
+            std::process::exit(99);
+        }
+        let args = vec![std::ffi::OsString::from("--paths"), paths_file];
+        if let Err(err) = run_with_args(args) {
+            eprintln!("launcher run_with_args error: {err}");
+            std::process::exit(1);
+        }
+    }
+
+    #[test]
+    fn device_built_identity_uses_ring_sha256() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("openpilot");
+        fs::create_dir_all(repo.join("rust")).unwrap();
+        fs::write(repo.join("rust/.device-built"), b"abc").unwrap();
+        assert_eq!(
+            verified_package_identity(&repo).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn exec_delta_relaunch_preserves_pid_argv_cwd_unlocks_lock_and_strips_env() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            repository: temp.path().join("openpilot"),
+            data: temp.path().join("data"),
+            temporary: temp.path().join("tmp"),
+            system: temp.path().join("sys"),
+        };
+        fs::create_dir_all(paths.repository.join("rust/bin")).unwrap();
+        fs::create_dir_all(&paths.data).unwrap();
+        fs::create_dir_all(&paths.temporary).unwrap();
+        fs::create_dir_all(&paths.system).unwrap();
+        let log = temp.path().join("relaunch.log");
+        let lock_path = paths.lock();
+        write_script(
+            &paths.binary("openpilot-launch"),
+            &format!(
+                "#!/bin/sh\nset -e\n{{ echo \"PID=$$\"; echo \"PWD=$(pwd)\"; echo \"ARGS=$*\"; echo \"DELTA=${{CARROT_DELTA_BOOT:-UNSET}}\"; echo \"SOCK=${{CARROT_BOOT_LOCK_SOCKET:-UNSET}}\"; echo \"AGNOS=${{AGNOS_VERSION:-UNSET}}\"; }} > \"{}\"\nflock -n \"{}\" true\n",
+                log.display(),
+                lock_path.display()
+            ),
+        );
+        let paths_file = write_paths_json(temp.path(), &paths);
+        let child = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bootstrap::p0_4_launcher_tests::launcher_test_child",
+                "--nocapture",
+            ])
+            .env("P04_TEST_PATHS", &paths_file)
+            .env("P04_TEST_MODE", "exec_only")
+            .env("CARROT_DELTA_BOOT", "1")
+            .env("CARROT_BOOT_LOCK_SOCKET", "/tmp/fake.sock")
+            .env("AGNOS_VERSION", "19.8-carrot-bt1")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.contains(&format!("PID={pid}\n")), "{text}");
+        assert!(
+            text.contains(&format!(
+                "PWD={}\n",
+                paths.repository.canonicalize().unwrap().display()
+            )),
+            "{text}"
+        );
+        assert!(text.contains("--sentinel kept-arg"), "{text}");
+        assert!(text.contains("DELTA=UNSET\n"), "{text}");
+        assert!(text.contains("SOCK=UNSET\n"), "{text}");
+        assert!(text.contains("AGNOS=UNSET\n"), "{text}");
+    }
+
+    fn setup_trial_fixture(
+        temp: &Path,
+        state: &str,
+        write_trial_marker: bool,
+        use_new_gen: bool,
+    ) -> (Paths, PathBuf, String, String, String, String) {
+        let paths = Paths {
+            repository: temp.join("openpilot"),
+            data: temp.join("data"),
+            temporary: temp.join("tmp"),
+            system: temp.join("sys"),
+        };
+        let staging = paths.data.join("safe_staging");
+        fs::create_dir_all(paths.repository.join("rust/.runtime-packages/.pins")).unwrap();
+        fs::create_dir_all(paths.repository.join("scripts")).unwrap();
+        fs::create_dir_all(paths.repository.join("rust/tools")).unwrap();
+        fs::create_dir_all(paths.data.join("params/d")).unwrap();
+        fs::create_dir_all(&paths.temporary).unwrap();
+        fs::create_dir_all(&paths.system).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(paths.data.join("params/d/IsOnroad"), "0").unwrap();
+
+        git(&paths.repository, &["init", "-q", "-b", "main"]);
+        for name in [
+            "launch_openpilot.sh",
+            "scripts/runtime_rollback.sh",
+            "rust/tools/ensure_runtime.sh",
+        ] {
+            write_script(&paths.repository.join(name), "#!/bin/sh\nexit 0\n");
+        }
+        fs::write(paths.repository.join("app.txt"), "v1\n").unwrap();
+        git(&paths.repository, &["add", "."]);
+        git(&paths.repository, &["commit", "-qm", "v1"]);
+        let prev = git(&paths.repository, &["rev-parse", "HEAD"]);
+        fs::write(paths.repository.join("app.txt"), "v2\n").unwrap();
+        git(&paths.repository, &["add", "app.txt"]);
+        git(&paths.repository, &["commit", "-qm", "v2"]);
+        let target = git(&paths.repository, &["rev-parse", "HEAD"]);
+
+        let nonce = "abcdef123456";
+        let old_gen = format!("gen-{prev}-{}-old", "1".repeat(64));
+        let new_gen = format!("gen-{target}-{}-{nonce}", "2".repeat(64));
+        for g in [&old_gen, &new_gen] {
+            fs::create_dir_all(
+                paths
+                    .repository
+                    .join("rust/.runtime-packages")
+                    .join(g)
+                    .join("rust/bin"),
+            )
+            .unwrap();
+        }
+        let active_name = if use_new_gen { &new_gen } else { &old_gen };
+        std::os::unix::fs::symlink(
+            Path::new(".runtime-packages").join(active_name),
+            paths.repository.join("rust/.runtime-active"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            Path::new(".runtime-active/rust/bin"),
+            paths.repository.join("rust/bin"),
+        )
+        .unwrap();
+
+        let delta_dir = staging.join("delta").join(nonce);
+        fs::create_dir_all(delta_dir.join("backup/git")).unwrap();
+        let plan = serde_json::json!({
+            "schema": 1,
+            "nonce": nonce,
+            "previous": prev,
+            "target": target,
+            "branch": "main",
+            "tracking": null,
+            "old_gen": old_gen,
+            "new_gen": new_gen,
+            "entries": [],
+            "need_bytes": 0,
+        });
+        fs::write(delta_dir.join("plan.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+        let journal = serde_json::json!({
+            "state": state,
+            "nonce": nonce,
+            "previous": prev,
+            "target": target,
+            "old_gen": old_gen,
+            "new_gen": new_gen,
+            "attempt": 0,
+            "git_tx_active": false,
+            "lock_paths": [],
+        });
+        fs::write(
+            delta_dir.join("journal.json"),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+        if write_trial_marker {
+            fs::write(
+                staging.join(".update-trial"),
+                format!("mode=delta\nnonce={nonce}\nbackup=delta/{nonce}\nprevious={prev}\ntarget={target}\n"),
+            )
+            .unwrap();
+        }
+        (paths, staging, prev, target, old_gen, new_gen)
+    }
+
+    #[test]
+    fn delta_trial_banner_suppressed_only_when_unambiguously_active_trial() {
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, staging, _, _, _, _) = setup_trial_fixture(temp.path(), "TRIAL", true, true);
+        let unchanged = Ok(overlay::Outcome::Unchanged);
+        let activated = Ok(overlay::Outcome::Activated);
+        // Unambiguous TRIAL + early=Unchanged -> skip "checking the downloaded update"
+        assert!(should_skip_update_check_banner(
+            &paths,
+            &staging,
+            Some(&unchanged)
+        ));
+        // early=None or Activated -> do not skip
+        assert!(!should_skip_update_check_banner(&paths, &staging, None));
+        assert!(!should_skip_update_check_banner(
+            &paths,
+            &staging,
+            Some(&activated)
+        ));
+        // Missing trial marker -> ambiguous -> do not skip
+        fs::remove_file(staging.join(".update-trial")).unwrap();
+        assert!(!should_skip_update_check_banner(
+            &paths,
+            &staging,
+            Some(&unchanged)
+        ));
+    }
+
+    #[test]
+    fn delta_activated_reexec_skips_spinner_and_unchanged_trial_skips_update_check_text() {
+        // Case A: TRIAL with old_gen active -> patch::boot switches to new_gen and returns Activated.
+        // P0-4 must NOT start spinner or recovery before exec()ing new_gen's openpilot-launch!
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, staging, _, target, old_gen, new_gen) =
+            setup_trial_fixture(temp.path(), "TRIAL", true, false);
+        let events = temp.path().join("events.log");
+        let old_bin = paths
+            .repository
+            .join("rust/.runtime-packages")
+            .join(&old_gen)
+            .join("rust/bin");
+        let new_bin = paths
+            .repository
+            .join("rust/.runtime-packages")
+            .join(&new_gen)
+            .join("rust/bin");
+        let exe = env::current_exe().unwrap();
+        for dir in [&old_bin, &new_bin] {
+            write_script(
+                &dir.join("openpilot-process-child"),
+                &format!(
+                    "#!/bin/sh\nP04_TEST_MODE=process_child P04_REQ_FILE=\"$1\" exec \"{}\" --exact bootstrap::p0_4_launcher_tests::launcher_test_child --nocapture\n",
+                    exe.display(),
+                ),
+            );
+            write_script(
+                &dir.join("openpilot-spinner"),
+                &format!(
+                    "#!/bin/sh\nwhile IFS= read -r line; do echo \"SPINNER:$line\" >> \"{}\"; done\n",
+                    events.display()
+                ),
+            );
+            write_script(
+                &dir.join("openpilot-carrot-recovery"),
+                &format!(
+                    "#!/bin/sh\necho \"RECOVERY\" >> \"{}\"\n",
+                    events.display()
+                ),
+            );
+            write_script(&dir.join("openpilot-cweb-push"), "#!/bin/sh\nexit 0\n");
+        }
+        write_script(
+            &new_bin.join("openpilot-launch"),
+            &format!(
+                "#!/bin/sh\necho \"NEW_LAUNCH:PID=$$:DELTA=${{CARROT_DELTA_BOOT:-UNSET}}\" >> \"{}\"\n",
+                events.display()
+            ),
+        );
+        let paths_file = write_paths_json(temp.path(), &paths);
+        let child = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bootstrap::p0_4_launcher_tests::launcher_test_child",
+                "--nocapture",
+            ])
+            .env("P04_TEST_PATHS", &paths_file)
+            .env("CARROT_DELTA_BOOT", "1")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let log = fs::read_to_string(&events).unwrap();
+        assert!(
+            log.contains(&format!("NEW_LAUNCH:PID={pid}:DELTA=UNSET")),
+            "{log}"
+        );
+        assert!(!log.contains("SPINNER:"), "spinner ran before fast exec: {log}");
+        assert!(!log.contains("RECOVERY"), "recovery ran before fast exec: {log}");
+
+        // Case B: TRIAL already on new_gen (2nd boot) with finalized still present ->
+        // early=Unchanged, spinner starts, recovery starts, NO "checking the downloaded update"!
+        fs::remove_file(&events).unwrap();
+        fs::create_dir_all(staging.join("finalized")).unwrap();
+        fs::write(paths.repository.join("rust/.device-built"), target.as_bytes()).unwrap();
+        let exe = env::current_exe().unwrap();
+        write_script(
+            &new_bin.join("openpilot-usbgpu-model"),
+            "#!/bin/sh\nif [ \"$1\" = \"--present\" ]; then exit 1; fi\nexit 0\n",
+        );
+        write_script(&new_bin.join("openpilot-carrot-web-watchdog"), "#!/bin/sh\nexit 0\n");
+        write_script(
+            &new_bin.join("openpilot-manager"),
+            &format!(
+                "#!/bin/sh\nP04_TEST_MODE=handoff_child P04_TEST_LOG=\"{}\" P04_TEST_TAG=MANAGER P04_KILL_PARENT=1 exec \"{}\" --exact bootstrap::p0_4_launcher_tests::launcher_test_child --nocapture\n",
+                events.display(),
+                exe.display(),
+            ),
+        );
+        let out = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bootstrap::p0_4_launcher_tests::launcher_test_child",
+                "--nocapture",
+            ])
+            .env("P04_TEST_PATHS", &paths_file)
+            .env("CARROT_WEB_EXTERNAL", "0")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let log = fs::read_to_string(&events).unwrap();
+        assert!(log.contains("SPINNER:Starting openpilot"), "{log}");
+        assert!(!log.contains("checking the downloaded update"), "{log}");
+        assert!(log.contains("RECOVERY"), "{log}");
+        assert!(log.contains("MANAGER"), "{log}");
+        assert_eq!(
+            fs::read_to_string(paths.data.join("params/d/SshEnabled")).unwrap(),
+            "1"
+        );
+    }
+
+    #[test]
+    fn delta_pending_error_enters_delta_failure_and_exec_failure_triggers_wrapper_rollback() {
+        // 1. Pending delta error (APPLYING with corrupt/missing backup) -> delta_failure (:6999 + SSH + error screen).
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, staging, _, _, _, new_gen) =
+            setup_trial_fixture(temp.path(), "APPLYING", false, true);
+        let delta_dir = staging.join("delta/abcdef123456");
+        fs::write(delta_dir.join("backup/COMPLETE"), "1").unwrap();
+        // Deliberately omit backup/git/index so rollback fails inside early activate.
+        let events = temp.path().join("events.log");
+        let bin = paths
+            .repository
+            .join("rust/.runtime-packages")
+            .join(&new_gen)
+            .join("rust/bin");
+        let exe = env::current_exe().unwrap();
+        write_script(
+            &bin.join("openpilot-process-child"),
+            &format!(
+                "#!/bin/sh\nP04_TEST_MODE=process_child P04_REQ_FILE=\"$1\" exec \"{}\" --exact bootstrap::p0_4_launcher_tests::launcher_test_child --nocapture\n",
+                exe.display(),
+            ),
+        );
+        write_script(
+            &bin.join("openpilot-carrot-recovery"),
+            &format!("#!/bin/sh\necho RECOVERY >> \"{}\"\n", events.display()),
+        );
+        write_script(
+            &bin.join("openpilot-carrot-web-watchdog"),
+            &format!("#!/bin/sh\necho WEB >> \"{}\"\n", events.display()),
+        );
+        write_script(&bin.join("openpilot-carrot-server"), "#!/bin/sh\nexit 0\n");
+        write_script(
+            &bin.join("openpilot-startup-recovery"),
+            &format!(
+                "#!/bin/sh\nsleep 0.1\necho \"ERRSCREEN:$*\" >> \"{}\"\nkill -TERM $PPID 2>/dev/null || true\n",
+                events.display()
+            ),
+        );
+        write_script(
+            &bin.join("openpilot-text-window"),
+            &format!(
+                "#!/bin/sh\necho \"TEXTWIN:$*\" >> \"{}\"\nkill -TERM $PPID 2>/dev/null || true\n",
+                events.display()
+            ),
+        );
+        let paths_file = write_paths_json(temp.path(), &paths);
+        let out = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bootstrap::p0_4_launcher_tests::launcher_test_child",
+                "--nocapture",
+            ])
+            .env("P04_TEST_PATHS", &paths_file)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let log = fs::read_to_string(&events).unwrap();
+        assert!(log.contains("RECOVERY"), "{log}");
+        assert!(log.contains("WEB"), "{log}");
+        assert_eq!(
+            fs::read_to_string(paths.data.join("params/d/SshEnabled")).unwrap(),
+            "1"
+        );
+
+        // 2. Real launch_openpilot.sh wrapper invokes scripts/runtime_rollback.sh --auto on non-zero exit during trial.
+        let wrap = tempfile::tempdir().unwrap();
+        let wrap_root = wrap.path().join("openpilot");
+        let wrap_staging = wrap.path().join("safe_staging");
+        fs::create_dir_all(wrap_root.join("rust/bin")).unwrap();
+        fs::create_dir_all(wrap_root.join("scripts")).unwrap();
+        fs::create_dir_all(&wrap_staging).unwrap();
+        let src_launch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../launch_openpilot.sh");
+        fs::copy(&src_launch, wrap_root.join("launch_openpilot.sh")).unwrap();
+        let rb_log = wrap.path().join("rollback.log");
+        write_script(
+            &wrap_root.join("scripts/runtime_rollback.sh"),
+            &format!("#!/bin/sh\necho \"ROLLBACK:$*\" > \"{}\"\n", rb_log.display()),
+        );
+        write_script(&wrap_root.join("rust/bin/openpilot-launch"), "#!/bin/sh\nexit 42\n");
+        fs::write(wrap_staging.join(".update-trial"), "mode=delta\n").unwrap();
+        let out = Command::new("bash")
+            .arg(wrap_root.join("launch_openpilot.sh"))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(42), "{out:?}");
+        let rb = fs::read_to_string(&rb_log).unwrap();
+        assert!(rb.contains("ROLLBACK:--auto"), "{rb}");
+        assert!(rb.contains("exit 42"), "{rb}");
+    }
+
+    #[test]
+    fn non_delta_overlay_activation_uses_handoff_not_fast_delta_exec() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            repository: temp.path().join("openpilot"),
+            data: temp.path().join("data"),
+            temporary: temp.path().join("tmp"),
+            system: temp.path().join("sys"),
+        };
+        let staging = paths.data.join("safe_staging");
+        let finalized = staging.join("finalized");
+        fs::create_dir_all(paths.repository.join("rust/bin")).unwrap();
+        fs::create_dir_all(finalized.join("rust/bin")).unwrap();
+        fs::create_dir_all(&paths.temporary).unwrap();
+        fs::create_dir_all(&paths.system).unwrap();
+        git(&paths.repository, &["init", "-q"]);
+        git(&paths.repository, &["commit", "--allow-empty", "-qm", "v1"]);
+        // Touch .overlay_init AFTER .git so overlay::activate accepts it.
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(paths.repository.join(".overlay_init"), "1").unwrap();
+        fs::write(finalized.join(".overlay_consistent"), "1").unwrap();
+        let events = temp.path().join("events.log");
+        write_script(
+            &paths.repository.join("rust/bin/openpilot-spinner"),
+            &format!(
+                "#!/bin/sh\nwhile IFS= read -r line; do echo \"SPINNER:$line\" >> \"{}\"; done\n",
+                events.display()
+            ),
+        );
+        write_script(
+            &paths.repository.join("rust/bin/openpilot-carrot-recovery"),
+            "#!/bin/sh\nexit 0\n",
+        );
+        let exe = env::current_exe().unwrap();
+        write_script(
+            &finalized.join("rust/bin/openpilot-launch"),
+            &format!(
+                "#!/bin/sh\nP04_TEST_MODE=handoff_child P04_TEST_LOG=\"{}\" P04_TEST_TAG=HANDOFF exec \"{}\" --exact bootstrap::p0_4_launcher_tests::launcher_test_child --nocapture\n",
+                events.display(),
+                exe.display(),
+            ),
+        );
+        let paths_file = write_paths_json(temp.path(), &paths);
+        let child = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bootstrap::p0_4_launcher_tests::launcher_test_child",
+                "--nocapture",
+            ])
+            .env("P04_TEST_PATHS", &paths_file)
+            .spawn()
+            .unwrap();
+        let parent_pid = child.id();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let log = fs::read_to_string(&events).unwrap();
+        assert!(log.contains("SPINNER:Starting openpilot"), "{log}");
+        assert!(log.contains("HANDOFF:PID="), "{log}");
+        assert!(
+            !log.contains(&format!("HANDOFF:PID={parent_pid}:")),
+            "non-delta must spawn child handoff, not exec in same PID: {log}"
+        );
     }
 }

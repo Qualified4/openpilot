@@ -1,6 +1,8 @@
 #include "bridge.h"
 #include "openpilot-startup-ui/src/bridge.rs.h"
 #include "rlgl.h"
+#include <algorithm>
+#include <fstream>
 #include <mutex>
 #include <clocale>
 #include <cstdarg>
@@ -135,8 +137,19 @@ Surface::~Surface() {
   for (auto &value : targets) if (value.id) UnloadRenderTexture(value);
   for (auto &texture : textures)
     if (texture.id) UnloadTexture(texture);
-  for (size_t index = 0; index < fonts.size(); ++index)
-    if (int64_t(index) != default_font_index) UnloadFont(fonts[index]);
+  const uint32_t default_tex = GetFontDefault().texture.id;
+  for (size_t index = 0; index < fonts.size(); ++index) {
+    if (int64_t(index) != default_font_index && fonts[index].texture.id != 0 &&
+        fonts[index].texture.id != default_tex) {
+      UnloadFont(fonts[index]);
+    }
+  }
+  for (auto *lazy : {&lazy_primary, &lazy_secondary}) {
+    if (lazy->font.texture.id != 0 && lazy->font.texture.id != default_tex) {
+      UnloadFont(lazy->font);
+      lazy->font = {};
+    }
+  }
   for (auto &shader : shaders)
     if (shader.id) UnloadShader(shader);
   if (target.id)
@@ -362,33 +375,170 @@ void Surface::pixel_update(uint32_t index,rust::Slice<const uint8_t> rgba) {
 void Surface::ring(Ring ring) {
   DrawRing({ring.center.x, ring.center.y}, ring.inner, ring.outer, ring.start, ring.end, ring.segments, color(ring.color));
 }
-uint32_t Surface::font(rust::Str path, int32_t size,
-                       rust::Slice<const int32_t> points, bool atlas,
-                       bool mipmaps) {
-  std::vector<int> owned(points.begin(), points.end());
-  auto value = atlas ? LoadFont(std::string(path).c_str())
-                     : LoadFontEx(std::string(path).c_str(), size, owned.data(),
-                                  owned.size());
-  if (mipmaps && value.texture.id) {
-    GenTextureMipmaps(&value.texture);
-    SetTextureFilter(value.texture, TEXTURE_FILTER_TRILINEAR);
-  }
-  fonts.push_back(value);
-  return fonts.size() - 1;
+namespace {
+constexpr size_t kMaxLazyCodepoints = 2048;
+
+uint16_t read_be16(const uint8_t *p) {
+  return uint16_t((uint16_t(p[0]) << 8) | uint16_t(p[1]));
 }
-Point Surface::measure(uint32_t font, rust::Str text, float size,
-                       float spacing) const {
-  auto value =
-      MeasureTextEx(fonts.at(font), std::string(text).c_str(), size, spacing);
-  return {value.x, value.y};
-}
-void Surface::text(uint32_t font, rust::Str text, Point position, float size,
-                   float spacing, uint32_t tint) {
-  draw_text_indexed(font, std::string(text), {position.x, position.y}, size,
-                    spacing, color(tint));
+uint32_t read_be32(const uint8_t *p) {
+  return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) |
+         (uint32_t(p[2]) << 8) | uint32_t(p[3]);
 }
 
-namespace {
+bool valid_loaded_font(const ::Font &value, uint32_t default_tex) {
+  return value.texture.id != 0 && value.texture.id != default_tex &&
+         value.texture.width > 0 && value.texture.height > 0 &&
+         value.baseSize > 0 && value.glyphCount > 0 &&
+         value.recs != nullptr && value.glyphs != nullptr;
+}
+
+void build_glyph_lookup(const ::Font &font, std::unordered_map<int, int> &index,
+                        const ::GlyphInfo *&glyphs_ptr, int &count, int &fallback) {
+  glyphs_ptr = font.glyphs;
+  count = font.glyphCount;
+  fallback = 0;
+  index.clear();
+  index.reserve(size_t(font.glyphCount) * 2);
+  for (int i = 0; i < font.glyphCount; ++i) {
+    if (font.glyphs[i].value == 63) fallback = i;
+    index.emplace(font.glyphs[i].value, i);
+  }
+}
+
+void load_sfnt_cmap(const std::string &path,
+                    std::vector<std::pair<uint32_t, uint32_t>> &out) {
+  out.clear();
+  if (path.empty()) return;
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return;
+  in.seekg(0, std::ios::end);
+  const auto end_pos = in.tellg();
+  if (end_pos < 12 || end_pos > 64 * 1024 * 1024) return;
+  std::vector<uint8_t> data(static_cast<size_t>(end_pos));
+  in.seekg(0, std::ios::beg);
+  if (!in.read(reinterpret_cast<char *>(data.data()), end_pos)) return;
+
+  const size_t n = data.size();
+  const uint16_t num_tables = read_be16(data.data() + 4);
+  if (12 + size_t(num_tables) * 16 > n) return;
+  uint32_t cmap_off = 0, cmap_len = 0;
+  for (uint16_t i = 0; i < num_tables; ++i) {
+    const size_t rec = 12 + size_t(i) * 16;
+    if (std::memcmp(data.data() + rec, "cmap", 4) == 0) {
+      cmap_off = read_be32(data.data() + rec + 8);
+      cmap_len = read_be32(data.data() + rec + 12);
+      break;
+    }
+  }
+  if (cmap_off == 0 || size_t(cmap_off) + 4 > n || size_t(cmap_off) + size_t(cmap_len) > n) return;
+  const uint16_t subtables = read_be16(data.data() + cmap_off + 2);
+  if (size_t(cmap_off) + 4 + size_t(subtables) * 8 > n) return;
+
+  uint32_t fmt12 = 0, fmt4 = 0;
+  for (uint16_t i = 0; i < subtables; ++i) {
+    const size_t rec = size_t(cmap_off) + 4 + size_t(i) * 8;
+    const uint16_t platform = read_be16(data.data() + rec);
+    const uint16_t encoding = read_be16(data.data() + rec + 2);
+    const uint32_t rel = read_be32(data.data() + rec + 4);
+    if (size_t(cmap_off) + size_t(rel) + 2 > n) continue;
+    const uint32_t abs_off = cmap_off + rel;
+    const uint16_t fmt = read_be16(data.data() + abs_off);
+    if (fmt == 12 && ((platform == 3 && encoding == 10) || (platform == 0 && encoding >= 3))) {
+      fmt12 = abs_off;
+    } else if (fmt == 4 && ((platform == 3 && encoding == 1) || platform == 0) && fmt4 == 0) {
+      fmt4 = abs_off;
+    }
+  }
+
+  std::vector<std::pair<uint32_t, uint32_t>> raw;
+  if (fmt12 != 0 && size_t(fmt12) + 16 <= n) {
+    const uint32_t num_groups = read_be32(data.data() + fmt12 + 12);
+    if (size_t(fmt12) + 16 + size_t(num_groups) * 12 <= n) {
+      raw.reserve(num_groups);
+      for (uint32_t g = 0; g < num_groups; ++g) {
+        const size_t pos = size_t(fmt12) + 16 + size_t(g) * 12;
+        const uint32_t s = read_be32(data.data() + pos);
+        const uint32_t e = read_be32(data.data() + pos + 4);
+        const uint32_t gid = read_be32(data.data() + pos + 8);
+        if (s <= e) {
+          if (gid != 0) raw.emplace_back(s, e);
+          else if (s < e) raw.emplace_back(s + 1, e);
+        }
+      }
+    }
+  } else if (fmt4 != 0 && size_t(fmt4) + 14 <= n) {
+    const uint16_t seg_count = read_be16(data.data() + fmt4 + 6) / 2;
+    const size_t end_off = size_t(fmt4) + 14;
+    const size_t start_off = end_off + size_t(seg_count) * 2 + 2;
+    const size_t delta_off = start_off + size_t(seg_count) * 2;
+    const size_t range_off = delta_off + size_t(seg_count) * 2;
+    if (range_off + size_t(seg_count) * 2 <= n) {
+      for (uint16_t i = 0; i < seg_count; ++i) {
+        const uint16_t e = read_be16(data.data() + end_off + size_t(i) * 2);
+        const uint16_t s = read_be16(data.data() + start_off + size_t(i) * 2);
+        if (s == 0xFFFF && e == 0xFFFF) break;
+        if (s > e) continue;
+        const uint16_t delta = read_be16(data.data() + delta_off + size_t(i) * 2);
+        const uint16_t roff = read_be16(data.data() + range_off + size_t(i) * 2);
+        if (roff == 0) {
+          uint32_t run_start = 0;
+          bool in_run = false;
+          for (uint32_t cp = s; cp <= e; ++cp) {
+            const uint16_t gid = uint16_t((cp + delta) & 0xFFFF);
+            if (gid != 0) {
+              if (!in_run) { run_start = cp; in_run = true; }
+            } else if (in_run) {
+              raw.emplace_back(run_start, cp - 1);
+              in_run = false;
+            }
+          }
+          if (in_run) raw.emplace_back(run_start, e);
+        } else {
+          uint32_t run_start = 0;
+          bool in_run = false;
+          for (uint32_t cp = s; cp <= e; ++cp) {
+            const size_t entry = range_off + size_t(i) * 2 + size_t(roff) + size_t(cp - s) * 2;
+            uint16_t gid = 0;
+            if (entry + 2 <= n) {
+              gid = read_be16(data.data() + entry);
+              if (gid != 0) gid = uint16_t((gid + delta) & 0xFFFF);
+            }
+            if (gid != 0) {
+              if (!in_run) { run_start = cp; in_run = true; }
+            } else if (in_run) {
+              raw.emplace_back(run_start, cp - 1);
+              in_run = false;
+            }
+          }
+          if (in_run) raw.emplace_back(run_start, e);
+        }
+      }
+    }
+  }
+  if (raw.empty()) return;
+  std::sort(raw.begin(), raw.end());
+  out.push_back(raw[0]);
+  for (size_t i = 1; i < raw.size(); ++i) {
+    if (raw[i].first <= out.back().second + 1) {
+      if (raw[i].second > out.back().second) out.back().second = raw[i].second;
+    } else {
+      out.push_back(raw[i]);
+    }
+  }
+}
+
+bool cmap_contains(const std::vector<std::pair<uint32_t, uint32_t>> &ranges, int32_t cp) {
+  if (cp < 0 || ranges.empty()) return false;
+  const uint32_t u = uint32_t(cp);
+  auto it = std::upper_bound(
+      ranges.begin(), ranges.end(), u,
+      [](uint32_t val, const std::pair<uint32_t, uint32_t> &r) { return val < r.first; });
+  if (it == ranges.begin()) return false;
+  --it;
+  return u >= it->first && u <= it->second;
+}
+
 // Same decoding as raylib GetCodepointNext.
 int next_codepoint(const char *ptr, int *bytes) {
   int codepoint = 0x3f;
@@ -412,7 +562,205 @@ int next_codepoint(const char *ptr, int *bytes) {
 }
 }  // namespace
 
-// DrawTextEx and DrawTextCodepoint from the pinned raylib, with an indexed glyph lookup.
+uint32_t Surface::font(rust::Str path, int32_t size,
+                       rust::Slice<const int32_t> points, bool atlas,
+                       bool mipmaps) {
+  const uint32_t default_tex = GetFontDefault().texture.id;
+  std::vector<int> owned(points.begin(), points.end());
+  auto value = atlas ? LoadFont(std::string(path).c_str())
+                     : LoadFontEx(std::string(path).c_str(), size, owned.data(),
+                                  int(owned.size()));
+  if (!valid_loaded_font(value, default_tex)) {
+    if (value.texture.id != 0 && value.texture.id != default_tex) {
+      UnloadFont(value);
+    }
+    throw std::runtime_error(atlas ? "raylib font atlas load failed"
+                                   : "raylib source font load failed");
+  }
+  if (mipmaps && value.texture.id) {
+    GenTextureMipmaps(&value.texture);
+    SetTextureFilter(value.texture, TEXTURE_FILTER_TRILINEAR);
+  }
+  fonts.push_back(value);
+  return fonts.size() - 1;
+}
+
+void Surface::set_fallback_sources(rust::Str primary_path, int32_t primary_size, bool primary_mipmaps,
+                                   rust::Str secondary_path, int32_t secondary_size, bool secondary_mipmaps) {
+  lazy_primary.path = std::string(primary_path);
+  lazy_primary.size = primary_size;
+  lazy_primary.mipmaps = primary_mipmaps;
+  lazy_secondary.path = std::string(secondary_path);
+  lazy_secondary.size = secondary_size;
+  lazy_secondary.mipmaps = secondary_mipmaps;
+}
+
+void Surface::set_deferred_font_dir(rust::Str dir) {
+  deferred_font_dir = std::string(dir);
+}
+
+rust::String Surface::take_deferred_font_dir() {
+  rust::String out(deferred_font_dir);
+  deferred_font_dir.clear();
+  return out;
+}
+
+uint32_t Surface::lazy_atlas_count() const {
+  uint32_t count = 0;
+  if (lazy_primary.font.texture.id) ++count;
+  if (lazy_secondary.font.texture.id) ++count;
+  return count;
+}
+
+Surface::GlyphLookup &Surface::ensure_lookup(uint32_t font_index) const {
+  const ::Font &font = fonts.at(font_index);
+  auto &lookup = glyph_lookup[font_index];
+  if (lookup.glyphs != font.glyphs || lookup.count != font.glyphCount) {
+    build_glyph_lookup(font, lookup.index, lookup.glyphs, lookup.count, lookup.fallback);
+  }
+  return lookup;
+}
+
+bool Surface::ensure_lazy_glyphs(uint32_t font_index, const std::string &text) const {
+  const auto &lookup = ensure_lookup(font_index);
+  bool any_missing = false;
+  bool dirty_primary = false;
+  bool dirty_secondary = false;
+  const char *bytes = text.c_str();
+  const int size = int(text.size());
+  for (int i = 0; i < size && bytes[i];) {
+    int count = 0;
+    const int cp = next_codepoint(&bytes[i], &count);
+    i += count;
+    if (cp == '\n' || cp == ' ' || cp == '\t') continue;
+    if (lookup.index.find(cp) != lookup.index.end()) continue;
+    any_missing = true;
+    if (lazy_tried.size() >= kMaxLazyCodepoints || !lazy_tried.insert(cp).second) {
+      continue;
+    }
+    if (!lazy_primary.path.empty()) {
+      if (!lazy_primary.cmap_loaded) {
+        load_sfnt_cmap(lazy_primary.path, lazy_primary.cmap_ranges);
+        lazy_primary.cmap_loaded = true;
+      }
+      if (cmap_contains(lazy_primary.cmap_ranges, cp)) {
+        lazy_primary.codepoints.push_back(cp);
+        dirty_primary = true;
+        continue;
+      }
+    }
+    if (!lazy_secondary.path.empty()) {
+      if (!lazy_secondary.cmap_loaded) {
+        load_sfnt_cmap(lazy_secondary.path, lazy_secondary.cmap_ranges);
+        lazy_secondary.cmap_loaded = true;
+      }
+      if (cmap_contains(lazy_secondary.cmap_ranges, cp)) {
+        lazy_secondary.codepoints.push_back(cp);
+        dirty_secondary = true;
+      }
+    }
+  }
+  auto rebuild = [](LazySource &src) {
+    if (src.codepoints.empty() || src.path.empty()) return;
+    const uint32_t default_tex = GetFontDefault().texture.id;
+    ::Font next = LoadFontEx(src.path.c_str(), src.size, src.codepoints.data(),
+                             int(src.codepoints.size()));
+    if (!valid_loaded_font(next, default_tex)) {
+      if (next.texture.id != 0 && next.texture.id != default_tex) {
+        UnloadFont(next);
+      }
+      return;
+    }
+    if (src.mipmaps) {
+      GenTextureMipmaps(&next.texture);
+      SetTextureFilter(next.texture, TEXTURE_FILTER_TRILINEAR);
+    }
+    if (src.font.texture.id != 0 && src.font.texture.id != default_tex) {
+      UnloadFont(src.font);
+    }
+    src.font = next;
+    build_glyph_lookup(src.font, src.lookup.index, src.lookup.glyphs,
+                       src.lookup.count, src.lookup.fallback);
+  };
+  if (dirty_primary) rebuild(lazy_primary);
+  if (dirty_secondary) rebuild(lazy_secondary);
+  return any_missing;
+}
+
+std::pair<const ::Font *, int> Surface::resolve_glyph(uint32_t font_index, int codepoint) const {
+  const ::Font &primary = fonts.at(font_index);
+  const auto &lookup = ensure_lookup(font_index);
+  auto found = lookup.index.find(codepoint);
+  if (found != lookup.index.end()) {
+    return {&primary, found->second};
+  }
+  if (lazy_primary.font.texture.id != 0) {
+    auto f1 = lazy_primary.lookup.index.find(codepoint);
+    if (f1 != lazy_primary.lookup.index.end()) {
+      return {&lazy_primary.font, f1->second};
+    }
+  }
+  if (lazy_secondary.font.texture.id != 0) {
+    auto f2 = lazy_secondary.lookup.index.find(codepoint);
+    if (f2 != lazy_secondary.lookup.index.end()) {
+      return {&lazy_secondary.font, f2->second};
+    }
+  }
+  return {&primary, primary.glyphs[0].value == codepoint ? 0 : lookup.fallback};
+}
+
+Point Surface::measure(uint32_t font_index, rust::Str text, float fontSize,
+                       float spacing) const {
+  const ::Font &font = fonts.at(font_index);
+  const std::string owned(text);
+  if (font.texture.id == 0 || font.baseSize <= 0 || font.glyphCount <= 0 ||
+      !font.recs || !font.glyphs || !ensure_lazy_glyphs(font_index, owned)) {
+    auto value = MeasureTextEx(font, owned.c_str(), fontSize, spacing);
+    return {value.x, value.y};
+  }
+  float maxWidth = 0.0f;
+  float lineWidth = 0.0f;
+  float lineHeight = fontSize;
+  const char *bytes = owned.c_str();
+  const int size = int(owned.size());
+  int lineChars = 0;
+  for (int i = 0; i < size && bytes[i];) {
+    int count = 0;
+    const int cp = next_codepoint(&bytes[i], &count);
+    i += count;
+    if (cp == '\n') {
+      if (lineChars > 0) {
+        lineWidth += float(lineChars - 1) * spacing;
+      }
+      if (lineWidth > maxWidth) maxWidth = lineWidth;
+      lineWidth = 0.0f;
+      lineChars = 0;
+      lineHeight += fontSize + 2.0f;
+    } else {
+      auto [resolved, idx] = resolve_glyph(font_index, cp);
+      const float scale = fontSize / float(resolved->baseSize);
+      if (resolved->glyphs[idx].advanceX == 0) {
+        lineWidth += float(resolved->recs[idx].width) * scale;
+      } else {
+        lineWidth += float(resolved->glyphs[idx].advanceX) * scale;
+      }
+      ++lineChars;
+    }
+  }
+  if (lineChars > 0) {
+    lineWidth += float(lineChars - 1) * spacing;
+  }
+  if (lineWidth > maxWidth) maxWidth = lineWidth;
+  return {maxWidth, lineHeight};
+}
+
+void Surface::text(uint32_t font, rust::Str text, Point position, float size,
+                   float spacing, uint32_t tint) {
+  draw_text_indexed(font, std::string(text), {position.x, position.y}, size,
+                    spacing, color(tint));
+}
+
+// DrawTextEx and DrawTextCodepoint from the pinned raylib, with indexed lookup and bounded lazy glyph fallback.
 void Surface::draw_text_indexed(uint32_t font_index, const std::string &text, ::Vector2 position,
                                 float fontSize, float spacing, ::Color tint) {
   const ::Font &font = fonts.at(font_index);
@@ -420,49 +768,43 @@ void Surface::draw_text_indexed(uint32_t font_index, const std::string &text, ::
     DrawTextEx(font, text.c_str(), position, fontSize, spacing, tint);
     return;
   }
-  auto &lookup = glyph_lookup[font_index];
-  if (lookup.glyphs != font.glyphs || lookup.count != font.glyphCount) {
-    lookup.glyphs = font.glyphs;
-    lookup.count = font.glyphCount;
-    lookup.fallback = 0;
-    lookup.index.clear();
-    lookup.index.reserve(font.glyphCount * 2);
-    for (int i = 0; i < font.glyphCount; ++i) {
-      if (font.glyphs[i].value == 63) lookup.fallback = i;
-      lookup.index.emplace(font.glyphs[i].value, i);  // first occurrence wins, like the scan
-    }
-  }
-  auto glyph = [&](int codepoint) {
-    auto found = lookup.index.find(codepoint);
-    if (found != lookup.index.end()) {
-      return found->second;
-    }
-    return font.glyphs[0].value == codepoint ? 0 : lookup.fallback;
-  };
-  const float scale = fontSize / font.baseSize;
-  const float padding = float(font.glyphPadding);
+  const bool use_lazy = ensure_lazy_glyphs(font_index, text);
+  const auto &lookup = ensure_lookup(font_index);
   float offsetX = 0.0f, offsetY = 0.0f;
   const char *bytes = text.c_str();
   const int size = int(text.size());
   for (int i = 0; i < size && bytes[i];) {
     int count = 0;
     const int codepoint = next_codepoint(&bytes[i], &count);
-    const int index = glyph(codepoint);
     if (codepoint == '\n') {
       offsetY += fontSize + 2;  // raylib textLineSpacing default; never changed here
       offsetX = 0.0f;
     } else {
+      const ::Font *resolved = &font;
+      int index = 0;
+      if (use_lazy) {
+        auto pair = resolve_glyph(font_index, codepoint);
+        resolved = pair.first;
+        index = pair.second;
+      } else {
+        auto found = lookup.index.find(codepoint);
+        index = (found != lookup.index.end())
+                    ? found->second
+                    : (font.glyphs[0].value == codepoint ? 0 : lookup.fallback);
+      }
+      const float scale = fontSize / float(resolved->baseSize);
+      const float padding = float(resolved->glyphPadding);
       if (codepoint != ' ' && codepoint != '\t') {
-        const auto &rec = font.recs[index];
-        const auto &info = font.glyphs[index];
+        const auto &rec = resolved->recs[index];
+        const auto &info = resolved->glyphs[index];
         ::Rectangle destination = {position.x + offsetX + info.offsetX * scale - padding * scale,
                                    position.y + offsetY + info.offsetY * scale - padding * scale,
                                    (rec.width + 2.0f * padding) * scale, (rec.height + 2.0f * padding) * scale};
         ::Rectangle source = {rec.x - padding, rec.y - padding, rec.width + 2.0f * padding, rec.height + 2.0f * padding};
-        DrawTexturePro(font.texture, source, destination, {0, 0}, 0.0f, tint);
+        DrawTexturePro(resolved->texture, source, destination, {0, 0}, 0.0f, tint);
       }
-      if (font.glyphs[index].advanceX == 0) offsetX += float(font.recs[index].width) * scale + spacing;
-      else offsetX += float(font.glyphs[index].advanceX) * scale + spacing;
+      if (resolved->glyphs[index].advanceX == 0) offsetX += float(resolved->recs[index].width) * scale + spacing;
+      else offsetX += float(resolved->glyphs[index].advanceX) * scale + spacing;
     }
     i += count;
   }

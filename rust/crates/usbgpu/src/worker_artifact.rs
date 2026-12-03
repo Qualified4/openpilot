@@ -20,6 +20,12 @@ pub struct Binding {
     manifest_sha256: String,
 }
 impl Binding {
+    pub(crate) fn from_verified_package(package: assets::Package) -> Self {
+        Self {
+            root: package.root,
+            manifest_sha256: package.manifest_sha256,
+        }
+    }
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root

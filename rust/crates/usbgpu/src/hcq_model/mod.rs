@@ -6,8 +6,6 @@ use crate::{
     Error,
 };
 use manifest::Manifest;
-#[cfg(feature = "fixture-inspection")]
-use sha2::Digest;
 use storage::Bound;
 
 pub(crate) fn validate_descriptor(bytes: &[u8], sha: &str, size: u64) -> Result<(), Error> {
@@ -90,7 +88,7 @@ impl<D: Device> Model<D> {
             rows.push(serde_json::json!({"index":index, "bytes":bytes,
                 "device":bound.address(0, manifest::Space::Device)?,
                 "host":bound.address(0, manifest::Space::Host)?,
-                "sha256":format!("{:x}", sha2::Sha256::digest(&data))}));
+                "sha256":crate::model_delivery::sha256_bytes(&data)}));
         }
         Ok(serde_json::json!({"buffers":rows}))
     }

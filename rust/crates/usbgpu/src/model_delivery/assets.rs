@@ -1,16 +1,25 @@
 //! Validate the existing runtime package, keyed by the verified pickle hash.
-use super::{sha256, Error};
+use super::{sha256, sha256_bytes, Error};
 use crate::{
     amd_metadata::Catalog,
     worker::{Info, Metadata},
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs,
     path::{Component, Path, PathBuf},
 };
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static VALIDATE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn validate_calls() -> usize {
+    VALIDATE_CALLS.with(|c| c.get())
+}
 
 #[derive(Deserialize)]
 struct PackageManifest {
@@ -63,6 +72,8 @@ pub(super) fn regular(root: &Path, relative: &str) -> Result<PathBuf, Error> {
 /// Missing, corrupt, out-of-package or mismatched artifacts remain unavailable.
 /// The manifest is a trusted package integrity record, not a signature authority.
 pub fn validate(root: &Path, digest: &str, model_size: u64) -> Result<Package, Error> {
+    #[cfg(test)]
+    VALIDATE_CALLS.with(|c| c.set(c.get() + 1));
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::Invalid("invalid native model digest".into()));
     }
@@ -76,7 +87,7 @@ pub fn validate(root: &Path, digest: &str, model_size: u64) -> Result<Package, E
         return Err(Error::Invalid("native asset manifest too large".into()));
     }
     let manifest_bytes = fs::read(manifest_file)?;
-    let manifest_sha256 = format!("{:x}", Sha256::digest(&manifest_bytes));
+    let manifest_sha256 = sha256_bytes(&manifest_bytes);
     let manifest: PackageManifest = serde_json::from_slice(&manifest_bytes)?;
     if manifest.version != 1 || manifest.model_sha256 != digest || manifest.files.len() > 512 {
         return Err(Error::Invalid(

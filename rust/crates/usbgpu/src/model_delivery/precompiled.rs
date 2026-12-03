@@ -35,13 +35,63 @@ fn package(catalog: &Catalog, assets: &Path) -> Result<assets::Package, Error> {
             "native comma-run-model companions/runtime adapter unavailable".into(),
         ));
     }
-    let package = assets::validate(assets, &catalog.pickle.sha256, catalog.pickle.size)?;
+    let root = assets.canonicalize()?;
+    let package = assets::validate(&root, &catalog.pickle.sha256, catalog.pickle.size)?;
     if catalog.value["model_checkpoint"] != package.checkpoint {
         return Err(Error::Invalid(
             "native model checkpoint differs from precompiled catalog".into(),
         ));
     }
     Ok(package)
+}
+
+pub(super) struct BootVerified {
+    pub path: PathBuf,
+    pub catalog: Catalog,
+    pub binding: crate::worker_artifact::Binding,
+}
+
+/// Present-level check for an already-installed generic catalog model, used
+/// exclusively by `--prepare-for-startup` right before `--boot` performs full
+/// companion + receipt/artifact admission.
+pub(super) fn listed_generic(model: &Manifest, cache: &Path) -> Result<Option<PathBuf>, Error> {
+    let root = root(model, cache);
+    let Some(catalog) = marker(&root, model)? else {
+        return Ok(None);
+    };
+    if !catalog.generic {
+        return Ok(None);
+    }
+    present(&root, &catalog)
+}
+
+/// Inspect an already-installed generic catalog model for `boot::prepare`,
+/// validating the companion package exactly once and returning its binding so
+/// `boot::prepare` does not call `assets::validate` a second time.
+pub(super) fn inspect_boot_generic(
+    model: &Manifest,
+    cache: &Path,
+    assets: &Path,
+) -> Result<Option<BootVerified>, Error> {
+    let root = root(model, cache);
+    let Some(catalog) = marker(&root, model)? else {
+        return Ok(None);
+    };
+    let Some(path) = present(&root, &catalog)? else {
+        return Ok(None);
+    };
+    let pkg = match package(&catalog, assets) {
+        Ok(pkg) => pkg,
+        Err(error) => {
+            let _ = super::validation::invalidate(&root);
+            return Err(error);
+        }
+    };
+    Ok(Some(BootVerified {
+        path,
+        catalog,
+        binding: crate::worker_artifact::Binding::from_verified_package(pkg),
+    }))
 }
 
 pub fn catalog_url(model: &Manifest) -> Result<String, Error> {
@@ -136,7 +186,15 @@ pub fn ensure_fallible(
     progress: &mut impl FnMut(u64, u64) -> Result<(), Error>,
 ) -> Result<Option<PathBuf>, Error> {
     let native = native_worker_forced();
-    if let Some(existing) = installed(model, cache, assets)? {
+    let dir = root(model, cache);
+    let existing = match installed(model, cache, assets) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = super::validation::invalidate(&dir);
+            return Err(error);
+        }
+    };
+    if let Some(existing) = existing {
         let root = existing
             .parent()
             .ok_or_else(|| Error::Invalid("installed model has no directory".into()))?;
@@ -147,6 +205,7 @@ pub fn ensure_fallible(
                 {
                     return Ok(Some(existing));
                 }
+                let _ = super::validation::invalidate(root);
             }
             None if native => return packaged::ensure(model, cache, assets),
             // A native-package install has no carrot runtime: install carrot's
@@ -157,6 +216,25 @@ pub fn ensure_fallible(
     if native && packaged::present(assets, model)? {
         return packaged::ensure(model, cache, assets);
     }
+    ensure_original(
+        catalog_agent,
+        artifact_agent,
+        model,
+        cache,
+        assets,
+        progress,
+    )
+    .map(|opt| opt.map(|v| v.path))
+}
+
+pub(super) fn ensure_original_for_boot(
+    catalog_agent: &ureq::Agent,
+    artifact_agent: &ureq::Agent,
+    model: &Manifest,
+    cache: &Path,
+    assets: &Path,
+    progress: &mut impl FnMut(u64, u64) -> Result<(), Error>,
+) -> Result<Option<BootVerified>, Error> {
     ensure_original(
         catalog_agent,
         artifact_agent,
@@ -181,7 +259,7 @@ fn ensure_original(
     cache: &Path,
     assets: &Path,
     progress: &mut impl FnMut(u64, u64) -> Result<(), Error>,
-) -> Result<Option<PathBuf>, Error> {
+) -> Result<Option<BootVerified>, Error> {
     let url = catalog_url(model)?;
     let catalog = Catalog::fetch(catalog_agent, &model.sha256, url.as_str())?;
     let root = root(model, cache);
@@ -194,11 +272,7 @@ fn ensure_original(
         ) {
             return Ok(None);
         }
-        match fs::remove_file(root.join("boot_validation.json")) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        super::validation::invalidate(&root)?;
     }
     fs::create_dir_all(&root)?;
     let path = root.join("model.pkl");
@@ -236,8 +310,14 @@ fn ensure_original(
     }
     let directory = format!("runtime-{}", &catalog.runtime.sha256[..16]);
     archive::install(&root.join("runtime.tar.gz"), &root.join(&directory))?;
-    package(&catalog, assets)?;
-    let mut value = catalog.value;
+    let pkg = match package(&catalog, assets) {
+        Ok(pkg) => pkg,
+        Err(error) => {
+            let _ = super::validation::invalidate(&root);
+            return Err(error);
+        }
+    };
+    let mut value = catalog.value.clone();
     value["runtime_directory"] = serde_json::json!(directory);
     value["catalog_url"] = serde_json::json!(url.as_str());
     let mut staging = tempfile::Builder::new()
@@ -254,7 +334,11 @@ fn ensure_original(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    Ok(Some(path))
+    Ok(Some(BootVerified {
+        path,
+        catalog,
+        binding: crate::worker_artifact::Binding::from_verified_package(pkg),
+    }))
 }
 
 #[cfg(test)]

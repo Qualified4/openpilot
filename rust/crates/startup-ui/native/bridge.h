@@ -1,5 +1,8 @@
 #pragma once
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <string>
 #include "raylib.h"
 #include "rust/cxx.h"
 #include <memory>
@@ -137,6 +140,11 @@ public:
   void camera_texture(uint32_t shader, uint32_t luma, uint32_t chroma, bool external, CameraRect source, CameraRect destination);
   uint32_t font(rust::Str path, int32_t size, rust::Slice<const int32_t> points,
                 bool atlas, bool mipmaps);
+  void set_fallback_sources(rust::Str primary_path, int32_t primary_size, bool primary_mipmaps,
+                            rust::Str secondary_path, int32_t secondary_size, bool secondary_mipmaps);
+  void set_deferred_font_dir(rust::Str dir);
+  rust::String take_deferred_font_dir();
+  uint32_t lazy_atlas_count() const;
   Point measure(uint32_t font, rust::Str text, float size, float spacing) const;
   void text(uint32_t font, rust::Str text, Point position, float size,
             float spacing, uint32_t color);
@@ -200,7 +208,24 @@ private:
   std::vector<::Font> fonts;
   // raylib's GetGlyphIndex scans every glyph per character; Korean fonts hold thousands.
   struct GlyphLookup { const ::GlyphInfo *glyphs = nullptr; int count = 0; int fallback = 0; std::unordered_map<int, int> index; };
-  std::unordered_map<uint32_t, GlyphLookup> glyph_lookup;
+  struct LazySource {
+    std::string path;
+    int32_t size = 0;
+    bool mipmaps = false;
+    bool cmap_loaded = false;
+    std::vector<std::pair<uint32_t, uint32_t>> cmap_ranges;
+    std::vector<int32_t> codepoints;
+    ::Font font{};
+    GlyphLookup lookup;
+  };
+  mutable std::unordered_map<uint32_t, GlyphLookup> glyph_lookup;
+  mutable LazySource lazy_primary;
+  mutable LazySource lazy_secondary;
+  mutable std::unordered_set<int32_t> lazy_tried;
+  std::string deferred_font_dir;
+  GlyphLookup &ensure_lookup(uint32_t font_index) const;
+  bool ensure_lazy_glyphs(uint32_t font_index, const std::string &text) const;
+  std::pair<const ::Font *, int> resolve_glyph(uint32_t font_index, int codepoint) const;
   void draw_text_indexed(uint32_t font, const std::string &text, ::Vector2 position, float size, float spacing, ::Color tint);
   int64_t default_font_index = -1;
   std::vector<::Texture> textures;

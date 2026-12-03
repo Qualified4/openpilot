@@ -1,5 +1,4 @@
-use crate::Error;
-use sha2::{Digest, Sha256};
+use crate::{model_delivery::Sha256Hasher, Error};
 use std::{
     fs::File,
     io::Read,
@@ -33,7 +32,8 @@ pub(super) fn paths(path: &Path) -> Result<Vec<PathBuf>, Error> {
 }
 
 pub(super) fn fingerprint(path: &Path) -> Result<(u64, String), Error> {
-    let mut hash = Sha256::new();
+    let mut hash = Sha256Hasher::new();
+    let mut buffer = vec![0; 256 << 10];
     let mut total = 0u64;
     for path in paths(path)? {
         let mut file = File::open(path)?;
@@ -43,7 +43,13 @@ pub(super) fn fingerprint(path: &Path) -> Result<(u64, String), Error> {
         if total > 4 << 30 {
             return Err(Error::Contract("local artifact bytes limit"));
         }
-        std::io::copy(&mut file, &mut hash)?;
+        loop {
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+        }
     }
-    Ok((total, format!("{:x}", hash.finalize())))
+    Ok((total, hash.finish_hex()))
 }

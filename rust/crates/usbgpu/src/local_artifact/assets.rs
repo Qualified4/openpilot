@@ -1,6 +1,5 @@
 use super::manifest::{digest, File as Spec};
-use crate::Error;
-use sha2::{Digest, Sha256};
+use crate::{model_delivery::sha256_reader, Error};
 use std::{
     collections::BTreeSet,
     fs::File,
@@ -25,9 +24,7 @@ pub(super) fn relative(root: &Path, name: &str) -> Result<PathBuf, Error> {
     Ok(path)
 }
 fn hash_file(path: &Path) -> Result<String, Error> {
-    let mut hash = Sha256::new();
-    std::io::copy(&mut File::open(path)?, &mut hash)?;
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(sha256_reader(&mut File::open(path)?)?)
 }
 pub(super) fn verify(root: &Path, files: &[Spec]) -> Result<BTreeSet<String>, Error> {
     let mut paths = BTreeSet::new();

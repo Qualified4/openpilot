@@ -15,7 +15,10 @@ mod state;
 pub mod status;
 pub mod validation;
 
-pub use download::{download, download_fallible, download_observed, sha256, DownloadKind, Event};
+pub use download::{
+    download, download_fallible, download_observed, sha256, sha256_bytes, sha256_reader,
+    DownloadKind, Event, Sha256Hasher,
+};
 pub use state::{
     bind_manifest, ensure, ensure_fallible, ensure_observed, fetch_manifest, known_manifest,
     legacy_manifest, parse_manifest, pinned_manifest, retrained_manifest, source_manifest, State,

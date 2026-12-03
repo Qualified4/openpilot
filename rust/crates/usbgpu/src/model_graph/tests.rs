@@ -1,6 +1,6 @@
 use super::{manifest::Manifest, Bundle};
+use crate::model_delivery::sha256_bytes;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 fn descriptor() -> Value {
     json!({
@@ -77,8 +77,8 @@ fn graph_rejects_mismatched_copy_length() {
 fn package(directory: &std::path::Path) -> Value {
     let mut graph = descriptor();
     let kernel = b"owned-test-code!";
-    graph["weights_sha256"] = json!(format!("{:x}", Sha256::digest([])));
-    graph["kernels"][0]["binary_sha256"] = json!(format!("{:x}", Sha256::digest(kernel)));
+    graph["weights_sha256"] = json!(sha256_bytes(&[]));
+    graph["kernels"][0]["binary_sha256"] = json!(sha256_bytes(kernel));
     std::fs::write(directory.join("weights.bin"), []).unwrap();
     std::fs::write(directory.join("kernel-0.bin"), kernel).unwrap();
     std::fs::write(

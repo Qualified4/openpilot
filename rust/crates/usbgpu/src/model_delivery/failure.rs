@@ -48,14 +48,6 @@ pub fn transient(detail: &str, kind: Kind) -> bool {
         || detail.contains("precompiled eGPU worker exited")
 }
 
-fn remove(path: &Path) -> Result<(), Error> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-    }
-}
-
 pub fn record(
     path: &Path,
     detail: &str,
@@ -103,7 +95,6 @@ pub fn record_with_worker(
     let root = path
         .parent()
         .ok_or(Error::Contract("installed model has no directory"))?;
-    remove(&root.join("boot_validation.json"))?;
     let value =
         super::packaged::identity(path).map_err(|error| Error::Protocol(error.to_string()))?;
     let digest = value["pickle"]["sha256"]
@@ -140,17 +131,23 @@ pub fn record_with_worker(
         }
         failure["error"] = serde_json::Value::String(text[start..].to_owned());
     }
-    let mut staging = tempfile::Builder::new()
-        .prefix(".failure-")
-        .tempfile_in(root)?;
-    serde_json::to_writer(&mut staging, &failure)?;
-    staging.flush()?;
-    staging
-        .persist(root.join("last_failure.json"))
-        .map_err(|error| error.error)?;
-    if rejected {
-        fs::write(root.join("rejected"), digest)?;
-    }
+    super::validation::with_receipt_lock(root, || -> Result<(), Error> {
+        super::validation::invalidate_unlocked(root)?;
+        let mut staging = tempfile::Builder::new()
+            .prefix(".failure-")
+            .tempfile_in(root)?;
+        serde_json::to_writer(&mut staging, &failure)?;
+        staging.flush()?;
+        staging.as_file().sync_all()?;
+        staging
+            .persist(root.join("last_failure.json"))
+            .map_err(|error| error.error)?;
+        if rejected {
+            fs::write(root.join("rejected"), digest)?;
+        }
+        super::validation::sync_dir(root)?;
+        Ok(())
+    })?;
     Ok(cause)
 }
 

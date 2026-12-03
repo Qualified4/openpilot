@@ -283,10 +283,13 @@ impl Effects {
                         .map_err(|error| Error::Io(std::io::Error::other(error)))?;
                     canvas.renderer.set_language(&code);
                 }
-                Action::SelectLanguage(changed) => Self::push(
-                    frame,
-                    crate::widgets::language::dialog(context.clone(), Some(changed))?,
-                ),
+                Action::SelectLanguage(changed) => {
+                    canvas.renderer.ensure_unifont();
+                    Self::push(
+                        frame,
+                        crate::widgets::language::dialog(context.clone(), Some(changed))?,
+                    )
+                }
                 Action::Exit => frame.navigation.push(NavigationRequest::Close),
             }
             stack.process(frame)?;

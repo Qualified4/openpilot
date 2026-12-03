@@ -1,5 +1,4 @@
-use crate::{amd_metadata::Catalog, discovery::Discovery, Error};
-use sha2::{Digest, Sha256};
+use crate::{amd_metadata::Catalog, discovery::Discovery, model_delivery::sha256_bytes, Error};
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 pub trait FirmwareSource {
     fn load(&mut self, name: &str, expected_sha256: &str) -> Result<Vec<u8>, Error>;
@@ -59,7 +58,7 @@ fn load(
         .get(name)
         .ok_or_else(|| Error::Protocol(format!("unknown AMD firmware {name}")))?;
     let data = source.load(name, expected)?;
-    let actual = format!("{:x}", Sha256::digest(&data));
+    let actual = sha256_bytes(&data);
     if &actual != expected {
         return Err(Error::Protocol(format!(
             "firmware hash mismatch for {name}: expected {expected}, got {actual}"

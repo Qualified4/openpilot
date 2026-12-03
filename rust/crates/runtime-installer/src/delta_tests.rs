@@ -1431,4 +1431,225 @@ mod checkout_delta {
         assert!(!backup.exists());
         assert!(!f.staging.join(".update-last").exists());
     }
+
+    fn stage_without_source_assets(root: &Path, target: &str) -> Result<String> {
+        let files = members(target, &["openpilot-launch"]);
+        let rel = release(target, &files, true);
+        let args = [
+            "--root".into(),
+            root.to_owned().into_os_string(),
+            "--target".into(),
+            target.into(),
+            "--reserve-bytes".into(),
+            "0".into(),
+        ];
+        transaction::prepare(
+            StageOptions::parse(args.into_iter())?,
+            &Mirror::new(rel.path()),
+        )
+    }
+
+    fn debug_index_stat(root: &Path, path: &str) -> (u64, u64) {
+        let out = git(root, &["ls-files", "--debug", "--", path]);
+        let mut ino = None;
+        let mut size = None;
+        for line in out.lines() {
+            for part in line.split('\t') {
+                let trimmed = part.trim();
+                if let Some(rest) = trimmed.strip_prefix("ino: ") {
+                    ino = rest.split_whitespace().next().and_then(|v| v.parse().ok());
+                } else if let Some(rest) = trimmed.strip_prefix("size: ") {
+                    size = rest.split_whitespace().next().and_then(|v| v.parse().ok());
+                }
+            }
+        }
+        (ino.expect(&out), size.expect(&out))
+    }
+
+    #[test]
+    fn delta_index_preserves_unchanged_stat_and_clears_changed_entries() {
+        let f = Fixture::new();
+        // Add an unchanged file and a mode-only changed file on top of base fixture.
+        fs::write(f.root.join("unchanged.txt"), "steady content\n").unwrap();
+        fs::write(f.root.join("mode_only.sh"), "#!/bin/sh\necho hi\n").unwrap();
+        fs::set_permissions(f.root.join("mode_only.sh"), fs::Permissions::from_mode(0o644))
+            .unwrap();
+        git(&f.root, &["add", "unchanged.txt", "mode_only.sh"]);
+        let prev = commit(&f.root);
+        let base_pkg = release(&prev, &members("base", &[]), false);
+        run(&options(&f.root), &Mirror::new(base_pkg.path())).unwrap();
+
+        fs::write(f.root.join("version"), "modified").unwrap();
+        fs::set_permissions(f.root.join("mode_only.sh"), fs::Permissions::from_mode(0o755))
+            .unwrap();
+        fs::write(f.root.join("added_new.txt"), "fresh").unwrap();
+        fs::remove_file(f.root.join("removed")).unwrap();
+        git(&f.root, &["add", "version", "mode_only.sh", "added_new.txt", "removed"]);
+        let target = commit(&f.root);
+        git(&f.root, &["reset", "--hard", &prev]);
+
+        let before_stat = debug_index_stat(&f.root, "unchanged.txt");
+        assert_ne!(before_stat.0, 0);
+        assert_ne!(before_stat.1, 0);
+        let live_index = f.root.join(".git/index");
+        let before_bytes = fs::read(&live_index).unwrap();
+        let before_ino = fs::symlink_metadata(&live_index).unwrap().ino();
+
+        stage_without_source_assets(&f.root, &target).unwrap();
+        assert!(f.boot());
+
+        // Backup index is an independent copy (not hardlinked) with exact original bytes and SHA-256.
+        let delta_dir = f.delta();
+        let backup_idx = delta_dir.join("backup/git/index");
+        assert_eq!(fs::read(&backup_idx).unwrap(), before_bytes);
+        assert_ne!(fs::symlink_metadata(&backup_idx).unwrap().ino(), before_ino);
+        let backup_sha = fs::read_to_string(delta_dir.join("backup/git/index.sha256")).unwrap();
+        assert_eq!(backup_sha.trim(), identity::digest(&backup_idx).unwrap());
+
+        // Unchanged entry preserved stat; modified/added/mode-changed entries cleared stat.
+        assert_eq!(debug_index_stat(&f.root, "unchanged.txt"), before_stat);
+        assert_eq!(debug_index_stat(&f.root, "version"), (0, 0));
+        assert_eq!(debug_index_stat(&f.root, "added_new.txt"), (0, 0));
+        assert_eq!(debug_index_stat(&f.root, "mode_only.sh"), (0, 0));
+        assert!(git(&f.root, &["ls-files", "--", "removed"]).is_empty());
+        assert!(git(&f.root, &["diff", "--name-only", "HEAD"]).is_empty());
+
+        // Rollback restores exact original index bytes.
+        transaction::rollback_delta(&f.root, &f.staging, "verify rollback").unwrap();
+        assert_eq!(fs::read(&live_index).unwrap(), before_bytes);
+        assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), prev);
+    }
+
+    #[test]
+    fn delta_index_accepts_skip_hash_and_preserves_racy_mtime_and_fallbacks() {
+        // 1. All-zero checksum (index.skipHash=true) must be accepted, not rejected as corrupt.
+        let f = Fixture::new();
+        fs::write(f.root.join("keep.txt"), "same-len-a").unwrap();
+        git(&f.root, &["add", "keep.txt"]);
+        let prev = commit(&f.root);
+        let base_pkg = release(&prev, &members("base", &[]), false);
+        run(&options(&f.root), &Mirror::new(base_pkg.path())).unwrap();
+        fs::write(f.root.join("version"), "next").unwrap();
+        git(&f.root, &["add", "version"]);
+        let target = commit(&f.root);
+        git(&f.root, &["reset", "--hard", &prev]);
+
+        let live_index = f.root.join(".git/index");
+        let mut raw = fs::read(&live_index).unwrap();
+        let len = raw.len();
+        raw[len - 20..].fill(0);
+        fs::write(&live_index, &raw).unwrap();
+
+        // Set live index mtime equal to keep.txt mtime (racy-clean boundary).
+        let keep_mtime = fs::metadata(f.root.join("keep.txt")).unwrap().modified().unwrap();
+        let idx_file = fs::OpenOptions::new().write(true).open(&live_index).unwrap();
+        idx_file
+            .set_times(fs::FileTimes::new().set_modified(keep_mtime))
+            .unwrap();
+        drop(idx_file);
+
+        stage_without_source_assets(&f.root, &target).unwrap();
+        assert!(f.boot());
+        let backup_mtime = fs::metadata(f.delta().join("backup/git/index"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(backup_mtime, keep_mtime);
+        assert!(git(&f.root, &["diff", "--name-only", "HEAD"]).is_empty());
+        // Overwriting keep.txt with same length and same mtime must still be detected if racy.
+        f.confirm();
+
+        // 2. skip-worktree triggers conservative empty private index fallback safely.
+        let f2 = Fixture::new();
+        fs::write(f2.root.join("keep.txt"), "alpha").unwrap();
+        git(&f2.root, &["add", "keep.txt"]);
+        let prev2 = commit(&f2.root);
+        let base_pkg2 = release(&prev2, &members("base", &[]), false);
+        run(&options(&f2.root), &Mirror::new(base_pkg2.path())).unwrap();
+        fs::write(f2.root.join("version"), "v2").unwrap();
+        git(&f2.root, &["add", "version"]);
+        let target2 = commit(&f2.root);
+        git(&f2.root, &["reset", "--hard", &prev2]);
+        git(&f2.root, &["update-index", "--skip-worktree", "keep.txt"]);
+        let before_idx2 = fs::read(f2.root.join(".git/index")).unwrap();
+        stage_without_source_assets(&f2.root, &target2).unwrap();
+        assert!(f2.boot());
+        // Conservative path clears stat for all entries including keep.txt.
+        assert_eq!(debug_index_stat(&f2.root, "keep.txt"), (0, 0));
+        transaction::rollback_delta(&f2.root, &f2.staging, "restore skip-worktree").unwrap();
+        assert_eq!(fs::read(f2.root.join(".git/index")).unwrap(), before_idx2);
+    }
+
+    #[test]
+    fn delta_index_interrupted_private_seed_points_roll_back_cleanly() {
+        for point in [
+            "before-private-index-copy",
+            "before-read-tree",
+            "before-index-publish",
+            "after-A3",
+        ] {
+            let f = Fixture::new();
+            stage_without_source_assets(&f.root, &f.commits[0]).unwrap();
+            let index = fs::read(f.root.join(".git/index")).unwrap();
+            f.child(point, "boot", 86);
+            f.child("", "boot", 0);
+            f.child("", "boot", 0);
+            f.check_old(&index);
+        }
+    }
+
+    #[test]
+    fn delta_index_rejects_corrupt_live_or_backup_and_supports_legacy_journal() {
+        // 1. Corrupt live index before backup is rejected cleanly without applying.
+        let f = Fixture::new();
+        stage_without_source_assets(&f.root, &f.commits[0]).unwrap();
+        let live_index = f.root.join(".git/index");
+        let mut corrupt = fs::read(&live_index).unwrap();
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0x55;
+        fs::write(&live_index, &corrupt).unwrap();
+        assert!(!f.boot());
+        assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.previous);
+        assert!(f
+            .staging
+            .join(format!("rejected-{}/reason.txt", f.commits[0]))
+            .is_file());
+
+        // 2. Missing or corrupt backup index after APPLYING refuses rollback and preserves journal.
+        for tamper in ["missing", "corrupt_with_sha", "corrupt_legacy"] {
+            let f = Fixture::new();
+            stage_without_source_assets(&f.root, &f.commits[0]).unwrap();
+            f.child("A1", "boot", 86);
+            let delta = f.delta();
+            let backup_idx = delta.join("backup/git/index");
+            let backup_sha = delta.join("backup/git/index.sha256");
+            match tamper {
+                "missing" => fs::remove_file(&backup_idx).unwrap(),
+                "corrupt_with_sha" => {
+                    let mut bytes = fs::read(&backup_idx).unwrap();
+                    bytes[0] ^= 0xff;
+                    fs::write(&backup_idx, bytes).unwrap();
+                }
+                "corrupt_legacy" => {
+                    fs::remove_file(&backup_sha).unwrap();
+                    let mut bytes = fs::read(&backup_idx).unwrap();
+                    let last = bytes.len() - 1;
+                    bytes[last] ^= 0xff;
+                    fs::write(&backup_idx, bytes).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            assert!(transaction::activate(&f.root, &f.staging, f.data.path()).is_err());
+            assert!(delta.join("journal.json").is_file());
+        }
+
+        // 3. Legacy journal (no index.sha256, valid backup/git/index) rolls back cleanly.
+        let f = Fixture::new();
+        stage_without_source_assets(&f.root, &f.commits[0]).unwrap();
+        let orig_index = fs::read(f.root.join(".git/index")).unwrap();
+        f.child("A1", "boot", 86);
+        fs::remove_file(f.delta().join("backup/git/index.sha256")).unwrap();
+        assert!(f.boot());
+        f.check_old(&orig_index);
+    }
 }

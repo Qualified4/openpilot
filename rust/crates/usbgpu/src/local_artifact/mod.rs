@@ -4,10 +4,9 @@ mod manifest;
 mod source;
 pub mod validation;
 
-use crate::{model_graph::Bundle, worker::Info, Error};
+use crate::{model_delivery::sha256_bytes, model_graph::Bundle, worker::Info, Error};
 use assets::relative;
 use manifest::{digest, Manifest, Pointer};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -80,7 +79,7 @@ impl Package {
             root,
             assets,
             manifest,
-            manifest_sha256: format!("{:x}", Sha256::digest(bytes)),
+            manifest_sha256: sha256_bytes(&bytes),
         })
     }
 

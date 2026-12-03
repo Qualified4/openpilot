@@ -1,6 +1,8 @@
 use super::manifest::Manifest;
-use crate::Error;
-use sha2::{Digest, Sha256};
+use crate::{
+    model_delivery::{sha256_bytes, sha256_reader},
+    Error,
+};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -27,9 +29,7 @@ impl Bundle {
         if size > 4 << 30 {
             return Err(Error::Contract("AMD graph weights size limit"));
         }
-        let mut hash = Sha256::new();
-        std::io::copy(&mut weights, &mut hash)?;
-        if format!("{:x}", hash.finalize()) != manifest.weights_sha256 {
+        if sha256_reader(&mut weights)? != manifest.weights_sha256 {
             return Err(Error::Contract("AMD graph weights checksum mismatch"));
         }
         for allocation in &manifest.allocations {
@@ -57,7 +57,7 @@ impl Bundle {
             }
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes)?;
-            if format!("{:x}", Sha256::digest(&bytes)) != kernel.binary_sha256 {
+            if sha256_bytes(&bytes) != kernel.binary_sha256 {
                 return Err(Error::Contract("AMD graph kernel checksum mismatch"));
             }
             kernels.push(bytes);

@@ -36,6 +36,143 @@ fn write(config: &Config, model: &Manifest, phase: Phase, detail: &str) -> Resul
     Ok(())
 }
 
+fn compute_provider_key(
+    config: &Config,
+    path: &Path,
+    binding: &crate::worker_artifact::Binding,
+) -> (Vec<[u32; 2]>, Option<String>) {
+    let device = validation::Device::read(&config.identity_root);
+    let cameras = device.as_ref().map_or_else(
+        |_| validation::cameras(""),
+        |device| validation::cameras(&device.device),
+    );
+    let key = device.and_then(|device| {
+        validation::key(
+            path,
+            &device,
+            &validation::Provider {
+                worker: &config.worker,
+                runner: &config.runner,
+                manifest_sha256: binding.manifest_sha256(),
+            },
+        )
+    });
+    let key = match key {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("Precompiled validation identity unavailable: {error}");
+            None
+        }
+    };
+    (cameras, key)
+}
+
+enum GenericAttempt {
+    Ready,
+    Failed(Failed),
+    NeedsRedownload(Error),
+}
+
+fn verify_generic_artifacts(
+    path: &Path,
+    catalog: &super::catalog::Catalog,
+) -> Result<(validation::FileStamp, validation::FileStamp), Error> {
+    let root = path
+        .parent()
+        .ok_or_else(|| Error::Invalid("installed model has no directory".into()))?;
+    let pickle = validation::verify_and_stamp(
+        path,
+        "pickle",
+        &catalog.pickle.sha256,
+        catalog.pickle.size,
+    )?;
+    let runtime = validation::verify_and_stamp(
+        &root.join("runtime.tar.gz"),
+        "runtime",
+        &catalog.runtime.sha256,
+        catalog.runtime.size,
+    )?;
+    Ok((pickle, runtime))
+}
+
+fn installed_attempt_generic(
+    config: &Config,
+    model: &Manifest,
+    verified: &precompiled::BootVerified,
+    allow_redownload: bool,
+    cancelled: &AtomicBool,
+) -> Result<GenericAttempt, Error> {
+    let path = &verified.path;
+    let catalog = &verified.catalog;
+    let binding = &verified.binding;
+    let root = path
+        .parent()
+        .ok_or_else(|| Error::Invalid("installed model has no directory".into()))?;
+    let (cameras, key) = compute_provider_key(config, path, binding);
+    let cache_hit = validation::cached_generic(path, catalog, key.as_deref());
+    if presence::present(&config.devices) {
+        if cache_hit {
+            writeln!(
+                std::io::stdout().lock(),
+                "Reusing successful precompiled eGPU validation for this device/runtime"
+            )?;
+        } else {
+            let attempt_started = smoke::wall_time()?;
+            let (pickle_stamp, runtime_stamp) = match verify_generic_artifacts(path, catalog) {
+                Ok(stamps) => stamps,
+                Err(error) => {
+                    let _ = validation::invalidate(root);
+                    if allow_redownload {
+                        return Ok(GenericAttempt::NeedsRedownload(error));
+                    }
+                    return Err(error);
+                }
+            };
+            if let Some(failed) = runner::validate(config, path, &cameras, binding, cancelled)? {
+                return Ok(GenericAttempt::Failed(failed));
+            }
+            if model::selected_manifest(&config.paths)
+                .is_some_and(|selected| selected.sha256 == model.sha256)
+            {
+                match validation::save_generic(
+                    path,
+                    catalog,
+                    key.as_deref(),
+                    &pickle_stamp,
+                    &runtime_stamp,
+                    attempt_started,
+                ) {
+                    Ok(()) => {}
+                    Err(Error::Io(error)) => {
+                        eprintln!("Could not cache successful precompiled validation: {error}");
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    } else if !cache_hit {
+        if let Err(error) = verify_generic_artifacts(path, catalog) {
+            let _ = validation::invalidate(root);
+            if allow_redownload {
+                return Ok(GenericAttempt::NeedsRedownload(error));
+            }
+            return Err(error);
+        }
+    }
+    write(
+        config,
+        model,
+        Phase::Compiled,
+        "downloaded precompiled model",
+    )?;
+    writeln!(
+        std::io::stdout().lock(),
+        "Using precompiled eGPU model without SCons compilation: {}",
+        path.display()
+    )?;
+    Ok(GenericAttempt::Ready)
+}
+
 fn installed_attempt(
     config: &Config,
     model: &Manifest,
@@ -44,29 +181,7 @@ fn installed_attempt(
 ) -> Result<Option<Failed>, Error> {
     if presence::present(&config.devices) {
         let binding = crate::worker_artifact::bind(path, &config.paths.assets)?;
-        let device = validation::Device::read(&config.identity_root);
-        let cameras = device.as_ref().map_or_else(
-            |_| validation::cameras(""),
-            |device| validation::cameras(&device.device),
-        );
-        let key = device.and_then(|device| {
-            validation::key(
-                path,
-                &device,
-                &validation::Provider {
-                    worker: &config.worker,
-                    runner: &config.runner,
-                    manifest_sha256: binding.manifest_sha256(),
-                },
-            )
-        });
-        let key = match key {
-            Ok(key) => key,
-            Err(error) => {
-                eprintln!("Precompiled validation identity unavailable: {error}");
-                None
-            }
-        };
+        let (cameras, key) = compute_provider_key(config, path, &binding);
         if validation::cached(path, key.as_deref()) {
             writeln!(
                 std::io::stdout().lock(),
@@ -130,34 +245,104 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
         Ok(false) => {}
         Err(error) => eprintln!("Could not reconsider the eGPU model quarantine: {error}"),
     }
-    let installed = precompiled::ensure_fallible(
-        &super::agent(8),
-        &super::agent(30),
-        &model,
-        &config.paths.cache,
-        &config.paths.assets,
-        &mut |done, _total| {
-            status::write(
-                &config.paths.cache,
-                Phase::Downloading,
-                Values {
-                    model: Some(&model),
-                    downloaded: Some(done),
-                    detail: Some("precompiled model"),
-                },
-                smoke::wall_time()?,
-                None,
-            )?;
-            Ok(())
-        },
-    );
-    let installed = match installed {
-        Ok(path) => path,
+    let mut progress = |done, _total| {
+        status::write(
+            &config.paths.cache,
+            Phase::Downloading,
+            Values {
+                model: Some(&model),
+                downloaded: Some(done),
+                detail: Some("precompiled model"),
+            },
+            smoke::wall_time()?,
+            None,
+        )?;
+        Ok(())
+    };
+    let mut verified_generic = None;
+    let mut installed = None;
+    match precompiled::inspect_boot_generic(&model, &config.paths.cache, &config.paths.assets) {
+        Ok(Some(ready)) => {
+            match installed_attempt_generic(config, &model, &ready, true, cancelled) {
+                Ok(GenericAttempt::Ready) => return Ok(Preparation::Ready),
+                Ok(GenericAttempt::Failed(failed)) => {
+                    return record_failed_attempt(config, &model, &ready.path, failed);
+                }
+                Ok(GenericAttempt::NeedsRedownload(error)) => {
+                    eprintln!("Precompiled eGPU artifact verification failed; refreshing: {error}");
+                    match precompiled::ensure_original_for_boot(
+                        &super::agent(8),
+                        &super::agent(30),
+                        &model,
+                        &config.paths.cache,
+                        &config.paths.assets,
+                        &mut progress,
+                    ) {
+                        Ok(Some(fresh)) => verified_generic = Some(fresh),
+                        Ok(None) => {}
+                        Err(error) => {
+                            eprintln!("Precompiled eGPU model unavailable: {error}");
+                        }
+                    }
+                }
+                Err(error @ Error::Native(crate::Error::Cancelled)) => return Err(error),
+                Err(error) => {
+                    return record_failed_attempt(config, &model, &ready.path, Failed::from(error));
+                }
+            }
+        }
+        Ok(None) => {
+            let native = std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|v| v == "1");
+            if native {
+                match precompiled::ensure_fallible(
+                    &super::agent(8),
+                    &super::agent(30),
+                    &model,
+                    &config.paths.cache,
+                    &config.paths.assets,
+                    &mut progress,
+                ) {
+                    Ok(path) => installed = path,
+                    Err(error) => {
+                        eprintln!("Precompiled eGPU model unavailable: {error}");
+                    }
+                }
+            } else {
+                match precompiled::ensure_original_for_boot(
+                    &super::agent(8),
+                    &super::agent(30),
+                    &model,
+                    &config.paths.cache,
+                    &config.paths.assets,
+                    &mut progress,
+                ) {
+                    Ok(Some(fresh)) => verified_generic = Some(fresh),
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!("Precompiled eGPU model unavailable: {error}");
+                    }
+                }
+            }
+        }
         Err(error) => {
             eprintln!("Precompiled eGPU model unavailable: {error}");
-            None
         }
-    };
+    }
+    if let Some(fresh) = verified_generic {
+        match installed_attempt_generic(config, &model, &fresh, false, cancelled) {
+            Ok(GenericAttempt::Ready) => return Ok(Preparation::Ready),
+            Ok(GenericAttempt::Failed(failed)) => {
+                return record_failed_attempt(config, &model, &fresh.path, failed);
+            }
+            Ok(GenericAttempt::NeedsRedownload(error)) => {
+                return record_failed_attempt(config, &model, &fresh.path, Failed::from(error));
+            }
+            Err(error @ Error::Native(crate::Error::Cancelled)) => return Err(error),
+            Err(error) => {
+                return record_failed_attempt(config, &model, &fresh.path, Failed::from(error));
+            }
+        }
+    }
     let installed = installed.or_else(|| {
         if model.precompiled_only() {
             return None;
@@ -174,57 +359,7 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
             Err(error @ Error::Native(crate::Error::Cancelled)) => return Err(error),
             Err(error) => Failed::from(error),
         };
-        let recorded = failure::record_with_worker(
-            &path,
-            &failed.detail,
-            failed.kind,
-            "boot_validation",
-            smoke::wall_time()?,
-            failed.worker.as_ref(),
-        );
-        if matches!(failed.kind, failure::Kind::Timeout) {
-            if let Err(error) = recorded {
-                eprintln!("Could not save the eGPU smoke timeout: {error}");
-            }
-            let detail = "eGPU boot validation timed out; using internal model this boot";
-            if let Err(error) = write(config, &model, Phase::Error, detail) {
-                eprintln!("Could not publish the eGPU smoke timeout: {error}");
-            }
-            eprintln!("{detail}");
-            return Ok(Preparation::TimedOut);
-        }
-        let cause = recorded?;
-        if cause == failure::Cause::Environment {
-            // The worker could not start here (interpreter, checkout modules).
-            // The model is kept; the next boot or runtime update tries again.
-            eprintln!(
-                "eGPU worker environment failed before reading the model; using internal model: {}",
-                failed.detail
-            );
-            write(
-                config,
-                &model,
-                Phase::Error,
-                "eGPU worker could not start (runtime environment, not the model); internal model this boot",
-            )?;
-            return Ok(Preparation::Unavailable);
-        }
-        if !cause.rejects() {
-            // Not verified: the check failed in a way that may pass later
-            // (timeout, PCIe not up). The drive starts on the internal model
-            // and retries the eGPU in the background.
-            eprintln!(
-                "Precompiled eGPU validation did not pass ({}); retrying while driving",
-                failed.detail
-            );
-            write(
-                config,
-                &model,
-                Phase::WaitingForIgnition,
-                "precompiled model validation did not finish; retried in the background while driving",
-            )?;
-            return Ok(Preparation::Unavailable);
-        }
+        return record_failed_attempt(config, &model, &path, failed);
     }
     let detail = if model.precompiled_only() {
         "precompiled model unavailable; using internal model"
@@ -233,4 +368,389 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
     };
     write(config, &model, Phase::Error, detail)?;
     Ok(Preparation::Unavailable)
+}
+
+fn record_failed_attempt(
+    config: &Config,
+    model: &Manifest,
+    path: &Path,
+    failed: Failed,
+) -> Result<Preparation, Error> {
+    let recorded = failure::record_with_worker(
+        path,
+        &failed.detail,
+        failed.kind,
+        "boot_validation",
+        smoke::wall_time()?,
+        failed.worker.as_ref(),
+    );
+    if matches!(failed.kind, failure::Kind::Timeout) {
+        if let Err(error) = recorded {
+            eprintln!("Could not save the eGPU smoke timeout: {error}");
+        }
+        let detail = "eGPU boot validation timed out; using internal model this boot";
+        if let Err(error) = write(config, model, Phase::Error, detail) {
+            eprintln!("Could not publish the eGPU smoke timeout: {error}");
+        }
+        eprintln!("{detail}");
+        return Ok(Preparation::TimedOut);
+    }
+    let cause = recorded?;
+    if cause == failure::Cause::Environment {
+        // The worker could not start here (interpreter, checkout modules).
+        // The model is kept; the next boot or runtime update tries again.
+        eprintln!(
+            "eGPU worker environment failed before reading the model; using internal model: {}",
+            failed.detail
+        );
+        write(
+            config,
+            model,
+            Phase::Error,
+            "eGPU worker could not start (runtime environment, not the model); internal model this boot",
+        )?;
+        return Ok(Preparation::Unavailable);
+    }
+    if !cause.rejects() {
+        // Not verified: the check failed in a way that may pass later
+        // (timeout, PCIe not up). The drive starts on the internal model
+        // and retries the eGPU in the background.
+        eprintln!(
+            "Precompiled eGPU validation did not pass ({}); retrying while driving",
+            failed.detail
+        );
+        write(
+            config,
+            model,
+            Phase::WaitingForIgnition,
+            "precompiled model validation did not finish; retried in the background while driving",
+        )?;
+        return Ok(Preparation::Unavailable);
+    }
+    let detail = if model.precompiled_only() {
+        "precompiled model unavailable; using internal model"
+    } else {
+        "converted native local run_policy package unavailable; using internal model"
+    };
+    write(config, model, Phase::Error, detail)?;
+    Ok(Preparation::Unavailable)
+}
+
+#[cfg(test)]
+mod p03_p13_tests {
+    use super::*;
+    use crate::model_delivery::{assets, background, sha256_bytes, state, validation};
+    use serde_json::json;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    fn write_script(path: &Path, body: &str) {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn setup_known_generic_install(temp: &Path, assets_dir: PathBuf) -> (Paths, Manifest, PathBuf) {
+        let cache = temp.join("cache");
+        let models = temp.join("models");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(&models).unwrap();
+        let p_data = b"tiny-pickle-for-test";
+        let r_data = b"tiny-runtime-for-test";
+        let p_sha = sha256_bytes(p_data);
+        let r_sha = sha256_bytes(r_data);
+        let model = Manifest {
+            model_id: "test-generic-model".into(),
+            filename: "big_driving_tinygrad.pkl".into(),
+            size: p_data.len() as u64,
+            sha256: p_sha.clone(),
+            url: "https://models.example/m/big_driving_tinygrad.pkl".into(),
+        };
+        let r_dir = format!("runtime-{}", &r_sha[..16]);
+        let install_root = cache.join("precompiled").join(&model.sha256);
+        fs::create_dir_all(install_root.join(&r_dir)).unwrap();
+        fs::write(install_root.join("model.pkl"), p_data).unwrap();
+        fs::write(install_root.join("runtime.tar.gz"), r_data).unwrap();
+        let installed = json!({
+            "catalog_url": "https://models.example/m/precompiled.json",
+            "format": "comma-generic-onnx",
+            "protocol": 1,
+            "model_sha256": model.sha256,
+            "model_checkpoint": "test-ckpt",
+            "gpu_arch": "gfx1200",
+            "frame_skip": 4,
+            "camera_resolutions": [[1928, 1208], [1344, 760]],
+            "pickle": {"url": "model.pkl", "size": p_data.len(), "sha256": p_sha},
+            "runtime": {"url": "runtime.tar.gz", "size": r_data.len(), "sha256": r_sha},
+            "runtime_directory": r_dir,
+        });
+        fs::write(
+            install_root.join("installed.json"),
+            serde_json::to_vec(&installed).unwrap(),
+        )
+        .unwrap();
+        let paths = Paths {
+            models,
+            cache,
+            assets: assets_dir,
+        };
+        (paths, model, install_root)
+    }
+
+    #[test]
+    fn startup_fast_path_skips_companion_validation_and_failed_companion_invalidates_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty_assets = temp.path().join("empty-assets");
+        fs::create_dir_all(&empty_assets).unwrap();
+        let (paths, model, install_root) = setup_known_generic_install(temp.path(), empty_assets);
+
+        // Place a stale boot_validation.json receipt.
+        fs::write(install_root.join("boot_validation.json"), b"{\"key\":\"stale\"}").unwrap();
+        assert!(install_root.join("boot_validation.json").exists());
+
+        // 1. listed_generic does 0 assets::validate calls.
+        let before = assets::validate_calls();
+        assert!(precompiled::listed_generic(&model, &paths.cache)
+            .unwrap()
+            .is_some());
+        assert_eq!(assets::validate_calls(), before);
+
+        // 2. inspect_boot_generic calls assets::validate once; companion failure invalidates receipt.
+        assert!(
+            precompiled::inspect_boot_generic(&model, &paths.cache, &paths.assets).is_err()
+        );
+        assert_eq!(assets::validate_calls(), before + 1);
+        assert!(
+            !install_root.join("boot_validation.json").exists(),
+            "failed companion admission must invalidate stale receipt"
+        );
+    }
+
+    #[test]
+    fn boot_prepare_with_real_assets_tracks_companion_calls_and_smoke_timeout_and_cancel() {
+        // Test record_failed_attempt Timeout -> Preparation::TimedOut directly (always runs).
+        let t0 = tempfile::tempdir().unwrap();
+        let (paths0, model0, root0) =
+            setup_known_generic_install(t0.path(), t0.path().join("empty"));
+        let cfg0 = Config {
+            paths: paths0,
+            devices: t0.path().join("no-usb"),
+            identity_root: t0.path().join("id"),
+            runner: PathBuf::from("/bin/true"),
+            worker: PathBuf::from("/bin/true"),
+        };
+        let res = record_failed_attempt(
+            &cfg0,
+            &model0,
+            &root0.join("model.pkl"),
+            Failed {
+                detail: "smoke timeout".into(),
+                kind: failure::Kind::Timeout,
+                worker: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(res, Preparation::TimedOut);
+
+        // Full real-assets cold/warm/3->1/tamper/cancel test when harness provides extracted usbgpu-assets.
+        let Some(src_assets) = std::env::var_os("USBGPU_TEST_ASSETS_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let assets_dir = temp.path().join("assets");
+        let p_data = b"synthetic-egpu-pickle-v1";
+        let r_data = b"synthetic-egpu-runtime-v1";
+        let p_sha = sha256_bytes(p_data);
+        let r_sha = sha256_bytes(r_data);
+
+        // Copy real firmware/probe/warp files into temp assets_dir and rewrite model entry for p_data.
+        fn copy_dir(src: &Path, dst: &Path) {
+            fs::create_dir_all(dst).unwrap();
+            for entry in fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let ty = entry.file_type().unwrap();
+                let to = dst.join(entry.file_name());
+                if ty.is_dir() {
+                    if entry.file_name() == "models" {
+                        continue;
+                    }
+                    copy_dir(&entry.path(), &to);
+                } else if ty.is_file() {
+                    fs::copy(entry.path(), &to).unwrap();
+                }
+            }
+        }
+        copy_dir(&src_assets, &assets_dir);
+        let src_model_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../device-inputs/usbgpu-models")
+            .join("b4dead3ee091d66ab002a6b8e716c26f4f79e3c931e4be5f48e017ba92f6e960");
+        let dst_model_dir = assets_dir.join("models").join(&p_sha);
+        fs::create_dir_all(&dst_model_dir).unwrap();
+
+        let mut hcq: serde_json::Value =
+            serde_json::from_slice(&fs::read(src_model_dir.join("model.hcq.json")).unwrap())
+                .unwrap();
+        hcq["model_sha256"] = json!(p_sha);
+        hcq["model_bytes"] = json!(p_data.len());
+        let hcq_bytes = serde_json::to_vec(&hcq).unwrap();
+        fs::write(dst_model_dir.join("model.hcq.json"), &hcq_bytes).unwrap();
+
+        let mut meta: serde_json::Value =
+            serde_json::from_slice(&fs::read(src_model_dir.join("model.hcq-meta.json")).unwrap())
+                .unwrap();
+        meta["model_sha256"] = json!(p_sha);
+        let checkpoint = meta["checkpoint"].as_str().unwrap().to_owned();
+        let meta_bytes = serde_json::to_vec(&meta).unwrap();
+        fs::write(dst_model_dir.join("model.hcq-meta.json"), &meta_bytes).unwrap();
+
+        let mut pkg_manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(src_model_dir.join("manifest.json")).unwrap())
+                .unwrap();
+        pkg_manifest["model_sha256"] = json!(p_sha);
+        for item in pkg_manifest["files"].as_array_mut().unwrap() {
+            let path_s = item["path"].as_str().unwrap().to_owned();
+            if path_s.ends_with("/model.hcq.json") {
+                item["path"] = json!(format!("models/{p_sha}/model.hcq.json"));
+                item["bytes"] = json!(hcq_bytes.len());
+                item["sha256"] = json!(sha256_bytes(&hcq_bytes));
+            } else if path_s.ends_with("/model.hcq-meta.json") {
+                item["path"] = json!(format!("models/{p_sha}/model.hcq-meta.json"));
+                item["bytes"] = json!(meta_bytes.len());
+                item["sha256"] = json!(sha256_bytes(&meta_bytes));
+            }
+        }
+        fs::write(
+            dst_model_dir.join("manifest.json"),
+            serde_json::to_vec(&pkg_manifest).unwrap(),
+        )
+        .unwrap();
+
+        // Set up fake device identity, USB presence (0x174c:0x2463 ASM2464), cache, and stub runner/worker.
+        let id_root = temp.path().join("id");
+        fs::create_dir_all(id_root.join("sys/firmware/devicetree/base")).unwrap();
+        fs::create_dir_all(id_root.join("etc")).unwrap();
+        fs::create_dir_all(id_root.join("proc/sys/kernel")).unwrap();
+        fs::write(id_root.join("sys/firmware/devicetree/base/model"), "comma tizi\0").unwrap();
+        fs::write(id_root.join("etc/machine-id"), "abcdef123456\n").unwrap();
+        fs::write(id_root.join("VERSION"), "19.8-carrot-bt1\n").unwrap();
+        fs::write(id_root.join("proc/sys/kernel/osrelease"), "5.10.0\n").unwrap();
+
+        let devices = temp.path().join("usb");
+        fs::create_dir_all(devices.join("1-1")).unwrap();
+        fs::write(devices.join("1-1/idVendor"), "add1\n").unwrap();
+        fs::write(devices.join("1-1/idProduct"), "0001\n").unwrap();
+        fs::write(devices.join("1-1/speed"), "10000\n").unwrap();
+
+        let smoke_log = temp.path().join("smoke.log");
+        let runner_bin = temp.path().join("runner");
+        let worker_bin = temp.path().join("worker");
+        write_script(
+            &runner_bin,
+            &format!("#!/bin/sh\necho \"SMOKE:$*\" >> \"{}\"\nexit 0\n", smoke_log.display()),
+        );
+        write_script(&worker_bin, "#!/bin/sh\nexit 0\n");
+
+        let cache = temp.path().join("cache");
+        let models = temp.path().join("models");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(&models).unwrap();
+        let model = Manifest {
+            model_id: "test-real-assets".into(),
+            filename: "big_driving_tinygrad.pkl".into(),
+            size: p_data.len() as u64,
+            sha256: p_sha.clone(),
+            url: "https://invalid.invalid/m/big_driving_tinygrad.pkl".into(),
+        };
+        let selected_url = std::env::var("CARROT_BIG_MODEL_MANIFEST")
+            .unwrap_or_else(|_| "https://test.invalid/manifest.json".into());
+        fs::write(cache.join(model.cache_filename()), p_data).unwrap();
+        state::bind_manifest(&cache, &model, &selected_url).unwrap();
+        let install_root = cache.join("precompiled").join(&p_sha);
+        let r_dir = format!("runtime-{}", &r_sha[..16]);
+        fs::create_dir_all(install_root.join(&r_dir)).unwrap();
+        fs::write(install_root.join("model.pkl"), p_data).unwrap();
+        fs::write(install_root.join("runtime.tar.gz"), r_data).unwrap();
+        let installed = json!({
+            "catalog_url": "https://invalid.invalid/m/precompiled.json",
+            "format": "comma-generic-onnx",
+            "protocol": 1,
+            "model_sha256": p_sha,
+            "model_checkpoint": checkpoint,
+            "gpu_arch": "gfx1200",
+            "frame_skip": 4,
+            "camera_resolutions": [[1928, 1208], [1344, 760]],
+            "pickle": {"url": "model.pkl", "size": p_data.len(), "sha256": p_sha},
+            "runtime": {"url": "runtime.tar.gz", "size": r_data.len(), "sha256": r_sha},
+            "runtime_directory": r_dir,
+        });
+        fs::write(
+            install_root.join("installed.json"),
+            serde_json::to_vec(&installed).unwrap(),
+        )
+        .unwrap();
+
+        let cfg = Config {
+            paths: Paths {
+                models,
+                cache: cache.clone(),
+                assets: assets_dir,
+            },
+            devices,
+            identity_root: id_root,
+            runner: runner_bin.clone(),
+            worker: worker_bin,
+        };
+        let cancelled = AtomicBool::new(false);
+
+        // 1. Cold boot: assets::validate called EXACTLY ONCE, smoke runs ONCE, schema-3 receipt written.
+        let c0 = assets::validate_calls();
+        assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Ready);
+        let c1 = assets::validate_calls();
+        assert_eq!(c1 - c0, 1, "cold boot must validate companions once, not twice");
+        assert_eq!(
+            fs::read_to_string(&smoke_log).unwrap().lines().count(),
+            1,
+            "cold boot must run smoke once"
+        );
+        let receipt = validation::read_receipt(&install_root).unwrap();
+        assert_eq!(receipt.schema, validation::RECEIPT_SCHEMA);
+
+        // 2. Warm boot: assets::validate called EXACTLY ONCE, smoke runs ZERO times!
+        assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Ready);
+        let c2 = assets::validate_calls();
+        assert_eq!(c2 - c1, 1, "warm boot must validate companions once");
+        assert_eq!(
+            fs::read_to_string(&smoke_log).unwrap().lines().count(),
+            1,
+            "warm boot must reuse receipt without running smoke"
+        );
+
+        // 3. Same-length overwrite with mtime restored -> receipt miss -> ring catches tamper -> invalidates receipt & falls back to internal model!
+        let pkl_path = install_root.join("model.pkl");
+        let orig_mtime = fs::metadata(&pkl_path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut f = fs::OpenOptions::new().write(true).open(&pkl_path).unwrap();
+        f.write_all(b"synthetic-egpu-pickle-99").unwrap();
+        f.set_times(fs::FileTimes::new().set_modified(orig_mtime))
+            .unwrap();
+        drop(f);
+        assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Unavailable);
+        assert!(
+            !install_root.join("boot_validation.json").exists(),
+            "corrupt pickle must invalidate receipt"
+        );
+
+        // 4. Restore pickle, test cancellation during smoke -> Err(Cancelled).
+        fs::write(&pkl_path, p_data).unwrap();
+        let cancel_flag = AtomicBool::new(true);
+        assert!(matches!(
+            prepare(&cfg, &cancel_flag),
+            Err(Error::Native(crate::Error::Cancelled))
+        ));
+
+        // 5. Failing smoke deletes any receipt and falls back to internal model.
+        write_script(&runner_bin, "#!/bin/sh\necho 'model defect' >&2\nexit 1\n");
+        assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Unavailable);
+        assert!(!install_root.join("boot_validation.json").exists());
+        assert!(install_root.join("last_failure.json").is_file());
+        let _ = background::prepare_for_startup;
+    }
 }

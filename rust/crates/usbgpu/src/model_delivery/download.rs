@@ -1,6 +1,7 @@
 use super::Error;
-use sha2::{Digest, Sha256};
+use ring::digest::{self, Context, SHA256};
 use std::{
+    fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -18,18 +19,59 @@ pub enum Event {
     Verifying,
 }
 
-pub fn sha256(path: &Path) -> Result<String, Error> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
+fn hex_digest(value: digest::Digest) -> String {
+    let mut out = String::with_capacity(value.as_ref().len() * 2);
+    for byte in value.as_ref() {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+pub struct Sha256Hasher(Context);
+
+impl Sha256Hasher {
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Context::new(&SHA256))
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    #[must_use]
+    pub fn finish_hex(self) -> String {
+        hex_digest(self.0.finish())
+    }
+}
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[must_use]
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    hex_digest(digest::digest(&SHA256, bytes))
+}
+
+pub fn sha256_reader(reader: &mut impl Read) -> Result<String, std::io::Error> {
+    let mut hash = Sha256Hasher::new();
     let mut buffer = vec![0; 1024 * 1024];
     loop {
-        let count = file.read(&mut buffer)?;
+        let count = reader.read(&mut buffer)?;
         if count == 0 {
             break;
         }
         hash.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hash.finish_hex())
+}
+
+pub fn sha256(path: &Path) -> Result<String, Error> {
+    let mut file = File::open(path)?;
+    Ok(sha256_reader(&mut file)?)
 }
 
 fn size(path: &Path) -> Result<u64, Error> {

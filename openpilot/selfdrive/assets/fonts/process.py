@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 from pathlib import Path
 import json
 
@@ -87,7 +88,7 @@ def _write_bmfont(path: Path, font_size: int, face: str, atlas_name: str, line_h
   path.write_text("\n".join(lines) + "\n")
 
 
-def _process_font(font_path: Path, codepoints: tuple[int, ...]):
+def _process_font(font_path: Path, codepoints: tuple[int, ...], out_dir: Path = FONT_DIR):
   print(f"Processing {font_path.name}...")
 
   #font_size = {
@@ -123,23 +124,47 @@ def _process_font(font_path: Path, codepoints: tuple[int, ...]):
 
   rects = rects_ptr[0]
   atlas_name = f"{font_path.stem}.png"
-  atlas_path = FONT_DIR / atlas_name
+  out_dir.mkdir(parents=True, exist_ok=True)
+  atlas_path = out_dir / atlas_name
   entries, line_height, base = _glyph_metrics(glyphs, rects, glyph_count[0])
 
   if not rl.export_image(image, atlas_path.as_posix()):
     raise RuntimeError("Failed to export atlas image")
 
-  _write_bmfont(FONT_DIR / f"{font_path.stem}.fnt", font_size, font_path.stem, atlas_name, line_height, base, (image.width, image.height), entries)
+  _write_bmfont(out_dir / f"{font_path.stem}.fnt", font_size, font_path.stem, atlas_name, line_height, base, (image.width, image.height), entries)
 
 
-def main():
+def main(argv=None):
+  parser = argparse.ArgumentParser(description="Generate 1-page BMFont atlases for openpilot UI fonts.")
+  parser.add_argument(
+    "--fonts",
+    nargs="*",
+    default=None,
+    help="Optional list of font stems to generate (e.g. Inter-Medium unifont KaiGenGothicKR-Bold).",
+  )
+  parser.add_argument(
+    "--out-dir",
+    type=Path,
+    default=FONT_DIR,
+    help="Output directory for generated .fnt/.png files (defaults to fonts directory).",
+  )
+  args = parser.parse_args(argv)
+
   base_cp, unifont_cp = _char_sets()
-  fonts = sorted(FONT_DIR.glob("*.ttf")) + sorted(FONT_DIR.glob("*.otf"))
+  all_fonts = sorted(FONT_DIR.glob("*.ttf")) + sorted(FONT_DIR.glob("*.otf"))
+  by_stem = {f.stem: f for f in all_fonts if "emoji" not in f.name.lower()}
+  if args.fonts is not None:
+    selected = []
+    for stem in args.fonts:
+      if stem not in by_stem:
+        raise SystemExit(f"Unknown font stem: {stem}")
+      selected.append(by_stem[stem])
+    fonts = selected
+  else:
+    fonts = [f for f in all_fonts if "emoji" not in f.name.lower()]
   for font in fonts:
-    if "emoji" in font.name.lower():
-      continue
     glyphs = unifont_cp if font.stem.lower().startswith("unifont") or font.stem in KR_FONTS else base_cp
-    _process_font(font, glyphs)
+    _process_font(font, glyphs, out_dir=args.out_dir)
   return 0
 
 

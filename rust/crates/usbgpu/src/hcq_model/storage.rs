@@ -2,8 +2,7 @@ use super::{
     manifest::{Blob, Expression, Space, View},
     Allocation, Device,
 };
-use crate::{hcq_vm::Memory, Error};
-use sha2::{Digest, Sha256};
+use crate::{hcq_vm::Memory, model_delivery::Sha256Hasher, Error};
 use std::io::{Read, Seek, SeekFrom};
 
 #[derive(Clone, Copy)]
@@ -111,7 +110,7 @@ pub(super) fn load_blob(
             .map_err(|_| Error::Contract("HCQ blob size overflow"))?
     ];
     let mut offset = 0;
-    let mut digest = Sha256::new();
+    let mut digest = Sha256Hasher::new();
     while offset < blob.bytes {
         let size = usize::try_from((blob.bytes - offset).min(bytes.len() as u64))
             .map_err(|_| Error::Contract("HCQ chunk size overflow"))?;
@@ -120,7 +119,7 @@ pub(super) fn load_blob(
         write(offset, &bytes[..size])?;
         offset += size as u64;
     }
-    if format!("{:x}", digest.finalize()) != blob.sha256 {
+    if digest.finish_hex() != blob.sha256 {
         return Err(Error::Contract("HCQ artifact blob digest mismatch"));
     }
     Ok(())
@@ -129,7 +128,7 @@ pub(super) fn verify(file: &mut std::fs::File, bytes: u64, expected: &str) -> Re
     if file.metadata()?.len() != bytes {
         return Err(Error::Contract("HCQ artifact size mismatch"));
     }
-    let mut digest = Sha256::new();
+    let mut digest = Sha256Hasher::new();
     let mut buffer = vec![0; 256 << 10];
     loop {
         let count = file.read(&mut buffer)?;
@@ -138,7 +137,7 @@ pub(super) fn verify(file: &mut std::fs::File, bytes: u64, expected: &str) -> Re
         }
         digest.update(&buffer[..count]);
     }
-    if format!("{:x}", digest.finalize()) != expected {
+    if digest.finish_hex() != expected {
         return Err(Error::Contract("HCQ artifact digest mismatch"));
     }
     Ok(())

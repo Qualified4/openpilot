@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     activation, archive, delta, progress::Progress, transport::RELEASE_ROOT, Descriptor, Download,
 };
-use git_metadata::{backup, change_git, clean_git_locks, gitdir, locks};
+use git_metadata::{backup, change_git, clean_git_locks, gitdir, locks, verify_backup_git};
 use sha2::{Digest, Sha256};
 use stage::finish_stub;
 pub(super) use stage::stage;
@@ -353,6 +353,55 @@ pub(super) fn pending(staging: &Path) -> Result<Option<PathBuf>> {
     Ok(found)
 }
 
+/// Read-only check that an activated delta update is unambiguously on TRIAL
+/// with matching plan, trial marker, active generation, and checkout HEAD.
+pub(super) fn active_trial_matches(root: &Path, staging: &Path) -> Result<bool> {
+    let Some(dir) = pending(staging)? else {
+        return Ok(false);
+    };
+    let journal_path = dir.join("journal.json");
+    let plan_path = dir.join("plan.json");
+    if !fs::symlink_metadata(&journal_path).is_ok_and(|m| m.is_file())
+        || !fs::symlink_metadata(&plan_path).is_ok_and(|m| m.is_file())
+    {
+        return Ok(false);
+    }
+    let j: Journal = identity::read_json(&journal_path)?;
+    if j.state != "TRIAL" {
+        return Ok(false);
+    }
+    let p: Plan = identity::read_json(&plan_path)?;
+    p.validate(&dir)?;
+    if j.nonce != p.nonce
+        || j.previous != p.previous
+        || j.target != p.target
+        || j.old_gen != p.old_gen
+        || j.new_gen != p.new_gen
+    {
+        return Ok(false);
+    }
+    let marker_path = staging.join(".update-trial");
+    if !fs::symlink_metadata(&marker_path).is_ok_and(|m| m.is_file()) {
+        return Ok(false);
+    }
+    let marker = fs::read_to_string(&marker_path)?;
+    let fields: BTreeMap<_, _> = marker.lines().filter_map(|s| s.split_once('=')).collect();
+    if fields.get("mode").copied() != Some("delta")
+        || fields.get("nonce").copied() != Some(j.nonce.as_str())
+        || fields.get("previous").copied() != Some(j.previous.as_str())
+        || fields.get("target").copied() != Some(j.target.as_str())
+    {
+        return Ok(false);
+    }
+    if activation::active_generation(root)?.file_name() != Some(j.new_gen.as_ref()) {
+        return Ok(false);
+    }
+    if checkout_sha(root)? != j.target {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 // Publication is the only operation selecting a prepared nonce. A power loss
 // on either side leaves at most one live plan; collect the other one on entry.
 fn reclaim(root: &Path, staging: &Path, keep: Option<&str>) -> Result<()> {
@@ -402,6 +451,18 @@ fn scratch_name(nonce: &str) -> String {
     format!(".runtime-delta-{nonce}")
 }
 fn write_live(source: &Path, root: &Path, p: &Path, nonce: &str) -> Result<()> {
+    write_live_with_mtime(source, root, p, nonce, false)
+}
+fn write_live_preserving_mtime(source: &Path, root: &Path, p: &Path, nonce: &str) -> Result<()> {
+    write_live_with_mtime(source, root, p, nonce, true)
+}
+fn write_live_with_mtime(
+    source: &Path,
+    root: &Path,
+    p: &Path,
+    nonce: &str,
+    preserve_mtime: bool,
+) -> Result<()> {
     let dest = ensure_parent(root, p)?;
     let parent = dest.parent().unwrap();
     let tmp = parent.join(scratch_name(nonce));
@@ -413,6 +474,12 @@ fn write_live(source: &Path, root: &Path, p: &Path, nonce: &str) -> Result<()> {
         let mut out = File::create_new(&tmp)?;
         std::io::copy(&mut File::open(source)?, &mut out)?;
         out.set_permissions(m.permissions())?;
+        if preserve_mtime {
+            let times = fs::FileTimes::new()
+                .set_accessed(m.accessed()?)
+                .set_modified(m.modified()?);
+            out.set_times(times)?;
+        }
         out.sync_all()?;
     } else {
         return Err(invalid("invalid immutable file type"));
@@ -625,6 +692,7 @@ fn rollback(
     if !dir.join("backup/COMPLETE").is_file() {
         return Err(invalid("delta backup is incomplete"));
     }
+    verify_backup_git(root, dir, p)?;
     j.reason
         .get_or_insert_with(|| reason.chars().take(500).collect());
     j.state = "ROLLING_BACK".into();

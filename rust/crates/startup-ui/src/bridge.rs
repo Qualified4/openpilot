@@ -304,6 +304,19 @@ pub mod ffi {
             atlas: bool,
             mipmaps: bool,
         ) -> Result<u32>;
+        fn set_fallback_sources(
+            self: Pin<&mut Surface>,
+            primary_path: &str,
+            primary_size: i32,
+            primary_mipmaps: bool,
+            secondary_path: &str,
+            secondary_size: i32,
+            secondary_mipmaps: bool,
+        );
+        fn set_deferred_font_dir(self: Pin<&mut Surface>, dir: &str);
+        fn take_deferred_font_dir(self: Pin<&mut Surface>) -> String;
+        #[allow(dead_code)]
+        fn lazy_atlas_count(self: &Surface) -> u32;
         fn measure(self: &Surface, font: u32, text: &str, size: f32, spacing: f32)
             -> Result<Point>;
         fn text(

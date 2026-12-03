@@ -1175,6 +1175,10 @@ pub fn delta_pending(staging: &Path) -> Result<bool> {
     Ok(patch::pending(staging)?.is_some())
 }
 
+pub fn delta_trial_active(root: &Path, staging: &Path) -> Result<bool> {
+    patch::active_trial_matches(root, staging)
+}
+
 pub fn requires_delta_boot(staging: &Path) -> Result<bool> {
     if delta_pending(staging)? {
         return Ok(true);

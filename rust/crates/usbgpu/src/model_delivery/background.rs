@@ -37,6 +37,7 @@ struct DeliveryConfig<'a> {
     paths: &'a Paths,
     manifest_url: &'a str,
     network_wait_seconds: f64,
+    startup_fast_path: bool,
 }
 
 fn active(paths: &Paths) -> Result<Option<Manifest>, Error> {
@@ -161,9 +162,16 @@ fn update(
         detail: None,
     };
     if active.precompiled_only() {
-        if super::precompiled::installed(&active, &config.paths.cache, &config.paths.assets)?
-            .is_some()
+        let already_installed = if config.startup_fast_path
+            && super::source_manifest(config.manifest_url)
+                .is_some_and(|known| known.sha256 == active.sha256)
         {
+            super::precompiled::listed_generic(&active, &config.paths.cache)?.is_some()
+        } else {
+            super::precompiled::installed(&active, &config.paths.cache, &config.paths.assets)?
+                .is_some()
+        };
+        if already_installed {
             reporter.update(
                 Phase::Compiled,
                 complete(),
@@ -283,6 +291,7 @@ pub fn run_retrying(
             paths: config.paths,
             manifest_url: config.manifest_url,
             network_wait_seconds: config.network_wait_seconds,
+            startup_fast_path: false,
         },
         retry_network,
         cancelled,
@@ -303,6 +312,7 @@ pub fn prepare_for_startup(
             paths,
             manifest_url,
             network_wait_seconds: 0.0,
+            startup_fast_path: true,
         },
         retry_network,
         cancelled,

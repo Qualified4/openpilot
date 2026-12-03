@@ -80,13 +80,13 @@ fn run() -> Result<(), Error> {
     let artifact = worker_artifact::prepare(&path, &assets, camera, expected.as_deref())
         .map_err(|error| Error::Protocol(format!("native model assets: {error}")))?;
     if structural {
-        use sha2::{Digest, Sha256};
+        use openpilot_usbgpu::model_delivery::sha256_bytes;
         serde_json::to_writer(
             io::stdout().lock(),
             &serde_json::json!({
             "assets":artifact.assets,"manifest_sha256":artifact.manifest_sha256,
-            "descriptor_sha256":format!("{:x}",Sha256::digest(&artifact.descriptor)),
-            "warp_sha256":format!("{:x}",Sha256::digest(&artifact.warp)),
+            "descriptor_sha256":sha256_bytes(&artifact.descriptor),
+            "warp_sha256":sha256_bytes(&artifact.warp),
             "camera":camera,"checkpoint":artifact.info.checkpoint,
             "frame_size":artifact.info.frame_size,"output_count":artifact.info.output_count,
             "scope":"native artifact preparation; no GPU open or execution"}),

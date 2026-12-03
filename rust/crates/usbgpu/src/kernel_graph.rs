@@ -1,11 +1,11 @@
 use crate::{
     gpu::{Gpu, Program},
     gpu_memory::{Buffer, BufferOptions},
+    model_delivery::sha256_bytes,
     runtime_bus::RuntimeBus,
     Error,
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -102,9 +102,7 @@ impl Graph {
         }
         let mut programs = Vec::new();
         for kernel in &kernels {
-            if kernel.name.is_empty()
-                || format!("{:x}", Sha256::digest(&kernel.elf)) != kernel.sha256
-            {
+            if kernel.name.is_empty() || sha256_bytes(&kernel.elf) != kernel.sha256 {
                 return Err(Error::Contract("GPU graph kernel checksum mismatch"));
             }
             programs.push(gpu.load_program(&kernel.elf)?);
