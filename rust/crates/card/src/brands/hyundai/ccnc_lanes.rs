@@ -526,7 +526,11 @@ impl Spine {
         );
         let Some((coordinate, width, _, _)) = motion.filter(|_| !self.rejected && !rejecting_now)
         else {
-            let handing_back = self.anchor.is_some() || self.hand_back_age(now).is_some();
+            // After hand-back, Change owns automatic crossings. With only a blinker,
+            // a model relabel can still wrap the display immediately.
+            let handing_back = self.anchor.is_some()
+                || self.hand_back_age(now).is_some()
+                || (self.rejected && auto_side.is_none() && manual.side.is_some());
             self.rejected = locked.is_some();
             if locked.is_none() {
                 self.lanes.clear();
@@ -1139,6 +1143,27 @@ mod tests {
             assert!((left[89] - 1.75).abs() < 0.02);
             assert!(left.iter().filter(|&&p| p < 0.05 || p > 3.45).count() <= 13);
         }
+    }
+
+    #[test]
+    fn rejected_lock_wraps_on_manual_left_relabel() {
+        let car = CarState {
+            speed: 19.87,
+            blinkers: [true, false],
+            ..Default::default()
+        };
+        let mut panel = LanePanel::default();
+        let map = spine_map(0.08);
+        let now = 866_223_000_000;
+        panel.last = Some(now - 50_000_000);
+        panel.spine.rejected = true;
+
+        let approach = model(now, [-1.096, 2.289], [0.17, 0.06], None);
+        panel.update(now, Some(&approach), car, 0., Some(&map));
+        let now = now + 51_000_000;
+        let relabel = model(now, [-2.848, 0.648], [0.60, 0.30], None);
+        let output = panel.update(now, Some(&relabel), car, 0., Some(&map));
+        assert_eq!(output.positions.unwrap()[1], 0.);
     }
 
     #[test]
