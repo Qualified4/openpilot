@@ -49,6 +49,8 @@ struct BsdOnly {
     x: f64,
     time: f64,
     off_since: Option<f64>,
+    retreating: bool,
+    on_since: Option<f64>,
 }
 
 struct FrontJoin {
@@ -290,15 +292,23 @@ impl SideDisplay {
                         x: BSD_FAR_X,
                         time: now,
                         off_since: None,
+                        retreating: false,
+                        on_since: None,
                     });
                 }
                 Some(bsd) => {
                     bsd.off_since = None;
                     let dt = (now - bsd.time).clamp(0., 0.25);
                     bsd.time = now;
+                    // Use the same dwell in both directions; the warning bit remains live.
+                    if bsd.retreating && now - *bsd.on_since.get_or_insert(now) >= BSD_ONLY_HOLD {
+                        bsd.retreating = false;
+                    }
                     let error = BSD_START_X - bsd.x;
                     let step = error * (1. - (-dt / BSD_ONLY_ENTER_TAU).exp());
-                    bsd.x = if error.abs() <= 0.05 {
+                    bsd.x = if bsd.retreating {
+                        bsd.x
+                    } else if error.abs() <= 0.05 {
                         BSD_START_X
                     } else {
                         bsd.x + step.clamp(-BSD_ONLY_ENTER_SPEED * dt, BSD_ONLY_ENTER_SPEED * dt)
@@ -306,10 +316,12 @@ impl SideDisplay {
                 }
             }
         } else if let Some(bsd) = &mut self.bsd_only {
+            bsd.on_since = None;
             let off_since = *bsd.off_since.get_or_insert(now);
             let dt = (now - bsd.time).clamp(0., 0.25);
             bsd.time = now;
             if now - off_since >= BSD_ONLY_HOLD {
+                bsd.retreating = true;
                 let error = BSD_FAR_X - bsd.x;
                 let step = error * (1. - (-dt / BSD_ONLY_EXIT_TAU).exp());
                 bsd.x = (bsd.x + step.clamp(-BSD_ONLY_EXIT_SPEED * dt, BSD_ONLY_EXIT_SPEED * dt))
@@ -338,5 +350,37 @@ impl SideDisplay {
                 radar_seen: false,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_relights_during_exit_hold_range_until_a_sustained_warning() {
+        let mut display = SideDisplay::default();
+        let mut step = |tick, blind| {
+            let mut rear = None;
+            display.update_bsd_only(f64::from(tick) * 0.05, 0, blind, &mut rear);
+            rear.unwrap().x
+        };
+        for tick in 0..80 {
+            step(tick, true);
+        }
+        let mut x = BSD_START_X;
+        for tick in 80..160 {
+            x = step(tick, false);
+        }
+        assert!(x < BSD_START_X - 1.);
+        for tick in 160..200 {
+            assert_eq!(step(tick, tick % 4 != 3), x);
+        }
+        for tick in 200..360 {
+            let next = step(tick, true);
+            assert!(next >= x && next - x <= 0.376);
+            x = next;
+        }
+        assert_eq!(x, BSD_START_X);
     }
 }

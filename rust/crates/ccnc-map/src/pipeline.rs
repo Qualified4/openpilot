@@ -65,6 +65,7 @@ struct Road {
 
 pub struct Pipeline {
     engine: MapEngine,
+    display_colors: [Option<DisplayColor>; 5],
     generation_base: u32,
     generation: u32,
     invalid_motion: bool,
@@ -87,6 +88,7 @@ impl Pipeline {
     pub fn new(generation_base: u32) -> Self {
         Self {
             engine: MapEngine::default(),
+            display_colors: [None; 5],
             generation_base,
             generation: 0,
             invalid_motion: false,
@@ -109,6 +111,7 @@ impl Pipeline {
     fn reset(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.engine = MapEngine::default();
+        self.display_colors = [None; 5];
         self.vision.clear();
         self.recent_side.clear();
         self.invalid_motion = false;
@@ -449,6 +452,7 @@ impl Pipeline {
                     self.empty()
                 };
                 if !map.valid {
+                    self.display_colors = [None; 5];
                     self.engine.break_radar_continuity();
                 }
                 self.vision.clear();
@@ -496,6 +500,7 @@ impl Pipeline {
             .vision_seen
             .is_some_and(|seen| stamp.saturating_sub(seen) <= VISION_ALIVE_NS);
         let (selected, blind) = (tracked.slots, tracked.blind);
+        let previous_colors = std::mem::take(&mut self.display_colors);
         let slots = std::array::from_fn(|index| {
             let s = selected[index]?;
             let vid = u32::try_from(s.obj_id).ok()?;
@@ -515,11 +520,16 @@ impl Pipeline {
             } else {
                 VISION_NONE
             };
+            let previous = previous_colors.iter().flatten().find(|c| c.vid == vid);
+            let color = DisplayColor::update(previous, vid, s.v_s);
+            if vid != 0 {
+                self.display_colors[index] = Some(color);
+            }
             Some(Slot {
                 vid,
                 distance: s.x as f32,
                 lateral: -s.display_d as f32,
-                detect: if s.v_s > 2. { 1 } else { 2 },
+                detect: color.detect,
                 lane_coord_rel: s.lane_u as f32,
                 v_rel: s.v_s as f32,
                 kind,
@@ -556,10 +566,78 @@ impl Pipeline {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DisplayColor {
+    vid: u32,
+    detect: u8,
+    pending: bool,
+}
+
+impl DisplayColor {
+    fn update(previous: Option<&Self>, vid: u32, speed: f64) -> Self {
+        let Some(last) = previous else {
+            return Self {
+                vid,
+                detect: if speed > 2.0 { 1 } else { 2 },
+                pending: false,
+            };
+        };
+        // Two consecutive samples beyond the opposite threshold reject even a
+        // single outlier that crosses the full deadband.
+        let crossed = if last.detect == 1 {
+            speed < 1.65
+        } else {
+            speed > 2.35
+        };
+        if crossed && last.pending {
+            Self {
+                vid,
+                detect: if last.detect == 1 { 2 } else { 1 },
+                pending: false,
+            }
+        } else {
+            Self {
+                vid,
+                detect: last.detect,
+                pending: crossed,
+            }
+        }
+    }
+}
+
 fn front_camera(values: &[f32; 7], delta_pitch: f64) -> Option<FrontCam> {
     let [roll, pitch, yaw, _, _, _, height] = values.map(f64::from);
     (0.5..=3.)
         .contains(&height)
         .then(|| FrontCam::new([roll, pitch - delta_pitch, yaw], height))
         .flatten()
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::DisplayColor;
+
+    #[test]
+    fn color_rejects_noise_and_follows_sustained_crossings() {
+        let mut previous = None;
+        for (speed, expected) in [
+            (2.01, 1),
+            (1.99, 1),
+            (2.01, 1),
+            (1.64, 1),
+            (1.65, 1),
+            (1.64, 1),
+            (1.64, 2),
+            (2.01, 2),
+            (1.99, 2),
+            (2.35, 2),
+            (2.36, 2),
+            (2.36, 1),
+        ] {
+            let color = DisplayColor::update(previous.as_ref(), 7, speed);
+            assert_eq!(color.detect, expected);
+            previous = Some(color);
+        }
+        assert_eq!(DisplayColor::update(None, 7, 1.99).detect, 2);
+    }
 }
