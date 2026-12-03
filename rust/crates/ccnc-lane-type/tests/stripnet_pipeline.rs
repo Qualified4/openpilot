@@ -393,13 +393,13 @@ fn ccnc_stripnet_pipeline() {
     check_frames(&writer, &baseline, &styled, [4, 8]);
 
     // Expired heads keep their hold (ccnc_lane_marking.SideDisplay, 5 s);
-    // only a packet older than the hold falls back to the base lines.
+    // after the hold expires, the extended display hides both lines.
     i.hud.lane_marking_now = stamp + 500_000_001;
     let held = pack(&mut hud, &i);
     check_frames(&writer, &baseline, &held, [4, 8]);
     i.hud.lane_marking_now = stamp + 5_000_000_001;
     let stale = pack(&mut hud, &i);
-    check_frames(&writer, &baseline, &stale, [2, 2]);
+    check_frames(&writer, &baseline, &stale, [14, 14]);
     i.hud.lane_marking_now = stamp;
     relay
         .send(&marking::encode(b"invalid JSON", stamp))
@@ -408,7 +408,7 @@ fn ccnc_stripnet_pipeline() {
     i.hud.lane_marking = card.lane_marking();
     assert!(i.hud.lane_marking.is_none());
     let invalid = pack(&mut hud, &i);
-    check_frames(&writer, &baseline, &invalid, [2, 2]);
+    check_frames(&writer, &baseline, &invalid, [14, 14]);
 
     if let Some(path) = std::env::var_os("STRIPNET_TEST_SINK") {
         let mut sink = fs::File::create(path).unwrap();
@@ -428,5 +428,5 @@ fn ccnc_stripnet_pipeline() {
             }
         }
     }
-    eprintln!("VisionIPC false/true roundtrip passed; StripNet used {processed} valid=false frames and skipped stale EOF; 0x161 [4, 8], held 0.5 s later; stale (5 s) and invalid [2, 2]; 0x162 byte-equal");
+    eprintln!("VisionIPC false/true roundtrip passed; StripNet used {processed} valid=false frames and skipped stale EOF; 0x161 [4, 8], held 0.5 s later; stale (5 s) and invalid [14, 14]; 0x162 byte-equal");
 }

@@ -566,7 +566,7 @@ fn white_lane_marking(stamp: u64) -> crate::lane_marking::LaneMarking {
 }
 
 #[test]
-fn packed_lane_lines_hide_at_startup_and_after_shifting_to_reverse() {
+fn packed_lane_lines_and_highlight_follow_display_mode_and_gear() {
     let mut writer = CanWriter::new(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
@@ -586,11 +586,12 @@ fn packed_lane_lines_hide_at_startup_and_after_shifting_to_reverse() {
         input.lanes = lanes;
         input.hud.lane_visible = [true; 2];
         input.hud.ccnc.display = true;
+        input.hud.ccnc.lat_hud = 1;
         input.hud.lane_marking_now = TICK;
         let mut packed = |input: &ClusterInput| {
             let frame = &messages(&mut writer, &mut state, input, &source).unwrap()[0];
             assert_eq!(frame.address, 0x161);
-            ["LANELINE_LEFT", "LANELINE_RIGHT"].map(|name| {
+            ["LANELINE_LEFT", "LANELINE_RIGHT", "LANE_HIGHLIGHT"].map(|name| {
                 let signal = dbc
                     .message("ADRV_0x161")
                     .unwrap()
@@ -601,13 +602,20 @@ fn packed_lane_lines_hide_at_startup_and_after_shifting_to_reverse() {
                 signal.physical(&signal.raw(&frame.data).unwrap()).unwrap()
             })
         };
-        assert_eq!(packed(&input), [14.; 2]);
+        if lanes.is_some() {
+            assert_eq!(packed(&input), [14., 14., 0.]);
+        } else {
+            assert_eq!(packed(&input), [2., 2., 1.]);
+            input.hud.change_available = [true; 2];
+            assert_eq!(packed(&input), [6., 6., 1.]);
+            input.hud.change_available = [false; 2];
+        }
         input.hud.lane_marking = Some(white_lane_marking(TICK));
         input.hud.frame = 5;
-        assert_eq!(packed(&input), [2.; 2]);
+        assert_eq!(packed(&input), [2., 2., 1.]);
         input.hud.reverse = true;
         input.hud.frame = 10;
-        assert_eq!(packed(&input), [14.; 2]);
+        assert_eq!(packed(&input), [14., 14., 0.]);
         if lanes.is_some() {
             use crate::brands::hyundai::ccnc_lanes::LanePanel;
             use ccnc_map::input::map_events::CarState;
@@ -625,12 +633,12 @@ fn packed_lane_lines_hide_at_startup_and_after_shifting_to_reverse() {
             input.hud.reverse = false;
             input.hud.lane_depart = [true; 2];
             assert!(input.lanes.unwrap().parked);
-            assert_eq!(packed(&input), [14.; 2]);
+            assert_eq!(packed(&input), [14., 14., 0.]);
             car.reverse = true;
             input.hud.reverse = car.reverse;
             input.lanes = Some(panel.update(27 * TICK, Some(&model), car, 0., None));
             assert!(input.lanes.unwrap().parked);
-            assert_eq!(packed(&input), [14.; 2]);
+            assert_eq!(packed(&input), [14., 14., 0.]);
         }
     }
 }

@@ -434,10 +434,10 @@ pub(super) fn hud(
         // Orange is the camera's lane warning only: ccnc-hda1 dropped the
         // blind-spot orange (73bb59219); the blind spot shows on LCA_*_ICON.
         // With a live extended overlay, resolve each side after the normal D highlight.
-        let unseen = marking_codes.is_none_or(|codes| !extended && f64::from(codes[index]) == LANE_LINE_UNSEEN);
+        let unseen = extended && marking_codes.is_none();
         let color = if warn {
             4.
-        } else if unseen {
+        } else if i.reverse || unseen {
             LANE_LINE_UNSEEN
         } else if i.change_available[index] {
             6.
