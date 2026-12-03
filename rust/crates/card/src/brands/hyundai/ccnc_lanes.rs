@@ -436,7 +436,8 @@ struct Spine {
     crossing: LineCrossing,
     rejected: bool,
     crossed: bool,
-    positions: Option<[f64; 2]>,
+    saturation: Option<(f64, f64)>,
+    model_aligned: bool,
     unlocked_at: Option<f64>,
 }
 
@@ -464,10 +465,12 @@ impl Spine {
         now: f64,
         map: Option<&MapOut>,
         shown: [f64; 2],
-        lines: Option<[f64; 2]>,
+        geometry: Option<&GeometryInput>,
         manual: &mut ManualCrossing,
         auto_side: Option<usize>,
     ) -> Option<[f64; 2]> {
+        let lines =
+            geometry.and_then(|g| Some([*g.lines.get(1)?.1.first()?, *g.lines.get(2)?.1.first()?]));
         let locked = map.and_then(|map| {
             let u = f64::from(map.ego_lane_coord);
             let w = f64::from(map.lane_width);
@@ -511,12 +514,7 @@ impl Spine {
         let rejecting_now = !self.rejected && motion.is_some_and(|(_, _, _, too_fast)| too_fast);
         let gradual_crossing = self
             .recent_seam
-            .filter(|&(time, side)| {
-                !rejecting_now
-                    && now - time <= 0.20
-                    && manual.ready(side, now)
-                    && shown[side] <= 0.65
-            })
+            .filter(|&(time, side)| !rejecting_now && now - time <= 0.20 && manual.ready(side, now))
             .map(|(_, side)| side);
         let crossing = self.crossing.observe(
             now,
@@ -526,58 +524,88 @@ impl Spine {
             spine_crossing,
             gradual_crossing,
         );
-        let Some((coordinate, width, _, too_fast)) = motion.filter(|_| !self.rejected) else {
+        let Some((coordinate, width, _, _)) = motion.filter(|_| !self.rejected && !rejecting_now)
+        else {
+            let handing_back =
+                self.anchor.is_some() || self.rejected || self.hand_back_age(now).is_some();
+            self.rejected = locked.is_some();
             if locked.is_none() {
-                self.rejected = false;
                 self.lanes.clear();
-                if self.anchor.is_some() {
-                    self.release(now);
-                }
             }
-            // A crossing while handing back to the model starts the hand-back again from the line.
-            if let (Some(side), Some(_), Some(old)) = (crossing, self.unlocked_at, self.positions) {
-                self.positions = Some(on_line(side, old[0] + old[1]));
-                self.unlocked_at = Some(now);
+            if self.anchor.is_some() {
+                self.release(now);
+            }
+            if let Some(side) = crossing.filter(|_| handing_back) {
                 manual.accept(side);
+                self.unlocked_at = None;
+                return Some(on_line(side, shown[0] + shown[1]));
             }
             return None;
         };
-        if too_fast {
-            self.rejected = true;
-            self.release(now);
-            return None;
-        }
         let anchor = *self
             .anchor
             .get_or_insert_with(|| lane_coordinate(shown) - coordinate);
         self.unlocked_at = None;
-        self.positions = Some(if let Some(side) = crossing {
+        if let Some(side) = crossing {
             manual.accept(side);
             self.crossed = true;
+            self.model_aligned = false;
+            self.saturation = None;
             self.anchor = Some(if side == 0 { 0.5 } else { -0.5 } - coordinate);
-            on_line(side, width)
-        } else {
-            let u = (coordinate + anchor).clamp(-0.5, 0.5);
-            [width * (0.5 + u), width * (0.5 - u)]
-        });
-        self.positions
+            return Some(on_line(side, width));
+        }
+        let u = (coordinate + anchor).clamp(-0.5, 0.5);
+        // Once the renamed lines are reliable in the new lane, hand back
+        // before a diverging map can carry the display to the next line.
+        let inside =
+            lines.filter(|&[l, r]| l < -0.65 && r > 0.65 && (2.5..=4.5).contains(&(r - l)));
+        // The cluster encodes decimetres, so the last half-step also displays zero.
+        let at_edge = width * (0.5 - u.abs()) <= 0.05;
+        if self.crossed {
+            if let Some([l, r]) = lines.filter(|&[l, r]| {
+                (2.5..=4.5).contains(&(r - l))
+                    && geometry
+                        .and_then(|g| g.probs.get(1..3))
+                        .is_some_and(|p| p.iter().all(|&p| p > 0.3))
+            }) {
+                let model_u = -l / (r - l) - 0.5;
+                let agrees = (u - model_u).abs() * width <= 0.65;
+                if self.model_aligned && !agrees && inside.is_some() {
+                    self.rejected = true;
+                    self.release(now);
+                    return None;
+                }
+                self.model_aligned |= agrees;
+            }
+        } else if at_edge && inside.is_some() {
+            let start = self
+                .saturation
+                .filter(|&(_, last)| now - last <= 0.15)
+                .map_or(now, |(start, _)| start);
+            self.saturation = Some((start, now));
+            if now - start >= SPINE_SPEED_WINDOW {
+                self.rejected = true;
+                self.release(now);
+                return None;
+            }
+        } else if lines.is_some() || !at_edge {
+            self.saturation = None;
+        }
+        Some([width * (0.5 + u), width * (0.5 - u)])
     }
 
     fn release(&mut self, now: f64) {
         self.anchor = None;
+        self.saturation = None;
         self.crossed = false;
-        self.unlocked_at = self.positions.is_some().then_some(now);
+        self.unlocked_at = Some(now);
     }
 
-    fn blend(&mut self, now: f64) -> Option<(f64, [f64; 2])> {
+    // Keep crossing ownership through hand-back so a new model-only tracker
+    // cannot count the same approaching line again.
+    fn hand_back_age(&self, now: f64) -> Option<f64> {
         let age = now - self.unlocked_at?;
-        if (0. ..1.80).contains(&age) {
-            self.positions.map(|pos| ((-age / 0.60).exp(), pos))
-        } else {
-            self.unlocked_at = None;
-            self.positions = None;
-            None
-        }
+        (0. ..1.8).contains(&age).then_some(age)
     }
 }
 
@@ -676,25 +704,23 @@ impl LanePanel {
             let y = g.lines.get(i + 1)?.1.first()?.abs();
             (y.is_finite() && (p > 0.3 || auto_side.is_some() || blinking)).then_some(y)
         });
-        let lines = geometry.filter(|_| fresh).and_then(|g| {
-            let y = |i: usize| g.lines.get(i).and_then(|line| line.1.first().copied());
-            Some([y(1)?, y(2)?])
-        });
-        let (spine, blend) = if model_lanes_present {
-            (
-                self.spine.update(
-                    frame.now,
-                    map,
-                    self.shown.unwrap_or_else(|| self.positions()),
-                    lines,
-                    &mut self.manual_crossing,
-                    auto_side,
-                ),
-                self.spine.blend(frame.now),
+        let was_crossed = self.spine.crossed;
+        let spine = if model_lanes_present {
+            self.spine.update(
+                frame.now,
+                map,
+                self.shown.unwrap_or_else(|| self.positions()),
+                geometry.filter(|_| fresh),
+                &mut self.manual_crossing,
+                auto_side,
             )
         } else {
-            (None, None)
+            None
         };
+        let hand_back = self
+            .spine
+            .hand_back_age(frame.now)
+            .filter(|_| model_lanes_present);
         let positions = if let Some(positions) = spine {
             self.change = None;
             self.width = positions[0] + positions[1];
@@ -724,12 +750,17 @@ impl LanePanel {
                 }
                 [None, None] => [1.5; 2],
             };
-            let positions = if let Some((old_weight, old)) = blend {
+            let positions = if was_crossed && !self.spine.crossed {
                 self.change = None;
-                let positions = std::array::from_fn(|i| {
-                    old_weight * old[i]
-                        + (1. - old_weight) * self.filters[i].apply(targets[i], self.alpha)
-                });
+                for (filter, target) in self.filters.iter_mut().zip(targets) {
+                    filter.reset(target);
+                }
+                targets
+            } else if let Some(age) = hand_back {
+                self.change = None;
+                // After four panel ticks only the median of model observations remains.
+                let alpha = if age < 0.20 { 0.6 } else { 1. };
+                let positions = std::array::from_fn(|i| self.filters[i].apply(targets[i], alpha));
                 let width = positions[0] + positions[1];
                 if (2. ..4.6).contains(&width) {
                     self.width = width;
@@ -792,7 +823,7 @@ impl LanePanel {
             parked: self.parking.hidden,
             crossed: (model_lanes_present && self.spine.crossed)
                 || self.change.as_ref().is_some_and(|change| change.crossed),
-            auto_side: if blend.is_some() { None } else { auto_side },
+            auto_side: if hand_back.is_some() { None } else { auto_side },
         }
     }
 }
@@ -939,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn spine_changes_lane_once_where_the_model_sees_the_line_crossed() {
+    fn spine_wraps_once_and_unlocks_directly_into_the_new_lane() {
         let mut panel = LanePanel::default();
         let car = CarState {
             speed: 10.,
@@ -969,7 +1000,6 @@ mod tests {
         assert!(left[50] < 1.);
         assert!(panel.spine.crossed);
 
-        let last = *left.last().unwrap();
         let model = model(
             1_000_000_000 + 50_000_000 * 60,
             [-0.35, 3.15],
@@ -986,8 +1016,9 @@ mod tests {
             )
         };
         let first = frame(60);
-        assert!((first.positions.unwrap()[0] - last).abs() < 1e-9);
+        assert_eq!(first.positions, Some([0.35, 3.15]));
         assert!(!first.crossed);
+        assert_eq!(panel.positions(), [0.35, 3.15]);
     }
 
     #[test]
@@ -1018,7 +1049,11 @@ mod tests {
                 let output = panel.update(now, Some(&model), car, 0., locked.then_some(&map));
                 left.push(output.positions.unwrap()[0].clamp(0., 3.));
             }
-            assert_eq!(wraps(&left), usize::from(crosses_boundary));
+            assert_eq!(
+                wraps(&left),
+                usize::from(crosses_boundary),
+                "boundary={crosses_boundary}, loses_lock={loses_lock}"
+            );
             if crosses_boundary {
                 assert!(left[42] >= 2.8 && left[44] < 0.5);
             }
@@ -1093,6 +1128,63 @@ mod tests {
     }
 
     #[test]
+    fn sustained_in_lane_observations_release_both_saturated_edges() {
+        for sign in [-1., 1.] {
+            let mut panel = LanePanel::default();
+            let ticks: Vec<_> = (0..90)
+                .map(|i| (wire(sign * (0.01 * i as f32).min(0.55)), [-1.75, 1.75]))
+                .collect();
+            let left = spine_run(&mut panel, &ticks, 0);
+            assert_eq!(wraps(&left), 0);
+            assert!(panel.spine.rejected);
+            assert!((left[89] - 1.75).abs() < 0.02);
+            assert!(left.iter().filter(|&&p| p < 0.05 || p > 3.45).count() <= 13);
+        }
+    }
+
+    #[test]
+    fn gradual_crossing_uses_the_tracked_line_when_the_display_lags() {
+        let mut panel = LanePanel::default();
+        let car = CarState {
+            speed: 10.,
+            blinkers: [false, true],
+            ..Default::default()
+        };
+        let mut crossed = false;
+        for i in 0..50 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let right = 1.76 - i as f64 * 0.082;
+            let m = model(now, [right - 3.5, right], [0.8; 2], None);
+            // The lock starts with a pre-existing lateral offset.
+            let map = spine_map(wire(0.30 + i as f32 * 0.011));
+            let previous_right = panel.positions()[1];
+            let output = panel.update(now, Some(&m), car, 0., Some(&map));
+            if output.crossed && !crossed {
+                assert!(previous_right > 0.65);
+                assert_eq!(output.positions, Some([0., 3.5]));
+                crossed = true;
+            }
+        }
+        assert!(crossed);
+    }
+
+    #[test]
+    fn reverse_clears_a_saturated_lock_in_hidden_parking() {
+        let mut panel = LanePanel::default();
+        panel.parking.hidden = true;
+        panel.spine.anchor = Some(0.5);
+        panel.spine.saturation = Some((0., 0.45));
+        let car = CarState {
+            reverse: true,
+            ..Default::default()
+        };
+        let model = model(1_000_000_000, [-1.5, 1.5], [0.; 2], None);
+        let out = panel.update(model.stamp, Some(&model), car, 0., Some(&spine_map(0.)));
+        assert!(out.parked && out.positions.is_none() && !out.crossed);
+        assert!(panel.spine.anchor.is_none() && panel.spine.saturation.is_none());
+    }
+
+    #[test]
     fn spine_never_changes_lane_without_the_model_crossing_a_line() {
         let mut panel = LanePanel::default();
         let ticks: Vec<(f32, [f64; 2])> = (0..30)
@@ -1113,7 +1205,7 @@ mod tests {
         let left = spine_run(&mut panel, &ticks, 0);
         assert_eq!(wraps(&left), 0);
         assert!(panel.spine.rejected);
-        assert!((left[119] - 1.5).abs() < 0.1, "model lanes after the blend");
+        assert!((left[119] - 1.5).abs() < 0.1, "model lanes after hand-back");
 
         let car = CarState {
             speed: 10.,
