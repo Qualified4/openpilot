@@ -724,6 +724,7 @@ fn source_transaction_and_rollback_continue_when_notifications_cannot_be_saved()
                 root.clone().into_os_string(),
                 "--target".into(),
                 target.clone().into(),
+                "--allow-legacy-clone".into(),
                 "--reserve-bytes".into(),
                 "0".into(),
             ]
@@ -738,7 +739,7 @@ fn source_transaction_and_rollback_continue_when_notifications_cannot_be_saved()
         assert_eq!(git(&root, &["rev-parse", "HEAD"]), target);
         let trial = crate::transaction::trial_marker(&root);
         let last = trial.with_file_name(".update-last");
-        fs::rename(trial, &last).unwrap();
+        fs::write(&last, "stale marker").unwrap();
         fs::create_dir_all(root.join("scripts")).unwrap();
         let copied_script = root.join("scripts/runtime_rollback.sh");
         fs::copy(&script, &copied_script).unwrap();
@@ -757,5 +758,547 @@ fn source_transaction_and_rollback_continue_when_notifications_cannot_be_saved()
         if _socket.is_some() {
             fs::set_permissions(&queue, fs::Permissions::from_mode(0o700)).unwrap();
         }
+    }
+}
+
+mod checkout_delta {
+    use super::*;
+    use crate::transaction::{self, StageOptions};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    struct Fixture {
+        data: tempfile::TempDir,
+        root: PathBuf,
+        staging: PathBuf,
+        previous: String,
+        commits: Vec<String>,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let data = tempfile::tempdir().unwrap();
+            let root = data.path().join("openpilot");
+            let staging = data.path().join("safe_staging");
+            fs::create_dir_all(root.join("rust/tools")).unwrap();
+            fs::create_dir_all(data.path().join("params/d")).unwrap();
+            fs::write(data.path().join("params/d/IsOnroad"), "0").unwrap();
+            git(&root, &["init", "-q", "-b", "main"]);
+            fs::create_dir(root.join("scripts")).unwrap();
+            fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/runtime_rollback.sh"),
+                root.join("scripts/runtime_rollback.sh"),
+            )
+            .unwrap();
+            fs::set_permissions(
+                root.join("scripts/runtime_rollback.sh"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            fs::write(
+                root.join("rust/tools/ensure_runtime.sh"),
+                "#!/bin/sh\ndelta_update_schema=1\n",
+            )
+            .unwrap();
+            fs::set_permissions(
+                root.join("rust/tools/ensure_runtime.sh"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            fs::write(root.join("launch_openpilot.sh"), "#!/bin/sh\n").unwrap();
+            fs::set_permissions(
+                root.join("launch_openpilot.sh"),
+                fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            fs::write(root.join("version"), "0").unwrap();
+            fs::write(root.join("removed"), "old").unwrap();
+            symlink("old", root.join("link")).unwrap();
+            git(&root, &["add", "."]);
+            let previous = commit(&root);
+            let mut commits = Vec::new();
+            for i in 1..=3 {
+                fs::write(root.join("version"), i.to_string()).unwrap();
+                fs::set_permissions(
+                    root.join("version"),
+                    fs::Permissions::from_mode(if i % 2 == 1 { 0o755 } else { 0o644 }),
+                )
+                .unwrap();
+                fs::remove_file(root.join("link")).unwrap();
+                symlink(format!("v{i}"), root.join("link")).unwrap();
+                fs::write(root.join(format!("added{i}")), "new").unwrap();
+                if i == 1 {
+                    fs::remove_file(root.join("removed")).unwrap();
+                }
+                git(&root, &["add", "-A"]);
+                commits.push(commit(&root));
+            }
+            git(&root, &["reset", "--hard", &previous]);
+            let package = release(&previous, &members("base", &[]), false);
+            run(&options(&root), &Mirror::new(package.path())).unwrap();
+            Self {
+                data,
+                root,
+                staging,
+                previous,
+                commits,
+            }
+        }
+        fn stage(&self, target: &str, reserve: u64) -> Result<String> {
+            stage(&self.root, target, reserve)
+        }
+        fn boot(&self) -> bool {
+            transaction::activate(&self.root, &self.staging, self.data.path()).unwrap()
+        }
+        fn confirm(&self) {
+            let marker = fs::read_to_string(self.staging.join(".update-trial")).unwrap();
+            assert!(transaction::confirm_trial(&self.root, &marker, || true).unwrap());
+        }
+        fn delta(&self) -> PathBuf {
+            fs::read_dir(self.staging.join("delta"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path()
+        }
+        fn child(&self, cut: &str, action: &str, expected: i32) {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "delta_tests::checkout_delta::child_boot",
+                    "--nocapture",
+                ])
+                .env("TMPDIR", self.data.path())
+                .env("GIT_TRACE2_EVENT", self.data.path().join("git-trace"))
+                .env("DELTA_TEST_ROOT", &self.root)
+                .env("DELTA_TEST_CUT", cut)
+                .env("DELTA_TEST_ACTION", action)
+                .env("CARROT_DELTA_BOOT", "1")
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(expected), "{out:?}");
+        }
+        fn check_old(&self, index: &[u8]) {
+            assert_eq!(git(&self.root, &["rev-parse", "HEAD"]), self.previous);
+            assert_eq!(fs::read(self.root.join(".git/index")).unwrap(), index);
+            assert_eq!(
+                fs::read_link(self.root.join("link")).unwrap(),
+                Path::new("old")
+            );
+            assert_eq!(
+                fs::metadata(self.root.join("version")).unwrap().mode() & 0o777,
+                0o644
+            );
+            assert_eq!(fs::read(self.root.join("version")).unwrap(), b"0");
+            assert_eq!(fs::read(self.root.join("removed")).unwrap(), b"old");
+            assert!(!self.root.join("added1").exists());
+            assert!(git(&self.root, &["diff", "--name-only", "HEAD"]).is_empty());
+        }
+    }
+    fn stage(root: &Path, target: &str, reserve: u64) -> Result<String> {
+        let mut files = members(target, &["openpilot-launch"]);
+        for name in identity::SOURCE_ASSETS {
+            files.push((name.into(), target.as_bytes().to_vec(), false));
+        }
+        let rel = release(target, &files, true);
+        let args = [
+            "--root".into(),
+            root.to_owned().into_os_string(),
+            "--target".into(),
+            target.into(),
+            "--reserve-bytes".into(),
+            reserve.to_string().into(),
+        ];
+        transaction::prepare(
+            StageOptions::parse(args.into_iter())?,
+            &Mirror::new(rel.path()),
+        )
+    }
+    #[test]
+    fn child_boot() {
+        let Some(root) = std::env::var_os("DELTA_TEST_ROOT").map(PathBuf::from) else {
+            return;
+        };
+        let staging = root.parent().unwrap().join("safe_staging");
+        let action = std::env::var("DELTA_TEST_ACTION").unwrap();
+        if let Some(target) = action.strip_prefix("stage=") {
+            stage(&root, target, 0).unwrap();
+            return;
+        }
+        if action == "confirm" {
+            let marker = fs::read_to_string(staging.join(".update-trial")).unwrap();
+            assert!(transaction::confirm_trial(&root, &marker, || true).unwrap());
+        } else if action == "rollback" {
+            transaction::rollback_delta(&root, &staging, "returned by hand").unwrap();
+        } else {
+            transaction::activate(&root, &staging, &staging).unwrap();
+        }
+    }
+    #[test]
+    fn three_updates_leave_only_active_generation() {
+        let f = Fixture::new();
+        for target in &f.commits {
+            f.child("", &format!("stage={target}"), 0);
+            assert!(!f.staging.join("finalized/.git").exists());
+            assert!(f.boot());
+            assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), *target);
+            // Include an unrelated inactive generation left by an older updater.
+            let leftover = format!("gen-{}-{}-orphan", "a".repeat(40), "b".repeat(64));
+            let store = f.root.join("rust/.runtime-packages");
+            fs::create_dir(store.join(&leftover)).unwrap();
+            fs::write(store.join(".pins").join(leftover), b"").unwrap();
+            f.child("committed-cleanup", "confirm", 86);
+            f.child("committed-cleanup", "boot", 86);
+            f.child("", "boot", 0);
+            assert_eq!(fs::read_dir(store.join(".pins")).unwrap().count(), 0);
+            assert_eq!(fs::read_dir(f.staging.join("delta")).unwrap().count(), 0);
+            assert!(!f.staging.join(".update-last").exists());
+            assert!(!f.staging.join("finalized").exists());
+            assert!(!fs::read_dir(&f.staging).unwrap().flatten().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with("old_openpilot.")));
+            assert_eq!(
+                fs::read_dir(f.root.join("rust/.runtime-packages"))
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("gen-"))
+                    .count(),
+                1
+            );
+        }
+        let trace = fs::read_to_string(f.data.path().join("git-trace")).unwrap();
+        assert!(trace.contains("diff-tree"));
+        for line in trace.lines() {
+            let event: serde_json::Value = serde_json::from_str(line).unwrap();
+            if let Some(args) = event["argv"].as_array() {
+                assert!(!args.iter().any(|a| a == "clone"));
+            }
+        }
+    }
+    #[test]
+    fn interrupted_apply_and_repeated_interrupted_rollback() {
+        for point in [
+            "A1",
+            "A2",
+            "before-file-rename",
+            "before-A3",
+            "after-A3",
+            "R1",
+        ] {
+            let f = Fixture::new();
+            f.stage(&f.commits[0], 0).unwrap();
+            let index = fs::read(f.root.join(".git/index")).unwrap();
+            if point == "R1" {
+                assert!(f.boot());
+                f.child(point, "rollback", 86);
+            } else {
+                f.child(point, "boot", 86);
+            }
+            for _ in 0..2 {
+                f.child("R1", "boot", 86);
+            }
+            f.child("", "boot", 0);
+            f.child("", "boot", 0);
+            f.check_old(&index);
+        }
+    }
+    #[test]
+    fn prepared_git_writer_dies_and_exact_locks_are_recovered() {
+        // Give this fixture a private process table so concurrent Git fixtures
+        // cannot legitimately hold up recovery.
+        let exe = std::env::current_exe().unwrap();
+        if std::env::var_os("DELTA_PRIVATE_PROC").is_none() {
+            let out = Command::new("unshare")
+                .args(["--user", "--map-root-user", "--pid", "--fork", "--mount-proc"])
+                .arg(exe)
+                .args(["--exact", "delta_tests::checkout_delta::prepared_git_writer_dies_and_exact_locks_are_recovered", "--nocapture"])
+                .env("DELTA_PRIVATE_PROC", "1").output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            return;
+        }
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        let index = fs::read(f.root.join(".git/index")).unwrap();
+        f.child("git-prepared", "boot", 86);
+        let lock = f.root.join(".git/refs/heads/main.lock");
+        assert!(lock.exists());
+        let unrelated = f.root.join(".git/other.lock");
+        fs::write(&unrelated, "foreign").unwrap();
+        let held = fs::File::open(&lock).unwrap();
+        f.child("", "boot", 101);
+        assert!(lock.exists());
+        drop(held);
+        f.child("", "boot", 0);
+        f.child("", "boot", 0);
+        f.check_old(&index);
+        assert!(!lock.exists());
+        assert_eq!(fs::read(unrelated).unwrap(), b"foreign");
+    }
+    #[test]
+    fn skipped_releases_replace_only_after_publication() {
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        let first = f.delta();
+        let marker = f.staging.join("finalized/.runtime-update-ready.json");
+        let bytes = fs::read(&marker).unwrap();
+        assert!(f.stage(&f.commits[2], 1 << 60).is_err());
+        assert_eq!(fs::read(&marker).unwrap(), bytes);
+        assert!(first.exists());
+        f.stage(&f.commits[2], 0).unwrap();
+        assert!(!first.exists());
+        assert_eq!(fs::read_dir(f.staging.join("delta")).unwrap().count(), 1);
+        let plan: serde_json::Value =
+            serde_json::from_slice(&fs::read(f.delta().join("plan.json")).unwrap()).unwrap();
+        assert_eq!(plan["previous"], f.previous);
+        assert_eq!(plan["target"], f.commits[2]);
+        assert!(f.boot());
+        f.confirm();
+    }
+    #[test]
+    fn power_loss_on_each_side_of_ready_publication() {
+        for (cut, selected) in [("before-publish", 0), ("after-publish", 2)] {
+            let f = Fixture::new();
+            f.stage(&f.commits[0], 0).unwrap();
+            f.child(cut, &format!("stage={}", f.commits[2]), 86);
+            assert!(f.boot());
+            assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.commits[selected]);
+            f.confirm();
+            assert_eq!(fs::read_dir(f.staging.join("delta")).unwrap().count(), 0);
+        }
+    }
+    #[test]
+    fn manual_and_third_boot_rollback_offline() {
+        for manual in [true, false] {
+            let f = Fixture::new();
+            f.stage(&f.commits[0], 0).unwrap();
+            for n in 0..8 {
+                fs::create_dir(f.staging.join(format!("rejected-{n:040x}"))).unwrap();
+            }
+            let index = fs::read(f.root.join(".git/index")).unwrap();
+            assert!(f.boot());
+            if manual {
+                let started = std::time::Instant::now();
+                f.child("", "rollback", 0);
+                eprintln!("manual rollback {:?} (host fixture)", started.elapsed());
+            } else {
+                for _ in 0..3 {
+                    f.child("", "boot", 0);
+                }
+            }
+            f.check_old(&index);
+            assert_eq!(
+                fs::read_dir(&f.staging)
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("rejected-"))
+                    .count(),
+                8
+            );
+        }
+    }
+    #[test]
+    fn guarded_boot_paths_collisions_and_unique_assets() {
+        let f = Fixture::new();
+        let name = f.root.join("added1");
+        fs::write(&name, "user").unwrap();
+        assert!(f.stage(&f.commits[0], 0).is_err());
+        assert_eq!(fs::read(&name).unwrap(), b"user");
+        fs::remove_file(name).unwrap();
+        f.stage(&f.commits[0], 0).unwrap();
+        let plan: serde_json::Value =
+            serde_json::from_slice(&fs::read(f.delta().join("plan.json")).unwrap()).unwrap();
+        for path in identity::SOURCE_ASSETS {
+            assert_eq!(
+                plan["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|e| e["path"] == path && e["is_source_asset"] == true)
+                    .count(),
+                1
+            );
+        }
+        git(&f.root, &["rm", "launch_openpilot.sh"]);
+        let bad = commit(&f.root);
+        git(&f.root, &["reset", "--hard", &f.previous]);
+        assert!(f.stage(&bad, 0).is_err());
+        assert!(f.root.join("launch_openpilot.sh").is_file());
+    }
+    #[test]
+    fn file_directory_transitions_survive_repeated_rollback() {
+        let f = Fixture::new();
+        git(&f.root, &["rm", "version"]);
+        fs::create_dir(f.root.join("version")).unwrap();
+        fs::write(f.root.join("version/child"), "nested").unwrap();
+        git(&f.root, &["add", "version/child"]);
+        let target = commit(&f.root);
+        git(&f.root, &["reset", "--hard", &f.previous]);
+        f.stage(&target, 0).unwrap();
+        let index = fs::read(f.root.join(".git/index")).unwrap();
+        f.child("A2", "boot", 86);
+        f.child("R1", "boot", 86);
+        f.child("", "boot", 0);
+        f.check_old(&index);
+    }
+    #[test]
+    #[ignore = "release qualification uses the pinned baseline and new host executables"]
+    fn legacy_installer_cli_and_compact_rollback() {
+        // The local release qualification additionally supplies the unmodified
+        // baseline executable. Regular crate tests exercise the same ABI below.
+        let installer = std::env::var_os("DELTA_BASE_INSTALLER").expect("baseline installer");
+        let current = std::env::var_os("DELTA_CURRENT_INSTALLER").unwrap();
+        for rollback in [true, false] {
+            let f = Fixture::new();
+            let target = &f.commits[0];
+            let rel = release(target, &members(target, &["openpilot-launch"]), false);
+            let archive = rel
+                .path()
+                .join(format!("openpilot-rust-{target}-aarch64.tar.gz"));
+            let descriptor = rel.path().join("runtime-release.json");
+            let run = |cmd: &mut Command| {
+                let out = cmd.output().unwrap();
+                assert!(out.status.success(), "{out:?}");
+            };
+            run(Command::new(&installer)
+                .arg("--stage-update")
+                .arg("--root")
+                .arg(&f.root)
+                .arg("--target")
+                .arg(target)
+                .arg("--archive")
+                .arg(&archive)
+                .arg("--descriptor")
+                .arg(&descriptor)
+                .args(["--reserve-bytes", "0"]));
+            // Exercise the target installer's normal activation ABI against the
+            // old installer's staged checkout, without a release server.
+            let candidate = f.staging.join("finalized");
+            fs::remove_file(candidate.join("rust/.runtime-active")).unwrap();
+            run(Command::new(&current)
+                .arg("--root")
+                .arg(&candidate)
+                .arg("--reuse")
+                .arg(&f.root)
+                .args(["--reserve-bytes", "0"])
+                .arg("--archive")
+                .arg(&archive)
+                .arg("--descriptor")
+                .arg(&descriptor));
+            assert!(candidate.join("rust/.runtime-active").is_dir());
+            run(Command::new(&current)
+                .arg("--root")
+                .arg(f.staging.join("finalized"))
+                .arg("--reuse")
+                .arg(&f.root)
+                .args(["--reserve-bytes", "0", "--check"]));
+            run(Command::new(&installer)
+                .args(["--activate-update", "--root"])
+                .arg(&f.root)
+                .arg("--staging")
+                .arg(&f.staging));
+            fs::write(f.staging.join(".update-last"), "stale marker").unwrap();
+            if rollback {
+                let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../scripts/runtime_rollback.sh");
+                fs::create_dir_all(f.root.join("scripts")).unwrap();
+                let dest = f.root.join("scripts/runtime_rollback.sh");
+                fs::copy(script, &dest).unwrap();
+                let bin = f.data.path().join("test-bin");
+                fs::create_dir(&bin).unwrap();
+                symlink("/bin/true", bin.join("sudo")).unwrap();
+                let path = std::env::join_paths(
+                    std::iter::once(bin)
+                        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+                )
+                .unwrap();
+                use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+                let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+                inotify::add_watch(&fd, &f.staging, WatchFlags::DELETE | WatchFlags::MOVED_FROM)
+                    .unwrap();
+                run(Command::new("bash").arg(&dest).env("PATH", path));
+                let mut bytes = [std::mem::MaybeUninit::uninit(); 4096];
+                let mut reader = inotify::Reader::new(fd, &mut bytes);
+                let mut deleted = false;
+                let mut exchanged = false;
+                while let Ok(event) = reader.next() {
+                    let file = event
+                        .file_name()
+                        .and_then(|n| n.to_str().ok())
+                        .unwrap_or("");
+                    if file == ".update-last" && event.events().contains(ReadFlags::DELETE) {
+                        deleted = true;
+                    }
+                    if file.starts_with("old_openpilot.")
+                        && event.events().contains(ReadFlags::MOVED_FROM)
+                    {
+                        assert!(deleted);
+                        exchanged = true;
+                    }
+                }
+                assert!(exchanged);
+                assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.previous);
+                let rejected = f.staging.join(format!("rejected-{target}"));
+                assert_eq!(fs::read_dir(rejected).unwrap().count(), 2);
+            } else {
+                f.confirm();
+            }
+            assert!(!f.staging.join(".update-trial").exists());
+            assert!(!f.staging.join(".update-last").exists());
+            assert!(!fs::read_dir(&f.staging).unwrap().flatten().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with("old_openpilot.")));
+        }
+    }
+    #[test]
+    fn stable_notice_and_deferred_parked_cleanup() {
+        use openpilot_update_notify::{Kind, Observation, DIRECTORY, SOCKET};
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        assert!(f.boot());
+        let backup = f.staging.join("old_openpilot.XyZ123");
+        fs::create_dir(&backup).unwrap();
+        git(&backup, &["init", "-q"]);
+        commit(&backup);
+        let onroad = f.data.path().join("params/d/IsOnroad");
+        fs::write(&onroad, "1").unwrap();
+        let queue = f.staging.join(DIRECTORY);
+        fs::create_dir_all(&queue).unwrap();
+        let socket = std::os::unix::net::UnixDatagram::bind(queue.join(SOCKET)).unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+            .unwrap();
+        f.confirm();
+        let mut buf = [0; 8192];
+        let n = socket.recv(&mut buf).unwrap();
+        let event: Observation = serde_json::from_slice(&buf[..n]).unwrap();
+        assert_eq!(event.kind, Kind::Stable);
+        assert_eq!(event.to.as_ref(), Some(&f.commits[0]));
+        assert!(!f.staging.join(".update-last").exists());
+        assert!(backup.is_dir());
+        assert!(f.staging.join(".legacy-cleanup-pending").is_file());
+        fs::write(onroad, "0").unwrap();
+        assert!(!transaction::retry_legacy_cleanup(&f.root).unwrap());
+        assert!(!backup.exists());
+    }
+    #[test]
+    fn legacy_confirm_retires_backup_when_parked() {
+        let f = Fixture::new();
+        let backup = f.staging.join("old_openpilot.abc123");
+        fs::create_dir_all(&backup).unwrap();
+        git(&backup, &["init", "-q"]);
+        commit(&backup);
+        let marker = format!(
+            "backup={}\nprevious={}\ntarget={}\n",
+            backup.display(),
+            f.commits[0],
+            f.previous
+        );
+        fs::write(f.staging.join(".update-trial"), &marker).unwrap();
+        fs::write(f.staging.join(".update-last"), "stale").unwrap();
+        assert!(!transaction::confirm_trial(&f.root, &marker, || false).unwrap());
+        assert!(transaction::confirm_trial(&f.root, &marker, || true).unwrap());
+        assert!(!backup.exists());
+        assert!(!f.staging.join(".update-last").exists());
     }
 }

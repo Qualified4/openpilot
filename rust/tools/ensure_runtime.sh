@@ -2,6 +2,7 @@
 # The checkout pins the installer. Qualified4's exact-SHA HTTPS Release is the
 # package publisher, and the installer validates the descriptor and payload.
 set -euo pipefail
+delta_update_schema=1
 umask 077
 root=$1
 sha=$(git -C "$root" rev-parse --verify HEAD)

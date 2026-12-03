@@ -5,7 +5,19 @@ _start_update_observer() {
     "$RUST_LAUNCH_ROOT/rust/bin/openpilot-cweb-push" --update-notify-only "$RUST_LAUNCH_ROOT" </dev/null >/dev/null 2>&1 &
   fi
 }
-if [[ $(uname -m) == aarch64 ]]; then
+_staging="$(dirname -- "$RUST_LAUNCH_ROOT")/safe_staging"
+_delta_boot=0
+for _journal in "$_staging"/delta/*/journal.json; do
+  [[ -f $_journal ]] && _delta_boot=1
+done
+[[ -f $_staging/finalized/.runtime-update-ready.json && ! -e $_staging/finalized/.git ]] && _delta_boot=1
+if [[ -f $_staging/finalized/.runtime-update-ready.json ]]; then
+  for _plan in "$_staging"/delta/*/plan.json; do
+    [[ -f $_plan ]] && _delta_boot=1
+  done
+fi
+if (( _delta_boot )); then export CARROT_DELTA_BOOT=1; fi
+if [[ $(uname -m) == aarch64 && $_delta_boot -eq 0 ]]; then
   _need_runtime=0
   if [[ ! -x "$RUST_LAUNCH_ROOT/rust/bin/openpilot-launch" || ! -f "$RUST_LAUNCH_ROOT/rust/runtime-manifest.json" ]]; then
     _need_runtime=1
@@ -30,8 +42,8 @@ if [[ $(uname -m) == aarch64 ]]; then
       export CARROT_RUNTIME_INSTALL_FAILURE="${_reason:-runtime install failed}"
     fi
   fi
-  set -- --require-agnos-package "$@"
 fi
+if [[ $(uname -m) == aarch64 ]]; then set -- --require-agnos-package "$@"; fi
 export LD_LIBRARY_PATH="$RUST_LAUNCH_ROOT/rust/bin/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # An exchanged checkout is on trial until its manager has run for two minutes
 # (the installer writes the marker, the launcher retires it). A launcher that
@@ -43,7 +55,7 @@ _rollback_notice() {
   "$RUST_LAUNCH_ROOT/rust/bin/openpilot-cweb-push" --update-notify-signal \
     "$RUST_LAUNCH_ROOT" automatic_rollback: "$1" '' '' </dev/null >/dev/null 2>&1 &
 }
-if [[ -f $_trial ]]; then
+if [[ -f $_trial && $_delta_boot -eq 0 ]]; then
   echo boot >> "$_trial.attempts"
   if (( $(wc -l < "$_trial.attempts") >= 3 )); then
     _start_update_observer

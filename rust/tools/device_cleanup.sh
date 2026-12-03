@@ -14,6 +14,13 @@
 set -uo pipefail
 mode=${1:-} root=${2:-} store=${3:-}
 [[ -n $mode && -d $root && -d $store ]] || { echo 'usage: device_cleanup.sh now|git|staging ROOT STORE' >&2; exit 2; }
+staging=${UPDATER_STAGING_ROOT:-/data/safe_staging}
+pending_update() {
+  [[ -e $staging/.update-trial || -e $staging/finalized/.runtime-update-ready.json ||
+     -e $staging/.legacy-cleanup-pending || -e $staging/.runtime-update-journal.json ]] ||
+    compgen -G "$staging/delta/*/journal.json" >/dev/null
+}
+pending_update && exit 0
 log=$store/cleanup.log
 free_mb() { df -Pm "$root" | awk 'NR == 2 {print $4}'; }
 note() { echo "[$(date '+%F %T')] $*" >> "$log"; }
@@ -53,6 +60,7 @@ trim_git() {
     note 'git: repository busy for 30 min; trim skipped'
     return 0
   fi
+  pending_update && return 0
   cd "$root" || return 0
   local head branch upstream ref before gitdir
   head=$(git rev-parse -q --verify 'HEAD^{commit}') || return 0

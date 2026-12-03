@@ -20,8 +20,9 @@ fn main() {
     let activate = std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--activate-update");
-    if activate {
-        if let Err(error) = activate_update(args.skip(1)) {
+    let rollback = args.peek().is_some_and(|arg| arg == "--rollback-delta");
+    if activate || rollback {
+        if let Err(error) = activate_update(args.skip(1), rollback) {
             eprintln!("runtime installer: {error}");
             std::process::exit(1);
         }
@@ -76,6 +77,7 @@ fn main() {
 /// `rejected-<sha>` and leaves ROOT as it was.
 fn activate_update(
     mut args: impl Iterator<Item = std::ffi::OsString>,
+    rollback: bool,
 ) -> openpilot_runtime_installer::Result<()> {
     use std::path::PathBuf;
     let usage = || {
@@ -97,6 +99,13 @@ fn activate_update(
         .unwrap_or(std::path::Path::new("/data"))
         .join("params");
     use openpilot_runtime_installer::transaction;
+    if rollback {
+        return transaction::rollback_delta(
+            &root,
+            &staging,
+            &std::env::var("CARROT_ROLLBACK_REASON").unwrap_or_else(|_| "returned by hand".into()),
+        );
+    }
     match transaction::activate(&root, &staging, &params) {
         Ok(true) => {
             println!("Update exchanged: the next boot starts it");
@@ -107,7 +116,7 @@ fn activate_update(
         )),
         Err(error) => {
             let reason = format!("Update not installed: {error}");
-            match transaction::reject(&staging, &reason) {
+            match transaction::reject(&root, &staging, &reason) {
                 Ok(rejected) => eprintln!("staged update moved to {}", rejected.display()),
                 Err(error) => eprintln!("staged update left in place: {error}"),
             }

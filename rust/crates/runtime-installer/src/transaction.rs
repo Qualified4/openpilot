@@ -1,8 +1,10 @@
 //! Stage source and its matching native package together; switch only at startup.
+mod patch;
 use crate::{activation::sync_directory, checkout_sha, identity, invalid, Options, Result};
 use openpilot_update_notify::{
     self as notify, Component, Identity, Kind, Observation, Producer, Trigger,
 };
+pub use patch::{confirm_trial, retry_legacy_cleanup, rollback_delta};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -53,6 +55,7 @@ pub struct StageOptions {
     branch: Option<String>,
     detach: bool,
     ff_only: bool,
+    allow_legacy_clone: bool,
     offline: Option<(PathBuf, PathBuf)>,
     reserve: u64,
 }
@@ -66,6 +69,7 @@ impl StageOptions {
         let mut branch = None;
         let mut detach = false;
         let mut ff_only = false;
+        let mut allow_legacy_clone = false;
         let mut archive = None;
         let mut descriptor = None;
         let mut reserve = super::DEFAULT_RESERVE;
@@ -78,11 +82,12 @@ impl StageOptions {
                 Some("--params-root") if params.is_none() => params = Some(PathBuf::from(super::value(&mut args)?)),
                 Some("--branch") if branch.is_none() => branch = Some(text(super::value(&mut args)?)?),
                 Some("--detach") if !detach => detach = true,
+                Some("--allow-legacy-clone") => allow_legacy_clone = true,
                 Some("--ff-only") if !ff_only => ff_only = true,
                 Some("--archive") if archive.is_none() => archive = Some(PathBuf::from(super::value(&mut args)?)),
                 Some("--descriptor") if descriptor.is_none() => descriptor = Some(PathBuf::from(super::value(&mut args)?)),
                 Some("--reserve-bytes") => reserve = text(super::value(&mut args)?)?.parse().map_err(|_| invalid("invalid reserve"))?,
-                _ => return Err(invalid("usage: openpilot-runtime-install --stage-update --root ROOT --target REV [--source CHECKOUT] [--staging PATH] [--params-root PATH] [--branch NAME | --detach] [--archive PATH --descriptor PATH] [--reserve-bytes BYTES]")),
+                _ => return Err(invalid("usage: openpilot-runtime-install --stage-update --root ROOT --target REV [--source CHECKOUT] [--allow-legacy-clone] [--staging PATH] [--params-root PATH] [--branch NAME | --detach] [--archive PATH --descriptor PATH] [--reserve-bytes BYTES]")),
             }
         }
         if detach && branch.is_some() {
@@ -106,6 +111,7 @@ impl StageOptions {
             branch,
             detach,
             ff_only,
+            allow_legacy_clone,
             offline,
             reserve,
         })
@@ -126,6 +132,13 @@ fn git_command(root: &Path) -> Command {
             "-c",
             "core.fsmonitor=false",
         ])
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_LFS_SKIP_SMUDGE", "1")
         .current_dir(root);
     command
@@ -166,8 +179,20 @@ fn config_values(root: &Path, pattern: &str) -> Result<Vec<(String, String)>> {
         })
         .collect()
 }
-fn acquire(staging: &Path) -> Result<File> {
+struct StagingLock(File);
+
+impl Drop for StagingLock {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly share the open file description until
+        // exec closes its CLOEXEC descriptor. End our ownership immediately.
+        let _ = self.0.unlock();
+    }
+}
+
+fn acquire(staging: &Path) -> Result<StagingLock> {
+    use std::os::unix::fs::OpenOptionsExt;
     let lock = OpenOptions::new()
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .create(true)
         .truncate(false)
         .read(true)
@@ -175,7 +200,7 @@ fn acquire(staging: &Path) -> Result<File> {
         .open(staging.join(".runtime-update.lock"))?;
     lock.try_lock()
         .map_err(|e| invalid(format!("native update transaction is busy: {e}")))?;
-    Ok(lock)
+    Ok(StagingLock(lock))
 }
 fn pending_nonce(name: &str) -> Option<&str> {
     name.strip_prefix(PENDING_PREFIX).filter(|nonce| {
@@ -457,7 +482,7 @@ pub fn rejected_path(staging: &Path, target: &str) -> PathBuf {
 /// Move a prepared update that failed to activate out of the startup path,
 /// with its reason, so the current checkout and runtime keep booting.
 /// Returns the rejected directory.
-pub fn reject(staging: &Path, reason: &str) -> Result<PathBuf> {
+pub fn reject(root: &Path, staging: &Path, reason: &str) -> Result<PathBuf> {
     let _lock = acquire(staging)?;
     let journal = staging.join(JOURNAL);
     let finalized = staging.join("finalized");
@@ -465,23 +490,34 @@ pub fn reject(staging: &Path, reason: &str) -> Result<PathBuf> {
         .or_else(|_| read_ready(&finalized))
         .ok()
         .filter(|ready| ready.validate().is_ok());
-    let target = ready
+    if patch::pending(staging)?.is_some() {
+        return Err(invalid("update recovery is pending"));
+    }
+    let r = ready
         .as_ref()
-        .map_or("unknown", |ready| &ready.target_commit);
-    let rejected = rejected_path(staging, target);
+        .ok_or_else(|| invalid("missing valid update identity; preserving candidate"))?;
+    if finalized.join(".git").exists()
+        && (checkout_sha(&finalized)? != r.target_commit
+            || !patch::disposable_checkout(&finalized)?)
+    {
+        return Err(invalid(
+            "previous checkout or local user data requires recovery",
+        ));
+    }
+    if finalized.exists() && patch::mounted_below(&finalized)? {
+        return Err(invalid("candidate has an active mount"));
+    }
     let result: Result<_> = (|| {
-        if fs::symlink_metadata(&rejected).is_ok() {
-            fs::remove_dir_all(&rejected)?;
+        let rejected = patch::record_rejection(root, staging, r, reason)?;
+        if journal.try_exists()? {
+            write_json(&rejected.join(JOURNAL), r)?;
         }
-        if fs::symlink_metadata(&finalized).is_ok_and(|m| m.is_dir()) {
-            fs::rename(&finalized, &rejected)?;
-        } else {
-            fs::create_dir(&rejected)?;
+        if finalized.try_exists()? {
+            fs::remove_dir_all(&finalized)?;
         }
-        if fs::symlink_metadata(&journal).is_ok() {
-            fs::rename(&journal, rejected.join(JOURNAL))?;
+        if journal.try_exists()? {
+            fs::remove_file(&journal)?;
         }
-        fs::write(rejected.join("reason.txt"), format!("{reason}\n"))?;
         sync_directory(staging)?;
         Ok(rejected)
     })();
@@ -645,7 +681,10 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
         return Err(invalid("target is not an exact source commit"));
     }
     if options.ff_only {
-        git(&root, &["merge-base", "--is-ancestor", &previous, &target])?;
+        git(
+            &source,
+            &["merge-base", "--is-ancestor", &previous, &target],
+        )?;
     }
     let remotes = config_values(&root, "^(remote|url)\\.")?;
     let branch = if options.detach {
@@ -723,6 +762,42 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
             "pending activation journal requires startup recovery",
         ));
     }
+    if patch::pending(&staging)?.is_some() || staging.join(".update-trial").exists() {
+        return Err(invalid("another update is on trial or requires recovery"));
+    }
+    let capable = git(
+        &source,
+        &["show", &format!("{target}:rust/tools/ensure_runtime.sh")],
+    )
+    .is_ok_and(|script| script.lines().any(|line| line == "delta_update_schema=1"));
+    let recoverable = fs::read_to_string(root.join("rust/tools/ensure_runtime.sh"))
+        .is_ok_and(|script| script.lines().any(|line| line == "delta_update_schema=1"))
+        && staging.file_name() != Some(std::ffi::OsStr::new("transition"));
+    if capable && recoverable {
+        let producer = stage_producer(&root, &previous, &target);
+        producer.emit(Kind::Prepare);
+        let result = patch::stage(
+            &root,
+            &source,
+            &staging,
+            &previous,
+            &target,
+            branch,
+            tracking,
+            options.offline.as_ref(),
+            options.reserve,
+            download,
+        );
+        if let Err(error) = &result {
+            producer.emit(crate::notify_failure(error));
+        }
+        return result;
+    }
+    if !options.allow_legacy_clone {
+        return Err(invalid(
+            "target or active bootstrap does not support this delta recovery path; use --allow-legacy-clone for a full checkout",
+        ));
+    }
     clean_pending(&staging)?;
     let finalized = staging.join("finalized");
     clean_unreachable(&finalized, &previous)?;
@@ -731,7 +806,13 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
     } else {
         None
     };
-    if let Ok(ready) = read_ready(&finalized) {
+    if let Ok(ready) = read_ready(&finalized).and_then(|r| {
+        if finalized.join(".git").exists() {
+            Ok(r)
+        } else {
+            Err(invalid("delta stub"))
+        }
+    }) {
         let actual_branch = git(&finalized, &["branch", "--show-current"])?;
         let tracking_matches = branch.as_ref().is_none_or(|branch| {
             let actual = git(
@@ -1090,6 +1171,30 @@ pub fn adopt(options: StageOptions, download: &impl super::Download) -> Result<S
 /// Called by the native launcher before starting children, under its boot lock.
 /// Atomic exchange keeps a complete checkout at the normal startup path at every
 /// crash point. No nonatomic rename fallback is permitted on other filesystems.
+pub fn delta_pending(staging: &Path) -> Result<bool> {
+    Ok(patch::pending(staging)?.is_some())
+}
+
+pub fn requires_delta_boot(staging: &Path) -> Result<bool> {
+    if delta_pending(staging)? {
+        return Ok(true);
+    }
+    let dir = staging.join("finalized");
+    if !dir.join(READY).is_file() {
+        return Ok(false);
+    }
+    if !dir.join(".git").exists() {
+        return Ok(true);
+    }
+    let ready = read_ready(&dir)?;
+    ready.validate()?;
+    Ok(staging
+        .join("delta")
+        .join(ready.nonce)
+        .join("plan.json")
+        .is_file())
+}
+
 pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
     if !staging.try_exists()? {
         return Ok(false);
@@ -1107,6 +1212,9 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
         ));
     }
     let _lock = acquire(staging)?;
+    if let Some(result) = patch::boot(root, staging)? {
+        return Ok(result);
+    }
     let journal = staging.join(JOURNAL);
     let finalized = staging.join("finalized");
     let pending = match fs::symlink_metadata(&journal) {
@@ -1237,6 +1345,16 @@ fn arm_trial(root: &Path, backup: &Path, ready: &Ready) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn releasing_the_staging_lock_releases_inherited_descriptors() {
+        let staging = tempfile::tempdir().unwrap();
+        let guard = acquire(staging.path()).unwrap();
+        let _inherited = guard.0.try_clone().unwrap();
+        assert!(acquire(staging.path()).is_err());
+        drop(guard);
+        assert!(acquire(staging.path()).is_ok());
+    }
+
+    #[test]
     fn clean_pending_keeps_the_notification_outbox() {
         let temp = tempfile::tempdir().unwrap();
         let queue = temp.path().join(notify::DIRECTORY);
@@ -1287,7 +1405,7 @@ mod tests {
         };
         write_json(&finalized.join(READY), &ready).unwrap();
         write_json(&staging.join(JOURNAL), &ready).unwrap();
-        let rejected = reject(staging, "Update not installed: test").unwrap();
+        let rejected = reject(temp.path(), staging, "Update not installed: test").unwrap();
         assert_eq!(rejected, rejected_path(staging, &"c".repeat(40)));
         assert!(!finalized.exists() && !staging.join(JOURNAL).exists());
         assert!(rejected.join(READY).is_file() && rejected.join(JOURNAL).is_file());

@@ -53,6 +53,15 @@ fn trial_marker(path: &Path, staging: &Path) -> Option<Identity> {
             .find_map(|(key, value)| (key == name).then_some(value))
     };
     let backup = Path::new(field("backup")?);
+    if field("mode") == Some("delta") {
+        let nonce = field("nonce")?;
+        let id = Identity {
+            previous: field("previous")?.into(),
+            target: field("target")?.into(),
+            nonce: nonce.into(),
+        };
+        return (id.valid() && backup == Path::new("delta").join(nonce)).then_some(id);
+    }
     let parent = backup.parent()?;
     if parent != staging && parent != staging.join("transition") {
         return None;
@@ -285,7 +294,10 @@ impl Markers {
                 }
                 continue;
             }
-            if !same(&id.previous) || read_head(&directory).as_deref() != Some(id.target.as_str()) {
+            if !same(&id.previous)
+                || (directory.join(".git").exists()
+                    && read_head(&directory).as_deref() != Some(id.target.as_str()))
+            {
                 continue;
             }
             let trigger = match reason {

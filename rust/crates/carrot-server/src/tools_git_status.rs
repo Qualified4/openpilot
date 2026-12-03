@@ -1,5 +1,5 @@
 //! Original Tools Git status GET route from features/tools/routes.py (#225).
-mod staged;
+pub(crate) mod staged;
 use crate::{
     git_state::Store,
     git_status::{Service, State, Status},

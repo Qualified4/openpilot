@@ -18,7 +18,7 @@ struct Marker {
     nonce: String,
 }
 
-fn marker(finalized: &Path) -> Option<Identity> {
+pub(crate) fn marker(finalized: &Path) -> Option<Identity> {
     if !finalized.join(".overlay_consistent").is_file() {
         return None;
     }

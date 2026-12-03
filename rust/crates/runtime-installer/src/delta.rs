@@ -61,6 +61,7 @@ pub(crate) struct Summary {
     pub reused_files: usize,
     pub downloaded_files: usize,
     pub downloaded_bytes: u64,
+    pub need_bytes: u64,
 }
 
 fn mode(executable: bool) -> u32 {
@@ -79,6 +80,22 @@ pub(crate) fn install(
     source: Source<'_>,
     download: &impl Download,
     progress: &Progress,
+) -> Result<Summary> {
+    install_reserved(
+        root, reuse, staging, descriptor, source, download, progress, 0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn install_reserved(
+    root: &Path,
+    reuse: &[PathBuf],
+    staging: &Path,
+    descriptor: &Descriptor,
+    source: Source<'_>,
+    download: &impl Download,
+    progress: &Progress,
+    reserve: u64,
 ) -> Result<Summary> {
     let index = source.blobs(descriptor);
     let base = format!("{RELEASE_ROOT}/runtime-{}", descriptor.source_commit);
@@ -118,8 +135,7 @@ pub(crate) fn install(
     if unpacked != descriptor.archive.unpacked_bytes {
         return Err(invalid("delta index size differs from sealed package"));
     }
-    let store = real_directory(root, Path::new(BLOB_STORE))?;
-    clean_partials(&store)?;
+    let store = root.join(BLOB_STORE);
     progress.set(Stage::Linking);
     let mut local = local_files(&store, reuse, &needed)?;
     let missing: Vec<_> = needed
@@ -133,7 +149,32 @@ pub(crate) fn install(
             sum.checked_add(blob.packed_bytes)
         })
         .ok_or_else(|| invalid("delta download size overflow"))?;
+    let mut growth = total_bytes;
+    for (_, blob, _) in &missing {
+        growth = growth
+            .checked_add(blob.bytes)
+            .ok_or_else(|| invalid("delta size overflow"))?;
+    }
+    if reserve > 0 {
+        // Also allow for the immutable patch and rollback copies of packaged
+        // source assets; the Git tree may contain only tiny LFS pointers.
+        for file in manifest
+            .files
+            .iter()
+            .filter(|f| identity::source_asset(&f.path))
+        {
+            let old = fs::symlink_metadata(root.join(&file.path)).map_or(0, |m| m.len());
+            growth = growth
+                .checked_add(blobs[file.sha256.as_str()].bytes)
+                .and_then(|n| n.checked_add(old))
+                .ok_or_else(|| invalid("asset size overflow"))?;
+        }
+        crate::ensure_space(root, reserve, growth)?;
+    }
+    let store = real_directory(root, Path::new(BLOB_STORE))?;
+    clean_partials(&store)?;
     let mut summary = Summary {
+        need_bytes: growth,
         reused_files: needed.len() - missing.len(),
         ..Summary::default()
     };

@@ -215,7 +215,7 @@ fn finish(root: &Path, journal: &Journal) -> Result<()> {
     sync_directory(&root.join("rust"))
 }
 
-fn replace_link(path: &Path, target: &Path) -> Result<()> {
+pub(crate) fn replace_link(path: &Path, target: &Path) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| invalid("activation path has no parent"))?;
@@ -339,6 +339,7 @@ fn clean_generations_at(root: &Path, active: &str, proc_root: &Path) -> Result<(
             && name
                 .to_str()
                 .is_some_and(|name| valid_name(name) && name != active)
+            && !store.join(".pins").join(&name).try_exists()?
             && entry.file_type()?.is_dir()
         {
             fs::remove_dir_all(entry.path())?;

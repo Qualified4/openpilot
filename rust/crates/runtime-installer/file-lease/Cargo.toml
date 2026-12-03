@@ -1,0 +1,11 @@
+[package]
+name = "openpilot-file-lease"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+libc = "0.2"
+linux-raw-sys = "0.12"

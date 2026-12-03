@@ -3182,6 +3182,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "openpilot-file-lease"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "linux-raw-sys",
+]
+
+[[package]]
 name = "openpilot-hardware-control"
 version = "0.1.0"
 dependencies = [
@@ -3985,6 +3993,7 @@ name = "openpilot-runtime-installer"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "openpilot-file-lease",
  "openpilot-update-notify",
  "ring",
  "rustix",

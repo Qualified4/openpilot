@@ -91,22 +91,39 @@ fn on_trial(paths: &Paths) -> bool {
     openpilot_runtime_installer::transaction::trial_marker(&paths.repository).is_file()
 }
 
-/// This checkout started (its manager ran for TRIAL_MANAGER_RUN): its update
-/// is no longer on trial. The record stays
-/// as `.update-last` for scripts/runtime_rollback.sh.
-fn end_trial(paths: &Paths) {
-    let marker = openpilot_runtime_installer::transaction::trial_marker(&paths.repository);
-    if !marker.is_file() {
-        return;
-    }
-    let _ = fs::remove_file(marker.with_extension("attempts"));
-    match fs::rename(&marker, marker.with_file_name(".update-last")) {
-        Ok(()) => openpilot_update_notify::Observation::new(
-            openpilot_update_notify::Kind::Rescan,
-            openpilot_update_notify::Trigger::Boot,
-        )
-        .send(&openpilot_update_notify::staging(&paths.repository)),
-        Err(error) => eprintln!("update trial: {error}"),
+fn trial_watcher(paths: &Paths) -> impl FnMut(&mut std::process::Child) + '_ {
+    let mut trial = fs::read_to_string(openpilot_runtime_installer::transaction::trial_marker(
+        &paths.repository,
+    ))
+    .ok();
+    let mut deadline = None;
+    let cleanup = paths.data.join("safe_staging/.legacy-cleanup-pending");
+    let mut cleanup_at = cleanup.is_file().then(Instant::now);
+    move |child| {
+        if cleanup_at.is_some_and(|t| Instant::now() >= t) {
+            cleanup_at =
+                openpilot_runtime_installer::transaction::retry_legacy_cleanup(&paths.repository)
+                    .unwrap_or(true)
+                    .then(|| Instant::now() + Duration::from_secs(10));
+        }
+        if let Some(marker) = trial.as_deref().filter(|_| {
+            Instant::now() >= *deadline.get_or_insert_with(|| Instant::now() + TRIAL_MANAGER_RUN)
+        }) {
+            match openpilot_runtime_installer::transaction::confirm_trial(
+                &paths.repository,
+                marker,
+                || matches!(child.try_wait(), Ok(None)),
+            ) {
+                Ok(_) => {
+                    trial = None;
+                    cleanup_at = cleanup.is_file().then(Instant::now);
+                }
+                Err(e) => {
+                    eprintln!("update trial: {e}");
+                    deadline = Some(Instant::now() + Duration::from_secs(1));
+                }
+            }
+        }
     }
 }
 
@@ -250,21 +267,7 @@ fn ready(
     )?;
     // An update on trial passes once its manager has run for two minutes; a
     // manager that stops before then is a failed start (see launch_openpilot.sh).
-    let manager_done = Arc::new(AtomicBool::new(false));
-    let trial = on_trial(paths).then(|| {
-        let (paths, done) = (paths.clone(), Arc::clone(&manager_done));
-        thread::spawn(move || {
-            pause(TRIAL_MANAGER_RUN, &done);
-            if !done.load(Ordering::Relaxed) {
-                end_trial(&paths);
-            }
-        })
-    });
-    let result = handoff::run_locked_with_signals(manager, lock, stopped, signals);
-    manager_done.store(true, Ordering::Relaxed);
-    if let Some(trial) = trial {
-        let _ = trial.join();
-    }
+    let result = handoff::run(manager, lock, stopped, Some(signals), trial_watcher(paths));
     capture.finish()?;
     let status = result?;
     if !status.success() && !stopped.load(Ordering::Relaxed) {
@@ -314,7 +317,12 @@ pub fn main() -> Result<(), Error> {
         return Ok(());
     }
     paths.environment()?;
-    openpilot_update_notify::start_sender(&paths.repository);
+    let staging = paths.data.join("safe_staging");
+    let delta_boot = openpilot_runtime_installer::transaction::requires_delta_boot(&staging)
+        .map_err(|e| Error::Configuration(e.to_string()))?;
+    if !delta_boot {
+        openpilot_update_notify::start_sender(&paths.repository);
+    }
     fs::create_dir_all(&paths.temporary)?;
     let stopped = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
@@ -325,7 +333,7 @@ pub fn main() -> Result<(), Error> {
         signal_hook::consts::SIGTERM,
     ])?;
     let mut notice = None;
-    if let Some(reason) = env::var_os(INSTALL_FAILURE) {
+    if let Some(reason) = env::var_os(INSTALL_FAILURE).filter(|_| !delta_boot) {
         env::remove_var(INSTALL_FAILURE);
         let reason = reason.to_string_lossy().into_owned();
         match system::checkout_installed_pair(&paths) {
@@ -350,6 +358,18 @@ pub fn main() -> Result<(), Error> {
         }
         return Ok(());
     };
+    // Recover mixed checkouts before starting executables from a generation
+    // that may be the subject of the interrupted transaction.
+    let early =
+        delta_boot.then(|| overlay::activate(&paths.repository, &staging, require_agnos_package));
+    if let Some(Err(e)) = &early {
+        if openpilot_runtime_installer::transaction::delta_pending(&staging).unwrap_or(true) {
+            return Err(Error::Configuration(format!("delta recovery pending: {e}")));
+        }
+    }
+    if delta_boot {
+        openpilot_update_notify::start_sender(&paths.repository);
+    }
     // One spinner for every step until the manager's UI, so no step leaves a
     // silent logo and the screen is not reinitialized between steps.
     let mut spinner = status(&paths, "Starting openpilot");
@@ -365,19 +385,31 @@ pub fn main() -> Result<(), Error> {
     if let Err(error) = system::enable_recovery_ssh(&paths) {
         eprintln!("recovery ssh: {error}");
     }
-    recovery(&paths);
-    let staging = paths.data.join("safe_staging");
+    if !delta_boot {
+        recovery(&paths);
+    }
     if staging.join("finalized").exists() || staging.join(".runtime-update-journal.json").exists() {
         // Checking a downloaded update hashes its whole runtime and checkout.
         spinner.update("Installing the update\nchecking the downloaded update");
     }
-    let activated = match overlay::activate(&paths.repository, &staging, require_agnos_package) {
+    let activated = match early
+        .unwrap_or_else(|| overlay::activate(&paths.repository, &staging, require_agnos_package))
+    {
         Ok(activated) => activated,
         Err(error) => {
+            if openpilot_runtime_installer::transaction::delta_pending(&staging).unwrap_or(true) {
+                return Err(Error::Configuration(format!(
+                    "delta recovery pending: {error}"
+                )));
+            }
             // Keep booting the current checkout and its installed runtime.
             let reason = format!("Update not installed: {error}");
             eprintln!("{reason}");
-            match openpilot_runtime_installer::transaction::reject(&staging, &reason) {
+            match openpilot_runtime_installer::transaction::reject(
+                &paths.repository,
+                &staging,
+                &reason,
+            ) {
                 Ok(rejected) => eprintln!("prepared update moved to {}", rejected.display()),
                 Err(error) => eprintln!("prepared update left in place: {error}"),
             }
@@ -392,12 +424,29 @@ pub fn main() -> Result<(), Error> {
         // the new checkout's launcher starts its own.
         system::stop_own_services(&paths.repository);
         drop(spinner);
+        if delta_boot {
+            // The transaction is durable. Replace this process so it cannot
+            // keep the retired generation's executable mapped during trial.
+            // The normal entry point takes a fresh boot lock before any work.
+            use std::os::unix::process::CommandExt;
+            lock.unlock()?;
+            drop(lock);
+            return Err(Command::new(paths.binary("openpilot-launch"))
+                .args(env::args_os().skip(1))
+                .env_remove("CARROT_DELTA_BOOT")
+                .env_remove("CARROT_BOOT_LOCK_SOCKET")
+                .env_remove("AGNOS_VERSION")
+                .current_dir(&paths.repository)
+                .exec()
+                .into());
+        }
         let temporary = tempfile::NamedTempFile::new_in(&paths.temporary)?;
         serde_json::to_writer(temporary.as_file(), &paths)?;
         let mut command = Command::new(paths.binary("openpilot-launch"));
         command
             .arg("--paths")
             .arg(temporary.path())
+            .env_remove("CARROT_DELTA_BOOT")
             .env_remove("AGNOS_VERSION")
             .current_dir(&paths.repository);
         if require_agnos_package {
@@ -411,6 +460,9 @@ pub fn main() -> Result<(), Error> {
             ));
         }
         return Ok(());
+    }
+    if delta_boot {
+        recovery(&paths);
     }
     spinner.update("Starting openpilot\nchecking the runtime package");
     let result = (|| {
@@ -474,5 +526,104 @@ mod boot_fallback_tests {
         assert!(model_boot_fallback(status(0), true).unwrap());
         assert!(model_boot_fallback(status(75), false).unwrap());
         assert!(model_boot_fallback(status(1), false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod manager_trial_tests {
+    use super::*;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn manager_stub() {
+        let Some(socket) = env::var_os("DELTA_TEST_MANAGER_SOCKET") else {
+            return;
+        };
+        assert_eq!(socket, "handshake");
+        let mut stream =
+            UnixStream::connect(env::var_os("CARROT_BOOT_LOCK_SOCKET").unwrap()).unwrap();
+        let fd = openpilot_process_supervision::receive_boot_lock(&mut stream).unwrap();
+        fd.unlock().unwrap();
+        thread::sleep(Duration::from_secs(
+            env::var("DELTA_TEST_MANAGER_SECONDS")
+                .unwrap()
+                .parse()
+                .unwrap(),
+        ));
+    }
+
+    #[test]
+    #[ignore = "release qualification measures the actual 120-second window"]
+    fn trial_requires_two_minutes_of_live_manager() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            repository: temp.path().join("openpilot"),
+            data: temp.path().into(),
+            temporary: temp.path().join("tmp"),
+            system: temp.path().join("system"),
+        };
+        fs::create_dir_all(paths.repository.join("rust")).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&paths.repository)
+                .args([
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@localhost",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "--allow-empty", "-qm", "release"]);
+        let target = git(&["rev-parse", "HEAD"]);
+        let staging = paths.data.join("safe_staging");
+        fs::create_dir(&staging).unwrap();
+        let marker = staging.join(".update-trial");
+        fs::write(
+            &marker,
+            format!(
+                "backup={}/old_openpilot.abc123\nprevious={}\ntarget={target}\n",
+                staging.display(),
+                "a".repeat(40)
+            ),
+        )
+        .unwrap();
+        let file = File::create(temp.path().join("lock")).unwrap();
+        let stopped = AtomicBool::new(false);
+        for seconds in [1, 122] {
+            let mut manager = Command::new(env::current_exe().unwrap());
+            manager
+                .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+                .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+                .env("DELTA_TEST_MANAGER_SECONDS", seconds.to_string())
+                .stdout(Stdio::null());
+            file.lock().unwrap();
+            let started = Instant::now();
+            let mut elapsed = None;
+            let mut watch = trial_watcher(&paths);
+            let status = handoff::run(manager, &file, &stopped, None, |child| {
+                watch(child);
+                if elapsed.is_none() && !marker.exists() {
+                    elapsed = Some(started.elapsed());
+                }
+            })
+            .unwrap();
+            assert!(status.success());
+            if seconds == 1 {
+                assert!(marker.exists());
+            } else {
+                let elapsed = elapsed.unwrap();
+                assert!(elapsed >= TRIAL_MANAGER_RUN);
+                eprintln!(
+                    "Stable after {:.3}s with a live manager",
+                    elapsed.as_secs_f64()
+                );
+            }
+        }
     }
 }

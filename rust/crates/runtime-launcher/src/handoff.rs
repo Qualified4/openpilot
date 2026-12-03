@@ -48,12 +48,18 @@ impl OwnedChild {
         stopped: &AtomicBool,
         signals: &mut Option<&mut Signals>,
         mut sent: bool,
+        tick: &mut impl FnMut(&mut Child),
     ) -> Result<ExitStatus, Error> {
         loop {
             self.forward(stopped, signals, &mut sent)?;
             match self.0.try_wait() {
                 Ok(Some(status)) => return Ok(status),
-                Ok(None) => thread::sleep(Duration::from_millis(25)),
+                Ok(None) => {
+                    if !sent {
+                        tick(&mut self.0);
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error.into()),
             }
@@ -84,7 +90,7 @@ pub fn run_locked(
     lock: &File,
     stopped: &AtomicBool,
 ) -> Result<ExitStatus, Error> {
-    run(command, lock, stopped, None)
+    run(command, lock, stopped, None, |_| {})
 }
 
 pub fn run_locked_with_signals(
@@ -93,14 +99,15 @@ pub fn run_locked_with_signals(
     stopped: &AtomicBool,
     signals: &mut Signals,
 ) -> Result<ExitStatus, Error> {
-    run(command, lock, stopped, Some(signals))
+    run(command, lock, stopped, Some(signals), |_| {})
 }
 
-fn run(
+pub(crate) fn run(
     mut command: Command,
     lock: &File,
     stopped: &AtomicBool,
     mut signals: Option<&mut Signals>,
+    mut tick: impl FnMut(&mut Child),
 ) -> Result<ExitStatus, Error> {
     let directory = tempfile::Builder::new()
         .prefix("op-boot-")
@@ -117,7 +124,7 @@ fn run(
     loop {
         child.forward(stopped, &mut signals, &mut sent)?;
         if stopped.load(Ordering::Relaxed) || sent {
-            return child.finish(stopped, &mut signals, sent);
+            return child.finish(stopped, &mut signals, sent, &mut tick);
         }
         if let Some(status) = child.0.try_wait()? {
             return Err(Error::Configuration(format!(
@@ -143,5 +150,5 @@ fn run(
     }
     drop(listener);
     drop(directory);
-    child.finish(stopped, &mut signals, sent)
+    child.finish(stopped, &mut signals, sent, &mut tick)
 }

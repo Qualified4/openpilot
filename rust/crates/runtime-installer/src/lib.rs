@@ -119,21 +119,19 @@ fn notify_failure(error: &Error) -> openpilot_update_notify::Kind {
     use openpilot_update_notify::Kind;
     match error {
         Error::Io(error) if error.raw_os_error() == Some(28) => Kind::DiskSpace,
-        Error::Invalid(reason) if reason.contains("free space") => Kind::DiskSpace,
+        Error::Invalid(reason)
+            if reason.contains("free space") || reason.contains("disk space") =>
+        {
+            Kind::DiskSpace
+        }
         Error::Invalid(reason) if reason.contains("SHA-256") => Kind::ChecksumMismatch,
         _ => Kind::Failed,
     }
 }
 
-fn run_observed(
-    options: &Options,
-    download: &impl Download,
-    producer: Option<&openpilot_update_notify::Producer>,
-) -> Result<()> {
+fn package_lock(root: &Path) -> Result<File> {
+    archive::real_directory(root, Path::new("rust"))?;
     use std::os::unix::fs::OpenOptionsExt;
-    let root = options.root.canonicalize()?;
-    let sha = checkout_sha(&root)?;
-    archive::real_directory(&root, Path::new("rust"))?;
     let flags = i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits())
         .map_err(|_| invalid("unsupported no-follow flag"))?;
     let lock = OpenOptions::new()
@@ -144,6 +142,17 @@ fn run_observed(
         .open(root.join("rust/.runtime-install.lock"))?;
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)
         .map_err(std::io::Error::from)?;
+    Ok(lock)
+}
+
+fn run_observed(
+    options: &Options,
+    download: &impl Download,
+    producer: Option<&openpilot_update_notify::Producer>,
+) -> Result<()> {
+    let root = options.root.canonicalize()?;
+    let sha = checkout_sha(&root)?;
+    let _lock = package_lock(&root)?;
     activation::recover(&root)?;
     if check_installed(&root, &sha).is_ok() {
         if root.join("rust/.runtime-packages").try_exists()? {

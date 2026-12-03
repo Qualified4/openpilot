@@ -39,11 +39,14 @@ impl Update {
             return Ok(unchanged());
         }
         let staging = super::staging(&repository.directory);
-        if staging
-            .join("finalized/.runtime-update-ready.json")
-            .try_exists()
-            .map_err(Error::from)?
-        {
+        if crate::tools_git_status::staged::marker(&staging.join("finalized")).is_some_and(
+            |ready| {
+                status
+                    .target_head
+                    .as_deref()
+                    .is_none_or(|target| ready.target == target)
+            },
+        ) {
             return Ok(unchanged());
         }
         self.recovery
