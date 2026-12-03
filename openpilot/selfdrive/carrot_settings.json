@@ -397,7 +397,8 @@
                 "LeadAccelResponseTF3",
                 "LeadAccelResponseTF4",
                 "DynamicTFollowLC",
-                "TFollowDecelBoost"
+                "TFollowDecelBoost",
+                "LeadVisionDecel"
               ]
             },
             {
@@ -3865,6 +3866,23 @@
       "default": 0,
       "unit": 10,
       "display_unit": "percent"
+    },
+    {
+      "group": "차량간격",
+      "name": "LeadVisionDecel",
+      "title": "비전 앞차 감속 미리 반영",
+      "descr": "주행 모델이 본 앞차 감속을 미리 반영합니다. Light Speed 2 에서는 아직 검증 전입니다. 레이더는 앞차의 약한 감속(약 -0.5 m/s²보다 약함)을 곧 끝날 것으로 예측합니다. 켬: 레이더와 주행 모델이 같은 앞차를 보고 주행 모델이 더 강한 감속(-0.6 m/s²부터, -1.2 m/s²에서 전부)을 보면, 그 감속이 이어진다고 예측해 조금 일찍 줄입니다. 앞차가 천천히 줄이다 서는 접근에서 늦게 몰리는 강한 제동이 줄어듭니다. 끔: 레이더 값만으로 예측합니다(이전 동작). 레이더가 이미 감속을 아는 경우와 두 센서가 다른 차를 볼 때는 켜도 달라지지 않습니다. 화면·레이더 표시 값은 바꾸지 않습니다. 주행 중 바꾸면 약 5초 안에 적용됩니다.",
+      "egroup": "FDIST",
+      "etitle": "Use vision lead braking early",
+      "edescr": "Uses the lead braking the driving model sees, ahead of radar. Not yet validated on Light Speed 2. Radar predicts that a lead's mild braking (weaker than about -0.5 m/s²) will soon end. On: when radar and the driving model see the same lead and the model sees harder braking (from -0.6 m/s², fully at -1.2 m/s²), the planner expects that braking to continue and slows a little earlier, so less hard braking piles up late when a lead slows gradually to a stop. Off: predicts from radar only (previous behavior). Nothing changes when radar already sees the braking or the two sensors see different cars. Displayed and radar values are unchanged. A change while driving applies within about 5 seconds.",
+      "cgroup": "跟车距离",
+      "ctitle": "提前采用视觉前车减速",
+      "cdescr": "提前采用驾驶模型看到的前车减速。尚未在 Light Speed 2 上验证。雷达会把前车的轻微减速（弱于约 -0.5 m/s²）预测为即将结束。开启：雷达与驾驶模型看到同一辆前车且模型看到更强的减速（从 -0.6 m/s² 开始，-1.2 m/s² 时完全采用）时，规划器认为减速会持续并稍早减速，前车缓慢减速至停车时，后段集中的强制动会减少。关闭：仅按雷达预测（原有行为）。雷达已识别减速或两种传感器看到不同车辆时，开启也不会改变。不改变显示和雷达数值。行驶中更改约 5 秒内生效。",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": 1,
+      "control": "toggle"
     },
     {
       "group": "감속제어",

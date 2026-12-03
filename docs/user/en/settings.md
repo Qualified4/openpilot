@@ -266,7 +266,7 @@ While external navigation is connected, deceleration, countdowns, and navigation
 | [Speed-based acceleration](cruise-gap.md#acceleration-table) | `CruiseMaxVals0` through `CruiseMaxVals6` | Maximum acceleration tendency by speed band |
 | [Stopping and restarting](cruise-gap.md#stop-resume) | `StopDistanceCarrot`, `StoppingAccel`, `VEgoStopping`, `AChangeCostStarting` | Stop position, stop entry, and restart behavior |
 | [Longitudinal tuning](cruise-gap.md#longitudinal-tuning) | `LongTuningKpV`, `LongTuningKiV`, `LongTuningKf`, `LongActuatorDelay` | Ray EV Comma Pedal applies saved gains; other Hyundai/Kia/Genesis fix/hide `100/0/100`; Toyota/Lexus fix/hide `0/0/100`; VW MEB, including ID.4, applies saved gains |
-| [Following gap](cruise-gap.md#following-gap) | `LeadDecelGap1`–`LeadDecelGap4`, `DynamicTFollowLC`, `TFollowDecelBoost` | Assumed lead braking per gap level, lane-change relief using selected leads, and deceleration margin (default 0%) |
+| [Following gap](cruise-gap.md#following-gap) | `LeadDecelGap1`–`LeadDecelGap4`, `DynamicTFollowLC`, `TFollowDecelBoost`, `LeadVisionDecel` | Assumed lead braking per gap level, lane-change relief using selected leads, deceleration margin (default 0%), and early use of vision lead braking (default off) |
 | [Following responsiveness](cruise-gap.md#lead-response) | `LeadAccelResponse`, `LeadAccelResponseTF1`–`LeadAccelResponseTF4` | Lead-start, acceleration and approach response at every following-distance level |
 | [Carrot cruise](cruise-gap.md#carrot-cruise) | `CruiseEcoControl`, `CruiseCoastingPercent`, `CarrotCruiseDecel`, `CarrotCruiseAtcDecel` | Economy control, coasting margin with a fixed entry reference (default 0%: existing control), and cruise deceleration limits |
 

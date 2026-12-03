@@ -356,6 +356,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LeadDecelGap4", {PERSISTENT, INT, "800"}},
 
     {"LeadAccelResponse", {PERSISTENT, INT, "0"}},
+    {"LeadVisionDecel", {PERSISTENT, BOOL, "0"}},
     {"LeadAccelResponseTF1", {PERSISTENT, INT, "-1"}},
     {"LeadAccelResponseTF2", {PERSISTENT, INT, "-1"}},
     {"LeadAccelResponseTF3", {PERSISTENT, INT, "-1"}},

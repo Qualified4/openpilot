@@ -245,6 +245,14 @@ At ego acceleration around -0.2 m/s² or below, the code first prevents speed ad
 
 At `TFollowDecelBoost=50`, the addition is approximately 0.03 s at -0.3 m/s², 0.125 s at -1.0 m/s², and a maximum around 0.25 s at -2.5 m/s². Range is 0–100 in steps of 10.
 
+### `LeadVisionDecel`
+
+Uses the lead braking the driving model sees, ahead of radar. Not yet validated on Light Speed 2. Default is off (`0`).
+
+Radar predicts that mild lead braking (weaker than about -0.5 m/s²) will soon end (`aLeadTau` 1.5). When on, and the radar lead and the driving-model lead (`modelV2.leadsV3`, probability above 0.5, distance within 4 m or 15%) are the same car, the radar lead is braking and the model sees harder braking, the lead acceleration given to the MPC moves toward the model's value: from -0.6 m/s², fully at -1.2 m/s², with the braking-persistence prediction (`aLeadTau`) moved toward 0.4. Once radar `aLeadTau` falls to 0.3 or below (radar already sees the braking), nothing changes.
+
+When a lead slows gradually to a stop, the car slows a little earlier and less hard braking piles up late. Off predicts from radar only (previous behavior). Displayed and radar values and the controller input are unchanged. A change while driving applies within about 5 seconds.
+
 For a clean baseline, use `DynamicTFollowLC=100`, `MyDrivingMode=3`, and `MyDrivingModeAuto=0`. If the result is still wrong, check the base gaps, stop distance, selected personality, and radar lead before adding dynamic features.
 
 <a id="lead-response"></a>

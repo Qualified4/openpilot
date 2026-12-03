@@ -19,7 +19,10 @@ fn unit(value: f64) -> f64 {
 }
 
 /// The radar input for the longitudinal MPC, or `None` when the published radar lead stands as is.
-pub fn mpc_radar(radar: &Radar, model: &Model) -> Option<Radar> {
+pub fn mpc_radar(enabled: bool, radar: &Radar, model: &Model) -> Option<Radar> {
+    if !enabled {
+        return None;
+    }
     let lead = radar.lead_one;
     let vision = model.leads_v3.first()?;
     let distance = *vision.x.first()?;
@@ -89,7 +92,7 @@ mod tests {
             }],
             ..Model::default()
         };
-        mpc_radar(&radar, &model).map_or((a_lead_k, tau), |out| {
+        mpc_radar(true, &radar, &model).map_or((a_lead_k, tau), |out| {
             (out.lead_one.a_lead_k, out.lead_one.a_lead_tau)
         })
     }
@@ -122,6 +125,6 @@ mod tests {
             },
             ..Radar::default()
         };
-        assert!(mpc_radar(&radar, &Model::default()).is_none());
+        assert!(mpc_radar(true, &radar, &Model::default()).is_none());
     }
 }

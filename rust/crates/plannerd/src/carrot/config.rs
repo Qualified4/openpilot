@@ -10,6 +10,7 @@ pub struct Config {
     pub gaps: GapParameters,
     pub lead_decel: [f64; 4],
     pub response_base: i32,
+    pub vision_lead_decel: bool,
     pub response_overrides: [i32; 4],
     pub lane_change_ratio: f64,
     pub cruise_maximum: [f64; 7],
@@ -28,6 +29,7 @@ impl Default for Config {
             gaps: GapParameters::default(),
             lead_decel: LEAD_DECELS,
             response_base: 0,
+            vision_lead_decel: false,
             response_overrides: [-1; 4],
             lane_change_ratio: 1.,
             cruise_maximum: [1.6, 1.6, 1.2, 1., 0.8, 0.7, 0.6],
@@ -76,6 +78,7 @@ impl CarrotPlanner {
                         parameters.lead_decel(key, LEAD_DECELS[index])?;
                 }
                 self.config.response_base = parameters.integer("LeadAccelResponse")?.clamp(0, 5);
+                self.config.vision_lead_decel = parameters.integer("LeadVisionDecel")? == 1;
                 for (index, key) in [
                     "LeadAccelResponseTF1",
                     "LeadAccelResponseTF2",
@@ -140,5 +143,62 @@ impl CarrotPlanner {
             ],
             &self.config.cruise_maximum,
         )? * factor)
+    }
+}
+
+#[cfg(all(test, feature = "native-skip-miri"))]
+mod tests {
+    use super::*;
+    use crate::{
+        lead::Lead,
+        model::{Model, ModelLead},
+        native_parameters::RuntimeParameters,
+        radar::Radar,
+        vision_lead,
+    };
+
+    #[test]
+    fn stored_vision_lead_toggle_controls_mpc_radar_after_refresh() {
+        let key = "LeadVisionDecel";
+        assert_eq!(openpilot_params::metadata(key).unwrap().default, Some("0"));
+        let root = tempfile::tempdir().unwrap();
+        let mut params =
+            RuntimeParameters(openpilot_params::Params::open(root.path(), "d").unwrap());
+        let mut planner = CarrotPlanner::new(&mut params).unwrap();
+        assert!(!planner.config.vision_lead_decel);
+
+        let radar = Radar {
+            lead_one: Lead {
+                status: true,
+                radar: true,
+                d_rel: 20.,
+                a_lead_k: -0.25,
+                a_lead_tau: 1.5,
+                ..Lead::default()
+            },
+            ..Radar::default()
+        };
+        let model = Model {
+            leads_v3: vec![ModelLead {
+                prob: 0.9,
+                x: vec![20.],
+                a: vec![-1.25],
+                ..ModelLead::default()
+            }],
+            ..Model::default()
+        };
+        for (stored, frames, enabled) in [(b"0", 20, false), (b"1", 100, true), (b"0", 100, false)]
+        {
+            params.0.put(key, stored).unwrap();
+            for _ in 0..frames {
+                planner.parameters_update(&mut params).unwrap();
+            }
+            let adjusted = vision_lead::mpc_radar(planner.config.vision_lead_decel, &radar, &model);
+            assert_eq!(adjusted.is_some(), enabled);
+            if let Some(output) = adjusted {
+                assert_eq!(output.lead_one.a_lead_k, -1.25);
+                assert!((output.lead_one.a_lead_tau - 0.4).abs() < 1e-12);
+            }
+        }
     }
 }

@@ -42,6 +42,7 @@
           "LeadDecelGap3",
           "LeadDecelGap4",
           "LeadAccelResponse",
+          "LeadVisionDecel",
           "LeadAccelResponseTF1",
           "LeadAccelResponseTF2",
           "LeadAccelResponseTF3",

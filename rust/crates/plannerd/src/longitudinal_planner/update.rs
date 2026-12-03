@@ -199,7 +199,11 @@ impl LongitudinalPlanner {
         let change_cost_starting = carrot.config.change_cost_starting;
         let gap_enabled =
             !reset && !car.gas_pressed && !input.force_deceleration && !carrot.lane_change_active;
-        let vision_radar = vision_lead::mpc_radar(input.carrot.radar, input.carrot.model);
+        let vision_radar = vision_lead::mpc_radar(
+            carrot.config.vision_lead_decel,
+            input.carrot.radar,
+            input.carrot.model,
+        );
         let warning = self.mpc.update(
             longitudinal_mpc::Input {
                 carrot,
