@@ -1,5 +1,10 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("{}: {source}", path.display())]
+    File {
+        path: std::path::PathBuf,
+        source: Box<Error>,
+    },
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -20,4 +25,19 @@ pub enum Error {
     Random(#[from] getrandom::Error),
     #[error(transparent)]
     Integer(#[from] std::num::TryFromIntError),
+}
+
+impl Error {
+    pub(crate) fn at(self, path: &std::path::Path) -> Self {
+        let error = Self::File {
+            path: path.to_owned(),
+            source: Box::new(self),
+        };
+        crate::diagnostics::emit(
+            openpilot_logging::log_site!(),
+            openpilot_logging::record::Level::Error,
+            error.to_string(),
+        );
+        error
+    }
 }

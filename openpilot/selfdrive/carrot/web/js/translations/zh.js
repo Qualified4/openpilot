@@ -1409,6 +1409,7 @@ window.CarrotTranslations.register("zh", {
     replay_group_diagnostics: "诊断与日志",
     replay_group_raw: "原始与底层",
     dashcam_empty: "没有驾驶记录。",
+    dashcam_empty_locked_title: "没有已完成的行车记录（{count} 个未完成或已锁定的片段）",
     dashcam_empty_title: "No dashcam records",
     dashcam_empty_desc: "Driving routes and video segments will appear here after recording.",
     selected_count: "已选 {count} 个",

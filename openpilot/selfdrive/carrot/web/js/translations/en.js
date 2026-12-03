@@ -1499,6 +1499,7 @@ window.CarrotTranslations.register("en", {
     replay_group_diagnostics: "Diagnostics",
     replay_group_raw: "Raw and low-level",
     dashcam_empty: "No driving records.",
+    dashcam_empty_locked_title: "No completed drives ({count} unfinished or locked segments)",
     dashcam_empty_title: "No dashcam records",
     dashcam_empty_desc: "Driving routes and video segments will appear here after recording.",
     selected_count: "{count} selected",

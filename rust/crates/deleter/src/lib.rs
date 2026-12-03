@@ -1,6 +1,7 @@
 //! Log-space retention policy from system/loggerd/deleter.py.
 mod names;
 pub mod platform;
+mod stale;
 pub use names::sort_key as directory_sort_key;
 
 use std::{
@@ -90,7 +91,7 @@ impl Deleter {
             let mut names = Vec::new();
             for entry in fs::read_dir(&self.root)? {
                 let entry = entry?;
-                if entry.path().is_dir() {
+                if entry.file_type()?.is_dir() {
                     names.push(entry.file_name());
                 }
             }
@@ -103,11 +104,11 @@ impl Deleter {
         })
     }
 
-    fn has_preserve(&self, name: &OsString) -> Result<bool, Error> {
+    fn has_preserve(path: &Path) -> Result<bool, Error> {
         // Logger can add a bookmark after an earlier pressure scan. Read the
         // current attribute; only the exact one-byte marker is preserved.
         let mut buffer = [0_u8; 1];
-        match rustix::fs::getxattr(self.root.join(name), "user.preserve", &mut buffer[..]) {
+        match rustix::fs::lgetxattr(path, "user.preserve", &mut buffer[..]) {
             Ok(length) => Ok(&buffer[..length] == b"1"),
             Err(rustix::io::Errno::NODATA | rustix::io::Errno::RANGE) => Ok(false),
             Err(error) => Err(io::Error::from(error).into()),
@@ -118,7 +119,7 @@ impl Deleter {
         let mut preserved = HashSet::new();
         let mut seen = 0;
         for directory in directories.iter().rev() {
-            if self.has_preserve(directory)? {
+            if Self::has_preserve(&self.root.join(directory))? {
                 if seen == 5 {
                     break;
                 }
@@ -141,6 +142,24 @@ impl Deleter {
             });
         }
         let mut directories = self.directories();
+        match self.reclaim_stale(&directories, Path::new("/proc")) {
+            Ok(Some(directory)) => {
+                return Ok(Cycle {
+                    deleted: Some(directory),
+                    wait: Duration::from_millis(100),
+                })
+            }
+            Ok(None) => {}
+            Err(error) => {
+                // Inconclusive ownership or an unstable directory listing. Retry
+                // before spending the space occupied by healthy recordings.
+                eprintln!("deleter: deferring reclamation: {error}");
+                return Ok(Cycle {
+                    deleted: None,
+                    wait: Duration::from_secs(1),
+                });
+            }
+        }
         let preserved = self.preserved_from(&directories)?;
         directories
             .sort_by_key(|name| (name == "boot" || name == "crash", preserved.contains(name)));

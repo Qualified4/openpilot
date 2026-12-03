@@ -124,7 +124,7 @@ impl Service {
         cached.routes = Some(routes.clone());
         Ok(routes)
     }
-    pub(super) fn visible_routes(&self) -> Result<Vec<Value>, Failure> {
+    pub(super) fn visible_routes(&self) -> Result<(Vec<Value>, usize), Failure> {
         let routes = self.cached_routes()?;
         let mut hidden = HashSet::new();
         'tail: for entry in &routes {
@@ -139,7 +139,7 @@ impl Service {
             }
         }
         if hidden.is_empty() {
-            return Ok(routes);
+            return Ok((routes, 0));
         }
         let mut visible = Vec::new();
         for mut entry in routes {
@@ -156,7 +156,7 @@ impl Service {
             crate::json_fields::set(&mut entry, "segmentCount", Value::integer(count))?;
             visible.push(entry);
         }
-        Ok(visible)
+        Ok((visible, hidden.len()))
     }
     pub(super) fn recent(&self, limit: usize) -> Result<Vec<Value>, Failure> {
         let mut completed = Vec::new();

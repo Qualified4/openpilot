@@ -1,5 +1,5 @@
-use crate::Error;
 use crate::diagnostics;
+use crate::Error;
 use openpilot_cereal::log_capnp::{event, sentinel::SentinelType};
 use openpilot_logging::{log_site, record::Level};
 use openpilot_params::Params;
@@ -44,17 +44,33 @@ impl Segment {
     }
 
     fn write(&mut self, bytes: &[u8], qlog: bool) -> Result<(), Error> {
-        self.rlog.write_all(bytes)?;
+        self.rlog
+            .write_all(bytes)
+            .map_err(|e| Error::from(e).at(&self.path.join("rlog.zst")))?;
         if qlog {
-            self.qlog.write_all(bytes)?;
+            self.qlog
+                .write_all(bytes)
+                .map_err(|e| Error::from(e).at(&self.path.join("qlog.zst")))?;
         }
         Ok(())
     }
 
-    fn finish(self) -> Result<(), Error> {
-        crate::files::close(self.rlog.finish()?)?;
-        crate::files::close(self.qlog.finish()?)?;
-        fs::remove_file(self.path.join("rlog.lock"))?;
+    fn finish(self, publish: bool) -> Result<(), Error> {
+        let rlog = self
+            .rlog
+            .finish()
+            .and_then(crate::files::close)
+            .map_err(|e| Error::from(e).at(&self.path.join("rlog.zst")));
+        let qlog = self
+            .qlog
+            .finish()
+            .and_then(crate::files::close)
+            .map_err(|e| Error::from(e).at(&self.path.join("qlog.zst")));
+        rlog.and(qlog)?;
+        if publish {
+            let lock = self.path.join("rlog.lock");
+            fs::remove_file(&lock).map_err(|e| Error::from(e).at(&lock))?;
+        }
         Ok(())
     }
 }
@@ -91,7 +107,7 @@ impl Logger {
         if self.segment.is_some() {
             self.sentinel(SentinelType::EndOfSegment, 0, now)?;
             if let Some(segment) = self.segment.take() {
-                segment.finish()?;
+                segment.finish(true)?;
             }
         }
         let part = self
@@ -99,7 +115,10 @@ impl Logger {
             .checked_add(1)
             .ok_or(Error::Invalid("segment overflow"))?;
         let mut segment = Segment::open(self.root.join(format!("{}--{part}", self.route)))?;
-        segment.write(&self.init, true)?;
+        if let Err(error) = segment.write(&self.init, true) {
+            let _ = segment.finish(false);
+            return Err(error);
+        }
         self.part = part;
         self.segment = Some(segment);
         self.sentinel(
@@ -121,7 +140,9 @@ impl Logger {
             .write(bytes, qlog);
         if result.is_err() {
             // Keep the lock and partial files. A later close cannot publish this segment.
-            self.segment = None;
+            if let Some(segment) = self.segment.take() {
+                let _ = segment.finish(false);
+            }
         }
         result
     }
@@ -141,7 +162,7 @@ impl Logger {
         if self.segment.is_some() {
             self.sentinel(SentinelType::EndOfRoute, signal, now)?;
             if let Some(segment) = self.segment.take() {
-                segment.finish()?;
+                segment.finish(true)?;
             }
         }
         Ok(())

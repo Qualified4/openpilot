@@ -79,11 +79,66 @@ pub fn run(environment: Environment) -> Result<(), Error> {
     let mut subscribers = MultiSubscriber::queued_for_runtime(&specifications)?;
     let route = route_name(&params)?;
     let mut logger = Logger::new(&environment.log_root, route, environment.init_data()?);
+    let recorded = record(
+        &signal,
+        &params,
+        record_audio,
+        &mut states,
+        &mut subscribers,
+        &mut logger,
+    );
+    if let Err(error) = &recorded {
+        diagnostics::emit(
+            log_site!(),
+            Level::Error,
+            format!(
+                "recording {} segment {}: {error}",
+                logger.route, logger.part
+            ),
+        );
+    }
+    let signal = signal.load(Ordering::Relaxed) as i32;
+    diagnostics::emit(log_site!(), Level::Warning, "closing logger".into());
+    if signal == rustix::process::Signal::POWER.as_raw() {
+        diagnostics::emit(log_site!(), Level::Error, "power failure".into());
+        rustix::fs::sync();
+        diagnostics::emit(log_site!(), Level::Error, "sync done".into());
+    }
+    let closed = close_writers(
+        &mut logger,
+        states.iter_mut().filter_map(|state| state.encoder.as_mut()),
+        signal,
+    );
+    recorded.and(closed)
+}
+
+fn close_writers<'a>(
+    logger: &mut Logger,
+    encoders: impl Iterator<Item = &'a mut Encoder>,
+    signal: i32,
+) -> Result<(), Error> {
+    let now = clock::now();
+    let mut result = logger.close(signal, now.as_ref().copied().unwrap_or(0));
+    result = now.map(|_| ()).and(result);
+    for encoder in encoders {
+        result = result.and(encoder.close());
+    }
+    result
+}
+
+fn record(
+    signal: &AtomicUsize,
+    params: &Params,
+    record_audio: bool,
+    states: &mut [ServiceState],
+    subscribers: &mut MultiSubscriber,
+    logger: &mut Logger,
+) -> Result<(), Error> {
     let mut rotation = Rotation {
         test_mode: std::env::var_os("LOGGERD_TEST").is_some(),
         ..Rotation::default()
     };
-    rotate(&mut logger, &mut rotation)?;
+    rotate(logger, &mut rotation)?;
     params.put("CurrentRoute", logger.route.as_bytes())?;
     let mut message_count = 0_u64;
     let mut byte_count = 0_u64;
@@ -108,7 +163,7 @@ pub fn run(environment: Environment) -> Result<(), Error> {
                 .service
                 .name;
             if matches!(name, "userBookmark" | "audioFeedback") {
-                logger.preserve(&params)?;
+                logger.preserve(params)?;
             }
             for count in 0..200 {
                 if signal.load(Ordering::Relaxed) != 0 {
@@ -135,7 +190,7 @@ pub fn run(environment: Environment) -> Result<(), Error> {
                         return Err(Error::Invalid("audio event does not match service"));
                     };
                     let data = data?;
-                    for state in &mut states {
+                    for state in states.iter_mut() {
                         if let Some(encoder) = &mut state.encoder {
                             if encoder.include_audio {
                                 if data.get_sample_rate() > 0 {
@@ -159,7 +214,7 @@ pub fn run(environment: Environment) -> Result<(), Error> {
                     Some(encoder) => {
                         rotation.last_camera_ns = clock::now()?;
                         rotation.stream_seen_ns[encoder.stream.index()] = rotation.last_camera_ns;
-                        let outcome = encoder.handle(&mut logger, std::mem::take(bytes))?;
+                        let outcome = encoder.handle(logger, std::mem::take(bytes))?;
                         byte_count = byte_count.wrapping_add(u64::try_from(outcome.bytes)?);
                         if let Some(part) = outcome.part {
                             rotation.encoder_part[encoder.stream.index()] = Some(part);
@@ -179,12 +234,12 @@ pub fn run(environment: Environment) -> Result<(), Error> {
                     diagnostics::emit(log_site!(), Level::Error, reason.into());
                 }
                 if rotation.due(now, logger.part) {
-                    rotate(&mut logger, &mut rotation)?;
-                    for state in &mut states {
+                    rotate(logger, &mut rotation)?;
+                    for state in states.iter_mut() {
                         if let Some(encoder) = &mut state.encoder {
                             encoder.close()?;
                             byte_count = byte_count
-                                .wrapping_add(u64::try_from(encoder.flush_current(&mut logger)?)?);
+                                .wrapping_add(u64::try_from(encoder.flush_current(logger)?)?);
                         }
                     }
                 }
@@ -209,19 +264,6 @@ pub fn run(environment: Environment) -> Result<(), Error> {
                     );
                 }
             }
-        }
-    }
-    let signal = i32::try_from(signal.load(Ordering::Relaxed))?;
-    diagnostics::emit(log_site!(), Level::Warning, "closing logger".into());
-    if signal == rustix::process::Signal::POWER.as_raw() {
-        diagnostics::emit(log_site!(), Level::Error, "power failure".into());
-        rustix::fs::sync();
-        diagnostics::emit(log_site!(), Level::Error, "sync done".into());
-    }
-    logger.close(signal, clock::now()?)?;
-    for state in &mut states {
-        if let Some(encoder) = &mut state.encoder {
-            encoder.close()?;
         }
     }
     Ok(())
@@ -257,6 +299,50 @@ fn rotate_with_clock(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_video_close_keeps_its_lock_and_finishes_other_writers() {
+        use crate::media::{Packet, VideoSpec, VideoWriter};
+        use openpilot_cereal::log_capnp::encode_index::Type;
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::open(&root.path().join("params"), "d").unwrap();
+        let mut logger = Logger::new(root.path(), "route".into(), Vec::new());
+        logger.next(1).unwrap();
+        let path = logger.path().unwrap().to_path_buf();
+        symlink("/dev/full", path.join("bad.hevc")).unwrap();
+        let mut encoders = Vec::new();
+        for name in ["bad.hevc", "good.hevc"] {
+            let mut encoder = Encoder::new(Stream::Road, &params).unwrap();
+            let mut writer = VideoWriter::open(
+                &path.join(name),
+                VideoSpec {
+                    width: 16,
+                    height: 16,
+                    fps: 20,
+                    audio_rate: None,
+                    codec: Type::FullHEVC,
+                },
+            )
+            .unwrap();
+            writer
+                .write(Packet {
+                    data: &[42],
+                    timestamp_us: 1,
+                    configuration: false,
+                    keyframe: true,
+                })
+                .unwrap();
+            encoder.writer = Some(writer);
+            encoders.push(encoder);
+        }
+        let error = close_writers(&mut logger, encoders.iter_mut(), 0).unwrap_err();
+        assert!(error.to_string().contains("bad.hevc.lock"));
+        assert!(path.join("bad.hevc.lock").exists());
+        assert!(!path.join("good.hevc.lock").exists());
+        assert_eq!(std::fs::read(path.join("good.hevc")).unwrap(), [42]);
+        assert!(!path.join("rlog.lock").exists());
+    }
 
     #[test]
     fn starts_rotation_timeout_after_opening_and_writing_the_new_segment() {

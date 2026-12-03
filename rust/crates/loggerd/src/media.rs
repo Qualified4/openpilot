@@ -40,6 +40,7 @@ enum Destination {
 pub struct VideoWriter {
     destination: Destination,
     lock: PathBuf,
+    write_failed: bool,
 }
 
 impl VideoWriter {
@@ -123,13 +124,24 @@ impl VideoWriter {
                 })
             }
         };
-        Ok(Self { destination, lock })
+        Ok(Self {
+            destination,
+            lock,
+            write_failed: false,
+        })
     }
 
     pub fn write(&mut self, packet: Packet<'_>) -> Result<(), Error> {
+        let result = self.write_packet(packet);
+        self.write_failed |= result.is_err();
+        result
+    }
+
+    fn write_packet(&mut self, packet: Packet<'_>) -> Result<(), Error> {
         match &mut self.destination {
             Destination::Raw(file) => {
                 if let Err(error) = file.write(packet.data) {
+                    self.write_failed = true;
                     diagnostics::emit(
                         log_site!(),
                         Level::Error,
@@ -177,6 +189,7 @@ impl VideoWriter {
                         encoded.set_flags(av::packet::Flags::KEY);
                     }
                     if encoded.write_interleaved(&mut muxer.output).is_err() {
+                        self.write_failed = true;
                         diagnostics::emit(
                             log_site!(),
                             Level::Warning,
@@ -203,10 +216,15 @@ impl VideoWriter {
             Destination::Raw(_) => Ok(()),
             Destination::Mux(muxer) => {
                 if let Some(audio) = &mut muxer.audio {
-                    audio.push(data, timestamp_us, sample_rate)?;
-                    if muxer.header_written {
-                        audio.drain(&mut muxer.output)?;
-                    }
+                    let result = audio.push(data, timestamp_us, sample_rate).and_then(|()| {
+                        if muxer.header_written {
+                            audio.drain(&mut muxer.output)
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    self.write_failed |= result.is_err();
+                    result?;
                 }
                 Ok(())
             }
@@ -214,36 +232,27 @@ impl VideoWriter {
     }
 
     pub fn close(self) -> Result<(), Error> {
-        match self.destination {
-            Destination::Raw(file) => {
-                file.finish();
-            }
-            Destination::Mux(mut muxer) => {
-                if !muxer.header_written {
-                    return Err(Error::IncompleteVideo {
-                        lock: self.lock.clone(),
-                    });
-                }
-                if let Some(audio) = &mut muxer.audio {
-                    audio.finish(&mut muxer.output)?;
-                }
-                if let Err(error) = muxer.output.write_trailer() {
-                    diagnostics::emit(
-                        log_site!(),
-                        Level::Error,
-                        format!("av_write_trailer failed {}", i32::from(error)),
-                    );
-                }
-                if let Err(error) = codec::close_output(&mut muxer.output) {
-                    diagnostics::emit(
-                        log_site!(),
-                        Level::Error,
-                        format!("avio_closep failed {}", i32::from(error)),
-                    );
+        let lock = self.lock;
+        let result: Result<(), Error> = (|| {
+            match self.destination {
+                Destination::Raw(file) => file.finish_checked()?,
+                Destination::Mux(mut muxer) => {
+                    if !muxer.header_written {
+                        return Err(Error::IncompleteVideo { lock: lock.clone() });
+                    }
+                    if let Some(audio) = &mut muxer.audio {
+                        audio.finish(&mut muxer.output)?;
+                    }
+                    let trailer = muxer.output.write_trailer();
+                    trailer.and(codec::close_output(&mut muxer.output))?;
                 }
             }
-        }
-        fs::remove_file(self.lock)?;
-        Ok(())
+            if self.write_failed {
+                return Err(Error::Invalid("video write failed; retaining lock"));
+            }
+            fs::remove_file(&lock)?;
+            Ok(())
+        })();
+        result.map_err(|e| e.at(&lock))
     }
 }

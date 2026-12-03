@@ -51,39 +51,15 @@ impl RawFile {
 
     #[expect(
         unsafe_code,
-        reason = "source ZstdFileWriter ignores fflush but checks fclose"
+        reason = "fclose flushes and consumes the unique FILE exactly once"
     )]
     pub fn finish_checked(self) -> io::Result<()> {
         let this = std::mem::ManuallyDrop::new(self);
-        loop {
-            // SAFETY: this exclusively owns the live FILE; fflush does not consume it.
-            if unsafe { libc::fflush(this.0.as_ptr()) } == 0
-                || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
-            {
-                break;
-            }
-        }
-        // SAFETY: ManuallyDrop suppresses Drop; fclose consumes the unique FILE once,
-        // even on error. No pointer access occurs after this call and close is not retried.
+        // SAFETY: fclose owns the stream and reports any buffered write error.
         if unsafe { libc::fclose(this.0.as_ptr()) } == 0 {
             Ok(())
         } else {
             Err(io::Error::last_os_error())
-        }
-    }
-
-    #[expect(
-        unsafe_code,
-        reason = "source raw VideoWriter ignores flush/close errors"
-    )]
-    pub fn finish(self) {
-        loop {
-            // SAFETY: self still exclusively owns the live FILE; fflush retains ownership.
-            if unsafe { libc::fflush(self.0.as_ptr()) } == 0
-                || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted
-            {
-                break;
-            }
         }
     }
 }

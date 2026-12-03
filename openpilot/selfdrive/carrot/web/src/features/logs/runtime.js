@@ -314,11 +314,13 @@ function logsLoadingSkeletonHtml(type = "dashcam") {
   ).join("")}</div>`;
 }
 
-function logsEmptyStateHtml(type = "dashcam") {
+function logsEmptyStateHtml(type = "dashcam", hiddenLockedSegments = 0) {
   const isScreen = type === "screen";
   const title = isScreen
     ? getUIText("screenrecord_empty_title", "No screen recordings")
-    : getUIText("dashcam_empty_title", "No dashcam records");
+    : hiddenLockedSegments > 0
+      ? getUIText("dashcam_empty_locked_title", "No completed drives ({count} unfinished or locked segments)", { count: hiddenLockedSegments })
+      : getUIText("dashcam_empty_title", "No dashcam records");
 
   return `
     <div class="logs-empty-state" role="status">

@@ -126,7 +126,7 @@ pub(super) fn routes_payload(
     segment_limit: usize,
     descending: bool,
 ) -> Result<Value, Failure> {
-    let routes = service.visible_routes()?;
+    let (routes, hidden_locked_segments) = service.visible_routes()?;
     let total = routes.len();
     let end = offset.saturating_add(limit).min(total);
     let page = road_viewer.with_upload_status(|paired, ledger| {
@@ -147,6 +147,10 @@ pub(super) fn routes_payload(
     Ok(Value::object([
         ("ok", Value::Bool(true)),
         ("routes", Value::Array(page)),
+        (
+            "hidden_locked_segments",
+            Value::integer(hidden_locked_segments),
+        ),
         ("root", super::paths::path_value(&service.root)),
         ("offset", Value::integer(offset)),
         ("limit", Value::integer(limit)),
@@ -171,7 +175,7 @@ pub(super) fn segments_payload(
     limit: usize,
     descending: bool,
 ) -> Result<Option<Value>, Failure> {
-    let routes = service.visible_routes()?;
+    let (routes, _) = service.visible_routes()?;
     if route.is_empty() || route.contains(['/', '\\']) || matches!(route, "." | "..") {
         return Ok(None);
     }
@@ -208,4 +212,39 @@ pub(super) fn bounded(value: Option<String>, name: &str, default: usize, maximum
         .min(maximum.into())
         .to_usize()
         .unwrap_or(minimum)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn empty_routes_report_hidden_segments_and_refresh_after_unlock() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("segments");
+        fs::create_dir(&root).unwrap();
+        let dashcam = Service::for_test(root.clone(), temp.path().join("read.json"), None, None);
+        let uploads =
+            super::super::Uploads::for_test(root.clone(), temp.path().join("unused"), None);
+        let viewer = road_viewer::Service::new(root.clone(), temp.path().join("state"), uploads);
+        let counts = || {
+            let payload = routes_payload(&dashcam, &viewer, 0, 10, 5, false).unwrap();
+            let body: serde_json::Value = serde_json::from_str(&payload.encode().unwrap()).unwrap();
+            (
+                body["total"].as_u64(),
+                body["hidden_locked_segments"].as_u64(),
+            )
+        };
+        assert_eq!(counts(), (Some(0), Some(0)));
+        let segment = root.join("0000042a--0123456789--0");
+        fs::create_dir(&segment).unwrap();
+        fs::write(segment.join("rlog.zst"), b"log").unwrap();
+        fs::write(segment.join("rlog.lock"), b"").unwrap();
+        fs::write(segment.join("qcamera.ts.lock"), b"").unwrap();
+        assert_eq!(counts(), (Some(0), Some(1)));
+        fs::remove_file(segment.join("rlog.lock")).unwrap();
+        fs::remove_file(segment.join("qcamera.ts.lock")).unwrap();
+        assert_eq!(counts(), (Some(1), Some(0)));
+    }
 }

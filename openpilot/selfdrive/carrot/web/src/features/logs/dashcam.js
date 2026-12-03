@@ -64,6 +64,7 @@ let dashcamReadStateWritePromise = Promise.resolve();
 let dashcamReadStateInteracted = false;
 
 const dashcamState = {
+  hiddenLockedSegments: 0,
   initialized: false,
   loading: false,
   routes: [],
@@ -933,7 +934,7 @@ function renderDashcamRoutes(options = {}) {
     return;
   }
   if (!routes.length) {
-    host.innerHTML = logsEmptyStateHtml("dashcam");
+    host.innerHTML = logsEmptyStateHtml("dashcam", dashcamState.hiddenLockedSegments);
     host.dataset.signature = "";
     host.dataset.renderCount = "0";
     setDashcamStatus("");
@@ -1166,7 +1167,11 @@ async function loadDashcamRoutes({ silent = false, append = false } = {}) {
     const nextIncoming = append ? incoming : incoming.map((entry) => mergeDashcamRoutePage(entry, existingRoutes.get(entry.route)));
     const routes = append ? dashcamState.routes.concat(nextIncoming) : nextIncoming;
     const nextSignature = dashcamRoutesSignature(routes);
-    if (silent && nextSignature === dashcamState.signature) {
+    const hiddenLockedSegments = Number.isSafeInteger(json.hidden_locked_segments) && json.hidden_locked_segments > 0
+      ? json.hidden_locked_segments : 0;
+    const emptyReasonChanged = !routes.length && hiddenLockedSegments !== dashcamState.hiddenLockedSegments;
+    dashcamState.hiddenLockedSegments = hiddenLockedSegments;
+    if (silent && nextSignature === dashcamState.signature && !emptyReasonChanged) {
       dashcamState.loading = false;
       dashcamState.loadingMore = false;
       dashcamState.total = Number.isFinite(Number(json.total)) ? Number(json.total) : routes.length;

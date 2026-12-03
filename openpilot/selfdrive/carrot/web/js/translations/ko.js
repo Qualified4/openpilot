@@ -1536,6 +1536,7 @@ window.CarrotTranslations.register("ko", {
     replay_group_diagnostics: "진단·로그",
     replay_group_raw: "원본·저수준",
     dashcam_empty: "주행 기록이 없습니다.",
+    dashcam_empty_locked_title: "완료된 주행 기록이 없습니다 (미마감·잠금 구간 {count}개)",
     dashcam_empty_title: "대시캠 기록이 없습니다",
     dashcam_empty_desc: "주행 녹화가 생성되면 이곳에 경로와 영상 조각이 표시됩니다.",
     selected_count: "선택 {count}개",
