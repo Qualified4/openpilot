@@ -41,41 +41,23 @@ fn sample(stamp: u64, generation: u32) -> MapOut {
 }
 
 #[test]
-fn rear_map_distance_converges_between_bsd_and_an_origin_pass() {
+fn rear_slot_resets_for_new_owners_and_uses_the_latest_target_after_a_gap() {
     let mut map = sample(0, 1);
-    map.status = STATUS_BSD_LEFT;
-    map.slots[3] = None;
     let mut link = MapLink::default();
-    let mut values = Values::new();
-    apply(&mut values, &map, &mut link);
-    assert_eq!(values["LR_DETECT_DISTANCE"], 8.);
-    assert_eq!(values["LR_DETECT"], 4.);
-    let mut slot = sample(0, 1).slots[3].unwrap();
-    slot.distance = 2.;
-    map.slots[3] = Some(slot);
-    apply(&mut values, &map, &mut link);
-    assert_eq!(values["LR_DETECT_DISTANCE"], 7.2);
-    for _ in 0..50 {
-        apply(&mut values, &map, &mut link);
-    }
-    assert!(values["LR_DETECT_DISTANCE"] < 0.01);
-    map.status |= STATUS_REAR_ANIMATED[0];
-    slot.distance = -5.;
-    map.slots[3] = Some(slot);
-    apply(&mut values, &map, &mut link);
-    assert!((0.8..0.81).contains(&values["LR_DETECT_DISTANCE"]));
-
-    // An animated real vehicle supersedes the distant BSD-only placeholder.
-    let mut link = MapLink::default();
-    let mut placeholder = slot;
-    placeholder.vid = 0;
-    placeholder.distance = -20.;
-    map.slots[3] = Some(placeholder);
-    apply(&mut values, &map, &mut link);
-    assert_eq!(values["LR_DETECT_DISTANCE"], 16.);
-    map.slots[3] = Some(slot);
-    apply(&mut values, &map, &mut link);
-    assert_eq!(values["LR_DETECT_DISTANCE"], 4.);
+    let mut tick = |vid, target, code| {
+        map.slots[3].as_mut().unwrap().vid = vid;
+        link.rear_display(&map, 0, target, code)
+    };
+    assert_eq!(tick(0, 8., 4), (8., 4));
+    assert_eq!(tick(1, 0., 4), (0., 0));
+    assert_eq!(tick(2, 2., 4), (0., 0));
+    assert_eq!(tick(2, 3., 4), (3., 4));
+    assert_eq!(tick(3, 0., 4), (0., 4)); // Exactly 3 m: snap without clearing.
+    assert_eq!(tick(4, 12., 4), (12., 4));
+    assert_eq!(tick(4, 2., 4), (11.2, 4));
+    assert_eq!(tick(5, 1.6, 4), (0., 0));
+    assert_eq!(tick(0, 0., 0), (0., 0));
+    assert_eq!(tick(6, 0., 4), (0., 4));
 }
 
 #[test]
@@ -303,6 +285,100 @@ fn all_map_slots_are_packed_inside_only_the_ccnc_display_allowlist() {
             signal.physical(&signal.raw(&empty.data).unwrap()).unwrap(),
             0.
         );
+    }
+}
+
+#[test]
+fn rear_handover_clears_only_the_replaced_slot_for_two_packed_frames() {
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let dbc = writer.packer.dbc.clone();
+    let slots = signals(&writer, "CCNC_0x162");
+    let hud = signals(&writer, "ADRV_0x161");
+    let source = ClusterMessages {
+        ccnc162: Some(&slots),
+        adrv161: Some(&hud),
+        ..Default::default()
+    };
+    for side in 0..2 {
+        let index = side + 3;
+        for animated in [false, true] {
+            // Map longitudinal coordinates are scaled by -0.8 on rear slots.
+            for (old_vid, old_x, old_dm, new_vid, new_x, new_dm) in [
+                (0, -19.875, 159, 2329, 0., 0),
+                (100, -15., 120, 200, -2., 16),
+            ] {
+                let mut state = ClusterState::default();
+                let mut map = sample(1, 1);
+                map.status = STATUS_BSD_LEFT | STATUS_BSD_RIGHT;
+                if animated {
+                    map.status |= STATUS_REAR_ANIMATED[side];
+                }
+                let mut input = cluster_input();
+                input.hud.active = true;
+                input.hud.blindspot = [true; 2];
+                for frame in 0..=30 {
+                    input.hud.frame = frame;
+                    let slot = map.slots[index].as_mut().unwrap();
+                    (slot.vid, slot.distance, slot.detect) = match frame {
+                        0 => (old_vid, old_x, 2),
+                        1..=15 => (new_vid, new_x, 2),
+                        16..=20 => (0, 0., 0),
+                        21..=25 => (300, 0., 2),
+                        _ => (300, -10., 2),
+                    };
+                    input.map = Some(map);
+                    let frames = messages(&mut writer, &mut state, &input, &source).unwrap();
+                    if frame % 5 != 0 {
+                        assert!(frames.is_empty());
+                        continue;
+                    }
+                    let [hud, display] = frames.as_slice() else {
+                        panic!("expected HUD and map");
+                    };
+                    assert_eq!((hud.address, display.address), (0x161, 0x162));
+                    let raw = |msg, data: &[u8], field| {
+                        dbc.message(msg)
+                            .unwrap()
+                            .signals
+                            .iter()
+                            .find(|s| s.name == field)
+                            .unwrap()
+                            .raw(data)
+                            .unwrap()
+                    };
+                    for field in ["LCA_LEFT_ICON", "LCA_RIGHT_ICON"] {
+                        assert_eq!(raw("ADRV_0x161", &hud.data, field), 1.into());
+                    }
+                    for (i, [dist, lat, detect]) in SLOT_FIELDS.into_iter().enumerate() {
+                        let (dm, code) = if i == index {
+                            match frame {
+                                0 => (old_dm, 4),
+                                5 | 10 | 20 => (0, 0),
+                                15 => (new_dm, 4),
+                                25 => (0, 4), // Empty slot: show the new owner immediately.
+                                30 => (8, 4), // Same owner: limit the change to 0.8 m.
+                                _ => unreachable!(),
+                            }
+                        } else {
+                            ([160, 200, 240, 120, 160][i], [4, 6, 4, 4, 4][i])
+                        };
+                        for (field, expected) in
+                            [(dist, dm), (detect, code), (lat, [0, 30, 30, 35, 35][i])]
+                        {
+                            assert_eq!(
+                                raw("CCNC_0x162", &display.data, field),
+                                expected.into(),
+                                "side={side} frame={frame} field={field}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -626,7 +702,10 @@ fn packed_lane_lines_and_highlight_follow_display_mode_and_gear() {
             model.reborrow().set_road_edge_stds(&[2., 2.][..]).unwrap();
             let model = read_model(TICK, model.into_reader()).unwrap();
             let mut panel = LanePanel::default();
-            let mut car = CarState { speed: 4., ..Default::default() };
+            let mut car = CarState {
+                speed: 4.,
+                ..Default::default()
+            };
             for step in 1..=26 {
                 input.lanes = Some(panel.update(step * TICK, Some(&model), car, 0., None));
             }
@@ -1035,7 +1114,11 @@ fn extended_display_keeps_the_camera_lka_icon_as_ccnc_hda1() {
     };
     let plain: &dyn Fn(&mut ClusterInput<'static>) = &|input| input.lanes = None;
     let got = extended_steps(
-        &[(keep, &["LKA_ICON"]), (off, &["LKA_ICON"]), (plain, &["LKA_ICON"])],
+        &[
+            (keep, &["LKA_ICON"]),
+            (off, &["LKA_ICON"]),
+            (plain, &["LKA_ICON"]),
+        ],
         &[("LKA_ICON", 1.)],
     );
     assert_eq!(got, vec![vec![1.], vec![1.], vec![4.]]);

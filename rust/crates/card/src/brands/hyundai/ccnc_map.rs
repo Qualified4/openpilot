@@ -22,6 +22,17 @@ const SLOT_FIELDS: [[&str; 3]; 5] = [
     ["RR_DETECT_DISTANCE", "RR_DETECT_LATERAL", "RR_DETECT"],
 ];
 
+#[derive(Clone, Copy, Default)]
+enum RearSlot {
+    #[default]
+    Empty,
+    Visible {
+        distance: f64,
+        vid: u32,
+    },
+    ClearNextTick,
+}
+
 #[derive(Default)]
 pub(super) struct MapLink {
     decoded: Option<(Vec<u8>, Option<(u64, MapOut)>)>,
@@ -29,7 +40,7 @@ pub(super) struct MapLink {
     healthy_since: Option<u64>,
     recovering: bool,
     held: Option<(u64, MapOut)>,
-    rear_distance: [Option<(f64, u32)>; 2],
+    rear_slots: [RearSlot; 2],
 }
 
 impl MapLink {
@@ -69,7 +80,7 @@ impl MapLink {
             self.last = None;
             self.healthy_since = None;
             self.recovering = true;
-            self.rear_distance = [None; 2];
+            self.rear_slots = [RearSlot::Empty; 2];
             return None;
         };
 
@@ -89,33 +100,36 @@ impl MapLink {
         }
         self.held = (!self.recovering).then_some((stamp, map));
         if self.recovering {
-            self.rear_distance = [None; 2];
+            self.rear_slots = [RearSlot::Empty; 2];
         }
         self.held.map(|(_, map)| map)
     }
 
-    fn rear_distance(&mut self, map: &MapOut, side: usize, target: f64, code: u8) -> f64 {
-        if code == 0 {
-            self.rear_distance[side] = None;
-            return 0.;
+    fn rear_display(&mut self, map: &MapOut, side: usize, target: f64, code: u8) -> (f64, u8) {
+        let state = &mut self.rear_slots[side];
+        if code == 0 || matches!(state, RearSlot::ClearNextTick) {
+            *state = RearSlot::Empty;
+            return (0., 0);
         }
         let vid = map.slots[side + 3].map_or(0, |slot| slot.vid);
-        let animated = map.status & STATUS_REAR_ANIMATED[side] != 0;
-        let shown = self.rear_distance[side].map_or(target, |(previous, previous_vid)| {
-            if previous_vid != vid
-                && ((vid == 0 && animated)
-                    || (vid != 0
-                        && ((previous_vid == 0 && animated)
-                            || (previous_vid != 0 && target <= 1.))
-                        && previous > target + 1.))
-            {
-                return target;
+        let shown = match *state {
+            RearSlot::Visible { distance, vid: old } if old == vid => {
+                let animated = map.status & STATUS_REAR_ANIMATED[side] != 0;
+                let delta = (target - distance) * if animated { 1. } else { 0.2 };
+                distance + delta.clamp(-0.8, 0.8)
             }
-            let delta = (target - previous) * if animated { 1. } else { 0.2 };
-            previous + delta.clamp(-0.8, 0.8)
-        });
-        self.rear_distance[side] = Some((shown, vid));
-        shown
+            RearSlot::Visible { distance, .. } if distance - target > 3. => {
+                // 0x162 carries no rear VID. Clear two frames before showing the current owner.
+                *state = RearSlot::ClearNextTick;
+                return (0., 0);
+            }
+            _ => target,
+        };
+        *state = RearSlot::Visible {
+            distance: shown,
+            vid,
+        };
+        (shown, code)
     }
 }
 
@@ -157,10 +171,10 @@ pub(super) fn apply(values: &mut Values, map: &MapOut, link: &mut MapLink) {
             };
             (distance, y, detect_code(slot))
         });
-        let x = if index >= 3 {
-            link.rear_distance(map, index - 3, x, code)
+        let (x, code) = if index >= 3 {
+            link.rear_display(map, index - 3, x, code)
         } else {
-            x
+            (x, code)
         };
         values.insert(distance.into(), x);
         values.insert(lateral.into(), y);
