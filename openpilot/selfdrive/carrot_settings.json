@@ -586,6 +586,7 @@
           "zh": "亮度与视图",
           "params": [
             "ShowCustomBrightness",
+            "OnroadAutoBrightnessMin",
             "ShowModelView",
             "ShowCameraWithCluster"
           ]
@@ -4440,6 +4441,23 @@
       "max": 100,
       "default": 100,
       "unit": 5,
+      "display_unit": "percent"
+    },
+    {
+      "group": "화면",
+      "name": "OnroadAutoBrightnessMin",
+      "title": "주행 중 자동 밝기 최솟값",
+      "descr": "주행 중 화면 밝기가 자동(0)일 때 본체 화면의 최저 밝기를 정합니다. 기본값은 10%이며, 0%는 기존 자동 밝기 범위(3~80%)를 사용합니다.",
+      "egroup": "DISPLAY",
+      "etitle": "Minimum On-road Auto Brightness",
+      "edescr": "Sets the minimum device screen brightness while driving with screen brightness set to Auto (0). Defaults to 10%. Set to 0% to use the original 3–80% automatic range.",
+      "cgroup": "显示",
+      "ctitle": "行车自动亮度下限",
+      "cdescr": "行车屏幕亮度设为自动（0）时，此项设置设备屏幕的最低亮度。默认为 10%，设为 0% 时使用原有的 3% 至 80% 自动亮度范围。",
+      "min": 0,
+      "max": 100,
+      "default": 10,
+      "unit": 1,
       "display_unit": "percent"
     },
     {

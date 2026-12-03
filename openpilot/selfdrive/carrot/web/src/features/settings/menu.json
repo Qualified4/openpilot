@@ -290,7 +290,8 @@
         "en": "Brightness & View",
         "zh": "亮度与视图",
         "params": [
-          "ShowCustomBrightness"
+          "ShowCustomBrightness",
+          "OnroadAutoBrightnessMin"
         ]
       },
       {

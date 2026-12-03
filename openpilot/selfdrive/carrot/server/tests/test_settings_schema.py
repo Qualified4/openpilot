@@ -351,6 +351,13 @@ def test_tpms_position_setting_matches_device_support(params):
   assert '{"ShowTpms", {PERSISTENT, INT, "1"}}' in params_keys
 
 
+def test_onroad_auto_brightness_min_matches_registry_and_translations(params):
+  item = next(p for p in params if p["name"] == "OnroadAutoBrightnessMin")
+  assert (item["min"], item["max"], item["unit"], item["default"], item["display_unit"]) == (0, 100, 1, 10, "percent")
+  assert all(item[field].strip() for field in ("title", "descr", "etitle", "edescr", "ctitle", "cdescr"))
+  assert '{"OnroadAutoBrightnessMin", {PERSISTENT, INT, "10"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+
+
 def test_external_hud_brightness_and_orientation_use_catalog_controls(settings, params):
   by_name = {p["name"]: p for p in params}
   brightness = by_name["ClusterHudBrightness"]
@@ -419,6 +426,7 @@ def test_cluster_camera_preference_is_in_brightness_and_view(settings, params):
   brightness = next(group for group in display["groups"] if group["id"] == "DISP_BRIGHT")
   assert brightness["params"] == [
     "ShowCustomBrightness",
+    "OnroadAutoBrightnessMin",
     "ShowModelView",
     "ShowCameraWithCluster",
   ]

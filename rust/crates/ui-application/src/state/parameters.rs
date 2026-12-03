@@ -65,6 +65,7 @@ pub struct SlowParams {
     pub show_date_time: i32,
     pub show_radar_info: i32,
     pub show_brightness_ratio: f64,
+    pub onroad_auto_brightness_min: i32,
     pub show_model_view: i32,
     pub share_data: bool,
     pub show_camera_with_cluster: bool,
@@ -120,6 +121,7 @@ impl SlowParams {
         self.show_date_time = params.integer("ShowDateTime")?;
         self.show_radar_info = params.integer("ShowRadarInfo")?;
         self.show_brightness_ratio = f64::from(params.integer("ShowCustomBrightness")?) / 100.0;
+        self.onroad_auto_brightness_min = params.integer("OnroadAutoBrightnessMin")?;
         self.show_model_view = params.integer("ShowModelView")?;
         self.share_data = params.boolean("ShareData")?;
         self.show_camera_with_cluster = params.integer("ShowCameraWithCluster")? == 1;

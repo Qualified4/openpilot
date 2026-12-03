@@ -93,6 +93,7 @@ impl Device {
         let mut effects = Vec::new();
         // Source computes brightness using the previous awake state before the wake transition.
         let mut clipped = f64::from(self.offroad_brightness);
+        let mut auto_min = 0.0;
         if state.started && state.light_sensor >= 0.0 {
             clipped = state.light_sensor;
             clipped = if clipped <= 8.0 {
@@ -105,6 +106,12 @@ impl Device {
             if ratio <= 0.0 {
                 clipped *= (0.8 + (input.exposure_percent.clamp(0.0, 15.0) / 15.0) * (0.3 - 0.8))
                     .clamp(0.3, 0.8);
+                if ratio == 0.0 && self.awake {
+                    auto_min = f64::from(state.slow.onroad_auto_brightness_min.clamp(0, 100));
+                    if auto_min > 0.0 {
+                        clipped = clipped.clamp(auto_min, 100.0);
+                    }
+                }
             } else if self.brightness_timer <= 0 {
                 clipped *= ratio;
             } else {
@@ -114,6 +121,9 @@ impl Device {
             self.brightness_timer = 20;
         }
         self.brightness_filter = (1.0 - self.alpha) * self.brightness_filter + self.alpha * clipped;
+        if auto_min > 0.0 {
+            self.brightness_filter = self.brightness_filter.clamp(auto_min, 100.0);
+        }
         // Python round is ties-to-even. Values are bounded by UI brightness parameters.
         let brightness = if self.awake {
             self.brightness_filter
@@ -144,5 +154,98 @@ impl Device {
             effects.push(Effect::DisplayPower(awake));
         }
         effects
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openpilot_params::Params;
+
+    fn dark_drive(minimum: i32) -> (Device, UiState, Input) {
+        let dir = tempfile::tempdir().unwrap();
+        let params = Params::open(dir.path(), "d").unwrap();
+        params.put("ShowCustomBrightness", b"0").unwrap();
+        params
+            .put("OnroadAutoBrightnessMin", minimum.to_string().as_bytes())
+            .unwrap();
+        let mut state = UiState::new(&params, 0.0, Default::default()).unwrap();
+        state.started = true;
+        state.ignition = true;
+        state.light_sensor = 0.0;
+        let device = Device::new(Config {
+            big: false,
+            pc: false,
+            mici: false,
+            target_fps: 20,
+        });
+        let input = Input {
+            now: 0.0,
+            left_down: false,
+            brightness_worker_busy: false,
+            exposure_percent: 15.0,
+        };
+        (device, state, input)
+    }
+
+    #[test]
+    fn disabled_floor_preserves_legacy_filter() {
+        for min in [-1, 0] {
+            let (mut device, mut state, mut input) = dark_drive(min);
+            let mut expected = device.brightness_filter;
+            for (light, exposure, target) in [(0.0, 15.0, 3.0), (100.0, 0.0, 80.0)] {
+                state.light_sensor = light;
+                input.exposure_percent = exposure;
+                for _ in 0..500 {
+                    expected = (1.0 - device.alpha) * expected + device.alpha * target;
+                    device.update(&state, input);
+                    assert_eq!(device.brightness_filter.to_bits(), expected.to_bits());
+                }
+                assert_eq!(f64::from(device.last_brightness), target);
+            }
+        }
+    }
+
+    #[test]
+    fn floor_applies_to_target_and_first_output() {
+        for (setting, floor) in [(10, 10), (50, 50), (90, 90), (110, 100)] {
+            let (mut device, state, input) = dark_drive(setting);
+            device.brightness_filter = 100.0;
+            device.update(&state, input);
+            assert_eq!(
+                device.brightness_filter,
+                (1.0 - device.alpha) * 100.0 + device.alpha * f64::from(floor)
+            );
+            device.brightness_filter = 1.0;
+            device.update(&state, input);
+            assert_eq!(device.last_brightness, floor);
+            assert_eq!(device.brightness_filter, f64::from(floor));
+        }
+    }
+
+    #[test]
+    fn floor_only_applies_to_awake_onroad_auto() {
+        let (mut device, mut state, input) = dark_drive(90);
+        device.awake = false;
+        device.last_brightness = 90;
+        device.update(&state, input);
+        assert_eq!(device.last_brightness, 0);
+
+        state.slow.show_brightness_ratio = 0.5;
+        device.brightness_timer = 0;
+        device.brightness_filter = 5.0;
+        device.update(&state, input);
+        assert_eq!(device.last_brightness, 5);
+
+        state.slow.show_brightness_ratio = 0.0;
+        device.set_offroad_brightness(Some(25));
+        for (started, light) in [(false, 0.0), (true, -1.0)] {
+            state.started = started;
+            state.light_sensor = light;
+            device.brightness_filter = 25.0;
+            device.update(&state, input);
+            assert_eq!(device.last_brightness, 25);
+            assert_eq!(device.brightness_timer, 20);
+        }
     }
 }
