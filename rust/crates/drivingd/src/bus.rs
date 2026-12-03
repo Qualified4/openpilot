@@ -4,7 +4,7 @@ use openpilot_cereal::{
     custom_capnp::carrot_man,
     log_capnp::{
         device_state, driver_monitoring_state, event, frame_data, init_data, live_calibration_data,
-        live_delay_data, radar_state,
+        live_delay_data, radar_state, selfdrive_state,
     },
 };
 use openpilot_messaging::state::State;
@@ -31,6 +31,7 @@ pub struct Inputs<'a> {
     pub road: frame_data::Reader<'a>,
     pub calibration: live_calibration_data::Reader<'a>,
     pub monitoring: driver_monitoring_state::Reader<'a>,
+    pub selfdrive: selfdrive_state::Reader<'a>,
     pub control: car_control::Reader<'a>,
     pub delay: live_delay_data::Reader<'a>,
     pub navigation: carrot_man::Reader<'a>,
@@ -54,11 +55,35 @@ impl<'a> Inputs<'a> {
             road: topic!(state, "roadCameraState", RoadCameraState),
             calibration: topic!(state, "liveCalibration", LiveCalibration),
             monitoring: topic!(state, "driverMonitoringState", DriverMonitoringState),
+            selfdrive: topic!(state, "selfdriveState", SelfdriveState),
             control: topic!(state, "carControl", CarControl),
             delay: topic!(state, "liveDelay", LiveDelay),
             navigation: topic!(state, "carrotMan", CarrotMan),
             radar: topic!(state, "radarState", RadarState),
         })
+    }
+
+    pub fn egpu_may_join(&self, state: &State, now: f64) -> Result<bool, Error> {
+        for name in ["carState", "selfdriveState", "carControl"] {
+            let topic = state.topic(name)?;
+            if !(topic.seen
+                && topic.valid
+                && topic.alive
+                && crate::recovery::join_sample_fresh(now, topic.receive_time))
+            {
+                return Ok(false);
+            }
+        }
+        let disengaged = !self.selfdrive.get_enabled()
+            && !self.selfdrive.get_active()
+            && !self.control.get_lat_active()
+            && !self.control.get_long_active();
+        Ok(disengaged
+            || crate::recovery::standstill_or_driver_steering(
+                self.car.get_standstill(),
+                f64::from(self.car.get_v_ego()),
+                self.car.get_steering_pressed(),
+            ))
     }
 
     pub fn update_calibration(
@@ -113,3 +138,6 @@ impl<'a> Inputs<'a> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod handover_tests;

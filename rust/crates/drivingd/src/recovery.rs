@@ -253,8 +253,6 @@ impl Recovery {
                     return Ok(Some(model));
                 }
                 if now >= self.trace.next_ready_log {
-                    // Handover needs standstill (or steering pressed) and no active
-                    // lateral/longitudinal control, with fresh vehicle state.
                     self.trace.next_ready_log = now + 5.;
                     let mut fields = self.trace.json(self.task_started, now);
                     fields["may_join"] = serde_json::json!(may_join);
@@ -263,7 +261,7 @@ impl Recovery {
                         serde_json::json!(self.health.published_recently());
                     self.event_with(
                         "handover_waiting",
-                        "waiting for standstill and inactive controls",
+                        "waiting for standstill, driver steering, or fully disengaged controls",
                         fields,
                     );
                 }
@@ -402,8 +400,20 @@ pub fn may_join(
     valid
         .into_iter()
         .zip(received)
-        .all(|(valid, received)| valid && (0. ..0.25).contains(&(now - received)))
-        && ((standstill && v_ego.abs() < 0.01) || steering_pressed)
+        .all(|(valid, received)| valid && join_sample_fresh(now, received))
+        && standstill_or_driver_steering(standstill, v_ego, steering_pressed)
+}
+
+pub(crate) fn join_sample_fresh(now: f64, received: f64) -> bool {
+    (0. ..0.25).contains(&(now - received))
+}
+
+pub(crate) fn standstill_or_driver_steering(
+    standstill: bool,
+    v_ego: f64,
+    steering_pressed: bool,
+) -> bool {
+    (standstill && v_ego.abs() < 0.01) || steering_pressed
 }
 
 #[cfg(test)]

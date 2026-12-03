@@ -528,25 +528,7 @@ pub fn run(
                     && !external_frame
                     && calibration.seen()
                     && (0. ..0.15).contains(&camera_age);
-                let join_topics = ["carState", "selfdriveState", "carControl"];
-                let mut valid = [false; 3];
-                let mut received = [0.; 3];
-                for (index, name) in join_topics.into_iter().enumerate() {
-                    let topic = subscribers.state.topic(name)?;
-                    valid[index] = topic.valid && topic.alive;
-                    received[index] = topic.receive_time;
-                }
-                let join = openpilot_driving_modeld::recovery::may_join(
-                    now,
-                    valid,
-                    received,
-                    sources.car.get_standstill(),
-                    f64::from(sources.car.get_v_ego()),
-                    sources.car.get_steering_pressed(),
-                );
-                // carrot's EgpuRecovery.tick joins on model_join.may_join alone:
-                // standstill or steering pressed, engaged or not.
-                let join = join && !external_frame;
+                let join = !external_frame && sources.egpu_may_join(&subscribers.state, now)?;
                 let previous = active_recovery.policy.state;
                 let recovered = active_recovery
                     .observe(now, healthy, now - camera_ready, dropped.dropped > 0)
