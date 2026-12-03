@@ -1,9 +1,25 @@
 use crate::bridge::ffi;
+use openpilot_panda_spi::device::RetryHooks;
 use openpilot_panda_spi::linux_io::{CallResult, Kernel, OptionKind};
 use openpilot_panda_spi::protocol::Clock;
-use std::{os::unix::ffi::OsStrExt, sync::OnceLock};
+use std::{
+    os::unix::ffi::OsStrExt,
+    sync::{Arc, OnceLock},
+};
 
-type Logger = Box<dyn FnMut(u8, String) + Send>;
+#[derive(Clone)]
+pub struct Logger(Arc<dyn Fn(u8, String) + Send + Sync>);
+impl RetryHooks for Logger {
+    fn yield_now(&self) {
+        ffi::yield_now();
+    }
+    fn sleep_us(&self, micros: u32) {
+        ffi::sleep_us(micros);
+    }
+    fn log(&self, level: u8, message: String) {
+        (self.0)(level, message);
+    }
+}
 pub struct NativeKernel {
     handle: cxx::UniquePtr<ffi::Handle>,
     logger: Logger,
@@ -14,14 +30,14 @@ pub struct NativeKernel {
 #[allow(unsafe_code)]
 unsafe impl Send for NativeKernel {}
 impl NativeKernel {
-    pub fn system(logger: impl FnMut(u8, String) + Send + 'static) -> Self {
+    pub fn system(logger: impl Fn(u8, String) + Send + Sync + 'static) -> Self {
         Self::at_path("/dev/spidev0.0", logger)
     }
-    fn at_path(path: &str, logger: impl FnMut(u8, String) + Send + 'static) -> Self {
+    fn at_path(path: &str, logger: impl Fn(u8, String) + Send + Sync + 'static) -> Self {
         cxx::let_cxx_string!(path = path);
         Self {
             handle: ffi::create(&path),
-            logger: Box::new(logger),
+            logger: Logger(Arc::new(logger)),
         }
     }
     fn result(call: ffi::Call) -> CallResult {
@@ -97,14 +113,12 @@ impl Kernel for NativeKernel {
     fn now_ns(&mut self) -> u64 {
         ffi::now_ns()
     }
-    fn yield_now(&mut self) {
-        ffi::yield_now();
-    }
-    fn sleep_us(&mut self, micros: u32) {
-        ffi::sleep_us(micros);
+    type Hooks = Logger;
+    fn retry_hooks(&self) -> Logger {
+        self.logger.clone()
     }
     fn log(&mut self, level: u8, message: String) {
-        (self.logger)(level, message);
+        self.logger.log(level, message);
     }
     fn errno_description(&self, errno: i32) -> String {
         ffi::errno_description(errno).to_string_lossy().into_owned()

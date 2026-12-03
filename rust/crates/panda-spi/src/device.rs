@@ -1,7 +1,10 @@
 use crate::{
     diagnostics::{Diagnostics, ErrorEvent, RetryStats},
     priority::Arbiter,
-    protocol::{AttemptTiming, BusTiming, Clock, Io, Protocol, Request, RequestError, CHUNK_SIZE},
+    protocol::{
+        AttemptTiming, BusTiming, Clock, Io, LogContext, Protocol, Request, RequestError,
+        CHUNK_SIZE,
+    },
 };
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -13,9 +16,15 @@ pub trait Transport: Io + Send {
     fn clock(&self) -> Self::Clock;
     fn file_lock(&mut self);
     fn file_unlock(&mut self);
-    fn yield_now(&mut self);
-    fn sleep_us(&mut self, micros: u32);
+    type Hooks: RetryHooks;
+    fn retry_hooks(&self) -> Self::Hooks;
     fn close(&mut self);
+}
+/// Retry side effects are independent of the transport and its file descriptor.
+pub trait RetryHooks: Send + Sync {
+    fn yield_now(&self);
+    fn sleep_us(&self, micros: u32);
+    fn log(&self, level: u8, message: String);
 }
 /// Borrows the transport while allowing disconnect to interrupt protocol recovery.
 struct CancellableIo<'a, T> {
@@ -57,6 +66,11 @@ impl Shared {
         self.diagnostics.sequence()
     }
 }
+struct Attempt {
+    result: Result<i32, RequestError>,
+    timing: AttemptTiming,
+    context: Option<LogContext>,
+}
 struct State<T> {
     protocol: Protocol,
     io: T,
@@ -64,6 +78,7 @@ struct State<T> {
 pub struct Device<T: Transport> {
     shared: Arc<Shared>,
     clock: T::Clock,
+    hooks: T::Hooks,
     state: Mutex<State<T>>,
     serial: String,
     connected: AtomicBool,
@@ -87,6 +102,7 @@ impl<T: Transport> Device<T> {
         let mut device = Self {
             shared,
             clock,
+            hooks: io.retry_hooks(),
             state: Mutex::new(State {
                 protocol: Protocol::default(),
                 io,
@@ -99,10 +115,7 @@ impl<T: Transport> Device<T> {
         let result = device.control_read(0xc3, 0, 0, &mut uid, 100)?;
         if result != 12 {
             device
-                .state
-                .lock()
-                .expect("SPI state mutex poisoned")
-                .io
+                .hooks
                 .log(10, format!("failed to get serial {result}"));
             return Err(Error::SerialRead);
         }
@@ -147,6 +160,7 @@ impl<T: Transport> Device<T> {
             },
             None,
         )
+        .map(|(result, _)| result)
     }
     pub fn control_read(
         &self,
@@ -168,6 +182,7 @@ impl<T: Transport> Device<T> {
             },
             Some(output),
         )
+        .map(|(result, _)| result)
     }
     pub fn bulk_write(&self, endpoint: u8, input: &[u8], timeout_ms: u32) -> Result<i32, Error> {
         if input.len() > usize::from(u16::MAX) {
@@ -175,7 +190,7 @@ impl<T: Transport> Device<T> {
         }
         let mut total: i32 = 0;
         for data in input.chunks(CHUNK_SIZE) {
-            let result = self.retry(
+            let (result, context) = self.retry(
                 Request {
                     endpoint,
                     data: Some(data),
@@ -184,8 +199,8 @@ impl<T: Transport> Device<T> {
                 },
                 None,
             )?;
-            if result < 0 {
-                self.bulk_failed(result);
+            if let Some(context) = context {
+                self.bulk_failed(result, context);
                 return Ok(result);
             }
             total = total.wrapping_add(result);
@@ -205,7 +220,7 @@ impl<T: Transport> Device<T> {
         let length = output.len();
         for start in (0..length).step_by(CHUNK_SIZE) {
             let maximum = CHUNK_SIZE.min(length - total as usize) as u16;
-            let result = self.retry(
+            let (result, context) = self.retry(
                 Request {
                     endpoint,
                     data: None,
@@ -214,8 +229,8 @@ impl<T: Transport> Device<T> {
                 },
                 Some(&mut output[start..start + usize::from(maximum)]),
             )?;
-            if result < 0 {
-                self.bulk_failed(result);
+            if let Some(context) = context {
+                self.bulk_failed(result, context);
                 return Ok(result);
             }
             total = total.wrapping_add(result);
@@ -225,17 +240,13 @@ impl<T: Transport> Device<T> {
         }
         Ok(total)
     }
-    fn bulk_failed(&self, result: i32) {
-        let mut state = self.state.lock().expect("SPI state mutex poisoned");
-        let State { protocol, io } = &mut *state;
-        protocol.log(io, 40, format!("SPI: bulk transfer failed with {result}"));
+    fn bulk_failed(&self, result: i32, context: LogContext) {
+        self.hooks
+            .log(40, format!("SPI: bulk transfer failed with {result}"));
+        self.hooks.log(40, context.describe());
         self.healthy.store(false, Ordering::SeqCst);
     }
-    fn attempt(
-        &self,
-        request: Request<'_>,
-        output: Option<&mut [u8]>,
-    ) -> Result<(i32, AttemptTiming), Error> {
+    fn attempt(&self, request: Request<'_>, output: Option<&mut [u8]>) -> Result<Attempt, Error> {
         let start = self.clock.now_ns();
         let _priority = self.shared.priority.acquire(request.endpoint);
         let mut bus = self.shared.bus.lock().expect("SPI hardware mutex poisoned");
@@ -265,55 +276,76 @@ impl<T: Transport> Device<T> {
             self.connected.store(false, Ordering::SeqCst);
             self.healthy.store(false, Ordering::SeqCst);
         }
-        Ok((result?, protocol.timing))
+        let context = matches!(result, Ok(n) if n < 0).then(|| protocol.log_context());
+        Ok(Attempt {
+            result,
+            timing: protocol.timing,
+            context,
+        })
     }
-    fn retry(&self, request: Request<'_>, mut output: Option<&mut [u8]>) -> Result<i32, Error> {
+    fn retry(
+        &self,
+        request: Request<'_>,
+        mut output: Option<&mut [u8]>,
+    ) -> Result<(i32, Option<LogContext>), Error> {
         let start_ms = self.clock.now_ms();
         let diag_start = self.clock.now_ns();
         let mut stats = RetryStats::default();
         let mut timeout_count: i32 = 0;
         let mut nack_count: i32 = 0;
-        let result = loop {
-            let (result, timing) = self.attempt(request, output.as_deref_mut())?;
-            stats.observe(result, timing);
+        let sequence = self.shared.diagnostics.next_request();
+        let (result, context) = loop {
+            let attempt = self.attempt(request, output.as_deref_mut())?;
+            let result = match attempt.result {
+                Ok(result) => result,
+                Err(error @ (RequestError::RecoveryTimeout | RequestError::Cancelled)) => {
+                    let total_us = self.clock.now_ns().wrapping_sub(diag_start) / 1000;
+                    let diagnostic =
+                        stats.aborted(request.endpoint, sequence, total_us, attempt.timing, &error);
+                    self.hooks.log(30, diagnostic);
+                    return Err(error.into());
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let context = attempt.context;
+            stats.observe(result, attempt.timing);
             let mut timed_out = false;
             if result < 0 {
                 timed_out = request.timeout_ms != 0 && timeout_count > 5;
                 timeout_count = timeout_count.wrapping_add(i32::from(result == -3));
-                let mut state = self.state.lock().expect("SPI state mutex poisoned");
-                let State { protocol, io } = &mut *state;
-                io.yield_now();
+                self.hooks.yield_now();
                 if result == -2 {
                     nack_count = nack_count.wrapping_add(1);
                     if nack_count > 3 {
-                        protocol.log(io, 10, format!("NACK sleep {nack_count}"));
-                        io.sleep_us(nack_count.saturating_mul(10).clamp(200, 2000) as u32);
+                        self.hooks.log(10, format!("NACK sleep {nack_count}"));
+                        self.hooks
+                            .log(10, context.expect("NACK context").describe());
+                        self.hooks
+                            .sleep_us(nack_count.saturating_mul(10).clamp(200, 2000) as u32);
                     }
                 }
             }
             if result >= 0 || !self.connected() || timed_out {
-                break result;
+                break (result, context);
             }
         };
-        let mut state = self.state.lock().expect("SPI state mutex poisoned");
-        let State { protocol, io } = &mut *state;
-        let total_us = io.now_ns().wrapping_sub(diag_start) / 1000;
+        let total_us = self.clock.now_ns().wrapping_sub(diag_start) / 1000;
         for message in self
             .shared
             .diagnostics
-            .record(request, result, total_us, &stats)
+            .record(request, sequence, result, total_us, &stats)
         {
-            io.log(30, message);
+            self.hooks.log(30, message);
         }
-        if result < 0 {
-            let elapsed = io.now_ms() - start_ms;
-            protocol.log(
-                io,
+        if let Some(context) = context {
+            let elapsed = self.clock.now_ms() - start_ms;
+            self.hooks.log(
                 40,
                 format!("transfer failed, after {timeout_count} tries, {elapsed:.2}ms"),
             );
+            self.hooks.log(40, context.describe());
         }
-        Ok(result)
+        Ok((result, context))
     }
 }
 impl<T: Transport> Drop for Device<T> {
@@ -331,6 +363,9 @@ impl<T: Transport> Drop for Device<T> {
 mod recovery_tests;
 
 #[cfg(test)]
+mod attribution_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{atomic::AtomicU64, Condvar};
@@ -341,6 +376,13 @@ mod tests {
         fn now_ns(&self) -> u64 {
             self.0.fetch_add(100_000, Ordering::SeqCst) + 100_000
         }
+    }
+    impl RetryHooks for TestClock {
+        fn yield_now(&self) {
+            std::thread::yield_now();
+        }
+        fn sleep_us(&self, _: u32) {}
+        fn log(&self, _: u8, _: String) {}
     }
     #[derive(Default)]
     struct GateState {
@@ -395,10 +437,10 @@ mod tests {
         }
         fn file_lock(&mut self) {}
         fn file_unlock(&mut self) {}
-        fn yield_now(&mut self) {
-            std::thread::yield_now();
+        type Hooks = TestClock;
+        fn retry_hooks(&self) -> TestClock {
+            self.clock.clone()
         }
-        fn sleep_us(&mut self, _: u32) {}
         fn close(&mut self) {}
     }
     #[test]
@@ -409,6 +451,7 @@ mod tests {
         let device = Arc::new(Device {
             shared: Arc::clone(&shared),
             clock: clock.clone(),
+            hooks: clock.clone(),
             state: Mutex::new(State {
                 protocol: Protocol::default(),
                 io: BlockingIo {

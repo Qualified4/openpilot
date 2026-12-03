@@ -1,6 +1,6 @@
 //! Safe Linux syscall policy; the native UAPI implementation is supplied separately.
 use crate::{
-    device::Transport,
+    device::{RetryHooks, Transport},
     protocol::{Clock, Io, BUFFER_SIZE},
 };
 
@@ -29,8 +29,8 @@ pub trait Kernel: Send {
     fn flock(&mut self, exclusive: bool);
     fn close(&mut self);
     fn now_ns(&mut self) -> u64;
-    fn yield_now(&mut self);
-    fn sleep_us(&mut self, micros: u32);
+    type Hooks: RetryHooks;
+    fn retry_hooks(&self) -> Self::Hooks;
     fn log(&mut self, level: u8, message: String);
     fn errno_description(&self, errno: i32) -> String;
     fn error_probability(&mut self) -> Result<f64, String>;
@@ -158,11 +158,9 @@ impl<K: Kernel> Transport for LinuxIo<K> {
     fn file_unlock(&mut self) {
         self.kernel.flock(false);
     }
-    fn yield_now(&mut self) {
-        self.kernel.yield_now();
-    }
-    fn sleep_us(&mut self, micros: u32) {
-        self.kernel.sleep_us(micros);
+    type Hooks = K::Hooks;
+    fn retry_hooks(&self) -> Self::Hooks {
+        self.kernel.retry_hooks()
     }
     fn close(&mut self) {
         if self.open {

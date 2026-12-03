@@ -51,6 +51,12 @@ pub struct AttemptTiming {
     pub recovery_us: u64,
     pub total_us: u64,
     pub recovery_restarts: u32,
+    #[serde(default)]
+    pub hack_polls: u64,
+    #[serde(default)]
+    pub recovery_xfers: u64,
+    #[serde(default)]
+    pub recovery_xfer_ns: u64,
     pub failure_phase: FailurePhase,
 }
 #[derive(Debug)]
@@ -151,25 +157,38 @@ fn wait(io: &mut impl Io, start: u64, duration: u64) {
 fn checksum(data: &[u8]) -> u8 {
     data.iter().fold(0xab, |sum, byte| sum ^ byte)
 }
-impl Protocol {
-    pub(crate) fn log(&self, io: &mut impl Io, level: u8, message: String) {
-        io.log(level, message);
-        let length = usize::from(u16::from_le_bytes([self.header[2], self.header[3]]));
-        let prefix: String = self.tx[..length.min(8)]
+#[derive(Clone, Copy)]
+pub(crate) struct LogContext {
+    count: u32,
+    header: [u8; 6],
+    prefix: [u8; 8],
+}
+impl LogContext {
+    pub(crate) fn describe(&self) -> String {
+        let [_, endpoint, lo, hi, rx_lo, rx_hi] = self.header;
+        let length = u16::from_le_bytes([lo, hi]);
+        let maximum = u16::from_le_bytes([rx_lo, rx_hi]);
+        let prefix: String = self.prefix[..usize::from(length).min(8)]
             .iter()
             .map(|v| format!("{v:02x}"))
             .collect();
-        io.log(
-            level,
-            format!(
-                "  {} / 0x{:x} / {} / {} / tx: {}",
-                self.transfer_count,
-                self.header[1],
-                length,
-                u16::from_le_bytes([self.header[4], self.header[5]]),
-                prefix
-            ),
-        );
+        format!(
+            "  {} / 0x{endpoint:x} / {length} / {maximum} / tx: {prefix}",
+            self.count
+        )
+    }
+}
+impl Protocol {
+    pub(crate) fn log_context(&self) -> LogContext {
+        LogContext {
+            count: self.transfer_count,
+            header: self.header,
+            prefix: self.tx[..8].try_into().unwrap(),
+        }
+    }
+    fn log(&self, io: &mut impl Io, level: u8, message: String) {
+        io.log(level, message);
+        io.log(level, self.log_context().describe());
     }
     fn ack(&mut self, io: &mut impl Io, ack: u8, tx: u8, timeout: u32, length: usize) -> i32 {
         self.ack_inner(io, ack, tx, timeout, length, None)
@@ -193,7 +212,16 @@ impl Protocol {
         let timeout = if timeout == 0 { 500 } else { timeout }.clamp(20, 500);
         self.tx[..length].fill(tx);
         loop {
-            let result = io.transfer(&mut self.tx, &mut self.rx, length);
+            let result = if recovery_start.is_some() {
+                let before = io.now_ns();
+                let result = io.transfer(&mut self.tx, &mut self.rx, length);
+                self.timing.recovery_xfer_ns += io.now_ns().wrapping_sub(before);
+                self.timing.recovery_xfers += 1;
+                result
+            } else {
+                self.timing.hack_polls += u64::from(ack == 0x79);
+                io.transfer(&mut self.tx, &mut self.rx, length)
+            };
             if result < 0 {
                 self.log(io, 40, "SPI: failed to send ACK request".into());
                 return Ok(result);

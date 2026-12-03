@@ -97,15 +97,20 @@ impl Transport for TestIo {
         assert!(self.locked);
         self.locked = false;
     }
-    fn yield_now(&mut self) {}
-    fn sleep_us(&mut self, micros: u32) {
-        self.clock
-            .0
-            .fetch_add(u64::from(micros) * 1000, Ordering::SeqCst);
+    type Hooks = TestClock;
+    fn retry_hooks(&self) -> TestClock {
+        self.clock.clone()
     }
     fn close(&mut self) {
         assert!(!self.locked);
     }
+}
+impl RetryHooks for TestClock {
+    fn yield_now(&self) {}
+    fn sleep_us(&self, micros: u32) {
+        self.0.fetch_add(u64::from(micros) * 1000, Ordering::SeqCst);
+    }
+    fn log(&self, _: u8, _: String) {}
 }
 fn device(fault: Fault) -> Arc<Device<TestIo>> {
     let clock = TestClock(Arc::new(AtomicU64::new(1_000_000_000)));
@@ -113,6 +118,7 @@ fn device(fault: Fault) -> Arc<Device<TestIo>> {
     let device = Arc::new(Device {
         shared: Arc::default(),
         clock: clock.clone(),
+        hooks: clock.clone(),
         state: Mutex::new(State {
             protocol: Protocol::default(),
             io: TestIo {
