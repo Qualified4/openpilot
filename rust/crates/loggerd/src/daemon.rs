@@ -234,14 +234,9 @@ fn record(
                     diagnostics::emit(log_site!(), Level::Error, reason.into());
                 }
                 if rotation.due(now, logger.part) {
-                    rotate(logger, &mut rotation)?;
-                    for state in states.iter_mut() {
-                        if let Some(encoder) = &mut state.encoder {
-                            encoder.close()?;
-                            byte_count = byte_count
-                                .wrapping_add(u64::try_from(encoder.flush_current(logger)?)?);
-                        }
-                    }
+                    let encoders = states.iter_mut().filter_map(|state| state.encoder.as_mut());
+                    byte_count =
+                        byte_count.wrapping_add(rotate_encoders(logger, &mut rotation, encoders)?);
                 }
                 message_count = message_count.wrapping_add(1);
                 if message_count.is_multiple_of(10000) {
@@ -267,6 +262,26 @@ fn record(
         }
     }
     Ok(())
+}
+
+fn rotate_encoders<'a>(
+    logger: &mut Logger,
+    rotation: &mut Rotation,
+    encoders: impl Iterator<Item = &'a mut Encoder>,
+) -> Result<u64, Error> {
+    rotate(logger, rotation)?;
+    let mut bytes = 0_u64;
+    for encoder in encoders {
+        if let Err(error) = encoder.close() {
+            diagnostics::emit(
+                log_site!(),
+                Level::Warning,
+                format!("closing previous video segment: {error}"),
+            );
+        }
+        bytes = bytes.wrapping_add(u64::try_from(encoder.flush_current(logger)?)?);
+    }
+    Ok(bytes)
 }
 
 fn rotate(logger: &mut Logger, rotation: &mut Rotation) -> Result<(), Error> {
@@ -342,6 +357,57 @@ mod tests {
         assert!(!path.join("good.hevc.lock").exists());
         assert_eq!(std::fs::read(path.join("good.hevc")).unwrap(), [42]);
         assert!(!path.join("rlog.lock").exists());
+    }
+
+    #[test]
+    fn rotation_keeps_only_the_failed_lock_and_records_queued_frames() {
+        use openpilot_cereal::log_capnp::encode_index::Type;
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::open(&root.path().join("params"), "d").unwrap();
+        params.put("RecordRoadCam", b"2").unwrap();
+        let mut logger = Logger::new(root.path(), "route".into(), Vec::new());
+        logger.next(1).unwrap();
+        let old = logger.path().unwrap().to_owned();
+        std::os::unix::fs::symlink("/dev/full", old.join("fcamera.hevc")).unwrap();
+        let mut encoders = Vec::new();
+        for stream in [Stream::Road, Stream::Wide] {
+            let mut encoder = Encoder::new(stream, &params).unwrap();
+            for part in [0, 1] {
+                let mut message = capnp::message::Builder::new_default();
+                let event = message.init_root::<event::Builder>();
+                let mut data = if stream == Stream::Road {
+                    event.init_road_encode_data()
+                } else {
+                    event.init_wide_road_encode_data()
+                };
+                data.set_data(&[42]);
+                let mut index = data.init_idx();
+                index.set_flags(8);
+                index.set_segment_num(part);
+                index.set_type(Type::FullHEVC);
+                encoder
+                    .handle(
+                        &mut logger,
+                        capnp::serialize::write_message_to_words(&message),
+                    )
+                    .unwrap();
+            }
+            encoders.push(encoder);
+        }
+        assert!(
+            rotate_encoders(&mut logger, &mut Rotation::default(), encoders.iter_mut()).unwrap()
+                > 0
+        );
+        assert_eq!(logger.part, 1);
+        assert!(old.join("fcamera.hevc.lock").is_file());
+        assert!(!old.join("ecamera.hevc.lock").exists());
+        assert!(!old.join("rlog.lock").exists());
+        let next = logger.path().unwrap().to_owned();
+        close_writers(&mut logger, encoders.iter_mut(), 0).unwrap();
+        for video in ["fcamera.hevc", "ecamera.hevc"] {
+            assert_eq!(std::fs::read(next.join(video)).unwrap(), [42]);
+            assert!(!next.join(format!("{video}.lock")).exists());
+        }
     }
 
     #[test]

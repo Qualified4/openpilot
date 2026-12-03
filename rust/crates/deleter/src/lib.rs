@@ -61,6 +61,8 @@ fn usage(path: &Path) -> io::Result<Usage> {
 pub enum Error {
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error("cannot verify logger ownership: {0}")]
+    Ownership(io::Error),
     #[error("filesystem block count is zero")]
     ZeroBlocks,
     #[error("{0}")]
@@ -74,12 +76,14 @@ pub struct Cycle {
 
 pub struct Deleter {
     root: PathBuf,
+    ownership_failures: u8,
 }
 
 impl Deleter {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
+            ownership_failures: 0,
         }
     }
 
@@ -90,9 +94,12 @@ impl Deleter {
         let result = (|| -> io::Result<Vec<OsString>> {
             let mut names = Vec::new();
             for entry in fs::read_dir(&self.root)? {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    names.push(entry.file_name());
+                match entry.and_then(|entry| Ok((entry.file_type()?, entry.file_name()))) {
+                    Ok((kind, name)) if kind.is_dir() => names.push(name),
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("deleter: skipping unreadable directory entry: {error}")
+                    }
                 }
             }
             names.sort_by_cached_key(|name| names::sort_key(name));
@@ -115,11 +122,22 @@ impl Deleter {
         }
     }
 
-    fn preserved_from(&mut self, directories: &[OsString]) -> Result<HashSet<OsString>, Error> {
+    fn preserved_from(
+        &self,
+        directories: &[OsString],
+        mut on_error: impl FnMut(&OsString, Error) -> Result<(), Error>,
+    ) -> Result<HashSet<OsString>, Error> {
         let mut preserved = HashSet::new();
         let mut seen = 0;
         for directory in directories.iter().rev() {
-            if Self::has_preserve(&self.root.join(directory))? {
+            let marked = match Self::has_preserve(&self.root.join(directory)) {
+                Ok(marked) => marked,
+                Err(error) => {
+                    on_error(directory, error)?;
+                    continue;
+                }
+            };
+            if marked {
                 if seen == 5 {
                     break;
                 }
@@ -131,28 +149,53 @@ impl Deleter {
     }
 
     pub fn preserved(&mut self) -> Result<HashSet<OsString>, Error> {
-        self.preserved_from(&self.directories())
+        self.preserved_from(&self.directories(), |_, error| Err(error))
     }
 
     pub fn cycle(&mut self, available_bytes: u128, available_percent: f64) -> Result<Cycle, Error> {
+        self.cycle_with_proc(available_bytes, available_percent, Path::new("/proc"))
+    }
+
+    fn cycle_with_proc(
+        &mut self,
+        available_bytes: u128,
+        available_percent: f64,
+        proc_root: &Path,
+    ) -> Result<Cycle, Error> {
         if !(available_bytes < MIN_BYTES || available_percent < MIN_PERCENT) {
+            self.ownership_failures = 0;
             return Ok(Cycle {
                 deleted: None,
                 wait: Duration::from_secs(30),
             });
         }
         let mut directories = self.directories();
-        match self.reclaim_stale(&directories, Path::new("/proc")) {
+        let mut skipped = HashSet::new();
+        match self.reclaim_stale(&directories, proc_root, &mut skipped) {
             Ok(Some(directory)) => {
+                self.ownership_failures = 0;
                 return Ok(Cycle {
                     deleted: Some(directory),
                     wait: Duration::from_millis(100),
-                })
+                });
             }
-            Ok(None) => {}
+            Ok(None) => self.ownership_failures = 0,
+            Err(Error::Ownership(error)) => {
+                self.ownership_failures = self.ownership_failures.saturating_add(1);
+                if self.ownership_failures < 3 {
+                    eprintln!(
+                        "deleter: deferring reclamation, cannot verify logger ownership: {error}"
+                    );
+                    return Ok(Cycle {
+                        deleted: None,
+                        wait: Duration::from_secs(1),
+                    });
+                }
+                eprintln!("deleter: cannot verify logger ownership, using normal cleanup: {error}");
+            }
             Err(error) => {
-                // Inconclusive ownership or an unstable directory listing. Retry
-                // before spending the space occupied by healthy recordings.
+                // The log root itself could not be safely opened.
+                self.ownership_failures = 0;
                 eprintln!("deleter: deferring reclamation: {error}");
                 return Ok(Cycle {
                     deleted: None,
@@ -160,10 +203,19 @@ impl Deleter {
                 });
             }
         }
-        let preserved = self.preserved_from(&directories)?;
+        let preserved = self.preserved_from(&directories, |name, error| {
+            eprintln!(
+                "deleter: cannot check bookmark on {}: {error}",
+                self.root.join(name).display()
+            );
+            skipped.insert(name.clone());
+            skipped.extend(names::segment_and_prior(name));
+            Ok(())
+        })?;
+        directories.retain(|name| !skipped.contains(name));
         directories
             .sort_by_key(|name| (name == "boot" || name == "crash", preserved.contains(name)));
-        if let Some(directory) = self.drop_oldest_video(&directories, &preserved) {
+        if let Some(directory) = self.drop_oldest_video(&directories, &preserved, &mut skipped) {
             return Ok(Cycle {
                 deleted: Some(directory),
                 wait: Duration::from_millis(100),
@@ -171,6 +223,9 @@ impl Deleter {
         }
         let mut deleted = None;
         for directory in directories {
+            if skipped.contains(&directory) {
+                continue;
+            }
             let path = self.root.join(&directory);
             let result = (|| -> io::Result<bool> {
                 for entry in fs::read_dir(&path)? {
@@ -210,43 +265,54 @@ impl Deleter {
         &self,
         directories: &[OsString],
         preserved: &HashSet<OsString>,
+        skipped: &mut HashSet<OsString>,
     ) -> Option<OsString> {
         let mut total = 0;
         let mut stripped = 0;
-        let mut candidate = None;
+        let mut candidates = Vec::new();
         for directory in directories {
             if directory == "boot" || directory == "crash" {
                 continue;
             }
             let path = self.root.join(directory);
-            let Ok(usage) = usage(&path) else {
-                continue;
+            let usage = match usage(&path) {
+                Ok(value) => value,
+                Err(error) => {
+                    eprintln!("deleter: skipping {}: {error}", path.display());
+                    skipped.insert(directory.clone());
+                    continue;
+                }
             };
             total += usage.bytes;
             if !usage.video {
                 stripped += usage.bytes;
-            } else if candidate.is_none() && !usage.locked && !preserved.contains(directory) {
-                candidate = Some(directory);
+            } else if !usage.locked && !preserved.contains(directory) {
+                candidates.push(directory);
             }
         }
         if stripped >= STRIPPED_BUDGET_BYTES.min(total / 2) {
             return None;
         }
-        let directory = candidate?;
-        let path = self.root.join(directory);
-        eprintln!("deleter: deleting videos of {}", path.display());
-        let mut removed = false;
-        for video in VIDEO_FILES {
-            match fs::remove_file(path.join(video)) {
-                Ok(()) => removed = true,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => eprintln!(
-                    "deleter: issue deleting {}: {error}",
-                    path.join(video).display()
-                ),
+        for directory in candidates {
+            let path = self.root.join(directory);
+            eprintln!("deleter: deleting videos of {}", path.display());
+            let mut removed = false;
+            for video in VIDEO_FILES {
+                match fs::remove_file(path.join(video)) {
+                    Ok(()) => removed = true,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => eprintln!(
+                        "deleter: issue deleting {}: {error}",
+                        path.join(video).display()
+                    ),
+                }
             }
+            if removed {
+                return Some(directory.clone());
+            }
+            skipped.insert(directory.clone());
         }
-        removed.then(|| directory.clone())
+        None
     }
 
     pub fn tick(&mut self) -> Result<Cycle, Error> {

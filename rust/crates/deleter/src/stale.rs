@@ -47,7 +47,6 @@ fn stale_files(path: &Path, now: SystemTime) -> io::Result<Option<Vec<OsString>>
 }
 
 fn logger_uses(path: &Path, proc_root: &Path) -> io::Result<bool> {
-    let path = path.canonicalize()?;
     for process in fs::read_dir(proc_root)? {
         let process = process?;
         if !process
@@ -69,7 +68,7 @@ fn logger_uses(path: &Path, proc_root: &Path) -> io::Result<bool> {
             }
             for fd in fs::read_dir(dir.join("fd"))? {
                 match fs::read_link(fd?.path()) {
-                    Ok(target) if target.starts_with(&path) => return Ok(true),
+                    Ok(target) if target.starts_with(path) => return Ok(true),
                     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                     _ => {}
                 }
@@ -91,6 +90,7 @@ impl Deleter {
         &self,
         directories: &[OsString],
         proc_root: &Path,
+        skipped: &mut std::collections::HashSet<OsString>,
     ) -> Result<Option<OsString>, Error> {
         let Some((latest_name, latest)) = directories
             .iter()
@@ -111,42 +111,58 @@ impl Deleter {
             if route[..8] >= latest[..8] {
                 continue;
             }
-            let segment_fd =
-                openat(&root_fd, name, flags, Mode::empty()).map_err(io::Error::from)?;
-            let pinned = PathBuf::from(format!("/proc/self/fd/{}", segment_fd.as_raw_fd()));
-            let before = fs::metadata(&pinned)?;
-            let Some(mut files) = stale_files(&pinned, now)? else {
-                continue;
+            let reclaim = || -> Result<bool, Error> {
+                let segment_fd =
+                    openat(&root_fd, name, flags, Mode::empty()).map_err(io::Error::from)?;
+                let pinned = PathBuf::from(format!("/proc/self/fd/{}", segment_fd.as_raw_fd()));
+                let before = fs::metadata(&pinned)?;
+                let Some(mut files) = stale_files(&pinned, now)? else {
+                    return Ok(false);
+                };
+                if logger_uses(&pinned.canonicalize()?, proc_root).map_err(Error::Ownership)? {
+                    return Ok(false);
+                }
+                // A new bookmark protects this segment and the two preceding it.
+                let mut preserved = false;
+                for n in index..=index + 2 {
+                    match Self::has_preserve(&root.join(format!("{route}--{n}"))) {
+                        Ok(marked) => preserved |= marked,
+                        Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                let current = fs::symlink_metadata(root.join(name))?;
+                if preserved
+                    || !current.is_dir()
+                    || (current.dev(), current.ino()) != (before.dev(), before.ino())
+                {
+                    return Ok(false);
+                }
+                if !fs::symlink_metadata(root.join(latest_name))?.is_dir() {
+                    return Ok(false);
+                }
+                // Unlink payloads before any lock. An interrupted removal must
+                // never briefly publish a partial rlog to the dashcam or uploader.
+                files.sort_by_key(|file| file.as_encoded_bytes().ends_with(b".lock"));
+                for file in files {
+                    unlinkat(&segment_fd, &file, AtFlags::empty()).map_err(io::Error::from)?;
+                }
+                unlinkat(&root_fd, name, AtFlags::REMOVEDIR).map_err(io::Error::from)?;
+                Ok(true)
             };
-            if logger_uses(&pinned, proc_root)? {
-                continue;
-            }
-            // A new bookmark protects this segment and the two preceding it.
-            let mut preserved = false;
-            for n in index..=index + 2 {
-                match Self::has_preserve(&root.join(format!("{route}--{n}"))) {
-                    Ok(marked) => preserved |= marked,
-                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
+            match reclaim() {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error @ Error::Ownership(_)) => return Err(error),
+                Err(error) => {
+                    skipped.insert(name.clone());
+                    eprintln!(
+                        "deleter: skipping {}: {error}",
+                        self.root.join(name).display()
+                    );
+                    continue;
                 }
             }
-            let current = fs::symlink_metadata(root.join(name))?;
-            if preserved
-                || !current.is_dir()
-                || (current.dev(), current.ino()) != (before.dev(), before.ino())
-            {
-                continue;
-            }
-            if !fs::symlink_metadata(root.join(latest_name))?.is_dir() {
-                return Ok(None);
-            }
-            // Unlink payloads before any lock. An interrupted removal must
-            // never briefly publish a partial rlog to the dashcam or uploader.
-            files.sort_by_key(|file| file.as_encoded_bytes().ends_with(b".lock"));
-            for file in files {
-                unlinkat(&segment_fd, &file, AtFlags::empty()).map_err(io::Error::from)?;
-            }
-            unlinkat(&root_fd, name, AtFlags::REMOVEDIR).map_err(io::Error::from)?;
             eprintln!(
                 "deleter: reclaimed stale locked segment {}",
                 self.root.join(name).display()
@@ -183,7 +199,7 @@ mod tests {
     fn reclaim(root: &Path, proc_root: &Path) -> Option<OsString> {
         let deleter = Deleter::new(root);
         deleter
-            .reclaim_stale(&deleter.directories(), proc_root)
+            .reclaim_stale(&deleter.directories(), proc_root, &mut Default::default())
             .unwrap()
     }
 
@@ -221,6 +237,58 @@ mod tests {
         for path in [active, bookmark, prior] {
             assert!(path.join("rlog.lock").is_file());
         }
+    }
+
+    #[test]
+    fn inaccessible_candidate_does_not_block_the_next_stale_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let target = make(root.path(), "00000001--0123456789--0", true);
+        make(root.path(), PAST, true);
+        make(root.path(), LATEST, false);
+        let deleter = Deleter::new(root.path());
+        let listed = deleter.directories();
+        // Replace the first directory after enumeration. O_NOFOLLOW fails even as root.
+        let moved = root.path().join("moved");
+        fs::rename(&target, &moved).unwrap();
+        symlink(&moved, &target).unwrap();
+        assert_eq!(
+            deleter
+                .reclaim_stale(&listed, Path::new("/proc"), &mut Default::default())
+                .unwrap(),
+            Some(PAST.into())
+        );
+        assert!(moved.join("rlog.lock").is_file());
+        assert!(!root.path().join(PAST).exists());
+    }
+
+    #[test]
+    fn third_consecutive_ownership_error_allows_normal_cleanup() {
+        let root = tempfile::tempdir().unwrap();
+        let proc = root.path().join("missing-proc");
+        let locked = make(root.path(), PAST, true);
+        let video = make(root.path(), LATEST, false);
+        fs::write(video.join("fcamera.hevc"), [0; 8192]).unwrap();
+        let mut deleter = Deleter::new(root.path());
+        for _ in 0..2 {
+            assert!(deleter
+                .cycle_with_proc(0, 0., &proc)
+                .unwrap()
+                .deleted
+                .is_none());
+            assert!(video.join("fcamera.hevc").is_file());
+        }
+        assert_eq!(
+            deleter.cycle_with_proc(0, 0., &proc).unwrap().deleted,
+            Some(LATEST.into())
+        );
+        assert!(!video.join("fcamera.hevc").exists());
+        assert!(video.join("rlog.zst").is_file());
+        assert_eq!(
+            deleter.cycle_with_proc(0, 0., &proc).unwrap().deleted,
+            Some(LATEST.into())
+        );
+        assert!(!video.exists());
+        assert!(locked.join("rlog.lock").is_file());
     }
 
     #[test]
