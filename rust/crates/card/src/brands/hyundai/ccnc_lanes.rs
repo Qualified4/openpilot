@@ -526,8 +526,7 @@ impl Spine {
         );
         let Some((coordinate, width, _, _)) = motion.filter(|_| !self.rejected && !rejecting_now)
         else {
-            let handing_back =
-                self.anchor.is_some() || self.rejected || self.hand_back_age(now).is_some();
+            let handing_back = self.anchor.is_some() || self.hand_back_age(now).is_some();
             self.rejected = locked.is_some();
             if locked.is_none() {
                 self.lanes.clear();
@@ -1139,6 +1138,42 @@ mod tests {
             assert!(panel.spine.rejected);
             assert!((left[89] - 1.75).abs() < 0.02);
             assert!(left.iter().filter(|&&p| p < 0.05 || p > 3.45).count() <= 13);
+        }
+    }
+
+    #[test]
+    fn rejected_lock_leaves_late_auto_crossing_to_change() {
+        let mut panel = LanePanel::default();
+        let ticks: Vec<_> = (0..120)
+            .map(|i| (wire((0.01 * i as f32).min(0.55)), [-1.75, 1.75]))
+            .collect();
+        spine_run(&mut panel, &ticks, 0);
+        assert!(panel.spine.rejected);
+        let car = CarState {
+            speed: 10.,
+            ..Default::default()
+        };
+        let map = spine_map(wire(0.55));
+        let mut previous_left = 0.;
+        let relabel_tick = 69; // 0.32 m past the line at 0.6 m/s.
+        for i in 0..75 {
+            let now = 1_000_000_000 + (120 + i) * 50_000_000;
+            let right = 1.75 - 0.03 * i as f64;
+            let lines = if i < relabel_tick {
+                [right - 3.5, right]
+            } else {
+                [right, right + 3.5]
+            };
+            let m = model(now, lines, [1.; 2], Some(1));
+            let out = panel.update(now, Some(&m), car, 0., Some(&map));
+            let left = out.positions.unwrap()[0];
+            if right < 0.1 {
+                assert!(out.crossed);
+            }
+            if i == relabel_tick {
+                assert!(previous_left > 0.5 && left >= previous_left);
+            }
+            previous_left = left;
         }
     }
 
