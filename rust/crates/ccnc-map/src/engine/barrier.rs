@@ -5,14 +5,15 @@
 //! unbacked promotion), W3 (vehicle punch-through + asymmetric tunnel/rapid-change lifetime),
 //! and Rules B1/B2 (wall clutter absorption + beyond-wall & mirror-reflection ghost rejection).
 
-use super::object::TrackedObject;
-use super::road_frame::{line_y, RoadFrame};
+use super::object::{TrackedObject, VehicleKind};
+use super::road_frame::{edge_overrides_outer_line, line_y, trusted_inner_line_d, RoadFrame};
 use super::{RoadObservation, VisionObservation};
 use crate::input::live_tracks::RawPoint;
 use crate::world::PoseAt;
 
 pub const WALL_BIN_M: f64 = 5.0;
 pub const WALL_BINS: usize = 16; // s in [-10 m .. +70 m]
+const _: () = assert!(WALL_BINS <= u16::BITS as usize);
 const WALL_S_MIN: f64 = -10.0;
 pub const WALL_CONFIRM_LOG_ODDS: f64 = 1.25;
 const LOG_ODDS_MIN: f64 = -2.0;
@@ -23,6 +24,9 @@ const ECHO_WINDOW_S: f64 = 1.5;
 const TAU_WALL_BASE_S: f64 = 4.0;
 const TAU_WALL_RAPID_S: f64 = 1.3;
 const RAMP_OPENING_JUMP_M: f64 = 1.50;
+const ADJACENT_LANE_MIN_GAP_M: f64 = 1.85;
+const OPEN_EDGE_MAX_STD: f32 = 1.40;
+pub(super) const FAR_RADAR_ONLY_M: f64 = 25.0;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WallBin {
@@ -65,18 +69,22 @@ impl Default for StaticEcho {
 
 pub struct BarrierMap {
     pub sides: [[WallBin; WALL_BINS]; 2], // [0: Left, 1: Right]
+    open_adjacent_bins: [u16; 2],
+    narrow_shoulder_ticks: [u8; 2],
     recent_echoes: [StaticEcho; ECHO_RING_LEN],
     cursor: usize,
     s_shift_acc: f64,
     inner_boundary_since: [Option<f64>; 2],
     inner_boundary_last_model_t: [Option<f64>; 2],
-    inner_boundary_samples: [u32; 2],
+    inner_boundary_samples: [u8; 2],
 }
 
 impl Default for BarrierMap {
     fn default() -> Self {
         Self {
             sides: [[WallBin::default(); WALL_BINS]; 2],
+            open_adjacent_bins: [0; 2],
+            narrow_shoulder_ticks: [0; 2],
             recent_echoes: [StaticEcho::default(); ECHO_RING_LEN],
             cursor: 0,
             s_shift_acc: 0.0,
@@ -138,6 +146,10 @@ impl BarrierMap {
     pub fn shift_lateral(&mut self, delta_d: f64) {
         if !delta_d.is_finite() || delta_d.abs() < 1e-6 {
             return;
+        }
+        if delta_d.abs() >= 1.0 {
+            self.open_adjacent_bins = [0; 2];
+            self.narrow_shoulder_ticks = [0; 2];
         }
         for side in 0..2 {
             let sign = if side == 0 { -1.0 } else { 1.0 };
@@ -220,8 +232,38 @@ impl BarrierMap {
         d_inner + 0.45
     }
 
-    /// Projected inner-boundary floor `|d_inner| + 0.15 m` for a trusted inner-only boundary
-    /// (`p_inner >= 0.55 && p_outer < 0.30`, valid projected line, not changing lanes).
+    fn inner_only_line_y(
+        road: RoadObservation<'_>,
+        side: usize,
+        x: f64,
+        min_prob: f32,
+    ) -> Option<f64> {
+        let model = road.lines?;
+        let inner_idx = if side == 0 { 1 } else { 2 };
+        let outer_idx = if side == 0 { 0 } else { 3 };
+        let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
+        if p_inner < min_prob {
+            return None;
+        }
+        let inner_y = line_y(model.lane_lines.get(inner_idx)?, x)?;
+        let p_outer = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
+        if p_outer < 0.30 {
+            return Some(inner_y);
+        }
+        let edge_std = road
+            .road_edge_stds
+            .get(side)
+            .copied()
+            .unwrap_or(f32::INFINITY);
+        if edge_std >= 0.90 {
+            return None;
+        }
+        let outer_y = line_y(model.lane_lines.get(outer_idx)?, x)?;
+        let edge = line_y(model.road_edges.get(side)?, x)?;
+        edge_overrides_outer_line(side, edge_std, inner_y, edge, outer_y).then_some(inner_y)
+    }
+
+    /// Projected inner-boundary floor `|d_inner| + 0.15 m` where no adjacent lane is observed.
     /// Never falls back to snapped lanes or default lane width.
     pub(super) fn d_inner_only(
         side: usize,
@@ -232,17 +274,8 @@ impl BarrierMap {
         ego: PoseAt,
     ) -> Option<f64> {
         let road = road.filter(|r| !r.changing_lanes)?;
-        let model = road.lines?;
-        let inner_idx = if side == 0 { 1 } else { 2 };
-        let outer_idx = if side == 0 { 0 } else { 3 };
-        let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
-        let p_outer = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
-        if !(p_inner >= 0.55 && p_outer < 0.30) {
-            return None;
-        }
-        let line = model.lane_lines.get(inner_idx)?;
         let x_query = s.max(0.0);
-        let ym = line_y(line, x_query)?;
+        let ym = Self::inner_only_line_y(road, side, x_query, 0.55)?;
         let (wx, wy) = model_pose.to_world(x_query, -ym);
         let (ex, ey) = ego.to_ego(wx, wy);
         let (_, d) = frame.project(ex, -ey);
@@ -271,25 +304,12 @@ impl BarrierMap {
         let rapid_uncertain = frame.s_valid() < 12.0 && yaw_abs > 0.12;
         let stable_tunnel = frame.s_valid() >= 35.0;
 
-        // Track sustained inner-only boundary (`p_inner >= 0.55 && p_outer < 0.30` across
-        // distinct valid model samples for >= 0.30 s) per side.
+        // Track an inner boundary with no adjacent lane across distinct model samples for >= 0.30 s.
         let mut inner_boundary_active = [false; 2];
         for side in 0..2 {
             let trusted_model_t = road
                 .filter(|r| !r.changing_lanes)
-                .and_then(|r| {
-                    let model = r.lines?;
-                    let inner_idx = if side == 0 { 1 } else { 2 };
-                    let outer_idx = if side == 0 { 0 } else { 3 };
-                    let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
-                    let p_outer = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
-                    let has_line = model
-                        .lane_lines
-                        .get(inner_idx)
-                        .and_then(|l| line_y(l, 5.0))
-                        .is_some();
-                    (p_inner >= 0.55 && p_outer < 0.30 && has_line).then_some(r.time)
-                });
+                .and_then(|r| Self::inner_only_line_y(r, side, 5.0, 0.55).map(|_| r.time));
             if let Some(model_t) = trusted_model_t {
                 match self.inner_boundary_last_model_t[side] {
                     None => {
@@ -404,7 +424,16 @@ impl BarrierMap {
         }
 
         // 2. RoadEdges direct reinforcement + Ramp Opening separation (Scenario 2).
+        self.open_adjacent_bins = [0; 2];
+        // A dropped model sample must not open a corridor with a confirmed wall.
+        let elapsed_ticks = (dt / 0.05).round().max(1.0) as u8;
+        for ticks in &mut self.narrow_shoulder_ticks {
+            *ticks = ticks.saturating_sub(elapsed_ticks);
+        }
         if let Some(road_obs) = road {
+            if road_obs.changing_lanes {
+                self.narrow_shoulder_ticks = [0; 2];
+            }
             if let Some(model) = road_obs.lines {
                 for side in 0..2 {
                     let edge_std = road_obs
@@ -412,13 +441,40 @@ impl BarrierMap {
                         .get(side)
                         .copied()
                         .unwrap_or(f32::INFINITY);
-                    if edge_std >= 1.15 {
+                    if !edge_std.is_finite() || edge_std >= OPEN_EDGE_MAX_STD {
                         continue;
                     }
                     let Some(edge_line) = model.road_edges.get(side) else {
                         continue;
                     };
                     let sign = if side == 0 { -1.0 } else { 1.0 };
+                    let inner_idx = side + 1;
+                    let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
+                    let inner_line = model.lane_lines.get(inner_idx).filter(|_| p_inner >= 0.45);
+                    let default_inner = (frame.center_offset() + sign * 0.5 * frame.lane_width())
+                        .abs()
+                        .max(1.2);
+                    let gap = |edge: f64, inner: f64| (edge - inner) * sign;
+                    if !road_obs.changing_lanes && edge_std < 1.10 {
+                        let narrow = [5.0, 15.0].into_iter().all(|x| {
+                            line_y(edge_line, x).is_some_and(|edge| {
+                                let inner = inner_line.and_then(|line| line_y(line, x));
+                                inner.map_or_else(
+                                    || {
+                                        // Without an inner line, compare in the curved road frame.
+                                        let (wx, wy) = model_pose.to_world(x, -edge);
+                                        let (ex, ey) = ego.to_ego(wx, wy);
+                                        let (_, d_edge) = frame.project(ex, -ey);
+                                        (0.0..default_inner + 0.75).contains(&(d_edge * sign))
+                                    },
+                                    |inner| {
+                                        (-0.35..ADJACENT_LANE_MIN_GAP_M).contains(&gap(edge, inner))
+                                    },
+                                )
+                            })
+                        });
+                        self.narrow_shoulder_ticks[side] = if narrow { 3 } else { 0 };
+                    }
                     for idx in 0..WALL_BINS {
                         let s_c = Self::bin_center_s(idx);
                         if s_c < 0.0 {
@@ -427,13 +483,35 @@ impl BarrierMap {
                         let Some(ym) = line_y(edge_line, s_c) else {
                             continue;
                         };
+                        let inner_y = inner_line.and_then(|line| line_y(line, s_c));
+                        // Measure the gap in the same model frame. Projection onto a different
+                        // curved spine can compress the apparent room in an opening lane.
+                        if !road_obs.changing_lanes
+                            && inner_y
+                                .is_some_and(|inner_y| gap(ym, inner_y) >= ADJACENT_LANE_MIN_GAP_M)
+                        {
+                            self.open_adjacent_bins[side] |= 1 << idx;
+                        }
+                        if edge_std >= 1.15 {
+                            continue;
+                        }
                         let (wx, wy) = model_pose.to_world(s_c, -ym);
                         let (ex, ey) = ego.to_ego(wx, wy);
                         let (_, d_edge) = frame.project(ex, -ey);
                         if d_edge * sign <= 0.8 {
                             continue;
                         }
-                        let d_min = Self::d_wall_min(side, s_c, frame, road, model_pose, ego);
+                        let d_min = if edge_std < 1.10 {
+                            // Same edge-backed W1 check as d_wall_min with the samples already read.
+                            let d_inner = inner_y.map_or(default_inner, |y| {
+                                let (wx, wy) = model_pose.to_world(s_c, -y);
+                                let (ex, ey) = ego.to_ego(wx, wy);
+                                frame.project(ex, -ey).1.abs()
+                            });
+                            (d_inner + 0.45).max(d_edge.abs() - 0.85)
+                        } else {
+                            Self::d_wall_min(side, s_c, frame, road, model_pose, ego)
+                        };
                         if d_edge.abs() < d_min {
                             continue;
                         }
@@ -594,7 +672,7 @@ impl BarrierMap {
             }
 
             // Inner-boundary collinear radar point-chain promotion (guardrail / centerline bollards).
-            // Requires sustained inner-only boundary (`p_inner >= 0.55 && p_outer < 0.30` for >= 0.30 s),
+            // Requires a sustained inner-only boundary for >= 0.30 s,
             // speed >= 0.30 m/s, >= 4 consecutive unique 2 m buckets, span >= 8 m, sigma_d <= 0.30 m,
             // per-bin W1 check (`|d_inner| + 0.15 m`), no gap-filling, and vehicle proximity veto.
             if !promoted && inner_boundary_active[side] && speed >= 0.30 - 1e-9 && n_pts >= 4 {
@@ -735,9 +813,26 @@ impl BarrierMap {
                 continue;
             }
             let side = usize::from(o.d > 0.0);
+            let sign = if side == 0 { -1.0 } else { 1.0 };
             if let Some(idx) = Self::bin_index(o.s) {
+                let lane_open = self.observed_adjacent_lane(side, o.s);
                 let bin = &mut self.sides[side][idx];
                 if bin.d_wall.abs() > 0.5 && (o.d - bin.d_wall).abs() <= 0.80 {
+                    if bin.edge_backed
+                        && o.s > FAR_RADAR_ONLY_M
+                        && !o.camera_fresh
+                        && o.kind == VehicleKind::Unknown
+                        && !lane_open
+                    {
+                        let d_inner = road
+                            .and_then(|r| {
+                                trusted_inner_line_d(r, model_pose, ego, frame, side, o.s)
+                            })
+                            .unwrap_or_else(|| frame.lane_center(o.s, side as f64 - 0.5));
+                        if (bin.d_wall - d_inner) * sign < ADJACENT_LANE_MIN_GAP_M {
+                            continue;
+                        }
+                    }
                     bin.log_odds = (bin.log_odds - 2.0).clamp(LOG_ODDS_MIN, LOG_ODDS_MAX);
                     refreshed[side][idx] = false;
                 }
@@ -778,7 +873,7 @@ impl BarrierMap {
                 let s_c = Self::bin_center_s(idx);
                 if bin.near_boundary {
                     // Retain an already-confirmed near-boundary bin across minor p_inner jitter
-                    // (`>= 0.30`) while no adjacent lane opens (`p_outer < 0.30`) and the bin stays
+                    // (`>= 0.30`) while no adjacent lane opens and the bin stays
                     // outside `|d_inner| + 0.15 m`. Clear immediately if a driving lane opens or
                     // inner-line evidence genuinely disappears.
                     let still_valid = if inner_boundary_active[side] {
@@ -787,17 +882,8 @@ impl BarrierMap {
                     } else if bin.confirmed() && speed <= 2.5 + 1e-9 {
                         trusted_road
                             .and_then(|r| {
-                                let model = r.lines?;
-                                let p_inner =
-                                    model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
-                                let p_outer =
-                                    model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
-                                if !(p_inner >= 0.30 && p_outer < 0.30) {
-                                    return None;
-                                }
-                                let line = model.lane_lines.get(inner_idx)?;
                                 let x_q = s_c.max(0.0);
-                                let ym = line_y(line, x_q)?;
+                                let ym = Self::inner_only_line_y(r, side, x_q, 0.30)?;
                                 let (wx, wy) = model_pose.to_world(x_q, -ym);
                                 let (ex, ey) = ego.to_ego(wx, wy);
                                 let (_, d_in) = frame.project(ex, -ey);
@@ -885,6 +971,37 @@ impl BarrierMap {
                 }
             }
         }
+    }
+
+    pub(super) fn observed_adjacent_lane(&self, side: usize, s: f64) -> bool {
+        Self::bin_index(s).is_some_and(|idx| self.open_adjacent_bins[side] & (1 << idx) != 0)
+    }
+
+    pub(super) fn supports_narrow_corridor(&self, side: usize, s: f64) -> bool {
+        self.narrow_shoulder_ticks[side] > 0 && !self.observed_adjacent_lane(side, s)
+    }
+
+    /// Two confirmed narrow bins establish a corridor. Model evidence of an open
+    /// lane or a wider target bin takes precedence over its neighbors.
+    pub(super) fn blocks_adjacent_lane(&self, side: usize, s: f64, d_inner: f64) -> bool {
+        let Some(idx) = Self::bin_index(s) else {
+            return false;
+        };
+        let bins = &self.sides[side];
+        let sign = if side == 0 { -1.0 } else { 1.0 };
+        let narrow = |bin: &WallBin| (bin.d_wall - d_inner) * sign < ADJACENT_LANE_MIN_GAP_M;
+        if self.observed_adjacent_lane(side, s)
+            || (bins[idx].d_wall.abs() > 0.5 && !narrow(&bins[idx]))
+        {
+            return false;
+        }
+        let nearby = &bins[idx.saturating_sub(1)..=(idx + 1).min(WALL_BINS - 1)];
+        nearby
+            .iter()
+            .filter(|bin| bin.confirmed() && narrow(bin))
+            .take(2)
+            .count()
+            == 2
     }
 
     /// Rule B1: absorb static radar return lying directly on a confirmed wall (`|d - d_wall| <= 0.55 m`)

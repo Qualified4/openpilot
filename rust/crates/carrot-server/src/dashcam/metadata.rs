@@ -109,7 +109,7 @@ fn segment_source(service: &Service, segment: &Value) -> Result<Option<Value>, F
     ])))
 }
 pub(super) fn summary(service: &Service, route: &str) -> Result<Option<Value>, Failure> {
-    let (routes, _) = service.visible_routes()?;
+    let (routes, _) = service.visible_routes(false)?;
     if route.is_empty() || route.contains(['/', '\\']) || matches!(route, "." | "..") {
         return Ok(None);
     }

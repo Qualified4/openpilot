@@ -861,21 +861,23 @@ mod checkout_delta {
                 .path()
         }
         fn child(&self, cut: &str, action: &str, expected: i32) {
-            let out = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "delta_tests::checkout_delta::child_boot",
-                    "--nocapture",
-                ])
-                .env("TMPDIR", self.data.path())
-                .env("GIT_TRACE2_EVENT", self.data.path().join("git-trace"))
-                .env("DELTA_TEST_ROOT", &self.root)
-                .env("DELTA_TEST_CUT", cut)
-                .env("DELTA_TEST_ACTION", action)
-                .env("CARROT_DELTA_BOOT", "1")
-                .output()
-                .unwrap();
+            let out = self.child_command(cut, action).output().unwrap();
             assert_eq!(out.status.code(), Some(expected), "{out:?}");
+        }
+        fn child_command(&self, cut: &str, action: &str) -> Command {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "delta_tests::checkout_delta::child_boot",
+                "--nocapture",
+            ])
+            .env("TMPDIR", self.data.path())
+            .env("GIT_TRACE2_EVENT", self.data.path().join("git-trace"))
+            .env("DELTA_TEST_ROOT", &self.root)
+            .env("DELTA_TEST_CUT", cut)
+            .env("DELTA_TEST_ACTION", action)
+            .env("CARROT_DELTA_BOOT", "1");
+            cmd
         }
         fn check_old(&self, index: &[u8]) {
             assert_eq!(git(&self.root, &["rev-parse", "HEAD"]), self.previous);
@@ -1467,24 +1469,33 @@ mod checkout_delta {
     }
 
     #[test]
-    fn delta_index_preserves_unchanged_stat_and_clears_changed_entries() {
+    fn delta_index_preserves_unchanged_stat_and_refreshes_changed_entries() {
         let f = Fixture::new();
         // Add an unchanged file and a mode-only changed file on top of base fixture.
         fs::write(f.root.join("unchanged.txt"), "steady content\n").unwrap();
         fs::write(f.root.join("mode_only.sh"), "#!/bin/sh\necho hi\n").unwrap();
-        fs::set_permissions(f.root.join("mode_only.sh"), fs::Permissions::from_mode(0o644))
-            .unwrap();
+        fs::set_permissions(
+            f.root.join("mode_only.sh"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         git(&f.root, &["add", "unchanged.txt", "mode_only.sh"]);
         let prev = commit(&f.root);
         let base_pkg = release(&prev, &members("base", &[]), false);
         run(&options(&f.root), &Mirror::new(base_pkg.path())).unwrap();
 
         fs::write(f.root.join("version"), "modified").unwrap();
-        fs::set_permissions(f.root.join("mode_only.sh"), fs::Permissions::from_mode(0o755))
-            .unwrap();
+        fs::set_permissions(
+            f.root.join("mode_only.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         fs::write(f.root.join("added_new.txt"), "fresh").unwrap();
         fs::remove_file(f.root.join("removed")).unwrap();
-        git(&f.root, &["add", "version", "mode_only.sh", "added_new.txt", "removed"]);
+        git(
+            &f.root,
+            &["add", "version", "mode_only.sh", "added_new.txt", "removed"],
+        );
         let target = commit(&f.root);
         git(&f.root, &["reset", "--hard", &prev]);
 
@@ -1506,11 +1517,15 @@ mod checkout_delta {
         let backup_sha = fs::read_to_string(delta_dir.join("backup/git/index.sha256")).unwrap();
         assert_eq!(backup_sha.trim(), identity::digest(&backup_idx).unwrap());
 
-        // Unchanged entry preserved stat; modified/added/mode-changed entries cleared stat.
+        // Git preserves the unchanged entry and refreshes stat for installed files.
         assert_eq!(debug_index_stat(&f.root, "unchanged.txt"), before_stat);
-        assert_eq!(debug_index_stat(&f.root, "version"), (0, 0));
-        assert_eq!(debug_index_stat(&f.root, "added_new.txt"), (0, 0));
-        assert_eq!(debug_index_stat(&f.root, "mode_only.sh"), (0, 0));
+        for path in ["version", "added_new.txt", "mode_only.sh"] {
+            let stat = fs::metadata(f.root.join(path)).unwrap();
+            assert_eq!(
+                debug_index_stat(&f.root, path),
+                (stat.ino() & u64::from(u32::MAX), stat.len())
+            );
+        }
         assert!(git(&f.root, &["ls-files", "--", "removed"]).is_empty());
         assert!(git(&f.root, &["diff", "--name-only", "HEAD"]).is_empty());
 
@@ -1518,6 +1533,255 @@ mod checkout_delta {
         transaction::rollback_delta(&f.root, &f.staging, "verify rollback").unwrap();
         assert_eq!(fs::read(&live_index).unwrap(), before_bytes);
         assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), prev);
+    }
+
+    const PAST_RTC_SECONDS: u64 = 1_785_251_099;
+    const CLOCK_TEST_PATHS: [&str; 4] = ["keep.txt", "newest.txt", "version", "added1"];
+
+    enum DeltaRefresh {
+        Normal,
+        BrokenFilter,
+        NoRewrite,
+    }
+
+    fn use_past_rtc_for_delta(refresh: DeltaRefresh) -> (Fixture, Vec<u8>, std::time::SystemTime) {
+        let f = Fixture::new();
+        let real_git = Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        assert!(real_git.status.success());
+        let git_shim = f.data.path().join("git");
+        // Only override the filesystem mtimes produced by delta publication.
+        fs::write(
+            &git_shim,
+            r#"#!/bin/sh
+set -eu
+case "${GIT_INDEX_FILE-}: $* " in
+  */target-index:*" --refresh "*)
+    if [ "$DELTA_SKIP_REFRESH" = 1 ]; then exit 0; fi
+    ;;
+esac
+"$DELTA_REAL_GIT" "$@"
+case "${GIT_INDEX_FILE-}: $* " in
+  */target-index:*" read-tree "*)
+    touch -m -d "@$DELTA_PAST_RTC" -- "$GIT_INDEX_FILE" version added1
+    ;;
+  */target-index:*" --refresh "*)
+    touch -m -d "@$DELTA_PAST_RTC" -- "$GIT_INDEX_FILE"
+    ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&git_shim, fs::Permissions::from_mode(0o755)).unwrap();
+        let future =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_893_456_000);
+        let keep = f.root.join("keep.txt");
+        fs::write(&keep, b"abc").unwrap();
+        fs::File::open(&keep).unwrap().set_modified(future).unwrap();
+        let newest = f.root.join("newest.txt");
+        fs::write(&newest, b"most recent").unwrap();
+        fs::File::open(&newest)
+            .unwrap()
+            .set_modified(future + std::time::Duration::from_secs(7))
+            .unwrap();
+        git(&f.root, &["add", "keep.txt", "newest.txt"]);
+        let previous = commit(&f.root);
+        let package = release(&previous, &members("base", &[]), false);
+        run(&options(&f.root), &Mirror::new(package.path())).unwrap();
+        fs::write(f.root.join("version"), b"1").unwrap();
+        fs::write(f.root.join("added1"), b"new").unwrap();
+        git(&f.root, &["add", "version", "added1"]);
+        let target = commit(&f.root);
+        git(&f.root, &["reset", "--hard", &previous]);
+        git(&f.root, &["update-index", "--index-version=4"]);
+        let index = f.root.join(".git/index");
+        let file = fs::File::open(&index).unwrap();
+        file.set_modified(future).unwrap();
+        let original = fs::read(&index).unwrap();
+        stage_without_source_assets(&f.root, &target).unwrap();
+        if matches!(refresh, DeltaRefresh::BrokenFilter) {
+            fs::write(f.root.join(".git/info/attributes"), b"added1 filter=lfs\n").unwrap();
+            // Simulate a failing filter that also damages the index it sees.
+            git(
+                &f.root,
+                &[
+                    "config",
+                    "filter.lfs.process",
+                    r#"printf corrupt > "$GIT_INDEX_FILE"; false"#,
+                ],
+            );
+            git(&f.root, &["config", "filter.lfs.required", "true"]);
+        }
+        let path = std::iter::once(f.data.path().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect::<Vec<_>>());
+        let real_git = String::from_utf8(real_git.stdout).unwrap();
+        let out = f
+            .child_command("", "boot")
+            .env("DELTA_REAL_GIT", real_git.trim())
+            .env("DELTA_PAST_RTC", PAST_RTC_SECONDS.to_string())
+            .env(
+                "DELTA_SKIP_REFRESH",
+                if matches!(refresh, DeltaRefresh::NoRewrite) {
+                    "1"
+                } else {
+                    "0"
+                },
+            )
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        if matches!(refresh, DeltaRefresh::BrokenFilter) {
+            let output = [out.stdout, out.stderr].concat();
+            assert!(String::from_utf8_lossy(&output).contains("Git delta stat refresh failed"));
+        }
+        assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), target);
+        (f, original, future)
+    }
+
+    fn quiet_checkout_diff(root: &Path) -> Option<i32> {
+        Command::new("git")
+            .args(["--no-optional-locks", "diff", "--quiet", "HEAD", "--"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .code()
+    }
+
+    #[test]
+    fn delta_index_retains_seed_when_stat_refresh_fails_or_skips_write() {
+        for refresh in [DeltaRefresh::BrokenFilter, DeltaRefresh::NoRewrite] {
+            let (f, _, backup_mtime) = use_past_rtc_for_delta(refresh);
+            let delta = f.delta();
+            let live = f.root.join(".git/index");
+            assert_eq!(
+                fs::read(&live).unwrap(),
+                fs::read(delta.join("target-index")).unwrap()
+            );
+            assert_eq!(
+                fs::metadata(&live).unwrap().modified().unwrap(),
+                backup_mtime + std::time::Duration::from_secs(9)
+            );
+            assert_eq!(debug_index_stat(&f.root, "version"), (0, 0));
+            for path in ["keep.txt", "newest.txt"] {
+                let stat = fs::metadata(f.root.join(path)).unwrap();
+                assert_eq!(
+                    debug_index_stat(&f.root, path),
+                    (stat.ino() & u64::from(u32::MAX), stat.len())
+                );
+            }
+            assert!(!fs::read_dir(delta)
+                .unwrap()
+                .flatten()
+                .any(|entry| { entry.file_name().to_string_lossy().starts_with(".tmp") }));
+        }
+    }
+
+    #[test]
+    fn delta_index_publishes_after_preserved_and_old_rtc_mtimes() {
+        let (f, _, backup_mtime) = use_past_rtc_for_delta(DeltaRefresh::Normal);
+        let past_rtc =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(PAST_RTC_SECONDS);
+        assert_eq!(
+            fs::metadata(f.delta().join("target-index"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            past_rtc
+        );
+        assert_eq!(
+            fs::metadata(f.delta().join("backup/git/index"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            backup_mtime
+        );
+        let index_mtime = fs::metadata(f.root.join(".git/index"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(index_mtime >= backup_mtime + std::time::Duration::from_secs(1));
+        for path in CLOCK_TEST_PATHS {
+            let expected = match path {
+                "keep.txt" => backup_mtime,
+                "newest.txt" => backup_mtime + std::time::Duration::from_secs(7),
+                _ => past_rtc,
+            };
+            let stat = fs::metadata(f.root.join(path)).unwrap();
+            assert_eq!(stat.modified().unwrap(), expected);
+            let debug = git(&f.root, &["ls-files", "--debug", "--", path]);
+            assert!(
+                debug.contains(&format!("mtime: {}:{}", stat.mtime(), stat.mtime_nsec())),
+                "{debug}"
+            );
+            assert!(index_mtime > expected);
+        }
+    }
+
+    #[test]
+    fn delta_index_dirty_check_avoids_content_opens_and_index_writes() {
+        use rustix::fs::inotify::{self, CreateFlags, Reader, WatchFlags};
+        let (f, _, _) = use_past_rtc_for_delta(DeltaRefresh::Normal);
+        let index = f.root.join(".git/index");
+        let before = fs::metadata(&index).unwrap();
+        let original = fs::read(&index).unwrap();
+        let inotify = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+        for path in CLOCK_TEST_PATHS {
+            inotify::add_watch(&inotify, &f.root.join(path), WatchFlags::OPEN).unwrap();
+        }
+        inotify::add_watch(
+            &inotify,
+            &index,
+            WatchFlags::MODIFY | WatchFlags::ATTRIB | WatchFlags::DELETE_SELF,
+        )
+        .unwrap();
+        assert_eq!(quiet_checkout_diff(&f.root), Some(0));
+        let mut buf = [std::mem::MaybeUninit::uninit(); 1024];
+        let mut events = Reader::new(&inotify, &mut buf);
+        assert_eq!(events.next().unwrap_err(), rustix::io::Errno::AGAIN);
+        let after = fs::metadata(&index).unwrap();
+        assert_eq!(after.ino(), before.ino());
+        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+        assert_eq!(fs::read(&index).unwrap(), original);
+
+        // A stale index timestamp must make the same observer see the bug.
+        let past_rtc =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(PAST_RTC_SECONDS);
+        fs::File::open(&index)
+            .unwrap()
+            .set_modified(past_rtc)
+            .unwrap();
+        while events.next().is_ok() {}
+        assert_eq!(quiet_checkout_diff(&f.root), Some(0));
+        assert!(events
+            .next()
+            .unwrap()
+            .events()
+            .contains(inotify::ReadFlags::OPEN));
+    }
+
+    #[test]
+    fn delta_index_detects_same_size_edit_and_restores_backup() {
+        let (f, original, original_mtime) = use_past_rtc_for_delta(DeltaRefresh::Normal);
+        let keep = f.root.join("keep.txt");
+        fs::write(&keep, b"abd").unwrap();
+        fs::File::open(&keep)
+            .unwrap()
+            .set_modified(original_mtime)
+            .unwrap();
+        assert_eq!(quiet_checkout_diff(&f.root), Some(1));
+        transaction::rollback_delta(&f.root, &f.staging, "restore index after RTC regression")
+            .unwrap();
+        let index = f.root.join(".git/index");
+        assert_eq!(fs::read(&index).unwrap(), original);
+        assert_eq!(
+            fs::metadata(&index).unwrap().modified().unwrap(),
+            original_mtime
+        );
+        assert_eq!(fs::read(&keep).unwrap(), b"abd");
+        assert_eq!(quiet_checkout_diff(&f.root), Some(1));
     }
 
     #[test]
@@ -1556,7 +1820,6 @@ mod checkout_delta {
             .unwrap();
         assert_eq!(backup_mtime, keep_mtime);
         assert!(git(&f.root, &["diff", "--name-only", "HEAD"]).is_empty());
-        // Overwriting keep.txt with same length and same mtime must still be detected if racy.
         f.confirm();
 
         // 2. skip-worktree triggers conservative empty private index fallback safely.

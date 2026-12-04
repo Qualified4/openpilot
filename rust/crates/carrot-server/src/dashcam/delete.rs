@@ -68,32 +68,45 @@ struct SegmentInspection {
     latest_mtime_ns: Option<i128>,
 }
 
-impl SegmentInspection {
-    fn is_recently_modified(self, now: SystemTime) -> bool {
-        let Some(latest_ns) = self.latest_mtime_ns else {
-            return false;
-        };
-        let now_ns = match now.duration_since(UNIX_EPOCH) {
-            Ok(d) => d.as_nanos() as i128,
-            Err(e) => -(e.duration().as_nanos() as i128),
-        };
-        let window_ns = i128::from(ACTIVE_INCOMPLETE_WINDOW_SECS) * 1_000_000_000;
-        now_ns.saturating_sub(latest_ns) < window_ns
+fn timestamp_ns(time: SystemTime) -> i128 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
     }
+}
 
-    fn is_active(self, is_current_route: bool, now: SystemTime) -> bool {
-        if self.has_lock {
+fn mtime_is_recent(mtime_ns: i128, now_ns: i128) -> bool {
+    let window_ns = i128::from(ACTIVE_INCOMPLETE_WINDOW_SECS) * 1_000_000_000;
+    now_ns - mtime_ns < window_ns
+}
+
+impl SegmentInspection {
+    fn is_active(self, is_current_route: bool, now_ns: i128) -> bool {
+        let Some(latest_ns) = self.latest_mtime_ns else {
+            return true;
+        };
+        if latest_ns > now_ns {
             return true;
         }
-        let recent = self.is_recently_modified(now);
-        if !self.has_valid_rlog && recent {
-            return true;
-        }
-        if is_current_route && (!self.has_valid_rlog || recent) {
-            return true;
-        }
-        false
+        let recent = mtime_is_recent(latest_ns, now_ns);
+        (recent && (self.has_lock || !self.has_valid_rlog || is_current_route))
+            || (is_current_route && !self.has_valid_rlog)
     }
+}
+
+fn route_is_active(
+    inspections: &[SegmentInspection],
+    is_current_route: bool,
+    now_ns: i128,
+) -> bool {
+    inspections
+        .iter()
+        .any(|info| info.is_active(is_current_route, now_ns))
+        || (inspections.iter().any(|info| info.has_lock)
+            && inspections
+                .iter()
+                .filter_map(|info| info.latest_mtime_ns)
+                .any(|mtime| mtime_is_recent(mtime, now_ns)))
 }
 
 fn route_whitelist() -> &'static Regex {
@@ -167,8 +180,10 @@ fn classify_route_entry(entry_bytes: &[u8], route: &str) -> RouteEntryMatch {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SegmentDeleteStatus {
+enum SegmentDeleteStatus {
+    #[cfg(test)]
     Deletable,
+    #[cfg(test)]
     Active,
     UnsafeSymlink,
     Uninspectable,
@@ -242,7 +257,6 @@ fn inspect_dir_fd_recursive<Fd: AsFd>(
     for name in names {
         let st = match statat(&dir_fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) => st,
-            Err(Errno::NOENT) => continue,
             Err(err) => {
                 return Err(Error::Source(format!("statat entry failed: {err}")).into());
             }
@@ -338,33 +352,31 @@ fn inspect_segment_fd<Fd: AsFd>(
 /// Shared segment safety/activity inspection used by GET `/api/dashcam/routes` so GET
 /// matches DELETE on nested `.lock`, empty segment dirs, offroad `CurrentRoute`,
 /// symlinks, and unreadable/uninspectable directories.
-pub fn inspect_segment_delete_status(
+fn inspect_segment_path(
     realdata_root: &Path,
     segment_rel: &Path,
-    is_current_route: bool,
-    now: SystemTime,
-) -> SegmentDeleteStatus {
+) -> Result<SegmentInspection, SegmentDeleteStatus> {
     let Ok(root_fd) = openat(
         CWD,
         realdata_root,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     ) else {
-        return SegmentDeleteStatus::Uninspectable;
+        return Err(SegmentDeleteStatus::Uninspectable);
     };
     let Ok(seg_name) = CString::new(segment_rel.as_os_str().as_bytes()) else {
-        return SegmentDeleteStatus::Uninspectable;
+        return Err(SegmentDeleteStatus::Uninspectable);
     };
     let st = match statat(&root_fd, seg_name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
         Ok(st) => st,
-        Err(_) => return SegmentDeleteStatus::Uninspectable,
+        Err(_) => return Err(SegmentDeleteStatus::Uninspectable),
     };
     let kind = FileType::from_raw_mode(st.st_mode);
     if kind == FileType::Symlink {
-        return SegmentDeleteStatus::UnsafeSymlink;
+        return Err(SegmentDeleteStatus::UnsafeSymlink);
     }
     if kind != FileType::Directory {
-        return SegmentDeleteStatus::Uninspectable;
+        return Err(SegmentDeleteStatus::Uninspectable);
     }
     let seg_fd = match openat(
         &root_fd,
@@ -373,23 +385,39 @@ pub fn inspect_segment_delete_status(
         Mode::empty(),
     ) {
         Ok(fd) => fd,
-        Err(Errno::LOOP) => return SegmentDeleteStatus::UnsafeSymlink,
-        Err(_) => return SegmentDeleteStatus::Uninspectable,
+        Err(Errno::LOOP) => return Err(SegmentDeleteStatus::UnsafeSymlink),
+        Err(_) => return Err(SegmentDeleteStatus::Uninspectable),
     };
     match inspect_segment_fd(&seg_fd, true) {
-        Ok(info) => {
-            if info.is_active(is_current_route, now) {
-                SegmentDeleteStatus::Active
-            } else {
-                SegmentDeleteStatus::Deletable
-            }
-        }
+        Ok(info) => Ok(info),
         Err(DeleteError::Http {
             code: "SYMLINK_REJECTED",
             ..
-        }) => SegmentDeleteStatus::UnsafeSymlink,
-        Err(_) => SegmentDeleteStatus::Uninspectable,
+        }) => Err(SegmentDeleteStatus::UnsafeSymlink),
+        Err(_) => Err(SegmentDeleteStatus::Uninspectable),
     }
+}
+
+#[cfg(test)]
+fn inspect_segment_delete_status(
+    root: &Path,
+    segment: &Path,
+    is_current_route: bool,
+    now: SystemTime,
+) -> SegmentDeleteStatus {
+    match inspect_segment_path(root, segment) {
+        Ok(info) if info.is_active(is_current_route, timestamp_ns(now)) => {
+            SegmentDeleteStatus::Active
+        }
+        Ok(_) => SegmentDeleteStatus::Deletable,
+        Err(status) => status,
+    }
+}
+
+pub(super) fn locked_segment_is_visible(root: &Path, segment: &Path, offroad: bool) -> bool {
+    inspect_segment_path(root, segment).is_ok_and(|info| {
+        info.has_lock && (offroad || !info.is_active(false, timestamp_ns(SystemTime::now())))
+    })
 }
 
 pub fn read_realdata_top_level_entries(realdata_root: &Path) -> Option<Vec<CString>> {
@@ -412,7 +440,6 @@ pub fn inspect_route_candidates_for_get(
     top_level_entries: Option<&[CString]>,
     catalog_segments: &[Value],
     is_current_route: bool,
-    now: SystemTime,
 ) -> (bool, bool, Option<&'static str>) {
     let Ok(root_fd) = openat(
         CWD,
@@ -424,7 +451,7 @@ pub fn inspect_route_candidates_for_get(
     };
 
     let mut has_invalid_entry = false;
-    let mut is_active = false;
+    let mut inspections = Vec::new();
     let mut unsafe_reason: Option<&'static str> = None;
 
     let owned_entries;
@@ -473,11 +500,7 @@ pub fn inspect_route_candidates_for_get(
                     Mode::empty(),
                 ) {
                     Ok(seg_fd) => match inspect_segment_fd(&seg_fd, true) {
-                        Ok(info) => {
-                            if info.is_active(is_current_route, now) {
-                                is_active = true;
-                            }
-                        }
+                        Ok(info) => inspections.push(info),
                         Err(DeleteError::Http {
                             code: "SYMLINK_REJECTED",
                             ..
@@ -511,20 +534,25 @@ pub fn inspect_route_candidates_for_get(
         if checked.contains(bytes) {
             continue;
         }
-        match inspect_segment_delete_status(realdata_root, &rel, is_current_route, now) {
-            SegmentDeleteStatus::Deletable => {}
-            SegmentDeleteStatus::Active => is_active = true,
-            SegmentDeleteStatus::UnsafeSymlink => unsafe_reason = Some("symlink_rejected"),
-            SegmentDeleteStatus::Uninspectable => {
+        match inspect_segment_path(realdata_root, &rel) {
+            Ok(info) => inspections.push(info),
+            Err(SegmentDeleteStatus::UnsafeSymlink) => unsafe_reason = Some("symlink_rejected"),
+            Err(_) => {
                 unsafe_reason.get_or_insert("uninspectable");
             }
         }
     }
 
+    let is_active = route_is_active(
+        &inspections,
+        is_current_route,
+        timestamp_ns(SystemTime::now()),
+    );
     (has_invalid_entry, is_active, unsafe_reason)
 }
 
-pub fn segment_path_is_active(
+#[cfg(test)]
+fn segment_path_is_active(
     realdata_root: &Path,
     segment_rel: &Path,
     is_current_route: bool,
@@ -562,28 +590,27 @@ fn check_runtime_guards(state: &RuntimeState) -> Result<(), DeleteError> {
     Ok(())
 }
 
-fn dir_has_live_lock<Fd: AsFd>(dir_fd: Fd) -> Result<bool, DeleteError> {
-    // Fast-path direct statat checks for `.lock` and `rlog.lock` relative to dir_fd
-    for lock_name in [c".lock", c"rlog.lock"] {
-        match statat(&dir_fd, lock_name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(_) => return Ok(true),
-            Err(Errno::NOENT) => {}
-            Err(err) => {
-                return Err(Error::Source(format!("statat live lock failed: {err}")).into());
-            }
+fn dir_has_live_lock<Fd: AsFd>(dir_fd: Fd, started_ns: i128) -> Result<bool, DeleteError> {
+    let names = read_dir_names(&dir_fd)
+        .map_err(|err| Error::Source(format!("readdir live lock check failed: {err}")))?;
+    for name in names
+        .iter()
+        .filter(|name| name.as_bytes().ends_with(b".lock"))
+    {
+        let st = match statat(&dir_fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => st,
+            Err(_) => return Ok(true),
+        };
+        if lock_is_live(&st, started_ns) {
+            return Ok(true);
         }
     }
-    // Live directory scan catches any other newly created `*.lock` (e.g. `qcamera.ts.lock`, `writer.lock`)
-    let live_names = match read_dir_names(&dir_fd) {
-        Ok(names) => names,
-        Err(Errno::NOENT) => return Ok(false),
-        Err(err) => {
-            return Err(Error::Source(format!("readdir live lock check failed: {err}")).into());
-        }
-    };
-    Ok(live_names
-        .iter()
-        .any(|name| name.as_bytes().ends_with(b".lock")))
+    Ok(false)
+}
+
+fn lock_is_live(st: &rustix::fs::Stat, started_ns: i128) -> bool {
+    let mtime = stat_mtime_ns(st);
+    mtime >= started_ns || mtime_is_recent(mtime, timestamp_ns(SystemTime::now()))
 }
 
 fn verify_live_delete_guards<Fd1: AsFd, Fd2: AsFd, F>(
@@ -591,6 +618,7 @@ fn verify_live_delete_guards<Fd1: AsFd, Fd2: AsFd, F>(
     dir_fd: Fd2,
     route: &str,
     initial_was_current: bool,
+    started_ns: i128,
     read_state: &F,
 ) -> Result<(), DeleteError>
 where
@@ -598,6 +626,13 @@ where
 {
     let state = read_state();
     check_runtime_guards(&state)?;
+    if timestamp_ns(SystemTime::now()) < started_ns {
+        return Err(DeleteError::http(
+            409,
+            "ACTIVE_ROUTE_BLOCKED",
+            "clock moved backwards during deletion",
+        ));
+    }
     if !initial_was_current && is_current_route_match(route, &state) {
         return Err(DeleteError::http(
             409,
@@ -605,7 +640,7 @@ where
             "route became active during deletion",
         ));
     }
-    if dir_has_live_lock(&dir_fd)? || dir_has_live_lock(&seg_fd)? {
+    if dir_has_live_lock(&dir_fd, started_ns)? || dir_has_live_lock(&seg_fd, started_ns)? {
         return Err(DeleteError::http(
             409,
             "ACTIVE_ROUTE_BLOCKED",
@@ -629,6 +664,7 @@ fn remove_dir_contents_fd<F, H>(
     depth: usize,
     route: &str,
     initial_was_current: bool,
+    started_ns: i128,
     read_state: &F,
     before_entry_delete: &H,
     freed_bytes: &mut u64,
@@ -647,23 +683,16 @@ where
             return Err(Error::Source(format!("readdir during delete failed: {err}")).into());
         }
     };
-    if names.iter().any(|name| name.as_bytes().ends_with(b".lock")) {
-        return Err(DeleteError::http(
-            409,
-            "ACTIVE_ROUTE_BLOCKED",
-            "lock file appeared during deletion",
-        ));
-    }
     for name in names {
         before_entry_delete();
-        verify_live_delete_guards(&seg_fd, &dir_fd, route, initial_was_current, read_state)?;
-        if name.as_bytes().ends_with(b".lock") {
-            return Err(DeleteError::http(
-                409,
-                "ACTIVE_ROUTE_BLOCKED",
-                "lock file appeared during deletion",
-            ));
-        }
+        verify_live_delete_guards(
+            &seg_fd,
+            &dir_fd,
+            route,
+            initial_was_current,
+            started_ns,
+            read_state,
+        )?;
         let st = match statat(&dir_fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(st) => st,
             Err(Errno::NOENT) => continue,
@@ -671,6 +700,16 @@ where
                 return Err(Error::Source(format!("statat during delete failed: {err}")).into());
             }
         };
+        // Recheck the target after the live scan, including a lock updated since that scan.
+        if stat_mtime_ns(&st) > timestamp_ns(SystemTime::now())
+            || (name.as_bytes().ends_with(b".lock") && lock_is_live(&st, started_ns))
+        {
+            return Err(DeleteError::http(
+                409,
+                "ACTIVE_ROUTE_BLOCKED",
+                "entry modified during deletion",
+            ));
+        }
         let file_type = FileType::from_raw_mode(st.st_mode);
         if file_type == FileType::Symlink {
             return Err(DeleteError::http(
@@ -718,12 +757,20 @@ where
                 depth + 1,
                 route,
                 initial_was_current,
+                started_ns,
                 read_state,
                 before_entry_delete,
                 freed_bytes,
             )?;
             drop(child_fd);
-            verify_live_delete_guards(&seg_fd, &dir_fd, route, initial_was_current, read_state)?;
+            verify_live_delete_guards(
+                &seg_fd,
+                &dir_fd,
+                route,
+                initial_was_current,
+                started_ns,
+                read_state,
+            )?;
             let recheck_st = match statat(&dir_fd, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(st) => st,
                 Err(Errno::NOENT) => continue,
@@ -868,6 +915,7 @@ where
 
     let initial_state = read_state();
     check_runtime_guards(&initial_state)?;
+    let started_ns = timestamp_ns(SystemTime::now());
 
     let root = service.root();
     let root_fd = match openat(
@@ -911,9 +959,9 @@ where
     // Pass 1: Pre-flight inspection across ALL matching segments before deleting anything.
     // Close each segment FD immediately after inspecting and record only `(name, dev, ino)`
     // so open FDs remain strictly O(depth) regardless of route segment count.
-    let now = SystemTime::now();
     let initial_is_current = is_current_route_match(route, &initial_state);
     let mut existing_targets: Vec<SegmentTarget> = Vec::new();
+    let mut inspections = Vec::new();
     for seg_name in matched_names {
         let Some(seg_fd) = open_pinned_segment(&root_fd, seg_name.as_c_str())? else {
             continue;
@@ -923,18 +971,24 @@ where
         let info = inspect_segment_fd(&seg_fd, true)?;
         drop(seg_fd);
         let _ = info.bytes;
-        if info.is_active(initial_is_current, now) {
-            return Err(DeleteError::http(
-                409,
-                "ACTIVE_ROUTE_BLOCKED",
-                "cannot delete currently recording route",
-            ));
-        }
+        inspections.push(info);
         existing_targets.push(SegmentTarget {
             name: seg_name,
             dev: st.st_dev,
             ino: st.st_ino,
         });
+    }
+
+    if route_is_active(
+        &inspections,
+        initial_is_current,
+        timestamp_ns(SystemTime::now()),
+    ) {
+        return Err(DeleteError::http(
+            409,
+            "ACTIVE_ROUTE_BLOCKED",
+            "cannot delete currently recording route",
+        ));
     }
 
     if existing_targets.is_empty() {
@@ -974,7 +1028,10 @@ where
         }
 
         let seg_info = inspect_segment_fd(&seg_fd, true)?;
-        if seg_info.is_active(is_current_route_match(route, &current_state), SystemTime::now()) {
+        if seg_info.is_active(
+            is_current_route_match(route, &current_state),
+            timestamp_ns(SystemTime::now()),
+        ) {
             return Err(DeleteError::http(
                 409,
                 "ACTIVE_ROUTE_BLOCKED",
@@ -989,6 +1046,7 @@ where
             0,
             route,
             initial_is_current,
+            started_ns,
             &read_state,
             &before_entry_delete,
             &mut seg_freed,
@@ -1535,6 +1593,7 @@ mod tests {
             0,
             route,
             false,
+            timestamp_ns(SystemTime::now()),
             &RuntimeState::default,
             &|| {},
             &mut freed,
@@ -1554,7 +1613,11 @@ mod tests {
     #[test]
     fn lock_and_onroad_appearing_after_readdir_before_first_unlink_preserve_all_files() {
         use std::sync::atomic::AtomicBool;
-        for lock_filename in [".lock", "rlog.lock"] {
+        for (lock_filename, stale_at_start) in [
+            (".lock", false),
+            ("fcamera.hevc.lock", false),
+            ("rlog.lock", true),
+        ] {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("realdata");
             fs::create_dir(&root).unwrap();
@@ -1563,18 +1626,17 @@ mod tests {
             let service =
                 Service::for_test(root.clone(), temp.path().join("read.json"), None, None);
 
+            let lock_path = seg0.join(lock_filename);
+            if stale_at_start {
+                fs::write(&lock_path, b"").unwrap();
+                set_old_mtime(&seg0, 3 * 60 * 60);
+            }
             let injected = AtomicBool::new(false);
-            let seg_for_hook = seg0.clone();
-            let err = delete_route_with_hook(
-                &service,
-                route,
-                RuntimeState::default,
-                || {
-                    if !injected.swap(true, Ordering::SeqCst) {
-                        fs::write(seg_for_hook.join(lock_filename), b"").unwrap();
-                    }
-                },
-            )
+            let err = delete_route_with_hook(&service, route, RuntimeState::default, || {
+                if !injected.swap(true, Ordering::SeqCst) {
+                    fs::write(&lock_path, b"new").unwrap();
+                }
+            })
             .unwrap_err();
             assert!(
                 matches!(
@@ -1588,8 +1650,15 @@ mod tests {
                 "lock={lock_filename}, err={err:?}"
             );
             // Zero files deleted! Both log and video preserved intact.
-            assert!(seg0.join("rlog.zst").exists(), "rlog deleted for {lock_filename}");
-            assert!(seg0.join("qcamera.ts").exists(), "qcamera deleted for {lock_filename}");
+            assert_eq!(fs::read(&lock_path).unwrap(), b"new");
+            assert!(
+                seg0.join("rlog.zst").exists(),
+                "rlog deleted for {lock_filename}"
+            );
+            assert!(
+                seg0.join("qcamera.ts").exists(),
+                "qcamera deleted for {lock_filename}"
+            );
         }
 
         // Also verify mid-loop onroad transition right after readdir preserves all files (0 deleted).

@@ -149,7 +149,6 @@ impl Service {
             top_level_entries,
             route_segments,
             is_current_route,
-            SystemTime::now(),
         )
     }
     pub fn cached_routes(&self) -> Result<Vec<Value>, Failure> {
@@ -182,7 +181,7 @@ impl Service {
         cached.routes = Some(routes.clone());
         Ok(routes)
     }
-    pub(super) fn visible_routes(&self) -> Result<(Vec<Value>, usize), Failure> {
+    pub(super) fn visible_routes(&self, offroad: bool) -> Result<(Vec<Value>, usize), Failure> {
         let routes = self.cached_routes()?;
         let mut hidden = HashSet::new();
         'tail: for entry in &routes {
@@ -193,7 +192,10 @@ impl Service {
                 let Value::Text(points) = segment else {
                     return Err(Error::Source("expected segment text".into()).into());
                 };
-                hidden.insert(points.clone());
+                let path = super::paths::value_path(segment)?;
+                if !super::delete::locked_segment_is_visible(&self.root, &path, offroad) {
+                    hidden.insert(points.clone());
+                }
             }
         }
         if hidden.is_empty() {

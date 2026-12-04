@@ -9,6 +9,7 @@ use crate::input::model_v2::{Line, Model, ModelMeta};
 use crate::world::PoseAt;
 
 pub(crate) const LANE_WIDTH: f64 = 3.5;
+pub(super) const STATIONARY_INNER_LANE_MIN_PROB: f32 = 0.55;
 const LANE_WIDTH_MIN: f64 = 2.90;
 const LANE_WIDTH_MAX: f64 = 3.85;
 const POCKET_WIDTH_FREEZE_M: f64 = 3.95;
@@ -1472,7 +1473,7 @@ pub(super) fn trusted_inner_line_d(
     let model = road.lines?;
     let inner_idx = if side == 0 { 1 } else { 2 };
     let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
-    if p_inner < 0.55 {
+    if p_inner < STATIONARY_INNER_LANE_MIN_PROB {
         return None;
     }
     let line = model.lane_lines.get(inner_idx)?;
@@ -1508,7 +1509,7 @@ pub(super) fn outside_stationary_boundary(
     };
     let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
     let p_outer = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
-    if !(p_inner >= 0.55 && p_outer < 0.30) {
+    if !(p_inner >= STATIONARY_INNER_LANE_MIN_PROB && p_outer < 0.30) {
         return false;
     }
     let Some(line) = model.lane_lines.get(inner_idx) else {
@@ -1517,6 +1518,20 @@ pub(super) fn outside_stationary_boundary(
     let (wx, wy) = ego.to_world(x, -y);
     let (mx, my) = model_pose.to_ego(wx, wy);
     line_y(line, mx).is_some_and(|edge| sigma * (-my - edge) > 0.25)
+}
+
+/// A confident, close road edge can separate our lane from an opposing lane line.
+pub(super) fn edge_overrides_outer_line(
+    side: usize,
+    edge_std: f32,
+    inner_y: f64,
+    edge_y: f64,
+    outer_y: f64,
+) -> bool {
+    let sign = if side == 0 { -1.0 } else { 1.0 };
+    let edge_gap = (edge_y - inner_y) * sign;
+    let outer_gap = (outer_y - edge_y) * sign;
+    edge_std < 0.90 && (-0.35..=0.55 * LANE_WIDTH).contains(&edge_gap) && outer_gap >= 1.0
 }
 
 /// Whether `(x, y)` (ego coordinates, right-positive) lies more than `0.5 m` outside a
@@ -1550,34 +1565,41 @@ pub(super) fn outside_road_edge(
     let inner_idx = if side == 0 { 1 } else { 2 };
     let outer_prob = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.);
     let inner_prob = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.);
-    let has_outer_lane = outer_prob >= 0.45 && model.lane_lines.get(outer_idx).is_some();
-    let outermost_by_inner = !has_outer_lane
-        && inner_prob >= 0.45
-        && model
-            .lane_lines
-            .get(inner_idx)
-            .and_then(|line| line_y(line, 5.))
-            .is_some_and(|inner_y| (edge_near.abs() - inner_y.abs()) <= 0.65 * LANE_WIDTH);
-    if !outermost_by_inner && edge_near.abs() >= 4.2 {
-        return false;
-    }
     let (wx, wy) = ego.to_world(x, -y);
     let (mx, my) = model_pose.to_ego(wx, wy);
     let qx = mx.max(0.0);
     let Some(raw_edge) = line_y(edge_line, qx) else {
         return false;
     };
+    let inner_line = model
+        .lane_lines
+        .get(inner_idx)
+        .filter(|_| inner_prob >= 0.45);
+    let outer_line = model
+        .lane_lines
+        .get(outer_idx)
+        .filter(|_| outer_prob >= 0.45);
     let sign = if side == 0 { -1. } else { 1. };
+    let inner_y = inner_line.and_then(|line| line_y(line, qx));
+    let outer_y = outer_line.and_then(|line| line_y(line, qx));
+    let edge_overrides_outer = inner_y.zip(outer_y).is_some_and(|(inner_y, outer_y)| {
+        edge_overrides_outer_line(side, edge_std, inner_y, raw_edge, outer_y)
+    });
+    let has_outer_lane = outer_line.is_some() && !edge_overrides_outer;
+    let outermost_by_inner = !has_outer_lane
+        && inner_line
+            .and_then(|line| line_y(line, 5.))
+            .is_some_and(|inner_y| (edge_near - inner_y) * sign <= 0.65 * LANE_WIDTH);
+    if !outermost_by_inner && edge_near.abs() >= 4.2 {
+        return false;
+    }
     // Protect real adjacent-lane vehicles whenever a trusted outer lane line exists.
     let edge_eff = if has_outer_lane {
-        match model
-            .lane_lines
-            .get(outer_idx)
-            .and_then(|line| line_y(line, qx))
-        {
-            Some(oy) if sign * oy > 0. => sign * (sign * raw_edge).max(oy.abs() + 0.35),
-            _ => raw_edge,
-        }
+        outer_y
+            .filter(|&oy| (oy - inner_y.unwrap_or(0.0)) * sign > 0.0)
+            .map_or(raw_edge, |oy| {
+                sign * (sign * raw_edge).max(sign * oy + 0.35)
+            })
     } else {
         raw_edge
     };

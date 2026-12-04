@@ -209,6 +209,7 @@ impl Pipeline {
                             VehicleKind::Unknown
                         },
                         confidence: b.detection.confidence,
+                        side_camera: None,
                         position: true,
                     });
                 }
@@ -313,6 +314,13 @@ impl Pipeline {
                         _ => VehicleKind::Unknown,
                     },
                     confidence: c.score,
+                    side_camera: match frame.view {
+                        FrameView::Side(Side::Left) => {
+                            Some(c.bbox[2] >= (det_rules::geom::VIRT_W - 1) as f64)
+                        }
+                        FrameView::Side(Side::Right) => Some(c.bbox[0] <= 1.),
+                        FrameView::Raw => None,
+                    },
                     position: true,
                 }
             }));

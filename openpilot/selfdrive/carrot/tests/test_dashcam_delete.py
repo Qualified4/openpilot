@@ -203,6 +203,58 @@ def test_direct_uncached_params_and_live_broker_fail_closed(tmp_path, monkeypatc
   _run(scenario_fail_closed())
 
 
+def test_offroad_lock_age_controls_listing_and_deletion(tmp_path, monkeypatch):
+  root, params_dir, app = _setup_app(tmp_path, monkeypatch)
+  route = "0000042a--0123456789"
+  segment = _make_segment(root, f"{route}--0")
+  rlog_lock = segment / "rlog.lock"
+  camera_lock = segment / "fcamera.hevc.lock"
+  rlog_lock.touch()
+  camera_lock.touch()
+  _set_old_mtime(segment, 3 * 60 * 60)
+  sibling = root / f"{route}--1"
+
+  async def scenario():
+    async with TestClient(TestServer(app)) as client:
+      uri = f"/api/dashcam/routes/{route}"
+      for lock_age, add_recent_sibling in ((10, False), (-600, False), (3 * 60 * 60, True)):
+        _set_old_mtime(rlog_lock, lock_age)
+        if add_recent_sibling:
+          _make_segment(root, sibling.name)
+
+        resp = await client.get("/api/dashcam/routes")
+        assert resp.status == 200
+        entry = (await resp.json())["routes"][0]
+        assert entry["isActive"] is True
+        assert entry["deletable"] is False
+        assert entry["deleteBlockReason"] == "active_route"
+        resp = await client.delete(uri)
+        assert resp.status == 409
+        assert (await resp.json())["error_code"] == "ACTIVE_ROUTE_BLOCKED"
+        assert rlog_lock.exists() and camera_lock.exists()
+
+      for path in sibling.iterdir():
+        path.unlink()
+      sibling.rmdir()
+      entry = (await (await client.get("/api/dashcam/routes")).json())["routes"][0]
+      assert entry["isActive"] is False
+      assert entry["deletable"] is True
+
+      _write_param_file(params_dir, "IsOnroad", b"1")
+      resp = await client.delete(uri)
+      assert resp.status == 409
+      assert (await resp.json())["error_code"] == "ONROAD_BLOCKED"
+      assert rlog_lock.exists() and camera_lock.exists()
+
+      _write_param_file(params_dir, "IsOnroad", b"0")
+      resp = await client.delete(uri)
+      assert resp.status == 200
+      assert (await resp.json())["deletedSegments"] == 1
+      assert not segment.exists()
+
+  _run(scenario())
+
+
 def test_offroad_current_route_and_empty_or_nested_lock_and_multi_rlog(tmp_path, monkeypatch):
   route = "0000042a--0123456789"
   root, _, app = _setup_app(
@@ -229,6 +281,7 @@ def test_offroad_current_route_and_empty_or_nested_lock_and_multi_rlog(tmp_path,
       lock_file = nested / "writer.lock"
       lock_file.write_bytes(b"")
       _set_old_mtime(seg0, 300)
+      _set_old_mtime(lock_file, 10)
       listing = await (await client.get("/api/dashcam/routes")).json()
       assert listing["routes"][0]["isActive"] is True
       assert listing["routes"][0]["deletable"] is False
@@ -441,16 +494,20 @@ def test_empty_openpilot_prefix_reads_params_root_directly(tmp_path, monkeypatch
 
 
 def test_lock_and_onroad_after_readdir_before_first_unlink_preserve_all_files(tmp_path, monkeypatch):
-  for lock_name in (".lock", "rlog.lock"):
+  for lock_name, stale_at_start in ((".lock", False), ("fcamera.hevc.lock", False), ("rlog.lock", True)):
     root, _, _ = _setup_app(tmp_path / f"case_{lock_name.replace('.', '_')}", monkeypatch)
     route = "0000042a--0123456789"
     seg0 = _make_segment(root, f"{route}--0", b"important-rlog", b"important-vid")
+    lock_path = seg0 / lock_name
+    if stale_at_start:
+      lock_path.touch()
+      _set_old_mtime(seg0, 3 * 60 * 60)
     injected = {"done": False}
 
     def inject_lock():
       if not injected["done"]:
         injected["done"] = True
-        (seg0 / lock_name).write_bytes(b"")
+        lock_path.write_bytes(b"new")
 
     try:
       routes.delete_dashcam_route(route, before_entry_delete=inject_lock)
@@ -460,6 +517,7 @@ def test_lock_and_onroad_after_readdir_before_first_unlink_preserve_all_files(tm
       assert exc.error_code == "ACTIVE_ROUTE_BLOCKED"
 
     # Zero files deleted! Both log and video preserved intact.
+    assert lock_path.read_bytes() == b"new"
     assert (seg0 / "rlog.zst").exists(), lock_name
     assert (seg0 / "qcamera.ts").exists(), lock_name
 

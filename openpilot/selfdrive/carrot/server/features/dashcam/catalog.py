@@ -39,7 +39,7 @@ _end_epoch_cache: dict[str, int] = {}
 _segment_size_cache: dict[str, int] = {}
 _cache_generation = 0
 _end_epoch_cache_lock = threading.Lock()
-ACTIVE_INCOMPLETE_WINDOW_SECS = 120.0
+ACTIVE_INCOMPLETE_WINDOW_SECS = 120
 PRESERVE_ATTR_NAME = "user.preserve"
 
 
@@ -364,7 +364,7 @@ class SymlinkRejectedError(Exception):
 MAX_TRAVERSAL_DEPTH = 32
 
 
-def inspect_segment_fd(seg_fd: int, *, reject_symlinks: bool = False) -> tuple[int, bool, bool, float | None]:
+def inspect_segment_fd(seg_fd: int, *, reject_symlinks: bool = False) -> tuple[int, bool, bool, int]:
   """Inspect a segment directory pinned by `seg_fd` using dir_fd-relative syscalls only.
   Returns `(total_bytes, has_lock, has_valid_rlog, latest_mtime)`.
   Open FDs are strictly bounded by O(depth).
@@ -375,7 +375,7 @@ def inspect_segment_fd(seg_fd: int, *, reject_symlinks: bool = False) -> tuple[i
     "total_bytes": 0,
     "has_lock": False,
     "has_valid_rlog": False,
-    "latest_mtime": root_stat.st_mtime,
+    "latest_mtime": root_stat.st_mtime_ns,
   }
   dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 
@@ -387,10 +387,7 @@ def inspect_segment_fd(seg_fd: int, *, reject_symlinks: bool = False) -> tuple[i
     except FileNotFoundError:
       return
     for name in names:
-      try:
-        st = os.stat(name, dir_fd=current_fd, follow_symlinks=False)
-      except FileNotFoundError:
-        continue
+      st = os.stat(name, dir_fd=current_fd, follow_symlinks=False)
       mode = st.st_mode
       if stat_mod.S_ISLNK(mode):
         if reject_symlinks:
@@ -398,8 +395,8 @@ def inspect_segment_fd(seg_fd: int, *, reject_symlinks: bool = False) -> tuple[i
         continue
       if name.endswith(".lock"):
         state["has_lock"] = True
-      if st.st_mtime > state["latest_mtime"]:
-        state["latest_mtime"] = st.st_mtime
+      if st.st_mtime_ns > state["latest_mtime"]:
+        state["latest_mtime"] = st.st_mtime_ns
       if stat_mod.S_ISDIR(mode):
         try:
           child_fd = os.open(name, dir_flags, dir_fd=current_fd)
@@ -429,80 +426,59 @@ def inspect_segment_fd(seg_fd: int, *, reject_symlinks: bool = False) -> tuple[i
   )
 
 
+def mtime_is_recent(mtime_ns: int, now_ns: int) -> bool:
+  return now_ns - mtime_ns < ACTIVE_INCOMPLETE_WINDOW_SECS * 1_000_000_000
+
+
 def inspection_is_active(
   has_lock: bool,
   has_valid_rlog: bool,
-  latest_mtime: float | None,
+  latest_mtime: int,
   *,
-  is_current_route: bool = False,
-  now: float | None = None,
+  is_current_route: bool,
+  now_ns: int,
 ) -> bool:
-  if has_lock:
+  if latest_mtime > now_ns:
     return True
-  current_time = time.time() if now is None else now
-  recent = latest_mtime is not None and (current_time - latest_mtime) < ACTIVE_INCOMPLETE_WINDOW_SECS
-  if not has_valid_rlog and recent:
-    return True
-  if is_current_route and (not has_valid_rlog or recent):
-    return True
-  return False
+  recent = mtime_is_recent(latest_mtime, now_ns)
+  return (recent and (has_lock or not has_valid_rlog or is_current_route)) or (is_current_route and not has_valid_rlog)
 
 
-def inspect_segment_delete_status(
-  segment_dir_path: str,
+def route_inspection_is_active(
+  inspections: list[tuple[int, bool, bool, int]],
   *,
-  is_current_route: bool = False,
-  now: float | None = None,
-) -> str:
-  """Return 'deletable', 'active', 'symlink_rejected', or 'uninspectable'."""
-  try:
-    st = os.lstat(segment_dir_path)
-  except OSError:
-    return "uninspectable"
-  if stat_mod.S_ISLNK(st.st_mode):
-    return "symlink_rejected"
-  if not stat_mod.S_ISDIR(st.st_mode):
-    return "uninspectable"
+  is_current_route: bool,
+  now_ns: int,
+) -> bool:
+  return any(
+    inspection_is_active(has_lock, valid_rlog, mtime, is_current_route=is_current_route, now_ns=now_ns)
+    for _, has_lock, valid_rlog, mtime in inspections
+  ) or (
+    any(has_lock for _, has_lock, _, _ in inspections)
+    and any(mtime_is_recent(mtime, now_ns) for _, _, _, mtime in inspections)
+  )
+
+
+def inspect_segment_path(segment_dir_path: str) -> tuple[int, bool, bool, int]:
   dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
   try:
     seg_fd = os.open(segment_dir_path, dir_flags)
   except OSError as exc:
-    if exc.errno == errno.ELOOP:
-      return "symlink_rejected"
-    return "uninspectable"
+    if exc.errno in (errno.ELOOP, errno.ENOTDIR) and stat_mod.S_ISLNK(os.lstat(segment_dir_path).st_mode):
+      raise SymlinkRejectedError("symlink segment rejected") from exc
+    raise
   try:
-    _, has_lock, has_valid_rlog, latest_mtime = inspect_segment_fd(seg_fd, reject_symlinks=True)
-    if inspection_is_active(
-      has_lock,
-      has_valid_rlog,
-      latest_mtime,
-      is_current_route=is_current_route,
-      now=now,
-    ):
-      return "active"
-    return "deletable"
-  except SymlinkRejectedError:
-    return "symlink_rejected"
-  except OSError:
-    return "uninspectable"
+    return inspect_segment_fd(seg_fd, reject_symlinks=True)
   finally:
     os.close(seg_fd)
 
 
-def segment_dir_is_active(
-  segment_dir_path: str,
-  *,
-  is_current_route: bool = False,
-  now: float | None = None,
-) -> bool:
-  return (
-    inspect_segment_delete_status(
-      segment_dir_path,
-      is_current_route=is_current_route,
-      now=now,
-    )
-    == "active"
-  )
+def locked_segment_is_visible(segment: str, offroad: bool) -> bool:
+  try:
+    _, has_lock, _, mtime = inspect_segment_path(os.path.join(DASHCAM_ROOT, segment))
+    return has_lock and (offroad or not mtime_is_recent(mtime, time.time_ns()))
+  except (OSError, SymlinkRejectedError):
+    return False
 
 
 def storage_info() -> dict[str, int] | None:

@@ -226,7 +226,8 @@ pub(super) fn routes_payload(
     segment_limit: usize,
     descending: bool,
 ) -> Result<Value, Failure> {
-    let (routes, hidden_locked_segments) = service.visible_routes()?;
+    let (routes, hidden_locked_segments) =
+        service.visible_routes(!runtime.is_onroad && !runtime.state_unavailable)?;
     let total = routes.len();
     let start = offset.min(total);
     let end = offset.saturating_add(limit).min(total);
@@ -343,7 +344,7 @@ pub(super) fn segments_payload(
     limit: usize,
     descending: bool,
 ) -> Result<Option<Value>, Failure> {
-    let (routes, _) = service.visible_routes()?;
+    let (routes, _) = service.visible_routes(!runtime.is_onroad && !runtime.state_unavailable)?;
     if route.is_empty() || route.contains(['/', '\\']) || matches!(route, "." | "..") {
         return Ok(None);
     }
@@ -419,9 +420,11 @@ mod tests {
             super::super::Uploads::for_test(root.clone(), temp.path().join("unused"), None);
         let viewer = road_viewer::Service::new(root.clone(), temp.path().join("state"), uploads);
         let counts = || {
-            let payload =
-                routes_payload(&dashcam, &viewer, &RuntimeState::default(), 0, 10, 5, false)
-                    .unwrap();
+            let runtime = RuntimeState {
+                is_onroad: true,
+                ..RuntimeState::default()
+            };
+            let payload = routes_payload(&dashcam, &viewer, &runtime, 0, 10, 5, false).unwrap();
             let body: serde_json::Value = serde_json::from_str(&payload.encode().unwrap()).unwrap();
             (
                 body["total"].as_u64(),

@@ -72,8 +72,9 @@ pub struct TrackedObject {
     pub(super) range_recovered_t: Option<f64>,
     pub(super) handoff_until: f64,
     pub(super) vision_hits: u32,
+    pub(super) near_vision_confidence: [f32; 2],
     pub(super) last_vision_conf: f64,
-    pub(super) prev_vision_obs: Option<(f64, f64)>,
+    pub(super) prev_vision_obs: (f64, f64),
     pub(super) front_box_t: Option<f64>,
     pub(super) stationary_vision_t: Option<f64>,
     pub(super) stationary_vision_cand: Option<StationaryVisionCandidate>,
@@ -254,4 +255,14 @@ pub(super) struct StationaryVisionCandidate {
     pub d: f64,
     pub lane: i8,
     pub frames: u8,
+    pub sparse_front_origin: bool,
+    pub last_pair_used_sparse_gap: bool,
+}
+
+impl StationaryVisionCandidate {
+    pub fn matches(self, world_x: f64, world_y: f64, d: f64, lane: i8) -> bool {
+        (world_x - self.world_x).hypot(world_y - self.world_y) <= 2.5
+            && (d - self.d).abs() <= 1.0
+            && lane == self.lane
+    }
 }

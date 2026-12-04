@@ -462,6 +462,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_offroad_lock_age_controls_listing_and_deletion() {
+        use std::time::{Duration, SystemTime};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("realdata");
+        fs::create_dir(&root).unwrap();
+        let route = "0000042a--0123456789";
+        let segment = root.join(format!("{route}--0"));
+        fs::create_dir(&segment).unwrap();
+        let rlog = segment.join("rlog.zst");
+        let rlog_lock = segment.join("rlog.lock");
+        let camera_lock = segment.join("fcamera.hevc.lock");
+        fs::write(&rlog, b"log").unwrap();
+        fs::write(&rlog_lock, b"").unwrap();
+        fs::write(&camera_lock, b"").unwrap();
+
+        let service = Service::for_test(root.clone(), temp.path().join("read.json"), None, None);
+        let uploads =
+            super::super::Uploads::for_test(root.clone(), temp.path().join("unused"), None);
+        let viewer = Arc::new(super::super::road_viewer::Service::new(
+            root.clone(),
+            temp.path().join("state"),
+            uploads,
+        ));
+        let uri = format!("/api/dashcam/routes/{route}");
+        let request = |method, path, state| {
+            send_request(
+                method,
+                path,
+                Arc::clone(&service),
+                Arc::clone(&viewer),
+                state,
+            )
+        };
+
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(3 * 60 * 60);
+        let recent = now - Duration::from_secs(10);
+        let future = now + Duration::from_secs(600);
+        let touch = |path: &std::path::Path, mtime| {
+            fs::File::open(path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(mtime))
+                .unwrap();
+        };
+        for path in [&segment, &rlog, &rlog_lock, &camera_lock] {
+            touch(path, old);
+        }
+        let sibling = root.join(format!("{route}--1"));
+        for (lock_mtime, add_recent_sibling) in [(recent, false), (future, false), (old, true)] {
+            touch(&rlog_lock, lock_mtime);
+            if add_recent_sibling {
+                fs::create_dir(&sibling).unwrap();
+                fs::write(sibling.join("rlog.zst"), b"log").unwrap();
+            }
+            let (status, listing) =
+                request(Method::GET, "/api/dashcam/routes", RuntimeState::default()).await;
+            assert_eq!(status, StatusCode::OK);
+            let entry = &listing["routes"][0];
+            assert_eq!(entry["isActive"], true);
+            assert_eq!(entry["deletable"], false);
+            assert_eq!(entry["deleteBlockReason"], "active_route");
+            let (status, body) = request(Method::DELETE, &uri, RuntimeState::default()).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["error_code"], "ACTIVE_ROUTE_BLOCKED");
+            assert!(rlog_lock.exists() && camera_lock.exists());
+        }
+        // The only remaining segment has stale locks and must still appear on the list.
+        fs::remove_dir_all(&sibling).unwrap();
+        let (status, listing) =
+            request(Method::GET, "/api/dashcam/routes", RuntimeState::default()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(listing["routes"][0]["isActive"], false);
+        assert_eq!(listing["routes"][0]["deletable"], true);
+        let (status, body) = request(
+            Method::DELETE,
+            &uri,
+            RuntimeState {
+                is_onroad: true,
+                ..RuntimeState::default()
+            },
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error_code"], "ONROAD_BLOCKED");
+        assert!(rlog_lock.exists() && camera_lock.exists());
+        let (status, body) = request(Method::DELETE, &uri, RuntimeState::default()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["deletedSegments"], 1);
+        assert!(!segment.exists());
+    }
+
+    #[tokio::test]
     async fn http_delete_route_end_to_end_guards_and_refresh() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("realdata");

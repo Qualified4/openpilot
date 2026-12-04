@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, SystemTime};
 
 #[derive(Serialize, Deserialize)]
 struct RefBackup {
@@ -231,12 +232,7 @@ fn is_valid_shared_index_name(name: &str) -> bool {
     })
 }
 
-fn validate_git_index_bytes(index: &Path, hash_len: usize) -> Result<()> {
-    let meta = fs::symlink_metadata(index)?;
-    if !meta.is_file() {
-        return Err(invalid("Git index is not a regular file"));
-    }
-    let bytes = fs::read(index)?;
+fn git_index_version(bytes: &[u8], hash_len: usize) -> Result<u32> {
     if bytes.len() < 12 + hash_len || &bytes[0..4] != b"DIRC" {
         return Err(invalid("corrupt Git index header"));
     }
@@ -244,6 +240,16 @@ fn validate_git_index_bytes(index: &Path, hash_len: usize) -> Result<()> {
     if !matches!(version, 2..=4) {
         return Err(invalid("unsupported Git index version"));
     }
+    Ok(version)
+}
+
+fn validate_git_index_bytes(index: &Path, hash_len: usize) -> Result<()> {
+    let meta = fs::symlink_metadata(index)?;
+    if !meta.is_file() {
+        return Err(invalid("Git index is not a regular file"));
+    }
+    let bytes = fs::read(index)?;
+    git_index_version(&bytes, hash_len)?;
     let (body, checksum) = bytes.split_at(bytes.len() - hash_len);
     if checksum.iter().any(|&b| b != 0) {
         let alg = if hash_len == 32 {
@@ -269,6 +275,193 @@ fn validate_git_index(root: &Path, index: &Path, expected_tree: &str) -> Result<
         return Err(invalid("Git index failed tree validation"));
     }
     Ok(())
+}
+
+// The index has already passed Git's tree validation. Read only the fixed stat
+// fields and skip each pathname to support full v2, v3 and v4 indexes.
+fn max_index_entry_mtime(bytes: &[u8], hash_len: usize) -> Result<SystemTime> {
+    let corrupt = || invalid("malformed Git index entry");
+    let version = git_index_version(bytes, hash_len)?;
+    let count = u32::from_be_bytes(bytes[8..12].try_into().unwrap());
+    let mut entries = &bytes[12..bytes.len() - hash_len];
+    let mut latest = Duration::ZERO;
+    let flags_offset = 40 + hash_len;
+    for _ in 0..count {
+        let flags = entries
+            .get(flags_offset..flags_offset + 2)
+            .ok_or_else(corrupt)?;
+        let secs = u32::from_be_bytes(entries[8..12].try_into().unwrap());
+        let nanos = u32::from_be_bytes(entries[12..16].try_into().unwrap());
+        if nanos >= 1_000_000_000 {
+            return Err(corrupt());
+        }
+        latest = latest.max(Duration::new(u64::from(secs), nanos));
+        let mut name_offset = flags_offset + 2;
+        if u16::from_be_bytes(flags.try_into().unwrap()) & 0x4000 != 0 {
+            if version == 2 {
+                return Err(corrupt());
+            }
+            name_offset += 2;
+        }
+        if version == 4 {
+            let varint_end = entries
+                .get(name_offset..)
+                .ok_or_else(corrupt)?
+                .iter()
+                .take(10)
+                .position(|byte| byte & 0x80 == 0)
+                .ok_or_else(corrupt)?;
+            name_offset += varint_end + 1;
+        }
+        let name_end = entries
+            .get(name_offset..)
+            .ok_or_else(corrupt)?
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or_else(corrupt)?;
+        let end = name_offset + name_end + 1;
+        let end = if version == 4 {
+            end
+        } else {
+            end.next_multiple_of(8)
+        };
+        entries = entries.get(end..).ok_or_else(corrupt)?;
+    }
+    SystemTime::UNIX_EPOCH
+        .checked_add(latest)
+        .ok_or_else(corrupt)
+}
+
+#[cfg(test)]
+mod index_entry_tests {
+    use super::*;
+
+    fn index(version: u32, hash_len: usize, extended: bool) -> Vec<u8> {
+        let mut bytes = b"DIRC".to_vec();
+        bytes.extend(version.to_be_bytes());
+        bytes.extend(2_u32.to_be_bytes());
+        for seconds in [400_u32, 200] {
+            let mut entry = vec![0; 40 + hash_len + 2];
+            entry[8..12].copy_from_slice(&seconds.to_be_bytes());
+            entry[12..16].copy_from_slice(&12_u32.to_be_bytes());
+            if extended {
+                entry[40 + hash_len] = 0x40;
+                entry.extend([0x40, 0]);
+            }
+            if version == 4 {
+                entry.push(0); // No removal from the previous pathname prefix.
+            }
+            entry.extend(b"path\0");
+            if version != 4 {
+                entry.resize(entry.len().next_multiple_of(8), 0);
+            }
+            bytes.extend(entry);
+        }
+        bytes.extend(b"TEST\0\0\0\0");
+        bytes.resize(bytes.len() + hash_len, 0);
+        bytes
+    }
+
+    #[test]
+    fn max_mtime_reads_supported_index_versions() {
+        for (version, hash_len, extended) in [(2, 20, false), (3, 20, true), (4, 32, false)] {
+            assert_eq!(
+                max_index_entry_mtime(&index(version, hash_len, extended), hash_len).unwrap(),
+                SystemTime::UNIX_EPOCH + Duration::new(400, 12)
+            );
+        }
+    }
+
+    #[test]
+    fn max_mtime_rejects_malformed_index() {
+        let mut bytes = index(2, 20, false);
+        bytes[0] = b'X';
+        assert!(max_index_entry_mtime(&bytes, 20).is_err());
+        assert!(max_index_entry_mtime(&index(5, 20, false), 20).is_err());
+        assert!(max_index_entry_mtime(&index(2, 20, true), 20).is_err());
+        let mut bytes = index(3, 20, true);
+        bytes[24..28].copy_from_slice(&1_000_000_000_u32.to_be_bytes());
+        assert!(max_index_entry_mtime(&bytes, 20).is_err());
+        assert!(max_index_entry_mtime(&bytes[..45], 20).is_err());
+    }
+}
+
+fn index_mtime_after(floor: SystemTime) -> Result<SystemTime> {
+    // Git stores index timestamps in unsigned 32-bit seconds. Leave two
+    // whole seconds past the newest entry, including on coarse filesystems.
+    let seconds = floor
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| invalid("Git index time precedes Unix epoch"))?
+        .as_secs();
+    let seconds = seconds
+        .checked_add(2)
+        .filter(|&value| value <= u64::from(u32::MAX))
+        .ok_or_else(|| invalid("Git index mtime exceeds Git's timestamp range"))?;
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(seconds))
+        .ok_or_else(|| invalid("Git index mtime exceeds system timestamp range"))
+}
+
+#[test]
+fn index_mtime_rejects_unrepresentable_future_timestamp() {
+    let last_second = SystemTime::UNIX_EPOCH + Duration::from_secs(u64::from(u32::MAX));
+    assert!(index_mtime_after(last_second).is_err());
+    assert_eq!(
+        index_mtime_after(last_second - Duration::from_secs(2)).unwrap(),
+        last_second
+    );
+}
+
+fn refresh_delta_stat(
+    root: &Path,
+    index: &Path,
+    plan: &Plan,
+    hash_len: usize,
+    floor: SystemTime,
+    publish_mtime: SystemTime,
+) -> Result<SystemTime> {
+    let staging = index.parent().unwrap();
+    let scratch = tempfile::tempdir_in(staging)?;
+    let candidate = scratch.path().join("target-index");
+    fs::copy(index, &candidate)?;
+    // Prevent Git from rehashing unchanged entries if the boot clock is behind.
+    File::open(&candidate)?.set_modified(publish_mtime)?;
+    let original_ino = fs::metadata(&candidate)?.ino();
+    let mut paths = tempfile::tempfile_in(scratch.path())?;
+    for entry in plan.entries.iter().filter(|entry| entry.op != 'D') {
+        paths.write_all(entry.path.as_os_str().as_encoded_bytes())?;
+        paths.write_all(&[0])?;
+    }
+    use std::io::Seek;
+    paths.rewind()?;
+    // Refresh the stat cache only for installed paths. Git compares their
+    // contents against the existing blobs and leaves mismatches uncached.
+    output(
+        git_command(root)
+            .env("GIT_INDEX_FILE", &candidate)
+            .args([
+                "-c",
+                "core.splitIndex=false",
+                "add",
+                "--refresh",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ])
+            .stdin(Stdio::from(paths)),
+    )?;
+    let refreshed = fs::symlink_metadata(&candidate)?;
+    // Git writes a new inode through its lockfile. Keep the original index
+    // when Git leaves the copy alone, including its artificial mtime.
+    if refreshed.ino() == original_ino {
+        return Ok(publish_mtime);
+    }
+    validate_git_index(root, &candidate, &plan.target)?;
+    let floor = floor
+        .max(refreshed.modified()?)
+        .max(max_index_entry_mtime(&fs::read(&candidate)?, hash_len)?);
+    let mtime = index_mtime_after(floor)?;
+    fs::rename(&candidate, index)?;
+    Ok(mtime)
 }
 
 fn load_shared_index_backups(meta: &Path) -> Result<Vec<SharedIndexBackup>> {
@@ -694,13 +887,15 @@ pub(super) fn change_git(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Re
                     ]),
             )
         };
-        if can_seed_index(root, &gd, &backup_index, p)? {
+        let mut seeded = can_seed_index(root, &gd, &backup_index, p)?;
+        if seeded {
             #[cfg(test)]
             cut("before-private-index-copy");
             copy_file_preserve_mtime(&backup_index, &idx)?;
             #[cfg(test)]
             cut("before-read-tree");
             if run_read_tree(&idx).is_err() {
+                seeded = false;
                 unlink(&idx)?;
                 unlink(&dir.join("target-index.lock"))?;
                 run_read_tree(&idx)?;
@@ -711,9 +906,27 @@ pub(super) fn change_git(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Re
             run_read_tree(&idx)?;
         }
         validate_git_index(root, &idx, &p.target)?;
+        let hash_len = git_hash_len(root)?;
+        let floor = fs::metadata(&backup_index)?
+            .modified()?
+            .max(fs::metadata(&idx)?.modified()?)
+            .max(max_index_entry_mtime(&fs::read(&idx)?, hash_len)?);
+        let mut mtime = index_mtime_after(floor)?;
+        if seeded && p.entries.iter().any(|entry| entry.op != 'D') {
+            match refresh_delta_stat(root, &idx, p, hash_len, floor, mtime) {
+                Ok(refreshed_mtime) => mtime = refreshed_mtime,
+                Err(_) => eprintln!("Git delta stat refresh failed; keeping the seeded index"),
+            }
+        }
         #[cfg(test)]
         cut("before-index-publish");
-        write_live_preserving_mtime(&idx, &gd, Path::new("index"), &p.nonce)?;
+        write_live_with_mtime(
+            &idx,
+            &gd,
+            Path::new("index"),
+            &p.nonce,
+            FileMtime::Exact(mtime),
+        )?;
         if let (Some(b), Some((remote, merge))) = (&p.branch, &p.tracking) {
             let values = vec![
                 (format!("branch.{b}.remote"), vec![remote.clone()]),

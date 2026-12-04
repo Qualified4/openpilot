@@ -450,18 +450,23 @@ fn drop_gen(root: &Path, name: &str) -> Result<()> {
 fn scratch_name(nonce: &str) -> String {
     format!(".runtime-delta-{nonce}")
 }
+enum FileMtime {
+    Current,
+    Source,
+    Exact(std::time::SystemTime),
+}
 fn write_live(source: &Path, root: &Path, p: &Path, nonce: &str) -> Result<()> {
-    write_live_with_mtime(source, root, p, nonce, false)
+    write_live_with_mtime(source, root, p, nonce, FileMtime::Current)
 }
 fn write_live_preserving_mtime(source: &Path, root: &Path, p: &Path, nonce: &str) -> Result<()> {
-    write_live_with_mtime(source, root, p, nonce, true)
+    write_live_with_mtime(source, root, p, nonce, FileMtime::Source)
 }
 fn write_live_with_mtime(
     source: &Path,
     root: &Path,
     p: &Path,
     nonce: &str,
-    preserve_mtime: bool,
+    mtime: FileMtime,
 ) -> Result<()> {
     let dest = ensure_parent(root, p)?;
     let parent = dest.parent().unwrap();
@@ -474,11 +479,26 @@ fn write_live_with_mtime(
         let mut out = File::create_new(&tmp)?;
         std::io::copy(&mut File::open(source)?, &mut out)?;
         out.set_permissions(m.permissions())?;
-        if preserve_mtime {
+        let modified = match mtime {
+            FileMtime::Current => None,
+            FileMtime::Source => Some(m.modified()?),
+            FileMtime::Exact(timestamp) => Some(timestamp),
+        };
+        if let Some(modified) = modified {
             let times = fs::FileTimes::new()
                 .set_accessed(m.accessed()?)
-                .set_modified(m.modified()?);
-            out.set_times(times)?;
+                .set_modified(modified);
+            let result = out.set_times(times);
+            if matches!(mtime, FileMtime::Exact(_)) {
+                let result = result.and_then(|()| out.metadata()?.modified());
+                if !matches!(&result, Ok(actual) if *actual == modified) {
+                    let _ = unlink(&tmp);
+                    result?;
+                    return Err(invalid("filesystem could not preserve metadata mtime"));
+                }
+            } else {
+                result?;
+            }
         }
         out.sync_all()?;
     } else {

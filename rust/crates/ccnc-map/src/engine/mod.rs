@@ -56,6 +56,8 @@ pub struct VisionObservation {
     pub y: f64,
     pub kind: VehicleKind,
     pub confidence: f64,
+    /// Side-camera box and whether its inner horizontal bound was clipped.
+    pub side_camera: Option<bool>,
     /// A classifier answer carries type only. A detector frame can also support position and existence.
     pub position: bool,
 }
@@ -303,6 +305,7 @@ impl MapEngine {
             self.lane_evidence = LaneEvidence::default();
         }
         let previous_pose = self.pose.current();
+        let previous_speed = self.pose.speed();
         self.pose.advance(now, speed, input.yaw);
         let ego = self.pose.current();
         if self.time.is_some()
@@ -351,7 +354,7 @@ impl MapEngine {
                 self.road_disagreement = None;
             }
             self.tracker
-                .predict(now, dt, speed, &previous, &frame, previous_pose, ego);
+                .predict(now, dt, speed, previous_speed, &previous, &frame, previous_pose, ego);
         }
         self.barrier
             .shift_longitudinal((ego.s - previous_pose.s).max(0.0));
@@ -427,11 +430,14 @@ impl MapEngine {
                     })
                 },
                 |u| {
-                    road.and_then(|r| r.lines).is_none_or(|m| {
-                        let idx = if u < 0. { 1 } else { 2 };
-                        m.lane_line_probs.get(idx).copied().unwrap_or(0.) >= 0.50
+                    road.and_then(|r| {
+                        r.lines.map(|m| {
+                            let idx = if u < 0. { 1 } else { 2 };
+                            m.lane_line_probs.get(idx).copied().unwrap_or(0.)
+                        })
                     })
                 },
+                road.is_some_and(|r| r.meta.lane_change_state != 0),
             );
         }
         for ped in self.pending_pedestrians.drain(..) {

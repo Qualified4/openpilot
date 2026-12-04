@@ -159,7 +159,7 @@ fn refreshed_road_preserves_ego_compensated_cartesian_position() {
         &[],
         |_, _, _| false,
     );
-    tracker.predict(0.05, 0.05, 0., &old, &new, past, ego);
+    tracker.predict(0.05, 0.05, 0., 0., &old, &new, past, ego);
     let object = &tracker.objects[0];
     let (x, y) = object.cartesian(&new);
     let (ex, ey) = ego.to_ego(23., 2.);
@@ -1053,6 +1053,7 @@ fn vision_birth_requires_repeated_nearfield_detections_and_carries_kind() {
             y: 3.5,
             kind: VehicleKind::Heavy,
             confidence: 0.9,
+            side_camera: None,
             position: true,
         }];
         entry.vision = &observations;
@@ -1101,6 +1102,7 @@ fn delayed_camera_confirms_a_stopped_side_vehicle_only_with_current_radar() {
             y: 3.5,
             kind: VehicleKind::Car,
             confidence: 0.9,
+            side_camera: None,
             position: true,
         });
         entry.vision = observations.as_slice();
@@ -1136,6 +1138,7 @@ fn confirmed_stopped_vehicle_outlives_camera_window_only_with_unbroken_radar() {
                 y: 3.5,
                 kind: VehicleKind::Car,
                 confidence: 0.9,
+                side_camera: None,
                 position: true,
             });
             entry.vision = observations.as_slice();
@@ -1180,6 +1183,7 @@ fn a_delayed_box_beyond_the_outer_line_does_not_promote_a_stationary_echo() {
                 y: -4.5,
                 kind: VehicleKind::Car,
                 confidence: 0.9,
+                side_camera: None,
                 position: true,
             });
             entry.vision = first.as_slice();
@@ -1191,6 +1195,7 @@ fn a_delayed_box_beyond_the_outer_line_does_not_promote_a_stationary_echo() {
             y: -4.5,
             kind: VehicleKind::Car,
             confidence: 0.9,
+            side_camera: None,
             position: true,
         }];
         let mut entry = input(29, &points);
@@ -1646,6 +1651,7 @@ fn motorcycle_keeps_separate_track_and_does_not_displace_settled_adjacent_car() 
             y: 1.8,
             kind: VehicleKind::Motorcycle,
             confidence: 0.8,
+            side_camera: None,
             position: true,
         }];
         let mut entry = input(tick, &both_pts);
@@ -1771,6 +1777,7 @@ fn driving_blind_spot_vision_track_survives_cruise_cadence_with_comoving_init() 
                 y: 3.5,
                 kind: VehicleKind::Car,
                 confidence: 0.85,
+                side_camera: None,
                 position: true,
             }
         });
@@ -1822,6 +1829,7 @@ fn driving_parked_roadside_radar_not_promoted_by_side_vision() {
             y: 3.5,
             kind: VehicleKind::Car,
             confidence: 0.9,
+            side_camera: None,
             position: true,
         });
         entry.vision = obs.as_slice();
@@ -1932,6 +1940,7 @@ fn stopped_side_vehicle_fast_mnn_vision_holds_without_flicker() {
             y: 3.5,
             kind: VehicleKind::Car,
             confidence: 0.85,
+            side_camera: None,
             position: true,
         });
         entry.vision = obs.as_slice();
@@ -2198,6 +2207,7 @@ fn standstill_oncoming_radar_and_vision_are_rejected_without_breaking_stopped_si
                 y: -3.5,
                 kind: VehicleKind::Car,
                 confidence: 0.9,
+                side_camera: None,
                 position: true,
             },
             VisionObservation {
@@ -2206,6 +2216,7 @@ fn standstill_oncoming_radar_and_vision_are_rejected_without_breaking_stopped_si
                 y: 3.5,
                 kind: VehicleKind::Car,
                 confidence: 0.85,
+                side_camera: None,
                 position: true,
             },
         ];
@@ -2237,6 +2248,7 @@ fn standstill_oncoming_radar_and_vision_are_rejected_without_breaking_stopped_si
             y: -3.7,
             kind: VehicleKind::Car,
             confidence: 0.85,
+            side_camera: None,
             position: true,
         });
         entry.vision = obs.as_slice();
@@ -2281,6 +2293,7 @@ fn standstill_oncoming_radar_and_vision_are_rejected_without_breaking_stopped_si
             y: -4.6,
             kind: VehicleKind::Car,
             confidence: 0.9,
+            side_camera: None,
             position: true,
         });
         entry.vision = obs.as_slice();
@@ -3368,6 +3381,7 @@ fn zero_doppler_stationary_hold_and_first_vision_confirm() {
             y: -3.5,
             kind: VehicleKind::Car,
             confidence: 0.50,
+            side_camera: None,
             position: true,
         });
         entry.vision = vis.as_slice();
@@ -3659,6 +3673,7 @@ fn standstill_vision_bias_after_radar_drop_does_not_kill_or_oscillate_lf() {
             y: -3.4,
             kind: VehicleKind::Car,
             confidence: 0.72,
+            side_camera: None,
             position: true,
         }];
         entry.vision = if tick % 18 == 0 { &vis } else { &[] };
@@ -3687,6 +3702,7 @@ fn standstill_vision_bias_after_radar_drop_does_not_kill_or_oscillate_lf() {
             y: -3.4,
             kind: VehicleKind::Car,
             confidence: 0.72,
+            side_camera: None,
             position: true,
         }];
         entry.vision = if k % 19 == 5 { &vis } else { &[] };
@@ -3729,6 +3745,7 @@ fn standstill_inner_bumper_radar_does_not_pull_confirmed_rf_into_ff() {
             y: 3.2,
             kind: VehicleKind::Car,
             confidence: 0.78,
+            side_camera: None,
             position: true,
         }];
         entry.vision = if k % 15 == 0 { &vis } else { &[] };
@@ -3792,6 +3809,7 @@ fn standstill_vision_only_lf_does_not_expire_from_var_d_divergence() {
             y: -3.4,
             kind: VehicleKind::Car,
             confidence: 0.78,
+            side_camera: None,
             position: true,
         }];
         entry.vision = if k % 18 == 0 { &vis } else { &[] };
@@ -3839,6 +3857,7 @@ fn driving_overtake_vision_after_radar_loss_preserves_v_s_and_rear_transition() 
                     y: -3.4,
                     kind: VehicleKind::Car,
                     confidence: 0.85,
+                    side_camera: None,
                     position: true,
                 }]
             } else {
@@ -3876,6 +3895,467 @@ fn driving_overtake_vision_after_radar_loss_preserves_v_s_and_rear_transition() 
                 "speed={speed} v_rel={v_rel}: LF->LR transition tick {first_lr_tick:?} != baseline {exp_tick}"
             );
         }
+    }
+}
+
+#[test]
+fn far_radar_track_cannot_punch_through_a_narrow_edge_backed_wall() {
+    use super::barrier::WallBin;
+
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(40, 25., -2.5, 0.)]);
+    let mut track = engine.tracker.objects[0].clone();
+    track.moved = true;
+    track.verified_travel = 3.;
+    let frame = engine.previous.as_ref().unwrap();
+    let pose = PoseAt::default();
+    for (s, d, edge_backed, camera_fresh, expected) in [
+        (30., -2.5, true, false, 5.),
+        (25., -2.5, true, false, 3.),
+        (30., -2.5, true, true, 3.),
+        (30., -2.5, false, false, 3.),
+        (30., -5.5, true, false, 3.),
+    ] {
+        track.s = s;
+        track.d = d;
+        track.camera_fresh = camera_fresh;
+        let mut wall = BarrierMap::default();
+        let idx = BarrierMap::bin_index(s).unwrap();
+        wall.sides[0][idx] = WallBin {
+            d_wall: d,
+            log_odds: 5.,
+            edge_backed,
+            ..WallBin::default()
+        };
+        wall.update(
+            1.,
+            0.,
+            10.,
+            None,
+            frame,
+            None,
+            pose,
+            pose,
+            &[],
+            &[],
+            std::slice::from_ref(&track),
+        );
+        assert_eq!(wall.sides[0][idx].log_odds, expected);
+    }
+}
+
+fn barrier_test_road(edge: f32) -> Model {
+    use crate::input::model_v2::Line;
+
+    let line = |y| Line {
+        x: vec![0., 70.],
+        y: vec![y, y],
+    };
+    Model {
+        lane_lines: [-5.2, -1.5, 1.5, 5.2].map(line).into(),
+        lane_line_probs: vec![0.9; 4],
+        road_edges: vec![line(edge)],
+    }
+}
+
+#[test]
+fn curved_adjacent_openings_and_median_edges_keep_their_side_after_crossing_zero() {
+    use super::barrier::WallBin;
+    use crate::input::model_v2::Line;
+
+    let pose = PoseAt::default();
+    let x = [0., 5., 15., 42.5, 70.];
+    for (side, sign) in [(0, -1.0_f32), (1, 1.0)] {
+        let center = |x| -sign * x * x / 180.0;
+        let points = x.map(|x| (f64::from(x), f64::from(center(x))));
+        let path = ps(&points);
+        let frame = RoadFrame::new(&points, None, pose, pose, std::iter::empty(), false);
+        let line = |offset: f32| Line {
+            x: x.into(),
+            y: x.map(|x| center(x) + offset).into(),
+        };
+        let mut model = Model {
+            lane_lines: [-5.2, -1.5, 1.5, 5.2].map(line).into(),
+            lane_line_probs: vec![0.49; 4],
+            road_edges: vec![line(-2.2), line(2.2)],
+        };
+        let target = 42.5;
+        let mut stds = [f32::INFINITY; 2];
+        stds[side] = 1.2;
+        model.road_edges[side] = Line {
+            x: x.into(),
+            y: x.map(|x| center(x) + sign * if x > 15. { 4.2 } else { 2.2 })
+                .into(),
+        };
+        assert!(model.lane_lines[side + 1].y[3] * sign < 0.0);
+        let mut wall = BarrierMap::default();
+        let bin = WallBin {
+            d_wall: f64::from(sign) * 2.3,
+            log_odds: 4.0,
+            ..WallBin::default()
+        };
+        let idx = BarrierMap::bin_index(target).unwrap();
+        wall.sides[side][idx - 1..=idx + 1].fill(bin);
+        let road = RoadObservation {
+            time: 1.,
+            path: &path,
+            lines: None,
+            road_edge_stds: stds,
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        };
+        wall.update(
+            1.,
+            STEP,
+            10.,
+            None,
+            &frame,
+            Some(RoadObservation {
+                lines: Some(&model),
+                ..road
+            }),
+            pose,
+            pose,
+            &[],
+            &[],
+            &[],
+        );
+        assert!(wall.observed_adjacent_lane(side, target));
+        assert!(!wall.blocks_adjacent_lane(side, target, f64::from(sign) * 1.5));
+
+        // At the far sample, even the outer line is on the opposite side of y=0.
+        stds[side] = 0.8;
+        let candidate_y = |edge: f32| f64::from(center(target as f32) + sign * (edge + 0.9));
+        for (edge, outside) in [(2.2, true), (1.0, false), (4.2, false)] {
+            model.road_edges[side] = line(sign * edge);
+            let road = RoadObservation {
+                lines: Some(&model),
+                road_edge_stds: stds,
+                ..road
+            };
+            assert_eq!(
+                road_frame::outside_road_edge(road, pose, pose, side, target, candidate_y(edge)),
+                outside
+            );
+        }
+    }
+}
+
+#[test]
+fn narrow_shoulder_survives_a_dropped_sample_but_not_lane_changes_or_expiry() {
+    use crate::input::model_v2::Line;
+
+    let pose = PoseAt::default();
+    let points = [(0., 0.), (70., 0.)];
+    let path = ps(&points);
+    let frame = RoadFrame::new(&points, None, pose, pose, std::iter::empty(), false);
+    let mut model = barrier_test_road(-2.3);
+    model.road_edges.push(Line {
+        x: vec![0., 70.],
+        y: vec![2.3; 2],
+    });
+    let road = RoadObservation {
+        time: 1.,
+        path: &path,
+        lines: Some(&model),
+        road_edge_stds: [0.8; 2],
+        changing_lanes: false,
+        meta: ModelMeta::default(),
+    };
+    let mut wall = BarrierMap::default();
+    let update = |wall: &mut BarrierMap, road, dt| {
+        wall.update(1., dt, 10., None, &frame, road, pose, pose, &[], &[], &[]);
+    };
+    let supports_both = |wall: &BarrierMap, expected| {
+        for side in 0..2 {
+            assert_eq!(wall.supports_narrow_corridor(side, 30.), expected);
+        }
+    };
+    update(&mut wall, Some(road), STEP);
+    update(&mut wall, None, STEP);
+    wall.shift_lateral(0.99);
+    supports_both(&wall, true);
+    wall.shift_lateral(-1.0);
+    supports_both(&wall, false);
+    update(&mut wall, Some(road), STEP);
+    update(
+        &mut wall,
+        Some(RoadObservation {
+            changing_lanes: true,
+            ..road
+        }),
+        STEP,
+    );
+    supports_both(&wall, false);
+    update(&mut wall, Some(road), STEP);
+    update(&mut wall, None, 2. * STEP);
+    supports_both(&wall, true);
+    update(&mut wall, None, STEP);
+    supports_both(&wall, false);
+}
+
+#[test]
+fn absent_inner_line_uses_the_curved_spine_to_measure_the_shoulder() {
+    use crate::input::model_v2::Line;
+
+    let pose = PoseAt::default();
+    let x = [0., 5., 15., 25., 70.];
+    for (side, sign) in [(0, -1.0_f32), (1, 1.0)] {
+        let y = [0., -0.3, -2.8, -5.6, -18.];
+        let points = x
+            .map(f64::from)
+            .into_iter()
+            .zip(y.map(|y| f64::from(sign * y)))
+            .collect::<Vec<_>>();
+        let path = ps(&points);
+        let frame = RoadFrame::new(&points, None, pose, pose, std::iter::empty(), false);
+        let mut model = barrier_test_road(-2.2);
+        model.road_edges.push(Line {
+            x: vec![0., 70.],
+            y: vec![2.2; 2],
+        });
+        model.lane_line_probs.fill(0.);
+        let mut edge_std = [f32::INFINITY; 2];
+        edge_std[side] = 0.8;
+        for (far_edge, narrow) in [(2.2, true), (4.6, false)] {
+            model.road_edges[side] = Line {
+                x: x.into(),
+                y: y.into_iter()
+                    .enumerate()
+                    .map(|(i, y)| sign * (y + if i < 2 { 2.2 } else { far_edge }))
+                    .collect(),
+            };
+            let road = RoadObservation {
+                time: 1.,
+                path: &path,
+                lines: Some(&model),
+                road_edge_stds: edge_std,
+                changing_lanes: false,
+                meta: ModelMeta::default(),
+            };
+            let mut wall = BarrierMap::default();
+            wall.update(
+                1.,
+                STEP,
+                10.,
+                None,
+                &frame,
+                Some(road),
+                pose,
+                pose,
+                &[],
+                &[],
+                &[],
+            );
+            assert_eq!(wall.supports_narrow_corridor(side, 30.), narrow);
+        }
+    }
+}
+
+#[test]
+fn narrow_continuous_wall_excludes_only_unconfirmed_adjacent_traffic() {
+    use super::barrier::WallBin;
+
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(40, 19., -2.5, 0.)]);
+    let track = engine.tracker.objects[0].clone();
+    let frame = engine.previous.as_ref().unwrap();
+    let pose = PoseAt::default();
+    let path = ps(&[(0., 0.), (70., 0.)]);
+    let model = barrier_test_road(-2.5);
+    let open_model = barrier_test_road(-4.2);
+    let idx = BarrierMap::bin_index(19.).unwrap();
+    let inner = frame.lane_center(19., -0.5);
+    for (neighbors, gap, road_model, vision, expected) in [
+        (true, 1.0, &model, None, -2),
+        (false, 1.0, &model, None, -1),
+        (true, 1.86, &model, None, -1),
+        (true, 1.0, &open_model, None, -1),
+        (true, 1.0, &model, Some(VehicleKind::Car), -1),
+        (true, 1.0, &model, Some(VehicleKind::Motorcycle), -1),
+    ] {
+        let wall_bin = WallBin {
+            d_wall: inner - 1.0,
+            log_odds: 4.,
+            ..WallBin::default()
+        };
+        let mut wall = BarrierMap::default();
+        let road = RoadObservation {
+            time: 1.,
+            path: &path,
+            lines: Some(road_model),
+            road_edge_stds: [0.8, f32::INFINITY],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        };
+        wall.update(
+            1.,
+            0.,
+            10.,
+            None,
+            frame,
+            Some(road),
+            pose,
+            pose,
+            &[],
+            &[],
+            &[],
+        );
+        if neighbors {
+            wall.sides[0][idx - 1] = wall_bin;
+            wall.sides[0][idx + 1] = wall_bin;
+        }
+        wall.sides[0][idx] = WallBin {
+            d_wall: inner - gap,
+            ..wall_bin
+        };
+        let mut tracker = tracker::Tracker::default();
+        let mut object = track.clone();
+        object.evidence.last_radar_t = Some(1.);
+        if let Some(kind) = vision {
+            object.kind = kind;
+            object.detector_kind = kind;
+        }
+        tracker.objects.push(object);
+        tracker.lifecycle(
+            1.,
+            STEP,
+            10.,
+            false,
+            frame,
+            pose,
+            &wall,
+            &[],
+            [false; 2],
+            [None; 5],
+            None,
+            |_| false,
+            |_, _| false,
+        );
+        assert_eq!(tracker.objects[0].effective_lane, expected);
+    }
+}
+
+#[test]
+fn confident_median_edge_overrides_a_conflicting_outer_line() {
+    let path = ps(&[(0., 0.), (60., 0.)]);
+    let pose = PoseAt::default();
+    let frame = RoadFrame::new(
+        &[(0., 0.), (60., 0.)],
+        None,
+        pose,
+        pose,
+        std::iter::empty(),
+        false,
+    );
+    for (edge, std, blocked) in [(-2.2, 0.80, true), (-2.2, 0.90, false), (-4.9, 0.80, false)] {
+        let model = barrier_test_road(edge);
+        let road = RoadObservation {
+            time: 1.,
+            path: &path,
+            lines: Some(&model),
+            road_edge_stds: [std, f32::INFINITY],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        };
+        assert_eq!(
+            road_frame::outside_road_edge(road, pose, pose, 0, 30., -3.1),
+            blocked
+        );
+        let floor = BarrierMap::d_inner_only(0, 30., &frame, Some(road), pose, pose);
+        assert_eq!(floor, blocked.then_some(1.65));
+
+        let mut wall = BarrierMap::default();
+        let posts = [5., 7., 9., 11., 13.]
+            .map(|x: f32| radar(31 + x as u64, x, -1.65, -10. * x / x.hypot(1.65)));
+        for tick in 0..12 {
+            let time = f64::from(tick) * STEP;
+            wall.update(
+                time,
+                STEP,
+                10.,
+                None,
+                &frame,
+                Some(RoadObservation { time, ..road }),
+                pose,
+                pose,
+                &posts,
+                &[],
+                &[],
+            );
+        }
+        assert_eq!(
+            wall.sides[0].iter().any(|bin| bin.static_posts > 0),
+            blocked
+        );
+    }
+}
+
+#[test]
+fn far_radar_follower_waits_for_lane_hysteresis_but_close_and_ff_handoffs_do_not() {
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(40, 32., 0., 0.)]);
+    let track = engine.tracker.objects[0].clone();
+    let frame = engine.previous.as_ref().unwrap();
+    let pose = PoseAt::default();
+    let path = ps(&[(0., 0.), (70., 0.)]);
+    let closed_model = barrier_test_road(-2.5);
+    let open_model = barrier_test_road(-4.2);
+    for (s, last_ff, fresh_camera, filtered, model, expected) in [
+        (32., None, false, -0.20, &closed_model, 0),
+        (32., None, false, -0.65, &closed_model, -1),
+        (25., None, false, -0.20, &closed_model, -1),
+        (32., None, true, -0.20, &closed_model, -1),
+        (32., Some(0.80), false, -0.20, &closed_model, -1),
+        (32., None, false, -0.20, &open_model, -1),
+    ] {
+        let mut wall = BarrierMap::default();
+        let road = RoadObservation {
+            time: 1.,
+            path: &path,
+            lines: Some(model),
+            road_edge_stds: [0.8, f32::INFINITY],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        };
+        wall.update(
+            1.,
+            0.,
+            10.,
+            None,
+            frame,
+            Some(road),
+            pose,
+            pose,
+            &[],
+            &[],
+            &[],
+        );
+        let mut tracker = tracker::Tracker::default();
+        let mut object = track.clone();
+        object.s = s;
+        object.d = frame.lane_center(s, -0.65);
+        object.lane_filtered = filtered;
+        object.last_ff_t = last_ff;
+        object.evidence.last_radar_t = Some(1.);
+        object.evidence.last_vision_t = fresh_camera.then_some(1.);
+        tracker.objects.push(object);
+        tracker.lifecycle(
+            1.,
+            STEP,
+            10.,
+            false,
+            frame,
+            pose,
+            &wall,
+            &[],
+            [false; 2],
+            [None; 5],
+            Some(123),
+            |_| false,
+            |_, _| false,
+        );
+        assert_eq!(tracker.objects[0].effective_lane, expected);
     }
 }
 
@@ -3918,6 +4398,7 @@ fn outside_road_edge_stationary_ghost_blocked_while_outer_lane_real_car_preserve
                 y: y_r,
                 kind: VehicleKind::Car,
                 confidence: 0.38,
+                side_camera: None,
                 position: true,
             }]
         } else {
@@ -4488,6 +4969,7 @@ fn rw401_b_stationary_boundary_depth_oncoming_mask_and_vulnerable_preservation()
                     y: -2.85,
                     kind: VehicleKind::Car,
                     confidence: 0.90,
+                    side_camera: None,
                     position: true,
                 })
             } else {
@@ -4532,6 +5014,7 @@ fn rw401_b_stationary_boundary_depth_oncoming_mask_and_vulnerable_preservation()
                 y: -2.2,
                 kind: VehicleKind::Car,
                 confidence: 0.85,
+                side_camera: None,
                 position: true,
             });
             e.vision = vis.as_slice();
@@ -4555,11 +5038,11 @@ fn rw401_b_stationary_boundary_depth_oncoming_mask_and_vulnerable_preservation()
             e.speed = 0.0;
             let vis: Vec<VisionObservation> = match tick {
                 10 => vec![
-                    VisionObservation { time: 0.50, x: 10.0, y: -3.5, kind: VehicleKind::Car, confidence: 0.9, position: true },
-                    VisionObservation { time: 0.50, x: 10.1, y: -3.4, kind: VehicleKind::Car, confidence: 0.9, position: true },
+                    VisionObservation { time: 0.50, x: 10.0, y: -3.5, kind: VehicleKind::Car, confidence: 0.9,side_camera: None,  position: true },
+                    VisionObservation { time: 0.50, x: 10.1, y: -3.4, kind: VehicleKind::Car, confidence: 0.9,side_camera: None,  position: true },
                 ],
                 12 => vec![
-                    VisionObservation { time: 0.40, x: 10.0, y: -3.5, kind: VehicleKind::Car, confidence: 0.9, position: true }, // out-of-order
+                    VisionObservation { time: 0.40, x: 10.0, y: -3.5, kind: VehicleKind::Car, confidence: 0.9,side_camera: None,  position: true }, // out-of-order
                 ],
                 _ => vec![],
             };
@@ -4582,6 +5065,7 @@ fn rw401_b_stationary_boundary_depth_oncoming_mask_and_vulnerable_preservation()
                 y: 3.5,
                 kind: VehicleKind::Motorcycle,
                 confidence: 0.85,
+                side_camera: None,
                 position: true,
             });
             e.vision = vis.as_slice();
@@ -4942,6 +5426,7 @@ fn rw401_codex_review_regressions() {
                 y: -2.8,
                 kind: VehicleKind::Motorcycle,
                 confidence: 0.90,
+                side_camera: None,
                 position: true,
             });
             e.vision = vis.as_slice();
@@ -4971,6 +5456,7 @@ fn rw401_codex_review_regressions() {
                 y: -3.5,
                 kind: VehicleKind::Car,
                 confidence: 0.90,
+                side_camera: None,
                 position: true,
             });
             e.vision = vis.as_slice();
@@ -5012,6 +5498,7 @@ fn rw401_codex_review_regressions() {
                 y: -3.50,
                 kind: VehicleKind::Car,
                 confidence: 0.90,
+                side_camera: None,
                 position: true,
             });
             e.vision = vis.as_slice();
@@ -5076,6 +5563,7 @@ fn rw401_codex_review_regressions() {
                 y: -3.5,
                 kind: VehicleKind::Car,
                 confidence: 0.90,
+                side_camera: None,
                 position: true,
             });
             e.vision = vis.as_slice();
@@ -5096,6 +5584,7 @@ fn rw401_codex_review_regressions() {
             y: -3.5,
             kind: VehicleKind::Car,
             confidence: 0.90,
+            side_camera: None,
             position: true,
         }];
         e2.vision = &vis2;
@@ -5279,6 +5768,7 @@ fn rw401_codex_review_regressions() {
                 y: -3.5,
                 kind: VehicleKind::Car,
                 confidence: 0.85,
+                side_camera: None,
                 position: true,
             });
             e.vision = vis.as_slice();
@@ -5303,6 +5793,7 @@ fn rw401_codex_review_regressions() {
                 y: -3.5,
                 kind: VehicleKind::Car,
                 confidence: 0.85,
+                side_camera: None,
                 position: true,
             }];
             e.vision = &vis;
@@ -5378,6 +5869,7 @@ fn vision_only_side_motorcycle_accepts_device_latency_up_to_350ms_and_rejects_st
                 y: -3.2,
                 kind: VehicleKind::Motorcycle,
                 confidence: 0.65,
+                side_camera: None,
                 position: true,
             }]
         } else {
@@ -5412,6 +5904,7 @@ fn vision_only_side_motorcycle_accepts_device_latency_up_to_350ms_and_rejects_st
                 y: -3.2,
                 kind: VehicleKind::Motorcycle,
                 confidence: 0.65,
+                side_camera: None,
                 position: true,
             }]
         } else {
@@ -5423,5 +5916,213 @@ fn vision_only_side_motorcycle_accepts_device_latency_up_to_350ms_and_rejects_st
             out.slots[1].is_none(),
             "stale age=400 ms vision observation must not create a vision-only track"
         );
+    }
+}
+
+// Feed the same stationary return on every tick so the two captures share radar continuity.
+fn stationary_queue_captures(x: f32, outer_prob: f32, frames: &[(u32, f64, bool)]) -> Vec<bool> {
+    let mut engine = MapEngine::default();
+    let model = inner_only_model(1.75, 0.85, outer_prob);
+    let path = ps(&[(0., 0.), (30., 0.)]);
+    let mut stationary = radar(32, x, -3.0, 0.);
+    stationary.motion_state = 1;
+    let points = [stationary];
+    let mut confirmed = Vec::new();
+    for tick in 0..=frames.last().unwrap().0 {
+        let mut entry = input(tick, &points);
+        entry.road = Some(RoadObservation {
+            time: entry.time,
+            path: &path,
+            lines: Some(&model),
+            road_edge_stds: [f32::INFINITY; 2],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let obs = frames.iter().find(|&&(frame, _, _)| frame == tick).map(
+            |&(_, confidence, side_camera)| VisionObservation {
+                time: entry.time,
+                x: f64::from(x),
+                y: -3.0,
+                kind: VehicleKind::Car,
+                confidence,
+                side_camera: side_camera.then_some(true),
+                position: true,
+            },
+        );
+        entry.vision = obs.as_slice();
+        engine.step(entry);
+        if obs.is_some() {
+            confirmed.push(engine.tracker.objects.iter().any(|o| o.stationary_vision_confirmed));
+        }
+    }
+    confirmed
+}
+
+#[test]
+fn stationary_crop_front_captures_can_be_five_seconds_apart() {
+    assert_eq!(
+        stationary_queue_captures(12., 0.8, &[(30, 0.60, false), (130, 0.60, false)]),
+        [false, true]
+    );
+    assert_eq!(
+        stationary_queue_captures(12., 0.8, &[(30, 0.60, false), (147, 0.60, false)]),
+        [false, false]
+    );
+}
+
+#[test]
+fn pipeline_crop_front_confirms_moderate_box_after_five_seconds() {
+    use crate::pipeline::Pipeline;
+    use crate::vision::{
+        kind::{FrontCam, FOCAL},
+        Box as VisionBox, FrontBox,
+    };
+
+    let calib = [0., 0., 0., 0., 0., 0., 1.25];
+    let camera = FrontCam::new([0.; 3], 1.25).unwrap();
+    for speed in [0.0, 0.7] {
+        let mut pipeline = Pipeline::new(1);
+        for tick in 0..=130 {
+            let stamp = 1_000_000_000 + tick * 50_000_000;
+            let x = 12. - (tick as f64 - 30.) * STEP * speed;
+            if tick == 30 || tick == 130 {
+                let (u, v) = camera.radar_ground(x, 3.0).unwrap();
+                let px = FOCAL / (x + det_rules::CAM2B);
+                let body = FrontBox {
+                    detection: VisionBox {
+                        xyxy: [u - 0.9 * px, v - 1.5 * px, u + 0.9 * px, v],
+                        confidence: 0.58,
+                        class_id: 2,
+                    },
+                    cut: false,
+                };
+                pipeline.front_frame(stamp, &calib, std::slice::from_ref(&body));
+                if tick == 30 {
+                    pipeline.front_frame(stamp, &calib, &[body]);
+                }
+            }
+            let mut point = radar(32, x as f32, -3., -speed as f32);
+            point.motion_state = 1;
+            let map = pipeline.step_for_test(stamp, speed, &[point]);
+            assert_eq!(map.slots[1].is_some(), tick == 130, "speed={speed} tick={tick}");
+        }
+    }
+}
+
+#[test]
+fn strong_stationary_first_capture_requires_an_inside_adjacent_lane() {
+    assert_eq!(stationary_queue_captures(12., 0.8, &[(30, 0.65, false)]), [true]);
+    assert_eq!(
+        stationary_queue_captures(12., 0.1, &[(30, 0.65, false), (44, 0.65, false)]),
+        [false, true]
+    );
+    assert_eq!(stationary_queue_captures(12., 0.8, &[(30, 0.649, false)]), [false]);
+}
+
+#[test]
+fn stationary_side_followup_at_point_42_requires_existing_inside_evidence() {
+    assert_eq!(
+        stationary_queue_captures(8.3, 0.8, &[(30, 0.54, false), (44, 0.42, true)]),
+        [false, true]
+    );
+    assert_eq!(
+        stationary_queue_captures(8.3, 0.1, &[(30, 0.54, false), (44, 0.42, true)]),
+        [false, false]
+    );
+    assert_eq!(
+        stationary_queue_captures(8.3, 0.8, &[(30, 0.54, false), (44, 0.42, false)]),
+        [false, false]
+    );
+    assert_eq!(
+        stationary_queue_captures(8.3, 0.8, &[(30, 0.42, true), (44, 0.42, true)]),
+        [false, false]
+    );
+}
+
+#[test]
+fn ego_braking_preserves_vision_only_track_but_cannot_rescue_true_oncoming_motion() {
+    let path = ps(&[(0., 0.), (30., 0.)]);
+    let model = inner_only_model(1.75, 0.85, 0.8);
+    for ground_speed in [0.0, -0.85, -1.05] {
+        let mut engine = MapEngine::default();
+        for tick in 0..4 {
+            let mut entry = input(tick, &[]);
+            entry.speed = 2.;
+            entry.road = Some(RoadObservation {
+                time: entry.time,
+                path: &path,
+                lines: Some(&model),
+                road_edge_stds: [f32::INFINITY; 2],
+                changing_lanes: false,
+                meta: ModelMeta::default(),
+            });
+            let obs = (tick == 3).then_some(VisionObservation {
+                time: entry.time,
+                x: 4.,
+                y: -3.,
+                kind: VehicleKind::Motorcycle,
+                confidence: 0.6,
+                side_camera: Some(false),
+                position: true,
+            });
+            entry.vision = obs.as_slice();
+            engine.step(entry);
+        }
+        engine.tracker.objects[0].v_s = ground_speed - 2.;
+        let mut braking = input(4, &[]);
+        braking.speed = 0.9;
+        engine.step(braking);
+        if ground_speed >= -0.9 {
+            let o = &engine.tracker.objects[0];
+            assert_eq!(o.radar_hits, 0);
+            assert!((o.v_s + 0.9 - ground_speed).abs() < 1e-9);
+        } else {
+            assert!(engine.tracker.objects.is_empty());
+        }
+    }
+}
+
+#[test]
+fn three_recent_side_captures_confirm_near_vision_only_track_in_a_lane() {
+    let path = ps(&[(0., 0.), (30., 0.)]);
+    for (outer_prob, middle_conf, last_tick, expected) in [
+        (0.8, 0.57, 38, true),
+        (0.8, 0.35, 38, false),
+        (0.8, 0.57, 42, false),
+        (0.1, 0.57, 38, false),
+    ] {
+        let mut engine = MapEngine::default();
+        let model = inner_only_model(1.75, 0.85, outer_prob);
+        for tick in 0..=last_tick {
+            let mut entry = input(tick, &[]);
+            entry.speed = 1.;
+            entry.road = Some(RoadObservation {
+                time: entry.time,
+                path: &path,
+                lines: Some(&model),
+                road_edge_stds: [f32::INFINITY; 2],
+                changing_lanes: false,
+                meta: ModelMeta::default(),
+            });
+            let confidence = if tick == 10 {
+                Some(0.49)
+            } else if tick == 24 {
+                Some(middle_conf)
+            } else {
+                (tick == last_tick).then_some(0.76)
+            };
+            let obs = confidence.map(|confidence| VisionObservation {
+                time: entry.time - 0.25,
+                x: 3.,
+                y: -3.,
+                kind: VehicleKind::Motorcycle,
+                confidence,
+                side_camera: Some(false),
+                position: true,
+            });
+            entry.vision = obs.as_slice();
+            let out = engine.step(entry);
+            assert_eq!(out.slots[1].is_some(), expected && tick == last_tick);
+        }
     }
 }
