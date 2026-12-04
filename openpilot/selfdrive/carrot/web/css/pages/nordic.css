@@ -209,7 +209,7 @@ nav.topbar.has-tab-indicator .nav-btn.active::before { display: none; }
 .nordic-car-arch, .nordic-car-rim-well, .nordic-car-grille { fill: var(--nordic-car-rim-well); }
 .nordic-car-trim { fill: var(--nordic-car-trim); }
 .nordic-car-tire { fill: var(--nordic-car-tire); stroke: var(--nordic-car-tire-edge); stroke-width: .9; }
-.nordic-car-rim-edge { stroke: var(--nordic-car-rim-lo); stroke-width: 1.6; }
+.nordic-car-rim-edge { stroke: var(--nordic-car-rim-lo); stroke-width: 1.3; }
 .nordic-car-reflect, .nordic-car-sheen { fill: var(--nordic-car-reflect); }
 .nordic-car-pillar { fill: var(--nordic-car-trim); }
 .nordic-car-chrome { stroke: var(--nordic-car-chrome); stroke-width: 1.1; }
@@ -218,10 +218,10 @@ nav.topbar.has-tab-indicator .nav-btn.active::before { display: none; }
 .nordic-car-shoulder { stroke: var(--nordic-car-outline); stroke-width: .9; opacity: .5; }
 .nordic-car-outline { stroke: var(--nordic-car-outline); stroke-width: 1.2; }
 .nordic-car-mirror { fill: var(--nordic-car-body); stroke: var(--nordic-car-seam); stroke-width: .7; }
-.nordic-car-handle { stroke: var(--nordic-car-chrome); stroke-width: 2.6; opacity: .75; }
-.nordic-car-tail { stroke: var(--nordic-car-tail); stroke-width: 2.4; }
+.nordic-car-handle { stroke: var(--nordic-car-chrome); stroke-width: 2.2; opacity: .8; }
+.nordic-car-tail { stroke: var(--nordic-car-tail); stroke-width: 2.2; }
 .nordic-car-tail-glow { stroke: var(--nordic-car-tail); stroke-width: 7; opacity: 0; }
-.nordic-car-lamp { stroke: var(--nordic-car-lamp-off); stroke-width: 2.6; }
+.nordic-car-lamp { stroke: var(--nordic-car-lamp-off); stroke-width: 2.2; }
 .nordic-car-lamp-glow { stroke: var(--nordic-car-glow); stroke-width: 8; opacity: 0; }
 .nordic-car-ground { stroke: var(--nordic-line); stroke-width: 1; }
 .nordic-car-egpu { stroke: var(--nordic-car-glow); stroke-width: 2; opacity: 0; }

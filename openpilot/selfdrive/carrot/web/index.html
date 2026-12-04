@@ -176,12 +176,12 @@
           <defs>
             <linearGradient id="nordicCarBody" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" class="nordic-car-stop-hi"/>
-              <stop offset=".46" class="nordic-car-stop-mid"/>
+              <stop offset=".44" class="nordic-car-stop-mid"/>
               <stop offset="1" class="nordic-car-stop-lo"/>
             </linearGradient>
             <linearGradient id="nordicCarGlass" x1="0" y1="0" x2="1" y2="1">
               <stop offset="0" class="nordic-car-stop-glass-hi"/>
-              <stop offset=".7" class="nordic-car-stop-glass"/>
+              <stop offset=".72" class="nordic-car-stop-glass"/>
             </linearGradient>
             <linearGradient id="nordicCarRim" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" class="nordic-car-stop-rim-hi"/>
@@ -196,52 +196,52 @@
               <stop offset="1" class="nordic-car-stop-shadow" stop-opacity="0"/>
             </radialGradient>
             <clipPath id="nordicCarGlassClip">
-              <path d="M104 62C140 42 178 27 224 26C258 25 284 37 316 62C250 61 170 60 104 62Z"/>
+              <path d="M109.5 41.2C136 27.6 174 18.6 214 18.6C252 18.6 285 28.4 324.5 53.5C282 53.1 214 51.8 148 48.2C129 47.0 116 44.6 109.5 41.2Z"/>
             </clipPath>
-            <path id="nordicCarSpoke" d="M-2.6-5.5L-4.6-20.4H4.6L2.6-5.5Z"/>
+            <path id="nordicCarSpoke" d="M-1.3-4.5L-4.8-20.6A21.2 21.2 0 0 1 11.8-17.6L6.4-4.8L4.3-5.6L8.6-15.3A17.6 17.6 0 0 0-2.0-17.5L1.1-4.7Z"/>
             <g id="nordicCarWheel">
-              <circle r="30" class="nordic-car-tire"/>
-              <circle r="21.6" class="nordic-car-rim-well"/>
+              <circle r="31" class="nordic-car-tire"/>
+              <circle r="22" class="nordic-car-rim-well"/>
               <g fill="url(#nordicCarRim)">
                 <use href="#nordicCarSpoke"/>
                 <use href="#nordicCarSpoke" transform="rotate(72)"/>
                 <use href="#nordicCarSpoke" transform="rotate(144)"/>
                 <use href="#nordicCarSpoke" transform="rotate(216)"/>
                 <use href="#nordicCarSpoke" transform="rotate(288)"/>
-                <circle r="5.6"/>
+                <circle r="4.6"/>
               </g>
-              <circle r="21" class="nordic-car-rim-edge"/>
-              <circle r="1.9" class="nordic-car-rim-well"/>
+              <circle r="21.4" class="nordic-car-rim-edge"/>
+              <circle r="2.6" class="nordic-car-rim-well"/>
             </g>
           </defs>
-          <ellipse class="nordic-car-shadow" cx="240" cy="147" rx="226" ry="9" fill="url(#nordicCarShadow)"/>
-          <ellipse class="nordic-car-glow" cx="240" cy="147" rx="204" ry="15" fill="url(#nordicCarGlow)"/>
-          <circle class="nordic-car-arch" cx="122" cy="116" r="34"/>
-          <circle class="nordic-car-arch" cx="372" cy="116" r="34"/>
-          <path class="nordic-car-body" fill="url(#nordicCarBody)" d="M26 124C22 118 21 108 22 100C23 91 26 83 33 77L40 72C58 69 74 67 90 63C128 42 172 21 224 19C262 18 292 31 328 59C372 63 414 71 437 81C449 86 457 94 458 106C459 116 457 124 452 129L402 132A34 34 0 1 0 342 132H152A34 34 0 1 0 92 132L34 130C30 129 28 127 26 124Z"/>
-          <path class="nordic-car-trim" d="M23 113C44 120 70 122 89 126L92 132L34 130C30 129 28 127 26 124C24 121 23 117 23 113ZM156 126C210 122 280 122 340 126L342 132H152ZM404 128C412 124 425 120 440 118L458 113C458 120 456 125 452 129L402 132Z"/>
-          <path class="nordic-car-grille" d="M457.6 103C458.6 110 458 116 456 121L447 120C449.6 115 450.4 109 450 104Z"/>
-          <path class="nordic-car-glass" fill="url(#nordicCarGlass)" d="M104 62C140 42 178 27 224 26C258 25 284 37 316 62C250 61 170 60 104 62Z"/>
+          <ellipse class="nordic-car-shadow" cx="244" cy="146.5" rx="224" ry="8.5" fill="url(#nordicCarShadow)"/>
+          <ellipse class="nordic-car-glow" cx="244" cy="146.5" rx="204" ry="15" fill="url(#nordicCarGlow)"/>
+          <path class="nordic-car-arch" d="M81 126A36.5 36.5 0 0 1 154 126Z"/>
+          <path class="nordic-car-arch" d="M340 126A36.5 36.5 0 0 1 413 126Z"/>
+          <path class="nordic-car-body" fill="url(#nordicCarBody)" d="M24.2 103.5C23.8 97 24.4 89.5 25.6 83.5C27.2 76.5 30.8 72 33 67.5L35 57.5L31 50.8C30.8 49.4 31.8 48.3 33.8 48.2C43 48.0 54 45.8 68 41.2C102 30.2 136 18.8 176 13.8C194 11.7 216 11.6 238 13.2C264 15.2 287 23.6 312 36.5L336 48.5C368 50.8 400 55.6 426 63.8C437 67.4 445.5 71.8 450.5 76.5L449.5 79.2L454.2 83.2C454.9 91 453.5 101 450.4 108.5L456.2 117.5C456.7 119.5 455.2 121.6 452.5 122.6C441 125.2 426 126.4 410.5 125.8A35.7 35.7 0 1 0 342.5 125.8H151.5A35.7 35.7 0 1 0 83.5 125.8C64 123.5 45 118.2 31 110.5C27 108.2 24.8 106 24.2 103.5Z"/>
+          <path class="nordic-car-trim" d="M137.5 19.4L138 11.6C138.2 10.9 139.2 10.8 140.4 11.2L155.5 16.0C149.5 17.0 143.5 18.1 137.5 19.4ZM31.5 50.2C32.4 48.8 34.4 48.4 38 49.2L59.5 57.5C57.5 62.2 51.5 66.2 44.5 67.6L33.2 68.5L35 57.5ZM41.5 81.8L64.5 107.8L60.2 108.4L47.5 89.2ZM24.5 92.2C38 100.5 51 108.8 63 114.2L82.8 116.5L83.5 125.8C68 123.8 54 120.2 42 115.2L30 105.5L24.5 102.2ZM152 121.2H341L342.5 125.8H151.5ZM331.5 65.4L359.5 65.6L355.2 68.8L332.2 68.6ZM416.8 74.6L449.4 75.0L450.5 78.4L425.8 78.0ZM412.5 123.5L439 122.2L454.5 119.5C454.2 121.2 453 122.3 450.5 123.0C439 125.2 425 126.2 410.5 125.8ZM296 52.5L308.5 53.8L314.5 60.8L306 61.5L299.5 56.5Z"/>
+          <path class="nordic-car-grille" d="M431.2 82.8L446.2 83.0L438.4 107.6H426.0C423.2 107.6 422.2 104.5 424.0 100.2ZM449.2 83.2L453.8 83.4C454.5 90.5 453.3 100.2 450.4 107.6H441.8ZM433.5 114.6L453.5 113.6L455.2 117.2L429.8 119.2Z"/>
+          <path class="nordic-car-glass" fill="url(#nordicCarGlass)" d="M109.5 41.2C136 27.6 174 18.6 214 18.6C252 18.6 285 28.4 324.5 53.5C282 53.1 214 51.8 148 48.2C129 47.0 116 44.6 109.5 41.2Z"/>
           <g clip-path="url(#nordicCarGlassClip)">
-            <path class="nordic-car-reflect" d="M152 18H190L152 66H114ZM264 18H278L242 66H228Z"/>
-            <path class="nordic-car-pillar" d="M224 22H233L230 64H222ZM174 30L178 31L169 63L165 62Z"/>
+            <path class="nordic-car-reflect" d="M168 14H202L168 58H134ZM256 16H272L238 58H222Z"/>
+            <path class="nordic-car-pillar" d="M209 16H223L231 56H218ZM156 21.5L160.5 22L163.5 52H159ZM287 37L295 36L293 56H282Z"/>
           </g>
-          <path class="nordic-car-chrome" d="M104 62C140 42 178 27 224 26C258 25 284 37 316 62"/>
-          <path class="nordic-car-seam" d="M226 62C225 86 226 108 228 126M316 62C322 84 322 106 318 126M166 61C160 80 160 100 170 126"/>
-          <path class="nordic-car-crease" d="M150 112C220 106 300 106 342 110"/>
-          <path class="nordic-car-sheen" d="M44 86C130 77 300 73 432 90C300 81 130 85 46 93Z"/>
-          <path class="nordic-car-shoulder" d="M36 82C120 72 300 68 440 86"/>
-          <path class="nordic-car-outline" d="M33 77L40 72C58 69 74 67 90 63C128 42 172 21 224 19C262 18 292 31 328 59C372 63 414 71 437 81C449 86 457 94 458 106"/>
-          <path class="nordic-car-mirror" d="M300 60C300 54 304 51 310 51L318 52C321 53 321 57 318 59L306 62Z"/>
-          <path class="nordic-car-handle" d="M186 73.7h20M250 73.7h20"/>
-          <path class="nordic-car-tail-glow" d="M23 96C24 89 27 82 33 77.5"/>
-          <path class="nordic-car-tail" d="M23 96C24 89 27 82 33 77.5M26 87.5L47 84.5"/>
-          <path class="nordic-car-lamp-glow" d="M436 81.5C447 86 454 92 457 100"/>
-          <path class="nordic-car-lamp" d="M436 81.5C447 86 454 92 457 100"/>
-          <use href="#nordicCarWheel" x="122" y="116"/>
-          <use href="#nordicCarWheel" x="372" y="116"/>
+          <path class="nordic-car-chrome" d="M109.5 41.2C136 27.6 174 18.6 214 18.6C252 18.6 285 28.4 324.5 53.5M109.5 41.2C116 44.6 129 47.0 148 48.2C214 51.8 282 53.1 324.5 53.5M332 66.9H354"/>
+          <path class="nordic-car-seam" d="M134 47.2C128.5 53.5 124.8 59.5 125.8 65C127.8 72 139.5 83 150 96C158 106 165 114 174 119.5M223.5 51.6C227.5 72 228.5 96 226.5 120.5M326 53.5C332 69 334.5 94 331.5 120.5M336 48.5C340.5 53 345 55.2 362 56.8C395 59.8 424 65.2 446 73.5M47.5 67.5C57 74.5 67 81 79 86.5"/>
+          <path class="nordic-car-crease" d="M164 114C215 113 275 114.5 329 116.5M84 95A37.5 37.5 0 0 1 151 95M343 95A37.5 37.5 0 0 1 410 95"/>
+          <path class="nordic-car-sheen" d="M46 72C135 71 290 71 428 79C290 77 135 78 48 80Z"/>
+          <path class="nordic-car-shoulder" d="M55 63.5C142 66 244 68.5 332 67.2M360 67.5C392 69.5 422 72.5 446 75.5"/>
+          <path class="nordic-car-outline" d="M31.5 49.5C32.5 48.4 34 48.2 38 48.1C48 47.6 58 44.8 70 40.8C104 29.8 138 18.6 176 13.8C194 11.7 216 11.6 238 13.2C264 15.2 287 23.6 312 36.5L336 48.5C368 50.8 400 55.6 426 63.8C437 67.4 445.5 71.8 450.5 76.5M137.8 18.8L138 11.6C138.2 10.9 139.2 10.8 140.4 11.2L155.2 15.9"/>
+          <path class="nordic-car-mirror" d="M292 51.5C292 46.5 296 44.5 301.5 45C307.5 45.5 311 49.5 310.5 53.5C309.5 55.5 303 56 296 55C293 54.5 292 53.2 292 51.5Z"/>
+          <path class="nordic-car-handle" d="M138 66.5L158 67M232 68.5L252 69"/>
+          <path class="nordic-car-tail-glow" d="M34.8 67.2L36.8 57.8L56.5 58.2"/>
+          <path class="nordic-car-tail" d="M34.8 67.2L36.8 57.8M36.8 58.2L56.5 58.2"/>
+          <path class="nordic-car-lamp-glow" d="M420.5 75.4L449.2 75.8"/>
+          <path class="nordic-car-lamp" d="M420.5 75.4L449.2 75.8"/>
+          <use href="#nordicCarWheel" x="117.5" y="114.5"/>
+          <use href="#nordicCarWheel" x="376.5" y="114.5"/>
           <path class="nordic-car-ground" d="M10 146.5H470"/>
-          <path class="nordic-car-egpu" d="M176 139.5H318"/>
+          <path class="nordic-car-egpu" d="M164 139.5H328"/>
         </svg>
       </div>
       <div class="nordic-home-grid">
