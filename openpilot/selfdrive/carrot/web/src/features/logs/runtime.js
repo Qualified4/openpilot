@@ -16,6 +16,7 @@ import {
   dashcamSortDirection,
   dashcamState,
   dashcamWindowNeedsRender,
+  deleteDashcamRoute,
   loadDashcamReadState,
   loadDashcamRoutes,
   loadRoadViewerRouteSummary,
@@ -25,6 +26,7 @@ import {
   openDashcamPlayer,
   renderDashcamRoute,
   renderDashcamRoutes,
+  renderDashcamStorage,
   resumeDashcamUploadJobIfNeeded,
   scheduleDashcamWindowRender,
   scheduleSegmentListScrollPersist,
@@ -874,6 +876,7 @@ function bindLogsPage() {
       if (screenHost) screenHost.dataset.signature = "";
 
       if (isLogsPageActive()) {
+        renderDashcamStorage();
         renderDashcamRoutes({ animate: false });
         if (typeof renderScreenrecordVideos === "function") renderScreenrecordVideos({ animate: false });
       }
@@ -934,6 +937,9 @@ function bindLogsPage() {
       } else if (action === "upload-route-unuploaded") {
         actionEl.disabled = true;
         uploadUnsentDashcamRoute(route).finally(() => { actionEl.disabled = false; });
+      } else if (action === "delete-route") {
+        ev.stopPropagation();
+        deleteDashcamRoute(route).catch(() => {});
       } else if (action === "select-route") {
         const shouldClear = actionEl.dataset.selected === "1";
         toggleDashcamRouteSelectAll(route, shouldClear).catch(() => {});
@@ -1011,6 +1017,7 @@ const CarrotLogsRuntime = Object.freeze({
   dashcam: Object.freeze({
     load: loadDashcamRoutes,
     render: renderDashcamRoutes,
+    deleteRoute: deleteDashcamRoute,
     summarizeUnsent: loadRoadViewerRouteSummary,
     uploadUnsent: uploadUnsentDashcamRoute,
     async uploadAllUnsent() {

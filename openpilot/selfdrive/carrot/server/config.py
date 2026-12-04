@@ -42,7 +42,7 @@ CARROT_SETTING_UNIT_INDEX_PATH = os.path.join(CARROT_STATE_DIR, "setting_unit_in
 CARROT_FINGERPRINT_BASELINE_PATH = os.path.join(CARROT_STATE_DIR, "fingerprint_baseline.json")
 
 # Dashcam
-DASHCAM_ROOT = "/data/media/0/realdata"
+DASHCAM_ROOT = os.environ.get("CARROT_DASHCAM_ROOT") or "/data/media/0/realdata"
 DASHCAM_CACHE_DIR = os.path.join(CARROT_DATA_DIR, "cache", "dashcam")
 
 # Screen recording

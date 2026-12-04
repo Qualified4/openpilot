@@ -255,8 +255,8 @@ fn all_map_slots_are_packed_inside_only_the_ccnc_display_allowlist() {
         }
         assert_eq!(expected["LF_DETECT"], 6.);
         assert_eq!(expected["FF_DETECT"], 8.);
-        assert_eq!(expected["RF_DETECT"], 9.);
-        assert_eq!(expected["LR_DETECT"], 10.);
+        assert_eq!(expected["RF_DETECT"], 11.);
+        assert_eq!(expected["LR_DETECT"], 12.);
         assert_eq!(expected["RR_DETECT"], 7.);
     }
 
@@ -1177,4 +1177,37 @@ fn drive_mode_lane_highlight_follows_ccnc_hda1() {
             vec![2., 15.],
         ]
     );
+}
+
+#[test]
+fn motorcycle_detect_codes_match_dbc_across_all_five_slots() {
+    for (detect, expected) in [(1_u8, 11.0_f64), (2_u8, 12.0_f64)] {
+        let mut map = sample(1, 1);
+        for slot in map.slots.iter_mut().flatten() {
+            slot.kind = KIND_MOTORCYCLE;
+            slot.kind_confirmed = true;
+            slot.detect = detect;
+        }
+        let mut values = Values::default();
+        apply(&mut values, &map, &mut MapLink::default());
+        for [_, _, field] in SLOT_FIELDS {
+            assert_eq!(
+                values[field], expected,
+                "{field} detect={detect} must emit DBC motorcycle code (11/12), not bicycle (9/10)"
+            );
+        }
+    }
+
+    // Unconfirmed motorcycle must still fall back to generic car detect (3/4), never bicycle (9/10).
+    let mut map = sample(2, 1);
+    for slot in map.slots.iter_mut().flatten() {
+        slot.kind = KIND_MOTORCYCLE;
+        slot.kind_confirmed = false;
+        slot.detect = 2;
+    }
+    let mut values = Values::default();
+    apply(&mut values, &map, &mut MapLink::default());
+    for [_, _, field] in SLOT_FIELDS {
+        assert_eq!(values[field], 4.0, "{field} unconfirmed must emit 4 (WHITE CAR)");
+    }
 }

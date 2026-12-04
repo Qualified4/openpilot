@@ -14,7 +14,6 @@ pub struct Input {
     pub now: f64,
     pub left_down: bool,
     pub brightness_worker_busy: bool,
-    pub exposure_percent: f64,
 }
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -67,11 +66,7 @@ impl Device {
     }
     pub fn timeout(&self, ignition: bool) -> i32 {
         self.override_interactive_timeout.unwrap_or(if ignition {
-            if self.big {
-                10
-            } else {
-                5
-            }
+            if self.big { 10 } else { 5 }
         } else {
             30
         })
@@ -95,27 +90,28 @@ impl Device {
         let mut clipped = f64::from(self.offroad_brightness);
         let mut auto_min = 0.0;
         if state.started && state.light_sensor >= 0.0 {
-            clipped = state.light_sensor;
-            clipped = if clipped <= 8.0 {
-                clipped / 903.3
+            let light = state.light_sensor;
+            let cie = if light <= 8.0 {
+                light / 903.3
             } else {
-                ((clipped + 16.0) / 116.0).powf(3.0)
+                ((light + 16.0) / 116.0).powf(3.0)
             };
-            clipped = (100.0 * clipped).clamp(10.0, 100.0);
             let ratio = state.slow.show_brightness_ratio;
             if ratio <= 0.0 {
-                clipped *= (0.8 + (input.exposure_percent.clamp(0.0, 15.0) / 15.0) * (0.3 - 0.8))
-                    .clamp(0.3, 0.8);
+                clipped = (100.0 * cie).clamp(3.0, 100.0);
                 if ratio == 0.0 && self.awake {
                     auto_min = f64::from(state.slow.onroad_auto_brightness_min.clamp(0, 100));
                     if auto_min > 0.0 {
                         clipped = clipped.clamp(auto_min, 100.0);
                     }
                 }
-            } else if self.brightness_timer <= 0 {
-                clipped *= ratio;
             } else {
-                self.brightness_timer -= 1;
+                clipped = (100.0 * cie).clamp(10.0, 100.0);
+                if self.brightness_timer <= 0 {
+                    clipped *= ratio;
+                } else {
+                    self.brightness_timer -= 1;
+                }
             }
         } else {
             self.brightness_timer = 20;
@@ -183,32 +179,48 @@ mod tests {
             now: 0.0,
             left_down: false,
             brightness_worker_busy: false,
-            exposure_percent: 15.0,
         };
         (device, state, input)
     }
 
     #[test]
-    fn disabled_floor_preserves_legacy_filter() {
-        for min in [-1, 0] {
-            let (mut device, mut state, mut input) = dark_drive(min);
-            let mut expected = device.brightness_filter;
-            for (light, exposure, target) in [(0.0, 15.0, 3.0), (100.0, 0.0, 80.0)] {
-                state.light_sensor = light;
-                input.exposure_percent = exposure;
+    fn auto_brightness_follows_one_cie_curve() {
+        for min in [-1, 0, 5, 10, 30] {
+            let (mut device, mut state, input) = dark_drive(min);
+            for (exposure, cie_target) in [
+                (0.0, 100.0_f64),
+                (15.0, 66.007024),
+                (30.0, 40.749416),
+                (50.0, 18.418652),
+                (60.0, 11.250974),
+                (80.0, 3.0),
+                (100.0, 3.0),
+            ] {
+                state.light_sensor = 100.0 - exposure;
+                let target = cie_target.max(f64::from(min));
+                device.brightness_filter = 100.0;
+                device.update(&state, input);
+                let expected = (1.0 - device.alpha) * 100.0 + device.alpha * target;
+                assert!((device.brightness_filter - expected).abs() < 1e-7);
                 for _ in 0..500 {
-                    expected = (1.0 - device.alpha) * expected + device.alpha * target;
                     device.update(&state, input);
-                    assert_eq!(device.brightness_filter.to_bits(), expected.to_bits());
                 }
-                assert_eq!(f64::from(device.last_brightness), target);
+                assert_eq!(f64::from(device.last_brightness), target.round_ties_even());
             }
         }
     }
 
     #[test]
     fn floor_applies_to_target_and_first_output() {
-        for (setting, floor) in [(10, 10), (50, 50), (90, 90), (110, 100)] {
+        for (setting, floor) in [
+            (3, 3),
+            (5, 5),
+            (9, 9),
+            (10, 10),
+            (30, 30),
+            (90, 90),
+            (110, 100),
+        ] {
             let (mut device, state, input) = dark_drive(setting);
             device.brightness_filter = 100.0;
             device.update(&state, input);
@@ -224,18 +236,40 @@ mod tests {
     }
 
     #[test]
+    fn manual_brightness_uses_existing_clamp_and_timer() {
+        let (mut device, mut state, input) = dark_drive(90);
+        for (light, target) in [(0.0, 10.0), (100.0, 100.0)] {
+            state.light_sensor = light;
+            for percent in 1..=100 {
+                let ratio = f64::from(percent) / 100.0;
+                state.slow.show_brightness_ratio = ratio;
+                device.brightness_timer = 1;
+                device.brightness_filter = 50.0;
+                device.update(&state, input);
+                let expected = (1.0 - device.alpha) * 50.0 + device.alpha * target;
+                assert_eq!(device.brightness_filter, expected);
+                assert_eq!(device.brightness_timer, 0);
+                device.update(&state, input);
+                assert_eq!(
+                    device.brightness_filter,
+                    (1.0 - device.alpha) * expected + device.alpha * (target * ratio)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn floor_only_applies_to_awake_onroad_auto() {
         let (mut device, mut state, input) = dark_drive(90);
         device.awake = false;
         device.last_brightness = 90;
-        device.update(&state, input);
+        let effects = device.update(&state, input);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Brightness(0), Effect::DisplayPower(true)]
+        ));
         assert_eq!(device.last_brightness, 0);
-
-        state.slow.show_brightness_ratio = 0.5;
-        device.brightness_timer = 0;
-        device.brightness_filter = 5.0;
-        device.update(&state, input);
-        assert_eq!(device.last_brightness, 5);
+        assert!(device.brightness_filter < 90.0);
 
         state.slow.show_brightness_ratio = 0.0;
         device.set_offroad_brightness(Some(25));

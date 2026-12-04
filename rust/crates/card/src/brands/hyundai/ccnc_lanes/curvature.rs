@@ -118,6 +118,7 @@ pub(super) struct Curvature {
     value: f64,
     valid_time: f64,
     target: Option<f64>,
+    in_fallback: bool,
 }
 
 impl Default for Curvature {
@@ -126,6 +127,7 @@ impl Default for Curvature {
             value: 0.,
             valid_time: f64::NEG_INFINITY,
             target: None,
+            in_fallback: false,
         }
     }
 }
@@ -152,14 +154,32 @@ impl Curvature {
         if model.is_none() || expired {
             self.target = None;
         }
-        let target = self.target.unwrap_or(if expired { 0. } else { self.value });
-        let step = (target - self.value) * -(-frame.dt / 0.25).exp_m1();
-        self.value += step.clamp(-10. * frame.dt, 10. * frame.dt);
-        if absent || (self.target.is_none() && expired) {
-            steering
-                .is_finite()
-                .then_some((steering / 3.).round_ties_even())
+        let use_fallback = absent || (self.target.is_none() && expired);
+        if use_fallback {
+            self.in_fallback = true;
+            if steering.is_finite() {
+                self.value = clip_curve(steering / 3.);
+                Some((steering / 3.).round_ties_even())
+            } else {
+                let step = -self.value * -(-frame.dt / 0.25).exp_m1();
+                self.value += step.clamp(-10. * frame.dt, 10. * frame.dt);
+                None
+            }
         } else {
+            if self.in_fallback {
+                self.in_fallback = false;
+                let current = if steering.is_finite() {
+                    clip_curve(steering / 3.)
+                } else {
+                    0.
+                };
+                if current * self.value <= 0. || current.abs() < self.value.abs() {
+                    self.value = current;
+                }
+            }
+            let target = self.target.unwrap_or(self.value);
+            let step = (target - self.value) * -(-frame.dt / 0.25).exp_m1();
+            self.value += step.clamp(-10. * frame.dt, 10. * frame.dt);
             Some(self.value.round_ties_even())
         }
     }
@@ -194,5 +214,145 @@ mod tests {
         ] {
             assert_eq!(road_curve((xs, ys), &stds, &lines, 60., true), None);
         }
+    }
+
+    #[test]
+    fn expired_steering_fallback_tracks_value_and_avoids_zero_snap_on_recovery() {
+        let mut curvature = Curvature::default();
+        let make_frame = |now: f64| LaneFrame {
+            now,
+            dt: 0.05,
+            fresh: true,
+            alpha: 0.2,
+        };
+        let short_model = Model {
+            stamp: 1,
+            geometry: GeometryInput::default(),
+            path: (vec![0., 5., 10.], vec![0., 0.5, 2.0]),
+            path_std: vec![0.1, 0.1, 0.1],
+            road_edge_stds: vec![1., 1.],
+            first_lead: None,
+            yaw: 0.,
+            lane_change_direction: None,
+            lane_change_active: false,
+            lane_change_pending: false,
+            leads: Vec::new(),
+        };
+        // Drive expired fallback during a sharp right turn (steering = -180 deg -> -60 raw, clamped -15).
+        for i in 0..20 {
+            let out = curvature.update(
+                Some(&short_model),
+                make_frame(1.0 + i as f64 * 0.05),
+                18.,
+                -180.,
+                false,
+                false,
+            );
+            assert_eq!(out, Some(-60.));
+        }
+        // Recover road_curve (trusted path >= 20 m) while still turning right: must NOT snap to 0.
+        let recovered_model = Model {
+            path: (vec![0., 10., 20., 30.], vec![0., 0.1, 0.4, 0.9]),
+            path_std: vec![0.1; 4],
+            ..short_model
+        };
+        let recovered = curvature
+            .update(
+                Some(&recovered_model),
+                make_frame(2.0),
+                19.,
+                -168.,
+                false,
+                false,
+            )
+            .unwrap();
+        assert!(
+            recovered <= -14.,
+            "curvature must continue smoothly from fallback (-15) instead of snapping to 0, got {recovered}"
+        );
+    }
+
+    #[test]
+    fn expired_fallback_recovery_clears_residual_on_straight_and_opposite_turn() {
+        let make_frame = |now: f64| LaneFrame {
+            now,
+            dt: 0.05,
+            fresh: true,
+            alpha: 0.2,
+        };
+        let make_model = |path: (Vec<f64>, Vec<f64>), path_std: Vec<f64>| Model {
+            stamp: 1,
+            geometry: GeometryInput::default(),
+            path,
+            path_std,
+            road_edge_stds: vec![1., 1.],
+            first_lead: None,
+            yaw: 0.,
+            lane_change_direction: None,
+            lane_change_active: false,
+            lane_change_pending: false,
+            leads: Vec::new(),
+        };
+        let short_model = make_model((vec![0., 5., 10.], vec![0., 0.5, 2.0]), vec![0.1; 3]);
+
+        // (b) Sharp right turn (-180 deg) followed by straight steering (0 deg) + straight road_curve:
+        // must immediately converge to 0 without -14 residual.
+        let mut straight_crv = Curvature::default();
+        for i in 0..20 {
+            assert_eq!(
+                straight_crv.update(
+                    Some(&short_model),
+                    make_frame(1.0 + i as f64 * 0.05),
+                    18.,
+                    -180.,
+                    false,
+                    false,
+                ),
+                Some(-60.)
+            );
+        }
+        let straight_model = make_model((vec![0., 10., 20., 30.], vec![0., 0., 0., 0.]), vec![0.1; 4]);
+        let out_straight = straight_crv
+            .update(Some(&straight_model), make_frame(2.0), 25., 0., false, false)
+            .unwrap();
+        assert_eq!(
+            out_straight, 0.,
+            "straight recovery after sharp fallback must not retain -14 residual, got {out_straight}"
+        );
+
+        // (c) Sharp right turn (-180 deg) followed by opposite left steering (+30 deg) + left road_curve:
+        // must immediately adopt positive sign without negative residual.
+        let mut opposite_crv = Curvature::default();
+        for i in 0..20 {
+            assert_eq!(
+                opposite_crv.update(
+                    Some(&short_model),
+                    make_frame(1.0 + i as f64 * 0.05),
+                    18.,
+                    -180.,
+                    false,
+                    false,
+                ),
+                Some(-60.)
+            );
+        }
+        let left_curve_model = make_model(
+            (vec![0., 10., 20., 30.], vec![0., -0.2, -0.8, -1.8]),
+            vec![0.1; 4],
+        );
+        let out_opposite = opposite_crv
+            .update(
+                Some(&left_curve_model),
+                make_frame(2.0),
+                25.,
+                30.,
+                false,
+                false,
+            )
+            .unwrap();
+        assert!(
+            out_opposite > 0.,
+            "opposite-turn recovery must not retain negative fallback sign, got {out_opposite}"
+        );
     }
 }

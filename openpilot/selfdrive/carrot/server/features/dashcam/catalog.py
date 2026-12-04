@@ -1,6 +1,9 @@
+import errno
 import os
 import re
+import stat as stat_mod
 import threading
+import time
 from typing import Any
 
 from aiohttp import web
@@ -30,13 +33,22 @@ _MODERN_ROUTE_PATTERN = re.compile(r"^([0-9a-fA-F]{8})--([0-9a-fA-F]{10})$")
 # which the route cache calls on every rebuild — that also clears the entry for
 # the one segment that was still recording when first seen. Missing/empty videos
 # (epoch <= 0) are never cached so a just-created segment is re-checked cheaply.
+MAX_CACHED_SEGMENT_SIZES = 1024
+MAX_CACHED_END_EPOCHS = 1024
 _end_epoch_cache: dict[str, int] = {}
+_segment_size_cache: dict[str, int] = {}
+_cache_generation = 0
 _end_epoch_cache_lock = threading.Lock()
+ACTIVE_INCOMPLETE_WINDOW_SECS = 120.0
+PRESERVE_ATTR_NAME = "user.preserve"
 
 
 def invalidate_segment_time_cache() -> None:
+  global _end_epoch_cache, _segment_size_cache, _cache_generation
   with _end_epoch_cache_lock:
-    _end_epoch_cache.clear()
+    _cache_generation += 1
+    _end_epoch_cache = {}
+    _segment_size_cache = {}
 
 
 def source_video_end_epoch(segment_dir_path: str) -> int:
@@ -115,7 +127,8 @@ def segment_is_complete(segment: str) -> bool:
         if entry.name not in RLOG_SOURCE_NAMES:
           continue
         try:
-          has_rlog = entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_size > 0
+          if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_size > 0:
+            has_rlog = True
         except OSError:
           continue
   except OSError:
@@ -171,18 +184,17 @@ def build_routes() -> list[dict[str, Any]]:
 
 
 def _segment_end_epoch_by_name(segment_name: str) -> int:
-  """Recording end epoch for a single segment. Memoized: a real recording time is
-  cached and reused until the route set changes, so repeat list views/pagination
-  cost no disk. Only positive epochs are cached (a still-recording or missing
-  video keeps getting re-checked)."""
+  """Recording end epoch for a single segment. Memoized with fixed cap and generation guard."""
   with _end_epoch_cache_lock:
+    gen = _cache_generation
     cached = _end_epoch_cache.get(segment_name)
   if cached is not None:
     return cached
   epoch = source_video_end_epoch(os.path.join(DASHCAM_ROOT, segment_name))
   if epoch > 0:
     with _end_epoch_cache_lock:
-      _end_epoch_cache[segment_name] = epoch
+      if _cache_generation == gen and (segment_name in _end_epoch_cache or len(_end_epoch_cache) < MAX_CACHED_END_EPOCHS):
+        _end_epoch_cache[segment_name] = epoch
   return epoch
 
 
@@ -289,3 +301,224 @@ def segment_file_summary(segment_dir_path: str, include_all_files: bool = False)
           "sizeLabel": file_size_label(size),
         })
   return out
+
+
+def segment_dir_regular_bytes(segment_dir_path: str) -> int:
+  total = 0
+  stack = [segment_dir_path]
+  while stack:
+    current = stack.pop()
+    try:
+      with os.scandir(current) as entries:
+        for entry in entries:
+          try:
+            if entry.is_symlink():
+              continue
+            if entry.is_dir(follow_symlinks=False):
+              stack.append(entry.path)
+            elif entry.is_file(follow_symlinks=False):
+              total += int(entry.stat(follow_symlinks=False).st_size)
+          except OSError:
+            continue
+    except OSError:
+      continue
+  return total
+
+
+def segment_size_bytes(segment: str) -> int:
+  with _end_epoch_cache_lock:
+    gen = _cache_generation
+    cached = _segment_size_cache.get(segment)
+  if cached is not None:
+    return cached
+  path = os.path.join(DASHCAM_ROOT, segment)
+  size = segment_dir_regular_bytes(path)
+  if size > 0 and segment_is_complete(segment):
+    with _end_epoch_cache_lock:
+      if _cache_generation == gen and (segment in _segment_size_cache or len(_segment_size_cache) < MAX_CACHED_SEGMENT_SIZES):
+        _segment_size_cache[segment] = size
+  return size
+
+
+def route_size_bytes(segments: list[str]) -> int:
+  return sum(segment_size_bytes(segment) for segment in segments)
+
+
+def segment_has_preserve(segment: str) -> bool:
+  path = os.path.join(DASHCAM_ROOT, segment)
+  try:
+    value = os.getxattr(path, PRESERVE_ATTR_NAME, follow_symlinks=False)
+    return value == b"1"
+  except (AttributeError, OSError):
+    return False
+
+
+def route_has_preserve(segments: list[str]) -> bool:
+  return any(segment_has_preserve(segment) for segment in segments)
+
+
+class SymlinkRejectedError(Exception):
+  pass
+
+
+MAX_TRAVERSAL_DEPTH = 32
+
+
+def inspect_segment_fd(seg_fd: int, *, reject_symlinks: bool = False) -> tuple[int, bool, bool, float | None]:
+  """Inspect a segment directory pinned by `seg_fd` using dir_fd-relative syscalls only.
+  Returns `(total_bytes, has_lock, has_valid_rlog, latest_mtime)`.
+  Open FDs are strictly bounded by O(depth).
+  Includes the segment directory's own mtime so freshly created empty dirs are protected.
+  """
+  root_stat = os.fstat(seg_fd)
+  state = {
+    "total_bytes": 0,
+    "has_lock": False,
+    "has_valid_rlog": False,
+    "latest_mtime": root_stat.st_mtime,
+  }
+  dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
+  def _walk(current_fd: int, is_top_level: bool, depth: int) -> None:
+    if depth > MAX_TRAVERSAL_DEPTH:
+      raise OSError("segment directory nesting depth exceeded")
+    try:
+      names = os.listdir(current_fd)
+    except FileNotFoundError:
+      return
+    for name in names:
+      try:
+        st = os.stat(name, dir_fd=current_fd, follow_symlinks=False)
+      except FileNotFoundError:
+        continue
+      mode = st.st_mode
+      if stat_mod.S_ISLNK(mode):
+        if reject_symlinks:
+          raise SymlinkRejectedError("symlink inside segment directory rejected")
+        continue
+      if name.endswith(".lock"):
+        state["has_lock"] = True
+      if st.st_mtime > state["latest_mtime"]:
+        state["latest_mtime"] = st.st_mtime
+      if stat_mod.S_ISDIR(mode):
+        try:
+          child_fd = os.open(name, dir_flags, dir_fd=current_fd)
+        except FileNotFoundError:
+          continue
+        except OSError as exc:
+          if exc.errno == errno.ELOOP and reject_symlinks:
+            raise SymlinkRejectedError("symlink inside segment directory rejected") from exc
+          if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            continue
+          raise
+        try:
+          _walk(child_fd, False, depth + 1)
+        finally:
+          os.close(child_fd)
+      elif stat_mod.S_ISREG(mode):
+        state["total_bytes"] += int(st.st_size)
+        if is_top_level and st.st_size > 0 and name in RLOG_SOURCE_NAMES:
+          state["has_valid_rlog"] = True
+
+  _walk(seg_fd, True, 0)
+  return (
+    state["total_bytes"],
+    state["has_lock"],
+    state["has_valid_rlog"],
+    state["latest_mtime"],
+  )
+
+
+def inspection_is_active(
+  has_lock: bool,
+  has_valid_rlog: bool,
+  latest_mtime: float | None,
+  *,
+  is_current_route: bool = False,
+  now: float | None = None,
+) -> bool:
+  if has_lock:
+    return True
+  current_time = time.time() if now is None else now
+  recent = latest_mtime is not None and (current_time - latest_mtime) < ACTIVE_INCOMPLETE_WINDOW_SECS
+  if not has_valid_rlog and recent:
+    return True
+  if is_current_route and (not has_valid_rlog or recent):
+    return True
+  return False
+
+
+def inspect_segment_delete_status(
+  segment_dir_path: str,
+  *,
+  is_current_route: bool = False,
+  now: float | None = None,
+) -> str:
+  """Return 'deletable', 'active', 'symlink_rejected', or 'uninspectable'."""
+  try:
+    st = os.lstat(segment_dir_path)
+  except OSError:
+    return "uninspectable"
+  if stat_mod.S_ISLNK(st.st_mode):
+    return "symlink_rejected"
+  if not stat_mod.S_ISDIR(st.st_mode):
+    return "uninspectable"
+  dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+  try:
+    seg_fd = os.open(segment_dir_path, dir_flags)
+  except OSError as exc:
+    if exc.errno == errno.ELOOP:
+      return "symlink_rejected"
+    return "uninspectable"
+  try:
+    _, has_lock, has_valid_rlog, latest_mtime = inspect_segment_fd(seg_fd, reject_symlinks=True)
+    if inspection_is_active(
+      has_lock,
+      has_valid_rlog,
+      latest_mtime,
+      is_current_route=is_current_route,
+      now=now,
+    ):
+      return "active"
+    return "deletable"
+  except SymlinkRejectedError:
+    return "symlink_rejected"
+  except OSError:
+    return "uninspectable"
+  finally:
+    os.close(seg_fd)
+
+
+def segment_dir_is_active(
+  segment_dir_path: str,
+  *,
+  is_current_route: bool = False,
+  now: float | None = None,
+) -> bool:
+  return (
+    inspect_segment_delete_status(
+      segment_dir_path,
+      is_current_route=is_current_route,
+      now=now,
+    )
+    == "active"
+  )
+
+
+def storage_info() -> dict[str, int] | None:
+  target = DASHCAM_ROOT if os.path.exists(DASHCAM_ROOT) else os.path.dirname(DASHCAM_ROOT)
+  if not target:
+    return None
+  try:
+    st = os.statvfs(target)
+  except OSError:
+    return None
+  unit = st.f_frsize if st.f_frsize > 0 else st.f_bsize
+  total = int(st.f_blocks) * int(unit)
+  available = int(st.f_bavail) * int(unit)
+  used = max(0, total - available)
+  return {
+    "totalBytes": total,
+    "availableBytes": available,
+    "usedBytes": used,
+  }

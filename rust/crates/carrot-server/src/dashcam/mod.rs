@@ -1,6 +1,7 @@
 //! Source: features/dashcam/{catalog,paths,read_state,routes}.py; catalogue/read-state HTTP subset.
 mod cache;
 pub mod catalog;
+pub mod delete;
 mod file_routes;
 mod http;
 mod media;

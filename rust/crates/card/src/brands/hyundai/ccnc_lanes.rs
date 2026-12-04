@@ -276,6 +276,7 @@ impl Parking {
 pub(super) struct LanePanel {
     filters: [LaneFilter; 2],
     width: f64,
+    width_filter: LaneFilter,
     alpha: f64,
     last: Option<u64>,
     model_stamp: Option<u64>,
@@ -285,6 +286,7 @@ pub(super) struct LanePanel {
     parking: Parking,
     spine: Spine,
     shown: Option<[f64; 2]>,
+    sharp_turn: bool,
 }
 
 /// Track the indicated line as it approaches the car. Repeated manual wraps
@@ -468,6 +470,7 @@ impl Spine {
         geometry: Option<&GeometryInput>,
         manual: &mut ManualCrossing,
         auto_side: Option<usize>,
+        change_side: Option<usize>,
     ) -> Option<[f64; 2]> {
         let lines =
             geometry.and_then(|g| Some([*g.lines.get(1)?.1.first()?, *g.lines.get(2)?.1.first()?]));
@@ -562,6 +565,10 @@ impl Spine {
         // before a diverging map can carry the display to the next line.
         let inside =
             lines.filter(|&[l, r]| l < -0.65 && r > 0.65 && (2.5..=4.5).contains(&(r - l)));
+        // Wide ramps can briefly exceed 4.5 m while both lines remain well clear of ego;
+        // do not let that reset an active at_edge saturation check.
+        let inside_saturated =
+            lines.filter(|&[l, r]| l < -0.65 && r > 0.65 && (2.5..=5.5).contains(&(r - l)));
         // The cluster encodes decimetres, so the last half-step also displays zero.
         let at_edge = width * (0.5 - u.abs()) <= 0.05;
         if self.crossed {
@@ -580,18 +587,40 @@ impl Spine {
                 }
                 self.model_aligned |= agrees;
             }
-        } else if at_edge && inside.is_some() {
-            let start = self
-                .saturation
-                .filter(|&(_, last)| now - last <= 0.15)
-                .map_or(now, |(start, _)| start);
-            self.saturation = Some((start, now));
-            if now - start >= SPINE_SPEED_WINDOW {
+        } else if let Some([l, r]) = inside_saturated.filter(|_| at_edge) {
+            let model_u = -l / (r - l) - 0.5;
+            let contradiction = (u - model_u).abs() * width;
+            let saturated_side = usize::from(u > 0.);
+            let changing_toward_edge = change_side == Some(saturated_side);
+            let probs = geometry.and_then(|g| g.probs.get(1..3));
+            let reliable_both = probs.is_some_and(|p| p.iter().all(|&p| p > 0.3));
+            let reliable_any = probs.is_some_and(|p| p.iter().any(|&p| p > 0.3));
+            if !changing_toward_edge && u * model_u < 0. && contradiction > 0.8 && reliable_both {
                 self.rejected = true;
                 self.release(now);
                 return None;
             }
-        } else if lines.is_some() || !at_edge {
+            let start = self
+                .saturation
+                .filter(|&(_, last)| now - last <= 0.25)
+                .map_or(now, |(start, _)| start);
+            self.saturation = Some((start, now));
+            let window = if !changing_toward_edge && contradiction > 0.8 && reliable_any {
+                0.20
+            } else {
+                SPINE_SPEED_WINDOW
+            };
+            if now - start >= window {
+                self.rejected = true;
+                self.release(now);
+                return None;
+            }
+        } else if !at_edge
+            || lines.is_some_and(|[l, r]| !(l < -0.65 && r > 0.65))
+            || self
+                .saturation
+                .is_some_and(|(_, last)| now - last > 0.25)
+        {
             self.saturation = None;
         }
         Some([width * (0.5 + u), width * (0.5 - u)])
@@ -617,6 +646,10 @@ impl Default for LanePanel {
         Self {
             filters: Default::default(),
             width: 3.,
+            width_filter: LaneFilter {
+                value: 3.,
+                samples: VecDeque::from([3.; 3]),
+            },
             alpha: 0.2,
             last: None,
             model_stamp: None,
@@ -626,6 +659,7 @@ impl Default for LanePanel {
             parking: Parking::default(),
             spine: Spine::default(),
             shown: None,
+            sharp_turn: false,
         }
     }
 }
@@ -674,6 +708,7 @@ impl LanePanel {
             self.alpha = 0.2;
             self.model_stamp = None;
             self.spine = Spine::default();
+            self.sharp_turn = false;
         }
         if reset_motion {
             self.manual_crossing = ManualCrossing::default();
@@ -701,11 +736,22 @@ impl LanePanel {
 
         let geometry = model.map(|m| &m.geometry);
         let signed_crossing = self.manual_crossing.observe(blinker_side, frame, geometry);
+        if !steering.is_finite() || steering.abs() > 60. {
+            self.sharp_turn = true;
+        } else if steering.abs() <= 50. {
+            self.sharp_turn = false;
+        }
+        // Model-confirmed automatic lane changes stay exempt from steering angle limits;
+        // manual blinker bypass and Spine saturation protection share the 50/60 deg hysteresis
+        // to block intersection turns without chattering around the threshold.
+        let manual_side_allowed = blinker_side.filter(|_| speed > 20. && !self.sharp_turn);
+        let spine_change_side = auto_side.or(manual_side_allowed);
+        let lane_change_bypass = spine_change_side.is_some();
         let observed: [Option<f64>; 2] = std::array::from_fn(|i| {
             let g = geometry?;
             let &p = g.probs.get(i + 1)?;
             let y = g.lines.get(i + 1)?.1.first()?.abs();
-            (y.is_finite() && (p > 0.3 || auto_side.is_some() || blinking)).then_some(y)
+            (y.is_finite() && (p > 0.3 || lane_change_bypass)).then_some(y)
         });
         let was_crossed = self.spine.crossed;
         let spine = if model_lanes_present {
@@ -716,6 +762,7 @@ impl LanePanel {
                 geometry.filter(|_| fresh),
                 &mut self.manual_crossing,
                 auto_side,
+                spine_change_side,
             )
         } else {
             None
@@ -727,15 +774,30 @@ impl LanePanel {
         let positions = if let Some(positions) = spine {
             self.change = None;
             self.width = positions[0] + positions[1];
+            self.width_filter.reset(self.width);
             for (filter, value) in self.filters.iter_mut().zip(positions) {
                 filter.reset(value);
             }
             Some(positions)
         } else if let Some(g) = geometry.filter(|g| g.lines.len() >= 3 && g.probs.len() >= 3) {
+            let single_side = |known: f64| {
+                let inferred = self.width - known;
+                if side.is_some() {
+                    inferred
+                } else {
+                    inferred.max(1.0)
+                }
+            };
+            let both_reliable = g
+                .probs
+                .get(1..3)
+                .is_some_and(|p| p.iter().all(|&p| p > 0.3))
+                && observed[0].is_some()
+                && observed[1].is_some();
             let targets = match observed {
                 [Some(left), Some(right)] => [left, right],
-                [Some(left), None] => [left, self.width - left],
-                [None, Some(right)] => [self.width - right, right],
+                [Some(left), None] => [left, single_side(left)],
+                [None, Some(right)] => [single_side(right), right],
                 [None, None] if g.lines[1..=2].iter().all(|line| line.1.is_empty()) => {
                     self.change = None;
                     return LaneOutput {
@@ -764,9 +826,9 @@ impl LanePanel {
                 // After four panel ticks only the median of model observations remains.
                 let alpha = if age < 0.20 { 0.6 } else { 1. };
                 let positions = std::array::from_fn(|i| self.filters[i].apply(targets[i], alpha));
-                let width = positions[0] + positions[1];
-                if (2. ..4.6).contains(&width) {
-                    self.width = width;
+                let measured_width = targets[0] + targets[1];
+                if both_reliable && (2. ..4.6).contains(&measured_width) {
+                    self.width = self.width_filter.apply(measured_width, alpha);
                 }
                 positions
             } else if let Some(side) = side {
@@ -800,9 +862,9 @@ impl LanePanel {
                 self.change = None;
                 let positions =
                     std::array::from_fn(|i| self.filters[i].apply(targets[i], self.alpha));
-                let width = positions[0] + positions[1];
-                if 2. < width && width < 4.6 {
-                    self.width = width;
+                let measured_width = targets[0] + targets[1];
+                if both_reliable && 2. < measured_width && measured_width < 4.6 {
+                    self.width = self.width_filter.apply(measured_width, self.alpha);
                 }
                 positions
             };
@@ -1275,5 +1337,384 @@ mod tests {
         let model = model(now, [-1.5, 1.5], [1.; 2], None);
         panel.update(now, Some(&model), car, 0., None);
         assert!(!panel.spine.rejected);
+    }
+
+    #[test]
+    fn sharp_or_low_speed_turn_with_blinker_does_not_bypass_lane_prob_gate() {
+        // Low-speed (18 km/h) or sharp-steering (-120 deg at 21 km/h) intersection turn with
+        // blinker on and unmarked road (p <= 0.02) must ignore hallucinated lines ([-2.7, 0.6]).
+        for (speed_kph, steer_deg) in [(18.0, -250.0), (21.5, -120.0)] {
+            let mut panel = LanePanel::default();
+            let car = CarState {
+                speed: speed_kph / 3.6,
+                blinkers: [false, true],
+                ..Default::default()
+            };
+            let mut last = [1.5, 1.5];
+            for i in 0..30 {
+                let now = 1_000_000_000 + i * 50_000_000;
+                let m = model(now, [-2.7, 0.6], [0.02, 0.01], None);
+                last = panel
+                    .update(now, Some(&m), car, steer_deg, None)
+                    .positions
+                    .unwrap();
+            }
+            assert!(
+                (last[0] - 1.5).abs() < 0.05 && (last[1] - 1.5).abs() < 0.05,
+                "speed={speed_kph} steer={steer_deg} must stay neutral [1.5, 1.5], got {last:?}"
+            );
+        }
+
+        // Normal lane change (45 km/h, 15 deg steering, blinker on) still bypasses p > 0.3.
+        let mut panel = LanePanel::default();
+        let car = CarState {
+            speed: 45.0 / 3.6,
+            blinkers: [false, true],
+            ..Default::default()
+        };
+        let mut last = [1.5, 1.5];
+        for i in 0..10 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let m = model(now, [-2.3, 1.1], [0.15, 0.15], None);
+            last = panel.update(now, Some(&m), car, 15.0, None).positions.unwrap();
+        }
+        assert!(last[0] > 2.0 && last[1] < 1.25, "normal lane change must track model lines, got {last:?}");
+    }
+
+    #[test]
+    fn spine_saturation_releases_on_opposite_contradiction_and_wide_ramp() {
+        let car = CarState {
+            speed: 12.,
+            ..Default::default()
+        };
+
+        // Case 1: Spine saturated on LEFT edge (u=-0.5 -> L=0) while reliable model puts ego RIGHT
+        // of center ([-1.82, 1.44], probs [0.79, 0.62]): must release immediately without L=0 lock.
+        let mut panel = LanePanel::default();
+        let mut zero_left_ticks = 0;
+        for i in 0..30 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let u = (-0.025 * i as f32).max(-0.55);
+            let m = model(now, [-1.82, 1.44], [0.79, 0.62], None);
+            let map = spine_map(wire(u));
+            let pos = panel.update(now, Some(&m), car, 0., Some(&map)).positions.unwrap();
+            if pos[0] < 0.05 {
+                zero_left_ticks += 1;
+            }
+        }
+        assert!(panel.spine.rejected);
+        assert_eq!(zero_left_ticks, 0, "opposite-side reliable contradiction must release immediately");
+
+        // Case 2: Wide ramp where r - l briefly exceeds 4.5 m ([-3.03, 1.51] = 4.54 m) during
+        // right-edge saturation must NOT reset the saturation timer and must release within <= 5 ticks.
+        let mut ramp_panel = LanePanel::default();
+        let mut zero_right_ticks = 0;
+        for i in 0..40 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let u = (0.025 * i as f32).min(0.55);
+            let lines = if i % 3 == 0 { [-3.03, 1.51] } else { [-2.94, 1.15] };
+            let m = model(now, lines, [0.65, 0.15], None);
+            let map = spine_map(wire(u));
+            let pos = ramp_panel
+                .update(now, Some(&m), car, 0., Some(&map))
+                .positions
+                .unwrap();
+            if pos[1] < 0.05 {
+                zero_right_ticks += 1;
+            }
+        }
+        assert!(ramp_panel.spine.rejected);
+        assert!(
+            zero_right_ticks <= 5,
+            "wide ramp saturation must release early without timer reset, got {zero_right_ticks} ticks"
+        );
+    }
+
+    #[test]
+    fn single_side_wide_lane_does_not_collapse_other_line_below_half_width() {
+        let car = CarState {
+            speed: 10.,
+            ..Default::default()
+        };
+        let mut panel = LanePanel::default();
+        let mut now = 1_000_000_000;
+        // Establish normal 3.6 m width first.
+        for _ in 0..30 {
+            let m = model(now, [-1.8, 1.8], [0.9, 0.9], None);
+            panel.update(now, Some(&m), car, 0., None);
+            now += 50_000_000;
+        }
+        assert!((3.55..=3.65).contains(&panel.width));
+
+        // Wide ramp: left reliable at 3.10 m, right low-prob at +1.30 m (self.width - 3.10 = 0.50 < 0.9).
+        let mut pos = [1.5, 1.5];
+        for _ in 0..25 {
+            let m = model(now, [-3.10, 1.30], [0.70, 0.15], None);
+            pos = panel.update(now, Some(&m), car, -45., None).positions.unwrap();
+            now += 50_000_000;
+        }
+        assert!(
+            pos[1] >= 0.95 && pos[1] <= 1.35,
+            "must stay well above vehicle half-width (0.9 m) using valid raw right instead of collapsing to 0.50 m, got {pos:?}"
+        );
+
+        // If raw right is untrusted/collapsed (< 0.9 m), clamp floor at >= 0.9 m.
+        let mut floor_panel = LanePanel::default();
+        let mut t = 1_000_000_000;
+        for _ in 0..30 {
+            let m = model(t, [-1.8, 1.8], [0.9, 0.9], None);
+            floor_panel.update(t, Some(&m), car, 0., None);
+            t += 50_000_000;
+        }
+        let mut floor_pos = [1.5, 1.5];
+        for _ in 0..25 {
+            let m = model(t, [-3.10, 0.40], [0.70, 0.10], None);
+            floor_pos = floor_panel.update(t, Some(&m), car, 0., None).positions.unwrap();
+            t += 50_000_000;
+        }
+        assert!(
+            floor_pos[1] >= 0.89,
+            "single-side inferred distance must not collapse below vehicle half-width 0.9 m, got {floor_pos:?}"
+        );
+    }
+
+    #[test]
+    fn single_side_low_prob_raw_line_does_not_jump_or_pollute_width() {
+        // Codex Major 2 regression: stable 3.60 m lane, left=2.72 m (p=0.80),
+        // untrusted raw right=2.90 m (p=0.01). Right display must stay clamped near 1.0 m
+        // without jumping toward 2.90 m within 3 ticks or polluting self.width.
+        let car = CarState {
+            speed: 10.,
+            ..Default::default()
+        };
+        let mut panel = LanePanel::default();
+        let mut now = 1_000_000_000;
+        for _ in 0..40 {
+            let m = model(now, [-2.70, 0.90], [0.9, 0.9], None);
+            panel.update(now, Some(&m), car, 0., None);
+            now += 50_000_000;
+        }
+        assert!((3.58..=3.62).contains(&panel.width));
+        let before = panel.positions();
+
+        for tick in 0..10 {
+            let m = model(now, [-2.72, 2.90], [0.80, 0.01], None);
+            let pos = panel.update(now, Some(&m), car, 0., None).positions.unwrap();
+            if tick < 3 {
+                assert!(
+                    (pos[1] - before[1]).abs() < 0.25,
+                    "tick {tick}: low-prob raw right must not jump, before={before:?} now={pos:?}"
+                );
+            }
+            assert!(
+                (0.89..=1.10).contains(&pos[1]),
+                "tick {tick}: right must stay near 1.0 m half-width floor, got {pos:?}"
+            );
+            now += 50_000_000;
+        }
+        assert!(
+            (3.58..=3.62).contains(&panel.width),
+            "single-side clamp must not pollute self.width, got {}",
+            panel.width
+        );
+    }
+
+    #[test]
+    fn spine_saturation_survives_wide_glitch_and_respects_active_lane_change() {
+        let car = CarState {
+            speed: 12.,
+            ..Default::default()
+        };
+
+        // Case A: A transient 1-tick >5.5 m wide frame ([-3.2, 2.6] = 5.8 m) while both lines
+        // stay >0.65 m from ego must NOT reset saturation timer.
+        let mut wide_panel = LanePanel::default();
+        let mut zero_ticks = 0;
+        for i in 0..35 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let u = (0.025 * i as f32).min(0.55);
+            let lines = if i == 22 { [-3.2, 2.6] } else { [-2.94, 1.15] };
+            let m = model(now, lines, [0.65, 0.15], None);
+            let map = spine_map(wire(u));
+            let pos = wide_panel
+                .update(now, Some(&m), car, 0., Some(&map))
+                .positions
+                .unwrap();
+            if pos[1] < 0.05 {
+                zero_ticks += 1;
+            }
+        }
+        assert!(wide_panel.spine.rejected);
+        assert!(
+            zero_ticks <= 6,
+            "transient >5.5 m glitch must not reset saturation timer, got {zero_ticks} ticks"
+        );
+
+        // Case B: Active lane change toward the saturated edge (right blinker, u=+0.5) must NOT
+        // early-release at 0.20 s; it must hold until SPINE_SPEED_WINDOW (0.50 s) so pre-relabel
+        // crossings are not interrupted.
+        let changing_car = CarState {
+            speed: 12.,
+            blinkers: [false, true],
+            ..Default::default()
+        };
+        let mut lc_panel = LanePanel::default();
+        let mut sat_ticks_before_release = 0;
+        for i in 0..40 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let u = (0.025 * i as f32).min(0.55);
+            let m = model(now, [-2.94, 1.15], [0.65, 0.15], None);
+            let map = spine_map(wire(u));
+            let pos = lc_panel
+                .update(now, Some(&m), changing_car, 0., Some(&map))
+                .positions
+                .unwrap();
+            if pos[1] < 0.05 && !lc_panel.spine.rejected {
+                sat_ticks_before_release += 1;
+            }
+        }
+        assert!(
+            sat_ticks_before_release >= 9,
+            "active lane change toward saturated edge must not early-release before 0.5 s, got {sat_ticks_before_release} ticks"
+        );
+    }
+
+    #[test]
+    fn manual_steering_boundary_hysteresis_and_auto_lane_change_exemption() {
+        // Case A: Manual blinker oscillating 61 <-> 59 deg must stay gated off without chattering,
+        // and only re-enable once steering unwinds to <= 50 deg.
+        let car = CarState {
+            speed: 45.0 / 3.6,
+            blinkers: [false, true],
+            ..Default::default()
+        };
+        let mut panel = LanePanel::default();
+        let mut now = 1_000_000_000;
+        for &steer in &[61.0, 59.0, 61.0, 59.0, 55.0, 59.0, 61.0, 59.0] {
+            let m = model(now, [-2.7, 0.6], [0.05, 0.05], None);
+            let pos = panel.update(now, Some(&m), car, steer, None).positions.unwrap();
+            assert!(
+                panel.sharp_turn && (pos[0] - 1.5).abs() < 0.05 && (pos[1] - 1.5).abs() < 0.05,
+                "manual blinker at {steer} deg after exceeding 60 deg must stay neutral, got {pos:?}"
+            );
+            now += 50_000_000;
+        }
+        // Unwinding below 50 deg re-enables manual bypass.
+        let mut last = [1.5, 1.5];
+        for _ in 0..8 {
+            let m = model(now, [-2.3, 1.1], [0.15, 0.15], None);
+            last = panel.update(now, Some(&m), car, 45.0, None).positions.unwrap();
+            now += 50_000_000;
+        }
+        assert!(
+            !panel.sharp_turn && last[0] > 2.0,
+            "unwinding <= 50 deg must re-enable manual bypass, got {last:?}"
+        );
+
+        // Case B: Model-confirmed automatic lane change (auto_side = Some(1)) stays exempt at
+        // >60 deg AND NaN steering.
+        for steer in [-75.0, f64::NAN] {
+            let mut auto_panel = LanePanel::default();
+            let auto_car = CarState {
+                speed: 45.0 / 3.6,
+                ..Default::default()
+            };
+            let mut auto_pos = [1.5, 1.5];
+            for i in 0..10 {
+                let t = 1_000_000_000 + i * 50_000_000;
+                let m = model(t, [-2.3, 1.1], [0.10, 0.10], Some(1));
+                auto_pos = auto_panel
+                    .update(t, Some(&m), auto_car, steer, None)
+                    .positions
+                    .unwrap();
+            }
+            assert!(
+                auto_pos[0] > 2.0 && auto_pos[1] < 1.25,
+                "auto_side must stay exempt at steer={steer}, got {auto_pos:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_tick_both_reliable_recovery_does_not_contaminate_width_with_clamped_filter() {
+        // Codex R2 Major 1 regression: 3.60 m lane, left=3.10 m & right=0.50 m, right drops
+        // to p=0.01 (filter clamps right to 1.0 m), then both lines recover for 1 tick before
+        // right drops back to p=0.01. self.width must remain ~3.60 m (never 4.094 m), and
+        // subsequent left=1.80 m must display right near 1.80 m (never distorted to ~2.30 m).
+        let car = CarState {
+            speed: 10.,
+            ..Default::default()
+        };
+        let mut panel = LanePanel::default();
+        let mut now = 1_000_000_000;
+        for _ in 0..40 {
+            let m = model(now, [-3.10, 0.50], [0.9, 0.9], None);
+            panel.update(now, Some(&m), car, 0., None);
+            now += 50_000_000;
+        }
+        assert!((3.58..=3.62).contains(&panel.width));
+
+        // Right becomes untrusted -> right position filter converges to 1.0 m floor.
+        for _ in 0..25 {
+            let m = model(now, [-3.10, 0.50], [0.9, 0.01], None);
+            panel.update(now, Some(&m), car, 0., None);
+            now += 50_000_000;
+        }
+        assert!((3.58..=3.62).contains(&panel.width));
+
+        // 1-tick recovery of both reliable lines ([-3.10, 0.50] -> true width 3.60 m).
+        let recover = model(now, [-3.10, 0.50], [0.9, 0.9], None);
+        panel.update(now, Some(&recover), car, 0., None);
+        now += 50_000_000;
+        assert!(
+            (3.58..=3.62).contains(&panel.width),
+            "1-tick both-reliable recovery must not save clamped filter sum (~4.10 m), got {}",
+            panel.width
+        );
+
+        // Right drops to p=0.01 again while ego centers at left=1.80 m: right must converge to ~1.80 m.
+        let mut pos = [1.5, 1.5];
+        for _ in 0..30 {
+            let m = model(now, [-1.80, 1.80], [0.9, 0.01], None);
+            pos = panel.update(now, Some(&m), car, 0., None).positions.unwrap();
+            now += 50_000_000;
+        }
+        assert!(
+            (1.75..=1.85).contains(&pos[1]),
+            "subsequent single-side right must stay ~1.80 m instead of ~2.30 m, got {pos:?}"
+        );
+    }
+
+    #[test]
+    fn sharp_turn_manual_blinker_does_not_delay_spine_contradiction_release() {
+        // Codex R2 Minor 1 regression: 43.2 km/h (12 m/s), right blinker on, sharp -120 deg
+        // steering, auto_side=None, both lines p=0.65 placing ego left of center while Spine
+        // saturates on right edge (u=+0.5 -> R=0): must release immediately (0 ticks of R=0),
+        // not wait 0.50 s (10 ticks) under lane-change protection.
+        let car = CarState {
+            speed: 43.2 / 3.6,
+            blinkers: [false, true],
+            ..Default::default()
+        };
+        let mut panel = LanePanel::default();
+        let mut zero_right_ticks = 0;
+        for i in 0..30 {
+            let now = 1_000_000_000 + i * 50_000_000;
+            let u = (0.025 * i as f32).min(0.55);
+            let m = model(now, [-1.44, 1.82], [0.65, 0.65], None);
+            let map = spine_map(wire(u));
+            let pos = panel
+                .update(now, Some(&m), car, -120.0, Some(&map))
+                .positions
+                .unwrap();
+            if pos[1] < 0.05 {
+                zero_right_ticks += 1;
+            }
+        }
+        assert!(panel.spine.rejected);
+        assert_eq!(
+            zero_right_ticks, 0,
+            "sharp-turn manual blinker must not protect contradicting Spine edge for 0.50 s"
+        );
     }
 }

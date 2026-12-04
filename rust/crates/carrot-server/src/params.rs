@@ -127,6 +127,48 @@ impl Backend {
         Ok(params.directory().join(name))
     }
 
+    pub fn read_raw_uncached(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
+        let Some(params) = &self.native else {
+            return Ok(self.memory.get(name).map(|value| value.as_bytes().to_vec()));
+        };
+        if name.is_empty()
+            || !name.is_ascii()
+            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return Err(Error::Source(format!("invalid param name: {name}")));
+        }
+        use rustix::{
+            fs::{openat, Mode, OFlags, CWD},
+            io::Errno,
+        };
+        use std::io::Read;
+        let dir_fd = openat(
+            CWD,
+            params.directory(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|err| Error::Io(std::io::Error::from_raw_os_error(err.raw_os_error())))?;
+        let file_fd = match openat(
+            &dir_fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => return Ok(None),
+            Err(err) => {
+                return Err(Error::Io(std::io::Error::from_raw_os_error(
+                    err.raw_os_error(),
+                )));
+            }
+        };
+        let mut file = fs::File::from(file_fd);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+
     pub fn get(&self, name: &str, default: &Value) -> Value {
         if let Some(value) = self.custom_value(name) {
             return value;

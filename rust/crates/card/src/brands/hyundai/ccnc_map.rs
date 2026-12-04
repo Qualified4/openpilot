@@ -138,7 +138,7 @@ fn detect_code(slot: Slot) -> u8 {
         detect @ (1 | 2) if slot.kind_confirmed => match slot.kind {
             KIND_TRUCK | KIND_BUS => detect + 4,
             KIND_PEDESTRIAN => detect + 6,
-            KIND_MOTORCYCLE => detect + 8,
+            KIND_MOTORCYCLE => detect + 10,
             _ => detect + 2,
         },
         detect @ (1 | 2) => detect + 2,

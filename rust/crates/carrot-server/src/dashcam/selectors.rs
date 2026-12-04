@@ -7,7 +7,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-const RLOG_NAMES: [&str; 3] = ["rlog.zst", "rlog.bz2", "rlog"];
+pub(super) const RLOG_NAMES: [&str; 3] = ["rlog.zst", "rlog.bz2", "rlog"];
 const QLOG_NAMES: [&str; 3] = ["qlog.zst", "qlog.bz2", "qlog"];
 const VIDEO_NAMES: [&str; 2] = ["qcamera.mp4", "qcamera.ts"];
 const RECORDED_VIDEO_NAMES: [&str; 2] = ["qcamera.ts", "qcamera.mp4"];
@@ -89,17 +89,15 @@ pub fn segment_file_summary(directory: &Path) -> Result<Vec<Value>, Failure> {
     }
     Ok(output)
 }
-pub(super) fn segment_is_complete(root: &Path, segment: &Value) -> Result<bool, Failure> {
-    let raw = Value::Text(paths::points(segment)?);
-    let path = root.join(paths::value_path(&raw)?);
+pub(super) fn segment_dir_is_complete(path: &Path) -> bool {
     let Ok(entries) = fs::read_dir(path) else {
-        return Ok(false);
+        return false;
     };
     let mut has_rlog = false;
     for entry in entries.flatten() {
         let name = entry.file_name();
         if name.as_encoded_bytes().ends_with(b".lock") {
-            return Ok(false);
+            return false;
         }
         if !RLOG_NAMES.iter().any(|candidate| name == *candidate) {
             continue;
@@ -108,13 +106,19 @@ pub(super) fn segment_is_complete(root: &Path, segment: &Value) -> Result<bool, 
             continue;
         };
         if !kind.is_file() {
-            has_rlog = false;
             continue;
         }
         let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
             continue;
         };
-        has_rlog = metadata.len() > 0;
+        if metadata.len() > 0 {
+            has_rlog = true;
+        }
     }
-    Ok(has_rlog)
+    has_rlog
+}
+pub(super) fn segment_is_complete(root: &Path, segment: &Value) -> Result<bool, Failure> {
+    let raw = Value::Text(paths::points(segment)?);
+    let path = root.join(paths::value_path(&raw)?);
+    Ok(segment_dir_is_complete(&path))
 }

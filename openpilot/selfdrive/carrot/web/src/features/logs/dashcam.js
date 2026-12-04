@@ -65,6 +65,11 @@ let dashcamReadStateInteracted = false;
 
 const dashcamState = {
   hiddenLockedSegments: 0,
+  isOnroad: false,
+  driveStateUnavailable: false,
+  currentRoute: null,
+  storage: null,
+  deletingRoutes: new Set(),
   initialized: false,
   loading: false,
   routes: [],
@@ -135,17 +140,59 @@ function setDashcamMeta(message) {
   if (meta) meta.textContent = message;
 }
 
+function renderDashcamStorage() {
+  const host = document.getElementById("dashcamStorage");
+  if (!host) return;
+  const storage = dashcamState.storage;
+  const isOnroad = Boolean(dashcamState.isOnroad);
+  const stateUnavailable = Boolean(dashcamState.driveStateUnavailable);
+  const totalBytes = Number(storage?.totalBytes) || 0;
+  const availableBytes = Math.max(0, Number(storage?.availableBytes) || 0);
+  const usedBytes = Math.max(0, Number(storage?.usedBytes) || Math.max(0, totalBytes - availableBytes));
+  if (totalBytes <= 0 && !isOnroad && !stateUnavailable) {
+    host.hidden = true;
+    host.replaceChildren();
+    return;
+  }
+  const usedPct = totalBytes > 0 ? Math.min(100, Math.max(0, Math.round((usedBytes / totalBytes) * 100))) : 0;
+  const toneClass = usedPct >= 90 ? " is-danger" : usedPct >= 80 ? " is-warn" : "";
+  const summaryText = totalBytes > 0
+    ? getUIText("dashcam_storage_summary", "Storage free {free} / {total}", {
+      free: formatLogBytes(availableBytes),
+      total: formatLogBytes(totalBytes),
+    })
+    : "";
+  const badgeHtml = isOnroad
+    ? `<span class="dashcam-storage__badge">${escapeHtml(getUIText("dashcam_onroad_protected", "Driving · Delete protected"))}</span>`
+    : stateUnavailable
+      ? `<span class="dashcam-storage__badge">${escapeHtml(getUIText("dashcam_delete_blocked_unavailable", "Cannot verify driving state; deletion is blocked."))}</span>`
+      : "";
+  const barHtml = totalBytes > 0
+    ? `<div class="dashcam-storage__bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${usedPct}" aria-label="${escapeHtml(summaryText)}"><span class="dashcam-storage__fill${toneClass}" style="width:${usedPct}%"></span></div>`
+    : "";
+  host.innerHTML = `<div class="dashcam-storage__row">${summaryText ? `<span class="dashcam-storage__text">${escapeHtml(summaryText)}</span>` : ""}${badgeHtml}</div>${barHtml}`;
+  host.hidden = false;
+}
+
 function dashcamRoutesSignature(routes) {
   return (routes || []).map((entry) => [
     entry.route || "",
     entry.segmentCount || 0,
+    entry.sizeBytes || 0,
+    entry.preserved ? "1" : "0",
+    entry.isActive ? "1" : "0",
+    entry.deletable === false ? "0" : "1",
+    entry.deleteBlockReason || "",
     entry.routeStartEpoch || 0,
     entry.routeEndEpoch || 0,
     entry.segmentsNextOffset ?? "",
     entry.segmentsHasMore ? "1" : "0",
     roadViewerRenderKey(entry),
     ...(entry.segmentFolders || []),
-  ].join("|")).join("\n") + "|" + (typeof LANG !== "undefined" ? LANG : "");
+  ].join("|")).join("\n")
+    + "|" + (dashcamState.isOnroad ? "1" : "0")
+    + "|" + (dashcamState.driveStateUnavailable ? "1" : "0")
+    + "|" + (typeof LANG !== "undefined" ? LANG : "");
 }
 
 function dashcamDefaultRouteHeight() {
@@ -312,6 +359,14 @@ function dashcamRouteRenderKey(entry) {
     entry?.latestModifiedLabel || "",
     entry?.routeStartEpoch || "",
     entry?.routeEndEpoch || "",
+    entry?.sizeBytes || 0,
+    entry?.preserved ? "preserved" : "",
+    entry?.isActive ? "active" : "",
+    entry?.deletable === false ? "locked" : "deletable",
+    entry?.deleteBlockReason || "",
+    dashcamState.isOnroad ? "onroad" : "offroad",
+    dashcamState.driveStateUnavailable ? "unavailable" : "ready",
+    dashcamState.deletingRoutes?.has(route) ? "deleting" : "",
     dashcamSegmentCountForRoute(entry),
     entry?.segmentsNextOffset ?? "",
     entry?.segmentsHasMore ? "more" : "done",
@@ -876,6 +931,30 @@ function dashcamRouteCardHtml(entry, index = 0, options = {}) {
   const routeTimeRange = formatDashcamTimeRange(entry.routeStartEpoch, entry.routeEndEpoch, { multiline: true });
   const routeDate = escapeHtml(routeTimeRange.replace("\n", " · ") || entry.dateLabel || "—");
   const counts = escapeHtml(getUIText("segment_count", "{count} segments", { count: segmentCount }));
+  const sizeBytes = Number(entry.sizeBytes) || 0;
+  const subtitleText = sizeBytes > 0 ? `${counts} · ${escapeHtml(formatLogBytes(sizeBytes))}` : counts;
+  const isDeleting = dashcamState.deletingRoutes?.has(route) === true;
+  const isOnroad = Boolean(dashcamState.isOnroad || entry.deleteBlockReason === "onroad");
+  const isUnavailable = Boolean(dashcamState.driveStateUnavailable || entry.deleteBlockReason === "state_unavailable");
+  const isActive = Boolean(entry.isActive || entry.deleteBlockReason === "active_route");
+  const deletable = entry.deletable !== false && !isOnroad && !isUnavailable && !isActive;
+  const deleteDisabled = !deletable || isDeleting;
+  const protectedBadge = isActive
+    ? `<span class="dashcam-route-badge dashcam-route-badge--protected">${escapeHtml(getUIText("dashcam_active_protected", "Recording"))}</span>`
+    : isOnroad
+      ? `<span class="dashcam-route-badge dashcam-route-badge--protected">${escapeHtml(getUIText("dashcam_onroad_protected", "Driving · Delete protected"))}</span>`
+      : "";
+  const preservedBadge = entry.preserved
+    ? `<span class="dashcam-route-badge dashcam-route-badge--preserved">${escapeHtml(getUIText("dashcam_preserved_badge", "Preserved"))}</span>`
+    : "";
+  const deleteTitle = isActive
+    ? getUIText("dashcam_delete_blocked_active", "Cannot delete a currently recording drive.")
+    : isOnroad
+      ? getUIText("dashcam_delete_blocked_onroad", "Cannot delete drive logs while driving.")
+      : isUnavailable
+        ? getUIText("dashcam_delete_blocked_unavailable", "Cannot verify driving state; deletion is blocked.")
+        : getUIText("dashcam_delete_route", "Delete drive");
+  const deleteLabel = isDeleting ? getUIText("dashcam_deleting", "Deleting...") : getUIText("delete", "Delete");
   const segmentList = shouldRenderSegments ? segments.map((segment, segmentIndex) => {
     return dashcamSegmentTileHtml(route, segment, segmentIndex, { compact: compactSegments, entry });
   }).join("") : "";
@@ -888,7 +967,9 @@ function dashcamRouteCardHtml(entry, index = 0, options = {}) {
       <div class="dashcam-route-head" data-action="toggle-route" data-route="${routeAttr}">
         <div class="dashcam-route-titleblock">
           <div class="dashcam-route-title">${routeDate === "—" ? title : routeDate}</div>
-          <div class="dashcam-route-subtitle">${counts}</div>
+          <div class="dashcam-route-subtitle">${subtitleText}</div>
+          ${protectedBadge}
+          ${preservedBadge}
           ${roadViewerStatusBadge(entry)}
           ${roadViewerRouteProgress(entry)}
         </div>
@@ -896,7 +977,13 @@ function dashcamRouteCardHtml(entry, index = 0, options = {}) {
           <svg viewBox="0 0 24 24"><path fill="currentColor" d="${expanded ? "M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z" : "M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"}"/></svg>
         </button>
       </div>
-      <button type="button" class="btn nordic-route-send" data-action="upload-route-unuploaded" data-route="${routeAttr}">${entry.road_viewer?.status === "uploaded" ? escapeHtml(getUIText("v2_originals", "Add originals · Resend")) : escapeHtml(getUIText("upload_send", "Send"))}</button>
+      <div class="nordic-route-actions">
+        <button type="button" class="btn nordic-route-send" data-action="upload-route-unuploaded" data-route="${routeAttr}">${entry.road_viewer?.status === "uploaded" ? escapeHtml(getUIText("v2_originals", "Add originals · Resend")) : escapeHtml(getUIText("upload_send", "Send"))}</button>
+        <button type="button" class="btn nordic-route-delete" data-action="delete-route" data-route="${routeAttr}"${deleteDisabled ? ' disabled aria-disabled="true"' : ""} aria-label="${escapeHtml(deleteTitle)}" title="${escapeHtml(deleteTitle)}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
+          <span>${escapeHtml(deleteLabel)}</span>
+        </button>
+      </div>
       <div class="dashcam-segments ${expanded ? "" : "is-collapsed"}">
         <div class="dashcam-selection-row">
         ${representative ? `<button type="button" class="btn nordic-route-play" data-action="play" data-route="${routeAttr}" data-segment="${escapeHtml(representative)}" aria-label="${escapeHtml(getUIText("play", "Play"))}">
@@ -1163,6 +1250,15 @@ async function loadDashcamRoutes({ silent = false, append = false } = {}) {
       return;
     }
     const incoming = Array.isArray(json.routes) ? json.routes : [];
+    dashcamState.isOnroad = Boolean(json.isOnroad);
+    dashcamState.driveStateUnavailable = Boolean(json.driveStateUnavailable);
+    dashcamState.currentRoute = typeof json.currentRoute === "string" && json.currentRoute ? json.currentRoute : null;
+    if (json.storage && typeof json.storage === "object") {
+      dashcamState.storage = json.storage;
+    } else if ("storage" in json) {
+      dashcamState.storage = null;
+    }
+    renderDashcamStorage();
     const existingRoutes = new Map((dashcamState.routes || []).map((entry) => [entry.route, entry]));
     const nextIncoming = append ? incoming : incoming.map((entry) => mergeDashcamRoutePage(entry, existingRoutes.get(entry.route)));
     const routes = append ? dashcamState.routes.concat(nextIncoming) : nextIncoming;
@@ -2370,26 +2466,169 @@ async function uploadUnsentDashcamRoute(route) {
   }
 }
 
+function dashcamDeleteConfirmHtml(entry) {
+  const route = String(entry?.route || "");
+  const routeTimeRange = formatDashcamTimeRange(entry?.routeStartEpoch, entry?.routeEndEpoch);
+  const timeLabel = routeTimeRange || entry?.dateLabel || dashcamRouteTitle(route) || "—";
+  const segmentCount = dashcamSegmentCountForRoute(entry);
+  const sizeBytes = Number(entry?.sizeBytes) || 0;
+  const sizeLabel = sizeBytes > 0 ? formatLogBytes(sizeBytes) : getUIText("upload_size_unknown", "size unknown");
+  const preservedNotice = entry?.preserved
+    ? `<div class="app-dialog__deleteNotice">${escapeHtml(getUIText("dashcam_delete_preserved_notice", "This drive is marked as preserved from automatic deletion."))}</div>`
+    : "";
+  return `<div class="app-dialog__deleteBrief">
+    <div class="app-dialog__deleteCard">
+      <div class="app-dialog__deleteRow">
+        <span>${escapeHtml(getUIText("dashcam_delete_confirm_time", "Drive time"))}</span>
+        <strong>${escapeHtml(timeLabel)}</strong>
+      </div>
+      <div class="app-dialog__deleteRow">
+        <span>${escapeHtml(getUIText("dashcam_delete_confirm_segments", "Segments"))}</span>
+        <strong>${escapeHtml(getUIText("segment_count", "{count} segments", { count: segmentCount }))}</strong>
+      </div>
+      <div class="app-dialog__deleteRow">
+        <span>${escapeHtml(getUIText("dashcam_delete_confirm_size", "Estimated space freed"))}</span>
+        <strong>${escapeHtml(sizeLabel)}</strong>
+      </div>
+      <div class="app-dialog__deleteId">${escapeHtml(route)}</div>
+    </div>
+    ${preservedNotice}
+    <p class="app-dialog__deleteWarn">${escapeHtml(getUIText("dashcam_delete_irreversible", "Deleted drive logs and videos cannot be recovered."))}</p>
+  </div>`;
+}
+
+function dashcamDeleteErrorMessage(error) {
+  const code = String(error?.errorCode || error?.payload?.error_code || "").toUpperCase();
+  if (code === "ONROAD_BLOCKED") {
+    return getUIText("dashcam_delete_blocked_onroad", "Cannot delete drive logs while driving.");
+  }
+  if (code === "ACTIVE_ROUTE_BLOCKED") {
+    return getUIText("dashcam_delete_blocked_active", "Cannot delete a currently recording drive.");
+  }
+  if (code === "DRIVE_STATE_UNAVAILABLE") {
+    return getUIText("dashcam_delete_blocked_unavailable", "Cannot verify driving state; deletion is blocked.");
+  }
+  const detail = error?.message || String(error || "");
+  const prefix = getUIText("dashcam_delete_failed", "Failed to delete drive");
+  return detail ? `${prefix}: ${detail}` : prefix;
+}
+
+async function deleteDashcamRoute(route) {
+  if (!route || dashcamState.deletingRoutes?.has(route)) return false;
+  const entry = (dashcamState.routes || []).find((item) => item.route === route);
+  if (!entry) return false;
+  const isOnroad = Boolean(dashcamState.isOnroad || entry.deleteBlockReason === "onroad");
+  const isUnavailable = Boolean(dashcamState.driveStateUnavailable || entry.deleteBlockReason === "state_unavailable");
+  const isActive = Boolean(entry.isActive || entry.deleteBlockReason === "active_route");
+  if (entry.deletable === false || isOnroad || isUnavailable || isActive) {
+    showAppToast(
+      isActive
+        ? getUIText("dashcam_delete_blocked_active", "Cannot delete a currently recording drive.")
+        : isUnavailable
+          ? getUIText("dashcam_delete_blocked_unavailable", "Cannot verify driving state; deletion is blocked.")
+          : getUIText("dashcam_delete_blocked_onroad", "Cannot delete drive logs while driving."),
+      { tone: "error", duration: 3600 },
+    );
+    return false;
+  }
+
+  const confirmed = await appConfirm("", {
+    title: getUIText("dashcam_delete_route", "Delete drive"),
+    html: true,
+    messageHtml: dashcamDeleteConfirmHtml(entry),
+    confirmLabel: getUIText("delete", "Delete"),
+    cancelLabel: getUIText("cancel", "Cancel"),
+    confirmDanger: true,
+  });
+  if (!confirmed) return false;
+
+  dashcamState.deletingRoutes.add(route);
+  if (!renderDashcamRoute(route)) renderDashcamRoutes({ animate: false });
+  try {
+    const result = await requestJson(`/api/dashcam/routes/${encodeURIComponent(route)}`, {
+      method: "DELETE",
+      cache: "no-store",
+    });
+    const removedSegments = new Set(dashcamSegmentsForRoute(entry));
+    for (const seg of removedSegments) dashcamState.selected.delete(seg);
+    dashcamState.expanded.delete(route);
+    if (dashcamState.routeHeights) delete dashcamState.routeHeights[route];
+    if (dashcamState.segmentScrollTops) delete dashcamState.segmentScrollTops[route];
+    dashcamState.routes = (dashcamState.routes || []).filter((item) => item.route !== route);
+    dashcamState.total = Math.max(0, (Number(dashcamState.total) || 0) - 1);
+    if (result?.storage && typeof result.storage === "object") {
+      dashcamState.storage = result.storage;
+    }
+    dashcamState.signature = dashcamRoutesSignature(dashcamState.routes);
+    const host = document.getElementById("dashcamRoutes");
+    if (host) host.dataset.signature = "";
+    renderDashcamStorage();
+    renderDashcamRoutes({ animate: false });
+    const rawCount = result?.deletedSegments ?? dashcamSegmentCountForRoute(entry);
+    const count = Number.isFinite(Number(rawCount)) ? Number(rawCount) : dashcamSegmentCountForRoute(entry);
+    const rawFreed = result?.freedBytes ?? entry.sizeBytes ?? 0;
+    const freed = formatLogBytes(Number.isFinite(Number(rawFreed)) ? Number(rawFreed) : 0);
+    showAppToast(
+      getUIText("dashcam_delete_success", "Drive deleted · {count} segments ({size} freed)", {
+        count,
+        size: freed,
+      }),
+      { tone: "success", duration: 3600 },
+    );
+    window.dispatchEvent(new Event("carrot:dashcamchange"));
+    loadDashcamRoutes({ silent: true }).catch(() => {});
+    return true;
+  } catch (error) {
+    showAppToast(dashcamDeleteErrorMessage(error), { tone: "error", duration: 4200 });
+    // Always re-sync route list and storage after any error (including 500 or network loss)
+    // so partially deleted segments or changed driving state are reflected immediately.
+    loadDashcamRoutes({ silent: true }).catch(() => {});
+    window.dispatchEvent(new Event("carrot:dashcamchange"));
+    return false;
+  } finally {
+    dashcamState.deletingRoutes.delete(route);
+    if ((dashcamState.routes || []).some((item) => item.route === route)) {
+      if (!renderDashcamRoute(route)) renderDashcamRoutes({ animate: false });
+    }
+  }
+}
+
 async function showDashcamRouteMenu(route) {
   if (!route) return;
+  const entry = (dashcamState.routes || []).find((item) => item.route === route);
+  const canDelete = Boolean(
+    entry
+    && entry.deletable !== false
+    && !dashcamState.isOnroad
+    && !dashcamState.driveStateUnavailable
+    && !entry.isActive
+    && !dashcamState.deletingRoutes?.has(route),
+  );
+  const choices = [
+    { label: getUIText("route_summary", "주행요약"), value: "summary" },
+    { label: `${getUIText("select_range", "Select range")}…`, value: "range" },
+  ];
+  if (canDelete) {
+    choices.push({ label: getUIText("dashcam_delete_route", "Delete drive"), value: "delete", danger: true });
+  }
   const selected = await openAppDialog({
     mode: "choice",
     title: getUIText("group_menu", "Group menu"),
     message: dashcamRouteTitle(route),
     choiceLayout: "list",
-    choices: [
-      { label: getUIText("route_summary", "주행요약"), value: "summary" },
-      { label: `${getUIText("select_range", "Select range")}…`, value: "range" },
-    ],
+    choices,
   });
   if (selected === "summary") await openRouteSummary(route);
   else if (selected === "range") await showDashcamRangeSelect(route);
+  else if (selected === "delete") await deleteDashcamRoute(route);
 }
 
 export {
   cancelDashcamRouteRender,
   dashcamDefaultRouteHeight,
+  dashcamDeleteConfirmHtml,
   dashcamLayoutKey,
+  deleteDashcamRoute,
   loadDashcamReadState,
   dashcamSelectedForRoute,
   dashcamSortDirection,
@@ -2401,6 +2640,7 @@ export {
   openDashcamPlayer,
   renderDashcamRoute,
   renderDashcamRoutes,
+  renderDashcamStorage,
   resumeDashcamUploadJobIfNeeded,
   scheduleDashcamWindowRender,
   scheduleSegmentListScrollPersist,

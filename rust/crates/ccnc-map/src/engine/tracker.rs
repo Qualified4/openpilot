@@ -1080,7 +1080,8 @@ impl Tracker {
                 && obs.position
                 && (0. ..=6.).contains(&s)
                 && (0.5..=1.55).contains(&u.abs())
-                && age <= 0.2
+                // SideL/SideR capture + MNN inference + 20 Hz radar tick wait is ~202-258 ms on device.
+                && age <= 0.35
                 && inside_outer_line(u, x, y)
                 // Block no-lane stopped wide-only sidewalk false positives (Scenario 6 / 48a--3).
                 && (speed > 1.5 || has_inner_lane(u)) =>

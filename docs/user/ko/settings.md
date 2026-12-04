@@ -421,7 +421,7 @@ Onroad에서는 본체 UI가 CPU 6번, 외부 HUD가 CPU 7번을 일반 스케�
 
 `ShowRouteInfo` 설명에 남아 있는 APN 표기는 경로 정보 입력 상태를 뜻합니다. 이를 CarrotMan 또는 CarrotLink 지원 안내로 해석하면 안 됩니다.
 
-`ShowCustomBrightness=0`이면 주행 중 본체 화면 밝기를 자동으로 조절합니다. `OnroadAutoBrightnessMin`은 이때 적용할 최저 밝기로, 기본값은 10%이고 0~100%에서 1% 단위로 조정합니다. 0%를 선택하면 기존 3~80% 자동 밝기 범위를 사용합니다.
+`ShowCustomBrightness=0`이면 주행 중 본체 화면 밝기를 자동으로 조절합니다. `OnroadAutoBrightnessMin`은 이때 적용할 최저 밝기로, 기본값은 10%이고 0~100%에서 1% 단위로 조정합니다. 0%를 선택하면 3~100% 자동 밝기 범위를 사용합니다.
 
 `ShowCameraWithCluster=0`은 외부 HUD 연결 중 본체 카메라를 숨기는 기존 기본 동작이고, `1`은 본체 카메라 영상을 표시합니다. `ClusterHud` 계열은 지원되는 외부 HUD를 연결한 경우에만 사용하세요.
 

@@ -458,6 +458,85 @@
   background: color-mix(in srgb, var(--md-action-filled) 86%, #2a1204);
 }
 
+#appDialogConfirm.btn--danger {
+  background: var(--md-error);
+  border-color: color-mix(in srgb, var(--md-error) 84%, var(--md-outline-var));
+  color: var(--md-on-error, #fff);
+  box-shadow: none;
+}
+
+#appDialogConfirm.btn--danger:hover,
+#appDialogConfirm.btn--danger:focus-visible {
+  background: color-mix(in srgb, var(--md-error) 88%, #fff);
+  border-color: var(--md-error);
+  color: var(--md-on-error, #fff);
+}
+
+#appDialogConfirm.btn--danger:active {
+  background: color-mix(in srgb, var(--md-error) 84%, #000);
+}
+
+.app-dialog__deleteBrief {
+  display: grid;
+  gap: var(--sp-md);
+  white-space: normal;
+}
+
+.app-dialog__deleteCard {
+  display: grid;
+  gap: var(--sp-sm);
+  padding: 12px;
+  border: 1px solid var(--md-outline-var);
+  border-radius: var(--r-md, 8px);
+  background: var(--md-surface-cont);
+}
+
+.app-dialog__deleteRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--fs-label-md);
+  line-height: 1.4;
+}
+
+.app-dialog__deleteRow span {
+  color: var(--md-on-surface-var);
+  flex: 0 0 auto;
+}
+
+.app-dialog__deleteRow strong {
+  color: var(--md-on-surface);
+  font-weight: 700;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.app-dialog__deleteId {
+  color: var(--md-outline);
+  font: 500 12px/1.35 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.app-dialog__deleteNotice {
+  padding: 8px 12px;
+  border-radius: var(--r-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--md-primary) 42%, var(--md-outline-var));
+  background: color-mix(in srgb, var(--md-primary) 12%, transparent);
+  color: var(--md-on-surface);
+  font-size: var(--fs-label-sm);
+  line-height: 1.45;
+}
+
+.app-dialog__deleteWarn {
+  margin: 0;
+  color: var(--md-error);
+  font-size: var(--fs-label-md);
+  font-weight: 700;
+  line-height: 1.45;
+}
+
 @media (max-width: 640px) and (aspect-ratio < 13/10) {
   .app-dialog {
     align-items: center;

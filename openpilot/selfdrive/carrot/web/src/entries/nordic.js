@@ -373,6 +373,9 @@ async function refreshPending() {
 window.addEventListener("carrot:roadviewercomplete", () => {
   if (CURRENT_PAGE === "logs") refreshPending().catch(reportNordicError);
 });
+window.addEventListener("carrot:dashcamchange", () => {
+  if (CURRENT_PAGE === "logs") refreshPending().catch(reportNordicError);
+});
 sendAll.onclick = async () => {
   const revision = pendingRevision;
   sendAll.disabled = true;

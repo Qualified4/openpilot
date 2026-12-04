@@ -1,8 +1,12 @@
 import asyncio
+import dataclasses
+import errno
 import mimetypes
 import os
+import stat as stat_mod
 import threading
 import time
+from typing import Callable
 from urllib.parse import quote
 
 from aiohttp import web
@@ -12,27 +16,38 @@ from openpilot.selfdrive.carrot.web_upload import check_web_upload_health, creat
 from ...config import DASHCAM_ROOT
 from . import upload, upload_jobs
 from .catalog import (
+  MAX_TRAVERSAL_DEPTH,
+  SymlinkRejectedError,
   build_routes,
   compute_segment_times,
+  inspect_segment_delete_status,
+  inspect_segment_fd,
+  inspection_is_active,
   invalidate_segment_time_cache,
+  route_has_preserve,
+  route_size_bytes,
   route_time_bounds,
   segment_file_summary,
   segment_is_complete,
   source_qlog,
   source_rlog,
   source_video,
+  storage_info,
 )
 from .ffmpeg import browser_video, ensure_preview, ensure_thumbnail
 from .report import build_route_report
 from .read_state import read_dashcam_read_state, write_dashcam_recent_segment
 from .summary_sources import build_route_summary_source
 from .paths import (
+  classify_route_entry,
   file_size_label,
+  is_matching_segment_name,
   relative_time,
   route_name,
   safe_segment,
   segment_dir,
   segment_index,
+  validate_route_name,
 )
 
 # Safety net only. The route-name index is normally invalidated precisely by the
@@ -203,7 +218,506 @@ def normalized_sort(request: web.Request) -> str:
   return "desc" if value == "desc" else "asc"
 
 
-def route_with_segment_page(entry: dict, segment_offset: int = 0, segment_limit: int = DASHCAM_SEGMENT_LIMIT_DEFAULT, sort: str = "asc") -> dict:
+_delete_lock = threading.Lock()
+
+
+def invalidate_route_cache() -> None:
+  with _route_cache_lock:
+    _route_cache["time"] = 0.0
+    _route_cache["sig"] = object()
+    _route_cache["routes"] = None
+  invalidate_segment_time_cache()
+
+
+@dataclasses.dataclass(frozen=True)
+class DriveRuntimeState:
+  is_onroad: bool = False
+  current_route: str | None = None
+  state_unavailable: bool = False
+
+
+def _read_live_engaged(request: web.Request | None) -> bool:
+  if request is None:
+    return False
+  try:
+    from ..system import is_drive_engaged
+    return bool(is_drive_engaged(request))
+  except Exception:
+    broker = request.app.get("realtime_broker")
+    snapshot = broker.last_snapshot if broker is not None and isinstance(getattr(broker, "last_snapshot", None), dict) else {}
+    services = snapshot.get("services") if isinstance(snapshot, dict) else {}
+    if not isinstance(services, dict):
+      return False
+    for name in ("selfdriveState", "controlsState"):
+      svc = services.get(name)
+      if isinstance(svc, dict) and bool(svc.get("enabled")):
+        return True
+    return False
+
+
+def _resolve_params_dir() -> str:
+  params_root = os.environ.get("PARAMS_ROOT")
+  raw_prefix = os.environ.get("OPENPILOT_PREFIX")
+  prefix = "d" if raw_prefix is None else raw_prefix
+  if params_root:
+    return os.path.join(params_root, prefix) if prefix else params_root
+  try:
+    from openpilot.common.params import Params
+    return Params().get_param_path()
+  except ImportError:
+    from openpilot.system.hardware import PC
+    from openpilot.system.hardware.hw import Paths
+    base = os.path.join(Paths.comma_home(), "params") if PC else "/data/params"
+    return os.path.join(base, prefix) if prefix else base
+
+
+def _read_param_file_uncached(params_dir: str, key: str) -> bytes | None:
+  dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+  dir_fd = os.open(params_dir, dir_flags)
+  try:
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+      fd = os.open(key, file_flags, dir_fd=dir_fd)
+    except FileNotFoundError:
+      return None
+    try:
+      chunks: list[bytes] = []
+      while True:
+        chunk = os.read(fd, 4096)
+        if not chunk:
+          break
+        chunks.append(chunk)
+      return b"".join(chunks)
+    finally:
+      os.close(fd)
+  finally:
+    os.close(dir_fd)
+
+
+def runtime_drive_state(request: web.Request | None = None) -> DriveRuntimeState:
+  engaged = False
+  try:
+    engaged = _read_live_engaged(request)
+  except Exception:
+    return DriveRuntimeState(is_onroad=False, current_route=None, state_unavailable=True)
+  try:
+    params_dir = _resolve_params_dir()
+    raw_onroad = _read_param_file_uncached(params_dir, "IsOnroad")
+  except Exception:
+    return DriveRuntimeState(is_onroad=bool(engaged), current_route=None, state_unavailable=True)
+
+  if raw_onroad == b"0":
+    onroad = False
+  elif raw_onroad == b"1":
+    onroad = True
+  else:
+    # Missing, empty, or unexpected bytes -> strict Fail-Closed (503).
+    return DriveRuntimeState(is_onroad=bool(engaged), current_route=None, state_unavailable=True)
+
+  try:
+    raw_route = _read_param_file_uncached(params_dir, "CurrentRoute")
+    if raw_route is None:
+      route_text = None
+    else:
+      route_text = raw_route.decode("utf-8").strip() or None
+  except Exception:
+    return DriveRuntimeState(
+      is_onroad=bool(onroad or engaged),
+      current_route=None,
+      state_unavailable=True,
+    )
+
+  return DriveRuntimeState(
+    is_onroad=bool(onroad or engaged),
+    current_route=route_text,
+    state_unavailable=False,
+  )
+
+
+def _read_realdata_top_level_entries() -> list[str] | None:
+  try:
+    return os.listdir(DASHCAM_ROOT)
+  except OSError:
+    return None
+
+
+def _route_delete_status(
+  route_id: str,
+  segments: list[str],
+  *,
+  top_level_entries: list[str] | None = None,
+  is_current_route: bool = False,
+  now: float | None = None,
+) -> tuple[bool, bool, str | None]:
+  """Evaluate a route's full top-level `<route>--*` candidates under `DASHCAM_ROOT`
+  matching `delete_dashcam_route` 100% (including top-level symlinks and non-digit suffixes).
+  Returns `(has_invalid_top_level, is_active, unsafe_reason)`.
+  """
+  current_time = time.time() if now is None else now
+  entries = top_level_entries if top_level_entries is not None else _read_realdata_top_level_entries()
+  if entries is None:
+    return False, False, "uninspectable"
+
+  has_invalid_top_level = False
+  is_active = False
+  unsafe_reason: str | None = None
+  checked: set[str] = set()
+
+  for entry_name in entries:
+    kind = classify_route_entry(entry_name, route_id)
+    if kind == "invalid":
+      has_invalid_top_level = True
+      continue
+    if kind != "valid":
+      continue
+    checked.add(entry_name)
+    full_path = os.path.join(DASHCAM_ROOT, entry_name)
+    try:
+      st = os.lstat(full_path)
+    except FileNotFoundError:
+      continue
+    except OSError:
+      if unsafe_reason is None:
+        unsafe_reason = "uninspectable"
+      continue
+    if stat_mod.S_ISLNK(st.st_mode):
+      unsafe_reason = "symlink_rejected"
+      continue
+    if not stat_mod.S_ISDIR(st.st_mode):
+      # Matches `_open_pinned_segment`: non-directory regular files are skipped.
+      continue
+    status = inspect_segment_delete_status(
+      full_path,
+      is_current_route=is_current_route,
+      now=current_time,
+    )
+    if status == "active":
+      is_active = True
+    elif status == "symlink_rejected":
+      unsafe_reason = "symlink_rejected"
+    elif status == "uninspectable" and unsafe_reason is None:
+      unsafe_reason = "uninspectable"
+
+  for segment in reversed(segments):
+    if segment in checked:
+      continue
+    status = inspect_segment_delete_status(
+      os.path.join(DASHCAM_ROOT, segment),
+      is_current_route=is_current_route,
+      now=current_time,
+    )
+    if status == "active":
+      is_active = True
+    elif status == "symlink_rejected":
+      unsafe_reason = "symlink_rejected"
+    elif status == "uninspectable" and unsafe_reason is None:
+      unsafe_reason = "uninspectable"
+
+  return has_invalid_top_level, is_active, unsafe_reason
+
+
+class DashcamDeleteError(Exception):
+  def __init__(self, status: int, error_code: str, message: str):
+    super().__init__(message)
+    self.status = status
+    self.error_code = error_code
+    self.message = message
+
+
+def _check_delete_guards(state: DriveRuntimeState) -> None:
+  if state.is_onroad:
+    raise DashcamDeleteError(409, "ONROAD_BLOCKED", "cannot delete drive logs while driving")
+  if state.state_unavailable:
+    raise DashcamDeleteError(503, "DRIVE_STATE_UNAVAILABLE", "cannot verify driving state; deletion blocked")
+
+
+def _open_pinned_segment(root_fd: int, seg_name: str) -> int | None:
+  try:
+    st = os.stat(seg_name, dir_fd=root_fd, follow_symlinks=False)
+  except FileNotFoundError:
+    return None
+  if stat_mod.S_ISLNK(st.st_mode):
+    raise DashcamDeleteError(400, "SYMLINK_REJECTED", "symlink segment rejected")
+  if not stat_mod.S_ISDIR(st.st_mode):
+    return None
+  dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+  try:
+    return os.open(seg_name, dir_flags, dir_fd=root_fd)
+  except FileNotFoundError:
+    return None
+  except OSError as exc:
+    if exc.errno == errno.ELOOP:
+      raise DashcamDeleteError(400, "SYMLINK_REJECTED", "symlink segment rejected") from exc
+    if exc.errno == errno.ENOTDIR:
+      return None
+    raise
+
+
+def _dir_has_live_lock(dir_fd: int) -> bool:
+  for lock_name in (".lock", "rlog.lock"):
+    try:
+      os.lstat(lock_name, dir_fd=dir_fd)
+      return True
+    except FileNotFoundError:
+      pass
+  try:
+    live_names = os.listdir(dir_fd)
+  except FileNotFoundError:
+    return False
+  return any(name.endswith(".lock") for name in live_names)
+
+
+def _verify_live_delete_guards(
+  seg_fd: int,
+  dir_fd: int,
+  route: str,
+  initial_was_current: bool,
+  read_state: Callable[[], DriveRuntimeState],
+) -> None:
+  state = read_state()
+  _check_delete_guards(state)
+  if not initial_was_current and state.current_route and state.current_route == route:
+    raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "route became active during deletion")
+  if _dir_has_live_lock(dir_fd) or _dir_has_live_lock(seg_fd):
+    raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "lock file appeared during deletion")
+
+
+def _remove_dir_contents_fd(
+  seg_fd: int,
+  dir_fd: int,
+  depth: int,
+  route: str,
+  initial_was_current: bool,
+  read_state: Callable[[], DriveRuntimeState],
+  before_entry_delete: Callable[[], None] | None = None,
+) -> int:
+  if depth > MAX_TRAVERSAL_DEPTH:
+    raise OSError("segment directory nesting depth exceeded")
+  freed = 0
+  dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+  try:
+    names = os.listdir(dir_fd)
+  except FileNotFoundError:
+    return 0
+  if any(name.endswith(".lock") for name in names):
+    raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "lock file appeared during deletion")
+  for name in names:
+    if before_entry_delete is not None:
+      before_entry_delete()
+    _verify_live_delete_guards(seg_fd, dir_fd, route, initial_was_current, read_state)
+    if name.endswith(".lock"):
+      raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "lock file appeared during deletion")
+    try:
+      st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+      continue
+    if stat_mod.S_ISLNK(st.st_mode):
+      raise DashcamDeleteError(400, "SYMLINK_REJECTED", "symlink inside segment directory rejected")
+    if stat_mod.S_ISDIR(st.st_mode):
+      expected_id = (st.st_dev, st.st_ino)
+      try:
+        child_fd = os.open(name, dir_flags, dir_fd=dir_fd)
+      except FileNotFoundError:
+        continue
+      except OSError as exc:
+        if exc.errno == errno.ELOOP:
+          raise DashcamDeleteError(400, "SYMLINK_REJECTED", "symlink inside segment directory rejected") from exc
+        raise
+      try:
+        child_st = os.fstat(child_fd)
+        if (child_st.st_dev, child_st.st_ino) != expected_id:
+          raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "subdirectory changed concurrently")
+        freed += _remove_dir_contents_fd(
+          seg_fd,
+          child_fd,
+          depth + 1,
+          route,
+          initial_was_current,
+          read_state,
+          before_entry_delete,
+        )
+      finally:
+        os.close(child_fd)
+      _verify_live_delete_guards(seg_fd, dir_fd, route, initial_was_current, read_state)
+      try:
+        recheck_st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+      except FileNotFoundError:
+        continue
+      if stat_mod.S_ISLNK(recheck_st.st_mode):
+        raise DashcamDeleteError(400, "SYMLINK_REJECTED", "symlink inside segment directory rejected")
+      if (recheck_st.st_dev, recheck_st.st_ino) != expected_id:
+        raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "subdirectory changed concurrently")
+      try:
+        os.rmdir(name, dir_fd=dir_fd)
+      except FileNotFoundError:
+        pass
+      except OSError as exc:
+        if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+          raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "subdirectory modified concurrently during deletion") from exc
+        raise
+    else:
+      size = int(st.st_size) if stat_mod.S_ISREG(st.st_mode) else 0
+      try:
+        os.unlink(name, dir_fd=dir_fd)
+        freed += size
+      except FileNotFoundError:
+        pass
+  return freed
+
+
+def delete_dashcam_route(
+  route: str,
+  state_reader: Callable[[], DriveRuntimeState] | None = None,
+  *,
+  before_entry_delete: Callable[[], None] | None = None,
+) -> dict:
+  try:
+    route = validate_route_name(route)
+  except ValueError:
+    raise DashcamDeleteError(400, "INVALID_ROUTE", "invalid route name") from None
+
+  read_state = state_reader or (lambda: runtime_drive_state(None))
+
+  with _delete_lock:
+    initial_state = read_state()
+    _check_delete_guards(initial_state)
+
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+      root_fd = os.open(DASHCAM_ROOT, dir_flags)
+    except (FileNotFoundError, NotADirectoryError):
+      raise DashcamDeleteError(404, "ROUTE_NOT_FOUND", "route not found") from None
+
+    cache_dirty = False
+    try:
+      matched_names: list[str] = []
+      for name in os.listdir(root_fd):
+        kind = classify_route_entry(name, route)
+        if kind == "valid":
+          matched_names.append(name)
+        elif kind == "invalid":
+          raise DashcamDeleteError(400, "INVALID_ROUTE", "route contains invalid segment name")
+      matched_names.sort()
+
+      # Pass 1: Pre-flight inspection one segment at a time; immediately close each FD
+      # and store only `(name, dev, ino)` so open FDs stay strictly O(depth).
+      now = time.time()
+      initial_is_current = bool(initial_state.current_route and initial_state.current_route == route)
+      targets: list[tuple[str, int, int]] = []
+      for seg_name in matched_names:
+        seg_fd = _open_pinned_segment(root_fd, seg_name)
+        if seg_fd is None:
+          continue
+        try:
+          st = os.fstat(seg_fd)
+          _, has_lock, has_valid_rlog, latest_mtime = inspect_segment_fd(seg_fd, reject_symlinks=True)
+        except SymlinkRejectedError as exc:
+          raise DashcamDeleteError(400, "SYMLINK_REJECTED", str(exc)) from None
+        finally:
+          os.close(seg_fd)
+        if inspection_is_active(
+          has_lock,
+          has_valid_rlog,
+          latest_mtime,
+          is_current_route=initial_is_current,
+          now=now,
+        ):
+          raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "cannot delete currently recording route")
+        targets.append((seg_name, st.st_dev, st.st_ino))
+
+      if not targets:
+        raise DashcamDeleteError(404, "ROUTE_NOT_FOUND", "route not found")
+
+      cache_dirty = True
+      deleted_segments = 0
+      freed_bytes = 0
+      for seg_name, expected_dev, expected_ino in targets:
+        current_state = read_state()
+        _check_delete_guards(current_state)
+
+        seg_fd = _open_pinned_segment(root_fd, seg_name)
+        if seg_fd is None:
+          continue
+        seg_freed = 0
+        try:
+          pinned_st = os.fstat(seg_fd)
+          if (pinned_st.st_dev, pinned_st.st_ino) != (expected_dev, expected_ino):
+            raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "segment directory changed concurrently")
+          try:
+            _, has_lock, has_valid_rlog, latest_mtime = inspect_segment_fd(seg_fd, reject_symlinks=True)
+          except SymlinkRejectedError as exc:
+            raise DashcamDeleteError(400, "SYMLINK_REJECTED", str(exc)) from None
+          is_current = bool(current_state.current_route and current_state.current_route == route)
+          if inspection_is_active(
+            has_lock,
+            has_valid_rlog,
+            latest_mtime,
+            is_current_route=is_current,
+            now=time.time(),
+          ):
+            raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "cannot delete currently recording route")
+          seg_freed = _remove_dir_contents_fd(
+            seg_fd,
+            seg_fd,
+            0,
+            route,
+            initial_is_current,
+            read_state,
+            before_entry_delete,
+          )
+        finally:
+          os.close(seg_fd)
+
+        _check_delete_guards(read_state())
+
+        try:
+          final_st = os.stat(seg_name, dir_fd=root_fd, follow_symlinks=False)
+        except FileNotFoundError:
+          freed_bytes += seg_freed
+          continue
+        if stat_mod.S_ISLNK(final_st.st_mode):
+          raise DashcamDeleteError(400, "SYMLINK_REJECTED", "symlink segment rejected")
+        if (final_st.st_dev, final_st.st_ino) != (expected_dev, expected_ino):
+          raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "segment directory changed concurrently")
+
+        try:
+          os.rmdir(seg_name, dir_fd=root_fd)
+          deleted_segments += 1
+          freed_bytes += seg_freed
+        except FileNotFoundError:
+          freed_bytes += seg_freed
+        except OSError as exc:
+          if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+            raise DashcamDeleteError(409, "ACTIVE_ROUTE_BLOCKED", "segment directory modified concurrently during deletion") from exc
+          raise
+
+      invalidate_route_cache()
+      cache_dirty = False
+      return {
+        "ok": True,
+        "route": route,
+        "deletedSegments": deleted_segments,
+        "freedBytes": freed_bytes,
+        "storage": storage_info(),
+      }
+    finally:
+      try:
+        os.close(root_fd)
+      except OSError:
+        pass
+      if cache_dirty:
+        invalidate_route_cache()
+
+
+def route_with_segment_page(
+  entry: dict,
+  segment_offset: int = 0,
+  segment_limit: int = DASHCAM_SEGMENT_LIMIT_DEFAULT,
+  sort: str = "asc",
+  runtime_state: DriveRuntimeState | None = None,
+  unfiltered_segments: list[str] | None = None,
+  top_level_entries: list[str] | None = None,
+) -> dict:
   # NOTE: this stat()s the qcamera files for the page's segments (plus the route
   # head/tail for the time range), so it must run off the event loop — callers
   # invoke it inside asyncio.to_thread.
@@ -228,6 +742,41 @@ def route_with_segment_page(entry: dict, segment_offset: int = 0, segment_limit:
   page_segments = list(reversed(page_asc)) if sort == "desc" else page_asc
 
   route_start, route_end = route_time_bounds(segments_asc)
+  state = runtime_state or DriveRuntimeState()
+  route_id = str(entry.get("route") or "")
+  full_segments = unfiltered_segments if unfiltered_segments is not None else segments_asc
+  try:
+    validate_route_name(route_id)
+    valid_name = all(is_matching_segment_name(seg, route_id) for seg in full_segments)
+  except ValueError:
+    valid_name = False
+  is_current = bool(state.current_route and state.current_route == route_id)
+  has_invalid_top_level, is_active, unsafe_reason = _route_delete_status(
+    route_id,
+    full_segments,
+    top_level_entries=top_level_entries,
+    is_current_route=is_current,
+  )
+  valid_name = bool(valid_name and not has_invalid_top_level)
+  deletable = bool(
+    valid_name
+    and not state.state_unavailable
+    and not state.is_onroad
+    and not is_active
+    and unsafe_reason is None
+  )
+  if state.is_onroad:
+    delete_block_reason = "onroad"
+  elif state.state_unavailable:
+    delete_block_reason = "state_unavailable"
+  elif is_active:
+    delete_block_reason = "active_route"
+  elif not valid_name:
+    delete_block_reason = "invalid_route"
+  elif unsafe_reason is not None:
+    delete_block_reason = unsafe_reason
+  else:
+    delete_block_reason = None
 
   result = dict(entry)
   result["segmentFolders"] = page_segments
@@ -245,6 +794,11 @@ def route_with_segment_page(entry: dict, segment_offset: int = 0, segment_limit:
   result["routeEndEpoch"] = route_end
   result["latestModifiedEpoch"] = route_end
   result["latestModifiedLabel"] = relative_time(route_end)
+  result["sizeBytes"] = route_size_bytes(full_segments)
+  result["preserved"] = route_has_preserve(full_segments)
+  result["isActive"] = is_active
+  result["deletable"] = deletable
+  result["deleteBlockReason"] = delete_block_reason
   return result
 
 
@@ -257,18 +811,46 @@ def find_dashcam_route(routes: list[dict], route: str) -> dict | None:
   return None
 
 
-def _routes_page_payload(offset: int, limit: int, segment_limit: int, sort: str) -> dict:
+def _routes_page_payload(
+  offset: int,
+  limit: int,
+  segment_limit: int,
+  sort: str,
+  runtime_state: DriveRuntimeState | None = None,
+) -> dict:
   """Build the /api/dashcam/routes response. Runs in a worker thread because the
   cheap name-only index build and the per-page segment stat()s both touch disk."""
+  state = runtime_state if runtime_state is not None else runtime_drive_state(None)
   routes = visible_dashcam_routes()
   total = len(routes)
   end = min(offset + limit, total)
+  page_slice = routes[offset:end]
+  wanted = {str(entry.get("route") or "") for entry in page_slice}
+  unfiltered_by_route: dict[str, list[str]] = {}
+  if wanted:
+    for entry in cached_dashcam_routes():
+      key = str(entry.get("route") or "")
+      if key in wanted:
+        unfiltered_by_route[key] = list(entry.get("segmentFolders") or [])
+  top_level_entries = _read_realdata_top_level_entries() if page_slice else []
   return {
     "ok": True,
     "routes": [
-      route_with_segment_page(entry, 0, segment_limit, sort)
-      for entry in routes[offset:end]
+      route_with_segment_page(
+        entry,
+        0,
+        segment_limit,
+        sort,
+        runtime_state=state,
+        unfiltered_segments=unfiltered_by_route.get(str(entry.get("route") or "")),
+        top_level_entries=top_level_entries,
+      )
+      for entry in page_slice
     ],
+    "isOnroad": state.is_onroad,
+    "driveStateUnavailable": state.state_unavailable,
+    "currentRoute": state.current_route,
+    "storage": storage_info(),
     "root": DASHCAM_ROOT,
     "offset": offset,
     "limit": limit,
@@ -277,6 +859,24 @@ def _routes_page_payload(offset: int, limit: int, segment_limit: int, sort: str)
     "nextOffset": end if end < total else None,
     "hasMore": end < total,
   }
+
+
+async def api_dashcam_route_delete(request: web.Request) -> web.Response:
+  route = request.match_info.get("route", "")
+  try:
+    payload = await asyncio.to_thread(
+      delete_dashcam_route,
+      route,
+      lambda: runtime_drive_state(request),
+    )
+    return web.json_response(payload)
+  except DashcamDeleteError as e:
+    return web.json_response(
+      {"ok": False, "error": e.message, "error_code": e.error_code},
+      status=e.status,
+    )
+  except Exception as e:
+    return web.json_response({"ok": False, "error": str(e)}, status=500)
 
 
 async def api_dashcam_routes(request: web.Request) -> web.Response:
@@ -290,7 +890,8 @@ async def api_dashcam_routes(request: web.Request) -> web.Response:
       DASHCAM_SEGMENT_LIMIT_MAX,
     )
     sort = normalized_sort(request)
-    payload = await asyncio.to_thread(_routes_page_payload, offset, limit, segment_limit, sort)
+    state = await asyncio.to_thread(runtime_drive_state, request)
+    payload = await asyncio.to_thread(_routes_page_payload, offset, limit, segment_limit, sort, state)
     return web.json_response(payload)
   except Exception as e:
     return web.json_response({"ok": False, "error": str(e)}, status=500)
@@ -580,6 +1181,7 @@ async def api_dashcam_read_state_update(request: web.Request) -> web.Response:
 
 def register(app: web.Application) -> None:
   app.router.add_get("/api/dashcam/routes", api_dashcam_routes)
+  app.router.add_delete("/api/dashcam/routes/{route:.+}", api_dashcam_route_delete)
   app.router.add_get("/api/dashcam/read-state", api_dashcam_read_state)
   app.router.add_post("/api/dashcam/read-state", api_dashcam_read_state_update)
   app.router.add_get("/api/dashcam/segments/{route}", api_dashcam_segments)

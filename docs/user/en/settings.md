@@ -423,7 +423,7 @@ Negative relative speed means the gap is closing; positive relative speed means 
 
 An APN label remaining in the `ShowRouteInfo` description refers to route-input state. It is not an indication that CarrotMan or CarrotLink is supported.
 
-With `ShowCustomBrightness=0`, the device adjusts screen brightness automatically while driving. `OnroadAutoBrightnessMin` sets the minimum in this mode. It defaults to 10% and is adjustable from 0% to 100% in 1% steps. Set it to 0% to use the original 3–80% automatic range.
+With `ShowCustomBrightness=0`, the device adjusts screen brightness automatically while driving. `OnroadAutoBrightnessMin` sets the minimum in this mode. It defaults to 10% and is adjustable from 0% to 100% in 1% steps. Set it to 0% to use the 3–100% automatic brightness range.
 
 `ShowCameraWithCluster=0` keeps the existing default: while the external HUD is connected, the on-device camera is hidden. Set it to `1` to show the on-device camera video.
 

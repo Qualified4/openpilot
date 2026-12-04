@@ -252,9 +252,17 @@ fn logs(indices: std::ops::RangeInclusive<u64>) -> Vec<(u64, String)> {
 }
 
 fn status(service: &Arc<Service>, dashcam: &super::super::cache::Service) -> Json {
-    let payload = super::super::pages::segments_payload(dashcam, service, ROAD, 0, 1, false)
-        .unwrap()
-        .unwrap();
+    let payload = super::super::pages::segments_payload(
+        dashcam,
+        service,
+        &super::super::delete::RuntimeState::default(),
+        ROAD,
+        0,
+        1,
+        false,
+    )
+    .unwrap()
+    .unwrap();
     serde_json::from_str::<Json>(&payload.encode().unwrap()).unwrap()["road_viewer"].clone()
 }
 
@@ -287,7 +295,16 @@ async fn badges_count_default_files_while_selected_originals_remain_queued() {
         vec![(0, "qcamera.ts".into()), (0, "rlog.zst".into())]
     );
 
-    let routes = super::super::pages::routes_payload(&dashcam, &service, 0, 1, 1, false).unwrap();
+    let routes = super::super::pages::routes_payload(
+        &dashcam,
+        &service,
+        &super::super::delete::RuntimeState::default(),
+        0,
+        1,
+        1,
+        false,
+    )
+    .unwrap();
     let routes: Json = serde_json::from_str(&routes.encode().unwrap()).unwrap();
     let badge = &routes["routes"][0]["road_viewer"];
     assert_eq!(badge["status"], "uploaded");
@@ -346,7 +363,16 @@ async fn persists_confirmed_files_and_sends_only_new_or_changed_sources() {
         None,
         None,
     );
-    let routes = super::super::pages::routes_payload(&dashcam, &service, 0, 1, 1, false).unwrap();
+    let routes = super::super::pages::routes_payload(
+        &dashcam,
+        &service,
+        &super::super::delete::RuntimeState::default(),
+        0,
+        1,
+        1,
+        false,
+    )
+    .unwrap();
     let routes: Json = serde_json::from_str(&routes.encode().unwrap()).unwrap();
     assert_eq!(routes["routes"][0]["road_viewer"]["status"], "partial");
     assert_eq!(status(&service, &dashcam)["uploaded_segments"], 3);

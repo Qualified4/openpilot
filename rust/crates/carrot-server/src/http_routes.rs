@@ -100,12 +100,7 @@ pub(crate) async fn dispatch(
         return Ok(crate::screenrecord::handle(request, service).await);
     }
     if crate::dashcam::matches(request.uri().path()) {
-        return Ok(crate::dashcam::handle(
-            request,
-            Arc::clone(&app.dashcam),
-            Arc::clone(&app.road_viewer),
-        )
-        .await);
+        return Ok(crate::dashcam::handle(request, Arc::clone(&app)).await);
     }
     if crate::dashcam::metadata_matches(request.uri().path()) {
         return Ok(

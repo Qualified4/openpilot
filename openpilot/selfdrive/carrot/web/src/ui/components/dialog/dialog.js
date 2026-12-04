@@ -209,6 +209,9 @@ export function createDialogController(environment = {}) {
       appDialogChoices.className = "app-dialog__choices";
       appDialogChoices.style.removeProperty("--app-dialog-choice-columns");
     }
+    if (appDialogConfirm) {
+      appDialogConfirm.classList.remove("btn--danger");
+    }
   }
 
   function dialogCancelResult(state) {
@@ -426,7 +429,9 @@ export function createDialogController(environment = {}) {
     else appDialogBody.textContent = String(message);
     appDialogBody.hidden = isForm && !String(messageHtml || message).trim();
     appDialogBody.style.flex = hasChoices ? "0 0 auto" : "1 1 auto";
+    const confirmDanger = options.confirmDanger === true;
     appDialogConfirm.textContent = confirmLabel;
+    appDialogConfirm.classList.toggle("btn--danger", confirmDanger);
     appDialogCancel.textContent = cancelLabel;
     appDialogConfirm.disabled = false;
     appDialogCancel.disabled = false;
@@ -581,7 +586,7 @@ export function createDialogController(environment = {}) {
               currentChoice.scrollIntoView({ block: "center", inline: "nearest" });
             }
           }
-        } else if (mode === "choice") {
+        } else if (mode === "choice" || (confirmDanger && showCancel)) {
           appDialogCancel.focus();
         } else {
           appDialogConfirm.focus();
@@ -674,6 +679,7 @@ export function createDialogController(environment = {}) {
       html: options.html,
       confirmLabel: options.confirmLabel,
       cancelLabel: options.cancelLabel,
+      confirmDanger: options.confirmDanger === true,
     });
   }
 

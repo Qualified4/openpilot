@@ -184,7 +184,6 @@ impl Runtime {
                         now: (context.now_monotonic)(),
                         left_down: frame.events.iter().any(|event| event.down),
                         brightness_worker_busy: hardware.brightness_busy(),
-                        exposure_percent: input.exposure_percent,
                     },
                 );
                 for effect in values {

@@ -355,6 +355,9 @@ def test_onroad_auto_brightness_min_matches_registry_and_translations(params):
   item = next(p for p in params if p["name"] == "OnroadAutoBrightnessMin")
   assert (item["min"], item["max"], item["unit"], item["default"], item["display_unit"]) == (0, 100, 1, 10, "percent")
   assert all(item[field].strip() for field in ("title", "descr", "etitle", "edescr", "ctitle", "cdescr"))
+  assert "3~100%" in item["descr"]
+  assert "3–100%" in item["edescr"]
+  assert "3% 至 100%" in item["cdescr"]
   assert '{"OnroadAutoBrightnessMin", {PERSISTENT, INT, "10"}}' in PARAMS_KEYS_PATH.read_text(encoding="utf-8")
 
 

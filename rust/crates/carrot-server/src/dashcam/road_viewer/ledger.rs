@@ -148,16 +148,43 @@ impl Ledger {
         self.origin == credentials.url && self.device_id == credentials.device_id
     }
 
+    pub(in crate::dashcam) fn snapshot_segments<'a>(
+        &self,
+        segments: impl IntoIterator<Item = &'a str>,
+    ) -> SegmentSnapshot {
+        let mut copied = HashMap::new();
+        for segment in segments {
+            if copied.contains_key(segment) {
+                continue;
+            }
+            if let Some(files) = self.segments.get(segment) {
+                let entries = files
+                    .iter()
+                    .map(|(name, entry)| (name.clone(), entry.fingerprint))
+                    .collect();
+                copied.insert(segment.to_owned(), entries);
+            }
+        }
+        SegmentSnapshot { segments: copied }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(in crate::dashcam) struct SegmentSnapshot {
+    segments: HashMap<String, HashMap<String, Fingerprint>>,
+}
+
+impl SegmentSnapshot {
     fn contains(&self, root: &Path, segment: &str, file: &SourceFile) -> bool {
         self.segments
             .get(segment)
             .and_then(|files| files.get(&file.name))
-            .is_some_and(|entry| {
+            .is_some_and(|expected| {
                 fs::symlink_metadata(root.join(segment).join(&file.name))
                     .ok()
                     .and_then(|meta| source::identity(&meta).ok())
                     .is_some_and(|fingerprint| {
-                        fingerprint.size == file.size && fingerprint == entry.fingerprint
+                        fingerprint.size == file.size && fingerprint == *expected
                     })
             })
     }

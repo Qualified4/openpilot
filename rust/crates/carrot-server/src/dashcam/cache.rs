@@ -20,6 +20,7 @@ pub struct Service {
     pub catalog: Catalog,
     pub(super) read_state: ReadState,
     cached: Mutex<Cached>,
+    pub(super) delete_lock: Mutex<()>,
     monotonic: Mutex<Option<f64>>,
     wall: Option<i64>,
 }
@@ -29,8 +30,12 @@ impl Service {
     }
 
     pub fn original(config: &Config) -> Arc<Self> {
+        let root = std::env::var_os("CARROT_DASHCAM_ROOT")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/data/media/0/realdata".into());
         Self::for_test(
-            "/data/media/0/realdata".into(),
+            root,
             config.state.join("dashcam_read_state.json"),
             None,
             None,
@@ -51,6 +56,7 @@ impl Service {
                 time: 0.,
                 routes: None,
             }),
+            delete_lock: Mutex::new(()),
             monotonic: Mutex::new(monotonic),
             wall,
         })
@@ -93,6 +99,58 @@ impl Service {
                 .and_then(|value| value.to_i64())
                 .unwrap_or(0)
         })
+    }
+    pub fn invalidate_cache(&self) -> Result<(), Failure> {
+        {
+            let mut cached = self
+                .cached
+                .lock()
+                .map_err(|_| Error::Source("dashcam route lock poisoned".into()))?;
+            cached.signature = None;
+            cached.time = 0.;
+            cached.routes = None;
+        }
+        self.catalog.invalidate()
+    }
+    pub fn storage_info(&self) -> Option<Value> {
+        let target = if self.root.exists() {
+            self.root.as_path()
+        } else {
+            self.root.parent()?
+        };
+        let stat = rustix::fs::statvfs(target).ok()?;
+        let unit = u128::from(if stat.f_frsize > 0 {
+            stat.f_frsize
+        } else {
+            stat.f_bsize
+        });
+        let total = u128::from(stat.f_blocks).saturating_mul(unit);
+        let available = u128::from(stat.f_bavail).saturating_mul(unit);
+        let used = total.saturating_sub(available);
+        Some(Value::object([
+            ("totalBytes", Value::integer(total.min(u128::from(u64::MAX)) as u64)),
+            (
+                "availableBytes",
+                Value::integer(available.min(u128::from(u64::MAX)) as u64),
+            ),
+            ("usedBytes", Value::integer(used.min(u128::from(u64::MAX)) as u64)),
+        ]))
+    }
+    pub(super) fn route_delete_status(
+        &self,
+        route: &str,
+        top_level_entries: Option<&[std::ffi::CString]>,
+        route_segments: &[Value],
+        is_current_route: bool,
+    ) -> (bool, bool, Option<&'static str>) {
+        super::delete::inspect_route_candidates_for_get(
+            &self.root,
+            route,
+            top_level_entries,
+            route_segments,
+            is_current_route,
+            SystemTime::now(),
+        )
     }
     pub fn cached_routes(&self) -> Result<Vec<Value>, Failure> {
         let signature = fs::metadata(&self.root).ok().map(|metadata| {

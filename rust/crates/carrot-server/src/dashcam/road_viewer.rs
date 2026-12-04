@@ -1,6 +1,6 @@
 mod client;
 mod ledger;
-pub(super) use ledger::Ledger;
+pub(super) use ledger::SegmentSnapshot;
 mod source;
 mod transfer;
 
@@ -182,16 +182,20 @@ impl Service {
         Ok((StatusCode::OK, status))
     }
 
-    pub(super) fn with_upload_status<T>(
+    pub(super) fn upload_status_snapshot<'a>(
         &self,
-        f: impl FnOnce(bool, Option<&ledger::Ledger>) -> T,
-    ) -> T {
+        segments: impl IntoIterator<Item = &'a str>,
+    ) -> (bool, Option<ledger::SegmentSnapshot>) {
         let credentials = Credentials::load(&self.path).ok().flatten();
-        let ledger = self.ledger.read();
-        let matched = credentials
-            .as_ref()
-            .is_some_and(|credentials| ledger.matches(credentials));
-        f(credentials.is_some(), matched.then_some(&*ledger))
+        let paired = credentials.is_some();
+        let snapshot = {
+            let ledger = self.ledger.read();
+            credentials
+                .as_ref()
+                .filter(|credentials| ledger.matches(credentials))
+                .map(|_| ledger.snapshot_segments(segments))
+        };
+        (paired, snapshot)
     }
 
     async fn select(
@@ -302,9 +306,12 @@ impl Service {
             let ledger = Arc::clone(&self.ledger);
             let target = credentials.clone();
             (summaries, skipped, counts) = tokio::task::spawn_blocking(move || {
-                let ledger = ledger.read();
-                let filter = (only_unuploaded && ledger.matches(&target)).then_some(&*ledger);
-                partition(&root, &segments, options, filter)
+                let snapshot = {
+                    let ledger = ledger.read();
+                    (only_unuploaded && ledger.matches(&target))
+                        .then(|| ledger.snapshot_segments(segments.iter().map(String::as_str)))
+                };
+                partition(&root, &segments, options, snapshot.as_ref())
             })
             .await
             .map_err(|_| LOCAL_FILE)??;
@@ -416,7 +423,7 @@ fn partition(
     root: &std::path::Path,
     segments: &[String],
     options: Options,
-    ledger: Option<&ledger::Ledger>,
+    ledger: Option<&ledger::SegmentSnapshot>,
 ) -> Result<(Vec<Summary>, Vec<Json>, SelectionCounts)> {
     let mut summaries = Vec::new();
     let mut skipped = Vec::new();

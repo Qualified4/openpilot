@@ -5339,3 +5339,89 @@ fn rw401_codex_review_regressions() {
         );
     }
 }
+
+#[test]
+fn vision_only_side_motorcycle_accepts_device_latency_up_to_350ms_and_rejects_stale() {
+    use crate::input::model_v2::Line;
+
+    let path = ps(&[(0., 0.), (10., 0.), (20., 0.), (30., 0.)]);
+    let road_model = Model {
+        lane_lines: [-5.25, -1.75, 1.75, 5.25]
+            .map(|y| Line {
+                x: vec![0., 30.],
+                y: vec![y, y],
+            })
+            .into(),
+        lane_line_probs: vec![0.8; 4],
+        road_edges: Vec::new(),
+    };
+
+    // Realistic SideL latency on device is 202-258 ms (capture + MNN inference + 20 Hz tick wait).
+    // Verify age=0.25 s creates and confirms a vision-only LF motorcycle track, while age=0.40 s is rejected.
+    let mut engine = MapEngine::default();
+    let mut confirmed_lf = None;
+    for tick in 0..40_u32 {
+        let mut e = input(tick, &[]);
+        e.speed = 0.0;
+        e.road = Some(RoadObservation {
+            time: e.time,
+            path: &path,
+            lines: Some(&road_model),
+            road_edge_stds: [0.2; 2],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let vis = if tick >= 10 && (tick - 10) % 6 == 0 {
+            vec![VisionObservation {
+                time: e.time - 0.25,
+                x: 3.0,
+                y: -3.2,
+                kind: VehicleKind::Motorcycle,
+                confidence: 0.65,
+                position: true,
+            }]
+        } else {
+            Vec::new()
+        };
+        e.vision = &vis;
+        let out = engine.step(e);
+        if let Some(lf) = out.slots[1] {
+            confirmed_lf = Some(lf);
+        }
+    }
+    let lf = confirmed_lf.expect("SideL motorcycle at age=250 ms must create and confirm LF track");
+    assert_eq!(lf.kind, VehicleKind::Motorcycle);
+
+    // Observations older than 350 ms (e.g. 400 ms) must still be rejected for vision-only track creation.
+    let mut stale_engine = MapEngine::default();
+    for tick in 0..40_u32 {
+        let mut e = input(tick, &[]);
+        e.speed = 0.0;
+        e.road = Some(RoadObservation {
+            time: e.time,
+            path: &path,
+            lines: Some(&road_model),
+            road_edge_stds: [0.2; 2],
+            changing_lanes: false,
+            meta: ModelMeta::default(),
+        });
+        let vis = if tick >= 10 && (tick - 10) % 6 == 0 {
+            vec![VisionObservation {
+                time: e.time - 0.40,
+                x: 3.0,
+                y: -3.2,
+                kind: VehicleKind::Motorcycle,
+                confidence: 0.65,
+                position: true,
+            }]
+        } else {
+            Vec::new()
+        };
+        e.vision = &vis;
+        let out = stale_engine.step(e);
+        assert!(
+            out.slots[1].is_none(),
+            "stale age=400 ms vision observation must not create a vision-only track"
+        );
+    }
+}

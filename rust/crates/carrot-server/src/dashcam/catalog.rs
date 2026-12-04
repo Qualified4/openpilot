@@ -11,9 +11,43 @@ use std::{
     sync::Mutex,
 };
 
+pub const MAX_CACHED_SEGMENTS: usize = 1024;
+
+struct BoundedCache<V> {
+    generation: u64,
+    entries: HashMap<Vec<u32>, V>,
+}
+
+impl<V: Copy> BoundedCache<V> {
+    fn new() -> Self {
+        Self {
+            generation: 0,
+            entries: HashMap::new(),
+        }
+    }
+    fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries.clear();
+        self.entries.shrink_to(0);
+    }
+    fn get(&self, key: &[u32]) -> (u64, Option<V>) {
+        (self.generation, self.entries.get(key).copied())
+    }
+    fn insert_if_current(&mut self, expected_generation: u64, key: Vec<u32>, value: V) {
+        if self.generation != expected_generation {
+            return;
+        }
+        if !self.entries.contains_key(&key) && self.entries.len() >= MAX_CACHED_SEGMENTS {
+            return;
+        }
+        self.entries.insert(key, value);
+    }
+}
+
 pub struct Catalog {
     root: PathBuf,
-    end_epochs: Mutex<HashMap<Vec<u32>, i64>>,
+    end_epochs: Mutex<BoundedCache<i64>>,
+    segment_sizes: Mutex<BoundedCache<u64>>,
 }
 pub type RouteKey = (u8, u32, Vec<u32>, Vec<u32>);
 pub fn route_creation_key(route: &Value) -> Result<RouteKey, Failure> {
@@ -53,7 +87,8 @@ impl Catalog {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
-            end_epochs: Mutex::new(HashMap::new()),
+            end_epochs: Mutex::new(BoundedCache::new()),
+            segment_sizes: Mutex::new(BoundedCache::new()),
         }
     }
     pub fn invalidate(&self) -> Result<(), Failure> {
@@ -61,7 +96,25 @@ impl Catalog {
             .lock()
             .map_err(|_| Error::Source("dashcam epoch lock poisoned".into()))?
             .clear();
+        self.segment_sizes
+            .lock()
+            .map_err(|_| Error::Source("dashcam size lock poisoned".into()))?
+            .clear();
         Ok(())
+    }
+    #[cfg(test)]
+    pub(super) fn cached_size_count(&self) -> usize {
+        self.segment_sizes
+            .lock()
+            .map(|cache| cache.entries.len())
+            .unwrap_or(0)
+    }
+    #[cfg(test)]
+    pub(super) fn cached_size_capacity(&self) -> usize {
+        self.segment_sizes
+            .lock()
+            .map(|cache| cache.entries.capacity())
+            .unwrap_or(0)
     }
     pub fn segment_is_complete(&self, segment: &Value) -> Result<bool, Failure> {
         selectors::segment_is_complete(&self.root, segment)
@@ -131,13 +184,12 @@ impl Catalog {
     }
     fn end_epoch(&self, segment: &Value) -> Result<i64, Failure> {
         let points = paths::points(segment)?;
-        if let Some(epoch) = self
+        let (generation, cached) = self
             .end_epochs
             .lock()
             .map_err(|_| Error::Source("dashcam epoch lock poisoned".into()))?
-            .get(&points)
-            .copied()
-        {
+            .get(&points);
+        if let Some(epoch) = cached {
             return Ok(epoch);
         }
         let epoch = source_video_end_epoch(
@@ -149,7 +201,7 @@ impl Catalog {
             self.end_epochs
                 .lock()
                 .map_err(|_| Error::Source("dashcam epoch lock poisoned".into()))?
-                .insert(points, epoch);
+                .insert_if_current(generation, points, epoch);
         }
         Ok(epoch)
     }
@@ -222,4 +274,79 @@ impl Catalog {
             last_end.max(0),
         ))
     }
+    pub fn segment_size(&self, segment: &Value) -> Result<u64, Failure> {
+        let points = paths::points(segment)?;
+        let (generation, cached) = self
+            .segment_sizes
+            .lock()
+            .map_err(|_| Error::Source("dashcam size lock poisoned".into()))?
+            .get(&points);
+        if let Some(size) = cached {
+            return Ok(size);
+        }
+        let path = self
+            .root
+            .join(paths::value_path(&Value::Text(points.clone()))?);
+        let size = dir_regular_bytes(&path);
+        if size > 0 && selectors::segment_dir_is_complete(&path) {
+            self.segment_sizes
+                .lock()
+                .map_err(|_| Error::Source("dashcam size lock poisoned".into()))?
+                .insert_if_current(generation, points, size);
+        }
+        Ok(size)
+    }
+    pub fn route_size(&self, segments: &[Value]) -> Result<u64, Failure> {
+        let mut total = 0_u64;
+        for segment in segments {
+            total = total.saturating_add(self.segment_size(segment)?);
+        }
+        Ok(total)
+    }
+    pub fn segment_has_preserve(&self, segment: &Value) -> bool {
+        let Ok(points) = paths::points(segment) else {
+            return false;
+        };
+        let Ok(rel) = paths::value_path(&Value::Text(points)) else {
+            return false;
+        };
+        has_preserve_xattr(&self.root.join(rel))
+    }
+    pub fn route_has_preserve(&self, segments: &[Value]) -> bool {
+        segments.iter().any(|segment| self.segment_has_preserve(segment))
+    }
+}
+
+fn dir_regular_bytes(root: &Path) -> u64 {
+    let mut stack = vec![root.to_path_buf()];
+    let mut total = 0_u64;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let kind = meta.file_type();
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                stack.push(path);
+            } else if kind.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+pub(super) fn has_preserve_xattr(path: &Path) -> bool {
+    let mut buffer = [0_u8; 2];
+    matches!(
+        rustix::fs::lgetxattr(path, "user.preserve", &mut buffer[..]),
+        Ok(1) if buffer[0] == b'1'
+    )
 }

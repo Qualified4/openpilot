@@ -1,10 +1,54 @@
 import hashlib
 import os
+import re
 import time
 
 from aiohttp import web
 
 from ...config import DASHCAM_ROOT, DASHCAM_CACHE_DIR
+
+VALID_ROUTE_PATTERN = re.compile(
+  r"^(?:[0-9a-fA-F]{8}--[0-9a-fA-F]{10}|[0-9]{4}-[0-9]{2}-[0-9]{2}--[0-9]{2}-[0-9]{2}-[0-9]{2}(?:--[0-9a-fA-F]{1,16})?|[0-9]{8}--[0-9]{6})$",
+  re.ASCII,
+)
+
+
+def validate_route_name(route: str) -> str:
+  value = str(route or "")
+  if (
+    not value
+    or not value.isascii()
+    or "/" in value
+    or "\\" in value
+    or "\x00" in value
+    or ".." in value
+    or any(ch.isspace() for ch in value)
+    or not VALID_ROUTE_PATTERN.fullmatch(value)
+  ):
+    raise ValueError("invalid route name")
+  return value
+
+
+def is_matching_segment_name(name: str, route: str) -> bool:
+  prefix = f"{route}--"
+  if not name.startswith(prefix):
+    return False
+  suffix = name[len(prefix):]
+  return bool(suffix) and suffix.isascii() and suffix.isdigit()
+
+
+def classify_route_entry(name: str, route: str) -> str:
+  """Classify a realdata entry relative to `route` using the same last-`--` split as catalog grouping.
+  Returns 'valid', 'invalid', or 'unrelated'.
+  """
+  if "--" not in name:
+    return "unrelated"
+  head, suffix = name.rsplit("--", 1)
+  if head != route:
+    return "unrelated"
+  if suffix and suffix.isascii() and suffix.isdigit():
+    return "valid"
+  return "invalid"
 
 
 def safe_segment(segment: str) -> str:
