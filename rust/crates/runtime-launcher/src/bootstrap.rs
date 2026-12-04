@@ -192,9 +192,10 @@ fn model_boot_fallback(
 ) -> Result<bool, Error> {
     match status.code() {
         Some(0) => Ok(delivery_failed),
-        // EX_TEMPFAIL is reserved by openpilot-usbgpu-model --boot for a
-        // bounded smoke timeout; use the existing internal-model startup path.
-        Some(75) => Ok(true),
+        // EX_TEMPFAIL (75) is reserved by openpilot-usbgpu-model --boot for a
+        // bounded smoke timeout; 76 is reserved for explicit artifact/companion
+        // integrity failure. Both force the internal-model startup path for this boot.
+        Some(75 | 76) => Ok(true),
         _ => Err(Error::Configuration("native model readiness failed".into())),
     }
 }
@@ -1228,5 +1229,105 @@ mod p0_4_launcher_tests {
             !log.contains(&format!("HANDOFF:PID={parent_pid}:")),
             "non-delta must spawn child handoff, not exec in same PID: {log}"
         );
+    }
+
+    #[test]
+    fn egpu_boot_integrity_failure_forces_internal_model_fallback_and_passes_defer_flag() {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(!model_boot_fallback(std::process::ExitStatus::from_raw(0), false).unwrap());
+        assert!(model_boot_fallback(std::process::ExitStatus::from_raw(0), true).unwrap());
+        assert!(model_boot_fallback(std::process::ExitStatus::from_raw(75 << 8), false).unwrap());
+        assert!(model_boot_fallback(std::process::ExitStatus::from_raw(76 << 8), false).unwrap());
+        assert!(model_boot_fallback(std::process::ExitStatus::from_raw(1 << 8), false).is_err());
+
+        for (boot_rc, expect_fallback) in [(76, "1"), (0, "")] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = Paths {
+                repository: temp.path().join("openpilot"),
+                data: temp.path().join("data"),
+                temporary: temp.path().join("tmp"),
+                system: temp.path().join("sys"),
+            };
+            fs::create_dir_all(paths.repository.join("rust/bin")).unwrap();
+            fs::create_dir_all(&paths.data).unwrap();
+            fs::create_dir_all(&paths.temporary).unwrap();
+            fs::create_dir_all(paths.system.join("sys/bus/usb/devices")).unwrap();
+            git(&paths.repository, &["init", "-q"]);
+            let sha = git(&paths.repository, &["commit", "--allow-empty", "-qm", "v1"]);
+            let _ = sha;
+            let events = temp.path().join("events.log");
+            write_script(
+                &paths.repository.join("rust/bin/openpilot-usbgpu-model"),
+                &format!(
+                    "#!/bin/sh\necho \"MODEL:$*\" >> \"{}\"\ncase \"$1\" in\n  --freeze-boot|--present|--prepare-for-startup) exit 0 ;;\n  --boot) exit {boot_rc} ;;\n  *) exit 0 ;;\nesac\n",
+                    events.display(),
+                ),
+            );
+            let exe = env::current_exe().unwrap();
+            write_script(
+                &paths.repository.join("rust/bin/openpilot-manager"),
+                &format!(
+                    "#!/bin/sh\necho \"MANAGER:STARTUP_FAILED=${{CARROT_BIG_MODEL_STARTUP_FAILED:-}}\" >> \"{}\"\nP04_TEST_MODE=handoff_child P04_TEST_LOG=\"{}\" P04_TEST_TAG=MANAGER_LOCK exec \"{}\" --exact bootstrap::p0_4_launcher_tests::launcher_test_child --nocapture\n",
+                    events.display(),
+                    events.display(),
+                    exe.display(),
+                ),
+            );
+            write_script(
+                &paths.repository.join("rust/bin/openpilot-spinner"),
+                "#!/bin/sh\ncat >/dev/null\n",
+            );
+            write_script(
+                &paths.repository.join("rust/bin/openpilot-process-child"),
+                &format!(
+                    "#!/bin/sh\nP04_TEST_MODE=process_child P04_REQ_FILE=\"$1\" exec \"{}\" --exact bootstrap::p0_4_launcher_tests::launcher_test_child --nocapture\n",
+                    exe.display(),
+                ),
+            );
+            // Minimal valid sealed manifest so Manifest::bind_descendant succeeds.
+            let head = git(&paths.repository, &["rev-parse", "HEAD"]);
+            let manifest = serde_json::json!({
+                "schema": 1,
+                "source_commit": head,
+                "agnos_version": "19.8-carrot-bt1",
+                "files": [],
+            });
+            fs::write(
+                paths.repository.join("rust/runtime-manifest.json"),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            let digest = "0".repeat(64);
+            let lock = File::create(paths.temporary.join("boot.lock")).unwrap();
+            let stopped = AtomicBool::new(false);
+            let mut signals = signal_hook::iterator::Signals::new([
+                signal_hook::consts::SIGTERM,
+                signal_hook::consts::SIGINT,
+            ])
+            .unwrap();
+            let mut spinner = openpilot_runtime_installer::progress::Spinner::new(
+                paths.binary("openpilot-spinner"),
+                paths.repository.clone(),
+            );
+            ready(
+                &paths,
+                &lock,
+                &stopped,
+                &mut signals,
+                Some(digest),
+                &mut spinner,
+            )
+            .unwrap();
+            let log = fs::read_to_string(&events).unwrap();
+            assert!(
+                log.contains("--prepare-for-startup")
+                    && log.contains("--defer-companion-verify"),
+                "launcher must pass --defer-companion-verify to --prepare-for-startup: {log}"
+            );
+            assert!(
+                log.contains(&format!("MANAGER:STARTUP_FAILED={expect_fallback}\n")),
+                "boot_rc={boot_rc} expected STARTUP_FAILED={expect_fallback:?}, got:\n{log}"
+            );
+        }
     }
 }

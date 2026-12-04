@@ -70,6 +70,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut manifest_url = None;
     let mut network_wait_seconds = 0.0;
     let mut retry_network = false;
+    let mut defer_companion_verify = false;
     let model_path = if mode == "--smoke" {
         Some(PathBuf::from(argument(&mut args)?))
     } else {
@@ -86,6 +87,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             "--expect-assets-manifest" => expected_assets = Some(argument(&mut args)?),
             "--manifest-url" => manifest_url = Some(argument(&mut args)?),
             "--retry-network" => retry_network = true,
+            "--defer-companion-verify" => defer_companion_verify = true,
             "--network-wait-seconds" => {
                 network_wait_seconds = argument(&mut args)?.parse::<f64>()?
             }
@@ -103,6 +105,12 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             "network wait seconds must be non-negative"
         )?;
         return Ok(ExitCode::from(2));
+    }
+    if defer_companion_verify && mode != "--prepare-for-startup" {
+        return Err(
+            Error::Contract("--defer-companion-verify is only valid with --prepare-for-startup")
+                .into(),
+        );
     }
     let manifest_url = match manifest_url {
         Some(url) => url,
@@ -150,15 +158,32 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 &boot::Config { paths, worker, runner: std::env::current_exe()?, devices, identity_root },
                 &cancelled,
             )?;
-            emit(serde_json::json!({"prepared": preparation == boot::Preparation::Ready}))?;
-            if preparation == boot::Preparation::TimedOut {
-                // The launcher recognizes EX_TEMPFAIL from --boot as a request
-                // for its existing internal-model fallback for this boot.
-                return Ok(ExitCode::from(75));
+            emit(serde_json::json!({
+                "prepared": preparation == boot::Preparation::Ready,
+                "fallback": matches!(preparation, boot::Preparation::TimedOut | boot::Preparation::IntegrityFailed),
+            }))?;
+            match preparation {
+                boot::Preparation::TimedOut => {
+                    // The launcher recognizes EX_TEMPFAIL from --boot as a request
+                    // for its existing internal-model fallback for this boot.
+                    return Ok(ExitCode::from(75));
+                }
+                boot::Preparation::IntegrityFailed => {
+                    // Explicit artifact/companion integrity failure: force internal-model
+                    // fallback for this boot so delayed admission cannot retry tampered files.
+                    return Ok(ExitCode::from(76));
+                }
+                boot::Preparation::Ready | boot::Preparation::Unavailable => {}
             }
         }
         "--prepare-for-startup" => {
-            let delivered = model_delivery::background::prepare_for_startup(&paths, &manifest_url, retry_network, &cancelled)?;
+            let delivered = model_delivery::background::prepare_for_startup_with_options(
+                &paths,
+                &manifest_url,
+                retry_network,
+                defer_companion_verify,
+                &cancelled,
+            )?;
             return Ok(if delivered { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
         "--ensure-if-egpu" => {

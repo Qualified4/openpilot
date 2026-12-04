@@ -151,8 +151,14 @@ impl Renderer {
             if fonts.contains_key(name) {
                 continue;
             }
-            let id = load_font_with_fallback(surface.pin_mut(), &font_dir, name)?;
-            fonts.insert(name, id);
+            match load_font_with_fallback(surface.pin_mut(), &font_dir, name) {
+                Ok(id) => {
+                    fonts.insert(name, id);
+                }
+                Err(error) => {
+                    eprintln!("Font {name} unavailable, using safe fallback: {error}");
+                }
+            }
         }
         if !spinner {
             let primary_src = resolve_source_font(&font_dir, "KaiGenGothicKR-Bold")
@@ -170,13 +176,12 @@ impl Renderer {
                 }
             }
         }
-        let normal = *fonts
-            .get(normal_name)
-            .ok_or(Error::Contract("normal font missing"))?;
+        let normal = match fonts.get(normal_name).copied() {
+            Some(id) => id,
+            None => surface.pin_mut().default_font()?,
+        };
         let medium = *fonts.get("Inter-Medium").unwrap_or(&normal);
-        let pretendard = *fonts
-            .get("Pretendard-SemiBold")
-            .ok_or(Error::Contract("Pretendard font missing"))?;
+        let pretendard = *fonts.get("Pretendard-SemiBold").unwrap_or(&normal);
         let display = fonts.get("KaiGenGothicKR-Bold").copied();
         let mut renderer = Self {
             texture_releases: Rc::default(),

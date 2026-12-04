@@ -231,6 +231,7 @@ pub enum Preparation {
     Ready,
     Unavailable,
     TimedOut,
+    IntegrityFailed,
 }
 
 pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, Error> {
@@ -261,6 +262,7 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
     };
     let mut verified_generic = None;
     let mut installed = None;
+    let mut integrity_failed = false;
     match precompiled::inspect_boot_generic(&model, &config.paths.cache, &config.paths.assets) {
         Ok(Some(ready)) => {
             match installed_attempt_generic(config, &model, &ready, true, cancelled) {
@@ -269,6 +271,7 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
                     return record_failed_attempt(config, &model, &ready.path, failed);
                 }
                 Ok(GenericAttempt::NeedsRedownload(error)) => {
+                    integrity_failed = true;
                     eprintln!("Precompiled eGPU artifact verification failed; refreshing: {error}");
                     match precompiled::ensure_original_for_boot(
                         &super::agent(8),
@@ -325,6 +328,7 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
             }
         }
         Err(error) => {
+            integrity_failed = true;
             eprintln!("Precompiled eGPU model unavailable: {error}");
         }
     }
@@ -335,11 +339,13 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
                 return record_failed_attempt(config, &model, &fresh.path, failed);
             }
             Ok(GenericAttempt::NeedsRedownload(error)) => {
-                return record_failed_attempt(config, &model, &fresh.path, Failed::from(error));
+                let _ = record_failed_attempt(config, &model, &fresh.path, Failed::from(error))?;
+                return Ok(Preparation::IntegrityFailed);
             }
             Err(error @ Error::Native(crate::Error::Cancelled)) => return Err(error),
             Err(error) => {
-                return record_failed_attempt(config, &model, &fresh.path, Failed::from(error));
+                let _ = record_failed_attempt(config, &model, &fresh.path, Failed::from(error))?;
+                return Ok(Preparation::IntegrityFailed);
             }
         }
     }
@@ -367,7 +373,11 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
         "converted native local run_policy package unavailable; using internal model"
     };
     write(config, &model, Phase::Error, detail)?;
-    Ok(Preparation::Unavailable)
+    Ok(if integrity_failed {
+        Preparation::IntegrityFailed
+    } else {
+        Preparation::Unavailable
+    })
 }
 
 fn record_failed_attempt(
@@ -723,7 +733,7 @@ mod p03_p13_tests {
             "warm boot must reuse receipt without running smoke"
         );
 
-        // 3. Same-length overwrite with mtime restored -> receipt miss -> ring catches tamper -> invalidates receipt & falls back to internal model!
+        // 3. Same-length overwrite with mtime restored -> receipt miss -> ring catches tamper -> invalidates receipt & returns IntegrityFailed!
         let pkl_path = install_root.join("model.pkl");
         let orig_mtime = fs::metadata(&pkl_path).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -732,7 +742,10 @@ mod p03_p13_tests {
         f.set_times(fs::FileTimes::new().set_modified(orig_mtime))
             .unwrap();
         drop(f);
-        assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Unavailable);
+        assert_eq!(
+            prepare(&cfg, &cancelled).unwrap(),
+            Preparation::IntegrityFailed
+        );
         assert!(
             !install_root.join("boot_validation.json").exists(),
             "corrupt pickle must invalidate receipt"

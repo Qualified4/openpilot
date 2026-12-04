@@ -676,6 +676,7 @@ bool Surface::ensure_lazy_glyphs(uint32_t font_index, const std::string &text) c
       SetTextureFilter(next.texture, TEXTURE_FILTER_TRILINEAR);
     }
     if (src.font.texture.id != 0 && src.font.texture.id != default_tex) {
+      rlDrawRenderBatchActive();
       UnloadFont(src.font);
     }
     src.font = next;

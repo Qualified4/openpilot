@@ -158,32 +158,65 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
     let Ok(text) = fs::read_to_string(fnt_path) else {
         return false;
     };
+    let mut info_size: Option<i32> = None;
     let mut scale_w = None;
     let mut scale_h = None;
     let mut pages = None;
     let mut line_height = None;
+    let mut base = None;
     let mut page_file: Option<&str> = None;
     let mut declared_chars = None;
     let mut valid_char_lines = 0usize;
+    let mut seen_ids = std::collections::HashSet::new();
 
     for line in text.lines() {
-        if line.starts_with("common ") {
+        if line.starts_with("info ") {
+            if info_size.is_some() || valid_char_lines > 0 {
+                return false;
+            }
+            let Some(size) = parse_i32_attr(line, "size") else {
+                return false;
+            };
+            if size == 0 || !size.checked_abs().is_some_and(|s| s <= 4096) {
+                return false;
+            }
+            info_size = Some(size);
+        } else if line.starts_with("common ") {
+            if line_height.is_some() || valid_char_lines > 0 {
+                return false;
+            }
             line_height = parse_i32_attr(line, "lineHeight");
+            base = parse_i32_attr(line, "base");
             scale_w = parse_i32_attr(line, "scaleW");
             scale_h = parse_i32_attr(line, "scaleH");
             pages = parse_i32_attr(line, "pages");
         } else if line.starts_with("page ") {
-            if parse_i32_attr(line, "id") != Some(0) || page_file.is_some() {
+            if parse_i32_attr(line, "id") != Some(0)
+                || page_file.is_some()
+                || valid_char_lines > 0
+            {
                 return false;
             }
             page_file = parse_attr(line, "file");
         } else if line.starts_with("chars ") {
+            if declared_chars.is_some() || valid_char_lines > 0 {
+                return false;
+            }
             declared_chars = parse_i32_attr(line, "count");
         } else if line.starts_with("char ") {
-            let (Some(sw), Some(sh)) = (scale_w, scale_h) else {
+            let (Some(_), Some(sw), Some(sh), Some(1), Some(_), Some(_), Some(_)) = (
+                info_size,
+                scale_w,
+                scale_h,
+                pages,
+                line_height,
+                page_file,
+                declared_chars,
+            ) else {
                 return false;
             };
-            let (Some(x), Some(y), Some(w), Some(h)) = (
+            let (Some(id), Some(x), Some(y), Some(w), Some(h)) = (
+                parse_i32_attr(line, "id"),
                 parse_i32_attr(line, "x"),
                 parse_i32_attr(line, "y"),
                 parse_i32_attr(line, "width"),
@@ -191,21 +224,49 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
             ) else {
                 return false;
             };
-            if x < 0 || y < 0 || w < 0 || h < 0 || x + w > sw || y + h > sh {
+            let (Some(xoffset), Some(yoffset), Some(xadvance)) = (
+                parse_i32_attr(line, "xoffset"),
+                parse_i32_attr(line, "yoffset"),
+                parse_i32_attr(line, "xadvance"),
+            ) else {
+                return false;
+            };
+            if parse_i32_attr(line, "page") != Some(0) {
+                return false;
+            }
+            if !(0..=0x10_FFFF).contains(&id) || !seen_ids.insert(id) {
+                return false;
+            }
+            let (Some(right), Some(bottom)) = (x.checked_add(w), y.checked_add(h)) else {
+                return false;
+            };
+            if x < 0 || y < 0 || w < 0 || h < 0 || right > sw || bottom > sh {
+                return false;
+            }
+            if !xoffset.checked_abs().is_some_and(|v| v <= MAX_ATLAS_DIM)
+                || !yoffset.checked_abs().is_some_and(|v| v <= MAX_ATLAS_DIM)
+                || xadvance < 0
+                || xadvance > MAX_ATLAS_DIM
+            {
                 return false;
             }
             valid_char_lines += 1;
         }
     }
 
-    let (Some(sw), Some(sh), Some(1), Some(lh), Some(png_name), Some(declared)) = (
+    let (Some(_), Some(sw), Some(sh), Some(1), Some(lh), Some(base_val), Some(png_name), Some(declared)) = (
+        info_size,
         scale_w,
         scale_h,
         pages,
         line_height,
+        base,
         page_file,
         declared_chars,
     ) else {
+        return false;
+    };
+    let Ok(declared_usize) = usize::try_from(declared) else {
         return false;
     };
     if sw <= 0
@@ -213,8 +274,12 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
         || sw > MAX_ATLAS_DIM
         || sh > MAX_ATLAS_DIM
         || lh <= 0
-        || declared <= 0
-        || valid_char_lines == 0
+        || lh > MAX_ATLAS_DIM
+        || base_val < 0
+        || base_val > MAX_ATLAS_DIM
+        || declared_usize == 0
+        || declared_usize > 131_072
+        || valid_char_lines != declared_usize
     {
         return false;
     }
@@ -222,6 +287,10 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
         || png_name.contains('/')
         || png_name.contains('\\')
         || png_name.contains("..")
+        || !png_name
+            .rsplit('.')
+            .next()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
     {
         return false;
     }
@@ -261,21 +330,17 @@ pub(super) fn load_font_with_fallback(
             fnt.display()
         );
     }
-    let source = resolve_source_font(root, name).unwrap_or(fnt);
-    if !source.extension().is_some_and(|ext| ext == "fnt") {
-        eprintln!("Loading source font: {}", source.display());
-    }
+    let Some(source) = resolve_source_font(root, name) else {
+        return Err(Error::Contract(
+            "source font unavailable after atlas validation failure",
+        ));
+    };
+    eprintln!("Loading source font: {}", source.display());
     let points = font_points(name);
     let source_str = source
         .to_str()
         .ok_or(Error::Contract("font path is not UTF-8"))?;
-    Ok(surface.font(
-        source_str,
-        size,
-        &points,
-        source.extension().is_some_and(|ext| ext == "fnt"),
-        mipmaps,
-    )?)
+    Ok(surface.font(source_str, size, &points, false, mipmaps)?)
 }
 
 pub(super) fn font_points(name: &str) -> Vec<i32> {
@@ -362,6 +427,46 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
         // Missing PNG rejected.
         fs::write(&fnt, valid_fnt).unwrap();
         fs::remove_file(&png).unwrap();
+        assert!(!validate_atlas_pair(&fnt));
+
+        // Restore PNG for Major 3 regression checks:
+        fs::write(&png, &png_bytes).unwrap();
+        // 1. Declared chars count mismatch (2 vs 1 actual char line).
+        fs::write(&fnt, valid_fnt.replace("chars count=1", "chars count=2")).unwrap();
+        assert!(!validate_atlas_pair(&fnt));
+        // 2. i32 overflow on x + width (must return false cleanly, never panic).
+        fs::write(
+            &fnt,
+            valid_fnt.replace("x=0 y=0 width=20", "x=10 y=0 width=2147483647"),
+        )
+        .unwrap();
+        assert!(!validate_atlas_pair(&fnt));
+        // 3. i32 overflow on y + height (must return false cleanly, never panic).
+        fs::write(
+            &fnt,
+            valid_fnt.replace("height=20", "height=2147483647").replace("y=0", "y=5"),
+        )
+        .unwrap();
+        assert!(!validate_atlas_pair(&fnt));
+        // 4. Duplicate glyph id rejected.
+        let dup_fnt = format!(
+            "{valid_fnt}char id=65 x=20 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chnl=15\n"
+        )
+        .replace("chars count=1", "chars count=2");
+        fs::write(&fnt, dup_fnt).unwrap();
+        assert!(!validate_atlas_pair(&fnt));
+        // 5. Invalid negative xadvance rejected.
+        fs::write(&fnt, valid_fnt.replace("xadvance=20", "xadvance=-1")).unwrap();
+        assert!(!validate_atlas_pair(&fnt));
+        // 6. Header out of order (char before chars) rejected.
+        let bad_order = "\
+info face=\"Sample\" size=-48
+common lineHeight=48 base=40 scaleW=256 scaleH=128 pages=1
+page id=0 file=\"Sample.png\"
+char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chnl=15
+chars count=1
+";
+        fs::write(&fnt, bad_order).unwrap();
         assert!(!validate_atlas_pair(&fnt));
     }
 
@@ -543,6 +648,120 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
             })
             .unwrap();
             ui.end();
+        }
+
+        // 3. Major 1 regression: two brand-new CJK glyphs drawn in separate draw calls within ONE frame
+        //    must BOTH produce bright pixels (render batch flushed before replacing old lazy atlas texture).
+        {
+            let mut r = Renderer::new_window(
+                Window {
+                    config: Config {
+                        big: false,
+                        large_viewport: false,
+                        pc: true,
+                        scale: 1.0,
+                    },
+                    dimensions: (512.0, 128.0),
+                    title: "LazyGlyphPixelTest".into(),
+                    spinner: false,
+                    language: "ko".into(),
+                },
+                &repo_assets,
+            )
+            .expect("pixel test renderer init");
+            r.surface.pin_mut().render_target(512, 128).unwrap();
+            r.begin();
+            r.clear(0x0000_00FF).unwrap();
+            r.text(TextDraw {
+                font: Font::Display,
+                text: "漢",
+                position: Point { x: 40.0, y: 24.0 },
+                size: 64.0,
+                spacing: 0.0,
+                color: 0xFFFF_FFFF,
+            })
+            .unwrap();
+            r.text(TextDraw {
+                font: Font::Display,
+                text: "京",
+                position: Point { x: 260.0, y: 24.0 },
+                size: 64.0,
+                spacing: 0.0,
+                color: 0xFFFF_FFFF,
+            })
+            .unwrap();
+            r.end();
+            let pixels = r.surface.capture_pixels().unwrap();
+            assert_eq!(pixels.len(), 512 * 128 * 4);
+            let mut left_bright = 0usize;
+            let mut right_bright = 0usize;
+            for y in 0..128usize {
+                for x in 0..512usize {
+                    let off = (y * 512 + x) * 4;
+                    if pixels[off] > 128 && pixels[off + 1] > 128 && pixels[off + 2] > 128 {
+                        if (20..180).contains(&x) {
+                            left_bright += 1;
+                        } else if (220..380).contains(&x) {
+                            right_bright += 1;
+                        }
+                    }
+                }
+            }
+            assert!(
+                left_bright >= 50,
+                "first lazy CJK glyph disappeared before batch flush: left_bright={left_bright}, right_bright={right_bright}"
+            );
+            assert!(
+                right_bright >= 50,
+                "second lazy CJK glyph missing: left_bright={left_bright}, right_bright={right_bright}"
+            );
+        }
+
+        // 4. Major 3 regression: corrupt FNT (mismatched chars count) + missing TTF/OTF
+        //    must NEVER be handed to Raylib LoadFont, and Renderer falls back safely to default font.
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let tmp_fonts = tmp.path().join("fonts");
+            fs::create_dir_all(&tmp_fonts).unwrap();
+            for entry in fs::read_dir(repo_assets.join("fonts")).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_file() {
+                    fs::copy(entry.path(), tmp_fonts.join(entry.file_name())).unwrap();
+                }
+            }
+            let corrupt_fnt = fs::read_to_string(tmp_fonts.join("Inter-Medium.fnt"))
+                .unwrap()
+                .replace("chars count=219", "chars count=220");
+            fs::write(tmp_fonts.join("Inter-Medium.fnt"), corrupt_fnt).unwrap();
+            for ext in ["ttf", "otf"] {
+                let p = tmp_fonts.join(format!("Inter-Medium.{ext}"));
+                if p.exists() {
+                    fs::remove_file(p).unwrap();
+                }
+            }
+
+            let mut r = Renderer::new(
+                Config {
+                    big: false,
+                    large_viewport: false,
+                    pc: true,
+                    scale: 1.0,
+                },
+                tmp.path(),
+                false,
+                "ko",
+            )
+            .expect("renderer must survive missing TTF + corrupt FNT via safe default fallback");
+            assert!(
+                !r.has_loaded_font("Inter-Medium"),
+                "corrupt Inter-Medium.fnt must not be loaded when TTF is absent"
+            );
+            assert!(
+                load_font_with_fallback(r.surface.pin_mut(), &tmp_fonts, "Inter-Medium").is_err(),
+                "load_font_with_fallback must return Err instead of passing corrupt FNT to Raylib"
+            );
+            let sz = r.measure(Font::NormalRaw, "Fallback OK", 32.0, 0.0);
+            assert!(sz.x > 0.0 && sz.y > 0.0);
         }
     }
 }

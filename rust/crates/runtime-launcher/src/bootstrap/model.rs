@@ -66,6 +66,7 @@ pub(super) fn prepare(
     let mut child = Server(
         command(paths, "--prepare-for-startup")
             .arg("--retry-network")
+            .arg("--defer-companion-verify")
             .spawn()?,
     );
     let mut refreshed = Instant::now();

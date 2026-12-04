@@ -1652,4 +1652,90 @@ mod checkout_delta {
         assert!(f.boot());
         f.check_old(&orig_index);
     }
+
+    #[test]
+    fn split_index_with_immediate_expiry_preserves_sharedindex_and_rolls_back() {
+        let f = Fixture::new();
+        git(&f.root, &["config", "core.splitIndex", "true"]);
+        git(&f.root, &["config", "splitIndex.sharedIndexExpire", "now"]);
+        // Force Git to materialize a split index + sharedindex.<hex>.
+        git(&f.root, &["update-index", "--split-index"]);
+        let git_dir = f.root.join(".git");
+        let shared_files: Vec<(String, Vec<u8>)> = fs::read_dir(&git_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                if name.starts_with("sharedindex.") {
+                    let bytes = fs::read(e.path()).ok()?;
+                    Some((name, bytes))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            !shared_files.is_empty(),
+            "expected Git to create sharedindex.* under core.splitIndex=true"
+        );
+        let orig_index = fs::read(git_dir.join("index")).unwrap();
+        let orig_gen = activation::active_generation(&f.root)
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_os_string();
+
+        stage_without_source_assets(&f.root, &f.commits[0]).unwrap();
+        // Activate update: private read-tree must use -c core.splitIndex=false so sharedindex.* is never expired.
+        assert!(f.boot());
+        assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.commits[0]);
+        assert!(git(&f.root, &["diff-index", "--cached", "--quiet", "HEAD"]).is_empty());
+        for (name, bytes) in &shared_files {
+            assert_eq!(
+                fs::read(git_dir.join(name)).unwrap(),
+                *bytes,
+                "activate must not expire/delete existing {name}"
+            );
+            assert_eq!(
+                fs::read(f.delta().join("backup/git").join(name)).unwrap(),
+                *bytes,
+                "backup must preserve {name}"
+            );
+        }
+
+        // Even if live sharedindex.* disappears during trial, rollback restores it from backup!
+        for (name, _) in &shared_files {
+            fs::remove_file(git_dir.join(name)).unwrap();
+        }
+        transaction::rollback_delta(&f.root, &f.staging, "split-index-rollback-test").unwrap();
+        f.check_old(&orig_index);
+        assert_eq!(
+            activation::active_generation(&f.root)
+                .unwrap()
+                .file_name()
+                .unwrap(),
+            orig_gen
+        );
+        for (name, bytes) in &shared_files {
+            assert_eq!(
+                fs::read(git_dir.join(name)).unwrap(),
+                *bytes,
+                "rollback must restore {name}"
+            );
+        }
+        // Live split index + restored sharedindex must validate cleanly with Git.
+        assert!(git(&f.root, &["diff-index", "--cached", "--quiet", "HEAD"]).is_empty());
+
+        // Non-regular sharedindex.* (symlink) is rejected cleanly before mutating checkout.
+        let f2 = Fixture::new();
+        stage_without_source_assets(&f2.root, &f2.commits[0]).unwrap();
+        std::os::unix::fs::symlink(
+            f2.root.join(".git/index"),
+            f2.root
+                .join(".git/sharedindex.0123456789abcdef0123456789abcdef01234567"),
+        )
+        .unwrap();
+        assert!(!f2.boot());
+        assert_eq!(git(&f2.root, &["rev-parse", "HEAD"]), f2.previous);
+    }
 }

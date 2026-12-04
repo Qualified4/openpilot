@@ -219,13 +219,24 @@ fn git_hash_len(root: &Path) -> Result<usize> {
     }
 }
 
-fn validate_git_index(root: &Path, index: &Path, expected_tree: &str) -> Result<()> {
+#[derive(serde::Deserialize, serde::Serialize)]
+struct SharedIndexBackup {
+    name: String,
+    sha256: String,
+}
+
+fn is_valid_shared_index_name(name: &str) -> bool {
+    name.strip_prefix("sharedindex.").is_some_and(|hex| {
+        !hex.is_empty() && hex.len() <= 128 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+fn validate_git_index_bytes(index: &Path, hash_len: usize) -> Result<()> {
     let meta = fs::symlink_metadata(index)?;
     if !meta.is_file() {
         return Err(invalid("Git index is not a regular file"));
     }
     let bytes = fs::read(index)?;
-    let hash_len = git_hash_len(root)?;
     if bytes.len() < 12 + hash_len || &bytes[0..4] != b"DIRC" {
         return Err(invalid("corrupt Git index header"));
     }
@@ -244,6 +255,12 @@ fn validate_git_index(root: &Path, index: &Path, expected_tree: &str) -> Result<
             return Err(invalid("corrupt Git index checksum"));
         }
     }
+    Ok(())
+}
+
+fn validate_git_index(root: &Path, index: &Path, expected_tree: &str) -> Result<()> {
+    let hash_len = git_hash_len(root)?;
+    validate_git_index_bytes(index, hash_len)?;
     let out = git_command(root)
         .env("GIT_INDEX_FILE", index)
         .args(["diff-index", "--cached", "--quiet", expected_tree, "--"])
@@ -252,6 +269,23 @@ fn validate_git_index(root: &Path, index: &Path, expected_tree: &str) -> Result<
         return Err(invalid("Git index failed tree validation"));
     }
     Ok(())
+}
+
+fn load_shared_index_backups(meta: &Path) -> Result<Vec<SharedIndexBackup>> {
+    let manifest = meta.join("shared_indexes.json");
+    if !exists(&manifest)? {
+        return Ok(Vec::new());
+    }
+    if !fs::symlink_metadata(&manifest)?.is_file() {
+        return Err(invalid("backup sharedindex manifest is not a regular file"));
+    }
+    let items: Vec<SharedIndexBackup> = identity::read_json(&manifest)?;
+    for item in &items {
+        if !is_valid_shared_index_name(&item.name) || !identity::hex(&item.sha256, 64) {
+            return Err(invalid("invalid backup sharedindex metadata"));
+        }
+    }
+    Ok(items)
 }
 
 pub(super) fn verify_backup_git(root: &Path, dir: &Path, p: &Plan) -> Result<()> {
@@ -264,6 +298,17 @@ pub(super) fn verify_backup_git(root: &Path, dir: &Path, p: &Plan) -> Result<()>
     }
     let _: RefBackup = identity::read_json(&meta.join("refs.json"))?;
     let _: Vec<(String, Vec<String>)> = identity::read_json(&meta.join("tracking.json"))?;
+    let hash_len = git_hash_len(root)?;
+    for shared in load_shared_index_backups(&meta)? {
+        let path = meta.join(&shared.name);
+        if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err(invalid(format!("missing backup Git {}", shared.name)));
+        }
+        if identity::digest(&path)? != shared.sha256 {
+            return Err(invalid(format!("backup Git {} digest mismatch", shared.name)));
+        }
+        validate_git_index_bytes(&path, hash_len)?;
+    }
     let index = meta.join("index");
     let sha_path = meta.join("index.sha256");
     if exists(&sha_path)? {
@@ -418,6 +463,40 @@ pub(super) fn backup(root: &Path, dir: &Path, p: &Plan) -> Result<()> {
         return Err(invalid("Git HEAD is not a regular file"));
     }
     copy_entry(&gd.join("HEAD"), &meta, Path::new("HEAD"))?;
+    let hash_len = git_hash_len(root)?;
+    let mut shared_names = Vec::new();
+    for item in fs::read_dir(&gd)? {
+        let item = item?;
+        let name = item.file_name();
+        let Some(name_str) = name.to_str() else {
+            if name.to_string_lossy().starts_with("sharedindex.") {
+                return Err(invalid("non-UTF8 Git sharedindex filename"));
+            }
+            continue;
+        };
+        if name_str.starts_with("sharedindex.") {
+            if !is_valid_shared_index_name(name_str) {
+                return Err(invalid("invalid Git sharedindex filename"));
+            }
+            shared_names.push(name_str.to_owned());
+        }
+    }
+    shared_names.sort();
+    let mut shared_backups = Vec::with_capacity(shared_names.len());
+    for name in shared_names {
+        let src = gd.join(&name);
+        if !fs::symlink_metadata(&src)?.is_file() {
+            return Err(invalid("Git sharedindex is not a regular file"));
+        }
+        let dst = meta.join(&name);
+        copy_file_preserve_mtime(&src, &dst)?;
+        validate_git_index_bytes(&dst, hash_len)?;
+        let sha256 = identity::digest(&dst)?;
+        shared_backups.push(SharedIndexBackup { name, sha256 });
+    }
+    if !shared_backups.is_empty() {
+        json(&meta.join("shared_indexes.json"), &shared_backups)?;
+    }
     let backup_index = meta.join("index");
     copy_file_preserve_mtime(&gd.join("index"), &backup_index)?;
     validate_git_index(root, &backup_index, &p.previous)?;
@@ -573,6 +652,14 @@ pub(super) fn change_git(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Re
     if restore {
         verify_backup_git(root, dir, p)?;
         write_live(&meta.join("HEAD"), &gd, Path::new("HEAD"), &p.nonce)?;
+        for shared in load_shared_index_backups(&meta)? {
+            write_live_preserving_mtime(
+                &meta.join(&shared.name),
+                &gd,
+                Path::new(&shared.name),
+                &p.nonce,
+            )?;
+        }
         write_live_preserving_mtime(&meta.join("index"), &gd, Path::new("index"), &p.nonce)?;
         let saved: Vec<(String, Vec<String>)> = identity::read_json(&meta.join("tracking.json"))?;
         if tracking(root, p)? != saved {
@@ -598,7 +685,13 @@ pub(super) fn change_git(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Re
             output(
                 git_command(root)
                     .env("GIT_INDEX_FILE", index_path)
-                    .args(["read-tree", "--reset", &p.target]),
+                    .args([
+                        "-c",
+                        "core.splitIndex=false",
+                        "read-tree",
+                        "--reset",
+                        &p.target,
+                    ]),
             )
         };
         if can_seed_index(root, &gd, &backup_index, p)? {

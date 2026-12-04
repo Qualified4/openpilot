@@ -300,11 +300,22 @@ pub fn run_retrying(
 }
 
 /// Startup is explicitly requested by the launcher: no hardware-history gate and no GPU open.
-/// Unlike background delivery, terminal failure must return false to the launcher.
+/// Standalone CLI invocations retain full companion verification; pass `defer_companion_verify = true`
+/// only when the launcher will immediately run `--boot` next.
 pub fn prepare_for_startup(
     paths: &Paths,
     manifest_url: &str,
     retry_network: bool,
+    cancelled: &AtomicBool,
+) -> Result<bool, Error> {
+    prepare_for_startup_with_options(paths, manifest_url, retry_network, false, cancelled)
+}
+
+pub fn prepare_for_startup_with_options(
+    paths: &Paths,
+    manifest_url: &str,
+    retry_network: bool,
+    defer_companion_verify: bool,
     cancelled: &AtomicBool,
 ) -> Result<bool, Error> {
     deliver(
@@ -312,7 +323,7 @@ pub fn prepare_for_startup(
             paths,
             manifest_url,
             network_wait_seconds: 0.0,
-            startup_fast_path: true,
+            startup_fast_path: defer_companion_verify,
         },
         retry_network,
         cancelled,
