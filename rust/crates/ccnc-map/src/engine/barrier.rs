@@ -46,6 +46,7 @@ struct StaticEcho {
     wx: f64,
     wy: f64,
     side: u8,
+    strict_static: bool,
     valid: bool,
 }
 
@@ -56,6 +57,7 @@ impl Default for StaticEcho {
             wx: 0.0,
             wy: 0.0,
             side: 0,
+            strict_static: false,
             valid: false,
         }
     }
@@ -385,6 +387,7 @@ impl BarrierMap {
                     wx,
                     wy,
                     side: side as u8,
+                    strict_static: v_ground.abs() <= 0.8 + 1e-6,
                     valid: true,
                 };
                 self.cursor = (self.cursor + 1) % ECHO_RING_LEN;
@@ -470,7 +473,7 @@ impl BarrierMap {
                 .unwrap_or(f32::INFINITY);
 
             // Project valid recent echoes for this side into current Frenet frame.
-            let mut pts: [(f64, f64); ECHO_RING_LEN] = [(0.0, 0.0); ECHO_RING_LEN];
+            let mut pts: [(f64, f64, bool); ECHO_RING_LEN] = [(0.0, 0.0, false); ECHO_RING_LEN];
             let mut n_pts = 0usize;
             for e in &self.recent_echoes {
                 if !e.valid
@@ -483,7 +486,7 @@ impl BarrierMap {
                 let (ex, ey) = ego.to_ego(e.wx, e.wy);
                 let (s, d) = frame.project(ex, -ey);
                 if (-5.0..=68.0).contains(&s) && d * sign > 1.2 {
-                    pts[n_pts] = (s, d);
+                    pts[n_pts] = (s, d, e.strict_static);
                     n_pts += 1;
                 }
             }
@@ -495,7 +498,7 @@ impl BarrierMap {
             let mut s_min = f64::INFINITY;
             let mut s_max = f64::NEG_INFINITY;
             let mut sum_d = 0.0;
-            for &(s, d) in &pts[..n_pts] {
+            for &(s, d, _) in &pts[..n_pts] {
                 s_min = s_min.min(s);
                 s_max = s_max.max(s);
                 sum_d += d;
@@ -504,7 +507,7 @@ impl BarrierMap {
             let mut var_d = 0.0;
             let mut buckets: [i32; ECHO_RING_LEN] = [0; ECHO_RING_LEN];
             let mut n_buckets = 0usize;
-            for &(s, d) in &pts[..n_pts] {
+            for &(s, d, _) in &pts[..n_pts] {
                 var_d += (d - mean_d).powi(2);
                 let b = (s / 2.0).floor() as i32;
                 if !buckets[..n_buckets].contains(&b) {
@@ -588,7 +591,10 @@ impl BarrierMap {
                 let mut n_corr = 0usize;
                 let mut c_buckets: [i32; ECHO_RING_LEN] = [0; ECHO_RING_LEN];
                 let mut n_cb = 0usize;
-                for &(s, d) in &pts[..n_pts] {
+                for &(s, d, strict_static) in &pts[..n_pts] {
+                    if !strict_static {
+                        continue;
+                    }
                     let floor = if let Some(bidx) = Self::bin_index(s) {
                         *bin_floors[bidx].get_or_insert_with(|| {
                             Self::d_inner_only(side, Self::bin_center_s(bidx), frame, road, model_pose, ego)
@@ -686,13 +692,13 @@ impl BarrierMap {
                                         if bin.log_odds <= 0.0 && bin.d_wall == 0.0 {
                                             bin.d_wall = r_mean_d;
                                             bin.d_var = (r_sigma_d * r_sigma_d).max(0.08);
-                                            bin.near_boundary = true;
                                         } else {
                                             bin.d_wall += 0.30 * (r_mean_d - bin.d_wall);
                                             bin.d_var = (0.7 * bin.d_var
                                                 + 0.3 * r_sigma_d * r_sigma_d)
                                                 .max(0.05);
                                         }
+                                        bin.near_boundary = true;
                                         bin.log_odds =
                                             (bin.log_odds + 1.0).clamp(LOG_ODDS_MIN, LOG_ODDS_MAX);
                                         bin.static_posts = bin.static_posts.saturating_add(1);

@@ -214,9 +214,11 @@ impl MapEngine {
     }
 
     pub(crate) fn break_radar_continuity(&mut self) {
+        self.tracker.clear_raw_radar_tick();
         for object in &mut self.tracker.objects {
             object.stationary_radar_continuous = false;
             object.radar_fresh = false;
+            object.stationary_vision_cand = None;
         }
     }
 

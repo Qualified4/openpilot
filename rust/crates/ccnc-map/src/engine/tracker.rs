@@ -73,6 +73,8 @@ pub(super) struct Tracker {
     last_id: u64,
     camera_history: VecDeque<CameraSnapshot>,
     oncoming_rays: VecDeque<OncomingRay>,
+    raw_radar_ids: Vec<u64>,
+    last_raw_radar_t: Option<f64>,
     pub(super) kinds: Kinds,
 }
 
@@ -148,7 +150,14 @@ impl Tracker {
         self.objects.clear();
         self.camera_history.clear();
         self.oncoming_rays.clear();
+        self.raw_radar_ids.clear();
+        self.last_raw_radar_t = None;
         self.kinds = Kinds::default();
+    }
+
+    pub(super) fn clear_raw_radar_tick(&mut self) {
+        self.raw_radar_ids.clear();
+        self.last_raw_radar_t = None;
     }
 
     fn record_oncoming_ray(&mut self, now: f64, ego: PoseAt, x: f64, y: f64) {
@@ -447,10 +456,15 @@ impl Tracker {
             }
             // Clamp stale radar-based forward stationary/low-speed tracks before prediction so
             // residual negative v_s never drifts stationary clutter across s = 0 into LR/RR.
+            // Preserve genuine independently moving vehicles (verified travel + positive ground speed).
+            let recent_independent_motion = o.moved
+                && o.verified_travel >= 1.5
+                && (o.v_s + speed) > 0.8 + 1e-9;
             let clamp_stationary = o.s >= 0.0
                 && o.radar_hits > 0
                 && o.radar_age(now) > 0.25 + 1e-9
                 && o.v_s.abs() <= 0.8 + 1e-9
+                && !recent_independent_motion
                 && (speed < 0.5 - 1e-9
                     || (speed <= 1.5 + 1e-9
                         && o.is_confirmed()
@@ -505,9 +519,21 @@ impl Tracker {
         outside_boundary: impl Fn(f64, f64, f64) -> bool,
     ) -> Vec<(f64, f64)> {
         let static_tol = (0.06 * speed).max(1.3);
+        self.raw_radar_ids.clear();
+        self.last_raw_radar_t = Some(now);
         let mut measurements = Vec::with_capacity(points.len());
         for p in points {
             let (x, y, v) = (f64::from(p.d_rel), -f64::from(p.y_rel), f64::from(p.v_rel));
+            if p.track_id != 0
+                && p.source == 0
+                && p.measured
+                && p.track_state >= 2
+                && x.is_finite()
+                && y.is_finite()
+                && v.is_finite()
+            {
+                self.raw_radar_ids.push(p.track_id);
+            }
             let valid_raw = p.track_id != 0
                 && p.source == 0
                 && p.measured
@@ -965,7 +991,7 @@ impl Tracker {
                     }
                     continue;
                 }
-                if !o.is_confirmed() && !(0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio) {
+                if (!o.is_confirmed() || !o.moved) && !(0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio) {
                     continue;
                 }
                 let cost = lateral_error + ratio.ln().abs();
@@ -1032,7 +1058,7 @@ impl Tracker {
         let u = frame.lane_u(s, d);
         let obj_idx = match matched_idx {
             Some((idx, _)) => Some(idx),
-            None if !masked_any
+            None if (!masked_any || obs.kind == VehicleKind::Motorcycle)
                 && obs.position
                 && (0. ..=6.).contains(&s)
                 && (0.5..=1.55).contains(&u.abs())
@@ -1054,6 +1080,13 @@ impl Tracker {
         };
         if let Some(idx) = obj_idx {
             let o = &mut self.objects[idx];
+            let (ox, oy) = o.cartesian(frame);
+            let stationary_radar = obj_stationary_ground(o, ox, oy) && !o.moved;
+            let ratio = (x + CAM2B) / (ox + CAM2B).max(0.5);
+            let depth_ok = (0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio);
+            if obs.position && stationary_radar && !depth_ok {
+                return;
+            }
             if obs.kind != VehicleKind::Unknown
                 && o.evidence.last_kind_t.is_none_or(|t| obs.time > t)
             {
@@ -1062,11 +1095,7 @@ impl Tracker {
             }
             if obs.position && o.evidence.last_vision_t.is_none_or(|last| obs.time > last) {
                 let prev_obs = o.prev_vision_obs;
-                let (ox, oy) = o.cartesian(frame);
                 let (wx, wy) = ego.to_world(ox, -oy);
-                let stationary_radar = obj_stationary_ground(o, ox, oy) && !o.moved;
-                let ratio = (x + CAM2B) / (ox + CAM2B).max(0.5);
-                let depth_ok = (0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio);
                 o.evidence.last_vision_t = Some(obs.time);
                 o.last_vision_conf = obs.confidence;
                 o.vision_hits += 1;
@@ -1102,7 +1131,12 @@ impl Tracker {
                             o.v_s = next_v_s;
                         }
                     }
-                    o.s += 0.32 * innovation.clamp(-1., 1.);
+                    let delta_s = if o.stationary_clamped && innovation < 0.0 {
+                        0.0
+                    } else {
+                        0.32 * innovation.clamp(-1., 1.)
+                    };
+                    o.s += delta_s;
                     o.d += 0.32 * (d - o.d).clamp(-0.8, 0.8);
                     // Bayesian measurement variance update prevents 1 Hz vision variance divergence
                     // while keeping a floor (>= 0.60) so radar re-association slack is preserved.
@@ -1148,14 +1182,16 @@ impl Tracker {
                         && o.evidence.last_track_id.is_some(),
                 )
             };
-            let raw_id_active_elsewhere = check_raw_id_active && {
-                let tid = self.objects[idx].evidence.last_track_id;
-                self.objects.iter().any(|other| {
-                    other.obj_id != obj_id
-                        && other.evidence.last_radar_t == Some(now)
-                        && other.evidence.last_track_id == tid
-                })
-            };
+            let raw_id_absent_in_tick = check_raw_id_active
+                && self.objects[idx].evidence.last_track_id.is_some_and(|tid| {
+                    self.last_raw_radar_t == Some(now)
+                        && !self.raw_radar_ids.contains(&tid)
+                        && !self.objects.iter().any(|other| {
+                            other.obj_id != obj_id
+                                && other.evidence.last_radar_t == Some(now)
+                                && other.evidence.last_track_id == Some(tid)
+                        })
+                });
             let o = &mut self.objects[idx];
             o.just_crossed_origin = false;
             let had_radar_prev_tick = o.radar_fresh;
@@ -1316,7 +1352,7 @@ impl Tracker {
                     && had_radar_prev_tick
                     && !o.radar_fresh
                     && o.side_reflection.is_none_or(|(t, _)| t != now)
-                    && !raw_id_active_elsewhere
+                    && raw_id_absent_in_tick
                     && o.last_radar_meas.is_some_and(|last| {
                         last.s > 0.0 && last.s <= 3.5 + 1e-6 && last.v_rel < -2.0 - 1e-6
                     });

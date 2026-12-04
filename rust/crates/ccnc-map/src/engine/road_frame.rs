@@ -1484,9 +1484,9 @@ pub(super) fn trusted_inner_line_d(
 }
 
 /// Whether a side stationary radar point `(x, y)` (ego right-positive) lies more than `0.25 m`
-/// outside a trusted inner boundary where no adjacent lane is observed (`p_inner >= 0.55 && p_outer < 0.30`),
-/// or outside a trusted outer lane line (`p_outer >= 0.75`).
-/// Excludes CF (`|lane_u| <= 0.5`), lane changes, and stale/missing models.
+/// outside a trusted inner boundary where no adjacent lane is observed (`p_inner >= 0.55 && p_outer < 0.30`).
+/// Excludes CF (`|lane_u| <= 0.5`), confident adjacent lanes (`p_outer >= 0.30`), lane changes, and
+/// stale/missing models.
 pub(super) fn outside_stationary_boundary(
     road: RoadObservation<'_>,
     model_pose: PoseAt,
@@ -1497,9 +1497,6 @@ pub(super) fn outside_stationary_boundary(
 ) -> bool {
     if lane_u.abs() <= 0.5 || road.changing_lanes {
         return false;
-    }
-    if !inside_outer_line(road, model_pose, ego, lane_u, x, y) {
-        return true;
     }
     let Some(model) = road.lines else {
         return false;
