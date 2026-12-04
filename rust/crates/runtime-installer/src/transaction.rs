@@ -1514,10 +1514,10 @@ mod tests {
         clean_unreachable(&finalized, &b).unwrap();
         assert!(!finalized.exists());
     }
-    struct Serve(Vec<u8>, std::cell::RefCell<Vec<String>>);
+    struct Serve(Vec<u8>, std::sync::Mutex<Vec<String>>);
     impl crate::Download for Serve {
         fn download(&self, url: &str, destination: &Path, _max: u64) -> Result<()> {
-            self.1.borrow_mut().push(url.to_owned());
+            self.1.lock().unwrap().push(url.to_owned());
             fs::write(destination, &self.0)?;
             Ok(())
         }
@@ -1577,7 +1577,7 @@ mod tests {
         assert!(used);
         let target = checkout_sha(candidate.path()).unwrap();
         assert_eq!(
-            serve.1.borrow().as_slice(),
+            serve.1.lock().unwrap().as_slice(),
             [format!(
                 "{}/runtime-{target}/openpilot-runtime-install",
                 crate::transport::RELEASE_ROOT
@@ -1631,7 +1631,7 @@ mod tests {
             &serve
         )
         .unwrap());
-        assert!(serve.1.borrow().is_empty());
+        assert!(serve.1.lock().unwrap().is_empty());
     }
     #[test]
     fn failing_target_installer_is_reported_for_fallback() {

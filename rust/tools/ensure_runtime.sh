@@ -7,7 +7,7 @@ umask 077
 root=$1
 sha=$(git -C "$root" rev-parse --verify HEAD)
 [[ $sha =~ ^[0-9a-f]{40}$ ]]
-installer_sha=72068ea7664fd3b5366167f228b0c66efa2e19e20df38bd6c489fb9904f2c9a4
+installer_sha=c432039ade2348fb58903ff415794c73150df643266e144b4baf343376d7caaf
 bootstrap_spinner_sha=f76cb3248b1e946b726d298dba911eef0a9ee648ba9bebeb5d82a5c49ca378f8
 cache_parent=/data/ccnc-rust-runtime-cache
 cache="$cache_parent/$sha"

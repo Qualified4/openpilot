@@ -1,10 +1,13 @@
 use crate::{invalid, Result};
 use std::{
     fs::File,
-    io::Read,
+    io::{self, Read},
     path::Path,
-    process::{Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    process::{ChildStdout, Command, ExitStatus, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -16,64 +19,128 @@ pub(crate) const RELEASE_ROOT: &str = "https://github.com/Qualified4/openpilot/r
 /// Boot then reaches the recovery screen instead of waiting behind the logo
 /// indefinitely; a slow but moving download is never cut off.
 pub(crate) struct NetworkBudget {
-    waited_ms: AtomicU64,
+    state: Mutex<NetworkWait>,
     limit: Duration,
 }
+
+struct NetworkWait {
+    waited: Duration,
+    charged_through: Option<Instant>,
+}
+
 impl NetworkBudget {
     pub(crate) const fn new(limit: Duration) -> Self {
         Self {
-            waited_ms: AtomicU64::new(0),
+            state: Mutex::new(NetworkWait {
+                waited: Duration::ZERO,
+                charged_through: None,
+            }),
             limit,
         }
     }
-    /// An attempt that received bytes was progress, not waiting.
-    fn progressed(&self) {
-        self.waited_ms.store(0, Ordering::Relaxed);
-    }
-    fn spend(&self, elapsed: Duration) -> Duration {
-        let added = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-        Duration::from_millis(
-            self.waited_ms
-                .fetch_add(added, Ordering::Relaxed)
-                .saturating_add(added),
-        )
+    fn waited(&self, started: Instant, progressed: bool) -> Duration {
+        let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+        let end = now + RETRY_PAUSE;
+        if progressed {
+            state.waited = Duration::ZERO;
+        }
+        // Time spent on overlapping retries counts once for the process.
+        let start = if progressed {
+            now
+        } else {
+            started.max(state.charged_through.unwrap_or(started))
+        };
+        state.waited = state
+            .waited
+            .saturating_add(end.saturating_duration_since(start));
+        state.charged_through = Some(end);
+        state.waited
     }
 }
 static PROCESS_BUDGET: NetworkBudget = NetworkBudget::new(Duration::from_secs(180));
 const RETRY_PAUSE: Duration = Duration::from_secs(5);
+const CANCEL_POLL: Duration = Duration::from_millis(100);
 
-pub trait Download {
+/// Concurrent calls use distinct destination paths.
+pub trait Download: Sync {
     fn download(&self, url: &str, destination: &Path, max_bytes: u64) -> Result<()>;
+
+    /// Transports with interruptible I/O can stop an active transfer.
+    fn download_cancellable(
+        &self,
+        url: &str,
+        destination: &Path,
+        max_bytes: u64,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        check_cancelled(Some(cancelled))?;
+        self.download(url, destination, max_bytes)
+    }
 }
 
 #[derive(Debug)]
 pub struct CurlDownload;
 impl Download for CurlDownload {
     fn download(&self, url: &str, destination: &Path, max_bytes: u64) -> Result<()> {
-        if !url
-            .strip_prefix(RELEASE_ROOT)
-            .is_some_and(|path| path.starts_with("/runtime-"))
-        {
-            return Err(invalid(
-                "download origin is outside runtime release repository",
-            ));
-        }
-        curl_download(url, destination, max_bytes, true, &PROCESS_BUDGET)
+        check_origin(url)?;
+        curl_download(url, destination, max_bytes, true, &PROCESS_BUDGET, None)
+    }
+
+    fn download_cancellable(
+        &self,
+        url: &str,
+        destination: &Path,
+        max_bytes: u64,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        check_origin(url)?;
+        curl_download(
+            url,
+            destination,
+            max_bytes,
+            true,
+            &PROCESS_BUDGET,
+            Some(cancelled),
+        )
     }
 }
+
+fn check_origin(url: &str) -> Result<()> {
+    if !url
+        .strip_prefix(RELEASE_ROOT)
+        .is_some_and(|path| path.starts_with("/runtime-"))
+    {
+        return Err(invalid(
+            "download origin is outside runtime release repository",
+        ));
+    }
+    Ok(())
+}
+
+fn check_cancelled(cancelled: Option<&AtomicBool>) -> io::Result<()> {
+    if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+        return Err(io::Error::other("delta download cancelled"));
+    }
+    Ok(())
+}
+
 pub(crate) fn curl_download(
     url: &str,
     destination: &Path,
     max_bytes: u64,
     https_only: bool,
     budget: &NetworkBudget,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<()> {
     // An interrupted transfer keeps its bytes and the next attempt asks for the
     // rest (HTTP Range). Callers verify size and SHA-256 of the whole file.
     let mut offset = 0_u64;
     loop {
+        check_cancelled(cancelled)?;
         let started = Instant::now();
-        let (status, http_status) = curl_attempt(url, destination, max_bytes, https_only, offset)?;
+        let (status, http_status) =
+            curl_attempt(url, destination, max_bytes, https_only, offset, cancelled)?;
         if status.success() {
             return Ok(());
         }
@@ -82,15 +149,7 @@ pub(crate) fn curl_download(
             (Some(code @ (5 | 6 | 7 | 18 | 28 | 35 | 52 | 55 | 56 | 60)), _)
             | (Some(code @ 22), Some(408 | 429 | 500 | 502 | 503 | 504)) => {
                 // Only time without new bytes counts against the network budget.
-                let progressed = received > offset;
-                if progressed {
-                    budget.progressed();
-                }
-                let waited = budget.spend(if progressed {
-                    RETRY_PAUSE
-                } else {
-                    started.elapsed() + RETRY_PAUSE
-                });
+                let waited = budget.waited(started, received > offset);
                 offset = if received < max_bytes { received } else { 0 };
                 if offset == 0 {
                     std::fs::remove_file(destination)?;
@@ -104,7 +163,15 @@ pub(crate) fn curl_download(
                 println!(
                     "Runtime download waiting for network/time; curl_exit={code} http_status={http_status:?} resume_bytes={offset} retry_seconds=5"
                 );
-                thread::sleep(RETRY_PAUSE);
+                if cancelled.is_some() {
+                    let until = Instant::now() + RETRY_PAUSE;
+                    while let Some(remaining) = until.checked_duration_since(Instant::now()) {
+                        check_cancelled(cancelled)?;
+                        thread::sleep(remaining.min(CANCEL_POLL));
+                    }
+                } else {
+                    thread::sleep(RETRY_PAUSE);
+                }
             }
             // The server ignored or refused the range (whole file again is
             // larger than the rest, 63): start the file again.
@@ -122,6 +189,7 @@ fn curl_attempt(
     max_bytes: u64,
     https_only: bool,
     offset: u64,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<(ExitStatus, Option<u16>)> {
     let protocol = if https_only { "=https" } else { "=http,https" };
     let remaining = max_bytes
@@ -177,9 +245,11 @@ fn curl_attempt(
         .stdout
         .take()
         .ok_or_else(|| invalid("curl stdout unavailable"))?;
-    let mut output = output.take(bound);
-    let copied = std::io::copy(&mut output, &mut file);
-    drop(output);
+    let copied = if let Some(cancelled) = cancelled {
+        io::copy(&mut CurlOutput { output, cancelled }.take(bound), &mut file)
+    } else {
+        io::copy(&mut output.take(bound), &mut file)
+    };
     match copied {
         Ok(n) if n <= remaining => {
             let status = child.wait()?;
@@ -211,6 +281,28 @@ fn curl_attempt(
             match result {
                 Ok(_) => Err(invalid("download exceeds declared byte bound")),
                 Err(e) => Err(e.into()),
+            }
+        }
+    }
+}
+
+struct CurlOutput<'a> {
+    output: ChildStdout,
+    cancelled: &'a AtomicBool,
+}
+
+impl Read for CurlOutput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        let mut fds = [PollFd::new(&self.output, PollFlags::IN)];
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: CANCEL_POLL.subsec_nanos().into(),
+        };
+        loop {
+            check_cancelled(Some(self.cancelled))?;
+            if poll(&mut fds, Some(&timeout))? > 0 {
+                return self.output.read(buf);
             }
         }
     }
@@ -288,6 +380,7 @@ mod tests {
             8,
             false,
             &NetworkBudget::new(Duration::from_secs(180)),
+            None,
         );
         // Then only complete second-attempt bytes remain.
         assert!(result.is_ok(), "{result:?}");
@@ -298,7 +391,8 @@ mod tests {
         // Given a transfer cut after three bytes, an outage longer than the old
         // curl retries, then a server that honours the range request.
         let unavailable =
-            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec();
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec();
         let server = Server::new(vec![
             b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\ncom".to_vec(),
             unavailable.clone(),
@@ -316,6 +410,7 @@ mod tests {
             8,
             false,
             &NetworkBudget::new(Duration::from_secs(180)),
+            None,
         );
         // Then it waited through the outage and kept the first three bytes.
         assert!(result.is_ok(), "{result:?}");
@@ -342,6 +437,7 @@ mod tests {
             8,
             false,
             &NetworkBudget::new(Duration::from_secs(6)),
+            None,
         );
         // Then the moving download is never cut off.
         assert!(result.is_ok(), "{result:?}");
@@ -367,6 +463,7 @@ mod tests {
             8,
             false,
             &NetworkBudget::new(Duration::from_secs(180)),
+            None,
         );
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(std::fs::read(path).unwrap(), b"complete");
@@ -385,6 +482,7 @@ mod tests {
             8,
             false,
             &NetworkBudget::new(Duration::from_secs(180)),
+            None,
         );
         // Then installation receives a failure.
         assert!(result.is_err());
@@ -405,6 +503,7 @@ mod tests {
             8,
             false,
             &NetworkBudget::new(Duration::from_secs(180)),
+            None,
         );
         // Then the overrun is rejected without storing the full body.
         assert!(result.is_err());
@@ -421,10 +520,80 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let budget = NetworkBudget::new(Duration::from_secs(1));
         // When the wait budget is smaller than one retry pause.
-        let result = curl_download(&server.url(), &dir.path().join("asset"), 8, false, &budget);
+        let result = curl_download(
+            &server.url(),
+            &dir.path().join("asset"),
+            8,
+            false,
+            &budget,
+            None,
+        );
         // Then the download reports the network instead of retrying forever.
         let error = result.unwrap_err().to_string();
         assert!(error.starts_with("network unavailable"), "{error}");
         assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn parallel_network_wait_is_charged_once() {
+        let budget = NetworkBudget::new(Duration::from_secs(7));
+        let started = Instant::now() - Duration::from_secs(1);
+        for _ in 0..4 {
+            let waited = budget.waited(started, false);
+            assert!(waited >= Duration::from_secs(6) && waited < budget.limit);
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_a_stalled_curl_transfer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/blob.gz", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\n\r\n")
+                .unwrap();
+            socket.write_all(&[0; 16384]).unwrap();
+            // Keep the response open until cancellation closes the curl connection.
+            assert_eq!(socket.read(&mut request).unwrap(), 0);
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("part");
+        let cancelled = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                curl_download(
+                    &url,
+                    &path,
+                    65536,
+                    false,
+                    &NetworkBudget::new(Duration::from_secs(180)),
+                    Some(&cancelled),
+                )
+            });
+            let started = Instant::now();
+            while std::fs::metadata(&path).map_or(0, |m| m.len()) == 0
+                && started.elapsed() < Duration::from_secs(2)
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let had_bytes = std::fs::metadata(&path).unwrap().len() > 0;
+            cancelled.store(true, Ordering::SeqCst);
+            let cancelled_at = Instant::now();
+            assert!(worker
+                .join()
+                .unwrap()
+                .unwrap_err()
+                .to_string()
+                .contains("cancelled"));
+            assert!(had_bytes, "curl never received the partial response");
+            assert!(cancelled_at.elapsed() < Duration::from_secs(2));
+        });
+        server.join().unwrap();
     }
 }

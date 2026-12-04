@@ -21,9 +21,16 @@ use std::{
     fs::{self, File},
     io::Read,
     os::unix::fs::PermissionsExt,
+    panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
+    thread,
 };
 
+const MAX_PARALLEL_DOWNLOADS: usize = 4;
 pub(crate) const BLOB_STORE: &str = "rust/.runtime-packages/.delta-blobs";
 pub(crate) const MANIFEST_ASSET: &str = "runtime-manifest.json";
 pub(crate) const INDEX_ASSET: &str = "runtime-delta.json";
@@ -138,19 +145,21 @@ pub(crate) fn install_reserved(
     let store = root.join(BLOB_STORE);
     progress.set(Stage::Linking);
     let mut local = local_files(&store, reuse, &needed)?;
-    let missing: Vec<_> = needed
+    let mut missing: Vec<_> = needed
         .iter()
         .filter(|(sha, _)| !local.contains_key(**sha))
-        .map(|(sha, (blob, mode))| (*sha, *blob, *mode))
+        .map(|(_, &(blob, mode))| (blob, mode))
         .collect();
     let total_bytes = missing
         .iter()
-        .try_fold(0_u64, |sum, (_, blob, _)| {
-            sum.checked_add(blob.packed_bytes)
-        })
+        .try_fold(0_u64, |sum, (blob, _)| sum.checked_add(blob.packed_bytes))
         .ok_or_else(|| invalid("delta download size overflow"))?;
-    let mut growth = total_bytes;
-    for (_, blob, _) in &missing {
+    // All packed and unpacked sizes bound concurrent .part and .tmp files,
+    // plus one overflow-detection byte in either phase of each active job.
+    let mut growth = total_bytes
+        .checked_add(missing.len().min(MAX_PARALLEL_DOWNLOADS) as u64)
+        .ok_or_else(|| invalid("delta size overflow"))?;
+    for (blob, _) in &missing {
         growth = growth
             .checked_add(blob.bytes)
             .ok_or_else(|| invalid("delta size overflow"))?;
@@ -169,32 +178,30 @@ pub(crate) fn install_reserved(
                 .and_then(|n| n.checked_add(old))
                 .ok_or_else(|| invalid("asset size overflow"))?;
         }
-        crate::ensure_space(root, reserve, growth)?;
     }
     let store = real_directory(root, Path::new(BLOB_STORE))?;
     clean_partials(&store)?;
-    let mut summary = Summary {
+    crate::ensure_space(&store, reserve, growth)?;
+    let (downloaded_files, downloaded_bytes) = download_missing(
+        &store,
+        &mut missing,
+        total_bytes,
+        source,
+        &base,
+        download,
+        |stage| progress.set(stage),
+    )?;
+    let summary = Summary {
         need_bytes: growth,
-        reused_files: needed.len() - missing.len(),
-        ..Summary::default()
+        reused_files: needed.len() - downloaded_files,
+        downloaded_files,
+        downloaded_bytes,
     };
-    for (index, (sha, blob, mode)) in missing.iter().enumerate() {
-        let part = store.join(format!(".part-{sha}"));
-        progress.set(Stage::Downloading {
-            files_done: index,
-            files_total: missing.len(),
-            done_bytes: summary.downloaded_bytes,
-            total_bytes,
-            partial: Some(part.clone()),
-            full: false,
-        });
-        local.insert(
-            (*sha).to_owned(),
-            fetch(&store, &source.url(&base, blob), blob, *mode, download)?,
-        );
-        summary.downloaded_files += 1;
-        summary.downloaded_bytes += blob.packed_bytes;
-    }
+    local.extend(
+        missing
+            .iter()
+            .map(|(blob, _)| (blob.sha256.clone(), store.join(&blob.sha256))),
+    );
     progress.set(Stage::Linking);
     for artifact in &manifest.files {
         let source = local
@@ -209,6 +216,90 @@ pub(crate) fn install_reserved(
         place(source, &destination, mode(artifact.executable))?;
     }
     Ok(summary)
+}
+
+pub(super) fn download_missing(
+    store: &Path,
+    missing: &mut [(&Blob, u32)],
+    total_bytes: u64,
+    source: Source<'_>,
+    base: &str,
+    download: &impl Download,
+    publish: impl Fn(Stage) + Sync,
+) -> Result<(usize, u64)> {
+    if missing.is_empty() {
+        return Ok((0, 0));
+    }
+    missing.sort_unstable_by(|(a, _), (b, _)| {
+        b.packed_bytes
+            .cmp(&a.packed_bytes)
+            .then_with(|| a.sha256.cmp(&b.sha256))
+    });
+    let missing = &*missing;
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let first_error = Mutex::new(None);
+    let completed = Mutex::new((0, 0));
+    let report = |(files_done, done_bytes)| {
+        publish(Stage::Downloading {
+            files_done,
+            files_total: missing.len(),
+            done_bytes,
+            total_bytes,
+            partial: None,
+            full: false,
+        })
+    };
+    let fail = |error| {
+        if !failed.swap(true, Ordering::SeqCst) {
+            *first_error.lock().unwrap() = Some(error);
+        }
+    };
+    report((0, 0));
+    thread::scope(|scope| {
+        for _ in 0..missing.len().min(MAX_PARALLEL_DOWNLOADS) {
+            let worker = thread::Builder::new().spawn_scoped(scope, || {
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    while !failed.load(Ordering::SeqCst) {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&(blob, mode)) = missing.get(index) else {
+                            break;
+                        };
+                        // A different worker may have failed while we claimed this index.
+                        if failed.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        fetch(
+                            store,
+                            &source.url(base, blob),
+                            blob,
+                            mode,
+                            download,
+                            &failed,
+                        )?;
+                        let mut done = completed.lock().unwrap();
+                        done.0 += 1;
+                        done.1 += blob.packed_bytes;
+                        report(*done);
+                    }
+                    Ok(())
+                }));
+                match result {
+                    Ok(Ok(())) => (),
+                    Ok(Err(error)) => fail(error),
+                    Err(_) => fail(invalid("delta download worker panicked")),
+                }
+            });
+            if let Err(error) = worker {
+                fail(error.into());
+                break;
+            }
+        }
+    });
+    if let Some(error) = first_error.into_inner().unwrap() {
+        return Err(error);
+    }
+    Ok(completed.into_inner().unwrap())
 }
 
 /// Existing files are candidates only after their bytes match the sealed
@@ -271,42 +362,50 @@ fn fetch(
     blob: &Blob,
     mode: u32,
     download: &impl Download,
-) -> Result<PathBuf> {
-    let part = store.join(format!(".part-{}", blob.sha256));
-    let unpacked = store.join(format!(".tmp-{}", blob.sha256));
-    let result = (|| {
-        download.download(url, &part, blob.packed_bytes)?;
-        if fs::metadata(&part)?.len() != blob.packed_bytes {
-            return Err(invalid(format!("{} size mismatch", blob.asset())));
-        }
-        let bound = blob
-            .bytes
-            .checked_add(1)
-            .ok_or_else(|| invalid("blob size overflow"))?;
-        let mut input = GzDecoder::new(File::open(&part)?).take(bound);
-        let mut output = File::create(&unpacked)?;
-        let written = std::io::copy(&mut input, &mut output)?;
-        output.sync_all()?;
-        if written != blob.bytes || identity::digest(&unpacked)? != blob.sha256 {
-            return Err(invalid(format!(
-                "downloaded file SHA-256 mismatch: {}",
-                blob.asset()
-            )));
-        }
-        fs::set_permissions(&unpacked, fs::Permissions::from_mode(mode))?;
-        let destination = store.join(&blob.sha256);
-        fs::rename(&unpacked, &destination)?;
-        sync_directory(store)?;
-        Ok(destination)
-    })();
-    for path in [&part, &unpacked] {
-        match fs::remove_file(path) {
-            Ok(()) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => eprintln!("delta partial cleanup {}: {error}", path.display()),
+    cancelled: &AtomicBool,
+) -> Result<()> {
+    let files = Partials {
+        part: store.join(format!(".part-{}", blob.sha256)),
+        unpacked: store.join(format!(".tmp-{}", blob.sha256)),
+    };
+    download.download_cancellable(url, &files.part, blob.packed_bytes, cancelled)?;
+    if fs::metadata(&files.part)?.len() != blob.packed_bytes {
+        return Err(invalid(format!("{} size mismatch", blob.asset())));
+    }
+    let bound = blob
+        .bytes
+        .checked_add(1)
+        .ok_or_else(|| invalid("blob size overflow"))?;
+    let mut input = GzDecoder::new(File::open(&files.part)?).take(bound);
+    let mut output = File::create(&files.unpacked)?;
+    let written = std::io::copy(&mut input, &mut output)?;
+    output.sync_all()?;
+    if written != blob.bytes || identity::digest(&files.unpacked)? != blob.sha256 {
+        return Err(invalid(format!(
+            "downloaded file SHA-256 mismatch: {}",
+            blob.asset()
+        )));
+    }
+    fs::set_permissions(&files.unpacked, fs::Permissions::from_mode(mode))?;
+    fs::rename(&files.unpacked, store.join(&blob.sha256))?;
+    sync_directory(store)
+}
+
+struct Partials {
+    part: PathBuf,
+    unpacked: PathBuf,
+}
+
+impl Drop for Partials {
+    fn drop(&mut self) {
+        for path in [&self.part, &self.unpacked] {
+            match fs::remove_file(path) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => eprintln!("delta partial cleanup {}: {error}", path.display()),
+            }
         }
     }
-    result
 }
 
 /// A hard link shares the inode, so it is used only when the mode matches.

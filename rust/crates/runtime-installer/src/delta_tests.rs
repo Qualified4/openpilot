@@ -4,11 +4,16 @@ use crate::{
 };
 use flate2::{write::GzEncoder, Compression};
 use std::{
-    cell::RefCell,
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Condvar, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
 };
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -169,9 +174,9 @@ fn blob_name(data: &[u8]) -> String {
 /// Serves one release directory by asset name and records every request.
 struct Mirror {
     dir: PathBuf,
-    requests: RefCell<Vec<String>>,
+    requests: Mutex<Vec<String>>,
     /// `<release tag>/<asset>` per request.
-    urls: RefCell<Vec<String>>,
+    urls: Mutex<Vec<String>>,
     fail_blobs_after: Option<usize>,
     fail_archive: bool,
     corrupt: Option<String>,
@@ -181,8 +186,8 @@ impl Mirror {
     fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_path_buf(),
-            requests: RefCell::default(),
-            urls: RefCell::default(),
+            requests: Mutex::default(),
+            urls: Mutex::default(),
             fail_blobs_after: None,
             fail_archive: false,
             corrupt: None,
@@ -192,7 +197,8 @@ impl Mirror {
     /// Release tags blobs were requested from.
     fn blob_tags(&self) -> Vec<String> {
         self.urls
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .filter(|u| u.contains("/blob-"))
             .map(|u| u.split('/').next().unwrap().to_owned())
@@ -200,14 +206,16 @@ impl Mirror {
     }
     fn blobs(&self) -> usize {
         self.requests
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .filter(|n| n.starts_with("blob-"))
             .count()
     }
     fn archive(&self) -> bool {
         self.requests
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .any(|n| n.ends_with(".tar.gz"))
     }
@@ -217,13 +225,24 @@ impl Download for Mirror {
         let name = url.rsplit('/').next().unwrap().to_owned();
         let path = url.strip_prefix(transport::RELEASE_ROOT).unwrap();
         self.urls
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push(path.trim_start_matches('/').to_owned());
-        self.requests.borrow_mut().push(name.clone());
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(name.clone());
+        let fail_blob = name.starts_with("blob-")
+            && self.fail_blobs_after.is_some_and(|n| {
+                requests
+                    .iter()
+                    .filter(|asset| asset.starts_with("blob-"))
+                    .count()
+                    > n
+            });
+        drop(requests);
         if self.missing.as_deref() == Some(name.as_str()) {
             return Err(crate::invalid("simulated 404"));
         }
-        if name.starts_with("blob-") && self.fail_blobs_after.is_some_and(|n| self.blobs() > n) {
+        if fail_blob {
             return Err(crate::invalid("simulated interruption"));
         }
         if name.ends_with(".tar.gz") && self.fail_archive {
@@ -379,6 +398,243 @@ fn interrupted_delta_resumes_with_remaining_files() {
     assert_installed(root.path(), &files);
 }
 
+struct ParallelDownload<F>(F);
+
+impl<F> Download for ParallelDownload<F>
+where
+    F: Fn(&str, &Path, &AtomicBool) -> Result<()> + Sync,
+{
+    fn download(&self, _: &str, _: &Path, _: u64) -> Result<()> {
+        unreachable!("blob workers use the cancellable entry point");
+    }
+
+    fn download_cancellable(
+        &self,
+        url: &str,
+        destination: &Path,
+        _: u64,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        (self.0)(url.rsplit('/').next().unwrap(), destination, cancelled)
+    }
+}
+
+#[derive(Default)]
+struct FirstBatch {
+    requests: Mutex<Vec<String>>,
+    ready: Condvar,
+}
+
+impl FirstBatch {
+    fn arrive(&self, name: &str) {
+        let mut requests = self.requests.lock().unwrap();
+        requests.push(name.to_owned());
+        if requests.len() == 4 {
+            self.ready.notify_all();
+        }
+        let (_requests, timeout) = self
+            .ready
+            .wait_timeout_while(requests, Duration::from_secs(3), |jobs| jobs.len() < 4)
+            .unwrap();
+        assert!(!timeout.timed_out(), "four downloads did not overlap");
+    }
+}
+
+fn parallel_blobs(padding: &[usize]) -> (tempfile::TempDir, Vec<identity::Blob>) {
+    use std::io::Write;
+
+    let assets = tempfile::tempdir().unwrap();
+    let blobs = padding
+        .iter()
+        .enumerate()
+        .map(|(id, &size)| {
+            let bytes = vec![id as u8; size + 1];
+            let asset = blob_name(&bytes);
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::none());
+            encoder.write_all(&bytes).unwrap();
+            let packed = encoder.finish().unwrap();
+            fs::write(assets.path().join(&asset), &packed).unwrap();
+            identity::Blob {
+                sha256: asset[5..69].to_owned(),
+                bytes: bytes.len() as u64,
+                packed_bytes: packed.len() as u64,
+            }
+        })
+        .collect();
+    (assets, blobs)
+}
+
+fn parallel_install(
+    store: &Path,
+    blobs: &[identity::Blob],
+    download: &impl Download,
+    publish: impl Fn(crate::progress::Stage) + Sync,
+) -> Result<(usize, u64)> {
+    let mut missing: Vec<_> = blobs.iter().map(|blob| (blob, 0o644)).collect();
+    crate::delta::download_missing(
+        store,
+        &mut missing,
+        blobs.iter().map(|blob| blob.packed_bytes).sum(),
+        crate::delta::Source::Release,
+        "http://localhost/runtime-test",
+        download,
+        publish,
+    )
+}
+
+fn measured_parallelism(files: usize) -> usize {
+    let (assets, blobs) = parallel_blobs(&vec![20; files]);
+    let store = tempfile::tempdir().unwrap();
+    let batch = FirstBatch::default();
+    let active = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let download = ParallelDownload(|name: &str, path: &Path, _: &AtomicBool| {
+        let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+        peak.fetch_max(count, Ordering::SeqCst);
+        batch.arrive(name);
+        let copied = fs::copy(assets.path().join(name), path);
+        active.fetch_sub(1, Ordering::SeqCst);
+        copied?;
+        Ok(())
+    });
+    assert_eq!(
+        parallel_install(store.path(), &blobs, &download, |_| {})
+            .unwrap()
+            .0,
+        files
+    );
+    assert_eq!(batch.requests.lock().unwrap().len(), files);
+    peak.into_inner()
+}
+
+#[test]
+fn four_blobs_download_simultaneously() {
+    assert_eq!(measured_parallelism(4), 4);
+}
+
+#[test]
+fn twelve_blob_downloads_stay_within_four_workers() {
+    assert_eq!(measured_parallelism(12), 4);
+}
+
+#[test]
+fn largest_blobs_start_first_and_completion_progress_is_exact() {
+    use crate::progress::Stage;
+
+    let (assets, blobs) = parallel_blobs(&[8, 60, 110, 60, 90, 60, 20, 1, 3]);
+    let store = tempfile::tempdir().unwrap();
+    let batch = FirstBatch::default();
+    let download = ParallelDownload(|name: &str, path: &Path, _: &AtomicBool| {
+        batch.arrive(name);
+        fs::copy(assets.path().join(name), path)?;
+        Ok(())
+    });
+    let progress = Mutex::new(Vec::new());
+    let total: u64 = blobs.iter().map(|blob| blob.packed_bytes).sum();
+    let summary = parallel_install(store.path(), &blobs, &download, |stage| {
+        let Stage::Downloading {
+            files_done,
+            files_total,
+            done_bytes,
+            total_bytes,
+            ..
+        } = stage
+        else {
+            panic!("unexpected stage {stage:?}");
+        };
+        assert_eq!((files_total, total_bytes), (blobs.len(), total));
+        progress.lock().unwrap().push((files_done, done_bytes));
+    })
+    .unwrap();
+    assert_eq!(summary, (blobs.len(), total));
+
+    let mut tied = [blobs[1].asset(), blobs[3].asset(), blobs[5].asset()];
+    tied.sort_unstable();
+    let mut expected = [
+        blobs[2].asset(),
+        blobs[4].asset(),
+        tied[0].clone(),
+        tied[1].clone(),
+    ];
+    expected.sort_unstable();
+    let mut first = batch.requests.lock().unwrap()[..4].to_vec();
+    first.sort_unstable();
+    assert_eq!(
+        first, expected,
+        "initial worker entry order within the batch is unspecified"
+    );
+
+    let progress = progress.into_inner().unwrap();
+    assert_eq!(progress.len(), blobs.len() + 1);
+    assert_eq!(progress[0], (0, 0));
+    assert_eq!(progress.last(), Some(&summary));
+    let mut increments = Vec::new();
+    for pair in progress.windows(2) {
+        assert_eq!(pair[1].0, pair[0].0 + 1);
+        increments.push(pair[1].1.checked_sub(pair[0].1).unwrap());
+    }
+    increments.sort_unstable();
+    let mut packed_sizes: Vec<_> = blobs.iter().map(|blob| blob.packed_bytes).collect();
+    packed_sizes.sort_unstable();
+    assert_eq!(increments, packed_sizes);
+}
+
+fn assert_partial_cleanup_on_failure(panic_in_worker: bool) {
+    let (assets, blobs) = parallel_blobs(&[40; 12]);
+    let store = tempfile::tempdir().unwrap();
+    let bad = blobs.iter().map(identity::Blob::asset).min().unwrap();
+    let wrong = blobs.iter().map(identity::Blob::asset).max().unwrap();
+    let batch = FirstBatch::default();
+    let download = ParallelDownload(|name: &str, path: &Path, cancelled: &AtomicBool| {
+        fs::write(path, b"partial")?;
+        batch.arrive(name);
+        if name == bad {
+            if panic_in_worker {
+                fs::write(
+                    path.with_file_name(format!(".tmp-{}", &name[5..69])),
+                    b"partial",
+                )?;
+                panic!("simulated download panic");
+            }
+            fs::copy(assets.path().join(&wrong), path)?;
+            return Ok(());
+        }
+        let until = Instant::now() + Duration::from_secs(3);
+        while !cancelled.load(Ordering::SeqCst) {
+            assert!(Instant::now() < until, "worker did not signal cancellation");
+            thread::sleep(Duration::from_millis(1));
+        }
+        Err(crate::invalid("cancelled sibling"))
+    });
+    let error = parallel_install(store.path(), &blobs, &download, |_| {})
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(if panic_in_worker {
+            "worker panicked"
+        } else {
+            "SHA-256 mismatch"
+        }),
+        "{error}"
+    );
+    assert_eq!(
+        batch.requests.lock().unwrap().len(),
+        4,
+        "queued blobs must stay unclaimed"
+    );
+    assert_eq!(fs::read_dir(store.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn sha_mismatch_cancels_queued_downloads_and_cleans_partials() {
+    assert_partial_cleanup_on_failure(false);
+}
+
+#[test]
+fn worker_panic_cancels_queued_downloads_and_cleans_partials() {
+    assert_partial_cleanup_on_failure(true);
+}
+
 #[test]
 fn release_without_index_or_manifest_uses_full_package() {
     let (root, _) = installed();
@@ -479,6 +735,7 @@ fn delta_install_over_local_http() {
                 max_bytes,
                 false,
                 &budget,
+                None,
             )
         }
     }
@@ -529,7 +786,8 @@ fn legacy_indexed_descriptor_still_installs_from_its_release() {
     assert_eq!(mirror.blob_tags(), vec![format!("runtime-{sha}")]);
     assert!(!mirror
         .requests
-        .borrow()
+        .lock()
+        .unwrap()
         .iter()
         .any(|n| n == "runtime-delta.json"));
     assert!(!mirror.archive());
@@ -1805,8 +2063,14 @@ esac
         fs::write(&live_index, &raw).unwrap();
 
         // Set live index mtime equal to keep.txt mtime (racy-clean boundary).
-        let keep_mtime = fs::metadata(f.root.join("keep.txt")).unwrap().modified().unwrap();
-        let idx_file = fs::OpenOptions::new().write(true).open(&live_index).unwrap();
+        let keep_mtime = fs::metadata(f.root.join("keep.txt"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let idx_file = fs::OpenOptions::new()
+            .write(true)
+            .open(&live_index)
+            .unwrap();
         idx_file
             .set_times(fs::FileTimes::new().set_modified(keep_mtime))
             .unwrap();
