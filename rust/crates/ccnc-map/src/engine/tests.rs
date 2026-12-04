@@ -4983,6 +4983,65 @@ fn rw401_codex_review_regressions() {
         assert_eq!(obj.kind, VehicleKind::Unknown, "depth-mismatched box must not vote kind");
     }
 
+    // B2.1b (Codex delta Major 1): Depth-rejected stationary echo ID59 (4.0, -3.50) with lower
+    // geometric cost must NOT shadow a depth-valid runner-up candidate ID60 (2.30, -4.70).
+    {
+        let mut engine = MapEngine::default();
+        let model_outer40 = inner_only_model(1.75, 0.85, 0.40);
+        let mut p59 = radar(59, 4.0, -3.50, 0.0);
+        p59.motion_state = 1;
+        let mut p60 = radar(60, 2.30, -4.70, 0.0);
+        p60.motion_state = 1;
+        let pts = [p59, p60];
+        for tick in 0..=22 {
+            let t = f64::from(tick) * STEP;
+            let road = RoadObservation {
+                time: t,
+                path: &straight,
+                lines: Some(&model_outer40),
+                road_edge_stds: [f32::INFINITY; 2],
+                changing_lanes: false,
+                meta: ModelMeta::default(),
+            };
+            let mut e = input(tick, &pts);
+            e.speed = 0.0;
+            e.road = Some(road);
+            let vis = (tick == 8 || tick == 14 || tick == 20).then_some(VisionObservation {
+                time: t,
+                x: 2.30,
+                y: -3.50,
+                kind: VehicleKind::Car,
+                confidence: 0.90,
+                position: true,
+            });
+            e.vision = vis.as_slice();
+            engine.step(e);
+        }
+        let o59 = engine
+            .tracker
+            .objects
+            .iter()
+            .find(|o| o.evidence.last_track_id == Some(59))
+            .expect("ID59 present");
+        let o60 = engine
+            .tracker
+            .objects
+            .iter()
+            .find(|o| o.evidence.last_track_id == Some(60))
+            .expect("ID60 present");
+        assert_eq!(
+            o59.evidence.last_vision_t, None,
+            "depth-mismatched ID59 must remain unpolluted"
+        );
+        assert!(
+            o60.evidence
+                .last_vision_t
+                .is_some_and(|t| (t - 1.0).abs() < 1e-6),
+            "depth-valid runner-up ID60 must receive the vision observation (got {:?})",
+            o60.evidence.last_vision_t
+        );
+    }
+
     // B2.2: outside_stationary_boundary strictly requires p_inner >= 0.55 && p_outer < 0.30
     // (must return false when p_outer >= 0.75 even outside outer line).
     {

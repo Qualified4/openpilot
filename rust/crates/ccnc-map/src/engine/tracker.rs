@@ -586,57 +586,64 @@ impl Tracker {
         // with either a trusted inner-boundary lateral jump (`|dd| > 1.2 m` & sign flip) or a
         // moving-to-stationary discontinuity (`old_v_abs > 1.0 && |new_v_ground| <= 0.6`).
         let mut reused_id = [false; 128];
-        for (mi, m) in measurements.iter().enumerate() {
-            if mi >= reused_id.len() {
-                break;
-            }
-            let mut is_reuse = false;
-            for o in &self.objects {
-                if o.evidence.last_track_id != Some(m.id) {
-                    continue;
+        let has_reuse_candidate = self.objects.iter().any(|o| {
+            o.evidence.last_track_id.is_some()
+                && o.last_radar_meas
+                    .is_some_and(|last| now - last.time >= REUSE_GAP_S - 1e-9)
+        });
+        if has_reuse_candidate {
+            for (mi, m) in measurements.iter().enumerate() {
+                if mi >= reused_id.len() {
+                    break;
                 }
-                let Some(last) = o.last_radar_meas else {
-                    continue;
-                };
-                let gap = now - last.time;
-                if gap < REUSE_GAP_S - 1e-9 {
-                    continue;
-                }
-                let speed_jump = last.v_abs > 1.0 && m.v_ground.abs() <= 0.6 + 1e-6;
-                let mut crossed_inner = false;
-                if !speed_jump && allow_lateral_reuse {
-                    if let Some(r) = road {
-                        let (old_ex, old_ey) = ego.to_ego(last.world_x, last.world_y);
-                        let (old_s, old_d) = frame.project(old_ex, -old_ey);
-                        if (m.d - old_d).abs() > 1.2 {
-                            for side in 0..2 {
-                                let sigma = if side == 0 { -1.0 } else { 1.0 };
-                                if let (Some(d_in_old), Some(d_in_new)) = (
-                                    trusted_inner_line_d(r, model_pose, ego, frame, side, old_s),
-                                    trusted_inner_line_d(r, model_pose, ego, frame, side, m.s),
-                                ) {
-                                    let e_old = sigma * (old_d - d_in_old);
-                                    let e_new = sigma * (m.d - d_in_new);
-                                    if e_old * e_new < 0.0 {
-                                        crossed_inner = true;
-                                        break;
+                let mut is_reuse = false;
+                for o in &self.objects {
+                    if o.evidence.last_track_id != Some(m.id) {
+                        continue;
+                    }
+                    let Some(last) = o.last_radar_meas else {
+                        continue;
+                    };
+                    let gap = now - last.time;
+                    if gap < REUSE_GAP_S - 1e-9 {
+                        continue;
+                    }
+                    let speed_jump = last.v_abs > 1.0 && m.v_ground.abs() <= 0.6 + 1e-6;
+                    let mut crossed_inner = false;
+                    if !speed_jump && allow_lateral_reuse {
+                        if let Some(r) = road {
+                            let (old_ex, old_ey) = ego.to_ego(last.world_x, last.world_y);
+                            let (old_s, old_d) = frame.project(old_ex, -old_ey);
+                            if (m.d - old_d).abs() > 1.2 {
+                                for side in 0..2 {
+                                    let sigma = if side == 0 { -1.0 } else { 1.0 };
+                                    if let (Some(d_in_old), Some(d_in_new)) = (
+                                        trusted_inner_line_d(r, model_pose, ego, frame, side, old_s),
+                                        trusted_inner_line_d(r, model_pose, ego, frame, side, m.s),
+                                    ) {
+                                        let e_old = sigma * (old_d - d_in_old);
+                                        let e_new = sigma * (m.d - d_in_new);
+                                        if e_old * e_new < 0.0 {
+                                            crossed_inner = true;
+                                            break;
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    if speed_jump || crossed_inner {
+                        is_reuse = true;
+                        break;
+                    }
                 }
-                if speed_jump || crossed_inner {
-                    is_reuse = true;
-                    break;
-                }
-            }
-            if is_reuse {
-                reused_id[mi] = true;
-                for o in &mut self.objects {
-                    if o.evidence.last_track_id == Some(m.id) {
-                        o.evidence.last_track_id = None;
-                        o.side_reflection = None;
+                if is_reuse {
+                    reused_id[mi] = true;
+                    for o in &mut self.objects {
+                        if o.evidence.last_track_id == Some(m.id) {
+                            o.evidence.last_track_id = None;
+                            o.side_reflection = None;
+                        }
                     }
                 }
             }
@@ -953,7 +960,10 @@ impl Tracker {
             (o.v_s + speed * cos_theta).abs() <= 0.8 + 1e-9
         };
         let obj_masked_by_oncoming = |o: &TrackedObject, ox: f64, oy: f64| -> bool {
-            if !obj_stationary_ground(o, ox, oy) || !outside_stationary_boundary(o.lane_u, ox, oy) {
+            if oncoming_rays.is_empty()
+                || !obj_stationary_ground(o, ox, oy)
+                || !outside_stationary_boundary(o.lane_u, ox, oy)
+            {
                 return false;
             }
             let (cwx, cwy) = ego.to_world(ox, -oy);
@@ -1038,6 +1048,7 @@ impl Tracker {
             (ds <= range_gate && dd < lat_gate).then_some(ds / range_gate + dd / lat_gate)
         };
         let mut masked_any = false;
+        let mut depth_rejected_any = false;
         let mut matched_idx: Option<(usize, f64)> = None;
         for (idx, o) in self.objects.iter_mut().enumerate() {
             let Some(cost) = match_cost(o) else {
@@ -1051,6 +1062,13 @@ impl Tracker {
                 }
                 continue;
             }
+            if obs.position && obj_stationary_ground(o, ox, oy) && !o.moved {
+                let ratio = (x + CAM2B) / (ox + CAM2B).max(0.5);
+                if !(0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio) {
+                    depth_rejected_any = true;
+                    continue;
+                }
+            }
             if matched_idx.is_none_or(|(_, best)| cost < best) {
                 matched_idx = Some((idx, cost));
             }
@@ -1058,7 +1076,7 @@ impl Tracker {
         let u = frame.lane_u(s, d);
         let obj_idx = match matched_idx {
             Some((idx, _)) => Some(idx),
-            None if (!masked_any || obs.kind == VehicleKind::Motorcycle)
+            None if ((!masked_any && !depth_rejected_any) || obs.kind == VehicleKind::Motorcycle)
                 && obs.position
                 && (0. ..=6.).contains(&s)
                 && (0.5..=1.55).contains(&u.abs())
@@ -1084,9 +1102,6 @@ impl Tracker {
             let stationary_radar = obj_stationary_ground(o, ox, oy) && !o.moved;
             let ratio = (x + CAM2B) / (ox + CAM2B).max(0.5);
             let depth_ok = (0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio);
-            if obs.position && stationary_radar && !depth_ok {
-                return;
-            }
             if obs.kind != VehicleKind::Unknown
                 && o.evidence.last_kind_t.is_none_or(|t| obs.time > t)
             {

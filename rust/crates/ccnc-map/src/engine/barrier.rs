@@ -324,8 +324,10 @@ impl BarrierMap {
 
         // 1. Ingest static radar echoes while driving (v_ego > 2.5 m/s) or along a sustained
         // inner-only boundary from 0.30 m/s upward (`|v_ground| <= 0.8 m/s`, moving/vision protected).
-        if speed >= 0.30 - 1e-9 {
-            let high_speed = speed > 2.5;
+        let high_speed = speed > 2.5;
+        if high_speed
+            || (speed >= 0.30 - 1e-9 && (inner_boundary_active[0] || inner_boundary_active[1]))
+        {
             let static_tol = (0.06 * speed).max(1.3);
             for p in radar {
                 if p.track_id == 0 || p.source != 0 || !p.measured || p.track_state < 2 {
@@ -337,6 +339,13 @@ impl BarrierMap {
                 }
                 let cos_theta = x / x.hypot(y).max(0.5);
                 let v_ground = v_rel + speed * cos_theta;
+                if high_speed {
+                    if !stable_tunnel && v_ground.abs() > static_tol {
+                        continue;
+                    }
+                } else if v_ground.abs() > 0.8 + 1e-9 {
+                    continue;
+                }
                 let (s, d) = frame.project(x, y);
                 let Some(bin_idx) = Self::bin_index(s) else {
                     continue;
@@ -484,6 +493,9 @@ impl BarrierMap {
                     continue;
                 }
                 let (ex, ey) = ego.to_ego(e.wx, e.wy);
+                if !(-8.0..=74.0).contains(&ex) || ey.abs() > 16.0 {
+                    continue;
+                }
                 let (s, d) = frame.project(ex, -ey);
                 if (-5.0..=68.0).contains(&s) && d * sign > 1.2 {
                     pts[n_pts] = (s, d, e.strict_static);
