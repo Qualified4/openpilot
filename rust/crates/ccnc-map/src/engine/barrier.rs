@@ -31,6 +31,7 @@ pub struct WallBin {
     pub log_odds: f64,
     pub static_posts: u8,
     pub edge_backed: bool,
+    pub near_boundary: bool,
 }
 
 impl WallBin {
@@ -65,6 +66,9 @@ pub struct BarrierMap {
     recent_echoes: [StaticEcho; ECHO_RING_LEN],
     cursor: usize,
     s_shift_acc: f64,
+    inner_boundary_since: [Option<f64>; 2],
+    inner_boundary_last_model_t: [Option<f64>; 2],
+    inner_boundary_samples: [u32; 2],
 }
 
 impl Default for BarrierMap {
@@ -74,6 +78,9 @@ impl Default for BarrierMap {
             recent_echoes: [StaticEcho::default(); ECHO_RING_LEN],
             cursor: 0,
             s_shift_acc: 0.0,
+            inner_boundary_since: [None; 2],
+            inner_boundary_last_model_t: [None; 2],
+            inner_boundary_samples: [0; 2],
         }
     }
 }
@@ -211,6 +218,36 @@ impl BarrierMap {
         d_inner + 0.45
     }
 
+    /// Projected inner-boundary floor `|d_inner| + 0.15 m` for a trusted inner-only boundary
+    /// (`p_inner >= 0.55 && p_outer < 0.30`, valid projected line, not changing lanes).
+    /// Never falls back to snapped lanes or default lane width.
+    pub(super) fn d_inner_only(
+        side: usize,
+        s: f64,
+        frame: &RoadFrame,
+        road: Option<RoadObservation<'_>>,
+        model_pose: PoseAt,
+        ego: PoseAt,
+    ) -> Option<f64> {
+        let road = road.filter(|r| !r.changing_lanes)?;
+        let model = road.lines?;
+        let inner_idx = if side == 0 { 1 } else { 2 };
+        let outer_idx = if side == 0 { 0 } else { 3 };
+        let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
+        let p_outer = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
+        if !(p_inner >= 0.55 && p_outer < 0.30) {
+            return None;
+        }
+        let line = model.lane_lines.get(inner_idx)?;
+        let x_query = s.max(0.0);
+        let ym = line_y(line, x_query)?;
+        let (wx, wy) = model_pose.to_world(x_query, -ym);
+        let (ex, ey) = ego.to_ego(wx, wy);
+        let (_, d) = frame.project(ex, -ey);
+        let sign = if side == 0 { -1.0 } else { 1.0 };
+        (d.is_finite() && d * sign > 0.5).then_some(d.abs() + 0.15)
+    }
+
     /// Update BarrierMap from current tick's road edges, radar static echoes, vision boxes, and tracked vehicles.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
@@ -232,11 +269,61 @@ impl BarrierMap {
         let rapid_uncertain = frame.s_valid() < 12.0 && yaw_abs > 0.12;
         let stable_tunnel = frame.s_valid() >= 35.0;
 
+        // Track sustained inner-only boundary (`p_inner >= 0.55 && p_outer < 0.30` across
+        // distinct valid model samples for >= 0.30 s) per side.
+        let mut inner_boundary_active = [false; 2];
+        for side in 0..2 {
+            let trusted_model_t = road
+                .filter(|r| !r.changing_lanes)
+                .and_then(|r| {
+                    let model = r.lines?;
+                    let inner_idx = if side == 0 { 1 } else { 2 };
+                    let outer_idx = if side == 0 { 0 } else { 3 };
+                    let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
+                    let p_outer = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
+                    let has_line = model
+                        .lane_lines
+                        .get(inner_idx)
+                        .and_then(|l| line_y(l, 5.0))
+                        .is_some();
+                    (p_inner >= 0.55 && p_outer < 0.30 && has_line).then_some(r.time)
+                });
+            if let Some(model_t) = trusted_model_t {
+                match self.inner_boundary_last_model_t[side] {
+                    None => {
+                        self.inner_boundary_since[side] = Some(model_t);
+                        self.inner_boundary_last_model_t[side] = Some(model_t);
+                        self.inner_boundary_samples[side] = 1;
+                    }
+                    Some(prev_t) if model_t > prev_t => {
+                        self.inner_boundary_last_model_t[side] = Some(model_t);
+                        self.inner_boundary_samples[side] =
+                            self.inner_boundary_samples[side].saturating_add(1);
+                    }
+                    Some(prev_t) if model_t < prev_t => {
+                        self.inner_boundary_since[side] = Some(model_t);
+                        self.inner_boundary_last_model_t[side] = Some(model_t);
+                        self.inner_boundary_samples[side] = 1;
+                    }
+                    Some(_) => {}
+                }
+                inner_boundary_active[side] = self.inner_boundary_samples[side] >= 2
+                    && self.inner_boundary_since[side]
+                        .is_some_and(|t0| model_t - t0 >= 0.30 - 1e-9);
+            } else {
+                self.inner_boundary_since[side] = None;
+                self.inner_boundary_last_model_t[side] = None;
+                self.inner_boundary_samples[side] = 0;
+            }
+        }
+
         // Track which bins saw a static echo or mirror pair this tick (for tunnel persistence).
         let mut refreshed = [[false; WALL_BINS]; 2];
 
-        // 1. Ingest static radar echoes while driving (v_ego > 2.5 m/s).
-        if speed > 2.5 {
+        // 1. Ingest static radar echoes while driving (v_ego > 2.5 m/s) or along a sustained
+        // inner-only boundary from 0.30 m/s upward (`|v_ground| <= 0.8 m/s`, moving/vision protected).
+        if speed >= 0.30 - 1e-9 {
+            let high_speed = speed > 2.5;
             let static_tol = (0.06 * speed).max(1.3);
             for p in radar {
                 if p.track_id == 0 || p.source != 0 || !p.measured || p.track_state < 2 {
@@ -258,7 +345,7 @@ impl BarrierMap {
                 let side = usize::from(d > 0.0);
 
                 // Check tunnel mirror-pair support even for moving echoes.
-                if stable_tunnel && self.sides[side][bin_idx].confirmed() {
+                if high_speed && stable_tunnel && self.sides[side][bin_idx].confirmed() {
                     let d_wall = self.sides[side][bin_idx].d_wall;
                     if (d - d_wall).abs() <= 0.75 {
                         refreshed[side][bin_idx] = true;
@@ -267,8 +354,22 @@ impl BarrierMap {
                     }
                 }
 
-                if v_ground.abs() > static_tol {
-                    continue;
+                if high_speed {
+                    if v_ground.abs() > static_tol {
+                        continue;
+                    }
+                } else {
+                    if !inner_boundary_active[side] || v_ground.abs() > 0.8 + 1e-9 {
+                        continue;
+                    }
+                    let near_moving_or_seen_obj = objects.iter().any(|o| {
+                        (o.moved || o.evidence.last_vision_t.is_some_and(|t| now - t <= 2.0))
+                            && (o.s - s).abs() <= 2.0
+                            && (o.d - d).abs() <= 1.2
+                    });
+                    if near_moving_or_seen_obj {
+                        continue;
+                    }
                 }
                 // Skip if a GPU vision vehicle box is nearby.
                 let near_vision = vision
@@ -336,6 +437,7 @@ impl BarrierMap {
                                     .clamp(0.0, LOG_ODDS_MAX),
                                 static_posts: 0,
                                 edge_backed: true,
+                                near_boundary: false,
                             };
                         } else if bin.log_odds <= 0.0 && bin.d_wall == 0.0 {
                             bin.d_wall = d_edge;
@@ -343,6 +445,7 @@ impl BarrierMap {
                             bin.log_odds = (bin.log_odds + 0.9 * f64::from(1.15 - edge_std))
                                 .clamp(LOG_ODDS_MIN, LOG_ODDS_MAX);
                             bin.edge_backed = true;
+                            bin.near_boundary = false;
                         } else {
                             let obs_var = f64::from(edge_std * edge_std).max(0.15);
                             let k = (bin.d_var / (bin.d_var + obs_var)).clamp(0.15, 0.5);
@@ -351,6 +454,7 @@ impl BarrierMap {
                             bin.log_odds = (bin.log_odds + 0.9 * f64::from(1.15 - edge_std))
                                 .clamp(LOG_ODDS_MIN, LOG_ODDS_MAX);
                             bin.edge_backed = true;
+                            bin.near_boundary = false;
                         }
                         refreshed[side][idx] = true;
                     }
@@ -414,63 +518,191 @@ impl BarrierMap {
 
             // Invariant W1: Drivable-Lane Exclusion Zone!
             let d_min = Self::d_wall_min(side, s_mid, frame, road, model_pose, ego);
-            if mean_d.abs() < d_min {
-                continue;
+            let mut promoted = false;
+            if mean_d.abs() >= d_min {
+                // Check edge backing at s_mid.
+                let d_edge_mid = road
+                    .filter(|_| edge_std < 1.15)
+                    .and_then(|r| r.lines)
+                    .and_then(|m| m.road_edges.get(side))
+                    .and_then(|line| line_y(line, s_mid.max(0.0)))
+                    .map(|ym| {
+                        let (wx, wy) = model_pose.to_world(s_mid.max(0.0), -ym);
+                        let (ex, ey) = ego.to_ego(wx, wy);
+                        frame.project(ex, -ey).1
+                    });
+                let edge_backed = d_edge_mid.is_some_and(|de| (mean_d - de).abs() <= 0.90);
+
+                promoted = if edge_backed {
+                    n_buckets >= 3 && span >= 6.0 && sigma_d <= 0.35
+                } else {
+                    // Invariant W2: strict unbacked gate (v >= 8 m/s, 4 buckets, >= 10 m, sigma <= 0.30,
+                    // zero recent vision vehicle boxes or moved vehicles within 1.2 m).
+                    let has_nearby_vehicle = objects.iter().any(|o| {
+                        (o.moved || o.evidence.last_vision_t.is_some_and(|t| now - t <= 2.0))
+                            && o.s >= s_min - 2.0
+                            && o.s <= s_max + 2.0
+                            && (o.d - mean_d).abs() <= 1.2
+                    });
+                    speed >= 8.0
+                        && n_buckets >= 4
+                        && span >= 10.0
+                        && sigma_d <= 0.30
+                        && !has_nearby_vehicle
+                };
+
+                if promoted {
+                    let start_bin = Self::bin_index(s_min).unwrap_or(0);
+                    let end_bin = Self::bin_index(s_max).unwrap_or(WALL_BINS - 1);
+                    for idx in start_bin..=end_bin {
+                        let s_c = Self::bin_center_s(idx);
+                        let bin_d_min = Self::d_wall_min(side, s_c, frame, road, model_pose, ego);
+                        if mean_d.abs() < bin_d_min {
+                            continue;
+                        }
+                        let bin = &mut self.sides[side][idx];
+                        if bin.log_odds <= 0.0 && bin.d_wall == 0.0 {
+                            bin.d_wall = mean_d;
+                            bin.d_var = (sigma_d * sigma_d).max(0.08);
+                        } else {
+                            bin.d_wall += 0.30 * (mean_d - bin.d_wall);
+                            bin.d_var = (0.7 * bin.d_var + 0.3 * sigma_d * sigma_d).max(0.05);
+                        }
+                        let boost = if edge_backed { 1.1 } else { 1.0 };
+                        bin.log_odds = (bin.log_odds + boost).clamp(LOG_ODDS_MIN, LOG_ODDS_MAX);
+                        bin.static_posts = bin.static_posts.saturating_add(1);
+                        bin.edge_backed |= edge_backed;
+                        bin.near_boundary = false;
+                        refreshed[side][idx] = true;
+                    }
+                }
             }
 
-            // Check edge backing at s_mid.
-            let d_edge_mid = road
-                .filter(|_| edge_std < 1.15)
-                .and_then(|r| r.lines)
-                .and_then(|m| m.road_edges.get(side))
-                .and_then(|line| line_y(line, s_mid.max(0.0)))
-                .map(|ym| {
-                    let (wx, wy) = model_pose.to_world(s_mid.max(0.0), -ym);
-                    let (ex, ey) = ego.to_ego(wx, wy);
-                    frame.project(ex, -ey).1
-                });
-            let edge_backed = d_edge_mid.is_some_and(|de| (mean_d - de).abs() <= 0.90);
-
-            let promoted = if edge_backed {
-                n_buckets >= 3 && span >= 6.0 && sigma_d <= 0.35
-            } else {
-                // Invariant W2: strict unbacked gate (v >= 8 m/s, 4 buckets, >= 10 m, sigma <= 0.30,
-                // zero recent vision vehicle boxes or moved vehicles within 1.2 m).
-                let has_nearby_vehicle = objects.iter().any(|o| {
-                    (o.moved || o.evidence.last_vision_t.is_some_and(|t| now - t <= 2.0))
-                        && o.s >= s_min - 2.0
-                        && o.s <= s_max + 2.0
-                        && (o.d - mean_d).abs() <= 1.2
-                });
-                speed >= 8.0
-                    && n_buckets >= 4
-                    && span >= 10.0
-                    && sigma_d <= 0.30
-                    && !has_nearby_vehicle
-            };
-
-            if promoted {
-                let start_bin = Self::bin_index(s_min).unwrap_or(0);
-                let end_bin = Self::bin_index(s_max).unwrap_or(WALL_BINS - 1);
-                for idx in start_bin..=end_bin {
-                    let s_c = Self::bin_center_s(idx);
-                    let bin_d_min = Self::d_wall_min(side, s_c, frame, road, model_pose, ego);
-                    if mean_d.abs() < bin_d_min {
-                        continue;
-                    }
-                    let bin = &mut self.sides[side][idx];
-                    if bin.log_odds <= 0.0 && bin.d_wall == 0.0 {
-                        bin.d_wall = mean_d;
-                        bin.d_var = (sigma_d * sigma_d).max(0.08);
+            // Inner-boundary collinear radar point-chain promotion (guardrail / centerline bollards).
+            // Requires sustained inner-only boundary (`p_inner >= 0.55 && p_outer < 0.30` for >= 0.30 s),
+            // speed >= 0.30 m/s, >= 4 consecutive unique 2 m buckets, span >= 8 m, sigma_d <= 0.30 m,
+            // per-bin W1 check (`|d_inner| + 0.15 m`), no gap-filling, and vehicle proximity veto.
+            if !promoted && inner_boundary_active[side] && speed >= 0.30 - 1e-9 && n_pts >= 4 {
+                let mut bin_floors: [Option<Option<f64>>; WALL_BINS] = [None; WALL_BINS];
+                let mut corridor: [(f64, f64, i32); ECHO_RING_LEN] = [(0.0, 0.0, 0); ECHO_RING_LEN];
+                let mut n_corr = 0usize;
+                let mut c_buckets: [i32; ECHO_RING_LEN] = [0; ECHO_RING_LEN];
+                let mut n_cb = 0usize;
+                for &(s, d) in &pts[..n_pts] {
+                    let floor = if let Some(bidx) = Self::bin_index(s) {
+                        *bin_floors[bidx].get_or_insert_with(|| {
+                            Self::d_inner_only(side, Self::bin_center_s(bidx), frame, road, model_pose, ego)
+                        })
                     } else {
-                        bin.d_wall += 0.30 * (mean_d - bin.d_wall);
-                        bin.d_var = (0.7 * bin.d_var + 0.3 * sigma_d * sigma_d).max(0.05);
+                        Self::d_inner_only(side, s, frame, road, model_pose, ego)
+                    };
+                    let Some(floor) = floor else {
+                        continue;
+                    };
+                    if d.abs() >= floor - 1e-6 && d.abs() <= floor + 2.0 {
+                        let b = (s / 2.0).floor() as i32;
+                        corridor[n_corr] = (s, d, b);
+                        n_corr += 1;
+                        if !c_buckets[..n_cb].contains(&b) {
+                            c_buckets[n_cb] = b;
+                            n_cb += 1;
+                        }
                     }
-                    let boost = if edge_backed { 1.1 } else { 1.0 };
-                    bin.log_odds = (bin.log_odds + boost).clamp(LOG_ODDS_MIN, LOG_ODDS_MAX);
-                    bin.static_posts = bin.static_posts.saturating_add(1);
-                    bin.edge_backed |= edge_backed;
-                    refreshed[side][idx] = true;
+                }
+                if n_cb >= 4 {
+                    c_buckets[..n_cb].sort_unstable();
+                    let mut run_start = 0usize;
+                    while run_start < n_cb {
+                        let mut run_end = run_start;
+                        while run_end + 1 < n_cb && c_buckets[run_end + 1] == c_buckets[run_end] + 1
+                        {
+                            run_end += 1;
+                        }
+                        if run_end - run_start + 1 >= 4 {
+                            let b_lo = c_buckets[run_start];
+                            let b_hi = c_buckets[run_end];
+                            let mut r_s_min = f64::INFINITY;
+                            let mut r_s_max = f64::NEG_INFINITY;
+                            let mut r_sum_d = 0.0;
+                            let mut r_count = 0usize;
+                            let mut occupied_bins = [false; WALL_BINS];
+                            for &(s, d, b) in &corridor[..n_corr] {
+                                if b >= b_lo && b <= b_hi {
+                                    r_s_min = r_s_min.min(s);
+                                    r_s_max = r_s_max.max(s);
+                                    r_sum_d += d;
+                                    r_count += 1;
+                                    if let Some(idx) = Self::bin_index(s) {
+                                        occupied_bins[idx] = true;
+                                    }
+                                }
+                            }
+                            let r_span = r_s_max - r_s_min;
+                            if r_count >= 4 && r_span >= 8.0 - 1e-6 {
+                                let r_mean_d = r_sum_d / r_count as f64;
+                                let mut r_var_d = 0.0;
+                                for &(_, d, b) in &corridor[..n_corr] {
+                                    if b >= b_lo && b <= b_hi {
+                                        r_var_d += (d - r_mean_d).powi(2);
+                                    }
+                                }
+                                let r_sigma_d = (r_var_d / r_count as f64).sqrt();
+                                let r_s_mid = 0.5 * (r_s_min + r_s_max);
+                                let floor_ok =
+                                    Self::d_inner_only(side, r_s_mid, frame, road, model_pose, ego)
+                                        .is_some_and(|f| r_mean_d.abs() >= f - 1e-6);
+                                let has_nearby_vehicle = objects.iter().any(|o| {
+                                    (o.moved
+                                        || o.evidence
+                                            .last_vision_t
+                                            .is_some_and(|t| now - t <= 2.0)
+                                        || (o.is_confirmed() && o.vision_hits > 0))
+                                        && o.s >= r_s_min - 2.0
+                                        && o.s <= r_s_max + 2.0
+                                        && (o.d - r_mean_d).abs() <= 1.2
+                                }) || vision.iter().any(|v| {
+                                    if !v.position || v.confidence < 0.45 {
+                                        return false;
+                                    }
+                                    let (vs, vd) = frame.project(v.x, v.y);
+                                    vs >= r_s_min - 2.0
+                                        && vs <= r_s_max + 2.0
+                                        && (vd - r_mean_d).abs() <= 1.2
+                                });
+                                if floor_ok && r_sigma_d <= 0.30 + 1e-6 && !has_nearby_vehicle {
+                                    for (idx, &occ) in occupied_bins.iter().enumerate() {
+                                        if !occ {
+                                            continue;
+                                        }
+                                        let s_c = Self::bin_center_s(idx);
+                                        let bin_floor_ok = Self::d_inner_only(
+                                            side, s_c, frame, road, model_pose, ego,
+                                        )
+                                        .is_some_and(|f| r_mean_d.abs() >= f - 1e-6);
+                                        if !bin_floor_ok {
+                                            continue;
+                                        }
+                                        let bin = &mut self.sides[side][idx];
+                                        if bin.log_odds <= 0.0 && bin.d_wall == 0.0 {
+                                            bin.d_wall = r_mean_d;
+                                            bin.d_var = (r_sigma_d * r_sigma_d).max(0.08);
+                                            bin.near_boundary = true;
+                                        } else {
+                                            bin.d_wall += 0.30 * (r_mean_d - bin.d_wall);
+                                            bin.d_var = (0.7 * bin.d_var
+                                                + 0.3 * r_sigma_d * r_sigma_d)
+                                                .max(0.05);
+                                        }
+                                        bin.log_odds =
+                                            (bin.log_odds + 1.0).clamp(LOG_ODDS_MIN, LOG_ODDS_MAX);
+                                        bin.static_posts = bin.static_posts.saturating_add(1);
+                                        refreshed[side][idx] = true;
+                                    }
+                                }
+                            }
+                        }
+                        run_start = run_end + 1;
+                    }
                 }
             }
         }
@@ -494,7 +726,114 @@ impl BarrierMap {
             }
         }
 
-        // 5. Asymmetric time decay (tunnel persistence vs rapid-change fast clearance).
+        // 4b. Immediate invalidation when near-boundary evidence disappears, an adjacent lane
+        // opens, or a bin intrudes into a confirmed drivable lane.
+        let trusted_road = road.filter(|r| !r.changing_lanes);
+        for side in 0..2 {
+            let inner_idx = if side == 0 { 1 } else { 2 };
+            let outer_idx = if side == 0 { 0 } else { 3 };
+            let side_model = trusted_road.and_then(|r| {
+                let model = r.lines?;
+                let edge_std = r
+                    .road_edge_stds
+                    .get(side)
+                    .copied()
+                    .unwrap_or(f32::INFINITY);
+                let p_outer = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
+                let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
+                let outer_line = (edge_std >= 1.10 && p_outer >= 0.45)
+                    .then(|| model.lane_lines.get(outer_idx))
+                    .flatten();
+                let inner_line = (p_inner >= 0.55)
+                    .then(|| model.lane_lines.get(inner_idx))
+                    .flatten();
+                (outer_line.is_some() || inner_line.is_some()).then_some((outer_line, inner_line))
+            });
+            for idx in 0..WALL_BINS {
+                if refreshed[side][idx] {
+                    continue;
+                }
+                let bin = &mut self.sides[side][idx];
+                if bin.log_odds <= 0.0 && bin.d_wall == 0.0 {
+                    continue;
+                }
+                let s_c = Self::bin_center_s(idx);
+                if bin.near_boundary {
+                    // Retain an already-confirmed near-boundary bin across minor p_inner jitter
+                    // (`>= 0.30`) while no adjacent lane opens (`p_outer < 0.30`) and the bin stays
+                    // outside `|d_inner| + 0.15 m`. Clear immediately if a driving lane opens or
+                    // inner-line evidence genuinely disappears.
+                    let still_valid = if inner_boundary_active[side] {
+                        Self::d_inner_only(side, s_c, frame, road, model_pose, ego)
+                            .is_some_and(|f| bin.d_wall.abs() >= f - 1e-6)
+                    } else if bin.confirmed() && speed <= 2.5 + 1e-9 {
+                        trusted_road
+                            .and_then(|r| {
+                                let model = r.lines?;
+                                let p_inner =
+                                    model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
+                                let p_outer =
+                                    model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
+                                if !(p_inner >= 0.30 && p_outer < 0.30) {
+                                    return None;
+                                }
+                                let line = model.lane_lines.get(inner_idx)?;
+                                let x_q = s_c.max(0.0);
+                                let ym = line_y(line, x_q)?;
+                                let (wx, wy) = model_pose.to_world(x_q, -ym);
+                                let (ex, ey) = ego.to_ego(wx, wy);
+                                let (_, d_in) = frame.project(ex, -ey);
+                                let sign = if side == 0 { -1.0 } else { 1.0 };
+                                (d_in.is_finite()
+                                    && d_in * sign > 0.5
+                                    && bin.d_wall.abs() >= d_in.abs() + 0.15 - 1e-6)
+                                    .then_some(())
+                            })
+                            .is_some()
+                    } else {
+                        false
+                    };
+                    if !still_valid {
+                        *bin = WallBin::default();
+                    }
+                    continue;
+                }
+                if let Some((outer_line, inner_line)) = side_model {
+                    let x_q = s_c.max(0.0);
+                    let d_abs = bin.d_wall.abs();
+                    // Fast pre-check in model frame before paying polyline projection cost.
+                    let may_intrude_outer = outer_line
+                        .and_then(|l| line_y(l, x_q))
+                        .is_some_and(|ym| d_abs < ym.abs() + 0.5);
+                    let may_intrude_inner = inner_line
+                        .and_then(|l| line_y(l, x_q))
+                        .is_some_and(|ym| d_abs < ym.abs() + 1.0);
+                    if !may_intrude_outer && !may_intrude_inner {
+                        continue;
+                    }
+                    let project_line = |line: &crate::input::model_v2::Line| -> Option<f64> {
+                        let ym = line_y(line, x_q)?;
+                        let (wx, wy) = model_pose.to_world(x_q, -ym);
+                        let (ex, ey) = ego.to_ego(wx, wy);
+                        Some(frame.project(ex, -ey).1)
+                    };
+                    let intrudes_outer = may_intrude_outer
+                        && outer_line
+                            .and_then(project_line)
+                            .is_some_and(|d_outer| d_abs < d_outer.abs() - 0.45);
+                    let intrudes_inner = may_intrude_inner
+                        && inner_line
+                            .and_then(project_line)
+                            .is_some_and(|d_inner| d_abs < d_inner.abs() + 0.15);
+                    if intrudes_outer || intrudes_inner {
+                        *bin = WallBin::default();
+                    }
+                }
+            }
+        }
+
+        // 5. Asymmetric time decay (low-speed freeze for already-confirmed bins, tunnel persistence,
+        // rapid-change fast clearance).
         if dt > 0.0 {
             for side in 0..2 {
                 for idx in 0..WALL_BINS {
@@ -510,6 +849,12 @@ impl BarrierMap {
                         continue;
                     }
                     let s_c = Self::bin_center_s(idx);
+                    if speed <= 2.5 + 1e-9
+                        && bin.confirmed()
+                        && !(rapid_uncertain && s_c > frame.s_valid())
+                    {
+                        continue;
+                    }
                     let tau = if rapid_uncertain && s_c > frame.s_valid() {
                         TAU_WALL_RAPID_S
                     } else {

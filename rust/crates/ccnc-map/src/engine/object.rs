@@ -32,6 +32,8 @@ pub struct Evidence {
 pub(super) const STATIONARY_VISION_WINDOW: f64 = 8.;
 pub(super) const REAR_LIMIT: f64 = -10.;
 pub(super) const REAR_BSD_EXIT_LIMIT: f64 = -12.5;
+pub(super) const REAR_NO_BSD_EXIT_LIMIT: f64 = -20.;
+pub(super) const REAR_NO_BSD_MAX_S: f64 = 3.50;
 // Without BSD, require the projected pass to finish sooner.
 const SPLIT_ORIGIN_WINDOW: f64 = 0.45;
 
@@ -60,6 +62,7 @@ pub struct TrackedObject {
     pub(super) radar_streak: u32,
     pub(super) same_track_streak: u32,
     pub(super) last_radar_motion: [f64; 3],
+    pub(super) last_radar_meas: Option<LastRadarMeasurement>,
     pub(super) motion_hits: u8,
     pub(super) radar_sample: Option<RadarSample>,
     pub(super) motion_time: f64,
@@ -73,9 +76,12 @@ pub struct TrackedObject {
     pub(super) prev_vision_obs: Option<(f64, f64)>,
     pub(super) front_box_t: Option<f64>,
     pub(super) stationary_vision_t: Option<f64>,
+    pub(super) stationary_vision_cand: Option<StationaryVisionCandidate>,
     pub(super) stationary_vision_confirmed: bool,
     /// Radar has measured the same stationary return on every tick since confirmation.
     pub(super) stationary_radar_continuous: bool,
+    /// Pre-prediction stationary velocity clamp active on this tick (prevents drift into rear).
+    pub(super) stationary_clamped: bool,
     pub(super) last_lead_sample: Option<f64>,
     pub(super) last_ff_t: Option<f64>,
     pub(super) cut_in_latch: bool,
@@ -104,7 +110,7 @@ impl TrackedObject {
         if self.bsd_touched {
             REAR_BSD_EXIT_LIMIT
         } else {
-            REAR_LIMIT
+            REAR_NO_BSD_EXIT_LIMIT
         }
     }
 
@@ -137,9 +143,34 @@ impl TrackedObject {
                             && self.v_s < -0.5 && self.s <= -self.v_s * (SPLIT_ORIGIN_WINDOW - age)))
     }
 
-    pub(super) fn supports_stationary_vision(&self, now: f64, speed: f64) -> bool {
+    pub(super) fn pending_stationary_hold(&self, now: f64, speed: f64, wx: f64, wy: f64) -> bool {
+        !self.is_confirmed()
+            && speed <= 3.0
+            && self.v_s.abs() <= 0.8 + 1e-9
+            && (1.0..=30.).contains(&self.s)
+            && (0.50..=1.45).contains(&self.lane_u.abs())
+            && (-0.6..=1.0).contains(&(self.v_s + speed))
+            && self.radar_hits >= 3
+            && self.stationary_vision_cand.is_some_and(|c| {
+                c.frames == 1
+                    && now >= c.first_t - 1e-9
+                    && now - c.first_t <= 2.2 + 1e-9
+                    && (wx - c.world_x).hypot(wy - c.world_y) <= 2.5
+                    && (self.d - c.d).abs() <= 1.0
+                    && self.lane == c.lane
+            })
+    }
+
+    pub(super) fn supports_stationary_vision(
+        &self,
+        now: f64,
+        speed: f64,
+        wx: f64,
+        wy: f64,
+    ) -> bool {
         let radar_ok = self.evidence.last_radar_t == Some(now)
-            || (self.is_confirmed() && speed <= 1.5 && self.v_s.abs() <= 0.8);
+            || (self.is_confirmed() && speed <= 1.5 && self.v_s.abs() <= 0.8)
+            || self.pending_stationary_hold(now, speed, wx, wy);
         radar_ok
             && self.radar_hits >= 3
             && (1.0..=30.).contains(&self.s)
@@ -202,4 +233,25 @@ pub(super) struct RadarSample {
     pub relative_speed: f64,
     pub world_x: f64,
     pub world_y: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LastRadarMeasurement {
+    pub time: f64,
+    pub world_x: f64,
+    pub world_y: f64,
+    pub s: f64,
+    pub v_rel: f64,
+    pub v_abs: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StationaryVisionCandidate {
+    pub first_t: f64,
+    pub last_t: f64,
+    pub world_x: f64,
+    pub world_y: f64,
+    pub d: f64,
+    pub lane: i8,
+    pub frames: u8,
 }

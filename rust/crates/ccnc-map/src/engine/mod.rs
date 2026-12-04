@@ -216,13 +216,18 @@ impl MapEngine {
     pub(crate) fn break_radar_continuity(&mut self) {
         for object in &mut self.tracker.objects {
             object.stationary_radar_continuous = false;
+            object.radar_fresh = false;
         }
     }
 
     /// A road camera frame reached the map with the detector's truck and bus boxes.
     pub(crate) fn kind_frame(&mut self, time_ns: u64, camera: &FrontCam, boxes: &[crate::vision::FrontBox]) {
         self.tracker.kinds.front_frame(time_ns);
-        self.tracker.heavy_boxes(time_ns, camera, boxes);
+        let capture_pose = self
+            .time
+            .is_some()
+            .then(|| self.pose.at(time_ns as f64 * 1e-9));
+        self.tracker.heavy_boxes(time_ns, camera, boxes, capture_pose);
     }
 
     pub(crate) fn kind_wanted(&mut self, vid: u32, now: f64, range_m: f64) -> bool {
@@ -236,7 +241,11 @@ impl MapEngine {
         camera: &FrontCam,
         results: &[KindResult],
     ) {
-        self.tracker.front_kinds(published, camera, results);
+        let has_pose = self.time.is_some();
+        let pose = &self.pose;
+        self.tracker.front_kinds(published, camera, results, |t| {
+            has_pose.then(|| pose.at(t))
+        });
     }
 
     /// Associate both front and side-view classifier answers with capture-time radar objects.
@@ -247,13 +256,22 @@ impl MapEngine {
         results: &[KindResult],
         side_cands: impl Fn(u64, crate::vision::Side) -> Option<Vec<det_rules::Cand>>,
     ) {
+        let has_pose = self.time.is_some();
+        let pose = &self.pose;
         self.tracker
-            .observe_kinds(published, camera, results, side_cands);
+            .observe_kinds(published, camera, results, side_cands, |t| {
+                has_pose.then(|| pose.at(t))
+            });
     }
 
     /// Body detections support a pair of currently measured slow side vehicles.
     pub fn observe_front_boxes(&mut self, capture: u64, camera: &FrontCam, boxes: &[[f64; 4]]) {
-        self.tracker.front_boxes(capture, camera, boxes);
+        let capture_pose = self
+            .time
+            .is_some()
+            .then(|| self.pose.at(capture as f64 * 1e-9));
+        self.tracker
+            .front_boxes(capture, camera, boxes, capture_pose);
     }
 
     pub fn step(&mut self, input: EngineInput<'_>) -> EngineOutput<'_> {
@@ -331,7 +349,7 @@ impl MapEngine {
                 self.road_disagreement = None;
             }
             self.tracker
-                .predict(dt, speed, &previous, &frame, previous_pose, ego);
+                .predict(now, dt, speed, &previous, &frame, previous_pose, ego);
         }
         self.barrier
             .shift_longitudinal((ego.s - previous_pose.s).max(0.0));
@@ -354,14 +372,23 @@ impl MapEngine {
         self.ego_lane_coord = frame.ego_lane_coord();
         self.lane_width = frame.lane_width();
         self.spine_locked = frame.is_locked();
+        let allow_lateral_reuse = self.road_disagreement.is_none() && co_shift_d.abs() < 1e-6;
         let visible = self.tracker.radar(
             now,
             speed,
             &frame,
             &self.barrier,
             ego,
+            road,
+            model_pose,
+            allow_lateral_reuse,
             input.radar,
             input.vision,
+            |u, rx, ry| {
+                road.is_some_and(|r| {
+                    road_frame::outside_stationary_boundary(r, model_pose, ego, u, rx, ry)
+                })
+            },
         );
         let primary = self.tracker.lead(now, speed, input.lead, &frame);
         for &observation in input.vision {
@@ -382,12 +409,19 @@ impl MapEngine {
                 now,
                 speed,
                 &frame,
+                ego,
+                capture,
                 observation,
                 x,
                 -y,
                 |lane, rx, ry| {
                     road.is_none_or(|r| {
                         road_frame::inside_outer_line(r, model_pose, ego, lane, rx, ry)
+                    })
+                },
+                |lane, rx, ry| {
+                    road.is_some_and(|r| {
+                        road_frame::outside_stationary_boundary(r, model_pose, ego, lane, rx, ry)
                     })
                 },
                 |u| {
@@ -440,6 +474,7 @@ impl MapEngine {
             speed,
             changing,
             &frame,
+            ego,
             &self.barrier,
             &visible,
             input.blind,

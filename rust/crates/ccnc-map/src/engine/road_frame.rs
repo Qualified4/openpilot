@@ -1456,6 +1456,72 @@ pub(super) fn inside_outer_line(
     line_y(line, mx).is_none_or(|edge| lane.signum() * (-my - edge) <= 0.25)
 }
 
+/// Signed lateral coordinate `d_inner_signed(s)` (right-positive) of a trusted inner lane line
+/// (`p_inner >= 0.55`, not changing lanes) projected into `frame`.
+pub(super) fn trusted_inner_line_d(
+    road: RoadObservation<'_>,
+    model_pose: PoseAt,
+    ego: PoseAt,
+    frame: &RoadFrame,
+    side: usize,
+    s: f64,
+) -> Option<f64> {
+    if road.changing_lanes || !s.is_finite() || s < 0.0 {
+        return None;
+    }
+    let model = road.lines?;
+    let inner_idx = if side == 0 { 1 } else { 2 };
+    let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
+    if p_inner < 0.55 {
+        return None;
+    }
+    let line = model.lane_lines.get(inner_idx)?;
+    let ym = line_y(line, s)?;
+    let (wx, wy) = model_pose.to_world(s, -ym);
+    let (ex, ey) = ego.to_ego(wx, wy);
+    let (_, d) = frame.project(ex, -ey);
+    d.is_finite().then_some(d)
+}
+
+/// Whether a side stationary radar point `(x, y)` (ego right-positive) lies more than `0.25 m`
+/// outside a trusted inner boundary where no adjacent lane is observed (`p_inner >= 0.55 && p_outer < 0.30`),
+/// or outside a trusted outer lane line (`p_outer >= 0.75`).
+/// Excludes CF (`|lane_u| <= 0.5`), lane changes, and stale/missing models.
+pub(super) fn outside_stationary_boundary(
+    road: RoadObservation<'_>,
+    model_pose: PoseAt,
+    ego: PoseAt,
+    lane_u: f64,
+    x: f64,
+    y: f64,
+) -> bool {
+    if lane_u.abs() <= 0.5 || road.changing_lanes {
+        return false;
+    }
+    if !inside_outer_line(road, model_pose, ego, lane_u, x, y) {
+        return true;
+    }
+    let Some(model) = road.lines else {
+        return false;
+    };
+    let (inner_idx, outer_idx, sigma) = if lane_u < 0. {
+        (1, 0, -1.0)
+    } else {
+        (2, 3, 1.0)
+    };
+    let p_inner = model.lane_line_probs.get(inner_idx).copied().unwrap_or(0.0);
+    let p_outer = model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.0);
+    if !(p_inner >= 0.55 && p_outer < 0.30) {
+        return false;
+    }
+    let Some(line) = model.lane_lines.get(inner_idx) else {
+        return false;
+    };
+    let (wx, wy) = ego.to_world(x, -y);
+    let (mx, my) = model_pose.to_ego(wx, wy);
+    line_y(line, mx).is_some_and(|edge| sigma * (-my - edge) > 0.25)
+}
+
 /// Whether `(x, y)` (ego coordinates, right-positive) lies more than `0.5 m` outside a
 /// confident (`std < 1.0 m`) lane-adjacent (`|edge@5m| < 3.2 m`) road edge on `side` (`0`=L, `1`=R).
 pub(super) fn outside_road_edge(

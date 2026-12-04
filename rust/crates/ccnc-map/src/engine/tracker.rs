@@ -1,10 +1,14 @@
 use super::barrier::BarrierMap;
-use super::object::{Evidence, RadarSample, TrackState, TrackedObject, STATIONARY_VISION_WINDOW};
-use super::road_frame::{RoadFrame, LANE_WIDTH};
-use super::{selector, VehicleKind, VisionObservation};
+use super::object::{
+    Evidence, LastRadarMeasurement, RadarSample, StationaryVisionCandidate, TrackState,
+    TrackedObject, REAR_NO_BSD_MAX_S, STATIONARY_VISION_WINDOW,
+};
+use super::road_frame::{trusted_inner_line_d, RoadFrame, LANE_WIDTH};
+use super::{selector, RoadObservation, VehicleKind, VisionObservation};
 use crate::input::{live_tracks::RawPoint, map_events::DisplayLead};
 use crate::vision::kind::{
-    front_gate, front_height, FrontCam, KindResult, Kinds, COCO_BUS, COCO_TRUCK, KIND_CAR, MAX_TALL_M, SAME_CAR_LON_M, SAME_TRUCK_LON_M,
+    front_gate, front_height, front_stationary_gate, is_front_bottom_cut, FrontCam, KindResult,
+    KindView, Kinds, COCO_BUS, COCO_TRUCK, KIND_CAR, MAX_TALL_M, SAME_CAR_LON_M, SAME_TRUCK_LON_M,
 };
 use crate::world::PoseAt;
 use det_rules::{Track, CAM2B};
@@ -19,6 +23,15 @@ const SIDE_REFLECTION_MAX_RADAR_AGE_S: f64 = 3.5;
 // Keep the capture-time radar history for asynchronous visiond classifier answers.
 const CAMERA_HISTORY_NS: u64 = 4_000_000_000;
 const CAMERA_MATCH_NS: u64 = 150_000_000;
+// Oncoming radar ray masking window (causal) and bounded retention for delayed vision frames.
+const ONCOMING_RAY_LOOKUP_S: f64 = 0.40;
+const ONCOMING_RAY_RETAIN_S: f64 = 4.0;
+const MAX_ONCOMING_RAYS: usize = 256;
+// Minimum per-object measurement outage before radar ID reuse separation applies.
+const REUSE_GAP_S: f64 = 0.300;
+// Two-frame independent stationary vision confirmation bounds.
+const STATIONARY_CAND_MIN_GAP_S: f64 = 0.25;
+const STATIONARY_CAND_MAX_GAP_S: f64 = 2.2;
 
 #[derive(Clone, Copy)]
 struct Measurement {
@@ -28,14 +41,38 @@ struct Measurement {
     s: f64,
     d: f64,
     speed: f64,
+    v_ground: f64,
     moving: bool,
+}
+
+#[derive(Clone, Copy)]
+struct OncomingRay {
+    time: f64,
+    world_x: f64,
+    world_y: f64,
+}
+
+#[derive(Clone, Copy)]
+struct CameraTrackEntry {
+    track: Track,
+    v_ground: f64,
+    outside_boundary: bool,
+    has_radar_history: bool,
+}
+
+#[derive(Clone)]
+struct CameraSnapshot {
+    stamp_ns: u64,
+    ego: PoseAt,
+    tracks: Vec<CameraTrackEntry>,
 }
 
 #[derive(Default)]
 pub(super) struct Tracker {
     pub objects: Vec<TrackedObject>,
     last_id: u64,
-    camera_history: VecDeque<(u64, Vec<Track>)>,
+    camera_history: VecDeque<CameraSnapshot>,
+    oncoming_rays: VecDeque<OncomingRay>,
     pub(super) kinds: Kinds,
 }
 
@@ -68,6 +105,7 @@ impl Tracker {
             radar_streak: 0,
             same_track_streak: 0,
             last_radar_motion: [0.; 3],
+            last_radar_meas: None,
             motion_hits: 0,
             radar_sample: None,
             motion_time: 0.,
@@ -81,8 +119,10 @@ impl Tracker {
             prev_vision_obs: None,
             front_box_t: None,
             stationary_vision_t: None,
+            stationary_vision_cand: None,
             stationary_vision_confirmed: false,
             stationary_radar_continuous: false,
+            stationary_clamped: false,
             last_lead_sample: None,
             last_ff_t: None,
             cut_in_latch: false,
@@ -107,11 +147,37 @@ impl Tracker {
     pub fn reset(&mut self) {
         self.objects.clear();
         self.camera_history.clear();
+        self.oncoming_rays.clear();
         self.kinds = Kinds::default();
     }
 
-    pub fn front_kinds(&mut self, published: u64, camera: &FrontCam, results: &[KindResult]) {
-        self.observe_kinds(published, camera, results, |_, _| None);
+    fn record_oncoming_ray(&mut self, now: f64, ego: PoseAt, x: f64, y: f64) {
+        while self
+            .oncoming_rays
+            .front()
+            .is_some_and(|r| now - r.time > ONCOMING_RAY_RETAIN_S || r.time > now)
+        {
+            self.oncoming_rays.pop_front();
+        }
+        if self.oncoming_rays.len() >= MAX_ONCOMING_RAYS {
+            self.oncoming_rays.pop_front();
+        }
+        let (world_x, world_y) = ego.to_world(x, -y);
+        self.oncoming_rays.push_back(OncomingRay {
+            time: now,
+            world_x,
+            world_y,
+        });
+    }
+
+    pub fn front_kinds(
+        &mut self,
+        published: u64,
+        camera: &FrontCam,
+        results: &[KindResult],
+        pose_at: impl Fn(f64) -> Option<PoseAt>,
+    ) {
+        self.observe_kinds(published, camera, results, |_, _| None, pose_at);
     }
 
     pub fn observe_kinds(
@@ -120,6 +186,7 @@ impl Tracker {
         camera: &FrontCam,
         results: &[KindResult],
         side_cands: impl Fn(u64, crate::vision::Side) -> Option<Vec<det_rules::Cand>>,
+        pose_at: impl Fn(f64) -> Option<PoseAt>,
     ) {
         let results: Vec<_> = results
             .iter()
@@ -129,13 +196,54 @@ impl Tracker {
             })
             .collect();
         let history = &self.camera_history;
+        let oncoming_rays = &self.oncoming_rays;
         // A box votes for its best capture-time object. A nearby shadow object may
         // be a separate passenger car even when it fits within one bus length.
-        self.kinds.observe_matches(
+        self.kinds.observe_matches_filtered(
             &results,
             camera,
-            |t| camera_tracks(history, t).map(|(stamp, tracks)| (*stamp, tracks.clone())),
+            |t| {
+                camera_tracks(history, t)
+                    .map(|snap| (snap.stamp_ns, snap.tracks.iter().map(|e| e.track).collect()))
+            },
             side_cands,
+            |result, opt_cand, track| {
+                let Some(snap) = camera_tracks(history, result.time_ns) else {
+                    return true;
+                };
+                let Some(entry) = snap.tracks.iter().find(|e| e.track.id == track.id) else {
+                    return true;
+                };
+                if !(entry.has_radar_history
+                    && entry.v_ground.abs() <= 0.8 + 1e-9
+                    && entry.outside_boundary)
+                {
+                    return true;
+                }
+                let cap_t = result.time_ns as f64 * 1e-9;
+                let cap_pose = pose_at(cap_t).unwrap_or(snap.ego);
+                match result.view {
+                    KindView::Front => !front_box_oncoming_masked(
+                        oncoming_rays,
+                        cap_t,
+                        cap_pose,
+                        camera,
+                        entry,
+                        &result.xyxy,
+                    ),
+                    KindView::Side(_) => opt_cand.is_none_or(|cand| {
+                        !wide_obs_oncoming_masked(
+                            oncoming_rays,
+                            cap_t,
+                            cap_pose,
+                            cand.x,
+                            cand.yc,
+                            entry.track.d_rel,
+                            -entry.track.y_rel,
+                        )
+                    }),
+                }
+            },
         );
     }
 
@@ -184,27 +292,82 @@ impl Tracker {
         }
     }
 
-    pub fn front_boxes(&mut self, capture: u64, camera: &FrontCam, boxes: &[[f64; 4]]) {
-        let Some((_, tracks)) = camera_tracks(&self.camera_history, capture) else {
+    pub fn front_boxes(
+        &mut self,
+        capture: u64,
+        camera: &FrontCam,
+        boxes: &[[f64; 4]],
+        capture_pose: Option<PoseAt>,
+    ) {
+        let Some(snapshot) = camera_tracks(&self.camera_history, capture) else {
             return;
         };
         let t = capture as f64 * 1e-9;
+        let pose = capture_pose.unwrap_or(snapshot.ego);
+        let tracks = snapshot.tracks.clone();
         for bbox in boxes {
-            let id = tracks
+            let mut masked_ids = [0u64; 8];
+            let mut n_masked = 0usize;
+            let matched = tracks
                 .iter()
-                .filter(|track| (1. ..=MAX_TALL_M).contains(&front_height(track, bbox)))
-                .filter_map(|track| front_gate(camera, track, bbox).map(|cost| (track.id, cost)))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(id, _)| id as u64);
-            if let Some(o) = self.objects.iter_mut().find(|o| Some(o.obj_id) == id) {
-                if o.front_box_t.is_none_or(|last| t > last) {
-                    o.front_box_t = Some(t);
-                    if o.is_confirmed() && o.v_s.abs() <= 0.8 && (1.0..=18.5).contains(&o.s) {
-                        o.support(1.2);
-                        if o.evidence.last_vision_t.is_none_or(|last| t > last) {
-                            o.evidence.last_vision_t = Some(t);
-                            o.last_vision_conf = o.last_vision_conf.max(0.60);
+                .filter(|entry| (1. ..=MAX_TALL_M).contains(&front_height(&entry.track, bbox)))
+                .filter_map(|entry| {
+                    let stationary = entry.v_ground.abs() <= 0.8 + 1e-9;
+                    if stationary
+                        && front_box_oncoming_masked(&self.oncoming_rays, t, pose, camera, entry, bbox)
+                    {
+                        if n_masked < masked_ids.len() {
+                            masked_ids[n_masked] = entry.track.id as u64;
+                            n_masked += 1;
                         }
+                        return None;
+                    }
+                    let obj = self
+                        .objects
+                        .iter()
+                        .find(|o| o.obj_id == entry.track.id as u64);
+                    let cost = if stationary {
+                        let confirmed = obj.is_some_and(TrackedObject::is_confirmed);
+                        if !confirmed || entry.outside_boundary || !is_front_bottom_cut(bbox) {
+                            front_stationary_gate(camera, &entry.track, bbox)?
+                        } else {
+                            front_gate(camera, &entry.track, bbox)?
+                        }
+                    } else {
+                        front_gate(camera, &entry.track, bbox)?
+                    };
+                    Some((entry.track.id as u64, entry.track, stationary, cost))
+                })
+                .min_by(|a, b| a.3.total_cmp(&b.3));
+            for &mid in &masked_ids[..n_masked] {
+                if let Some(o) = self.objects.iter_mut().find(|o| o.obj_id == mid) {
+                    if !o.is_confirmed() {
+                        o.stationary_vision_cand = None;
+                    }
+                }
+            }
+            if let Some((id, track, stationary, _)) = matched {
+                if let Some(o) = self.objects.iter_mut().find(|o| o.obj_id == id) {
+                    if o.is_confirmed() {
+                        if o.front_box_t.is_none_or(|last| t > last) {
+                            o.front_box_t = Some(t);
+                            if o.v_s.abs() <= 0.8 && (1.0..=18.5).contains(&o.s) {
+                                o.support(1.2);
+                                if o.evidence.last_vision_t.is_none_or(|last| t > last) {
+                                    o.evidence.last_vision_t = Some(t);
+                                    o.last_vision_conf = o.last_vision_conf.max(0.60);
+                                }
+                            }
+                        }
+                    } else if stationary || (!o.moved && o.v_s.abs() <= 0.8 + 1e-9) {
+                        let (wx, wy) = pose.to_world(track.d_rel, track.y_rel);
+                        if record_stationary_vision_evidence(o, t, wx, wy) {
+                            if o.front_box_t.is_none_or(|last| t > last) {
+                                o.front_box_t = Some(t);
+                            }
+                        }
+                    } else if o.front_box_t.is_none_or(|last| t > last) {
+                        o.front_box_t = Some(t);
                     }
                 }
             }
@@ -213,19 +376,43 @@ impl Tracker {
 
     /// The detector's truck and bus boxes of a road frame, whatever their score: each on the track it is placed at
     /// (as `front_boxes`) for the kind vote, which measures it at that track's distance (`Kinds::observe_body`).
-    pub fn heavy_boxes(&mut self, capture: u64, camera: &FrontCam, boxes: &[crate::vision::FrontBox]) {
-        let Some((_, tracks)) = camera_tracks(&self.camera_history, capture) else {
+    pub fn heavy_boxes(
+        &mut self,
+        capture: u64,
+        camera: &FrontCam,
+        boxes: &[crate::vision::FrontBox],
+        capture_pose: Option<PoseAt>,
+    ) {
+        let Some(snapshot) = camera_tracks(&self.camera_history, capture) else {
             return;
         };
         let t = capture as f64 * 1e-9;
+        let pose = capture_pose.unwrap_or(snapshot.ego);
         for b in boxes.iter().filter(|b| matches!(b.detection.class_id, COCO_BUS | COCO_TRUCK)) {
             let detection = &b.detection;
-            let Some(track) = tracks
+            let Some(track) = snapshot
+                .tracks
                 .iter()
-                .filter(|track| !(front_height(track, &detection.xyxy) > MAX_TALL_M))
-                .filter_map(|track| front_gate(camera, track, &detection.xyxy).map(|cost| (track, cost)))
+                .filter(|entry| !(front_height(&entry.track, &detection.xyxy) > MAX_TALL_M))
+                .filter(|entry| {
+                    !(entry.has_radar_history
+                        && entry.v_ground.abs() <= 0.8 + 1e-9
+                        && entry.outside_boundary
+                        && front_box_oncoming_masked(
+                            &self.oncoming_rays,
+                            t,
+                            pose,
+                            camera,
+                            entry,
+                            &detection.xyxy,
+                        ))
+                })
+                .filter_map(|entry| {
+                    front_gate(camera, &entry.track, &detection.xyxy)
+                        .map(|cost| (entry.track, cost))
+                })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(track, _)| *track)
+                .map(|(track, _)| track)
             else {
                 continue;
             };
@@ -235,8 +422,10 @@ impl Tracker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn predict(
         &mut self,
+        now: f64,
         dt: f64,
         speed: f64,
         old: &RoadFrame,
@@ -246,16 +435,33 @@ impl Tracker {
     ) {
         let turning = (ego.heading - past.heading).abs() > 0.085 * dt;
         for o in &mut self.objects {
-            let v_absolute = o.v_s + speed;
             if o.in_rear_zone {
                 // Virtual rear physics advancement is executed in lifecycle() with BSD awareness
                 // so blind-spot holding at -10.0 m never overshoots or pulls forward.
+                o.stationary_clamped = false;
                 o.projection_remainder = (0., 0.);
                 o.v_d *= (-dt / 0.45).exp();
                 o.var_s = (o.var_s + 1.8 * dt).min(3.);
                 o.var_d = (o.var_d + 0.85 * dt).min(1.5);
                 continue;
             }
+            // Clamp stale radar-based forward stationary/low-speed tracks before prediction so
+            // residual negative v_s never drifts stationary clutter across s = 0 into LR/RR.
+            let clamp_stationary = o.s >= 0.0
+                && o.radar_hits > 0
+                && o.radar_age(now) > 0.25 + 1e-9
+                && o.v_s.abs() <= 0.8 + 1e-9
+                && (speed < 0.5 - 1e-9
+                    || (speed <= 1.5 + 1e-9
+                        && o.is_confirmed()
+                        && (0.0..=18.5).contains(&o.s)));
+            if clamp_stationary {
+                o.v_s = 0.0;
+                o.stationary_clamped = true;
+            } else {
+                o.stationary_clamped = false;
+            }
+            let v_absolute = o.v_s + speed;
             let predicted_d = o.d + o.v_d * dt;
             let (x, y) = old.cartesian(o.s + v_absolute * dt, predicted_d);
             let (rx, ry) = o.projection_remainder;
@@ -283,6 +489,7 @@ impl Tracker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn radar(
         &mut self,
         now: f64,
@@ -290,59 +497,132 @@ impl Tracker {
         frame: &RoadFrame,
         barrier: &BarrierMap,
         ego: PoseAt,
+        road: Option<RoadObservation<'_>>,
+        model_pose: PoseAt,
+        allow_lateral_reuse: bool,
         points: &[RawPoint],
         vision: &[VisionObservation],
+        outside_boundary: impl Fn(f64, f64, f64) -> bool,
     ) -> Vec<(f64, f64)> {
         let static_tol = (0.06 * speed).max(1.3);
-        let measurements: Vec<_> = points
-            .iter()
-            .filter_map(|p| {
-                let (x, y, v) = (f64::from(p.d_rel), -f64::from(p.y_rel), f64::from(p.v_rel));
-                if p.track_id == 0
-                    || p.source != 0
-                    || !p.measured
-                    || p.track_state < 2
-                    || !(0.1..=130.).contains(&x)
-                    || y.abs() > 13.
-                    || !y.is_finite()
-                    // Reject oncoming vehicles across all lanes (v_abs < -0.9 m/s).
-                    || !(-0.9..=75.).contains(&(v + speed))
-                {
-                    return None;
+        let mut measurements = Vec::with_capacity(points.len());
+        for p in points {
+            let (x, y, v) = (f64::from(p.d_rel), -f64::from(p.y_rel), f64::from(p.v_rel));
+            let valid_raw = p.track_id != 0
+                && p.source == 0
+                && p.measured
+                && p.track_state >= 2
+                && (0.1..=130.).contains(&x)
+                && y.abs() <= 13.
+                && y.is_finite()
+                && v.is_finite();
+            if !valid_raw {
+                continue;
+            }
+            if v + speed < -2.0 {
+                self.record_oncoming_ray(now, ego, x, y);
+            }
+            // Reject oncoming vehicles across all lanes (v_abs < -0.9 m/s).
+            if !(-0.9..=75.).contains(&(v + speed)) {
+                continue;
+            }
+            let (s, d) = frame.project(x, y);
+            if s < -1.5 || d.abs() > 8.5 {
+                continue;
+            }
+            let cos_theta = x / x.hypot(y).max(0.5);
+            let v_ground = v + speed * cos_theta;
+            let is_static = (speed > 2.5 && v_ground.abs() <= static_tol)
+                || ((0.30 - 1e-9..=2.5 + 1e-9).contains(&speed) && v_ground.abs() <= 0.8 + 1e-9);
+            let has_vehicle_box = vision.iter().any(|vis| {
+                vis.position && vis.confidence >= 0.45 && (vis.x - x).hypot(vis.y - y) <= 1.2
+            });
+            // BarrierMap Rules B1 & B2: absorb static wall clutter & reject beyond-wall / mirror ghosts.
+            if barrier.absorbs_static_clutter(s, d, is_static, has_vehicle_box)
+                || barrier.rejects_beyond_or_mirror(s, d, v, has_vehicle_box, &self.objects)
+            {
+                continue;
+            }
+            measurements.push(Measurement {
+                id: p.track_id,
+                x,
+                y,
+                s,
+                d,
+                speed: v,
+                v_ground,
+                moving: (p.motion_state == 2 && v + speed > -0.6)
+                    || (v_ground > 1.8 && v + speed > 1.8),
+            });
+        }
+
+        // Detect radar ID reuse after per-object measurement outage (`gap >= 0.300 s`) paired
+        // with either a trusted inner-boundary lateral jump (`|dd| > 1.2 m` & sign flip) or a
+        // moving-to-stationary discontinuity (`old_v_abs > 1.0 && |new_v_ground| <= 0.6`).
+        let mut reused_id = [false; 128];
+        for (mi, m) in measurements.iter().enumerate() {
+            if mi >= reused_id.len() {
+                break;
+            }
+            let mut is_reuse = false;
+            for o in &self.objects {
+                if o.evidence.last_track_id != Some(m.id) {
+                    continue;
                 }
-                let (s, d) = frame.project(x, y);
-                if s < -1.5 || d.abs() > 8.5 {
-                    return None;
+                let Some(last) = o.last_radar_meas else {
+                    continue;
+                };
+                let gap = now - last.time;
+                if gap < REUSE_GAP_S - 1e-9 {
+                    continue;
                 }
-                let cos_theta = x / x.hypot(y).max(0.5);
-                let v_ground = v + speed * cos_theta;
-                let is_static = speed > 2.5 && v_ground.abs() <= static_tol;
-                let has_vehicle_box = vision.iter().any(|vis| {
-                    vis.position && vis.confidence >= 0.45 && (vis.x - x).hypot(vis.y - y) <= 1.2
-                });
-                // BarrierMap Rules B1 & B2: absorb static wall clutter & reject beyond-wall / mirror ghosts.
-                if barrier.absorbs_static_clutter(s, d, is_static, has_vehicle_box)
-                    || barrier.rejects_beyond_or_mirror(s, d, v, has_vehicle_box, &self.objects)
-                {
-                    return None;
+                let speed_jump = last.v_abs > 1.0 && m.v_ground.abs() <= 0.6 + 1e-6;
+                let mut crossed_inner = false;
+                if !speed_jump && allow_lateral_reuse {
+                    if let Some(r) = road {
+                        let (old_ex, old_ey) = ego.to_ego(last.world_x, last.world_y);
+                        let (old_s, old_d) = frame.project(old_ex, -old_ey);
+                        if (m.d - old_d).abs() > 1.2 {
+                            for side in 0..2 {
+                                let sigma = if side == 0 { -1.0 } else { 1.0 };
+                                if let (Some(d_in_old), Some(d_in_new)) = (
+                                    trusted_inner_line_d(r, model_pose, ego, frame, side, old_s),
+                                    trusted_inner_line_d(r, model_pose, ego, frame, side, m.s),
+                                ) {
+                                    let e_old = sigma * (old_d - d_in_old);
+                                    let e_new = sigma * (m.d - d_in_new);
+                                    if e_old * e_new < 0.0 {
+                                        crossed_inner = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                Some(Measurement {
-                    id: p.track_id,
-                    x,
-                    y,
-                    s,
-                    d,
-                    speed: v,
-                    moving: (p.motion_state == 2 && v + speed > -0.6)
-                        || (v_ground > 1.8 && v + speed > 1.8),
-                })
-            })
-            .collect();
+                if speed_jump || crossed_inner {
+                    is_reuse = true;
+                    break;
+                }
+            }
+            if is_reuse {
+                reused_id[mi] = true;
+                for o in &mut self.objects {
+                    if o.evidence.last_track_id == Some(m.id) {
+                        o.evidence.last_track_id = None;
+                        o.side_reflection = None;
+                    }
+                }
+            }
+        }
 
         // Bounded greedy assignment on gated costs. Each observation and object is consumed once.
         // ponytail: on crowded splits, a globally optimal assignment could recover crossed matches.
         let mut pairs = Vec::new();
         for (mi, m) in measurements.iter().enumerate() {
+            if mi < reused_id.len() && reused_id[mi] {
+                continue;
+            }
             if (0.0..=9.0).contains(&m.s)
                 && self.objects.iter().any(|o| follows_side_reflection(o, *m, now))
             {
@@ -398,49 +678,89 @@ impl Tracker {
                 }
             }
             update_radar(o, m, now, ego, speed);
-            camera.push(camera_track(o, m));
+            let outside_b = m.v_ground.abs() <= 0.8 + 1e-9
+                && outside_boundary(frame.lane_u(o.s, o.d), m.x, m.y);
+            camera.push(CameraTrackEntry {
+                track: camera_track(o, m),
+                v_ground: m.v_ground,
+                outside_boundary: outside_b,
+                has_radar_history: true,
+            });
         }
         for (i, &m) in measurements.iter().enumerate() {
             if !seen_point[i] {
-                if let Some(owner) = self.objects.iter_mut().find(|o| {
-                    follows_side_reflection(o, m, now) || starts_side_reflection(o, m, now)
-                }) {
-                    // Keep the origin trajectory and remember only the radar reflection motion.
-                    owner.side_reflection = Some((now, [m.x, m.y, m.speed]));
-                    continue;
-                }
-                // A continuous body return outside the normal association gate still belongs
-                // to its original front object, independent of the display slot or lane.
-                if let Some((owner, seen)) = self.objects.iter_mut().zip(&mut seen_object)
-                    .find(|(o, seen)| !**seen && !o.in_rear_zone && is_recent_body_reflection(o, m, now))
-                {
-                    *seen = true;
-                    update_radar(owner, m, now, ego, speed);
-                    camera.push(camera_track(owner, m));
-                    continue;
+                if !(i < reused_id.len() && reused_id[i]) {
+                    if let Some(owner) = self.objects.iter_mut().find(|o| {
+                        follows_side_reflection(o, m, now) || starts_side_reflection(o, m, now)
+                    }) {
+                        // Keep the origin trajectory and remember only the radar reflection motion.
+                        owner.side_reflection = Some((now, [m.x, m.y, m.speed]));
+                        continue;
+                    }
+                    // A continuous body return outside the normal association gate still belongs
+                    // to its original front object, independent of the display slot or lane.
+                    if let Some((owner, seen)) = self
+                        .objects
+                        .iter_mut()
+                        .zip(&mut seen_object)
+                        .find(|(o, seen)| {
+                            !**seen && !o.in_rear_zone && is_recent_body_reflection(o, m, now)
+                        })
+                    {
+                        *seen = true;
+                        update_radar(owner, m, now, ego, speed);
+                        let outside_b = m.v_ground.abs() <= 0.8 + 1e-9
+                            && outside_boundary(frame.lane_u(owner.s, owner.d), m.x, m.y);
+                        camera.push(CameraTrackEntry {
+                            track: camera_track(owner, m),
+                            v_ground: m.v_ground,
+                            outside_boundary: outside_b,
+                            has_radar_history: true,
+                        });
+                        continue;
+                    }
                 }
                 let u = frame.lane_u(m.s, m.d);
                 if let Some(o) = self.create(m.s, m.d, m.speed, u) {
                     update_radar(o, m, now, ego, speed);
-                    camera.push(camera_track(o, m));
+                    let outside_b = m.v_ground.abs() <= 0.8 + 1e-9 && outside_boundary(u, m.x, m.y);
+                    camera.push(CameraTrackEntry {
+                        track: camera_track(o, m),
+                        v_ground: m.v_ground,
+                        outside_boundary: outside_b,
+                        has_radar_history: true,
+                    });
                 }
             }
         }
-        // Keep confirmed zero-Doppler stopped vehicles (s <= 18.5 m) in camera_history so
-        // CropFront GPU boxes continue to match and sustain them while radar is blind at vRel ~ 0.
+        // Keep confirmed zero-Doppler stopped vehicles (s <= 18.5 m) and pending 2-frame stationary
+        // candidates in camera_history so CropFront boxes can sustain or confirm them while radar is blind.
         if speed <= 1.5 {
             for o in &self.objects {
-                if o.is_confirmed()
-                    && o.evidence.last_radar_t != Some(now)
+                if o.evidence.last_radar_t != Some(now)
                     && o.v_s.abs() <= 0.8
                     && (1.0..=18.5).contains(&o.s)
                 {
                     let (cx, cy) = o.cartesian(frame);
-                    camera.push(Track {
-                        id: o.obj_id as i64,
-                        d_rel: cx,
-                        y_rel: -cy,
-                        v_rel: o.v_s,
+                    let (wx, wy) = ego.to_world(cx, -cy);
+                    if !(o.is_confirmed() || o.pending_stationary_hold(now, speed, wx, wy)) {
+                        continue;
+                    }
+                    let cos_theta = cx.max(0.0) / cx.hypot(cy).max(0.5);
+                    let v_ground = o.v_s + speed * cos_theta;
+                    let lane_u = frame.lane_u(o.s, o.d);
+                    let outside_b =
+                        v_ground.abs() <= 0.8 + 1e-9 && outside_boundary(lane_u, cx, cy);
+                    camera.push(CameraTrackEntry {
+                        track: Track {
+                            id: o.obj_id as i64,
+                            d_rel: cx,
+                            y_rel: -cy,
+                            v_rel: o.v_s,
+                        },
+                        v_ground,
+                        outside_boundary: outside_b,
+                        has_radar_history: o.radar_hits > 0,
                     });
                 }
             }
@@ -448,8 +768,12 @@ impl Tracker {
         self.handoff_kind(now);
         let stamp = (now * 1e9).round() as u64;
         self.camera_history
-            .retain(|(t, _)| stamp.saturating_sub(*t) <= CAMERA_HISTORY_NS);
-        self.camera_history.push_back((stamp, camera));
+            .retain(|snap| stamp.saturating_sub(snap.stamp_ns) <= CAMERA_HISTORY_NS);
+        self.camera_history.push_back(CameraSnapshot {
+            stamp_ns: stamp,
+            ego,
+            tracks: camera,
+        });
         measurements.iter().map(|m| (m.x, m.y)).collect()
     }
 
@@ -574,15 +898,19 @@ impl Tracker {
         strong.map(|i| self.objects[i].obj_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn vision(
         &mut self,
         now: f64,
         speed: f64,
         frame: &RoadFrame,
+        ego: PoseAt,
+        capture: PoseAt,
         obs: VisionObservation,
         x: f64,
         y: f64,
         inside_outer_line: impl Fn(f64, f64, f64) -> bool,
+        outside_stationary_boundary: impl Fn(f64, f64, f64) -> bool,
         has_inner_lane: impl Fn(f64) -> bool,
     ) {
         if !(0.3..=1.).contains(&obs.confidence) {
@@ -590,6 +918,22 @@ impl Tracker {
         }
         let (s, d) = frame.project(x, y);
         let age = now - obs.time;
+        let oncoming_rays = &self.oncoming_rays;
+        let obj_stationary_ground = |o: &TrackedObject, ox: f64, oy: f64| -> bool {
+            if o.radar_hits == 0 {
+                return false;
+            }
+            let cos_theta = ox.max(0.0) / ox.hypot(oy).max(0.5);
+            (o.v_s + speed * cos_theta).abs() <= 0.8 + 1e-9
+        };
+        let obj_masked_by_oncoming = |o: &TrackedObject, ox: f64, oy: f64| -> bool {
+            if !obj_stationary_ground(o, ox, oy) || !outside_stationary_boundary(o.lane_u, ox, oy) {
+                return false;
+            }
+            let (cwx, cwy) = ego.to_world(ox, -oy);
+            let (cx, cy_left) = capture.to_ego(cwx, cwy);
+            wide_obs_oncoming_masked(oncoming_rays, obs.time, capture, obs.x, obs.y, cx, -cy_left)
+        };
         if age > 0.5 {
             // Slow camera frames can confirm a stopped vehicle that radar still sees
             // or sustain a confirmed zero-Doppler stopped vehicle (s <= 18 m).
@@ -600,23 +944,37 @@ impl Tracker {
             if vision_range <= CAM2B {
                 return;
             }
-            let candidate = self
-                .objects
-                .iter_mut()
-                .filter(|o| o.supports_stationary_vision(now, speed))
-                .filter_map(|o| {
-                    let (rx, ry) = o.cartesian(frame);
-                    let radar_range = rx + CAM2B;
-                    // Flat-road range inferred from a box bottom is noisy. Bearing
-                    // constrains the match without letting a close box label a distant echo.
-                    let ratio = vision_range / radar_range;
-                    let lateral_error = (y / ratio - ry).abs();
-                    ((0.55..=1.6).contains(&ratio) && lateral_error <= 0.75)
-                        .then_some((o, lateral_error + ratio.ln().abs()))
-                })
-                .min_by(|(_, a), (_, b)| a.total_cmp(b))
-                .map(|(o, _)| o);
-            if let Some(o) = candidate {
+            let mut best: Option<(usize, f64, f64, f64, f64)> = None;
+            for (idx, o) in self.objects.iter_mut().enumerate() {
+                let (rx, ry) = o.cartesian(frame);
+                let (wx, wy) = ego.to_world(rx, -ry);
+                if !o.supports_stationary_vision(now, speed, wx, wy) {
+                    continue;
+                }
+                let radar_range = rx + CAM2B;
+                // Flat-road range inferred from a box bottom is noisy. Bearing
+                // constrains the match without letting a close box label a distant echo.
+                let ratio = vision_range / radar_range;
+                let lateral_error = (y / ratio - ry).abs();
+                if !((0.55..=1.6).contains(&ratio) && lateral_error <= 0.75) {
+                    continue;
+                }
+                if obj_masked_by_oncoming(o, rx, ry) {
+                    if !o.is_confirmed() {
+                        o.stationary_vision_cand = None;
+                    }
+                    continue;
+                }
+                if !o.is_confirmed() && !(0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio) {
+                    continue;
+                }
+                let cost = lateral_error + ratio.ln().abs();
+                if best.is_none_or(|(_, best_cost, _, _, _)| cost < best_cost) {
+                    best = Some((idx, cost, ratio, wx, wy));
+                }
+            }
+            if let Some((idx, _, ratio, wx, wy)) = best {
+                let o = &mut self.objects[idx];
                 if obs.kind != VehicleKind::Unknown
                     && o.evidence.last_kind_t.is_none_or(|t| obs.time > t)
                 {
@@ -630,7 +988,9 @@ impl Tracker {
                         o.support(1.25 * obs.confidence);
                     }
                 }
-                update_stationary_vision(o, obs, &inside_outer_line);
+                if (0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio) {
+                    update_stationary_vision(o, obs, wx, wy, true, &inside_outer_line);
+                }
             }
             return;
         }
@@ -651,16 +1011,29 @@ impl Tracker {
             };
             (ds <= range_gate && dd < lat_gate).then_some(ds / range_gate + dd / lat_gate)
         };
-        let matched = self
-            .objects
-            .iter_mut()
-            .filter_map(|o| match_cost(o).map(|cost| (cost, o)))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, o)| o);
+        let mut masked_any = false;
+        let mut matched_idx: Option<(usize, f64)> = None;
+        for (idx, o) in self.objects.iter_mut().enumerate() {
+            let Some(cost) = match_cost(o) else {
+                continue;
+            };
+            let (ox, oy) = o.cartesian(frame);
+            if obj_masked_by_oncoming(o, ox, oy) {
+                masked_any = true;
+                if !o.is_confirmed() {
+                    o.stationary_vision_cand = None;
+                }
+                continue;
+            }
+            if matched_idx.is_none_or(|(_, best)| cost < best) {
+                matched_idx = Some((idx, cost));
+            }
+        }
         let u = frame.lane_u(s, d);
-        let object = match matched {
-            some @ Some(_) => some,
-            None if obs.position
+        let obj_idx = match matched_idx {
+            Some((idx, _)) => Some(idx),
+            None if !masked_any
+                && obs.position
                 && (0. ..=6.).contains(&s)
                 && (0.5..=1.55).contains(&u.abs())
                 && age <= 0.2
@@ -671,11 +1044,16 @@ impl Tracker {
                 // While driving (> 3 m/s), a blind-spot side detection is assumed co-moving (v_s = 0)
                 // rather than stationary (-speed) so it stays inside the association gate until the next wide frame.
                 let initial_v_s = if speed > 3. { 0. } else { -speed };
-                self.create(s, d, initial_v_s, u)
+                if self.create(s, d, initial_v_s, u).is_some() {
+                    Some(self.objects.len() - 1)
+                } else {
+                    None
+                }
             }
             None => None,
         };
-        if let Some(o) = object {
+        if let Some(idx) = obj_idx {
+            let o = &mut self.objects[idx];
             if obs.kind != VehicleKind::Unknown
                 && o.evidence.last_kind_t.is_none_or(|t| obs.time > t)
             {
@@ -684,6 +1062,11 @@ impl Tracker {
             }
             if obs.position && o.evidence.last_vision_t.is_none_or(|last| obs.time > last) {
                 let prev_obs = o.prev_vision_obs;
+                let (ox, oy) = o.cartesian(frame);
+                let (wx, wy) = ego.to_world(ox, -oy);
+                let stationary_radar = obj_stationary_ground(o, ox, oy) && !o.moved;
+                let ratio = (x + CAM2B) / (ox + CAM2B).max(0.5);
+                let depth_ok = (0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio);
                 o.evidence.last_vision_t = Some(obs.time);
                 o.last_vision_conf = obs.confidence;
                 o.vision_hits += 1;
@@ -692,9 +1075,12 @@ impl Tracker {
                     o.ped_hits = 0;
                 }
                 o.support(1.25 * obs.confidence);
-                if speed <= 3. && obs.confidence >= 0.48 && o.supports_stationary_vision(now, speed)
+                if obs.confidence >= 0.48
+                    && depth_ok
+                    && ((speed <= 3. && o.supports_stationary_vision(now, speed, wx, wy))
+                        || (stationary_radar && speed <= 8. && o.radar_hits >= 2))
                 {
-                    update_stationary_vision(o, obs, &inside_outer_line);
+                    update_stationary_vision(o, obs, wx, wy, speed <= 3., &inside_outer_line);
                 }
                 if o.evidence.last_radar_t.is_none_or(|t| now - t > 0.12) && s <= 15. {
                     let s_obs = s + speed * age;
@@ -709,6 +1095,9 @@ impl Tracker {
                             let mut next_v_s = o.v_s + 0.25 * (v_vis - o.v_s).clamp(-2.5, 2.5);
                             if o.is_confirmed() && (o.v_s + speed) >= -0.9 {
                                 next_v_s = next_v_s.max(-speed - 0.7);
+                            }
+                            if o.stationary_clamped && next_v_s < 0.0 {
+                                next_v_s = 0.0;
                             }
                             o.v_s = next_v_s;
                         }
@@ -733,6 +1122,7 @@ impl Tracker {
         speed: f64,
         changing_lanes: bool,
         frame: &RoadFrame,
+        ego: PoseAt,
         barrier: &BarrierMap,
         radar: &[(f64, f64)],
         blind: [bool; 2],
@@ -742,8 +1132,33 @@ impl Tracker {
         outside_road_edge: impl Fn(usize, &TrackedObject) -> bool,
     ) {
         let previous_rear = [previous_displayed[3], previous_displayed[4]];
-        for o in &mut self.objects {
+        let n_objs = self.objects.len();
+        for idx in 0..n_objs {
+            let (
+                obj_id,
+                check_raw_id_active,
+            ) = {
+                let o = &self.objects[idx];
+                (
+                    o.obj_id,
+                    o.kind == VehicleKind::Heavy
+                        && !o.in_rear_zone
+                        && o.radar_fresh
+                        && o.evidence.last_radar_t != Some(now)
+                        && o.evidence.last_track_id.is_some(),
+                )
+            };
+            let raw_id_active_elsewhere = check_raw_id_active && {
+                let tid = self.objects[idx].evidence.last_track_id;
+                self.objects.iter().any(|other| {
+                    other.obj_id != obj_id
+                        && other.evidence.last_radar_t == Some(now)
+                        && other.evidence.last_track_id == tid
+                })
+            };
+            let o = &mut self.objects[idx];
             o.just_crossed_origin = false;
+            let had_radar_prev_tick = o.radar_fresh;
             o.radar_fresh = o.evidence.last_radar_t == Some(now);
             let cam_win = if o.radar_hits == 0
                 && o.vision_hits >= 3
@@ -774,8 +1189,9 @@ impl Tracker {
                     o.lane = o.lane_filtered.round().clamp(-3., 3.) as i8;
                 }
             }
+            let (wx, wy) = ego.to_world(x, -y);
             o.stationary_radar_continuous &=
-                speed <= 3. && o.supports_stationary_vision(now, speed);
+                speed <= 3. && o.supports_stationary_vision(now, speed, wx, wy);
             let side = o.lane_u.abs() > 0.5;
             // Drop oncoming vehicles across all lanes before promotion or selection.
             if !o.in_rear_zone && (o.v_s + speed) < -0.9 {
@@ -808,15 +1224,21 @@ impl Tracker {
                         || (o.v_s + speed) < 1.5 + oblique_margin);
                 let side_idx = usize::from(o.lane_u > 0.0);
                 let outside_edge = side && outside_road_edge(side_idx, o);
+                let stationary_ground = (o.v_s + speed * cos_theta).abs() <= 0.8 + 1e-9;
                 let w4_parked = speed > 5.0
                     && !o.moved
                     && ((o.v_s + speed * cos_theta).abs() < 1.8 || (o.v_s + speed).abs() < 1.2)
                     && (speed > 8.0
-                        || ((o.vision_hits == 0 || o.last_vision_conf < 0.48)
+                        || (!o.stationary_vision_confirmed
+                            && (stationary_ground || o.vision_hits == 0 || o.last_vision_conf < 0.48)
                             && o.front_box_t.is_none_or(|t| now - t > 1.5)));
                 let vision_confirmed_queue = (3.0..=8.0).contains(&speed)
                     && !outside_edge
-                    && ((o.vision_hits >= 1 && o.last_vision_conf >= 0.48 && o.radar_hits >= 2)
+                    && (o.stationary_vision_confirmed
+                        || (!stationary_ground
+                            && o.vision_hits >= 1
+                            && o.last_vision_conf >= 0.48
+                            && o.radar_hits >= 2)
                         || (o.front_box_t.is_some_and(|t| now - t <= 1.5) && o.radar_hits >= 3))
                     && (0.0..=35.0).contains(&o.s)
                     && o.lane_u.abs() <= 1.35;
@@ -876,18 +1298,35 @@ impl Tracker {
                 let near_confirmed = drawn_front
                     || (now <= o.handoff_until || o.vision_hits >= 1) && fresh_for_crossing;
                 let stationary_outside_edge = !o.moved && outside_road_edge(rear_side_idx, o);
-                if o.is_confirmed()
+                let normal_origin_crossing = o.is_confirmed()
                     && near_confirmed
                     && side
                     && !stationary_outside_edge
+                    && !o.stationary_clamped
                     && o.s <= 0.0
-                    && o.v_s < -0.25
-                {
+                    && o.v_s < -0.25;
+                let expected_side_lane = if rear_side_idx == 0 { -1 } else { 1 };
+                let early_heavy_handover = o.is_confirmed()
+                    && drawn_front
+                    && side
+                    && o.effective_lane == expected_side_lane
+                    && !stationary_outside_edge
+                    && !o.stationary_clamped
+                    && o.kind == VehicleKind::Heavy
+                    && had_radar_prev_tick
+                    && !o.radar_fresh
+                    && o.side_reflection.is_none_or(|(t, _)| t != now)
+                    && !raw_id_active_elsewhere
+                    && o.last_radar_meas.is_some_and(|last| {
+                        last.s > 0.0 && last.s <= 3.5 + 1e-6 && last.v_rel < -2.0 - 1e-6
+                    });
+                if normal_origin_crossing || early_heavy_handover {
                     o.in_rear_zone = true;
                     o.rear = true;
                     o.just_crossed_origin = true;
                     o.s = 0.0;
-                    o.virtual_rear_until = now + 3.0;
+                    o.projection_remainder = (0.0, 0.0);
+                    o.virtual_rear_until = now + REAR_NO_BSD_MAX_S;
                     o.bsd_touched = false;
                 }
             } else if o.s > 0.35 {
@@ -941,7 +1380,8 @@ impl Tracker {
                 && o.v_s.abs() <= 0.8
                 && o.is_confirmed()
                 && (0.0..=18.5).contains(&o.s);
-            if zero_doppler_hold {
+            let pending_stationary_hold = o.pending_stationary_hold(now, speed, wx, wy);
+            if zero_doppler_hold || pending_stationary_hold {
                 o.var_d = o.var_d.min(1.5);
             }
             let observed = o.evidence.last_radar_t == Some(now)
@@ -970,9 +1410,9 @@ impl Tracker {
             let near_side_hold = if stopped_cam_only { 2.4 } else { 1.15 };
             let decay = if replaced {
                 30.
-            } else if zero_doppler_hold {
-                // Zero-Doppler stationary hold (vRel ~ 0): replace harsh 22/s visible decay
-                // with gentle 0.35/s retention supported by <= 18 m GPU camera matches.
+            } else if zero_doppler_hold || pending_stationary_hold {
+                // Zero-Doppler stationary hold (vRel ~ 0) or pending 2-frame stationary candidate
+                // (up to 2.2 s): replace harsh 22/s visible decay with gentle 0.35/s retention.
                 0.35
             } else if visible {
                 22.
@@ -1195,46 +1635,217 @@ fn is_recent_body_reflection(o: &TrackedObject, m: Measurement, now: f64) -> boo
         && (m.speed - v).abs() <= 2.5
 }
 
-fn update_stationary_vision(
-    o: &mut TrackedObject,
-    obs: VisionObservation,
-    inside_outer_line: &impl Fn(f64, f64, f64) -> bool,
-) {
-    let first_frame = o.stationary_vision_t.is_none();
-    let gap = o
-        .stationary_vision_t
-        .map_or(f64::INFINITY, |t| obs.time - t);
-    if first_frame || gap >= 0.25 {
-        // Confirm immediately on the first >= 0.48 confidence stationary vision match
-        // inside the outer lane boundary (fixes gap == INFINITY first-frame ignore bug).
-        let [rx, ry, _] = o.last_radar_motion;
-        let adjacent = inside_outer_line(o.lane_u, rx, ry);
-        let immediate_confirm = adjacent && obs.confidence >= f64::from(0.48_f32);
-        o.stationary_vision_confirmed = adjacent
-            && (immediate_confirm
-                || o.stationary_radar_continuous
-                || gap <= STATIONARY_VISION_WINDOW);
-        if o.stationary_vision_confirmed {
-            o.state = TrackState::Confirmed;
+fn front_box_oncoming_masked(
+    oncoming_rays: &VecDeque<OncomingRay>,
+    capture_t: f64,
+    capture_pose: PoseAt,
+    camera: &FrontCam,
+    entry: &CameraTrackEntry,
+    bbox: &[f64; 4],
+) -> bool {
+    if !(entry.has_radar_history
+        && entry.v_ground.abs() <= 0.8 + 1e-9
+        && entry.outside_boundary)
+    {
+        return false;
+    }
+    let [x1, y1, x2, y2] = *bbox;
+    let (w, h) = (x2 - x1, y2 - y1);
+    let bottom = is_front_bottom_cut(bbox);
+    let box_gx = (!bottom)
+        .then(|| camera.ground_from_pixel(0.5 * (x1 + x2), y2))
+        .flatten()
+        .map(|(gx, _)| gx)
+        .filter(|&gx| gx > 0.0);
+    let cand_x = entry.track.d_rel + CAM2B;
+    for ray in oncoming_rays {
+        let age = capture_t - ray.time;
+        if !(-1e-12..=ONCOMING_RAY_LOOKUP_S + 1e-9).contains(&age) {
+            continue;
         }
-        o.stationary_radar_continuous = o.stationary_vision_confirmed && adjacent;
-        o.stationary_vision_t = Some(obs.time);
+        let (rx, ry_left) = capture_pose.to_ego(ray.world_x, ray.world_y);
+        let ry = -ry_left;
+        if rx <= 0.1 || rx < entry.track.d_rel - 1.5 {
+            continue;
+        }
+        let Some((ray_u, ray_v)) = camera.radar_ground(rx, -ry) else {
+            continue;
+        };
+        let ray_x = rx + CAM2B;
+        let margin = (0.2 * w).max(8.0) + if ray_x < 12.0 { 0.5 * w } else { 0.0 };
+        let horiz_ok = x1 - margin <= ray_u && ray_u <= x2 + margin;
+        let vert_ok = y1 - 0.15 * h <= ray_v && (bottom || ray_v <= y2 + (0.45 * h).max(20.0));
+        if !(horiz_ok && vert_ok) {
+            continue;
+        }
+        if let Some(gx) = box_gx {
+            if cand_x < ray_x {
+                let cand_err = (gx / cand_x).ln().abs();
+                let ray_err = (gx / ray_x).ln().abs();
+                if (0.75..=1.30).contains(&(gx / cand_x)) && cand_err + 0.18 < ray_err {
+                    continue;
+                }
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn wide_obs_oncoming_masked(
+    oncoming_rays: &VecDeque<OncomingRay>,
+    capture_t: f64,
+    capture_pose: PoseAt,
+    obs_x: f64,
+    obs_y: f64,
+    cand_x: f64,
+    cand_y: f64,
+) -> bool {
+    let obs_x_cam = (obs_x + CAM2B).max(0.1);
+    let obs_range = obs_x_cam.hypot(obs_y).max(0.5);
+    let obs_bearing = obs_y.atan2(obs_x_cam);
+    let cand_x_cam = (cand_x + CAM2B).max(0.1);
+    let cand_range = cand_x_cam.hypot(cand_y).max(0.5);
+    for ray in oncoming_rays {
+        let age = capture_t - ray.time;
+        if !(-1e-12..=ONCOMING_RAY_LOOKUP_S + 1e-9).contains(&age) {
+            continue;
+        }
+        let (rx, ry_left) = capture_pose.to_ego(ray.world_x, ray.world_y);
+        let ry = -ry_left;
+        if rx <= 0.1 {
+            continue;
+        }
+        let ray_x_cam = rx + CAM2B;
+        let ray_range = ray_x_cam.hypot(ry).max(0.5);
+        if ray_range < cand_range - 1.5 {
+            continue;
+        }
+        let ray_bearing = ry.atan2(ray_x_cam);
+        let ang_tol = 0.65_f64
+            .atan2(obs_range.min(ray_range))
+            .clamp(0.5_f64.to_radians(), 4.0_f64.to_radians());
+        if (obs_bearing - ray_bearing).abs() > ang_tol {
+            continue;
+        }
+        if cand_x_cam < ray_x_cam {
+            let cand_err = (obs_x_cam / cand_x_cam).ln().abs();
+            let ray_err = (obs_x_cam / ray_x_cam).ln().abs();
+            if (0.75..=1.30).contains(&(obs_x_cam / cand_x_cam)) && cand_err + 0.18 < ray_err {
+                continue;
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// Record one independent depth-consistent stationary vision capture for `o`.
+/// Returns `true` iff this capture completes or sustains >= 2 independent captures
+/// separated by `0.25..=2.2 s` at a consistent world position and lane.
+fn record_stationary_vision_evidence(
+    o: &mut TrackedObject,
+    obs_t: f64,
+    world_x: f64,
+    world_y: f64,
+) -> bool {
+    match o.stationary_vision_cand {
+        None => {
+            o.stationary_vision_cand = Some(StationaryVisionCandidate {
+                first_t: obs_t,
+                last_t: obs_t,
+                world_x,
+                world_y,
+                d: o.d,
+                lane: o.lane,
+                frames: 1,
+            });
+            false
+        }
+        Some(mut cand) => {
+            if obs_t <= cand.last_t + 1e-9 {
+                return false;
+            }
+            let consistent = (world_x - cand.world_x).hypot(world_y - cand.world_y) <= 2.5
+                && (o.d - cand.d).abs() <= 1.0
+                && o.lane == cand.lane;
+            let dt_cap = obs_t - cand.last_t;
+            if !consistent || dt_cap > STATIONARY_CAND_MAX_GAP_S + 1e-9 {
+                o.stationary_vision_cand = Some(StationaryVisionCandidate {
+                    first_t: obs_t,
+                    last_t: obs_t,
+                    world_x,
+                    world_y,
+                    d: o.d,
+                    lane: o.lane,
+                    frames: 1,
+                });
+                return false;
+            }
+            if dt_cap < STATIONARY_CAND_MIN_GAP_S - 1e-9 {
+                return false;
+            }
+            cand.frames = cand.frames.saturating_add(1);
+            cand.last_t = obs_t;
+            cand.world_x = world_x;
+            cand.world_y = world_y;
+            cand.d = o.d;
+            cand.lane = o.lane;
+            o.stationary_vision_cand = Some(cand);
+            cand.frames >= 2
+        }
     }
 }
 
-fn camera_tracks(
-    history: &VecDeque<(u64, Vec<Track>)>,
-    capture: u64,
-) -> Option<&(u64, Vec<Track>)> {
-    let i = history.partition_point(|(stamp, _)| *stamp <= capture);
+fn update_stationary_vision(
+    o: &mut TrackedObject,
+    obs: VisionObservation,
+    world_x: f64,
+    world_y: f64,
+    promote_now: bool,
+    inside_outer_line: &impl Fn(f64, f64, f64) -> bool,
+) {
+    let [rx, ry, _] = o.last_radar_motion;
+    let adjacent = inside_outer_line(o.lane_u, rx, ry);
+    if !adjacent {
+        o.stationary_vision_cand = None;
+        return;
+    }
+    if o.stationary_vision_confirmed {
+        let gap = o
+            .stationary_vision_t
+            .map_or(f64::INFINITY, |t| obs.time - t);
+        if gap >= STATIONARY_CAND_MIN_GAP_S - 1e-9 && gap <= STATIONARY_VISION_WINDOW {
+            o.stationary_vision_t = Some(obs.time);
+            o.stationary_radar_continuous = true;
+            if promote_now {
+                o.state = TrackState::Confirmed;
+                o.existence_log_odds = o.existence_log_odds.max(SIDE_CONFIRM);
+            }
+        }
+        return;
+    }
+    if record_stationary_vision_evidence(o, obs.time, world_x, world_y) {
+        o.stationary_vision_confirmed = true;
+        o.stationary_vision_t = Some(obs.time);
+        o.stationary_radar_continuous = true;
+        if promote_now {
+            o.state = TrackState::Confirmed;
+            o.existence_log_odds = o.existence_log_odds.max(SIDE_CONFIRM);
+        }
+    }
+}
+
+fn camera_tracks(history: &VecDeque<CameraSnapshot>, capture: u64) -> Option<&CameraSnapshot> {
+    let i = history.partition_point(|snap| snap.stamp_ns <= capture);
     [
         i.checked_sub(1).and_then(|j| history.get(j)),
         history.get(i),
     ]
     .into_iter()
     .flatten()
-    .min_by_key(|(stamp, _)| stamp.abs_diff(capture))
-    .filter(|(stamp, _)| stamp.abs_diff(capture) <= CAMERA_MATCH_NS)
+    .min_by_key(|snap| snap.stamp_ns.abs_diff(capture))
+    .filter(|snap| snap.stamp_ns.abs_diff(capture) <= CAMERA_MATCH_NS)
 }
 
 fn camera_track(o: &TrackedObject, m: Measurement) -> Track {
@@ -1293,6 +1904,16 @@ fn update_radar(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, sp
     }
     o.same_track_streak += 1;
     o.last_radar_motion = [m.x, m.y, m.speed];
+    let (world_x, world_y) = ego.to_world(m.x, -m.y);
+    o.last_radar_meas = Some(LastRadarMeasurement {
+        time: now,
+        world_x,
+        world_y,
+        s: m.s,
+        v_rel: m.speed,
+        v_abs: m.speed + speed,
+    });
+    o.stationary_clamped = false;
     o.evidence.last_radar_t = Some(now);
     o.evidence.last_track_id = Some(m.id);
     o.radar_hits += 1;
@@ -1328,6 +1949,7 @@ fn update_motion(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, s
     let interrupted = o.radar_age(now) > 0.20;
     if interrupted || o.evidence.last_track_id != Some(m.id) {
         o.stationary_vision_t = None;
+        o.stationary_vision_cand = None;
         o.stationary_vision_confirmed = false;
         o.stationary_radar_continuous = false;
         o.front_box_t = None;
@@ -1361,7 +1983,9 @@ fn update_motion(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, s
     let (previous_x, _) = ego.to_ego(previous.world_x, previous.world_y);
     let ground_speed = (m.x - previous_x) / interval;
     let min_ground_speed = if speed <= 1.0 { 0.45 } else { 1.5 };
+    let doppler_ok = speed > 1.0 || (doppler + speed) > 0.30;
     if o.range_consistent
+        && doppler_ok
         && ground_speed > min_ground_speed
         && (m.x >= 6. || m.speed.abs() < 0.5 * speed || o.moved || speed <= 1.0)
     {
@@ -1390,7 +2014,7 @@ mod tests {
         o.evidence.last_track_id = Some(11);
         o.evidence.last_radar_t = Some(1.0);
         o.side_reflection = Some((4.45, [4., 3.5, -3.]));
-        let m = Measurement { id: 11, x: 3.8, y: 3.5, s: 3.8, d: 3.5, speed: -3., moving: true };
+        let m = Measurement { id: 11, x: 3.8, y: 3.5, s: 3.8, d: 3.5, speed: -3., v_ground: -3., moving: true };
 
         assert!(follows_side_reflection(o, m, 4.49));
         assert!(!follows_side_reflection(o, m, 4.51));
@@ -1406,7 +2030,7 @@ mod tests {
             o.evidence.last_track_id = Some(11);
             o.evidence.last_radar_t = Some(0.95);
             o.last_radar_motion = [3., y, -3.];
-            let m = Measurement { id: 11, x: 7., y, s: 7., d: y, speed: -3., moving: true };
+            let m = Measurement { id: 11, x: 7., y, s: 7., d: y, speed: -3., v_ground: -3., moving: true };
 
             assert!(is_recent_body_reflection(o, m, 1.0));
             assert!(!is_recent_body_reflection(o, Measurement { id: 12, ..m }, 1.0));
@@ -1426,7 +2050,7 @@ mod tests {
         o.evidence.last_track_id = Some(11);
         o.evidence.last_radar_t = Some(0.9);
         o.last_radar_motion = [0.2, 3.5, -0.8];
-        let m = Measurement { id: 11, x: 4., y: 3.5, s: 4., d: 3.5, speed: -0.8, moving: true };
+        let m = Measurement { id: 11, x: 4., y: 3.5, s: 4., d: 3.5, speed: -0.8, v_ground: -0.8, moving: true };
 
         assert!(!starts_side_reflection(o, m, 1.0));
         o.kind = VehicleKind::Heavy;

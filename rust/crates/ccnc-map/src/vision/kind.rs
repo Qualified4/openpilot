@@ -251,6 +251,27 @@ pub fn front_gate(cam: &FrontCam, track: &Track, bbox: &[f64; 4]) -> Option<f64>
     Some((u - 0.5 * (x1 + x2)).abs() / w.max(1.))
 }
 
+/// Tight ground-contact depth check for stationary confirmation paths only.
+/// Requires an uncut box bottom (`y2 < FRONT_BOTTOM`) and `gx / (d_rel + CAM2B) in [0.70, 1.40]`.
+pub fn front_stationary_gate(cam: &FrontCam, track: &Track, bbox: &[f64; 4]) -> Option<f64> {
+    let cost = front_gate(cam, track, bbox)?;
+    let [x1, _, x2, y2] = *bbox;
+    if y2 >= FRONT_BOTTOM {
+        return None;
+    }
+    let (gx, _) = cam.ground_from_pixel(0.5 * (x1 + x2), y2)?;
+    let x = track.d_rel + CAM2B;
+    if gx <= 0. || !(0.70 - 1e-9..=1.40 + 1e-9).contains(&(gx / x)) {
+        return None;
+    }
+    Some(cost)
+}
+
+/// Whether `bbox`'s bottom edge reaches the bonnet cut line.
+pub(crate) fn is_front_bottom_cut(bbox: &[f64; 4]) -> bool {
+    bbox[3] >= FRONT_BOTTOM
+}
+
 /// How tall a road camera box is at the distance of `track`, m.
 pub(crate) fn front_height(track: &Track, bbox: &[f64; 4]) -> f64 {
     (bbox[3] - bbox[1]) * (track.d_rel + CAM2B) / FOCAL
@@ -699,9 +720,18 @@ impl Kinds {
         side_cands: impl Fn(u64, Side) -> Option<Vec<Cand>>,
         vid_at: impl Fn(u64, i64) -> Option<u32>,
     ) {
-        self.observe_impl(results, cam, tracks_near, side_cands, vid_at, true);
+        self.observe_impl(
+            results,
+            cam,
+            tracks_near,
+            side_cands,
+            vid_at,
+            true,
+            |_, _, _| true,
+        );
     }
 
+    #[cfg(test)]
     pub(crate) fn observe_front_matches(
         &mut self,
         results: &[KindResult],
@@ -711,12 +741,24 @@ impl Kinds {
         self.observe_matches(results, camera, tracks_near, |_, _| None);
     }
 
+    #[cfg(test)]
     pub(crate) fn observe_matches(
         &mut self,
         results: &[KindResult],
         camera: &FrontCam,
         tracks_near: impl Fn(u64) -> Option<(u64, Vec<Track>)>,
         side_cands: impl Fn(u64, Side) -> Option<Vec<Cand>>,
+    ) {
+        self.observe_matches_filtered(results, camera, tracks_near, side_cands, |_, _, _| true);
+    }
+
+    pub(crate) fn observe_matches_filtered(
+        &mut self,
+        results: &[KindResult],
+        camera: &FrontCam,
+        tracks_near: impl Fn(u64) -> Option<(u64, Vec<Track>)>,
+        side_cands: impl Fn(u64, Side) -> Option<Vec<Cand>>,
+        track_allowed: impl Fn(&KindResult, Option<&Cand>, &Track) -> bool,
     ) {
         self.observe_impl(
             results,
@@ -726,9 +768,11 @@ impl Kinds {
             // Shadow tracks are recorded under their object ID at capture time.
             |_, id| u32::try_from(id).ok(),
             false,
+            track_allowed,
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn observe_impl(
         &mut self,
         results: &[KindResult],
@@ -737,6 +781,7 @@ impl Kinds {
         side_cands: impl Fn(u64, Side) -> Option<Vec<Cand>>,
         vid_at: impl Fn(u64, i64) -> Option<u32>,
         include_secondary_tracks: bool,
+        track_allowed: impl Fn(&KindResult, Option<&Cand>, &Track) -> bool,
     ) {
         // Per frame and track the best placed box only: the box whose best track it is first, then the closest one.
         let mut best: HashMap<(u64, i64), ((bool, f64), u64, &KindResult, f64, bool)> =
@@ -749,6 +794,7 @@ impl Kinds {
                 KindView::Front => cam.map_or_else(Vec::new, |cam| {
                     tracks
                         .iter()
+                        .filter(|t| track_allowed(result, None, t))
                         .filter_map(|t| Some((front_gate(cam, t, &result.xyxy)?, t)))
                         .collect()
                 }),
@@ -767,6 +813,7 @@ impl Kinds {
                             };
                             tracks
                                 .iter()
+                                .filter(|t| track_allowed(result, Some(cand), t))
                                 .filter_map(|t| Some((side_gate(cand, t)?, t)))
                                 .min_by(|a, b| a.0.total_cmp(&b.0))
                                 .into_iter()
