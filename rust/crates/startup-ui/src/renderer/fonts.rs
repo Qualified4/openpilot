@@ -158,6 +158,7 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
     let Ok(text) = fs::read_to_string(fnt_path) else {
         return false;
     };
+    let mut stage = 0u8; // 0: info -> 1: common -> 2: page -> 3: chars -> 4: char...
     let mut info_size: Option<i32> = None;
     let mut scale_w = None;
     let mut scale_h = None;
@@ -171,7 +172,7 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
 
     for line in text.lines() {
         if line.starts_with("info ") {
-            if info_size.is_some() || valid_char_lines > 0 {
+            if stage != 0 {
                 return false;
             }
             let Some(size) = parse_i32_attr(line, "size") else {
@@ -181,8 +182,9 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
                 return false;
             }
             info_size = Some(size);
+            stage = 1;
         } else if line.starts_with("common ") {
-            if line_height.is_some() || valid_char_lines > 0 {
+            if stage != 1 {
                 return false;
             }
             line_height = parse_i32_attr(line, "lineHeight");
@@ -190,20 +192,23 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
             scale_w = parse_i32_attr(line, "scaleW");
             scale_h = parse_i32_attr(line, "scaleH");
             pages = parse_i32_attr(line, "pages");
+            stage = 2;
         } else if line.starts_with("page ") {
-            if parse_i32_attr(line, "id") != Some(0)
-                || page_file.is_some()
-                || valid_char_lines > 0
-            {
+            if stage != 2 || parse_i32_attr(line, "id") != Some(0) {
                 return false;
             }
             page_file = parse_attr(line, "file");
+            stage = 3;
         } else if line.starts_with("chars ") {
-            if declared_chars.is_some() || valid_char_lines > 0 {
+            if stage != 3 {
                 return false;
             }
             declared_chars = parse_i32_attr(line, "count");
+            stage = 4;
         } else if line.starts_with("char ") {
+            if stage != 4 {
+                return false;
+            }
             let (Some(_), Some(sw), Some(sh), Some(1), Some(_), Some(_), Some(_)) = (
                 info_size,
                 scale_w,
@@ -251,7 +256,17 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
                 return false;
             }
             valid_char_lines += 1;
+        } else if stage == 4
+            && (line.is_empty() || line.starts_with("kernings ") || line.starts_with("kerning "))
+        {
+            continue;
+        } else {
+            return false;
         }
+    }
+
+    if stage != 4 {
+        return false;
     }
 
     let (Some(_), Some(sw), Some(sh), Some(1), Some(lh), Some(base_val), Some(png_name), Some(declared)) = (
@@ -458,16 +473,40 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
         // 5. Invalid negative xadvance rejected.
         fs::write(&fnt, valid_fnt.replace("xadvance=20", "xadvance=-1")).unwrap();
         assert!(!validate_atlas_pair(&fnt));
-        // 6. Header out of order (char before chars) rejected.
-        let bad_order = "\
+        // 6. Header out of order (char before chars, common/page swapped, info/common swapped, page/chars swapped) rejected.
+        for bad_order in [
+            "\
 info face=\"Sample\" size=-48
 common lineHeight=48 base=40 scaleW=256 scaleH=128 pages=1
 page id=0 file=\"Sample.png\"
 char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chnl=15
 chars count=1
-";
-        fs::write(&fnt, bad_order).unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+",
+            "\
+info face=\"Sample\" size=-48
+page id=0 file=\"Sample.png\"
+common lineHeight=48 base=40 scaleW=256 scaleH=128 pages=1
+chars count=1
+char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chnl=15
+",
+            "\
+common lineHeight=48 base=40 scaleW=256 scaleH=128 pages=1
+info face=\"Sample\" size=-48
+page id=0 file=\"Sample.png\"
+chars count=1
+char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chnl=15
+",
+            "\
+info face=\"Sample\" size=-48
+common lineHeight=48 base=40 scaleW=256 scaleH=128 pages=1
+chars count=1
+page id=0 file=\"Sample.png\"
+char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chnl=15
+",
+        ] {
+            fs::write(&fnt, bad_order).unwrap();
+            assert!(!validate_atlas_pair(&fnt), "must reject out-of-order headers:\n{bad_order}");
+        }
     }
 
     #[test]
@@ -761,6 +800,76 @@ chars count=1
                 "load_font_with_fallback must return Err instead of passing corrupt FNT to Raylib"
             );
             let sz = r.measure(Font::NormalRaw, "Fallback OK", 32.0, 0.0);
+            assert!(sz.x > 0.0 && sz.y > 0.0);
+        }
+
+        // 5. Major 1 (re-review) regression: swapping `common` and `page` lines in real `Inter-Medium.fnt`
+        //    must be rejected by validator and safely fall back to TTF (or default font when TTF absent)
+        //    without passing the malformed FNT to Raylib (which would SIGSEGV).
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let tmp_fonts = tmp.path().join("fonts");
+            fs::create_dir_all(&tmp_fonts).unwrap();
+            for entry in fs::read_dir(repo_assets.join("fonts")).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_file() {
+                    fs::copy(entry.path(), tmp_fonts.join(entry.file_name())).unwrap();
+                }
+            }
+            let fnt_path = tmp_fonts.join("Inter-Medium.fnt");
+            let mut lines: Vec<String> = fs::read_to_string(&fnt_path)
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect();
+            assert!(lines[1].starts_with("common ") && lines[2].starts_with("page "));
+            lines.swap(1, 2);
+            fs::write(&fnt_path, format!("{}\n", lines.join("\n"))).unwrap();
+            assert!(
+                !validate_atlas_pair(&fnt_path),
+                "swapped common/page Inter-Medium.fnt must be rejected"
+            );
+
+            // 5a. With Inter-Medium.ttf present -> safe fallback to TTF without SIGSEGV.
+            let r_ttf = Renderer::new(
+                Config {
+                    big: false,
+                    large_viewport: false,
+                    pc: true,
+                    scale: 1.0,
+                },
+                tmp.path(),
+                false,
+                "ko",
+            )
+            .expect("swapped common/page FNT must safely fall back to TTF");
+            assert!(r_ttf.has_loaded_font("Inter-Medium"));
+            let sz = r_ttf.measure(Font::NormalRaw, "TTF Fallback OK", 32.0, 0.0);
+            assert!(sz.x > 0.0 && sz.y > 0.0);
+            drop(r_ttf);
+
+            // 5b. Without Inter-Medium.ttf -> never passed to Raylib, safe fallback to default font.
+            for ext in ["ttf", "otf"] {
+                let p = tmp_fonts.join(format!("Inter-Medium.{ext}"));
+                if p.exists() {
+                    fs::remove_file(p).unwrap();
+                }
+            }
+            let mut r_def = Renderer::new(
+                Config {
+                    big: false,
+                    large_viewport: false,
+                    pc: true,
+                    scale: 1.0,
+                },
+                tmp.path(),
+                false,
+                "ko",
+            )
+            .expect("swapped common/page FNT without TTF must safely fall back to default font");
+            assert!(!r_def.has_loaded_font("Inter-Medium"));
+            assert!(load_font_with_fallback(r_def.surface.pin_mut(), &tmp_fonts, "Inter-Medium").is_err());
+            let sz = r_def.measure(Font::NormalRaw, "Default Fallback OK", 32.0, 0.0);
             assert!(sz.x > 0.0 && sz.y > 0.0);
         }
     }
