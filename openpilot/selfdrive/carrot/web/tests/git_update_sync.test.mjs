@@ -18,7 +18,8 @@ function fixture() {
     },
   };
   const env = {
-    document, handleWebAutoUpdateStatus() {}, hasFreshPageData: (stamp, ttl) => stamp > 0 && ttl > 0,
+    document, AbortController, setTimeout: () => 1, clearTimeout() {}, UPDATE_RESTART_TIMEOUT_MS: 120000,
+    handleWebAutoUpdateStatus() {}, hasFreshPageData: (stamp, ttl) => stamp > 0 && ttl > 0,
     getUIText: (key, _, args) => args ? key + args.count : key,
     bulkGet: async () => ({ UpdateAvailable: "1" }),
   };

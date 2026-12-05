@@ -66,6 +66,7 @@ function bindToolsLogHistoryDismiss() {
 }
 
 const GIT_PULL_STATUS_CLIENT_INTERVAL_MS = 10000;
+const UPDATE_RESTART_TIMEOUT_MS = 120000;
 const TOOLS_NOTIFICATION_MAX_ENTRIES = 20;
 
 let toolsOutHistory = "";
@@ -326,9 +327,8 @@ function renderGitPullStatus(status = {}, restart = null) {
   if (!button || !badge) return;
 
   const updateCard = document.getElementById("updateCard");
-  const rebooting = restart?.phase === "requested";
   const confirming = restart?.phase === "confirming";
-  const { ready, behind, waiting, hasError, hasUpdates, message } = gitUpdateView(status);
+  const { ready, behind, waiting, hasError, hasUpdates, rebooting, message } = gitUpdateView(status, restart);
   const label = waiting ? "…" : hasUpdates ? String(behind) : hasError ? "X" : "✓";
   // Downloading and applying are separate buttons: once an update is staged,
   // the download button gives way to "reboot to apply" beside the update check.
@@ -340,7 +340,10 @@ function renderGitPullStatus(status = {}, restart = null) {
   const apply = document.getElementById("btnUpdateReboot");
   if (apply) {
     apply.hidden = !(rebooting || ready);
-    apply.textContent = applyLabel;
+    apply.disabled = Boolean(restart);
+    if (rebooting) apply.setAttribute?.("aria-busy", "true");
+    else apply.removeAttribute?.("aria-busy");
+    apply.textContent = rebooting ? getUIText("nordic_update_restart_pending", "Waiting for restart…") : applyLabel;
   }
   const homeReboot = document.getElementById("nordicHomeReboot");
   if (homeReboot) {
@@ -382,15 +385,14 @@ function renderGitPullStatus(status = {}, restart = null) {
   for (const id of ["deviceUpdateState", "nordicUpdateStatus"]) {
     const element = document.getElementById(id);
     if (element) {
-      element.textContent = rebooting
-        ? getUIText("nordic_update_rebooting", "Restart requested · Waiting for the device")
-        : message;
+      element.textContent = message;
       element.dataset.available = String(hasUpdates);
     }
   }
 }
 
-function gitUpdateView(status = {}) {
+function gitUpdateView(status = {}, restart = null) {
+  const rebooting = restart?.phase === "requested";
   const auto = status.auto_update || {};
   const behind = status.behind;
   const failed = ["error", "reboot_blocked"].includes(auto.status);
@@ -402,21 +404,39 @@ function gitUpdateView(status = {}) {
     (auto.status === "reboot_pending" && differentTarget(auto.target_head)) ||
     differentTarget(status.manualStagedCommit) ||
     (!("staged_update" in status) && status.legacyReady === true)));
-  const hasError = !ready && (status.available === false || failed ||
+  const hasError = !ready && !waiting && (status.available === false || failed ||
     (status.state && status.state !== "ok" && status.state !== "busy") ||
     !Number.isSafeInteger(behind) || behind < 0);
   const hasUpdates = behind > 0 && !hasError && !waiting && !ready && status.available === true;
-  const message = ready ? getUIText("nordic_update_ready", "Update ready · Awaiting reboot")
+  const message = rebooting ? getUIText("nordic_update_rebooting", "Restart requested · Waiting for the device")
+    : ready ? getUIText("nordic_update_ready", "Update ready · Awaiting reboot")
     : waiting ? getUIText("nordic_update_busy", "Update in progress")
     : hasUpdates ? getUIText("nordic_update_count", "{count} updates available", { count: behind })
     : !hasError && !waiting && status.available === true && behind === 0 ? getUIText("nordic_latest", "Software up to date")
     : getUIText("nordic_update_unknown", "Update status unavailable");
-  return { ready, behind, waiting, hasError, hasUpdates, message };
+  return { ready, behind, waiting, hasError, hasUpdates, rebooting, message };
+}
+
+function clearUpdateRestart(restart) {
+  if (restart !== updateRestart) return;
+  updateRestart = null;
+  clearTimeout(restart.timer);
+  restart.controller?.abort();
 }
 
 function checkForGitUpdate() {
   if (!manualGitCheckPromise) {
-    manualGitCheckPromise = refreshGitPullStatus({ force: true }).finally(() => {
+    let detailedErrorShown = false;
+    manualGitCheckPromise = refreshGitPullStatus({
+      force: true,
+      onAutoUpdateError: () => { detailedErrorShown = true; },
+    }).then((status) => {
+      if (!detailedErrorShown) {
+        const view = gitUpdateView(status, updateRestart);
+        showAppToast(view.message, { tone: view.hasError && !view.rebooting ? "error" : "hint" });
+      }
+      return status;
+    }).finally(() => {
       manualGitCheckPromise = null;
     });
   }
@@ -445,21 +465,17 @@ async function refreshGitPullStatus(options = {}) {
       if (revision !== gitPullStatusRevision) return gitPullStatus;
       gitPullStatus = status || { available: false };
       gitPullStatusLoadedAt = Date.now();
-      // Staging may remain visible until the old process exits. A new HEAD
-      // or a healthy response after a disconnect with no staged update ends the wait.
-      if (updateRestart?.phase === "requested" && status?.available && status.head &&
-          (status.head !== updateRestart.from ||
-            (updateRestart.disconnected && status.state === "ok" && !gitUpdateView(status).ready))) {
-        updateRestart = null;
-        document.getElementById("btnUpdateReboot").disabled = false;
+      // Local HEAD and staging information remain usable when remote fetch fails.
+      if (updateRestart?.phase === "requested" && status?.head && status.state !== "busy" &&
+          (status.head !== updateRestart.from || !gitUpdateView(status).ready)) {
+        clearUpdateRestart(updateRestart);
       }
       renderGitPullStatus(gitPullStatus, updateRestart);
-      handleWebAutoUpdateStatus(gitPullStatus);
+      if (handleWebAutoUpdateStatus(gitPullStatus)) options.onAutoUpdateError?.();
       return gitPullStatus;
     })
     .catch(() => {
       if (revision === gitPullStatusRevision) {
-        if (updateRestart?.phase === "requested") updateRestart.disconnected = true;
         gitPullStatus = { available: false };
         gitPullStatusLoadedAt = 0;
         renderGitPullStatus(gitPullStatus, updateRestart);
@@ -991,17 +1007,18 @@ function updateToolsRunningState(labels, snapshot) {
   });
 }
 
-async function runTool(action, payload) {
+async function runTool(action, payload, options) {
   const queuedAhead = toolsRunQueueLength;
   toolsRunQueueLength += 1;
   const runQueued = async () => {
-    if (queuedAhead > 0) {
-      const commandPreview = getToolCommandPreview(action, payload || {});
-      toolsMetaSet(getUIText("tool_queued", "Queued..."));
-      toolsLogNotice(getUIText("tool_queued_detail", "Queued: {command}", { command: commandPreview }), { label: "queue" });
-    }
     try {
-      return await runToolNow(action, payload);
+      options?.signal?.throwIfAborted();
+      if (queuedAhead > 0) {
+        const commandPreview = getToolCommandPreview(action, payload || {});
+        toolsMetaSet(getUIText("tool_queued", "Queued..."));
+        toolsLogNotice(getUIText("tool_queued_detail", "Queued: {command}", { command: commandPreview }), { label: "queue" });
+      }
+      return await runToolNow(action, payload, options);
     } finally {
       toolsRunQueueLength = Math.max(0, toolsRunQueueLength - 1);
     }
@@ -1021,7 +1038,8 @@ function isToolJobConnectionLoss(error) {
   return !status || status === 408 || status === 429 || status >= 500;
 }
 
-async function runToolNow(action, payload) {
+async function runToolNow(action, payload, { signal, onStarted } = {}) {
+  signal?.throwIfAborted();
   const labels = getActionLabel(action);
   const runToken = ++activeToolRunToken;
   const commandPreview = getToolCommandPreview(action, payload || {});
@@ -1033,8 +1051,13 @@ async function runToolNow(action, payload) {
     toolsMetaSet(labels.running);
     toolsProgressSet(null, { active: true, indeterminate: true });
 
-    const started = await postJson("/api/tools/start", { action, ...(payload || {}) });
+    const started = await postJson("/api/tools/start", { action, ...(payload || {}) }, { signal });
+    signal?.throwIfAborted();
     const jobId = started.job_id;
+    if (onStarted) {
+      if (!jobId) throw new Error(labels.failed);
+      onStarted();
+    }
     const now = Date.now() / 1000;
     upsertToolNotificationJob({
       id: jobId,
@@ -1053,10 +1076,11 @@ async function runToolNow(action, payload) {
     let lostSince = 0;
 
     while (runToken === activeToolRunToken) {
+      signal?.throwIfAborted();
       try {
-        snapshot = await getJson(`/api/tools/job?id=${encodeURIComponent(jobId)}`);
+        snapshot = await getJson(`/api/tools/job?id=${encodeURIComponent(jobId)}`, { signal });
       } catch (error) {
-        if (!isToolJobConnectionLoss(error)) throw error;
+        if (signal?.aborted || !isToolJobConnectionLoss(error)) throw error;
         lostSince ||= Date.now();
         if (Date.now() - lostSince > TOOL_JOB_RECONNECT_LIMIT_MS) throw error;
         toolsMetaSet(getUIText("tool_job_reconnecting", "Connection to the device was lost. The device keeps working; reconnecting..."));
@@ -1094,8 +1118,9 @@ async function runToolNow(action, payload) {
       return result;
     }
 
-    throw new Error("tool run cancelled");
+    throw new DOMException("tool run cancelled", "AbortError");
   } finally {
+    if (signal?.aborted) toolsProgressSet(null, { active: false });
     if (activityId && typeof endAppActivity === "function") endAppActivity(activityId);
   }
 }
@@ -1317,9 +1342,10 @@ function initToolsPage() {
   });
 
   bindOnce("btnUpdateReboot", async () => {
-    const button = document.getElementById("btnUpdateReboot");
-    if (button.disabled) return;
-    button.disabled = true;
+    if (updateRestart) return;
+    const restart = { phase: "validating" };
+    updateRestart = restart;
+    renderGitPullStatus(gitPullStatus || {}, restart);
     try {
       const before = await refreshGitPullStatus({ ttlMs: 0, localOnly: true });
       const activationTarget = status => status.staged_update
@@ -1327,7 +1353,7 @@ function initToolsPage() {
         : gitUpdateView(status).ready && (status.manualStagedCommit || status.auto_update?.target_head || status.head);
       const target = activationTarget(before);
       if (!target || gitUpdateView(before).waiting) return;
-      updateRestart = { phase: "confirming" };
+      restart.phase = "confirming";
       renderGitPullStatus(before, updateRestart);
       const versions = [before.staged_update?.from_commit || before.head, target]
         .filter(Boolean).map(commit => commit.slice(0, 8)).join(" → ");
@@ -1342,21 +1368,34 @@ function initToolsPage() {
         showAppToast(getUIText("hybrid_update_changed", "Update status changed. Check again."), { tone: "error" });
         return;
       }
-      updateRestart = { phase: "requested", from: current.head || current.staged_update?.from_commit };
-      renderGitPullStatus(current, updateRestart);
-      await runTool("reboot");
+      restart.phase = "requested";
+      restart.from = current.head || current.staged_update?.from_commit;
+      restart.controller = new AbortController();
+      restart.timer = setTimeout(() => {
+        if (updateRestart !== restart) return;
+        clearUpdateRestart(restart);
+        renderGitPullStatus(gitPullStatus || {}, updateRestart);
+        showError("reboot", new Error(getUIText("nordic_update_restart_timeout",
+          "Restart was not confirmed. Check the device status before retrying.")));
+      }, UPDATE_RESTART_TIMEOUT_MS);
+      renderGitPullStatus(current, restart);
+      await runTool("reboot", undefined, {
+        signal: restart.controller.signal,
+        onStarted: () => { restart.started = true; },
+      });
     } catch (error) {
-      // A lost connection can mean the device already accepted the reboot.
-      const rejected = error.cause?.ok === false ||
-        (error.payload?.ok === false && error.errorCode !== "INVALID_JSON_RESPONSE" && error.status !== 404);
-      if (rejected || updateRestart?.phase === "confirming") {
-        updateRestart = null;
+      if (updateRestart !== restart) return;
+      // After receiving a job ID, losing the poll or its job record can mean
+      // the device is already restarting. Startup failures never reach this state.
+      const awaitingReconnect = restart.started && error.cause?.ok !== false &&
+        error.name !== "AbortError" && (error.status === 404 || isToolJobConnectionLoss(error));
+      if (!awaitingReconnect) {
+        clearUpdateRestart(restart);
         showError("reboot", error);
       }
     } finally {
-      if (updateRestart?.phase === "confirming") updateRestart = null;
-      button.disabled = updateRestart?.phase === "requested";
-      renderGitPullStatus(gitPullStatus, updateRestart);
+      if (updateRestart === restart && restart.phase !== "requested") clearUpdateRestart(restart);
+      renderGitPullStatus(gitPullStatus || {}, updateRestart);
     }
   });
 
@@ -1773,7 +1812,7 @@ function initToolsPage() {
 const CarrotToolsRuntime = Object.freeze({
   openRoadViewerSettings,
   get gitStatus() { return gitPullStatus; },
-  get updateView() { return gitUpdateView(gitPullStatus || {}); },
+  get updateView() { return gitUpdateView(gitPullStatus || {}, updateRestart); },
   init: initToolsPage,
   refreshGitPullStatus,
   checkForGitUpdate,

@@ -262,6 +262,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 /* Update check, download and "reboot to apply" share one row at every width. */
 .nordic-update-actions { display: flex; min-width: 0; gap: 8px; }
 .nordic-update-actions > .btn { flex: 1 1 0; min-width: 0; min-height: 44px; margin: 0; padding-inline: 8px; white-space: normal; overflow-wrap: anywhere; word-break: keep-all; line-height: 1.25; }
+.nordic-update-actions > .btn:disabled { opacity: 0.55; cursor: default; }
 .nordic-update-actions > [hidden] { display: none; }
 .nordic-update-actions > :is(.nordic-apply, [data-ready="true"]) { border-color: transparent; background: var(--md-action-filled); color: var(--md-on-action-filled); font-weight: 700; }
 .nordic-subgroup { margin: 0; padding: 12px 12px 4px; color: var(--nordic-muted); font-size: 12px; font-weight: 600; line-height: 1.4; background: var(--nordic-surface); }

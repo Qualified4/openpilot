@@ -84,6 +84,8 @@ window.CarrotTranslations.register("ko", {
     nordic_check_update: "업데이트 확인",
     nordic_update_checking: "확인 중…",
     nordic_update_rebooting: "재부팅 요청 · 기기 연결 대기",
+    nordic_update_restart_pending: "재부팅 대기 중…",
+    nordic_update_restart_timeout: "재부팅을 확인하지 못했습니다. 다시 시도하기 전에 기기 상태를 확인하세요.",
     nordic_model: "주행 모델",
     nordic_reboot: "재부팅",
     nordic_live: "실시간 주행 화면",

@@ -84,6 +84,8 @@ window.CarrotTranslations.register("zh", {
     nordic_check_update: "检查更新",
     nordic_update_checking: "正在检查…",
     nordic_update_rebooting: "已请求重启 · 等待设备连接",
+    nordic_update_restart_pending: "正在等待重启…",
+    nordic_update_restart_timeout: "未确认重启。请先检查设备状态再重试。",
     nordic_model: "驾驶模型",
     nordic_reboot: "重新启动",
     nordic_live: "实时驾驶画面",

@@ -136,6 +136,7 @@ function handleWebAutoUpdateStatus(status = {}) {
     : webSettingsText("web_auto_update_failed");
   const detail = String(update.error || update.error_code || "").trim();
   showAppToast(detail ? `${title}: ${detail}` : title, { tone: "error", duration: 8000 });
+  return true;
 }
 
 window.openWebSettingsDialog = openWebSettingsDialog;

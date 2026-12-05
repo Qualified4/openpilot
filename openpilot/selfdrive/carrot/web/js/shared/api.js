@@ -77,16 +77,17 @@ async function requestJson(url, options = {}) {
   return payload;
 }
 
-async function postJson(url, bodyObj) {
+async function postJson(url, bodyObj, { signal } = {}) {
   return requestJson(url, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(bodyObj || {})
   });
 }
 
-async function getJson(url) {
-  return requestJson(url, { cache: "no-store" });
+async function getJson(url, { signal } = {}) {
+  return requestJson(url, { cache: "no-store", signal });
 }
 
 function waitMs(ms) {

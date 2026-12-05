@@ -84,6 +84,8 @@ window.CarrotTranslations.register("en", {
     nordic_check_update: "Check for updates",
     nordic_update_checking: "Checking…",
     nordic_update_rebooting: "Restart requested · Waiting for the device",
+    nordic_update_restart_pending: "Waiting for restart…",
+    nordic_update_restart_timeout: "Restart was not confirmed. Check the device status before retrying.",
     nordic_model: "Driving model",
     nordic_reboot: "Restart",
     nordic_live: "Live drive view",

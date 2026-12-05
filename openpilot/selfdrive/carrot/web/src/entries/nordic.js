@@ -359,10 +359,9 @@ async function checkNordicUpdate(event) {
   try {
     await window.CarrotToolsRuntime.checkForGitUpdate();
     const view = window.CarrotToolsRuntime.updateView;
-    showAppToast(view.message, { tone: view.hasError ? "error" : "hint" });
     if (button.id === "nordicCheckUpdate" && CURRENT_PAGE === "home") showPage("tools", true);
     if (CURRENT_PAGE === "tools") {
-      document.getElementById(view.ready ? "btnUpdateReboot" : view.hasUpdates ? "btnGitPull" : "nordicDeviceUpdate")
+      document.getElementById(view.rebooting || view.ready ? "btnUpdateReboot" : view.hasUpdates ? "btnGitPull" : "nordicDeviceUpdate")
         ?.scrollIntoView({ block: "nearest" });
     }
   } finally {
