@@ -7,6 +7,7 @@ window.CarrotTranslations.register("zh", {
   strings: {
     hybrid_latest: "最近未发送行程",
     hybrid_search: "全局搜索",
+    hybrid_search_close: "关闭",
     hybrid_all: "全部",
     hybrid_more: "搜索更早的行程",
     hybrid_unknown: "无法确认",

@@ -120,3 +120,63 @@ test("a slow poll cannot replace manual completion or a newer forced response", 
   await slow;
   expectUi("nordic_latest");
 });
+
+function restartFixture() {
+  const { ctx } = fixture();
+  const handlers = new Map();
+  const actions = [];
+  const urls = [];
+  let confirmations = 0;
+  ctx.bindOnce = (id, handler) => handlers.set(id, handler);
+  ctx.getJson = async url => {
+    urls.push(url);
+    return { ...latest, staged_update: { ready: true, target_commit: "target-a" } };
+  };
+  ctx.appConfirm = async () => { confirmations += 1; return true; };
+  ctx.runTool = async action => actions.push(action);
+  ctx.showAppToast = () => {};
+  ctx.showError = (_action, error) => { throw error; };
+  vm.runInContext(section('  bindOnce("btnUpdateReboot"', '  bindOnce("btnGitSync"') +
+    section('  bindOnce("btnReboot"', '  const sysCmdForm'), ctx);
+  return { ctx, handlers, actions, urls, get confirmations() { return confirmations; } };
+}
+
+test("Step 4 uses local reads before and after confirmation, independent of a forced refresh", async () => {
+  const f = restartFixture();
+  const readLocal = f.ctx.getJson;
+  let release;
+  f.ctx.getJson = url => url.endsWith("?force=1")
+    ? new Promise(resolve => { release = resolve; })
+    : readLocal(url);
+  const remote = f.ctx.refreshGitPullStatus({ force: true });
+  await f.handlers.get("btnUpdateReboot")();
+  release(latest);
+  await remote;
+  assert.deepEqual(f.urls, ["/api/tools/git_status", "/api/tools/git_status"]);
+  assert.deepEqual(f.actions, ["reboot"]);
+  assert.equal(f.confirmations, 1);
+});
+
+test("Step 4 refuses reboot when the staged target changes after confirmation", async () => {
+  const f = restartFixture();
+  const firstRead = f.ctx.getJson;
+  f.ctx.getJson = async url => {
+    const state = await firstRead(url);
+    if (f.urls.length === 2) state.staged_update.target_commit = "target-b";
+    return state;
+  };
+  await f.handlers.get("btnUpdateReboot")();
+  assert.deepEqual(f.urls, ["/api/tools/git_status", "/api/tools/git_status"]);
+  assert.deepEqual(f.actions, []);
+});
+
+test("ordinary reboot sends a staged update to the apply control without a confirmation or command", async () => {
+  const f = restartFixture();
+  let focuses = 0;
+  f.ctx.document.getElementById("btnUpdateReboot").focus = () => { focuses += 1; };
+  await f.handlers.get("btnReboot")();
+  assert.equal(focuses, 1);
+  assert.equal(f.confirmations, 0);
+  assert.deepEqual(f.actions, []);
+  assert.deepEqual(f.urls, ["/api/tools/git_status"]);
+});

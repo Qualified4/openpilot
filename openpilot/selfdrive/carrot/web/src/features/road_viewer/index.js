@@ -222,12 +222,17 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
         ${preview.skipped?.length ? `<p>${label("rv_skipped_segments", "{count} unavailable segments", { count: preview.skipped.length })}</p>` : ""}
         ${preview.already_all_uploaded ? `<p>${label("rv_all_uploaded", "The selected files have already been sent.")}</p>` : ""}` : "";
     } else {
-      content = outcome?.already_all_uploaded ? `<p>${label("rv_all_uploaded", "The selected files have already been sent.")}</p>`
-        : outcome ? `<p>${label("upload_complete_count", "Upload complete {uploaded}/{total}", {
-          uploaded: outcome.uploaded || 0, total: outcome.total || 0,
-        })}</p>${outcome.unconfirmed_files ? `<p>${label("rv_files_unconfirmed", "{count} files remain unconfirmed.", { count: outcome.unconfirmed_files })}</p>` : ""}
-        ${outcome.canceled ? `<p>${label("upload_canceled", "Upload canceled")}</p>` : ""}`
-          : `<p>${label(pending ? "log_uploading" : "hybrid_unconfirmed", pending ? "Uploading…" : "The result could not be confirmed.")}</p>`;
+      if (outcome?.already_all_uploaded) {
+        content = `<p>${label("rv_all_uploaded", "The selected files have already been sent.")}</p>`;
+      } else if (outcome?.canceled) {
+        content = `<p>${label("upload_canceled", "Upload canceled")}</p>`;
+      } else if (Number.isFinite(outcome?.total) && outcome.total > 0) {
+        content = `<p>${label("upload_complete_count", "Upload complete {uploaded}/{total}", {
+          uploaded: outcome.uploaded || 0, total: outcome.total,
+        })}</p>${outcome.unconfirmed_files ? `<p>${label("rv_files_unconfirmed", "{count} files remain unconfirmed.", { count: outcome.unconfirmed_files })}</p>` : ""}`;
+      } else if (!pending) {
+        content = `<p>${label("hybrid_unconfirmed", "The result could not be confirmed.")}</p>`;
+      }
     }
     host.innerHTML = `<div class="hybrid-search-head"><h3>${title}</h3>${close}</div>
       <ol class="hybrid-steps">${steps.map(([key, fallback], index) => `<li ${index + 1 === step ? 'aria-current="step"' : ""}>${label(key, fallback)}</li>`).join("")}</ol>

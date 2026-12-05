@@ -906,3 +906,18 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   .hybrid-record-detail { display: block; border-inline-start: 1px solid var(--nordic-line); }
   .hybrid-record-detail .dashcam-route-card { display: block; }
 }
+
+@media (min-width: 1200px) {
+  #pageSetting.page--setting, #pageLogs, #pageTools {
+    max-width: 1080px;
+    margin-inline: auto;
+  }
+
+  #pageSetting #settingScreenHost {
+    grid-template-columns: 344px minmax(0, 1fr);
+  }
+
+  #pageLogs .hybrid-records {
+    grid-template-columns: 344px minmax(0, 1fr);
+  }
+}

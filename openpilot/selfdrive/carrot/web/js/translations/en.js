@@ -7,6 +7,7 @@ window.CarrotTranslations.register("en", {
   strings: {
     hybrid_latest: "Latest unsent drive",
     hybrid_search: "Search",
+    hybrid_search_close: "Close",
     hybrid_all: "All",
     hybrid_more: "Search older drives",
     hybrid_unknown: "Unavailable",

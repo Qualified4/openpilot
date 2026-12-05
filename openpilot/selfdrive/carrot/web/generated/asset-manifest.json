@@ -41,7 +41,7 @@
       "kind": "bundle",
       "source": "css/pages/nordic.css",
       "path": "css/generated/nordic.css",
-      "hash": "467dc2d43373a3f7a22ab1e555ba03105805e6d0af91de057e7d151a7069bfcf"
+      "hash": "1dc777d75b3c0b95a3a58651f811b74685191676eea38f60e0e655e2e5a09c5c"
     },
     {
       "id": "tools.runtime",
@@ -55,7 +55,7 @@
       "kind": "bundle",
       "source": "src/entries/logs.js",
       "path": "js/generated/logs.js",
-      "hash": "131cddacf644e8324ae85aaa752f3203943b88118ad8487a963417b81c8d4274"
+      "hash": "16af03484f8e710d010bf15dfc6d7be2131272e95434e0b5d863af8f911d0b67"
     },
     {
       "id": "terminal.runtime",

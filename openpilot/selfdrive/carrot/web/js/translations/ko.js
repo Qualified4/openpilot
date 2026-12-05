@@ -7,6 +7,7 @@ window.CarrotTranslations.register("ko", {
   strings: {
     hybrid_latest: "최신 미전송 주행",
     hybrid_search: "통합 검색",
+    hybrid_search_close: "닫기",
     hybrid_all: "전체",
     hybrid_more: "이전 기록 더 찾기",
     hybrid_unknown: "확인할 수 없음",
