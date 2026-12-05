@@ -1,8 +1,8 @@
 use crate::{
+    Error,
     curve::ModelPath,
     navigation::v2,
     serv::{CarState, GpsInput, InstructionInput},
-    Error,
 };
 use openpilot_cereal::{
     car_capnp::car_state,
@@ -68,6 +68,8 @@ pub fn car(reader: car_state::Reader<'_>) -> Result<CarState, Error> {
         brake_pressed: reader.get_brake_pressed(),
         steering_pressed: reader.get_steering_pressed(),
         steering_torque: f64::from(reader.get_steering_torque()),
+        steering_angle_deg: f64::from(reader.get_steering_angle_deg()),
+        corner_exit_inhibited: false,
         can_valid: reader.get_can_valid(),
         can_timeout: reader.get_can_timeout(),
     })
@@ -94,15 +96,32 @@ pub fn fallback(state: &State) -> Result<Option<nav_instruction::Reader<'_>>, Er
 
 pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
     let car_topic = state.topic("carState")?;
-    let car = if car_topic.alive {
+    let mut car = if car_topic.alive {
         Some(car(topic!(state, "carState", CarState))?)
     } else {
         None
     };
+    let car_reader = topic!(state, "carState", CarState);
+    let selfdrive_topic = state.topic("selfdriveState")?;
     let selfdrive = topic!(state, "selfdriveState", SelfdriveState);
+    let model_topic = state.topic("modelV2")?;
     let model = topic!(state, "modelV2", ModelV2);
+    let model_stamp = model_topic.log_mono_time;
+    let reference = car_topic.log_mono_time.max(selfdrive_topic.log_mono_time);
+    let model_fresh = model_time_usable(reference, model_stamp);
+    let moving = car_topic.valid
+        && !car_reader.get_standstill()
+        && car.as_ref().is_some_and(|car| {
+            car.can_valid && !car.can_timeout && car.v_ego.is_finite() && car.v_ego > 0.1
+        });
+    let model_usable = moving && model_topic.alive && model_topic.valid && model_fresh;
+    let selfdrive_active = selfdrive_topic.alive && selfdrive.get_active();
+    if let Some(car) = &mut car {
+        car.corner_exit_inhibited = !moving || !selfdrive_topic.valid || !selfdrive_active;
+    }
     let xyz = model.get_position()?;
     let model_path = ModelPath {
+        cruise_cluster_kph: Some(f64::from(car_reader.get_v_cruise_cluster())),
         x: xyz.get_x()?.iter().map(f64::from).collect(),
         y: xyz.get_y()?.iter().map(f64::from).collect(),
         z: xyz.get_z()?.iter().map(f64::from).collect(),
@@ -125,7 +144,7 @@ pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
         topic!(state, gps_service, GpsLocation)
     };
     let gps_topic = state.topic(gps_service)?;
-    let vehicle = topic!(state, "carState", CarState).get_vehicle_gps()?;
+    let vehicle = car_reader.get_vehicle_gps()?;
     let gps = GpsInput {
         gps_alive: gps_topic.alive,
         gps_valid: gps_topic.valid,
@@ -171,15 +190,12 @@ pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
     let device = topic!(state, "deviceState", DeviceState);
     Ok(Inputs {
         car,
-        selfdrive_alive: state.topic("selfdriveState")?.alive,
+        selfdrive_alive: selfdrive_topic.alive,
         distance_traveled: f64::from(selfdrive.get_distance_traveled()),
-        selfdrive_active: state.topic("selfdriveState")?.alive && selfdrive.get_active(),
+        selfdrive_active,
         model: model_path,
-        model_usable: car_topic.alive
-            && car_topic.valid
-            && state.topic("modelV2")?.alive
-            && state.topic("modelV2")?.valid,
-        model_stamp: state.topic("modelV2")?.log_mono_time,
+        model_usable,
+        model_stamp,
         gps,
         v2,
         v2_alive,
@@ -198,4 +214,26 @@ pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
         network_connected: device.get_network_type()?
             != openpilot_cereal::log_capnp::device_state::NetworkType::None,
     })
+}
+
+fn model_time_usable(reference: u64, model: u64) -> bool {
+    reference != 0
+        && model != 0
+        && reference.saturating_sub(model) <= 500_000_000
+        && model.saturating_sub(reference) <= 50_000_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_time_usable;
+
+    #[test]
+    fn recorded_time_allows_a_bounded_future_jitter_and_checks_stale_data() {
+        let reference = 20_000_000_000;
+        assert!(model_time_usable(reference, reference + 50_000_000));
+        assert!(!model_time_usable(reference, reference + 50_000_001));
+        assert!(model_time_usable(reference, reference - 500_000_000));
+        assert!(!model_time_usable(reference, reference - 500_000_001));
+        assert!(!model_time_usable(reference, 0));
+    }
 }

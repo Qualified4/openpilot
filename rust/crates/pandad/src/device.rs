@@ -1,6 +1,8 @@
 use crate::health::{CanHealth, Health};
 use serde::{Deserialize, Serialize};
 
+const MAX_SERIAL_READS: usize = 16;
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Control {
     pub request: u8,
@@ -116,7 +118,8 @@ impl<T: Transport> Device<T> {
 
     pub fn serial_read(&self, port: u16) -> Result<Vec<u8>, Error<T::Error>> {
         let mut result = Vec::new();
-        loop {
+        // Bound debug draining so the periodic state and heartbeat loop can run.
+        for _ in 0..MAX_SERIAL_READS {
             let (count, bytes) = self.read::<64>(Control::new(0xe0, port, 0))?;
             if count <= 0 {
                 return Ok(result);
@@ -127,6 +130,7 @@ impl<T: Transport> Device<T> {
             })?;
             result.extend_from_slice(&bytes[..length]);
         }
+        Ok(result)
     }
 
     pub fn firmware_signature(&self) -> Result<Option<[u8; 128]>, Error<T::Error>> {
@@ -169,5 +173,64 @@ impl<T: Transport> Device<T> {
             return Err(Error::FirmwareOutdated);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod serial_tests {
+    use super::*;
+    use std::{cell::RefCell, collections::VecDeque};
+
+    struct Serial(RefCell<VecDeque<Result<i32, &'static str>>>);
+
+    impl Transport for Serial {
+        type Error = &'static str;
+
+        fn control_read(&self, command: Control, bytes: &mut [u8]) -> Result<i32, Self::Error> {
+            assert_eq!(command, Control::new(0xe0, 0, 0));
+            let mut pending = self.0.borrow_mut();
+            let value = pending.pop_front().expect("unexpected debug read");
+            bytes.fill(u8::try_from(pending.len()).unwrap_or(0));
+            value
+        }
+
+        fn control_write(&self, _: Control) -> Result<i32, Self::Error> {
+            unreachable!()
+        }
+    }
+
+    fn device(counts: impl IntoIterator<Item = Result<i32, &'static str>>) -> Device<Serial> {
+        Device {
+            transport: Serial(RefCell::new(counts.into_iter().collect())),
+            hardware_type: 0,
+            bus_offset: 0,
+        }
+    }
+
+    #[test]
+    fn upstream_port_serial_read_drains_rest_on_next_poll() {
+        let panda = device(std::iter::repeat_n(Ok(64), 17).chain([Ok(0)]));
+        let first = panda.serial_read(0).unwrap();
+        assert_eq!(first.len(), 0x400);
+        assert_eq!(first[0], 17);
+        assert_eq!(first[15 * 64], 2);
+        assert_eq!(panda.serial_read(0).unwrap(), vec![1; 64]);
+
+        for empty in [0, -1] {
+            assert!(device([Ok(empty)]).serial_read(0).unwrap().is_empty());
+            assert_eq!(device([Ok(4), Ok(empty)]).serial_read(0).unwrap().len(), 4);
+        }
+    }
+
+    #[test]
+    fn upstream_port_serial_read_keeps_transport_and_length_errors() {
+        assert!(matches!(
+            device([Ok(65)]).serial_read(0),
+            Err(Error::ReadLength { .. })
+        ));
+        assert!(matches!(
+            device([Ok(4), Err("read")]).serial_read(0),
+            Err(Error::Transport("read"))
+        ));
     }
 }

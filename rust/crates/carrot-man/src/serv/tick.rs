@@ -1,7 +1,7 @@
 use super::{
+    CarState, CarrotServ, TickInput,
     speed::{countdown, current_speed},
     turn::turn_mapping,
-    CarrotServ, TickInput,
 };
 use serde::Serialize;
 
@@ -60,11 +60,7 @@ impl CarrotServ {
         self.nav.active_carrot = if self.nav.active_kisa_count > 0 {
             2
         } else if self.nav.active_count > 0 {
-            if self.nav.active_sdi_count > 0 {
-                2
-            } else {
-                1
-            }
+            if self.nav.active_sdi_count > 0 { 2 } else { 1 }
         } else {
             0
         };
@@ -260,6 +256,10 @@ impl CarrotServ {
         {
             candidates.push((route_speed, "route"));
         }
+        if let Some((ego, turning, aligned)) = self.corner_floor(car, input.now, input.vision_speed)
+        {
+            release_curve_limits(&mut candidates, ego, turning, aligned);
+        }
         let (desired, source) = candidates
             .into_iter()
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -368,5 +368,256 @@ impl CarrotServ {
             debug_text,
             position_speed: v_ego * 3.6,
         }
+    }
+}
+
+const PEAK_DEG: f64 = 45.;
+const STRAIGHT_DEG: f64 = 15.;
+const UNWIND: f64 = 0.8;
+
+fn release_curve_limits(candidates: &mut [(f64, &str)], ego: f64, turning: bool, aligned: bool) {
+    for (speed, source) in candidates {
+        if (*source == "vturn" && aligned)
+            || (turning && matches!(*source, "route" | "atc" | "atc2"))
+        {
+            *speed = speed.max(ego);
+        }
+    }
+}
+
+impl CarrotServ {
+    /// (cluster speed, still unwinding, vision agrees with this corner).
+    fn corner_floor(
+        &mut self,
+        car: Option<&CarState>,
+        now: f64,
+        vision_speed: f64,
+    ) -> Option<(f64, bool, bool)> {
+        let continuous = self
+            .corner_last_tick
+            .is_none_or(|prior| now > prior && now - prior <= 0.5);
+        self.corner_last_tick = now.is_finite().then_some(now);
+        let car = car.filter(|car| {
+            !car.corner_exit_inhibited
+                && car.steering_angle_deg.is_finite()
+                && car.v_ego.is_finite()
+                && car.v_ego >= 0.
+        });
+        let Some(car) = car.filter(|_| now.is_finite() && continuous) else {
+            self.corner_peak = 0.;
+            self.corner_exit_direction = None;
+            return None;
+        };
+        let angle = car.steering_angle_deg;
+        let prior_peak = self.corner_peak;
+        if prior_peak * angle < 0. {
+            self.corner_peak = if angle.abs() < STRAIGHT_DEG {
+                0.
+            } else {
+                angle
+            };
+            self.corner_exit_direction = None;
+            return None;
+        }
+
+        let ratio = if car.v_clu_ratio > 0.5 && car.v_clu_ratio <= 1.2 {
+            car.v_clu_ratio
+        } else {
+            1.
+        };
+        let ego = car.v_ego * 3.6 / ratio;
+        if !ego.is_finite() {
+            self.corner_peak = 0.;
+            self.corner_exit_direction = None;
+            return None;
+        }
+        if angle.abs() < STRAIGHT_DEG {
+            self.corner_peak = 0.;
+            // Keep the floor until the filtered, same-direction candidate catches up.
+            let hold = self
+                .corner_exit_direction
+                .is_some_and(|direction| direction * vision_speed < 0. && vision_speed.abs() < ego);
+            if !hold {
+                self.corner_exit_direction = None;
+            }
+            return hold.then_some((ego, false, true));
+        }
+
+        if angle.abs() > prior_peak.abs() {
+            self.corner_peak = angle;
+        }
+        let peak = self.corner_peak;
+        let turning = peak.abs() >= PEAK_DEG && angle.abs() < UNWIND * peak.abs();
+        let aligned = turning && peak * vision_speed < 0.;
+        self.corner_exit_direction = aligned.then(|| peak.signum());
+        turning.then_some((ego, true, aligned))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serv::settings::Settings;
+
+    fn serv() -> CarrotServ {
+        CarrotServ::new(Settings {
+            bump_speed: 25.,
+            bump_time: 1.,
+            bump_end_distance: 2.,
+            control_end: 9.,
+            rear_hold_distance: 100.,
+            control_mode: 2,
+            vehicle_can_control: 1,
+            school_control: false,
+            camera_control_mode: 1,
+            safety_factor: 1.,
+            deceleration: 0.5,
+            countdown_mode: 0,
+            turn_speed_mode: 1,
+            map_turn_factor: 1.,
+            auto_turn_speed: 40.,
+            auto_turn_map_change: 0,
+            auto_turn_control: 0,
+            auto_turn_end: 6.,
+            curve_lower_limit: 30.,
+            is_metric: true,
+            road_limit_offset: -1.,
+            curve_factor: 0.8,
+            language: "ko".into(),
+        })
+    }
+
+    fn car(angle: f64) -> CarState {
+        CarState {
+            v_ego: 10.,
+            steering_angle_deg: angle,
+            ..CarState::default()
+        }
+    }
+
+    #[test]
+    fn a_signed_apex_resets_without_a_sample_between_opposing_corners() {
+        for sign in [1., -1.] {
+            let mut serv = serv();
+            for (index, (angle, turns)) in [
+                (100., false),
+                (16., true),
+                (-17., false),
+                (-50., false),
+                (-75., false),
+                (-59., true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let offset = index as f64 * 0.05;
+                let floor = serv.corner_floor(
+                    Some(&car(sign * angle)),
+                    offset,
+                    -sign * angle.signum() * 30.,
+                );
+                assert_eq!(
+                    floor.is_some_and(|(_, turning, aligned)| turning && aligned),
+                    turns
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strict_release_boundary_and_straight_line_handoff() {
+        let mut serv = serv();
+        assert_eq!(serv.corner_floor(Some(&car(45.)), 0., -30.), None);
+        assert_eq!(serv.corner_floor(Some(&car(36.)), 0.05, -30.), None);
+        assert_eq!(
+            serv.corner_floor(Some(&car(35.99)), 0.1, -30.),
+            Some((36., true, true))
+        );
+        assert_eq!(serv.corner_floor(Some(&car(36.)), 0.15, -30.), None);
+        assert_eq!(
+            serv.corner_floor(Some(&car(15.)), 0.2, -31.),
+            Some((36., true, true))
+        );
+        assert_eq!(
+            serv.corner_floor(Some(&car(14.99)), 0.25, -33.),
+            Some((36., false, true))
+        );
+        assert_eq!(
+            serv.corner_floor(Some(&car(0.)), 0.3, -35.),
+            Some((36., false, true))
+        );
+        assert_eq!(serv.corner_floor(Some(&car(0.)), 0.35, -36.), None);
+        assert_eq!(serv.corner_floor(Some(&car(0.)), 0.4, -35.), None);
+    }
+
+    #[test]
+    fn opposite_model_angle_and_sensor_gaps_clear_the_straight_floor() {
+        let mut serv = serv();
+        assert_eq!(serv.corner_floor(Some(&car(80.)), 0., -30.), None);
+        assert_eq!(
+            serv.corner_floor(Some(&car(60.)), 0.05, -30.),
+            Some((36., true, true))
+        );
+        assert_eq!(
+            serv.corner_floor(Some(&car(50.)), 0.1, 30.),
+            Some((36., true, false))
+        );
+        assert_eq!(serv.corner_floor(Some(&car(10.)), 0.15, 30.), None);
+        let stopped = CarState {
+            corner_exit_inhibited: true,
+            ..car(70.)
+        };
+        serv.corner_floor(Some(&car(80.)), 0.20, -30.);
+        assert_eq!(serv.corner_floor(Some(&stopped), 0.25, -30.), None);
+        assert_eq!(serv.corner_floor(Some(&car(30.)), 0.30, -30.), None);
+        serv.corner_floor(Some(&car(80.)), 0.35, -30.);
+        assert_eq!(serv.corner_floor(Some(&car(40.)), 1., -30.), None);
+    }
+
+    #[test]
+    fn corner_limits_do_not_raise_safety_and_road_candidates() {
+        let safety = [
+            (21., "hda"),
+            (22., "cam"),
+            (25., "hda_bump"),
+            (26., "bump"),
+            (27., "section"),
+            (28., "hda_section"),
+            (29., "school"),
+            (30., "road"),
+        ];
+        let mut output = Vec::from(safety);
+        output.extend([(23., "vturn"), (24., "route"), (25., "atc"), (26., "atc2")]);
+        release_curve_limits(&mut output, 36., true, true);
+        assert_eq!(output[..safety.len()], safety);
+        assert_eq!(
+            output[safety.len()..],
+            [(36., "vturn"), (36., "route"), (36., "atc"), (36., "atc2")]
+        );
+        assert_eq!(
+            output.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)),
+            Some((21., "hda"))
+        );
+
+        let mut serv = serv();
+        let tick = |time, angle| TickInput {
+            now: time,
+            car: Some(CarState {
+                speed_limit: 20.,
+                speed_limit_distance: 5.,
+                ..car(angle)
+            }),
+            selfdrive_alive: true,
+            distance_traveled: 0.,
+            vision_speed: -30.,
+            route_speed: 300.,
+            gps: Default::default(),
+            nav_instruction: None,
+        };
+        let before = serv.tick(tick(0., 50.));
+        let after = serv.tick(tick(0.05, 35.));
+        assert_eq!(before.source, "hda");
+        assert_eq!(after.source, "hda");
+        assert_eq!(before.desired_speed, after.desired_speed);
     }
 }

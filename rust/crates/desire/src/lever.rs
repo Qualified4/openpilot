@@ -177,6 +177,82 @@ impl LaneCrossing {
     }
 }
 
+/// Adjacent ego lines must jump together into the requested lane within six ticks.
+#[derive(Debug, Default)]
+pub(crate) struct LaneSettled {
+    recent: [Option<(f64, f64)>; 6],
+    index: usize,
+    ticks_since: Option<u8>,
+}
+
+impl LaneSettled {
+    pub(crate) fn update(&mut self, lines: &[Vec<f64>; 4], probs: &[f64; 4], left: bool) -> bool {
+        if let Some(ticks) = &mut self.ticks_since {
+            *ticks = ticks.saturating_add(1);
+            return *ticks >= 30;
+        }
+        let sample = lines[1]
+            .first()
+            .zip(lines[2].first())
+            .filter(|&(&l, &r)| l.is_finite() && r.is_finite());
+        if let Some((&l, &r)) = sample {
+            let direction = if left { -1. } else { 1. };
+            if probs[1] >= 0.3
+                && probs[2] >= 0.3
+                && self.recent.iter().flatten().any(|&(prev_l, prev_r)| {
+                    (l - prev_l) * direction > 2.
+                        && (r - prev_r) * direction > 2.
+                        && (prev_l + prev_r) * direction < 0.
+                        && (l + r) * direction > 0.
+                })
+            {
+                self.ticks_since = Some(0);
+            }
+        }
+        self.recent[self.index] = sample.map(|(&l, &r)| (l, r));
+        self.index = (self.index + 1) % self.recent.len();
+        false
+    }
+}
+
+#[cfg(test)]
+mod settled_tests {
+    use super::LaneSettled;
+
+    fn lines(center: f64) -> [Vec<f64>; 4] {
+        [vec![], vec![center - 1.75], vec![center + 1.75], vec![]]
+    }
+
+    #[test]
+    fn upstream_port_lane_settled_six_ticks_and_direction() {
+        for left in [true, false] {
+            let side = if left { 1. } else { -1. };
+            for (gap, requested_left, before, after, prob, detected) in [
+                (5, left, 1.25, -1.25, 0.3, true),
+                (6, left, 1.25, -1.25, 0.3, false),
+                (0, !left, 1.25, -1.25, 0.3, false),
+                (0, left, 1., -1., 0.3, false),
+                (0, left, 1.25, -1.25, 0.29, false),
+            ] {
+                let mut settled = LaneSettled::default();
+                let probs = [0., prob, prob, 0.];
+                assert!(!settled.update(&lines(side * before), &probs, requested_left));
+                for _ in 0..gap {
+                    assert!(!settled.update(&lines(f64::NAN), &probs, requested_left));
+                }
+                assert!(!settled.update(&lines(side * after), &probs, requested_left));
+                for _ in 0..29 {
+                    assert!(!settled.update(&lines(f64::NAN), &probs, requested_left));
+                }
+                assert_eq!(
+                    settled.update(&lines(f64::NAN), &probs, requested_left),
+                    detected
+                );
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

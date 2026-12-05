@@ -1,10 +1,19 @@
 //! Source: curve_speed.py, geometry envelope and fresh-frame release policy.
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
 
 pub const NO_LIMIT_KPH: f64 = 250.;
 /// Fastest descent (m/s2) of the published curve target.
 pub const FALL_RATE: f64 = 1.5;
+const MAX_GAP: f64 = 0.5;
+const EMA_TAU: f64 = 0.35;
+const MAX_STEP_TIME: f64 = 0.08;
+const RISE_KPH_S: f64 = 14.4;
+const NORMAL_RISE_KPH_S: f64 = 7.2;
+const SHARP_RECOVERY_S: f64 = 2.;
+const FALL_ABOVE_EGO_KPH_S: f64 = 40.;
+const SHARP_FALL_KPH_S: f64 = 48.;
+const SHARP_CONFIRM_S: f64 = 0.12;
+const SHARP_HOLD_S: f64 = 0.25;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ModelPath {
@@ -13,6 +22,8 @@ pub struct ModelPath {
     pub z: Vec<f64>,
     pub velocity: Vec<f64>,
     pub yaw_rate: Vec<f64>,
+    #[serde(default)]
+    pub cruise_cluster_kph: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -30,6 +41,16 @@ pub struct CurveSpeed {
     pub curve_kph: f64,
     pub distance: f64,
     pub direction: f64,
+    #[serde(default)]
+    sharp: Option<SharpCurve>,
+    #[serde(default)]
+    cruise_cluster_kph: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+struct SharpCurve {
+    target: f64,
+    direction: f64,
 }
 
 impl Default for CurveSpeed {
@@ -39,6 +60,8 @@ impl Default for CurveSpeed {
             curve_kph: NO_LIMIT_KPH,
             distance: 0.,
             direction: 1.,
+            sharp: None,
+            cruise_cluster_kph: None,
         }
     }
 }
@@ -114,7 +137,9 @@ pub fn curve_speed(model: &ModelPath, input: CurveInput) -> Option<CurveSpeed> {
     let response_distance = v_ego;
     let floor = lower_limit_kph.max(5.) * ratio / 3.6;
     let lateral_budget = 1.9 / sensitivity.clamp(0.5, 3.);
+    let sharp_distance = (3.5 * v_ego).clamp(40., 60.);
     let mut best = CurveSpeed::default();
+    let mut sharp: Option<SharpCurve> = None;
     let mut found = false;
     for i in 0..end {
         let start = i.saturating_sub(1).min(end - 3);
@@ -131,198 +156,439 @@ pub fn curve_speed(model: &ModelPath, input: CurveInput) -> Option<CurveSpeed> {
         if curve.abs() < 1e-6 {
             continue;
         }
+        if !curve.is_finite() || !distance[i].is_finite() {
+            continue;
+        }
         let curve_ms = floor.max((lateral_budget / curve.abs()).sqrt());
+        let curve_kph = NO_LIMIT_KPH.min(curve_ms * 3.6 / ratio);
         let approach = (curve_ms.powi(2) + 2. * (distance[i] - response_distance).max(0.)).sqrt();
         let approach_kph = NO_LIMIT_KPH.min(approach * 3.6 / ratio);
+        let direction = 1_f64.copysign(curve);
+        if curve_kph <= 52.
+            && distance[i] <= sharp_distance
+            && sharp.is_none_or(|previous| approach_kph < previous.target)
+        {
+            sharp = Some(SharpCurve {
+                target: approach_kph,
+                direction,
+            });
+        }
         if approach_kph < best.approach_kph {
             best = CurveSpeed {
                 approach_kph,
-                curve_kph: NO_LIMIT_KPH.min(curve_ms * 3.6 / ratio),
+                curve_kph,
                 distance: distance[i],
-                direction: 1_f64.copysign(curve),
+                direction,
+                ..CurveSpeed::default()
             };
         }
     }
+    best.sharp = sharp;
+    best.cruise_cluster_kph = model.cruise_cluster_kph;
     found.then_some(best)
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct VisionCurveSpeed {
-    pub speed: f64,
-    pub direction: f64,
-    pub last_time: Option<f64>,
-    pub release_since: Option<f64>,
-    pub geometry: VecDeque<(f64, f64)>,
-    pub last_model_time: Option<f64>,
-    /// Published target after the fall-rate limit.
     pub output: f64,
-    /// Current speed (km/h) the limited target descends from; None skips it.
     #[serde(skip)]
     pub ego_kph: Option<f64>,
-    #[serde(skip)]
-    last_model_nanos: Option<u64>,
+    ema: Option<f64>,
+    prior_raw: Option<(f64, f64)>,
+    target: f64,
+    ceiling: f64,
+    direction: f64,
+    last_tick: Option<f64>,
+    last_model: Option<u64>,
+    last_good: Option<(u64, f64)>,
+    sharp_pending: Option<(f64, u64)>,
+    sharp: Option<(SharpCurve, f64)>,
+    last_sharp_confirmation: Option<f64>,
+    direction_pending: Option<(f64, u64, u8)>,
+    trend: f64,
+    reversal_since: Option<f64>,
 }
 
 impl Default for VisionCurveSpeed {
     fn default() -> Self {
         Self {
-            speed: NO_LIMIT_KPH,
-            direction: 1.,
-            last_time: None,
-            release_since: None,
-            geometry: VecDeque::new(),
-            last_model_time: None,
             output: NO_LIMIT_KPH,
             ego_kph: None,
-            last_model_nanos: None,
+            ema: None,
+            prior_raw: None,
+            target: NO_LIMIT_KPH,
+            ceiling: NO_LIMIT_KPH,
+            direction: 1.,
+            last_tick: None,
+            last_model: None,
+            last_good: None,
+            sharp_pending: None,
+            sharp: None,
+            last_sharp_confirmation: None,
+            direction_pending: None,
+            trend: 0.,
+            reversal_since: None,
         }
     }
 }
 
 impl VisionCurveSpeed {
     pub fn update(&mut self, result: Option<CurveSpeed>, now: f64, model_time: Option<f64>) -> f64 {
-        let stamp = model_time.unwrap_or(now);
-        let fresh = !self
-            .last_model_time
-            .is_some_and(|previous| stamp <= previous);
-        if fresh && now.is_finite() && result.is_some_and(|r| r.approach_kph.is_finite()) {
-            self.last_model_time = Some(stamp);
-        }
-        self.update_frame(result, now, fresh)
+        let seconds = model_time.unwrap_or(now);
+        let stamp = (seconds.is_finite() && seconds >= 0.)
+            .then(|| ((seconds * 1e9) as u64).saturating_add(1));
+        self.update_nanos(result, now, stamp)
     }
+
+    fn reset(&mut self) -> f64 {
+        *self = Self::default();
+        self.output
+    }
+
     pub fn update_nanos(
         &mut self,
         result: Option<CurveSpeed>,
         now: f64,
         model_time: Option<u64>,
     ) -> f64 {
-        let Some(stamp) = model_time else {
-            return self.update_frame(result, now, true);
+        let Some(stamp) = model_time.filter(|stamp| *stamp > 0) else {
+            return self.reset();
         };
-        let fresh = self
-            .last_model_nanos
-            .is_none_or(|previous| stamp > previous);
-        if fresh && now.is_finite() && result.is_some_and(|r| r.approach_kph.is_finite()) {
-            self.last_model_nanos = Some(stamp);
+        let dt = self.last_tick.map_or(0., |previous| now - previous);
+        if !now.is_finite()
+            || self
+                .ego_kph
+                .is_some_and(|speed| !speed.is_finite() || speed < 0.)
+            || self.last_tick.is_some() && (dt <= 0. || dt > MAX_GAP)
+            || self.last_model.is_some_and(|prior| stamp < prior)
+        {
+            return self.reset();
         }
-        self.update_frame(result, now, fresh)
-    }
-    /// The model sees a far curve as gentler than it is and sharpens it as the
-    /// car closes in, so the raw target fell in steps of 7-10 m/s2 just before
-    /// the curve (route 00000cb1), which the planner followed as a hard, late
-    /// brake. The published target descends from the current speed at most
-    /// FALL_RATE; it still rises at once.
-    fn update_frame(&mut self, result: Option<CurveSpeed>, now: f64, fresh: bool) -> f64 {
-        let previous = self.last_time;
-        self.target_frame(result, now, fresh);
-        let target = self.speed;
-        let dt = previous.map_or(0., |p| (now - p).clamp(0., 0.2));
-        self.output = match self.ego_kph.filter(|v| v.is_finite()) {
-            Some(ego) if now.is_finite() => {
-                let from = self.output.min(ego + 3.);
-                if target >= from {
-                    target
-                } else {
-                    target.max(from - FALL_RATE * 3.6 * dt)
+        self.last_tick = Some(now);
+        let ego_boundary = self
+            .ego_kph
+            .filter(|v| v.is_finite() && *v >= 0.)
+            .map(|v| v + 3.);
+        if self.last_model != Some(stamp) {
+            self.last_model = Some(stamp);
+            if let Some(result) = result.filter(valid_result) {
+                if self
+                    .last_good
+                    .is_some_and(|(prior, _)| stamp - prior > 500_000_000)
+                {
+                    return self.reset();
                 }
+                self.accept(result, stamp, now, ego_boundary);
+            } else {
+                self.sharp_pending = None;
+                self.direction_pending = None;
+                self.prior_raw = None;
             }
-            _ => target,
-        };
+        }
+        if self
+            .last_good
+            .is_some_and(|(_, good_at)| now - good_at > MAX_GAP)
+        {
+            return self.reset();
+        }
+        if self
+            .sharp
+            .is_some_and(|(_, seen)| now - seen > SHARP_HOLD_S)
+        {
+            self.sharp = None;
+        }
+        let sharp = self.sharp.map(|(curve, _)| curve.target);
+        let target = sharp.map_or(self.target, |value| self.target.min(value));
+        self.slew(
+            target,
+            sharp.is_some(),
+            ego_boundary,
+            now,
+            dt.min(MAX_STEP_TIME),
+        );
         self.output * self.direction
     }
 
-    fn target_frame(&mut self, result: Option<CurveSpeed>, now: f64, fresh: bool) -> f64 {
-        if !now.is_finite() {
-            return self.speed * self.direction;
-        }
-        let dt = self
-            .last_time
-            .map_or(0., |previous| (now - previous).clamp(0., 0.2));
-        self.last_time = Some(now);
-        let result = result.filter(|r| r.approach_kph.is_finite());
-        if let Some(result) = result {
-            if !fresh {
-                if result.approach_kph < self.speed {
-                    self.speed = result.approach_kph;
-                    self.direction = result.direction;
-                    self.geometry.clear();
-                }
-                return self.speed * self.direction;
-            }
-            if self
-                .geometry
-                .back()
-                .is_some_and(|(last, _)| now < *last || now - last > 0.20)
+    fn accept(&mut self, result: CurveSpeed, stamp: u64, now: f64, ego_boundary: Option<f64>) {
+        let dt_model = self
+            .last_good
+            .map_or(0., |(previous, _)| (stamp - previous) as f64 * 1e-9);
+        self.last_good = Some((stamp, now));
+        self.update_direction(result, stamp, now);
+
+        let ceiling = result
+            .cruise_cluster_kph
+            .filter(|speed| (5. ..=200.).contains(speed))
+            .map_or(115., |speed| speed + 1.)
+            .max(ego_boundary.unwrap_or(0.))
+            .min(NO_LIMIT_KPH);
+        self.ceiling = ceiling;
+        let raw = result.approach_kph;
+        let active = raw < ceiling;
+        let mut previous = self.ema.unwrap_or(raw);
+        if active {
+            previous = previous.min(ceiling);
+            let unbound_gap = self.output - ceiling;
+            // A nearby, already tracked target can approach the ceiling continuously.
+            if ego_boundary.is_some()
+                && (unbound_gap > 45. || (self.sharp.is_some() && unbound_gap > 12.))
             {
-                self.geometry.clear();
-            }
-            self.geometry.push_back((now, result.approach_kph));
-            while self
-                .geometry
-                .front()
-                .is_some_and(|(first, _)| now - first > 0.25 + 1e-9)
-            {
-                self.geometry.pop_front();
-            }
-            let confirmed = self.geometry.len() >= 3
-                && self
-                    .geometry
-                    .front()
-                    .is_some_and(|(first, _)| now - first >= 0.20 - 1e-9);
-            if result.approach_kph <= self.speed {
-                self.speed = result.approach_kph;
-                self.direction = result.direction;
-            } else if confirmed {
-                self.speed = self
-                    .geometry
-                    .iter()
-                    .map(|(_, v)| *v)
-                    .fold(f64::INFINITY, f64::min);
-            }
-            self.release_since = None;
-        } else {
-            self.geometry.clear();
-            let since = *self.release_since.get_or_insert(now);
-            if now - since >= 0.35 {
-                self.speed = NO_LIMIT_KPH.min(self.speed + 7.2 * dt);
+                self.output = ceiling;
+                self.reversal_since = None;
+                self.trend = -1.;
             }
         }
-        self.speed * self.direction
+        let alpha = -(-dt_model / EMA_TAU).exp_m1();
+        let ema = previous + alpha * (raw - previous);
+        self.ema = Some(ema);
+        // Preserve a coherent trough while the time filter rejects single-frame noise.
+        let confirmed = self.prior_raw.filter(|(previous, direction)| {
+            *direction == result.direction
+                && (raw - previous).abs() <= 8.
+                && dt_model <= SHARP_CONFIRM_S
+                && raw < NO_LIMIT_KPH
+        });
+        self.target = confirmed.map_or(ema, |(previous, _)| ema.min(previous.max(raw) + 0.75));
+        // Pre-position the output in the non-binding band before engagement.
+        if self.output > ceiling {
+            self.target = self.target.min(raw.max(ceiling));
+        }
+        self.prior_raw = Some((raw, result.direction));
     }
+
+    fn update_direction(&mut self, result: CurveSpeed, stamp: u64, now: f64) {
+        if let Some(curve) = result.sharp {
+            let confirmed = self.sharp_pending.is_some_and(|(direction, previous)| {
+                direction == curve.direction && (stamp - previous) as f64 * 1e-9 <= SHARP_CONFIRM_S
+            });
+            self.sharp_pending = Some((curve.direction, stamp));
+            if confirmed {
+                self.last_sharp_confirmation = Some(now);
+                // An improving sample cannot extend the lifetime of the previous minimum.
+                let keep_minimum = self.sharp.is_some_and(|(prior, min_seen)| {
+                    prior.direction == curve.direction
+                        && curve.target > prior.target
+                        && now - min_seen < SHARP_HOLD_S
+                });
+                if !keep_minimum {
+                    self.sharp = Some((curve, now));
+                }
+                self.direction = curve.direction;
+                self.direction_pending = None;
+                return;
+            }
+        } else {
+            self.sharp_pending = None;
+        }
+
+        if result.approach_kph == NO_LIMIT_KPH || result.direction == self.direction {
+            self.direction_pending = None;
+            return;
+        }
+        let (first, count) = self
+            .direction_pending
+            .filter(|(direction, _, _)| *direction == result.direction)
+            .map_or((stamp, 1), |(_, time, count)| {
+                (time, count.saturating_add(1))
+            });
+        if count >= 3 && stamp - first >= 100_000_000 {
+            self.direction = result.direction;
+            if self
+                .sharp
+                .is_some_and(|(curve, _)| curve.direction != self.direction)
+            {
+                self.sharp = None;
+            }
+            self.direction_pending = None;
+        } else {
+            self.direction_pending = Some((result.direction, first, count));
+        }
+    }
+
+    fn slew(&mut self, target: f64, sharp: bool, boundary: Option<f64>, now: f64, step: f64) {
+        let delta = target - self.output;
+        let urgent = sharp && delta < 0.;
+        let direction = delta.signum();
+        let reversing = self.trend * direction < 0.;
+        // Keep the confirmed trough, but ignore small reversals when it falls out of the EMA.
+        let deadband = if sharp {
+            0.
+        } else if reversing {
+            1.25
+        } else {
+            0.75
+        };
+        if delta.abs() <= deadband {
+            self.reversal_since = None;
+            return;
+        }
+        let steering_to_ceiling =
+            delta < 0. && target >= self.ceiling && self.output > self.ceiling;
+        if !urgent && !steering_to_ceiling && reversing {
+            let since = *self.reversal_since.get_or_insert(now);
+            if now - since < 0.15 {
+                return;
+            }
+        }
+        self.reversal_since = None;
+        self.trend = direction;
+        if delta > 0. {
+            let recovering = self.output < self.ceiling
+                && self
+                    .last_sharp_confirmation
+                    .is_some_and(|time| now - time <= SHARP_RECOVERY_S);
+            let rate = if recovering {
+                RISE_KPH_S
+            } else {
+                NORMAL_RISE_KPH_S
+            };
+            self.output = target.min(self.output + rate * step);
+            return;
+        }
+        let above = if sharp {
+            SHARP_FALL_KPH_S
+        } else {
+            FALL_ABOVE_EGO_KPH_S
+        };
+        let boundary = boundary.unwrap_or(self.output);
+        let upper_time = ((self.output - boundary).max(0.) / above).min(step);
+        let next = self.output - upper_time * above - (step - upper_time) * (FALL_RATE * 3.6);
+        self.output = target.max(next);
+    }
+}
+
+fn valid_result(result: &CurveSpeed) -> bool {
+    (0. ..=NO_LIMIT_KPH).contains(&result.approach_kph)
+        && (0. ..=NO_LIMIT_KPH).contains(&result.curve_kph)
+        && result.distance.is_finite()
+        && matches!(result.direction, -1. | 1.)
+        && result.sharp.is_none_or(|sharp| {
+            (0. ..=NO_LIMIT_KPH).contains(&sharp.target) && matches!(sharp.direction, -1. | 1.)
+        })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CurveSpeed, VisionCurveSpeed, FALL_RATE, NO_LIMIT_KPH};
+    use super::*;
 
-    fn curve(kph: f64) -> Option<CurveSpeed> {
-        Some(CurveSpeed {
-            approach_kph: kph,
-            curve_kph: kph,
-            distance: 50.,
-            direction: 1.,
-        })
+    fn frame(target: f64, direction: f64, sharp: bool) -> CurveSpeed {
+        CurveSpeed {
+            approach_kph: target,
+            curve_kph: target,
+            distance: 32.,
+            direction,
+            sharp: sharp.then_some(SharpCurve { target, direction }),
+            cruise_cluster_kph: Some(60.),
+        }
+    }
+
+    fn send(vision: &mut VisionCurveSpeed, tick: u32, curve: CurveSpeed) -> f64 {
+        vision.ego_kph = Some(30.);
+        vision.update_nanos(
+            Some(curve),
+            f64::from(tick) * 0.05,
+            Some(u64::from(tick) * 50_000_000 + 1),
+        )
     }
 
     #[test]
-    fn the_published_target_descends_from_the_current_speed_at_the_fall_rate() {
+    fn a_sharp_turn_engages_from_cruise_with_a_limited_step_and_keeps_its_floor() {
         let mut vision = VisionCurveSpeed::default();
-        vision.ego_kph = Some(76.);
-        // A step from no limit to 60 km/h starts at the current speed (+3).
-        let first = vision.update_nanos(curve(60.), 0.0, Some(1));
-        assert!((first - 79.).abs() < 1e-9, "{first}");
-        let second = vision.update_nanos(curve(60.), 0.05, Some(2));
-        assert!((second - (79. - FALL_RATE * 3.6 * 0.05)).abs() < 1e-9, "{second}");
-        // It never falls below the raw target and rises again at once.
-        for i in 3..200 {
-            vision.update_nanos(curve(60.), f64::from(i) * 0.05, Some(i as u64));
+        assert_eq!(send(&mut vision, 0, frame(250., 1., false)), 250.);
+        let mut last = send(&mut vision, 1, frame(30., -1., true));
+        assert!((59. ..=61.).contains(&last.abs()));
+        for tick in 2..30 {
+            let next = send(&mut vision, tick, frame(30., -1., true));
+            assert!(next.is_finite() && next.abs() >= 30.);
+            assert!((last.abs() - next.abs()).abs() < 5.);
+            if tick == 2 {
+                assert!(next < 0. && next.abs() < 59.);
+            }
+            last = next;
         }
-        assert!((vision.output - 60.).abs() < 1e-9);
-        let up = vision.update_nanos(None, 10.0, Some(300));
-        assert!(up >= 60.);
-        // Without a current speed the raw target is published unchanged.
-        let mut raw = VisionCurveSpeed::default();
-        assert_eq!(raw.update_nanos(curve(60.), 0.0, Some(1)), 60.);
-        assert_eq!(VisionCurveSpeed::default().output, NO_LIMIT_KPH);
+        assert_eq!(last, -30.);
+        for tick in 30..45 {
+            let next = send(&mut vision, tick, frame(250., 1., false));
+            assert!((last.abs() - next.abs()).abs() <= 0.721);
+            last = next;
+        }
+    }
+
+    #[test]
+    fn an_unwinding_corner_cannot_keep_a_stale_apex_speed() {
+        let mut vision = VisionCurveSpeed::default();
+        for tick in 0..35 {
+            send(&mut vision, tick, frame(30., -1., true));
+        }
+        assert_eq!(vision.output, 30.);
+
+        // Once through the apex, sharper-looking model nodes remain visible
+        // while the target and the cluster speed rise out of the corner.
+        for tick in 35_u32..65 {
+            let elapsed = f64::from(tick - 35) * 0.05;
+            let cluster = 29. + 5. * elapsed;
+            let (target, still_sharp) = match tick {
+                35..=39 => (37., true),
+                40..=44 => (42., true),
+                45..=49 => (50., true),
+                _ => (80., false),
+            };
+            let previous = vision.output;
+            vision.ego_kph = Some(cluster);
+            let current = vision
+                .update_nanos(
+                    Some(frame(target, -1., still_sharp)),
+                    f64::from(tick) * 0.05,
+                    Some(u64::from(tick) * 50_000_000 + 1),
+                )
+                .abs();
+            assert!(current - previous <= 0.721);
+            if elapsed >= 0.5 {
+                assert!(
+                    current > 30. && current >= cluster,
+                    "{elapsed}: {current} < {cluster}"
+                );
+            }
+        }
+        assert!(vision.output >= 45.);
+    }
+
+    #[test]
+    fn a_new_confirmed_sharp_direction_changes_the_sign_on_the_same_tick() {
+        let mut vision = VisionCurveSpeed::default();
+        send(&mut vision, 0, frame(30., -1., true));
+        assert!(send(&mut vision, 1, frame(30., -1., true)) < 0.);
+        assert!(send(&mut vision, 2, frame(31., 1., true)) < 0.);
+        assert!(send(&mut vision, 3, frame(31., 1., true)) > 0.);
+    }
+
+    #[test]
+    fn unusable_samples_and_discontinuous_time_reset_instead_of_reusing_geometry() {
+        let mut vision = VisionCurveSpeed::default();
+        let sample = frame(35., -1., true);
+        for now in [0., 0.51, f64::NAN, f64::INFINITY, -0.01] {
+            send(&mut vision, 0, sample);
+            assert_eq!(vision.update_nanos(Some(sample), now, Some(2)), 250.);
+        }
+        send(&mut vision, 0, sample);
+        let boundary = vision.update_nanos(Some(sample), 0.5, Some(500_000_001));
+        assert!((57. ..61.).contains(&boundary.abs()));
+        assert_eq!(vision.update_nanos(None, 0.55, None), 250.);
+        send(&mut vision, 0, sample);
+        let invalid = frame(f64::NAN, -1., true);
+        for tick in 1..11 {
+            send(&mut vision, tick, invalid);
+        }
+        assert_eq!(send(&mut vision, 11, invalid), 250.);
+        assert_eq!(send(&mut vision, 12, sample), 61.);
+    }
+
+    #[test]
+    fn duplicate_stamp_does_not_confirm_a_sharp_turn() {
+        let mut vision = VisionCurveSpeed::default();
+        let sample = frame(35., -1., true);
+        send(&mut vision, 0, sample);
+        assert!(vision.update_nanos(Some(sample), 0.05, Some(1)) > 0.);
+        assert!(send(&mut vision, 2, sample) < 0.);
     }
 }

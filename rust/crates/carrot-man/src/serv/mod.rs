@@ -41,6 +41,12 @@ pub struct CarrotServ {
     pub traffic_light_count: i64,
     pub traffic_state: i64,
     #[serde(skip)]
+    corner_peak: f64,
+    #[serde(skip)]
+    corner_exit_direction: Option<f64>,
+    #[serde(skip)]
+    corner_last_tick: Option<f64>,
+    #[serde(skip)]
     pub main_text_python_json: Option<String>,
 }
 
@@ -67,6 +73,9 @@ impl CarrotServ {
             detection: VecDeque::new(),
             traffic_light_count: -1,
             traffic_state: 0,
+            corner_peak: 0.,
+            corner_exit_direction: None,
+            corner_last_tick: None,
             main_text_python_json: None,
         }
     }

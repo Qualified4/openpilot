@@ -127,6 +127,7 @@ pub fn run(config: Config) -> Result<(), Error> {
     .save_toggles();
     let mut broadcast = super::broadcast::Broadcast::new()?;
     let mut next = Instant::now();
+    let mut tick_params = iteration::ParamsCache::default();
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         if now >= next {
@@ -138,6 +139,7 @@ pub fn run(config: Config) -> Result<(), Error> {
                 vision: &mut vision,
                 geos: geos.as_ref(),
                 params: &params,
+                tick_params: &mut tick_params,
                 writes: &writes,
                 config: &config,
                 network_connected: &network_connected,

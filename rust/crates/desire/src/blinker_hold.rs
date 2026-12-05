@@ -59,6 +59,7 @@ pub struct Inputs<'a> {
     pub drive: bool,
     pub lane_lines: &'a [Vec<f64>],
     pub crossed: bool,
+    pub bsd_wait: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +87,18 @@ impl BlinkerHold {
         self.expire_mask(i.now, lamps, indicator);
         if i.state == State::Off {
             self.done = false;
+        }
+        // A BSD interruption leaves the original driver request in PreLaneChange.
+        // Dropping Change here must not install the normal completed-change mask.
+        if i.bsd_wait && i.state == State::PreLaneChange && self.phase == Some(Phase::Change) {
+            self.timer = 0.;
+            self.deep = 0;
+            if i.hold_wait {
+                self.phase = Some(Phase::Wait);
+            } else {
+                self.side = 0;
+                self.phase = None;
+            }
         }
         if self.side != 0 {
             let reason = self.end_reason(i, lamps);
@@ -237,6 +250,7 @@ mod golden {
                     drive: i["drive"].as_bool().unwrap(),
                     lane_lines: &lines,
                     crossed: i["crossed"].as_bool().unwrap(),
+                    bsd_wait: false,
                 },
             );
             assert_eq!(u64::from(side), row["side"].as_u64().unwrap(), "row {n}");

@@ -144,7 +144,6 @@ html[data-vk="1"][data-kb-open="1"] body[data-page="terminal"] .topbar {
 }
 
 .app-dialog--support-terminal #appDialogConfirm {
-  min-height: 36px;
   padding: 6px 16px;
 }
 

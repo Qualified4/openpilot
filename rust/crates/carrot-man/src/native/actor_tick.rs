@@ -18,6 +18,27 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
+const PARAMS_EVERY: u8 = 20;
+
+#[derive(Default)]
+pub(super) struct ParamsCache {
+    onroad: Option<bool>,
+    curve_factor: f64,
+    next_refresh: Option<f64>,
+    ticks_remaining: u8,
+}
+
+impl ParamsCache {
+    fn needs_refresh(&self, now: f64) -> bool {
+        self.ticks_remaining == 0 || self.next_refresh.is_none_or(|next| now >= next)
+    }
+
+    fn refreshed(&mut self, now: f64) {
+        self.next_refresh = Some(now + 1.);
+        self.ticks_remaining = PARAMS_EVERY - 1;
+    }
+}
+
 pub(super) struct Tick<'a> {
     pub owner: &'a mut Owner,
     pub sub: &'a mut SubMaster,
@@ -25,6 +46,7 @@ pub(super) struct Tick<'a> {
     pub vision: &'a mut VisionCurveSpeed,
     pub geos: Option<&'a Geos>,
     pub params: &'a Params,
+    pub tick_params: &'a mut ParamsCache,
     pub writes: &'a Writes,
     pub config: &'a Config,
     pub network_connected: &'a AtomicBool,
@@ -39,6 +61,7 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         vision,
         geos,
         params,
+        tick_params,
         writes,
         config,
         network_connected,
@@ -48,6 +71,7 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
     sub.update(Duration::ZERO)?;
     let inputs = bus::read(&sub.state, gps)?;
     let mono = clock::monotonic();
+    let refresh = tick_params.needs_refresh(mono);
     network_connected.store(inputs.network_connected, Ordering::Relaxed);
     let navd_updated = inputs.navd_route.is_some();
     if let Some(route) = &inputs.navd_route {
@@ -67,13 +91,16 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
     if let Some(action) = action {
         writes.send(Write::Traffic(action))?;
     }
+    if refresh {
+        tick_params.onroad = params.get_bool("IsOnroad").ok();
+    }
     let route_update = projected.selection.snapshot.as_ref().map(|s| RouteUpdate {
         session_id: projected.session_id.clone(),
         sequence: i64::try_from(projected.sequences[4]).unwrap_or(i64::MAX),
         present: s.control.route_present,
         polyline: s.control.route_points.clone(),
         force: navd_updated,
-        onroad: params.get_bool("IsOnroad").unwrap_or(false),
+        onroad: tick_params.onroad.unwrap_or(false),
     });
     if let Some(coordinates) = owner.route.update(route_update, navd_updated)? {
         publisher.send(
@@ -81,7 +108,10 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
             &crate::wire::route(&coordinates, clock::timestamp()?)?,
         )?;
     }
-    let factor = crate::serv::settings::Settings::curve_factor(params)?;
+    if refresh {
+        tick_params.curve_factor = crate::serv::settings::Settings::curve_factor(params)?;
+    }
+    let factor = tick_params.curve_factor;
     let curve = if inputs.model_usable {
         inputs.car.as_ref().and_then(|car| {
             curve_speed(
@@ -112,9 +142,13 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         mono,
         inputs.model_usable.then_some(inputs.model_stamp),
     );
+    let onroad = match tick_params.onroad {
+        Some(value) => value,
+        None => params.get_bool("IsOnroad")?,
+    };
     let preview = owner.route.preview(
         RouteInput {
-            onroad: params.get_bool("IsOnroad")?,
+            onroad,
             active_carrot: owner.serv.nav.active_carrot,
             position: (owner.serv.gps.longitude, owner.serv.gps.latitude),
             heading_deg: owner.serv.gps.bearing,
@@ -131,7 +165,13 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         .map(|(p, d)| format!("{:.2},{:.2},{d:.2}", p.0, p.1))
         .collect::<Vec<_>>()
         .join(";");
-    owner.serv.settings = crate::serv::settings::Settings::read(params)?;
+    if refresh {
+        owner.serv.settings = crate::serv::settings::Settings::read(params)?;
+        tick_params.onroad = Some(onroad);
+        tick_params.refreshed(mono);
+    } else {
+        tick_params.ticks_remaining -= 1;
+    }
     let decision = owner.serv.tick(TickInput {
         now: mono,
         car: inputs.car.clone(),
@@ -161,4 +201,26 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
     )?;
     broadcast.send(owner, &inputs, params, writes, config, mono)?;
     Ok::<_, Error>(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ParamsCache;
+
+    #[test]
+    fn upstream_port_params_tick_zero_twenty_and_wall_clock() {
+        let mut params = ParamsCache::default();
+        assert!(params.needs_refresh(100.));
+        assert!(params.needs_refresh(100.05)); // An unsuccessful initial read never commits.
+        params.refreshed(100.);
+        for tick in 1..20 {
+            assert!(!params.needs_refresh(100. + f64::from(tick) * 0.05));
+            params.ticks_remaining -= 1;
+        }
+        assert!(params.needs_refresh(101.));
+        params.refreshed(101.);
+        assert!(params.needs_refresh(102.));
+        assert!(!params.needs_refresh(101.999));
+        assert!(ParamsCache::default().needs_refresh(101.));
+    }
 }
