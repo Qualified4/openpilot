@@ -266,7 +266,7 @@ export function createDialogController(environment = {}) {
   }
 
   function restoreFocus(state) {
-    if (state.lastFocus?.matches?.('input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"]), textarea, select')) {
+    if (state.lastFocus?.matches?.('input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"], [type="tel"]), textarea, select')) {
       state.lastFocus.focus({ preventScroll: true });
     }
   }

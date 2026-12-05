@@ -1012,6 +1012,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 .setting-search-summary small { color: var(--nordic-secondary); }
 #nordicMaster .setting-risk-badge { display: inline-block; margin-inline-start: 4px; }
 #pageSetting .settingTop--toggle { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+#pageSetting .settingTop--toggle .hybrid-switch-status { display: block; margin-top: 4px; }
 #pageSetting .settingTop--toggle .ctrl { grid-area: 1 / 2; min-width: 44px; min-height: 44px; }
 #pageSetting .settingTop--toggle:has(.nordic-favorite) { grid-template-columns: minmax(0, 1fr) auto auto; }
 #pageSetting .settingTop--toggle:has(.nordic-favorite) .nordic-favorite { grid-column: 3; }
@@ -1066,7 +1067,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 
 
 #pageSetting .settingTop:has(.nordic-favorite) .setting-title-row { min-height: 44px; align-items: center; }
-#appCarPickerDismiss { min-width: 44px; min-height: 44px; flex: none; }
+#appCarPickerDismiss { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 
 
 @media (min-width: 1280px) {

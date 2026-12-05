@@ -2880,7 +2880,7 @@ async function renderItems(group, options = {}) {
     const popularHtml = renderSettingPopularChipHtml(p, popularEntry);
 
     if (riskBadge && detailMode) {
-      const warning = document.createElement("small");
+      const warning = document.createElement("p");
       warning.className = "setting-protection-notice";
       warning.id = `setting-protection-${name}`;
       warning.textContent = getUIText("setting_protection_notice");

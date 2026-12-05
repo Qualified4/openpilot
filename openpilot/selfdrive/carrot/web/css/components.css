@@ -26,11 +26,16 @@
   word-break: break-word;
 }
 
+.app-branch-picker__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+}
+
 .app-branch-picker__head .smallBtn {
   flex: 0 0 auto;
   min-width: 68px;
   white-space: nowrap;
-  align-self: start;
 }
 
 .app-branch-picker__list {

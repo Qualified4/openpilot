@@ -6,7 +6,7 @@
       "kind": "bundle",
       "source": "src/entries/app.js",
       "path": "js/generated/app.js",
-      "hash": "8e6f6543755fbbc44454854e9aafbeacb468cf0bd654ec3b4ec01be7b8d0d604"
+      "hash": "38f2506e84e0d782e8b35de2afe73a46b28aa442e78bb65fd7a56b9a9af9689d"
     },
     {
       "id": "drive.runtime",
@@ -41,7 +41,7 @@
       "kind": "bundle",
       "source": "css/pages/nordic.css",
       "path": "css/generated/nordic.css",
-      "hash": "086e2cda623dc89040360704cc5b4701b616a56e33931d6282270034ae981406"
+      "hash": "e21f1c0a0984caddf49ec2b6467e9f07116302087362a285ea6ced7b986a4cd8"
     },
     {
       "id": "tools.runtime",
@@ -125,7 +125,7 @@
       "kind": "bundle",
       "source": "src/entries/settings.css",
       "path": "css/generated/settings.css",
-      "hash": "ba01d2a1e342cb34070e6206d0cf6d82c2aa68f5f6b5e94165602f45d5e7a7c5"
+      "hash": "27276be0d1a6e98cbd104d30eb119c21911a7b09b3efb05d9d8188814c1c78d5"
     },
     {
       "id": "tools.styles",
