@@ -474,6 +474,8 @@ export function createDialogController(environment = {}) {
     }
 
     appDialogTitle.textContent = title;
+    const closeButton = element("appDialogClose");
+    if (closeButton) closeButton.textContent = options.closeLabel || text("hybrid_search_close", "Close");
     if (useHtml) appDialogBody.innerHTML = String(messageHtml || message);
     else appDialogBody.textContent = String(message);
     appDialogBody.hidden = isForm && !String(messageHtml || message).trim();
@@ -655,6 +657,7 @@ export function createDialogController(environment = {}) {
       mode: "choice",
       title: options.title,
       message: " ",
+      closeLabel: options.backgroundLabel,
       cancelLabel: options.cancelLabel,
       cancelingLabel: options.cancelingLabel,
       onCancel: options.onCancel,

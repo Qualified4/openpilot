@@ -404,7 +404,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 .nordic-route-progress::-webkit-progress-bar { background: var(--nordic-line); }
 .nordic-route-progress::-webkit-progress-value { background: var(--nordic-ok); }
 .nordic-route-progress::-moz-progress-bar { background: var(--nordic-ok); }
-.nordic-route-send.btn { min-height: 44px; width: 100%; color: var(--nordic-accent); white-space: normal; }
 #pageLogs :is(.logs-menu__button, .dashcam-expand-btn, .dashcam-menu-btn, .dashcam-selection-row button, .logs-tabs button) { min-height: 44px; }
 #logsTabs { --segmented-control-item-font-size: 15px; --segmented-control-item-font-weight: 600; }
 #pageLogs .dashcam-selection-row { flex-wrap: wrap; }
@@ -486,7 +485,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 :lang(ko) > .ccnc-test-english { display: none; }
 #btnSettingFabProfileAdd { width: 100%; min-height: 44px; margin-top: 8px; }
 #pageLogs .nordic-logs-title { margin: 0; padding: 12px var(--logs-content-inline) 0; letter-spacing: -.025em; }
-#pageLogs .nordic-route-send { flex: none; margin-block: 10px; }
 #pageLogs .dashcam-segment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #pageTools :is(#toolsMeta, #toolsProgress, #gitPullBadge, #btnGitPull)[hidden] { display: none; }
 #toolsPrimaryActions a.btn { display: grid; place-items: center; text-decoration: none; }
@@ -501,7 +499,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   #pageLogs .dashcam-segments { display: flex; flex-direction: column; gap: 10px; }
   #pageLogs .dashcam-selection-row { order: 1; flex-flow: row wrap; height: auto; justify-content: flex-start; border: 0; padding: 0; }
   #pageLogs .dashcam-selection-row .smallBtn { width: auto; white-space: nowrap; }
-  #pageLogs .dashcam-segment-list { max-height: 210px; flex: auto; }
   #pageLogs .dashcam-route-preview { min-height: 110px; }
   #pageTools #toolsPrimaryActions { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
 }
@@ -542,13 +539,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #pageTools .device-tools :is(.btn,.smallBtn):where(.device-tools > .nordic-entry, #toolsPrimaryActions > *, .tools-group__bodyInner > *):not([hidden]) { display: flex; width: 100%; align-items: center; justify-content: space-between; border: 0; border-bottom: 1px solid var(--nordic-line); border-radius: 0; background: transparent; min-height: 48px; padding: 0 8px; }
 .device-tools :is(.btn,.smallBtn):where(.device-tools > .nordic-entry, #toolsPrimaryActions > *, .tools-group__bodyInner > *)::after { content: "›"; color: var(--nordic-muted); }
 #nordicDeveloper { grid-column: 1/-1; }
-#nordicPending { margin: 0 var(--logs-content-inline); display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
-#nordicPending h3 { grid-column: 1; }
-#nordicPending p { grid-column: 1; margin: 0; font-size: 14px; }
-#nordicPending .btn { grid-area: 1 / 2 / span 2; max-width: 156px; white-space: normal; }
-#nordicPending[hidden] { display: none; }
-#sendAllPending { background: var(--md-action-filled); color: var(--md-on-action-filled); }
-.v2-recent-title { margin: 8px var(--logs-content-inline); }
 #pageLogs .dashcam-route-card { display: block; height: auto; margin: 0; border: 0; border-bottom: 1px solid var(--nordic-line); border-radius: 0; background: var(--nordic-surface); }
 #pageLogs .dashcam-route-main { display: grid; grid-template-columns: minmax(0,1fr) auto; height: auto; padding: 8px; align-items: center; }
 #pageLogs .dashcam-route-head { display: flex; min-width: 0; padding: 4px; }
@@ -556,11 +546,42 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #pageLogs .dashcam-route-title { white-space: normal; font-size: 14px; }
 #pageLogs .dashcam-segments { grid-column: 1/-1; }
 #pageLogs .dashcam-segments.is-collapsed { display: none; }
-#pageLogs .nordic-route-send { width: auto; margin: 0; padding-inline: 8px; }
 #pageLogs .dashcam-expand-btn { min-width: 44px; min-height: 44px; }
-.nordic-segment-bar { display: flex; gap: 2px; height: 4px; margin: 6px 0; }
-.nordic-segment-bar i { flex: 1; background: var(--nordic-line); }
+.dashcam-transfer-bar,
+.nordic-route-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dashcam-transfer-bar {
+  flex: none;
+  margin: 4px var(--logs-content-inline);
+}
+.dashcam-transfer-bar p {
+  margin: 0 auto 0 0;
+  color: var(--nordic-secondary);
+  font-size: 13px;
+}
+:is(.dashcam-transfer-bar, .nordic-route-actions, .rv-transfer-actions) > .btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 8px;
+  white-space: normal;
+}
+#pageLogs .nordic-route-actions {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+.nordic-route-actions > .btn { padding-inline: 4px; font-size: 14px; line-height: 1.25; }
+#pageLogs .dashcam-segments { grid-row: 3; }
+#pageLogs .dashcam-selection-row button[hidden] { display: none; }
+.nordic-segment-bar { display: flex; align-items: center; gap: 2px; height: 12px; margin-block: 4px; }
+.nordic-segment-bar i { flex: 1; height: 4px; border-radius: 2px; background: var(--nordic-line); }
 .nordic-segment-bar .sent { background: var(--nordic-ok); }
+.nordic-segment-more { flex: 0 0 12px; color: var(--nordic-muted); font-weight: 700; line-height: 1; text-align: center; }
+.nordic-segment-more[data-status="uploaded"] { color: var(--nordic-ok); }
+.nordic-segment-more[data-status="partial"] { color: var(--nordic-accent); }
 #appDialogBody:has(.rv-scope, .rv-original) {
   --accent-primary: var(--nordic-accent);
   accent-color: var(--accent-primary);
@@ -568,6 +589,20 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 }
 .rv-scope { border: 0; padding: 0; margin: 8px 0; }
 .rv-scope label, .rv-original { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.rv-transfer-files {
+  min-width: 0;
+  margin: 12px 0;
+  padding: 4px 8px;
+  border: 1px solid var(--nordic-line);
+  border-radius: 8px;
+}
+.rv-transfer-files .rv-original:has(input:enabled) { cursor: pointer; }
+.rv-transfer-summary, .rv-transfer-mode, #rv-picker-connection { margin: 4px 0; }
+.rv-transfer-summary { color: var(--nordic-text); font-variant-numeric: tabular-nums; }
+.rv-transfer-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rv-transfer-actions > [hidden] { display: none; }
+#appDialog:has(.rv-transfer-files) :is(#appDialogConfirm, #appDialogCancel),
+#appDialog.app-dialog--progress #appDialogCancel { min-width: 44px; min-height: 44px; }
 @media(min-width:768px) {
   #pageSetting #settingScreenHost > #settingScreenGroups { padding-inline-start: 24px; }
   .v2-device-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
@@ -582,23 +617,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #pageLogs .dashcam-route-main { position: relative; }
 #pageLogs .dashcam-route-head { grid-column: 1; }
 #pageLogs .dashcam-route-head .dashcam-expand-btn { margin: 0; }
-#pageLogs .nordic-route-send { grid-column: 2; grid-row: 1; }
-#pageLogs .nordic-route-actions {
-  grid-column: 2;
-  grid-row: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  min-width: 0;
-}
-#pageLogs .nordic-route-actions .nordic-route-send {
-  grid-column: auto;
-  grid-row: auto;
-  width: auto;
-  margin: 0;
-  padding-inline: 12px;
-}
 #pageLogs .nordic-route-delete.btn {
   display: inline-flex;
   align-items: center;
@@ -660,13 +678,13 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 }
 .dashcam-storage {
   flex: 0 0 auto;
-  margin: 8px var(--logs-content-inline) 4px;
-  padding: 12px;
+  margin: 4px var(--logs-content-inline);
+  padding: 8px;
   border: 1px solid var(--nordic-line);
   border-radius: 8px;
   background: var(--nordic-surface);
   display: grid;
-  gap: 8px;
+  gap: 4px;
 }
 .dashcam-storage[hidden] {
   display: none;
@@ -732,9 +750,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 @media(max-width:767px) {
   #pageLogs .dashcam-route-main { grid-template-columns: minmax(0,1fr) auto; }
   #pageLogs .dashcam-route-head { grid-column: 1/-1; grid-row: 1; align-items: center; }
-  #pageLogs .nordic-route-send { grid-row: 2; justify-self: end; margin-top: -8px; }
   #pageLogs .nordic-route-actions { grid-column: 1/-1; grid-row: 2; justify-self: end; margin-top: 0; }
-  #pageLogs .nordic-route-actions .nordic-route-send { grid-row: auto; margin-top: 0; }
   #pageLogs .dashcam-segments { grid-row: 3; }
 }
 
@@ -771,8 +787,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 .hybrid-searchbar .btn,
 .hybrid-search-panel .btn,
 .hybrid-actions .btn,
-.hybrid-tuner-entry .btn,
-.hybrid-transfer :is(input[type="checkbox"], label) { min-height: 44px; }
+.hybrid-tuner-entry .btn { min-height: 44px; }
 .hybrid-searchbar .btn { min-width: 44px; background: var(--nordic-surface); padding-inline: 12px; }
 .hybrid-search-panel {
   position: fixed;
@@ -789,7 +804,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   border-radius: 12px;
   padding: 16px;
 }
-.hybrid-search-panel[hidden], .hybrid-transfer[hidden], .hybrid-search-panel [hidden] { display: none; }
+.hybrid-search-panel[hidden], .hybrid-search-panel [hidden] { display: none; }
 .hybrid-search-backdrop { position: fixed; inset: 0; z-index: 121; background: var(--popup-backdrop); }
 .hybrid-search-panel form {
   display: grid;
@@ -842,37 +857,29 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 }
 .hybrid-record-detail .dashcam-route-delete { margin-top: 4px; }
 .hybrid-record-detail .dashcam-route-main { min-width: 0; width: 100%; }
+#pageLogs .hybrid-records.has-detail .hybrid-record-detail :is(#dashcamDetailCard, .dashcam-route-card, .dashcam-route-main) {
+  height: 100%;
+  min-height: 0;
+}
+#pageLogs .hybrid-record-detail .dashcam-route-main {
+  grid-template-rows: auto auto minmax(min(144px, 30dvh), 1fr) auto;
+  align-items: stretch;
+}
+#pageLogs .hybrid-record-detail .dashcam-segments { min-height: 0; gap: 4px; }
+#pageLogs .hybrid-record-detail .dashcam-segment-list { flex: 1 1 0; min-height: 0; max-height: none; }
+#pageLogs .hybrid-record-detail .hybrid-local-manage {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 0 0;
+  padding-top: 4px;
+}
+#pageLogs .hybrid-record-detail .hybrid-local-manage h4 { margin: 0; }
 .hybrid-record-detail :is(.dashcam-route-title, .dashcam-route-subtitle) {
   white-space: normal;
   overflow-wrap: anywhere;
-}
-.hybrid-transfer {
-  overflow: auto;
-  min-height: 0;
-  margin: 4px var(--logs-content-inline);
-  padding: 12px;
-  flex: 0 1 auto;
-}
-.hybrid-transfer:not([hidden]) + .hybrid-records { display: none; }
-.hybrid-transfer > .hybrid-actions:last-child { margin-bottom: 12px; }
-#pageLogs:has(#hybridTransfer:not([hidden])) :is(#nordicPending, .v2-recent-title) { display: none; }
-.hybrid-transfer fieldset { border: 1px solid var(--nordic-line); border-radius: 8px; padding: 8px; }
-.hybrid-transfer fieldset label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow-wrap: anywhere;
-}
-.hybrid-transfer input[type="checkbox"] { margin-block: 0; }
-.hybrid-transfer-segments { max-height: 144px; overflow: auto; }
-.hybrid-transfer-summary {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  margin: 0 0 8px;
-  padding: 8px;
-  background: var(--nordic-raised);
-  border-radius: 8px;
 }
 .hybrid-actions { margin-block: 8px; }
 .hybrid-steps {
@@ -915,8 +922,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 .hybrid-tuner-entry p { grid-area: 3 / 1 / 4 / -1; margin: 0; }
 .hybrid-tuner-entry p:empty { display: none; }
 .hybrid-primary.btn:not(:disabled),
-.nordic-update-actions #btnGitPull.has-updates:not(:disabled),
-.hybrid-transfer .hybrid-actions > :is([data-wizard="next"], [data-wizard="send"]):not(:disabled) {
+.nordic-update-actions #btnGitPull.has-updates:not(:disabled) {
   background: var(--md-action-filled);
   color: var(--md-on-action-filled);
   font-weight: 700;
@@ -933,8 +939,9 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 #nordicMaster [role="switch"] .hybrid-switch-status { display: block; margin-top: 4px; }
 
 @media (width < 768px) {
-  .hybrid-transfer .hybrid-steps { margin-block: 4px; }
-  .hybrid-transfer .hybrid-actions .btn { padding-inline: 8px; }
+  .dashcam-transfer-bar p { flex-basis: 100%; }
+  #pageLogs:has(.hybrid-records.has-detail) .nordic-logs-title { display: none; }
+  #logsDashcamPanel:has(.hybrid-records.has-detail) > :is(.dashcam-transfer-bar, .dashcam-storage) { display: none; }
   #swipeContainer:has(:is(#pageHome, #pageSetting, #pageLogs, #pageTools):not([hidden])) {
     margin-top: calc(52px + env(safe-area-inset-top, 0px));
   }
@@ -945,7 +952,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   .hybrid-records.has-detail #dashcamRoutes { display: none; }
 }
 @media (min-width: 768px) {
-  .hybrid-records { grid-template-columns: minmax(216px, .85fr) minmax(0, 1.15fr); }
+  .hybrid-records { grid-template-columns: 344px minmax(0, 1fr); }
   .hybrid-record-detail { display: block; border-inline-start: 1px solid var(--nordic-line); }
   .hybrid-record-detail .dashcam-route-card { display: block; }
 }
@@ -983,9 +990,6 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
     grid-template-columns: 344px minmax(0, 1fr);
   }
 
-  #pageLogs .hybrid-records {
-    grid-template-columns: 344px minmax(0, 1fr);
-  }
 }
 
 @media (min-width: 1280px) {
@@ -1032,9 +1036,6 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 .nordic-progress-chips { display: grid; gap: 4px; margin-top: 4px; color: var(--nordic-secondary); }
 #pageLogs .dashcam-selection-row { display: flex; flex-wrap: wrap; gap: 8px; }
 #pageLogs .dashcam-selection-row .smallBtn { min-height: 44px; }
-.hybrid-transfer-segments { max-height: min(196px, 28dvh); }
-.hybrid-transfer-diagnostics { padding: 8px; border: 1px solid var(--nordic-line); border-radius: 8px; }
-#hybridTransferProgress { width: 100%; margin-block: 8px; }
 
 .hybrid-result-kind { color: var(--nordic-secondary); font-weight: 700; }
 
@@ -1055,17 +1056,6 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 
 
 #logsMenuButton { width: 44px; min-width: 44px; height: 44px; }
-#hybridTransfer:not([hidden]) {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  flex: 1 1 0;
-  overflow: hidden;
-}
-.hybrid-transfer-main { min-height: 0; overflow: auto; overscroll-behavior: contain; }
-#hybridTransfer > .hybrid-actions:last-child { margin: 8px 0 0; }
-#hybridTransfer .hybrid-transfer-main .hybrid-transfer-summary { position: static; }
-
-
 #pageSetting .settingTop:has(.nordic-favorite) .setting-title-row { min-height: 44px; align-items: center; }
 #appCarPickerDismiss { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 

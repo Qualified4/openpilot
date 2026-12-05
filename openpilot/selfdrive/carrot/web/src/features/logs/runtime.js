@@ -20,7 +20,7 @@ import {
   loadDashcamReadState,
   loadDashcamRoutes,
   loadRoadViewerRouteSummary,
-  uploadUnsentDashcamRoute,
+  uploadDashcamRoute,
   markDashcamScrollBusy,
   maybeLoadMoreDashcamRoutes,
   openDashcamPlayer,
@@ -162,7 +162,7 @@ async function runLogsMenuAction(selected) {
   const [action, argument] = String(selected || "").split(":");
   if (action === "road_viewer") await openRoadViewerSettings();
   else if (action === "upload_selected_road_viewer") {
-    startRoadViewerTransfer(Array.from(dashcamState.selected), { onlyUnuploaded: false });
+    startRoadViewerTransfer(Array.from(dashcamState.selected), { onlyUnuploaded: false, title: getUIText("rv_send_selection", "Send selection") });
   }
   else if (action === LOGS_MENU_SORT) await setDashcamSort(argument === "desc" ? "desc" : "asc");
   else if (action === LOGS_MENU_UPLOAD) await uploadRecentDashcamSegments(Number(argument) || 0);
@@ -770,8 +770,6 @@ function activateLogsTab(tab, options = {}) {
   const way = globalThis.CarrotTabMotion?.direction(order, logsActiveTab, nextTab);
   if (nextTab !== logsActiveTab) saveLogsScrollTop(logsActiveTab);
   logsActiveTab = nextTab;
-  const pendingCard = document.getElementById("nordicPending");
-  if (pendingCard) pendingCard.hidden = nextTab !== "dashcam";
 
   // Each tab owns its panel through aria-controls, so selection state and panel
   // visibility stay in sync from one source without per-tab element lookups.
@@ -932,9 +930,9 @@ function bindLogsPage() {
       } else if (action === "route-menu") {
         ev.stopPropagation();
         showDashcamRouteMenu(route).catch(() => {});
-      } else if (action === "upload-route-unuploaded") {
-        actionEl.disabled = true;
-        uploadUnsentDashcamRoute(route).finally(() => { actionEl.disabled = false; });
+      } else if (action === "upload-route-unuploaded" || action === "upload-route-all") {
+        ev.stopPropagation();
+        uploadDashcamRoute(route, action === "upload-route-unuploaded").catch(() => {});
       } else if (action === "delete-route") {
         ev.stopPropagation();
         deleteDashcamRoute(route).catch(() => {});
@@ -945,7 +943,10 @@ function bindLogsPage() {
         const entry = dashcamState.routes.find((item) => item.route === route);
         const targets = dashcamSelectedForRoute(entry || { segmentFolders: [] });
         if (action === "upload-selected") uploadDashcamSegments(targets).catch(() => {});
-        else startRoadViewerTransfer(targets, { onlyUnuploaded: action === "upload-road-viewer-new" });
+        else startRoadViewerTransfer(targets, {
+          onlyUnuploaded: action === "upload-road-viewer-new",
+          title: getUIText("rv_send_selection", "Send selection"),
+        });
       }
     });
     actionHost.addEventListener("change", (ev) => {
@@ -1015,12 +1016,14 @@ const CarrotLogsRuntime = Object.freeze({
     render: renderDashcamRoutes,
     deleteRoute: deleteDashcamRoute,
     summarizeUnsent: loadRoadViewerRouteSummary,
-    uploadUnsent: uploadUnsentDashcamRoute,
+    uploadUnsent: uploadDashcamRoute,
     openDetail: openDashcamDetail,
-    uploadAllUnsent() {
-      startRoadViewerTransfer(async () => (await loadRoadViewerRouteSummary(true)).names, {
-        onlyUnuploaded: true, scope: getUIText("v2_send_all", "Send all unsent segments"),
-      });
+    uploadAll(onlyUnuploaded) {
+      return startRoadViewerTransfer(async () => {
+        const summary = await loadRoadViewerRouteSummary(true, { onlyUnuploaded });
+        if (summary.incomplete) throw new Error("unavailable");
+        return summary.names;
+      }, { onlyUnuploaded, scope: getUIText("rv_all_drives", "All drives") });
     },
   }),
   screenrecord: Object.freeze({

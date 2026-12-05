@@ -441,22 +441,24 @@ const themeMode = document.getElementById("nordicThemeMode");
 themeMode.value = document.documentElement.dataset.themeMode;
 themeMode.onchange = () => window.setNordicThemeMode(themeMode.value);
 
-const sendAll = document.getElementById("sendAllPending");
+const sendUnsent = document.getElementById("sendAllPending");
+const sendAll = document.getElementById("sendAllDashcam");
 let pendingRevision = 0;
 async function refreshPending() {
   const revision = ++pendingRevision;
-  sendAll.disabled = true;
   const [summary, connection] = await Promise.allSettled([
     window.CarrotLogsRuntime.dashcam.summarizeUnsent(),
     getJson("/api/road-viewer/status"),
   ]);
   if (revision !== pendingRevision) return;
   const state = connection.value?.state;
-  const known = state === "connected" && summary.value && summary.value.paired !== false;
+  const complete = summary.value && !summary.value.incomplete;
+  const known = summary.value?.paired === true || (state === "connected" && complete && summary.value.total === 0);
   setText("pendingTotal", known ? nordicText(summary.value.incomplete ? "nordic_segments_min" : "v2_pending", {
     count: summary.value.count,
   }) : roadViewerStatusLabel(state && state !== "connected" ? state : null));
-  sendAll.disabled = !known || !summary.value.count;
+  sendAll.disabled = complete && summary.value.total === 0;
+  sendUnsent.disabled = sendAll.disabled || (known && complete && summary.value.count === 0);
 }
 function refreshHybridRecordingSummary() {
   if (CURRENT_PAGE === "logs") refreshPending().catch(reportNordicError);
@@ -464,13 +466,8 @@ function refreshHybridRecordingSummary() {
 }
 window.addEventListener("carrot:roadviewercomplete", refreshHybridRecordingSummary);
 window.addEventListener("carrot:dashcamchange", refreshHybridRecordingSummary);
-sendAll.onclick = async () => {
-  const revision = pendingRevision;
-  sendAll.disabled = true;
-  try { await window.CarrotLogsRuntime.dashcam.uploadAllUnsent(); }
-  catch (error) { reportNordicError(error); }
-  finally { if (revision === pendingRevision) refreshPending().catch(reportNordicError); }
-};
+sendAll.onclick = () => window.CarrotLogsRuntime.dashcam.uploadAll(false).catch(reportNordicError);
+sendUnsent.onclick = () => window.CarrotLogsRuntime.dashcam.uploadAll(true).catch(reportNordicError);
 window.addEventListener("carrot:pagechange", () => {
   clearInterval(nordicHomeTimer);
   if (CURRENT_PAGE !== "home") nordicSummaryController?.abort();

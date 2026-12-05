@@ -66,7 +66,7 @@ A segment that is still recording or has not been finalized cannot be uploaded. 
 
 ## Verify the result and request analysis
 
-In Carrot Web, sending to Road Viewer goes through Drive and segments, Video and connection, Review scope, and Transfer result. Follow progress in Transfer result or let the upload continue in the background. Storage and transfer sizes use KiB, MiB and GiB. Use **Resume upload** if some files are still unconfirmed. To delete a locally stored drive, use **Manage local drive** in the drive detail and confirm.
+Use the toolbar above the dashcam list to send across all drives, or use the buttons in a drive row or its detail view to send that drive to Road Viewer. **Send all** resends existing files and lets you include high-quality originals. **Send unsent segments only** skips completed segments and sends files that are still pending. To send specific segments, check them in the drive details and press **Send selection**. Check the video types, file count, and size, then press **Send** to start immediately. Follow the upload in the progress dialog or let the upload continue in the background. Storage and transfer sizes use KiB, MiB and GiB. Use **Resume upload** if some files are still unconfirmed. To delete a locally stored drive, use **Manage local drive** in the drive detail and confirm.
 
 If the completion screen shows the same `uploaded/total` number, all selected files were uploaded. If an entry shows `FAILED` or the successful count is lower, retry the failed segment.
 

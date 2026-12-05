@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { ensureRoadViewerConnection, openRoadViewerSettings, roadViewerError, chooseRoadViewerVideos, formatTransferBytes } from "../src/features/road_viewer/index.js";
+import { roadViewerRouteProgress } from "../src/features/logs/dashcam.js";
 
 function setup(t) {
   const previous = new Map();
@@ -15,6 +16,25 @@ function setup(t) {
   set("showAppToast", () => {});
   return set;
 }
+
+test("drive progress shows at most 20 ordered segments and a status marker for the rest", (t) => {
+  const set = setup(t);
+  set("getUIText", (_key, fallback, values) => fallback.replace(/\{(\w+)\}/g, (_, key) => values[key]));
+  set("escapeHtml", String);
+  for (const [total, markerStatus] of [[5, null], [20, null], [23, "uploaded"], [84, "partial"]]) {
+    const segmentStatus = (i) => i < 20 || total === 23 ? "uploaded" : i === 22 ? "partial" : "unuploaded";
+    const segments = Object.fromEntries(Array.from({ length: total }, (_, i) => [`drive--${i}`, segmentStatus(i)]));
+    const uploaded = Object.values(segments).filter((status) => status === "uploaded").length;
+    const html = roadViewerRouteProgress({
+      route: "drive",
+      road_viewer: { paired: true, total_segments: total, uploaded_segments: uploaded, segments },
+    });
+    assert.equal([...html.matchAll(/<i class="sent"><\/i>/g)].length, Math.min(total, 20));
+    assert.match(html, new RegExp(`aria-label="Sent · ${uploaded}/${total}"`));
+    const marker = /class="nordic-segment-more" data-status="([^"]+)" title="\+(\d+)">\+<\/span>/.exec(html);
+    assert.deepEqual(marker?.slice(1) ?? null, markerStatus ? [markerStatus, String(total - 20)] : null);
+  }
+});
 
 test("connected Road Viewer needs no destination dialog", async (t) => {
   const set = setup(t);
@@ -279,6 +299,59 @@ test('unsent upload preview coalesces changes and confirms only the current scop
   accept(true);
   assert.deepEqual(await choice, { include_front: true, include_wide: true, only_unuploaded: false, summary });
 });
+
+for (const onlyUnuploaded of [true, false]) {
+  test(`direct transfer keeps the entry scope fixed (only_unuploaded=${onlyUnuploaded})`, async (t) => {
+    const set = setup(t);
+    set("escapeHtml", String);
+    const elements = {
+      "rv-upload-summary": { isConnected: true },
+      appDialogConfirm: {},
+      "rv-picker-connection": {},
+      "rv-picker-settings": {},
+      "rv-picker-retry": {},
+    };
+    set("document", { getElementById: (id) => elements[id] });
+    let accept;
+    set("openAppDialog", ({ messageHtml }) => {
+      assert.match(messageHtml, /Choose videos to send/);
+      assert.match(messageHtml, /checked disabled/);
+      assert.doesNotMatch(messageHtml, /name="rv-mode"/);
+      return new Promise((resolve) => { accept = resolve; });
+    });
+    let state = "authentication_failed";
+    set("getJson", async () => ({ state }));
+    const calls = [];
+    const summary = { queued_files: 2, queued_segments: 1, summaries: [{ totalSize: 2048 }] };
+    set("postJson", async (path, body) => {
+      calls.push({ path, body });
+      return summary;
+    });
+    const ready = "route--4";
+    const chosen = chooseRoadViewerVideos(async () => [ready, ready], {
+      initialOnlyUnuploaded: onlyUnuploaded, fixedScope: "Drive",
+    });
+    await new Promise(setImmediate);
+    assert.equal(elements.appDialogConfirm.disabled, true);
+    assert.equal(elements["rv-picker-settings"].hidden, false);
+    assert.deepEqual(calls, []);
+
+    state = "connected";
+    elements["rv-picker-retry"].onclick();
+    await new Promise(setImmediate);
+    assert.equal(elements.appDialogConfirm.disabled, false);
+    assert.equal(elements["rv-picker-settings"].hidden, true);
+    assert.match(elements["rv-upload-summary"].textContent, /2\.0 KiB/);
+    assert.deepEqual(calls, [{
+      path: "/api/road-viewer/summary",
+      body: { segments: [ready], only_unuploaded: onlyUnuploaded, include_front: false, include_wide: false },
+    }]);
+    accept(true);
+    assert.deepEqual(await chosen, {
+      segments: [ready], only_unuploaded: onlyUnuploaded, include_front: false, include_wide: false, summary,
+    });
+  });
+}
 
 test("a sent drive opens the picker and selecting fcamera queues the missing original", async (t) => {
   const set = setup(t);

@@ -674,7 +674,6 @@
     <div id="pageLogs" class="page page--full page--logs" hidden style="display:none;">
       <div class="logs-shell">
         <h2 class="page-title nordic-logs-title" data-nordic-text="nordic_logs">주행 기록</h2>
-        <section id="nordicPending" class="v2-card"><h3 data-nordic-text="nordic_unsent">미전송 주행 기록</h3><p id="pendingTotal">—</p><button id="sendAllPending" class="btn" disabled data-nordic-text="v2_send_all">미전송 구간 모두 보내기</button></section>
         <div class="logs-tabbar">
           <div id="logsTabs" class="logs-tabs c-segmented-control c-segmented-control--equal"
                role="tablist" aria-label="로그">
@@ -706,8 +705,11 @@
         <section id="logsDashcamPanel" class="logs-panel" role="tabpanel" aria-labelledby="logsTabDashcam">
           <div id="dashcamStatus" class="dashcam-status" hidden></div>
           <div id="dashcamStorage" class="dashcam-storage" hidden aria-live="polite"></div>
-          <h3 class="v2-recent-title" data-nordic-text="v2_recent_drives">최근 주행</h3>
-          <div id="hybridTransfer" class="v2-card hybrid-transfer" hidden tabindex="-1"></div>
+          <section id="nordicPending" class="dashcam-transfer-bar" aria-label="Road Viewer">
+            <p id="pendingTotal" role="status" data-nordic-text="loading">불러오는 중…</p>
+            <button id="sendAllDashcam" class="btn" type="button" disabled data-nordic-text="rv_send_all">전체 전송</button>
+            <button id="sendAllPending" class="btn hybrid-primary" type="button" disabled data-nordic-text="rv_send_unsent">미전송 구간만 전송</button>
+          </section>
           <div class="hybrid-records" id="hybridRecords">
             <div id="dashcamRoutes" class="dashcam-routes" tabindex="-1"></div>
             <section id="dashcamDetail" class="hybrid-record-detail" tabindex="-1">
