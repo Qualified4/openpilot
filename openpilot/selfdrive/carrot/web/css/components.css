@@ -260,9 +260,12 @@
   padding: var(--sp-md) var(--sp-lg);
   background: var(--md-surface-cont);
   font-size: var(--fs-body-md);
-}.groupBtn:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 90%, var(--md-primary));
+}
+@media (hover: hover) and (pointer: fine) {
+  .groupBtn:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-surface-cont-h) 90%, var(--md-primary));
+  }
 }
 
 .groupBtn:active {
@@ -337,12 +340,15 @@
   line-height: 1.18;
   white-space: normal;
   overflow-wrap: anywhere;
-}.ui-action-grid > .btn:hover,
-.ui-action-grid > .smallBtn:hover,
-.ui-action-grid > .ui-action-grid__slot > .btn:hover,
-.ui-action-grid > .ui-action-grid__slot > .smallBtn:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 36%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 92%, var(--md-primary));
+}
+@media (hover: hover) and (pointer: fine) {
+  .ui-action-grid > .btn:hover,
+  .ui-action-grid > .smallBtn:hover,
+  .ui-action-grid > .ui-action-grid__slot > .btn:hover,
+  .ui-action-grid > .ui-action-grid__slot > .smallBtn:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 36%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-surface-cont-h) 92%, var(--md-primary));
+  }
 }
 
 .ui-action-grid > .btn:active,
@@ -379,10 +385,13 @@
   font-weight: 900;
   line-height: 1;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}.ui-action-grid__affordance:hover {
-  background: var(--popup-item-active-bg);
-  color: var(--md-primary);
-  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .ui-action-grid__affordance:hover {
+    background: var(--popup-item-active-bg);
+    color: var(--md-primary);
+    outline: none;
+  }
 }
 
 .ui-action-grid__affordance:active {
@@ -415,10 +424,13 @@
   border-color: color-mix(in srgb, var(--md-primary) 76%, var(--md-outline-var));
   color: var(--md-on-primary);
   font-weight: 850;
-}.ui-action-grid > .btn--filled:hover {
-  background: color-mix(in srgb, var(--md-primary) 88%, #fff);
-  border-color: color-mix(in srgb, var(--md-primary) 82%, var(--md-outline-var));
-  color: var(--md-on-primary);
+}
+@media (hover: hover) and (pointer: fine) {
+  .ui-action-grid > .btn--filled:hover {
+    background: color-mix(in srgb, var(--md-primary) 88%, #fff);
+    border-color: color-mix(in srgb, var(--md-primary) 82%, var(--md-outline-var));
+    color: var(--md-on-primary);
+  }
 }
 
 .ui-action-grid > .btn--filled:active {
@@ -428,10 +440,13 @@
 .ui-action-grid > .btn--danger,
 .ui-action-grid > .smallBtn.btn--danger {
   color: color-mix(in srgb, var(--md-error) 78%, var(--md-on-surface));
-}.ui-action-grid > .btn--danger:hover,
-.ui-action-grid > .smallBtn.btn--danger:hover {
-  border-color: color-mix(in srgb, var(--md-error) 46%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-error-cont) 18%, var(--md-surface-cont-h));
+}
+@media (hover: hover) and (pointer: fine) {
+  .ui-action-grid > .btn--danger:hover,
+  .ui-action-grid > .smallBtn.btn--danger:hover {
+    border-color: color-mix(in srgb, var(--md-error) 46%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-error-cont) 18%, var(--md-surface-cont-h));
+  }
 }
 
 /* ── Setting Item ─────────────────────────────────────────── */
@@ -471,8 +486,10 @@
   text-align: start;
 }
 
-.setting-form-control__surface:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 48%, var(--md-outline-var));
+@media (hover: hover) and (pointer: fine) {
+  .setting-form-control__surface:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 48%, var(--md-outline-var));
+  }
 }
 
 .setting-form-control__surface.is-configured {
@@ -672,11 +689,14 @@
     color-mix(in srgb, var(--md-primary) 15%, var(--md-surface-cont-h)),
     color-mix(in srgb, var(--md-primary) 8%, var(--md-surface-cont))
   );
-}.setting .ctrl .smallBtn:hover,
-.setting .ctrl .val:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 42%, var(--md-outline-var));
-  background: var(--setting-control-hover-bg);
-  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .setting .ctrl .smallBtn:hover,
+  .setting .ctrl .val:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 42%, var(--md-outline-var));
+    background: var(--setting-control-hover-bg);
+    outline: none;
+  }
 }
 
 .setting .ctrl .smallBtn:active,
@@ -895,7 +915,7 @@ pre {
   transition: opacity var(--motion-quick) var(--ease-standard);
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .state-layer:hover::after { opacity: var(--state-hover); }
 }
 .state-layer:active::after        { opacity: var(--state-pressed); }

@@ -168,9 +168,11 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-.setting-history-detail__undo:hover {
-  border-color: color-mix(in srgb, var(--md-outline-var) 64%, transparent);
-  background: color-mix(in srgb, var(--md-surface-cont-hh) 72%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  .setting-history-detail__undo:hover {
+    border-color: color-mix(in srgb, var(--md-outline-var) 64%, transparent);
+    background: color-mix(in srgb, var(--md-surface-cont-hh) 72%, transparent);
+  }
 }
 
 .setting-history-detail__undo:active {
@@ -240,9 +242,12 @@
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
-}.setting-fingerprint__save:hover {
-  border-color: color-mix(in srgb, var(--md-outline-var) 70%, transparent);
-  background: color-mix(in srgb, var(--md-surface-cont-hh) 72%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .setting-fingerprint__save:hover {
+    border-color: color-mix(in srgb, var(--md-outline-var) 70%, transparent);
+    background: color-mix(in srgb, var(--md-surface-cont-hh) 72%, transparent);
+  }
 }
 
 .setting-fingerprint__save:active {

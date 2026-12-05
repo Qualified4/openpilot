@@ -327,10 +327,13 @@
   border-radius: var(--popup-item-radius);
   background: var(--popup-item-bg);
   box-shadow: none;
-}.app-dialog__choices--list .app-dialog__choiceBtn--action:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
-  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .app-dialog__choices--list .app-dialog__choiceBtn--action:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
+    outline: none;
+  }
 }
 
 .app-dialog__choices--list .app-dialog__choiceBtn--action:active {
@@ -375,10 +378,13 @@
   text-align: center;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-}.app-dialog__choices--value-grid .app-dialog__choiceBtn--value:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--popup-item-bg) 90%, var(--md-primary));
-  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .app-dialog__choices--value-grid .app-dialog__choiceBtn--value:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--popup-item-bg) 90%, var(--md-primary));
+    outline: none;
+  }
 }
 
 .app-dialog__choices--value-grid .app-dialog__choiceBtn--value.is-current {
@@ -439,10 +445,13 @@
   border-color: color-mix(in srgb, var(--md-action-filled) 78%, var(--md-outline-var));
   color: var(--md-on-action-filled);
   box-shadow: none;
-}#appDialogConfirm.btn--filled:hover {
-  background: color-mix(in srgb, var(--md-action-filled) 88%, #fff);
-  border-color: color-mix(in srgb, var(--md-action-filled) 84%, var(--md-outline-var));
-  color: var(--md-on-action-filled);
+}
+@media (hover: hover) and (pointer: fine) {
+  #appDialogConfirm.btn--filled:hover {
+    background: color-mix(in srgb, var(--md-action-filled) 88%, #fff);
+    border-color: color-mix(in srgb, var(--md-action-filled) 84%, var(--md-outline-var));
+    color: var(--md-on-action-filled);
+  }
 }
 
 #appDialogConfirm.btn--filled:active {
@@ -454,10 +463,13 @@
   border-color: color-mix(in srgb, var(--md-error) 84%, var(--md-outline-var));
   color: var(--md-on-error, #fff);
   box-shadow: none;
-}#appDialogConfirm.btn--danger:hover {
-  background: color-mix(in srgb, var(--md-error) 88%, #fff);
-  border-color: var(--md-error);
-  color: var(--md-on-error, #fff);
+}
+@media (hover: hover) and (pointer: fine) {
+  #appDialogConfirm.btn--danger:hover {
+    background: color-mix(in srgb, var(--md-error) 88%, #fff);
+    border-color: var(--md-error);
+    color: var(--md-on-error, #fff);
+  }
 }
 
 #appDialogConfirm.btn--danger:active {

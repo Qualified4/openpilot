@@ -350,16 +350,24 @@ async function refreshNordicHome({ full = false } = {}) {
   }
 }
 
-async function checkNordicUpdate() {
-  const button = document.getElementById(CURRENT_PAGE === "home" ? "nordicCheckUpdate" : "nordicDeviceUpdate");
+async function checkNordicUpdate(event) {
+  const button = event.currentTarget;
+  if (button.disabled) return;
   button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  button.textContent = nordicText("nordic_update_checking");
   try {
-    await window.CarrotToolsRuntime.refreshGitPullStatus({ force: true });
+    await window.CarrotToolsRuntime.checkForGitUpdate();
     const view = window.CarrotToolsRuntime.updateView;
-    if (CURRENT_PAGE === "home") showPage("tools", true);
-    document.getElementById(view.ready ? "btnUpdateReboot" : view.hasUpdates ? "btnGitPull" : "nordicDeviceUpdate")
-      ?.scrollIntoView({ block: "nearest" });
+    showAppToast(view.message, { tone: view.hasError ? "error" : "hint" });
+    if (button.id === "nordicCheckUpdate" && CURRENT_PAGE === "home") showPage("tools", true);
+    if (CURRENT_PAGE === "tools") {
+      document.getElementById(view.ready ? "btnUpdateReboot" : view.hasUpdates ? "btnGitPull" : "nordicDeviceUpdate")
+        ?.scrollIntoView({ block: "nearest" });
+    }
   } finally {
+    button.textContent = nordicText("nordic_check_update");
+    button.removeAttribute("aria-busy");
     button.disabled = false;
   }
 }
@@ -390,8 +398,8 @@ document.getElementById("nordicHomeReboot").onclick = () => {
   document.getElementById(target).scrollIntoView({ block: "nearest" });
 };
 document.getElementById("nordicLiveDrive").onclick = () => showPage("carrot", true);
-document.getElementById("nordicCheckUpdate").onclick = () => checkNordicUpdate().catch(reportNordicError);
-document.getElementById("nordicDeviceUpdate").onclick = () => checkNordicUpdate().catch(reportNordicError);
+document.getElementById("nordicCheckUpdate").onclick = event => checkNordicUpdate(event).catch(reportNordicError);
+document.getElementById("nordicDeviceUpdate").onclick = event => checkNordicUpdate(event).catch(reportNordicError);
 document.getElementById("nordicDeviceRoadViewer").onclick = () => window.CarrotToolsRuntime.openRoadViewerSettings();
 document.getElementById("nordicDeviceSettings").onclick = async () => {
   showPage("setting", true);

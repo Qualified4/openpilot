@@ -42,8 +42,10 @@
   pointer-events: none;
 }
 
-.carrot-media-icon-button:not(:disabled):hover {
-  opacity: 0.82;
+@media (hover: hover) and (pointer: fine) {
+  .carrot-media-icon-button:not(:disabled):hover {
+    opacity: 0.82;
+  }
 }
 
 
@@ -106,10 +108,12 @@
   filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.58));
 }
 
-.carrot-media-action-button:not(:disabled):hover {
-  background: var(--carrot-media-action-surface-hover);
-  border-color: var(--media-control-fg);
-  transform: scale(var(--carrot-media-action-hover-scale));
+@media (hover: hover) and (pointer: fine) {
+  .carrot-media-action-button:not(:disabled):hover {
+    background: var(--carrot-media-action-surface-hover);
+    border-color: var(--media-control-fg);
+    transform: scale(var(--carrot-media-action-hover-scale));
+  }
 }
 
 .carrot-media-action-button:not(:disabled):active {

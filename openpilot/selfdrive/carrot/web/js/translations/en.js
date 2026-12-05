@@ -82,6 +82,8 @@ window.CarrotTranslations.register("en", {
     nordic_quick: "My driving preferences",
     nordic_device_update: "Device and updates",
     nordic_check_update: "Check for updates",
+    nordic_update_checking: "Checking…",
+    nordic_update_rebooting: "Restart requested · Waiting for the device",
     nordic_model: "Driving model",
     nordic_reboot: "Restart",
     nordic_live: "Live drive view",

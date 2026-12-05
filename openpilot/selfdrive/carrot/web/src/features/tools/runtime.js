@@ -20,6 +20,8 @@ let toolsMetaLastValues = null;
 let gitPullStatus = null;
 let gitPullStatusRevision = 0;
 let gitPullStatusPromise = null;
+let manualGitCheckPromise = null;
+let updateRestart = null;
 let gitPullStatusLoadedAt = 0;
 let gitPullStatusTimer = null;
 let gitPullStatusVisibilityBound = false;
@@ -317,24 +319,27 @@ function toolsLogNotice(message, options = {}) {
   if (options.clearProgress !== false) toolsProgressSet(null, { active: false });
 }
 
-function renderGitPullStatus(status = {}) {
+function renderGitPullStatus(status = {}, restart = null) {
   const button = document.getElementById("btnGitPull");
   const badge = document.getElementById("gitPullBadge");
   const navButton = (typeof btnTools !== "undefined" && btnTools) ? btnTools : document.getElementById("btnTools");
   if (!button || !badge) return;
 
+  const updateCard = document.getElementById("updateCard");
+  const rebooting = restart?.phase === "requested";
+  const confirming = restart?.phase === "confirming";
   const { ready, behind, waiting, hasError, hasUpdates, message } = gitUpdateView(status);
   const label = waiting ? "…" : hasUpdates ? String(behind) : hasError ? "X" : "✓";
   // Downloading and applying are separate buttons: once an update is staged,
   // the download button gives way to "reboot to apply" beside the update check.
-  button.hidden = !hasUpdates;
+  button.hidden = rebooting || !hasUpdates;
   button.classList.toggle("has-updates", hasUpdates);
   button.title = message;
   document.getElementById("gitPullLabel").textContent = getUIText("dev_pull", "Download update");
   const applyLabel = getUIText("nordic_reboot_apply", "Reboot to apply");
   const apply = document.getElementById("btnUpdateReboot");
   if (apply) {
-    apply.hidden = !ready;
+    apply.hidden = !(rebooting || ready);
     apply.textContent = applyLabel;
   }
   const homeReboot = document.getElementById("nordicHomeReboot");
@@ -353,12 +358,13 @@ function renderGitPullStatus(status = {}) {
     else navButton.removeAttribute("data-git-behind");
     if (previousCount !== navButton.dataset.gitBehind) globalThis.realignNavIndicator?.();
   }
-  const updateCard = document.getElementById("updateCard");
-  if (updateCard) updateCard.dataset.updateState = ready ? "ready" : waiting ? "working" : hasUpdates ? "available" : "current";
+  if (updateCard) {
+    updateCard.dataset.updateState = rebooting ? "rebooting" : ready ? "ready"
+      : waiting ? "working" : hasUpdates ? "available" : "current";
+  }
   const check = document.getElementById("nordicDeviceUpdate");
-  if (check) check.hidden = Boolean(ready || waiting || hasUpdates);
-  const confirmOpen = updateCard?.dataset.confirming === "true";
-  const step = ready ? confirmOpen ? 4 : 3 : waiting || hasUpdates ? 2 : 1;
+  if (check) check.hidden = Boolean(rebooting || ready || waiting || hasUpdates);
+  const step = rebooting || confirming ? 4 : ready ? 3 : waiting || hasUpdates ? 2 : 1;
   for (let index = 1; index <= 4; index += 1) {
     const node = document.getElementById(`updateStep${index}`);
     if (node) {
@@ -376,7 +382,9 @@ function renderGitPullStatus(status = {}) {
   for (const id of ["deviceUpdateState", "nordicUpdateStatus"]) {
     const element = document.getElementById(id);
     if (element) {
-      element.textContent = message;
+      element.textContent = rebooting
+        ? getUIText("nordic_update_rebooting", "Restart requested · Waiting for the device")
+        : message;
       element.dataset.available = String(hasUpdates);
     }
   }
@@ -406,7 +414,20 @@ function gitUpdateView(status = {}) {
   return { ready, behind, waiting, hasError, hasUpdates, message };
 }
 
+function checkForGitUpdate() {
+  if (!manualGitCheckPromise) {
+    manualGitCheckPromise = refreshGitPullStatus({ force: true }).finally(() => {
+      manualGitCheckPromise = null;
+    });
+  }
+  return manualGitCheckPromise;
+}
+
 async function refreshGitPullStatus(options = {}) {
+  if (manualGitCheckPromise) {
+    if (!options.localOnly) return manualGitCheckPromise;
+    await manualGitCheckPromise;
+  }
   const force = options.force === true;
   const ttlMs = Number.isFinite(options.ttlMs) ? options.ttlMs : 60000;
   if (!force && !options.localOnly && gitPullStatusPromise) return gitPullStatusPromise;
@@ -424,15 +445,24 @@ async function refreshGitPullStatus(options = {}) {
       if (revision !== gitPullStatusRevision) return gitPullStatus;
       gitPullStatus = status || { available: false };
       gitPullStatusLoadedAt = Date.now();
-      renderGitPullStatus(gitPullStatus);
+      // Staging may remain visible until the old process exits. A new HEAD
+      // or a healthy response after a disconnect with no staged update ends the wait.
+      if (updateRestart?.phase === "requested" && status?.available && status.head &&
+          (status.head !== updateRestart.from ||
+            (updateRestart.disconnected && status.state === "ok" && !gitUpdateView(status).ready))) {
+        updateRestart = null;
+        document.getElementById("btnUpdateReboot").disabled = false;
+      }
+      renderGitPullStatus(gitPullStatus, updateRestart);
       handleWebAutoUpdateStatus(gitPullStatus);
       return gitPullStatus;
     })
     .catch(() => {
       if (revision === gitPullStatusRevision) {
+        if (updateRestart?.phase === "requested") updateRestart.disconnected = true;
         gitPullStatus = { available: false };
         gitPullStatusLoadedAt = 0;
-        renderGitPullStatus(gitPullStatus);
+        renderGitPullStatus(gitPullStatus, updateRestart);
       }
       return gitPullStatus;
     })
@@ -766,7 +796,7 @@ function syncToolsMetaStatusLocale() {
 }
 
 function rerenderPageLangUi() {
-  renderGitPullStatus(gitPullStatus || {});
+  renderGitPullStatus(gitPullStatus || {}, updateRestart);
   syncToolsMetaStatusLocale();
   renderToolsMeta();
   renderToolsShortcuts();
@@ -1051,7 +1081,7 @@ async function runToolNow(action, payload) {
         toolsMetaSet(reason ? `${labels.failed}: ${reason}` : labels.failed);
         toolsProgressSet(null, { active: false });
         refreshToolsNotificationJobs().catch(() => {});
-        throw new Error(errMsg);
+        throw new Error(errMsg, { cause: result });
       }
 
       const installed = window.CarrotToolsNotifications?.installSummaryText?.(snapshot) || "";
@@ -1081,7 +1111,7 @@ function showManualStagedUpdate(result, originalHead) {
   ++gitPullStatusRevision;
   gitPullStatusPromise = null;
   gitPullStatus = { ...gitPullStatus, head, available: true, manualStagedCommit: result.staged_commit };
-  renderGitPullStatus(gitPullStatus);
+  renderGitPullStatus(gitPullStatus, updateRestart);
   return true;
 }
 
@@ -1290,7 +1320,6 @@ function initToolsPage() {
     const button = document.getElementById("btnUpdateReboot");
     if (button.disabled) return;
     button.disabled = true;
-    const card = document.getElementById("updateCard");
     try {
       const before = await refreshGitPullStatus({ ttlMs: 0, localOnly: true });
       const activationTarget = status => status.staged_update
@@ -1298,8 +1327,8 @@ function initToolsPage() {
         : gitUpdateView(status).ready && (status.manualStagedCommit || status.auto_update?.target_head || status.head);
       const target = activationTarget(before);
       if (!target || gitUpdateView(before).waiting) return;
-      card.dataset.confirming = "true";
-      renderGitPullStatus(before);
+      updateRestart = { phase: "confirming" };
+      renderGitPullStatus(before, updateRestart);
       const versions = [before.staged_update?.from_commit || before.head, target]
         .filter(Boolean).map(commit => commit.slice(0, 8)).join(" → ");
       const prompt = getUIText("hybrid_update_apply_prompt",
@@ -1313,13 +1342,21 @@ function initToolsPage() {
         showAppToast(getUIText("hybrid_update_changed", "Update status changed. Check again."), { tone: "error" });
         return;
       }
+      updateRestart = { phase: "requested", from: current.head || current.staged_update?.from_commit };
+      renderGitPullStatus(current, updateRestart);
       await runTool("reboot");
     } catch (error) {
-      showError("reboot", error);
+      // A lost connection can mean the device already accepted the reboot.
+      const rejected = error.cause?.ok === false ||
+        (error.payload?.ok === false && error.errorCode !== "INVALID_JSON_RESPONSE" && error.status !== 404);
+      if (rejected || updateRestart?.phase === "confirming") {
+        updateRestart = null;
+        showError("reboot", error);
+      }
     } finally {
-      delete card.dataset.confirming;
-      button.disabled = false;
-      renderGitPullStatus(gitPullStatus);
+      if (updateRestart?.phase === "confirming") updateRestart = null;
+      button.disabled = updateRestart?.phase === "requested";
+      renderGitPullStatus(gitPullStatus, updateRestart);
     }
   });
 
@@ -1739,6 +1776,7 @@ const CarrotToolsRuntime = Object.freeze({
   get updateView() { return gitUpdateView(gitPullStatus || {}); },
   init: initToolsPage,
   refreshGitPullStatus,
+  checkForGitUpdate,
   renderLanguage: rerenderPageLangUi,
   run: runTool,
   scheduleWarmup: scheduleUiWarmup,

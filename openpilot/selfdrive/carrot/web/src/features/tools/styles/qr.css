@@ -49,9 +49,12 @@
   justify-content: center;
   font-size: 14px;
   font-weight: 850;
-}.tools-qr-action-btn:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 34%, transparent);
-  background: color-mix(in srgb, var(--md-primary) 10%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .tools-qr-action-btn:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 34%, transparent);
+    background: color-mix(in srgb, var(--md-primary) 10%, transparent);
+  }
 }
 
 .tools-qr-action-btn--camera.is-disabled,

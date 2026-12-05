@@ -199,10 +199,13 @@
   transition: background var(--motion-quick) var(--ease-standard),
               border-color var(--motion-quick) var(--ease-standard),
               color var(--motion-quick) var(--ease-standard);
-}.web-settings-nav__item:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-on-surface) 5%, var(--md-surface-cont));
-  color: var(--md-on-surface);
+}
+@media (hover: hover) and (pointer: fine) {
+  .web-settings-nav__item:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-on-surface) 5%, var(--md-surface-cont));
+    color: var(--md-on-surface);
+  }
 }
 
 .web-settings-nav__item.is-active {

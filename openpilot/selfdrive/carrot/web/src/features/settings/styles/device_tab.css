@@ -252,16 +252,19 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.018);
   filter: grayscale(1) saturate(0.35);
   opacity: 0.76;
-}.page--setting #deviceItems .device-setting--disabled .ctrl .smallBtn:hover,
-.page--setting #deviceItems .device-setting button.is-device-disabled:hover {
-  border-color: color-mix(in srgb, var(--md-outline-var) 34%, transparent);
-  background: linear-gradient(
+}
+@media (hover: hover) and (pointer: fine) {
+  .page--setting #deviceItems .device-setting--disabled .ctrl .smallBtn:hover,
+  .page--setting #deviceItems .device-setting button.is-device-disabled:hover {
+    border-color: color-mix(in srgb, var(--md-outline-var) 34%, transparent);
+    background: linear-gradient(
     180deg,
     color-mix(in srgb, var(--md-surface-cont-h) 46%, var(--setting-disabled-surface-top-hover)),
     color-mix(in srgb, var(--md-surface-cont) 42%, var(--setting-disabled-surface-bottom-hover))
   );
-  color: color-mix(in srgb, var(--md-on-surface-var) 52%, var(--setting-disabled-label-hover));
-  outline: none;
+    color: color-mix(in srgb, var(--md-on-surface-var) 52%, var(--setting-disabled-label-hover));
+    outline: none;
+  }
 }
 
 .device-setting--disabled .c-switch__track,

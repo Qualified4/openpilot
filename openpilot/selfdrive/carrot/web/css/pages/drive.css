@@ -331,9 +331,11 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
     0 10px 26px rgba(0, 0, 0, 0.28);
 }
 
-.vision-start-overlay .btn--filled:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 90%, rgba(255, 255, 255, 0.28));
-  background: var(--md-action-filled);
+@media (hover: hover) and (pointer: fine) {
+  .vision-start-overlay .btn--filled:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 90%, rgba(255, 255, 255, 0.28));
+    background: var(--md-action-filled);
+  }
 }
 
 .vision-start-overlay__message::after {
@@ -664,10 +666,12 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--overlay .hudWrap {
   display: block;
 }
 
-.carrot-map-zoom__btn:hover {
-  opacity: 1;
-  border-color: color-mix(in srgb, var(--md-primary) 42%, rgba(255, 255, 255, 0.22));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 76%, var(--md-primary));
+@media (hover: hover) and (pointer: fine) {
+  .carrot-map-zoom__btn:hover {
+    opacity: 1;
+    border-color: color-mix(in srgb, var(--md-primary) 42%, rgba(255, 255, 255, 0.22));
+    background: color-mix(in srgb, var(--md-surface-cont-h) 76%, var(--md-primary));
+  }
 }
 
 .carrot-map-zoom__btn:active {
@@ -1028,9 +1032,11 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   transition: border-color 0.18s ease, color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease;
 }
 
-.carrot-stage__controlBtn:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 42%, rgba(255, 255, 255, 0.22));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 78%, var(--md-primary));
+@media (hover: hover) and (pointer: fine) {
+  .carrot-stage__controlBtn:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 42%, rgba(255, 255, 255, 0.22));
+    background: color-mix(in srgb, var(--md-surface-cont-h) 78%, var(--md-primary));
+  }
 }
 
 
@@ -1164,10 +1170,12 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   cursor: pointer;
 }
 
-.web-sound-dialog__sample-option:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--popup-item-bg) 90%, var(--md-primary));
-  outline: none;
+@media (hover: hover) and (pointer: fine) {
+  .web-sound-dialog__sample-option:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--popup-item-bg) 90%, var(--md-primary));
+    outline: none;
+  }
 }
 
 .web-sound-dialog__sample-option.is-current {

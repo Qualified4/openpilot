@@ -139,10 +139,12 @@
   box-sizing: border-box;
 }
 
-.dashcam-expand-btn:hover,
-.dashcam-menu-btn:hover {
-  background: color-mix(in srgb, var(--md-primary) 10%, transparent);
-  color: var(--md-on-surface);
+@media (hover: hover) and (pointer: fine) {
+  .dashcam-expand-btn:hover,
+  .dashcam-menu-btn:hover {
+    background: color-mix(in srgb, var(--md-primary) 10%, transparent);
+    color: var(--md-on-surface);
+  }
 }
 
 .dashcam-expand-btn svg,
@@ -338,8 +340,10 @@
   backdrop-filter: blur(8px);
 }
 
-.dashcam-route-preview .dashcam-route-preview__menu:hover {
-  background: var(--media-control-bg);
+@media (hover: hover) and (pointer: fine) {
+  .dashcam-route-preview .dashcam-route-preview__menu:hover {
+    background: var(--media-control-bg);
+  }
 }
 
 .dashcam-chip {
@@ -389,8 +393,10 @@
   border-radius: 6px;
 }
 
-.dashcam-route-head:hover {
-  background: color-mix(in srgb, var(--md-primary) 7%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  .dashcam-route-head:hover {
+    background: color-mix(in srgb, var(--md-primary) 7%, transparent);
+  }
 }
 
 .dashcam-route-titleblock {
@@ -535,7 +541,7 @@
   contain-intrinsic-size: 70px 100%;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .dashcam-segment-tile:hover {
     border-color: color-mix(in srgb, var(--md-primary) 44%, var(--md-outline-var));
     background: color-mix(in srgb, var(--md-surface-cont-h) 84%, var(--md-primary));
@@ -1043,10 +1049,12 @@
   height: var(--close-icon, 16px);
 }
 
-.dashcam-player-action:hover {
-  background: var(--media-control-bg);
-  border-color: color-mix(in srgb, var(--md-primary) 32%, var(--md-outline-var));
-  color: var(--media-control-fg);
+@media (hover: hover) and (pointer: fine) {
+  .dashcam-player-action:hover {
+    background: var(--media-control-bg);
+    border-color: color-mix(in srgb, var(--md-primary) 32%, var(--md-outline-var));
+    color: var(--media-control-fg);
+  }
 }
 
 .dashcam-player-action:disabled {
@@ -1112,9 +1120,11 @@
   pointer-events: none;
 }
 
-.screenrecord-row:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
+@media (hover: hover) and (pointer: fine) {
+  .screenrecord-row:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
+  }
 }
 
 .screenrecord-row__icon {

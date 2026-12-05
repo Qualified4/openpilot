@@ -135,10 +135,13 @@
     background var(--motion-quick) var(--ease-standard),
     color var(--motion-quick) var(--ease-standard),
     border-color var(--motion-quick) var(--ease-standard);
-}.setting-profile-section__header:hover {
-  background: transparent;
-  color: color-mix(in srgb, var(--setting-profile-accent) 82%, var(--md-on-surface));
-  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .setting-profile-section__header:hover {
+    background: transparent;
+    color: color-mix(in srgb, var(--setting-profile-accent) 82%, var(--md-on-surface));
+    outline: none;
+  }
 }
 
 .setting-profile-section__label {
@@ -383,10 +386,13 @@
     border-color var(--motion-quick) var(--ease-standard),
     color var(--motion-quick) var(--ease-standard),
     transform var(--motion-quick) var(--ease-standard);
-}.setting-toolbar-action:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
-  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .setting-toolbar-action:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
+    outline: none;
+  }
 }
 
 .setting-toolbar-action:active {

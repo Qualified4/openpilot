@@ -47,9 +47,11 @@
   cursor: pointer;
 }
 
-.c-segmented-control__item:hover {
-  border-color: var(--segmented-control-hover-border);
-  color: var(--segmented-control-hover-fg);
+@media (hover: hover) and (pointer: fine) {
+  .c-segmented-control__item:hover {
+    border-color: var(--segmented-control-hover-border);
+    color: var(--segmented-control-hover-fg);
+  }
 }
 
 .c-segmented-control__item[aria-selected="true"],

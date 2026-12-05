@@ -544,7 +544,7 @@
   display: none;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .tools-console-log__card:hover {
     background: var(--md-surface-cont-h);
   }
@@ -1038,8 +1038,10 @@
       opacity var(--motion-base) var(--ease-standard);
   }
 
-  .page--tools > .tools-console-dock .tools-console-log__card:hover {
-    background: var(--md-surface-cont-h);
+  @media (hover: hover) and (pointer: fine) {
+    .page--tools > .tools-console-dock .tools-console-log__card:hover {
+      background: var(--md-surface-cont-h);
+    }
   }
 
   /* Unread emphasis handled by leading dot on cardTitle. */

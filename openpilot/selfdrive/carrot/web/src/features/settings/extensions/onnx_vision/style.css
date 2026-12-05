@@ -49,14 +49,18 @@
   content: none;
 }
 
-.onnx-vision-advanced-settings__summary:hover {
-  color: var(--md-on-surface);
-  outline: none;
+@media (hover: hover) and (pointer: fine) {
+  .onnx-vision-advanced-settings__summary:hover {
+    color: var(--md-on-surface);
+    outline: none;
+  }
 }
 
-.onnx-vision-advanced-settings__summary:hover > strong {
-  text-decoration: underline;
-  text-underline-offset: 3px;
+@media (hover: hover) and (pointer: fine) {
+  .onnx-vision-advanced-settings__summary:hover > strong {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
 }
 
 

@@ -283,7 +283,10 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #nordicLiveDrive { width: 100%; margin-top: 16px; }
 .nordic-device-entries { margin-bottom: 16px; }
 .nordic-entry.btn { position: relative; color: var(--nordic-text); background: var(--nordic-surface); border: 1px solid var(--nordic-line); }
-.nordic-entry.btn:hover { border-color: var(--nordic-accent); }
+@media (hover: hover) and (pointer: fine) {
+  .nordic-entry.btn:hover { border-color: var(--nordic-accent);
+  }
+}
 
 .nordic-recent {
   padding: 0 0 9px;
@@ -660,10 +663,13 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   width: 16px;
   height: 16px;
   flex: 0 0 auto;
-}#pageLogs .nordic-route-delete.btn:not(:disabled):hover {
-  color: var(--md-error);
-  border-color: color-mix(in srgb, var(--md-error) 55%, var(--nordic-line));
-  background: color-mix(in srgb, var(--md-error) 10%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  #pageLogs .nordic-route-delete.btn:not(:disabled):hover {
+    color: var(--md-error);
+    border-color: color-mix(in srgb, var(--md-error) 55%, var(--nordic-line));
+    background: color-mix(in srgb, var(--md-error) 10%, transparent);
+  }
 }
 #pageLogs .nordic-route-delete.btn:disabled {
   opacity: 0.42;

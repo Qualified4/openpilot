@@ -321,9 +321,12 @@
 
 .setting-search-section__body > .setting-search-result:last-child {
   border-bottom: 0;
-}.setting-search-result:hover {
-  background: color-mix(in srgb, var(--md-surface-cont) 88%, var(--md-primary));
-  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .setting-search-result:hover {
+    background: color-mix(in srgb, var(--md-surface-cont) 88%, var(--md-primary));
+    outline: none;
+  }
 }
 
 .setting-search-result:active {

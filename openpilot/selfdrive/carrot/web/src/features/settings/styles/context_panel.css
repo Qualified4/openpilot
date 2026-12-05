@@ -63,9 +63,11 @@
   border-top-right-radius: var(--setting-card-radius);
 }
 
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__tab:hover {
-  background: color-mix(in srgb, var(--md-on-surface) 5%, var(--md-surface-cont-h));
-  color: var(--md-on-surface);
+@media (hover: hover) and (pointer: fine) {
+  .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__tab:hover {
+    background: color-mix(in srgb, var(--md-on-surface) 5%, var(--md-surface-cont-h));
+    color: var(--md-on-surface);
+  }
 }
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__tab[aria-selected="true"] {
@@ -201,9 +203,12 @@
   font-size: var(--fs-label-md);
   font-weight: 820;
   cursor: pointer;
-}.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__more:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 42%, var(--md-outline-var));
-  background: var(--md-primary-state-soft);
+}
+@media (hover: hover) and (pointer: fine) {
+  .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__more:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 42%, var(--md-outline-var));
+    background: var(--md-primary-state-soft);
+  }
 }
 
 .setting-context__history-dialog {

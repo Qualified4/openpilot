@@ -106,10 +106,12 @@
   stroke-linecap: round;
 }
 
-.c-close:hover {
-  background: color-mix(in srgb, var(--md-primary) 14%, var(--md-surface-cont));
-  border-color: color-mix(in srgb, var(--md-primary) 32%, var(--md-outline-var));
-  color: var(--md-on-surface);
+@media (hover: hover) and (pointer: fine) {
+  .c-close:hover {
+    background: color-mix(in srgb, var(--md-primary) 14%, var(--md-surface-cont));
+    border-color: color-mix(in srgb, var(--md-primary) 32%, var(--md-outline-var));
+    color: var(--md-on-surface);
+  }
 }
 
 .c-close:active {
@@ -135,10 +137,13 @@
   box-sizing: border-box;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
   letter-spacing: 0.1px;
-}.btn:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
-  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
+    outline: none;
+  }
 }
 
 .btn:active {
@@ -165,10 +170,13 @@
   min-height: 44px;
   box-sizing: border-box;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
-}.smallBtn:hover {
-  border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
-  outline: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .smallBtn:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
+    outline: none;
+  }
 }
 
 .smallBtn:active {

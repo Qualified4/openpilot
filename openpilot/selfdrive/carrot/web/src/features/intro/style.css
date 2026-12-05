@@ -224,7 +224,10 @@
   transition: color var(--motion-base) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
 }
-.intro-opt:hover { color: var(--md-on-surface); }
+@media (hover: hover) and (pointer: fine) {
+  .intro-opt:hover { color: var(--md-on-surface);
+  }
+}
 
 .intro-opt.is-picked { color: var(--md-primary); }
 
@@ -240,7 +243,11 @@
   color: var(--md-on-surface-var);
   transition: color var(--motion-base) var(--ease-standard);
 }
-.intro-opt:hover .intro-opt__d,
+@media (hover: hover) and (pointer: fine) {
+  .intro-opt:hover .intro-opt__d {
+    color: var(--md-on-surface-var);
+  }
+}
 .intro-opt.is-picked .intro-opt__d {
   color: var(--md-on-surface-var);
 }
@@ -283,7 +290,10 @@
   border-bottom: 1px solid color-mix(in srgb, var(--md-outline-var) 18%, transparent);
 }
 .intro-opt--up::before { content: "←"; }
-.intro-opt--up:hover { color: var(--md-primary); }
+@media (hover: hover) and (pointer: fine) {
+  .intro-opt--up:hover { color: var(--md-primary);
+  }
+}
 
 /* ── 법적 고지 본문 ──
    다른 단계는 가운데 정렬이지만 이건 훑는 글이 아니라 읽는 글이다.
@@ -316,7 +326,10 @@
   font-variant-numeric: tabular-nums;
   transition: color var(--motion-base) var(--ease-standard);
 }
-.intro-opt:hover .intro-list__count { color: var(--md-on-surface-var); }
+@media (hover: hover) and (pointer: fine) {
+  .intro-opt:hover .intro-list__count { color: var(--md-on-surface-var);
+  }
+}
 
 /* 보조 액션 — 본 선택지보다 확실히 아래 위계 */
 .intro-ghost {
@@ -333,7 +346,10 @@
   transition: color var(--motion-base) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
 }
-.intro-ghost:hover { color: var(--md-primary); }
+@media (hover: hover) and (pointer: fine) {
+  .intro-ghost:hover { color: var(--md-primary);
+  }
+}
 
 
 /* 진행 액션(시작하기) — 유일하게 primary 로 채운 텍스트 */
@@ -352,7 +368,10 @@
   transition: opacity var(--motion-base) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
 }
-.intro-cta:hover { opacity: 0.78; }
+@media (hover: hover) and (pointer: fine) {
+  .intro-cta:hover { opacity: 0.78;
+  }
+}
 .intro-cta:disabled { color: var(--md-on-surface-var); cursor: default; }
 
 
@@ -379,7 +398,10 @@
               opacity var(--motion-base) var(--ease-standard);
   -webkit-tap-highlight-color: transparent;
 }
-.intro-back:hover { color: var(--md-on-surface); }
+@media (hover: hover) and (pointer: fine) {
+  .intro-back:hover { color: var(--md-on-surface);
+  }
+}
 
 .intro-back[hidden] { display: none; }
 .intro-back svg { width: 16px; height: 16px; }
@@ -416,7 +438,10 @@
   font-weight: 650;
   cursor: pointer;
 }
-.intro-close:hover { color: var(--md-primary); }
+@media (hover: hover) and (pointer: fine) {
+  .intro-close:hover { color: var(--md-primary);
+  }
+}
 
 
 /* ── 언어 순환 (0단계) ────────────────────────────────────── */

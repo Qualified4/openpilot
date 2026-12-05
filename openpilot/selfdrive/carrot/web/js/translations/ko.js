@@ -82,6 +82,8 @@ window.CarrotTranslations.register("ko", {
     nordic_quick: "내 주행 감각",
     nordic_device_update: "기기·업데이트",
     nordic_check_update: "업데이트 확인",
+    nordic_update_checking: "확인 중…",
+    nordic_update_rebooting: "재부팅 요청 · 기기 연결 대기",
     nordic_model: "주행 모델",
     nordic_reboot: "재부팅",
     nordic_live: "실시간 주행 화면",

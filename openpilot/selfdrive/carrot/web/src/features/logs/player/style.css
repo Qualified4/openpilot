@@ -194,8 +194,10 @@
     background var(--motion-quick) var(--ease-standard);
 }
 
-.dashcam-player-segment-item:hover {
-  background: var(--logs-player-segment-item-hover);
+@media (hover: hover) and (pointer: fine) {
+  .dashcam-player-segment-item:hover {
+    background: var(--logs-player-segment-item-hover);
+  }
 }
 
 

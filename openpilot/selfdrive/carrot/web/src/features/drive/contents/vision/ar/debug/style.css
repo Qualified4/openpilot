@@ -95,9 +95,11 @@
               color var(--dur-quick, 120ms) var(--ease-standard, ease);
 }
 
-.ar-debug__action:hover {
-  background: var(--md-primary-state-soft, rgba(255, 255, 255, 0.10));
-  color: var(--md-on-surface, #e8eef4);
+@media (hover: hover) and (pointer: fine) {
+  .ar-debug__action:hover {
+    background: var(--md-primary-state-soft, rgba(255, 255, 255, 0.10));
+    color: var(--md-on-surface, #e8eef4);
+  }
 }
 
 .ar-debug__action:active { background: var(--md-primary-state-strong, rgba(255, 255, 255, 0.18)); }
