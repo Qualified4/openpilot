@@ -14,7 +14,10 @@ use std::{
     collections::VecDeque,
     future::Future,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -23,7 +26,14 @@ use tokio::{
     task::JoinHandle,
 };
 
+// All batches share these three payload slots. At 8 MiB per slot the
+// in-flight upload payloads are bounded by 24 MiB.
 pub(super) const PARALLEL: usize = 3;
+const INITIAL_CHUNK: usize = 1024 * 1024;
+const CHUNK_TARGET: Duration = Duration::from_secs(4);
+const FIRST_SAMPLE_WAIT: Duration = Duration::from_millis(
+    CHUNK_TARGET.as_millis() as u64 * INITIAL_CHUNK as u64 / MAX_CHUNK as u64,
+);
 const RETRIES: usize = 7;
 
 #[derive(Clone)]
@@ -63,6 +73,7 @@ pub struct Checkpoint {
     pub only_unuploaded: bool,
     pub summaries: Vec<Summary>,
     batches: Vec<Mutex<Batch>>,
+    legacy_checksum: AtomicBool,
 }
 
 impl Checkpoint {
@@ -82,6 +93,7 @@ impl Checkpoint {
             only_unuploaded,
             summaries,
             batches,
+            legacy_checksum: AtomicBool::new(false),
         }
     }
 
@@ -114,6 +126,7 @@ impl Checkpoint {
             only_unuploaded: self.only_unuploaded,
             summaries,
             batches,
+            legacy_checksum: AtomicBool::new(self.legacy_checksum.load(Ordering::Relaxed)),
         }
     }
 
@@ -193,6 +206,8 @@ pub struct Run {
     credentials: Credentials,
     ledger: Arc<Store>,
     slots: Semaphore,
+    chunk_sizing: Mutex<ChunkSizing>,
+    first_sample: watch::Sender<bool>,
     meter: Mutex<Meter>,
 }
 
@@ -213,6 +228,8 @@ impl Run {
             credentials,
             ledger,
             slots: Semaphore::new(PARALLEL),
+            chunk_sizing: Mutex::default(),
+            first_sample: watch::channel(false).0,
             meter: Mutex::default(),
         }
     }
@@ -295,13 +312,19 @@ impl Run {
         unreachable!();
     }
 
-    async fn prepare(&self, index: usize, streaming: bool) -> Result<Plan> {
+    async fn prepare(
+        &self,
+        index: usize,
+        streaming: bool,
+        previous: Option<&Plan>,
+    ) -> Result<Plan> {
         let summary = &self.checkpoint.summaries[index];
         let mut sources = Vec::with_capacity(summary.files.len());
         let mut hashes = Vec::with_capacity(summary.files.len());
-        for item in &summary.files {
+        for (file_index, item) in summary.files.iter().enumerate() {
             self.ensure_active()?;
-            let (source, original) = source::open(&self.root, summary, item, None)?;
+            let expected = previous.map(|plan| plan.sources[file_index]);
+            let (source, original) = source::open(&self.root, summary, item, expected)?;
             sources.push(original);
             let hash = if streaming {
                 None
@@ -343,6 +366,7 @@ impl Run {
     }
 
     async fn admit(&self, index: usize, plan: &Plan, ahead: bool) -> Result<Value> {
+        self.ensure_active()?;
         let summary = &self.checkpoint.summaries[index];
         for (item, identity) in summary.files.iter().zip(&plan.sources) {
             source::open(&self.root, summary, item, Some(*identity))?;
@@ -364,30 +388,48 @@ impl Run {
         admitted: watch::Sender<bool>,
     ) -> Result<Sent> {
         let summary = &self.checkpoint.summaries[index];
+        // Admission is ordered, so queued segments observe the preceding
+        // negotiation before choosing whether to read the files for SHA-256.
+        if let Some(mut after) = after {
+            let _ = after.wait_for(|ready| *ready).await;
+        }
+        self.ensure_active()?;
         let previous = self.checkpoint.batch(index).plan.clone();
+        let streaming = !self.checkpoint.legacy_checksum.load(Ordering::Relaxed);
         let mut plan = match previous {
             Some(plan) => plan,
             None => {
                 if !ahead {
                     self.progress("preparing", &summary.segment);
                 }
-                let plan = self.prepare(index, index == 0).await?;
+                let plan = self.prepare(index, streaming, None).await?;
                 self.checkpoint.batch(index).plan = Some(plan.clone());
                 plan
             }
         };
-        if let Some(mut after) = after {
-            let _ = after.wait_for(|ready| *ready).await;
-        }
-        self.ensure_active()?;
-        let mut reply = self.admit(index, &plan, ahead).await;
-        if plan.streaming
-            && matches!(reply, Err(Fault("invalid_file" | "invalid_batch")))
-            && self.checkpoint.batch(index).session.is_none()
-        {
-            plan = self.prepare(index, false).await?;
-            self.checkpoint.batch(index).plan = Some(plan.clone());
-            reply = self.admit(index, &plan, ahead).await;
+        let mut reply =
+            if plan.streaming && !streaming && self.checkpoint.batch(index).session.is_none() {
+                // A queued streaming plan can survive an interrupted fallback.
+                self.fallback(index, &mut plan, None, ahead).await
+            } else {
+                self.admit(index, &plan, ahead).await
+            };
+        if plan.streaming {
+            let legacy = match &reply {
+                Err(Fault(
+                    "invalid_file"
+                    | "invalid_batch"
+                    | "invalid_checksum_mode"
+                    | "unsupported_checksum_mode",
+                )) => Some(self.checkpoint.batch(index).session.clone()),
+                Ok(reply) if reply["state"] != "completed" && reply["checksum_mode"] != STREAM => {
+                    Some(Some(Session::parse(reply.clone())?))
+                }
+                _ => None,
+            };
+            if let Some(session) = legacy {
+                reply = self.fallback(index, &mut plan, session, ahead).await;
+            }
         }
         let reply = match reply {
             Err(error) if ahead && error.tight() => {
@@ -403,9 +445,6 @@ impl Run {
         }
         let session = Session::parse(reply.clone())?;
         self.checkpoint.batch(index).session = Some(session.clone());
-        if plan.streaming && reply["checksum_mode"] != STREAM {
-            return Err(INVALID);
-        }
         let cap = reply["chunk_size"]
             .as_u64()
             .filter(|cap| (1..=MAX_CHUNK as u64).contains(cap))
@@ -427,6 +466,59 @@ impl Run {
         Ok(Sent::Finish(session, body))
     }
 
+    async fn fallback(
+        &self,
+        index: usize,
+        plan: &mut Plan,
+        session: Option<Session>,
+        ahead: bool,
+    ) -> Result<Value> {
+        self.checkpoint
+            .legacy_checksum
+            .store(true, Ordering::Relaxed);
+        if let Some(session) = session {
+            // Don't keep an incompatible session or reuse its offsets with a
+            // different manifest. Keep its latest token for cancellation.
+            self.checkpoint.batch(index).session = Some(session.clone());
+            match self
+                .retry(|| {
+                    session.request(&self.http, &self.credentials.url, Method::DELETE, "", None)
+                })
+                .await
+            {
+                Ok(reply) if reply["state"] == "completed" => return Ok(reply),
+                Ok(_) | Err(Fault("session_not_found" | "session_expired")) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        {
+            let mut batch = self.checkpoint.batch(index);
+            batch.session = None;
+            batch.received.clear();
+            batch.digests.clear();
+        }
+        *plan = self.prepare(index, false, Some(plan)).await?;
+        self.checkpoint.batch(index).plan = Some(plan.clone());
+        self.admit(index, plan, ahead).await
+    }
+
+    fn chunk_sizing(&self) -> std::sync::MutexGuard<'_, ChunkSizing> {
+        self.chunk_sizing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn initial_chunk_size(&self, cap: usize) -> usize {
+        let waiting = std::mem::replace(&mut self.chunk_sizing().started, true);
+        if waiting {
+            // Let the first PUT guide concurrent files. After this deadline
+            // a 1 MiB sample would no longer justify starting at 8 MiB.
+            let mut sample = self.first_sample.subscribe();
+            let _ = tokio::time::timeout(FIRST_SAMPLE_WAIT, sample.wait_for(|ready| *ready)).await;
+        }
+        self.chunk_sizing().start(cap)
+    }
+
     async fn send_file(
         &self,
         index: usize,
@@ -444,7 +536,12 @@ impl Run {
         let mut file = tokio::fs::File::from_std(source);
         let mut digest = Sha256::new();
         let mut hashed = 0;
-        let mut send_size = cap.min(1024 * 1024);
+        let offset = self.checkpoint.batch(index).received[file_index];
+        let mut send_size = if offset < item.size {
+            self.initial_chunk_size(cap).await
+        } else {
+            cap.min(INITIAL_CHUNK)
+        };
         let mut failures = 0;
         loop {
             self.ensure_active()?;
@@ -491,12 +588,21 @@ impl Run {
             let received = match sent {
                 Ok(reply) if reply["received"].as_u64() == Some(end) => {
                     failures = 0;
-                    send_size = next_chunk_size(cap, (end - offset) as usize, start.elapsed());
+                    send_size = self.chunk_sizing().sent(
+                        cap,
+                        send_size,
+                        (end - offset) as usize,
+                        start.elapsed(),
+                    );
+                    self.first_sample
+                        .send_if_modified(|ready| !std::mem::replace(ready, true));
                     end
                 }
                 Ok(_) => return Err(INVALID),
                 Err(error) if error.transient() && failures + 1 < RETRIES => {
-                    send_size = (send_size / 2).max(cap.min(source::BLOCK));
+                    send_size = self.chunk_sizing().failed(cap, send_size);
+                    self.first_sample
+                        .send_if_modified(|ready| !std::mem::replace(ready, true));
                     backoff(failures).await;
                     failures += 1;
                     let status = self
@@ -783,8 +889,50 @@ fn offsets(response: &Value, summary: &Summary) -> Result<Vec<u64>> {
 }
 
 fn next_chunk_size(cap: usize, length: usize, elapsed: Duration) -> usize {
-    let target = (length as f64 * 4.0 / elapsed.as_secs_f64().max(0.01)) as usize;
+    let target =
+        (length as f64 * CHUNK_TARGET.as_secs_f64() / elapsed.as_secs_f64().max(0.01)) as usize;
     cap.min(source::BLOCK.max(target / 65536 * 65536))
+}
+
+struct ChunkSizing {
+    started: bool,
+    learned: usize,
+    after_error: Option<usize>,
+}
+
+impl Default for ChunkSizing {
+    fn default() -> Self {
+        Self {
+            started: false,
+            learned: INITIAL_CHUNK,
+            after_error: None,
+        }
+    }
+}
+
+impl ChunkSizing {
+    fn start(&mut self, cap: usize) -> usize {
+        cap.min(self.after_error.take().unwrap_or(self.learned))
+    }
+
+    fn sent(&mut self, cap: usize, requested: usize, length: usize, elapsed: Duration) -> usize {
+        let next = next_chunk_size(cap, length, elapsed);
+        // A short tail mostly measures request overhead. Lower the hint for
+        // a full chunk or a tail that itself took longer than the 4 s target.
+        if length == requested || next > self.learned || elapsed >= CHUNK_TARGET {
+            self.learned = next;
+        }
+        next
+    }
+
+    fn failed(&mut self, cap: usize, requested: usize) -> usize {
+        let next = (requested / 2).max(cap.min(source::BLOCK));
+        let conservative = next.min(INITIAL_CHUNK).min(self.learned);
+        self.learned = conservative;
+        let previous = self.after_error.unwrap_or(conservative);
+        self.after_error = Some(previous.min(conservative));
+        next
+    }
 }
 
 async fn backoff(attempt: usize) {
@@ -820,6 +968,7 @@ mod tests {
 
     #[test]
     fn negotiated_chunk_limit_applies_at_every_rate() {
+        assert_eq!(PARALLEL * MAX_CHUNK, 24 * 1024 * 1024);
         assert_eq!(next_chunk_size(1024, 1024, Duration::ZERO), 1024);
         assert_eq!(
             next_chunk_size(MAX_CHUNK, 1024 * 1024, Duration::from_secs(40)),
@@ -829,5 +978,39 @@ mod tests {
             next_chunk_size(MAX_CHUNK, 1024 * 1024, Duration::from_millis(5)),
             MAX_CHUNK
         );
+    }
+
+    #[test]
+    fn chunk_hint_preserves_fast_samples_and_backs_off_between_files() {
+        let mut sizing = ChunkSizing::default();
+        assert_eq!(sizing.start(MAX_CHUNK), INITIAL_CHUNK);
+        assert_eq!(
+            sizing.sent(
+                MAX_CHUNK,
+                INITIAL_CHUNK,
+                INITIAL_CHUNK,
+                Duration::from_millis(200)
+            ),
+            MAX_CHUNK
+        );
+        sizing.sent(MAX_CHUNK, MAX_CHUNK, 1024, Duration::from_millis(200));
+        assert_eq!(sizing.start(MAX_CHUNK), MAX_CHUNK);
+        assert_eq!(sizing.start(INITIAL_CHUNK / 2), INITIAL_CHUNK / 2);
+
+        assert_eq!(sizing.failed(MAX_CHUNK, MAX_CHUNK), MAX_CHUNK / 2);
+        sizing.sent(
+            MAX_CHUNK,
+            MAX_CHUNK / 2,
+            MAX_CHUNK / 2,
+            Duration::from_millis(200),
+        );
+        assert_eq!(sizing.start(MAX_CHUNK), INITIAL_CHUNK);
+        assert_eq!(
+            sizing.sent(MAX_CHUNK, MAX_CHUNK, MAX_CHUNK, Duration::from_secs(60)),
+            MAX_CHUNK / 16
+        );
+        assert_eq!(sizing.start(MAX_CHUNK), MAX_CHUNK / 16);
+        assert_eq!(sizing.failed(1024, 1024), 1024);
+        assert_eq!(sizing.start(1024), 1024);
     }
 }

@@ -4,6 +4,9 @@ use hyper_util::rt::TokioIo;
 use std::{convert::Infallible, path::Path, time::Duration};
 use tokio::{net::UnixListener, sync::Notify, task::JoinSet};
 
+#[path = "transfer_tests.rs"]
+mod transfer_tests;
+
 #[test]
 fn validates_origin_format_and_private_credentials() {
     for bad in [
@@ -122,7 +125,6 @@ async fn isolated_rv1_fixture() {
 async fn sends_every_selected_segment_in_order_without_a_count_cap() {
     use http_body_util::BodyExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 
     const COUNT: usize = 60;
     let temp = tempfile::tempdir().unwrap();
@@ -141,18 +143,7 @@ async fn sends_every_selected_segment_in_order_without_a_count_cap() {
     )
     .unwrap();
 
-    let tls = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
-        tokio_rustls::rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![CertificateDer::from_pem_slice(include_bytes!("test_tls/server.pem")).unwrap()],
-        PrivateKeyDer::from_pem_slice(include_bytes!("test_tls/server.key")).unwrap(),
-    )
-    .unwrap();
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+    let acceptor = test_acceptor();
     let socket = temp.path().join("peer.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let begun = Arc::new(Mutex::new(Vec::<u64>::new()));
@@ -165,7 +156,8 @@ async fn sends_every_selected_segment_in_order_without_a_count_cap() {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 let acceptor = acceptor.clone();
-                let (begun, open, peak) = (Arc::clone(&begun), Arc::clone(&open), Arc::clone(&peak));
+                let (begun, open, peak) =
+                    (Arc::clone(&begun), Arc::clone(&open), Arc::clone(&peak));
                 connections.spawn(async move {
                     let Ok(stream) = acceptor.accept(stream).await else { return };
                     let reply = service_fn(move |request: Request<hyper::body::Incoming>| {
@@ -195,10 +187,7 @@ async fn sends_every_selected_segment_in_order_without_a_count_cap() {
 
     let uploads = Uploads::for_test(root.clone(), root.join("unused-worker"), None);
     let mut service = Service::new(root, state, Arc::clone(&uploads));
-    let ca = reqwest::Certificate::from_pem(include_bytes!("test_tls/ca.pem")).unwrap();
-    Arc::get_mut(&mut service).unwrap().test_client = Some(
-        client::builder().unwrap().tls_certs_only([ca]).unix_socket(socket).build().unwrap(),
-    );
+    Arc::get_mut(&mut service).unwrap().test_client = Some(test_transport(socket));
 
     let body = json!({ "segments": segments });
     let (status, summary) = service.operate("summary", &body).await.unwrap();
@@ -208,9 +197,15 @@ async fn sends_every_selected_segment_in_order_without_a_count_cap() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(started["segments"].as_array().unwrap().len(), COUNT);
     let (id, task) = service.control.lock().await.active.take().unwrap();
-    tokio::time::timeout(Duration::from_secs(60), task).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(60), task)
+        .await
+        .unwrap()
+        .unwrap();
 
-    assert_eq!(*begun.lock().unwrap(), (0..COUNT as u64).collect::<Vec<_>>());
+    assert_eq!(
+        *begun.lock().unwrap(),
+        (0..COUNT as u64).collect::<Vec<_>>()
+    );
     assert!(peak.load(Ordering::SeqCst) <= transfer::PARALLEL);
     let snapshot = uploads.snapshot(id).await.unwrap().encode().unwrap();
     let snapshot: Json = serde_json::from_str(&snapshot).unwrap();
@@ -218,4 +213,31 @@ async fn sends_every_selected_segment_in_order_without_a_count_cap() {
     assert_eq!(snapshot["result"]["total"], COUNT);
     server.abort();
     service.shutdown().await;
+}
+
+fn test_acceptor() -> tokio_rustls::TlsAcceptor {
+    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+
+    let tls = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![CertificateDer::from_pem_slice(include_bytes!("test_tls/server.pem")).unwrap()],
+        PrivateKeyDer::from_pem_slice(include_bytes!("test_tls/server.key")).unwrap(),
+    )
+    .unwrap();
+    tokio_rustls::TlsAcceptor::from(Arc::new(tls))
+}
+
+fn test_transport(socket: PathBuf) -> reqwest::Client {
+    let ca = reqwest::Certificate::from_pem(include_bytes!("test_tls/ca.pem")).unwrap();
+    client::builder()
+        .unwrap()
+        .tls_certs_only([ca])
+        .unix_socket(socket)
+        .build()
+        .unwrap()
 }
