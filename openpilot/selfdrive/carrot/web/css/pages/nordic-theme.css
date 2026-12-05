@@ -23,7 +23,8 @@ html[data-theme="light"] {
   --nordic-car-chrome: #7f8693;
   --nordic-car-trim: #2a2e36;
   --nordic-car-tire: #1a1c20;
-  --nordic-car-tire-edge: #1a1c20;
+  --nordic-car-tire-edge: #555c69;
+  --nordic-car-wheel-housing: #14161a;
   --nordic-car-rim-hi: #f5f6f8;
   --nordic-car-rim-lo: #9299a6;
   --nordic-car-rim-well: #383d46;

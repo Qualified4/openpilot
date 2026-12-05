@@ -54,10 +54,14 @@ export async function openRoadViewerSettings() {
   }
 }
 
+export function roadViewerNeedsPairing(state) {
+  return ["disconnected", "re_pair_required", "revoked_or_unknown"].includes(state);
+}
+
 export async function ensureRoadViewerConnection() {
   try {
     const status = await getJson("/api/road-viewer/status");
-    if (["disconnected", "re_pair_required", "revoked_or_unknown"].includes(status.state)) {
+    if (roadViewerNeedsPairing(status.state)) {
       return await openRoadViewerSettings();
     }
     return true;
@@ -68,8 +72,8 @@ export async function ensureRoadViewerConnection() {
 }
 
 // Keep only user-selected originals. Hashing/upload runs on the device; no video conversion here.
-export async function chooseRoadViewerVideos(segments = null, { initialOnlyUnuploaded = true } = {}) {
-  const options = { include_front: false, include_wide: false };
+export async function chooseRoadViewerVideos(segments = null, { initialOnlyUnuploaded = true, initialVideos = {} } = {}) {
+  const options = { include_front: Boolean(initialVideos.include_front), include_wide: Boolean(initialVideos.include_wide) };
   if (segments) options.only_unuploaded = initialOnlyUnuploaded;
   const choices = [
     ['include_front', 'rv_high_quality_front', 'High-quality front video'],
@@ -83,7 +87,7 @@ export async function chooseRoadViewerVideos(segments = null, { initialOnlyUnupl
       <label><input type="radio" name="rv-mode" id="rv-new"${initialOnlyUnuploaded ? " checked" : ""}>${escapeHtml(getUIText('v2_new', 'Send unsent files only'))}</label>
       <label><input type="radio" name="rv-mode" id="rv-all"${initialOnlyUnuploaded ? "" : " checked"}>${escapeHtml(getUIText('v2_all', 'Resend all files, including sent files'))}</label>
       </fieldset><p><label><input type="checkbox" checked disabled>${escapeHtml(getUIText('v2_base', 'Drive data and summary video'))} (rlog · qcamera)</label></p>` : '') +
-      choices.map(([key, label, fallback]) => `<label class="rv-original"><input id="rv-${key}" type="checkbox">${escapeHtml(getUIText(label, fallback))} (${key === 'include_front' ? 'fcamera' : 'ecamera'})</label>`).join('') +
+      choices.map(([key, label, fallback]) => `<label class="rv-original"><input id="rv-${key}" type="checkbox"${options[key] ? " checked" : ""}>${escapeHtml(getUIText(label, fallback))} (${key === 'include_front' ? 'fcamera' : 'ecamera'})</label>`).join('') +
       (segments ? '<p id="rv-upload-summary" role="status"></p>' : ''),
     confirmLabel: segments ? getUIText('upload_send', 'Send') : getUIText('next', 'Next'),
   });
@@ -142,4 +146,242 @@ export async function chooseRoadViewerVideos(segments = null, { initialOnlyUnupl
   revision += 1;
   if (!accepted || (segments && !(summary?.queued_files ?? summary?.queued_segments))) return null;
   return segments ? { ...options, summary } : options;
+}
+
+// The review and the start use the same segment order and file switches.
+export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send, describeSegment = String, scope = "" } = {}) {
+  const host = document.getElementById("hybridTransfer");
+  if (!host) return;
+  if (host.dataset.running === "true") {
+    host.hidden = false;
+    host.focus({ preventScroll: true });
+    return;
+  }
+  const text = (key, fallback, vars) => getUIText(key, fallback, vars);
+  const label = (key, fallback, vars) => escapeHtml(text(key, fallback, vars));
+  const steps = [
+    ["hybrid_transfer_select", "Drive and segments"],
+    ["hybrid_transfer_scope", "Video and connection"],
+    ["hybrid_transfer_review", "Review scope"],
+    ["hybrid_transfer_result", "Transfer result"],
+  ];
+  const controller = new AbortController();
+  host.wizardController?.abort();
+  host.wizardController = controller;
+  const { signal } = controller;
+  const options = { only_unuploaded: onlyUnuploaded, include_front: false, include_wide: false };
+  const selected = new Set();
+  let segments = [];
+  let step = 1;
+  let pending = true;
+  let error = "";
+  let connection = "";
+  let preview = null;
+  let outcome;
+  let retryId = null;
+  let retrySegments = [];
+  const origin = document.activeElement;
+  const ordered = () => segments.filter(segment => selected.has(segment));
+  const mayContinue = () => connection && !roadViewerNeedsPairing(connection);
+  const summaryLabel = () => [
+    scope,
+    text("hybrid_review_segments", "{count} segments", { count: selected.size }),
+    "rlog", "qcamera",
+    options.include_front && "fcamera",
+    options.include_wide && "ecamera",
+    connection && text("rv_state_" + connection, connection),
+  ].filter(Boolean).join(" · ");
+  const action = (id, title, disabled = false) =>
+    `<button class="btn" type="button" data-wizard="${id}" ${disabled ? "disabled" : ""}>${escapeHtml(title)}</button>`;
+
+  function render() {
+    if (signal.aborted) return;
+    const choices = [
+      ["include_front", "rv_high_quality_front", "High-quality front video"],
+      ["include_wide", "rv_wide_video", "Wide video"],
+    ];
+    const reviewCounts = preview && label("v2_counts", "Skip {skipped} · Send {queued} files", {
+      skipped: preview.skipped_files ?? 0, queued: preview.queued_files ?? 0,
+    });
+    const title = label("rv_send", "Send to Road Viewer");
+    const close = action("close", text("close", "Close"));
+    let content = "";
+    if (step === 1) {
+      content = segments.length ? `<fieldset class="hybrid-transfer-segments"><legend>${label("hybrid_transfer_select", "Drive and segments")}</legend>
+        ${segments.map((seg, index) => `<label><input type="checkbox" data-segment-index="${index}" ${selected.has(seg) ? "checked" : ""}> <span title="${escapeHtml(seg)}">${escapeHtml(describeSegment(seg))}</span></label>`).join("")}</fieldset>` : "";
+    } else if (step === 2) {
+      content = `<fieldset><legend>${label("v2_mode", "Transfer mode")}</legend>
+        <label><input type="checkbox" data-wizard-option="only_unuploaded" ${options.only_unuploaded ? "checked" : ""}> ${label("v2_new", "Send unsent files only")}</label>
+        ${choices.map(([key, name, fallback]) => `<label><input type="checkbox" data-wizard-option="${key}" ${options[key] ? "checked" : ""}> ${label(name, fallback)}</label>`).join("")}</fieldset>
+        <div class="hybrid-actions">${action("originals", text("v2_originals", "Add originals · Resend"))}
+        ${action("connection", text("rv_settings", "Road Viewer connection"))}
+        ${action("check", text("hybrid_retry_connection", "Check again"), pending)}</div>`;
+    } else if (step === 3) {
+      content = preview ? `<strong>${reviewCounts}</strong>
+        <p>${label("hybrid_review_segments", "{count} segments", { count: preview.queued_segments })} · ${escapeHtml(formatBytes(preview))}</p>
+        ${preview.skipped?.length ? `<p>${label("rv_skipped_segments", "{count} unavailable segments", { count: preview.skipped.length })}</p>` : ""}
+        ${preview.already_all_uploaded ? `<p>${label("rv_all_uploaded", "The selected files have already been sent.")}</p>` : ""}` : "";
+    } else {
+      content = outcome?.already_all_uploaded ? `<p>${label("rv_all_uploaded", "The selected files have already been sent.")}</p>`
+        : outcome ? `<p>${label("upload_complete_count", "Upload complete {uploaded}/{total}", {
+          uploaded: outcome.uploaded || 0, total: outcome.total || 0,
+        })}</p>${outcome.unconfirmed_files ? `<p>${label("rv_files_unconfirmed", "{count} files remain unconfirmed.", { count: outcome.unconfirmed_files })}</p>` : ""}
+        ${outcome.canceled ? `<p>${label("upload_canceled", "Upload canceled")}</p>` : ""}`
+          : `<p>${label(pending ? "log_uploading" : "hybrid_unconfirmed", pending ? "Uploading…" : "The result could not be confirmed.")}</p>`;
+    }
+    host.innerHTML = `<div class="hybrid-search-head"><h3>${title}</h3>${close}</div>
+      <ol class="hybrid-steps">${steps.map(([key, fallback], index) => `<li ${index + 1 === step ? 'aria-current="step"' : ""}>${label(key, fallback)}</li>`).join("")}</ol>
+      <p class="hybrid-transfer-summary" role="status" id="hybridTransferSummary">${escapeHtml(summaryLabel())}</p>
+      ${error ? `<p class="hybrid-warning" role="alert">${escapeHtml(error)}</p>` : ""}
+      ${pending ? `<p role="status">${label(step === 4 ? "log_uploading" : "loading", step === 4 ? "Uploading…" : "Loading…")}</p>` : ""}
+      ${content}
+      <div class="hybrid-actions">
+        ${step > 1 && step < 4 ? action("back", text("back", "Back"), pending) : ""}
+        ${step <= 2 ? action("next", text("next", "Next"), pending || !selected.size || step === 2 && !mayContinue()) : ""}
+        ${step === 3 ? action("send", text("upload_send", "Send"), pending || !preview?.queued_files) : ""}
+        ${step === 4 && !pending && retryId ? action("retry", text("rv_retry", "Resume upload")) : ""}
+        ${step === 4 && !pending && !retryId && (!outcome || outcome.ok === false) ? action("review", text("hybrid_transfer_review", "Review scope")) : ""}
+      </div>`;
+  }
+
+  const formatBytes = value => {
+    const bytes = (value.summaries || []).reduce((sum, item) => sum + (Number(item.totalSize) || 0), 0);
+    if (!bytes) return "—";
+    const unit = bytes >= 1048576 ? "MiB" : "KiB";
+    const divisor = unit === "MiB" ? 1048576 : 1024;
+    return `${(bytes / divisor).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${unit}`;
+  };
+
+  async function readConnection() {
+    connection = "";
+    if (navigator.onLine === false) throw new Error(text("nordic_offline", "Device offline"));
+    const status = await requestJson("/api/road-viewer/status", { cache: "no-store", signal });
+    connection = status.state || "";
+    if (["unreachable", "authentication_failed"].includes(connection)) {
+      error = text("hybrid_previous_rv_error", "The previous transfer could not reach Road Viewer. Try again after restoring the connection.");
+    }
+  }
+
+  async function review() {
+    preview = null;
+    await readConnection();
+    if (!mayContinue()) {
+      step = 2;
+      return;
+    }
+    preview = await postJson("/api/road-viewer/summary", { segments: ordered(), ...options });
+    if (!preview?.queued_files && !preview?.already_all_uploaded) {
+      error = text("hybrid_no_files", "There are no available files in this scope.");
+    }
+  }
+
+  async function transfer({ retry = false } = {}) {
+    await readConnection();
+    if (!mayContinue()) {
+      step = 2;
+      return;
+    }
+    step = 4;
+    outcome = null;
+    host.dataset.running = "true";
+    render();
+    try {
+      const result = await send(retry ? retrySegments : ordered(), {
+        destination: "road_viewer", confirm: false, reviewed: { ...options, summary: preview },
+        onlyUnuploaded: retry ? false : options.only_unuploaded, retryJobId: retry ? retryId : null,
+        showResult: false,
+      });
+      if (result?.error === "retry_unavailable") {
+        retryId = null;
+        step = 3;
+        options.only_unuploaded = true;
+        await review();
+        error = text("hybrid_retry_expired", "Resume data is unavailable. Review the remaining unsent files.");
+      } else {
+        outcome = result;
+        retryId = result?.retry_job_id || null;
+        retrySegments = retryId ? result.results.map(item => item.segment) : [];
+        if (result?.error) error = roadViewerError(result.error);
+      }
+    } finally {
+      delete host.dataset.running;
+    }
+  }
+
+  async function changeStep(operation, fallbackStep = step) {
+    pending = true;
+    error = "";
+    host.scrollTop = 0;
+    render();
+    try {
+      await operation();
+    } catch (failure) {
+      if (!signal.aborted) {
+        step = fallbackStep;
+        error = failure.name === "AbortError" ? "" : roadViewerError(failure);
+      }
+    } finally {
+      pending = false;
+      if (!host.hidden) render();
+    }
+  }
+
+  host.onchange = event => {
+    const input = event.target;
+    if (input.dataset.wizardOption) {
+      options[input.dataset.wizardOption] = input.checked;
+      preview = null;
+      host.querySelector("#hybridTransferSummary").textContent = summaryLabel();
+      return;
+    }
+    const segment = segments[Number(input.dataset.segmentIndex)];
+    if (!segment) return;
+    if (input.checked) selected.add(segment);
+    else selected.delete(segment);
+    const summary = host.querySelector("#hybridTransferSummary");
+    summary.textContent = summaryLabel();
+    const next = host.querySelector('[data-wizard="next"]');
+    if (next) next.disabled = !selected.size;
+  };
+  host.onclick = async event => {
+    const id = event.target.closest("[data-wizard]")?.dataset.wizard;
+    if (id === "close") {
+      host.hidden = true;
+      if (!host.dataset.running) controller.abort();
+      origin?.focus({ preventScroll: true });
+      return;
+    }
+    if (!id || pending) return;
+    if (id === "originals") {
+      const choice = await chooseRoadViewerVideos(null, { initialVideos: options });
+      if (choice) {
+        Object.assign(options, choice);
+        preview = null;
+        render();
+      }
+    } else if (id === "connection") {
+      await openRoadViewerSettings();
+      await changeStep(readConnection);
+    } else if (id === "check") await changeStep(readConnection);
+    else if (id === "back") {
+      step -= 1;
+      error = "";
+      render();
+    } else if (id === "next" && step === 1) {
+      step = 2;
+      await changeStep(readConnection);
+    } else if (id === "next" || id === "review") {
+      step = 3;
+      await changeStep(review, 2);
+    } else if (id === "send") await changeStep(transfer, 2);
+    else if (id === "retry") await changeStep(() => transfer({ retry: true }), 4);
+    if (!host.hidden) host.focus({ preventScroll: true });
+  };
+  host.hidden = false;
+  host.focus({ preventScroll: true });
+  await changeStep(async () => {
+    segments = [...new Set((typeof source === "function" ? await source() : source) || [])].filter(Boolean);
+    segments.forEach(segment => selected.add(segment));
+    if (!segments.length) error = text("no_selected_segments", "No segments selected.");
+  }, 1);
 }

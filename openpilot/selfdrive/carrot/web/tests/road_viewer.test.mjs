@@ -133,6 +133,7 @@ test("recent and individual log menus expose both destinations at the same level
         return action;
       },
       uploadDashcamSegments: async (segments, options) => uploads.push({ segments: Array.from(segments), destination: options?.destination || "web" }),
+      startRoadViewerTransfer: async (segments) => uploads.push({ segments: Array.from(segments), destination: "road_viewer" }),
     });
     await show("route", "route--1");
     assert.deepEqual(uploads, [{ segments: ["route--1"], destination: action === "upload" ? "web" : "road_viewer" }]);
@@ -149,12 +150,12 @@ test("log menu sends the selection across routes, including collapsed routes", a
     dashcamState: { selected, routes: [], expanded: new Set() },
     getUIText: (_key, fallback, values) => fallback.replace("{count}", values?.count),
     LOGS_MENU_SORT: "sort", LOGS_MENU_UPLOAD: "upload_recent", LOGS_RECENT_UPLOAD_LIMITS: [2, 5, 10],
-    uploadDashcamSegments: async (segments, options) => calls.push({ segments: Array.from(segments), destination: options.destination }),
+    startRoadViewerTransfer: (segments, options) => calls.push({ segments: Array.from(segments), onlyUnuploaded: options.onlyUnuploaded }),
   });
   assert.equal(menu.choices().find((item) => item.value === "upload_selected_road_viewer").label,
     "Send 2 selected segments to Road Viewer");
   await menu.run("upload_selected_road_viewer");
-  assert.deepEqual(calls, [{ segments: Array.from(selected), destination: "road_viewer" }]);
+  assert.deepEqual(calls, [{ segments: Array.from(selected), onlyUnuploaded: false }]);
   selected.clear();
   assert.ok(!menu.choices().some((item) => item.value === "upload_selected_road_viewer"));
 });

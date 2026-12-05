@@ -49,6 +49,8 @@ On a fresh install, `Device > Web Settings > Layout` starts with **Area 1 full s
 
 ## Using the Settings screen
 
+**Search** and the Settings list both open the same setting detail. Switches save immediately, with confirmation for protected changes. Enter a number below the ruler and select **Save**, or use `−` and `+` to adjust one step.
+
 Carrot Web provides:
 
 - **Category navigation** through category, group, and section

@@ -218,6 +218,8 @@
           <ellipse class="nordic-car-glow" cx="244" cy="146.5" rx="204" ry="15" fill="url(#nordicCarGlow)"/>
           <path class="nordic-car-arch" d="M81 126A36.5 36.5 0 0 1 154 126Z"/>
           <path class="nordic-car-arch" d="M340 126A36.5 36.5 0 0 1 413 126Z"/>
+          <path class="nordic-car-wheel-housing" d="M151.98 125.6A36.1 36.1 0 1 0 83.02 125.6Z"/>
+          <path class="nordic-car-wheel-housing" d="M410.98 125.6A36.1 36.1 0 1 0 342.02 125.6Z"/>
           <path class="nordic-car-body" fill="url(#nordicCarBody)" d="M24.2 103.5C23.8 97 24.4 89.5 25.6 83.5C27.2 76.5 30.8 72 33 67.5L35 57.5L31 50.8C30.8 49.4 31.8 48.3 33.8 48.2C43 48.0 54 45.8 68 41.2C102 30.2 136 18.8 176 13.8C194 11.7 216 11.6 238 13.2C264 15.2 287 23.6 312 36.5L336 48.5C368 50.8 400 55.6 426 63.8C437 67.4 445.5 71.8 450.5 76.5L449.5 79.2L454.2 83.2C454.9 91 453.5 101 450.4 108.5L456.2 117.5C456.7 119.5 455.2 121.6 452.5 122.6C441 125.2 426 126.4 410.5 125.8A35.7 35.7 0 1 0 342.5 125.8H151.5A35.7 35.7 0 1 0 83.5 125.8C64 123.5 45 118.2 31 110.5C27 108.2 24.8 106 24.2 103.5Z"/>
           <path class="nordic-car-trim" d="M137.5 19.4L138 11.6C138.2 10.9 139.2 10.8 140.4 11.2L155.5 16.0C149.5 17.0 143.5 18.1 137.5 19.4ZM31.5 50.2C32.4 48.8 34.4 48.4 38 49.2L59.5 57.5C57.5 62.2 51.5 66.2 44.5 67.6L33.2 68.5L35 57.5ZM41.5 81.8L64.5 107.8L60.2 108.4L47.5 89.2ZM24.5 92.2C38 100.5 51 108.8 63 114.2L82.8 116.5L83.5 125.8C68 123.8 54 120.2 42 115.2L30 105.5L24.5 102.2ZM152 121.2H341L342.5 125.8H151.5ZM331.5 65.4L359.5 65.6L355.2 68.8L332.2 68.6ZM416.8 74.6L449.4 75.0L450.5 78.4L425.8 78.0ZM412.5 123.5L439 122.2L454.5 119.5C454.2 121.2 453 122.3 450.5 123.0C439 125.2 425 126.2 410.5 125.8ZM296 52.5L308.5 53.8L314.5 60.8L306 61.5L299.5 56.5Z"/>
           <path class="nordic-car-grille" d="M431.2 82.8L446.2 83.0L438.4 107.6H426.0C423.2 107.6 422.2 104.5 424.0 100.2ZM449.2 83.2L453.8 83.4C454.5 90.5 453.3 100.2 450.4 107.6H441.8ZM433.5 114.6L453.5 113.6L455.2 117.2L429.8 119.2Z"/>
@@ -248,7 +250,13 @@
         <section class="nordic-card nordic-unsent">
           <h2 data-nordic-text="nordic_unsent">미전송 주행 기록</h2>
           <p id="nordicUnsentCount" class="nordic-metric" aria-live="polite">—</p>
+          <p id="nordicHomeRvStatus" role="status"></p>
           <button id="nordicHomeLogs" type="button" class="btn btn--filled">주행 기록 보기</button>
+          <div class="nordic-latest">
+            <h3 data-nordic-text="hybrid_latest">최신 미전송 주행</h3>
+            <p id="nordicLatestDrive">—</p>
+            <button id="nordicSendLatest" class="btn" type="button" disabled data-nordic-text="nordic_send_recent">최근 미전송 주행 보내기</button>
+          </div>
         </section>
         <section class="nordic-quick">
           <h2 data-nordic-text="nordic_quick">내 주행 감각</h2>
@@ -418,7 +426,14 @@
           <h2 id="toolsTitle" class="page-title">Tools</h2>
         </div>
         <div class="v2-device-grid">
-          <section class="v2-card"><h3 data-nordic-text="v2_software">소프트웨어</h3><strong id="deviceVersion">—</strong><p id="deviceUpdateState">—</p>
+          <section class="v2-card hybrid-update" id="updateCard"><h3 data-nordic-text="v2_software">소프트웨어</h3><strong id="deviceVersion">—</strong><p id="deviceUpdateState" role="status">—</p>
+            <ol class="hybrid-steps" aria-label="Software update">
+              <li id="updateStep1" data-nordic-text="hybrid_update_check">확인</li>
+              <li id="updateStep2" data-nordic-text="hybrid_update_download">다운로드</li>
+              <li id="updateStep3" data-nordic-text="hybrid_update_ready">적용 준비 완료</li>
+              <li id="updateStep4" data-nordic-text="hybrid_update_confirm">재부팅 확인</li>
+            </ol>
+            <p id="hybridUpdateTarget" hidden></p>
             <div class="nordic-update-actions">
               <button id="nordicDeviceUpdate" data-nordic-text="nordic_check_update" class="btn" type="button">업데이트 확인</button>
               <button id="btnGitPull" hidden class="btn git-pull-btn" type="button">
@@ -503,7 +518,7 @@
               <button id="btnDeviceLang" class="btn" hidden style="display:none;">Device Lang</button>
               <button id="btnDeleteVideos" class="btn btn--danger">delete all videos</button>
               <button id="btnDeleteLogs" class="btn btn--danger">delete all logs</button>
-              <button id="btnReboot" class="btn">reboot</button>
+              <button id="btnReboot" class="btn" type="button" data-nordic-text="hybrid_general_reboot">일반 재부팅</button>
               <button id="nordicPowerOff" type="button" class="btn btn--danger" data-nordic-text="power_off">전원 끄기</button>
             </div>
           </div>
@@ -673,7 +688,13 @@
           <div id="dashcamStatus" class="dashcam-status" hidden></div>
           <div id="dashcamStorage" class="dashcam-storage" hidden aria-live="polite"></div>
           <h3 class="v2-recent-title" data-nordic-text="v2_recent_drives">최근 주행</h3>
-          <div id="dashcamRoutes" class="dashcam-routes"></div>
+          <div id="hybridTransfer" class="v2-card hybrid-transfer" hidden tabindex="-1"></div>
+          <div class="hybrid-records" id="hybridRecords">
+            <div id="dashcamRoutes" class="dashcam-routes" tabindex="-1"></div>
+            <section id="dashcamDetail" class="hybrid-record-detail" tabindex="-1">
+              <div id="dashcamDetailCard"></div>
+            </section>
+          </div>
         </section>
 
         <section id="logsScreenPanel" class="logs-panel" role="tabpanel" hidden aria-labelledby="logsTabScreen">
@@ -1028,6 +1049,27 @@
 
   <video id="rtcVideo" class="rtcVideo rtcVideo--shared" autoplay playsinline muted disablepictureinpicture></video>
 
+  <div class="hybrid-searchbar">
+    <button id="hybridSearchOpen" class="btn" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" data-nordic-text="hybrid_search">통합 검색</button>
+  </div>
+  <dialog id="hybridSearchPanel" class="hybrid-search-panel" aria-labelledby="hybridSearchTitle" hidden>
+    <form id="hybridSearchForm" role="search">
+      <div class="hybrid-search-head">
+        <h2 id="hybridSearchTitle" data-nordic-text="hybrid_search">통합 검색</h2>
+        <button type="button" class="btn" id="hybridSearchClose" data-nordic-text="close">닫기</button>
+      </div>
+      <input id="hybridSearchInput" type="search" autocomplete="off" class="input-text" aria-labelledby="hybridSearchTitle">
+      <div class="hybrid-search-filters" id="hybridSearchFilters">
+        <button class="btn" type="button" data-search-kind="all" aria-pressed="true" data-nordic-text="hybrid_all">전체</button>
+        <button class="btn" type="button" data-search-kind="setting" aria-pressed="false" data-nordic-text="nordic_nav_settings">주행 설정</button>
+        <button class="btn" type="button" data-search-kind="logs" aria-pressed="false" data-nordic-text="nordic_nav_logs">주행 기록</button>
+        <button class="btn" type="button" data-search-kind="tools" aria-pressed="false" data-nordic-text="nordic_device">기기</button>
+      </div>
+      <p id="hybridSearchStatus" role="status"></p>
+      <div id="hybridSearchResults"></div>
+      <button id="hybridSearchMore" type="button" class="btn" hidden data-nordic-text="hybrid_more">이전 기록 더 찾기</button>
+    </form>
+  </dialog>
   <nav class="topbar" aria-label="CarrotPilot">
     <span class="tab-indicator" hidden aria-hidden="true"></span>
     <div class="nordic-wordmark">CarrotPilot</div>

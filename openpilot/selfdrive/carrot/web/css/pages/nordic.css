@@ -28,6 +28,7 @@
   --nordic-car-rim-hi: #d3d7dd;
   --nordic-car-rim-lo: #858b96;
   --nordic-car-rim-well: #1c1e22;
+  --nordic-car-wheel-housing: transparent;
   --nordic-car-lamp: #ffd9a0;
   --nordic-car-lamp-off: #7d828c;
   --nordic-car-tail: #c85a5a;
@@ -207,6 +208,9 @@ nav.topbar.has-tab-indicator .nav-btn.active::before { display: none; }
 .nordic-car-shadow { opacity: var(--nordic-car-shadow-strength); }
 .nordic-car-body { stroke: var(--nordic-car-seam); stroke-width: .6; }
 .nordic-car-arch, .nordic-car-rim-well, .nordic-car-grille { fill: var(--nordic-car-rim-well); }
+.nordic-car-wheel-housing { display: none; }
+html[data-theme="light"] .nordic-car-arch { display: none; }
+html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(--nordic-car-wheel-housing); stroke: none; }
 .nordic-car-trim { fill: var(--nordic-car-trim); }
 .nordic-car-tire { fill: var(--nordic-car-tire); stroke: var(--nordic-car-tire-edge); stroke-width: .9; }
 .nordic-car-rim-edge { stroke: var(--nordic-car-rim-lo); stroke-width: 1.3; }
@@ -490,7 +494,6 @@ nav.topbar.has-tab-indicator .nav-btn.active::before { display: none; }
 #btnToolsAssistant { word-break: keep-all; }
 
 @media (min-width: 768px) {
-  #pageSetting #settingToolShortcuts { display: none; }
   #pageSetting #nordicMaster { max-height: none; overflow: visible; }
   #pageSetting .nordic-recent { padding: 16px max(24px, calc((100vw - 1000px) / 2)) 8px; }
   #pageSetting #settingScreenGroups { --setting-landscape-fab-reserve: 0px; }
@@ -752,3 +755,154 @@ html[data-theme="light"] .intro { --md-outline-var: var(--nordic-secondary); }
 html[data-theme="light"] #pageSetting .setting-doc-markdown pre { background: var(--nordic-raised); }
 html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-action-filled); color: var(--md-on-action-filled); }
 #appDialogConfirm:disabled { background: var(--nordic-raised); color: var(--nordic-muted); cursor: default; }
+
+/* The four primary views share one search entry and one set of panels. */
+#pageSetting #settingToolShortcuts { display: none; }
+#swipeContainer:not(:has(:is(#pageHome, #pageSetting, #pageLogs, #pageTools):not([hidden]))) ~ .hybrid-searchbar { display: none; }
+.hybrid-searchbar {
+  position: fixed;
+  z-index: 121;
+  top: env(safe-area-inset-top, 0px);
+  right: max(12px, calc((100vw - 1000px) / 2));
+  height: 52px;
+  display: flex;
+  align-items: center;
+}
+.hybrid-searchbar .btn,
+.hybrid-search-panel .btn,
+.hybrid-actions .btn,
+.hybrid-tuner-entry .btn,
+.hybrid-transfer :is(input[type="checkbox"], label) { min-height: 44px; }
+.hybrid-searchbar .btn { min-width: 44px; background: var(--nordic-surface); padding-inline: 12px; }
+.hybrid-search-panel {
+  position: fixed;
+  z-index: 122;
+  inset: calc(var(--app-vv-top, 0px) + env(safe-area-inset-top, 0px) + 8px) 0 auto;
+  width: min(calc(100% - 24px), 640px);
+  max-width: none;
+  max-height: calc(var(--app-vv-height, 100dvh) - 24px);
+  margin: 0 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--nordic-surface);
+  color: var(--nordic-text);
+  border: 1px solid var(--nordic-line);
+  border-radius: 12px;
+  box-shadow: 0 0 0 100vmax var(--popup-backdrop);
+  padding: 16px;
+}
+.hybrid-search-panel[hidden], .hybrid-transfer[hidden], .hybrid-search-panel [hidden] { display: none; }
+.hybrid-search-panel form { display: grid; gap: 8px; }
+.hybrid-search-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.hybrid-search-head :is(h2, h3) { margin: 0; }
+.hybrid-search-filters, .hybrid-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.hybrid-search-filters [aria-pressed="true"], .hybrid-steps [aria-current="step"] {
+  background: var(--nordic-tint);
+  color: var(--nordic-accent);
+  font-weight: 700;
+}
+.hybrid-search-result.btn {
+  display: grid;
+  justify-items: start;
+  width: 100%;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 8px 12px;
+  margin-bottom: 4px;
+}
+.hybrid-search-result span { color: var(--nordic-secondary); }
+.nordic-latest, .hybrid-local-manage {
+  border-top: 1px solid var(--nordic-line);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.nordic-latest h3, .hybrid-local-manage h4 { margin: 0 0 8px; }
+.nordic-latest .btn, #dashcamRoutes [data-action="retry-routes"] { min-height: 44px; }
+.hybrid-records { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 auto; min-height: 0; }
+.hybrid-record-detail { min-width: 0; min-height: 0; overflow: auto; display: none; padding: 8px 12px 16px; }
+.hybrid-record-detail .dashcam-route-card { height: auto; min-width: 0; }
+.hybrid-record-detail .dashcam-route-head { cursor: default; }
+.hybrid-record-detail .dashcam-selection-row { padding: 0; }
+.hybrid-record-detail :is(.hybrid-route-play, .dashcam-menu-btn, .dashcam-segment-check) {
+  min-width: 44px;
+  min-height: 44px;
+}
+.hybrid-record-detail .dashcam-route-delete { margin-top: 4px; }
+.hybrid-record-detail .dashcam-route-main { min-width: 0; width: 100%; }
+.hybrid-record-detail :is(.dashcam-route-title, .dashcam-route-subtitle) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.hybrid-transfer {
+  overflow: auto;
+  min-height: 128px;
+  max-height: min(65%, 480px);
+  margin: 4px var(--logs-content-inline);
+  padding: 12px;
+  flex-shrink: 0;
+}
+#pageLogs:has(#hybridTransfer:not([hidden])) :is(#nordicPending, .v2-recent-title) { display: none; }
+.hybrid-transfer fieldset { border: 1px solid var(--nordic-line); border-radius: 8px; padding: 8px; }
+.hybrid-transfer fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.hybrid-transfer-segments { max-height: 144px; overflow: auto; }
+.hybrid-transfer-summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px;
+  background: var(--nordic-raised);
+  border-radius: 8px;
+}
+.hybrid-actions { margin-block: 8px; }
+.hybrid-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  list-style: none;
+  padding: 0;
+  margin-block: 8px;
+}
+.hybrid-steps li {
+  display: grid;
+  align-content: center;
+  min-height: 44px;
+  text-align: center;
+  padding: 4px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  border-radius: 8px;
+  border: 1px solid var(--nordic-line);
+}
+.hybrid-steps [data-complete="true"] { color: var(--nordic-ok); }
+.hybrid-warning { border-inline-start: 2px solid var(--nordic-accent); padding: 8px; }
+.hybrid-tuner-entry { display: flex; flex-wrap: wrap; gap: 8px; }
+.hybrid-tuner-entry label { flex: 1 1 144px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.hybrid-tuner-entry label span { grid-column: 1 / -1; }
+.hybrid-tuner-entry input { width: 100%; min-height: 44px; }
+.hybrid-tuner-entry .btn { align-self: center; }
+.hybrid-tuner-entry p { margin: 0; flex-basis: 100%; }
+.hybrid-switch-status { color: var(--nordic-secondary); font-size: .85em; }
+#nordicMaster [role="switch"] { min-height: 56px; }
+#nordicMaster [role="switch"] .hybrid-switch-status { display: block; margin-top: 4px; }
+
+@media (width < 768px) {
+  #swipeContainer:has(:is(#pageHome, #pageSetting, #pageLogs, #pageTools):not([hidden])) {
+    margin-top: calc(52px + env(safe-area-inset-top, 0px));
+  }
+  #pageSetting.page--setting, #pageLogs .logs-shell, #pageTools {
+    max-height: calc(var(--app-vv-height, 100dvh) - 52px - var(--nordic-nav-height, 52px));
+  }
+  .hybrid-records.has-detail .hybrid-record-detail { display: block; }
+  .hybrid-records.has-detail #dashcamRoutes { display: none; }
+}
+@media (min-width: 768px) {
+  .hybrid-records { grid-template-columns: minmax(216px, .85fr) minmax(0, 1.15fr); }
+  .hybrid-record-detail { display: block; border-inline-start: 1px solid var(--nordic-line); }
+  .hybrid-record-detail .dashcam-route-card { display: block; }
+}

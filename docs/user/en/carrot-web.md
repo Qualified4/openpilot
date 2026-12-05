@@ -23,6 +23,8 @@ Carrot Web is a local device-management interface. Do not expose it directly to 
 
 ## Pages at a glance
 
+Use **Search** at the top to find settings, drives by date, and device actions. A result opens its detail. Home shows the total unsent range separately from the latest unsent drive. In Device, check and download an update, wait for it to be ready, then choose **Reboot to apply** and confirm.
+
 The navigation bar sits at the bottom below 768 px and at the top from 768 px.
 
 | Tab | Main purpose |

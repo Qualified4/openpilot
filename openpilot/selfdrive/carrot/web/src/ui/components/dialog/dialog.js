@@ -29,6 +29,7 @@ const MODAL_SURFACE_IDS = Object.freeze([
   "appBranchPicker",
   "appCarPicker",
   "settingSearchPanel",
+  "hybridSearchPanel",
 ]);
 
 function choiceText(choice) {

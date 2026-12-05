@@ -46,7 +46,7 @@ function roadSvg(model, value, fraction, text, escape) {
   return `<svg viewBox="0 0 320 118" role="img" aria-label="${escape(text("nordic_preview", "Illustrative setting preview"))}">${body}</svg>`;
 }
 
-export function createNordicTuner({ document, def, model, title, text, escape, initial, commit, prompt, invalid }) {
+export function createNordicTuner({ document, def, model, title, text, escape, initial, commit, invalid }) {
   const { min, max, step } = rulerBounds(def);
   const trackSize = (max - min) / step;
   const tickWidth = 10;
@@ -58,18 +58,29 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   root.className = "nordic-tuner";
   root.innerHTML = `
     ${model.viz ? '<div class="nordic-road"></div>' : ""}
-    <button type="button" class="nordic-number"><strong></strong><small></small><span>${escape(text("nordic_direct", "Tap to enter a number"))}</span></button>
+    <div class="nordic-number"><strong></strong><small></small></div>
     <p class="nordic-compare"></p>
     <div class="nordic-ruler" role="slider" tabindex="0" aria-label="${escape(title)}">
       <div class="nordic-ticks" aria-hidden="true"><i>${escape(text("nordic_default_mark", "Default"))}</i></div><span class="nordic-needle" aria-hidden="true"></span>
     </div>
     <div class="nordic-ends"><span>${escape(model.lower || model.label(min))}</span><span>${escape(model.upper || model.label(max))}</span></div>
+    <div class="hybrid-tuner-entry">
+      <label><span>${escape(text("hybrid_direct", "Enter a number"))}</span>
+        <input class="input-text" inputmode="${min < 0 ? "text" : "decimal"}" autocomplete="off">
+        <small>${escape(model.suffix || "")}</small>
+      </label>
+      <button type="button" class="btn" data-save>${escape(text("save", "Save"))}</button>
+      <p data-input-status role="status"></p>
+    </div>
     <div class="nordic-steps">${[-5, -1, 1, 5].map(ticks => `<button type="button" class="btn" data-ticks="${ticks}">${escape(text("nordic_ticks", "{steps} steps", { steps: (ticks > 0 ? "+" : "−") + Math.abs(ticks) }))}</button>`).join("")}</div>
   `;
   const number = root.querySelector(".nordic-number");
   const valueText = number.querySelector("strong");
   const unitText = number.querySelector("small");
   const compare = root.querySelector(".nordic-compare");
+  const input = root.querySelector(".hybrid-tuner-entry input");
+  const saveButton = root.querySelector("[data-save]");
+  const inputStatus = root.querySelector("[data-input-status]");
   const ruler = root.querySelector(".nordic-ruler");
   const strip = root.querySelector(".nordic-ticks");
   const visual = root.querySelector(".nordic-road");
@@ -91,6 +102,26 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   let preview = stored;
   let drag = null;
   let saving = false;
+  let dirty = false;
+  let composing = false;
+  function directValue() {
+    const raw = input.value.trim().replace(",", ".").replace("−", "-");
+    if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(raw)) return null;
+    const parsed = Number(raw) * model.scale;
+    if (!Number.isFinite(parsed)) return null;
+    return { parsed, value: directRulerValue(parsed, def) };
+  }
+
+  function paintInput() {
+    if (!dirty) input.value = model.number(stored);
+    input.disabled = saving;
+    const direct = directValue();
+    saveButton.disabled = saving || composing || !direct || direct.value === stored;
+    inputStatus.textContent = saving ? text("hybrid_saving", "Saving…")
+      : direct && Math.abs(direct.parsed - direct.value) > 1e-6
+        ? text("hybrid_adjusted", "Will save {value}", { value: model.label(direct.value) }) : "";
+  }
+
   function paint(value) {
     preview = value;
     const label = model.label(value);
@@ -110,6 +141,8 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     ruler.setAttribute("aria-valuenow", model.number(Math.max(min, Math.min(max, value))));
     ruler.setAttribute("aria-valuetext", label);
     strip.style.transform = `translateX(${-position(value)}px)`;
+    ruler.setAttribute("aria-disabled", String(saving));
+    paintInput();
     buttons.forEach(button => {
       button.disabled = saving || stepRulerValue(value, Number(button.dataset.ticks), def) === value;
     });
@@ -120,8 +153,13 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     if (saving || value === stored || !root.isConnected) return paint(stored);
     saving = true;
     paint(value);
-    try { await commit(value); }
-    finally {
+    try {
+      const confirmed = await commit(value);
+      if (confirmed != null) {
+        stored = Number(displayRaw(def, confirmed));
+        dirty = false;
+      }
+    } finally {
       saving = false;
       paint(stored);
     }
@@ -161,14 +199,31 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   for (const button of buttons) {
     button.addEventListener("click", () => void save(stepRulerValue(stored, Number(button.dataset.ticks), def)));
   }
-  number.addEventListener("click", async () => {
-    if (saving) return;
-    const result = await prompt(model.entryText(stored), model.label(min), model.label(max));
-    if (result === null || result === model.entryText(stored)) return;
-    const input = result.trim().replace(",", ".");
-    if (!input || !Number.isFinite(Number(input))) return invalid();
-    await save(directRulerValue(Number(input) * model.scale, def));
+  input.addEventListener("compositionstart", () => {
+    composing = true;
+    saveButton.disabled = true;
   });
+  input.addEventListener("compositionend", () => {
+    composing = false;
+    dirty = true;
+    paintInput();
+  });
+  input.addEventListener("input", () => {
+    dirty = true;
+    if (!composing) paintInput();
+  });
+  function saveInput() {
+    if (saving || composing) return;
+    const direct = directValue();
+    if (!direct) return invalid();
+    void save(direct.value);
+  }
+  input.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || composing) return;
+    event.preventDefault();
+    saveInput();
+  });
+  saveButton.addEventListener("click", saveInput);
 
   paint(stored);
   return { root, sync(value) {

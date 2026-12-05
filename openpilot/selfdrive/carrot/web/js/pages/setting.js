@@ -776,7 +776,7 @@ function restoreSettingInlineSearch(query = "") {
   settingValueRepository.invalidateGroup(SETTING_INLINE_SEARCH_GROUP);
 }
 
-async function applySettingInlineSearch(query = settingInlineSearchView.getQuery(), { preferTitle = false } = {}) {
+async function applySettingInlineSearch(query = settingInlineSearchView.getQuery(), { preferTitle = false, pushHistory = true } = {}) {
   settingInlineSearchView.cancelPending();
   if (!SETTINGS || CURRENT_PAGE !== "setting" || !isCarrotSettingTabActive()) return;
   const nextQuery = String(query || "").trim();
@@ -821,7 +821,7 @@ async function applySettingInlineSearch(query = settingInlineSearchView.getQuery
   }
 
   if (!isSettingSplitMode()) {
-    if (!wasSearching) {
+    if (!wasSearching && pushHistory) {
       history.pushState({ page: "setting", screen: "items", group: SETTING_INLINE_SEARCH_GROUP }, "");
     }
     await showSettingInlineSearchResultsInGroups();
@@ -832,7 +832,7 @@ async function applySettingInlineSearch(query = settingInlineSearchView.getQuery
   CURRENT_GROUP = SETTING_INLINE_SEARCH_GROUP;
   CURRENT_SETTING_DETAIL = null;
   const restoreInputFocus = settingInlineSearchView.isFocused();
-  showSettingScreen("items", !wasSearching);
+  showSettingScreen("items", !wasSearching && pushHistory);
   if (!wasSearching) renderGroups({ animateGroups: false });
   mountSettingInlineSearch();
   if (restoreInputFocus) settingInlineSearchView.focus();
@@ -2729,7 +2729,9 @@ async function renderItems(group, options = {}) {
 
   if (profile && !detailMode) appendSettingProfileHeader(profile, itemsBox);
 
-  if (!detailMode && getSettingDerivedModel().getGroupMeta(group)?.category === "PROTECTED") {
+  if (getSettingDerivedModel().getGroupMeta(group)?.category === "PROTECTED" ||
+      detailMode && list.some(entry => entry.item?.risk === "high" ||
+        getSettingDerivedModel().getGroupMeta(entry.group)?.category === "PROTECTED")) {
     const notice = document.createElement("p");
     notice.className = "setting-protection-notice";
     notice.textContent = getUIText(
@@ -2883,9 +2885,6 @@ async function renderItems(group, options = {}) {
       const tuner = window.CarrotNordicSettings.createTuner({
         document, def: p, model, title, text: getUIText, escape: escapeHtml, initial: cur,
         commit: commitSettingValue,
-        prompt: (value, min, max) => appPrompt(`${min} – ${max}`, {
-          title, defaultValue: value, showCancel: true, inputMode: "decimal",
-        }),
         invalid: () => showAppToast(getUIText("setting_value_invalid", "Enter a valid number."), { tone: "error" }),
       });
       nordicTuners.set(el, tuner);
@@ -3237,8 +3236,28 @@ async function renderItems(group, options = {}) {
     }
 
     if (toggleInput) {
-      toggleInput.onchange = () => {
-        commitSettingValue(toggleInput.checked ? 1 : 0);
+      const status = document.createElement("small");
+      const immediate = () => getUIText("hybrid_immediate", "Saves immediately");
+      status.textContent = immediate();
+      status.className = "hybrid-switch-status";
+      status.setAttribute("aria-live", "polite");
+      top.appendChild(status);
+      if (!profile && !(name in values)) toggleInput.disabled = true;
+      toggleInput.onchange = async () => {
+        const next = toggleInput.checked ? 1 : 0;
+        const before = val.dataset.committedValue;
+        toggleInput.disabled = true;
+        toggleInput.checked = Number(before) === 1;
+        let failed = false;
+        try {
+          const category = getSettingDerivedModel().getGroupMeta(originGroup)?.category;
+          if (!profile && !await confirmNordicSwitch(p, category, next)) return;
+          status.textContent = getUIText("hybrid_saving", "Saving…");
+          failed = await commitSettingValue(next) == null;
+        } finally {
+          toggleInput.disabled = !profile && !(name in values);
+          status.textContent = failed ? getUIText("hybrid_save_failed", "Save failed · Try again") : immediate();
+        }
       };
     }
 

@@ -1,27 +1,40 @@
 "use strict";
 
+import { createGlobalSearch } from "../features/search/global.js";
+import { roadViewerNeedsPairing } from "../features/road_viewer/index.js";
+
 function expandNordicAdvanced(group) {
   if (settingAdvancedOpen || getSettingDerivedModel().getGroupMeta(group)?.category !== "ADVANCED") return;
   settingAdvancedOpen = true;
   renderGroups({ animateGroups: false });
 }
 
-async function openNordicSetting(name) {
-  showPage("setting", true);
+async function openNordicSetting(name, { replaceHistory = false } = {}) {
+  showPage("setting", !replaceHistory);
   await loadSettings();
   if (!isCarrotSettingTabActive()) await switchSettingTab("carrot");
   const entry = rebuildSettingSearchEntries().find(item => item.name === name && item.source !== "profile");
   if (!entry || CURRENT_PAGE !== "setting") return;
   expandNordicAdvanced(entry.group);
-  if (entry.searchOnly) {
-    await applySettingInlineSearch(entry.name);
-    await selectSettingDetail(SETTING_INLINE_SEARCH_GROUP, name);
-  } else {
-    const target = entry.detailParent || name;
-    await activateSettingGroup(entry.group, true, { animateItems: false });
-    await selectSettingDetail(entry.group, target);
-    if (target !== name) focusSettingItem(name);
-  }
+  const group = entry.searchOnly ? SETTING_INLINE_SEARCH_GROUP : entry.group;
+  const target = entry.detailParent || name;
+  if (entry.searchOnly) await applySettingInlineSearch(entry.name, { pushHistory: !replaceHistory });
+  else await activateSettingGroup(group, !replaceHistory, { animateItems: false });
+  await selectSettingDetail(group, target, !replaceHistory);
+  if (replaceHistory) history.replaceState({
+    page: "setting", screen: "detail", group, settingName: target,
+    ...(entry.searchOnly ? { inlineSearchQuery: entry.name } : {}),
+  }, "");
+  if (target !== name) focusSettingItem(name);
+  else document.getElementById("itemsTitle")?.focus();
+}
+
+async function confirmNordicSwitch(item, group, next) {
+  if (item.name === "DriverMonitoringMode" && next === 1) return true;
+  if (group !== "PROTECTED" && item.risk !== "high") return true;
+  return appConfirm(getUIText("setting_protection_notice"), {
+    title: settingItemTitle(item, item.name), confirmDanger: true,
+  });
 }
 
 function renderNordicMaster() {
@@ -85,22 +98,41 @@ function renderNordicMaster() {
         button.append(label, value);
         if (getSettingControlConfig(item).kind === "toggle") {
           button.setAttribute("role", "switch");
+          const status = document.createElement("small");
+          status.className = "hybrid-switch-status";
+          status.setAttribute("aria-live", "polite");
+          label.appendChild(status);
           button.disabled = true;
         }
         button.onclick = async () => {
+          if (button.getAttribute("role") !== "switch") {
+            const scroll = document.getElementById("settingScreenGroups");
+            history.replaceState({ ...history.state, nordicFocus: item.name, nordicScroll: scroll?.scrollTop || 0 }, "");
+            showSettingScreen("items", false);
+            await selectSettingDetail(group.group, item.name);
+            return;
+          }
+          if (button.disabled) return;
+          const status = label.querySelector(".hybrid-switch-status");
+          const next = button.getAttribute("aria-checked") === "true" ? 0 : 1;
+          button.dataset.saving = "true";
+          button.disabled = true;
+          let failed = false;
           try {
-            if (button.getAttribute("role") === "switch") {
-              button.disabled = true;
-              const receipt = await writeParam(item.name, button.getAttribute("aria-checked") === "true" ? 0 : 1);
-              cacheSettingValue(item.name, receipt.value, group.group);
-              paintNordicRow(button, receipt.value);
-            } else {
-              showSettingScreen("items", false);
-              await selectSettingDetail(group.group, item.name);
-              history.replaceState({ ...history.state, nordicList: true }, "");
-            }
-          } catch (error) { reportNordicError(error); }
-          finally { button.disabled = false; }
+            if (!await confirmNordicSwitch(item, group.category, next)) return;
+            status.textContent = getUIText("hybrid_saving", "Saving…");
+            const receipt = await writeParam(item.name, next);
+            cacheSettingValue(item.name, receipt.value, group.group);
+            paintNordicRow(button, receipt.value);
+          } catch (error) {
+            failed = true;
+            reportNordicError(error);
+          } finally {
+            delete button.dataset.saving;
+            button.disabled = button.dataset.hasValue !== "true";
+            status.textContent = failed ? getUIText("hybrid_save_failed", "Save failed · Try again")
+              : getUIText("hybrid_immediate", "Saves immediately");
+          }
         };
         section.appendChild(button);
         names.add(item.name);
@@ -135,8 +167,11 @@ function paintNordicRow(row, raw) {
   if (!item) return;
   if (row.getAttribute("role") === "switch") {
     row.setAttribute("aria-checked", String(raw === true || Number(raw) === 1));
-    row.disabled = raw == null;
+    row.dataset.hasValue = String(raw != null);
+    row.disabled = raw == null || row.dataset.saving === "true";
     row.lastElementChild.textContent = "";
+    const status = row.querySelector(".hybrid-switch-status");
+    if (status && !row.dataset.saving) status.textContent = getUIText("hybrid_immediate", "Saves immediately");
   } else {
     row.lastElementChild.textContent = formatSettingDisplayValue(item, raw);
   }
@@ -211,6 +246,7 @@ async function refreshNordicRecent() {
 
 const nordicQuickKeys = window.CarrotNordicSettings.quickSettings;
 let nordicFirstUnsentRoute = null;
+let nordicSummaryController;
 let nordicHomeTimer;
 let nordicHomeRequest = 0;
 
@@ -221,12 +257,18 @@ function nordicText(key, vars) {
 async function refreshNordicHome({ full = false } = {}) {
   const request = ++nordicHomeRequest;
   const preferences = [...nordicQuickKeys, "IsOnroad", "IsOffroad", "CarSelected3", "CarName", "GitBranch", "GitCommit"];
-  const [snapshot, params, model, git, summary] = await Promise.allSettled([
+  if (full) {
+    nordicSummaryController?.abort();
+    nordicSummaryController = new AbortController();
+    setText("nordicUnsentCount", getUIText("loading", "Loading…"));
+  }
+  const [snapshot, params, model, git, summary, connection] = await Promise.allSettled([
     window.CarrotSettingsStore.preload(),
     bulkGet(preferences),
     getJson("/api/egpu/model"),
     full ? window.CarrotToolsRuntime.refreshGitPullStatus({ ttlMs: 0 }) : Promise.resolve(window.CarrotToolsRuntime.gitStatus),
-    full ? window.CarrotLogsRuntime.dashcam.summarizeUnsent() : Promise.resolve(null),
+    full ? window.CarrotLogsRuntime.dashcam.summarizeUnsent(false, { signal: nordicSummaryController.signal }) : null,
+    full ? getJson("/api/road-viewer/status") : null,
   ]);
   if (CURRENT_PAGE !== "home" || request !== nordicHomeRequest) return;
 
@@ -277,15 +319,19 @@ async function refreshNordicHome({ full = false } = {}) {
     button.lastChild.textContent = online ? model.label(values[def.name] ?? def.default) : "—";
   }
 
-  if (summary.value) {
-    const { count, firstRoute, incomplete } = summary.value;
-    nordicFirstUnsentRoute = firstRoute;
-    setText("nordicUnsentCount", nordicText(incomplete ? "nordic_segments_min" : "nordic_segments", { count }));
-    setText("nordicHomeLogs", nordicText(firstRoute ? "nordic_send_recent" : "nordic_view_logs"));
-  } else if (summary.status === "rejected") {
-    nordicFirstUnsentRoute = null;
-    setText("nordicUnsentCount", "—");
-    setText("nordicHomeLogs", nordicText("nordic_view_logs"));
+  if (full) {
+    const rvState = connection.value?.state;
+    const confirmed = summary.value && rvState && !roadViewerNeedsPairing(rvState) && summary.value.paired !== false;
+    const latest = confirmed ? summary.value.latestRoute : null;
+    nordicFirstUnsentRoute = latest?.route || null;
+    setText("nordicHomeRvStatus", rvState ? getUIText("rv_state_" + rvState, rvState) : getUIText("hybrid_unknown", "Unavailable"));
+    setText("nordicUnsentCount", confirmed
+      ? nordicText(summary.value.incomplete ? "nordic_segments_min" : "nordic_segments", { count: summary.value.count })
+      : getUIText("hybrid_unknown", "Unavailable"));
+    const date = latest?.startEpoch > 0 ? new Date(latest.startEpoch * 1000).toLocaleString(LANG) : latest?.route;
+    setText("nordicLatestDrive", latest ? `${date} · ${nordicText("nordic_segments", { count: latest.pendingCount })}`
+      : confirmed ? getUIText("hybrid_none_pending", "No unsent drives") : getUIText("hybrid_unknown", "Unavailable"));
+    document.getElementById("nordicSendLatest").disabled = !latest;
   }
 }
 
@@ -295,12 +341,8 @@ async function checkNordicUpdate() {
   try {
     await window.CarrotToolsRuntime.refreshGitPullStatus({ force: true });
     const view = window.CarrotToolsRuntime.updateView;
-    if (view.ready || view.hasUpdates) {
-      showPage("tools", true);
-      document.getElementById(view.ready ? "btnUpdateReboot" : "btnGitPull").focus();
-    } else {
-      showAppToast(view.message, view.hasError ? { tone: "error" } : {});
-    }
+    if (CURRENT_PAGE === "home") showPage("tools", true);
+    document.getElementById(view.ready ? "btnUpdateReboot" : view.hasUpdates ? "btnGitPull" : "nordicDeviceUpdate").focus();
   } finally {
     button.disabled = false;
   }
@@ -309,7 +351,14 @@ async function checkNordicUpdate() {
 document.getElementById("nordicHomeLogs").onclick = () => {
   showPage("logs", true);
   window.CarrotLogsRuntime.activateTab("dashcam");
-  if (nordicFirstUnsentRoute) window.CarrotLogsRuntime.dashcam.uploadUnsent(nordicFirstUnsentRoute);
+  document.getElementById("nordicPending")?.scrollIntoView({ block: "nearest" });
+  document.getElementById("sendAllPending")?.focus({ preventScroll: true });
+};
+document.getElementById("nordicSendLatest").onclick = () => {
+  if (!nordicFirstUnsentRoute) return;
+  showPage("logs", true);
+  window.CarrotLogsRuntime.activateTab("dashcam");
+  window.CarrotLogsRuntime.dashcam.uploadUnsent(nordicFirstUnsentRoute);
 };
 document.getElementById("nordicHomeModel").onclick = async () => {
   showPage("tools", true);
@@ -319,7 +368,9 @@ document.getElementById("nordicHomeModel").onclick = async () => {
 };
 document.getElementById("nordicHomeReboot").onclick = () => {
   showPage("tools", true);
-  document.getElementById("btnReboot").click();
+  const target = window.CarrotToolsRuntime.updateView.ready ? "btnUpdateReboot" : "btnReboot";
+  document.getElementById(target).scrollIntoView({ block: "nearest" });
+  document.getElementById(target).focus({ preventScroll: true });
 };
 document.getElementById("nordicLiveDrive").onclick = () => showPage("carrot", true);
 document.getElementById("nordicCheckUpdate").onclick = () => checkNordicUpdate().catch(reportNordicError);
@@ -365,17 +416,24 @@ let pendingRevision = 0;
 async function refreshPending() {
   const revision = ++pendingRevision;
   sendAll.disabled = true;
-  const { count } = await window.CarrotLogsRuntime.dashcam.summarizeUnsent();
+  const [summary, connection] = await Promise.allSettled([
+    window.CarrotLogsRuntime.dashcam.summarizeUnsent(),
+    getJson("/api/road-viewer/status"),
+  ]);
   if (revision !== pendingRevision) return;
-  setText("pendingTotal", nordicText("v2_pending", { count }));
-  sendAll.disabled = !count;
+  const state = connection.value?.state;
+  const known = state && !roadViewerNeedsPairing(state) && summary.value && summary.value.paired !== false;
+  setText("pendingTotal", known ? nordicText(summary.value.incomplete ? "nordic_segments_min" : "v2_pending", {
+    count: summary.value.count,
+  }) : getUIText("hybrid_unknown", "Unavailable"));
+  sendAll.disabled = !known || !summary.value.count;
 }
-window.addEventListener("carrot:roadviewercomplete", () => {
+function refreshHybridRecordingSummary() {
   if (CURRENT_PAGE === "logs") refreshPending().catch(reportNordicError);
-});
-window.addEventListener("carrot:dashcamchange", () => {
-  if (CURRENT_PAGE === "logs") refreshPending().catch(reportNordicError);
-});
+  if (CURRENT_PAGE === "home") refreshNordicHome({ full: true }).catch(reportNordicError);
+}
+window.addEventListener("carrot:roadviewercomplete", refreshHybridRecordingSummary);
+window.addEventListener("carrot:dashcamchange", refreshHybridRecordingSummary);
 sendAll.onclick = async () => {
   const revision = pendingRevision;
   sendAll.disabled = true;
@@ -385,6 +443,7 @@ sendAll.onclick = async () => {
 };
 window.addEventListener("carrot:pagechange", () => {
   clearInterval(nordicHomeTimer);
+  if (CURRENT_PAGE !== "home") nordicSummaryController?.abort();
   if (CURRENT_PAGE === "tools") refreshNordicDevice().catch(reportNordicError);
   if (CURRENT_PAGE === "logs") refreshPending().catch(reportNordicError);
   if (CURRENT_PAGE === "home") {
@@ -406,4 +465,59 @@ window.addEventListener("carrot:languagechange", () => {
   if (CURRENT_PAGE === "home") refreshNordicHome({ full: true }).catch(() => {});
 });
 
-Object.assign(globalThis, { expandNordicAdvanced, renderNordicMaster, paintNordicRow, refreshNordicRecent });
+Object.assign(globalThis, { expandNordicAdvanced, renderNordicMaster, paintNordicRow, refreshNordicRecent, confirmNordicSwitch });
+
+globalThis.CarrotGlobalSearch = createGlobalSearch({
+  text: (...args) => getUIText(...args),
+  async settings() {
+    await loadSettings();
+    return rebuildSettingSearchEntries().filter(item => item.source === "carrot");
+  },
+  async values(entries) {
+    const values = await bulkGet(entries.map(entry => entry.name));
+    return Object.fromEntries(entries.map(entry => {
+      const definition = findSettingItemByName(entry.name)?.item;
+      return [entry.name, definition && values[entry.name] != null ? formatSettingDisplayValue(definition, values[entry.name]) : ""];
+    }));
+  },
+  async records(offset, signal) {
+    const page = await requestJson(`/api/dashcam/routes?offset=${offset}&limit=40&segment_limit=1`, { cache: "no-store", signal });
+    return { ...page, routes: (page.routes || []).map(entry => {
+      const start = entry.routeStartEpoch > 0 ? new Date(entry.routeStartEpoch * 1000) : null;
+      const date = start ? start.toLocaleString(LANG) : entry.dateLabel || entry.route;
+      const terms = start ? start.toLocaleDateString("sv-SE") : "";
+      const ledger = entry.road_viewer;
+      const pending = ledger?.paired ? nordicText("v2_pending", {
+        count: Math.max(0, Number(ledger.total_segments) - Number(ledger.uploaded_segments)),
+      }) : getUIText("hybrid_unknown", "Unavailable");
+      return { route: entry.route, date, title: date, terms, pending, entry };
+    }) };
+  },
+  async device() {
+    const [git, rv] = await Promise.allSettled([
+      window.CarrotToolsRuntime.refreshGitPullStatus(),
+      getJson("/api/road-viewer/status"),
+    ]);
+    return [
+      { id: "nordicDeviceUpdate", title: getUIText("nordic_check_update"), terms: "update software version 업데이트 버전", clue: [git.value?.head?.slice(0, 8), window.CarrotToolsRuntime.updateView.message].filter(Boolean).join(" · ") },
+      { id: "nordicDeviceRoadViewer", title: getUIText("rv_settings"), terms: "send upload transfer 전송 연결", clue: rv.value?.state ? getUIText("rv_state_" + rv.value.state, rv.value.state) : "" },
+      { id: "btnReboot", title: getUIText("hybrid_general_reboot"), terms: "reboot restart 재시작", clue: getUIText("v2_tools") },
+      { id: "nordicThemeMode", title: getUIText("nordic_theme"), terms: "theme light dark", clue: getUIText("nordic_theme_" + themeMode.value) },
+    ];
+  },
+  async select(target) {
+    if (target.kind === "setting") return openNordicSetting(target.id, { replaceHistory: true });
+    if (target.kind === "logs") {
+      showPage("logs", false);
+      window.CarrotLogsRuntime.activateTab("dashcam");
+      window.CarrotLogsRuntime.dashcam.openDetail(target.id, { push: false, entry: target.entry });
+      history.replaceState({ page: "logs", route: target.id }, "");
+      return;
+    }
+    showPage("tools", false);
+    history.replaceState({ page: "tools", toolTarget: target.id }, "");
+    const element = document.getElementById(target.id);
+    element?.scrollIntoView({ block: "nearest" });
+    element?.focus({ preventScroll: true });
+  },
+});

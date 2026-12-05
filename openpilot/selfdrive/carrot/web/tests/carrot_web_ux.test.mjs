@@ -154,8 +154,10 @@ test("the update row keeps the update check, download and reboot buttons side by
 
   // Applying asks for the same confirmation as any reboot.
   const tools = read("src/features/tools/runtime.js");
-  assert.match(tools, /bindOnce\("btnUpdateReboot", \(\) => document\.getElementById\("btnReboot"\)\.click\(\)\);/);
-  assert.match(tools, /bindOnce\("btnReboot", async \(\) => \{\s*if \(!await appConfirm\(/);
+  assert.match(tools, /bindOnce\("btnUpdateReboot", async/);
+  assert.match(tools, /activationTarget\(current\) !== target/);
+  assert.match(tools, /bindOnce\("btnReboot", async/);
+  assert.match(tools, /if \(await allowGeneralRestart\(\)\) await runTool\("reboot"\)/);
   for (const language of ["ko", "en", "zh"]) {
     const strings = read(`js/translations/${language}.js`);
     for (const key of ["nordic_reboot_apply", "nordic_reboot", "nordic_check_update", "nordic_update_ready", "confirm_reboot"]) {

@@ -7,6 +7,7 @@
 
 window.addEventListener("popstate", async (ev) => {
   const st = ev.state || { page: "carrot" };
+  if (window.CarrotGlobalSearch?.onPop(st)) return;
 
   if (settingSearchPanel && !settingSearchPanel.hidden && !st.search) {
     closeSettingSearchPanel({ clear: false, fromHistory: true });
@@ -87,6 +88,13 @@ window.addEventListener("popstate", async (ev) => {
     } else {
       CURRENT_SETTING_DETAIL = null;
       showSettingScreen("groups", false);
+      if (st.nordicFocus) requestAnimationFrame(() => {
+        const scroller = document.getElementById("settingScreenGroups");
+        if (scroller) scroller.scrollTop = st.nordicScroll || 0;
+        document.getElementById("nordicMaster")?.querySelector(
+          `[data-nordic-setting="${CSS.escape(st.nordicFocus)}"]`,
+        )?.focus({ preventScroll: true });
+      });
       if (typeof exitSettingInlineSearchSurface === "function") exitSettingInlineSearchSurface();
     }
     if (st.search) {
@@ -113,11 +121,14 @@ window.addEventListener("popstate", async (ev) => {
 
   if (st.page == "tools") {
     showPage("tools", false);
+    if (st.toolTarget) document.getElementById(st.toolTarget)?.focus({ preventScroll: true });
     return;
   }
 
   if (st.page === "logs") {
     showPage("logs", false);
+    if (st.route) window.CarrotLogsRuntime.activateTab("dashcam");
+    window.CarrotLogsRuntime.dashcam.openDetail(st.route, { push: false });
     return;
   }
 

@@ -24,7 +24,8 @@ import {
   markDashcamScrollBusy,
   maybeLoadMoreDashcamRoutes,
   openDashcamPlayer,
-  renderDashcamRoute,
+  openDashcamDetail,
+  startRoadViewerTransfer,
   renderDashcamRoutes,
   renderDashcamStorage,
   resumeDashcamUploadJobIfNeeded,
@@ -161,7 +162,7 @@ async function runLogsMenuAction(selected) {
   const [action, argument] = String(selected || "").split(":");
   if (action === "road_viewer") await openRoadViewerSettings();
   else if (action === "upload_selected_road_viewer") {
-    await uploadDashcamSegments(Array.from(dashcamState.selected), { destination: "road_viewer", onlyUnuploaded: false });
+    startRoadViewerTransfer(Array.from(dashcamState.selected), { onlyUnuploaded: false });
   }
   else if (action === LOGS_MENU_SORT) await setDashcamSort(argument === "desc" ? "desc" : "asc");
   else if (action === LOGS_MENU_UPLOAD) await uploadRecentDashcamSegments(Number(argument) || 0);
@@ -678,7 +679,7 @@ function openLogsVideoPlayer(title, src, options = {}) {
   overlay.querySelector(".dashcam-player-road-viewer")?.addEventListener("click", (event) => {
     const targetSegment = activeSegmentId();
     pauseCurrentPlayback();
-    runTopAction(event, () => options.onSegmentRoadViewerSend(targetSegment), "is-action-open");
+    runTopAction(event, ({ close }) => options.onSegmentRoadViewerSend(targetSegment, { close }), "is-action-open");
   });
   overlay.querySelector(".dashcam-player-menu")?.addEventListener("click", (event) => {
     const targetSegment = activeSegmentId();
@@ -861,7 +862,6 @@ function bindLogsPage() {
 
   if (!dashcamState.layoutBound) {
     dashcamState.layoutBound = true;
-    dashcamState.landscape = isCompactLandscapeMode();
     dashcamState.layoutKey = dashcamLayoutKey();
     window.addEventListener("carrot:pagechange", handleLogsPageChange);
     window.addEventListener("carrot:languagechange", () => {
@@ -887,10 +887,8 @@ function bindLogsPage() {
       dashcamState.layoutTimer = window.setTimeout(() => {
         dashcamState.layoutTimer = null;
         if (!isLogsPageActive()) return;
-        const nextLandscape = isCompactLandscapeMode();
         const nextLayoutKey = dashcamLayoutKey();
         if (dashcamState.layoutKey === nextLayoutKey) return;
-        dashcamState.landscape = nextLandscape;
         dashcamState.layoutKey = nextLayoutKey;
         dashcamState.routeHeights = Object.create(null);
         dashcamState.routeHeight = dashcamDefaultRouteHeight();
@@ -910,22 +908,28 @@ function bindLogsPage() {
       if (dashcamWindowNeedsRender(routesHost)) scheduleDashcamWindowRender();
       maybeLoadMoreDashcamRoutes(routesHost);
     }, { passive: true });
-    routesHost.addEventListener("scroll", (ev) => {
+    const actionHost = document.getElementById("logsDashcamPanel") || routesHost;
+    actionHost.addEventListener("scroll", (ev) => {
       const segmentList = ev.target?.closest?.(".dashcam-segment-list");
       if (!segmentList || segmentList === routesHost) return;
       scheduleSegmentListScrollPersist(segmentList);
     }, { passive: true, capture: true });
-    routesHost.addEventListener("click", (ev) => {
+    actionHost.addEventListener("click", (ev) => {
       const actionEl = ev.target?.closest?.("[data-action]");
       if (!actionEl) return;
       const action = actionEl.dataset.action;
       const route = actionEl.dataset.route || "";
       const segment = actionEl.dataset.segment || "";
-      if (action === "toggle-route") {
-        if (dashcamState.expanded.has(route)) dashcamState.expanded.delete(route);
-        else dashcamState.expanded.add(route);
-        if (route && dashcamState.routeHeights) delete dashcamState.routeHeights[route];
-        if (!renderDashcamRoute(route)) renderDashcamRoutes({ animate: false });
+      if (action === "retry-routes") {
+        loadDashcamRoutes().catch(() => {});
+      } else if (action === "toggle-route") {
+        openDashcamDetail(route);
+      } else if (action === "close-route") {
+        if (history.state?.logsListBack) history.back();
+        else {
+          openDashcamDetail(null, { push: false });
+          history.replaceState({ page: "logs" }, "");
+        }
       } else if (action === "play") {
         openDashcamPlayer(route, segment);
       } else if (action === "segment-menu") {
@@ -946,13 +950,11 @@ function bindLogsPage() {
       } else if (action === "upload-selected" || action === "upload-road-viewer" || action === "upload-road-viewer-new") {
         const entry = dashcamState.routes.find((item) => item.route === route);
         const targets = dashcamSelectedForRoute(entry || { segmentFolders: [] });
-        uploadDashcamSegments(targets, {
-          destination: action === "upload-selected" ? "web" : "road_viewer",
-          onlyUnuploaded: action === "upload-road-viewer-new",
-        }).catch(() => {});
+        if (action === "upload-selected") uploadDashcamSegments(targets).catch(() => {});
+        else startRoadViewerTransfer(targets, { onlyUnuploaded: action === "upload-road-viewer-new" });
       }
     });
-    routesHost.addEventListener("change", (ev) => {
+    actionHost.addEventListener("change", (ev) => {
       const input = ev.target;
       if (!input?.matches?.('input[data-action="select-segment"]')) return;
       const segment = input.dataset.segment || "";
@@ -1020,9 +1022,11 @@ const CarrotLogsRuntime = Object.freeze({
     deleteRoute: deleteDashcamRoute,
     summarizeUnsent: loadRoadViewerRouteSummary,
     uploadUnsent: uploadUnsentDashcamRoute,
-    async uploadAllUnsent() {
-      const { names } = await loadRoadViewerRouteSummary(true);
-      await uploadDashcamSegments(names, { destination: "road_viewer", onlyUnuploaded: true });
+    openDetail: openDashcamDetail,
+    uploadAllUnsent() {
+      startRoadViewerTransfer(async () => (await loadRoadViewerRouteSummary(true)).names, {
+        onlyUnuploaded: true, scope: getUIText("v2_send_all", "Send all unsent segments"),
+      });
     },
   }),
   screenrecord: Object.freeze({
