@@ -1,5 +1,17 @@
 @import "./nordic-theme.css";
 
+/* Road Viewer transfer colors are scoped to the driving history. */
+#pageLogs {
+  --nordic-segment-sent: #3dcb92;
+  --nordic-segment-partial: #f5c451;
+  --nordic-segment-unuploaded: #4a4f58;
+}
+html[data-theme="light"] #pageLogs {
+  --nordic-segment-sent: #22c08a;
+  --nordic-segment-partial: #c08912;
+  --nordic-segment-unuploaded: #cbd0d8;
+}
+
 /* Nordic Precision surfaces for the four primary pages and their shared controls. */
 :root {
   --nordic-base: #111214;
@@ -576,12 +588,17 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 .nordic-route-actions > .btn { padding-inline: 4px; font-size: 14px; line-height: 1.25; }
 #pageLogs .dashcam-segments { grid-row: 3; }
 #pageLogs .dashcam-selection-row button[hidden] { display: none; }
-.nordic-segment-bar { display: flex; align-items: center; gap: 2px; height: 12px; margin-block: 4px; }
-.nordic-segment-bar i { flex: 1; height: 4px; border-radius: 2px; background: var(--nordic-line); }
-.nordic-segment-bar .sent { background: var(--nordic-ok); }
-.nordic-segment-more { flex: 0 0 12px; color: var(--nordic-muted); font-weight: 700; line-height: 1; text-align: center; }
-.nordic-segment-more[data-status="uploaded"] { color: var(--nordic-ok); }
-.nordic-segment-more[data-status="partial"] { color: var(--nordic-accent); }
+.nordic-segment-bar { display: flex; align-items: center; gap: 3px; height: 12px; margin-block: 4px; }
+.nordic-segment-bar i { flex: 1; min-width: 0; height: 6px; border-radius: 999px; background: var(--nordic-segment-unuploaded); }
+.nordic-segment-bar .sent { background: var(--nordic-segment-sent); }
+.nordic-segment-bar .partial { background: var(--nordic-segment-partial); }
+.nordic-segment-more { flex: 0 0 10px; color: var(--nordic-muted); font-size: 16px; font-weight: 800; line-height: 10px; text-align: center; }
+.nordic-segment-more[data-status="uploaded"] { color: var(--nordic-segment-sent); }
+.nordic-segment-more[data-status="partial"] { color: var(--nordic-segment-partial); }
+@media (min-width: 768px) {
+  #dashcamRoutes .nordic-segment-bar { gap: 2px; }
+  #dashcamRoutes .nordic-segment-bar i { height: 5px; }
+}
 #appDialogBody:has(.rv-scope, .rv-original) {
   --accent-primary: var(--nordic-accent);
   accent-color: var(--accent-primary);
@@ -741,7 +758,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #pageLogs .dashcam-route-head { gap: 4px; }
 #pageLogs .dashcam-route-main { gap: 4px; }
 #pageLogs .dashcam-route-title { overflow: visible; text-overflow: clip; }
-#pageLogs .nordic-segment-bar .partial { background: var(--nordic-accent); }
 #pageLogs .dashcam-selection-row .nordic-route-play { display: inline-grid; }
 #pageLogs .nordic-route-play svg { width: 20px; height: 20px; }
 #pageLogs .dashcam-route-card .dashcam-route-subtitle, #pageLogs .dashcam-route-card .dashcam-rv-status { display: inline-block; margin-right: 5px; }
