@@ -391,7 +391,7 @@ impl Run {
         // Admission is ordered, so queued segments observe the preceding
         // negotiation before choosing whether to read the files for SHA-256.
         if let Some(mut after) = after {
-            let _ = after.wait_for(|ready| *ready).await;
+            after.wait_for(|ready| *ready).await.map_err(|_| CANCELED)?;
         }
         self.ensure_active()?;
         let previous = self.checkpoint.batch(index).plan.clone();
@@ -912,7 +912,8 @@ impl Default for ChunkSizing {
 
 impl ChunkSizing {
     fn start(&mut self, cap: usize) -> usize {
-        cap.min(self.after_error.take().unwrap_or(self.learned))
+        let limit = self.after_error.take().unwrap_or(self.learned);
+        cap.min(limit).min(self.learned)
     }
 
     fn sent(&mut self, cap: usize, requested: usize, length: usize, elapsed: Duration) -> usize {
@@ -942,6 +943,63 @@ async fn backoff(attempt: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn closed_admission_channel_cancels_before_preparing_segment() {
+        let temp = tempfile::tempdir().unwrap();
+        let route = "2026-12-01--10-00-00";
+        let segment = format!("{route}--1");
+        let credentials: Credentials = serde_json::from_value(json!({
+            "url": "https://localhost", "device_id": "1".repeat(32),
+            "device_secret": "2".repeat(64)
+        }))
+        .unwrap();
+        let checkpoint = Arc::new(Checkpoint::new(
+            &credentials,
+            Options::default(),
+            vec![Summary {
+                segment: segment.clone(),
+                route: route.into(),
+                segment_index: 1,
+                files: Vec::new(),
+                total_size: 0,
+                total_size_label: String::new(),
+            }],
+            false,
+        ));
+        let (_, job) = openpilot_dashcam_upload::manager::Manager::new(PathBuf::new())
+            .start_local(&[segment])
+            .unwrap();
+        let run = Run::new(
+            checkpoint,
+            job.unwrap(),
+            temp.path().to_owned(),
+            Client::new(),
+            credentials,
+            Arc::new(Store::new(temp.path().join("ledger.json"))),
+        );
+        let (predecessor, after) = watch::channel(false);
+        let (admitted, ready) = watch::channel(false);
+        drop(predecessor);
+
+        assert!(!run.job.canceled());
+        assert!(matches!(
+            run.send_batch(0, true, Some(after), admitted).await,
+            Err(CANCELED)
+        ));
+        assert!(!*ready.borrow());
+        assert!(run.checkpoint.batch(0).plan.is_none());
+    }
+
+    #[test]
+    fn chunk_start_keeps_slower_hint_learned_after_an_error() {
+        let mut sizing = ChunkSizing::default();
+        let retry = sizing.failed(MAX_CHUNK, MAX_CHUNK);
+        let slow = sizing.sent(MAX_CHUNK, retry, retry, Duration::from_secs(60));
+
+        assert_eq!(slow, source::BLOCK);
+        assert_eq!(sizing.start(MAX_CHUNK), slow);
+    }
 
     #[test]
     fn wall_clock_progress_includes_registration_pauses() {
