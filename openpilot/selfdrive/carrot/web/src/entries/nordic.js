@@ -421,14 +421,18 @@ bindDeviceAction(document, "nordicPowerOff", "/api/poweroff", getUIText("power_o
 async function refreshNordicDevice() {
   setText("deviceNetwork", getUIText("loading", "Loading…"));
   setText("deviceRvStatus", getUIText("loading", "Loading…"));
-  const [device, roadViewer, , params] = await Promise.allSettled([
-    getJson("/api/tools/device_info"), getJson("/api/road-viewer/status"),
+  const [device, network, roadViewer, , params] = await Promise.allSettled([
+    getJson("/api/tools/device_info"), getJson("/api/device_network"), getJson("/api/road-viewer/status"),
     window.CarrotToolsRuntime.refreshGitPullStatus(), bulkGet(["GitBranch", "GitCommit"]),
   ]);
   const info = device.value?.info;
   const software = info?.software;
   setText("deviceVersion", [software?.branch || params.value?.GitBranch, (software?.commit || params.value?.GitCommit)?.slice(0, 8)].filter(Boolean).join(" · ") || "—");
-  setText("deviceNetwork", [info?.connectivity?.technology, info?.connectivity?.state].filter(Boolean).join(" · ") || getUIText("hybrid_unknown", "Unavailable"));
+  const wifi = network.value?.network?.wifi;
+  const activeWifi = Array.isArray(wifi) && wifi.find(entry => entry?.connected === true);
+  const modem = [info?.connectivity?.technology, info?.connectivity?.state].filter(Boolean).join(" · ");
+  const networkLabel = activeWifi ? ["Wi-Fi", activeWifi.ssid].filter(Boolean).join(" · ") : modem;
+  setText("deviceNetwork", networkLabel || getUIText("hybrid_unknown", "Unavailable"));
   const state = roadViewer.value?.state;
   setText("deviceRvStatus", roadViewerStatusLabel(state));
 }
