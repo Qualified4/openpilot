@@ -6,7 +6,7 @@
       "kind": "bundle",
       "source": "src/entries/app.js",
       "path": "js/generated/app.js",
-      "hash": "e1edc8015ea1e4aee9530b5abf8d7128f03ac6566c01d3acf307ce384485392c"
+      "hash": "03f9c67aae6ff664fe9a6468b41b9fb627a418f4f794a43c2590b2ce4e85aa8d"
     },
     {
       "id": "drive.runtime",
@@ -27,35 +27,35 @@
       "kind": "bundle",
       "source": "src/entries/settings.js",
       "path": "js/generated/settings.js",
-      "hash": "3e02069f2ab359c8e0c5b0490b6ca6d3f82a655e19207a73696aa6fc4e4a2ef1"
+      "hash": "87eb9f41edcd535ddbf8c602789c978b10bab71d033151aa7cdc3a05bc29a9e4"
     },
     {
       "id": "nordic.runtime",
       "kind": "bundle",
       "source": "src/entries/nordic.js",
       "path": "js/generated/nordic.js",
-      "hash": "e280d2b47928ba59ac8d9f7a1b32411a59fd50b8765f0ab131751a431cf7abe5"
+      "hash": "1ae55b55869cca322e7715e7bc9bd032f51852dc7495b0c0bb911753aa492253"
     },
     {
       "id": "nordic.styles",
       "kind": "bundle",
       "source": "css/pages/nordic.css",
       "path": "css/generated/nordic.css",
-      "hash": "1dc777d75b3c0b95a3a58651f811b74685191676eea38f60e0e655e2e5a09c5c"
+      "hash": "54759e5d27526b6d62ec3fe48b6581ba6c77f8b22c966d96771f18ca0002b4d8"
     },
     {
       "id": "tools.runtime",
       "kind": "bundle",
       "source": "src/entries/tools.js",
       "path": "js/generated/tools.js",
-      "hash": "5a294d4ba8ca5995b5de49d90a80b7bc20ded7120adf1f2ab155d7e8cf241d66"
+      "hash": "bd2048016269ce9b72b91075422b0505b55f644133c898384ca5b53228631020"
     },
     {
       "id": "logs.runtime",
       "kind": "bundle",
       "source": "src/entries/logs.js",
       "path": "js/generated/logs.js",
-      "hash": "16af03484f8e710d010bf15dfc6d7be2131272e95434e0b5d863af8f911d0b67"
+      "hash": "53462e03cfcd749b6403338bb2dc356e9a1a3b4972a30641d2eaeebdab365bc3"
     },
     {
       "id": "terminal.runtime",
@@ -104,7 +104,7 @@
       "kind": "bundle",
       "source": "src/entries/design_system.css",
       "path": "css/generated/design-system.css",
-      "hash": "c6261dfc4a5db694fbf0de8461c04f84d3f1fd922c8e5c06c59f9ab008a3da87"
+      "hash": "8cf605051d11e59a2448b9f3d855486245b9e217badfadb45fbc8298c00417f0"
     },
     {
       "id": "drive.styles",
@@ -118,7 +118,7 @@
       "kind": "bundle",
       "source": "src/entries/replay.css",
       "path": "css/generated/replay.css",
-      "hash": "b50d6020da18edf1f1c0b1390b1068654c525d48a829383cbbfa3252f7073360"
+      "hash": "07d95041165b653dca45cbceb22f8c81f4e09f00acbf8b022f17b200b06792e5"
     },
     {
       "id": "settings.styles",

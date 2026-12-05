@@ -26,7 +26,6 @@ async function openNordicSetting(name, { replaceHistory = false } = {}) {
     ...(entry.searchOnly ? { inlineSearchQuery: entry.name } : {}),
   }, "");
   if (target !== name) focusSettingItem(name);
-  else document.getElementById("itemsTitle")?.focus();
 }
 
 async function confirmNordicSwitch(item, group, next) {
@@ -107,7 +106,7 @@ function renderNordicMaster() {
         button.onclick = async () => {
           if (button.getAttribute("role") !== "switch") {
             const scroll = document.getElementById("settingScreenGroups");
-            history.replaceState({ ...history.state, nordicFocus: item.name, nordicScroll: scroll?.scrollTop || 0 }, "");
+            history.replaceState({ ...history.state, nordicScroll: scroll?.scrollTop || 0 }, "");
             showSettingScreen("items", false);
             await selectSettingDetail(group.group, item.name);
             return;
@@ -342,7 +341,8 @@ async function checkNordicUpdate() {
     await window.CarrotToolsRuntime.refreshGitPullStatus({ force: true });
     const view = window.CarrotToolsRuntime.updateView;
     if (CURRENT_PAGE === "home") showPage("tools", true);
-    document.getElementById(view.ready ? "btnUpdateReboot" : view.hasUpdates ? "btnGitPull" : "nordicDeviceUpdate").focus();
+    document.getElementById(view.ready ? "btnUpdateReboot" : view.hasUpdates ? "btnGitPull" : "nordicDeviceUpdate")
+      ?.scrollIntoView({ block: "nearest" });
   } finally {
     button.disabled = false;
   }
@@ -352,7 +352,6 @@ document.getElementById("nordicHomeLogs").onclick = () => {
   showPage("logs", true);
   window.CarrotLogsRuntime.activateTab("dashcam");
   document.getElementById("nordicPending")?.scrollIntoView({ block: "nearest" });
-  document.getElementById("sendAllPending")?.focus({ preventScroll: true });
 };
 document.getElementById("nordicSendLatest").onclick = () => {
   if (!nordicFirstUnsentRoute) return;
@@ -370,7 +369,6 @@ document.getElementById("nordicHomeReboot").onclick = () => {
   showPage("tools", true);
   const target = window.CarrotToolsRuntime.updateView.ready ? "btnUpdateReboot" : "btnReboot";
   document.getElementById(target).scrollIntoView({ block: "nearest" });
-  document.getElementById(target).focus({ preventScroll: true });
 };
 document.getElementById("nordicLiveDrive").onclick = () => showPage("carrot", true);
 document.getElementById("nordicCheckUpdate").onclick = () => checkNordicUpdate().catch(reportNordicError);
@@ -391,7 +389,7 @@ document.getElementById("nordicDeviceProfiles").onclick = async () => {
   resetSettingPageToRoot();
   const divider = document.querySelector("#groupList .setting-profile-divider:not(.setting-category-divider)");
   if (divider) divider.scrollIntoView({ block: "start" });
-  else document.getElementById("btnSettingFabProfileAdd").focus();
+  else document.getElementById("btnSettingFabProfileAdd")?.scrollIntoView({ block: "nearest" });
 };
 bindDeviceAction(document, "nordicPowerOff", "/api/poweroff", getUIText("power_off_confirm", "Power off device?"));
 async function refreshNordicDevice() {
@@ -516,8 +514,6 @@ globalThis.CarrotGlobalSearch = createGlobalSearch({
     }
     showPage("tools", false);
     history.replaceState({ page: "tools", toolTarget: target.id }, "");
-    const element = document.getElementById(target.id);
-    element?.scrollIntoView({ block: "nearest" });
-    element?.focus({ preventScroll: true });
+    document.getElementById(target.id)?.scrollIntoView({ block: "nearest" });
   },
 });

@@ -154,7 +154,6 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
   if (!host) return;
   if (host.dataset.running === "true") {
     host.hidden = false;
-    host.focus({ preventScroll: true });
     return;
   }
   const text = (key, fallback, vars) => getUIText(key, fallback, vars);
@@ -180,7 +179,6 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
   let outcome;
   let retryId = null;
   let retrySegments = [];
-  const origin = document.activeElement;
   const ordered = () => segments.filter(segment => selected.has(segment));
   const mayContinue = () => connection && !roadViewerNeedsPairing(connection);
   const summaryLabel = () => [
@@ -353,7 +351,6 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
     if (id === "close") {
       host.hidden = true;
       if (!host.dataset.running) controller.abort();
-      origin?.focus({ preventScroll: true });
       return;
     }
     if (!id || pending) return;
@@ -380,10 +377,8 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
       await changeStep(review, 2);
     } else if (id === "send") await changeStep(transfer, 2);
     else if (id === "retry") await changeStep(() => transfer({ retry: true }), 4);
-    if (!host.hidden) host.focus({ preventScroll: true });
   };
   host.hidden = false;
-  host.focus({ preventScroll: true });
   await changeStep(async () => {
     segments = [...new Set((typeof source === "function" ? await source() : source) || [])].filter(Boolean);
     segments.forEach(segment => selected.add(segment));

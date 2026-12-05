@@ -220,7 +220,9 @@ export function createDialogController(environment = {}) {
   }
 
   function restoreFocus(state) {
-    if (state.lastFocus && typeof state.lastFocus.focus === "function") state.lastFocus.focus();
+    if (state.lastFocus?.matches?.('input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"]), textarea, select')) {
+      state.lastFocus.focus({ preventScroll: true });
+    }
   }
 
   function finalizeDialog(state, result) {
@@ -579,18 +581,7 @@ export function createDialogController(environment = {}) {
           appDialogInput.focus();
           appDialogInput.select();
         } else if (hasChoices && appDialogChoices) {
-          const currentChoice = appDialogChoices.querySelector(".is-current");
-          const firstChoice = currentChoice || appDialogChoices.querySelector("button");
-          if (firstChoice && typeof firstChoice.focus === "function") {
-            firstChoice.focus({ preventScroll: Boolean(currentChoice) });
-            if (currentChoice && typeof currentChoice.scrollIntoView === "function") {
-              currentChoice.scrollIntoView({ block: "center", inline: "nearest" });
-            }
-          }
-        } else if (mode === "choice" || (confirmDanger && showCancel)) {
-          appDialogCancel.focus();
-        } else {
-          appDialogConfirm.focus();
+          appDialogChoices.querySelector(".is-current")?.scrollIntoView?.({ block: "center", inline: "nearest" });
         }
       });
     });

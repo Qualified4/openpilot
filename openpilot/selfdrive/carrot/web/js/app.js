@@ -88,12 +88,9 @@ window.addEventListener("popstate", async (ev) => {
     } else {
       CURRENT_SETTING_DETAIL = null;
       showSettingScreen("groups", false);
-      if (st.nordicFocus) requestAnimationFrame(() => {
+      if (Number.isFinite(st.nordicScroll)) requestAnimationFrame(() => {
         const scroller = document.getElementById("settingScreenGroups");
-        if (scroller) scroller.scrollTop = st.nordicScroll || 0;
-        document.getElementById("nordicMaster")?.querySelector(
-          `[data-nordic-setting="${CSS.escape(st.nordicFocus)}"]`,
-        )?.focus({ preventScroll: true });
+        if (scroller) scroller.scrollTop = st.nordicScroll;
       });
       if (typeof exitSettingInlineSearchSurface === "function") exitSettingInlineSearchSurface();
     }
@@ -121,7 +118,7 @@ window.addEventListener("popstate", async (ev) => {
 
   if (st.page == "tools") {
     showPage("tools", false);
-    if (st.toolTarget) document.getElementById(st.toolTarget)?.focus({ preventScroll: true });
+    if (st.toolTarget) document.getElementById(st.toolTarget)?.scrollIntoView({ block: "nearest" });
     return;
   }
 

@@ -169,11 +169,9 @@ export function createSettingContextPanel(options = {}) {
   historyDialog.append(dialogHeader, dialogBody);
   root.appendChild(historyDialog);
 
-  let historyTrigger = null;
   function closeHistoryDialog() {
     if (typeof historyDialog.close === "function" && historyDialog.open) historyDialog.close();
     else historyDialog.removeAttribute("open");
-    historyTrigger?.focus();
   }
   dialogClose.addEventListener("click", closeHistoryDialog);
   historyDialog.addEventListener("cancel", (event) => {
@@ -266,10 +264,8 @@ export function createSettingContextPanel(options = {}) {
       openButton.className = "setting-context__more";
       openButton.textContent = text("setting_context_history_all", "View all history");
       openButton.addEventListener("click", () => {
-        historyTrigger = openButton;
         if (typeof historyDialog.showModal === "function") historyDialog.showModal();
         else historyDialog.setAttribute("open", "");
-        dialogClose.focus();
       });
       container.appendChild(openButton);
       dialogBody.replaceChildren(fullContent);

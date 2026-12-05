@@ -172,10 +172,12 @@ test("Step 4 refuses reboot when the staged target changes after confirmation", 
 
 test("ordinary reboot sends a staged update to the apply control without a confirmation or command", async () => {
   const f = restartFixture();
-  let focuses = 0;
-  f.ctx.document.getElementById("btnUpdateReboot").focus = () => { focuses += 1; };
+  const applyButton = f.ctx.document.getElementById("btnUpdateReboot");
+  const scrolls = [];
+  applyButton.focus = () => assert.fail("The apply control should not receive programmatic focus");
+  applyButton.scrollIntoView = options => scrolls.push(options.block);
   await f.handlers.get("btnReboot")();
-  assert.equal(focuses, 1);
+  assert.deepEqual(scrolls, ["nearest"]);
   assert.equal(f.confirmations, 0);
   assert.deepEqual(f.actions, []);
   assert.deepEqual(f.urls, ["/api/tools/git_status"]);

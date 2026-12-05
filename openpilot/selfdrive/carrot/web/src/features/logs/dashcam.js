@@ -1038,7 +1038,7 @@ function openDashcamDetail(route, { push = true, entry } = {}) {
   const host = document.getElementById("dashcamRoutes");
   if (!host) return;
   const previous = dashcamState.selectedRoute;
-  if (!previous && route) dashcamState.detailReturn = { route, scrollTop: host.scrollTop };
+  if (!previous && route) dashcamState.detailReturnScrollTop = host.scrollTop;
   if (entry && !dashcamState.routes.some(item => item.route === route)) {
     dashcamState.routes.push(entry);
     dashcamState.searchRoute = entry;
@@ -1055,15 +1055,10 @@ function openDashcamDetail(route, { push = true, entry } = {}) {
   host.dataset.signature = "";
   renderDashcamRoutes({ animate: false });
   if (route) {
-    document.getElementById("dashcamDetail")?.focus({ preventScroll: true });
     loadDashcamSegments(route).catch(() => {});
   } else if (previous) {
-    const anchor = dashcamState.detailReturn;
-    host.scrollTop = anchor?.scrollTop ?? 0;
+    host.scrollTop = dashcamState.detailReturnScrollTop ?? 0;
     renderDashcamRoutes({ animate: false });
-    const selectors = [...host.querySelectorAll('button[data-action="toggle-route"]')];
-    (selectors.find(button => button.dataset.route === anchor?.route) || selectors[0] || host)
-      .focus({ preventScroll: true });
   }
 }
 

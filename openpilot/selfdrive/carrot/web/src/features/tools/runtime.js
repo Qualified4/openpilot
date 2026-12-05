@@ -1643,7 +1643,7 @@ function initToolsPage() {
       const status = await refreshGitPullStatus({ ttlMs: 0, localOnly: true });
       const view = gitUpdateView(status);
       if (view.ready) {
-        document.getElementById("btnUpdateReboot").focus();
+        document.getElementById("btnUpdateReboot").scrollIntoView({ block: "nearest" });
       } else if (view.waiting || view.hasError) {
         showAppToast(view.message, { tone: "error" });
       } else {

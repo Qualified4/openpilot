@@ -20,20 +20,16 @@ body.dialog-open {
   overflow: hidden;
 }
 
-/* ── Global Focus Ring ─────────────────────────────────────────
-   One accessible focus indicator for every interactive element.
-   Components may override this with a more specific :focus-visible
-   rule, but they should never *remove* the outline without providing
-   an equivalent visual cue. Uses tokens from tokens.css. */
-:focus-visible {
+/* Keep focus indicators on text entry and selection controls. */
+:is(input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"]), textarea, select):focus {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: var(--focus-ring-offset);
-  border-radius: inherit;
 }
 
-/* Mouse/touch interaction shouldn't show the ring — only keyboard. */
-:focus:not(:focus-visible) {
-  outline: none;
+/* Component and vendor styles can set their own focus rings. */
+:is(:focus, :focus-visible):not(:where(input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"]), textarea, select)) {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 /* ── Reduced Motion ────────────────────────────────────────────

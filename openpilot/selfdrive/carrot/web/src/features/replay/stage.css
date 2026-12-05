@@ -327,11 +327,6 @@ html[lang^="zh"] .carrot-replay-controls__status {
   display: none !important;
 }
 
-.carrot-replay-controls__hudToggle:focus-within {
-  outline: 2px solid color-mix(in srgb, var(--md-primary) 78%, transparent);
-  outline-offset: 2px;
-}
-
 .carrot-replay-controls__hudToggle input {
   position: absolute;
   width: 1px;

@@ -66,11 +66,6 @@
   background: var(--md-on-primary);
 }
 
-.c-switch__input:focus-visible + .c-switch__track {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
-}
-
 .c-switch__input:disabled + .c-switch__track {
   opacity: var(--state-disabled-opacity);
 }

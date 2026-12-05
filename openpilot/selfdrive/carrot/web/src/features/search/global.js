@@ -24,7 +24,7 @@ export function createGlobalSearch({ settings, values, records, device, select, 
   let closePending = false;
   let selecting = false;
 
-  function hide({ restoreFocus = true } = {}) {
+  function hide() {
     if (panel.hidden) return;
     controller?.abort();
     panel.hidden = true;
@@ -35,7 +35,6 @@ export function createGlobalSearch({ settings, values, records, device, select, 
       document.body.classList.remove("dialog-open");
     }
     trigger.setAttribute("aria-expanded", "false");
-    if (restoreFocus) trigger.focus({ preventScroll: true });
   }
 
   function close() {
@@ -76,7 +75,7 @@ export function createGlobalSearch({ settings, values, records, device, select, 
     button.onclick = async () => {
       if (selecting || closePending) return;
       selecting = true;
-      hide({ restoreFocus: false });
+      hide();
       try {
         await select(target);
       } catch (error) {
@@ -86,7 +85,6 @@ export function createGlobalSearch({ settings, values, records, device, select, 
           const state = { ...history.state };
           delete state.globalSearch;
           history.replaceState(state, "");
-          trigger.focus({ preventScroll: true });
         }
         selecting = false;
       }

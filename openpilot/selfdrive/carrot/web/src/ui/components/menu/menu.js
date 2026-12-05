@@ -165,7 +165,7 @@ export function createMenuController(options = {}, injectedEnvironment = {}) {
     if (!openState) return;
     const item = closestItem(event.target, itemSelector, panel);
     if (!item || itemIsDisabled(item)) return;
-    close({ restoreFocus: true });
+    close();
     if (typeof onSelect === "function") onSelect(item, event, controller);
   }
 

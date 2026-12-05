@@ -65,8 +65,6 @@ body {
   font-family: Pretendard, "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
 }
 
-:focus-visible { outline: 2px solid var(--nordic-accent); outline-offset: 2px; }
-
 nav.topbar {
   --nordic-nav-height: calc(52px + env(safe-area-inset-bottom, 0px));
   inset: auto 0 0;
@@ -504,8 +502,6 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   #pageLogs .dashcam-selection-row .smallBtn { width: auto; white-space: nowrap; }
   #pageLogs .dashcam-segment-list { max-height: 210px; flex: auto; }
   #pageLogs .dashcam-route-preview { min-height: 110px; }
-  #pageTools:not(.has-notifications):not(.tools-log-expanded) { grid-template-columns: minmax(0, 1fr); }
-  #pageTools:not(.has-notifications):not(.tools-log-expanded) > .tools-console-dock { display: none; }
   #pageTools #toolsPrimaryActions { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); }
 }
 
@@ -536,6 +532,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #pageSetting #nordicRecent { position: sticky; top: 0; padding: 8px 0; }
 .v2-device-grid { display: grid; align-items: start; gap: 12px; }
 .v2-card .btn { min-height: 44px; }
+#updateCard { container-type: inline-size; }
 .device-metrics { display: flex; flex-wrap: wrap; gap: 22px; margin: 16px 0 0; }
 .device-metrics dt { color: var(--nordic-secondary); font-size: 12px; }
 .device-metrics dd { margin: 4px 0; }
@@ -874,10 +871,13 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   min-height: 44px;
   text-align: center;
   padding: 4px;
+  font-size: 14px;
   word-break: keep-all;
-  overflow-wrap: anywhere;
   border-radius: 8px;
   border: 1px solid var(--nordic-line);
+}
+@container (width < 384px) {
+  .hybrid-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .hybrid-steps [data-complete="true"] { color: var(--nordic-ok); }
 .hybrid-warning { border-inline-start: 2px solid var(--nordic-accent); padding: 8px; }
@@ -907,11 +907,34 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   .hybrid-record-detail .dashcam-route-card { display: block; }
 }
 
+@media (min-width: 640px) {
+  @media (min-aspect-ratio: 13/10), (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2), (min-height: 650px) {
+    #pageTools:not(.has-notifications):not(.tools-log-expanded) > .tools-console-dock { display: none; }
+    #pageTools { grid-template-columns: minmax(0, 1fr); }
+
+    @media (width < 1280px) {
+      #pageTools:is(.has-notifications, .tools-log-expanded) {
+        grid-template-rows: auto auto minmax(0, 1fr) minmax(0, min(32dvh, 280px));
+        row-gap: 8px;
+        padding-bottom: var(--tools-page-gutter-block);
+      }
+
+      #pageTools > .tools-console-dock {
+        grid-area: 4 / 1;
+        max-height: none;
+        margin: 0;
+      }
+    }
+  }
+}
+
 @media (min-width: 1200px) {
   #pageSetting.page--setting, #pageLogs, #pageTools {
     max-width: 1080px;
     margin-inline: auto;
   }
+
+  #pageTools:is(.has-notifications, .tools-log-expanded) { max-width: 1440px; }
 
   #pageSetting #settingScreenHost {
     grid-template-columns: 344px minmax(0, 1fr);
@@ -919,5 +942,14 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 
   #pageLogs .hybrid-records {
     grid-template-columns: 344px minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 1280px) {
+  #pageTools:is(.has-notifications, .tools-log-expanded) {
+    /* Let the dock grow once the cards have 920px. */
+    grid-template-columns: minmax(0, 1fr) clamp(312px, 100vw - 968px, 344px);
+    column-gap: 16px;
+    padding-inline: 16px;
   }
 }

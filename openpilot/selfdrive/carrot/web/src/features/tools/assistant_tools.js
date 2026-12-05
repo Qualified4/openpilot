@@ -82,7 +82,7 @@ export async function openToolPanel(action) {
   if (!button || button.hidden || button.disabled) throw new Error('This panel is unavailable on this device');
   const group = button.closest('.tools-group');
   if (group && !group.classList.contains('is-open')) group.querySelector('.tools-group__toggle')?.click();
-  button.scrollIntoView({ block: 'center' }); button.focus();
+  button.scrollIntoView({ block: 'center' });
   if (manualPanels.has(action)) return 'needs_input';
   button.click();
   // Event handlers can fetch data before opening a dialog. Do not call this an applied change.

@@ -1232,12 +1232,6 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     const card = findCardById(scroller, focus?.id);
     if (!scroller || !card) return;
 
-    if (focus.keyboard) {
-      try {
-        card.focus({ preventScroll: true });
-      } catch {}
-    }
-
     const scrollerRect = scroller.getBoundingClientRect();
     const cardRect = card.getBoundingClientRect();
     const headRect = card.querySelector(".tools-console-log__cardHead")?.getBoundingClientRect?.() || cardRect;
