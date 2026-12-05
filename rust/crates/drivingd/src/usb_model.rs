@@ -27,6 +27,7 @@ impl Controls {
 pub struct UsbModel {
     pub client: Client,
     pub controls: Controls,
+    pub(crate) model_sha256: Option<Box<str>>,
     last_map_render: Option<u64>,
     inputs: PolicyInputs,
     artifact: Option<PathBuf>,
@@ -89,6 +90,7 @@ impl UsbModel {
         Ok(Self {
             client,
             controls: Controls::default(),
+            model_sha256: None,
             last_map_render: None,
             artifact: None,
             inputs: PolicyInputs::new(

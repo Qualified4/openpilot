@@ -1,7 +1,7 @@
 mod daemon;
 mod process;
 
-use openpilot_driving_modeld::Error;
+use openpilot_driving_modeld::{diagnostics::TimingLog, Error};
 use openpilot_logging::{
     log_site,
     producer::Factory,
@@ -66,11 +66,13 @@ fn main() -> ExitCode {
 }
 
 fn run(options: Options) -> Result<(), Error> {
-    let mut logger = Factory::for_runtime()?.logger();
+    let factory = Factory::for_runtime()?;
+    let mut logger = factory.logger();
     logger.emit(
         log_site!(),
         Record::text(Level::Warning, "modeld init".into()),
     )?;
+    let timing_log = TimingLog::new(factory);
     process::configure()?;
     let stop = Arc::new(AtomicBool::new(false));
     let interrupted = Arc::new(AtomicBool::new(false));
@@ -83,7 +85,8 @@ fn run(options: Options) -> Result<(), Error> {
             &stop,
         ))?,
     };
-    let result = daemon::run(config, &mut logger, &stop);
+    let result = daemon::run(config, &mut logger, &timing_log, &stop);
+    timing_log.finish();
     if interrupted.load(Ordering::Relaxed) {
         logger.emit(
             log_site!(),

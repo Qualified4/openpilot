@@ -3,7 +3,7 @@ use openpilot_cereal::car_capnp::car_params;
 use openpilot_desire::{command::CommandReader, helper::DesireHelper};
 use openpilot_driving_modeld::{
     bus::{self, Inputs},
-    diagnostics::{thread_cpu, FrameTiming},
+    diagnostics::{thread_cpu, Backend, FrameDiagnostics, FrameTiming, ModelIdentity, TimingLog},
     indicator, jetlink, lane_marking, parameters,
     publication::{Output, Publication, Sources},
     state::State,
@@ -13,7 +13,6 @@ use openpilot_logging::{
     log_site,
     producer::Logger,
     record::{Level, Record},
-    runtime::RuntimeDiagnostics,
 };
 use openpilot_messaging::{
     runtime::{PubMaster, SubMaster},
@@ -43,6 +42,7 @@ pub struct Configuration {
 pub fn run(
     config: Configuration,
     logger: &mut Logger,
+    timing_log: &TimingLog,
     stop: &Arc<AtomicBool>,
 ) -> Result<(), Error> {
     let Configuration {
@@ -219,7 +219,8 @@ pub fn run(
     // Set while frames are answered by the peer model only.
     let mut internal_stale = false;
     let mut camera_gap = openpilot_driving_modeld::camera_gap::CameraGapTrace::default();
-    let mut diagnostics = RuntimeDiagnostics::new("modeld", 1.0);
+    let mut diagnostics = FrameDiagnostics::new(process::monotonic(), runtime.model_id());
+    let internal_model = ModelIdentity::Id(runtime.model_id());
     let mut yellow = lane_marking::YellowSolid::default();
     while !stop.load(Ordering::Relaxed) {
         if let Some(candidate) = usb_discovery.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -364,7 +365,8 @@ pub fn run(
         // carrot's JoiningModel.run: a frame the peer model answers is not also
         // run on the internal model. The internal model's history goes stale
         // meanwhile and is cleared before its next run.
-        let external_frame = external.awaiting_frame() && !runtime.uses_usb();
+        let ran_usb = runtime.uses_usb();
+        let external_frame = external.awaiting_frame() && !ran_usb;
         let prediction = if external_frame {
             internal_stale = true;
             Ok(None)
@@ -383,7 +385,8 @@ pub fn run(
         };
         let prediction = match prediction {
             Ok(prediction) => prediction,
-            Err(error) if runtime.uses_usb() => {
+            Err(error) if ran_usb => {
+                diagnostics.flush(process::monotonic(), timing_log);
                 logger.emit(
                     log_site!(),
                     Record::text(
@@ -411,6 +414,7 @@ pub fn run(
             Err(error) => return Err(error),
         };
         let mut prediction = external.finish(prediction);
+        let jetlink_output = external_frame && prediction.is_some();
         if external_frame && prediction.is_none() {
             // "Jetlink failed; restoring local model": the peer's frame was
             // lost (the fault file already asks for disengagement), so this
@@ -439,6 +443,13 @@ pub fn run(
         let inference_finished = process::monotonic();
         let inference_cpu_ms = (thread_cpu() - inference_cpu_start) * 1000.0;
         let published = prediction.is_some();
+        let backend = if jetlink_output {
+            Backend::Jetlink
+        } else if ran_usb {
+            Backend::UsbGpu
+        } else {
+            Backend::Internal
+        };
         if let Some(prediction) = prediction {
             let config = if (publication.desire.frame + 1).is_multiple_of(100) {
                 stripnet_enabled =
@@ -515,6 +526,20 @@ pub fn run(
                 "cameraOdometry",
                 &capnp::serialize::write_message_to_words(&messages.pose),
             )?;
+            let model = match backend {
+                Backend::Internal => internal_model,
+                Backend::UsbGpu => runtime
+                    .usb_model_identity()
+                    .unwrap_or(ModelIdentity::Id("unknown")),
+                Backend::Jetlink => ModelIdentity::Sha256(external.selected_sha()),
+            };
+            diagnostics.published(
+                frame.metadata.frame_id,
+                backend,
+                model,
+                process::monotonic,
+                timing_log,
+            );
             if usb_first_publication && runtime.uses_usb() {
                 usb_selection::published(&params)?;
                 usb_first_publication = false;
@@ -597,27 +622,31 @@ pub fn run(
                 ],
             );
         }
-        FrameTiming {
-            frame_id: frame.metadata.frame_id,
-            loop_start,
-            cpu_start,
-            camera_ready,
-            camera_age_at_run_ms,
-            inference_seconds: model_execution_time,
-            inference_cpu_ms,
-            inference_finished,
-            postprocess_end: process::monotonic(),
-            loop_end: process::monotonic(),
-            cpu_end: thread_cpu(),
-            dropped: dropped.dropped,
-            published,
-            jetlink: external.frame_stages_ms(),
-        }
-        .record(&mut diagnostics, logger);
+        diagnostics.record(
+            FrameTiming {
+                frame_id: frame.metadata.frame_id,
+                loop_start,
+                cpu_start,
+                camera_ready,
+                camera_age_at_run_ms,
+                inference_seconds: model_execution_time,
+                inference_cpu_ms,
+                inference_finished,
+                postprocess_end: process::monotonic(),
+                loop_end: process::monotonic(),
+                cpu_end: thread_cpu(),
+                dropped: dropped.dropped,
+                published,
+                jetlink: external.frame_stages_ms(),
+            },
+            backend,
+            timing_log,
+        );
         frame_count += 1;
         if options.frames == Some(frame_count) {
             break;
         }
     }
+    diagnostics.flush(process::monotonic(), timing_log);
     Ok(())
 }

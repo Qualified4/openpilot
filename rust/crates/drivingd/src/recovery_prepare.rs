@@ -108,6 +108,12 @@ impl Preparation {
             },
             &binding,
         )?;
+        // Use the artifact identity already verified by this worker.
+        model.model_sha256 = identity["pickle"]["sha256"]
+            .as_str()
+            .or_else(|| identity["pickle_sha256"].as_str())
+            .or_else(|| identity["model_sha256"].as_str())
+            .map(Box::from);
         let frames = vec![0; model.client.info.frame_size];
         let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
         for index in 0..PROBE_FRAMES {

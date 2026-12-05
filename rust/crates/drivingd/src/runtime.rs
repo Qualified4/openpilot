@@ -319,6 +319,15 @@ impl<'a> DrivingRuntime<'a> {
     pub fn usb_worker_id(&self) -> Option<u32> {
         self.usb.as_ref().and_then(|usb| usb.client.worker_id())
     }
+    pub fn usb_model_identity(&self) -> Option<crate::diagnostics::ModelIdentity<'_>> {
+        use crate::diagnostics::ModelIdentity;
+        self.usb.as_ref().map(|usb| {
+            usb.model_sha256.as_deref().map_or(
+                ModelIdentity::Id(&usb.client.info.checkpoint),
+                ModelIdentity::Sha256,
+            )
+        })
+    }
     pub fn uses_usb(&self) -> bool {
         self.usb.is_some()
     }
