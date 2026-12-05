@@ -63,7 +63,11 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     <div class="nordic-ruler" role="slider" aria-label="${escape(title)}">
       <div class="nordic-ticks" aria-hidden="true"><i>${escape(text("nordic_default_mark", "Default"))}</i></div><span class="nordic-needle" aria-hidden="true"></span>
     </div>
-    <div class="nordic-ends"><span>${escape(model.lower || model.label(min))}</span><span>${escape(model.upper || model.label(max))}</span></div>
+    <div class="nordic-ends">
+      <span>${escape(model.lower || model.label(min))}</span>
+      <span>${escape(text("nordic_compare", "Default {value}", { value: model.label(clampedDefault) }))}</span>
+      <span>${escape(model.upper || model.label(max))}</span>
+    </div>
     <div class="hybrid-tuner-entry">
       <label><span>${escape(text("hybrid_direct", "Enter a number"))}</span>
         <span class="hybrid-tuner-field">
@@ -90,12 +94,14 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   const position = value => (Math.max(min, Math.min(max, value)) - min) / step * rulerScale * tickWidth;
   strip.style.width = `${tickCount * tickWidth + 1}px`;
   strip.querySelector("i").style.left = `${position(clampedDefault)}px`;
+  const labels = [strip.querySelector("i")];
   const labelEvery = tickCount > 80 ? 10 : 5;
   for (let tick = 0; tick <= tickCount; tick += labelEvery) {
     const label = document.createElement("span");
     label.style.left = `${tick * tickWidth}px`;
     label.textContent = model.entryText(snapRulerValue(min + tick * step / rulerScale, def));
     strip.appendChild(label);
+    labels.push(label);
   }
   ruler.setAttribute("aria-valuemin", model.number(min));
   ruler.setAttribute("aria-valuemax", model.number(max));
@@ -106,6 +112,15 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   let saving = false;
   let dirty = false;
   let composing = false;
+  let labelFrame = null;
+  function updateTickVisibility() {
+    const { left, right } = ruler.getBoundingClientRect();
+    if (right <= left) return;
+    for (const label of labels) {
+      const range = label.getBoundingClientRect();
+      label.style.visibility = range.left < left + 8 || range.right > right - 8 ? "hidden" : "";
+    }
+  }
   function directValue() {
     const raw = input.value.trim().replace(",", ".").replace("−", "-");
     if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(raw)) return null;
@@ -121,7 +136,7 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     saveButton.disabled = saving || composing || !direct || direct.value === stored;
     inputStatus.textContent = saving ? text("hybrid_saving", "Saving…")
       : dirty && !direct && !composing
-        ? text("invalid_value", "Invalid value") + ` · ${model.label(min)} – ${model.label(max)}`
+        ? text("setting_value_invalid", "Enter a valid number.") + ` · ${model.label(min)} – ${model.label(max)}`
         : direct && Math.abs(direct.parsed - direct.value) > 1e-6
         ? text("hybrid_adjusted", "Will save {value}", { value: model.label(direct.value) }) : "";
   }
@@ -145,6 +160,12 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     ruler.setAttribute("aria-valuenow", model.number(Math.max(min, Math.min(max, value))));
     ruler.setAttribute("aria-valuetext", label);
     strip.style.transform = `translateX(${-position(value)}px)`;
+    if (labelFrame === null && document.defaultView) {
+      labelFrame = document.defaultView.requestAnimationFrame(() => {
+        labelFrame = null;
+        updateTickVisibility();
+      });
+    }
     ruler.setAttribute("aria-disabled", String(saving));
     paintInput();
     buttons.forEach(button => {

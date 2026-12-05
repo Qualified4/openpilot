@@ -128,8 +128,8 @@
 
 .setting-history-detail__time {
   white-space: nowrap;
-  color: color-mix(in srgb, var(--md-on-surface-var) 50%, transparent);
-  font-size: 11px;
+  color: var(--md-on-surface-var);
+  font-size: 12px;
   font-weight: 760;
 }
 
@@ -138,8 +138,8 @@
   padding: 0 6px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--md-on-surface-var) 8%, transparent);
-  color: color-mix(in srgb, var(--md-on-surface-var) 56%, transparent);
-  font-size: 10px;
+  color: var(--md-on-surface-var);
+  font-size: 12px;
   font-weight: 800;
   line-height: 17px;
   white-space: nowrap;
@@ -152,7 +152,8 @@
 
 .setting-history-detail__undo {
   flex: 0 0 auto;
-  min-height: 28px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--md-outline-var) 44%, transparent);
   border-radius: var(--r-sm);
@@ -165,7 +166,9 @@
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
-}.setting-history-detail__undo:hover {
+}
+
+.setting-history-detail__undo:hover {
   border-color: color-mix(in srgb, var(--md-outline-var) 64%, transparent);
   background: color-mix(in srgb, var(--md-surface-cont-hh) 72%, transparent);
 }

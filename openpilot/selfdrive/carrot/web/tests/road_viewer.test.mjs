@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { ensureRoadViewerConnection, openRoadViewerSettings, roadViewerError, chooseRoadViewerVideos } from "../src/features/road_viewer/index.js";
+import { ensureRoadViewerConnection, openRoadViewerSettings, roadViewerError, chooseRoadViewerVideos, formatTransferBytes } from "../src/features/road_viewer/index.js";
 
 function setup(t) {
   const previous = new Map();
@@ -371,3 +371,10 @@ for (const onlyUnuploaded of [true, false]) {
     }]);
   });
 }
+
+test("transfer byte units use common binary boundaries", () => {
+  for (const [value, label] of [[0, "0 B"], [1023, "1023 B"], [1024, "1.0 KiB"],
+    [1048576, "1.0 MiB"], [1073741824, "1.0 GiB"], [undefined, "—"], [null, "—"], [-1, "—"]]) {
+    assert.equal(formatTransferBytes(value), label);
+  }
+});

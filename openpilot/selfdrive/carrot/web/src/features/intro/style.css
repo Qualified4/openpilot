@@ -225,11 +225,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 .intro-opt:hover { color: var(--md-on-surface); }
-.intro-opt:focus-visible {
-  outline: 2px solid var(--md-primary);
-  outline-offset: 6px;
-  border-radius: var(--r-xs);
-}
+
 .intro-opt.is-picked { color: var(--md-primary); }
 
 /* 설명이 붙는 선택지는 좌측 정렬 — 문장이 길어 가운데 정렬이 읽기 나쁘다 */
@@ -338,11 +334,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 .intro-ghost:hover { color: var(--md-primary); }
-.intro-ghost:focus-visible {
-  outline: 2px solid var(--md-primary);
-  outline-offset: 4px;
-  border-radius: var(--r-xs);
-}
+
 
 /* 진행 액션(시작하기) — 유일하게 primary 로 채운 텍스트 */
 .intro-cta {
@@ -362,11 +354,7 @@
 }
 .intro-cta:hover { opacity: 0.78; }
 .intro-cta:disabled { color: var(--md-on-surface-var); cursor: default; }
-.intro-cta:focus-visible {
-  outline: 2px solid var(--md-primary);
-  outline-offset: 6px;
-  border-radius: var(--r-xs);
-}
+
 
 /* ── 이전으로 (임의 전진은 없음) ──────────────────────────
    화면 좌상단 고정. 컨텐츠 흐름을 건드리지 않으면서 항상 같은 자리. */
@@ -392,11 +380,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 .intro-back:hover { color: var(--md-on-surface); }
-.intro-back:focus-visible {
-  outline: 2px solid var(--md-primary);
-  outline-offset: 4px;
-  border-radius: var(--r-xs);
-}
+
 .intro-back[hidden] { display: none; }
 .intro-back svg { width: 16px; height: 16px; }
 
@@ -433,11 +417,7 @@
   cursor: pointer;
 }
 .intro-close:hover { color: var(--md-primary); }
-.intro-close:focus-visible {
-  outline: 2px solid var(--md-primary);
-  outline-offset: 4px;
-  border-radius: var(--r-xs);
-}
+
 
 /* ── 언어 순환 (0단계) ────────────────────────────────────── */
 .intro-cycler { position: relative; height: calc(var(--intro-display) * 1.4); width: 100%; }

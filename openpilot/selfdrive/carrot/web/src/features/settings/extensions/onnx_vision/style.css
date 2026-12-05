@@ -49,8 +49,7 @@
   content: none;
 }
 
-.onnx-vision-advanced-settings__summary:hover,
-.onnx-vision-advanced-settings__summary:focus-visible {
+.onnx-vision-advanced-settings__summary:hover {
   color: var(--md-on-surface);
   outline: none;
 }
@@ -60,10 +59,7 @@
   text-underline-offset: 3px;
 }
 
-.onnx-vision-advanced-settings__summary:focus-visible {
-  border-radius: var(--r-sm);
-  box-shadow: 0 0 0 var(--focus-ring-width) var(--focus-ring-color);
-}
+
 
 .onnx-vision-advanced-settings__body {
   display: grid;
@@ -454,8 +450,7 @@
   stroke: var(--md-warning);
 }
 
-.onnx-polygon-handle.is-selected .onnx-polygon-handle__selection,
-.onnx-polygon-handle:focus-visible .onnx-polygon-handle__selection {
+.onnx-polygon-handle.is-selected .onnx-polygon-handle__selection {
   opacity: 1;
 }
 
@@ -474,18 +469,15 @@
   stroke: var(--md-warning);
 }
 
-.onnx-polygon-handle.is-selected .onnx-polygon-handle__dot,
-.onnx-polygon-handle:focus-visible .onnx-polygon-handle__dot {
+.onnx-polygon-handle.is-selected .onnx-polygon-handle__dot {
   stroke-width: 2;
 }
 
-.onnx-polygon-handle[data-handle-side="left"].is-selected .onnx-polygon-handle__dot,
-.onnx-polygon-handle[data-handle-side="left"]:focus-visible .onnx-polygon-handle__dot {
+.onnx-polygon-handle[data-handle-side="left"].is-selected .onnx-polygon-handle__dot {
   fill: var(--md-info);
 }
 
-.onnx-polygon-handle[data-handle-side="right"].is-selected .onnx-polygon-handle__dot,
-.onnx-polygon-handle[data-handle-side="right"]:focus-visible .onnx-polygon-handle__dot {
+.onnx-polygon-handle[data-handle-side="right"].is-selected .onnx-polygon-handle__dot {
   fill: var(--md-warning);
 }
 

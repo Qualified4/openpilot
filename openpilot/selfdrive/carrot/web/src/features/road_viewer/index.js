@@ -149,6 +149,21 @@ export async function chooseRoadViewerVideos(segments = null, { initialOnlyUnupl
 }
 
 // The review and the start use the same segment order and file switches.
+export function formatTransferBytes(value) {
+  if (value == null || value === "") return "—";
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KiB", "MiB", "GiB"];
+  let amount = bytes / 1024;
+  let unit = 0;
+  while (amount >= 1024 && unit < units.length - 1) {
+    amount /= 1024;
+    unit++;
+  }
+  return `${amount.toFixed(1)} ${units[unit]}`;
+}
+
 export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send, describeSegment = String, scope = "" } = {}) {
   const host = document.getElementById("hybridTransfer");
   if (!host) return;
@@ -181,7 +196,7 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
   let retrySegments = [];
   let cancelTransfer = null;
   const ordered = () => segments.filter(segment => selected.has(segment));
-  const mayContinue = () => connection && !roadViewerNeedsPairing(connection);
+  const mayContinue = () => connection === "connected";
   const summaryLabel = () => [
     scope,
     text("hybrid_review_segments", "{count} segments", { count: selected.size }),
@@ -236,13 +251,14 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
         content = `<p>${label("hybrid_unconfirmed", "The result could not be confirmed.")}</p>`;
       }
     }
-    host.innerHTML = `<div class="hybrid-search-head"><h3>${title}</h3>${close}</div>
-      <ol class="hybrid-steps">${steps.map(([key, fallback], index) => `<li ${index + 1 === step ? 'aria-current="step"' : index < step ? 'data-complete="true"' : ""}>${label(key, fallback)}</li>`).join("")}</ol>
+    host.innerHTML = `<div class="hybrid-search-head"><h3>${title}</h3>${step < 4 ? close : ""}</div>
+      <div class="hybrid-transfer-main"><ol class="hybrid-steps">${steps.map(([key, fallback], index) => `<li ${index + 1 === step ? 'aria-current="step"' : index < step ? 'data-complete="true"' : ""}>${label(key, fallback)}</li>`).join("")}</ol>
       <p class="hybrid-transfer-summary" role="status" id="hybridTransferSummary">${escapeHtml(summaryLabel())}</p>
       ${error ? `<p class="hybrid-warning" role="alert">${escapeHtml(error)}</p>` : ""}
       ${pending ? `<p role="status">${label(step === 4 ? "log_uploading" : "loading", step === 4 ? "Uploading…" : "Loading…")}</p>` : ""}
-      ${content}
+      ${content}</div>
       <div class="hybrid-actions">
+        ${step === 4 ? close : ""}
         ${step > 1 && step < 4 ? action("back", text("back", "Back"), pending) : ""}
         ${step <= 2 ? action("next", text("next", "Next"), pending || !selected.size || step === 2 && !mayContinue()) : ""}
         ${step === 3 ? action("send", text("upload_send", "Send"), pending || !preview?.queued_files) : ""}
@@ -252,11 +268,8 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
   }
 
   const formatBytes = value => {
-    const bytes = (value.summaries || []).reduce((sum, item) => sum + (Number(item.totalSize) || 0), 0);
-    if (!bytes) return "—";
-    const unit = bytes >= 1048576 ? "MiB" : "KiB";
-    const divisor = unit === "MiB" ? 1048576 : 1024;
-    return `${(bytes / divisor).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${unit}`;
+    const amounts = (value.summaries || []).map(item => item.totalSize).filter(value => value != null && value !== "");
+    return formatTransferBytes(amounts.length ? amounts.reduce((sum, value) => sum + Number(value), 0) : null);
   };
 
   async function readConnection() {

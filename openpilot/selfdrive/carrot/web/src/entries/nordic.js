@@ -1,7 +1,6 @@
 "use strict";
 
 import { createGlobalSearch } from "../features/search/global.js";
-import { roadViewerNeedsPairing } from "../features/road_viewer/index.js";
 
 function expandNordicAdvanced(group) {
   if (settingAdvancedOpen || getSettingDerivedModel().getGroupMeta(group)?.category !== "ADVANCED") return;
@@ -304,7 +303,9 @@ async function refreshNordicHome({ full = false } = {}) {
   hero.dataset.egpu = modelStatus?.active ? "active" : modelStatus?.jetlink?.severity === "ok" ? "online" : "off";
   setText("nordicCarName", resolveCurrentCarLabel(values) || "CarrotPilot");
   setText("nordicHomeTitle", on === "1" || on === "true" ? nordicText("v2_driving") : off === "1" || off === "true" ? nordicText("v2_ready") : nordicText("nordic_home"));
-  state.textContent = [driveStatus, currentModel, egpuLabel, [branch, commit].filter(Boolean).join(" · ")].filter(Boolean).join(" · ");
+  setText("nordicHomeDriveState", driveStatus);
+  setText("nordicHomeActiveModel", [currentModel, egpuLabel].filter(Boolean).join(" · "));
+  setText("nordicHomeVersion", [branch, commit].filter(Boolean).join(" · "));
 
   const catalog = snapshot.value?.settings?.items_by_group || {};
   const definitions = new Map(Object.values(catalog).flat().map(item => [item.name, item]));
@@ -331,7 +332,7 @@ async function refreshNordicHome({ full = false } = {}) {
 
   if (full) {
     const rvState = connection.value?.state;
-    const confirmed = summary.value && rvState && !roadViewerNeedsPairing(rvState) && summary.value.paired !== false;
+    const confirmed = summary.value && rvState === "connected" && summary.value.paired !== false;
     const latest = confirmed ? summary.value.latestRoute : null;
     nordicFirstUnsentRoute = latest?.route || null;
     const unsentCard = document.getElementById("nordicUnsentCount").closest("section");
@@ -451,7 +452,7 @@ async function refreshPending() {
   ]);
   if (revision !== pendingRevision) return;
   const state = connection.value?.state;
-  const known = state && !roadViewerNeedsPairing(state) && summary.value && summary.value.paired !== false;
+  const known = state === "connected" && summary.value && summary.value.paired !== false;
   setText("pendingTotal", known ? nordicText(summary.value.incomplete ? "nordic_segments_min" : "v2_pending", {
     count: summary.value.count,
   }) : roadViewerStatusLabel(state && state !== "connected" ? state : null));

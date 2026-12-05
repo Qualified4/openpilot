@@ -2810,7 +2810,7 @@ async function renderItems(group, options = {}) {
         const target = p.detail_parent || name;
         return selectSettingDetail(group, target).then(() => {
           if (target !== name) focusSettingItem(name);
-        }).catch(reportNordicError);
+        }).catch(error => showAppToast(error.message || String(error), { tone: "error" }));
       };
       currentItemContainer.appendChild(row);
       return;

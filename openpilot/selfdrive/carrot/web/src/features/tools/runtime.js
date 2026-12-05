@@ -1245,7 +1245,6 @@ function initToolsPage() {
   bindOnce("btnToolsNotifications", () => setToolsLogExpanded(
     !document.getElementById("pageTools")?.classList.contains("tools-log-expanded")
   ));
-  bindOnce("btnCloseToolsNotifications", () => setToolsLogExpanded(false));
   bindOnce("toolsNotificationsBackdrop", () => setToolsLogExpanded(false));
 
   bindOnce("btnDeviceInfo", async () => {

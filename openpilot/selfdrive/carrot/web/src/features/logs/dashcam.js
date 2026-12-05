@@ -2058,7 +2058,7 @@ function showRoadViewerSelectionResult(result) {
     ? getUIText("rv_all_uploaded", "All selected files have already been sent to Road Viewer.")
     : result.queued_segments > 0
       ? getUIText("rv_queued_unuploaded", "Skipping {skipped} sent segments · Sending {queued} unsent segments", {
-          skipped: result.skipped_segments, queued: result.queued_segments,
+          skipped: Number(result.skipped_segments) || 0, queued: result.queued_segments,
         })
       : "";
   if (message || unavailable) showAppToast([message, unavailable].filter(Boolean).join(" · "), { duration: 4200 });
@@ -2207,7 +2207,7 @@ async function uploadDashcamSegments(segments, options = {}) {
     if (cancelRequested) throw makeDashcamUploadCanceledError();
     const started = await postJson(`${api}/start`, { segments: targets, ...(!roadViewer ? { includeAllFiles } : roadViewerOptions), ...(options.retryJobId ? { retry_job_id: options.retryJobId } : {}) });
     if (onlyUnuploaded) {
-      showRoadViewerSelectionResult(started);
+      if (options.showProgress !== false) showRoadViewerSelectionResult(started);
       const selection = new Set(targets);
       for (const segment of selection) dashcamState.selected.delete(segment);
       for (const entry of dashcamState.routes || []) {

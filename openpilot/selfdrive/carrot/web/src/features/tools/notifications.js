@@ -777,12 +777,25 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     title.textContent = uiText("tools_notifications", "Notifications");
     header.appendChild(title);
 
-    if (context.mode === MODE.LANDSCAPE) {
-      const actions = document.createElement("span");
-      actions.className = "tools-console-log__headerActions";
-      actions.appendChild(renderClearButton(context.model, context));
-      header.appendChild(actions);
-    }
+    const actions = document.createElement("span");
+    actions.className = "tools-console-log__headerActions";
+    const read = document.createElement("button");
+    read.type = "button";
+    read.className = "btn tools-notification-read";
+    read.textContent = uiText("tools_notifications_mark_read", "Mark read");
+    read.disabled = !context.model.entries.some(entry => entry.highlight);
+    read.addEventListener("click", () => {
+      for (const entry of context.model.entries) acknowledgeUpdateEntry(entry, findCardById(getLogScroller(lastHost), entry.id));
+      render(lastHost, lastState, lastOptions);
+    });
+    const close = document.createElement("button");
+    close.type = "button";
+    close.id = "btnCloseToolsNotifications";
+    close.className = "btn";
+    close.textContent = uiText("close", "Close");
+    close.addEventListener("click", () => context.options.onClose?.());
+    actions.append(read, renderClearButton(context.model, context), close);
+    header.appendChild(actions);
     return header;
   }
 
@@ -1461,21 +1474,8 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
       activateCard(event, event.detail === 0);
     });
 
-    card.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      activateCard(event, true);
-    });
 
     return card;
-  }
-
-  function renderFooter(model, context) {
-    const footer = document.createElement("span");
-    footer.className = "tools-console-log__footer";
-    footer.dataset.toolsNotificationMode = context.mode;
-    footer.appendChild(renderClearButton(model, context));
-    return footer;
   }
 
   function renderNotificationCards(model, context) {
@@ -1506,7 +1506,6 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     const frag = document.createDocumentFragment();
     frag.appendChild(renderHeader(context));
     frag.appendChild(renderBody(context));
-    frag.appendChild(renderFooter(context.model, context));
     return frag;
   }
 
@@ -1517,6 +1516,8 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     let scrollAnchor = renderOptions.preserveScroll === false || interactionFocus ? null : captureScrollAnchor(out);
     const mode = getMode();
     const model = buildModel(state);
+    const dock = out.closest?.(".tools-console-dock");
+    if (dock) dock.dataset.notificationCount = String(model.entries.length);
     lastState = model.state;
     lastOptions = options;
     publishUnreadCount(model.state);

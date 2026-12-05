@@ -380,10 +380,7 @@
   cursor: pointer;
 }
 
-.route-summary-metadata__summary:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: calc(0px - var(--focus-ring-width));
-}
+
 
 .route-summary-metadata__list {
   display: grid;

@@ -92,6 +92,8 @@ From `Drive recordings > Dashcam`, open a segment menu and select `Replay` to di
 
 Recorded replay may stop automatically when real driving begins.
 
+Only the results scroll in global search. Clear search to reset the category to All. Close the search or tap outside it to return to the previous scroll position.
+
 ## Settings page
 
 **Driving settings** lists current values by category. Expand General, Protected or Advanced to see their settings.
@@ -114,6 +116,8 @@ The **Device** tab contains management actions that can immediately change devic
 `ONNX Lane and BSD Detection` and its detail controls are hidden from the default Carrot Web menu and search.
 
 On wide screens, open **Device** to connect Road Viewer, change the model, or check for updates.
+
+Use **Notifications** next to the Device heading to see job results. The Device status card shows network and Road Viewer status separately. Follow the connection action for the reported condition.
 
 ### Jetson connection, IP and temperature
 

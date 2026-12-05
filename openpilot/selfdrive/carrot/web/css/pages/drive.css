@@ -331,8 +331,7 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
     0 10px 26px rgba(0, 0, 0, 0.28);
 }
 
-.vision-start-overlay .btn--filled:hover,
-.vision-start-overlay .btn--filled:focus-visible {
+.vision-start-overlay .btn--filled:hover {
   border-color: color-mix(in srgb, var(--md-primary) 90%, rgba(255, 255, 255, 0.28));
   background: var(--md-action-filled);
 }
@@ -360,7 +359,6 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
   transition: opacity 0.11s ease, transform 0.11s ease;
 }
 
-.vision-start-overlay__message:focus::after,
 .vision-start-overlay__message.is-tooltip-visible::after {
   opacity: 1;
   transform: translate(-50%, 0);
@@ -1030,16 +1028,12 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   transition: border-color 0.18s ease, color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease;
 }
 
-.carrot-stage__controlBtn:hover,
-.carrot-stage__controlBtn:focus-visible {
+.carrot-stage__controlBtn:hover {
   border-color: color-mix(in srgb, var(--md-primary) 42%, rgba(255, 255, 255, 0.22));
   background: color-mix(in srgb, var(--md-surface-cont-h) 78%, var(--md-primary));
 }
 
-.carrot-stage__controlBtn:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--md-primary) 78%, transparent);
-  outline-offset: 2px;
-}
+
 
 .carrot-stage__controlBtn:active {
   transform: translateY(1px);
@@ -1170,8 +1164,7 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
   cursor: pointer;
 }
 
-.web-sound-dialog__sample-option:hover,
-.web-sound-dialog__sample-option:focus-visible {
+.web-sound-dialog__sample-option:hover {
   border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
   background: color-mix(in srgb, var(--popup-item-bg) 90%, var(--md-primary));
   outline: none;

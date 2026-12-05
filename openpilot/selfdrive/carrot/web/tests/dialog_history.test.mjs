@@ -200,3 +200,40 @@ test("Forward after dismissal does not reopen a confirmation", async () => {
   assert.equal(h.nodes.get("appDialog").hidden, true);
   assert.equal(h.history.state.appDialog, undefined);
 });
+
+test("picker traversal settles before the confirmation opens", async () => {
+  const h = harness();
+  const picker = {};
+  h.dialog.beginOverlay(picker, () => h.dialog.endOverlay(picker));
+  const closing = h.dialog.endOverlay(picker);
+  h.flushHistory();
+  await closing;
+  const confirmation = h.dialog.appConfirm("Apply version?");
+  h.flushHistory();
+  assert.equal(h.nodes.get("appDialog").hidden, false);
+  h.back();
+  assert.equal(await confirmation, false);
+  assert.deepEqual(h.routed, []);
+});
+
+test("picker back returns to the manufacturer list before closing", () => {
+  const h = harness();
+  const picker = {};
+  let modelList = true;
+  let closed = false;
+  h.dialog.beginOverlay(picker, () => {
+    closed = true;
+    h.dialog.endOverlay(picker);
+  }, () => {
+    const handled = modelList;
+    modelList = false;
+    return handled;
+  });
+  h.back();
+  assert.equal(closed, false);
+  assert.equal(h.history.state.carrotOverlay, true);
+  h.back();
+  assert.equal(closed, true);
+  assert.equal(h.history.state.carrotOverlay, undefined);
+  assert.deepEqual(h.routed, []);
+});

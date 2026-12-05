@@ -170,7 +170,9 @@
         <div>
           <div id="nordicCarName" class="nordic-wordmark">CarrotPilot</div>
           <h1 id="nordicHomeTitle">홈</h1>
-          <p id="nordicHomeStatus" class="nordic-hero-status" aria-live="polite">—</p>
+          <p id="nordicHomeStatus" class="nordic-hero-status" aria-live="polite">
+            <span id="nordicHomeDriveState">—</span><span id="nordicHomeActiveModel"></span>
+          </p>
         </div>
         <svg class="nordic-sedan" viewBox="0 0 480 168" aria-hidden="true" focusable="false">
           <defs>
@@ -270,6 +272,7 @@
         <section class="nordic-card">
           <h2 data-nordic-text="nordic_device_update">기기·업데이트</h2>
           <p id="nordicUpdateStatus" class="nordic-metric">—</p>
+          <p id="nordicHomeVersion" class="nordic-version"></p>
           <div class="nordic-update-actions">
             <button id="nordicCheckUpdate" type="button" class="btn" data-nordic-text="nordic_check_update">업데이트 확인</button>
             <button id="nordicHomeReboot" type="button" class="btn" data-ready="false">재부팅</button>
@@ -585,7 +588,6 @@
 
       <button id="toolsNotificationsBackdrop" type="button" tabindex="-1" aria-label="닫기" hidden></button>
       <div class="tools-console-dock">
-        <button id="btnCloseToolsNotifications" type="button" class="btn" data-nordic-text="hybrid_search_close">닫기</button>
         <div class="tools-console-shell">
           <div class="tools-console-meta hidden" aria-hidden="true">
             <span id="sysCmdTitle">System Command</span>
@@ -1074,6 +1076,7 @@
     <form id="hybridSearchForm" role="search">
       <div class="hybrid-search-head">
         <h2 id="hybridSearchTitle" data-nordic-text="hybrid_search">통합 검색</h2>
+        <button type="button" class="btn" id="hybridSearchReset" data-nordic-text="setting_inline_search_clear" hidden>검색어 지우기</button>
         <button type="button" class="btn" id="hybridSearchClose" data-nordic-text="hybrid_search_close">닫기</button>
       </div>
       <input id="hybridSearchInput" type="search" autocomplete="off" class="input-text" aria-labelledby="hybridSearchTitle">
@@ -1151,6 +1154,7 @@
           <div id="appCarPickerMeta" class="muted app-branch-picker__meta">-</div>
         </div>
         <button id="appCarPickerClose" class="smallBtn" type="button">닫기</button>
+        <button id="appCarPickerDismiss" class="smallBtn" type="button" aria-label="닫기" hidden>×</button>
       </div>
       <div id="appCarPickerList" class="app-branch-picker__list app-car-picker__list"></div>
     </div>

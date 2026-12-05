@@ -1,6 +1,6 @@
 "use strict";
 
-import { openRoadViewerSettings } from "../road_viewer/index.js";
+import { openRoadViewerSettings, formatTransferBytes as formatLogBytes } from "../road_viewer/index.js";
 
 import { createDashcamPlayerSession } from "./dashcam_player_session.js";
 import {
@@ -220,14 +220,6 @@ function localizeRelativeLabel(label) {
   const dayMatch = text.match(/^(\d+)\s*(?:일\s*전|day?s?\s*ago)$/i);
   if (dayMatch) return getUIText("days_ago", "{count} days ago", { count: dayMatch[1] });
   return text;
-}
-
-function formatLogBytes(bytes) {
-  const n = Number(bytes) || 0;
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(3)} GB`;
 }
 
 // A completed segment appears as soon as its writer locks disappear. Keep a

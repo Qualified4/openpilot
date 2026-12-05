@@ -154,10 +154,7 @@
   cursor: pointer;
 }
 
-.carrot-mini-hud__cpu:focus-visible {
-  outline: max(1px, calc(2px * var(--runtime-mini-ui-scale))) solid rgba(247, 255, 249, 0.78);
-  outline-offset: calc(3px * var(--runtime-mini-ui-scale));
-}
+
 
 /* ── Main region: limit | detail, or stock ───────────────────── */
 .carrot-mini-hud__main {

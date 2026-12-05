@@ -198,11 +198,7 @@
   background: var(--logs-player-segment-item-hover);
 }
 
-.dashcam-player-segment-item:focus-visible {
-  border-color: var(--logs-player-segment-item-active-border);
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
-}
+
 
 .dashcam-player-segment-item.is-active {
   border-color: var(--logs-player-segment-item-active-border);

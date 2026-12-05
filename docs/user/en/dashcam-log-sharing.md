@@ -66,7 +66,7 @@ A segment that is still recording or has not been finalized cannot be uploaded. 
 
 ## Verify the result and request analysis
 
-In Carrot Web, sending to Road Viewer goes through Drive and segments, Video and connection, Review scope, and Transfer result. Use **Resume upload** if some files are still unconfirmed. To delete a locally stored drive, use **Manage local drive** in the drive detail and confirm.
+In Carrot Web, sending to Road Viewer goes through Drive and segments, Video and connection, Review scope, and Transfer result. Follow progress in Transfer result or let the upload continue in the background. Storage and transfer sizes use KiB, MiB and GiB. Use **Resume upload** if some files are still unconfirmed. To delete a locally stored drive, use **Manage local drive** in the drive detail and confirm.
 
 If the completion screen shows the same `uploaded/total` number, all selected files were uploaded. If an entry shows `FAILED` or the successful count is lower, retry the failed segment.
 

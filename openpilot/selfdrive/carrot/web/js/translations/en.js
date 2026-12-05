@@ -33,6 +33,8 @@ window.CarrotTranslations.register("en", {
     dashcam_storage_used_summary: "Storage used {used} / {total}",
     hybrid_background: "Run in background",
     hybrid_transfer_done: "Transfer complete",
+    hybrid_search_start: "Enter a setting, drive date or device action.",
+    tools_notifications_mark_read: "Mark read",
     hybrid_direct: "Enter a number",
     hybrid_adjusted: "Will save {value}",
     hybrid_none_pending: "No unsent drives",

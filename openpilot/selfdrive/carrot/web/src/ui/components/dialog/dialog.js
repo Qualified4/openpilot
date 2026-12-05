@@ -134,15 +134,15 @@ export function createDialogController(environment = {}) {
   let dialogHistoryActive = false;
   let dialogHistoryClosing = false;
   let overlay = null;
-  let overlayClosing = false;
+  let finishOverlayHistory = null;
 
-  function beginOverlay(surface, close) {
-    if (overlay || overlayClosing) return;
+  function beginOverlay(surface, close, onBack) {
+    if (overlay || finishOverlayHistory) return;
     const scrollers = documentRoot?.querySelectorAll?.(
       "#pageTools:not([hidden]) .tools-scroll-stack, #pageSetting:not([hidden]) .setting-content, #pageLogs:not([hidden]) .logs-content"
     ) || [];
     const scroll = Array.from(scrollers, node => [node, node.scrollTop, node.scrollLeft]);
-    overlay = { surface, close, scroll };
+    overlay = { surface, close, onBack, scroll };
     target.history?.pushState?.({ ...target.history.state, carrotOverlay: true }, "");
   }
 
@@ -153,8 +153,10 @@ export function createDialogController(environment = {}) {
     syncModalBodyLock();
     for (const [node, top, left] of scroll) node.scrollTo({ top, left });
     if (!target.history?.state?.carrotOverlay) return;
-    overlayClosing = true;
-    target.history.back();
+    return new Promise(resolve => {
+      finishOverlayHistory = resolve;
+      target.history.back();
+    });
   }
 
   // A same-URL entry lets mobile Back dismiss the dialog before the page
@@ -181,14 +183,20 @@ export function createDialogController(environment = {}) {
       pushDialogHistory();
       return;
     }
-    if (!dialogHistoryActive && overlayClosing) {
-      overlayClosing = false;
+    if (finishOverlayHistory) {
+      const finish = finishOverlayHistory;
+      finishOverlayHistory = null;
       event.stopImmediatePropagation();
+      finish();
       return;
     }
     if (!dialogHistoryActive && overlay && !event.state?.carrotOverlay) {
       event.stopImmediatePropagation();
-      overlay.close();
+      if (overlay.onBack?.()) {
+        target.history.pushState({ ...target.history.state, carrotOverlay: true }, "");
+      } else {
+        overlay.close();
+      }
       return;
     }
     if (!dialogHistoryActive && !overlay && event.state?.carrotOverlay) {

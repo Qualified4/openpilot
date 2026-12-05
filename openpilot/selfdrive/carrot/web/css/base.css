@@ -21,9 +21,14 @@ body.dialog-open {
 }
 
 /* Keep focus indicators on text entry and selection controls. */
-:is(input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"]), textarea, select):focus {
+:is(input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"], [type="tel"]), textarea, select):focus {
   outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: var(--focus-ring-offset);
+}
+
+/* Ignore component and user-agent focus chrome on non-editable controls. */
+:is(:focus, :focus-visible):not(:where(input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"], [type="tel"]), textarea, select)) {
+  outline: none !important;
 }
 
 /* ── Reduced Motion ────────────────────────────────────────────

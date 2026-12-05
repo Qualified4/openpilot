@@ -352,7 +352,13 @@ function openCarPicker() {
     clearTimeout(carPickerCloseTimer);
     carPickerCloseTimer = null;
   }
-  if (appCarPicker.hidden) window.CarrotUI?.dialog?.beginOverlay(appCarPicker, () => closeCarPicker(true));
+  if (appCarPicker.hidden) {
+    window.CarrotUI?.dialog?.beginOverlay(appCarPicker, () => closeCarPicker(true), () => {
+      if (carPickerMode !== "models") return false;
+      renderCarPickerMakers();
+      return true;
+    });
+  }
   appCarPicker.hidden = false;
   syncModalBodyLock();
   requestAnimationFrame(() => {
@@ -372,14 +378,12 @@ function closeCarPicker(immediate = false) {
 
   const finishClose = () => {
     appCarPicker.hidden = true;
-    window.CarrotUI?.dialog?.endOverlay(appCarPicker);
+    const traversal = window.CarrotUI?.dialog?.endOverlay(appCarPicker);
     syncModalBodyLock();
+    return traversal;
   };
 
-  if (immediate) {
-    finishClose();
-    return;
-  }
+  if (immediate) return finishClose();
 
   carPickerCloseTimer = window.setTimeout(() => {
     carPickerCloseTimer = null;
@@ -389,6 +393,11 @@ function closeCarPicker(immediate = false) {
 
 function syncCarPickerChrome() {
   if (!appCarPickerTitle || !appCarPickerMeta || !appCarPickerClose) return;
+  const dismiss = document.getElementById("appCarPickerDismiss");
+  if (dismiss) {
+    dismiss.hidden = carPickerMode !== "models";
+    dismiss.setAttribute("aria-label", getUIText("close", "Close"));
+  }
   const currentLabel = String(curCarLabelCar?.textContent || "").trim() || "-";
   if (carPickerMode === "models" && carPickerMaker) {
     appCarPickerTitle.textContent = carPickerMaker;
@@ -470,8 +479,8 @@ async function runOpenCarPickerFlow() {
 }
 
 window.openCarPickerFlow = () => {
-  runOpenCarPickerFlow().catch((e) => {
-    closeCarPicker(true);
+  runOpenCarPickerFlow().catch(async (e) => {
+    await closeCarPicker(true);
     appAlert(e?.message || String(e), { title: getUIText("error", "Error") });
   });
 };
@@ -486,6 +495,7 @@ window.CarrotCurrentCar = Object.freeze({
 });
 
 if (appCarPickerBackdrop) appCarPickerBackdrop.onclick = () => closeCarPicker();
+document.getElementById("appCarPickerDismiss")?.addEventListener("click", () => closeCarPicker());
 if (appCarPickerClose) {
   appCarPickerClose.onclick = () => {
     if (carPickerMode === "models") renderCarPickerMakers();
@@ -493,12 +503,7 @@ if (appCarPickerClose) {
   };
 }
 
-document.addEventListener("keydown", (ev) => {
-  if (!appCarPicker || appCarPicker.hidden || ev.key !== "Escape") return;
-  ev.preventDefault();
-  if (carPickerMode === "models") renderCarPickerMakers();
-  else closeCarPicker();
-});
+
 
 async function loadCars(options = {}) {
   const background = options.background === true;
@@ -595,7 +600,7 @@ async function onSelectCar(maker, modelOnly, fullLine) {
   else {
     if (curCarLabelCar) curCarLabelCar.textContent = modelOnly;
   }
-  closeCarPicker(true);
+  await closeCarPicker(true);
 
   const rb = await appConfirm(UI_STRINGS[LANG].confirm_reboot || "Reboot now?", {
     title: UI_STRINGS[LANG].reboot || "Reboot",

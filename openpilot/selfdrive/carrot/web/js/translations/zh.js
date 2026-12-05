@@ -33,6 +33,8 @@ window.CarrotTranslations.register("zh", {
     dashcam_storage_used_summary: "存储已用 {used} / {total}",
     hybrid_background: "在后台继续",
     hybrid_transfer_done: "传输完成",
+    hybrid_search_start: "请输入设置名、行程日期或设备操作。",
+    tools_notifications_mark_read: "标为已读",
     hybrid_direct: "直接输入数值",
     hybrid_adjusted: "将保存为 {value}",
     hybrid_none_pending: "没有未发送行程",

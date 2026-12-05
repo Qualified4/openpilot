@@ -164,17 +164,16 @@ function screenrecordVideoRowHtml(video, index = 0) {
   const name = escapeHtml(video.name || "-");
   const date = escapeHtml(formatRelativeEpoch(video.modifiedEpoch) || localizeRelativeLabel(video.modifiedLabel || video.relativeModifiedLabel) || "-");
   const size = escapeHtml(formatLogBytes(video.size));
-  const ext = escapeHtml((video.ext || "video").toUpperCase());
+  const title = escapeHtml((video.name || "").replace(/\.[^.]+$/u, "") || getUIText("logs_screenrecord", "Screen record"));
   return `<article class="screenrecord-row ui-stagger-item" style="--i:${index}" data-action="play-screenrecord" data-id="${id}" data-name="${name}">
     <div class="screenrecord-row__thumb" aria-hidden="true">
       <img class="logs-lazy-img" loading="lazy" decoding="async" fetchpriority="low" data-src="${screenrecordApiPath("thumbnail", video.id || "")}" alt="">
     </div>
     <div class="screenrecord-row__main">
-      <div class="screenrecord-row__name">${name}</div>
+      <div class="screenrecord-row__name" title="${name}">${title}</div>
       <div class="screenrecord-row__meta">
         <span>${date}</span>
         <span>${size}</span>
-        <span>${ext}</span>
       </div>
     </div>
     <button class="dashcam-menu-btn screenrecord-menu-btn" type="button" data-action="screenrecord-menu" data-id="${id}" data-name="${name}" aria-label="${escapeHtml(getUIText("screenrecord_menu", "Screen record menu"))}" title="${escapeHtml(getUIText("screenrecord_menu", "Screen record menu"))}">

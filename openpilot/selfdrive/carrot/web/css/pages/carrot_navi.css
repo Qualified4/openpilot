@@ -70,15 +70,13 @@
   display: none;
 }
 
-.drive-workspace.is-drive-workspace-resizing .carrot-navi-divider span,
-.carrot-navi-divider:focus-visible span {
+.drive-workspace.is-drive-workspace-resizing .carrot-navi-divider span {
   background: rgba(255, 178, 111, 0.92);
   box-shadow: 0 2px 14px rgba(0, 0, 0, 0.38), 0 0 0 5px rgba(255, 161, 82, 0.14);
   transform: translate(-50%, -50%) scaleY(1.06);
 }
 
-.drive-workspace.is-drive-workspace-resizing .carrot-navi-divider::after,
-.carrot-navi-divider:focus-visible::after {
+.drive-workspace.is-drive-workspace-resizing .carrot-navi-divider::after {
   opacity: 1;
   transform: translate(-50%, 0);
 }

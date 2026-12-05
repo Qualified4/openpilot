@@ -49,7 +49,7 @@ On a fresh install, `Device > Web Settings > Layout` starts with **Area 1 full s
 
 ## Using the Settings screen
 
-**Search** and the Settings list both open the same setting detail. Switches save immediately, with confirmation for protected changes. Enter a number below the ruler and select **Save**, or use `−` and `+` to adjust one step.
+A search result opens the same setting detail as the Settings list, with the current value and any protection notice. Enter a value in the numeric field and choose **Save** or press Enter. Values outside the displayed range are blocked. **Restore default** is unavailable when the current value already matches the default. Switches save immediately, with confirmation for protected changes. Enter a number below the ruler and select **Save**, or use `−` and `+` to adjust one step.
 
 Carrot Web provides:
 

@@ -9,6 +9,7 @@ export function createGlobalSearch({ settings, values, records, device, select, 
   const panel = document.getElementById("hybridSearchPanel");
   const trigger = document.getElementById("hybridSearchOpen");
   const input = document.getElementById("hybridSearchInput");
+  const reset = document.getElementById("hybridSearchReset");
   const backdrop = document.getElementById("hybridSearchBackdrop");
   const status = document.getElementById("hybridSearchStatus");
   const results = document.getElementById("hybridSearchResults");
@@ -102,6 +103,7 @@ export function createGlobalSearch({ settings, values, records, device, select, 
     controller = new AbortController();
     const { signal } = controller;
     const query = normalizeSettingSearchQuery(input.value);
+    if (reset) reset.hidden = !query && kind === "all";
     const match = (value) => query.split(/\s+/u).every(term => normalizeSettingSearchQuery(value).includes(term));
     if (!nextPage) {
       offset = 0;
@@ -147,7 +149,8 @@ export function createGlobalSearch({ settings, values, records, device, select, 
     more.hidden = !wantsRecords || (!hasMore && page.status !== "rejected");
     status.textContent = datasets.some(source => source.status === "rejected")
       ? text("hybrid_partial_error", "Some results could not be loaded.")
-      : results.childElementCount ? ""
+      : !query && kind === "all" ? text("hybrid_search_start", "Enter a setting, drive date or device action.")
+        : results.childElementCount ? ""
         : wantsRecords && hasMore ? text("hybrid_partial", "No matches on the loaded pages.")
           : text("hybrid_no_results", "No matching results.");
   }
@@ -174,6 +177,12 @@ export function createGlobalSearch({ settings, values, records, device, select, 
   };
   document.getElementById("hybridSearchClose").onclick = close;
   if (backdrop) backdrop.onclick = close;
+  if (reset) reset.onclick = () => {
+    input.value = "";
+    kind = "all";
+    for (const button of filters.children) button.setAttribute("aria-pressed", String(button.dataset.searchKind === kind));
+    void render();
+  };
   more.onclick = () => void render({ nextPage: true });
   filters.onclick = event => {
     const filter = event.target.closest("[data-search-kind]");

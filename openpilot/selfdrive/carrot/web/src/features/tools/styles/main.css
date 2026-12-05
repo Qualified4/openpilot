@@ -1417,3 +1417,18 @@
     background: var(--popup-backdrop);
   }
 }
+
+
+.tools-console-log__header { position: sticky; top: 0; z-index: 2; background: var(--tools-console-bg); }
+.tools-console-log__headerActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.tools-console-log__headerActions button { min-height: 44px; min-width: 44px; }
+@media (width < 640px) {
+  .page--tools > .tools-console-dock:is([data-notification-count="0"], [data-notification-count="1"], [data-notification-count="2"]) {
+    height: auto;
+    max-height: min(72dvh, 620px);
+  }
+  .page--tools > .tools-console-dock .tools-console-log {
+    padding-block: 4px 28px;
+    scroll-padding-top: 48px;
+  }
+}

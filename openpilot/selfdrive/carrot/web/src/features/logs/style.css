@@ -20,7 +20,7 @@
      so the inset is the only value that has to change to retune the pills. */
   --logs-tab-track-radius: var(--r-sm);
   --logs-tab-inset: var(--sp-xs);
-  --logs-tab-min-height: 36px;
+  --logs-tab-min-height: 44px;
   --logs-tab-font-size: var(--fs-label-sm);
   --logs-tab-font-weight: 700;
   height: 100%;
@@ -1476,3 +1476,7 @@
 .logs-upload-banner[hidden] {
   display: none;
 }
+
+
+.screenrecord-row__name { overflow-wrap: anywhere; white-space: normal; }
+.screenrecord-row__meta { display: flex; flex-wrap: wrap; gap: 4px 8px; }

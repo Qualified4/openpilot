@@ -36,14 +36,12 @@ function closeBranchPicker(immediate = false) {
 
   const finishClose = () => {
     appBranchPicker.hidden = true;
-    window.CarrotUI?.dialog?.endOverlay(appBranchPicker);
+    const traversal = window.CarrotUI?.dialog?.endOverlay(appBranchPicker);
     syncModalBodyLock();
+    return traversal;
   };
 
-  if (immediate) {
-    finishClose();
-    return;
-  }
+  if (immediate) return finishClose();
 
   branchPickerCloseTimer = window.setTimeout(() => {
     branchPickerCloseTimer = null;
@@ -339,7 +337,7 @@ function renderBranchList() {
 
 async function onSelectBranch(item) {
   const branch = String(item?.ref || item || "").trim();
-  closeBranchPicker(true);
+  await closeBranchPicker(true);
   if (!await appConfirm((UI_STRINGS[LANG].checkout_confirm || "Switch to this branch?") + `\n\n${branch}`, {
     title: "git checkout",
   })) return;

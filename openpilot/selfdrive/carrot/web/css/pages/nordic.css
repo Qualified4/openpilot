@@ -853,7 +853,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   padding: 12px;
   flex: 0 1 auto;
 }
-.hybrid-transfer:not([hidden]) + .hybrid-records { flex-basis: 0; }
+.hybrid-transfer:not([hidden]) + .hybrid-records { display: none; }
 .hybrid-transfer > .hybrid-actions:last-child { margin-bottom: 12px; }
 #pageLogs:has(#hybridTransfer:not([hidden])) :is(#nordicPending, .v2-recent-title) { display: none; }
 .hybrid-transfer fieldset { border: 1px solid var(--nordic-line); border-radius: 8px; padding: 8px; }
@@ -1036,3 +1036,47 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 #hybridTransferProgress { width: 100%; margin-block: 8px; }
 
 .hybrid-result-kind { color: var(--nordic-secondary); font-weight: 700; }
+
+
+.nordic-ends { gap: 8px; text-align: center; }
+.nordic-ends span { min-width: 0; overflow-wrap: anywhere; }
+#nordicMaster h3 { font-size: 1rem; font-weight: 750; }
+#nordicMaster .nordic-subgroup { font-weight: 620; }
+#nordicMaster details { border-radius: var(--r-md); }
+.nordic-hero-status { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.nordic-hero-status::before { flex: none; margin: 0; align-self: center; }
+#nordicHomeDriveState { font-weight: 720; }
+.nordic-version { margin: 0; color: var(--nordic-secondary); overflow-wrap: anywhere; }
+.nordic-version:empty { display: none; }
+#hybridSearchReset { margin-inline-start: auto; }
+.hybrid-search-head { flex-wrap: wrap; }
+#pageLogs :is(.dashcam-rv-status, .dashcam-route-badge) { min-height: 22px; padding: 4px 8px; line-height: 1.2; }
+
+
+#logsMenuButton { width: 44px; min-width: 44px; height: 44px; }
+#hybridTransfer:not([hidden]) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+.hybrid-transfer-main { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+#hybridTransfer > .hybrid-actions:last-child { margin: 8px 0 0; }
+#hybridTransfer .hybrid-transfer-main .hybrid-transfer-summary { position: static; }
+
+
+#pageSetting .settingTop:has(.nordic-favorite) .setting-title-row { min-height: 44px; align-items: center; }
+#appCarPickerDismiss { min-width: 44px; min-height: 44px; flex: none; }
+
+
+@media (min-width: 1280px) {
+  nav.topbar {
+    padding-inline: calc((100vw - 1080px) / 2 + 24px);
+  }
+  .hybrid-searchbar {
+    right: calc((100vw - 1080px) / 2 + 24px);
+  }
+  #pageTools.tools-log-expanded .nordic-device-header {
+    margin-inline-start: calc((min(100vw, 1440px) - 1080px) / 2 + var(--tools-page-gutter-inline) - 16px);
+  }
+}

@@ -136,7 +136,7 @@ test("confirm dialog HTML renders route time, segment count, estimated freed spa
     });
     assert.match(html, /0000042a--0123456789/);
     assert.match(html, /구간 4개/);
-    assert.match(html, /150\.0 MB/);
+    assert.match(html, /150\.0 MiB/);
     assert.match(html, /자동 삭제 보호/);
     assert.match(html, /복구할 수 없습니다/);
   } finally {

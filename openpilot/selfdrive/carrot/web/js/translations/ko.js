@@ -33,6 +33,8 @@ window.CarrotTranslations.register("ko", {
     dashcam_storage_used_summary: "저장공간 사용 {used} / {total}",
     hybrid_background: "백그라운드에서 계속",
     hybrid_transfer_done: "전송 완료",
+    hybrid_search_start: "설정 이름, 주행 날짜 또는 기기 작업을 입력하세요.",
+    tools_notifications_mark_read: "읽음 표시",
     hybrid_direct: "숫자 직접 입력",
     hybrid_adjusted: "{value}(으)로 저장합니다.",
     hybrid_none_pending: "미전송 주행 없음",
