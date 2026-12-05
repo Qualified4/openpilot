@@ -49,10 +49,7 @@
   justify-content: center;
   font-size: 14px;
   font-weight: 850;
-}
-
-.tools-qr-action-btn:hover,
-.tools-qr-action-btn:focus-visible {
+}.tools-qr-action-btn:hover {
   border-color: color-mix(in srgb, var(--md-primary) 34%, transparent);
   background: color-mix(in srgb, var(--md-primary) 10%, transparent);
 }

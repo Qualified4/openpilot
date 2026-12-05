@@ -69,11 +69,7 @@
   border-color: color-mix(in srgb, var(--md-primary) 58%, var(--md-outline-var));
   background: var(--md-primary-state);
   color: var(--md-primary);
-}
-
-.drive-layout-segmented button:focus-visible,
-.drive-layout-reset:focus-visible,
-.drive-layout-content-selects select:focus-visible {
+}.drive-layout-content-selects select:focus-visible {
   outline: 2px solid var(--focus-ring-color);
   outline-offset: 1px;
 }
@@ -125,11 +121,6 @@
   color: var(--md-on-surface-var);
   font-size: var(--fs-body-sm);
   cursor: pointer;
-}
-
-.drive-layout-content-swap:focus-visible {
-  outline: 2px solid var(--focus-ring-color);
-  outline-offset: 1px;
 }
 
 .drive-layout-preview {

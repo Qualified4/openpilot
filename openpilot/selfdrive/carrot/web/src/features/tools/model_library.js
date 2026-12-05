@@ -82,9 +82,21 @@ export function renderLibrary(library, force = false, host = null, activeModel =
     button.className = "btn";
     button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-controls", "modelLibraryDialog");
-    button.addEventListener("click", () => dialog.showModal());
+    const backdrop = document.getElementById("modelLibraryBackdrop");
+    const close = () => {
+      dialog.hidden = true;
+      if (backdrop) backdrop.hidden = true;
+      globalThis.CarrotUI?.dialog?.endOverlay(dialog);
+    };
+    button.addEventListener("click", () => {
+      globalThis.CarrotUI?.dialog?.beginOverlay(dialog, close);
+      dialog.hidden = false;
+      if (backdrop) backdrop.hidden = false;
+      globalThis.syncModalBodyLock?.();
+    });
     root.append(summary, button);
-    document.getElementById("btnCloseModelLibrary").addEventListener("click", () => dialog.close());
+    document.getElementById("btnCloseModelLibrary").addEventListener("click", close);
+    backdrop?.addEventListener("click", close);
   }
   const selected = library.models.find(m => m.id === library.selected);
   root.querySelector("strong").textContent = activeModel || selected?.name || library.selected;

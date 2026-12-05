@@ -174,6 +174,10 @@
 .model-library[data-state="error"] .model-library__summary p { color: var(--md-error); }
 .model-library > .btn { flex: 0 0 auto; }
 .model-library-dialog {
+  position: fixed;
+  z-index: 2301;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
   box-sizing: border-box;
   width: min(560px, calc(100vw - 24px));
   max-height: 88dvh;
@@ -184,7 +188,8 @@
   background: var(--md-surface-container);
   color: var(--md-on-surface);
 }
-.model-library-dialog::backdrop { background: var(--popup-backdrop); }
+.model-library-backdrop { position: fixed; inset: 0; z-index: 2300; background: var(--popup-backdrop); }
+.model-library-dialog[hidden], .model-library-backdrop[hidden] { display: none; }
 .model-library-dialog__heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .model-library-dialog h2 { margin: 0; font-size: 18px; }
 .model-library-dialog p { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }

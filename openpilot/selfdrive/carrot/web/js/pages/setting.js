@@ -2970,6 +2970,7 @@ async function renderItems(group, options = {}) {
     defaultBtn.className = "setting-default-reset";
     defaultBtn.textContent = detailMode ? getUIText("nordic_restore_default", "Restore default") : getUIText("setting_reset_default", "Default");
     defaultBtn.setAttribute("aria-label", getUIText("setting_reset_default_aria", "Reset to default"));
+    let resettingDefault = false;
     defaultBtn.onclick = async (event) => {
       event.stopPropagation();
       const normalizedDefault = normalizeSettingValue(defaultValue);
@@ -2990,11 +2991,19 @@ async function renderItems(group, options = {}) {
         },
       );
       if (!ok) return;
+      resettingDefault = true;
+      syncDefaultButton(current);
       const stored = await commitSettingValue(target);
+      resettingDefault = false;
+      syncDefaultButton(stored ?? current);
       if (stored === undefined) return;
       if (String(stored) === String(defaultValue)) showAppToast(getUIText("setting_reset_default_done", "Restored to default"));
       else showAppToast(getUIText("nordic_adjusted", "Device saved {value}", { value: model.label(stored) }));
     };
+    function syncDefaultButton(value) {
+      defaultBtn.disabled = resettingDefault || String(normalizeSettingValue(defaultValue) ?? defaultValue) === String(value);
+    }
+    syncDefaultButton(cur);
     actions.appendChild(defaultBtn);
     el.classList.add("setting--has-actions");
     el.appendChild(actions);
@@ -3117,6 +3126,7 @@ async function renderItems(group, options = {}) {
         }
         syncSettingControlState(el, next);
         val.dataset.committedValue = String(next);
+        syncDefaultButton(next);
         if (!profile) {
           cacheSettingValue(name, next, group);
           if (originGroup !== group) cacheSettingValue(name, next, originGroup);

@@ -60,16 +60,18 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     ${model.viz ? '<div class="nordic-road"></div>' : ""}
     <div class="nordic-number"><strong></strong><small></small></div>
     <p class="nordic-compare"></p>
-    <div class="nordic-ruler" role="slider" tabindex="0" aria-label="${escape(title)}">
+    <div class="nordic-ruler" role="slider" aria-label="${escape(title)}">
       <div class="nordic-ticks" aria-hidden="true"><i>${escape(text("nordic_default_mark", "Default"))}</i></div><span class="nordic-needle" aria-hidden="true"></span>
     </div>
     <div class="nordic-ends"><span>${escape(model.lower || model.label(min))}</span><span>${escape(model.upper || model.label(max))}</span></div>
     <div class="hybrid-tuner-entry">
       <label><span>${escape(text("hybrid_direct", "Enter a number"))}</span>
+        <span class="hybrid-tuner-field">
         <input class="input-text" inputmode="${min < 0 ? "text" : "decimal"}" autocomplete="off">
         <small>${escape(model.suffix || "")}</small>
+        </span>
       </label>
-      <button type="button" class="btn" data-save>${escape(text("save", "Save"))}</button>
+      <button type="button" class="btn hybrid-primary" data-save>${escape(text("save", "Save"))}</button>
       <p data-input-status role="status"></p>
     </div>
     <div class="nordic-steps">${[-5, -1, 1, 5].map(ticks => `<button type="button" class="btn" data-ticks="${ticks}">${escape(text("nordic_ticks", "{steps} steps", { steps: (ticks > 0 ? "+" : "−") + Math.abs(ticks) }))}</button>`).join("")}</div>
@@ -108,7 +110,7 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     const raw = input.value.trim().replace(",", ".").replace("−", "-");
     if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(raw)) return null;
     const parsed = Number(raw) * model.scale;
-    if (!Number.isFinite(parsed)) return null;
+    if (!Number.isFinite(parsed) || parsed < min || parsed > max) return null;
     return { parsed, value: directRulerValue(parsed, def) };
   }
 
@@ -118,7 +120,9 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     const direct = directValue();
     saveButton.disabled = saving || composing || !direct || direct.value === stored;
     inputStatus.textContent = saving ? text("hybrid_saving", "Saving…")
-      : direct && Math.abs(direct.parsed - direct.value) > 1e-6
+      : dirty && !direct && !composing
+        ? text("invalid_value", "Invalid value") + ` · ${model.label(min)} – ${model.label(max)}`
+        : direct && Math.abs(direct.parsed - direct.value) > 1e-6
         ? text("hybrid_adjusted", "Will save {value}", { value: model.label(direct.value) }) : "";
   }
 
@@ -188,14 +192,6 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
       paint(stored);
     });
   }
-  ruler.addEventListener("keydown", event => {
-    if (saving) return;
-    const ticks = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -5, PageUp: 5 }[event.key];
-    const value = ticks ? stepRulerValue(stored, ticks, def) : { Home: min, End: max }[event.key];
-    if (typeof value !== "number") return;
-    event.preventDefault();
-    void save(value);
-  });
   for (const button of buttons) {
     button.addEventListener("click", () => void save(stepRulerValue(stored, Number(button.dataset.ticks), def)));
   }

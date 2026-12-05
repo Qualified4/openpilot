@@ -352,6 +352,7 @@ function openCarPicker() {
     clearTimeout(carPickerCloseTimer);
     carPickerCloseTimer = null;
   }
+  if (appCarPicker.hidden) window.CarrotUI?.dialog?.beginOverlay(appCarPicker, () => closeCarPicker(true));
   appCarPicker.hidden = false;
   syncModalBodyLock();
   requestAnimationFrame(() => {
@@ -371,6 +372,7 @@ function closeCarPicker(immediate = false) {
 
   const finishClose = () => {
     appCarPicker.hidden = true;
+    window.CarrotUI?.dialog?.endOverlay(appCarPicker);
     syncModalBodyLock();
   };
 

@@ -96,7 +96,7 @@ export function createSegmentedControl(root, options = {}) {
     if (preferSelected && selectedEnabled) rovingItem = selectedEnabled;
     else if (!enabledItems.includes(rovingItem)) rovingItem = selectedEnabled || enabledItems[0] || null;
 
-    for (const item of items) writeTabindex(item, item === rovingItem ? 0 : -1);
+    for (const item of items) writeTabindex(item, -1);
     return items;
   }
 
@@ -138,70 +138,9 @@ export function createSegmentedControl(root, options = {}) {
     }
   }
 
-  function focusItem(item, event) {
-    if (!item) return;
-    event?.preventDefault?.();
-    updateRovingItem(item);
-    if (typeof item.focus === "function") item.focus();
-    if (config.activation === "automatic") activate(item, event, "keyboard");
-  }
-
-  function moveTarget(event, direction) {
-    refresh({ preferSelected: false });
-    const enabledItems = items.filter((item) => !isDisabled(item));
-    if (!enabledItems.length) return null;
-
-    const fromEvent = eventItem(event);
-    const current = enabledItems.includes(fromEvent)
-      ? fromEvent
-      : (enabledItems.includes(rovingItem) ? rovingItem : enabledItems[0]);
-    const currentIndex = enabledItems.indexOf(current);
-
-    if (direction === "first") return enabledItems[0];
-    if (direction === "last") return enabledItems[enabledItems.length - 1];
-    const offset = direction === "previous" ? -1 : 1;
-    return enabledItems[(currentIndex + offset + enabledItems.length) % enabledItems.length];
-  }
-
-  function onKeydown(event) {
-    if (destroyed || event?.isComposing || event?.altKey || event?.ctrlKey || event?.metaKey) return;
-
-    let direction = null;
-    if (event.key === "Home") direction = "first";
-    else if (event.key === "End") direction = "last";
-    else if (config.orientation === "horizontal" && event.key === "ArrowLeft") direction = "previous";
-    else if (config.orientation === "horizontal" && event.key === "ArrowRight") direction = "next";
-    else if (config.orientation === "vertical" && event.key === "ArrowUp") direction = "previous";
-    else if (config.orientation === "vertical" && event.key === "ArrowDown") direction = "next";
-
-    if (direction) {
-      focusItem(moveTarget(event, direction), event);
-      return;
-    }
-
-    if (config.activation !== "manual"
-        || (event.key !== "Enter" && event.key !== " " && event.key !== "Spacebar")) return;
-
-    refresh({ preferSelected: false });
-    const item = eventItem(event);
-    if (!item || isDisabled(item)) return;
-    event.preventDefault?.();
-    updateRovingItem(item);
-    activate(item, event, "keyboard");
-  }
-
-  function onFocusin(event) {
-    if (destroyed) return;
-    refresh({ preferSelected: false });
-    const item = eventItem(event);
-    if (item && !isDisabled(item)) updateRovingItem(item);
-  }
-
   function destroy() {
     if (destroyed) return false;
     destroyed = true;
-    root.removeEventListener("keydown", onKeydown);
-    root.removeEventListener("focusin", onFocusin);
     for (const [item, tabindex] of originalTabindex) {
       if (tabindex === null) item.removeAttribute("tabindex");
       else item.setAttribute("tabindex", tabindex);
@@ -215,8 +154,6 @@ export function createSegmentedControl(root, options = {}) {
 
   controller = Object.freeze({ sync, destroy, snapshot: currentSnapshot });
   mountedControls.set(root, controller);
-  root.addEventListener("keydown", onKeydown);
-  root.addEventListener("focusin", onFocusin);
   sync();
   return controller;
 }

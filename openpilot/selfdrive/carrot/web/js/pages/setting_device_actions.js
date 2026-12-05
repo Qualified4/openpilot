@@ -321,13 +321,18 @@ function openDeviceInfoModal(title, html) {
       <div class="device-info-modal__body"></div>
     </div>`;
 
-  const close = () => overlay.remove();
+  const close = () => {
+    overlay.remove();
+    window.CarrotUI?.dialog?.endOverlay(overlay);
+  };
+  window.CarrotUI?.dialog?.beginOverlay(overlay, close);
   overlay.querySelector(".device-info-modal__body").innerHTML = html || "";
   overlay.querySelector("[data-device-info-close]").addEventListener("click", close);
   overlay.addEventListener("click", (event) => {
     if (event.target === overlay) close();
   });
   document.body.appendChild(overlay);
+  syncModalBodyLock();
 }
 
 async function openRegulatoryInfo() {

@@ -74,11 +74,6 @@
   color: var(--segmented-control-selected-fg);
 }
 
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__tab:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: -2px;
-}
-
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__tab-label {
   min-width: 0;
   overflow: hidden;
@@ -206,10 +201,7 @@
   font-size: var(--fs-label-md);
   font-weight: 820;
   cursor: pointer;
-}
-
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__more:hover,
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__more:focus-visible {
+}.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__more:hover {
   border-color: color-mix(in srgb, var(--md-primary) 42%, var(--md-outline-var));
   background: var(--md-primary-state-soft);
 }
@@ -227,10 +219,15 @@
   box-shadow: var(--shadow-4);
 }
 
-.setting-context__history-dialog::backdrop {
-  background: rgb(0 0 0 / 0.68);
-  backdrop-filter: blur(2px);
+.setting-context__history-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2300;
+  display: grid;
+  place-items: center;
+  background: var(--popup-backdrop);
 }
+.setting-context__history-overlay[hidden] { display: none; }
 
 .setting-context__dialog-header {
   display: flex;
@@ -249,8 +246,8 @@
 }
 
 .setting-context__dialog-close {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   flex: 0 0 auto;
   border: 1px solid color-mix(in srgb, var(--md-outline-var) 42%, transparent);
   border-radius: var(--control-radius);

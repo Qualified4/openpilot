@@ -193,10 +193,7 @@
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--segmented .val,
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--select .val {
   display: none;
-}
-
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-segment:focus-visible,
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-select:focus-visible,
+}.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-select:focus-visible,
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-slider__input:focus-visible {
   outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--md-primary));
   outline-offset: 2px;

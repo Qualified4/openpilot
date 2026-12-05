@@ -14,7 +14,7 @@ class Element {
 function setupDocument() {
   const elements = new Map();
   for (const id of ['externalModelLibrary', 'modelLibraryDialog', 'modelLibraryEditor',
-    'modelLibraryTitle', 'btnCloseModelLibrary', 'egpuModelCard', 'egpuModelState', 'egpuModelAmount']) {
+    'modelLibraryTitle', 'modelLibraryBackdrop', 'btnCloseModelLibrary', 'egpuModelCard', 'egpuModelState', 'egpuModelAmount']) {
     elements.set(id, new Element('div'));
   }
   elements.get('egpuModelCard').hidden = true;
@@ -41,9 +41,10 @@ test('model choice distinguishes current/pending/NOO and preserves in-flight cho
   assert.equal(root.querySelector('button').textContent, 'Change model');
   assert.equal(root.children.length, 2);
   root.querySelector('button').events.click();
-  assert.equal(elements.get('modelLibraryDialog').open, true);
-  elements.get('btnCloseModelLibrary').events.click();
-  assert.equal(elements.get('modelLibraryDialog').open, false);
+  assert.equal(elements.get('modelLibraryDialog').hidden, false);
+  assert.equal(elements.get('modelLibraryBackdrop').hidden, false);
+  elements.get('modelLibraryBackdrop').events.click();
+  assert.equal(elements.get('modelLibraryDialog').hidden, true);
   assert.equal(root.children.some(x => x.className === 'model-library__row'), false);
   select.value = 'n16';
   select.disabled = true;
@@ -102,7 +103,7 @@ test('status updates preserve the open dialog and focused selection across inven
   renderLibrary({ ...data, selected: 'n16', reboot_required: false, jetson_inventory_fresh: true });
   assert.equal(editor.querySelector('select'), select);
   assert.equal(root.querySelector('button'), button);
-  assert.equal(elements.get('modelLibraryDialog').open, true);
+  assert.equal(elements.get('modelLibraryDialog').hidden, false);
   assert.equal(root.dataset.state, 'error');
   assert.equal(root.querySelector('p').textContent, 'eGPU unavailable');
 });

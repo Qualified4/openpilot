@@ -39,6 +39,7 @@
   --md-bg: var(--nordic-base);
   --md-surface: var(--nordic-base);
   --md-surface-cont: var(--nordic-surface);
+  --md-surface-container: var(--nordic-surface);
   --md-surface-cont-low: var(--nordic-surface);
   --md-surface-cont-h: var(--nordic-raised);
   --md-surface-cont-hh: #2a2d33;
@@ -616,9 +617,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   width: 16px;
   height: 16px;
   flex: 0 0 auto;
-}
-#pageLogs .nordic-route-delete.btn:not(:disabled):hover,
-#pageLogs .nordic-route-delete.btn:not(:disabled):focus-visible {
+}#pageLogs .nordic-route-delete.btn:not(:disabled):hover {
   color: var(--md-error);
   border-color: color-mix(in srgb, var(--md-error) 55%, var(--nordic-line));
   background: color-mix(in srgb, var(--md-error) 10%, transparent);
@@ -760,7 +759,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   position: fixed;
   z-index: 121;
   top: env(safe-area-inset-top, 0px);
-  right: max(12px, calc((100vw - 1000px) / 2));
+  right: max(12px, calc((100vw - 1056px) / 2));
   height: 52px;
   display: flex;
   align-items: center;
@@ -779,20 +778,32 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   max-width: none;
   max-height: calc(var(--app-vv-height, 100dvh) - 24px);
   margin: 0 auto;
-  overflow: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
   background: var(--nordic-surface);
   color: var(--nordic-text);
   border: 1px solid var(--nordic-line);
   border-radius: 12px;
-  box-shadow: 0 0 0 100vmax var(--popup-backdrop);
   padding: 16px;
 }
 .hybrid-search-panel[hidden], .hybrid-transfer[hidden], .hybrid-search-panel [hidden] { display: none; }
-.hybrid-search-panel form { display: grid; gap: 8px; }
+.hybrid-search-backdrop { position: fixed; inset: 0; z-index: 121; background: var(--popup-backdrop); }
+.hybrid-search-panel form {
+  display: grid;
+  gap: 8px;
+  max-height: max(160px, calc(var(--app-vv-height, 100dvh) - 60px));
+  grid-template-rows: auto auto auto auto minmax(0, 1fr);
+}
+.hybrid-search-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+#hybridSearchStatus { margin: 0; }
+.hybrid-search-head .btn { flex: none; }
+.hybrid-search-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.hybrid-search-filters .btn { padding-inline: 4px; white-space: normal; }
+@media (width < 768px) {
+  .hybrid-search-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .hybrid-search-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .hybrid-search-head :is(h2, h3) { margin: 0; }
-.hybrid-search-filters, .hybrid-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.hybrid-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .hybrid-search-filters [aria-pressed="true"], .hybrid-steps [aria-current="step"] {
   background: var(--nordic-tint);
   color: var(--nordic-accent);
@@ -884,12 +895,35 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 }
 .hybrid-steps [data-complete="true"] { color: var(--nordic-ok); }
 .hybrid-warning { border-inline-start: 2px solid var(--nordic-accent); padding: 8px; }
-.hybrid-tuner-entry { display: flex; flex-wrap: wrap; gap: 8px; }
-.hybrid-tuner-entry label { flex: 1 1 144px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
-.hybrid-tuner-entry label span { grid-column: 1 / -1; }
-.hybrid-tuner-entry input { width: 100%; min-height: 44px; }
-.hybrid-tuner-entry .btn { align-self: center; }
-.hybrid-tuner-entry p { margin: 0; flex-basis: 100%; }
+.hybrid-tuner-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto;
+  align-items: center;
+  gap: 8px;
+}
+.hybrid-tuner-entry label { display: contents; }
+.hybrid-tuner-entry label > span:first-child { grid-area: 1 / 1 / 2 / -1; }
+.hybrid-tuner-field { grid-area: 2 / 1; display: flex; gap: 8px; align-items: center; min-width: 0; }
+.hybrid-tuner-field small:empty { display: none; }
+.hybrid-tuner-field input { width: 100%; height: 44px; min-width: 0; }
+.hybrid-tuner-entry .btn { grid-area: 2 / 2; height: 44px; }
+.hybrid-tuner-entry p { grid-area: 3 / 1 / 4 / -1; margin: 0; }
+.hybrid-tuner-entry p:empty { display: none; }
+.hybrid-primary.btn:not(:disabled),
+.nordic-update-actions #btnGitPull.has-updates:not(:disabled),
+.hybrid-transfer .hybrid-actions > :is([data-wizard="next"], [data-wizard="send"]):not(:disabled) {
+  background: var(--md-action-filled);
+  color: var(--md-on-action-filled);
+  font-weight: 700;
+}
+.hybrid-primary.btn:disabled, .setting-default-reset:disabled { opacity: .55; cursor: default; }
+.nordic-device-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#btnToolsNotifications, #btnCloseToolsNotifications, #appDialogClose, #btnCloseModelLibrary,
+#pageLogs :is(.dashcam-menu-btn, .logs-menu-btn) { min-width: 44px; min-height: 44px; }
+#btnToolsNotifications { display: inline-flex; align-items: center; gap: 8px; }
+#toolsUnreadCount { background: var(--nordic-tint); border-radius: 8px; padding: 4px 8px; }
+#btnCloseToolsNotifications { align-self: end; margin-bottom: 8px; }
 .hybrid-switch-status { color: var(--nordic-secondary); font-size: .85em; }
 #nordicMaster [role="switch"] { min-height: 56px; }
 #nordicMaster [role="switch"] .hybrid-switch-status { display: block; margin-top: 4px; }
@@ -914,11 +948,11 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 
 @media (min-width: 640px) {
   @media (min-aspect-ratio: 13/10), (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2), (min-height: 650px) {
-    #pageTools:not(.has-notifications):not(.tools-log-expanded) > .tools-console-dock { display: none; }
+    #pageTools:not(.tools-log-expanded) > .tools-console-dock { display: none; }
     #pageTools { grid-template-columns: minmax(0, 1fr); }
 
     @media (width < 1280px) {
-      #pageTools:is(.has-notifications, .tools-log-expanded) {
+      #pageTools.tools-log-expanded {
         grid-template-rows: auto auto minmax(0, 1fr) minmax(0, min(32dvh, 280px));
         row-gap: 8px;
         padding-bottom: var(--tools-page-gutter-block);
@@ -939,7 +973,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
     margin-inline: auto;
   }
 
-  #pageTools:is(.has-notifications, .tools-log-expanded) { max-width: 1440px; }
+  #pageTools.tools-log-expanded { max-width: 1440px; }
 
   #pageSetting #settingScreenHost {
     grid-template-columns: 344px minmax(0, 1fr);
@@ -951,10 +985,12 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 }
 
 @media (min-width: 1280px) {
-  #pageTools:is(.has-notifications, .tools-log-expanded) {
+  #pageTools.tools-log-expanded {
     /* Let the dock grow once the cards have 920px. */
     grid-template-columns: minmax(0, 1fr) clamp(312px, 100vw - 968px, 344px);
     column-gap: 16px;
     padding-inline: 16px;
   }
 }
+
+.nordic-update-actions #btnGitPull.has-updates #gitPullBadge { display: none; }

@@ -45,10 +45,7 @@
   height: var(--menu-icon-line-height);
   border-radius: var(--r-round);
   background: currentColor;
-}
-
-.ui-dropdown-menu__button:hover,
-.ui-dropdown-menu__button:focus-visible,
+}.ui-dropdown-menu__button:hover,
 .ui-dropdown-menu.is-open .ui-dropdown-menu__button {
   border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
   background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
@@ -93,10 +90,7 @@
   text-align: left;
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease;
-}
-
-.ui-dropdown-menu__item:hover,
-.ui-dropdown-menu__item:focus-visible {
+}.ui-dropdown-menu__item:hover {
   border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
   background: color-mix(in srgb, var(--popup-item-bg) 90%, var(--md-primary));
   color: var(--md-on-surface);

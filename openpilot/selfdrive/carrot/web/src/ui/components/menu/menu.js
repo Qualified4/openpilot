@@ -32,10 +32,6 @@ function closestItem(target, selector, panel) {
   return item && panel.contains(item) ? item : null;
 }
 
-function focusElement(element) {
-  if (typeof element?.focus === "function") element.focus();
-}
-
 /**
  * Mount an accessible menu-button controller.
  *
@@ -76,10 +72,6 @@ export function createMenuController(options = {}, injectedEnvironment = {}) {
   let destroyed = false;
   let controller;
 
-  function enabledItems() {
-    return Array.from(panel.querySelectorAll(itemSelector)).filter((item) => !itemIsDisabled(item));
-  }
-
   function sync() {
     if (destroyed) return false;
     root.classList?.toggle?.("is-open", openState);
@@ -89,15 +81,7 @@ export function createMenuController(options = {}, injectedEnvironment = {}) {
     return openState;
   }
 
-  function focusBoundary(which) {
-    const items = enabledItems();
-    if (!items.length) return null;
-    const item = which === "last" ? items[items.length - 1] : items[0];
-    focusElement(item);
-    return item;
-  }
-
-  function open(openOptions = {}) {
+  function open() {
     if (destroyed) return false;
     if (!openState) {
       if (typeof beforeOpen === "function" && beforeOpen(controller) === false) return false;
@@ -107,58 +91,29 @@ export function createMenuController(options = {}, injectedEnvironment = {}) {
       sync();
     }
 
-    const focus = openOptions === true || openOptions.focusFirst === true
-      ? "first"
-      : openOptions.focusLast === true
-        ? "last"
-        : openOptions.focus;
-    if (focus === "first" || focus === "last") focusBoundary(focus);
     return true;
   }
 
-  function close(closeOptions = {}) {
+  function close() {
     if (destroyed) return false;
     const wasOpen = openState;
     openState = false;
     sync();
-    if (closeOptions.restoreFocus === true) focusElement(trigger);
     return wasOpen;
   }
 
-  function toggle(toggleOptions = {}) {
+  function toggle() {
     if (destroyed) return false;
     if (openState) {
-      close({ restoreFocus: toggleOptions.restoreFocus === true });
+      close();
       return false;
     }
-    open(toggleOptions);
+    open();
     return openState;
-  }
-
-  function moveFocus(event) {
-    const items = enabledItems();
-    if (!items.length) return false;
-    const activeElement = environment.getActiveElement?.() || documentRoot.activeElement;
-    const currentIndex = items.indexOf(activeElement);
-    let nextIndex;
-    if (event.key === "ArrowDown") nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
-    else if (event.key === "ArrowUp") nextIndex = currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length;
-    else if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = items.length - 1;
-    else return false;
-    event.preventDefault?.();
-    focusElement(items[nextIndex]);
-    return true;
   }
 
   function onTriggerClick() {
     toggle();
-  }
-
-  function onTriggerKeydown(event) {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault?.();
-    open({ focus: event.key === "ArrowUp" ? "last" : "first" });
   }
 
   function onPanelClick(event) {
@@ -169,32 +124,11 @@ export function createMenuController(options = {}, injectedEnvironment = {}) {
     if (typeof onSelect === "function") onSelect(item, event, controller);
   }
 
-  function onPanelKeydown(event) {
-    if (!openState) return;
-    if (event.key === "Tab") {
-      close();
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      close({ restoreFocus: true });
-      return;
-    }
-    moveFocus(event);
-  }
-
   function onDocumentPointerdown(event) {
     if (!openState) return;
     const target = event.target;
     if (root.contains(target) || trigger.contains?.(target) || panel.contains(target)) return;
     close();
-  }
-
-  function onDocumentKeydown(event) {
-    if (!openState || event.key !== "Escape") return;
-    event.preventDefault?.();
-    close({ restoreFocus: true });
   }
 
   function destroy() {
@@ -204,11 +138,8 @@ export function createMenuController(options = {}, injectedEnvironment = {}) {
       sync();
     }
     trigger.removeEventListener("click", onTriggerClick);
-    trigger.removeEventListener("keydown", onTriggerKeydown);
     panel.removeEventListener("click", onPanelClick);
-    panel.removeEventListener("keydown", onPanelKeydown);
     documentRoot.removeEventListener("pointerdown", onDocumentPointerdown);
-    documentRoot.removeEventListener("keydown", onDocumentKeydown);
     destroyed = true;
     if (mountedMenus.get(root) === controller) mountedMenus.delete(root);
   }
@@ -233,11 +164,8 @@ export function createMenuController(options = {}, injectedEnvironment = {}) {
   sync();
 
   trigger.addEventListener("click", onTriggerClick);
-  trigger.addEventListener("keydown", onTriggerKeydown);
   panel.addEventListener("click", onPanelClick);
-  panel.addEventListener("keydown", onPanelKeydown);
   documentRoot.addEventListener("pointerdown", onDocumentPointerdown);
-  documentRoot.addEventListener("keydown", onDocumentKeydown);
   mountedMenus.set(root, controller);
 
   return controller;

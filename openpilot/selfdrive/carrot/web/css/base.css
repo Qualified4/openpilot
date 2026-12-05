@@ -26,12 +26,6 @@ body.dialog-open {
   outline-offset: var(--focus-ring-offset);
 }
 
-/* Component and vendor styles can set their own focus rings. */
-:is(:focus, :focus-visible):not(:where(input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"]), textarea, select)) {
-  outline: none !important;
-  box-shadow: none !important;
-}
-
 /* ── Reduced Motion ────────────────────────────────────────────
    Honors the user's OS-level "reduce motion" preference globally.
    Animation/transition durations collapse to near-zero so things
@@ -152,16 +146,6 @@ body:has(.page-transitioning) {
   -webkit-tap-highlight-color: transparent;
   backface-visibility: hidden;
   contain: layout paint;
-}
-
-.topbar .nav-btn:focus,
-.topbar .nav-btn:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
-
-.topbar .nav-btn:focus-visible {
-  background: var(--md-primary-state-soft);
 }
 
 .topbar .nav-btn .nav-icon {

@@ -35,6 +35,8 @@ export function installDialogFacade(target = globalThis, documentRoot = target.d
     appForm: controller.appForm,
     syncModalBodyLock: controller.syncModalBodyLock,
     createFocusTrap: createInjectedFocusTrap,
+    beginOverlay: controller.beginOverlay,
+    endOverlay: controller.endOverlay,
   });
 
   const currentNamespace = target.CarrotUI && typeof target.CarrotUI === "object"

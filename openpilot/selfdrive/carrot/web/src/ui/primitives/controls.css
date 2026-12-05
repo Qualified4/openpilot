@@ -112,11 +112,6 @@
   color: var(--md-on-surface);
 }
 
-.c-close:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
-}
-
 .c-close:active {
   transform: scale(0.94);
 }
@@ -140,10 +135,7 @@
   box-sizing: border-box;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
   letter-spacing: 0.1px;
-}
-
-.btn:hover,
-.btn:focus-visible {
+}.btn:hover {
   border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
   background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
   outline: none;
@@ -173,10 +165,7 @@
   min-height: 44px;
   box-sizing: border-box;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
-}
-
-.smallBtn:hover,
-.smallBtn:focus-visible {
+}.smallBtn:hover {
   border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
   background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
   outline: none;

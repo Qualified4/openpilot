@@ -16,6 +16,7 @@ function openBranchPicker() {
     clearTimeout(branchPickerCloseTimer);
     branchPickerCloseTimer = null;
   }
+  if (appBranchPicker.hidden) window.CarrotUI?.dialog?.beginOverlay(appBranchPicker, () => closeBranchPicker(true));
   appBranchPicker.hidden = false;
   syncModalBodyLock();
   requestAnimationFrame(() => {
@@ -35,6 +36,7 @@ function closeBranchPicker(immediate = false) {
 
   const finishClose = () => {
     appBranchPicker.hidden = true;
+    window.CarrotUI?.dialog?.endOverlay(appBranchPicker);
     syncModalBodyLock();
   };
 

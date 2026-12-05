@@ -1,3 +1,5 @@
+const EDITABLE_SELECTOR = 'input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"], [type="tel"]), textarea, select';
+
 export const FOCUSABLE_SELECTOR = [
   "a[href]",
   "area[href]",
@@ -72,35 +74,6 @@ export function createFocusTrap(container, options = {}, environment = {}) {
   let restoreTo = null;
   let frameHandle = null;
 
-  function onKeydown(event) {
-    if (!active) return;
-    if (event.key === "Escape" && typeof options.escape === "function") {
-      options.escape(event);
-      return;
-    }
-    if (event.key !== "Tab") return;
-
-    const focusable = getFocusableElements(container, environment);
-    if (!focusable.length) {
-      event.preventDefault();
-      container.focus?.();
-      return;
-    }
-
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const focused = documentRoot?.activeElement;
-    if (event.shiftKey) {
-      if (focused === first || !container.contains?.(focused)) {
-        event.preventDefault();
-        last.focus();
-      }
-    } else if (focused === last || !container.contains?.(focused)) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
-
   function cancelPendingFrame() {
     if (frameHandle == null) return;
     cancelFrame(frameHandle);
@@ -114,7 +87,6 @@ export function createFocusTrap(container, options = {}, environment = {}) {
       const currentActivation = ++activationSerial;
       restoreTo = options.returnFocus || documentRoot?.activeElement || null;
       if (!container.hasAttribute?.("tabindex")) container.setAttribute?.("tabindex", "-1");
-      documentRoot?.addEventListener?.("keydown", onKeydown, true);
 
       if (options.focusInitial === false) return;
       const requestedInitial = resolveInitialFocus(container, options.initialFocus);
@@ -128,7 +100,7 @@ export function createFocusTrap(container, options = {}, environment = {}) {
       frameHandle = requestFrame(() => {
         frameHandle = null;
         if (!active || currentActivation !== activationSerial) return;
-        initial?.focus?.({ preventScroll: options.initialFocusPreventScroll !== false });
+        if (initial?.matches?.(EDITABLE_SELECTOR)) initial.focus?.({ preventScroll: options.initialFocusPreventScroll !== false });
       });
     },
 
@@ -141,7 +113,6 @@ export function createFocusTrap(container, options = {}, environment = {}) {
       active = false;
       activationSerial += 1;
       cancelPendingFrame();
-      documentRoot?.removeEventListener?.("keydown", onKeydown, true);
 
       const target = restoreTo;
       restoreTo = null;
@@ -149,7 +120,7 @@ export function createFocusTrap(container, options = {}, environment = {}) {
       const isConnected = typeof documentRoot?.contains === "function"
         ? documentRoot.contains(target)
         : target.isConnected !== false;
-      if (isConnected) target.focus({ preventScroll: true });
+      if (isConnected && target.matches?.(EDITABLE_SELECTOR)) target.focus({ preventScroll: true });
     },
 
     isActive() {

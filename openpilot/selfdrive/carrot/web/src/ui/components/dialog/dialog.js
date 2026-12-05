@@ -30,6 +30,7 @@ const MODAL_SURFACE_IDS = Object.freeze([
   "appCarPicker",
   "settingSearchPanel",
   "hybridSearchPanel",
+  "modelLibraryDialog",
 ]);
 
 function choiceText(choice) {
@@ -132,6 +133,29 @@ export function createDialogController(environment = {}) {
   let pendingRestoreFocus = null;
   let dialogHistoryActive = false;
   let dialogHistoryClosing = false;
+  let overlay = null;
+  let overlayClosing = false;
+
+  function beginOverlay(surface, close) {
+    if (overlay || overlayClosing) return;
+    const scrollers = documentRoot?.querySelectorAll?.(
+      "#pageTools:not([hidden]) .tools-scroll-stack, #pageSetting:not([hidden]) .setting-content, #pageLogs:not([hidden]) .logs-content"
+    ) || [];
+    const scroll = Array.from(scrollers, node => [node, node.scrollTop, node.scrollLeft]);
+    overlay = { surface, close, scroll };
+    target.history?.pushState?.({ ...target.history.state, carrotOverlay: true }, "");
+  }
+
+  function endOverlay(surface) {
+    if (overlay?.surface !== surface) return;
+    const { scroll } = overlay;
+    overlay = null;
+    syncModalBodyLock();
+    for (const [node, top, left] of scroll) node.scrollTo({ top, left });
+    if (!target.history?.state?.carrotOverlay) return;
+    overlayClosing = true;
+    target.history.back();
+  }
 
   // A same-URL entry lets mobile Back dismiss the dialog before the page
   // router (or an underlying search/log panel) sees the navigation event.
@@ -156,6 +180,20 @@ export function createDialogController(environment = {}) {
       // A choice can open another dialog before history.back() completes.
       pushDialogHistory();
       return;
+    }
+    if (!dialogHistoryActive && overlayClosing) {
+      overlayClosing = false;
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (!dialogHistoryActive && overlay && !event.state?.carrotOverlay) {
+      event.stopImmediatePropagation();
+      overlay.close();
+      return;
+    }
+    if (!dialogHistoryActive && !overlay && event.state?.carrotOverlay) {
+      const { carrotOverlay: dismissed, ...state } = event.state;
+      target.history.replaceState(state, "");
     }
     if (!dialogHistoryActive) {
       // Forward may revisit a dismissed dialog entry. Restore only its page;
@@ -197,7 +235,7 @@ export function createDialogController(environment = {}) {
       const surface = element(id);
       return Boolean(surface && !surface.hidden);
     });
-    documentRoot?.body?.classList?.toggle("dialog-open", hasOpenDialog);
+    documentRoot?.body?.classList?.toggle("dialog-open", hasOpenDialog || Boolean(overlay));
   }
 
   function resetPresentation() {
@@ -562,6 +600,7 @@ export function createDialogController(environment = {}) {
         openFrame: null,
         closeTimer: null,
       };
+      composingInput = false;
       activeDialog = state;
       pushDialogHistory();
       appDialog.hidden = false;
@@ -709,27 +748,29 @@ export function createDialogController(environment = {}) {
     });
   }
 
-  if (appDialogBackdrop) appDialogBackdrop.onclick = dismissAppDialog;
+  if (appDialogBackdrop) appDialogBackdrop.onclick = () => activeDialog?.mode === "alert"
+    ? resolveAppDialog(true) : dismissAppDialog();
+  const appDialogClose = element("appDialogClose");
+  if (appDialogClose) appDialogClose.onclick = () => activeDialog?.mode === "alert"
+    ? resolveAppDialog(true) : dismissAppDialog();
   if (appDialogCancel) appDialogCancel.onclick = cancelAppDialog;
   if (appDialogConfirm) appDialogConfirm.onclick = confirmAppDialog;
 
+  let composingInput = false;
+  appDialogInput?.addEventListener?.("compositionstart", () => { composingInput = true; });
+  appDialogInput?.addEventListener?.("compositionend", () => { composingInput = false; });
+
   function onDocumentKeydown(event) {
     if (!activeDialog) return;
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && activeDialog.dismissToBackground) {
       event.preventDefault();
-      if (activeDialog.mode === "alert") resolveDialogState(activeDialog, true);
-      else dismissAppDialog();
+      dismissAppDialog();
       return;
     }
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.defaultPrevented) return;
-    const targetTag = event.target?.tagName;
-    const nativeInteractive = targetTag === "BUTTON"
-      || targetTag === "SELECT"
-      || targetTag === "TEXTAREA"
-      || targetTag === "A"
-      || (targetTag === "INPUT" && event.target !== appDialogInput)
-      || event.target?.isContentEditable;
-    if (nativeInteractive) return;
+    if (event.key !== "Enter" || event.target !== appDialogInput
+        || !["prompt", "form"].includes(activeDialog.mode)
+        || composingInput || event.shiftKey || event.isComposing || event.keyCode === 229
+        || event.defaultPrevented) return;
     event.preventDefault();
     confirmAppDialog();
   }
@@ -743,6 +784,8 @@ export function createDialogController(environment = {}) {
     appPrompt,
     appForm,
     syncModalBodyLock,
+    beginOverlay,
+    endOverlay,
     cancelAppDialog,
     confirmAppDialog,
   });

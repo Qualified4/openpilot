@@ -196,7 +196,7 @@ function renderPrompt() {
   box.append(button("cancel", () => api("cancel")));
 }
 async function refresh() {
-  if (!dialog?.open) return;
+  if (!dialog || dialog.hidden) return;
   state = await api();
   part("status").textContent = !state.runtime.stationary ? t("blocked") : state.available ? (state.adapters.some(a => a.discovering) ? t("scanning") : t("ready")) : t("unavailable");
   part("radio").textContent = t(state.radioEnabled ? "off" : "on");
@@ -222,23 +222,37 @@ async function refresh() {
   lock();
 }
 function open() {
-  if (dialog?.open) return;
+  if (dialog && !dialog.hidden) return;
   dialog?.remove(); state = selected = draft = promptId = devicesSignature = null; dirty = false; seenEvents = new Set();
-  dialog = element("dialog", null, "carrot-bt-dialog"); dialog.setAttribute("aria-label", t("title"));
-  const header = element("div", null, "bt-actions"); header.append(element("h2", t("title")), button("close", () => dialog.close(), false));
+  dialog = element("div", null, "carrot-bt-dialog");
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  dialog.setAttribute("aria-label", t("title"));
+  const overlay = element("div", null, "carrot-bt-overlay");
+  const close = () => {
+    dialog.hidden = true;
+    overlay.remove();
+    clearTimeout(timer);
+    globalThis.CarrotUI?.dialog?.endOverlay(overlay);
+  };
+  overlay.onclick = event => { if (event.target === overlay) close(); };
+  const header = element("div", null, "bt-actions"); header.append(element("h2", t("title")), button("close", close, false));
   const actions = element("div", null, "bt-actions"), radio = button("on", () => api("radio", { enabled: !state.radioEnabled })); radio.dataset.bt = "radio";
   const b1Forget = button("b1Forget", () => api("b1-forget"));
   b1Forget.dataset.bt = "b1Forget"; b1Forget.hidden = true;
   actions.append(b1Forget, radio, button("scan", () => api("scan")), button("cancel", () => api("cancel")));
   dialog.append(header, element("p", t("help")), element("p", t("multi")), region("status"), region("service"), region("b1Status"), region("error"), actions, region("prompt"), region("devices"), region("editor"));
   part("error").setAttribute("role", "alert"); part("status").setAttribute("role", "status");
-  dialog.addEventListener("close", () => { clearTimeout(timer); /* Test expiry is explicit; closing never silently re-enables commands. */ });
-  document.body.append(dialog); dialog.showModal(); lock();
+  globalThis.CarrotUI?.dialog?.beginOverlay(overlay, close);
+  overlay.append(dialog);
+  document.body.append(overlay);
+  globalThis.syncModalBodyLock?.();
+  lock();
   let pollFailed = false;
   const poll = async () => {
     try { await refresh(); if (pollFailed) part("error").textContent = ""; pollFailed = false; }
     catch (error) { pollFailed = true; part("error").textContent = error.message; }
-    finally { if (dialog.open) timer = setTimeout(poll, 250); }
+    finally { if (!dialog.hidden) timer = setTimeout(poll, 250); }
   }; poll();
 }
 globalThis.CarrotBluetooth = { init() { const button = document.getElementById("btnToolsBluetooth"); if (button) { button.textContent = t("title"); button.onclick = open; } } };

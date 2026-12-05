@@ -135,10 +135,7 @@
     background var(--motion-quick) var(--ease-standard),
     color var(--motion-quick) var(--ease-standard),
     border-color var(--motion-quick) var(--ease-standard);
-}
-
-.setting-profile-section__header:hover,
-.setting-profile-section__header:focus-visible {
+}.setting-profile-section__header:hover {
   background: transparent;
   color: color-mix(in srgb, var(--setting-profile-accent) 82%, var(--md-on-surface));
   outline: none;
@@ -386,10 +383,7 @@
     border-color var(--motion-quick) var(--ease-standard),
     color var(--motion-quick) var(--ease-standard),
     transform var(--motion-quick) var(--ease-standard);
-}
-
-.setting-toolbar-action:hover,
-.setting-toolbar-action:focus-visible {
+}.setting-toolbar-action:hover {
   border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
   background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
   outline: none;

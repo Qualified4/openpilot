@@ -139,11 +139,6 @@
   white-space: nowrap;
 }
 
-.tools-device-info__copy:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
-}
-
 /* Keep this data-heavy dialog comfortably smaller than the viewport. The
    generic dialog body owns scrolling, so actions remain available as fields
    are added over time. */

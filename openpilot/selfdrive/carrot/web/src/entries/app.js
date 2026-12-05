@@ -26,3 +26,15 @@ installParamCommitFacade(target);
 installSettingRowFacade(target);
 installDiffTableFacade(target);
 installSettingsChoiceDialogFacade(target);
+
+
+// Keep keyboard activation in editable fields. Pointer actions and native
+// select/input editing keep their own event paths.
+documentRoot.addEventListener("keydown", event => {
+  if (event.target?.matches?.('input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"], [type="tel"]), textarea, select')) return;
+  if (!event.target?.closest?.('button, a, summary, [role="button"], [role="tab"], [role="slider"], input')) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);

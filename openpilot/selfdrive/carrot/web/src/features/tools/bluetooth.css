@@ -1,5 +1,6 @@
 .carrot-bt-dialog { width: min(680px, calc(100vw - 32px)); max-height: 88dvh; overflow: auto; background: var(--md-surface-cont); color: var(--md-on-surface); border: 1px solid var(--md-outline-var); border-radius: 16px; padding: 22px; }
-.carrot-bt-dialog::backdrop { background: #000a; }
+.carrot-bt-overlay { position: fixed; inset: 0; z-index: 2300; display: grid; place-items: center; background: var(--popup-backdrop); }
+.carrot-bt-dialog button { min-height: 44px; }
 .carrot-bt-dialog h2 { margin: 0; flex: 1; }
 .carrot-bt-dialog p { line-height: 1.6; font-size: 14px; opacity: .85; }
 .carrot-bt-dialog .bt-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }

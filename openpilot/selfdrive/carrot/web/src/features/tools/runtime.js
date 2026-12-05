@@ -50,8 +50,13 @@ function bindToolsLogHistoryDismiss() {
   if (document.body?.dataset.toolsLogHistoryDismissBound === "1") return;
   if (document.body) document.body.dataset.toolsLogHistoryDismissBound = "1";
   window.addEventListener("popstate", (event) => {
+    if (toolsLogHistoryClosing) {
+      toolsLogHistoryClosing = false;
+      event.stopImmediatePropagation();
+      return;
+    }
     const page = document.getElementById("pageTools");
-    if (!page?.classList.contains("tools-log-expanded")) return;
+    if (!page?.classList.contains("tools-log-expanded") || !isToolsPortraitMode() || event.state?.toolsLogPanel) return;
     setToolsLogExpanded(false, { syncHistory: false });
     toolsLogHistoryClosing = false;
     event.stopImmediatePropagation();
@@ -169,6 +174,9 @@ function setToolsLogExpanded(expanded, options = {}) {
   if (!page) return;
   const wasExpanded = page.classList.contains("tools-log-expanded");
   page.classList.toggle("tools-log-expanded", expanded);
+  document.getElementById("btnToolsNotifications")?.setAttribute("aria-expanded", String(expanded));
+  const backdrop = document.getElementById("toolsNotificationsBackdrop");
+  if (backdrop) backdrop.hidden = !expanded;
   document.getElementById("toolsOut")?.setAttribute("aria-expanded", expanded ? "true" : "false");
   const meta = document.getElementById("toolsMeta");
   if (meta) meta.setAttribute("aria-expanded", expanded ? "true" : "false");
@@ -186,6 +194,14 @@ function setToolsLogExpanded(expanded, options = {}) {
     scrollToolsLogToBottom();
     scrollToolsLogToBottom(280);
   }
+}
+
+function syncToolsUnreadCount() {
+  const count = document.getElementById("toolsUnreadCount");
+  if (!count) return;
+  const unread = window.CarrotToolsNotifications?.unreadCount?.() || 0;
+  count.hidden = !unread;
+  count.textContent = String(unread);
 }
 
 function renderToolsOut() {
@@ -210,6 +226,7 @@ function renderToolsOut() {
     requestAnimationFrame(() => scrollToolsLogToBottom());
     scrollToolsLogToBottom(280);
   }
+  syncToolsUnreadCount();
 }
 
 async function clearToolsNotificationHistory() {
@@ -550,7 +567,7 @@ function renderToolsMeta() {
   const statusEl = document.createElement("span");
   statusEl.className = "tools-meta__status";
   statusEl.setAttribute("role", "button");
-  statusEl.setAttribute("tabindex", "0");
+  statusEl.setAttribute("tabindex", "-1");
   statusEl.setAttribute("aria-expanded", document.getElementById("pageTools")?.classList.contains("tools-log-expanded") ? "true" : "false");
   statusEl.setAttribute("aria-label", getUIText("toggle_log_panel", "Expand or collapse log panel"));
   const unreadCount = Math.max(0, Number(window.CarrotToolsNotifications?.unreadCount?.() || 0));
@@ -564,12 +581,6 @@ function renderToolsMeta() {
     setExpanded: setToolsLogExpanded,
   });
   statusEl.addEventListener("click", () => {
-    const page = document.getElementById("pageTools");
-    setToolsLogExpanded(!page?.classList.contains("tools-log-expanded"));
-  });
-  statusEl.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
     const page = document.getElementById("pageTools");
     setToolsLogExpanded(!page?.classList.contains("tools-log-expanded"));
   });
@@ -1217,6 +1228,12 @@ function initToolsPage() {
     if (typeof openWebSettingsDialog === "function") openWebSettingsDialog();
   });
   bindOnce("btnToolsAssistant", openAssistantDialog);
+
+  bindOnce("btnToolsNotifications", () => setToolsLogExpanded(
+    !document.getElementById("pageTools")?.classList.contains("tools-log-expanded")
+  ));
+  bindOnce("btnCloseToolsNotifications", () => setToolsLogExpanded(false));
+  bindOnce("toolsNotificationsBackdrop", () => setToolsLogExpanded(false));
 
   bindOnce("btnDeviceInfo", async () => {
     let values = toolsMetaLastValues || {};

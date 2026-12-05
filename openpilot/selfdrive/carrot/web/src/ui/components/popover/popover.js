@@ -49,7 +49,6 @@ export function createPopoverController(options = {}, injectedEnvironment = {}) 
     const wasOpen = openState;
     openState = false;
     sync();
-    if (options.restoreFocus === true) trigger.focus?.();
     return wasOpen;
   }
 

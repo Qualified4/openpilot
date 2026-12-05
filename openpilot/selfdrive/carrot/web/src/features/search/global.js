@@ -9,6 +9,7 @@ export function createGlobalSearch({ settings, values, records, device, select, 
   const panel = document.getElementById("hybridSearchPanel");
   const trigger = document.getElementById("hybridSearchOpen");
   const input = document.getElementById("hybridSearchInput");
+  const backdrop = document.getElementById("hybridSearchBackdrop");
   const status = document.getElementById("hybridSearchStatus");
   const results = document.getElementById("hybridSearchResults");
   const more = document.getElementById("hybridSearchMore");
@@ -23,17 +24,17 @@ export function createGlobalSearch({ settings, values, records, device, select, 
   let blockedSubmit = false;
   let closePending = false;
   let selecting = false;
+  let restoreScroll;
 
   function hide() {
     if (panel.hidden) return;
     controller?.abort();
     panel.hidden = true;
-    panel.close();
+    if (backdrop) backdrop.hidden = true;
     for (const element of background) element.inert = false;
-    if (["appDialog", "appBranchPicker", "appCarPicker", "settingSearchPanel"]
-      .every(id => document.getElementById(id)?.hidden !== false)) {
-      document.body.classList.remove("dialog-open");
-    }
+    globalThis.syncModalBodyLock?.();
+    if (!selecting) restoreScroll?.();
+    restoreScroll = undefined;
     trigger.setAttribute("aria-expanded", "false");
   }
 
@@ -152,15 +153,23 @@ export function createGlobalSearch({ settings, values, records, device, select, 
     composing = blockedSubmit = false;
     if (!history.state?.page) history.replaceState({ ...history.state, page: typeof CURRENT_PAGE !== "undefined" ? CURRENT_PAGE : "home" }, "");
     history.pushState({ ...history.state, globalSearch: true }, "");
+    const scroller = document.querySelector?.("#swipeContainer > .page:not([hidden])")?.querySelector(
+      ".tools-scroll-stack, .nordic-home-body, .logs-content, #settingScreenGroups"
+    );
+    const previous = [scroller, document.scrollingElement].filter(Boolean).map(element => [element, element.scrollTop, element.scrollLeft]);
+    restoreScroll = () => {
+      for (const [element, top, left] of previous) element.scrollTo({ top, left });
+    };
     for (const element of background) element.inert = true;
     panel.hidden = false;
-    panel.show();
-    document.body.classList.add("dialog-open");
+    if (backdrop) backdrop.hidden = false;
+    globalThis.syncModalBodyLock?.();
     trigger.setAttribute("aria-expanded", "true");
     input.focus();
     void render();
   };
   document.getElementById("hybridSearchClose").onclick = close;
+  if (backdrop) backdrop.onclick = close;
   more.onclick = () => void render({ nextPage: true });
   filters.onclick = event => {
     const filter = event.target.closest("[data-search-kind]");
@@ -182,19 +191,6 @@ export function createGlobalSearch({ settings, values, records, device, select, 
     if (isEnter && !canSubmitSearch(composing, event)) {
       blockedSubmit = true;
       event.preventDefault();
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      close();
-    }
-    if (event.key !== "Tab") return;
-    const stops = [...panel.querySelectorAll("button:not([hidden]):not(:disabled), input")];
-    if (event.shiftKey && document.activeElement === stops[0]) {
-      event.preventDefault();
-      stops.at(-1)?.focus();
-    } else if (!event.shiftKey && document.activeElement === stops.at(-1)) {
-      event.preventDefault();
-      stops[0]?.focus();
     }
   });
   panel.addEventListener("keyup", () => { blockedSubmit = false; });

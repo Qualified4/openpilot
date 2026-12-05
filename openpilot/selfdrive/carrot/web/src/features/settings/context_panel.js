@@ -85,17 +85,16 @@ export function createSettingContextPanel(options = {}) {
   const panels = new Map();
   const contents = new Map();
 
-  function activate(id, moveFocus = false) {
+  function activate(id) {
     const nextId = TAB_IDS.includes(id) ? id : TAB_IDS[0];
     TAB_IDS.forEach((tabId) => {
       const selected = tabId === nextId;
       const tab = tabs.get(tabId);
       const panel = panels.get(tabId);
       tab.setAttribute("aria-selected", String(selected));
-      tab.tabIndex = selected ? 0 : -1;
+      tab.tabIndex = -1;
       panel.hidden = !selected;
     });
-    if (moveFocus) tabs.get(nextId)?.focus();
     root.dataset.activePanel = nextId;
     return nextId;
   }
@@ -135,12 +134,6 @@ export function createSettingContextPanel(options = {}) {
     panel.appendChild(content);
 
     tab.addEventListener("click", () => activate(definition.id));
-    tab.addEventListener("keydown", (event) => {
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-      event.preventDefault();
-      const currentIndex = TAB_IDS.indexOf(definition.id);
-      activate(TAB_IDS[resolveSettingContextTabIndex(currentIndex, event.key)], true);
-    });
 
     tabs.set(definition.id, tab);
     panels.set(definition.id, panel);
@@ -150,8 +143,14 @@ export function createSettingContextPanel(options = {}) {
   });
   root.prepend(tabList);
 
-  const historyDialog = document.createElement("dialog");
+  const historyDialog = document.createElement("div");
   historyDialog.className = "setting-context__history-dialog";
+  historyDialog.hidden = true;
+  historyDialog.setAttribute("role", "dialog");
+  historyDialog.setAttribute("aria-modal", "true");
+  const historyOverlay = document.createElement("div");
+  historyOverlay.className = "setting-context__history-overlay";
+  historyOverlay.hidden = true;
   historyDialog.setAttribute("aria-labelledby", `${instanceId}-history-title`);
   const dialogHeader = document.createElement("header");
   dialogHeader.className = "setting-context__dialog-header";
@@ -167,19 +166,16 @@ export function createSettingContextPanel(options = {}) {
   dialogBody.className = "setting-context__dialog-body";
   dialogHeader.append(dialogTitle, dialogClose);
   historyDialog.append(dialogHeader, dialogBody);
-  root.appendChild(historyDialog);
+  historyOverlay.appendChild(historyDialog);
+  root.appendChild(historyOverlay);
 
   function closeHistoryDialog() {
-    if (typeof historyDialog.close === "function" && historyDialog.open) historyDialog.close();
-    else historyDialog.removeAttribute("open");
+    historyOverlay.hidden = historyDialog.hidden = true;
+    globalThis.CarrotUI?.dialog?.endOverlay(historyOverlay);
   }
   dialogClose.addEventListener("click", closeHistoryDialog);
-  historyDialog.addEventListener("cancel", (event) => {
-    event.preventDefault();
-    closeHistoryDialog();
-  });
-  historyDialog.addEventListener("click", (event) => {
-    if (event.target === historyDialog) closeHistoryDialog();
+  historyOverlay.addEventListener("click", (event) => {
+    if (event.target === historyOverlay) closeHistoryDialog();
   });
 
   function updateHistoryCount(count) {
@@ -264,8 +260,9 @@ export function createSettingContextPanel(options = {}) {
       openButton.className = "setting-context__more";
       openButton.textContent = text("setting_context_history_all", "View all history");
       openButton.addEventListener("click", () => {
-        if (typeof historyDialog.showModal === "function") historyDialog.showModal();
-        else historyDialog.setAttribute("open", "");
+        globalThis.CarrotUI?.dialog?.beginOverlay(historyOverlay, closeHistoryDialog);
+        historyOverlay.hidden = historyDialog.hidden = false;
+        globalThis.syncModalBodyLock?.();
       });
       container.appendChild(openButton);
       dialogBody.replaceChildren(fullContent);

@@ -85,12 +85,6 @@
   mask-image: none;
 }
 
-.tools-meta__status:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--md-primary) 72%, transparent);
-  outline-offset: 2px;
-  border-radius: 6px;
-}
-
 .tools-meta__statusTrack {
   display: inline-block;
   min-width: 0;
@@ -205,10 +199,7 @@
   transition: background var(--motion-quick) var(--ease-standard),
               border-color var(--motion-quick) var(--ease-standard),
               color var(--motion-quick) var(--ease-standard);
-}
-
-.web-settings-nav__item:hover,
-.web-settings-nav__item:focus-visible {
+}.web-settings-nav__item:hover {
   border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
   background: color-mix(in srgb, var(--md-on-surface) 5%, var(--md-surface-cont));
   color: var(--md-on-surface);

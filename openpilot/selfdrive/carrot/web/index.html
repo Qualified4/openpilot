@@ -424,6 +424,7 @@
       <div class="tools-scroll-stack">
         <div class="page-header nordic-device-header">
           <h2 id="toolsTitle" class="page-title">Tools</h2>
+          <button id="btnToolsNotifications" type="button" class="btn" aria-expanded="false" aria-controls="toolsOut"><span data-nordic-text="tools_notifications">알림</span><span id="toolsUnreadCount" hidden></span></button>
         </div>
         <div class="v2-device-grid">
           <section class="v2-card hybrid-update" id="updateCard"><h3 data-nordic-text="v2_software">소프트웨어</h3><strong id="deviceVersion">—</strong><p id="deviceUpdateState" role="status">—</p>
@@ -468,7 +469,8 @@
             </span>
             <span>터미널</span>
           </button>
-        <dialog id="modelLibraryDialog" class="model-library-dialog" aria-labelledby="modelLibraryTitle">
+        <div id="modelLibraryBackdrop" class="model-library-backdrop" hidden></div>
+        <div id="modelLibraryDialog" class="model-library-dialog" role="dialog" aria-modal="true" aria-labelledby="modelLibraryTitle" hidden>
           <div class="model-library-dialog__heading">
             <h2 id="modelLibraryTitle"></h2>
             <button id="btnCloseModelLibrary" class="btn" type="button"></button>
@@ -493,7 +495,7 @@
               </div>
             </div>
           </section>
-        </dialog>
+        </div>
 
         <details class="device-options"><summary data-nordic-text="v2_options">차량 · 언어 · 지도 · 연결 설정</summary>
         <div id="toolsPrimaryActions" class="tools-primary-actions ui-action-grid ui-action-grid--quick mb-md" role="group" aria-label="Tools shortcuts">
@@ -573,7 +575,9 @@
 
       </div>
 
+      <button id="toolsNotificationsBackdrop" type="button" tabindex="-1" aria-label="닫기" hidden></button>
       <div class="tools-console-dock">
+        <button id="btnCloseToolsNotifications" type="button" class="btn" data-nordic-text="hybrid_search_close">닫기</button>
         <div class="tools-console-shell">
           <div class="tools-console-meta hidden" aria-hidden="true">
             <span id="sysCmdTitle">System Command</span>
@@ -1052,7 +1056,8 @@
   <div class="hybrid-searchbar">
     <button id="hybridSearchOpen" class="btn" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" data-nordic-text="hybrid_search">통합 검색</button>
   </div>
-  <dialog id="hybridSearchPanel" class="hybrid-search-panel" aria-labelledby="hybridSearchTitle" hidden>
+  <div id="hybridSearchBackdrop" class="hybrid-search-backdrop" hidden></div>
+  <div id="hybridSearchPanel" class="hybrid-search-panel" role="dialog" aria-modal="true" aria-labelledby="hybridSearchTitle" hidden>
     <form id="hybridSearchForm" role="search">
       <div class="hybrid-search-head">
         <h2 id="hybridSearchTitle" data-nordic-text="hybrid_search">통합 검색</h2>
@@ -1066,10 +1071,12 @@
         <button class="btn" type="button" data-search-kind="tools" aria-pressed="false" data-nordic-text="nordic_device">기기</button>
       </div>
       <p id="hybridSearchStatus" role="status"></p>
-      <div id="hybridSearchResults"></div>
-      <button id="hybridSearchMore" type="button" class="btn" hidden data-nordic-text="hybrid_more">이전 기록 더 찾기</button>
+      <div class="hybrid-search-scroll">
+        <div id="hybridSearchResults"></div>
+        <button id="hybridSearchMore" type="button" class="btn" hidden data-nordic-text="hybrid_more">이전 기록 더 찾기</button>
+      </div>
     </form>
-  </dialog>
+  </div>
   <nav class="topbar" aria-label="CarrotPilot">
     <span class="tab-indicator" hidden aria-hidden="true"></span>
     <div class="nordic-wordmark">CarrotPilot</div>
@@ -1091,6 +1098,7 @@
     <div class="app-dialog__sheet" role="dialog" aria-modal="true" aria-labelledby="appDialogTitle" aria-describedby="appDialogBody">
       <div class="app-dialog__head">
         <div id="appDialogTitle" class="app-dialog__title">알림</div>
+        <button id="appDialogClose" class="btn" type="button" data-nordic-text="hybrid_search_close">닫기</button>
       </div>
       <div id="appDialogBody" class="app-dialog__body">-</div>
       <div id="appDialogChoices" class="app-dialog__choices" hidden></div>
