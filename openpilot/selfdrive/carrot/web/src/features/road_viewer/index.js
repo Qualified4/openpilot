@@ -179,6 +179,7 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
   let outcome;
   let retryId = null;
   let retrySegments = [];
+  let cancelTransfer = null;
   const ordered = () => segments.filter(segment => selected.has(segment));
   const mayContinue = () => connection && !roadViewerNeedsPairing(connection);
   const summaryLabel = () => [
@@ -202,7 +203,7 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
       skipped: preview.skipped_files ?? 0, queued: preview.queued_files ?? 0,
     });
     const title = label("rv_send", "Send to Road Viewer");
-    const close = action("close", text("close", "Close"));
+    const close = action("close", step === 4 && pending ? text("hybrid_background", "Run in background") : text("close", "Close"));
     let content = "";
     if (step === 1) {
       content = segments.length ? `<fieldset class="hybrid-transfer-segments"><legend>${label("hybrid_transfer_select", "Drive and segments")}</legend>
@@ -211,7 +212,7 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
       content = `<fieldset><legend>${label("v2_mode", "Transfer mode")}</legend>
         <label><input type="checkbox" data-wizard-option="only_unuploaded" ${options.only_unuploaded ? "checked" : ""}> ${label("v2_new", "Send unsent files only")}</label>
         ${choices.map(([key, name, fallback]) => `<label><input type="checkbox" data-wizard-option="${key}" ${options[key] ? "checked" : ""}> ${label(name, fallback)}</label>`).join("")}</fieldset>
-        <div class="hybrid-actions">${action("originals", text("v2_originals", "Add originals · Resend"))}
+        <div class="hybrid-actions hybrid-transfer-diagnostics" role="group" aria-label="${escapeHtml(text("rv_settings", "Road Viewer connection"))}">${action("originals", text("v2_originals", "Add originals · Resend"))}
         ${action("connection", text("rv_settings", "Road Viewer connection"))}
         ${action("check", text("hybrid_retry_connection", "Check again"), pending)}</div>`;
     } else if (step === 3) {
@@ -220,7 +221,10 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
         ${preview.skipped?.length ? `<p>${label("rv_skipped_segments", "{count} unavailable segments", { count: preview.skipped.length })}</p>` : ""}
         ${preview.already_all_uploaded ? `<p>${label("rv_all_uploaded", "The selected files have already been sent.")}</p>` : ""}` : "";
     } else {
-      if (outcome?.already_all_uploaded) {
+      if (pending) {
+        content = `<progress id="hybridTransferProgress" max="100" aria-label="${escapeHtml(text("upload_progress_label", "Upload progress"))}"></progress>
+          ${action("cancel-send", text("upload_cancel_action", "Cancel upload"), !cancelTransfer)}`;
+      } else if (outcome?.already_all_uploaded) {
         content = `<p>${label("rv_all_uploaded", "The selected files have already been sent.")}</p>`;
       } else if (outcome?.canceled) {
         content = `<p>${label("upload_canceled", "Upload canceled")}</p>`;
@@ -233,7 +237,7 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
       }
     }
     host.innerHTML = `<div class="hybrid-search-head"><h3>${title}</h3>${close}</div>
-      <ol class="hybrid-steps">${steps.map(([key, fallback], index) => `<li ${index + 1 === step ? 'aria-current="step"' : ""}>${label(key, fallback)}</li>`).join("")}</ol>
+      <ol class="hybrid-steps">${steps.map(([key, fallback], index) => `<li ${index + 1 === step ? 'aria-current="step"' : index < step ? 'data-complete="true"' : ""}>${label(key, fallback)}</li>`).join("")}</ol>
       <p class="hybrid-transfer-summary" role="status" id="hybridTransferSummary">${escapeHtml(summaryLabel())}</p>
       ${error ? `<p class="hybrid-warning" role="alert">${escapeHtml(error)}</p>` : ""}
       ${pending ? `<p role="status">${label(step === 4 ? "log_uploading" : "loading", step === 4 ? "Uploading…" : "Loading…")}</p>` : ""}
@@ -292,8 +296,21 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
       const result = await send(retry ? retrySegments : ordered(), {
         destination: "road_viewer", confirm: false, reviewed: { ...options, summary: preview },
         onlyUnuploaded: retry ? false : options.only_unuploaded, retryJobId: retry ? retryId : null,
-        showResult: false,
+        showResult: false, showProgress: false, showSuccessToast: false, showErrorToast: false,
+        onProgress(snapshot) {
+          const meter = host.querySelector("#hybridTransferProgress");
+          if (meter && Number.isFinite(snapshot?.progress)) meter.value = snapshot.progress;
+        },
+        onCancelAvailable(callback) {
+          cancelTransfer = callback;
+          const button = host.querySelector('[data-wizard="cancel-send"]');
+          if (button) button.disabled = !callback;
+        },
       });
+      if ((host.hidden || !host.getClientRects?.().length) && result && !result.canceled) {
+        globalThis.showAppToast?.(result.ok ? text("hybrid_transfer_done", "Transfer complete")
+          : roadViewerError(result.error || "unavailable"), { tone: result.ok ? "default" : "error" });
+      }
       if (result?.error === "retry_unavailable") {
         retryId = null;
         step = 3;
@@ -351,6 +368,16 @@ export async function openRoadViewerWizard(source, { onlyUnuploaded = true, send
     if (id === "close") {
       host.hidden = true;
       if (!host.dataset.running) controller.abort();
+      return;
+    }
+    if (id === "cancel-send" && cancelTransfer) {
+      const cancel = cancelTransfer;
+      if (await appConfirm(text("upload_cancel_confirm", "Cancel the upload?"))) {
+        if (cancelTransfer === cancel) {
+          try { await cancel(); }
+          catch (failure) { error = roadViewerError(failure); render(); }
+        }
+      }
       return;
     }
     if (!id || pending) return;

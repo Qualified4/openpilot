@@ -119,7 +119,12 @@ export function renderLibrary(library, force = false, host = null, activeModel =
     host?.sha256, host?.preparation, t("title")]);
   if (!force && editor.dataset.signature === signature) return;
   editor.dataset.signature = signature;
-  editor.replaceChildren();
+  const internalSection = text("section", "");
+  internalSection.className = "model-library__section";
+  const externalSection = text("section", "");
+  externalSection.className = "model-library__section";
+  editor.replaceChildren(internalSection, externalSection);
+  internalSection.append(text("h3", t("internal")));
   if (internal?.models?.length) {
     const internalLabel = text("label", t("internal"));
     const internalSelect = document.createElement("select");
@@ -141,15 +146,15 @@ export function renderLibrary(library, force = false, host = null, activeModel =
       if (!saved) renderLibrary(library, true, host);
       internalSelect.disabled = false;
     });
-    editor.append(internalLabel);
+    internalSection.append(internalLabel);
     const lastLine = internalLastLine(internal);
-    if (lastLine) editor.append(text("p", lastLine));
-    editor.append(text("p", t("internal_help")));
+    if (lastLine) internalSection.append(text("p", lastLine));
+    internalSection.append(text("p", t("internal_help")));
   } else {
-    editor.append(text("p", `${t("internal")}: ${internalName}`));
+    internalSection.append(text("p", `${t("internal")}: ${internalName}`));
   }
-  editor.append(text("h3", t("title")), text("p", t("help")));
-  editor.append(text("p", `${t("current")} ${effectiveName} · ${t((effective?.noo ?? library.effective_noo) ? "noo" : "no_noo")}`));
+  externalSection.append(text("h3", t("title")), text("p", t("help")));
+  externalSection.append(text("p", `${t("current")} ${effectiveName} · ${t((effective?.noo ?? library.effective_noo) ? "noo" : "no_noo")}`));
   const label = text("label", t("next"));
   const select = document.createElement("select");
   select.setAttribute("aria-label", t("next"));
@@ -168,10 +173,10 @@ export function renderLibrary(library, force = false, host = null, activeModel =
     if (!saved) renderLibrary(library, true, host);
     select.disabled = false;
   });
-  editor.append(label);
-  if (hostText) editor.append(text("p", hostText));
+  externalSection.append(label);
+  if (hostText) externalSection.append(text("p", hostText));
   const picked = library.models.find(m => m.id === library.app_pick?.model);
-  if (picked) editor.append(text("p", `${t("app_pick")}: ${picked.name}${library.app_pick.failed ? ` · ${t("app_pick_failed")}` : ""}`));
-  editor.append(text("p", t("shared")));
-  if (library.reboot_required) editor.append(text("p", t("saved")));
+  if (picked) externalSection.append(text("p", `${t("app_pick")}: ${picked.name}${library.app_pick.failed ? ` · ${t("app_pick_failed")}` : ""}`));
+  externalSection.append(text("p", t("shared")));
+  if (library.reboot_required) externalSection.append(text("p", t("saved")));
 }

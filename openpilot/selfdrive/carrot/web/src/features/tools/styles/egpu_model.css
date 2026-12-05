@@ -198,3 +198,11 @@
 .model-library-dialog .egpu-model-card { margin: 16px 0 0; padding: 12px; grid-template-columns: minmax(0, 1fr); }
 .model-library-dialog .egpu-model-card__icon { display: none; }
 .model-library-dialog .egpu-model-card__footer { flex-wrap: wrap; }
+
+
+.model-library-dialog { overflow: hidden; display: flex; flex-direction: column; padding: 16px; }
+.model-library-dialog__heading { flex: none; }
+#modelLibraryEditor { overflow: auto; min-height: 0; overscroll-behavior: contain; }
+.model-library__section { padding: 8px 0; }
+.model-library__section + .model-library__section { border-top: 1px solid var(--md-outline-var); }
+.model-library__section select { min-height: 44px; }

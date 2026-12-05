@@ -778,6 +778,8 @@ function activateLogsTab(tab, options = {}) {
   const way = globalThis.CarrotTabMotion?.direction(order, logsActiveTab, nextTab);
   if (nextTab !== logsActiveTab) saveLogsScrollTop(logsActiveTab);
   logsActiveTab = nextTab;
+  const pendingCard = document.getElementById("nordicPending");
+  if (pendingCard) pendingCard.hidden = nextTab !== "dashcam";
 
   // Each tab owns its panel through aria-controls, so selection state and panel
   // visibility stay in sync from one source without per-tab element lookups.

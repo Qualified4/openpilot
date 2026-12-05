@@ -114,11 +114,11 @@ test('shows the model a Jetlink host runs or prepares and the pick sent to it', 
   const { root, editor } = setupDocument();
   const host = { sha256: 'f'.repeat(64), preparation: null };
   renderLibrary({ ...data, app_pick: { model: 'n16' } }, true, host);
-  const lines = editor.children.map(x => x.textContent || '');
+  const lines = editor.children.flatMap(section => section.children).map(x => x.textContent || '');
   assert.ok(lines.some(x => x === 'Jetlink host running: Flip Flop · NOO not supported'));
   assert.ok(lines.some(x => x === 'Sent to Jetlink host: N16 Nav'));
   renderLibrary(data, true, { ...host, preparation: { stage: 'upload', fraction: 0.5, message: 'Uploading' } });
-  assert.ok(editor.children.some(x => x.textContent === 'Jetlink host preparing: Flip Flop · NOO not supported · Uploading · 50%'));
+  assert.ok(editor.children.flatMap(section => section.children).some(x => x.textContent === 'Jetlink host preparing: Flip Flop · NOO not supported · Uploading · 50%'));
   // A phone or tablet switches while parked: its state shows without opening the dialog.
   renderLibrary({ ...data, reboot_required: false }, true, host);
   assert.equal(root.querySelector('p').textContent, 'Internal model: CD210 · Jetlink host running: Flip Flop · NOO not supported');
@@ -151,7 +151,7 @@ test('internal model shows what the last drive ran, including a Cheddar load fai
   const old = globalThis.document;
   t.after(() => { globalThis.document = old; });
   const models = [{ id: 'cd210', name: 'CD210' }, { id: 'cheddar', name: 'Cheddar' }];
-  const texts = editor => editor.children.filter(e => e.tag === 'p').map(e => e.textContent);
+  const texts = editor => editor.children.flatMap(section => section.children).filter(e => e.tag === 'p').map(e => e.textContent);
   let { root, editor } = setupDocument();
   renderLibrary({ ...data, reboot_required: false, internal_model: { selected: 'cheddar', models,
     last: { selected: 'cheddar', running: 'cd210', error: 'model files: missing' } } });

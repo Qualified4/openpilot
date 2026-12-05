@@ -246,21 +246,26 @@
           <path class="nordic-car-egpu" d="M164 139.5H328"/>
         </svg>
       </div>
+      <button id="nordicLiveDrive" type="button" class="btn nordic-entry" data-nordic-text="nordic_live">실시간 주행 화면</button>
       <div class="nordic-home-grid">
+        <section class="nordic-quick">
+          <h2 data-nordic-text="nordic_quick">내 주행 감각</h2>
+          <div id="nordicQuickSettings" class="nordic-quick-grid"></div>
+        </section>
         <section class="nordic-card nordic-unsent">
           <h2 data-nordic-text="nordic_unsent">미전송 주행 기록</h2>
           <p id="nordicUnsentCount" class="nordic-metric" aria-live="polite">—</p>
           <p id="nordicHomeRvStatus" role="status"></p>
+          <div class="nordic-unsent-actions">
+            <button id="nordicHomeRvAction" type="button" class="btn" data-nordic-text="rv_settings" hidden>Road Viewer 연결</button>
+            <button id="nordicHomeRvRetry" type="button" class="btn" data-nordic-text="hybrid_retry_connection" hidden>연결 다시 확인</button>
+          </div>
           <button id="nordicHomeLogs" type="button" class="btn btn--filled">주행 기록 보기</button>
           <div class="nordic-latest">
             <h3 data-nordic-text="hybrid_latest">최신 미전송 주행</h3>
             <p id="nordicLatestDrive">—</p>
             <button id="nordicSendLatest" class="btn" type="button" disabled data-nordic-text="nordic_send_recent">최근 미전송 주행 보내기</button>
           </div>
-        </section>
-        <section class="nordic-quick">
-          <h2 data-nordic-text="nordic_quick">내 주행 감각</h2>
-          <div id="nordicQuickSettings" class="nordic-quick-grid"></div>
         </section>
         <section class="nordic-card">
           <h2 data-nordic-text="nordic_device_update">기기·업데이트</h2>
@@ -272,7 +277,6 @@
           <button id="nordicHomeModel" type="button" class="btn" data-nordic-text="nordic_model">주행 모델</button>
         </section>
       </div>
-      <button id="nordicLiveDrive" type="button" class="btn nordic-entry" data-nordic-text="nordic_live">실시간 주행 화면</button>
     </main>
     <!-- ════════════ CAR SELECT ════════════ -->
     <div id="pageCar" class="page page--bounded" hidden style="display:none;">
@@ -376,6 +380,10 @@
               <button type="button" class="btn" data-setting-shortcut="updates"></button>
             </div>
             <div id="nordicMaster" hidden></div>
+            <div id="nordicProfilesHeader" hidden>
+              <h2 data-nordic-text="v2_profile">프로필 관리</h2>
+              <button id="nordicProfilesBack" type="button" class="btn" data-nordic-text="nordic_device">기기</button>
+            </div>
             <div id="groupList"></div>
             <button id="btnSettingFabProfileAdd" class="btn" type="button" aria-haspopup="dialog">
               <span id="settingFabProfileAddLabel">프로필 추가</span>
@@ -639,6 +647,9 @@
           <button class="smallBtn terminal-key" type="button" data-key="esc">Esc</button>
           <button class="smallBtn terminal-key" type="button" data-key="ctrl">Ctrl</button>
           <button class="smallBtn terminal-key" type="button" data-key="ctrl_c">Ctrl+C</button>
+          <details class="terminal-more-keys">
+            <summary data-nordic-text="terminal_more_keys">다른 키</summary>
+            <div class="terminal-more-keys__grid">
           <button class="smallBtn terminal-key" type="button" data-key="ctrl_d">Ctrl+D</button>
           <button id="btnTerminalClear" class="smallBtn terminal-key" type="button">Clear</button>
           <button class="smallBtn terminal-key" type="button" data-key="detach">Detach</button>
@@ -651,6 +662,8 @@
           <button class="smallBtn terminal-key" type="button" data-key="down" aria-label="Down">↓</button>
           <button class="smallBtn terminal-key" type="button" data-key="left" aria-label="Left">←</button>
           <button class="smallBtn terminal-key" type="button" data-key="right" aria-label="Right">→</button>
+            </div>
+          </details>
         </div>
       </div>
     </div>

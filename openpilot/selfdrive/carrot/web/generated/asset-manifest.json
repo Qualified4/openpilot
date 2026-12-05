@@ -34,28 +34,28 @@
       "kind": "bundle",
       "source": "src/entries/nordic.js",
       "path": "js/generated/nordic.js",
-      "hash": "0fb9c1bfcc1992654ebee640a5827466e7a61360a915122cbfca7c866ea3d2f0"
+      "hash": "57a31666bd79e05daa86d82db2457466c4345f9fd06ec9ba1a4488fb634968da"
     },
     {
       "id": "nordic.styles",
       "kind": "bundle",
       "source": "css/pages/nordic.css",
       "path": "css/generated/nordic.css",
-      "hash": "9b96ebecdc2b6a6266bafab8284021282c905d251768501aff064a956f79006a"
+      "hash": "975156b06a29af1ce6c20300582c7978807833b9de0107da3641eced99f7bbd5"
     },
     {
       "id": "tools.runtime",
       "kind": "bundle",
       "source": "src/entries/tools.js",
       "path": "js/generated/tools.js",
-      "hash": "e083ec409d6f89d9a56bbebf31db24f88c1ce82f4f6f656638c95a091fd9e8b1"
+      "hash": "d7e3420515a60bb19fa2daa3a8e0edfae14ebc70046fe69182d6fb678d0b055a"
     },
     {
       "id": "logs.runtime",
       "kind": "bundle",
       "source": "src/entries/logs.js",
       "path": "js/generated/logs.js",
-      "hash": "53462e03cfcd749b6403338bb2dc356e9a1a3b4972a30641d2eaeebdab365bc3"
+      "hash": "b63c2c4a7cb28e0edf9449f811854c3d921dc946d81bc071d72046ac014d2fa3"
     },
     {
       "id": "terminal.runtime",
@@ -125,14 +125,14 @@
       "kind": "bundle",
       "source": "src/entries/settings.css",
       "path": "css/generated/settings.css",
-      "hash": "ddd649617ac2c41cd9bfe9de98b6cad179eef27868c0693a6ce09b93b9fce636"
+      "hash": "9e8f48bef14057996204e28d24897d641b43ddfeb6a7afee463f03aedcb70210"
     },
     {
       "id": "tools.styles",
       "kind": "bundle",
       "source": "src/entries/tools.css",
       "path": "css/generated/tools.css",
-      "hash": "63ac8c0dfa0901563b1f493e0f7d82b26cb83238e855f78817b1bf7aa74cfd28"
+      "hash": "83f6124c512298966c9cf7862103ccefd2559a95c49672b5391bf612e165f35c"
     },
     {
       "id": "logs.styles",
@@ -146,7 +146,7 @@
       "kind": "bundle",
       "source": "src/entries/terminal.css",
       "path": "css/generated/terminal.css",
-      "hash": "dad269d0ea83fd7f2abc25e7bb987c6ceb6094cc2e80c3e3c5826e0f0d41cc72"
+      "hash": "9902d61e40cf2fe71d86f217f8d994eb95683d30b37d71f4445caad1a29f1ddd"
     },
     {
       "id": "terminal.guest-styles",

@@ -169,10 +169,14 @@ function pulseToolsLogPanel() {
   }, 3200);
 }
 
+let toolsUnderlyingScroll = null;
+
 function setToolsLogExpanded(expanded, options = {}) {
   const page = document.getElementById("pageTools");
   if (!page) return;
   const wasExpanded = page.classList.contains("tools-log-expanded");
+  const stack = page.querySelector(".tools-scroll-stack");
+  if (expanded && !wasExpanded && stack) toolsUnderlyingScroll = stack.scrollTop;
   page.classList.toggle("tools-log-expanded", expanded);
   document.getElementById("btnToolsNotifications")?.setAttribute("aria-expanded", String(expanded));
   const backdrop = document.getElementById("toolsNotificationsBackdrop");
@@ -181,7 +185,12 @@ function setToolsLogExpanded(expanded, options = {}) {
   const meta = document.getElementById("toolsMeta");
   if (meta) meta.setAttribute("aria-expanded", expanded ? "true" : "false");
   if (expanded && !wasExpanded && options.syncHistory !== false) pushToolsLogHistoryState();
-  if (!expanded && wasExpanded && options.syncHistory !== false) popToolsLogHistoryState();
+  if (!expanded && wasExpanded) {
+    const previous = toolsUnderlyingScroll;
+    toolsUnderlyingScroll = null;
+    if (previous !== null && stack) requestAnimationFrame(() => stack.scrollTo({ top: previous }));
+    if (options.syncHistory !== false) popToolsLogHistoryState();
+  }
   if (expanded) {
     page.classList.remove("tools-log-attention");
     if (toolsLogAttentionTimer) {
@@ -344,7 +353,11 @@ function renderGitPullStatus(status = {}) {
     else navButton.removeAttribute("data-git-behind");
     if (previousCount !== navButton.dataset.gitBehind) globalThis.realignNavIndicator?.();
   }
-  const confirmOpen = document.getElementById("updateCard")?.dataset.confirming === "true";
+  const updateCard = document.getElementById("updateCard");
+  if (updateCard) updateCard.dataset.updateState = ready ? "ready" : waiting ? "working" : hasUpdates ? "available" : "current";
+  const check = document.getElementById("nordicDeviceUpdate");
+  if (check) check.hidden = Boolean(ready || waiting || hasUpdates);
+  const confirmOpen = updateCard?.dataset.confirming === "true";
   const step = ready ? confirmOpen ? 4 : 3 : waiting || hasUpdates ? 2 : 1;
   for (let index = 1; index <= 4; index += 1) {
     const node = document.getElementById(`updateStep${index}`);
@@ -1288,8 +1301,11 @@ function initToolsPage() {
       if (!target || gitUpdateView(before).waiting) return;
       card.dataset.confirming = "true";
       renderGitPullStatus(before);
-      const approved = await appConfirm(getUIText("hybrid_update_apply_prompt",
-        "Restart and apply version {version}?", { version: target.slice(0, 8) }), {
+      const versions = [before.staged_update?.from_commit || before.head, target]
+        .filter(Boolean).map(commit => commit.slice(0, 8)).join(" → ");
+      const prompt = getUIText("hybrid_update_apply_prompt",
+        "Restart and apply version {version}?", { version: target.slice(0, 8) });
+      const approved = await appConfirm(`${versions}\n${prompt}`, {
         title: getUIText("hybrid_update_confirm", "Confirm restart"), confirmDanger: true,
       });
       if (!approved) return;

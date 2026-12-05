@@ -120,11 +120,11 @@
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-context__state {
   display: grid;
-  min-height: 136px;
+  min-height: 112px;
   align-content: center;
   justify-items: center;
   padding: var(--sp-lg);
-  color: color-mix(in srgb, var(--md-on-surface-var) 58%, transparent);
+  color: var(--md-on-surface-var);
   text-align: center;
 }
 
@@ -291,7 +291,7 @@
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-doc-ast details > summary::after {
   content: "+";
-  color: color-mix(in srgb, var(--md-on-surface-var) 58%, transparent);
+  color: var(--md-on-surface-var);
   font-size: 18px;
 }
 
@@ -386,3 +386,5 @@
   from { opacity: 0.48; }
   to { opacity: 0.86; }
 }
+
+.setting-context__tab { column-gap: 4px; }

@@ -877,3 +877,11 @@ body.support-terminal-dialog-open .app-toast-host {
   }
 
 }
+
+
+.terminal-keys { overflow: visible; flex-wrap: wrap; gap: 4px; touch-action: auto; }
+.terminal-keys .terminal-key, .terminal-more-keys summary { min-height: 44px; min-width: 44px; }
+.terminal-more-keys { min-width: 0; }
+.terminal-more-keys[open] { flex: 0 0 100%; }
+.terminal-more-keys summary { align-content: center; padding-inline: 8px; cursor: pointer; }
+.terminal-more-keys__grid { display: flex; flex-wrap: wrap; gap: 4px; }

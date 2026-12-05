@@ -157,8 +157,8 @@ function renderDashcamStorage() {
   const usedPct = totalBytes > 0 ? Math.min(100, Math.max(0, Math.round((usedBytes / totalBytes) * 100))) : 0;
   const toneClass = usedPct >= 90 ? " is-danger" : usedPct >= 80 ? " is-warn" : "";
   const summaryText = totalBytes > 0
-    ? getUIText("dashcam_storage_summary", "Storage free {free} / {total}", {
-      free: formatLogBytes(availableBytes),
+    ? getUIText("dashcam_storage_used_summary", "Storage used {used} / {total}", {
+      used: formatLogBytes(usedBytes),
       total: formatLogBytes(totalBytes),
     })
     : "";
@@ -830,7 +830,7 @@ function roadViewerRouteProgress(entry) {
     const state = states[`${entry.route}--${i}`] || (sent === total ? "uploaded" : "unuploaded");
     return `<i class="${state === "uploaded" ? "sent" : state === "partial" ? "partial" : ""}"></i>`;
   });
-  return `<div class="nordic-segment-bar" role="img" aria-label="${escapeHtml(label)}">${bars.join("")}</div>`;
+  return `<div class="nordic-progress-chips"><small>${escapeHtml(label)}</small><div class="nordic-segment-bar" aria-hidden="true">${bars.join("")}</div></div>`;
 }
 
 async function loadRoadViewerRouteSummary(collect = false, { signal } = {}) {
@@ -989,16 +989,13 @@ function dashcamRouteCardHtml(entry, index = 0, options = {}) {
         </button>
       </div>
       ${expanded ? `<div class="nordic-route-actions">
-        <button type="button" class="btn nordic-route-send" data-action="upload-route-unuploaded" data-route="${routeAttr}">${entry.road_viewer?.status === "uploaded" ? escapeHtml(getUIText("v2_originals", "Add originals · Resend")) : escapeHtml(getUIText("upload_send", "Send"))}</button>
+        <button type="button" class="btn hybrid-primary nordic-route-send" data-action="upload-route-unuploaded" data-route="${routeAttr}">${entry.road_viewer?.status === "uploaded" ? escapeHtml(getUIText("v2_originals", "Add originals · Resend")) : escapeHtml(getUIText("upload_send", "Send"))}</button>
       </div>
       <div class="dashcam-segments">
         <div class="dashcam-selection-row">
         ${representative ? `<button type="button" class="btn hybrid-route-play" data-action="play" data-route="${routeAttr}" data-segment="${escapeHtml(representative)}">${escapeHtml(getUIText("play", "Play"))}</button>` : ""}
         <span class="dashcam-selection-count">${escapeHtml(getUIText("selected_count", "{count} selected", { count: selected.length }))}</span>
         <button class="smallBtn" type="button" data-action="select-route" data-route="${routeAttr}" data-selected="${allSelected ? "1" : "0"}">${escapeHtml(selectLabel)}</button>
-        <button class="smallBtn btn--filled" type="button" data-action="upload-road-viewer-new" data-route="${routeAttr}" ${selected.length ? "" : "disabled"}>${escapeHtml(getUIText("rv_send_unuploaded", "Send unsent to Road Viewer"))}</button>
-        <button class="smallBtn" type="button" data-action="upload-selected" data-route="${routeAttr}" ${selected.length ? "" : "disabled"}>${escapeHtml(getUIText("upload_selected", "Upload selected"))}</button>
-        <button class="smallBtn" type="button" data-action="upload-road-viewer" data-route="${routeAttr}" ${selected.length ? "" : "disabled"}>${escapeHtml(getUIText("rv_resend", "Send all selected to Road Viewer"))}</button>
         <button class="smallBtn dashcam-group-menu-btn dashcam-group-menu-btn--row" type="button" data-action="route-menu" data-route="${routeAttr}">${escapeHtml(getUIText("group_menu", "Group menu"))}</button>
         </div>
         <div class="dashcam-segment-list">${segmentList}${segmentLoader}</div>
@@ -1022,13 +1019,23 @@ function renderDashcamDetail() {
   const route = dashcamState.selectedRoute;
   const entry = dashcamState.routes.find(item => item.route === route);
   records.classList.toggle("has-detail", Boolean(entry));
-  const key = entry ? `${route}:${dashcamRouteRenderKey(entry)}` : "";
+  const listState = dashcamState.loading && !dashcamState.routes.length ? "loading"
+    : dashcamState.loadError && !dashcamState.routes.length ? "error"
+    : dashcamState.routes.length ? "list" : "empty";
+  records.dataset.listState = listState;
+  const key = entry ? `${route}:${dashcamRouteRenderKey(entry)}` : listState;
+  const detailHint = {
+    loading: getUIText("loading", "Loading…"),
+    error: getUIText("hybrid_retry_connection", "Check again"),
+    empty: getUIText("no_completed_logs", "No completed logs available."),
+    list: getUIText("hybrid_select_drive", "Select a drive to see its segments."),
+  }[listState];
   if (key === card.dataset.detailKey) return;
   rememberVisibleDashcamSegmentScrolls(host);
   card.dataset.detailKey = key;
   card.innerHTML = entry
     ? dashcamRouteCardHtml(entry, 0, { animate: false, detail: true })
-    : `<p>${escapeHtml(getUIText("hybrid_select_drive", "Select a drive to see its segments."))}</p>`;
+    : `<p role="status" class="hybrid-detail-hint">${escapeHtml(detailHint)}</p>`;
   restoreVisibleDashcamSegmentScrolls(host);
   hydrateLogsLazyImages(host);
   if (entry) requestAnimationFrame(() => maybeLoadVisibleDashcamSegments(host));
@@ -2064,8 +2071,9 @@ function startRoadViewerTransfer(segments, options = {}) {
     describeSegment(segment) {
       const route = segment.slice(0, segment.lastIndexOf("--"));
       const entry = routes.get(route);
-      const date = entry && formatDashcamTimeRange(entry.routeStartEpoch, entry.routeEndEpoch);
-      return `${date || route} · ${getUIText("segment_label", "Segment")} ${dashcamSegmentIndex(segment)}`;
+      const time = dashcamSegmentTime(entry, segment);
+      const period = [formatDashcamClock(time?.startEpoch), formatDashcamClock(time?.endEpoch)].filter(Boolean).join("–");
+      return [`${getUIText("segment_label", "Segment")} ${dashcamSegmentIndex(segment)}`, period].filter(Boolean).join(" · ");
     },
     send: uploadDashcamSegments,
   });
@@ -2157,7 +2165,7 @@ async function uploadDashcamSegments(segments, options = {}) {
     setCanceling() {},
     setMessage() {},
     setProgressState() {},
-    update() {},
+    update(snapshot) { options.onProgress?.(snapshot); },
     setSummary() {},
     settle() {
       return Promise.resolve();
@@ -2221,6 +2229,12 @@ async function uploadDashcamSegments(segments, options = {}) {
       return started;
     }
     rememberDashcamUploadJob(jobId);
+    options.onCancelAvailable?.(async () => {
+      if (cancelRequested) return;
+      cancelRequested = true;
+      const snapshot = await cancelDashcamUploadJob(jobId);
+      progress.update(snapshot, targets.length);
+    });
     if (roadViewer && Array.isArray(started?.skipped) && started.skipped.length && !onlyUnuploaded && options.confirm === false) {
       showAppToast(roadViewerSkippedText(started.skipped), { duration: 4200 });
     }
@@ -2273,7 +2287,7 @@ async function uploadDashcamSegments(segments, options = {}) {
       resumeDashcamUploadJobIfNeeded({ force: true }).catch(() => {});
     } else if (isDashcamUploadCanceledError(e)) {
       showAppToast(getUIText("upload_canceled", "Upload canceled"), { duration: 2600 });
-    } else {
+    } else if (options.showErrorToast !== false) {
       showAppToast(`${getUIText("log_upload", "Upload Logs")} ${getUIText("error", "Error")}: ${roadViewer ? roadViewerError(e) : e.message || e}`, {
         tone: "error",
         duration: Number(options.toastDuration) || 4200,
@@ -2285,6 +2299,7 @@ async function uploadDashcamSegments(segments, options = {}) {
   } finally {
     if (activityId && typeof endAppActivity === "function") endAppActivity(activityId);
     if (jobId && dashcamUploadActiveJobId === jobId) dashcamUploadActiveJobId = null;
+    options.onCancelAvailable?.(null);
     if (roadViewer && isLogsPageActive()) loadDashcamRoutes({ silent: true }).catch(() => {});
   }
 }
@@ -2717,6 +2732,12 @@ async function showDashcamRouteMenu(route) {
     { label: getUIText("route_summary", "주행요약"), value: "summary" },
     { label: `${getUIText("select_range", "Select range")}…`, value: "range" },
   ];
+  const targets = entry ? dashcamSelectedForRoute(entry) : [];
+  if (targets.length) choices.push(
+    { label: getUIText("rv_send_unuploaded", "Send unsent to Road Viewer"), value: "road-viewer-new" },
+    { label: getUIText("rv_resend", "Send all selected to Road Viewer"), value: "road-viewer" },
+    { label: getUIText("upload_selected", "Upload selected"), value: "upload" },
+  );
   if (canDelete) {
     choices.push({ label: getUIText("dashcam_delete_route", "Delete drive"), value: "delete", danger: true });
   }
@@ -2730,6 +2751,10 @@ async function showDashcamRouteMenu(route) {
   if (selected === "summary") await openRouteSummary(route);
   else if (selected === "range") await showDashcamRangeSelect(route);
   else if (selected === "delete") await deleteDashcamRoute(route);
+  else if (selected === "upload") await uploadDashcamSegments(targets);
+  else if (selected === "road-viewer" || selected === "road-viewer-new") {
+    await startRoadViewerTransfer(targets, { onlyUnuploaded: selected === "road-viewer-new" });
+  }
 }
 
 export {

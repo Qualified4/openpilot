@@ -72,7 +72,11 @@ export function createGlobalSearch({ settings, values, records, device, select, 
     label.textContent = title;
     const description = document.createElement("span");
     description.textContent = clue || text("hybrid_unknown", "Unavailable");
-    button.append(label, description);
+    const type = document.createElement("small");
+    type.textContent = text({ setting: "nordic_nav_settings", logs: "nordic_nav_logs", tools: "nordic_device" }[target.kind],
+      { setting: "Driving settings", logs: "Driving records", tools: "Device" }[target.kind]);
+    type.className = "hybrid-result-kind";
+    button.append(label, type, description);
     button.onclick = async () => {
       if (selecting || closePending) return;
       selecting = true;

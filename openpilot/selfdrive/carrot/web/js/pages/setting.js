@@ -2791,6 +2791,30 @@ async function renderItems(group, options = {}) {
     const fullDescription = formatItemText(p, "descr", "edescr", "");
     const descr = model.description || fullDescription;
     const rangeMeta = formatSettingRangeMeta(p);
+    const protectedGroup = getSettingDerivedModel().getGroupMeta(originGroup)?.category === "PROTECTED";
+    const badgeOptions = { escape: escapeHtml, text: getUIText };
+    const riskBadge = carrotSettingsRuntime.risk.renderBadge(
+      protectedGroup && !p.risk ? { ...p, risk: "high" } : p, badgeOptions
+    );
+
+    if (group === SETTING_INLINE_SEARCH_GROUP && !detailMode) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "setting setting-search-summary";
+      row.dataset.settingName = name;
+      row.dataset.settingGroup = originGroup;
+      row.innerHTML = `<span>${escapeHtml(title)} ${riskBadge}</span>
+        <strong class="val">${escapeHtml(model.label(values[name] ?? defaultValue))}</strong>
+        <small>${escapeHtml(getSettingDerivedModel().getItemContextLabel(originGroup, p) || "")}</small>`;
+      row.onclick = () => {
+        const target = p.detail_parent || name;
+        return selectSettingDetail(group, target).then(() => {
+          if (target !== name) focusSettingItem(name);
+        }).catch(reportNordicError);
+      };
+      currentItemContainer.appendChild(row);
+      return;
+    }
 
     const el = document.createElement("div");
     el.className = animateItems ? "setting ui-stagger-item" : "setting";
@@ -2812,12 +2836,11 @@ async function renderItems(group, options = {}) {
     // A "risk" field on the parameter (carrot_settings.json) renders a warning
     // badge next to its title — declared in data, so no code change is needed
     // to mark a parameter risky.
-    const riskBadge = carrotSettingsRuntime.risk.renderBadge(p, { escape: escapeHtml, text: getUIText });
     left.innerHTML = `
       <div class="setting-title-row">
         ${settingMarqueeHtml(title, "title")}
         ${riskBadge}
-        ${renderSettingFavoriteMark(name)}
+        ${detailMode ? "" : renderSettingFavoriteMark(name)}
       </div>
     `;
 
@@ -2856,6 +2879,14 @@ async function renderItems(group, options = {}) {
     const popularText = renderSettingPopularChipText(p, popularEntry);
     const popularHtml = renderSettingPopularChipHtml(p, popularEntry);
 
+    if (riskBadge && detailMode) {
+      const warning = document.createElement("small");
+      warning.className = "setting-protection-notice";
+      warning.id = `setting-protection-${name}`;
+      warning.textContent = getUIText("setting_protection_notice");
+      left.appendChild(warning);
+      toggleInput?.setAttribute("aria-describedby", warning.id);
+    }
     top.appendChild(left);
     top.appendChild(ctrl);
     ctrl.hidden = useRuler;
@@ -3247,12 +3278,13 @@ async function renderItems(group, options = {}) {
     }
 
     if (toggleInput) {
+      top.classList.add("settingTop--toggle");
       const status = document.createElement("small");
       const immediate = () => getUIText("hybrid_immediate", "Saves immediately");
-      status.textContent = immediate();
+      status.textContent = profile || name in values ? immediate() : getUIText("loading", "Loading…");
       status.className = "hybrid-switch-status";
       status.setAttribute("aria-live", "polite");
-      top.appendChild(status);
+      left.appendChild(status);
       if (!profile && !(name in values)) toggleInput.disabled = true;
       toggleInput.onchange = async () => {
         const next = toggleInput.checked ? 1 : 0;
