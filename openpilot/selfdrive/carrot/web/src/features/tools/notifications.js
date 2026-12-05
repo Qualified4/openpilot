@@ -142,7 +142,7 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   }
 
   function shouldIgnorePanelDragTarget(target) {
-    return Boolean(target?.closest?.(".tools-console-log__clearBtn, .tools-console-log__body, select, input, textarea, a[href]"));
+    return Boolean(target?.closest?.(".tools-console-log__headerActions, .tools-console-log__body, select, input, textarea, a[href]"));
   }
 
   function suppressNextClick(node) {
@@ -756,7 +756,7 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
   function renderClearButton(model, context) {
     const clearButton = document.createElement("button");
     clearButton.type = "button";
-    clearButton.className = "tools-console-log__clearBtn";
+    clearButton.className = "btn tools-console-log__clearBtn";
     clearButton.textContent = uiText("tools_notifications_clear", "Clear");
     clearButton.disabled = !model.hasHistory;
     clearButton.addEventListener("click", (event) => {

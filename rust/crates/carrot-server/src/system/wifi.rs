@@ -48,9 +48,10 @@ pub(super) fn parts(line: &str) -> Vec<String> {
     parts
 }
 
-struct Entry {
-    ssid: String,
-    connected: bool,
+#[derive(Clone)]
+pub(super) struct Entry {
+    pub ssid: String,
+    pub connected: bool,
     security: String,
     signal: Option<BigInt>,
 }
@@ -63,7 +64,7 @@ impl Entry {
             .cloned()
             .unwrap_or_else(|| fallback.into())
     }
-    fn value(self) -> Value {
+    pub fn value(self) -> Value {
         let secure = !self.security.is_empty() && self.security != "--";
         Value::object([
             ("ssid", Value::text(&self.ssid)),
@@ -75,7 +76,7 @@ impl Entry {
     }
 }
 
-pub(super) fn networks(text: &str) -> Value {
+pub(super) fn networks(text: &str) -> Vec<Entry> {
     let mut seen: Vec<Entry> = Vec::new();
     for line in lines(text) {
         let fields = parts(line);
@@ -93,7 +94,13 @@ pub(super) fn networks(text: &str) -> Value {
             signal: Value::text(signal).int().ok(),
         };
         if let Some(previous) = seen.iter_mut().find(|previous| previous.ssid == entry.ssid) {
-            if (entry.connected && !previous.connected) || entry.score(0) > previous.score(0) {
+            if (entry.connected, entry.score(0), !entry.security.is_empty())
+                > (
+                    previous.connected,
+                    previous.score(0),
+                    !previous.security.is_empty(),
+                )
+            {
                 *previous = entry;
             }
         } else {
@@ -106,7 +113,7 @@ pub(super) fn networks(text: &str) -> Value {
             .then_with(|| b.score(-1).cmp(&a.score(-1)))
             .then_with(|| a.ssid.cmp(&b.ssid))
     });
-    Value::Array(seen.into_iter().map(Entry::value).collect())
+    seen
 }
 
 pub(super) fn address(text: &str) -> String {
@@ -119,4 +126,23 @@ pub(super) fn address(text: &str) -> String {
         }
     }
     String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connected_radio_wins_in_both_orders() {
+        for input in [
+            "yes:mesh:WPA2:12\nno:mesh:WPA3:98",
+            "no:mesh:WPA3:98\nyes:mesh:WPA2:12",
+        ] {
+            let rows = networks(input);
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].connected);
+            assert_eq!(rows[0].score(0), 12.into());
+            assert_eq!(rows[0].security, "WPA2");
+        }
+    }
 }

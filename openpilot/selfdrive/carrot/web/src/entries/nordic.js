@@ -418,23 +418,81 @@ document.getElementById("nordicDeviceProfiles").onclick = async () => {
   profilesHeader.scrollIntoView({ block: "start" });
 };
 bindDeviceAction(document, "nordicPowerOff", "/api/poweroff", getUIText("power_off_confirm", "Power off device?"));
+const networkRetryDelays = [2000, 5000, 15000];
+let deviceGeneration = 0;
+let networkRetryTimer;
+let lastNetworkLabel = "";
+
+function stopNordicDevice() {
+  ++deviceGeneration;
+  clearTimeout(networkRetryTimer);
+}
+
 async function refreshNordicDevice() {
-  setText("deviceNetwork", getUIText("loading", "Loading…"));
-  setText("deviceRvStatus", getUIText("loading", "Loading…"));
-  const [device, network, roadViewer, , params] = await Promise.allSettled([
-    getJson("/api/tools/device_info"), getJson("/api/device_network"), getJson("/api/road-viewer/status"),
-    window.CarrotToolsRuntime.refreshGitPullStatus(), bulkGet(["GitBranch", "GitCommit"]),
+  stopNordicDevice();
+  if (CURRENT_PAGE !== "tools" || document.hidden) return;
+  const generation = deviceGeneration;
+  const current = () => generation === deviceGeneration;
+  const loading = getUIText("loading", "Loading…");
+  let software, gitParams, wifi, modem;
+  let retries = 0;
+  let networkPending = true;
+  let networkSettled = false;
+  let failed = false;
+
+  function paintNetwork() {
+    if (!current()) return;
+    const label = wifi || (networkPending && lastNetworkLabel) || modem;
+    if (label) lastNetworkLabel = label;
+    if (networkSettled && !label && !failed) lastNetworkLabel = "";
+    const fallback = networkSettled ? getUIText(failed ? "device_tab_error" : "hybrid_unknown",
+      failed ? "Failed to load device information." : "Unavailable") : loading;
+    const previousOnError = networkSettled && failed && !modem && lastNetworkLabel;
+    setText("deviceNetwork", previousOnError ? `${lastNetworkLabel} · ${getUIText("error", "Error")}`
+      : label || lastNetworkLabel || fallback);
+  }
+
+  async function readNetwork() {
+    let network;
+    try {
+      ({ network } = await getJson("/api/device_network"));
+      if (!current()) return;
+      failed = network?.scan_failed === true;
+    } catch {
+      if (!current()) return;
+      failed = true;
+    }
+    networkPending = false;
+    const active = Array.isArray(network?.wifi) && network.wifi.find(entry => entry?.connected === true);
+    wifi = active && ["Wi-Fi", active.ssid].filter(Boolean).join(" · ");
+    const retry = failed || network?.ready === false;
+    networkSettled = !retry || retries >= networkRetryDelays.length;
+    if (!networkSettled) networkRetryTimer = setTimeout(readNetwork, networkRetryDelays[retries++]);
+    paintNetwork();
+  }
+
+  function paintVersion() {
+    if (!current()) return;
+    setText("deviceVersion", [software?.branch || gitParams?.GitBranch,
+      (software?.commit || gitParams?.GitCommit)?.slice(0, 8)].filter(Boolean).join(" · ") || "—");
+  }
+
+  paintNetwork();
+  setText("deviceRvStatus", loading);
+  await Promise.allSettled([
+    readNetwork(),
+    getJson("/api/tools/device_info").then(({ info }) => {
+      software = info?.software;
+      modem = [info?.connectivity?.technology, info?.connectivity?.state].filter(Boolean).join(" · ");
+      paintVersion();
+      paintNetwork();
+    }),
+    bulkGet(["GitBranch", "GitCommit"]).then(params => { gitParams = params; paintVersion(); }),
+    getJson("/api/road-viewer/status").then(result => result.state, () => null).then(state => {
+      if (current()) setText("deviceRvStatus", roadViewerStatusLabel(state));
+    }),
+    window.CarrotToolsRuntime.refreshGitPullStatus(),
   ]);
-  const info = device.value?.info;
-  const software = info?.software;
-  setText("deviceVersion", [software?.branch || params.value?.GitBranch, (software?.commit || params.value?.GitCommit)?.slice(0, 8)].filter(Boolean).join(" · ") || "—");
-  const wifi = network.value?.network?.wifi;
-  const activeWifi = Array.isArray(wifi) && wifi.find(entry => entry?.connected === true);
-  const modem = [info?.connectivity?.technology, info?.connectivity?.state].filter(Boolean).join(" · ");
-  const networkLabel = activeWifi ? ["Wi-Fi", activeWifi.ssid].filter(Boolean).join(" · ") : modem;
-  setText("deviceNetwork", networkLabel || getUIText("hybrid_unknown", "Unavailable"));
-  const state = roadViewer.value?.state;
-  setText("deviceRvStatus", roadViewerStatusLabel(state));
 }
 
 function roadViewerStatusLabel(state) {
@@ -472,8 +530,12 @@ window.addEventListener("carrot:roadviewercomplete", refreshHybridRecordingSumma
 window.addEventListener("carrot:dashcamchange", refreshHybridRecordingSummary);
 sendAll.onclick = () => window.CarrotLogsRuntime.dashcam.uploadAll(false).catch(reportNordicError);
 sendUnsent.onclick = () => window.CarrotLogsRuntime.dashcam.uploadAll(true).catch(reportNordicError);
+document.addEventListener("visibilitychange", () => {
+  if (CURRENT_PAGE === "tools") refreshNordicDevice().catch(reportNordicError);
+});
 window.addEventListener("carrot:pagechange", () => {
   clearInterval(nordicHomeTimer);
+  if (CURRENT_PAGE !== "tools") stopNordicDevice();
   if (CURRENT_PAGE !== "home") nordicSummaryController?.abort();
   if (CURRENT_PAGE !== "setting") profilesHeader.hidden = true;
   if (CURRENT_PAGE === "tools") {

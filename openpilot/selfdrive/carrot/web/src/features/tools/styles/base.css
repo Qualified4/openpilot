@@ -182,7 +182,7 @@
   appearance: none;
   -webkit-appearance: none;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: var(--sp-sm) var(--sp-md);
   border: 1px solid color-mix(in srgb, var(--md-outline-var) 36%, transparent);
   border-radius: var(--r-sm);
@@ -396,4 +396,10 @@
   min-height: 0;
   white-space: normal;
   overflow: auto;
+}
+
+#assistantPanel summary {
+  min-height: 44px;
+  padding-block: 12px;
+  cursor: pointer;
 }

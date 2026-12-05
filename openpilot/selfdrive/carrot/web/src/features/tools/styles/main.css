@@ -497,9 +497,12 @@
 }
 
 .tools-console-log__headerActions {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
 }
 
 .tools-console-log__body {
@@ -583,9 +586,9 @@
 
 .tools-console-log__cardHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
   margin: 0 0 4px;
 }
@@ -896,27 +899,6 @@
   margin-top: 12px;
 }
 
-.tools-console-log__clearBtn {
-  appearance: none;
-  -webkit-appearance: none;
-  min-height: 44px;
-  padding: 0 16px;
-  border: 1px solid var(--md-stroke-soft);
-  border-radius: 999px;
-  background: var(--md-surface-cont-h);
-  color: var(--md-on-surface);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 800;
-  cursor: pointer;
-}
-
-.tools-console-log__clearBtn:disabled {
-  color: var(--md-on-surface-var);
-  cursor: default;
-  opacity: 1;
-}
-
 .tools-console-log__history {
   color: var(--md-on-surface-var);
 }
@@ -1119,12 +1101,6 @@
     text-align: center;
   }
 
-  .page--tools > .tools-console-dock .tools-console-log__clearBtn {
-    padding-inline: 10px;
-    border-radius: 999px;
-    font-size: 11px;
-  }
-
   .page--tools .section {
     margin-bottom: 20px;
   }
@@ -1197,6 +1173,7 @@
     left: 0;
     right: 0;
     height: min(72dvh, 620px);
+    max-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height));
     display: flex;
     flex-direction: column;
     padding: calc(env(safe-area-inset-top, 0px) + 12px) var(--tools-page-gutter-inline) max(var(--tools-page-gutter-block), 10px);
@@ -1384,12 +1361,6 @@
   .tools-console-log__footer:active {
     cursor: grabbing;
   }
-
-  .tools-console-log__clearBtn {
-    padding-inline: 28px;
-    border-radius: 999px;
-  }
-
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1406,28 +1377,32 @@
 }
 
 
+.tools-console-log__header { position: sticky; top: 0; z-index: 2; background: var(--tools-console-bg); }
+#pageTools .tools-console-log__headerActions > button {
+  display: inline-grid;
+  place-items: center;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font: inherit;
+  white-space: nowrap;
+}
 #toolsNotificationsBackdrop { display: none; }
-@media (width < 640px) {
-  #toolsNotificationsBackdrop:not([hidden]) {
+@media (width < 768px) {
+  #toolsNotificationsBackdrop:not([hidden]):has(+ .tools-notifications--portrait) {
     display: block;
     position: fixed;
-    inset: 0;
+    inset: 0 0 var(--nordic-nav-height);
     z-index: 2199;
     border: 0;
     background: var(--popup-backdrop);
   }
-}
-
-
-.tools-console-log__header { position: sticky; top: 0; z-index: 2; background: var(--tools-console-bg); }
-.tools-console-log__headerActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-.tools-console-log__headerActions button { min-height: 44px; min-width: 44px; }
-@media (width < 640px) {
-  .page--tools > .tools-console-dock:is([data-notification-count="0"], [data-notification-count="1"], [data-notification-count="2"]) {
+  .page--tools > .tools-console-dock.tools-notifications--portrait:is([data-notification-count="0"], [data-notification-count="1"], [data-notification-count="2"]) {
     height: auto;
-    max-height: min(72dvh, 620px);
+    max-height: min(72dvh, 620px, calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height)));
   }
-  .page--tools > .tools-console-dock .tools-console-log {
+  .page--tools > .tools-notifications--portrait .tools-console-log {
     padding-block: 4px 28px;
     scroll-padding-top: 48px;
   }

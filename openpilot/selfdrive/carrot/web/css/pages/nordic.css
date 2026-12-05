@@ -67,6 +67,7 @@ html[data-theme="light"] #pageLogs {
   --r-md: 8px;
   --r-lg: 8px;
   --r-xl: 8px;
+  --nordic-nav-height: calc(52px + env(safe-area-inset-bottom, 0px));
   --nav-bar-height: 52px;
   --nav-bar-height-desktop: 52px;
   --nav-rail-width: 0px;
@@ -79,7 +80,6 @@ body {
 }
 
 nav.topbar {
-  --nordic-nav-height: calc(52px + env(safe-area-inset-bottom, 0px));
   inset: auto 0 0;
   flex-direction: row;
   align-items: center;
@@ -429,9 +429,9 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 }
 
 @media (min-width: 768px) {
-  :root { --nav-bar-height: 0px; --nav-bar-height-desktop: 0px; --nordic-top-height: calc(52px + env(safe-area-inset-top, 0px)); }
+  :root { --nav-bar-height: 0px; --nav-bar-height-desktop: 0px; --nordic-top-height: calc(52px + env(safe-area-inset-top, 0px)); --nordic-nav-height: var(--nordic-top-height); }
+
   nav.topbar {
-    --nordic-nav-height: var(--nordic-top-height);
     inset: 0 0 auto;
     justify-content: flex-start;
     gap: 8px;
@@ -444,7 +444,11 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   nav.topbar .nav-btn.active::before { inset: auto 22% 0; }
   .tab-indicator::before { inset: auto 22% 0; }
   #swipeContainer { margin-top: var(--nordic-top-height); }
-  #pageHome { padding-bottom: 32px; }
+  #swipeContainer:has(:is(#pageHome, #pageSetting, #pageLogs, #pageTools):not([hidden])) {
+    --page-shell-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-top-height));
+    --page-shell-min-height: var(--page-shell-height);
+  }
+  #pageHome { height: var(--page-shell-height); min-height: 0; overflow-y: auto; padding-bottom: 32px; }
   .nordic-hero { grid-template-columns: minmax(0, 1fr) minmax(300px, 1.15fr); align-items: center; gap: 16px; }
   .nordic-home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .nordic-quick { grid-column: 1 / -1; grid-row: 1; }
@@ -453,7 +457,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   #pageSetting #settingScreenHost { grid-template-columns: minmax(240px, .88fr) minmax(0, 1.12fr); }
 
   #pageTools { --tools-page-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-top-height)); }
-  #pageLogs .logs-shell, #pageTerminal { max-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-top-height)); }
+  #pageLogs, #pageLogs .logs-shell, #pageTerminal { max-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-top-height)); }
 }
 
 :root {
@@ -806,12 +810,13 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 .hybrid-tuner-entry .btn { min-height: 44px; }
 .hybrid-searchbar .btn { min-width: 44px; background: var(--nordic-surface); padding-inline: 12px; }
 .hybrid-search-panel {
+  --search-space: calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height) - env(safe-area-inset-top, 0px));
   position: fixed;
   z-index: 122;
-  inset: calc(var(--app-vv-top, 0px) + env(safe-area-inset-top, 0px) + 8px) 0 auto;
+  inset: calc(var(--app-vv-top, 0px) + var(--nordic-top-height, env(safe-area-inset-top, 0px)) + 8px) 0 auto;
   width: min(calc(100% - 24px), 640px);
   max-width: none;
-  max-height: calc(var(--app-vv-height, 100dvh) - 24px);
+  max-height: calc(var(--search-space) - 16px);
   margin: 0 auto;
   overflow: hidden;
   background: var(--nordic-surface);
@@ -820,12 +825,18 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   border-radius: 12px;
   padding: 16px;
 }
+html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], [data-page="logs"], [data-page="tools"]) .app-dialog {
+  padding-top: calc(var(--nordic-top-height, env(safe-area-inset-top, 0px)) + 12px);
+  padding-bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--nordic-nav-height) - var(--nordic-top-height, 0px)) + 12px);
+  --dialog-sheet-max-height: 100%;
+}
+
 .hybrid-search-panel[hidden], .hybrid-search-panel [hidden] { display: none; }
 .hybrid-search-backdrop { position: fixed; inset: 0; z-index: 121; background: var(--popup-backdrop); }
 .hybrid-search-panel form {
   display: grid;
   gap: 8px;
-  max-height: max(160px, calc(var(--app-vv-height, 100dvh) - 60px));
+  max-height: calc(var(--search-space) - 50px);
   grid-template-rows: auto auto auto auto minmax(0, 1fr);
 }
 .hybrid-search-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
@@ -949,7 +960,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 #pageLogs :is(.dashcam-menu-btn, .logs-menu-btn) { min-width: 44px; min-height: 44px; }
 #btnToolsNotifications { display: inline-flex; align-items: center; gap: 8px; }
 #toolsUnreadCount { background: var(--nordic-tint); border-radius: 8px; padding: 4px 8px; }
-#btnCloseToolsNotifications { align-self: end; margin-bottom: 8px; }
+
 .hybrid-switch-status { color: var(--nordic-secondary); font-size: .85em; }
 #nordicMaster [role="switch"] { min-height: 56px; }
 #nordicMaster [role="switch"] .hybrid-switch-status { display: block; margin-top: 4px; }
@@ -959,10 +970,19 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   #pageLogs:has(.hybrid-records.has-detail) .nordic-logs-title { display: none; }
   #logsDashcamPanel:has(.hybrid-records.has-detail) > :is(.dashcam-transfer-bar, .dashcam-storage) { display: none; }
   #swipeContainer:has(:is(#pageHome, #pageSetting, #pageLogs, #pageTools):not([hidden])) {
-    margin-top: calc(52px + env(safe-area-inset-top, 0px));
+    --mobile-header-height: calc(52px + env(safe-area-inset-top, 0px));
+    --mobile-page-height: calc(var(--app-vv-height, 100dvh) - var(--mobile-header-height) - var(--nordic-nav-height));
+    --page-shell-height: var(--mobile-page-height);
+    --page-shell-min-height: var(--mobile-page-height);
+    margin-top: var(--mobile-header-height);
   }
-  #pageSetting.page--setting, #pageLogs .logs-shell, #pageTools {
-    max-height: calc(var(--app-vv-height, 100dvh) - 52px - var(--nordic-nav-height, 52px));
+  #pageHome { overflow-y: auto; padding-bottom: 24px; }
+  #pageHome, #pageSetting.page--setting, #pageLogs {
+    height: var(--mobile-page-height);
+    min-height: 0;
+  }
+  #pageTools {
+    --tools-page-height: var(--mobile-page-height);
   }
   .hybrid-records.has-detail .hybrid-record-detail { display: block; }
   .hybrid-records.has-detail #dashcamRoutes { display: none; }
@@ -973,7 +993,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   .hybrid-record-detail .dashcam-route-card { display: block; }
 }
 
-@media (min-width: 640px) {
+@media (min-width: 640px), (min-aspect-ratio: 13/10) {
   @media (min-aspect-ratio: 13/10), (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2), (min-height: 650px) {
     #pageTools:not(.tools-log-expanded) > .tools-console-dock { display: none; }
     #pageTools { grid-template-columns: minmax(0, 1fr); }

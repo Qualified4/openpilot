@@ -1,56 +1,177 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
 import { runInNewContext } from "node:vm";
+import test from "node:test";
 
 const source = readFileSync(new URL("../src/entries/nordic.js", import.meta.url), "utf8");
-const refreshSource = source.slice(
-  source.indexOf("async function refreshNordicDevice()"),
-  source.indexOf("const themeMode"),
-);
+const refreshSource = source.slice(source.indexOf("const networkRetryDelays"), source.indexOf("const themeMode"));
+const navSource = source.slice(source.indexOf('document.addEventListener("visibilitychange"'), source.indexOf("let nordicRecentTimer"));
+const connected = ssid => ({ wifi: [{ connected: false, ssid: "Other" }, { connected: true, ssid }] });
+const flush = () => new Promise(resolve => setImmediate(resolve));
 
-const cases = [
-  ["active Wi-Fi takes precedence over the modem", { wifi: [
-    { connected: false, ssid: "Previous" },
-    { connected: true, ssid: "Car Wi-Fi" },
-  ] }, { technology: "LTE" }, "Wi-Fi · Car Wi-Fi"],
-  ["active Wi-Fi without an SSID", { wifi: [{ connected: true }] }, {}, "Wi-Fi"],
-  ["active Wi-Fi with an empty SSID", { wifi: [{ connected: true, ssid: "" }] }, {}, "Wi-Fi"],
-  ["modem fallback with no active Wi-Fi", { wifi: [{ connected: false }] },
-    { technology: "LTE", state: "registered" }, "LTE · registered"],
-  ["unavailable when neither connection is known", { wifi: [] }, {}, "확인할 수 없음"],
-  ["modem fallback when the network request fails", null, { state: "registered" }, "registered"],
-  ["unavailable when the network request fails and there is no modem", null, {}, "확인할 수 없음"],
-  ["unavailable when the network response has no Wi-Fi array", {}, {}, "확인할 수 없음"],
-];
+function fixture({ scan, info = async () => ({}), git = async () => {} }) {
+  const fields = new Map();
+  const timers = new Map();
+  const handlers = {};
+  const listen = (event, callback) => { handlers[event] = callback; };
+  const context = {
+    CURRENT_PAGE: "tools", nordicHomeTimer: null, nordicSummaryController: null,
+    profileReturnScroll: 0, profilesHeader: {}, reportNordicError: assert.fail,
+    window: { addEventListener: listen, CarrotToolsRuntime: { refreshGitPullStatus: git } },
+    document: { hidden: false, addEventListener: listen },
+    getUIText: (key, fallback) => fallback,
+    setText: (id, value) => fields.set(id, value),
+    async getJson(url) {
+      if (url === "/api/device_network") return { network: await scan() };
+      if (url === "/api/tools/device_info") return { info: await info() };
+      assert.equal(url, "/api/road-viewer/status");
+      return { state: "connected" };
+    },
+    bulkGet: async () => ({ GitBranch: "main", GitCommit: "fd73cfe7fbc7" }),
+    setTimeout(fn, delay) { timers.set(fn, delay); return fn; },
+    clearTimeout: id => timers.delete(id), clearInterval() {},
+  };
+  runInNewContext(refreshSource + navSource, context);
+  return {
+    fields, context, timers, handlers, label: () => fields.get("deviceNetwork"),
+    page(name) { context.CURRENT_PAGE = name; handlers["carrot:pagechange"](); },
+    async tick(delay) {
+      assert.equal(timers.size, 1);
+      const [[fn, actual]] = timers;
+      assert.equal(actual, delay);
+      timers.delete(fn);
+      await fn();
+    },
+  };
+}
 
-for (const [description, network, connectivity, expected] of cases) {
-  test(description, async () => {
-    const fields = new Map();
-    const requests = [];
-    const refresh = runInNewContext(refreshSource + "\nrefreshNordicDevice();", {
-      async getJson(url) {
-        requests.push(url);
-        if (url === "/api/tools/device_info") {
-          return { info: { identity: { device_type: "mici" }, connectivity } };
-        }
-        if (url === "/api/device_network") {
-          if (network === null) throw new Error("Network request failed");
-          return { network };
-        }
-        assert.equal(url, "/api/road-viewer/status");
-        return { state: "connected" };
-      },
-      getUIText: (key, fallback) => key === "hybrid_unknown" ? "확인할 수 없음" : fallback,
-      setText: (id, value) => fields.set(id, value),
-      window: { CarrotToolsRuntime: { refreshGitPullStatus: async () => {} } },
-      bulkGet: async () => ({ GitBranch: "ccnc-hda1-rust", GitCommit: "fd73cfe7fbc7" }),
-    });
-    assert.equal(fields.get("deviceNetwork"), "Loading…");
-    await refresh;
-    assert.deepEqual(requests, ["/api/tools/device_info", "/api/device_network", "/api/road-viewer/status"]);
-    assert.equal(fields.get("deviceNetwork"), expected);
-    assert.equal(fields.get("deviceVersion"), "ccnc-hda1-rust · fd73cfe7");
-    assert.equal(fields.get("deviceRvStatus"), "connected");
+test("Wi-Fi paints before pending git and device info, and survives late empty modem info", async () => {
+  const device = Promise.withResolvers();
+  const f = fixture({ scan: () => connected("Car"), info: () => device.promise, git: () => new Promise(() => {}) });
+  f.page("tools");
+  await flush();
+  assert.equal(f.label(), "Wi-Fi · Car");
+  assert.equal(f.fields.get("deviceVersion"), "main · fd73cfe7");
+  assert.equal(f.fields.get("deviceRvStatus"), "connected");
+  device.resolve({});
+  await flush();
+  assert.equal(f.label(), "Wi-Fi · Car");
+  assert.equal(f.timers.size, 0);
+});
+
+test("first scan still pending retries automatically", async () => {
+  let scan = { ready: false, wifi: [] };
+  const f = fixture({ scan: () => scan });
+  f.page("tools");
+  await flush();
+  assert.equal(f.label(), "Loading…");
+  scan = connected("New");
+  await f.tick(2000);
+  assert.equal(f.label(), "Wi-Fi · New");
+  assert.equal(f.timers.size, 0);
+});
+
+test("older server without readiness flags displays its result without polling", async () => {
+  const f = fixture({ scan: () => ({ wifi: [] }) });
+  f.page("tools");
+  await flush();
+  assert.equal(f.label(), "Unavailable");
+  assert.equal(f.timers.size, 0);
+});
+
+test("confirmed disconnect clears the previous SSID immediately and accepts late modem info", async () => {
+  let scan = connected("Previous");
+  const device = Promise.withResolvers();
+  const f = fixture({ scan: () => scan, info: () => device.promise });
+  f.page("tools");
+  await flush();
+  assert.equal(f.label(), "Wi-Fi · Previous");
+  f.page("about");
+  scan = { ready: true, scan_failed: false, wifi: [] };
+  f.page("tools");
+  await flush();
+  assert.equal(f.label(), "Unavailable");
+  assert.equal(f.timers.size, 0);
+  device.resolve({ connectivity: { technology: "LTE" } });
+  await flush();
+  assert.equal(f.label(), "LTE");
+  assert.equal(f.timers.size, 0);
+});
+
+test("leaving cancels a timer and obsolete responses cannot repaint or schedule another retry", async () => {
+  let scan = { ready: false, wifi: [] };
+  const f = fixture({ scan: () => scan });
+  f.page("tools");
+  await flush();
+  f.page("about");
+  assert.equal(f.timers.size, 0);
+  const old = Promise.withResolvers();
+  scan = old.promise;
+  f.page("tools");
+  f.page("about");
+  scan = connected("Latest");
+  f.page("tools");
+  await flush();
+  old.resolve({ wifi: [] });
+  await flush();
+  assert.equal(f.label(), "Wi-Fi · Latest");
+  assert.equal(f.timers.size, 0);
+  f.page("about");
+  f.page("tools");
+  assert.equal(f.label(), "Wi-Fi · Latest");
+});
+
+test("hidden document pauses retries, becoming visible reads again", async () => {
+  const f = fixture({ scan: () => ({ ready: false, wifi: [] }) });
+  f.page("tools");
+  await flush();
+  f.context.document.hidden = true;
+  f.handlers.visibilitychange();
+  assert.equal(f.timers.size, 0);
+  f.context.document.hidden = false;
+  f.handlers.visibilitychange();
+  await flush();
+  assert.equal(f.timers.size, 1);
+});
+
+for (const [name, scan, connectivity, expected] of [
+  ["initializing", () => ({ ready: false, wifi: [] }), {}, "Unavailable"],
+  ["HTTP error", () => { throw Error("offline"); }, {}, "Failed to load device information."],
+  ["scan error", () => ({ wifi: [], scan_failed: true }), {}, "Failed to load device information."],
+  ["modem fallback", () => ({ ready: false, wifi: [] }), { technology: "LTE", state: "registered" }, "LTE · registered"],
+  ["modem on HTTP error", () => { throw Error("offline"); }, { state: "registered" }, "registered"],
+]) {
+  test(name + " after three bounded retries", async () => {
+    const f = fixture({ scan, info: () => ({ connectivity }) });
+    f.page("tools");
+    await flush();
+    if (connectivity.state) assert.equal(f.label(), expected);
+    for (const delay of [2000, 5000, 15000]) await f.tick(delay);
+    assert.equal(f.label(), expected);
+    assert.equal(f.timers.size, 0);
   });
 }
+
+test("connected Wi-Fi with missing SSID still takes precedence over modem", async () => {
+  const f = fixture({ scan: () => connected(""), info: () => ({ connectivity: { technology: "LTE" } }) });
+  f.page("tools");
+  await flush();
+  assert.equal(f.label(), "Wi-Fi");
+});
+
+test("re-entry preserves the last SSID and marks a persistent read error", async () => {
+  let online = true;
+  const f = fixture({ scan() {
+    if (!online) throw Error("offline");
+    return connected("Last");
+  } });
+  f.page("tools");
+  await flush();
+  f.page("about");
+  online = false;
+  f.page("tools");
+  await flush();
+  assert.equal(f.label(), "Wi-Fi · Last");
+  for (const delay of [2000, 5000, 15000]) await f.tick(delay);
+  assert.equal(f.label(), "Wi-Fi · Last · Error");
+});

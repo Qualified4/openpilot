@@ -40,12 +40,12 @@ pub async fn handle(
     let result = tokio::task::spawn_blocking(move || -> Result<_, Error> {
         let (key, value) = match path.as_str() {
             "/api/device_network" => {
-                let probe = app.system.network.probe();
+                app.system.network.update()?;
                 let params = app
                     .params
                     .lock()
                     .map_err(|_| Error::Source("Params lock poisoned".into()))?;
-                ("network", app.system.network.publish(probe, &params)?)
+                ("network", app.system.network.snapshot(&params)?)
             }
             "/api/calibration_status" => {
                 let params = app

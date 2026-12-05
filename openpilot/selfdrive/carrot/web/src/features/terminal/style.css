@@ -207,7 +207,8 @@ body.support-terminal-dialog-open .app-toast-host {
 
 .support-terminal-actions .smallBtn {
   align-self: start;
-  min-height: 34px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 6px 14px;
 }
 
