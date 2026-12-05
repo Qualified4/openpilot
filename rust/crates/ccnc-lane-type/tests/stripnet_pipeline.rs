@@ -307,7 +307,7 @@ fn ccnc_stripnet_pipeline() {
             };
             let packet: serde_json::Value = serde_json::from_slice(payload).unwrap();
             processed = packet["counters"]["processed"].as_u64().unwrap();
-            assert_eq!(packet["model"]["sha256"], "03e5f5153701");
+            assert_eq!(packet["model"]["sha256"], "4a41cd4dcb8b");
             assert_eq!(packet["timing"]["frameMatch"], "exact");
             assert_eq!(packet["left"]["raw"]["type"], "solid");
             assert_eq!(packet["left"]["raw"]["color"], "yellow");
