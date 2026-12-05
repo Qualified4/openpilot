@@ -8,6 +8,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct ModelCentering {
     pub(crate) centering: Centering,
+    pub(crate) active: bool,
 }
 
 impl ModelCentering {
@@ -17,10 +18,12 @@ impl ModelCentering {
         &mut self,
         input: &Inputs,
         params: &mut impl Parameters,
-    ) -> Result<f64, Error> {
+        active: bool,
+    ) -> Result<(f64, f64), Error> {
+        self.active = active;
         let cs = &input.car;
         let model = &input.model;
-        let lane = model.lanes.then(|| Lane {
+        let lane = (model.lanes && input.model_fresh).then(|| Lane {
             left_x: &model.left_x,
             left_y: &model.left_y,
             right_x: &model.right_x,
@@ -32,8 +35,13 @@ impl ModelCentering {
             left_std: model.left_std,
             right_std: model.right_std,
         });
-        Ok(self.centering.update(&Sample {
-            strength: strength_from_param(params.integer("LanelessCentering")?),
+        let strength = if active {
+            strength_from_param(params.integer("LanelessCentering")?)
+        } else {
+            0.
+        };
+        let curvature = self.centering.update(&Sample {
+            strength,
             speed: cs.speed,
             model_curvature: model.desired_curvature,
             lane,
@@ -50,10 +58,7 @@ impl ModelCentering {
             leads_left: &input.radar.leads_left,
             leads_right: &input.radar.leads_right,
             radar_valid: input.radar.fresh,
-        }))
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.centering.reset();
+        });
+        Ok((curvature, strength))
     }
 }

@@ -173,6 +173,7 @@ pub struct Inputs {
     pub right_depart: bool,
     pub torque_checks: bool,
     pub model_checks: bool,
+    pub model_fresh: bool,
     pub carrot_fresh: bool,
     pub stop_object_inputs: bool,
     pub driver_monitoring_alert: u8,

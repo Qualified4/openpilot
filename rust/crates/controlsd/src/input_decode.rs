@@ -272,6 +272,10 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         assistance_valid: state.topic("driverAssistance")?.valid,
         torque_checks: state.all_checks(&["liveTorqueParameters"])?,
         model_checks: state.all_checks(&["modelV2"])?,
+        model_fresh: {
+            let topic = state.topic("modelV2")?;
+            topic.seen && topic.valid && state.frame() - topic.receive_frame <= 30
+        },
         carrot_fresh,
         // Only export a current, enabled DM warning (including AlwaysOnDM).
         driver_monitoring_alert: {

@@ -123,7 +123,16 @@ impl Controls {
     /// controlsState.lanelessCenteringAccel (m/s²) and lanelessCenteringBlock.
     pub fn laneless_centering(&self) -> (f64, u32) {
         let centering = &self.model_centering.centering;
-        (centering.accel_out, centering.block)
+        if self.model_centering.active {
+            (centering.accel_out, centering.block)
+        } else {
+            (0., 0)
+        }
+    }
+    /// Blend and directional vetoes used for offline replay diagnostics.
+    pub fn centering_diagnostics(&self) -> (f64, (f64, f64)) {
+        let centering = &self.model_centering.centering;
+        (centering.blend, centering.curvature_limits)
     }
     pub fn control(
         &mut self,
@@ -223,11 +232,8 @@ impl Controls {
                 },
             )
         };
-        // ccnc-hda1 controlsd (e4fe0dbf6): the model curvature and the
-        // centring correction are smoothed and limited apart, so a side that
-        // closes can take the correction back in one step.
-        let mut correction = 0.;
-        let mut correction_limits = None;
+        let laneless = lateral && !self.lane_lines && !self.config.meb();
+        let (raw, strength) = self.model_centering.correction(input, params, laneless)?;
         let new = if !lateral {
             self.curvature
         } else if self.config.meb() {
@@ -242,47 +248,35 @@ impl Controls {
             } else {
                 smooth(lag()?, self.model_curvature, tau)
             }
-        } else {
-            let raw = self.model_centering.correction(input, params)?;
-            correction_limits = Some(self.model_centering.centering.curvature_limits);
-            correction = smooth(raw, self.centering_curvature, 0.05);
-            // τ 0.05 s: 0.1 delays corner entry and overturns the exit (ccnc-hda1 item 106).
+        } else if input.model.desired_curvature.is_finite() {
+            // τ 0.05 s: 0.1 delays corner entry and overturns the exit.
             smooth(input.model.desired_curvature, self.model_curvature, 0.05)
+        } else {
+            self.model_curvature
         };
-        if !lateral || self.lane_lines || self.config.meb() {
-            self.model_centering.reset();
-        }
-        let model_prev = self.model_curvature;
         let (model_curvature, mut curvature_limited) =
-            drive::clip_curvature(cs.speed, model_prev, new, live.roll)?;
+            drive::clip_curvature(cs.speed, self.model_curvature, new, live.roll)?;
         self.model_curvature = model_curvature;
-        if let Some((left, right)) = correction_limits.filter(|_| correction != 0.) {
-            // Leave room to remove the correction in one step if a side
-            // closes, with 20 % of the step kept for changes in model rate and speed.
-            let step = 0.8 * drive::curvature_step_limit(cs.speed);
-            let model_step = model_curvature - model_prev;
-            let low = left.max(0f64.min(0f64.max(model_step) - step));
-            let high = right.min(0f64.max(0f64.min(model_step) + step));
-            correction = if correction < low {
-                low
-            } else if correction > high {
-                high
-            } else {
-                correction
-            };
-        }
-        if correction != 0. || self.centering_curvature != 0. {
-            let (command, limited) = drive::clip_curvature(
-                cs.speed,
-                self.desired,
-                model_curvature + correction,
-                live.roll,
-            )?;
+        let previous_command = self.desired;
+        self.desired = model_curvature;
+        if lateral && !self.config.meb() && (raw != 0. || self.centering_curvature != 0.) {
+            let centering = &self.model_centering.centering;
+            let (desired, limited) = apply_centering(CenteringRequest {
+                speed: cs.speed,
+                roll: live.roll,
+                model: model_curvature,
+                measured: self.curvature,
+                previous_command,
+                previous_correction: self.centering_curvature,
+                raw,
+                strength,
+                limits: centering.curvature_limits,
+                urgent: laneless && centering.block & crate::centering::URGENT_BLOCKS != 0,
+            })?;
+            self.desired = desired;
             curvature_limited = limited;
-            correction = command - model_curvature;
         }
-        self.centering_curvature = correction;
-        self.desired = model_curvature + correction;
+        self.centering_curvature = self.desired - model_curvature;
         let desired = self.desired;
         let mut curvature = desired;
         if let Some(pid) = &mut self.meb {
@@ -350,5 +344,203 @@ impl Controls {
         };
         crate::sanitize::apply(&mut command, self.longitudinal.state)?;
         Ok(command)
+    }
+}
+
+struct CenteringRequest {
+    speed: f64,
+    roll: f64,
+    model: f64,
+    measured: f64,
+    previous_command: f64,
+    previous_correction: f64,
+    raw: f64,
+    strength: f64,
+    limits: (f64, f64),
+    urgent: bool,
+}
+
+fn apply_centering(request: CenteringRequest) -> Result<(f64, bool), Error> {
+    let CenteringRequest {
+        speed,
+        roll,
+        model,
+        measured,
+        previous_command,
+        previous_correction,
+        raw,
+        strength,
+        limits,
+        urgent,
+    } = request;
+    let speed_squared = maximum(speed, 1.).powi(2);
+    let previous = previous_correction * speed_squared;
+    let model_accel = model * speed_squared;
+    let side_blocked = previous_correction < limits.0 || previous_correction > limits.1;
+    let curve_cap = crate::centering::accel_cap(strength, model_accel);
+    // Keep weak straight-line corrections out of the curve's larger authority.
+    // Start opening the cap once the vehicle is already following a curve.
+    let straight_cap = (0.012 * strength / 1.4).min(curve_cap);
+    let opening = ((measured.abs() - 0.001) / 0.0007).clamp(0., 1.);
+    let cap = straight_cap + (curve_cap - straight_cap) * opening;
+    let target = (raw * speed_squared)
+        .clamp(-cap, cap)
+        .clamp(limits.0 * speed_squared, limits.1 * speed_squared);
+    let preferred = if urgent || side_blocked {
+        0.
+    } else if target == 0. || previous.abs() > cap {
+        let step = if strength == 0. || previous.abs() > cap {
+            0.025
+        } else {
+            0.010
+        };
+        target.clamp(previous - step, previous + step)
+    } else {
+        let step = 0.4 * strength * 0.01;
+        smooth(target, previous, 0.05).clamp(previous - step, previous + step)
+    };
+    let allowed = interp(maximum(speed, 1.), &[80. / 3.6, 120. / 3.6], &[4.5, 3.])?;
+    let absolute_lo = (-allowed + 9.81 * roll).max(-0.2 * speed_squared);
+    let absolute_hi = (allowed + 9.81 * roll).min(0.2 * speed_squared);
+    if absolute_lo > absolute_hi {
+        return Err(Error::Contract("incompatible absolute curvature bounds"));
+    }
+
+    let prior_command = previous_command * speed_squared;
+    let jerk = 0.05;
+    let jerk_lo = prior_command - jerk;
+    let jerk_hi = prior_command + jerk;
+    let lower = absolute_lo.max(jerk_lo);
+    let upper = absolute_hi.min(jerk_hi);
+    if lower > upper {
+        // An independently changing roll/speed envelope can exclude even the
+        // closest jerk-limited command. Preserve the physical bounds.
+        return Ok((
+            prior_command.clamp(absolute_lo, absolute_hi) / speed_squared,
+            true,
+        ));
+    }
+
+    let requested = model_accel + preferred;
+    let mut applied = requested.clamp(lower, upper);
+    if target == 0. || urgent || side_blocked {
+        // Do not add any new correction during withdrawal, even when the
+        // independently limited model uses part of this tick's jerk budget.
+        let monotone_lo = lower.max(model_accel + previous.min(0.));
+        let monotone_hi = upper.min(model_accel + previous.max(0.));
+        if monotone_lo <= monotone_hi {
+            applied = requested.clamp(monotone_lo, monotone_hi);
+        }
+    }
+    let absolute_limited = requested.clamp(jerk_lo, jerk_hi) < absolute_lo
+        || requested.clamp(jerk_lo, jerk_hi) > absolute_hi;
+    let desired = if applied == model_accel {
+        model
+    } else {
+        applied / speed_squared
+    };
+    Ok((desired, absolute_limited))
+}
+
+#[cfg(test)]
+mod centering_limits_tests {
+    use super::{apply_centering, CenteringRequest};
+
+    const SPEED: f64 = 20.;
+    const S: f64 = SPEED * SPEED;
+
+    fn request() -> CenteringRequest {
+        CenteringRequest {
+            speed: SPEED,
+            roll: 0.,
+            model: -1.5 / S,
+            measured: -1.5 / S,
+            previous_command: -1.5 / S,
+            previous_correction: 0.,
+            raw: 0.,
+            strength: 1.4,
+            limits: (f64::NEG_INFINITY, f64::INFINITY),
+            urgent: false,
+        }
+    }
+
+    #[test]
+    fn bsd_or_parallel_lead_withdraws_point_32_in_seven_ticks() {
+        for side in [-1., 1.] {
+            let model = 1.5 * side / S;
+            let mut previous_accel = 0.32 * side;
+            let mut previous_command = model + previous_accel / S;
+            let (mut velocity, mut displacement) = (0., 0.);
+            for tick in 1..=7 {
+                let (command, limited) = apply_centering(CenteringRequest {
+                    model,
+                    previous_command,
+                    previous_correction: previous_accel / S,
+                    raw: 0.5 * side / S,
+                    limits: if side < 0. {
+                        (0., f64::INFINITY)
+                    } else {
+                        (f64::NEG_INFINITY, 0.)
+                    },
+                    ..request()
+                })
+                .unwrap();
+                let accel = (command - model) * S;
+                assert!(!limited);
+                assert!((command - previous_command).abs() * S <= 0.05 + 1e-12);
+                assert!(accel * side >= 0. && accel.abs() < previous_accel.abs());
+                assert!((accel.abs() - (0.32_f64 - tick as f64 * 0.05).max(0.)).abs() < 1e-12);
+                displacement += velocity * 0.01 + accel * 0.00005;
+                velocity += accel * 0.01;
+                previous_accel = accel;
+                previous_command = command;
+            }
+            assert!(displacement.abs() <= 0.00044);
+        }
+    }
+
+    #[test]
+    fn mode_and_driver_handoffs_respect_jerk_and_never_create_correction() {
+        for (strength, raw, urgent) in [(0., 0., false), (1.4, 0., false), (2., 0.5 / S, true)] {
+            let mut last = -0.22;
+            let model = request().model;
+            for _ in 0..23 {
+                let (command, _) = apply_centering(CenteringRequest {
+                    previous_command: model + last / S,
+                    previous_correction: last / S,
+                    strength,
+                    raw,
+                    urgent,
+                    ..request()
+                })
+                .unwrap();
+                let next = (command - model) * S;
+                assert!(next >= last - 1e-12 && next <= 0.);
+                assert!(next - last <= 0.05 + 1e-12);
+                last = next;
+            }
+            assert_eq!(last, 0.);
+        }
+    }
+
+    #[test]
+    fn changing_corner_cap_takes_the_smoothed_target_inside_the_jerk_interval() {
+        let mut previous = -0.50;
+        let model = -1.9 / S;
+        let raw = -0.47 / S;
+        for _ in 0..8 {
+            let (actual, _) = apply_centering(CenteringRequest {
+                model,
+                previous_command: model + previous / S,
+                previous_correction: previous / S,
+                raw,
+                ..request()
+            })
+            .unwrap();
+            let next = (actual - model) * S;
+            assert!(next >= previous - 1e-12 && next <= -0.47 + 1e-12);
+            assert!(next - previous < 0.026);
+            previous = next;
+        }
     }
 }
