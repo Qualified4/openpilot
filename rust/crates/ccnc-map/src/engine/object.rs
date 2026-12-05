@@ -92,6 +92,7 @@ pub struct TrackedObject {
     pub(super) virtual_rear_until: f64,
     pub(super) side_reflection: Option<(f64, [f64; 3])>,
     pub(super) side_front_misses: u8,
+    pub(super) front_overlap: Option<FrontOverlap>,
     pub(super) bsd_touched: bool,
     pub(super) split_until: f64,
     pub(super) detector_kind: VehicleKind,
@@ -102,7 +103,30 @@ pub struct TrackedObject {
     pub(super) last_ped_t: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FrontOverlap {
+    pub front_id: u64,
+    // World-space anchors use PoseAt's left-positive convention.
+    pub front_world: (f64, f64),
+    pub side_world: (f64, f64),
+    pub shared_at: Option<f64>,
+    pub separate_at: Option<f64>,
+    pub suppressed_at: Option<f64>,
+    pub active: bool,
+}
+
 impl TrackedObject {
+    pub(super) fn side_suppressed(&self) -> bool {
+        self.front_overlap.is_some_and(|pair| pair.suppressed_at.is_some())
+    }
+
+    pub(super) fn vulnerable(&self) -> bool {
+        self.moto_hits > 0
+            || [self.kind, self.detector_kind].iter().any(|kind| {
+                matches!(kind, VehicleKind::Pedestrian | VehicleKind::Motorcycle)
+            })
+    }
+
     pub fn is_confirmed(&self) -> bool {
         self.state == TrackState::Confirmed
     }

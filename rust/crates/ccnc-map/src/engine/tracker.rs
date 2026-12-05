@@ -1,6 +1,6 @@
 use super::barrier::{BarrierMap, FAR_RADAR_ONLY_M};
 use super::object::{
-    Evidence, LastRadarMeasurement, RadarSample, StationaryVisionCandidate, TrackState,
+    Evidence, FrontOverlap, LastRadarMeasurement, RadarSample, StationaryVisionCandidate, TrackState,
     TrackedObject, REAR_NO_BSD_MAX_S, STATIONARY_VISION_WINDOW,
 };
 use super::road_frame::{
@@ -35,6 +35,8 @@ const ONCOMING_RAY_RETAIN_S: f64 = 4.0;
 const MAX_ONCOMING_RAYS: usize = 256;
 // Minimum per-object measurement outage before radar ID reuse separation applies.
 const REUSE_GAP_S: f64 = 0.300;
+const FRONT_OVERLAP_VISION_S: f64 = 1.1;
+const FRONT_OVERLAP_RECOVERY_S: f64 = 1.0;
 // Two-frame independent stationary vision confirmation bounds.
 const STATIONARY_CAND_MIN_GAP_S: f64 = 0.25;
 const STATIONARY_CAND_NEAR_GAP_S: f64 = 2.2;
@@ -85,6 +87,7 @@ pub(super) struct Tracker {
     pub objects: Vec<TrackedObject>,
     last_id: u64,
     camera_history: VecDeque<CameraSnapshot>,
+    expired_overlaps: VecDeque<(u64, u64)>,
     oncoming_rays: VecDeque<OncomingRay>,
     raw_radar_ids: Vec<u64>,
     last_raw_radar_t: Option<f64>,
@@ -148,6 +151,7 @@ impl Tracker {
             virtual_rear_until: f64::NEG_INFINITY,
             side_reflection: None,
             side_front_misses: 0,
+            front_overlap: None,
             bsd_touched: false,
             split_until: f64::NEG_INFINITY,
             detector_kind: VehicleKind::Unknown,
@@ -163,6 +167,7 @@ impl Tracker {
     pub fn reset(&mut self) {
         self.objects.clear();
         self.camera_history.clear();
+        self.expired_overlaps.clear();
         self.oncoming_rays.clear();
         self.raw_radar_ids.clear();
         self.last_raw_radar_t = None;
@@ -220,6 +225,9 @@ impl Tracker {
             .collect();
         let history = &self.camera_history;
         let oncoming_rays = &self.oncoming_rays;
+        let objects = &self.objects;
+        let expired = &self.expired_overlaps;
+        let now = self.last_raw_radar_t;
         // A box votes for its best capture-time object. A nearby shadow object may
         // be a separate passenger car even when it fits within one bus length.
         self.kinds.observe_matches_filtered(
@@ -237,14 +245,30 @@ impl Tracker {
                 let Some(entry) = snap.tracks.iter().find(|e| e.track.id == track.id) else {
                     return true;
                 };
+                let cap_t = result.time_ns as f64 * 1e-9;
+                let cap_pose = pose_at(cap_t).unwrap_or(snap.ego);
+                if expired.iter().any(|&(_, id)| id == track.id as u64) {
+                    return false;
+                }
+                if let Some((object, pair)) = objects.iter().find(|o| o.obj_id == track.id as u64)
+                    .and_then(|object| object.front_overlap.map(|pair| (object, pair)))
+                {
+                    let evidence = match result.view {
+                        KindView::Front => front_overlap_camera(pair, cap_pose, camera, &result.xyxy),
+                        KindView::Side(_) => opt_cand.map_or(OverlapCamera::None, |cand| {
+                            ground_overlap_camera(pair, cap_pose, cand.x, cand.yc)
+                        }),
+                    };
+                    if overlap_blocks_camera(object, pair, now, evidence) {
+                        return false;
+                    }
+                }
                 if !(entry.has_radar_history
                     && entry.v_ground.abs() <= 0.8 + 1e-9
                     && entry.outside_boundary)
                 {
                     return true;
                 }
-                let cap_t = result.time_ns as f64 * 1e-9;
-                let cap_pose = pose_at(cap_t).unwrap_or(snap.ego);
                 match result.view {
                     KindView::Front => !front_box_oncoming_masked(
                         oncoming_rays,
@@ -328,6 +352,7 @@ impl Tracker {
         let t = capture as f64 * 1e-9;
         let pose = capture_pose.unwrap_or(snapshot.ego);
         let tracks = snapshot.tracks.clone();
+        self.observe_front_overlap(t, pose, camera, &tracks, boxes.iter());
         for bbox in boxes {
             let mut masked_ids = [0u64; 8];
             let mut n_masked = 0usize;
@@ -345,13 +370,18 @@ impl Tracker {
                         }
                         return None;
                     }
-                    let obj = self
-                        .objects
-                        .iter()
-                        .find(|o| o.obj_id == entry.track.id as u64);
+                    if self.overlap_camera_expired(entry.track.id) {
+                        return None;
+                    }
+                    let obj = self.objects.iter().find(|o| o.obj_id == entry.track.id as u64);
+                    if obj.is_some_and(|o| o.front_overlap.is_some_and(|pair| {
+                        let evidence = front_overlap_camera(pair, pose, camera, bbox);
+                        overlap_blocks_camera(o, pair, self.last_raw_radar_t, evidence)
+                    })) {
+                        return None;
+                    }
                     let cost = if stationary {
-                        let confirmed = obj.is_some_and(TrackedObject::is_confirmed);
-                        if !confirmed || entry.outside_boundary || !is_front_bottom_cut(bbox) {
+                        if !obj.is_some_and(TrackedObject::is_confirmed) || entry.outside_boundary || !is_front_bottom_cut(bbox) {
                             front_stationary_gate(camera, &entry.track, bbox)?
                         } else {
                             front_gate(camera, &entry.track, bbox)?
@@ -404,6 +434,32 @@ impl Tracker {
         }
     }
 
+    fn observe_front_overlap<'a>(
+        &mut self,
+        t: f64,
+        pose: PoseAt,
+        camera: &FrontCam,
+        tracks: &[CameraTrackEntry],
+        boxes: impl Iterator<Item = &'a [f64; 4]> + Clone,
+    ) {
+        let Some(now) = self.last_raw_radar_t else { return };
+        for o in &mut self.objects {
+            let Some(pair) = o.front_overlap else { continue };
+            let (front, side) = overlap_tracks(pair, pose);
+            let entry = tracks.iter().find(|entry| entry.track.id == o.obj_id as i64);
+            let evidence = boxes.clone().fold(OverlapCamera::None, |evidence, bbox| {
+                let obs = front_overlap_camera(pair, pose, camera, bbox);
+                let track = if obs == OverlapCamera::Shared { front } else { side };
+                let masked = entry.is_some_and(|entry| {
+                    let entry = CameraTrackEntry { track, ..*entry };
+                    front_box_oncoming_masked(&self.oncoming_rays, t, pose, camera, &entry, bbox)
+                });
+                if masked { evidence } else { evidence.max(obs) }
+            });
+            record_overlap_camera(o, now, t, evidence);
+        }
+    }
+
     /// The detector's truck and bus boxes of a road frame, whatever their score: each on the track it is placed at
     /// (as `front_boxes`) for the kind vote, which measures it at that track's distance (`Kinds::observe_body`).
     pub fn heavy_boxes(
@@ -436,6 +492,14 @@ impl Tracker {
                             entry,
                             &detection.xyxy,
                         ))
+                })
+                .filter(|entry| {
+                    !self.overlap_camera_expired(entry.track.id)
+                        && self.objects.iter().find(|o| o.obj_id == entry.track.id as u64)
+                        .is_none_or(|o| o.front_overlap.is_none_or(|pair| {
+                            let evidence = front_overlap_camera(pair, pose, camera, &detection.xyxy);
+                            !overlap_blocks_camera(o, pair, self.last_raw_radar_t, evidence)
+                        }))
                 })
                 .filter_map(|entry| {
                     front_gate(camera, &entry.track, &detection.xyxy)
@@ -836,6 +900,11 @@ impl Tracker {
         let stamp = (now * 1e9).round() as u64;
         self.camera_history
             .retain(|snap| stamp.saturating_sub(snap.stamp_ns) <= CAMERA_HISTORY_NS);
+        while self.expired_overlaps.front().is_some_and(|&(time, _)| {
+            stamp.saturating_sub(time) > CAMERA_HISTORY_NS
+        }) {
+            self.expired_overlaps.pop_front();
+        }
         self.camera_history.push_back(CameraSnapshot {
             stamp_ns: stamp,
             ego,
@@ -966,6 +1035,102 @@ impl Tracker {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn stationary_front_overlap(
+        &mut self,
+        now: f64,
+        speed: f64,
+        frame: &RoadFrame,
+        ego: PoseAt,
+        primary: Option<u64>,
+        previous: [Option<u64>; 5],
+        blind: [bool; 2],
+    ) {
+        // A measured, confirmed primary takes FF before geometric candidates. Its current
+        // radar measurement also prevents the lifecycle decay used for unobserved objects.
+        let front = primary.filter(|_| speed <= 1.5).and_then(|id| {
+            self.objects.iter().find(|o| {
+                o.obj_id == id && o.is_confirmed() && !o.in_rear_zone
+                    && o.radar_streak >= 3 && o.evidence.last_radar_t == Some(now)
+                    && o.var_d <= (LANE_WIDTH * 0.5).powi(2) && o.d.abs() <= 10.
+                    && o.v_s.abs() <= 0.8
+            }).and_then(|o| {
+                let [x, y, _] = o.last_radar_motion;
+                (1. ..=10.).contains(&x).then_some((id, x, y, o.v_s))
+            })
+        });
+        for o in &mut self.objects {
+            if o.in_rear_zone || o.vulnerable() || blind[usize::from(o.lane_u > 0.)] {
+                o.front_overlap = None;
+                continue;
+            }
+            // A current independent return restores display without losing the history
+            // needed to compare the next camera frame.
+            if let Some(pair) = &mut o.front_overlap {
+                if o.evidence.last_radar_t == Some(now) {
+                    pair.suppressed_at = None;
+                }
+            }
+            let pair = front.and_then(|(id, fx, fy, fv)| {
+                if o.obj_id == id || !o.is_confirmed() || o.radar_hits == 0
+                    || (o.effective_lane.abs() != 1 && !previous[1..3].contains(&Some(o.obj_id)))
+                    || o.v_s.abs() > 0.8 || (o.v_s - fv).abs() > 0.4
+                {
+                    return None;
+                }
+                let measured = o.last_radar_meas?;
+                let (sx, sy) = o.cartesian(frame);
+                if !(1. ..=18.5).contains(&sx) || !overlap_geometry((fx, fy), (sx, sy)) {
+                    return None;
+                }
+                let prior = o.front_overlap.filter(|pair| pair.front_id == id);
+                Some(FrontOverlap {
+                    front_id: id,
+                    front_world: ego.to_world(fx, -fy),
+                    // A camera-only position update must not move the reference
+                    // used to decide whether another camera box is independent.
+                    side_world: (measured.world_x, measured.world_y),
+                    shared_at: prior.and_then(|pair| pair.shared_at),
+                    separate_at: prior.and_then(|pair| pair.separate_at),
+                    suppressed_at: o.front_overlap.and_then(|pair| pair.suppressed_at),
+                    active: true,
+                })
+            });
+            if let Some(pair) = pair {
+                o.front_overlap = Some(pair);
+                suppress_side_overlap(o, now);
+            } else if let Some(pair) = o.front_overlap.as_mut().filter(|pair| pair.suppressed_at.is_some()) {
+                pair.active = false;
+            } else {
+                o.front_overlap = None;
+            }
+        }
+    }
+
+    fn overlap_camera_expired(&self, id: i64) -> bool {
+        self.expired_overlaps.iter().any(|&(_, expired)| expired == id as u64)
+    }
+
+    pub fn filter_overlap_snapshot(&mut self, now: f64) {
+        let mut hidden = [0_u64; MAX_OBJECTS];
+        let mut count = 0;
+        for o in &self.objects {
+            if o.side_suppressed() && o.evidence.last_radar_t != Some(now) {
+                hidden[count] = o.obj_id;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        // IDs are monotonic in the tracker, and the current snapshot is still private to this tick.
+        if let Some(snap) = self.camera_history.back_mut()
+            .filter(|snap| snap.stamp_ns == (now * 1e9).round() as u64)
+        {
+            snap.tracks.retain(|entry| hidden[..count].binary_search(&(entry.track.id as u64)).is_err());
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn vision(
         &mut self,
         now: f64,
@@ -1009,6 +1174,29 @@ impl Tracker {
             let (cx, cy_left) = capture.to_ego(cwx, cwy);
             wide_obs_oncoming_masked(oncoming_rays, obs.time, capture, obs.x, obs.y, cx, -cy_left)
         };
+        let mut shared = [false; MAX_OBJECTS];
+        if obs.position && obs.confidence >= 0.48 && obs.time >= capture.t - 1e-6 {
+            for (idx, o) in self.objects.iter_mut().enumerate() {
+                let Some(pair) = o.front_overlap else { continue };
+                let evidence = if obs.kind == VehicleKind::Motorcycle {
+                    let (_, side) = overlap_tracks(pair, capture);
+                    if ground_overlap_gate((obs.x, obs.y), &side, 0.7..=1.4, 0.55) {
+                        OverlapCamera::Separate
+                    } else {
+                        OverlapCamera::None
+                    }
+                } else {
+                    ground_overlap_camera(pair, capture, obs.x, obs.y)
+                };
+                let (ox, oy) = o.cartesian(frame);
+                if evidence != OverlapCamera::None && !obj_masked_by_oncoming(o, ox, oy) {
+                    record_overlap_camera(o, now, obs.time, evidence);
+                    // Keep a shared box from pulling a stale track off its own bearing
+                    // before the separate box from this capture can be associated.
+                    shared[idx] = evidence == OverlapCamera::Shared && o.radar_age(now) > 0.12;
+                }
+            }
+        }
         if age > 0.5 {
             // Slow camera frames can confirm a stopped vehicle that radar still sees
             // or sustain a confirmed zero-Doppler stopped vehicle (s <= 18 m).
@@ -1023,7 +1211,7 @@ impl Tracker {
             for (idx, o) in self.objects.iter_mut().enumerate() {
                 let (rx, ry) = o.cartesian(frame);
                 let (wx, wy) = ego.to_world(rx, -ry);
-                if !o.supports_stationary_vision(now, speed, wx, wy) {
+                if shared[idx] || o.side_suppressed() || !o.supports_stationary_vision(now, speed, wx, wy) {
                     continue;
                 }
                 let radar_range = rx + CAM2B;
@@ -1094,6 +1282,9 @@ impl Tracker {
         let mut depth_rejected_any = false;
         let mut matched_idx: Option<(usize, f64)> = None;
         for (idx, o) in self.objects.iter_mut().enumerate() {
+            if shared[idx] || o.side_suppressed() {
+                continue;
+            }
             let Some(cost) = match_cost(o) else {
                 continue;
             };
@@ -1119,7 +1310,7 @@ impl Tracker {
         let u = frame.lane_u(s, d);
         let obj_idx = match matched_idx {
             Some((idx, _)) => Some(idx),
-            None if ((!masked_any && !depth_rejected_any) || obs.kind == VehicleKind::Motorcycle)
+            None if !shared[..self.objects.len()].contains(&true) && ((!masked_any && !depth_rejected_any) || obs.kind == VehicleKind::Motorcycle)
                 && obs.position
                 && (0. ..=6.).contains(&s)
                 && (0.5..=1.55).contains(&u.abs())
@@ -1522,6 +1713,23 @@ impl Tracker {
                 continue;
             }
 
+            if let Some(pair) = o.front_overlap {
+                if o.in_rear_zone || o.vulnerable() || blind[usize::from(o.lane_u > 0.)] {
+                    o.front_overlap = None;
+                } else if let Some(since) = pair.suppressed_at {
+                    if now - since >= FRONT_OVERLAP_RECOVERY_S - 1e-9 {
+                        o.existence_log_odds = DROP - 1.0;
+                        // A delayed result can still refer to the old snapshot. Ignore
+                        // its retired ID until every such snapshot has aged out.
+                        self.expired_overlaps.push_back(((now * 1e9).round() as u64, o.obj_id));
+                    } else {
+                        let decay = if pair.active { 0.35 } else if o.s >= 6. { 22. } else { 12. };
+                        // Remain eligible for a genuinely independent return until the timeout.
+                        o.existence_log_odds = (o.existence_log_odds - decay * dt).max(0.);
+                    }
+                    continue;
+                }
+            }
             let near_side = side && (-1. ..=6.5).contains(&o.s);
             let stopped_cam_only = speed <= 3. && o.radar_hits == 0 && o.vision_hits >= 3;
             let vision_window = if near_side {
@@ -1627,6 +1835,7 @@ impl Tracker {
                 .iter()
                 .filter(|o| {
                     o.is_confirmed()
+                        && !o.side_suppressed()
                         && !o.in_rear_zone
                         && o.effective_lane == 0
                         && (0.0..=100.0).contains(&o.s)
@@ -1708,6 +1917,7 @@ impl Tracker {
                 // Only bridge a slight lapse by the same adjacent-lane incumbent. Hard road-edge
                 // and wall checks, far motion evidence, and a move into FF still apply immediately.
                 if was_side
+                    && !o.side_suppressed()
                     && o.lane == if side_idx == 0 { -1 } else { 1 }
                     && eff != 0
                     && (outside_bounds || o.s > side_limit)
@@ -2032,6 +2242,132 @@ fn camera_tracks(history: &VecDeque<CameraSnapshot>, capture: u64) -> Option<&Ca
     .flatten()
     .min_by_key(|snap| snap.stamp_ns.abs_diff(capture))
     .filter(|snap| snap.stamp_ns.abs_diff(capture) <= CAMERA_MATCH_NS)
+}
+
+fn overlap_geometry((fx, fy): (f64, f64), (sx, sy): (f64, f64)) -> bool {
+    (-0.20..=3.20).contains(&(sx - fx))
+        && (sy - fy).abs() <= 1.30
+        && (sy * (fx + CAM2B) / (sx + CAM2B) - fy).abs() <= 0.55
+}
+
+fn overlap_tracks(pair: FrontOverlap, capture: PoseAt) -> (Track, Track) {
+    let track = |id, (wx, wy)| {
+        let (d_rel, y_rel) = capture.to_ego(wx, wy);
+        Track { id, d_rel, y_rel, v_rel: 0. }
+    };
+    (track(pair.front_id as i64, pair.front_world), track(0, pair.side_world))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum OverlapCamera {
+    None,
+    Shared,
+    Separate,
+}
+
+// Camera matching may preserve an independently measured track, but a stale
+// track cannot take the shared box away from the measured front car.
+fn overlap_blocks_camera(
+    object: &TrackedObject,
+    pair: FrontOverlap,
+    now: Option<f64>,
+    evidence: OverlapCamera,
+) -> bool {
+    match evidence {
+        OverlapCamera::Separate => false,
+        OverlapCamera::Shared if pair.active => {
+            object.side_suppressed() || now.is_some_and(|now| object.radar_age(now) > 0.12)
+        }
+        _ => object.side_suppressed(),
+    }
+}
+
+fn ground_overlap_gate(
+    (x, y): (f64, f64),
+    track: &Track,
+    range: std::ops::RangeInclusive<f64>,
+    lateral: f64,
+) -> bool {
+    if x <= 0. || track.d_rel <= 0. {
+        return false;
+    }
+    let ratio = (x + CAM2B) / (track.d_rel + CAM2B);
+    // Detector ground points are right-positive, Track is left-positive.
+    range.contains(&ratio) && (y / ratio + track.y_rel).abs() <= lateral
+}
+
+fn ground_overlap_camera(pair: FrontOverlap, capture: PoseAt, x: f64, y: f64) -> OverlapCamera {
+    let (front, side) = overlap_tracks(pair, capture);
+    let front_fit = ground_overlap_gate((x, y), &front, 0.55..=1.60, 0.75);
+    let side_fit = ground_overlap_gate((x, y), &side, 0.55..=1.60, 0.75);
+    if front_fit && side_fit {
+        OverlapCamera::Shared
+    } else if !front_fit && ground_overlap_gate((x, y), &side, 0.70..=1.40, 0.55) {
+        OverlapCamera::Separate
+    } else {
+        OverlapCamera::None
+    }
+}
+
+fn front_overlap_camera(
+    pair: FrontOverlap,
+    capture: PoseAt,
+    camera: &FrontCam,
+    bbox: &[f64; 4],
+) -> OverlapCamera {
+    let (front, side) = overlap_tracks(pair, capture);
+    let gate = |track: &Track| {
+        (1. ..=MAX_TALL_M).contains(&front_height(track, bbox))
+            && if is_front_bottom_cut(bbox) {
+                front_gate(camera, track, bbox).is_some()
+            } else {
+                front_stationary_gate(camera, track, bbox).is_some()
+            }
+    };
+    let front_fit = gate(&front);
+    let front_depth_side_ray = Track {
+        d_rel: front.d_rel,
+        y_rel: side.y_rel * (front.d_rel + CAM2B) / (side.d_rel + CAM2B),
+        ..side
+    };
+    if front_fit && (front_gate(camera, &side, bbox).is_some() || gate(&front_depth_side_ray)) {
+        OverlapCamera::Shared
+    } else if !front_fit && gate(&side) {
+        OverlapCamera::Separate
+    } else {
+        OverlapCamera::None
+    }
+}
+
+fn record_overlap_camera(o: &mut TrackedObject, now: f64, t: f64, evidence: OverlapCamera) {
+    if !(-0.10..=FRONT_OVERLAP_VISION_S).contains(&(now - t)) {
+        return;
+    }
+    let Some(pair) = &mut o.front_overlap else { return };
+    match evidence {
+        OverlapCamera::Shared if pair.active => {
+            pair.shared_at = Some(pair.shared_at.map_or(t, |last| last.max(t)));
+        }
+        OverlapCamera::Separate => {
+            pair.separate_at = Some(pair.separate_at.map_or(t, |last| last.max(t)));
+            pair.suppressed_at = None;
+        }
+        _ => return,
+    }
+    suppress_side_overlap(o, now);
+}
+
+fn suppress_side_overlap(o: &mut TrackedObject, now: f64) {
+    let radar_age = o.radar_age(now);
+    let Some(pair) = &mut o.front_overlap else { return };
+    let recent = |t: f64| (-0.10..=FRONT_OVERLAP_VISION_S).contains(&(now - t));
+    if pair.active && pair.suppressed_at.is_none() && radar_age >= REUSE_GAP_S - 1e-9
+        && pair.shared_at.is_some_and(recent) && !pair.separate_at.is_some_and(recent)
+    {
+        pair.suppressed_at = Some(now);
+        o.stationary_vision_cand = None;
+        o.side_front_misses = 0;
+    }
 }
 
 fn camera_track(o: &TrackedObject, m: Measurement) -> Track {

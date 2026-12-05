@@ -6126,3 +6126,183 @@ fn three_recent_side_captures_confirm_near_vision_only_track_in_a_lane() {
         }
     }
 }
+
+fn stopped_overlap_tick<'a>(
+    tick: u32,
+    points: &'a [RawPoint],
+    vision: &'a [VisionObservation],
+) -> EngineInput<'a> {
+    let mut entry = input(tick, points);
+    if let Some(ff) = points.first().filter(|point| point.track_id == 40) {
+        entry.lead = Some((
+            entry.time,
+            DisplayLead {
+                motion: (ff.d_rel.into(), ff.y_rel.into(), ff.v_rel.into()),
+                measured_track: Some(40),
+                model_prob: 0.98,
+            },
+        ));
+    }
+    entry.vision = vision;
+    entry
+}
+
+fn overlap_box(tick: u32, x: f64, y: f64, delay: f64) -> VisionObservation {
+    VisionObservation {
+        time: f64::from(tick) * STEP - delay,
+        x,
+        y,
+        confidence: 0.9,
+        kind: VehicleKind::Car,
+        side_camera: Some(false),
+        position: true,
+    }
+}
+
+fn stopped_overlap_pair(sign: f32) -> (MapEngine, [RawPoint; 2], usize, usize) {
+    let mut engine = MapEngine::default();
+    let points = [radar(40, 3.5, 0.80 * sign, 0.), radar(33, 6.5, 2.05 * sign, 0.)];
+    let front_slot = if sign < 0. { 1 } else { 2 };
+    let rear_slot = front_slot + 2;
+    for tick in 0..12 {
+        engine.step(stopped_overlap_tick(tick, &points, &[]));
+    }
+    assert_eq!(engine.displayed[0].unwrap().last_track_id, Some(40));
+    assert_eq!(engine.displayed[front_slot].unwrap().last_track_id, Some(33));
+    (engine, points, front_slot, rear_slot)
+}
+
+#[test]
+fn stationary_shared_box_releases_for_independent_radar_or_expires_without_departure_flash() {
+    for sign in [-1., 1.] {
+        for delay in [0.15, 0.65] {
+            for reacquire in [true, false] {
+                let (mut engine, points, front_slot, _) = stopped_overlap_pair(sign);
+                let old_vid = engine.displayed[front_slot].unwrap().obj_id;
+                let mut first_hidden = None;
+                let mut prior_vision = None;
+                for tick in 12..42 {
+                    let separate_car = [radar(40, 3.5, 0.80 * sign, 0.), radar(39, 5.2, 2.9 * sign, 1.88)];
+                    let returns = if reacquire && tick == 21 { &separate_car[..] } else { &points[..1] };
+                    let distance_since_departure = if reacquire {
+                        0.
+                    } else {
+                        (f64::from(tick) * STEP - delay - 20. * STEP).max(0.) * 1.6
+                    };
+                    let shared = [overlap_box(tick, 5.75 - distance_since_departure, 1.45 * f64::from(sign), delay)];
+                    let mut entry = stopped_overlap_tick(tick, returns, &shared);
+                    if !reacquire && tick >= 21 {
+                        entry.speed = 1.6;
+                        entry.lead = None;
+                    }
+                    let slot = engine.step(entry).slots[front_slot];
+                    if reacquire && tick == 21 {
+                        assert_eq!(slot.and_then(|s| s.last_track_id), Some(39));
+                        assert_eq!(slot.unwrap().obj_id, old_vid);
+                        break;
+                    }
+                    if engine.objects().iter().any(|o| o.obj_id == old_vid && o.side_suppressed()) {
+                        assert!(slot.is_none());
+                        first_hidden.get_or_insert(tick);
+                    }
+                    if !reacquire && first_hidden.is_some() {
+                        assert!(slot.is_none(), "display flashed at tick {tick}, side {sign}, delay {delay}: {slot:?}; {:?}", engine.objects().iter().map(|o| (o.obj_id,o.front_overlap,o.evidence.last_vision_t)).collect::<Vec<_>>());
+                    }
+                    let ghost = engine.objects().iter().find(|o| o.obj_id == old_vid);
+                    if let Some(hidden_at) = first_hidden {
+                        if tick < hidden_at + 20 {
+                            let ghost = ghost.expect("one second recovery interval");
+                            let frozen = prior_vision.get_or_insert(ghost.evidence.last_vision_t);
+                            assert_eq!(*frozen, ghost.evidence.last_vision_t);
+                        } else if tick > hidden_at + 20 {
+                            assert!(ghost.is_none(), "suppressed object was retained past one second");
+                        }
+                    }
+                }
+                assert!(first_hidden.is_some(), "shared box never suppressed side {sign}, delay {delay}");
+            }
+        }
+    }
+}
+
+#[test]
+fn stationary_close_pair_keeps_independent_radar_and_separate_camera_on_both_sides() {
+    for sign in [-1., 1.] {
+        let (mut engine, points, front_slot, _) = stopped_overlap_pair(sign);
+        let vid = engine.displayed[front_slot].unwrap().obj_id;
+        for tick in 12..32 {
+            let shared = overlap_box(tick, 5.75, 1.45 * f64::from(sign), 0.15);
+            // A second box with its own bearing is valid even across the close geometric pair.
+            let separate = overlap_box(tick, 6.5, 2.55 * f64::from(sign), 0.15);
+            let observations = if tick % 2 == 0 { [shared, separate] } else { [separate, shared] };
+            let (radar, camera) = if tick < 20 {
+                (&points[..], &observations[..1])
+            } else {
+                (&points[..1], &observations[..])
+            };
+            let out = engine.step(stopped_overlap_tick(tick, radar, camera));
+            let slot = out.slots[front_slot];
+            assert_eq!(slot.map(|s| s.obj_id), Some(vid), "tick {tick}, side {sign}: {:?}", engine.objects().iter().map(|o| (o.obj_id,o.s,o.d,o.v_s,o.lane_u,o.effective_lane,o.front_overlap,o.evidence.last_vision_t)).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
+fn independently_measured_side_car_hands_off_at_origin_with_bsd() {
+    for sign in [-1., 1.] {
+        let (mut engine, _, front_slot, rear_slot) = stopped_overlap_pair(sign);
+        let vid = engine.displayed[front_slot].unwrap().obj_id;
+        let mut handed_off = false;
+        for tick in 12..65 {
+            let x = 6.5 - (tick - 12) as f32 * 0.22;
+            let side = radar(33, x.max(0.2), 2.05 * sign, -4.4);
+            let samples = [radar(40, 3.5, 0.80 * sign, 0.), side];
+            let radar = if x > 0.5 { &samples[..] } else { &samples[..1] };
+            let mut entry = stopped_overlap_tick(tick, radar, &[]);
+            entry.speed = if x > 0.5 { 4.5 } else { 5. };
+            entry.blind[front_slot - 1] = x < 1.;
+            let out = engine.step(entry);
+            if let Some(rear) = out.slots[rear_slot].filter(|rear| rear.obj_id == vid) {
+                assert_eq!(rear.x, 0.0);
+                assert!(out.blind[front_slot - 1]);
+                assert!(out.slots[front_slot].is_none());
+                handed_off = true;
+                break;
+            }
+            assert_eq!(out.slots[front_slot].map(|s| s.obj_id), Some(vid), "tick {tick}, side {sign}");
+        }
+        assert!(handed_off, "did not hand off on side {sign}");
+        assert!(engine.objects().iter().any(|o| o.obj_id == vid && o.in_rear_zone));
+    }
+}
+
+#[test]
+fn independent_track_after_overlap_expiry_uses_normal_confirmation_on_both_sides() {
+    for sign in [-1., 1.] {
+        let (mut engine, points, front_slot, _) = stopped_overlap_pair(sign);
+        let expired = engine.displayed[front_slot].unwrap().obj_id;
+        let mut clean = MapEngine::default();
+        for tick in 0..42 {
+            clean.step(stopped_overlap_tick(tick, &points[..1], &[]));
+            if tick >= 12 {
+                let shared = [overlap_box(tick, 5.75, 1.45 * f64::from(sign), 0.15)];
+                engine.step(stopped_overlap_tick(tick, &points[..1], &shared));
+            }
+        }
+        assert!(engine.objects().iter().all(|o| o.obj_id != expired));
+        let mut first = None;
+        for tick in 42..52 {
+            let x = 4.65 + (tick - 42) as f32 * 0.1;
+            let radar = [radar(40, 3.5, 0.80 * sign, 0.), radar(39, x, 2.75 * sign, 1.88)];
+            let a = clean.step(stopped_overlap_tick(tick, &radar, &[])).slots[front_slot];
+            let b = engine.step(stopped_overlap_tick(tick, &radar, &[])).slots[front_slot];
+            assert_eq!(a.and_then(|s| s.last_track_id), b.and_then(|s| s.last_track_id));
+            if let Some(b) = b {
+                assert_eq!(b.last_track_id, Some(39));
+                assert_ne!(b.obj_id, expired);
+                first.get_or_insert(tick);
+            }
+        }
+        assert_eq!(first, Some(45));
+    }
+}

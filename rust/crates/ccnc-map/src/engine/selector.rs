@@ -78,6 +78,7 @@ pub(super) fn select(
                 .iter()
                 .filter(|o| {
                     o.is_confirmed()
+                        && !o.side_suppressed()
                         && !o.in_rear_zone
                         && o.effective_lane == 0
                         && (0.0..=100.0).contains(&o.s)
@@ -118,7 +119,7 @@ pub(super) fn select(
             slots[side + 1] = objects
                 .iter()
                 .filter(in_lane)
-                .filter(|o| !o.in_rear_zone && (0.0..=side_limit).contains(&o.s))
+                .filter(|o| !o.side_suppressed() && !o.in_rear_zone && (0.0..=side_limit).contains(&o.s))
                 .filter(|o| !is_lane_splitting_moto_challenger(o, prev_id[side + 1], objects, lane))
                 .min_by(|a, b| {
                     nearest_cost(a, prev_id[side + 1])
@@ -130,6 +131,7 @@ pub(super) fn select(
                     objects.iter().find(|o| {
                         prev_id[side + 1] == Some(o.obj_id)
                             && o.is_confirmed()
+                            && !o.side_suppressed()
                             && !o.in_rear_zone
                             && Some(o.obj_id) != ff_id
                             && (!camera_only || camera_confirmed(o))

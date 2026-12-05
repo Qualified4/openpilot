@@ -396,6 +396,8 @@ impl MapEngine {
             },
         );
         let primary = self.tracker.lead(now, speed, input.lead, &frame);
+        let displayed_ids = self.displayed.map(|slot| slot.map(|s| s.obj_id));
+        self.tracker.stationary_front_overlap(now, speed, &frame, ego, primary, displayed_ids, input.blind);
         for &observation in input.vision {
             let age = now - observation.time;
             if !(0. ..=1.5).contains(&age)
@@ -440,6 +442,7 @@ impl MapEngine {
                 road.is_some_and(|r| r.meta.lane_change_state != 0),
             );
         }
+        self.tracker.filter_overlap_snapshot(now);
         for ped in self.pending_pedestrians.drain(..) {
             let age = now - ped.time;
             if !(0. ..=1.5).contains(&age) || !ped.x.is_finite() || !ped.y.is_finite() {
@@ -466,7 +469,7 @@ impl MapEngine {
                     curvature: -yaw / speed,
                 })
             });
-        let previous_displayed = self.displayed.map(|slot| slot.map(|s| s.obj_id));
+        let previous_displayed = displayed_ids;
         let ff_ref = primary
             .and_then(|id| self.tracker.objects.iter().find(|o| o.obj_id == id))
             .filter(|o| o.evidence.last_radar_t == Some(now))
