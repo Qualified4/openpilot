@@ -117,8 +117,7 @@ function renderNordicMaster() {
           if (button.getAttribute("role") !== "switch") {
             const scroll = document.getElementById("settingScreenGroups");
             history.replaceState({ ...history.state, nordicScroll: scroll?.scrollTop || 0 }, "");
-            showSettingScreen("items", false);
-            await selectSettingDetail(group.group, item.name);
+            await selectSettingDetail(group.group, item.name, true, { nordicList: true });
             return;
           }
           if (button.disabled) return;

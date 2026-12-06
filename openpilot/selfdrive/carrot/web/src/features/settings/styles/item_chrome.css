@@ -46,6 +46,12 @@
 }
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) #itemsTitle {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -61,9 +67,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
-  flex: 0 0 42px;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 44px;
   margin-left: -10px;
   border: 0;
   border-radius: 999px;

@@ -153,8 +153,8 @@ function getSettingItemEntriesForGroup(group) {
 }
 
 function getSettingDetailEntries(group, name) {
-  if (group === SETTING_INLINE_SEARCH_GROUP) {
-    const entry = findSettingItemByName(name);
+  if (group === SETTING_INLINE_SEARCH_GROUP || isSettingFavoritesGroup(group)) {
+    const entry = group === SETTING_INLINE_SEARCH_GROUP ? findSettingItemByName(name) : getSettingDetailEntry(group, name);
     if (!entry) return [];
     return entry.item.detail_parent ? [entry] : getSettingDerivedModel().getDetailEntries(entry.group, name);
   }
@@ -262,7 +262,10 @@ function getSettingGroupParamNames(group) {
       : getSettingItemEntriesForGroup(group);
     return entries.map((entry) => entry.item.name);
   }
-  if (isSettingFavoritesGroup(group)) return getSettingItemEntriesForGroup(group).map(({ item }) => item.name);
+  if (isSettingFavoritesGroup(group)) {
+    const entries = CURRENT_SETTING_DETAIL ? getSettingDetailEntries(group, CURRENT_SETTING_DETAIL) : getSettingItemEntriesForGroup(group);
+    return entries.map(({ item }) => item.name);
+  }
   const profile = getSettingProfileByGroup(group);
   if (profile) return getProfileSettingEntries(profile).map((entry) => entry.item.name).filter(Boolean);
   const list = SETTINGS?.items_by_group?.[group] || [];
@@ -794,13 +797,14 @@ async function applySettingInlineSearch(query = settingInlineSearchView.getQuery
         ? settingInlineSearchPreviousGroup
         : null;
       exitSettingInlineSearchSurface({ keepFocus: true });
-      if (isSettingSplitMode()) {
-        const group = previous || SETTING_FAVORITES_GROUP;
-        await activateSettingGroup(group, false, { scrollMode: "restore", animateItems: false });
+      if (isSettingSplitMode() && previous) {
+        await activateSettingGroup(previous, false, { scrollMode: "restore", animateItems: false });
       } else {
-        CURRENT_GROUP = previous;
+        CURRENT_GROUP = null;
+        CURRENT_SETTING_DETAIL = null;
         renderGroups({ animateGroups: false });
-        history.replaceState({ page: "setting", screen: "groups" }, "");
+        showSettingScreen("groups", false);
+        history.replaceState({ page: "setting", screen: "groups", group: null }, "");
         requestAnimationFrame(() => setSettingItemsScrollTop(getSavedSettingScrollPosition(previous)));
       }
     }
@@ -1272,30 +1276,9 @@ function isCompactLandscapeMode() {
     : window.matchMedia("(min-aspect-ratio: 13/10), (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2), (min-width: 640px) and (min-height: 650px)").matches;
 }
 
-function getLandscapeDefaultSettingGroup() {
-  const groups = SETTINGS?.groups || [];
-  if (!groups.length) return null;
-
-  const focus = groups.find((entry) => entry.category === "FOCUS");
-  if (focus) return focus.group;
-
-  const match = groups.find((entry) => {
-    const raw = String(entry.group || "").trim().toLowerCase();
-    const label = String(getSettingGroupLabel(entry.group) || "").trim().toLowerCase();
-    return raw === "시작" || raw === "start" || label === "시작" || label === "start";
-  });
-
-  return match?.group || CURRENT_GROUP || groups[0]?.group || null;
-}
-
 function primeSettingsSnapshotForFirstEntry(snapshot = window.CarrotSettingsStore?.peek?.()) {
   hydrateSettingUnitIndex(snapshot?.unit_index);
-  const catalog = settingEntryController.primeSnapshot(snapshot);
-  if (!catalog || !isSettingSplitMode()) return catalog;
-
-  const initialGroup = getLandscapeDefaultSettingGroup();
-  if (initialGroup) fetchSettingGroupValues(initialGroup).catch(() => {});
-  return catalog;
+  return settingEntryController.primeSnapshot(snapshot);
 }
 
 window.addEventListener("carrot:settings-store", (event) => {
@@ -1446,9 +1429,7 @@ async function deleteSettingProfile(profile) {
   try {
     const payload = await postJson("/api/setting_profiles/delete", { id: profile.id });
     updateSettingProfilesFromPayload(payload);
-    CURRENT_GROUP = null;
-    renderGroups({ animateGroups: false });
-    showSettingScreen("groups", false);
+    resetSettingPageToRoot();
     showAppToast(getUIText("setting_profile_deleted", "Profile deleted"));
   } catch (e) {
     showAppToast(e?.message || getUIText("setting_profile_save_failed", "Failed to save profile"), { tone: "error" });
@@ -1974,6 +1955,16 @@ function hasRenderedSettingItems(group = CURRENT_GROUP, detail = "") {
   return itemsBox.dataset.renderedGroup === group && (itemsBox.dataset.renderedDetail || "") === (detail || "") && itemsBox.childElementCount > 0;
 }
 
+function clearSettingItemsSelection() {
+  screenItems?.classList.add("nordic-list-only");
+  const items = document.getElementById("items");
+  if (!items?.dataset.renderedGroup) return;
+  delete items.dataset.renderedGroup;
+  delete items.dataset.renderedDetail;
+  destroySettingProfileActionMenus();
+  window.CarrotSettingsExtensions?.destroy?.();
+}
+
 function isCarrotSettingTabActive() {
   return !(typeof getCurrentSettingTab === "function" && getCurrentSettingTab() === "device");
 }
@@ -2019,7 +2010,7 @@ function getSettingDetailTitle(item) {
   return settingItemTitle(item, item?.name || "");
 }
 
-async function selectSettingDetail(group, name, pushHistory = true) {
+async function selectSettingDetail(group, name, pushHistory = true, { nordicList = false } = {}) {
   const targetGroup = group || CURRENT_GROUP;
   const targetName = String(name || "").trim();
   if (!targetGroup || !targetName) return;
@@ -2027,9 +2018,13 @@ async function selectSettingDetail(group, name, pushHistory = true) {
   const entry = getSettingDetailEntry(targetGroup, targetName);
   expandNordicAdvanced(entry?.group || targetGroup);
   saveCurrentSettingScrollPosition(targetGroup);
+  const groupChanged = CURRENT_GROUP !== targetGroup;
   CURRENT_GROUP = targetGroup;
   CURRENT_SETTING_DETAIL = targetName;
-  if (targetGroup === SETTING_INLINE_SEARCH_GROUP) settingValueRepository.invalidateGroup(targetGroup);
+  if (groupChanged) renderGroups({ animateGroups: false });
+  if (targetGroup === SETTING_INLINE_SEARCH_GROUP || isSettingFavoritesGroup(targetGroup)) {
+    settingValueRepository.invalidateGroup(targetGroup);
+  }
   if (targetGroup === SETTING_INLINE_SEARCH_GROUP && !isSettingSplitMode()) {
     // The detail opens on the items screen; the search field (and its
     // keyboard) must not hover over it from behind.
@@ -2041,6 +2036,7 @@ async function selectSettingDetail(group, name, pushHistory = true) {
       screen: "detail",
       group: targetGroup,
       settingName: targetName,
+      ...(nordicList ? { nordicList: true } : {}),
     }, "");
   }
   await transitionSettingItemsContent(() => renderItems(targetGroup, {
@@ -2504,13 +2500,17 @@ async function activateSettingGroup(group, pushHistory = true, options = {}) {
   }
   const nextGroup = group || CURRENT_GROUP;
   const previousGroup = CURRENT_GROUP;
-  if (group === SETTING_INLINE_SEARCH_GROUP && CURRENT_SETTING_DETAIL) settingValueRepository.invalidateGroup(group);
+  const previousDetail = CURRENT_SETTING_DETAIL;
+  if (previousDetail && (group === SETTING_INLINE_SEARCH_GROUP || isSettingFavoritesGroup(group))) {
+    settingValueRepository.invalidateGroup(group);
+  }
   CURRENT_SETTING_DETAIL = null;
   const scrollMode = options.scrollMode || "top";
   const animateItems = options.animateItems !== false;
   const animateGroups = options.animateGroups !== false;
   const canReuseRenderedGroup =
     options.forceRender !== true &&
+    !previousDetail &&
     previousGroup === nextGroup &&
     hasRenderedSettingItems(nextGroup);
 
@@ -2571,6 +2571,7 @@ async function activateSettingGroup(group, pushHistory = true, options = {}) {
     animateItems: false,
     allowHidden: true,
   });
+  if (CURRENT_GROUP !== group || CURRENT_SETTING_DETAIL) return;
   showSettingScreen("items", pushHistory);
   if (!pushHistory) {
     history.replaceState({ page: "setting", screen: "items", group: CURRENT_GROUP || null }, "");
@@ -2658,6 +2659,7 @@ async function renderItems(group, options = {}) {
   if (
     renderToken !== settingRenderToken ||
     CURRENT_GROUP !== group ||
+    (CURRENT_SETTING_DETAIL || "") !== detailName ||
     !isCarrotSettingTabActive() ||
     (!allowHidden && screenItems?.style.display === "none")
   ) {
@@ -3332,7 +3334,7 @@ async function renderItems(group, options = {}) {
         event.preventDefault();
         titleRow.click();
       };
-      titleRow.onclick = () => selectSettingDetail(originGroup, name).catch(() => {});
+      titleRow.onclick = () => selectSettingDetail(isSettingFavoritesGroup(group) ? group : originGroup, name).catch(() => {});
     }
   });
 
@@ -3493,22 +3495,6 @@ async function syncSettingViewportLayout(options = {}) {
     // A resize/orientation change while the in-place search surface is open:
     // keep the results under the field instead of rebuilding the items screen.
     await showSettingInlineSearchResultsInGroups({ animate: false });
-    return;
-  }
-
-  if (splitLandscape) {
-    const targetGroup = CURRENT_GROUP || getLandscapeDefaultSettingGroup();
-    if (!targetGroup) return;
-    CURRENT_GROUP = targetGroup;
-    showSettingScreen("items", false);
-    syncSettingGroupChrome(targetGroup);
-    if (!hasRenderedSettingItems(targetGroup, CURRENT_SETTING_DETAIL)) {
-      await renderItems(targetGroup, {
-        detailName: CURRENT_SETTING_DETAIL || "",
-        scrollMode: "restore",
-        animateItems,
-      });
-    }
     return;
   }
 

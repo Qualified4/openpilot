@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { createSettingsGroupRenderPlan } from "../src/features/settings/dom_renderer.js";
+import { SETTING_DERIVED_IDS } from "../src/features/settings/derived_model.js";
 
 const root = new URL("../", import.meta.url);
 const source = readFileSync(new URL("js/shared/ui/navigation.js", root), "utf8");
 const settings = readFileSync(new URL("js/pages/setting.js", root), "utf8");
+const favoriteGroup = SETTING_DERIVED_IDS.favoritesGroup;
 
 function functionSource(text, name) {
   const start = text.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
@@ -16,10 +19,12 @@ function functionSource(text, name) {
 
 function createView({ split = false, detail = null, group = "Cruise", previousPage = "tools", inlineSearch = false } = {}) {
   const calls = [];
+  const favoriteButton = { active: group === favoriteGroup };
   const history = {
     state: { page: "setting", screen: detail ? "detail" : "items", group },
     back() { calls.push(["browserBack", previousPage]); },
     replaceState(state) { this.state = state; },
+    pushState(state) { this.state = state; },
   };
   const context = vm.createContext({
     CURRENT_PAGE: "setting", CURRENT_GROUP: group, CURRENT_SETTING_DETAIL: detail,
@@ -36,7 +41,18 @@ function createView({ split = false, detail = null, group = "Cruise", previousPa
       await render();
     },
     settingValueRepository: { invalidateGroup: (name) => calls.push(["invalidate", name]) },
-    hasRenderedSettingItems: () => false, renderGroups: () => {},
+    hasRenderedSettingItems: () => false,
+    renderGroups: () => {
+      const plan = createSettingsGroupRenderPlan({
+        groups: [{ group: favoriteGroup }, { group: "Cruise" }],
+        currentGroup: context.CURRENT_GROUP,
+        ids: SETTING_DERIVED_IDS,
+      });
+      favoriteButton.active = plan.entries[0].active;
+    },
+    isSettingFavoritesGroup: (name) => name === favoriteGroup,
+    getSettingDetailEntry: () => null,
+    expandNordicAdvanced: () => {},
     saveCurrentSettingScrollPosition: () => {},
     syncSettingGroupChrome: () => {
       if (group === "search") history.state.inlineSearchQuery = "StoppingAccel";
@@ -50,9 +66,10 @@ function createView({ split = false, detail = null, group = "Cruise", previousPa
     functionSource(source, "goToSettingParent"),
     functionSource(source, "resetSettingPageToRoot"),
     functionSource(settings, "activateSettingGroup"),
+    functionSource(settings, "selectSettingDetail"),
     source.match(/^if \(itemsTitle\) itemsTitle\.onclick = .*;$/m)[0],
   ].join("\n"), context);
-  return { context, calls, history, click: () => context.itemsTitle.onclick() };
+  return { context, calls, history, favoriteButton, click: () => context.itemsTitle.onclick() };
 }
 
 for (const previousPage of ["tools", "carrot", "terminal"]) {
@@ -79,12 +96,63 @@ for (const split of [false, true]) {
   });
 }
 
-test("split group header stays on the already visible settings root", async () => {
+test("split group header closes the items pane and returns to the settings root", async () => {
   const view = createView({ split: true });
   await view.click();
-  assert.ok(view.calls.some((call) => call[0] === "splitRoot"));
-  assert.equal(view.history.state.page, "setting");
+  assert.ok(view.calls.some((call) => call[0] === "screen" && call[1] === "groups"));
+  assert.deepEqual({ ...view.history.state }, { page: "setting", screen: "groups", group: null });
   assert.equal(view.calls.some((call) => call[0] === "browserBack"), false);
+});
+
+for (const split of [false, true]) {
+  test(`favorites back clears the selection and allows reopening (split=${split})`, async () => {
+    const view = createView({ split, group: favoriteGroup });
+    assert.equal(view.favoriteButton.active, true);
+    await view.click();
+    assert.equal(view.context.CURRENT_GROUP, null);
+    assert.equal(view.context.CURRENT_SETTING_DETAIL, null);
+    assert.equal(view.favoriteButton.active, false);
+    assert.deepEqual({ ...view.history.state }, { page: "setting", screen: "groups", group: null });
+    assert.equal(view.calls.some(([call]) => call === "splitRoot" || call === "browserBack"), false);
+    await view.context.activateSettingGroup(favoriteGroup);
+    assert.ok(view.calls.some(([call, group]) => call === "render" && group === favoriteGroup));
+    assert.equal(view.favoriteButton.active, true);
+  });
+}
+
+test("a direct settings list detail clears the favorites highlight and returns to the list", async () => {
+  const view = createView({ split: true, group: favoriteGroup });
+  await view.context.selectSettingDetail("Cruise", "StoppingAccel", true, { nordicList: true });
+  assert.equal(view.favoriteButton.active, false);
+  assert.equal(view.history.state.nordicList, true);
+  await view.click();
+  assert.equal(view.context.CURRENT_GROUP, null);
+  assert.equal(view.history.state.screen, "groups");
+});
+
+test("successive taps in the settings screens bypass the double-tap zoom guard", () => {
+  const listeners = new Map();
+  class Element {
+    constructor(inSettings) { this.inSettings = inSettings; }
+    closest(selector) { return this.inSettings && selector === "#settingScreenHost" ? this : null; }
+  }
+  const context = vm.createContext({
+    Element,
+    document: { addEventListener: (name, listener) => listeners.set(name, listener) },
+  });
+  vm.runInContext(functionSource(source, "disableViewportZoomGestures"), context);
+  context.disableViewportZoomGestures();
+  const tap = (inSettings) => {
+    let prevented = false;
+    listeners.get("touchend")({
+      target: new Element(inSettings), cancelable: true, preventDefault: () => { prevented = true; },
+    });
+    return prevented;
+  };
+  assert.equal(tap(false), false);
+  assert.equal(tap(true), false);
+  assert.equal(tap(true), false);
+  assert.equal(tap(false), true);
 });
 
 test("search detail returns to results with its query, then to the settings root", async () => {

@@ -483,6 +483,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   padding-block: 3px;
   background: var(--nordic-base);
 }
+#settingScreenHost { touch-action: manipulation; }
 #pageSetting .settingTop:has(.nordic-favorite) .nordic-favorite { grid-column: 2; grid-row: 1; justify-self: end; }
 #pageSetting .setting-screen-items--detail .setting-actions .setting-default-reset { min-height: 44px; }
 #pageSetting .setting-title-backIcon { min-height: 44px; display: inline-grid; place-items: center; }
@@ -1167,11 +1168,6 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 .nordic-favorite[aria-pressed="true"] { color: var(--nordic-accent); }
 #pageTools .device-tools :is(.tools-group__toggle, summary) { min-height: 48px; padding-inline: 8px; }
 #pageTools .device-tools :is(.btn,.smallBtn).btn--danger:not([hidden]) { color: var(--md-error); }
-@media (min-width: 768px) {
-  #pageSetting .setting-screen-items--detail > .row-between:has(#itemsTitle) { display: none; }
-}
-
-
 #updateCard:not([data-update-state="current"]) #nordicDeviceUpdate { display: none; }
 #updateCard .hybrid-steps li { min-height: 36px; font-size: 12px; }
 .hybrid-steps li[data-complete="true"]::before { content: "✓"; color: var(--nordic-ok); }

@@ -627,7 +627,7 @@ async function switchSettingTab(tab) {
   }
 
   if (typeof isSettingSplitMode === "function" && isSettingSplitMode() && typeof activateSettingGroup === "function") {
-    const targetGroup = CURRENT_GROUP || (typeof getLandscapeDefaultSettingGroup === "function" ? getLandscapeDefaultSettingGroup() : null);
+    const targetGroup = CURRENT_GROUP;
     if (targetGroup) {
       await activateSettingGroup(targetGroup, false, {
         animateGroups: false,
@@ -650,9 +650,7 @@ async function switchSettingTab(tab) {
     if (typeof renderGroups === "function") renderGroups({ animateGroups: true });
     // Re-sync history to the CarrotPilot groups so back/forward stays in step
     // with the visible tab after a tab switch.
-    if (!(typeof isSettingSplitMode === "function" && isSettingSplitMode())) {
-      history.replaceState({ page: "setting", screen: "groups", group: null }, "");
-    }
+    history.replaceState({ page: "setting", screen: "groups", group: null }, "");
   }
   if (typeof syncSettingGroupChrome === "function") syncSettingGroupChrome(CURRENT_GROUP);
 }

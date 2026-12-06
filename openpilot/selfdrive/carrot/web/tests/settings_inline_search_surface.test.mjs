@@ -29,7 +29,6 @@ function createSearchView({ split = false, query = "", previousQuery = "", curre
     CURRENT_SETTING_DETAIL: null,
     SETTINGS: {},
     SETTING_INLINE_SEARCH_GROUP: "search",
-    SETTING_FAVORITES_GROUP: "favorites",
     settingInlineSearchQuery: previousQuery,
     settingSearchTitlesFirst: false,
     phoneSearchResults: null,
@@ -98,10 +97,11 @@ test("clearing the query in place restores the group list and history", async ()
   await context.applySettingInlineSearch("");
   assert.ok(calls.some((call) => call.join() === "exit,true"));
   assert.ok(calls.some((call) => call[0] === "renderGroups"));
-  assert.equal(calls.some((call) => call[0] === "screen"), false);
+  assert.ok(calls.some((call) => call.join() === "screen,groups,false"));
   assert.equal(calls.some((call) => call[0] === "activate"), false);
-  assert.equal(context.CURRENT_GROUP, "Cruise");
+  assert.equal(context.CURRENT_GROUP, null);
   assert.equal(history.state.screen, "groups");
+  assert.equal(history.state.group, null);
 });
 
 test("clearing the query in the split layout restores the previous group pane", async () => {
@@ -116,13 +116,16 @@ test("clearing the query in the split layout restores the previous group pane", 
   assert.ok(calls.some((call) => call.join() === "activate,Cruise"));
 });
 
-test("clearing without a previous group falls back to favorites in the split layout", async () => {
-  const { context, calls } = createSearchView({
+test("clearing without a previous group closes the split pane without selecting favorites", async () => {
+  const { context, calls, history } = createSearchView({
     split: true,
     currentGroup: "search",
     previousGroup: null,
     previousQuery: "StoppingAccel",
   });
   await context.applySettingInlineSearch("");
-  assert.ok(calls.some((call) => call.join() === "activate,favorites"));
+  assert.ok(calls.some((call) => call.join() === "screen,groups,false"));
+  assert.equal(calls.some((call) => call[0] === "activate"), false);
+  assert.equal(context.CURRENT_GROUP, null);
+  assert.equal(history.state.group, null);
 });

@@ -22,6 +22,8 @@ function disableViewportZoomGestures() {
 
   let lastTouchEnd = 0;
   document.addEventListener("touchend", (e) => {
+    // The settings screens use touch-action to suppress double-tap zoom.
+    if (e.target instanceof Element && e.target.closest("#settingScreenHost")) return;
     const now = Date.now();
     if (e.cancelable && now - lastTouchEnd <= 300) e.preventDefault();
     lastTouchEnd = now;
@@ -239,8 +241,8 @@ function syncSettingSplitLayoutClass(enabled = shouldUseSettingSplitLayout()) {
 
 function getPageHistoryState(page) {
   if (page === "setting") {
-    return shouldUseSettingSplitLayout("setting")
-      ? { page: "setting", screen: "items", group: CURRENT_GROUP || null }
+    return shouldUseSettingSplitLayout("setting") && CURRENT_GROUP
+      ? { page: "setting", screen: "items", group: CURRENT_GROUP }
       : { page: "setting", screen: "groups", group: null };
   }
   if (page === "car") return { page: "car", screen: "makers", maker: null };
@@ -606,6 +608,7 @@ function runSettingScreenSlide(showEl, hideEl, direction, token) {
 function showSettingScreen(which, pushHistory = false) {
   if (typeof mountSettingInlineSearch === "function") mountSettingInlineSearch(which);
   const isGroups = (which === "groups");
+  if (isGroups && !CURRENT_GROUP && isCarrotSettingTabActive()) clearSettingItemsSelection();
   const showEl = isGroups ? screenGroups : screenItems;
   const hideEl = isGroups ? screenItems : screenGroups;
   const isProfileItems = !isGroups && typeof isSettingProfileGroup === "function" && isSettingProfileGroup(CURRENT_GROUP);
@@ -676,12 +679,6 @@ function showSettingScreen(which, pushHistory = false) {
 }
 
 async function goToSettingParent() {
-  if (history.state?.nordicList && CURRENT_SETTING_DETAIL) {
-    CURRENT_SETTING_DETAIL = null;
-    CURRENT_GROUP = null;
-    resetSettingPageToRoot();
-    return;
-  }
   if (
     CURRENT_SETTING_DETAIL
     && typeof SETTING_INLINE_SEARCH_GROUP !== "undefined"
@@ -697,7 +694,7 @@ async function goToSettingParent() {
   }
   // The header is an Up control: history may point at another app page after
   // restoring a group or switching between the narrow and split layouts.
-  if (CURRENT_SETTING_DETAIL && CURRENT_GROUP) {
+  if (CURRENT_SETTING_DETAIL && CURRENT_GROUP && !history.state?.nordicList) {
     await transitionSettingItemsContent(
       () => activateSettingGroup(CURRENT_GROUP, false, {
         scrollMode: "restore", animateGroups: false, animateItems: false,
@@ -718,7 +715,7 @@ function resetSettingPageToRoot() {
     exitSettingInlineSearchSurface();
   }
 
-  if (shouldUseSettingSplitLayout("setting")) {
+  if (!isCarrotSettingTabActive() && shouldUseSettingSplitLayout("setting")) {
     if (typeof syncSettingViewportLayout === "function") {
       syncSettingViewportLayout({ animateChrome: true, animateItems: true }).catch(() => {});
     }
@@ -726,11 +723,17 @@ function resetSettingPageToRoot() {
     return;
   }
 
+  const fromNordicList = history.state?.nordicList;
+  if (isCarrotSettingTabActive()) {
+    CURRENT_GROUP = null;
+    CURRENT_SETTING_DETAIL = null;
+    renderGroups({ animateGroups: false });
+  }
   showSettingScreen("groups", false);
   if (typeof setSettingItemsScrollTop === "function") {
     setSettingItemsScrollTop(0);
   }
-  window.scrollTo(0, 0);
+  if (!fromNordicList) window.scrollTo(0, 0);
   history.replaceState({ page: "setting", screen: "groups", group: null }, "");
 }
 
@@ -841,8 +844,6 @@ function goBackUnlessSettingSplit() {
 
 if (btnBackGroups) btnBackGroups.onclick = goBackUnlessSettingSplit;
 settingTitle.onclick = goBackUnlessSettingSplit;
-// In split layout the settings root (group rail) is already visible. Never
-// leave settings just because the previous browser entry belongs to a page.
 if (itemsTitle) itemsTitle.onclick = goToSettingParent;
 
 btnBackBranch.onclick = () => history.back();

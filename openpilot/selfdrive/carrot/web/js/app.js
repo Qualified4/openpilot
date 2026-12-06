@@ -34,24 +34,28 @@ window.addEventListener("popstate", async (ev) => {
     const previousDetail = CURRENT_SETTING_DETAIL;
     const itemsWereActive = typeof isSettingItemsScreenActive === "function" && isSettingItemsScreenActive();
     CURRENT_GROUP = st.group || null;
+    CURRENT_SETTING_DETAIL = screen === "detail" ? st.settingName || null : null;
     showPage("setting", false);
+    if (CURRENT_SETTING_DETAIL) {
+      history.replaceState(st, "");
+      renderGroups({ animateGroups: false });
+    }
 
     if (isSettingSplitMode()) {
-      const targetGroup = CURRENT_GROUP || getLandscapeDefaultSettingGroup();
-      if (targetGroup) {
-        CURRENT_GROUP = targetGroup;
+      if (CURRENT_GROUP) {
         if (screen === "detail" && st.settingName) {
           showSettingScreen("items", false);
-          await renderItems(targetGroup, {
+          await renderItems(CURRENT_GROUP, {
             detailName: st.settingName,
             scrollMode: "restore",
             animateItems: false,
           });
         } else {
-          await activateSettingGroup(targetGroup, false, { scrollMode: "restore", animateGroups: false, animateItems: false });
+          await activateSettingGroup(CURRENT_GROUP, false, { scrollMode: "restore", animateGroups: false, animateItems: false });
         }
       } else {
         showSettingScreen("groups", false);
+        renderGroups({ animateGroups: false });
       }
       if (st.search) {
         openSettingSearchPanel({ pushHistory: false }).catch(() => {});
@@ -86,7 +90,7 @@ window.addEventListener("popstate", async (ev) => {
         });
       }
     } else {
-      CURRENT_SETTING_DETAIL = null;
+      renderGroups({ animateGroups: false });
       showSettingScreen("groups", false);
       if (Number.isFinite(st.nordicScroll)) requestAnimationFrame(() => {
         const scroller = document.getElementById("settingScreenGroups");
