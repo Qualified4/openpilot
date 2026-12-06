@@ -118,10 +118,9 @@ export function createSettingsDerivedModel(options = {}) {
       count: getFavoriteEntries().length,
       virtual: true,
     };
-    const displayGroups = [];
+    const displayGroups = [favoritesEntry];
     const categories = catalog?.categories;
     if (Array.isArray(categories) && categories.length) {
-      if (categories[0].id !== "FOCUS") displayGroups.push(favoritesEntry);
       categories.forEach((category) => {
         if (category.id === "EXCLUDED") return;
         displayGroups.push({
@@ -141,10 +140,9 @@ export function createSettingsDerivedModel(options = {}) {
             category: category.id,
           });
         });
-        if (category.id === "FOCUS") displayGroups.push(favoritesEntry);
       });
     } else {
-      displayGroups.push(favoritesEntry, ...groups);
+      displayGroups.push(...groups);
     }
 
     if (profiles.length) {

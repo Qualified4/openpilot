@@ -946,7 +946,7 @@ window.CarrotTranslations.register("ko", {
     setting_value_invalid: "올바른 숫자를 입력하세요.",
     setting_favorites: "즐겨찾기",
     setting_favorites_empty_title: "즐겨찾기 없음",
-    setting_favorites_empty_desc: "설정 항목을 길게 누르면 추가되고, 다시 길게 누르면 삭제됩니다.",
+    setting_favorites_empty_desc: "설정 카드 오른쪽 위의 별 버튼을 눌러 즐겨찾기를 추가하거나 해제하세요.",
     setting_favorite_added: "즐겨찾기에 추가됨",
     setting_favorite_removed: "즐겨찾기에서 삭제됨",
     setting_favorites_save_failed: "즐겨찾기 저장 실패",

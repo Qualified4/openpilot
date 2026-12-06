@@ -20,6 +20,7 @@ struct Receiver {
     uploads: HashMap<String, Upload>,
     requests: Vec<(u64, String)>,
     fail_segment: Option<u64>,
+    chunk_size: Option<usize>,
     duplicate_video_differs: Option<bool>,
 }
 
@@ -48,7 +49,7 @@ impl Receiver {
             );
             return (
                 StatusCode::CREATED,
-                json!({"id":id,"token":"fixture","chunk_size":256,"checksum_mode":client::STREAM,"files":offsets}),
+                json!({"id":id,"token":"fixture","chunk_size":self.chunk_size.unwrap_or(256),"checksum_mode":client::STREAM,"files":offsets}),
             );
         }
         let tail = uri.path().strip_prefix("/api/device/uploads/").unwrap();
@@ -227,7 +228,14 @@ fn selection(last: u64, only: bool) -> Json {
 }
 
 async fn start(service: &Arc<Service>, body: &Json) -> (Json, Json) {
-    let (status, started) = service.operate("start", body).await.unwrap();
+    start_with_state(service, body, Arc::new(RuntimeState::default)).await
+}
+
+async fn start_with_state(service: &Arc<Service>, body: &Json, state: ReadState) -> (Json, Json) {
+    let (status, started) = service
+        .operate_with_state("start", body, state)
+        .await
+        .unwrap();
     assert_eq!(status, StatusCode::OK);
     let Some(id) = started["job_id"].as_str() else {
         return (started, Json::Null);
@@ -486,4 +494,210 @@ async fn persists_confirmed_files_and_sends_only_new_or_changed_sources() {
     service = peer.service();
     start(&service, &selection(1, true)).await;
     assert!(peer.sent().contains(&(1, "rlog.zst".into())));
+}
+
+fn stale_fixture(fixture: &Fixture, index: u64, rlog: &[u8]) -> PathBuf {
+    fixture.put_source(index, "rlog.zst", rlog);
+    fixture.put_source(index, "rlog.lock", b"original lock");
+    fixture
+        .temp
+        .path()
+        .join("segments")
+        .join(format!("{ROAD}--{index}"))
+}
+
+fn age_segment(segment: &std::path::Path) {
+    let before = std::time::SystemTime::now() - Duration::from_secs(180);
+    for entry in std::fs::read_dir(segment).unwrap() {
+        std::fs::File::open(entry.unwrap().path())
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+    }
+    std::fs::File::open(segment)
+        .unwrap()
+        .set_modified(before)
+        .unwrap();
+}
+
+fn snapshot_sources(
+    segment: &std::path::Path,
+) -> std::collections::BTreeMap<
+    std::ffi::OsString,
+    (String, std::time::SystemTime, source::Fingerprint),
+> {
+    std::fs::read_dir(segment)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let original = entry.metadata().unwrap();
+            let bytes = std::fs::read(entry.path()).unwrap();
+            (
+                entry.file_name(),
+                (
+                    hex::encode(Sha256::digest(bytes)),
+                    original.modified().unwrap(),
+                    source::identity(&original).unwrap(),
+                ),
+            )
+        })
+        .collect()
+}
+
+fn nas_log() -> Vec<u8> {
+    std::fs::read(std::env::var_os("ROAD_VIEWER_TEST_NAS_RLOG").unwrap()).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires ROAD_VIEWER_TEST_NAS_RLOG and ROAD_VIEWER_TEST_HEVC fixtures"]
+async fn stale_nas_upload_preserves_originals_and_records_original_fingerprint() {
+    use openpilot_cereal::log_capnp::event;
+    use std::io::Read;
+
+    let fixture = Fixture::new().await;
+    let state_staging = fixture.temp.path().join("state/rv-salvage-tmp");
+    std::fs::create_dir_all(&state_staging).unwrap();
+    std::fs::write(state_staging.join("previous-crash.zst"), b"stale staging").unwrap();
+    fixture.receiver.lock().unwrap().chunk_size = Some(256 * 1024);
+    let service = fixture.service();
+    assert!(!state_staging.exists());
+    fixture.pair(&service, "https://localhost", "1");
+
+    let full = nas_log();
+    let truncated = &full[..full.len() * 7 / 10];
+    assert!(zstd::stream::decode_all(truncated).is_err());
+    let segment = stale_fixture(&fixture, 0, truncated);
+    let mut ts = vec![0; 2 * 188 + 17];
+    ts[0] = 0x47;
+    ts[188] = 0x47;
+    let hevc = std::fs::read(std::env::var_os("ROAD_VIEWER_TEST_HEVC").unwrap()).unwrap();
+    fixture.put_source(0, "qcamera.ts", &ts);
+    fixture.put_source(0, "fcamera.hevc", &[0x42; 64]);
+    fixture.put_source(0, "ecamera.hevc", &hevc);
+    age_segment(&segment);
+    let before = snapshot_sources(&segment);
+    let (_, preview) = service
+        .operate("summary", &selection(0, true))
+        .await
+        .unwrap();
+    assert_eq!(preview["summaries"][0]["files"][1]["size"], truncated.len());
+    assert!(!state_staging.exists());
+    let (_, ledger) = service.upload_status_snapshot([format!("{ROAD}--0").as_str()]);
+    assert!(ledger.is_none());
+
+    let (_, job) = start(&service, &selection(0, true)).await;
+    assert_eq!(job["status"], "done", "{job}");
+    assert_eq!(job["result"]["uploaded"], 1);
+    assert_eq!(job["result"]["unconfirmed_files"], 0);
+    {
+        let received = fixture.receiver.lock().unwrap();
+        assert_eq!(received.uploads.len(), 1);
+        let upload = received.uploads.values().next().unwrap();
+        let names: Vec<_> = upload
+            .files
+            .iter()
+            .map(|file| file["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["qcamera.ts", "rlog.zst", "ecamera.hevc"]);
+        assert_eq!(upload.contents[0], ts[..376]);
+        assert_eq!(upload.contents[2], hevc);
+        let mut recovered = Vec::new();
+        zstd::stream::read::Decoder::new(upload.contents[1].as_slice())
+            .unwrap()
+            .read_to_end(&mut recovered)
+            .unwrap();
+        let full_raw = zstd::stream::decode_all(full.as_slice()).unwrap();
+        assert!(full_raw.starts_with(&recovered) && full_raw.len() > recovered.len());
+        let mut input = recovered.as_slice();
+        let mut count = 0;
+        let mut models = 0;
+        while let Some(message) =
+            capnp::serialize::try_read_message(&mut input, Default::default()).unwrap()
+        {
+            count += 1;
+            let event = message.get_root::<event::Reader>().unwrap();
+            models += usize::from(matches!(event.which(), Ok(event::Which::ModelV2(Ok(_)))));
+        }
+        assert!(count > 0 && models > 0);
+        println!("NAS original={} truncated={} staged={} decoded={} messages={} modelV2={} TS={}->{} HEVC={}",
+            full.len(), truncated.len(), upload.contents[1].len(), recovered.len(), count, models,
+            ts.len(), upload.contents[0].len(), upload.contents[2].len());
+    }
+    assert_eq!(snapshot_sources(&segment), before);
+    assert_eq!(std::fs::read_dir(&state_staging).unwrap().count(), 0);
+    let name = format!("{ROAD}--0");
+    let (_, ledger) = service.upload_status_snapshot([name.as_str()]);
+    assert_eq!(
+        ledger.unwrap().status(&service.root, &name, true),
+        "uploaded"
+    );
+    let (already, _) = start(&service, &selection(0, true)).await;
+    assert_eq!(already["already_all_uploaded"], true);
+    assert_eq!(fixture.receiver.lock().unwrap().uploads.len(), 1);
+}
+
+#[tokio::test]
+async fn stale_without_model_is_skipped_before_remote_admission() {
+    let fixture = Fixture::new().await;
+    let service = fixture.service();
+    fixture.pair(&service, "https://localhost", "1");
+    let mut message = capnp::message::Builder::new_default();
+    message
+        .init_root::<openpilot_cereal::log_capnp::event::Builder>()
+        .set_log_message("test");
+    let no_model = capnp::serialize::write_message_to_words(&message);
+    for (index, raw) in [&[][..], no_model.as_slice()].into_iter().enumerate() {
+        let log = zstd::stream::encode_all(raw, 3).unwrap();
+        age_segment(&stale_fixture(&fixture, index as u64, &log));
+    }
+    fixture.put_source(2, "rlog.zst", b"complete segment fast path");
+    let (_, job) = start(&service, &selection(2, false)).await;
+    assert_eq!(job["status"], "done", "{job}");
+    assert_eq!(job["result"]["uploaded"], 1);
+    for index in [0, 1] {
+        assert_eq!(job["result"]["results"][index]["error"], "unreadable_log");
+    }
+    assert_eq!(fixture.receiver.lock().unwrap().uploads.len(), 1);
+    assert_eq!(
+        std::fs::read_dir(fixture.temp.path().join("state/rv-salvage-tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires ROAD_VIEWER_TEST_NAS_RLOG fixture"]
+async fn ignition_during_salvage_removes_staged_file_before_job_finishes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fixture = Fixture::new().await;
+    let service = fixture.service();
+    fixture.pair(&service, "https://localhost", "1");
+    let log = nas_log();
+    let segment = stale_fixture(&fixture, 0, &log[..log.len() * 7 / 10]);
+    age_segment(&segment);
+    let before = snapshot_sources(&segment);
+    let stage = fixture.temp.path().join("state/rv-salvage-tmp");
+    let started_reads = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::clone(&started_reads);
+    let async_thread = std::thread::current().id();
+    let stage_for_reader = stage.clone();
+    let state: ReadState = Arc::new(move || {
+        if std::thread::current().id() != async_thread
+            && std::fs::read_dir(&stage_for_reader).is_ok_and(|mut files| files.next().is_some())
+        {
+            reads.fetch_add(1, Ordering::SeqCst);
+        }
+        RuntimeState {
+            is_onroad: reads.load(Ordering::SeqCst) >= 6,
+            ..RuntimeState::default()
+        }
+    });
+    let (_, job) = start_with_state(&service, &selection(0, false), state).await;
+    assert!(started_reads.load(Ordering::SeqCst) >= 6);
+    assert_eq!(job["result"]["error"], "segment_incomplete");
+    assert!(fixture.receiver.lock().unwrap().uploads.is_empty());
+    assert_eq!(std::fs::read_dir(&stage).unwrap().count(), 0);
+    assert_eq!(snapshot_sources(&segment), before);
 }

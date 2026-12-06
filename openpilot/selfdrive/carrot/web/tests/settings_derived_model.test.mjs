@@ -111,6 +111,19 @@ test("profiles are appended behind their own divider", () => {
   assert.equal(profileGroup.count, 2);
 });
 
+test("favorites precede the focus category even when empty", () => {
+  const catalog = {
+    ...CATALOG,
+    categories: [{ ...CATALOG.categories[0], id: "FOCUS" }],
+  };
+  for (const favorites of [[], ["ApplyModelSpeed"]]) {
+    const [entry, divider] = createModel({ catalog, favorites }).getGroupsForDisplay();
+    assert.equal(entry.group, SETTING_DERIVED_IDS.favoritesGroup);
+    assert.equal(entry.count, favorites.length);
+    assert.equal(divider.category, "FOCUS");
+  }
+});
+
 test("a catalog without categories falls back to the flat group list", () => {
   const model = createModel({ catalog: { groups: CATALOG.groups, items_by_group: CATALOG.items_by_group } });
   const display = model.getGroupsForDisplay();

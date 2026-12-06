@@ -166,7 +166,7 @@ pub(super) fn runtime_state_from_backend(
     }
 }
 
-fn runtime_state(app: &Application) -> RuntimeState {
+pub(crate) fn runtime_state(app: &Application) -> RuntimeState {
     let engaged = app.drive_engaged();
     let Ok(params) = app.params.lock() else {
         return RuntimeState {

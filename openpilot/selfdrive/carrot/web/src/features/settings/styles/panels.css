@@ -4,6 +4,7 @@
    styles/search.css. */
 
 .page--setting #groupList,
+.page--setting #settingFavorites,
 .page--setting #deviceGroupList {
   display: flex;
   flex-direction: column;
@@ -40,8 +41,7 @@
   }
 }
 
-.page--setting #groupList .groupBtn,
-.page--setting #deviceGroupList .groupBtn {
+.page--setting :is(#groupList, #settingFavorites, #deviceGroupList) .groupBtn {
   display: flex;
   align-items: center;
   min-height: var(--setting-menu-item-min-height);
@@ -51,12 +51,12 @@
   line-height: 1.18;
 }
 
-.page--setting #groupList .groupBtn--favorites {
+.page--setting #settingFavorites .groupBtn--favorites {
   border-color: color-mix(in srgb, var(--md-info) 34%, var(--md-outline-var));
   background: color-mix(in srgb, var(--md-info) 7%, var(--md-surface-cont-h));
 }
 
-.page--setting #groupList .groupBtn--favorites.active {
+.page--setting #settingFavorites .groupBtn--favorites.active {
   border-color: color-mix(in srgb, var(--md-info) 64%, var(--md-outline-var));
   color: color-mix(in srgb, var(--setting-info-ink) 82%, var(--md-on-surface));
 }

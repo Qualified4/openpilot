@@ -21,8 +21,9 @@ test("drive progress shows at most 20 ordered segments and a status marker for t
   const set = setup(t);
   set("getUIText", (_key, fallback, values) => fallback.replace(/\{(\w+)\}/g, (_, key) => values[key]));
   set("escapeHtml", String);
-  for (const [total, markerStatus] of [[5, null], [20, null], [23, "uploaded"], [84, "partial"]]) {
-    const segmentStatus = (i) => i < 20 || total === 23 ? "uploaded" : i === 22 ? "partial" : "unuploaded";
+  for (const [total, markerStatus] of [[5, null], [20, null], [23, "uploaded"], [24, "unuploaded"], [84, "partial"]]) {
+    const segmentStatus = (i) => i < 20 || markerStatus === "uploaded" ? "uploaded"
+      : i === 22 && markerStatus === "partial" ? "partial" : "unuploaded";
     const segments = Object.fromEntries(Array.from({ length: total }, (_, i) => [`drive--${i}`, segmentStatus(i)]));
     const uploaded = Object.values(segments).filter((status) => status === "uploaded").length;
     const html = roadViewerRouteProgress({
@@ -34,6 +35,15 @@ test("drive progress shows at most 20 ordered segments and a status marker for t
     const marker = /class="nordic-segment-more" data-status="([^"]+)" title="\+(\d+)">\+<\/span>/.exec(html);
     assert.deepEqual(marker?.slice(1) ?? null, markerStatus ? [markerStatus, String(total - 20)] : null);
   }
+});
+
+test("drive progress draws the overflow glyph with two 2.5px bars in a 16px badge", () => {
+  const css = readFileSync(new URL("../css/pages/nordic.css", import.meta.url), "utf8");
+  assert.match(css, /\.nordic-segment-bar \{[^}]*height: 16px;/);
+  assert.match(css, /\.nordic-segment-more \{[^}]*width: 16px;[^}]*height: 16px;[^}]*font-size: 0;[^}]*line-height: 0;/);
+  assert.match(css, /\.nordic-segment-more::before \{ width: 10px; height: 2\.5px; \}/);
+  assert.match(css, /\.nordic-segment-more::after \{ width: 2\.5px; height: 10px; \}/);
+  assert.match(css, /\.nordic-route-actions > \.btn \{ padding-inline: 12px;/);
 });
 
 test("connected Road Viewer needs no destination dialog", async (t) => {

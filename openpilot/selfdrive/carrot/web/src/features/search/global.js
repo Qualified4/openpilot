@@ -7,7 +7,7 @@ export function canSubmitSearch(composing, event) {
 
 export function createGlobalSearch({ settings, values, records, device, select, text }) {
   const panel = document.getElementById("hybridSearchPanel");
-  const trigger = document.getElementById("hybridSearchOpen");
+  const triggers = document.querySelectorAll(".nordic-search-trigger");
   const input = document.getElementById("hybridSearchInput");
   const reset = document.getElementById("hybridSearchReset");
   const backdrop = document.getElementById("hybridSearchBackdrop");
@@ -15,7 +15,7 @@ export function createGlobalSearch({ settings, values, records, device, select, 
   const results = document.getElementById("hybridSearchResults");
   const more = document.getElementById("hybridSearchMore");
   const filters = document.getElementById("hybridSearchFilters");
-  const background = document.querySelectorAll("#swipeContainer, nav.topbar, .hybrid-searchbar");
+  const background = document.querySelectorAll("#swipeContainer, nav.topbar");
   let kind = "all";
   let controller;
   let offset = 0;
@@ -26,6 +26,7 @@ export function createGlobalSearch({ settings, values, records, device, select, 
   let closePending = false;
   let selecting = false;
   let restoreScroll;
+  let activeTrigger;
 
   function hide() {
     if (panel.hidden) return;
@@ -36,7 +37,8 @@ export function createGlobalSearch({ settings, values, records, device, select, 
     globalThis.syncModalBodyLock?.();
     if (!selecting) restoreScroll?.();
     restoreScroll = undefined;
-    trigger.setAttribute("aria-expanded", "false");
+    activeTrigger.setAttribute("aria-expanded", "false");
+    activeTrigger = undefined;
   }
 
   function close() {
@@ -155,7 +157,7 @@ export function createGlobalSearch({ settings, values, records, device, select, 
           : text("hybrid_no_results", "No matching results.");
   }
 
-  trigger.onclick = () => {
+  function open(event) {
     if (!panel.hidden || closePending || selecting) return;
     composing = blockedSubmit = false;
     if (!history.state?.page) history.replaceState({ ...history.state, page: typeof CURRENT_PAGE !== "undefined" ? CURRENT_PAGE : "home" }, "");
@@ -171,10 +173,12 @@ export function createGlobalSearch({ settings, values, records, device, select, 
     panel.hidden = false;
     if (backdrop) backdrop.hidden = false;
     globalThis.syncModalBodyLock?.();
-    trigger.setAttribute("aria-expanded", "true");
+    activeTrigger = event.currentTarget;
+    activeTrigger.setAttribute("aria-expanded", "true");
     input.focus();
     void render();
-  };
+  }
+  for (const trigger of triggers) trigger.addEventListener("click", open);
   document.getElementById("hybridSearchClose").onclick = close;
   if (backdrop) backdrop.onclick = close;
   if (reset) reset.onclick = () => {

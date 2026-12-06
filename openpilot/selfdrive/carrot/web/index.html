@@ -169,7 +169,10 @@
       <div id="nordicHero" class="nordic-hero" data-drive="offline" data-egpu="off">
         <div>
           <div id="nordicCarName" class="nordic-wordmark">CarrotPilot</div>
-          <h1 id="nordicHomeTitle">홈</h1>
+          <header class="nordic-page-header">
+            <h1 id="nordicHomeTitle">홈</h1>
+            <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
+          </header>
           <p id="nordicHomeStatus" class="nordic-hero-status" aria-live="polite">
             <span id="nordicHomeDriveState">—</span><span id="nordicHomeActiveModel"></span>
           </p>
@@ -360,7 +363,10 @@
 
           <!-- CarrotPilot Groups -->
           <div id="carrotTabContent">
-            <h1 class="v2-title" data-nordic-text="nordic_settings">주행 설정</h1>
+            <header class="nordic-page-header">
+              <h1 class="v2-title" data-nordic-text="nordic_settings">주행 설정</h1>
+              <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
+            </header>
             <div id="nordicSearchSlot">
             <form id="settingInlineSearch" class="setting-inline-search" role="search">
               <div class="setting-inline-search__field">
@@ -382,6 +388,7 @@
               <button type="button" class="btn" data-setting-shortcut="models" aria-haspopup="dialog"></button>
               <button type="button" class="btn" data-setting-shortcut="updates"></button>
             </div>
+            <div id="settingFavorites"></div>
             <div id="nordicMaster" hidden></div>
             <div id="nordicProfilesHeader" hidden>
               <h2 data-nordic-text="v2_profile">프로필 관리</h2>
@@ -395,16 +402,20 @@
 
           <!-- Device tab content (hidden by default) -->
           <div id="deviceTabContent" hidden>
-            <button type="button" class="btn" id="nordicSettingsBack">‹ <span data-nordic-text="nordic_settings">주행 설정</span></button>
+            <header class="nordic-page-header">
+              <button type="button" class="btn" id="nordicSettingsBack">‹ <span data-nordic-text="nordic_settings">주행 설정</span></button>
+              <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
+            </header>
             <div id="deviceGroupList"></div>
           </div>
         </div>
 
         <!-- Items Screen -->
         <div id="settingScreenItems" class="screen hidden" style="display:none;">
-          <div class="row-between mb-sm">
+          <div class="row-between mb-sm nordic-page-header">
             <h3 id="itemsTitle" class="section-title" style="cursor:pointer; margin:0;">Items</h3>
             <span class="muted" id="groupMeta">-</span>
+            <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
           </div>
           <div id="items"></div>
           <div id="deviceItems" hidden></div>
@@ -433,8 +444,9 @@
       </div>
 
       <div class="tools-scroll-stack">
-        <div class="page-header nordic-device-header">
+        <div class="page-header nordic-page-header nordic-device-header">
           <h2 id="toolsTitle" class="page-title">Tools</h2>
+          <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
           <button id="btnToolsNotifications" type="button" class="btn" aria-expanded="false" aria-controls="toolsOut"><span data-nordic-text="tools_notifications">알림</span><span id="toolsUnreadCount" hidden></span></button>
         </div>
         <div class="v2-device-grid">
@@ -673,7 +685,22 @@
     <!-- ════════════ LOGS ════════════ -->
     <div id="pageLogs" class="page page--full page--logs" hidden style="display:none;">
       <div class="logs-shell">
-        <h2 class="page-title nordic-logs-title" data-nordic-text="nordic_logs">주행 기록</h2>
+        <header class="nordic-page-header nordic-logs-header">
+          <h2 class="page-title" data-nordic-text="nordic_logs">주행 기록</h2>
+          <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
+          <!-- Menu contents live in the shared choice dialog (see logs runtime),
+               so only the trigger is markup here. -->
+          <div id="logsMenu" class="ui-dropdown-menu logs-menu">
+            <button id="logsMenuButton" class="ui-dropdown-menu__button logs-menu__button" type="button"
+                    aria-haspopup="dialog" aria-label="로그 메뉴" title="로그 메뉴">
+              <span class="ui-menu-icon" aria-hidden="true">
+                <span class="ui-menu-icon__line"></span>
+                <span class="ui-menu-icon__line"></span>
+                <span class="ui-menu-icon__line"></span>
+              </span>
+            </button>
+          </div>
+        </header>
         <div class="logs-tabbar">
           <div id="logsTabs" class="logs-tabs c-segmented-control c-segmented-control--equal"
                role="tablist" aria-label="로그">
@@ -686,18 +713,6 @@
                     role="tab" aria-selected="false" aria-controls="logsScreenPanel" tabindex="-1"
                     data-logs-tab="screen">
               <span id="logsScreenTitle" class="c-segmented-control__label">화면녹화</span>
-            </button>
-          </div>
-          <!-- Menu contents live in the shared choice dialog (see logs runtime),
-               so only the trigger is markup here. -->
-          <div id="logsMenu" class="ui-dropdown-menu logs-menu">
-            <button id="logsMenuButton" class="ui-dropdown-menu__button logs-menu__button" type="button"
-                    aria-haspopup="dialog" aria-label="로그 메뉴" title="로그 메뉴">
-              <span class="ui-menu-icon" aria-hidden="true">
-                <span class="ui-menu-icon__line"></span>
-                <span class="ui-menu-icon__line"></span>
-                <span class="ui-menu-icon__line"></span>
-              </span>
             </button>
           </div>
         </div>
@@ -1070,9 +1085,6 @@
 
   <video id="rtcVideo" class="rtcVideo rtcVideo--shared" autoplay playsinline muted disablepictureinpicture></video>
 
-  <div class="hybrid-searchbar">
-    <button id="hybridSearchOpen" class="btn" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" data-nordic-text="hybrid_search">통합 검색</button>
-  </div>
   <div id="hybridSearchBackdrop" class="hybrid-search-backdrop" hidden></div>
   <div id="hybridSearchPanel" class="hybrid-search-panel" role="dialog" aria-modal="true" aria-labelledby="hybridSearchTitle" hidden>
     <form id="hybridSearchForm" role="search">
@@ -1107,6 +1119,7 @@
     <button id="btnSetting" class="nav-btn"><span data-nordic-text="nordic_nav_settings">주행 설정</span></button>
     <button id="btnLogs" class="nav-btn"><span data-nordic-text="nordic_nav_logs">주행 기록</span></button>
     <button id="btnTools" class="nav-btn"><span data-nordic-text="nordic_device">기기</span></button>
+    <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
   </nav>
 
   <div id="appToastHost" class="app-toast-host" aria-live="polite" aria-atomic="true"></div>

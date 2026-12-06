@@ -133,7 +133,9 @@ test("presentation uses the full catalog without overwriting API definitions", (
   });
   assert.deepEqual(model.getItemEntriesForGroup("GENERAL_DISP_BRIGHT").map(({ item }) => item.name),
     ["ShowCustomBrightness", "OnroadAutoBrightnessMin"]);
-  assert.equal(model.getGroupsForDisplay()[0].category, "FOCUS");
+  const [favoriteGroup, firstCategory] = model.getGroupsForDisplay();
+  assert.equal(favoriteGroup.group, SETTING_DERIVED_IDS.favoritesGroup);
+  assert.equal(firstCategory.category, "FOCUS");
   const vision = model.getItemEntriesForGroup("FOCUS_GAP").find(({ item }) => item.name === "LeadVisionDecel").item;
   assert.deepEqual([vision.control, vision.default, vision.min, vision.max], ["toggle", 0, 0, 1]);
   for (const field of ["title", "etitle", "ctitle", "descr", "edescr", "cdescr"]) {

@@ -35,26 +35,6 @@
   box-sizing: border-box;
 }
 
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-favorite-mark {
-  display: none;
-  flex: 0 0 auto;
-  width: 16px;
-  height: 16px;
-  color: var(--md-info);
-  opacity: 0.92;
-}
-
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-favorite-mark.is-active {
-  display: inline-flex;
-}
-
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-favorite-mark svg {
-  display: block;
-  width: 16px;
-  height: 16px;
-  fill: currentColor;
-}
-
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) > .row-between.mb-sm {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -122,10 +102,6 @@
   color: var(--md-on-surface-var);
   font-size: var(--fs-label-sm);
   font-weight: 800;
-}
-
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting.is-longpressing {
-  background: color-mix(in srgb, var(--md-info) 7%, transparent);
 }
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults).setting-screen-items--detail #items::after {
@@ -259,7 +235,6 @@
   }
 
   .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--toggle,
-  .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--value,
   .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--segmented,
   .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--select {
     width: auto;

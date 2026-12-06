@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -96,19 +97,35 @@ test("a select announces that it opens a dialog", () => {
   assert.equal(refs.selectInput.getAttribute("aria-label"), "모델 주행속도");
 });
 
-// The value sits between the buttons, which the stylesheet's grid relies on.
-test("a stepper places the value between the two arrows", () => {
+test("a stepper puts its editable value ahead of the adjacent delta buttons", () => {
   const refs = build("stepper", { previousLabel: "이전 값", nextLabel: "다음 값" });
 
   assert.deepEqual(classesOf(refs.ctrl), [
-    "smallBtn setting-value-arrow setting-value-arrow--prev",
     "value-surface val setting-value-compact",
+    "smallBtn setting-value-arrow setting-value-arrow--prev",
     "smallBtn setting-value-arrow setting-value-arrow--next",
   ]);
   assert.equal(refs.minusButton.textContent, "-");
   assert.equal(refs.plusButton.textContent, "+");
   assert.equal(refs.minusButton.getAttribute("aria-label"), "이전 값");
   assert.equal(refs.plusButton.getAttribute("aria-label"), "다음 값");
+});
+
+test("stepper spans the card while the value can stay at its natural width", () => {
+  const css = readFileSync(new URL("../src/features/settings/styles/item_row.css", import.meta.url), "utf8");
+  assert.match(css, /\.settingTop > \.ctrl--value \{[^}]*grid-column: 1 \/ -1;[^}]*minmax\(70px, 1fr\) repeat\(2, 44px\);[^}]*width: 100%;[^}]*gap: 8px;/);
+  assert.match(css, /\.ctrl--value > \.val \{[^}]*justify-self: start;/);
+});
+
+test("the star is the only settings-card favorite toggle and the title opens detail", () => {
+  const source = readFileSync(new URL("../js/pages/setting.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /favoriteLongPress|is-longpressing|settingSuppressClick/);
+  assert.doesNotMatch(source, /el\.onclick = [^\n]*selectSettingDetail/);
+  assert.match(source, /titleRow\.onclick = \(\) => selectSettingDetail/);
+  assert.deepEqual([...source.matchAll(/^.*\btoggleSettingFavorite\([^\n]*$/gm)].map(match => match[0].trim()), [
+    "async function toggleSettingFavorite(name) {",
+    "favorite.onclick = () => toggleSettingFavorite(name);",
+  ]);
 });
 
 test("a slider puts the track first, then minus, value and plus", () => {

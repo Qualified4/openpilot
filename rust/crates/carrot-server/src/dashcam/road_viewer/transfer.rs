@@ -3,7 +3,9 @@ use super::{
         self, Credentials, Fault, Result, Session, CANCELED, INVALID, LOCAL_FILE, MAX_CHUNK, STREAM,
     },
     ledger::Store,
-    source::{self, Fingerprint, Options, Summary, CHANGED},
+    salvage::{Staged, Staging},
+    source::{self, Fingerprint, Options, Summary, CHANGED, INCOMPLETE},
+    ReadState,
 };
 use futures_util::{stream, StreamExt, TryStreamExt};
 use openpilot_dashcam_upload::{manager::LocalJob, state::Progress, worker::clock};
@@ -22,7 +24,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt},
-    sync::{watch, Semaphore},
+    sync::{oneshot, watch, Semaphore},
     task::JoinHandle,
 };
 
@@ -40,12 +42,14 @@ const RETRIES: usize = 7;
 struct Plan {
     batch_id: String,
     sources: Vec<Fingerprint>,
+    payload: Summary,
     hashes: Vec<Option<String>>,
     streaming: bool,
 }
 
 impl Plan {
-    fn manifest(&self, summary: &Summary) -> Value {
+    fn manifest(&self) -> Value {
+        let summary = &self.payload;
         let files: Vec<_> = summary
             .files
             .iter()
@@ -62,6 +66,7 @@ struct Batch {
     session: Option<Session>,
     received: Vec<u64>,
     complete: bool,
+    skipped: Option<Fault>,
     digests: Vec<String>,
     unconfirmed_files: usize,
 }
@@ -104,7 +109,8 @@ impl Checkpoint {
     }
 
     pub fn complete(&self, index: usize) -> bool {
-        self.batch(index).complete
+        let batch = self.batch(index);
+        batch.complete || batch.skipped.is_some()
     }
 
     pub fn resume(&self, refreshed: Vec<Summary>) -> Self {
@@ -112,11 +118,13 @@ impl Checkpoint {
         let mut batches = Vec::with_capacity(refreshed.len());
         for (index, summary) in refreshed.into_iter().enumerate() {
             let batch = self.batch(index).clone();
-            summaries.push(if batch.complete || batch.plan.is_some() {
-                self.summaries[index].clone()
-            } else {
-                summary
-            });
+            summaries.push(
+                if batch.complete || batch.skipped.is_some() || batch.plan.is_some() {
+                    self.summaries[index].clone()
+                } else {
+                    summary
+                },
+            );
             batches.push(Mutex::new(batch));
         }
         Self {
@@ -154,6 +162,7 @@ impl Checkpoint {
         let mut bytes = 0;
         let results = self.summaries.iter().enumerate().map(|(index, summary)| {
             let batch = self.batch(index);
+            let summary = batch.plan.as_ref().map_or(summary, |plan| &plan.payload);
             let received = if batch.complete { summary.total_size } else { batch.received.iter().sum() };
             bytes += received;
             uploaded += usize::from(batch.complete);
@@ -161,6 +170,7 @@ impl Checkpoint {
                 "segment":summary.segment,"route":summary.route,"segmentIndex":summary.segment_index,
                 "files":summary.files,"totalSize":summary.total_size,"totalSizeLabel":summary.total_size_label,
                 "ok":batch.complete,"transferred":received == summary.total_size,
+                "error":batch.skipped.map(|fault| fault.0),
             })
         }).collect();
         (results, uploaded, bytes)
@@ -200,11 +210,13 @@ impl Meter {
 
 pub struct Run {
     pub checkpoint: Arc<Checkpoint>,
-    pub job: LocalJob,
+    pub job: Arc<LocalJob>,
     root: PathBuf,
     http: Client,
     credentials: Credentials,
     ledger: Arc<Store>,
+    staging: Arc<Staging>,
+    read_state: ReadState,
     slots: Semaphore,
     chunk_sizing: Mutex<ChunkSizing>,
     first_sample: watch::Sender<bool>,
@@ -219,14 +231,18 @@ impl Run {
         http: Client,
         credentials: Credentials,
         ledger: Arc<Store>,
+        staging: Arc<Staging>,
+        read_state: ReadState,
     ) -> Self {
         Self {
             checkpoint,
-            job,
+            job: Arc::new(job),
             root,
             http,
             credentials,
             ledger,
+            staging,
+            read_state,
             slots: Semaphore::new(PARALLEL),
             chunk_sizing: Mutex::default(),
             first_sample: watch::channel(false).0,
@@ -242,6 +258,94 @@ impl Run {
         }
     }
 
+    fn can_salvage(&self) -> bool {
+        super::offroad(&(self.read_state)())
+    }
+
+    fn check_io(&self, stale: bool) -> Result<()> {
+        self.ensure_active()?;
+        if !stale || self.can_salvage() {
+            Ok(())
+        } else {
+            Err(INCOMPLETE)
+        }
+    }
+
+    async fn while_offroad<T>(
+        &self,
+        index: usize,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        if !self.checkpoint.summaries[index].stale {
+            return work.await;
+        }
+        tokio::pin!(work);
+        loop {
+            self.check_io(true)?;
+            tokio::select! {
+                result = &mut work => {
+                    self.check_io(true)?;
+                    return result;
+                }
+                () = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
+        }
+    }
+
+    fn open_original(
+        &self,
+        summary: &Summary,
+        file: &openpilot_dashcam_upload::catalog::SourceFile,
+        expected: Option<Fingerprint>,
+    ) -> Result<(std::fs::File, Fingerprint)> {
+        source::open(&self.root, summary, file, expected, || self.can_salvage())
+    }
+
+    async fn prepare_stale(&self, index: usize, previous: Option<&Plan>) -> Result<Option<Staged>> {
+        let summary = &self.checkpoint.summaries[index];
+        if !summary.stale {
+            return Ok(None);
+        }
+        let item = summary
+            .files
+            .iter()
+            .position(|item| item.name == "rlog.zst")
+            .ok_or(INVALID)?;
+        let permit = self.staging.reserve().await?;
+        self.check_io(true)?;
+        let (source, original) = self.open_original(
+            summary,
+            &summary.files[item],
+            previous.map(|plan| plan.sources[item]),
+        )?;
+        let staging = Arc::clone(&self.staging);
+        let read_state = Arc::clone(&self.read_state);
+        let job = self.job.clone();
+        // A dropped async transfer signals its blocking decoder to stop.
+        let (stopped, live) = oneshot::channel::<()>();
+        let result = tokio::task::spawn_blocking(move || {
+            staging.recover(source, original, permit, || {
+                if stopped.is_closed() || job.canceled() {
+                    Err(CANCELED)
+                } else if !super::offroad(&read_state()) {
+                    Err(INCOMPLETE)
+                } else {
+                    Ok(())
+                }
+            })
+        })
+        .await
+        .map_err(|_| LOCAL_FILE)??;
+        drop(live);
+        self.open_original(summary, &summary.files[item], Some(original))?;
+        if let Some(plan) = previous {
+            if plan.payload.files[item].size != result.size {
+                return Err(CHANGED);
+            }
+        }
+        Ok(Some(result))
+    }
+
     fn progress(&self, phase: &str, message: &str) {
         let mut meter = self
             .meter
@@ -252,6 +356,11 @@ impl Run {
         let mut total = 0;
         for (index, summary) in self.checkpoint.summaries.iter().enumerate() {
             let batch = self.checkpoint.batch(index);
+            if batch.skipped.is_some() {
+                done += 1;
+                continue;
+            }
+            let summary = batch.plan.as_ref().map_or(summary, |plan| &plan.payload);
             bytes += if batch.complete {
                 summary.total_size
             } else {
@@ -317,27 +426,46 @@ impl Run {
         index: usize,
         streaming: bool,
         previous: Option<&Plan>,
+        staged: Option<&Staged>,
     ) -> Result<Plan> {
         let summary = &self.checkpoint.summaries[index];
+        let mut payload = summary.clone();
         let mut sources = Vec::with_capacity(summary.files.len());
         let mut hashes = Vec::with_capacity(summary.files.len());
         for (file_index, item) in summary.files.iter().enumerate() {
             self.ensure_active()?;
             let expected = previous.map(|plan| plan.sources[file_index]);
-            let (source, original) = source::open(&self.root, summary, item, expected)?;
+            let (mut source, original) = self.open_original(summary, item, expected)?;
+            if let Some(staged) = staged.filter(|_| item.name == "rlog.zst") {
+                if staged.original != original {
+                    return Err(CHANGED);
+                }
+                source = staged.reopen()?;
+                payload.files[file_index].size = staged.size;
+                payload.files[file_index].size_label =
+                    openpilot_dashcam_upload::catalog::size_label(staged.size);
+            }
             sources.push(original);
             let hash = if streaming {
                 None
             } else {
                 let mut source = tokio::fs::File::from_std(source);
                 let mut digest = Sha256::new();
-                self.hash_range(&mut source, item.size, &mut digest).await?;
-                source::open(&self.root, summary, item, Some(original))?;
+                self.hash_range(
+                    &mut source,
+                    payload.files[file_index].size,
+                    &mut digest,
+                    summary.stale,
+                )
+                .await?;
+                self.open_original(summary, item, Some(original))?;
                 Some(hex::encode(digest.finalize()))
             };
             hashes.push(hash);
         }
+        payload.refresh_size();
         Ok(Plan {
+            payload,
             batch_id: client::nonce(),
             sources,
             hashes,
@@ -350,10 +478,11 @@ impl Run {
         file: &mut tokio::fs::File,
         mut size: u64,
         digest: &mut Sha256,
+        stale: bool,
     ) -> Result<()> {
         let mut buffer = vec![0; source::BLOCK.min(size as usize)];
         while size > 0 {
-            self.ensure_active()?;
+            self.check_io(stale)?;
             let length = size.min(buffer.len() as u64) as usize;
             file.read_exact(&mut buffer[..length])
                 .await
@@ -369,10 +498,13 @@ impl Run {
         self.ensure_active()?;
         let summary = &self.checkpoint.summaries[index];
         for (item, identity) in summary.files.iter().zip(&plan.sources) {
-            source::open(&self.root, summary, item, Some(*identity))?;
+            self.open_original(summary, item, Some(*identity))?;
         }
-        let manifest = plan.manifest(summary);
-        let begin = || client::begin(&self.http, &self.credentials, &manifest, plan.streaming);
+        let manifest = plan.manifest();
+        let begin = || async {
+            self.check_io(summary.stale)?;
+            client::begin(&self.http, &self.credentials, &manifest, plan.streaming).await
+        };
         if ahead {
             begin().await
         } else {
@@ -381,6 +513,17 @@ impl Run {
     }
 
     async fn send_batch(
+        &self,
+        index: usize,
+        ahead: bool,
+        after: Option<watch::Receiver<bool>>,
+        admitted: watch::Sender<bool>,
+    ) -> Result<Sent> {
+        self.while_offroad(index, self.send_batch_inner(index, ahead, after, admitted))
+            .await
+    }
+
+    async fn send_batch_inner(
         &self,
         index: usize,
         ahead: bool,
@@ -396,13 +539,22 @@ impl Run {
         self.ensure_active()?;
         let previous = self.checkpoint.batch(index).plan.clone();
         let streaming = !self.checkpoint.legacy_checksum.load(Ordering::Relaxed);
+        let staged = match self.prepare_stale(index, previous.as_ref()).await {
+            Err(Fault("unreadable_log")) => {
+                admitted.send_replace(true);
+                return Ok(Sent::Skipped(Fault("unreadable_log")));
+            }
+            other => other?,
+        };
         let mut plan = match previous {
             Some(plan) => plan,
             None => {
                 if !ahead {
                     self.progress("preparing", &summary.segment);
                 }
-                let plan = self.prepare(index, streaming, None).await?;
+                let plan = self
+                    .prepare(index, streaming, None, staged.as_ref())
+                    .await?;
                 self.checkpoint.batch(index).plan = Some(plan.clone());
                 plan
             }
@@ -410,7 +562,8 @@ impl Run {
         let mut reply =
             if plan.streaming && !streaming && self.checkpoint.batch(index).session.is_none() {
                 // A queued streaming plan can survive an interrupted fallback.
-                self.fallback(index, &mut plan, None, ahead).await
+                self.fallback(index, &mut plan, None, ahead, staged.as_ref())
+                    .await
             } else {
                 self.admit(index, &plan, ahead).await
             };
@@ -428,7 +581,9 @@ impl Run {
                 _ => None,
             };
             if let Some(session) = legacy {
-                reply = self.fallback(index, &mut plan, session, ahead).await;
+                reply = self
+                    .fallback(index, &mut plan, session, ahead, staged.as_ref())
+                    .await;
             }
         }
         let reply = match reply {
@@ -449,11 +604,11 @@ impl Run {
             .as_u64()
             .filter(|cap| (1..=MAX_CHUNK as u64).contains(cap))
             .ok_or(INVALID)? as usize;
-        self.checkpoint.batch(index).received = offsets(&reply, summary)?;
+        self.checkpoint.batch(index).received = offsets(&reply, &plan.payload)?;
         admitted.send_replace(true);
         self.progress("uploading", &summary.segment);
         let hashes: Vec<_> = stream::iter(0..summary.files.len())
-            .map(|file| self.send_file(index, file, &plan, &session, cap))
+            .map(|file| self.send_file(index, file, &plan, &session, cap, staged.as_ref()))
             .buffered(PARALLEL)
             .try_collect()
             .await?;
@@ -472,6 +627,7 @@ impl Run {
         plan: &mut Plan,
         session: Option<Session>,
         ahead: bool,
+        staged: Option<&Staged>,
     ) -> Result<Value> {
         self.checkpoint
             .legacy_checksum
@@ -497,7 +653,7 @@ impl Run {
             batch.received.clear();
             batch.digests.clear();
         }
-        *plan = self.prepare(index, false, Some(plan)).await?;
+        *plan = self.prepare(index, false, Some(plan), staged).await?;
         self.checkpoint.batch(index).plan = Some(plan.clone());
         self.admit(index, plan, ahead).await
     }
@@ -526,13 +682,19 @@ impl Run {
         plan: &Plan,
         session: &Session,
         cap: usize,
+        staged: Option<&Staged>,
     ) -> Result<String> {
         let _slot = self.slots.acquire().await.map_err(|_| CANCELED)?;
         self.ensure_active()?;
         let summary = &self.checkpoint.summaries[index];
-        let item = &summary.files[file_index];
+        let original = &summary.files[file_index];
+        let item = &plan.payload.files[file_index];
         let expected = plan.sources[file_index];
-        let (source, _) = source::open(&self.root, summary, item, Some(expected))?;
+        let (mut source, _) = self.open_original(summary, original, Some(expected))?;
+        let staged = staged.filter(|_| item.name == "rlog.zst");
+        if let Some(staged) = staged {
+            source = staged.reopen()?;
+        }
         let mut file = tokio::fs::File::from_std(source);
         let mut digest = Sha256::new();
         let mut hashed = 0;
@@ -544,14 +706,15 @@ impl Run {
         };
         let mut failures = 0;
         loop {
-            self.ensure_active()?;
+            self.check_io(summary.stale)?;
             let offset = self.checkpoint.batch(index).received[file_index];
             if plan.streaming && hashed != offset {
                 digest = Sha256::new();
                 file.seek(std::io::SeekFrom::Start(0))
                     .await
                     .map_err(|_| LOCAL_FILE)?;
-                self.hash_range(&mut file, offset, &mut digest).await?;
+                self.hash_range(&mut file, offset, &mut digest, summary.stale)
+                    .await?;
                 hashed = offset;
             }
             if offset == item.size {
@@ -560,7 +723,7 @@ impl Run {
             // Detect in-place mutation before sending the next chunk. The path
             // is checked again before registration to detect replacement.
             let meta = file.metadata().await.map_err(|_| LOCAL_FILE)?;
-            if source::identity(&meta)? != expected {
+            if staged.is_none() && source::identity(&meta)? != expected {
                 return Err(CHANGED);
             }
             file.seek(std::io::SeekFrom::Start(offset))
@@ -576,6 +739,7 @@ impl Run {
             let end = offset + payload.len() as u64;
             let start = Instant::now();
             let path = format!("/files/{file_index}?offset={offset}");
+            self.check_io(summary.stale)?;
             let sent = session
                 .request(
                     &self.http,
@@ -616,7 +780,7 @@ impl Run {
                             )
                         })
                         .await?;
-                    let received = offsets(&status, summary)?[file_index];
+                    let received = offsets(&status, &plan.payload)?[file_index];
                     if plan.streaming && received == offset {
                         digest = previous_digest;
                         hashed = offset;
@@ -628,7 +792,7 @@ impl Run {
             self.checkpoint.batch(index).received[file_index] = received;
             self.progress("uploading", &format!("{} / {}", summary.segment, item.name));
         }
-        source::open(&self.root, summary, item, Some(expected))?;
+        self.open_original(summary, original, Some(expected))?;
         Ok(plan.hashes[file_index]
             .clone()
             .unwrap_or_else(|| hex::encode(digest.finalize())))
@@ -643,21 +807,24 @@ impl Run {
         let summary = &self.checkpoint.summaries[index];
         let plan = self.checkpoint.batch(index).plan.clone().ok_or(INVALID)?;
         for (item, identity) in summary.files.iter().zip(&plan.sources) {
-            source::open(&self.root, summary, item, Some(*identity))?;
+            self.open_original(summary, item, Some(*identity))?;
         }
         self.progress(
             "notifying",
             &format!("Road Viewer: registering {}", summary.segment),
         );
         let result = self
-            .retry(|| {
-                session.request(
-                    &self.http,
-                    &self.credentials.url,
-                    Method::POST,
-                    "/finish",
-                    body.clone(),
-                )
+            .retry(|| async {
+                self.check_io(summary.stale)?;
+                session
+                    .request(
+                        &self.http,
+                        &self.credentials.url,
+                        Method::POST,
+                        "/finish",
+                        body.clone(),
+                    )
+                    .await
             })
             .await?;
         validate_result(&result)?;
@@ -752,6 +919,7 @@ impl Run {
                 }
                 self.ensure_active()?;
                 match sent {
+                    Sent::Skipped(fault) => self.checkpoint.batch(index).skipped = Some(fault),
                     Sent::Receipt(receipt) => self.completed(index, receipt).await,
                     Sent::Finish(session, body) => {
                         if let Some(next) = queue.front_mut() {
@@ -759,7 +927,9 @@ impl Run {
                             // registration takes the receiver's storage lock.
                             let _ = next.ready.wait_for(|ready| *ready).await;
                         }
-                        let receipt = self.register(index, &session, &body).await?;
+                        let receipt = self
+                            .while_offroad(index, self.register(index, &session, &body))
+                            .await?;
                         self.completed(index, receipt).await;
                     }
                     Sent::Deferred => return Err(INVALID),
@@ -776,6 +946,16 @@ impl Run {
         for mut pending in queue {
             let _ = (&mut pending.task).await;
         }
+        // A blocking decoder may be finishing its current read after task abort.
+        // Wait for its temporary file to drop before publishing job completion.
+        if self
+            .checkpoint
+            .summaries
+            .iter()
+            .any(|summary| summary.stale)
+        {
+            drop(self.staging.reserve().await);
+        }
         let canceled = self.job.canceled() || outcome == Err(CANCELED);
         let bad_source = matches!(
             outcome,
@@ -785,7 +965,10 @@ impl Run {
         );
         if canceled || bad_source {
             let release = (0..self.checkpoint.summaries.len()).filter_map(|index| {
-                if canceled || active == Some(index) {
+                if canceled
+                    || active == Some(index)
+                    || (bad_source && self.checkpoint.summaries[index].stale)
+                {
                     let mut batch = self.checkpoint.batch(index);
                     let session = batch.session.take()?;
                     if bad_source {
@@ -832,6 +1015,7 @@ impl Drop for Pending {
 
 enum Sent {
     Deferred,
+    Skipped(Fault),
     Receipt(Value),
     Finish(Session, Option<Vec<u8>>),
 }
@@ -964,6 +1148,8 @@ mod tests {
                 files: Vec::new(),
                 total_size: 0,
                 total_size_label: String::new(),
+                stale: false,
+                checked_media: Vec::new(),
             }],
             false,
         ));
@@ -977,6 +1163,8 @@ mod tests {
             Client::new(),
             credentials,
             Arc::new(Store::new(temp.path().join("ledger.json"))),
+            Arc::new(Staging::new(temp.path().join("staging"))),
+            Arc::new(super::super::RuntimeState::default),
         );
         let (predecessor, after) = watch::channel(false);
         let (admitted, ready) = watch::channel(false);

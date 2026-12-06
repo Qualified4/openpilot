@@ -44,6 +44,7 @@
    keep their own inner overflow-x scroller, so this does not clip them. */
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting {
   overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl {
@@ -63,7 +64,6 @@
    a slider variant carries four children (track + three buttons) while the
    stepper carries three, so positional rules used to stretch the trailing
    button across the whole row when the order changed. */
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl > .setting-value-arrow--prev,
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl > .setting-step--minus {
   grid-column: 1;
   grid-row: 2;
@@ -74,7 +74,6 @@
   grid-row: 2;
 }
 
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl > .setting-value-arrow--next,
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl > .setting-step--plus {
   grid-column: 3;
   grid-row: 2;
@@ -100,7 +99,6 @@
 }
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--toggle,
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--value,
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--segmented,
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--select {
   display: flex;
@@ -109,61 +107,50 @@
   width: auto;
 }
 
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--value {
-  display: inline-grid;
-  grid-template-columns: 38px minmax(66px, auto) 38px;
-  gap: 0;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--md-outline-var) 54%, transparent);
-  border-radius: var(--r-md);
-  background: var(--md-surface-cont-h);
+.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .settingTop > .ctrl--value {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  grid-template-columns: minmax(70px, 1fr) repeat(2, 44px);
+  justify-self: stretch;
+  width: 100%;
+  gap: 8px;
 }
 
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--value > .setting-value-arrow--prev,
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--value > .val,
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--value > .setting-value-arrow--next {
+.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--value > .val {
+  grid-column: 1;
   grid-row: 1;
-}
-
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .ctrl--value .val {
-  position: relative;
+  justify-self: start;
   width: auto;
   min-width: 66px;
-  max-width: min(120px, 34vw);
-  min-height: 32px;
+  max-width: min(120px, calc(100% - 4px));
+  height: 44px;
+  margin-inline-end: 4px;
   padding: 0 10px;
-  border: 0;
-  border-left: 1px solid color-mix(in srgb, var(--md-outline-var) 34%, transparent);
-  border-right: 1px solid color-mix(in srgb, var(--md-outline-var) 34%, transparent);
-  border-radius: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: center;
 }
 
-.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-value-compact {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--md-surface-cont-hh) 72%, var(--md-surface-cont-h));
+.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-value-compact,
+.page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-value-arrow {
+  border: 1px solid var(--md-outline-var);
+  border-radius: var(--r-md);
+  background: var(--md-surface-cont-h);
   color: var(--md-on-surface);
-  box-shadow: none;
   font-weight: 900;
 }
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-value-arrow {
+  grid-row: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
-  min-width: 38px;
-  min-height: 32px;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
   padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--md-on-surface);
   font-size: var(--fs-label-sm);
-  font-weight: 900;
   line-height: 1;
   touch-action: manipulation;
 }
@@ -410,8 +397,8 @@
    the viewport, so the copy column can never collapse to one character beside
    a wide segmented control. */
 @container (max-width: 600px) {
-  .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .settingTop,
-  .page--setting.setting-layout-split :is(#settingScreenItems, #settingInlineSearchResults) .settingTop {
+  .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .settingTop:not(:has(.nordic-favorite)),
+  .page--setting.setting-layout-split :is(#settingScreenItems, #settingInlineSearchResults) .settingTop:not(:has(.nordic-favorite)) {
     grid-template-columns: minmax(0, 1fr);
   }
 

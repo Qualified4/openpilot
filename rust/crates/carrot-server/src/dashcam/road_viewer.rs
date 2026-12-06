@@ -1,6 +1,7 @@
 mod client;
 mod ledger;
 pub(super) use ledger::SegmentSnapshot;
+mod salvage;
 mod source;
 mod transfer;
 
@@ -9,7 +10,7 @@ use self::{
     source::{Options, Summary},
     transfer::{Checkpoint, Run},
 };
-use super::Uploads;
+use super::{delete::RuntimeState, Uploads};
 use crate::{
     http::{Body, RequestBody},
     http_response::{json_response, text},
@@ -24,6 +25,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::{sync::Mutex as AsyncMutex, task::JoinHandle};
+
+pub(crate) type ReadState = Arc<dyn Fn() -> RuntimeState + Send + Sync>;
+
+fn offroad(runtime: &RuntimeState) -> bool {
+    !runtime.state_unavailable && !runtime.is_onroad
+}
 
 const RETRY_UNAVAILABLE: Fault = Fault("retry_unavailable");
 const SETTINGS: Fault = Fault("local_settings_error");
@@ -45,6 +52,7 @@ pub struct Service {
     root: PathBuf,
     path: PathBuf,
     ledger: Arc<ledger::Store>,
+    staging: Arc<salvage::Staging>,
     uploads: Arc<Uploads>,
     control: AsyncMutex<Control>,
     retries: Mutex<VecDeque<Retry>>,
@@ -58,6 +66,7 @@ impl Service {
         Arc::new(Self {
             root,
             path: state.join("road_viewer_secret.json"),
+            staging: Arc::new(salvage::Staging::new(state.join("rv-salvage-tmp"))),
             ledger: Arc::new(ledger::Store::new(state.join("road_viewer_uploaded.json"))),
             uploads,
             control: AsyncMutex::default(),
@@ -133,7 +142,18 @@ impl Service {
         json!({"state":state,"url":credentials.map_or_else(String::new, |value| value.url),"error":error})
     }
 
+    #[cfg(test)]
     async fn operate(self: &Arc<Self>, action: &str, body: &Json) -> Result<(StatusCode, Json)> {
+        self.operate_with_state(action, body, Arc::new(RuntimeState::default))
+            .await
+    }
+
+    async fn operate_with_state(
+        self: &Arc<Self>,
+        action: &str,
+        body: &Json,
+        read_state: ReadState,
+    ) -> Result<(StatusCode, Json)> {
         let mut control = self.control.try_lock().map_err(|_| Fault("pairing_busy"))?;
         if control.closed {
             return Err(Fault("upload_failed"));
@@ -174,7 +194,9 @@ impl Service {
                     .map_err(|_| SETTINGS)?;
                 self.set_error(None);
             }
-            "summary" | "start" => return self.select(action, body, &mut control).await,
+            "summary" | "start" => {
+                return self.select(action, body, &mut control, read_state).await
+            }
             _ => return Err(Fault("invalid_pairing_request")),
         }
         let mut status = self.status();
@@ -203,6 +225,7 @@ impl Service {
         action: &str,
         body: &Json,
         control: &mut Control,
+        read_state: ReadState,
     ) -> Result<(StatusCode, Json)> {
         let single = vec![body["segment"].clone()];
         let selected = if let Some(segments) = body.get("segments") {
@@ -285,7 +308,9 @@ impl Service {
                     refreshed.push(summary.clone());
                 } else {
                     let mut current =
-                        source::discover(&self.root, &summary.segment, previous.options)?;
+                        source::discover(&self.root, &summary.segment, previous.options, || {
+                            offroad(&read_state())
+                        })?;
                     if previous.only_unuploaded {
                         current
                             .files
@@ -305,13 +330,14 @@ impl Service {
             let root = self.root.clone();
             let ledger = Arc::clone(&self.ledger);
             let target = credentials.clone();
+            let state = Arc::clone(&read_state);
             (summaries, skipped, counts) = tokio::task::spawn_blocking(move || {
                 let snapshot = {
                     let ledger = ledger.read();
                     (only_unuploaded && ledger.matches(&target))
                         .then(|| ledger.snapshot_segments(segments.iter().map(String::as_str)))
                 };
-                partition(&root, &segments, options, snapshot.as_ref())
+                partition(&root, &segments, options, snapshot.as_ref(), &state)
             })
             .await
             .map_err(|_| LOCAL_FILE)??;
@@ -363,6 +389,8 @@ impl Service {
             http,
             credentials,
             Arc::clone(&self.ledger),
+            Arc::clone(&self.staging),
+            read_state,
         ));
         let service = Arc::clone(self);
         let task = tokio::spawn(async move { service.run(run).await });
@@ -424,13 +452,14 @@ fn partition(
     segments: &[String],
     options: Options,
     ledger: Option<&ledger::SegmentSnapshot>,
+    read_state: &ReadState,
 ) -> Result<(Vec<Summary>, Vec<Json>, SelectionCounts)> {
     let mut summaries = Vec::new();
     let mut skipped = Vec::new();
     let mut first_error = LOCAL_FILE;
     let mut counts = SelectionCounts::default();
     for segment in segments {
-        match source::discover(root, segment, options) {
+        match source::discover(root, segment, options, || offroad(&read_state())) {
             Ok(mut summary) => {
                 counts.files += ledger.map_or(0, |ledger| ledger.filter(root, &mut summary));
                 if summary.files.is_empty() {
@@ -494,10 +523,11 @@ fn response(status: StatusCode, value: Json, head: bool) -> Response<Body> {
     response
 }
 
-pub async fn handle(
+pub(crate) async fn handle(
     request: Request<RequestBody>,
     service: &Arc<Service>,
     action: &str,
+    read_state: ReadState,
 ) -> Response<Body> {
     let head = request.method() == Method::HEAD;
     match (request.method(), action) {
@@ -530,7 +560,7 @@ pub async fn handle(
         .filter(Json::is_object)
         .ok_or(Fault("invalid_pairing_request"));
     let result = match result {
-        Ok(body) => service.operate(action, &body).await,
+        Ok(body) => service.operate_with_state(action, &body, read_state).await,
         Err(error) => Err(error),
     };
     match result {

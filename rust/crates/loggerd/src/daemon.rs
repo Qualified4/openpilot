@@ -99,17 +99,33 @@ pub fn run(environment: Environment) -> Result<(), Error> {
     }
     let signal = signal.load(Ordering::Relaxed) as i32;
     diagnostics::emit(log_site!(), Level::Warning, "closing logger".into());
-    if signal == rustix::process::Signal::POWER.as_raw() {
-        diagnostics::emit(log_site!(), Level::Error, "power failure".into());
-        rustix::fs::sync();
-        diagnostics::emit(log_site!(), Level::Error, "sync done".into());
-    }
-    let closed = close_writers(
-        &mut logger,
-        states.iter_mut().filter_map(|state| state.encoder.as_mut()),
+    let closed = finish_shutdown(
         signal,
+        || {
+            close_writers(
+                &mut logger,
+                states.iter_mut().filter_map(|state| state.encoder.as_mut()),
+                signal,
+            )
+        },
+        || {
+            rustix::fs::sync();
+            diagnostics::emit(log_site!(), Level::Error, "sync done".into());
+        },
     );
     recorded.and(closed)
+}
+
+fn finish_shutdown<T>(signal: i32, close: impl FnOnce() -> T, sync: impl FnOnce()) -> T {
+    let power_failure = signal == rustix::process::Signal::POWER.as_raw();
+    if power_failure {
+        diagnostics::emit(log_site!(), Level::Error, "power failure".into());
+    }
+    let result = close();
+    if power_failure {
+        sync();
+    }
+    result
 }
 
 fn close_writers<'a>(
@@ -314,6 +330,22 @@ fn rotate_with_clock(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_failure_syncs_after_closing_even_on_error() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let result = finish_shutdown(
+            rustix::process::Signal::POWER.as_raw(),
+            || {
+                order.borrow_mut().push("close_writers");
+                Err::<(), _>("close failed")
+            },
+            || order.borrow_mut().push("sync"),
+        );
+        assert_eq!(result, Err("close failed"));
+        assert_eq!(*order.borrow(), ["close_writers", "sync"]);
+        finish_shutdown(0, || (), || panic!("unexpected sync"));
+    }
 
     #[test]
     fn a_failed_video_close_keeps_its_lock_and_finishes_other_writers() {

@@ -14,7 +14,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub const ACTIVE_INCOMPLETE_WINDOW_SECS: u64 = 120;
+pub use openpilot_dashcam_upload::catalog::ACTIVE_INCOMPLETE_WINDOW_SECS;
 const MAX_TRAVERSAL_DEPTH: usize = 32;
 
 #[derive(Debug, thiserror::Error)]

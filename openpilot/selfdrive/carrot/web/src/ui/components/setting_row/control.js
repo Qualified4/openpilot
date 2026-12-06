@@ -7,9 +7,7 @@
  * Producing the markup from one place is the first half of fixing that; the
  * behaviour already went through ui/components/commit_gesture.js.
  *
- * The markup is byte-for-byte what the renderer produced before, so the
- * existing stylesheet keeps matching. Behaviour is deliberately not attached
- * here: the caller wires events to the elements it gets back.
+ * Behaviour is wired by the caller using the returned controls.
  */
 
 export const SETTING_CONTROL_KINDS = Object.freeze(["toggle", "segmented", "select", "stepper", "slider"]);
@@ -70,8 +68,8 @@ function buildStepper(doc, ctrl, refs, options) {
   });
   refs.unitButton = createButton(doc, "setting-unit-cycle");
 
-  ctrl.appendChild(refs.minusButton);
   ctrl.appendChild(refs.value);
+  ctrl.appendChild(refs.minusButton);
   ctrl.appendChild(refs.plusButton);
 }
 

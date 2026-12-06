@@ -183,15 +183,18 @@ impl SegmentSnapshot {
                 fs::symlink_metadata(root.join(segment).join(&file.name))
                     .ok()
                     .and_then(|meta| source::identity(&meta).ok())
-                    .is_some_and(|fingerprint| {
-                        fingerprint.size == file.size && fingerprint == *expected
-                    })
+                    .is_some_and(|fingerprint| fingerprint == *expected)
             })
     }
 
-    pub(in crate::dashcam) fn status(&self, root: &Path, segment: &str) -> &'static str {
+    pub(in crate::dashcam) fn status(
+        &self,
+        root: &Path,
+        segment: &str,
+        offroad: bool,
+    ) -> &'static str {
         if self.segments.contains_key(segment) {
-            if let Ok(summary) = source::discover(root, segment, Options::default()) {
+            if let Ok(summary) = source::discover(root, segment, Options::default(), || offroad) {
                 let confirmed = summary
                     .files
                     .iter()

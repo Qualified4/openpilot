@@ -1150,6 +1150,7 @@
 /* Tools notifications: portrait becomes a page-contained notification center. */
 @media (aspect-ratio < 13/10) and (max-width: 639px), (aspect-ratio < 13/10) and (max-height: 649px) {
   .page--tools {
+    --tools-notifications-top: calc(env(safe-area-inset-top, 0px) + var(--tools-page-gutter-block) + 56px);
     --tools-detail-duration: 360ms;
     --tools-log-scroll-gap: 6px;
     --tools-detail-scroll-gap: 10px;
@@ -1171,11 +1172,11 @@
 
   .page--tools > .tools-console-dock {
     position: fixed;
-    top: 0;
+    top: var(--tools-notifications-top);
     left: 0;
     right: 0;
     height: min(72dvh, 620px);
-    max-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height));
+    max-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height) - var(--tools-notifications-top));
     display: flex;
     flex-direction: column;
     padding: calc(env(safe-area-inset-top, 0px) + 12px) var(--tools-page-gutter-inline) max(var(--tools-page-gutter-block), 10px);
@@ -1189,7 +1190,7 @@
     opacity: 1;
     pointer-events: none;
     touch-action: none;
-    transform: translateY(-100%);
+    transform: translateY(calc(-100% - var(--tools-notifications-top)));
     transition: transform 250ms cubic-bezier(.2, 0, 0, 1);
   }
 
@@ -1201,7 +1202,7 @@
   .page--tools > .tools-console-dock.tools-notifications--portrait.is-dragging {
     pointer-events: auto;
     transition: none;
-    transform: translateY(calc(-100% + var(--tools-notification-drag-y, 0px)));
+    transform: translateY(calc(-100% - var(--tools-notifications-top) + var(--tools-notification-drag-y, 0px)));
   }
 
   .page--tools.tools-log-expanded > .tools-console-dock.tools-notifications--portrait.is-dragging {
@@ -1395,14 +1396,14 @@
   #toolsNotificationsBackdrop:not([hidden]):has(+ .tools-notifications--portrait) {
     display: block;
     position: fixed;
-    inset: 0 0 var(--nordic-nav-height);
+    inset: var(--tools-notifications-top) 0 var(--nordic-nav-height);
     z-index: 2199;
     border: 0;
     background: var(--popup-backdrop);
   }
   .page--tools > .tools-console-dock.tools-notifications--portrait:is([data-notification-count="0"], [data-notification-count="1"], [data-notification-count="2"]) {
     height: auto;
-    max-height: min(72dvh, 620px, calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height)));
+    max-height: min(72dvh, 620px, calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height) - var(--tools-notifications-top)));
   }
   .page--tools > .tools-notifications--portrait .tools-console-log {
     padding-block: 4px 28px;

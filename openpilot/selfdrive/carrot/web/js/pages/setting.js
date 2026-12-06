@@ -68,8 +68,6 @@ const settingInlineSearchView = settingSearchRuntime.createInline({
   onApply: (query) => applySettingInlineSearch(query),
   onError: (error) => showAppToast(error?.message || String(error), { tone: "error" }),
 });
-const SETTING_FAVORITES_LONG_PRESS_MS = 620;
-const SETTING_FAVORITES_MOVE_TOLERANCE = 10;
 const settingProfileSectionExpandedState = new Map();
 const settingProfileMenuActions = new WeakMap();
 const settingProfileMenuControllers = new Map();
@@ -183,37 +181,26 @@ function invalidateSettingFavoriteRenderState() {
   }
 }
 
-function renderSettingFavoriteMark(name) {
+let settingFavoriteSaving = false;
+
+function syncSettingFavoriteButton(button, name) {
   const active = isSettingFavorite(name);
-  return `
-    <span class="setting-favorite-mark${active ? " is-active" : ""}" aria-hidden="true">
-      <svg viewBox="0 0 24 24" focusable="false">
-        <path d="M6 3.5h12a1 1 0 0 1 1 1v16l-7-4-7 4v-16a1 1 0 0 1 1-1z"/>
-      </svg>
-    </span>
-  `;
+  button.textContent = active ? "★" : "☆";
+  button.setAttribute("aria-pressed", String(active));
+  button.disabled = settingFavoriteSaving;
 }
 
-function updateSettingFavoriteRowMarks(root = null) {
-  const roots = root
-    ? [root]
-    : [document.getElementById("items"), document.getElementById("settingInlineSearchResults")];
-  roots.forEach((box) => {
-    if (!box) return;
-    box.querySelectorAll(".setting[data-setting-name]").forEach((row) => {
-      const active = isSettingFavorite(row.dataset.settingName);
-      row.classList.toggle("is-favorite", active);
-      const mark = row.querySelector(".setting-favorite-mark");
-      if (mark) mark.classList.toggle("is-active", active);
-    });
-  });
+function syncSettingFavoriteButtons() {
+  for (const button of document.querySelectorAll(".setting[data-setting-name] .nordic-favorite")) {
+    syncSettingFavoriteButton(button, button.closest(".setting").dataset.settingName);
+  }
 }
 
 function refreshSettingFavoriteChrome(options = {}) {
   const animateGroups = options.animateGroups === true;
   renderGroups({ animateGroups });
   syncSettingGroupChrome(CURRENT_GROUP);
-  updateSettingFavoriteRowMarks();
+  syncSettingFavoriteButtons();
 }
 
 async function persistSettingFavorites(nextNames) {
@@ -226,7 +213,7 @@ async function persistSettingFavorites(nextNames) {
 
 async function toggleSettingFavorite(name) {
   const cleanName = String(name || "").trim();
-  if (!cleanName || !findSettingItemByName(cleanName)) return;
+  if (settingFavoriteSaving || !cleanName || !findSettingItemByName(cleanName)) return;
 
   const previous = settingAuxState.favorites.get().slice();
   const exists = previous.includes(cleanName);
@@ -234,20 +221,19 @@ async function toggleSettingFavorite(name) {
     ? previous.filter((entry) => entry !== cleanName)
     : [...previous, cleanName];
 
-  settingAuxState.favorites.replace(next);
-  invalidateSettingFavoriteRenderState();
-  refreshSettingFavoriteChrome({ animateGroups: false });
-
-  if (isSettingFavoritesGroup(CURRENT_GROUP)) {
-    const scrollTop = getSettingItemsScrollTop();
-    renderItems(SETTING_FAVORITES_GROUP, {
-      animateItems: false,
-      scrollMode: "restore",
-      scrollTop,
-    }).catch(() => {});
-  }
-
+  settingFavoriteSaving = true;
   try {
+    settingAuxState.favorites.replace(next);
+    invalidateSettingFavoriteRenderState();
+    refreshSettingFavoriteChrome({ animateGroups: false });
+    if (isSettingFavoritesGroup(CURRENT_GROUP)) {
+      const scrollTop = getSettingItemsScrollTop();
+      renderItems(SETTING_FAVORITES_GROUP, {
+        animateItems: false,
+        scrollMode: "restore",
+        scrollTop,
+      }).catch(() => {});
+    }
     await persistSettingFavorites(getValidSettingFavoriteNames());
     invalidateSettingFavoriteRenderState();
     refreshSettingFavoriteChrome({ animateGroups: false });
@@ -263,6 +249,9 @@ async function toggleSettingFavorite(name) {
       renderItems(SETTING_FAVORITES_GROUP, { animateItems: false, scrollMode: "restore" }).catch(() => {});
     }
     showAppToast(e?.message || getUIText("setting_favorites_save_failed", "Failed to save favorites"), { tone: "error" });
+  } finally {
+    settingFavoriteSaving = false;
+    syncSettingFavoriteButtons();
   }
 }
 
@@ -604,25 +593,28 @@ function renderSettingToolShortcuts() {
 
 function renderGroups(options = {}) {
   const box = document.getElementById("groupList");
+  const favoritesBox = document.getElementById("settingFavorites");
+  const menu = document.getElementById("carrotTabContent");
   const animateGroups = options.animateGroups !== false;
-  if (!box) return;
+  if (!box || !favoritesBox || !menu) return;
   renderSettingToolShortcuts();
-  if (box.dataset.settingGroupSelectionBound !== "1") {
-    box.dataset.settingGroupSelectionBound = "1";
-    box.addEventListener("click", (event) => {
+  if (menu.dataset.settingGroupSelectionBound !== "1") {
+    menu.dataset.settingGroupSelectionBound = "1";
+    menu.addEventListener("click", (event) => {
       if (event.target.closest("button[data-setting-advanced-toggle]")) {
         settingAdvancedOpen = !settingAdvancedOpen;
         renderGroups({ animateGroups: false });
         return;
       }
       const button = event.target.closest("button[data-group]");
-      if (!button || !box.contains(button)) return;
+      if (!button || (!box.contains(button) && !favoritesBox.contains(button))) return;
       selectGroup(button.dataset.group);
     });
   }
 
-  const plan = settingViewRuntime.createGroupPlan({
-    groups: getSettingGroupsForDisplay(),
+  const [favorites, ...groups] = getSettingGroupsForDisplay();
+  const createPlan = (entries) => settingViewRuntime.createGroupPlan({
+    groups: entries,
     currentGroup: CURRENT_GROUP,
     advancedOpen: settingAdvancedOpen,
     ids: settingDerivedRuntime.ids,
@@ -630,7 +622,8 @@ function renderGroups(options = {}) {
     getGroupLabel: getSettingGroupLabel,
   });
   const restoreSearchFocus = settingInlineSearchView.isFocused();
-  settingViewRuntime.renderGroupList(box, plan, { animate: animateGroups });
+  settingViewRuntime.renderGroupList(favoritesBox, createPlan([favorites]));
+  settingViewRuntime.renderGroupList(box, createPlan(groups), { animate: animateGroups });
   globalThis.renderNordicMaster?.();
   mountSettingInlineSearch();
   if (restoreSearchFocus) settingInlineSearchView.focus();
@@ -676,7 +669,6 @@ function getSettingInlineSearchResultsBox() {
   anchor.insertAdjacentElement("afterend", box);
   // Result rows reuse the item interactions; the earlier binding ran before
   // this box existed, so bind it now.
-  bindSettingFavoriteLongPress();
   bindSettingMarqueeDrag();
   return box;
 }
@@ -2027,27 +2019,6 @@ function getSettingDetailTitle(item) {
   return settingItemTitle(item, item?.name || "");
 }
 
-function isSettingInlineControlTarget(target) {
-  return Boolean(target?.closest?.(".ctrl, button, input, select, textarea, a"));
-}
-
-const SETTING_VALUE_CONTROL_HIT_OUTSET = 8;
-
-function isSettingValueControlHit(event, row = null) {
-  if (!event || typeof event.clientX !== "number" || typeof event.clientY !== "number") return false;
-  const root = row || event.target?.closest?.(".setting[data-setting-name]");
-  const ctrl = root?.querySelector?.(".ctrl--value");
-  if (!ctrl) return false;
-  const rect = ctrl.getBoundingClientRect();
-  const outset = SETTING_VALUE_CONTROL_HIT_OUTSET;
-  return (
-    event.clientX >= rect.left - outset &&
-    event.clientX <= rect.right + outset &&
-    event.clientY >= rect.top - outset &&
-    event.clientY <= rect.bottom + outset
-  );
-}
-
 async function selectSettingDetail(group, name, pushHistory = true) {
   const targetGroup = group || CURRENT_GROUP;
   const targetName = String(name || "").trim();
@@ -2462,9 +2433,6 @@ async function transitionSettingItemsContent(renderContent, direction = "forward
   settingGroupTransitionLock = true;
   const snapshot = screenItems.cloneNode(true);
   snapshot.classList.add("setting-screen-snapshot");
-  snapshot.querySelectorAll(".is-longpressing, .is-bouncing").forEach((el) => {
-    el.classList.remove("is-longpressing", "is-bouncing");
-  });
   snapshot.setAttribute("aria-hidden", "true");
   snapshot.style.pointerEvents = "none";
 
@@ -2720,7 +2688,7 @@ async function renderItems(group, options = {}) {
       title: getUIText("setting_favorites_empty_title", "No favorites"),
       description: getUIText(
         "setting_favorites_empty_desc",
-        "Long press a setting to add it. Long press again to remove it.",
+        "Use the star in the upper-right corner of a setting card to add or remove it.",
       ),
     });
     itemsBox.dataset.renderedGroup = group;
@@ -2826,7 +2794,6 @@ async function renderItems(group, options = {}) {
       el.dataset.detailSection = p.detail_section || "";
       el.classList.add("setting--detail-child");
     }
-    el.classList.toggle("is-favorite", isSettingFavorite(name));
 
     const top = document.createElement("div");
     top.className = "settingTop";
@@ -2840,7 +2807,6 @@ async function renderItems(group, options = {}) {
       <div class="setting-title-row">
         ${settingMarqueeHtml(title, "title")}
         ${riskBadge}
-        ${detailMode ? "" : renderSettingFavoriteMark(name)}
       </div>
     `;
 
@@ -2890,18 +2856,13 @@ async function renderItems(group, options = {}) {
     top.appendChild(left);
     top.appendChild(ctrl);
     ctrl.hidden = useRuler;
-    if (detailMode && index === 0 && !profile && !p.detail_parent && !p.search_only && getSettingDerivedModel().getGroupMeta(originGroup)?.category !== "EXCLUDED") {
+    if (!profile && !p.detail_parent && !p.search_only && getSettingDerivedModel().getGroupMeta(originGroup)?.category !== "EXCLUDED") {
       const favorite = document.createElement("button");
       favorite.type = "button";
       favorite.className = "btn nordic-favorite";
-      favorite.textContent = isSettingFavorite(name) ? "★" : "☆";
-      favorite.setAttribute("aria-label", getSettingFavoritesLabel());
-      favorite.setAttribute("aria-pressed", String(isSettingFavorite(name)));
-      favorite.onclick = async () => {
-        await toggleSettingFavorite(name);
-        favorite.textContent = isSettingFavorite(name) ? "★" : "☆";
-        favorite.setAttribute("aria-pressed", String(isSettingFavorite(name)));
-      };
+      favorite.setAttribute("aria-label", `${title || name} · ${getSettingFavoritesLabel()}`);
+      syncSettingFavoriteButton(favorite, name);
+      favorite.onclick = () => toggleSettingFavorite(name);
       top.appendChild(favorite);
     }
 
@@ -3371,12 +3332,7 @@ async function renderItems(group, options = {}) {
         event.preventDefault();
         titleRow.click();
       };
-      el.onclick = (event) => {
-        if (el.dataset.settingSuppressClick === "1") return;
-        if (isSettingValueControlHit(event, el)) return;
-        if (isSettingInlineControlTarget(event.target)) return;
-        selectSettingDetail(group === SETTING_INLINE_SEARCH_GROUP ? group : originGroup, name).catch(() => {});
-      };
+      titleRow.onclick = () => selectSettingDetail(originGroup, name).catch(() => {});
     }
   });
 
@@ -3402,78 +3358,6 @@ async function renderItems(group, options = {}) {
     resetSettingItemsViewport();
   });
 }
-
-function bindSettingFavoriteLongPressOn(itemsBox) {
-  if (!itemsBox || itemsBox.dataset.favoriteLongPressBound === "1") return;
-  itemsBox.dataset.favoriteLongPressBound = "1";
-
-  let press = null;
-
-  function clearPress() {
-    if (!press) return;
-    if (press.timer) clearTimeout(press.timer);
-    press.row?.classList.remove("is-longpressing");
-    press = null;
-  }
-
-  function isIgnoredFavoritePressTarget(event, row) {
-    return isSettingInlineControlTarget(event.target) || isSettingValueControlHit(event, row);
-  }
-
-  itemsBox.addEventListener("pointerdown", (event) => {
-    if (event.button !== undefined && event.button !== 0) return;
-    const row = event.target.closest(".setting[data-setting-name]");
-    if (!row || !itemsBox.contains(row) || isIgnoredFavoritePressTarget(event, row)) return;
-
-    clearPress();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    press = {
-      pointerId: event.pointerId,
-      row,
-      startX,
-      startY,
-      fired: false,
-      timer: window.setTimeout(() => {
-        if (!press || press.row !== row) return;
-        press.fired = true;
-        row.classList.remove("is-longpressing");
-        row.dataset.settingSuppressClick = "1";
-        window.setTimeout(() => {
-          if (row.dataset.settingSuppressClick === "1") delete row.dataset.settingSuppressClick;
-        }, 420);
-        toggleSettingFavorite(row.dataset.settingName).catch(() => {});
-      }, SETTING_FAVORITES_LONG_PRESS_MS),
-    };
-    row.classList.add("is-longpressing");
-  }, { passive: true });
-
-  itemsBox.addEventListener("pointermove", (event) => {
-    if (!press || press.pointerId !== event.pointerId) return;
-    const dx = Math.abs(event.clientX - press.startX);
-    const dy = Math.abs(event.clientY - press.startY);
-    if (dx > SETTING_FAVORITES_MOVE_TOLERANCE || dy > SETTING_FAVORITES_MOVE_TOLERANCE) {
-      clearPress();
-    }
-  }, { passive: true });
-
-  itemsBox.addEventListener("pointerup", clearPress, { passive: true });
-  itemsBox.addEventListener("pointercancel", clearPress, { passive: true });
-  itemsBox.addEventListener("pointerleave", clearPress, { passive: true });
-  itemsBox.addEventListener("contextmenu", (event) => {
-    if (!event.target.closest(".setting[data-setting-name]")) return;
-    event.preventDefault();
-  });
-}
-
-// Favorite long-press and marquee drags follow the row surface: the items
-// screen plus the in-place search results on the group screen.
-function bindSettingFavoriteLongPress() {
-  bindSettingFavoriteLongPressOn(document.getElementById("items"));
-  bindSettingFavoriteLongPressOn(document.getElementById("settingInlineSearchResults"));
-}
-
-bindSettingFavoriteLongPress();
 
 // Let long titles / param names be panned left-right by the user. Automatic
 // movement uses transform, while manual movement uses scrollLeft; never allow

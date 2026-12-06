@@ -20,29 +20,34 @@ const selectionSource = nordicSource.slice(nordicSource.indexOf("  async select(
 
 function node() {
   const events = new Map();
+  const attributes = new Map();
   return {
     hidden: false, children: [], value: "", dataset: {},
     classList: { add() {}, remove() {} },
     addEventListener(type, handler) { events.set(type, handler); },
     dispatch(type) { return events.get(type)?.({ preventDefault() {} }); },
-    show() {}, close() {}, setAttribute() {}, focus() {}, scrollIntoView() {},
+    show() {}, close() {},
+    setAttribute(name, value) { attributes.set(name, value); },
+    getAttribute(name) { return attributes.get(name); },
+    focus() {}, scrollIntoView() {},
     append(...children) { this.children.push(...children); },
     replaceChildren() { this.children = []; },
     get childElementCount() { return this.children.length; },
     querySelector() { return this.children[0]; },
-    click() { return this.onclick?.(); },
+    click() { return events.get("click")?.({ currentTarget: this }) ?? this.onclick?.(); },
   };
 }
 
 function fixture(t) {
   const nodes = new Map();
   const background = node();
+  const triggers = Array.from({ length: 7 }, node);
   const document = {
     getElementById(id) {
       if (!nodes.has(id)) nodes.set(id, node());
       return nodes.get(id);
     },
-    querySelectorAll: () => [background],
+    querySelectorAll: selector => selector === ".nordic-search-trigger" ? triggers : [background],
     createElement: node,
     body: node(),
   };
@@ -84,7 +89,7 @@ function fixture(t) {
   });
   return { search, panel, background, history, destinations, writes,
     input: document.getElementById("hybridSearchInput"), form: document.getElementById("hybridSearchForm"),
-    results: document.getElementById("hybridSearchResults"), open: document.getElementById("hybridSearchOpen"),
+    results: document.getElementById("hybridSearchResults"), triggers, open: triggers[0],
     close: document.getElementById("hybridSearchClose") };
 }
 
@@ -121,4 +126,30 @@ test("Back closes search and Forward strips the overlay state without reopening 
   assert.equal(f.history.state.globalSearch, undefined);
   assert.equal(f.panel.hidden, true);
   assert.deepEqual(f.writes, []);
+});
+
+test("each page header uses the shared search dialog and resets its own expanded state", t => {
+  const f = fixture(t);
+  for (const trigger of f.triggers) {
+    trigger.click();
+    assert.equal(f.panel.hidden, false);
+    assert.deepEqual(f.triggers.filter(button => button.getAttribute("aria-expanded") === "true"), [trigger]);
+    f.close.click();
+    assert.equal(f.search.onPop(f.history.state), true);
+    assert.equal(f.panel.hidden, true);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  }
+});
+
+test("search is placed in page headers and desktop navigation without a standalone row", () => {
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../css/pages/nordic.css", import.meta.url), "utf8");
+  assert.doesNotMatch(html + css, /hybrid-searchbar/);
+  const triggers = html.match(/<button[^>]+class="btn nordic-search-trigger"[^>]*>/g);
+  assert.equal(triggers.length, 7);
+  assert.equal(triggers.filter(button => button.includes('aria-controls="hybridSearchPanel"')).length, 7);
+  for (const title of ["nordicHomeTitle", "v2-title", "nordicSettingsBack", "itemsTitle", "toolsTitle", "nordic_logs"]) {
+    assert.match(html, new RegExp(`nordic-page-header[^\n]*>[\\s\\S]{0,240}${title}[\\s\\S]{0,210}nordic-search-trigger`));
+  }
+  assert.match(html, /<nav class="topbar"[\s\S]*?nordic-search-trigger[^<]*<\/button>\s*<\/nav>/);
 });

@@ -93,7 +93,7 @@ async fn isolated_rv1_fixture() {
                             let path = request.uri().path().to_owned();
                             let request = crate::http::decode_request(request);
                             let response = if let Some(action) = path.strip_prefix("/api/road-viewer/") {
-                                handle(request, &state, action).await
+                                handle(request, &state, action, Arc::new(RuntimeState::default)).await
                             } else if super::super::upload_matches(&path) {
                                 super::super::upload_handle(request, jobs).await
                             } else if path == "/quit" {

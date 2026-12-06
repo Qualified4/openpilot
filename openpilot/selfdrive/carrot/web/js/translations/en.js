@@ -908,7 +908,7 @@ window.CarrotTranslations.register("en", {
     setting_value_invalid: "Enter a valid number.",
     setting_favorites: "Favorites",
     setting_favorites_empty_title: "No favorites",
-    setting_favorites_empty_desc: "Long press a setting to add it. Long press again to remove it.",
+    setting_favorites_empty_desc: "Use the star in the upper-right corner of a setting card to add or remove it.",
     setting_favorite_added: "Added to favorites",
     setting_favorite_removed: "Removed from favorites",
     setting_favorites_save_failed: "Failed to save favorites",

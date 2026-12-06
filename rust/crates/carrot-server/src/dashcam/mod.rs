@@ -28,6 +28,7 @@ mod upload_sync_http;
 
 pub use cache::Service;
 pub use file_routes::{handle as metadata_handle, matches as metadata_matches, MetadataFiles};
+pub(crate) use http::runtime_state;
 pub use http::{handle, matches};
 pub use media::Media;
 pub use media_http::{handle as media_handle, matches as media_matches};

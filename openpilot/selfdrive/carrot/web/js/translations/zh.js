@@ -820,7 +820,7 @@ window.CarrotTranslations.register("zh", {
     setting_value_invalid: "请输入有效数字。",
     setting_favorites: "收藏",
     setting_favorites_empty_title: "暂无收藏",
-    setting_favorites_empty_desc: "长按设置项可添加收藏，再次长按可移除。",
+    setting_favorites_empty_desc: "点击设置卡片右上角的星标按钮，即可添加或取消收藏。",
     setting_favorite_added: "已添加到收藏",
     setting_favorite_removed: "已从收藏中移除",
     setting_favorites_save_failed: "保存收藏失败",

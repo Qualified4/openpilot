@@ -17,7 +17,8 @@ const rule = (css, selector) => {
 };
 
 test("logs tabs render as an equal-width shared segmented control", () => {
-  const tabList = shell.slice(shell.indexOf("<div id=\"logsTabs\""), shell.indexOf("id=\"logsMenu\""));
+  const start = shell.indexOf("<div id=\"logsTabs\"");
+  const tabList = shell.slice(start, shell.indexOf("</div>", start));
 
   assert.match(tabList, /class="logs-tabs c-segmented-control c-segmented-control--equal"/);
   assert.match(tabList, /role="tablist"/);

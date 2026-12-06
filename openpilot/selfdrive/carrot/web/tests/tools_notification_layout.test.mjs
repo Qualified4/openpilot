@@ -16,7 +16,7 @@ test("notification header actions share a centered 44px target", () => {
 
 test("the mobile page budget reserves the same safe-area-aware height as the bottom tabs", () => {
   assert.match(nordic, /:root \{[^}]*--nordic-nav-height: calc\(52px \+ env\(safe-area-inset-bottom/);
-  assert.match(nordic, /--mobile-page-height: calc\(var\(--app-vv-height, 100dvh\) - var\(--mobile-header-height\) - var\(--nordic-nav-height\)\)/);
-  assert.match(nordic, /#pageTools \{\s*--tools-page-height: var\(--mobile-page-height\)/);
-  assert.match(tools, /#toolsNotificationsBackdrop:not\(\[hidden\]\):has\(\+ \.tools-notifications--portrait\) \{[^}]*inset: 0 0 var\(--nordic-nav-height\)/);
+  assert.match(nordic, /--page-shell-height: calc\(var\(--app-vv-height, 100dvh\) - var\(--nordic-nav-height\) - env\(safe-area-inset-top, 0px\)\)/);
+  assert.match(nordic, /#pageTools \{\s*--tools-page-height: var\(--page-shell-height\)/);
+  assert.match(tools, /#toolsNotificationsBackdrop:not\(\[hidden\]\):has\(\+ \.tools-notifications--portrait\) \{[^}]*inset: var\(--tools-notifications-top\) 0 var\(--nordic-nav-height\)/);
 });

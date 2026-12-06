@@ -280,3 +280,138 @@ pub fn validate_selection(root: &Path, segments: &[String]) -> Result<Vec<String
     }
     Ok(segments)
 }
+
+
+// The playback/upload path pins both directories before inspecting children.
+pub fn open_segment(root: &Path, segment: &str) -> Result<rustix::fd::OwnedFd, Error> {
+    use rustix::fs::{self, Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let root = fs::open(root, flags, Mode::empty()).map_err(std::io::Error::from)?;
+    Ok(
+        fs::openat(&root, safe_segment(segment)?, flags, Mode::empty())
+            .map_err(std::io::Error::from)?,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentReadiness {
+    Complete,
+    StaleIncomplete,
+    ActiveOrBlocked,
+}
+
+pub const ACTIVE_INCOMPLETE_WINDOW_SECS: u64 = 120;
+
+pub fn segment_readiness(
+    directory: &rustix::fd::OwnedFd,
+    can_salvage: impl Fn() -> bool,
+) -> SegmentReadiness {
+    use SegmentReadiness::*;
+    readiness(directory, can_salvage).unwrap_or(ActiveOrBlocked)
+}
+
+fn readiness(
+    directory: &rustix::fd::OwnedFd,
+    can_salvage: impl Fn() -> bool,
+) -> std::io::Result<SegmentReadiness> {
+    use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags};
+    use std::io::Read;
+    use SegmentReadiness::*;
+
+    let mut locked = false;
+    let mut nested = false;
+    for entry in Dir::read_from(directory)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if name == b"." || name == b".." {
+            continue;
+        }
+        locked |= name.ends_with(b".lock");
+        nested |= matches!(entry.file_type(), FileType::Directory | FileType::Unknown);
+    }
+    if locked && !can_salvage() {
+        return Ok(ActiveOrBlocked);
+    }
+    let stat = fs::statat(directory, "rlog.zst", AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_size <= 0 {
+        return Ok(ActiveOrBlocked);
+    }
+    if !locked && !nested {
+        return Ok(Complete);
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?;
+    let (latest, locked) = inspect_tree(directory, 0, &|| !locked || can_salvage())?;
+    if !locked {
+        return Ok(Complete);
+    }
+    let age = now.as_nanos() as i128 - latest;
+    if age < i128::from(ACTIVE_INCOMPLETE_WINDOW_SECS) * 1_000_000_000 || !can_salvage() {
+        return Ok(ActiveOrBlocked);
+    }
+
+    let fd = fs::openat(
+        directory,
+        "rlog.zst",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let mut file = std::fs::File::from(fd);
+    let mut magic = [0; 4];
+    if file.metadata()?.is_file()
+        && file.read_exact(&mut magic).is_ok()
+        && magic == [0x28, 0xb5, 0x2f, 0xfd]
+        && can_salvage()
+    {
+        Ok(StaleIncomplete)
+    } else {
+        Ok(ActiveOrBlocked)
+    }
+}
+
+fn inspect_tree(
+    directory: &rustix::fd::OwnedFd,
+    depth: usize,
+    can_salvage: &impl Fn() -> bool,
+) -> std::io::Result<(i128, bool)> {
+    use rustix::fs::{self, AtFlags, Dir, FileType, Mode, OFlags, Stat};
+    fn mtime(stat: Stat) -> i128 {
+        i128::from(stat.st_mtime) * 1_000_000_000 + i128::from(stat.st_mtime_nsec)
+    }
+    if depth > 16 || !can_salvage() {
+        return Err(std::io::Error::other("segment inspection blocked"));
+    }
+    let mut latest = mtime(fs::fstat(directory)?);
+    let mut locked = false;
+    for entry in Dir::read_from(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        if !can_salvage() {
+            return Err(std::io::Error::other("segment inspection blocked"));
+        }
+        let stat = fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        latest = latest.max(mtime(stat));
+        locked |= name.to_bytes().ends_with(b".lock");
+        match FileType::from_raw_mode(stat.st_mode) {
+            FileType::RegularFile => {}
+            FileType::Directory => {
+                let child = fs::openat(
+                    directory,
+                    name,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )?;
+                let (modified, child_lock) = inspect_tree(&child, depth + 1, can_salvage)?;
+                latest = latest.max(modified);
+                locked |= child_lock;
+            }
+            _ => return Err(std::io::Error::other("unsupported segment entry")),
+        }
+    }
+    Ok((latest, locked))
+}

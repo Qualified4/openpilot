@@ -773,7 +773,8 @@ export function createDialogController(environment = {}) {
 
   function onDocumentKeydown(event) {
     if (!activeDialog) return;
-    if (event.key === "Escape" && activeDialog.dismissToBackground) {
+    const cancelPrompt = activeDialog.mode === "prompt" && !composingInput && !event.isComposing;
+    if (event.key === "Escape" && (activeDialog.dismissToBackground || cancelPrompt)) {
       event.preventDefault();
       dismissAppDialog();
       return;

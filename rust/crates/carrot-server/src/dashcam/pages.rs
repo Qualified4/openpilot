@@ -146,6 +146,7 @@ fn prepare_route_page(
 fn attach_upload_status(
     service: &Service,
     (paired, ledger): (bool, Option<&road_viewer::SegmentSnapshot>),
+    runtime: &RuntimeState,
     prepared: PreparedRoutePage,
 ) -> Result<Value, Failure> {
     let mut uploaded = 0;
@@ -154,10 +155,13 @@ fn attach_upload_status(
     for (index, segment) in prepared.all_segments.iter().enumerate() {
         let status = ledger
             .and_then(|ledger| {
-                segment
-                    .string()
-                    .ok()
-                    .map(|name| ledger.status(&service.root, &name))
+                segment.string().ok().map(|name| {
+                    ledger.status(
+                        &service.root,
+                        &name,
+                        !runtime.is_onroad && !runtime.state_unavailable,
+                    )
+                })
             })
             .unwrap_or("unuploaded");
         uploaded += usize::from(status == "uploaded");
@@ -294,7 +298,7 @@ pub(super) fn routes_payload(
         road_viewer.upload_status_snapshot(seg_names.iter().map(String::as_str));
     let page = prepared
         .into_iter()
-        .map(|item| attach_upload_status(service, (paired, snapshot.as_ref()), item))
+        .map(|item| attach_upload_status(service, (paired, snapshot.as_ref()), runtime, item))
         .collect::<Result<Vec<_>, _>>()?;
 
     let storage = service.storage_info().unwrap_or(Value::Null);
@@ -377,7 +381,7 @@ pub(super) fn segments_payload(
         .collect();
     let (paired, snapshot) =
         road_viewer.upload_status_snapshot(seg_names.iter().map(String::as_str));
-    let page = attach_upload_status(service, (paired, snapshot.as_ref()), prepared)?;
+    let page = attach_upload_status(service, (paired, snapshot.as_ref()), runtime, prepared)?;
     Ok(Some(Value::object([
         ("ok", Value::Bool(true)),
         ("route", Value::text(route)),
