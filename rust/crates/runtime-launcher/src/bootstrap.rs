@@ -12,6 +12,7 @@ use services::{background, model_update, recovery};
 use crate::{handoff, overlay, package::Manifest, watchdog::Server, Error};
 use std::{
     env,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     process::{Command, Stdio},
     sync::{
@@ -200,6 +201,53 @@ fn model_boot_fallback(
     }
 }
 
+fn manager_cpu_list(value: &OsStr) -> Option<&str> {
+    let value = value.to_str()?.trim();
+    let parse_cpu = |cpu: &str| -> Option<u8> {
+        if cpu.is_empty() || !cpu.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        // AGNOS has four little cores (0–3) and four big cores (4–7).
+        cpu.parse::<u8>().ok().filter(|&cpu| cpu <= 7)
+    };
+    for item in value.split(',') {
+        let (first, last) = item.split_once('-').unwrap_or((item, item));
+        if parse_cpu(first)? > parse_cpu(last)? {
+            return None;
+        }
+    }
+    Some(value)
+}
+
+fn manager_command(paths: &Paths, cpus: Option<OsString>) -> Command {
+    let manager = paths.binary("openpilot-manager");
+    if paths.system.join("AGNOS").is_file() {
+        // Unpinned services share the little cores. Daemons with dedicated cores
+        // can replace this inherited affinity through sched_setaffinity.
+        let mut mask = "0-3";
+        if let Some(cpus) = cpus.as_deref() {
+            // Check the override against the kernel before starting the manager.
+            // The current affinity can be narrower than the available cpuset.
+            if let Some(cpus) = manager_cpu_list(cpus).filter(|cpus| {
+                Command::new("taskset")
+                    .args(["-c", "--", cpus, "/bin/true"])
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+            }) {
+                mask = cpus;
+            } else {
+                eprintln!("warning: invalid or unavailable OPENPILOT_MANAGER_CPUS; using {mask}");
+            }
+        }
+        let mut command = Command::new("taskset");
+        command.args(["-c", "--", mask]).arg(manager);
+        command
+    } else {
+        Command::new(manager)
+    }
+}
+
 fn ready(
     paths: &Paths,
     lock: &File,
@@ -257,15 +305,7 @@ fn ready(
     model_update(paths)?;
     // The manager's UI needs the display; the logo shows until it draws.
     spinner.hide();
-    let mut manager = if paths.system.join("AGNOS").is_file() {
-        let mut command = Command::new("taskset");
-        command
-            .args(["-c", "0-5"])
-            .arg(paths.binary("openpilot-manager"));
-        command
-    } else {
-        Command::new(paths.binary("openpilot-manager"))
-    };
+    let mut manager = manager_command(paths, env::var_os("OPENPILOT_MANAGER_CPUS"));
     Manifest::bind_descendant(&mut manager, &paths.repository, &package_digest)?;
     manager
         .env_remove("CARROT_BIG_MODEL_STARTUP_FAILED")
@@ -578,6 +618,66 @@ mod boot_fallback_tests {
         assert!(model_boot_fallback(status(0), true).unwrap());
         assert!(model_boot_fallback(status(75), false).unwrap());
         assert!(model_boot_fallback(status(1), false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod manager_cpu_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn affinity_is_agnos_only_and_invalid_overrides_use_the_little_core_default() {
+        let system = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            system: system.path().to_owned(),
+            ..Paths::default()
+        };
+        let manager = paths.binary("openpilot-manager");
+
+        let command = manager_command(&paths, Some("0-5".into()));
+        assert_eq!(command.get_program(), manager.as_os_str());
+        assert_eq!(command.get_args().count(), 0);
+
+        File::create(paths.system.join("AGNOS")).unwrap();
+        let invalid = [
+            "", " \t", "-p", "foo", "5-2", "0,,3", "0,", ",3", "0-", "-1", "+1", "0 -3", "0- 3",
+            "0-1-3", "0-6:2", "8", "0-8", "255", "١",
+        ];
+        let invalid = invalid
+            .into_iter()
+            .map(OsStr::new)
+            .chain([OsStr::from_bytes(b"\xff")]);
+        for cpus in std::iter::once(None).chain(invalid.map(Some)) {
+            assert_eq!(cpus.and_then(manager_cpu_list), None, "{cpus:?}");
+            let command = manager_command(&paths, cpus.map(OsString::from));
+            assert_eq!(command.get_program(), "taskset");
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                [
+                    "-c".as_ref(),
+                    "--".as_ref(),
+                    OsStr::new("0-3"),
+                    manager.as_os_str()
+                ],
+                "{cpus:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_trimmed_cpu_lists_and_agnos_core_boundaries() {
+        for (input, expected) in [
+            (" 0-5 ", "0-5"),
+            ("\t0-3\n", "0-3"),
+            ("0,1,2,3", "0,1,2,3"),
+            ("0-3,5,7", "0-3,5,7"),
+            ("0-7", "0-7"),
+            ("7", "7"),
+            ("7-7", "7-7"),
+        ] {
+            assert_eq!(manager_cpu_list(OsStr::new(input)), Some(expected));
+        }
     }
 }
 

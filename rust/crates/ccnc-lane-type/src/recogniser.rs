@@ -60,6 +60,9 @@ pub struct Recogniser {
     /// Reuse each side's rows / maps while the geometry inputs are bit-identical (strip::MapCache).
     pub map_cache_on: bool,
     map_cache: [strip::MapCache; 2],
+    /// Reusable per-side strip extraction scratch and output tensor buffers (0 per-frame heap allocs).
+    scratch: [strip::StripScratch; 2],
+    strip_bufs: [Vec<f32>; 2],
     pub timing: Timing,
     /// How the second side runs (tail::Sides, STRIPNET_SIDES) and its resident thread for `Worker`.
     pub sides: crate::tail::Sides,
@@ -101,12 +104,46 @@ impl Recogniser {
             threads: 2,
             map_cache_on: strip::map_cache_enabled(),
             map_cache: Default::default(),
+            scratch: Default::default(),
+            strip_bufs: Default::default(),
             timing: Timing::default(),
             sides: crate::tail::sides(),
             worker: None,
             record: false,
             last: [None, None],
         }
+    }
+
+    pub(crate) fn dist(&self) -> &[f64] {
+        &self.dist
+    }
+
+    /// Drops and joins any resident side worker thread without altering `self.sides`.
+    /// Called before changing thread CPU affinity so no worker thread remains pinned to a
+    /// stale core mask during a transition.
+    pub fn drop_worker(&mut self) {
+        self.worker = None;
+    }
+
+    /// Updates side execution mode dynamically (e.g. `ClusterHud` runtime toggle).
+    /// Drops any resident worker thread so `Seq` keeps zero background threads and a subsequent
+    /// `Worker` mode spawns a fresh thread inheriting the updated affinity and nice.
+    pub fn set_sides(&mut self, sides: crate::tail::Sides) {
+        self.sides = sides;
+        self.worker = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_worker(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scratch_allocated_bytes(&self) -> usize {
+        self.scratch[0].allocated_bytes()
+            + self.scratch[1].allocated_bytes()
+            + self.strip_bufs[0].capacity() * std::mem::size_of::<f32>()
+            + self.strip_bufs[1].capacity() * std::mem::size_of::<f32>()
     }
 
     pub fn reset(&mut self) {
@@ -266,9 +303,12 @@ impl Recogniser {
         let mirror = self.model.mirror_right;
         let dist = &self.dist;
         let cache_on = self.map_cache_on;
-        let extract = |side: usize, cache: &mut strip::MapCache| {
+        let extract = |side: usize,
+                       cache: &mut strip::MapCache,
+                       scratch: &mut strip::StripScratch,
+                       out_buf: &mut Vec<f32>| {
             let mut st = strip::Stages::default();
-            let s = strip::extract_cached(
+            let ok = strip::extract_cached_into(
                 image,
                 &frame.lines[side],
                 &m,
@@ -277,10 +317,13 @@ impl Recogniser {
                 dist,
                 &mut st,
                 cache_on.then_some(cache),
+                scratch,
+                out_buf,
             );
-            (s, st)
+            (ok, st)
         };
-        // Both sides in parallel (2 threads, as the Python daemon's cv2.setNumThreads(2)), unless STRIPNET_SIDES=seq.
+        // Both sides sequentially on the caller by default (core 4 `seq`, zero extra worker thread),
+        // or in parallel when `STRIPNET_SIDES=worker|spawn` or `CcncClusterDisplay=1` fallback.
         let threads = self.threads;
         let mode = if threads > 1 {
             self.sides
@@ -293,28 +336,38 @@ impl Recogniser {
         let worker = self.worker.as_ref();
         let mut wait_ns = 0u64;
         let caches = &mut self.map_cache;
-        let extracted: Vec<(usize, (Option<Vec<f32>>, strip::Stages))> = if eligible.len() == 2 {
-            let [c0, c1] = caches; // eligible == [0, 1]
-            let (b, a, w) = crate::tail::pair(mode, worker, || extract(1, c1), || extract(0, c0));
-            wait_ns += w;
-            vec![(0, a), (1, b)]
-        } else {
-            eligible
-                .iter()
-                .map(|&s| (s, extract(s, &mut caches[s])))
-                .collect()
-        };
+        let scratches = &mut self.scratch;
+        let strip_bufs = &mut self.strip_bufs;
         let mut stages = strip::Stages::default();
-        let mut strips: Vec<(usize, Option<Vec<f32>>)> = extracted
-            .into_iter()
-            .map(|(side, (s, st))| {
+        let mut valid = [false; 2];
+        let mut strips: Vec<usize> = Vec::with_capacity(2);
+        if eligible.len() == 2 && mode != crate::tail::Sides::Seq {
+            let [c0, c1] = caches; // eligible == [0, 1]
+            let [sc0, sc1] = scratches;
+            let [sb0, sb1] = strip_bufs;
+            let ((ok1, st1), (ok0, st0), w) = crate::tail::pair(
+                mode,
+                worker,
+                || extract(1, c1, sc1, sb1),
+                || extract(0, c0, sc0, sb0),
+            );
+            wait_ns += w;
+            stages.add(&st0);
+            stages.add(&st1);
+            valid = [ok0, ok1];
+        } else {
+            // Sequential path: reuse scratches[0] for both sides to halve steady-state RAM.
+            for &side in &eligible {
+                let (ok, st) = extract(side, &mut caches[side], &mut scratches[0], &mut strip_bufs[side]);
                 stages.add(&st);
-                (side, s)
-            })
-            .collect();
-        strips.retain(|(side, s)| {
-            if s.is_none() {
-                out[*side] = Some(filter_input(
+                valid[side] = ok;
+            }
+        }
+        for &side in &eligible {
+            if valid[side] {
+                strips.push(side);
+            } else {
+                out[side] = Some(filter_input(
                     "unknown",
                     "unknown",
                     0.,
@@ -324,12 +377,11 @@ impl Recogniser {
                     "invalid_lane_geometry",
                 ));
             }
-            s.is_some()
-        });
+        }
         let infer_start = Instant::now();
         let model = &self.model;
         let record = self.record;
-        let run = |side: usize, s: &Vec<f32>| -> anyhow::Result<((Decision, Option<Diag>), f64)> {
+        let run = |side: usize, s: &[f32]| -> anyhow::Result<((Decision, Option<Diag>), f64)> {
             let t0 = Instant::now();
             let (t, c) = model.forward_side(side, s)?;
             let ms = t0.elapsed().as_nanos() as f64 / 1e6;
@@ -348,23 +400,24 @@ impl Recogniser {
         };
         let mut infer_side_ms = [0.; 2];
         let decisions: Vec<(usize, (Decision, Option<Diag>))> = if strips.len() == 2 {
+            let (s0, s1) = (strips[0], strips[1]);
             let (b, a, w) = crate::tail::pair(
                 mode,
                 worker,
-                || run(strips[1].0, strips[1].1.as_ref().unwrap()),
-                || run(strips[0].0, strips[0].1.as_ref().unwrap()),
+                || run(s1, &strip_bufs[s1]),
+                || run(s0, &strip_bufs[s0]),
             );
             wait_ns += w;
             let ((a, ma), (b, mb)) = (a?, b?);
             infer_side_ms = [ma, mb];
-            vec![(strips[0].0, a), (strips[1].0, b)]
+            vec![(s0, a), (s1, b)]
         } else {
             strips
                 .iter()
-                .map(|(side, s)| {
-                    let (r, ms) = run(*side, s.as_ref().unwrap())?;
-                    infer_side_ms[*side] = ms;
-                    Ok((*side, r))
+                .map(|&side| {
+                    let (r, ms) = run(side, &strip_bufs[side])?;
+                    infer_side_ms[side] = ms;
+                    Ok((side, r))
                 })
                 .collect::<anyhow::Result<_>>()?
         };
@@ -460,5 +513,133 @@ impl Recogniser {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::load_model;
+    use crate::tail::Sides;
+
+    fn sample_frame_and_nv12() -> (Vec<u8>, usize, usize, usize, usize, Frame) {
+        let (width, height, stride) = (1344, 760, 1408);
+        let uv_offset = stride * height + 128;
+        let len = uv_offset + stride * height / 2;
+        let mut pixels = vec![90u8; len];
+        for y in 0..height {
+            let distance = 1141.5 * 1.22 / (y as f64 - 380.).max(0.1);
+            for x in 0..width {
+                let lateral = (x as f64 - 672.) * distance / 1141.5;
+                let left = y >= 390 && (lateral + 1.75).abs() < 0.075;
+                let right = y >= 390 && (lateral - 1.75).abs() < 0.075 && distance % 7. < 3.;
+                pixels[y * stride + x] = if left {
+                    217
+                } else if right {
+                    220
+                } else {
+                    87
+                };
+                if y % 2 == 0 && x % 2 == 0 {
+                    let chroma = uv_offset + (y / 2) * stride + x;
+                    pixels[chroma..chroma + 2].copy_from_slice(if left {
+                        &[67, 162]
+                    } else {
+                        &[128, 128]
+                    });
+                }
+            }
+        }
+        let line = |lat: f64| LineF64 {
+            x: vec![0., 5., 10., 15., 21., 40.],
+            y: vec![lat; 6],
+            z: vec![1.22; 6],
+        };
+        let frame = Frame {
+            lines: [line(-1.75), line(1.75)],
+            probs: [0.95, 0.95],
+            rpy: [0., 0., 0.],
+            k: [[1141.5, 0., 672.], [0., 1141.5, 380.], [0., 0., 1.]],
+            stamp: 10_000_000_000,
+            odometer: 0.,
+            blinker: false,
+            lcs: 0,
+            v_ego: 12.,
+            lead_d_rel: None,
+        };
+        (pixels, width, height, stride, uv_offset, frame)
+    }
+
+    #[test]
+    fn seq_mode_spawns_zero_workers_reuses_scratch_and_matches_worker_mode() {
+        let (pixels, w, h, stride, uv_offset, mut frame) = sample_frame_and_nv12();
+        let image = Nv12::from_buffer(&pixels, w, h, stride, uv_offset).unwrap();
+
+        let mut r_seq = Recogniser::new(load_model().unwrap());
+        r_seq.sides = Sides::Seq;
+        r_seq.record = true;
+
+        let mut r_worker = Recogniser::new(load_model().unwrap());
+        r_worker.sides = Sides::Worker;
+        r_worker.record = true;
+
+        let mut steady_bytes = 0usize;
+        for i in 0..8usize {
+            frame.stamp = 10_000_000_000 + i as i64 * 50_000_000;
+            frame.odometer = i as f64 * 0.6;
+            let res_seq = r_seq.process(&image, &frame).unwrap();
+            let res_wrk = r_worker.process(&image, &frame).unwrap();
+
+            assert!(!r_seq.has_worker(), "seq mode must spawn 0 worker threads");
+            assert!(r_worker.has_worker(), "worker mode spawns 1 worker thread");
+            assert_eq!(res_seq[0].kind, res_wrk[0].kind);
+            assert_eq!(res_seq[0].color, res_wrk[0].color);
+            assert_eq!(res_seq[1].kind, res_wrk[1].kind);
+            assert_eq!(res_seq[1].color, res_wrk[1].color);
+            assert_eq!(
+                r_seq.last[0].as_ref().unwrap().strip_sha,
+                r_worker.last[0].as_ref().unwrap().strip_sha
+            );
+            assert_eq!(
+                r_seq.last[1].as_ref().unwrap().strip_sha,
+                r_worker.last[1].as_ref().unwrap().strip_sha
+            );
+
+            if i == 0 {
+                steady_bytes = r_seq.scratch_allocated_bytes();
+                assert!(steady_bytes > 0);
+            } else {
+                assert_eq!(
+                    r_seq.scratch_allocated_bytes(),
+                    steady_bytes,
+                    "Recogniser scratch grew on frame {i}"
+                );
+            }
+        }
+
+        // Dynamic mode switch: Seq -> Worker -> Seq must cleanly spawn and join the worker,
+        // producing identical outputs across transitions.
+        r_seq.set_sides(Sides::Worker);
+        assert!(!r_seq.has_worker());
+        frame.stamp += 50_000_000;
+        frame.odometer += 0.6;
+        let res_after_worker = r_seq.process(&image, &frame).unwrap();
+        let res_ref_worker = r_worker.process(&image, &frame).unwrap();
+        assert!(r_seq.has_worker());
+        assert_eq!(res_after_worker[0].kind, res_ref_worker[0].kind);
+        assert_eq!(res_after_worker[1].kind, res_ref_worker[1].kind);
+        assert_eq!(
+            r_seq.last[0].as_ref().unwrap().strip_sha,
+            r_worker.last[0].as_ref().unwrap().strip_sha
+        );
+        r_seq.set_sides(Sides::Seq);
+        assert!(!r_seq.has_worker());
+        frame.stamp += 50_000_000;
+        frame.odometer += 0.6;
+        let res_back_seq = r_seq.process(&image, &frame).unwrap();
+        let res_ref_worker2 = r_worker.process(&image, &frame).unwrap();
+        assert!(!r_seq.has_worker());
+        assert_eq!(res_back_seq[0].kind, res_ref_worker2[0].kind);
+        assert_eq!(res_back_seq[1].kind, res_ref_worker2[1].kind);
     }
 }

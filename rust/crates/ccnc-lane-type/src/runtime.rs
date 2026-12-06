@@ -11,11 +11,151 @@ use openpilot_msgq::{MultiSubscriber, Publisher, Subscription, VisionClient, Vis
 use rustix::time::{clock_gettime, ClockId};
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
         Arc,
     },
     time::Duration,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Nv12Band {
+    y_start: usize,
+    y_end: usize,
+    uv_start: usize,
+    uv_end: usize,
+}
+
+impl Nv12Band {
+    /// Computes the byte ranges `[y_start..y_end)` and `[uv_start..uv_end)` needed for an NV12
+    /// strip spanning `y_min..=y_max`. Includes 1 guard row below `y_max` (clamped) and the
+    /// full bilinear UV row pair `(y_min/2)..=(y_max/2 + 1)` (clamped) so both 1D and 2D paths
+    /// read 100% valid pixels identical to a full-frame copy.
+    fn from_y_bounds(
+        y_min: usize,
+        y_max: usize,
+        width: usize,
+        height: usize,
+        stride: usize,
+        uv_offset: usize,
+        len: usize,
+    ) -> Option<Self> {
+        if width == 0
+            || height < 2
+            || width % 2 != 0
+            || height % 2 != 0
+            || stride < width
+            || uv_offset < stride.checked_mul(height)?
+            || y_min > y_max
+            || y_max >= height
+        {
+            return None;
+        }
+        let ch = height / 2;
+        let uv_plane_end = uv_offset.checked_add(stride.checked_mul(ch)?)?;
+        if len < uv_plane_end {
+            return None;
+        }
+        let y_row_end = (y_max + 1).min(height - 1);
+        let uv_row_start = y_min / 2;
+        let uv_row_end = (y_max / 2 + 1).min(ch - 1);
+        Some(Self {
+            y_start: y_min * stride,
+            y_end: (y_row_end + 1) * stride,
+            uv_start: uv_offset + uv_row_start * stride,
+            uv_end: uv_offset + (uv_row_end + 1) * stride,
+        })
+    }
+
+    #[cfg(test)]
+    fn copied_bytes(self) -> usize {
+        (self.y_end - self.y_start) + (self.uv_end - self.uv_start)
+    }
+}
+
+/// Copies `[offset..offset + dst.len())` from a live 8-byte-aligned VisionIPC mapping using the
+/// exact atomic access widths (`AtomicU64` below `word_end`, `AtomicU8` for tail bytes) defined by
+/// `openpilot-msgq`'s `ImageMemory`.
+///
+/// # Safety
+/// `base_addr` must be an 8-byte-aligned exposed provenance address of a live mapping of at least
+/// `data_len` bytes, and `offset + dst.len() <= data_len`.
+unsafe fn copy_atomic_range(base_addr: usize, data_len: usize, offset: usize, dst: &mut [u8]) {
+    debug_assert!(base_addr != 0 && base_addr % 8 == 0);
+    debug_assert!(offset.checked_add(dst.len()).is_some_and(|e| e <= data_len));
+    let word_end = data_len / 8 * 8;
+    let base = std::ptr::with_exposed_provenance::<u8>(base_addr);
+    let mut pos = offset;
+    let end = offset + dst.len();
+    let mut out = 0usize;
+    let word_region_end = end.min(word_end);
+
+    // 1. Leading unaligned prefix inside the first 8-byte atomic word.
+    if pos < word_region_end && pos % 8 != 0 {
+        let word_off = pos & !7;
+        let word = AtomicU64::from_ptr(base.add(word_off).cast::<u64>() as *mut u64)
+            .load(Ordering::Relaxed)
+            .to_ne_bytes();
+        let in_word = pos - word_off;
+        let take = (8 - in_word).min(word_region_end - pos);
+        dst[out..out + take].copy_from_slice(&word[in_word..in_word + take]);
+        pos += take;
+        out += take;
+    }
+
+    // 2. Bulk aligned 8-byte atomic words.
+    let aligned_end = word_region_end & !7;
+    while pos < aligned_end {
+        let word = AtomicU64::from_ptr(base.add(pos).cast::<u64>() as *mut u64)
+            .load(Ordering::Relaxed);
+        dst[out..out + 8].copy_from_slice(&word.to_ne_bytes());
+        pos += 8;
+        out += 8;
+    }
+
+    // 3. Trailing partial bytes inside the last complete 8-byte atomic word.
+    if pos < word_region_end {
+        let word = AtomicU64::from_ptr(base.add(pos).cast::<u64>() as *mut u64)
+            .load(Ordering::Relaxed)
+            .to_ne_bytes();
+        let take = word_region_end - pos;
+        dst[out..out + take].copy_from_slice(&word[..take]);
+        pos += take;
+        out += take;
+    }
+
+    // 4. Tail bytes beyond `word_end` (accessed via byte atomics).
+    while pos < end {
+        dst[out] = AtomicU8::from_ptr(base.add(pos) as *mut u8).load(Ordering::Relaxed);
+        pos += 1;
+        out += 1;
+    }
+}
+
+/// Copies only the active Y and UV row bands of an NV12 frame into their matching offsets in `dst`.
+///
+/// # Safety
+/// Same requirements as `copy_atomic_range`; `dst.len() >= data_len` and `band` lies within `data_len`.
+unsafe fn copy_nv12_band_atomic(base_addr: usize, data_len: usize, band: Nv12Band, dst: &mut [u8]) {
+    copy_atomic_range(
+        base_addr,
+        data_len,
+        band.y_start,
+        &mut dst[band.y_start..band.y_end],
+    );
+    copy_atomic_range(
+        base_addr,
+        data_len,
+        band.uv_start,
+        &mut dst[band.uv_start..band.uv_end],
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RetainedSlot {
+    index: usize,
+    data_address: usize,
+    generation: u64,
+}
 
 const INPUTS: [&str; 6] = [
     "modelV2",
@@ -156,19 +296,118 @@ fn capacity(service: &str) -> usize {
         .queue_size
 }
 
+fn apply_startup_placement(
+    watcher: &mut crate::tail::PlacementWatcher,
+    on_device: bool,
+    mut apply: impl FnMut(u64, i32) -> crate::tail::AppliedScheduling,
+) -> crate::tail::Sides {
+    let target = watcher.current();
+    if !on_device {
+        let observed = crate::tail::observe_scheduling();
+        eprintln!(
+            "ccnc_lane_type: placement requested_cpus={:#x} sides={} reason={} on_device=false {}",
+            target.cpu_mask,
+            target.sides.as_str(),
+            target.reason.as_str(),
+            observed.format_summary("observed"),
+        );
+        return target.sides;
+    }
+    let applied = apply(target.cpu_mask, crate::tail::DEFAULT_NICE);
+    if applied.affinity_verified(target.cpu_mask) {
+        watcher.commit(target);
+        eprintln!(
+            "ccnc_lane_type: placement requested_cpus={:#x} sides={} reason={} status=committed {}",
+            target.cpu_mask,
+            target.sides.as_str(),
+            target.reason.as_str(),
+            applied.format_summary("applied"),
+        );
+        target.sides
+    } else {
+        // Never enable a side worker when the target affinity mask was not verified by the kernel.
+        let active_sides = if watcher.is_env_overridden() {
+            target.sides
+        } else {
+            crate::tail::Sides::Seq
+        };
+        if !watcher.is_env_overridden() {
+            watcher.mark_unapplied(applied.cpu_mask, active_sides);
+        }
+        eprintln!(
+            "ccnc_lane_type: placement requested_cpus={:#x} sides={} active_sides={} reason={} status=deferred {}",
+            target.cpu_mask,
+            target.sides.as_str(),
+            active_sides.as_str(),
+            target.reason.as_str(),
+            applied.format_summary("applied"),
+        );
+        active_sides
+    }
+}
+
+fn apply_placement_transition(
+    watcher: &mut crate::tail::PlacementWatcher,
+    recogniser: &mut Recogniser,
+    next: crate::tail::Placement,
+    on_device: bool,
+    mut apply: impl FnMut(u64, i32) -> crate::tail::AppliedScheduling,
+) -> bool {
+    if !on_device {
+        let observed = crate::tail::observe_scheduling();
+        recogniser.set_sides(next.sides);
+        watcher.commit(next);
+        eprintln!(
+            "ccnc_lane_type: placement_switch requested_cpus={:#x} sides={} reason={} on_device=false {}",
+            next.cpu_mask,
+            next.sides.as_str(),
+            next.reason.as_str(),
+            observed.format_summary("observed"),
+        );
+        return true;
+    }
+    // Join and drop any existing worker thread before switching CPU affinity without mutating
+    // `recogniser.sides` yet, so no stale worker survives on the old mask and a refused
+    // affinity change never spawns a worker on the old core (e.g. core 4).
+    recogniser.drop_worker();
+    let applied = apply(next.cpu_mask, crate::tail::DEFAULT_NICE);
+    if applied.affinity_verified(next.cpu_mask) {
+        recogniser.set_sides(next.sides);
+        watcher.commit(next);
+        eprintln!(
+            "ccnc_lane_type: placement_switch requested_cpus={:#x} sides={} reason={} status=committed {}",
+            next.cpu_mask,
+            next.sides.as_str(),
+            next.reason.as_str(),
+            applied.format_summary("applied"),
+        );
+        true
+    } else {
+        watcher.mark_unverified();
+        eprintln!(
+            "ccnc_lane_type: placement_switch requested_cpus={:#x} sides={} active_sides={} reason={} status=deferred {}",
+            next.cpu_mask,
+            next.sides.as_str(),
+            recogniser.sides.as_str(),
+            next.reason.as_str(),
+            applied.format_summary("applied"),
+        );
+        false
+    }
+}
+
 pub fn run() -> anyhow::Result<()> {
     let stopping = Arc::new(AtomicBool::new(false));
     for signal in [libc::SIGTERM, libc::SIGINT] {
         signal_hook::flag::register(signal, Arc::clone(&stopping))?;
     }
-    if std::path::Path::new("/TICI").is_file() {
-        // SAFETY: nice only changes the current thread's priority.
-        unsafe { libc::nice(10) };
-        let cpus = crate::tail::cpu_mask();
-        if !crate::tail::pin_cpus(cpus) {
-            eprintln!("ccnc_lane_type: CPU mask {cpus:#x} refused");
-        }
-    }
+    let on_device = std::path::Path::new("/TICI").is_file();
+    let mut placement_watcher = crate::tail::PlacementWatcher::for_runtime(monotonic_ns());
+    let initial_sides = apply_startup_placement(
+        &mut placement_watcher,
+        on_device,
+        crate::tail::apply_scheduling,
+    );
     crate::tail::tune_allocator();
     let model = load_model()?;
     let specs = INPUTS.map(|endpoint| Subscription {
@@ -179,13 +418,25 @@ pub fn run() -> anyhow::Result<()> {
     let mut input = MultiSubscriber::for_runtime(&specs)?;
     let mut output = Publisher::for_runtime(SERVICE, capacity(SERVICE))?;
     let mut camera = VisionClient::new("camerad", VisionStream::Road, false)?;
-    let mut frames = FrameBuffer::default();
+    let mut camera_generation = 0u64;
+    let mut frames: FrameBuffer<RetainedSlot> = FrameBuffer::default();
     let mut pixels = Vec::new();
-    let mut daemon = Daemon::new(Recogniser::new(model));
+    let mut recogniser = Recogniser::new(model);
+    recogniser.set_sides(initial_sides);
+    let mut daemon = Daemon::new(recogniser);
     let mut last_error = None;
     let mut offset = init_boottime_offset(monotonic_ns, || clock_ns(ClockId::Boottime));
     let mut last_eof_boot: Option<u64> = None;
     while !stopping.load(Ordering::Relaxed) {
+        if let Some(next_placement) = placement_watcher.poll(monotonic_ns()) {
+            apply_placement_transition(
+                &mut placement_watcher,
+                &mut daemon.recogniser,
+                next_placement,
+                on_device,
+                crate::tail::apply_scheduling,
+            );
+        }
         let mut model = None;
         for message in input.receive(Duration::from_millis(100))? {
             if let Some(event) = messages::parse(&message.bytes) {
@@ -205,17 +456,23 @@ pub fn run() -> anyhow::Result<()> {
             if !camera.connect()? {
                 continue;
             }
+            camera_generation = camera_generation.wrapping_add(1);
         }
         for _ in 0..64 {
             let Some(frame) = camera.receive(Duration::ZERO)? else {
                 break;
             };
             let metadata = *frame.metadata();
+            let data_address = frame.data_address();
             // Live camerad publishes the legacy VIPC valid bit as false.
             frames.push(Buffered {
                 frame_id: metadata.frame_id,
                 eof: metadata.timestamp_eof,
-                buf: metadata.index,
+                buf: RetainedSlot {
+                    index: metadata.index,
+                    data_address,
+                    generation: camera_generation,
+                },
                 recv_ns: monotonic_ns(),
             });
         }
@@ -264,10 +521,11 @@ pub fn run() -> anyhow::Result<()> {
             continue;
         };
         model.timestamp_eof = model_eof;
-        let retained = camera.retained_buffer(frame.buf)?;
+        let retained = camera.retained_buffer(frame.buf.index)?;
         let layout = retained.layout();
         // Never retain a Rust slice into a buffer which camerad can recycle.
-        // Verify the producer ID around the single copy, then infer on private bytes.
+        // Verify the producer ID around the single copy (only the active 4.5-20 m row band),
+        // then infer on private bytes.
         let drop_reason = |now| {
             let id = retained
                 .frame_id()
@@ -280,8 +538,39 @@ pub fn run() -> anyhow::Result<()> {
         if drop_reason(now).is_some() {
             continue;
         }
-        pixels.resize(layout.len, 0);
-        retained.copy_into(&mut pixels)?;
+        if pixels.len() != layout.len {
+            pixels.resize(layout.len, 0);
+        }
+        if let Some((y_min, y_max)) =
+            daemon.strip_y_bounds(&model, now, stamp, layout.width, layout.height)
+        {
+            if let Some(band) = Nv12Band::from_y_bounds(
+                y_min,
+                y_max,
+                layout.width,
+                layout.height,
+                layout.stride,
+                layout.uv_offset,
+                layout.len,
+            ) {
+                if frame.buf.generation == camera_generation
+                    && frame.buf.data_address != 0
+                    && frame.buf.data_address % 8 == 0
+                {
+                    // SAFETY: `retained` borrows `&camera` for the same connection generation,
+                    // keeping the VisionIPC mapping live for `layout.len` bytes; `band` is
+                    // bounds-checked within `layout.len`, and producer recycling is verified
+                    // around the copy via `drop_reason`.
+                    unsafe {
+                        copy_nv12_band_atomic(frame.buf.data_address, layout.len, band, &mut pixels);
+                    }
+                } else {
+                    retained.copy_into(&mut pixels)?;
+                }
+            } else {
+                retained.copy_into(&mut pixels)?;
+            }
+        }
         if drop_reason(monotonic_ns()).is_some() {
             continue;
         }
@@ -724,5 +1013,489 @@ mod tests {
         );
         assert_eq!(pkt["left"]["displayResetNs"], restart_stamp);
         assert_eq!(pkt["right"]["displayResetNs"], restart_stamp);
+    }
+
+    #[test]
+    fn partial_nv12_band_copy_matches_full_frame_bit_identically() {
+        use crate::messages::{Calibration, CarState, DeviceState, Line, ModelV2};
+        use crate::strip::{self, RemapRule, StripScratch, DEFAULT_STRIP};
+
+        // 1. Realistic C4 os04c10 padded NV12 layout (1344x760, stride 1408, uv_offset 1408*760+128)
+        let (width, height, stride) = (1344usize, 760usize, 1408usize);
+        let uv_offset = stride * height + 128;
+        let len = uv_offset + stride * (height / 2);
+        // 8-byte aligned backing allocation simulating VisionIPC mmap.
+        let words = len.div_ceil(8);
+        let mut aligned_src = vec![0u64; words];
+        let src_bytes: &mut [u8] = unsafe {
+            std::slice::from_raw_parts_mut(aligned_src.as_mut_ptr().cast::<u8>(), len)
+        };
+        let mut seed = 0x1234_5678u32;
+        for b in src_bytes.iter_mut() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (seed >> 24) as u8;
+        }
+        let src_addr = src_bytes.as_ptr().expose_provenance();
+
+        let mut daemon = Daemon::new(Recogniser::new(load_model().unwrap()));
+        let stamp = 20_000_000_000i64;
+        let lane = |lat: f32| Line {
+            x: vec![0., 5., 10., 15., 21., 40.],
+            y: vec![lat; 6],
+            z: vec![1.22; 6],
+        };
+        let model = ModelV2 {
+            frame_id: 7,
+            timestamp_eof: stamp as u64,
+            lane_lines: vec![lane(-5.25), lane(-1.75), lane(1.75)],
+            lane_line_probs: vec![0.95, 0.95, 0.95],
+            lane_change_state: 0,
+        };
+
+        // Stale inputs -> strip_y_bounds returns None (0 bytes copied)
+        assert_eq!(daemon.strip_y_bounds(&model, stamp, stamp, width, height), None);
+
+        daemon.latest.calibration = Some((
+            Calibration {
+                cal_status: 1,
+                rpy_calib: vec![0.005, -0.008, 0.01],
+            },
+            true,
+            stamp,
+        ));
+        daemon.latest.car = Some((
+            CarState {
+                v_ego: 15.0,
+                left_blinker: false,
+                right_blinker: false,
+            },
+            stamp,
+        ));
+        daemon.latest.device = Some((
+            DeviceState {
+                started: true,
+                device_type: 7, // mici
+            },
+            stamp,
+        ));
+        daemon.latest.sensor = Some(3); // os04c10
+
+        let (y_min, y_max) = daemon
+            .strip_y_bounds(&model, stamp, stamp, width, height)
+            .expect("valid strip_y_bounds");
+        let band = Nv12Band::from_y_bounds(y_min, y_max, width, height, stride, uv_offset, len)
+            .expect("valid Nv12Band");
+        // Partial band must copy substantially less than the full 1.53+ MB frame
+        assert!(
+            band.copied_bytes() < len / 2,
+            "expected >50% copy reduction, copied={} full={}",
+            band.copied_bytes(),
+            len
+        );
+
+        // Fill private destination with poison bytes outside the copied band to prove no
+        // out-of-band row is ever read by strip extraction.
+        let mut partial_pixels = vec![0xA5u8; len];
+        unsafe {
+            copy_nv12_band_atomic(src_addr, len, band, &mut partial_pixels);
+        }
+        let full_img = Nv12::from_buffer(src_bytes, width, height, stride, uv_offset).unwrap();
+        let part_img = Nv12::from_buffer(&partial_pixels, width, height, stride, uv_offset).unwrap();
+
+        let camera = crate::daemon::road_camera("mici", "os04c10").unwrap();
+        let k = crate::daemon::intrinsics(camera, width, height);
+        let m = strip::projection([0.005, -0.008, 0.01], &k);
+        let dist = strip::distances();
+        let mut scratch = StripScratch::default();
+        for side_idx in [1usize, 2usize] {
+            let line = crate::daemon::line_of(&model.lane_lines[side_idx], 0.);
+            let r = strip::rows(&line, &m, height, &dist).unwrap();
+            let g = strip::maps(&r, &m, DEFAULT_STRIP.half_m, DEFAULT_STRIP.cols);
+            for rule in [
+                RemapRule::OpenCv,
+                RemapRule::KleidiCv { fused: true },
+                RemapRule::KleidiCv { fused: false },
+            ] {
+                let mut st_a = strip::Stages::default();
+                let mut st_b = strip::Stages::default();
+                let mut out_full = Vec::new();
+                let mut out_part = Vec::new();
+                strip::sample_timed_into(
+                    &full_img,
+                    &g,
+                    DEFAULT_STRIP,
+                    side_idx == 2,
+                    rule,
+                    &mut st_a,
+                    &mut scratch,
+                    &mut out_full,
+                );
+                strip::sample_timed_into(
+                    &part_img,
+                    &g,
+                    DEFAULT_STRIP,
+                    side_idx == 2,
+                    rule,
+                    &mut st_b,
+                    &mut scratch,
+                    &mut out_part,
+                );
+                assert_eq!(out_full.len(), out_part.len());
+                for (idx, (&a, &b)) in out_full.iter().zip(&out_part).enumerate() {
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "partial vs full NV12 mismatch side={side_idx} rule={rule:?} idx={idx}"
+                    );
+                }
+            }
+        }
+
+        // 2. Unaligned stride / uv_offset / odd tail stress test for copy_atomic_range
+        let (uw, uh, ustride) = (64usize, 36usize, 66usize);
+        let u_uv_off = ustride * uh + 3;
+        let u_len = u_uv_off + ustride * (uh / 2) + 5; // non-multiple of 8 tail
+        let mut u_aligned = vec![0u64; u_len.div_ceil(8)];
+        let u_src: &mut [u8] =
+            unsafe { std::slice::from_raw_parts_mut(u_aligned.as_mut_ptr().cast::<u8>(), u_len) };
+        for (i, b) in u_src.iter_mut().enumerate() {
+            *b = ((i * 131 + 7) % 256) as u8;
+        }
+        let u_addr = u_src.as_ptr().expose_provenance();
+        let u_band = Nv12Band::from_y_bounds(5, 34, uw, uh, ustride, u_uv_off, u_len).unwrap();
+        let mut u_dst = vec![0x5Au8; u_len];
+        unsafe {
+            copy_nv12_band_atomic(u_addr, u_len, u_band, &mut u_dst);
+        }
+        assert_eq!(
+            &u_dst[u_band.y_start..u_band.y_end],
+            &u_src[u_band.y_start..u_band.y_end]
+        );
+        assert_eq!(
+            &u_dst[u_band.uv_start..u_band.uv_end],
+            &u_src[u_band.uv_start..u_band.uv_end]
+        );
+        // Also verify tail bytes past word_end via copy_atomic_range
+        let mut tail_dst = vec![0u8; 13];
+        unsafe {
+            copy_atomic_range(u_addr, u_len, u_len - 13, &mut tail_dst);
+        }
+        assert_eq!(&tail_dst[..], &u_src[u_len - 13..]);
+
+        // 3. Extreme inverted z projection must safely return None without debug overflow
+        //    or release wrapping.
+        let extreme_lane = Line {
+            x: vec![0., 5., 10., 15., 21., 40.],
+            y: vec![-1.75; 6],
+            z: vec![-1e6, -1e6, 0., 1e18, 1e18, 1e18],
+        };
+        let extreme_model = ModelV2 {
+            frame_id: 8,
+            timestamp_eof: stamp as u64,
+            lane_lines: vec![extreme_lane.clone(), extreme_lane.clone(), extreme_lane],
+            lane_line_probs: vec![0.95, 0.95, 0.95],
+            lane_change_state: 0,
+        };
+        assert_eq!(
+            daemon.strip_y_bounds(&extreme_model, stamp, stamp, width, height),
+            None
+        );
+    }
+
+    #[test]
+    fn placement_transition_defers_on_affinity_refusal_and_commits_on_retry() {
+        use crate::tail::{
+            AppliedScheduling, PlacementReason, PlacementWatcher, Sides, DEFAULT_CPUS,
+            FALLBACK_LITTLE_CPUS,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let hud_path = dir.path().join("ClusterHud");
+        let disp_path = dir.path().join("CcncClusterDisplay");
+        std::fs::write(&hud_path, "0").unwrap();
+        std::fs::write(&disp_path, "0").unwrap();
+
+        let ok_sched = |mask: u64, nice: i32| AppliedScheduling {
+            policy_ok: true,
+            nice_ok: true,
+            affinity_ok: true,
+            policy_err: None,
+            nice_err: None,
+            affinity_err: None,
+            policy: Some(libc::SCHED_OTHER),
+            nice: Some(nice),
+            cpu_mask: Some(mask),
+        };
+        let refused_sched = |actual_mask: u64, nice: i32| AppliedScheduling {
+            policy_ok: true,
+            nice_ok: true,
+            affinity_ok: false,
+            policy_err: None,
+            nice_err: None,
+            affinity_err: Some(libc::EINVAL),
+            policy: Some(libc::SCHED_OTHER),
+            nice: Some(nice),
+            cpu_mask: Some(actual_mask),
+        };
+        let mismatch_sched = |actual_mask: u64, nice: i32| AppliedScheduling {
+            policy_ok: true,
+            nice_ok: true,
+            affinity_ok: true,
+            policy_err: None,
+            nice_err: None,
+            affinity_err: None,
+            policy: Some(libc::SCHED_OTHER),
+            nice: Some(nice),
+            cpu_mask: Some(actual_mask),
+        };
+
+        let mut watcher = PlacementWatcher::new(
+            None,
+            None,
+            hud_path.clone(),
+            disp_path.clone(),
+            10_000_000_000,
+            1_000_000_000,
+        );
+        let initial_sides = apply_startup_placement(&mut watcher, true, ok_sched);
+        assert_eq!(initial_sides, Sides::Seq);
+        let mut recogniser = Recogniser::new(load_model().unwrap());
+        recogniser.set_sides(initial_sides);
+        assert_eq!(recogniser.sides, Sides::Seq);
+        assert!(!recogniser.has_worker());
+
+        // 1. ClusterHud turns ON while cpuset refuses 0-2 (EINVAL, stays on core 4).
+        //    Must keep Seq (no worker on core 4) and leave watcher uncommitted for retry.
+        std::fs::write(&hud_path, "1").unwrap();
+        let next = watcher.poll(11_000_000_000).expect("detect ClusterHud=1");
+        assert_eq!(next.cpu_mask, FALLBACK_LITTLE_CPUS);
+        assert_eq!(next.sides, Sides::Worker);
+        assert!(!apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            next,
+            true,
+            |_, nice| refused_sched(DEFAULT_CPUS, nice),
+        ));
+        assert_eq!(recogniser.sides, Sides::Seq);
+        assert!(!recogniser.has_worker());
+        assert_eq!(watcher.current().cpu_mask, DEFAULT_CPUS);
+        assert_eq!(watcher.current().sides, Sides::Seq);
+
+        // 2. Next 1 Hz poll retries automatically; kernel readback mismatch must also defer.
+        let retry1 = watcher.poll(12_000_000_000).expect("auto-retry after EINVAL");
+        assert_eq!(retry1, next);
+        assert!(!apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            retry1,
+            true,
+            |_, nice| mismatch_sched(DEFAULT_CPUS, nice),
+        ));
+        assert_eq!(recogniser.sides, Sides::Seq);
+        assert_eq!(watcher.current().cpu_mask, DEFAULT_CPUS);
+
+        // 3. Next 1 Hz poll retries again and succeeds with verified 0-2 -> commits Worker.
+        let retry2 = watcher
+            .poll(13_000_000_000)
+            .expect("auto-retry after readback mismatch");
+        assert!(apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            retry2,
+            true,
+            ok_sched,
+        ));
+        assert_eq!(recogniser.sides, Sides::Worker);
+        assert_eq!(watcher.current().cpu_mask, FALLBACK_LITTLE_CPUS);
+        assert_eq!(watcher.current().sides, Sides::Worker);
+        assert_eq!(watcher.current().reason, PlacementReason::ClusterHudFallback);
+        assert_eq!(watcher.poll(14_000_000_000), None);
+
+        // 4. ClusterHud turns OFF; if core 4 affinity is temporarily refused, drop existing
+        //    worker safely, stay in Worker on 0-2, and retry until core 4 succeeds.
+        std::fs::write(&hud_path, "0").unwrap();
+        let back = watcher.poll(15_000_000_000).expect("detect ClusterHud=0");
+        assert_eq!(back.cpu_mask, DEFAULT_CPUS);
+        assert_eq!(back.sides, Sides::Seq);
+        assert!(!apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            back,
+            true,
+            |_, nice| refused_sched(FALLBACK_LITTLE_CPUS, nice),
+        ));
+        assert!(!recogniser.has_worker());
+        assert_eq!(recogniser.sides, Sides::Worker);
+        assert_eq!(watcher.current().cpu_mask, FALLBACK_LITTLE_CPUS);
+
+        let back_retry = watcher.poll(16_000_000_000).expect("auto-retry return to core 4");
+        assert!(apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            back_retry,
+            true,
+            ok_sched,
+        ));
+        assert_eq!(recogniser.sides, Sides::Seq);
+        assert!(!recogniser.has_worker());
+        assert_eq!(watcher.current().cpu_mask, DEFAULT_CPUS);
+        assert_eq!(watcher.current().sides, Sides::Seq);
+        assert_eq!(watcher.poll(17_000_000_000), None);
+
+        // 5. Startup failure when ClusterHud=1 must defer Worker (stay Seq) and retry at 1 Hz.
+        std::fs::write(&hud_path, "1").unwrap();
+        let mut boot_watcher = PlacementWatcher::new(
+            None,
+            None,
+            hud_path,
+            disp_path,
+            20_000_000_000,
+            1_000_000_000,
+        );
+        let boot_sides =
+            apply_startup_placement(&mut boot_watcher, true, |_, nice| refused_sched(DEFAULT_CPUS, nice));
+        assert_eq!(boot_sides, Sides::Seq);
+        assert_eq!(boot_watcher.current().cpu_mask, DEFAULT_CPUS);
+        assert_eq!(boot_watcher.current().sides, Sides::Seq);
+        let boot_retry = boot_watcher
+            .poll(21_000_000_000)
+            .expect("retry deferred startup fallback");
+        assert_eq!(boot_retry.cpu_mask, FALLBACK_LITTLE_CPUS);
+        assert_eq!(boot_retry.sides, Sides::Worker);
+    }
+
+    #[test]
+    fn placement_transition_restores_original_core_after_partial_mask_and_hud_revert() {
+        use crate::tail::{
+            AppliedScheduling, PlacementReason, PlacementWatcher, Sides, DEFAULT_CPUS,
+            FALLBACK_LITTLE_CPUS,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let hud_path = dir.path().join("ClusterHud");
+        let disp_path = dir.path().join("CcncClusterDisplay");
+        std::fs::write(&hud_path, "0").unwrap();
+        std::fs::write(&disp_path, "0").unwrap();
+
+        let ok_sched = |mask: u64, nice: i32| AppliedScheduling {
+            policy_ok: true,
+            nice_ok: true,
+            affinity_ok: true,
+            policy_err: None,
+            nice_err: None,
+            affinity_err: None,
+            policy: Some(libc::SCHED_OTHER),
+            nice: Some(nice),
+            cpu_mask: Some(mask),
+        };
+        let partial_sched = |actual_mask: u64, nice: i32| AppliedScheduling {
+            policy_ok: true,
+            nice_ok: true,
+            affinity_ok: true,
+            policy_err: None,
+            nice_err: None,
+            affinity_err: None,
+            policy: Some(libc::SCHED_OTHER),
+            nice: Some(nice),
+            cpu_mask: Some(actual_mask),
+        };
+
+        // 1. Confirm default core 4 / Seq at startup.
+        let mut watcher = PlacementWatcher::new(
+            None,
+            None,
+            hud_path.clone(),
+            disp_path.clone(),
+            10_000_000_000,
+            1_000_000_000,
+        );
+        let initial_sides = apply_startup_placement(&mut watcher, true, ok_sched);
+        assert_eq!(initial_sides, Sides::Seq);
+        assert!(!watcher.is_dirty());
+        let mut recogniser = Recogniser::new(load_model().unwrap());
+        recogniser.set_sides(initial_sides);
+
+        // 2. Enable ClusterHud=1 -> requests 0-2, but kernel only allows CPU 0 (partial mask 0x1).
+        //    Verification fails (0x1 != 0x7), so Seq stays active and watcher is marked dirty.
+        std::fs::write(&hud_path, "1").unwrap();
+        let to_fallback = watcher.poll(11_000_000_000).expect("detect ClusterHud=1");
+        assert_eq!(to_fallback.cpu_mask, FALLBACK_LITTLE_CPUS);
+        assert_eq!(to_fallback.sides, Sides::Worker);
+        assert!(!apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            to_fallback,
+            true,
+            |_, nice| partial_sched(1 << 0, nice),
+        ));
+        assert_eq!(recogniser.sides, Sides::Seq);
+        assert!(!recogniser.has_worker());
+        assert_eq!(watcher.current().cpu_mask, DEFAULT_CPUS);
+        assert!(watcher.is_dirty());
+
+        // 3. Revert ClusterHud=0 before 0-2 ever succeeded: desired (core 4 / Seq) equals
+        //    last committed `current`, yet poll() MUST return Some(core 4 / Seq) because
+        //    actual kernel affinity diverged to CPU 0 (dirty == true).
+        std::fs::write(&hud_path, "0").unwrap();
+        let restore = watcher
+            .poll(12_000_000_000)
+            .expect("must reconcile core 4 after partial mask and HUD revert");
+        assert_eq!(restore.cpu_mask, DEFAULT_CPUS);
+        assert_eq!(restore.sides, Sides::Seq);
+        assert_eq!(restore.reason, PlacementReason::DefaultCore4Seq);
+        assert!(apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            restore,
+            true,
+            ok_sched,
+        ));
+        assert_eq!(recogniser.sides, Sides::Seq);
+        assert!(!recogniser.has_worker());
+        assert_eq!(watcher.current().cpu_mask, DEFAULT_CPUS);
+        assert!(!watcher.is_dirty());
+        assert_eq!(watcher.poll(13_000_000_000), None);
+
+        // 4. Reverse direction: commit 0-2 / Worker, disable ClusterHud -> partial mask 0x1,
+        //    re-enable ClusterHud=1 -> poll() MUST reconcile 0-2 / Worker and clear dirty.
+        std::fs::write(&hud_path, "1").unwrap();
+        let fallback_ok = watcher.poll(14_000_000_000).expect("switch to 0-2");
+        assert!(apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            fallback_ok,
+            true,
+            ok_sched,
+        ));
+        assert!(!watcher.is_dirty());
+
+        std::fs::write(&hud_path, "0").unwrap();
+        let back_attempt = watcher.poll(15_000_000_000).expect("attempt core 4");
+        assert!(!apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            back_attempt,
+            true,
+            |_, nice| partial_sched(1 << 0, nice),
+        ));
+        assert!(watcher.is_dirty());
+        assert_eq!(watcher.current().cpu_mask, FALLBACK_LITTLE_CPUS);
+
+        std::fs::write(&hud_path, "1").unwrap();
+        let restore_fallback = watcher
+            .poll(16_000_000_000)
+            .expect("must reconcile 0-2 after partial mask and HUD re-enable");
+        assert_eq!(restore_fallback.cpu_mask, FALLBACK_LITTLE_CPUS);
+        assert_eq!(restore_fallback.sides, Sides::Worker);
+        assert!(apply_placement_transition(
+            &mut watcher,
+            &mut recogniser,
+            restore_fallback,
+            true,
+            ok_sched,
+        ));
+        assert!(!watcher.is_dirty());
+        assert_eq!(watcher.poll(17_000_000_000), None);
     }
 }

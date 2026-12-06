@@ -148,6 +148,7 @@ pub fn interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
 }
 
 /// The integer source rows of a line (Extractor.rows): (ys, d, lat, zz), or None when its geometry is unusable.
+#[derive(Default)]
 pub struct Rows {
     pub ys: Vec<i64>,
     pub d: Vec<f64>,
@@ -155,9 +156,43 @@ pub struct Rows {
     pub zz: Vec<f64>,
 }
 
-pub fn rows(line: &LineF64, m: &Mat3, height: usize, dist: &[f64]) -> Option<Rows> {
+/// Validates projected endpoint finiteness, row ordering (`top <= bottom`), and minimum
+/// 9-row height (`bottom - top >= 8`) without any possibility of integer overflow or wrapping.
+/// Shared by both `row_bounds()` and `rows_into()`.
+fn clamp_row_span(v_near: f64, v_far: f64, height: usize) -> Option<(usize, usize)> {
+    if !v_near.is_finite() || !v_far.is_finite() || !(v_far < v_near) {
+        return None;
+    }
+    let h_i64 = i64::try_from(height).ok()?;
+    if h_i64 < 9 {
+        return None;
+    }
+    let hood = (height as f64 * HOOD_FRACTION) as i64 - 1;
+    let max_row = hood.min(h_i64 - 1);
+    if max_row < 8 {
+        return None;
+    }
+    let near_floor = v_near.floor();
+    let far_ceil = v_far.ceil();
+    if near_floor < 8.0 || far_ceil > max_row as f64 {
+        return None;
+    }
+    let top = (far_ceil as i64).max(0);
+    let bottom = (near_floor as i64).min(max_row);
+    if top > bottom || bottom.checked_sub(top).is_none_or(|span| span < 8) {
+        return None;
+    }
+    Some((usize::try_from(top).ok()?, usize::try_from(bottom).ok()?))
+}
+
+/// Fast O(1) endpoint check returning `(top, bottom)` inclusive Y row bounds matching `rows()`.
+/// Returns `None` whenever `rows()` is guaranteed to return `None` (invalid line, `p2 <= 0.1`
+/// or non-finite projection at near/far distance, inverted bounds, or fewer than 9 rows).
+/// Used by `runtime.rs` to copy only the active NV12 row band instead of the full camera frame.
+pub fn row_bounds(line: &LineF64, m: &Mat3, height: usize, dist: &[f64]) -> Option<(usize, usize)> {
     let (x, y, z) = (&line.x, &line.y, &line.z);
-    if x.len() < 3
+    if dist.is_empty()
+        || x.len() < 3
         || y.len() != x.len()
         || z.len() != x.len()
         || !x.iter().all(|v| v.is_finite())
@@ -167,34 +202,92 @@ pub fn rows(line: &LineF64, m: &Mat3, height: usize, dist: &[f64]) -> Option<Row
     {
         return None;
     }
-    let mut v = Vec::with_capacity(dist.len());
+    let proj_v = |d: f64| -> Option<f64> {
+        let p = [d, interp(d, x, y), interp(d, x, z)];
+        let p2 = project(m, p, 2);
+        if !p2.is_finite() || p2 <= 0.1 {
+            return None;
+        }
+        let v = project(m, p, 1) / p2;
+        v.is_finite().then_some(v)
+    };
+    let v_near = proj_v(dist[0])?;
+    let v_far = proj_v(dist[dist.len() - 1])?;
+    clamp_row_span(v_near, v_far, height)
+}
+
+fn rows_into(
+    line: &LineF64,
+    m: &Mat3,
+    height: usize,
+    dist: &[f64],
+    v: &mut Vec<f64>,
+    vr: &mut Vec<f64>,
+    dr: &mut Vec<f64>,
+    out: &mut Rows,
+) -> bool {
+    let (x, y, z) = (&line.x, &line.y, &line.z);
+    if dist.is_empty()
+        || x.len() < 3
+        || y.len() != x.len()
+        || z.len() != x.len()
+        || !x.iter().all(|v| v.is_finite())
+        || x.windows(2).any(|w| w[1] - w[0] <= 0.)
+        || x[0] > NEAR_M
+        || x[x.len() - 1] < FAR_M + 1.
+    {
+        return false;
+    }
+    v.clear();
+    v.reserve(dist.len().saturating_sub(v.capacity()));
     for &d in dist {
         let p = [d, interp(d, x, y), interp(d, x, z)];
         let p2 = project(m, p, 2);
-        if p2 <= 0.1 {
-            return None;
+        if !p2.is_finite() || p2 <= 0.1 {
+            return false;
         }
-        v.push(project(m, p, 1) / p2);
+        let vi = project(m, p, 1) / p2;
+        if !vi.is_finite() {
+            return false;
+        }
+        v.push(vi);
     }
     if v.windows(2).any(|w| w[1] - w[0] >= 0.) {
-        return None;
+        return false;
     }
-    let top = (v[v.len() - 1].ceil() as i64).max(0);
-    let hood = (height as f64 * HOOD_FRACTION) as i64 - 1;
-    let bottom = (v[0].floor() as i64).min(hood).min(height as i64 - 1);
-    if bottom - top < 8 {
-        return None;
-    }
-    let vr: Vec<f64> = v.iter().rev().copied().collect();
-    let dr: Vec<f64> = dist.iter().rev().copied().collect();
-    let ys: Vec<i64> = (top..=bottom).collect();
-    let d: Vec<f64> = ys.iter().map(|&r| interp(r as f64, &vr, &dr)).collect();
-    let lat = d.iter().map(|&q| interp(q, x, y)).collect();
-    let zz = d.iter().map(|&q| interp(q, x, z)).collect();
-    Some(Rows { ys, d, lat, zz })
+    let Some((top_u, bottom_u)) = clamp_row_span(v[0], v[v.len() - 1], height) else {
+        return false;
+    };
+    let (top, bottom) = (top_u as i64, bottom_u as i64);
+    vr.clear();
+    vr.extend(v.iter().rev().copied());
+    dr.clear();
+    dr.extend(dist.iter().rev().copied());
+    let nrows = bottom_u - top_u + 1;
+    out.ys.clear();
+    out.ys.reserve(nrows.saturating_sub(out.ys.capacity()));
+    out.ys.extend(top..=bottom);
+    out.d.clear();
+    out.d.reserve(nrows.saturating_sub(out.d.capacity()));
+    out.d.extend(out.ys.iter().map(|&r| interp(r as f64, vr, dr)));
+    out.lat.clear();
+    out.lat.reserve(nrows.saturating_sub(out.lat.capacity()));
+    out.lat.extend(out.d.iter().map(|&q| interp(q, x, y)));
+    out.zz.clear();
+    out.zz.reserve(nrows.saturating_sub(out.zz.capacity()));
+    out.zz.extend(out.d.iter().map(|&q| interp(q, x, z)));
+    true
+}
+
+#[allow(dead_code)]
+pub fn rows(line: &LineF64, m: &Mat3, height: usize, dist: &[f64]) -> Option<Rows> {
+    let (mut v, mut vr, mut dr) = (Vec::new(), Vec::new(), Vec::new());
+    let mut out = Rows::default();
+    rows_into(line, m, height, dist, &mut v, &mut vr, &mut dr, &mut out).then_some(out)
 }
 
 /// Column sample positions (luma and chroma maps) of one strip: rows x cols*SUB float32.
+#[derive(Default)]
 pub struct Maps {
     pub rows: usize,
     pub n: usize,
@@ -203,10 +296,16 @@ pub struct Maps {
     pub ys: Vec<i64>,
 }
 
-pub fn maps(r: &Rows, m: &Mat3, half_m: f64, cols: usize) -> Maps {
+fn maps_into(r: &Rows, m: &Mat3, half_m: f64, cols: usize, t: &mut Vec<f64>, out: &mut Maps) {
     let n = cols * SUB;
-    let t: Vec<f64> = (0..n).map(|i| (i as f64 + 0.5) / n as f64).collect();
-    let mut mx = Vec::with_capacity(r.ys.len() * n);
+    if t.len() != n {
+        t.clear();
+        t.reserve(n.saturating_sub(t.capacity()));
+        t.extend((0..n).map(|i| (i as f64 + 0.5) / n as f64));
+    }
+    let total = r.ys.len() * n;
+    out.mx.clear();
+    out.mx.reserve(total.saturating_sub(out.mx.capacity()));
     for i in 0..r.ys.len() {
         let edge = |off: f64| {
             let p = [r.d[i], r.lat[i] + off, r.zz[i]];
@@ -214,15 +313,68 @@ pub fn maps(r: &Rows, m: &Mat3, half_m: f64, cols: usize) -> Maps {
         };
         let (e0, e1) = (edge(-half_m), edge(half_m));
         let span = e1 - e0;
-        mx.extend(t.iter().map(|&tj| (e0 + tj * span) as f32));
+        out.mx.extend(t.iter().map(|&tj| (e0 + tj * span) as f32));
     }
-    let mx_uv = mx.iter().map(|&v| v * 0.5).collect();
-    Maps {
-        rows: r.ys.len(),
-        n,
-        mx,
-        mx_uv,
-        ys: r.ys.clone(),
+    out.mx_uv.clear();
+    out.mx_uv.reserve(total.saturating_sub(out.mx_uv.capacity()));
+    out.mx_uv.extend(out.mx.iter().map(|&v| v * 0.5));
+    out.ys.clear();
+    out.ys.extend_from_slice(&r.ys);
+    out.rows = r.ys.len();
+    out.n = n;
+}
+
+#[allow(dead_code)]
+pub fn maps(r: &Rows, m: &Mat3, half_m: f64, cols: usize) -> Maps {
+    let mut t = Vec::new();
+    let mut out = Maps::default();
+    maps_into(r, m, half_m, cols, &mut t, &mut out);
+    out
+}
+
+/// Reusable per-side extraction buffers so hot-loop strip extraction performs zero heap
+/// allocations after warmup and holds bounded memory proportional to a single camera frame.
+#[derive(Default)]
+pub struct StripScratch {
+    v: Vec<f64>,
+    vr: Vec<f64>,
+    dr: Vec<f64>,
+    rows_buf: Rows,
+    t: Vec<f64>,
+    maps_buf: Maps,
+    my_uv: Vec<f32>,
+    boxed_y: Vec<u8>,
+    boxed_cb: Vec<u8>,
+    boxed_cr: Vec<u8>,
+    area_tab: Vec<(usize, usize, f32)>,
+    area_tab_dims: (usize, usize),
+    resize_sum: Vec<f32>,
+    resized: Vec<u8>,
+}
+
+impl StripScratch {
+    /// Total heap bytes currently reserved across all scratch vectors (for bounded-memory tests).
+    #[allow(dead_code)]
+    pub fn allocated_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.v.capacity() * size_of::<f64>()
+            + self.vr.capacity() * size_of::<f64>()
+            + self.dr.capacity() * size_of::<f64>()
+            + self.rows_buf.ys.capacity() * size_of::<i64>()
+            + self.rows_buf.d.capacity() * size_of::<f64>()
+            + self.rows_buf.lat.capacity() * size_of::<f64>()
+            + self.rows_buf.zz.capacity() * size_of::<f64>()
+            + self.t.capacity() * size_of::<f64>()
+            + self.maps_buf.mx.capacity() * size_of::<f32>()
+            + self.maps_buf.mx_uv.capacity() * size_of::<f32>()
+            + self.maps_buf.ys.capacity() * size_of::<i64>()
+            + self.my_uv.capacity() * size_of::<f32>()
+            + self.boxed_y.capacity()
+            + self.boxed_cb.capacity()
+            + self.boxed_cr.capacity()
+            + self.area_tab.capacity() * size_of::<(usize, usize, f32)>()
+            + self.resize_sum.capacity() * size_of::<f32>()
+            + self.resized.capacity()
     }
 }
 
@@ -248,7 +400,7 @@ fn remap_weights() -> [[i32; 4]; 1024] {
 
 /// cv2.remap(plane, mx, my, INTER_LINEAR, borderMode=BORDER_REPLICATE) of one channel of an 8-bit plane.
 /// `channel`/`step`: the byte offset and element step inside a row (interleaved CbCr: 0 or 1, step 2).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 fn remap(
     plane: &[u8],
     width: usize,
@@ -288,7 +440,7 @@ fn remap(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 fn remap_scalar(
     plane: &[u8],
     width: usize,
@@ -329,7 +481,7 @@ fn remap_scalar(
 /// the end of the plane go through the scalar form.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 unsafe fn remap_avx2(
     plane: &[u8],
     width: usize,
@@ -475,9 +627,17 @@ fn remap_px(
 }
 
 /// cv2.resize INTER_AREA's per-axis table (computeResizeAreaTab): (dst index, src index, weight).
-fn area_tab(ssize: usize, dsize: usize) -> Vec<(usize, usize, f32)> {
+fn area_tab_into(
+    ssize: usize,
+    dsize: usize,
+    tab: &mut Vec<(usize, usize, f32)>,
+    dims: &mut (usize, usize),
+) {
+    if *dims == (ssize, dsize) && !tab.is_empty() {
+        return;
+    }
+    tab.clear();
     let scale = 1. / (dsize as f64 / ssize as f64);
-    let mut tab = Vec::new();
     for dx in 0..dsize {
         let fsx1 = dx as f64 * scale;
         let fsx2 = fsx1 + scale;
@@ -499,23 +659,30 @@ fn area_tab(ssize: usize, dsize: usize) -> Vec<(usize, usize, f32)> {
             ));
         }
     }
-    tab
+    *dims = (ssize, dsize);
 }
 
-/// Row resize of an (src_rows, width) 8-bit image to `dst_rows` rows (column count unchanged), as cv2.resize with
-/// INTER_AREA when shrinking and INTER_LINEAR otherwise (equal sizes: a copy).
-pub fn resize_rows(src: &[u8], src_rows: usize, width: usize, dst_rows: usize) -> Vec<u8> {
-    let mut out = vec![0u8; dst_rows * width];
+#[allow(clippy::too_many_arguments)]
+fn resize_rows_into(
+    src: &[u8],
+    src_rows: usize,
+    width: usize,
+    dst_rows: usize,
+    area_tab: &[(usize, usize, f32)],
+    sum: &mut Vec<f32>,
+    out: &mut Vec<u8>,
+) {
+    out.resize(dst_rows * width, 0);
     if src_rows == dst_rows {
         out.copy_from_slice(&src[..dst_rows * width]);
     } else if src_rows > dst_rows {
-        let mut sum = vec![0f32; width];
+        sum.resize(width, 0f32);
         let mut prev: Option<usize> = None;
-        for (dy, sy, beta) in area_tab(src_rows, dst_rows) {
+        for &(dy, sy, beta) in area_tab {
             let row = &src[sy * width..(sy + 1) * width];
             if prev != Some(dy) {
                 if let Some(p) = prev {
-                    for (o, s) in out[p * width..(p + 1) * width].iter_mut().zip(&sum) {
+                    for (o, s) in out[p * width..(p + 1) * width].iter_mut().zip(sum.iter()) {
                         *o = s.round_ties_even().clamp(0., 255.) as u8;
                     }
                 }
@@ -530,7 +697,7 @@ pub fn resize_rows(src: &[u8], src_rows: usize, width: usize, dst_rows: usize) -
             }
         }
         if let Some(p) = prev {
-            for (o, s) in out[p * width..(p + 1) * width].iter_mut().zip(&sum) {
+            for (o, s) in out[p * width..(p + 1) * width].iter_mut().zip(sum.iter()) {
                 *o = s.round_ties_even().clamp(0., 255.) as u8;
             }
         }
@@ -559,6 +726,20 @@ pub fn resize_rows(src: &[u8], src_rows: usize, width: usize, dst_rows: usize) -
             }
         }
     }
+}
+
+/// Row resize of an (src_rows, width) 8-bit image to `dst_rows` rows (column count unchanged), as cv2.resize with
+/// INTER_AREA when shrinking and INTER_LINEAR otherwise (equal sizes: a copy).
+#[allow(dead_code)]
+pub fn resize_rows(src: &[u8], src_rows: usize, width: usize, dst_rows: usize) -> Vec<u8> {
+    let mut tab = Vec::new();
+    let mut dims = (0, 0);
+    if src_rows > dst_rows {
+        area_tab_into(src_rows, dst_rows, &mut tab, &mut dims);
+    }
+    let mut sum = Vec::new();
+    let mut out = Vec::new();
+    resize_rows_into(src, src_rows, width, dst_rows, &tab, &mut sum, &mut out);
     out
 }
 
@@ -625,7 +806,95 @@ fn ns(t: std::time::Instant) -> u64 {
     t.elapsed().as_nanos() as u64
 }
 
+/// Scratch-reusing entry point: writes the extracted strip into `out` and returns `true` on success,
+/// performing zero heap allocations after warmup.
 #[allow(clippy::too_many_arguments)]
+pub fn extract_cached_into(
+    frame: &Nv12,
+    line: &LineF64,
+    m: &Mat3,
+    shape: StripShape,
+    mirror: bool,
+    dist: &[f64],
+    st: &mut Stages,
+    cache: Option<&mut MapCache>,
+    scratch: &mut StripScratch,
+    out: &mut Vec<f32>,
+) -> bool {
+    if let Some(c) = cache {
+        let t = std::time::Instant::now();
+        let mut key = std::mem::take(&mut c.scratch);
+        cache_key(line, m, frame.height, shape, &mut key);
+        let hit = c.filled && key == c.key;
+        if hit {
+            st.cache_hits += 1;
+            st.maps += ns(t);
+        } else {
+            let ok = rows_into(
+                line,
+                m,
+                frame.height,
+                dist,
+                &mut scratch.v,
+                &mut scratch.vr,
+                &mut scratch.dr,
+                &mut scratch.rows_buf,
+            );
+            st.rows += ns(t);
+            let t = std::time::Instant::now();
+            if ok {
+                let target = c.maps.get_or_insert_with(Maps::default);
+                maps_into(
+                    &scratch.rows_buf,
+                    m,
+                    shape.half_m,
+                    shape.cols,
+                    &mut scratch.t,
+                    target,
+                );
+            } else {
+                c.maps = None;
+            }
+            c.filled = true;
+            st.maps += ns(t);
+        }
+        c.scratch = std::mem::replace(&mut c.key, key);
+        let Some(g) = c.maps.as_ref() else {
+            return false;
+        };
+        sample_timed_into(frame, g, shape, mirror, remap_rule(), st, scratch, out);
+        return true;
+    }
+    let t = std::time::Instant::now();
+    let ok = rows_into(
+        line,
+        m,
+        frame.height,
+        dist,
+        &mut scratch.v,
+        &mut scratch.vr,
+        &mut scratch.dr,
+        &mut scratch.rows_buf,
+    );
+    st.rows += ns(t);
+    if !ok {
+        return false;
+    }
+    let t = std::time::Instant::now();
+    maps_into(
+        &scratch.rows_buf,
+        m,
+        shape.half_m,
+        shape.cols,
+        &mut scratch.t,
+        &mut scratch.maps_buf,
+    );
+    st.maps += ns(t);
+    sample_maps_buf_into(frame, shape, mirror, remap_rule(), st, scratch, out);
+    true
+}
+
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn extract_cached(
     frame: &Nv12,
     line: &LineF64,
@@ -636,34 +905,10 @@ pub fn extract_cached(
     st: &mut Stages,
     cache: Option<&mut MapCache>,
 ) -> Option<Vec<f32>> {
-    if let Some(c) = cache {
-        let t = std::time::Instant::now();
-        let mut key = std::mem::take(&mut c.scratch);
-        cache_key(line, m, frame.height, shape, &mut key);
-        let hit = c.filled && key == c.key;
-        if hit {
-            st.cache_hits += 1;
-            st.maps += ns(t);
-        } else {
-            let r = rows(line, m, frame.height, dist);
-            st.rows += ns(t);
-            let t = std::time::Instant::now();
-            c.maps = r.map(|r| maps(&r, m, shape.half_m, shape.cols));
-            c.filled = true;
-            st.maps += ns(t);
-        }
-        c.scratch = std::mem::replace(&mut c.key, key);
-        let g = c.maps.as_ref()?;
-        return Some(sample_timed(frame, g, shape, mirror, remap_rule(), st));
-    }
-    let t = std::time::Instant::now();
-    let r = rows(line, m, frame.height, dist);
-    st.rows += ns(t);
-    let r = r?;
-    let t = std::time::Instant::now();
-    let g = maps(&r, m, shape.half_m, shape.cols);
-    st.maps += ns(t);
-    Some(sample_timed(frame, &g, shape, mirror, remap_rule(), st))
+    let mut scratch = StripScratch::default();
+    let mut out = Vec::new();
+    extract_cached_into(frame, line, m, shape, mirror, dist, st, cache, &mut scratch, &mut out)
+        .then_some(out)
 }
 
 /// Which OpenCV remap the Python path meets: the generic 8-bit fixed-point one (x86 / M8 cv2), or KleidiCV's float
@@ -711,7 +956,7 @@ pub const SIMD_DEFAULT: bool = true;
 /// x1 = x0 + 1 only when x >= 0 and x0 < xmax; frac = x - floor(x); pixels as f32; line0 = a + (b - a) * xfrac,
 /// line1 likewise, result = line0 + (line1 - line0) * yfrac, rounded to nearest with ties away (vcvtaq_u32_f32).
 /// aarch64: NEON for 4 pixels at a time (`remap_kleidi_neon`), bit-identical to this scalar form (test `neon_matches_scalar`).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 fn remap_kleidi(
     plane: &[u8],
     width: usize,
@@ -741,8 +986,8 @@ fn lerp(a: f32, b: f32, t: f32, fused: bool) -> f32 {
     }
 }
 
-/// Columns `from..n` of every row (the NEON path's tail).
-#[allow(clippy::too_many_arguments)]
+/// Columns `from..n` of every row (the NEON path's tail), with 1D fast path when `yfrac == 0.0`.
+#[allow(clippy::too_many_arguments, dead_code)]
 fn remap_kleidi_scalar(
     plane: &[u8],
     width: usize,
@@ -759,23 +1004,453 @@ fn remap_kleidi_scalar(
     let step = outs.len();
     for (r, &yf) in my_row.iter().enumerate() {
         let y0 = (yf.floor() as u32).min(ymax);
-        let y1 = if yf >= 0. && y0 < ymax { y0 + 1 } else { y0 };
         let yfrac = yf - yf.floor();
-        let (row0, row1) = (
-            &plane[y0 as usize * stride..],
-            &plane[y1 as usize * stride..],
-        );
-        for j in from..n {
-            let xf = mx[r * n + j];
-            let x0 = (xf.floor() as u32).min(xmax);
-            let x1 = if xf >= 0. && x0 < xmax { x0 + 1 } else { x0 };
-            let xfrac = xf - xf.floor();
-            for (c, out) in outs.iter_mut().enumerate() {
-                let px = |row: &[u8], x: u32| row[x as usize * step + c] as f32;
-                let line0 = lerp(px(row0, x0), px(row0, x1), xfrac, fused);
-                let line1 = lerp(px(row1, x0), px(row1, x1), xfrac, fused);
-                out[r * n + j] = lerp(line0, line1, yfrac, fused).round() as u32 as u8;
+        let row0 = &plane[y0 as usize * stride..];
+        let mrow = &mx[r * n..(r + 1) * n];
+        if yfrac == 0.0 {
+            for j in from..n {
+                let xf = mrow[j];
+                let x0 = (xf.floor() as u32).min(xmax);
+                let x1 = if xf >= 0. && x0 < xmax { x0 + 1 } else { x0 };
+                let xfrac = xf - xf.floor();
+                let (a0, a1) = (x0 as usize * step, x1 as usize * step);
+                for (c, out) in outs.iter_mut().enumerate() {
+                    let line0 = lerp(row0[a0 + c] as f32, row0[a1 + c] as f32, xfrac, fused);
+                    out[r * n + j] = line0.round() as u32 as u8;
+                }
             }
+        } else {
+            let y1 = if yf >= 0. && y0 < ymax { y0 + 1 } else { y0 };
+            let row1 = &plane[y1 as usize * stride..];
+            for j in from..n {
+                let xf = mrow[j];
+                let x0 = (xf.floor() as u32).min(xmax);
+                let x1 = if xf >= 0. && x0 < xmax { x0 + 1 } else { x0 };
+                let xfrac = xf - xf.floor();
+                let (a0, a1) = (x0 as usize * step, x1 as usize * step);
+                for (c, out) in outs.iter_mut().enumerate() {
+                    let line0 = lerp(row0[a0 + c] as f32, row0[a1 + c] as f32, xfrac, fused);
+                    let line1 = lerp(row1[a0 + c] as f32, row1[a1 + c] as f32, xfrac, fused);
+                    out[r * n + j] = lerp(line0, line1, yfrac, fused).round() as u32 as u8;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon_kleidi {
+    use std::arch::aarch64::*;
+
+    #[inline(always)]
+    unsafe fn mla<const FUSED: bool>(
+        a: float32x4_t,
+        b: float32x4_t,
+        t: float32x4_t,
+    ) -> float32x4_t {
+        let d = vsubq_f32(b, a);
+        if FUSED {
+            vfmaq_f32(a, d, t)
+        } else {
+            vaddq_f32(a, vmulq_f32(d, t))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn u8x4_word_to_f32x4(word: u32) -> float32x4_t {
+        let bytes = vreinterpret_u8_u32(vdup_n_u32(word));
+        let u16s = vget_low_u16(vmovl_u8(bytes));
+        vcvtq_f32_u32(vmovl_u16(u16s))
+    }
+
+    /// Deinterleaves 8 bytes `[a0, b0, a1, b1, a2, b2, a3, b3]` into two `float32x4_t` vectors.
+    #[inline(always)]
+    unsafe fn u8x8_deinterleave_to_f32x4(bytes: uint8x8_t) -> (float32x4_t, float32x4_t) {
+        let u16s = vmovl_u8(bytes);
+        let a16 = vget_low_u16(vuzp1q_u16(u16s, u16s));
+        let b16 = vget_low_u16(vuzp2q_u16(u16s, u16s));
+        (
+            vcvtq_f32_u32(vmovl_u16(a16)),
+            vcvtq_f32_u32(vmovl_u16(b16)),
+        )
+    }
+
+    /// Loads 4 pairs `(row[x0], row[x1])` for 1-channel plane without stack round-trips.
+    #[inline(always)]
+    unsafe fn load_ch1_pair(
+        row: *const u8,
+        x0: uint32x4_t,
+        x1: uint32x4_t,
+        all_inside: bool,
+    ) -> (float32x4_t, float32x4_t) {
+        let i0 = vgetq_lane_u32::<0>(x0) as usize;
+        let i1 = vgetq_lane_u32::<1>(x0) as usize;
+        let i2 = vgetq_lane_u32::<2>(x0) as usize;
+        let i3 = vgetq_lane_u32::<3>(x0) as usize;
+        if all_inside {
+            let p0 = std::ptr::read_unaligned(row.add(i0) as *const u16) as u64;
+            let p1 = std::ptr::read_unaligned(row.add(i1) as *const u16) as u64;
+            let p2 = std::ptr::read_unaligned(row.add(i2) as *const u16) as u64;
+            let p3 = std::ptr::read_unaligned(row.add(i3) as *const u16) as u64;
+            let packed = p0 | (p1 << 16) | (p2 << 32) | (p3 << 48);
+            u8x8_deinterleave_to_f32x4(vreinterpret_u8_u64(vcreate_u64(packed)))
+        } else {
+            let j0 = vgetq_lane_u32::<0>(x1) as usize;
+            let j1 = vgetq_lane_u32::<1>(x1) as usize;
+            let j2 = vgetq_lane_u32::<2>(x1) as usize;
+            let j3 = vgetq_lane_u32::<3>(x1) as usize;
+            let w0 = u32::from_ne_bytes([*row.add(i0), *row.add(i1), *row.add(i2), *row.add(i3)]);
+            let w1 = u32::from_ne_bytes([*row.add(j0), *row.add(j1), *row.add(j2), *row.add(j3)]);
+            (u8x4_word_to_f32x4(w0), u8x4_word_to_f32x4(w1))
+        }
+    }
+
+    /// Loads 4 interleaved `[Cb, Cr]` quads at `(x0, x1)` in a single pass without stack round-trips.
+    /// Returns `((cb0, cb1), (cr0, cr1))`.
+    #[inline(always)]
+    unsafe fn load_ch2_pair(
+        row: *const u8,
+        x0: uint32x4_t,
+        x1: uint32x4_t,
+        all_inside: bool,
+    ) -> ((float32x4_t, float32x4_t), (float32x4_t, float32x4_t)) {
+        let i0 = vgetq_lane_u32::<0>(x0) as usize * 2;
+        let i1 = vgetq_lane_u32::<1>(x0) as usize * 2;
+        let i2 = vgetq_lane_u32::<2>(x0) as usize * 2;
+        let i3 = vgetq_lane_u32::<3>(x0) as usize * 2;
+        if all_inside {
+            let w0 = std::ptr::read_unaligned(row.add(i0) as *const u32) as u64;
+            let w1 = std::ptr::read_unaligned(row.add(i1) as *const u32) as u64;
+            let w2 = std::ptr::read_unaligned(row.add(i2) as *const u32) as u64;
+            let w3 = std::ptr::read_unaligned(row.add(i3) as *const u32) as u64;
+            let v = vreinterpretq_u8_u64(vcombine_u64(
+                vcreate_u64(w0 | (w1 << 32)),
+                vcreate_u64(w2 | (w3 << 32)),
+            ));
+            let cbs = vget_low_u8(vuzp1q_u8(v, v));
+            let crs = vget_low_u8(vuzp2q_u8(v, v));
+            (
+                u8x8_deinterleave_to_f32x4(cbs),
+                u8x8_deinterleave_to_f32x4(crs),
+            )
+        } else {
+            let j0 = vgetq_lane_u32::<0>(x1) as usize * 2;
+            let j1 = vgetq_lane_u32::<1>(x1) as usize * 2;
+            let j2 = vgetq_lane_u32::<2>(x1) as usize * 2;
+            let j3 = vgetq_lane_u32::<3>(x1) as usize * 2;
+            let p0 = std::ptr::read_unaligned(row.add(i0) as *const u16) as u64
+                | ((std::ptr::read_unaligned(row.add(i1) as *const u16) as u64) << 16)
+                | ((std::ptr::read_unaligned(row.add(i2) as *const u16) as u64) << 32)
+                | ((std::ptr::read_unaligned(row.add(i3) as *const u16) as u64) << 48);
+            let p1 = std::ptr::read_unaligned(row.add(j0) as *const u16) as u64
+                | ((std::ptr::read_unaligned(row.add(j1) as *const u16) as u64) << 16)
+                | ((std::ptr::read_unaligned(row.add(j2) as *const u16) as u64) << 32)
+                | ((std::ptr::read_unaligned(row.add(j3) as *const u16) as u64) << 48);
+            let (cb0, cr0) = u8x8_deinterleave_to_f32x4(vreinterpret_u8_u64(vcreate_u64(p0)));
+            let (cb1, cr1) = u8x8_deinterleave_to_f32x4(vreinterpret_u8_u64(vcreate_u64(p1)));
+            ((cb0, cb1), (cr0, cr1))
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn store_u32x4_as_u8x4(dst: *mut u8, v: uint32x4_t) {
+        let v16 = vqmovn_u32(v);
+        let v8 = vqmovn_u16(vcombine_u16(v16, v16));
+        let word = vget_lane_u32::<0>(vreinterpret_u32_u8(v8));
+        std::ptr::write_unaligned(dst as *mut u32, word);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn remap_full_impl<const FUSED: bool>(
+        plane: &[u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+        mx: &[f32],
+        my_row: &[f32],
+        n: usize,
+        outs: &mut [&mut [u8]],
+    ) {
+        let step = outs.len();
+        assert!(width >= 1 && height >= 1 && (step == 1 || step == 2));
+        assert!(stride >= width * step);
+        assert!(plane.len() >= (height - 1) * stride + width * step);
+        assert!(mx.len() >= my_row.len() * n);
+        for out in outs.iter() {
+            assert!(out.len() >= my_row.len() * n);
+        }
+        let (xmax, ymax) = (width as u32 - 1, height as u32 - 1);
+        let vxmax = vdupq_n_u32(xmax);
+        let zero = vdupq_n_f32(0.);
+        let full = n / 4 * 4;
+        for (r, &yf) in my_row.iter().enumerate() {
+            let y0 = (yf.floor() as u32).min(ymax);
+            let yfrac = yf - yf.floor();
+            let row0 = plane.as_ptr().add(y0 as usize * stride);
+            let mrow = mx.as_ptr().add(r * n);
+            let row_off = r * n;
+            if step == 1 {
+                let dst0 = outs[0].as_mut_ptr().add(row_off);
+                if yfrac == 0.0 {
+                    let mut j = 0;
+                    while j < full {
+                        let xf = vld1q_f32(mrow.add(j));
+                        let x0 = vminq_u32(vcvtmq_u32_f32(xf), vxmax);
+                        let inside = vandq_u32(vcgeq_f32(xf, zero), vcltq_u32(x0, vxmax));
+                        let x1 = vsubq_u32(x0, inside);
+                        let xfrac = vsubq_f32(xf, vrndmq_f32(xf));
+                        let all_inside = vminvq_u32(inside) != 0;
+                        let (a0, b0) = load_ch1_pair(row0, x0, x1, all_inside);
+                        let v = vcvtaq_u32_f32(mla::<FUSED>(a0, b0, xfrac));
+                        store_u32x4_as_u8x4(dst0.add(j), v);
+                        j += 4;
+                    }
+                } else {
+                    let y1 = if yf >= 0. && y0 < ymax { y0 + 1 } else { y0 };
+                    let row1 = plane.as_ptr().add(y1 as usize * stride);
+                    let vyfrac = vdupq_n_f32(yfrac);
+                    let mut j = 0;
+                    while j < full {
+                        let xf = vld1q_f32(mrow.add(j));
+                        let x0 = vminq_u32(vcvtmq_u32_f32(xf), vxmax);
+                        let inside = vandq_u32(vcgeq_f32(xf, zero), vcltq_u32(x0, vxmax));
+                        let x1 = vsubq_u32(x0, inside);
+                        let xfrac = vsubq_f32(xf, vrndmq_f32(xf));
+                        let all_inside = vminvq_u32(inside) != 0;
+                        let (a0, b0) = load_ch1_pair(row0, x0, x1, all_inside);
+                        let (a1, b1) = load_ch1_pair(row1, x0, x1, all_inside);
+                        let line0 = mla::<FUSED>(a0, b0, xfrac);
+                        let line1 = mla::<FUSED>(a1, b1, xfrac);
+                        let v = vcvtaq_u32_f32(mla::<FUSED>(line0, line1, vyfrac));
+                        store_u32x4_as_u8x4(dst0.add(j), v);
+                        j += 4;
+                    }
+                }
+            } else {
+                let (dst_cb, dst_cr) = (
+                    outs[0].as_mut_ptr().add(row_off),
+                    outs[1].as_mut_ptr().add(row_off),
+                );
+                if yfrac == 0.0 {
+                    let mut j = 0;
+                    while j < full {
+                        let xf = vld1q_f32(mrow.add(j));
+                        let x0 = vminq_u32(vcvtmq_u32_f32(xf), vxmax);
+                        let inside = vandq_u32(vcgeq_f32(xf, zero), vcltq_u32(x0, vxmax));
+                        let x1 = vsubq_u32(x0, inside);
+                        let xfrac = vsubq_f32(xf, vrndmq_f32(xf));
+                        let all_inside = vminvq_u32(inside) != 0;
+                        let ((cb0, cb1), (cr0, cr1)) = load_ch2_pair(row0, x0, x1, all_inside);
+                        let v_cb = vcvtaq_u32_f32(mla::<FUSED>(cb0, cb1, xfrac));
+                        let v_cr = vcvtaq_u32_f32(mla::<FUSED>(cr0, cr1, xfrac));
+                        store_u32x4_as_u8x4(dst_cb.add(j), v_cb);
+                        store_u32x4_as_u8x4(dst_cr.add(j), v_cr);
+                        j += 4;
+                    }
+                } else {
+                    let y1 = if yf >= 0. && y0 < ymax { y0 + 1 } else { y0 };
+                    let row1 = plane.as_ptr().add(y1 as usize * stride);
+                    let vyfrac = vdupq_n_f32(yfrac);
+                    let mut j = 0;
+                    while j < full {
+                        let xf = vld1q_f32(mrow.add(j));
+                        let x0 = vminq_u32(vcvtmq_u32_f32(xf), vxmax);
+                        let inside = vandq_u32(vcgeq_f32(xf, zero), vcltq_u32(x0, vxmax));
+                        let x1 = vsubq_u32(x0, inside);
+                        let xfrac = vsubq_f32(xf, vrndmq_f32(xf));
+                        let all_inside = vminvq_u32(inside) != 0;
+                        let ((cb00, cb01), (cr00, cr01)) = load_ch2_pair(row0, x0, x1, all_inside);
+                        let ((cb10, cb11), (cr10, cr11)) = load_ch2_pair(row1, x0, x1, all_inside);
+                        let cb_l0 = mla::<FUSED>(cb00, cb01, xfrac);
+                        let cb_l1 = mla::<FUSED>(cb10, cb11, xfrac);
+                        let cr_l0 = mla::<FUSED>(cr00, cr01, xfrac);
+                        let cr_l1 = mla::<FUSED>(cr10, cr11, xfrac);
+                        let v_cb = vcvtaq_u32_f32(mla::<FUSED>(cb_l0, cb_l1, vyfrac));
+                        let v_cr = vcvtaq_u32_f32(mla::<FUSED>(cr_l0, cr_l1, vyfrac));
+                        store_u32x4_as_u8x4(dst_cb.add(j), v_cb);
+                        store_u32x4_as_u8x4(dst_cr.add(j), v_cr);
+                        j += 4;
+                    }
+                }
+            }
+        }
+        if full < n {
+            super::remap_kleidi_scalar(
+                plane, width, height, stride, mx, my_row, n, FUSED, outs, full,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn remap_full(
+        plane: &[u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+        mx: &[f32],
+        my_row: &[f32],
+        n: usize,
+        fused: bool,
+        outs: &mut [&mut [u8]],
+    ) {
+        if fused {
+            remap_full_impl::<true>(plane, width, height, stride, mx, my_row, n, outs);
+        } else {
+            remap_full_impl::<false>(plane, width, height, stride, mx, my_row, n, outs);
+        }
+    }
+
+    /// Y-plane 1D horizontal interpolation (`yfrac == 0.0`) fused with exact 4:1 column box mean.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn remap_y_1d_box4_impl<const FUSED: bool>(
+        plane: &[u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+        mx: &[f32],
+        ys: &[i64],
+        cols: usize,
+        out_boxed: &mut [u8],
+    ) {
+        let n = cols * 4;
+        assert!(width >= 1 && height >= 1 && stride >= width);
+        assert!(plane.len() >= (height - 1) * stride + width);
+        assert!(mx.len() >= ys.len() * n && out_boxed.len() >= ys.len() * cols);
+        let xmax = width as u32 - 1;
+        let h1 = height as i64 - 1;
+        let vxmax = vdupq_n_u32(xmax);
+        let zero = vdupq_n_f32(0.);
+        for (r, &y) in ys.iter().enumerate() {
+            let y0 = y.clamp(0, h1) as usize;
+            let row0 = plane.as_ptr().add(y0 * stride);
+            let mrow = mx.as_ptr().add(r * n);
+            let dst = out_boxed.as_mut_ptr().add(r * cols);
+            for col in 0..cols {
+                let xf = vld1q_f32(mrow.add(col * 4));
+                let x0 = vminq_u32(vcvtmq_u32_f32(xf), vxmax);
+                let inside = vandq_u32(vcgeq_f32(xf, zero), vcltq_u32(x0, vxmax));
+                let x1 = vsubq_u32(x0, inside);
+                let xfrac = vsubq_f32(xf, vrndmq_f32(xf));
+                let all_inside = vminvq_u32(inside) != 0;
+                let (a0, b0) = load_ch1_pair(row0, x0, x1, all_inside);
+                let v = vcvtaq_u32_f32(mla::<FUSED>(a0, b0, xfrac));
+                *dst.add(col) = (vaddvq_u32(v) >> 2) as u8;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn remap_y_1d_box4(
+        plane: &[u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+        mx: &[f32],
+        ys: &[i64],
+        cols: usize,
+        fused: bool,
+        out_boxed: &mut [u8],
+    ) {
+        if fused {
+            remap_y_1d_box4_impl::<true>(plane, width, height, stride, mx, ys, cols, out_boxed);
+        } else {
+            remap_y_1d_box4_impl::<false>(plane, width, height, stride, mx, ys, cols, out_boxed);
+        }
+    }
+
+    /// Interleaved CbCr remap with single-pass pair loading, 1D fast path on even rows (`yfrac == 0.0`),
+    /// and fused 4:1 column box mean.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn remap_uv_box4_impl<const FUSED: bool>(
+        plane: &[u8],
+        cw: usize,
+        ch: usize,
+        stride: usize,
+        mx_uv: &[f32],
+        my_uv: &[f32],
+        cols: usize,
+        out_cb: &mut [u8],
+        out_cr: &mut [u8],
+    ) {
+        let n = cols * 4;
+        assert!(cw >= 1 && ch >= 1 && stride >= cw * 2);
+        assert!(plane.len() >= (ch - 1) * stride + cw * 2);
+        assert!(
+            mx_uv.len() >= my_uv.len() * n
+                && out_cb.len() >= my_uv.len() * cols
+                && out_cr.len() >= my_uv.len() * cols
+        );
+        let (xmax, ymax) = (cw as u32 - 1, ch as u32 - 1);
+        let vxmax = vdupq_n_u32(xmax);
+        let zero = vdupq_n_f32(0.);
+        for (r, &yf) in my_uv.iter().enumerate() {
+            let y0 = (yf.floor() as u32).min(ymax);
+            let yfrac = yf - yf.floor();
+            let row0 = plane.as_ptr().add(y0 as usize * stride);
+            let mrow = mx_uv.as_ptr().add(r * n);
+            let dst_cb = out_cb.as_mut_ptr().add(r * cols);
+            let dst_cr = out_cr.as_mut_ptr().add(r * cols);
+            if yfrac == 0.0 {
+                for col in 0..cols {
+                    let xf = vld1q_f32(mrow.add(col * 4));
+                    let x0 = vminq_u32(vcvtmq_u32_f32(xf), vxmax);
+                    let inside = vandq_u32(vcgeq_f32(xf, zero), vcltq_u32(x0, vxmax));
+                    let x1 = vsubq_u32(x0, inside);
+                    let xfrac = vsubq_f32(xf, vrndmq_f32(xf));
+                    let all_inside = vminvq_u32(inside) != 0;
+                    let ((cb0, cb1), (cr0, cr1)) = load_ch2_pair(row0, x0, x1, all_inside);
+                    let v_cb = vcvtaq_u32_f32(mla::<FUSED>(cb0, cb1, xfrac));
+                    let v_cr = vcvtaq_u32_f32(mla::<FUSED>(cr0, cr1, xfrac));
+                    *dst_cb.add(col) = (vaddvq_u32(v_cb) >> 2) as u8;
+                    *dst_cr.add(col) = (vaddvq_u32(v_cr) >> 2) as u8;
+                }
+            } else {
+                let y1 = if yf >= 0. && y0 < ymax { y0 + 1 } else { y0 };
+                let row1 = plane.as_ptr().add(y1 as usize * stride);
+                let vyfrac = vdupq_n_f32(yfrac);
+                for col in 0..cols {
+                    let xf = vld1q_f32(mrow.add(col * 4));
+                    let x0 = vminq_u32(vcvtmq_u32_f32(xf), vxmax);
+                    let inside = vandq_u32(vcgeq_f32(xf, zero), vcltq_u32(x0, vxmax));
+                    let x1 = vsubq_u32(x0, inside);
+                    let xfrac = vsubq_f32(xf, vrndmq_f32(xf));
+                    let all_inside = vminvq_u32(inside) != 0;
+                    let ((cb00, cb01), (cr00, cr01)) = load_ch2_pair(row0, x0, x1, all_inside);
+                    let ((cb10, cb11), (cr10, cr11)) = load_ch2_pair(row1, x0, x1, all_inside);
+                    let cb_l0 = mla::<FUSED>(cb00, cb01, xfrac);
+                    let cb_l1 = mla::<FUSED>(cb10, cb11, xfrac);
+                    let cr_l0 = mla::<FUSED>(cr00, cr01, xfrac);
+                    let cr_l1 = mla::<FUSED>(cr10, cr11, xfrac);
+                    let v_cb = vcvtaq_u32_f32(mla::<FUSED>(cb_l0, cb_l1, vyfrac));
+                    let v_cr = vcvtaq_u32_f32(mla::<FUSED>(cr_l0, cr_l1, vyfrac));
+                    *dst_cb.add(col) = (vaddvq_u32(v_cb) >> 2) as u8;
+                    *dst_cr.add(col) = (vaddvq_u32(v_cr) >> 2) as u8;
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn remap_uv_box4(
+        plane: &[u8],
+        cw: usize,
+        ch: usize,
+        stride: usize,
+        mx_uv: &[f32],
+        my_uv: &[f32],
+        cols: usize,
+        fused: bool,
+        out_cb: &mut [u8],
+        out_cr: &mut [u8],
+    ) {
+        if fused {
+            remap_uv_box4_impl::<true>(
+                plane, cw, ch, stride, mx_uv, my_uv, cols, out_cb, out_cr,
+            );
+        } else {
+            remap_uv_box4_impl::<false>(
+                plane, cw, ch, stride, mx_uv, my_uv, cols, out_cb, out_cr,
+            );
         }
     }
 }
@@ -793,66 +1468,652 @@ unsafe fn remap_kleidi_neon(
     fused: bool,
     outs: &mut [&mut [u8]],
 ) {
-    use std::arch::aarch64::*;
-    let (xmax, ymax) = (width as u32 - 1, height as u32 - 1);
-    let step = outs.len();
-    let vxmax = vdupq_n_u32(xmax);
-    let zero = vdupq_n_f32(0.);
-    let mla = |a: float32x4_t, b: float32x4_t, t: float32x4_t| -> float32x4_t {
-        let d = vsubq_f32(b, a);
-        if fused {
-            vfmaq_f32(a, d, t)
-        } else {
-            vaddq_f32(a, vmulq_f32(d, t))
-        }
-    };
-    let full = n / 4 * 4;
-    let (mut i0, mut i1) = ([0u32; 4], [0u32; 4]);
-    let mut q = [[0f32; 4]; 4];
-    for (r, &yf) in my_row.iter().enumerate() {
-        let y0 = (yf.floor() as u32).min(ymax);
-        let y1 = if yf >= 0. && y0 < ymax { y0 + 1 } else { y0 };
-        let vyfrac = vdupq_n_f32(yf - yf.floor());
-        let (row0, row1) = (
-            &plane[y0 as usize * stride..],
-            &plane[y1 as usize * stride..],
-        );
+    neon_kleidi::remap_full(plane, width, height, stride, mx, my_row, n, fused, outs);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap_kleidi_y_1d_box4_scalar(
+    plane: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    mx: &[f32],
+    ys: &[i64],
+    cols: usize,
+    fused: bool,
+    out_boxed: &mut [u8],
+) {
+    let n = cols * SUB;
+    let xmax = width as u32 - 1;
+    let h1 = height as i64 - 1;
+    for (r, &y) in ys.iter().enumerate() {
+        let y0 = y.clamp(0, h1) as usize;
+        let row0 = &plane[y0 * stride..];
         let mrow = &mx[r * n..(r + 1) * n];
-        let mut j = 0;
-        while j < full {
-            let xf = vld1q_f32(mrow[j..j + 4].as_ptr());
-            let x0 = vminq_u32(vcvtmq_u32_f32(xf), vxmax);
-            let inside = vandq_u32(vcgeq_f32(xf, zero), vcltq_u32(x0, vxmax));
-            let x1 = vsubq_u32(x0, inside);
-            let xfrac = vsubq_f32(xf, vrndmq_f32(xf));
-            vst1q_u32(i0.as_mut_ptr(), x0);
-            vst1q_u32(i1.as_mut_ptr(), x1);
-            for (c, out) in outs.iter_mut().enumerate() {
-                for k in 0..4 {
-                    let (a0, a1) = (i0[k] as usize * step + c, i1[k] as usize * step + c);
-                    q[0][k] = row0[a0] as f32;
-                    q[1][k] = row0[a1] as f32;
-                    q[2][k] = row1[a0] as f32;
-                    q[3][k] = row1[a1] as f32;
-                }
-                let line0 = mla(vld1q_f32(q[0].as_ptr()), vld1q_f32(q[1].as_ptr()), xfrac);
-                let line1 = mla(vld1q_f32(q[2].as_ptr()), vld1q_f32(q[3].as_ptr()), xfrac);
-                let v = vcvtaq_u32_f32(mla(line0, line1, vyfrac));
-                let mut lanes = [0u32; 4];
-                vst1q_u32(lanes.as_mut_ptr(), v);
-                let dst = &mut out[r * n + j..r * n + j + 4];
-                for k in 0..4 {
-                    dst[k] = lanes[k] as u8;
-                }
+        let dst = &mut out_boxed[r * cols..(r + 1) * cols];
+        for (col, d) in dst.iter_mut().enumerate() {
+            let base = col * SUB;
+            let mut acc = 0u32;
+            for k in 0..SUB {
+                let xf = mrow[base + k];
+                let x0 = (xf.floor() as u32).min(xmax);
+                let x1 = if xf >= 0. && x0 < xmax { x0 + 1 } else { x0 };
+                let xfrac = xf - xf.floor();
+                let v = lerp(row0[x0 as usize] as f32, row0[x1 as usize] as f32, xfrac, fused)
+                    .round() as u32 as u8;
+                acc += v as u32;
             }
-            j += 4;
+            *d = (acc >> 2) as u8;
         }
     }
-    if full < n {
-        remap_kleidi_scalar(
-            plane, width, height, stride, mx, my_row, n, fused, outs, full,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap_kleidi_y_1d_box4(
+    plane: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    mx: &[f32],
+    ys: &[i64],
+    cols: usize,
+    fused: bool,
+    out_boxed: &mut [u8],
+) {
+    #[cfg(target_arch = "aarch64")]
+    if simd() {
+        // SAFETY: NEON is part of the aarch64 baseline; bounds are asserted inside.
+        unsafe {
+            neon_kleidi::remap_y_1d_box4(
+                plane, width, height, stride, mx, ys, cols, fused, out_boxed,
+            )
+        };
+        return;
+    }
+    remap_kleidi_y_1d_box4_scalar(plane, width, height, stride, mx, ys, cols, fused, out_boxed);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap_kleidi_uv_box4_scalar(
+    plane: &[u8],
+    cw: usize,
+    ch: usize,
+    stride: usize,
+    mx_uv: &[f32],
+    my_uv: &[f32],
+    cols: usize,
+    fused: bool,
+    out_cb: &mut [u8],
+    out_cr: &mut [u8],
+) {
+    let n = cols * SUB;
+    let (xmax, ymax) = (cw as u32 - 1, ch as u32 - 1);
+    for (r, &yf) in my_uv.iter().enumerate() {
+        let y0 = (yf.floor() as u32).min(ymax);
+        let yfrac = yf - yf.floor();
+        let row0 = &plane[y0 as usize * stride..];
+        let mrow = &mx_uv[r * n..(r + 1) * n];
+        let dst_cb = &mut out_cb[r * cols..(r + 1) * cols];
+        let dst_cr = &mut out_cr[r * cols..(r + 1) * cols];
+        if yfrac == 0.0 {
+            for col in 0..cols {
+                let base = col * SUB;
+                let (mut acc_cb, mut acc_cr) = (0u32, 0u32);
+                for k in 0..SUB {
+                    let xf = mrow[base + k];
+                    let x0 = (xf.floor() as u32).min(xmax);
+                    let x1 = if xf >= 0. && x0 < xmax { x0 + 1 } else { x0 };
+                    let xfrac = xf - xf.floor();
+                    let (a0, a1) = (x0 as usize * 2, x1 as usize * 2);
+                    let cb = lerp(row0[a0] as f32, row0[a1] as f32, xfrac, fused).round() as u32
+                        as u8;
+                    let cr = lerp(row0[a0 + 1] as f32, row0[a1 + 1] as f32, xfrac, fused).round()
+                        as u32 as u8;
+                    acc_cb += cb as u32;
+                    acc_cr += cr as u32;
+                }
+                dst_cb[col] = (acc_cb >> 2) as u8;
+                dst_cr[col] = (acc_cr >> 2) as u8;
+            }
+        } else {
+            let y1 = if yf >= 0. && y0 < ymax { y0 + 1 } else { y0 };
+            let row1 = &plane[y1 as usize * stride..];
+            for col in 0..cols {
+                let base = col * SUB;
+                let (mut acc_cb, mut acc_cr) = (0u32, 0u32);
+                for k in 0..SUB {
+                    let xf = mrow[base + k];
+                    let x0 = (xf.floor() as u32).min(xmax);
+                    let x1 = if xf >= 0. && x0 < xmax { x0 + 1 } else { x0 };
+                    let xfrac = xf - xf.floor();
+                    let (a0, a1) = (x0 as usize * 2, x1 as usize * 2);
+                    let cb0 = lerp(row0[a0] as f32, row0[a1] as f32, xfrac, fused);
+                    let cb1 = lerp(row1[a0] as f32, row1[a1] as f32, xfrac, fused);
+                    let cr0 = lerp(row0[a0 + 1] as f32, row0[a1 + 1] as f32, xfrac, fused);
+                    let cr1 = lerp(row1[a0 + 1] as f32, row1[a1 + 1] as f32, xfrac, fused);
+                    let cb = lerp(cb0, cb1, yfrac, fused).round() as u32 as u8;
+                    let cr = lerp(cr0, cr1, yfrac, fused).round() as u32 as u8;
+                    acc_cb += cb as u32;
+                    acc_cr += cr as u32;
+                }
+                dst_cb[col] = (acc_cb >> 2) as u8;
+                dst_cr[col] = (acc_cr >> 2) as u8;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap_kleidi_uv_box4(
+    plane: &[u8],
+    cw: usize,
+    ch: usize,
+    stride: usize,
+    mx_uv: &[f32],
+    my_uv: &[f32],
+    cols: usize,
+    fused: bool,
+    out_cb: &mut [u8],
+    out_cr: &mut [u8],
+) {
+    #[cfg(target_arch = "aarch64")]
+    if simd() {
+        // SAFETY: NEON is part of the aarch64 baseline; bounds are asserted inside.
+        unsafe {
+            neon_kleidi::remap_uv_box4(
+                plane, cw, ch, stride, mx_uv, my_uv, cols, fused, out_cb, out_cr,
+            )
+        };
+        return;
+    }
+    remap_kleidi_uv_box4_scalar(
+        plane, cw, ch, stride, mx_uv, my_uv, cols, fused, out_cb, out_cr,
+    );
+}
+
+#[inline(always)]
+fn remap_opencv_1d_px(row0: &[u8], w1: i32, m: f32) -> u8 {
+    let xx = (m * TAB_SIZE as f32).round_ties_even() as i32;
+    let (x0, fx) = (xx >> TAB_BITS, xx & (TAB_SIZE - 1));
+    let (xa, xb) = (x0.clamp(0, w1) as usize, (x0 + 1).clamp(0, w1) as usize);
+    let v = row0[xa] as i32 * (TAB_SIZE - fx) + row0[xb] as i32 * fx;
+    ((v + (TAB_SIZE >> 1)) >> TAB_BITS).clamp(0, 255) as u8
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap_opencv_y_1d_box4_scalar(
+    plane: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    mx: &[f32],
+    ys: &[i64],
+    cols: usize,
+    out_boxed: &mut [u8],
+) {
+    let n = cols * SUB;
+    let (w1, h1) = (width as i32 - 1, height as i64 - 1);
+    for (r, &y) in ys.iter().enumerate() {
+        let ya = y.clamp(0, h1) as usize;
+        let row0 = &plane[ya * stride..];
+        let mrow = &mx[r * n..(r + 1) * n];
+        let dst = &mut out_boxed[r * cols..(r + 1) * cols];
+        for (col, d) in dst.iter_mut().enumerate() {
+            let base = col * SUB;
+            let acc = remap_opencv_1d_px(row0, w1, mrow[base]) as u32
+                + remap_opencv_1d_px(row0, w1, mrow[base + 1]) as u32
+                + remap_opencv_1d_px(row0, w1, mrow[base + 2]) as u32
+                + remap_opencv_1d_px(row0, w1, mrow[base + 3]) as u32;
+            *d = (acc >> 2) as u8;
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn remap_opencv_y_1d_box4_avx2(
+    plane: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    mx: &[f32],
+    ys: &[i64],
+    cols: usize,
+    out_boxed: &mut [u8],
+) {
+    use std::arch::x86_64::*;
+    let n = cols * SUB;
+    let (w1, h1) = (width as i32 - 1, height as i64 - 1);
+    let pairs = cols / 2;
+    let v32 = _mm256_set1_ps(TAB_SIZE as f32);
+    let lim = _mm256_set1_ps(1e6);
+    let absmask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fff_ffff));
+    let (zero, vw1, one) = (
+        _mm256_setzero_si256(),
+        _mm256_set1_epi32(w1),
+        _mm256_set1_epi32(1),
+    );
+    let (mask31, c32, byte, half) = (
+        _mm256_set1_epi32(TAB_SIZE - 1),
+        _mm256_set1_epi32(TAB_SIZE),
+        _mm256_set1_epi32(0xff),
+        _mm256_set1_epi32(TAB_SIZE >> 1),
+    );
+    for (r, &y) in ys.iter().enumerate() {
+        let ya = y.clamp(0, h1) as usize;
+        let ra = ya * stride;
+        let row0 = &plane[ra..];
+        let mrow = &mx[r * n..(r + 1) * n];
+        let dst = &mut out_boxed[r * cols..(r + 1) * cols];
+        if ra + w1 as usize + 4 > plane.len() || stride * height > i32::MAX as usize {
+            for (col, d) in dst.iter_mut().enumerate() {
+                let base = col * SUB;
+                let acc = remap_opencv_1d_px(row0, w1, mrow[base]) as u32
+                    + remap_opencv_1d_px(row0, w1, mrow[base + 1]) as u32
+                    + remap_opencv_1d_px(row0, w1, mrow[base + 2]) as u32
+                    + remap_opencv_1d_px(row0, w1, mrow[base + 3]) as u32;
+                *d = (acc >> 2) as u8;
+            }
+            continue;
+        }
+        let pa = plane.as_ptr().add(ra) as *const i32;
+        for p in 0..pairs {
+            let col = p * 2;
+            let j = col * SUB;
+            let m = _mm256_loadu_ps(mrow.as_ptr().add(j));
+            let ok =
+                _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LE_OQ>(_mm256_and_ps(m, absmask), lim));
+            if ok != 0xff {
+                for off in 0..2 {
+                    let base = (col + off) * SUB;
+                    let acc = remap_opencv_1d_px(row0, w1, mrow[base]) as u32
+                        + remap_opencv_1d_px(row0, w1, mrow[base + 1]) as u32
+                        + remap_opencv_1d_px(row0, w1, mrow[base + 2]) as u32
+                        + remap_opencv_1d_px(row0, w1, mrow[base + 3]) as u32;
+                    dst[col + off] = (acc >> 2) as u8;
+                }
+                continue;
+            }
+            let xx = _mm256_cvtps_epi32(_mm256_mul_ps(m, v32));
+            let x0 = _mm256_srai_epi32::<TAB_BITS>(xx);
+            let fx = _mm256_and_si256(xx, mask31);
+            let xa = _mm256_min_epi32(_mm256_max_epi32(x0, zero), vw1);
+            let xb = _mm256_min_epi32(_mm256_max_epi32(_mm256_add_epi32(x0, one), zero), vw1);
+            let p00 = _mm256_and_si256(_mm256_i32gather_epi32::<1>(pa, xa), byte);
+            let p01 = _mm256_and_si256(_mm256_i32gather_epi32::<1>(pa, xb), byte);
+            let fx1 = _mm256_sub_epi32(c32, fx);
+            let v = _mm256_add_epi32(_mm256_mullo_epi32(p00, fx1), _mm256_mullo_epi32(p01, fx));
+            let v = _mm256_srai_epi32::<TAB_BITS>(_mm256_add_epi32(v, half));
+            let s1 = _mm256_hadd_epi32(v, v);
+            let s2 = _mm256_hadd_epi32(s1, s1);
+            dst[col] = (_mm256_extract_epi32::<0>(s2) >> 2) as u8;
+            dst[col + 1] = (_mm256_extract_epi32::<4>(s2) >> 2) as u8;
+        }
+        if cols % 2 == 1 {
+            let col = cols - 1;
+            let base = col * SUB;
+            let acc = remap_opencv_1d_px(row0, w1, mrow[base]) as u32
+                + remap_opencv_1d_px(row0, w1, mrow[base + 1]) as u32
+                + remap_opencv_1d_px(row0, w1, mrow[base + 2]) as u32
+                + remap_opencv_1d_px(row0, w1, mrow[base + 3]) as u32;
+            dst[col] = (acc >> 2) as u8;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap_opencv_y_1d_box4(
+    plane: &[u8],
+    width: usize,
+    height: usize,
+    stride: usize,
+    mx: &[f32],
+    ys: &[i64],
+    cols: usize,
+    out_boxed: &mut [u8],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if simd() && std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 is present (checked above); every gather is bounds-checked per row inside.
+        unsafe {
+            remap_opencv_y_1d_box4_avx2(plane, width, height, stride, mx, ys, cols, out_boxed)
+        };
+        return;
+    }
+    remap_opencv_y_1d_box4_scalar(plane, width, height, stride, mx, ys, cols, out_boxed);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap_opencv_uv_box4_scalar_row(
+    plane: &[u8],
+    stride: usize,
+    w1: i32,
+    ya: usize,
+    yb: usize,
+    fy: i32,
+    mrow: &[f32],
+    weights: &[[i32; 4]; 1024],
+    dst_cb: &mut [u8],
+    dst_cr: &mut [u8],
+) {
+    let row0 = &plane[ya * stride..];
+    if fy == 0 {
+        for col in 0..dst_cb.len() {
+            let base = col * SUB;
+            let (mut acc_cb, mut acc_cr) = (0u32, 0u32);
+            for k in 0..SUB {
+                let xx = (mrow[base + k] * TAB_SIZE as f32).round_ties_even() as i32;
+                let (x0, fx) = (xx >> TAB_BITS, xx & (TAB_SIZE - 1));
+                let (xa, xb) = (
+                    x0.clamp(0, w1) as usize * 2,
+                    (x0 + 1).clamp(0, w1) as usize * 2,
+                );
+                let fx1 = TAB_SIZE - fx;
+                let cb = ((row0[xa] as i32 * fx1 + row0[xb] as i32 * fx + (TAB_SIZE >> 1))
+                    >> TAB_BITS)
+                    .clamp(0, 255) as u8;
+                let cr = ((row0[xa + 1] as i32 * fx1 + row0[xb + 1] as i32 * fx + (TAB_SIZE >> 1))
+                    >> TAB_BITS)
+                    .clamp(0, 255) as u8;
+                acc_cb += cb as u32;
+                acc_cr += cr as u32;
+            }
+            dst_cb[col] = (acc_cb >> 2) as u8;
+            dst_cr[col] = (acc_cr >> 2) as u8;
+        }
+    } else {
+        let row1 = &plane[yb * stride..];
+        for col in 0..dst_cb.len() {
+            let base = col * SUB;
+            let (mut acc_cb, mut acc_cr) = (0u32, 0u32);
+            for k in 0..SUB {
+                let xx = (mrow[base + k] * TAB_SIZE as f32).round_ties_even() as i32;
+                let (x0, fx) = (xx >> TAB_BITS, xx & (TAB_SIZE - 1));
+                let w = &weights[(fy * TAB_SIZE + fx) as usize];
+                let (xa, xb) = (
+                    x0.clamp(0, w1) as usize * 2,
+                    (x0 + 1).clamp(0, w1) as usize * 2,
+                );
+                let v_cb = row0[xa] as i32 * w[0]
+                    + row0[xb] as i32 * w[1]
+                    + row1[xa] as i32 * w[2]
+                    + row1[xb] as i32 * w[3];
+                let v_cr = row0[xa + 1] as i32 * w[0]
+                    + row0[xb + 1] as i32 * w[1]
+                    + row1[xa + 1] as i32 * w[2]
+                    + row1[xb + 1] as i32 * w[3];
+                acc_cb += ((v_cb + (1 << (COEF_BITS - 1))) >> COEF_BITS).clamp(0, 255) as u32;
+                acc_cr += ((v_cr + (1 << (COEF_BITS - 1))) >> COEF_BITS).clamp(0, 255) as u32;
+            }
+            dst_cb[col] = (acc_cb >> 2) as u8;
+            dst_cr[col] = (acc_cr >> 2) as u8;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap_opencv_uv_box4_scalar(
+    plane: &[u8],
+    cw: usize,
+    ch: usize,
+    stride: usize,
+    mx_uv: &[f32],
+    my_uv: &[f32],
+    cols: usize,
+    weights: &[[i32; 4]; 1024],
+    out_cb: &mut [u8],
+    out_cr: &mut [u8],
+) {
+    let n = cols * SUB;
+    let (w1, h1) = (cw as i32 - 1, ch as i32 - 1);
+    for (r, &my) in my_uv.iter().enumerate() {
+        let yy = (my * TAB_SIZE as f32).round_ties_even() as i32;
+        let (y0, fy) = (yy >> TAB_BITS, yy & (TAB_SIZE - 1));
+        let (ya, yb) = (y0.clamp(0, h1) as usize, (y0 + 1).clamp(0, h1) as usize);
+        remap_opencv_uv_box4_scalar_row(
+            plane,
+            stride,
+            w1,
+            ya,
+            yb,
+            fy,
+            &mx_uv[r * n..(r + 1) * n],
+            weights,
+            &mut out_cb[r * cols..(r + 1) * cols],
+            &mut out_cr[r * cols..(r + 1) * cols],
         );
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn remap_opencv_uv_box4_avx2(
+    plane: &[u8],
+    cw: usize,
+    ch: usize,
+    stride: usize,
+    mx_uv: &[f32],
+    my_uv: &[f32],
+    cols: usize,
+    weights: &[[i32; 4]; 1024],
+    out_cb: &mut [u8],
+    out_cr: &mut [u8],
+) {
+    use std::arch::x86_64::*;
+    let n = cols * SUB;
+    let (w1, h1) = (cw as i32 - 1, ch as i32 - 1);
+    let pairs = cols / 2;
+    let v32 = _mm256_set1_ps(TAB_SIZE as f32);
+    let lim = _mm256_set1_ps(1e6);
+    let absmask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fff_ffff));
+    let (zero, vw1, one) = (
+        _mm256_setzero_si256(),
+        _mm256_set1_epi32(w1),
+        _mm256_set1_epi32(1),
+    );
+    let (mask31, c32, byte) = (
+        _mm256_set1_epi32(TAB_SIZE - 1),
+        _mm256_set1_epi32(TAB_SIZE),
+        _mm256_set1_epi32(0xff),
+    );
+    let half_1d = _mm256_set1_epi32(TAB_SIZE >> 1);
+    let half_2d = _mm256_set1_epi32(1 << (COEF_BITS - 1));
+    for (r, &my) in my_uv.iter().enumerate() {
+        let yy = (my * TAB_SIZE as f32).round_ties_even() as i32;
+        let (y0, fy) = (yy >> TAB_BITS, yy & (TAB_SIZE - 1));
+        let (ya, yb) = (y0.clamp(0, h1) as usize, (y0 + 1).clamp(0, h1) as usize);
+        let (ra, rb) = (ya * stride, yb * stride);
+        let mrow = &mx_uv[r * n..(r + 1) * n];
+        let dst_cb = &mut out_cb[r * cols..(r + 1) * cols];
+        let dst_cr = &mut out_cr[r * cols..(r + 1) * cols];
+        let max_r = if fy == 0 { ra } else { ra.max(rb) };
+        if max_r + w1 as usize * 2 + 4 > plane.len() || stride * ch > i32::MAX as usize {
+            remap_opencv_uv_box4_scalar_row(
+                plane, stride, w1, ya, yb, fy, mrow, weights, dst_cb, dst_cr,
+            );
+            continue;
+        }
+        let pa = plane.as_ptr().add(ra) as *const i32;
+        if fy == 0 {
+            for p in 0..pairs {
+                let col = p * 2;
+                let j = col * SUB;
+                let m = _mm256_loadu_ps(mrow.as_ptr().add(j));
+                let ok =
+                    _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LE_OQ>(_mm256_and_ps(m, absmask), lim));
+                if ok != 0xff {
+                    remap_opencv_uv_box4_scalar_row(
+                        plane,
+                        stride,
+                        w1,
+                        ya,
+                        yb,
+                        0,
+                        &mrow[j..j + 8],
+                        weights,
+                        &mut dst_cb[col..col + 2],
+                        &mut dst_cr[col..col + 2],
+                    );
+                    continue;
+                }
+                let xx = _mm256_cvtps_epi32(_mm256_mul_ps(m, v32));
+                let x0 = _mm256_srai_epi32::<TAB_BITS>(xx);
+                let fx = _mm256_and_si256(xx, mask31);
+                let xa = _mm256_min_epi32(_mm256_max_epi32(x0, zero), vw1);
+                let xb = _mm256_min_epi32(_mm256_max_epi32(_mm256_add_epi32(x0, one), zero), vw1);
+                let oa = _mm256_slli_epi32::<1>(xa);
+                let ob = _mm256_slli_epi32::<1>(xb);
+                let g00 = _mm256_i32gather_epi32::<1>(pa, oa);
+                let g01 = _mm256_i32gather_epi32::<1>(pa, ob);
+                let fx1 = _mm256_sub_epi32(c32, fx);
+
+                let cb0 = _mm256_and_si256(g00, byte);
+                let cb1 = _mm256_and_si256(g01, byte);
+                let v_cb = _mm256_srai_epi32::<TAB_BITS>(_mm256_add_epi32(
+                    _mm256_add_epi32(_mm256_mullo_epi32(cb0, fx1), _mm256_mullo_epi32(cb1, fx)),
+                    half_1d,
+                ));
+                let s1_cb = _mm256_hadd_epi32(v_cb, v_cb);
+                let s2_cb = _mm256_hadd_epi32(s1_cb, s1_cb);
+                dst_cb[col] = (_mm256_extract_epi32::<0>(s2_cb) >> 2) as u8;
+                dst_cb[col + 1] = (_mm256_extract_epi32::<4>(s2_cb) >> 2) as u8;
+
+                let cr0 = _mm256_and_si256(_mm256_srli_epi32::<8>(g00), byte);
+                let cr1 = _mm256_and_si256(_mm256_srli_epi32::<8>(g01), byte);
+                let v_cr = _mm256_srai_epi32::<TAB_BITS>(_mm256_add_epi32(
+                    _mm256_add_epi32(_mm256_mullo_epi32(cr0, fx1), _mm256_mullo_epi32(cr1, fx)),
+                    half_1d,
+                ));
+                let s1_cr = _mm256_hadd_epi32(v_cr, v_cr);
+                let s2_cr = _mm256_hadd_epi32(s1_cr, s1_cr);
+                dst_cr[col] = (_mm256_extract_epi32::<0>(s2_cr) >> 2) as u8;
+                dst_cr[col + 1] = (_mm256_extract_epi32::<4>(s2_cr) >> 2) as u8;
+            }
+        } else {
+            let pb = plane.as_ptr().add(rb) as *const i32;
+            let vfy = _mm256_set1_epi32(fy);
+            let vfy1 = _mm256_sub_epi32(c32, vfy);
+            for p in 0..pairs {
+                let col = p * 2;
+                let j = col * SUB;
+                let m = _mm256_loadu_ps(mrow.as_ptr().add(j));
+                let ok =
+                    _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_LE_OQ>(_mm256_and_ps(m, absmask), lim));
+                if ok != 0xff {
+                    remap_opencv_uv_box4_scalar_row(
+                        plane,
+                        stride,
+                        w1,
+                        ya,
+                        yb,
+                        fy,
+                        &mrow[j..j + 8],
+                        weights,
+                        &mut dst_cb[col..col + 2],
+                        &mut dst_cr[col..col + 2],
+                    );
+                    continue;
+                }
+                let xx = _mm256_cvtps_epi32(_mm256_mul_ps(m, v32));
+                let x0 = _mm256_srai_epi32::<TAB_BITS>(xx);
+                let fx = _mm256_and_si256(xx, mask31);
+                let xa = _mm256_min_epi32(_mm256_max_epi32(x0, zero), vw1);
+                let xb = _mm256_min_epi32(_mm256_max_epi32(_mm256_add_epi32(x0, one), zero), vw1);
+                let oa = _mm256_slli_epi32::<1>(xa);
+                let ob = _mm256_slli_epi32::<1>(xb);
+                let g00 = _mm256_i32gather_epi32::<1>(pa, oa);
+                let g01 = _mm256_i32gather_epi32::<1>(pa, ob);
+                let g10 = _mm256_i32gather_epi32::<1>(pb, oa);
+                let g11 = _mm256_i32gather_epi32::<1>(pb, ob);
+                let fx1 = _mm256_sub_epi32(c32, fx);
+                let w0 = _mm256_slli_epi32::<5>(_mm256_mullo_epi32(fx1, vfy1));
+                let w1v = _mm256_slli_epi32::<5>(_mm256_mullo_epi32(fx, vfy1));
+                let w2 = _mm256_slli_epi32::<5>(_mm256_mullo_epi32(fx1, vfy));
+                let w3 = _mm256_slli_epi32::<5>(_mm256_mullo_epi32(fx, vfy));
+
+                let cb_v = _mm256_add_epi32(
+                    _mm256_add_epi32(
+                        _mm256_mullo_epi32(_mm256_and_si256(g00, byte), w0),
+                        _mm256_mullo_epi32(_mm256_and_si256(g01, byte), w1v),
+                    ),
+                    _mm256_add_epi32(
+                        _mm256_mullo_epi32(_mm256_and_si256(g10, byte), w2),
+                        _mm256_mullo_epi32(_mm256_and_si256(g11, byte), w3),
+                    ),
+                );
+                let cb_q = _mm256_srai_epi32::<COEF_BITS>(_mm256_add_epi32(cb_v, half_2d));
+                let s1_cb = _mm256_hadd_epi32(cb_q, cb_q);
+                let s2_cb = _mm256_hadd_epi32(s1_cb, s1_cb);
+                dst_cb[col] = (_mm256_extract_epi32::<0>(s2_cb) >> 2) as u8;
+                dst_cb[col + 1] = (_mm256_extract_epi32::<4>(s2_cb) >> 2) as u8;
+
+                let cr_v = _mm256_add_epi32(
+                    _mm256_add_epi32(
+                        _mm256_mullo_epi32(_mm256_and_si256(_mm256_srli_epi32::<8>(g00), byte), w0),
+                        _mm256_mullo_epi32(
+                            _mm256_and_si256(_mm256_srli_epi32::<8>(g01), byte),
+                            w1v,
+                        ),
+                    ),
+                    _mm256_add_epi32(
+                        _mm256_mullo_epi32(_mm256_and_si256(_mm256_srli_epi32::<8>(g10), byte), w2),
+                        _mm256_mullo_epi32(_mm256_and_si256(_mm256_srli_epi32::<8>(g11), byte), w3),
+                    ),
+                );
+                let cr_q = _mm256_srai_epi32::<COEF_BITS>(_mm256_add_epi32(cr_v, half_2d));
+                let s1_cr = _mm256_hadd_epi32(cr_q, cr_q);
+                let s2_cr = _mm256_hadd_epi32(s1_cr, s1_cr);
+                dst_cr[col] = (_mm256_extract_epi32::<0>(s2_cr) >> 2) as u8;
+                dst_cr[col + 1] = (_mm256_extract_epi32::<4>(s2_cr) >> 2) as u8;
+            }
+        }
+        if cols % 2 == 1 {
+            let col = cols - 1;
+            let j = col * SUB;
+            remap_opencv_uv_box4_scalar_row(
+                plane,
+                stride,
+                w1,
+                ya,
+                yb,
+                fy,
+                &mrow[j..j + SUB],
+                weights,
+                &mut dst_cb[col..col + 1],
+                &mut dst_cr[col..col + 1],
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap_opencv_uv_box4(
+    plane: &[u8],
+    cw: usize,
+    ch: usize,
+    stride: usize,
+    mx_uv: &[f32],
+    my_uv: &[f32],
+    cols: usize,
+    weights: &[[i32; 4]; 1024],
+    out_cb: &mut [u8],
+    out_cr: &mut [u8],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if simd() && std::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 is present (checked above); every gather is bounds-checked per row inside.
+        unsafe {
+            remap_opencv_uv_box4_avx2(
+                plane, cw, ch, stride, mx_uv, my_uv, cols, weights, out_cb, out_cr,
+            )
+        };
+        return;
+    }
+    remap_opencv_uv_box4_scalar(
+        plane, cw, ch, stride, mx_uv, my_uv, cols, weights, out_cb, out_cr,
+    );
 }
 
 fn weights() -> &'static [[i32; 4]; 1024] {
@@ -860,105 +2121,105 @@ fn weights() -> &'static [[i32; 4]; 1024] {
     W.get_or_init(remap_weights)
 }
 
-pub fn sample_timed(
+#[allow(clippy::too_many_arguments)]
+fn sample_core_into(
     frame: &Nv12,
-    g: &Maps,
+    rows: usize,
+    n: usize,
+    mx: &[f32],
+    mx_uv: &[f32],
+    ys: &[i64],
     shape: StripShape,
     mirror: bool,
     rule: RemapRule,
     st: &mut Stages,
-) -> Vec<f32> {
+    my_uv: &mut Vec<f32>,
+    boxed_y: &mut Vec<u8>,
+    boxed_cb: &mut Vec<u8>,
+    boxed_cr: &mut Vec<u8>,
+    area_tab: &mut Vec<(usize, usize, f32)>,
+    area_tab_dims: &mut (usize, usize),
+    resize_sum: &mut Vec<f32>,
+    resized: &mut Vec<u8>,
+    out: &mut Vec<f32>,
+) {
     let t = std::time::Instant::now();
-    let (rows, n, cols) = (g.rows, g.n, shape.cols);
-    let my: Vec<f32> = g.ys.iter().map(|&y| y as f32).collect();
-    let my_uv: Vec<f32> = my.iter().map(|&v| v * 0.5).collect();
-    let mut planes = [
-        vec![0u8; rows * n],
-        vec![0u8; rows * n],
-        vec![0u8; rows * n],
-    ];
-    let [lum, cb, cr] = &mut planes;
+    let cols = shape.cols;
+    assert_eq!(n, cols * SUB);
+    my_uv.clear();
+    my_uv.reserve(rows.saturating_sub(my_uv.capacity()));
+    my_uv.extend(ys.iter().map(|&y| (y as f32) * 0.5));
+    let boxed_len = rows * cols;
+    boxed_y.resize(boxed_len, 0);
+    boxed_cb.resize(boxed_len, 0);
+    boxed_cr.resize(boxed_len, 0);
     let (cw, ch) = (frame.width / 2, frame.height / 2);
     match rule {
         RemapRule::OpenCv => {
             let w = weights();
-            remap(
+            remap_opencv_y_1d_box4(
                 frame.y,
                 frame.width,
                 frame.height,
                 frame.stride,
-                0,
-                1,
-                &g.mx,
-                &my,
-                n,
-                w,
-                lum,
+                mx,
+                ys,
+                cols,
+                boxed_y,
             );
-            remap(
+            remap_opencv_uv_box4(
                 frame.uv,
                 cw,
                 ch,
                 frame.stride,
-                0,
-                2,
-                &g.mx_uv,
-                &my_uv,
-                n,
+                mx_uv,
+                my_uv,
+                cols,
                 w,
-                cb,
-            );
-            remap(
-                frame.uv,
-                cw,
-                ch,
-                frame.stride,
-                1,
-                2,
-                &g.mx_uv,
-                &my_uv,
-                n,
-                w,
-                cr,
+                boxed_cb,
+                boxed_cr,
             );
         }
         RemapRule::KleidiCv { fused } => {
-            remap_kleidi(
+            remap_kleidi_y_1d_box4(
                 frame.y,
                 frame.width,
                 frame.height,
                 frame.stride,
-                &g.mx,
-                &my,
-                n,
+                mx,
+                ys,
+                cols,
                 fused,
-                &mut [lum],
+                boxed_y,
             );
-            remap_kleidi(
+            remap_kleidi_uv_box4(
                 frame.uv,
                 cw,
                 ch,
                 frame.stride,
-                &g.mx_uv,
-                &my_uv,
-                n,
+                mx_uv,
+                my_uv,
+                cols,
                 fused,
-                &mut [cb, cr],
+                boxed_cb,
+                boxed_cr,
             );
         }
     }
     st.remap += ns(t);
     st.src_rows += rows as u64;
     let t = std::time::Instant::now();
-    let mut out = vec![0f32; 3 * shape.rows * cols];
-    let mut boxed = vec![0u8; rows * cols];
-    for (c, plane) in planes.iter().enumerate() {
-        // Exact 4:1 column box mean truncated to uint8.
-        for (o, q) in boxed.iter_mut().zip(plane.chunks_exact(SUB)) {
-            *o = ((q[0] as u32 + q[1] as u32 + q[2] as u32 + q[3] as u32) >> 2) as u8;
-        }
-        let resized = resize_rows(&boxed, rows, cols, shape.rows);
-        let dst = &mut out[c * shape.rows * cols..(c + 1) * shape.rows * cols];
+    if rows > shape.rows {
+        area_tab_into(rows, shape.rows, area_tab, area_tab_dims);
+    }
+    let plane_out_len = shape.rows * cols;
+    out.resize(3 * plane_out_len, 0.0);
+    for (c, boxed) in [boxed_y.as_slice(), boxed_cb.as_slice(), boxed_cr.as_slice()]
+        .into_iter()
+        .enumerate()
+    {
+        resize_rows_into(boxed, rows, cols, shape.rows, area_tab, resize_sum, resized);
+        let dst = &mut out[c * plane_out_len..(c + 1) * plane_out_len];
         for (row_out, row_in) in dst.chunks_exact_mut(cols).zip(resized.chunks_exact(cols)) {
             if mirror {
                 for (o, &v) in row_out.iter_mut().zip(row_in.iter().rev()) {
@@ -972,6 +2233,87 @@ pub fn sample_timed(
         }
     }
     st.reduce += ns(t);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sample_maps_buf_into(
+    frame: &Nv12,
+    shape: StripShape,
+    mirror: bool,
+    rule: RemapRule,
+    st: &mut Stages,
+    scratch: &mut StripScratch,
+    out: &mut Vec<f32>,
+) {
+    sample_core_into(
+        frame,
+        scratch.maps_buf.rows,
+        scratch.maps_buf.n,
+        &scratch.maps_buf.mx,
+        &scratch.maps_buf.mx_uv,
+        &scratch.maps_buf.ys,
+        shape,
+        mirror,
+        rule,
+        st,
+        &mut scratch.my_uv,
+        &mut scratch.boxed_y,
+        &mut scratch.boxed_cb,
+        &mut scratch.boxed_cr,
+        &mut scratch.area_tab,
+        &mut scratch.area_tab_dims,
+        &mut scratch.resize_sum,
+        &mut scratch.resized,
+        out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sample_timed_into(
+    frame: &Nv12,
+    g: &Maps,
+    shape: StripShape,
+    mirror: bool,
+    rule: RemapRule,
+    st: &mut Stages,
+    scratch: &mut StripScratch,
+    out: &mut Vec<f32>,
+) {
+    sample_core_into(
+        frame,
+        g.rows,
+        g.n,
+        &g.mx,
+        &g.mx_uv,
+        &g.ys,
+        shape,
+        mirror,
+        rule,
+        st,
+        &mut scratch.my_uv,
+        &mut scratch.boxed_y,
+        &mut scratch.boxed_cb,
+        &mut scratch.boxed_cr,
+        &mut scratch.area_tab,
+        &mut scratch.area_tab_dims,
+        &mut scratch.resize_sum,
+        &mut scratch.resized,
+        out,
+    );
+}
+
+#[allow(dead_code)]
+pub fn sample_timed(
+    frame: &Nv12,
+    g: &Maps,
+    shape: StripShape,
+    mirror: bool,
+    rule: RemapRule,
+    st: &mut Stages,
+) -> Vec<f32> {
+    let mut scratch = StripScratch::default();
+    let mut out = Vec::new();
+    sample_timed_into(frame, g, shape, mirror, rule, st, &mut scratch, &mut out);
     out
 }
 
@@ -1099,5 +2441,771 @@ mod tests {
         assert_eq!(out.len(), 256);
         let same = resize_rows(&src, 128, 2, 128);
         assert_eq!(same, src[..256]);
+    }
+
+    /// Unmodified pre-optimization 2D KleidiCV scalar reference (always reads row0+row1 and runs vertical lerp).
+    #[allow(clippy::too_many_arguments)]
+    fn remap_kleidi_2d_reference(
+        plane: &[u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+        mx: &[f32],
+        my_row: &[f32],
+        n: usize,
+        fused: bool,
+        outs: &mut [&mut [u8]],
+    ) {
+        let (xmax, ymax) = (width as u32 - 1, height as u32 - 1);
+        let step = outs.len();
+        for (r, &yf) in my_row.iter().enumerate() {
+            let y0 = (yf.floor() as u32).min(ymax);
+            let y1 = if yf >= 0. && y0 < ymax { y0 + 1 } else { y0 };
+            let yfrac = yf - yf.floor();
+            let (row0, row1) = (
+                &plane[y0 as usize * stride..],
+                &plane[y1 as usize * stride..],
+            );
+            for j in 0..n {
+                let xf = mx[r * n + j];
+                let x0 = (xf.floor() as u32).min(xmax);
+                let x1 = if xf >= 0. && x0 < xmax { x0 + 1 } else { x0 };
+                let xfrac = xf - xf.floor();
+                for (c, out) in outs.iter_mut().enumerate() {
+                    let px = |row: &[u8], x: u32| row[x as usize * step + c] as f32;
+                    let line0 = lerp(px(row0, x0), px(row0, x1), xfrac, fused);
+                    let line1 = lerp(px(row1, x0), px(row1, x1), xfrac, fused);
+                    out[r * n + j] = lerp(line0, line1, yfrac, fused).round() as u32 as u8;
+                }
+            }
+        }
+    }
+
+    /// Exact pre-optimization c14ae3a53b AArch64 NEON remap (2D Y + stack dump + separate channels)
+    /// used only in `#[ignore]` AArch64 benchmarks for an apples-to-apples before/after comparison.
+    #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn remap_kleidi_neon_before(
+        plane: &[u8],
+        width: usize,
+        height: usize,
+        stride: usize,
+        mx: &[f32],
+        my_row: &[f32],
+        n: usize,
+        fused: bool,
+        outs: &mut [&mut [u8]],
+    ) {
+        use std::arch::aarch64::*;
+        let (xmax, ymax) = (width as u32 - 1, height as u32 - 1);
+        let step = outs.len();
+        let vxmax = vdupq_n_u32(xmax);
+        let zero = vdupq_n_f32(0.);
+        let mla = |a: float32x4_t, b: float32x4_t, t: float32x4_t| -> float32x4_t {
+            let d = vsubq_f32(b, a);
+            if fused {
+                vfmaq_f32(a, d, t)
+            } else {
+                vaddq_f32(a, vmulq_f32(d, t))
+            }
+        };
+        let full = n / 4 * 4;
+        let (mut i0, mut i1) = ([0u32; 4], [0u32; 4]);
+        let mut q = [[0f32; 4]; 4];
+        for (r, &yf) in my_row.iter().enumerate() {
+            let y0 = (yf.floor() as u32).min(ymax);
+            let y1 = if yf >= 0. && y0 < ymax { y0 + 1 } else { y0 };
+            let vyfrac = vdupq_n_f32(yf - yf.floor());
+            let (row0, row1) = (
+                &plane[y0 as usize * stride..],
+                &plane[y1 as usize * stride..],
+            );
+            let mrow = &mx[r * n..(r + 1) * n];
+            let mut j = 0;
+            while j < full {
+                let xf = vld1q_f32(mrow[j..j + 4].as_ptr());
+                let x0 = vminq_u32(vcvtmq_u32_f32(xf), vxmax);
+                let inside = vandq_u32(vcgeq_f32(xf, zero), vcltq_u32(x0, vxmax));
+                let x1 = vsubq_u32(x0, inside);
+                let xfrac = vsubq_f32(xf, vrndmq_f32(xf));
+                vst1q_u32(i0.as_mut_ptr(), x0);
+                vst1q_u32(i1.as_mut_ptr(), x1);
+                for (c, out) in outs.iter_mut().enumerate() {
+                    for k in 0..4 {
+                        let (a0, a1) = (i0[k] as usize * step + c, i1[k] as usize * step + c);
+                        q[0][k] = row0[a0] as f32;
+                        q[1][k] = row0[a1] as f32;
+                        q[2][k] = row1[a0] as f32;
+                        q[3][k] = row1[a1] as f32;
+                    }
+                    let line0 = mla(vld1q_f32(q[0].as_ptr()), vld1q_f32(q[1].as_ptr()), xfrac);
+                    let line1 = mla(vld1q_f32(q[2].as_ptr()), vld1q_f32(q[3].as_ptr()), xfrac);
+                    let v = vcvtaq_u32_f32(mla(line0, line1, vyfrac));
+                    let mut lanes = [0u32; 4];
+                    vst1q_u32(lanes.as_mut_ptr(), v);
+                    let dst = &mut out[r * n + j..r * n + j + 4];
+                    for k in 0..4 {
+                        dst[k] = lanes[k] as u8;
+                    }
+                }
+                j += 4;
+            }
+        }
+    }
+
+    /// Unmodified pre-optimization `sample_timed` baseline (per-frame 3x rows*512 alloc + separate 4:1 box mean + resize_rows).
+    fn sample_timed_reference(
+        frame: &Nv12,
+        g: &Maps,
+        shape: StripShape,
+        mirror: bool,
+        rule: RemapRule,
+    ) -> Vec<f32> {
+        let (rows, n, cols) = (g.rows, g.n, shape.cols);
+        let my: Vec<f32> = g.ys.iter().map(|&y| y as f32).collect();
+        let my_uv: Vec<f32> = my.iter().map(|&v| v * 0.5).collect();
+        let mut planes = [
+            vec![0u8; rows * n],
+            vec![0u8; rows * n],
+            vec![0u8; rows * n],
+        ];
+        let [lum, cb, cr] = &mut planes;
+        let (cw, ch) = (frame.width / 2, frame.height / 2);
+        match rule {
+            RemapRule::OpenCv => {
+                let w = weights();
+                remap(
+                    frame.y,
+                    frame.width,
+                    frame.height,
+                    frame.stride,
+                    0,
+                    1,
+                    &g.mx,
+                    &my,
+                    n,
+                    w,
+                    lum,
+                );
+                remap(
+                    frame.uv,
+                    cw,
+                    ch,
+                    frame.stride,
+                    0,
+                    2,
+                    &g.mx_uv,
+                    &my_uv,
+                    n,
+                    w,
+                    cb,
+                );
+                remap(
+                    frame.uv,
+                    cw,
+                    ch,
+                    frame.stride,
+                    1,
+                    2,
+                    &g.mx_uv,
+                    &my_uv,
+                    n,
+                    w,
+                    cr,
+                );
+            }
+            RemapRule::KleidiCv { fused } => {
+                #[cfg(target_arch = "aarch64")]
+                if simd() {
+                    unsafe {
+                        remap_kleidi_neon_before(
+                            frame.y,
+                            frame.width,
+                            frame.height,
+                            frame.stride,
+                            &g.mx,
+                            &my,
+                            n,
+                            fused,
+                            &mut [lum],
+                        );
+                        remap_kleidi_neon_before(
+                            frame.uv,
+                            cw,
+                            ch,
+                            frame.stride,
+                            &g.mx_uv,
+                            &my_uv,
+                            n,
+                            fused,
+                            &mut [cb, cr],
+                        );
+                    }
+                } else {
+                    remap_kleidi_2d_reference(
+                        frame.y,
+                        frame.width,
+                        frame.height,
+                        frame.stride,
+                        &g.mx,
+                        &my,
+                        n,
+                        fused,
+                        &mut [lum],
+                    );
+                    remap_kleidi_2d_reference(
+                        frame.uv,
+                        cw,
+                        ch,
+                        frame.stride,
+                        &g.mx_uv,
+                        &my_uv,
+                        n,
+                        fused,
+                        &mut [cb, cr],
+                    );
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    remap_kleidi_2d_reference(
+                        frame.y,
+                        frame.width,
+                        frame.height,
+                        frame.stride,
+                        &g.mx,
+                        &my,
+                        n,
+                        fused,
+                        &mut [lum],
+                    );
+                    remap_kleidi_2d_reference(
+                        frame.uv,
+                        cw,
+                        ch,
+                        frame.stride,
+                        &g.mx_uv,
+                        &my_uv,
+                        n,
+                        fused,
+                        &mut [cb, cr],
+                    );
+                }
+            }
+        }
+        let mut out = vec![0f32; 3 * shape.rows * cols];
+        let mut boxed = vec![0u8; rows * cols];
+        for (c, plane) in planes.iter().enumerate() {
+            for (o, q) in boxed.iter_mut().zip(plane.chunks_exact(SUB)) {
+                *o = ((q[0] as u32 + q[1] as u32 + q[2] as u32 + q[3] as u32) >> 2) as u8;
+            }
+            let resized = resize_rows(&boxed, rows, cols, shape.rows);
+            let dst = &mut out[c * shape.rows * cols..(c + 1) * shape.rows * cols];
+            for (row_out, row_in) in dst.chunks_exact_mut(cols).zip(resized.chunks_exact(cols)) {
+                if mirror {
+                    for (o, &v) in row_out.iter_mut().zip(row_in.iter().rev()) {
+                        *o = v as f32;
+                    }
+                } else {
+                    for (o, &v) in row_out.iter_mut().zip(row_in) {
+                        *o = v as f32;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn make_noisy_nv12(
+        height: usize,
+        stride: usize,
+        uv_offset: usize,
+        seed: u32,
+    ) -> Vec<u8> {
+        let len = uv_offset + stride * (height / 2);
+        let mut buf = vec![0u8; len];
+        let mut s = seed;
+        for b in &mut buf {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (s >> 24) as u8;
+        }
+        buf
+    }
+
+    fn assert_f32_bit_identical(got: &[f32], want: &[f32], ctx: &str) {
+        assert_eq!(got.len(), want.len(), "{ctx}: len mismatch");
+        for (i, (&a, &b)) in got.iter().zip(want.iter()).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "{ctx}: bit mismatch at idx {i} (got={a}, want={b})"
+            );
+        }
+    }
+
+    /// Proves 0-byte error between:
+    /// (1) 1D Y path vs 2D reference,
+    /// (2) NEON/AVX2/scalar fused 4:1 box mean + CbCr pair load vs reference full remap + box mean,
+    /// across border coordinates (x < 0, x == xmax, x > xmax, NaN, +/-inf, width=1) and both fused modes.
+    #[test]
+    fn box4_and_1d_paths_are_bit_identical_to_2d_reference() {
+        for (w, h, stride_pad) in [(61usize, 37usize, 0usize), (64, 38, 16), (2, 4, 0)] {
+            let cw = w / 2;
+            let ch = h / 2;
+            let stride_y = w + stride_pad;
+            let stride_uv = cw * 2 + stride_pad;
+            let y_plane: Vec<u8> = (0..stride_y * h).map(|i| ((i * 7919 + 13) % 256) as u8).collect();
+            let uv_plane: Vec<u8> = (0..stride_uv * ch).map(|i| ((i * 6271 + 29) % 256) as u8).collect();
+
+            let cols = 19usize; // odd cols tests AVX2 2-col pairs + scalar tail
+            let n = cols * SUB;
+            let ys: Vec<i64> = vec![-2, 0, 1, 2, 3, (h as i64 - 2).max(0), h as i64 - 1, h as i64 + 3];
+            let rows = ys.len();
+            let my: Vec<f32> = ys.iter().map(|&y| y as f32).collect();
+            let my_uv: Vec<f32> = my.iter().map(|&v| v * 0.5).collect();
+
+            let mut seed = 0x51a7_cafeu32;
+            let mut rnd = || {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                seed as f32 / u32::MAX as f32
+            };
+            let mut mx: Vec<f32> = (0..rows * n)
+                .map(|_| rnd() * (w as f32 + 6.) - 3.)
+                .collect();
+            // Inject exact boundary / tie / NaN / inf values
+            mx[0] = -2.5;
+            mx[1] = -0.5;
+            mx[2] = 0.0;
+            mx[3] = 0.5;
+            mx[4] = (w as f32 - 1.0) - 0.001;
+            mx[5] = w as f32 - 1.0;
+            mx[6] = w as f32 + 1.5;
+            mx[7] = 0.015625;
+            mx[8] = 0.515625;
+            mx[9] = f32::NAN;
+            mx[10] = f32::INFINITY;
+            mx[11] = f32::NEG_INFINITY;
+            let mx_uv: Vec<f32> = mx.iter().map(|&v| v * 0.5).collect();
+
+            // 1. KleidiCV (fused & unfused): full NEON + fused box4 Y 1D & UV pair vs 2D reference
+            for fused in [true, false] {
+                let mut ref_y_full = vec![0u8; rows * n];
+                let mut ref_cb_full = vec![0u8; rows * n];
+                let mut ref_cr_full = vec![0u8; rows * n];
+                remap_kleidi_2d_reference(
+                    &y_plane,
+                    w,
+                    h,
+                    stride_y,
+                    &mx,
+                    &my,
+                    n,
+                    fused,
+                    &mut [&mut ref_y_full],
+                );
+                remap_kleidi_2d_reference(
+                    &uv_plane,
+                    cw,
+                    ch,
+                    stride_uv,
+                    &mx_uv,
+                    &my_uv,
+                    n,
+                    fused,
+                    &mut [&mut ref_cb_full, &mut ref_cr_full],
+                );
+                let box4 = |full: &[u8]| -> Vec<u8> {
+                    full.chunks_exact(SUB)
+                        .map(|q| ((q[0] as u32 + q[1] as u32 + q[2] as u32 + q[3] as u32) >> 2) as u8)
+                        .collect()
+                };
+                let want_y = box4(&ref_y_full);
+                let want_cb = box4(&ref_cb_full);
+                let want_cr = box4(&ref_cr_full);
+
+                // Full remap_kleidi (NEON on aarch64, 1D scalar on x86) matches 2D reference
+                let mut full_y = vec![0u8; rows * n];
+                let mut full_cb = vec![0u8; rows * n];
+                let mut full_cr = vec![0u8; rows * n];
+                remap_kleidi(&y_plane, w, h, stride_y, &mx, &my, n, fused, &mut [&mut full_y]);
+                remap_kleidi(
+                    &uv_plane,
+                    cw,
+                    ch,
+                    stride_uv,
+                    &mx_uv,
+                    &my_uv,
+                    n,
+                    fused,
+                    &mut [&mut full_cb, &mut full_cr],
+                );
+                assert_eq!(full_y, ref_y_full, "kleidi full Y w={w} fused={fused}");
+                assert_eq!(full_cb, ref_cb_full, "kleidi full Cb w={w} fused={fused}");
+                assert_eq!(full_cr, ref_cr_full, "kleidi full Cr w={w} fused={fused}");
+
+                // Fused box4 Y 1D & UV (active SIMD/NEON + scalar) match reference box4
+                let mut got_y = vec![0u8; rows * cols];
+                let mut got_cb = vec![0u8; rows * cols];
+                let mut got_cr = vec![0u8; rows * cols];
+                remap_kleidi_y_1d_box4(&y_plane, w, h, stride_y, &mx, &ys, cols, fused, &mut got_y);
+                remap_kleidi_uv_box4(
+                    &uv_plane,
+                    cw,
+                    ch,
+                    stride_uv,
+                    &mx_uv,
+                    &my_uv,
+                    cols,
+                    fused,
+                    &mut got_cb,
+                    &mut got_cr,
+                );
+                assert_eq!(got_y, want_y, "kleidi box4 Y w={w} fused={fused}");
+                assert_eq!(got_cb, want_cb, "kleidi box4 Cb w={w} fused={fused}");
+                assert_eq!(got_cr, want_cr, "kleidi box4 Cr w={w} fused={fused}");
+
+                // Explicit scalar box4 also matches 2D reference
+                let mut sc_y = vec![0u8; rows * cols];
+                let mut sc_cb = vec![0u8; rows * cols];
+                let mut sc_cr = vec![0u8; rows * cols];
+                remap_kleidi_y_1d_box4_scalar(&y_plane, w, h, stride_y, &mx, &ys, cols, fused, &mut sc_y);
+                remap_kleidi_uv_box4_scalar(
+                    &uv_plane,
+                    cw,
+                    ch,
+                    stride_uv,
+                    &mx_uv,
+                    &my_uv,
+                    cols,
+                    fused,
+                    &mut sc_cb,
+                    &mut sc_cr,
+                );
+                assert_eq!(sc_y, want_y, "kleidi scalar box4 Y w={w} fused={fused}");
+                assert_eq!(sc_cb, want_cb, "kleidi scalar box4 Cb w={w} fused={fused}");
+                assert_eq!(sc_cr, want_cr, "kleidi scalar box4 Cr w={w} fused={fused}");
+            }
+
+            // 2. OpenCV: fused box4 Y 1D & UV pair (AVX2 + scalar) vs reference scalar remap + box4
+            let wt = remap_weights();
+            let mut ref_y_full = vec![0u8; rows * n];
+            let mut ref_cb_full = vec![0u8; rows * n];
+            let mut ref_cr_full = vec![0u8; rows * n];
+            remap_scalar(&y_plane, w, h, stride_y, 0, 1, &mx, &my, n, &wt, &mut ref_y_full, 0..rows);
+            remap_scalar(&uv_plane, cw, ch, stride_uv, 0, 2, &mx_uv, &my_uv, n, &wt, &mut ref_cb_full, 0..rows);
+            remap_scalar(&uv_plane, cw, ch, stride_uv, 1, 2, &mx_uv, &my_uv, n, &wt, &mut ref_cr_full, 0..rows);
+            let box4 = |full: &[u8]| -> Vec<u8> {
+                full.chunks_exact(SUB)
+                    .map(|q| ((q[0] as u32 + q[1] as u32 + q[2] as u32 + q[3] as u32) >> 2) as u8)
+                    .collect()
+            };
+            let (want_y, want_cb, want_cr) = (box4(&ref_y_full), box4(&ref_cb_full), box4(&ref_cr_full));
+
+            let mut got_y = vec![0u8; rows * cols];
+            let mut got_cb = vec![0u8; rows * cols];
+            let mut got_cr = vec![0u8; rows * cols];
+            remap_opencv_y_1d_box4(&y_plane, w, h, stride_y, &mx, &ys, cols, &mut got_y);
+            remap_opencv_uv_box4(
+                &uv_plane,
+                cw,
+                ch,
+                stride_uv,
+                &mx_uv,
+                &my_uv,
+                cols,
+                &wt,
+                &mut got_cb,
+                &mut got_cr,
+            );
+            assert_eq!(got_y, want_y, "opencv box4 Y w={w}");
+            assert_eq!(got_cb, want_cb, "opencv box4 Cb w={w}");
+            assert_eq!(got_cr, want_cr, "opencv box4 Cr w={w}");
+        }
+    }
+
+    /// End-to-end bit-identity across realistic camera resolutions (mici 1344x760 padded,
+    /// tici 1928x1208 tight), curved/tilted/clipped lanes, mirror=false/true, and upscaling
+    /// (`rows < 128`) vs downscaling (`rows > 128`), for all RemapRules.
+    #[test]
+    fn full_strip_extraction_bit_identical_across_resolutions_and_rules() {
+        let dist = distances();
+        struct Case {
+            name: &'static str,
+            w: usize,
+            h: usize,
+            stride: usize,
+            uv_offset: usize,
+            k: Mat3,
+            rpy: [f64; 3],
+            line: LineF64,
+            seed: u32,
+        }
+        let cases = [
+            Case {
+                name: "mici_os04c10_padded_straight",
+                w: 1344,
+                h: 760,
+                stride: 1408,
+                uv_offset: 1408 * 760 + 128,
+                k: [[1141.5, 0., 672.], [0., 1141.5, 380.], [0., 0., 1.]],
+                rpy: [0.0, 0.0, 0.0],
+                line: LineF64 {
+                    x: vec![0., 5., 10., 15., 21., 40.],
+                    y: vec![-1.75; 6],
+                    z: vec![1.22; 6],
+                },
+                seed: 101,
+            },
+            Case {
+                name: "tici_ar0231_tilted_curved_clipped",
+                w: 1928,
+                h: 1208,
+                stride: 1928,
+                uv_offset: 1928 * 1208,
+                k: [[2648., 0., 964.], [0., 2648., 604.], [0., 0., 1.]],
+                rpy: [0.025, -0.02, 0.035],
+                line: LineF64 {
+                    x: vec![0., 4., 8., 12., 16., 22., 35.],
+                    y: vec![1.8, 1.9, 2.3, 3.1, 4.4, 6.2, 10.5],
+                    z: vec![1.25, 1.24, 1.21, 1.18, 1.15, 1.10, 1.0],
+                },
+                seed: 202,
+            },
+            Case {
+                name: "short_strip_inter_linear_upscale",
+                w: 640,
+                h: 360,
+                stride: 640,
+                uv_offset: 640 * 360,
+                k: [[540., 0., 320.], [0., 540., 180.], [0., 0., 1.]],
+                rpy: [0.0, 0.04, 0.0],
+                line: LineF64 {
+                    x: vec![0., 5., 10., 15., 22., 40.],
+                    y: vec![-1.6; 6],
+                    z: vec![1.1; 6],
+                },
+                seed: 303,
+            },
+        ];
+
+        let mut scratch = StripScratch::default();
+        let mut out = Vec::new();
+        for case in &cases {
+            let buf = make_noisy_nv12(case.h, case.stride, case.uv_offset, case.seed);
+            let frame = Nv12::from_buffer(&buf, case.w, case.h, case.stride, case.uv_offset).unwrap();
+            let m = projection(case.rpy, &case.k);
+            let r = rows(&case.line, &m, case.h, &dist).unwrap();
+            assert_eq!(
+                row_bounds(&case.line, &m, case.h, &dist),
+                Some((r.ys[0] as usize, *r.ys.last().unwrap() as usize)),
+                "{}: row_bounds mismatch",
+                case.name
+            );
+            let g = maps(&r, &m, DEFAULT_STRIP.half_m, DEFAULT_STRIP.cols);
+            for rule in [
+                RemapRule::OpenCv,
+                RemapRule::KleidiCv { fused: true },
+                RemapRule::KleidiCv { fused: false },
+            ] {
+                for mirror in [false, true] {
+                    let want = sample_timed_reference(&frame, &g, DEFAULT_STRIP, mirror, rule);
+                    let mut st = Stages::default();
+                    sample_timed_into(
+                        &frame,
+                        &g,
+                        DEFAULT_STRIP,
+                        mirror,
+                        rule,
+                        &mut st,
+                        &mut scratch,
+                        &mut out,
+                    );
+                    assert_f32_bit_identical(
+                        &out,
+                        &want,
+                        &format!("{} rule={rule:?} mirror={mirror}", case.name),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Proves StripScratch reaches steady-state memory on frame 1 and allocates 0 additional
+    /// bytes across 30 subsequent frames with varying lane geometry while staying bit-identical.
+    #[test]
+    fn scratch_reuse_is_bounded_and_bit_identical_across_frames() {
+        let (w, h, stride) = (1344, 760, 1408);
+        let uv_offset = stride * h + 128;
+        let buf = make_noisy_nv12(h, stride, uv_offset, 4242);
+        let frame = Nv12::from_buffer(&buf, w, h, stride, uv_offset).unwrap();
+        let k = [[1141.5, 0., 672.], [0., 1141.5, 380.], [0., 0., 1.]];
+        let dist = distances();
+
+        let mut scratch = StripScratch::default();
+        let mut out = Vec::new();
+        let mut steady_bytes = 0usize;
+        let mut out_cap = 0usize;
+
+        // First 7 frames span the full pitch/lateral envelope (warmup); frames 7..30 must
+        // allocate 0 additional bytes while staying 100% bit-identical to the reference.
+        for i in 0..30usize {
+            let pitch = -0.02 + (i % 7) as f64 * 0.008;
+            let m = projection(
+                [0.005 * (i % 3) as f64, pitch, 0.01 * ((i % 5) as f64 - 2.)],
+                &k,
+            );
+            let lat = -1.75 + (i % 5) as f64 * 0.15;
+            let line = LineF64 {
+                x: vec![0., 5., 10., 15., 21., 40.],
+                y: vec![lat, lat, lat + 0.1, lat + 0.25, lat + 0.4, lat + 0.8],
+                z: vec![1.22; 6],
+            };
+            let mut st = Stages::default();
+            assert!(extract_cached_into(
+                &frame,
+                &line,
+                &m,
+                DEFAULT_STRIP,
+                i % 2 == 1,
+                &dist,
+                &mut st,
+                None,
+                &mut scratch,
+                &mut out,
+            ));
+            let r = rows(&line, &m, h, &dist).unwrap();
+            let g = maps(&r, &m, DEFAULT_STRIP.half_m, DEFAULT_STRIP.cols);
+            let want = sample_timed_reference(&frame, &g, DEFAULT_STRIP, i % 2 == 1, remap_rule());
+            assert_f32_bit_identical(&out, &want, &format!("multi-frame {i}"));
+            if i == 6 {
+                steady_bytes = scratch.allocated_bytes();
+                out_cap = out.capacity();
+                assert!(steady_bytes > 0 && steady_bytes < 4 * 1024 * 1024);
+            } else if i > 6 {
+                assert_eq!(
+                    scratch.allocated_bytes(),
+                    steady_bytes,
+                    "scratch grew on frame {i}"
+                );
+                assert_eq!(out.capacity(), out_cap, "output buffer grew on frame {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn row_bounds_and_rows_reject_extreme_inverted_and_nonfinite_projections() {
+        let (_, h) = (1344usize, 760usize);
+        let k = [[1141.5, 0., 672.], [0., 1141.5, 380.], [0., 0., 1.]];
+        let m = projection([0., 0., 0.], &k);
+        let dist = distances();
+        let x = vec![0., 5., 10., 15., 21., 40.];
+        let y = vec![-1.75; 6];
+
+        // Exact cross-review reproducer where v_far saturates to i64::MAX and v_near < 0,
+        // previously causing `bottom - top` integer overflow in debug / wrapping in release.
+        let extreme_cases: &[Vec<f64>] = &[
+            vec![-1e6, -1e6, 0., 1e18, 1e18, 1e18],
+            vec![1e18; 6],
+            vec![-1e18; 6],
+            vec![-1e300, -1e300, 0., 1e300, 1e300, 1e300],
+            vec![f64::NAN; 6],
+            vec![f64::INFINITY; 6],
+            vec![f64::NEG_INFINITY; 6],
+            vec![f64::NAN, 1.22, 1.22, 1.22, 1.22, 1.22],
+            vec![1.22, 1.22, 1.22, 1.22, f64::NAN, 1.22],
+        ];
+        for z in extreme_cases {
+            let line = LineF64 {
+                x: x.clone(),
+                y: y.clone(),
+                z: z.clone(),
+            };
+            assert_eq!(row_bounds(&line, &m, h, &dist), None, "z={z:?}");
+            assert!(rows(&line, &m, h, &dist).is_none(), "z={z:?}");
+        }
+
+        // Direct clamp_row_span boundary & overflow checks
+        assert_eq!(clamp_row_span(-253_666_287.0, 1e20, h), None);
+        assert_eq!(clamp_row_span(f64::NEG_INFINITY, f64::INFINITY, h), None);
+        assert_eq!(clamp_row_span(f64::NAN, 100.0, h), None);
+        assert_eq!(clamp_row_span(100.0, f64::NAN, h), None);
+        assert_eq!(clamp_row_span(100.0, 100.0, h), None);
+        assert_eq!(clamp_row_span(100.0, 93.0, h), None); // 8 rows < 9
+        assert_eq!(clamp_row_span(100.0, 92.0, h), Some((92, 100))); // exact 9 rows
+        assert_eq!(clamp_row_span(100.0, 0.0, 8), None); // height < 9
+        assert_eq!(clamp_row_span(100.0, 0.0, 0), None); // height == 0
+        let expected_hood = (h as f64 * HOOD_FRACTION) as usize - 1;
+        assert_eq!(clamp_row_span(1e30, -1e30, h), Some((0, expected_hood)));
+    }
+
+    /// Release benchmark comparing pre-optimization 2D reference vs Stage 3A optimized extraction.
+    /// Run with: `cargo test --release -p openpilot-ccnc-lane-type bench_extract_before_after -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_extract_before_after() {
+        let (w, h, stride) = (1344, 760, 1408);
+        let uv_offset = stride * h + 128;
+        let buf = make_noisy_nv12(h, stride, uv_offset, 9001);
+        let frame = Nv12::from_buffer(&buf, w, h, stride, uv_offset).unwrap();
+        let k = [[1141.5, 0., 672.], [0., 1141.5, 380.], [0., 0., 1.]];
+        let m = projection([0.004, -0.005, 0.006], &k);
+        let dist = distances();
+        let left = LineF64 {
+            x: vec![0., 5., 10., 15., 21., 40.],
+            y: vec![-1.75; 6],
+            z: vec![1.22; 6],
+        };
+        let right = LineF64 {
+            x: vec![0., 5., 10., 15., 21., 40.],
+            y: vec![1.75; 6],
+            z: vec![1.22; 6],
+        };
+        let r_l = rows(&left, &m, h, &dist).unwrap();
+        let r_r = rows(&right, &m, h, &dist).unwrap();
+        let g_l = maps(&r_l, &m, DEFAULT_STRIP.half_m, DEFAULT_STRIP.cols);
+        let g_r = maps(&r_r, &m, DEFAULT_STRIP.half_m, DEFAULT_STRIP.cols);
+        let iters = if cfg!(target_arch = "aarch64") { 20usize } else { 100usize };
+
+        for rule in [RemapRule::KleidiCv { fused: true }, RemapRule::OpenCv] {
+            // Warmup & verify bit-identity
+            let mut scratch = StripScratch::default();
+            let mut out = Vec::new();
+            let mut st = Stages::default();
+            let ref_l = sample_timed_reference(&frame, &g_l, DEFAULT_STRIP, false, rule);
+            sample_timed_into(&frame, &g_l, DEFAULT_STRIP, false, rule, &mut st, &mut scratch, &mut out);
+            assert_f32_bit_identical(&out, &ref_l, &format!("bench warmup {rule:?}"));
+
+            let t0 = std::time::Instant::now();
+            let mut sink = 0f32;
+            for _ in 0..iters {
+                let a = sample_timed_reference(&frame, &g_l, DEFAULT_STRIP, false, rule);
+                let b = sample_timed_reference(&frame, &g_r, DEFAULT_STRIP, true, rule);
+                sink += a[0] + b[0];
+            }
+            let before_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+            let t1 = std::time::Instant::now();
+            let mut st_opt = Stages::default();
+            for _ in 0..iters {
+                sample_timed_into(&frame, &g_l, DEFAULT_STRIP, false, rule, &mut st_opt, &mut scratch, &mut out);
+                sink += out[0];
+                sample_timed_into(&frame, &g_r, DEFAULT_STRIP, true, rule, &mut st_opt, &mut scratch, &mut out);
+                sink += out[0];
+            }
+            let after_ms = t1.elapsed().as_secs_f64() * 1e3 / iters as f64;
+            let pct = (1.0 - after_ms / before_ms) * 100.0;
+            println!(
+                "BENCH_EXTRACT arch={} rule={:?} rows=({},{}) iters={} before_ms={:.3} after_ms={:.3} speedup={:.2}x reduction={:.1}% sink={:.1}",
+                std::env::consts::ARCH,
+                rule,
+                g_l.rows,
+                g_r.rows,
+                iters,
+                before_ms,
+                after_ms,
+                before_ms / after_ms,
+                pct,
+                sink,
+            );
+        }
     }
 }

@@ -1,6 +1,5 @@
 //! strip_filter.StripFilter in the product configuration only: 'asym' A8/4 type windows, the 8 m colour window, the
-//! latch (colour change after COLOR_LATCH_FRAMES confident frames), type confidence 'abs', no type latch confirmation,
-//! no graded latch, no hold_latch. The replay variants are not ported.
+//! colour latch (a change after COLOR_LATCH_FRAMES confident frames) and an evidence-based type latch.
 
 use std::collections::VecDeque;
 
@@ -14,6 +13,14 @@ pub const SHORT_M: f64 = 4.;
 pub const COLOR_M: f64 = 8.;
 pub const COLOR_LATCH_FRAMES: u32 = 10;
 
+const TYPE_OPPOSITION_FLOOR: f64 = 0.87;
+const TYPE_OPPOSITION_WINDOW: f64 = 0.89;
+const TYPE_DASHED_OPPOSITION: f32 = 2.5;
+const TYPE_SOLID_OPPOSITION: f32 = 5.;
+const TYPE_STRONG_PROBABILITY: f64 = 0.95;
+const TYPE_STRONG_SHORT_SUPPORT: f64 = 0.90;
+const TYPE_STRONG_FRAMES: u8 = 6;
+
 #[derive(Default)]
 struct Side {
     items: VecDeque<(i64, f64, f64, f64)>,
@@ -21,7 +28,9 @@ struct Side {
     colors: VecDeque<(i64, f64, f64, f64)>,
     latched_type: Option<(&'static str, f64)>,
     latched_color: Option<(&'static str, f64)>,
-    flips: u32,
+    type_opposition: f32,
+    strong_type_opposition: u8,
+    flips: u8,
     last_stamp: Option<i64>,
 }
 
@@ -31,8 +40,66 @@ impl Side {
         self.state = None;
         self.colors.clear();
         self.latched_type = None;
+        self.clear_type_opposition();
         self.latched_color = None;
         self.flips = 0;
+    }
+
+    fn clear_type_opposition(&mut self) {
+        self.type_opposition = 0.;
+        self.strong_type_opposition = 0;
+    }
+
+    fn type_transition_supported(
+        &mut self,
+        held: &str,
+        kind: &str,
+        probability: f64,
+        short: f64,
+        moved: bool,
+    ) -> bool {
+        if !moved {
+            self.clear_type_opposition();
+            return false;
+        }
+
+        let (fresh, window) = if held == "solid" {
+            (probability, short)
+        } else {
+            (1. - probability, 1. - short)
+        };
+        let changed = kind != "unknown" && kind != held;
+        let support = fresh.min(window);
+
+        // Count new opposing observations only. A weak or missing observation
+        // spends accumulated support without invalidating the displayed type.
+        if changed && support > TYPE_OPPOSITION_FLOOR {
+            self.type_opposition += ((support - TYPE_OPPOSITION_FLOOR)
+                / (TYPE_STRONG_PROBABILITY - TYPE_OPPOSITION_FLOOR))
+                as f32;
+        } else {
+            self.type_opposition = (self.type_opposition - 1.).max(0.);
+        }
+        // Strong dashed observations can build support while the distance
+        // window still contains solid paint. Entering the solid latch keeps
+        // the higher evidence requirement.
+        self.strong_type_opposition = if held == "solid" && fresh >= TYPE_STRONG_PROBABILITY {
+            (self.strong_type_opposition + 1).min(TYPE_STRONG_FRAMES)
+        } else {
+            0
+        };
+
+        // Keep the short-window check at the point of switching, so credit
+        // accumulated on earlier frames cannot overrule a weakening window.
+        let required = if kind == "dashed" {
+            TYPE_DASHED_OPPOSITION
+        } else {
+            TYPE_SOLID_OPPOSITION
+        };
+        changed
+            && ((self.type_opposition >= required && window >= TYPE_OPPOSITION_WINDOW)
+                || (window >= TYPE_STRONG_SHORT_SUPPORT
+                    && self.strong_type_opposition == TYPE_STRONG_FRAMES))
     }
 }
 
@@ -52,14 +119,8 @@ pub fn p_of(candidate: &str, confidence: f64, first: &str) -> f64 {
 
 fn weighted_mean<'a>(it: impl Iterator<Item = &'a (i64, f64, f64, f64)>) -> f64 {
     let (mut total, mut sum) = (0., 0.);
-    let mut xs = Vec::new();
     for x in it {
-        xs.push(x);
-    }
-    for x in &xs {
         total += x.3;
-    }
-    for x in &xs {
         sum += x.2 * x.3;
     }
     if total > 0. {
@@ -106,6 +167,7 @@ impl StripFilter {
         stamp: i64,
         odometer: f64,
     ) -> SideResult {
+        let moved = s.items.back().is_some_and(|f| odometer > f.1);
         if let Some(p) = p {
             s.items
                 .push_back((stamp, odometer, p, (p - 0.5).abs() * 2.));
@@ -118,9 +180,11 @@ impl StripFilter {
         {
             s.items.pop_front();
         }
-        if p.is_none() {
+        let Some(p) = p else {
+            s.type_opposition = (s.type_opposition - 1.).max(0.);
+            s.strong_type_opposition = 0;
             return result;
-        }
+        };
         let mean = |items: &VecDeque<(i64, f64, f64, f64)>, metres: f64| {
             weighted_mean(items.iter().filter(|x| odometer - x.1 <= metres))
         };
@@ -148,13 +212,22 @@ impl StripFilter {
         s.state = kind;
         let kind = kind.unwrap_or("unknown");
         let confidence = (m - 0.5).abs() * 2.;
-        // _typed with the plain type latch.
-        let mut confident = (kind == "dashed" || kind == "solid") && confidence >= THRESHOLD;
+        let mut confident = kind != "unknown" && confidence >= THRESHOLD;
         let (mut kind, mut confidence) = (kind, confidence);
         if confident {
             s.latched_type = Some((kind, confidence));
-        } else if let Some((k, c)) = s.latched_type {
-            (kind, confidence, confident) = (k, c, true);
+            s.clear_type_opposition();
+        } else if let Some((held, held_confidence)) = s.latched_type {
+            if s.type_transition_supported(held, kind, p, short, moved) {
+                // Sustained evidence satisfies the display's minimum confidence
+                // even when the current window is below the fast latch threshold.
+                confidence = confidence.max(crate::display::MIN_CONFIDENCE);
+                s.latched_type = Some((kind, confidence));
+                s.clear_type_opposition();
+            } else {
+                (kind, confidence) = (held, held_confidence);
+            }
+            confident = true;
         }
         let mut out = result;
         out.kind = if confident { kind } else { "unknown" };
@@ -200,7 +273,7 @@ impl StripFilter {
         let mut held = false;
         if confident && s.latched_color.is_some_and(|l| l.0 != color) {
             s.flips += 1;
-            if s.flips < COLOR_LATCH_FRAMES {
+            if u32::from(s.flips) < COLOR_LATCH_FRAMES {
                 let (k, c) = s.latched_color.unwrap();
                 (color, confidence, confident) = (k, c, true);
                 held = true;
@@ -219,5 +292,94 @@ impl StripFilter {
         out.color_confidence = if confident { confidence } else { 0. };
         out.color_mono = stamp;
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result::filter_input;
+
+    fn frame(filter: &mut StripFilter, tick: i64, metres: f64, p: Option<f64>) -> SideResult {
+        let stamp = tick * 50_000_000;
+        let input = filter_input("unknown", "unknown", 0., 0., stamp, false, "strip_model");
+        filter.update(0, input, p, stamp, metres, None)
+    }
+
+    #[test]
+    fn repeated_subthreshold_observations_replace_the_latch_in_both_directions() {
+        for (first, second, settled, opposing) in [
+            ("solid", "dashed", 0.01, 0.93),
+            ("dashed", "solid", 0.99, 0.07),
+        ] {
+            let mut filter = StripFilter::default();
+            assert_eq!(frame(&mut filter, 0, 0., Some(settled)).kind, first);
+            for tick in 1..=2 {
+                assert_eq!(
+                    frame(&mut filter, tick, tick as f64, Some(opposing)).kind,
+                    first
+                );
+            }
+            let mut kind = first;
+            for tick in 3..=24 {
+                let out = frame(&mut filter, tick, tick as f64, Some(opposing));
+                if out.kind == second {
+                    assert!(out.type_confidence >= crate::display::MIN_CONFIDENCE);
+                    kind = out.kind;
+                    break;
+                }
+            }
+            assert_eq!(kind, second);
+        }
+    }
+
+    #[test]
+    fn gaps_and_same_type_observations_decay_evidence_without_dropping_the_latch() {
+        let mut filter = StripFilter::default();
+        frame(&mut filter, 0, 0., Some(0.01));
+        let side = filter.sides[0].as_mut().unwrap();
+        side.type_opposition = 1.5;
+        side.strong_type_opposition = TYPE_STRONG_FRAMES - 1;
+        assert_eq!(frame(&mut filter, 1, 1., None).kind, "unknown");
+        let side = filter.sides[0].as_mut().unwrap();
+        assert_eq!(side.latched_type.unwrap().0, "solid");
+        assert_eq!(side.type_opposition, 0.5);
+        assert_eq!(side.strong_type_opposition, 0);
+        assert_eq!(frame(&mut filter, 2, 1.1, Some(0.2)).kind, "solid");
+        assert_eq!(filter.sides[0].as_ref().unwrap().type_opposition, 0.);
+    }
+
+    #[test]
+    fn a_strong_run_requires_the_short_window_and_six_fresh_observations() {
+        let mut side = Side::default();
+        for _ in 0..TYPE_STRONG_FRAMES - 1 {
+            assert!(!side.type_transition_supported("solid", "solid", 0.98, 0.55, true));
+        }
+        assert!(!side.type_transition_supported("solid", "dashed", 0.98, 0.89, true));
+        assert!(side.type_transition_supported("solid", "dashed", 0.98, 0.91, true));
+        side.clear_type_opposition();
+        for _ in 0..TYPE_STRONG_FRAMES {
+            assert!(!side.type_transition_supported("dashed", "dashed", 0.02, 0.45, true));
+        }
+        assert!(!side.type_transition_supported("dashed", "solid", 0.02, 0.09, true));
+    }
+
+    #[test]
+    fn stationary_samples_and_restarts_cannot_spend_evidence_from_a_prior_track() {
+        let mut filter = StripFilter::default();
+        frame(&mut filter, 0, 0., Some(0.01));
+        let side = filter.sides[0].as_mut().unwrap();
+        side.type_opposition = 2.;
+        side.strong_type_opposition = TYPE_STRONG_FRAMES - 1;
+        for tick in 1..=12 {
+            assert_eq!(frame(&mut filter, tick, 0., Some(0.94)).kind, "solid");
+        }
+        let side = filter.sides[0].as_ref().unwrap();
+        assert_eq!(side.type_opposition, 0.);
+        assert_eq!(side.strong_type_opposition, 0);
+
+        assert_eq!(frame(&mut filter, 24, 0.1, Some(0.94)).kind, "unknown");
+        filter.reset();
+        assert_eq!(frame(&mut filter, 1, 0., Some(0.94)).kind, "unknown");
     }
 }

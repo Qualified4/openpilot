@@ -236,6 +236,68 @@ impl Daemon {
         }
     }
 
+    /// Computes the inclusive Y row range `(y_min, y_max)` required by strip extraction for this
+    /// `modelV2` step, or `None` when `step()` will not read any frame pixels (stale inputs,
+    /// unsupported camera/sensor, or invalid lane geometry on both sides).
+    pub fn strip_y_bounds(
+        &self,
+        model: &ModelV2,
+        model_mono: i64,
+        frame_eof: i64,
+        width: usize,
+        height: usize,
+    ) -> Option<(usize, usize)> {
+        let calibrated = self.latest.calibration.as_ref().filter(|(c, valid, mono)| {
+            *valid
+                && c.cal_status == 1
+                && c.rpy_calib.len() == 3
+                && c.rpy_calib.iter().all(|x| x.is_finite())
+                && (0..2_500_000_000).contains(&(model_mono - mono))
+        });
+        let car = self
+            .latest
+            .car
+            .filter(|(_, mono)| (0..CAR_STATE_ALIVE_NS).contains(&(model_mono - mono)));
+        let started = self.latest.device.is_some_and(|(d, mono)| {
+            d.started && (0..5_000_000_000).contains(&(model_mono - mono))
+        });
+        let (Some((calibration, _, _)), Some((car, _)), true, true) =
+            (calibrated, car, model.lane_lines.len() >= 3, started)
+        else {
+            return None;
+        };
+        let device = DEVICE_TYPES
+            .get(self.latest.device.map_or(0, |(d, _)| d.device_type) as usize)
+            .copied()
+            .unwrap_or("unknown");
+        let sensor = IMAGE_SENSORS
+            .get(self.latest.sensor.unwrap_or(0) as usize)
+            .copied()
+            .unwrap_or("unknown");
+        let camera = road_camera(device, sensor)?;
+        let k = intrinsics(camera, width, height);
+        let rpy = [
+            calibration.rpy_calib[0] as f64,
+            calibration.rpy_calib[1] as f64,
+            calibration.rpy_calib[2] as f64,
+        ];
+        let m = crate::strip::projection(rpy, &k);
+        let offset_s = (frame_eof - model.timestamp_eof as i64) as f64 / 1e9;
+        let shift = 0f64.max(car.v_ego as f64) * offset_s;
+        let dist = self.recogniser.dist();
+        let mut bounds: Option<(usize, usize)> = None;
+        for side_idx in [1usize, 2usize] {
+            let line = line_of(&model.lane_lines[side_idx], shift);
+            if let Some((top, bottom)) = crate::strip::row_bounds(&line, &m, height, dist) {
+                bounds = Some(match bounds {
+                    Some((lo, hi)) => (lo.min(top), hi.max(bottom)),
+                    None => (top, bottom),
+                });
+            }
+        }
+        bounds
+    }
+
     /// The main loop's body for one new modelV2 (`model_mono`: its logMonoTime, for the carState alive check).
     /// `picked`: FrameBuffer.select's result (frame id, EOF, NV12 view, 'exact'/'nearest', buffer id at read-back).
     /// `clock`: monotonic ns now (called for the drop checks and the publish time).
