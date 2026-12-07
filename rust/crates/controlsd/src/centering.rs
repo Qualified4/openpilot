@@ -5,13 +5,27 @@
 
 const DT: f64 = 0.01;
 const DT_MDL: f64 = 0.05;
-const MIN_SPEED: f64 = 30. / 3.6;
+/// Below this the correction is off (Block::Speed); from here it ramps in.
+const MIN_SPEED: f64 = 20. / 3.6;
+/// The low-speed ramp reaches its full weight here.
+const FULL_SPEED: f64 = 30. / 3.6;
 const LOOKAHEAD_S: f64 = 2.;
 const LOOKAHEAD_MIN: f64 = 15.;
 const LOOKAHEAD_MAX: f64 = 50.;
 const CAR_POINT: f64 = 5.;
 /// m/s² of integral per metre of car offset per second, at 100 %.
 const INTEGRAL_GAIN: f64 = 0.02;
+/// m/s² per metre of car offset in a curve, at 100 %: the model cutting the
+/// inside of a bend is pulled back now, not only through the slow integral.
+const CAR_CURVE_GAIN: f64 = 0.12;
+/// The car offset the curve term uses at most, m.
+const CAR_CURVE_OFFSET_MAX: f64 = 0.6;
+/// The road's lateral acceleration over which the curve term ramps in, m/s².
+const CAR_CURVE_RAMP: (f64, f64) = (0.3, 1.0);
+/// Time constant of the car offset that may open the straight cap, s.
+const STRAIGHT_OFFSET_TAU_S: f64 = 1.;
+/// A held car offset over which the straight cap opens (0 → 1), m.
+const STRAIGHT_OFFSET_RAMP: (f64, f64) = (0.12, 0.25);
 const INTEGRAL_MAX: f64 = 0.08;
 const INTEGRAL_LEAK_S: f64 = 2.;
 /// At 100 %; scales with the setting up to `STRENGTH_MAX`.
@@ -65,6 +79,27 @@ const BSD_HOLD_S: f64 = 0.5;
 /// m: level with the car or just ahead.
 const SIDE_DREL: (f64, f64) = (-5., 10.);
 const SIDE_MIN_VLEAD: f64 = 2.;
+/// A side whose room between the ego line and the road edge, plus the edge's
+/// std, stays under this at 0, 5 and 10 m has no lane for a car.
+const NO_LANE_GAP: f64 = 2.6;
+/// An outer line this sure and this far from the ego line marks a lane.
+const OUTER_LANE_PROB: f64 = 0.3;
+const OUTER_LANE_GAP: f64 = 2.5;
+/// The road edge std the side-lane test trusts at most, m.
+const EDGE_STD_MAX: f64 = 1.0;
+/// The ego line a trusted edge is measured from must be at least this sure.
+const EDGE_LINE_PROB: f64 = 0.5;
+/// Radar puts barrier returns up to about a metre inside the model's edge
+/// (000004aa/a6/a7: 10th percentile −0.7 to −1.1 m): a track this close
+/// inside it, or beyond, and outside the ego line by `LINE_MARGIN`, is the edge.
+const EDGE_MARGIN: f64 = 1.5;
+const LINE_MARGIN: f64 = 0.3;
+/// Only a track no faster than this share of the ego speed may be the edge.
+const EDGE_VLEAD_RATIO: f64 = 0.5;
+/// No correction toward a road edge (less its std) closer than this to the
+/// lane centre the correction aims at, at 0, 5 or 10 m: half a car and a
+/// 0.6 m margin, m. A closer centre is a misread line, not a lane.
+const EDGE_CLEARANCE: f64 = 1.6;
 /// desireState turn/lane-change probabilities, summed.
 const TURN_DESIRE_MIN: f64 = 0.2;
 const LANE_CHANGE_DESIRE_MIN: f64 = 0.1;
@@ -148,6 +183,25 @@ pub struct Lane<'a> {
     pub right_std: f64,
 }
 
+/// modelV2 road edges (roadEdges[0] left, [1] right), their stds, and the
+/// lines beyond the ego lane (laneLines[0] left, [3] right) with their
+/// probabilities. Without them every side track stays a vehicle.
+#[derive(Clone, Copy)]
+pub struct Bounds<'a> {
+    pub left_edge_x: &'a [f64],
+    pub left_edge_y: &'a [f64],
+    pub right_edge_x: &'a [f64],
+    pub right_edge_y: &'a [f64],
+    pub left_edge_std: f64,
+    pub right_edge_std: f64,
+    pub left_outer_x: &'a [f64],
+    pub left_outer_y: &'a [f64],
+    pub right_outer_x: &'a [f64],
+    pub right_outer_y: &'a [f64],
+    pub left_outer_prob: f64,
+    pub right_outer_prob: f64,
+}
+
 /// What one control step needs from modelV2, carState, carrotMan and radarState.
 #[derive(Clone, Copy)]
 pub struct Sample<'a> {
@@ -156,6 +210,7 @@ pub struct Sample<'a> {
     pub speed: f64,
     pub model_curvature: f64,
     pub lane: Option<Lane<'a>>,
+    pub bounds: Option<Bounds<'a>>,
     /// modelV2.frameId; zero is a valid frame number.
     pub frame_id: u32,
     /// modelV2.meta.desire as its raw value.
@@ -198,6 +253,11 @@ pub struct Centering {
     pub curvature_limits: (f64, f64),
     /// `Block` bits of this step.
     pub block: u32,
+    /// Signed share (−1..1) of the straight cap's extra room a held car
+    /// offset opens; + allows a larger + correction.
+    pub straight_boost: f64,
+    /// The car offset held over `STRAIGHT_OFFSET_TAU_S`, m.
+    car_held: f64,
     last_car: Option<f64>,
     last_car_age: f64,
     hold: f64,
@@ -267,12 +327,138 @@ fn normal_width(lane: &Lane<'_>, x: f64) -> Option<f64> {
     Some((right - left) * yaw.cos())
 }
 
+/// One side of the road as the side-lane test sees it, in metres outward
+/// from the car (left: −y, right: +y).
+struct Side<'a> {
+    line_x: &'a [f64],
+    line_y: &'a [f64],
+    line_prob: f64,
+    /// The ego lane's other line, for its centre.
+    other_x: &'a [f64],
+    other_y: &'a [f64],
+    edge_x: &'a [f64],
+    edge_y: &'a [f64],
+    edge_std: f64,
+    outer_x: &'a [f64],
+    outer_y: &'a [f64],
+    outer_prob: f64,
+    /// −1 left, +1 right: model y times this is outward.
+    sign: f64,
+}
+
+impl Side<'_> {
+    /// The road edge `y` m outward of the car at x when this side certainly has
+    /// no lane beyond the ego line; None whenever that is not sure.
+    fn edge_without_lane(&self, x: f64) -> Option<f64> {
+        // `at` gives finite values only and `valid_lane` checked the probability.
+        if !self.edge_std.is_finite()
+            || self.edge_std > EDGE_STD_MAX
+            || self.line_prob < EDGE_LINE_PROB
+        {
+            return None;
+        }
+        for point in [0., 5., 10.] {
+            let line = at(self.line_x, self.line_y, point)? * self.sign;
+            let edge = at(self.edge_x, self.edge_y, point)? * self.sign;
+            // An edge inside the ego lane is a confused model, not a narrow side.
+            if edge - line + self.edge_std >= NO_LANE_GAP || edge - line <= -0.5 {
+                return None;
+            }
+            if self.outer_prob >= OUTER_LANE_PROB || !self.outer_prob.is_finite() {
+                let outer = at(self.outer_x, self.outer_y, point)? * self.sign;
+                if outer - line >= OUTER_LANE_GAP {
+                    return None;
+                }
+            }
+        }
+        Some(at(self.edge_x, self.edge_y, x)? * self.sign)
+    }
+
+    /// The road edge, less its std, is within `EDGE_CLEARANCE` of the lane
+    /// centre. Edges the model does not give leave the correction as before.
+    fn edge_too_close(&self) -> bool {
+        // A std that is not a finite number counts as close.
+        let std = if self.edge_std.is_finite() {
+            self.edge_std.max(0.)
+        } else {
+            f64::INFINITY
+        };
+        [0., 5., 10.].into_iter().any(|x| {
+            let centre = at(self.line_x, self.line_y, x)
+                .zip(at(self.other_x, self.other_y, x))
+                .map(|(line, other)| (line + other) / 2.);
+            at(self.edge_x, self.edge_y, x)
+                .zip(centre)
+                .is_some_and(|(edge, centre)| (edge - centre) * self.sign - std < EDGE_CLEARANCE)
+        })
+    }
+
+    fn line_outward(&self, x: f64) -> Option<f64> {
+        Some(at(self.line_x, self.line_y, x)? * self.sign)
+    }
+
+    /// A track the radar puts at or beyond an edge with no lane before it:
+    /// guardrail or barrier returns, not traffic.
+    fn is_edge(&self, lead: &SideLead, speed: f64) -> bool {
+        // radarState yRel is + left; model y is + right.
+        let outward = -lead.y_rel * self.sign;
+        let x = clip(lead.d_rel, 0., SIDE_DREL.1);
+        lead.v_lead <= EDGE_VLEAD_RATIO * speed
+            && self
+                .line_outward(x)
+                .is_some_and(|line| outward >= line + LINE_MARGIN)
+            && self
+                .edge_without_lane(x)
+                .is_some_and(|edge| outward >= edge - EDGE_MARGIN)
+    }
+}
+
+/// The two sides for the side-lane test, or None without lane or bounds.
+fn sides<'a>(lane: Option<&Lane<'a>>, bounds: Option<&Bounds<'a>>) -> Option<[Side<'a>; 2]> {
+    let (lane, b) = (lane?, bounds?);
+    Some([
+        Side {
+            line_x: lane.left_x,
+            line_y: lane.left_y,
+            line_prob: lane.left_prob,
+            other_x: lane.right_x,
+            other_y: lane.right_y,
+            edge_x: b.left_edge_x,
+            edge_y: b.left_edge_y,
+            edge_std: b.left_edge_std,
+            outer_x: b.left_outer_x,
+            outer_y: b.left_outer_y,
+            outer_prob: b.left_outer_prob,
+            sign: -1.,
+        },
+        Side {
+            line_x: lane.right_x,
+            line_y: lane.right_y,
+            line_prob: lane.right_prob,
+            other_x: lane.left_x,
+            other_y: lane.left_y,
+            edge_x: b.right_edge_x,
+            edge_y: b.right_edge_y,
+            edge_std: b.right_edge_std,
+            outer_x: b.right_outer_x,
+            outer_y: b.right_outer_y,
+            outer_prob: b.right_outer_prob,
+            sign: 1.,
+        },
+    ])
+}
+
 /// Adjacent tracks and a held BSD are directional vetoes, including parallel
-/// traffic. Keep a cached close track conservative while radar is stale.
-fn side_limit(leads: &[SideLead], bsd: bool) -> (f64, u32) {
+/// traffic. Keep a cached close track conservative while radar is stale. A
+/// track is dropped only as a return of a road edge with no lane before it;
+/// BSD always vetoes. A road edge within `EDGE_CLEARANCE` vetoes as traffic.
+fn side_limit(leads: &[SideLead], bsd: bool, side: Option<&Side<'_>>, speed: f64) -> (f64, u32) {
     let traffic = leads.iter().any(|lead| {
-        SIDE_DREL.0 <= lead.d_rel && lead.d_rel <= SIDE_DREL.1 && lead.v_lead > SIDE_MIN_VLEAD
-    });
+        SIDE_DREL.0 <= lead.d_rel
+            && lead.d_rel <= SIDE_DREL.1
+            && lead.v_lead > SIDE_MIN_VLEAD
+            && !side.is_some_and(|side| side.is_edge(lead, speed))
+    }) || side.is_some_and(Side::edge_too_close);
     let reasons = u32::from(traffic) * Block::Side as u32 | u32::from(bsd) * Block::Bsd as u32;
     (if reasons == 0 { f64::INFINITY } else { 0. }, reasons)
 }
@@ -317,7 +503,8 @@ fn consecutive(count: u8, pass: bool) -> u8 {
     }
 }
 
-pub(crate) fn accel_cap(scale: f64, model_accel: f64) -> f64 {
+/// The correction's cap, m/s², at `scale` on a road of `model_accel` m/s².
+pub fn accel_cap(scale: f64, model_accel: f64) -> f64 {
     let opening_cap = if scale <= 1.4 {
         0.50 * scale / 1.4
     } else {
@@ -607,12 +794,24 @@ impl Centering {
             self.offset_confident = false;
             self.offset_count = 0;
         }
-        if v < MIN_SPEED {
+        if v.is_nan() || v < MIN_SPEED {
             fails |= Block::Speed as u32;
         }
+        // Scales what is added, not the target, so the output fades to
+        // nothing at `MIN_SPEED` however far the smoothed target lags.
+        let speed_ramp = if v.is_finite() {
+            clip((v - MIN_SPEED) / (FULL_SPEED - MIN_SPEED), 0., 1.)
+        } else {
+            0.
+        };
 
-        let (left, left_reasons) = side_limit(sample.leads_left, self.bsd_left > 0.);
-        let (right, right_reasons) = side_limit(sample.leads_right, self.bsd_right > 0.);
+        let sides = sides(lane.as_ref(), sample.bounds.as_ref());
+        let [left_side, right_side] = sides
+            .as_ref()
+            .map_or([None, None], |[l, r]| [Some(l), Some(r)]);
+        let (left, left_reasons) = side_limit(sample.leads_left, self.bsd_left > 0., left_side, v);
+        let (right, right_reasons) =
+            side_limit(sample.leads_right, self.bsd_right > 0., right_side, v);
         let (lo, hi) = (-left, right);
         let speed_squared = if v.is_finite() {
             v.max(MIN_SPEED).powi(2)
@@ -635,9 +834,26 @@ impl Centering {
                     lo,
                     hi,
                 );
-                let cap = accel_cap(scale, kappa * speed_squared);
+                let road_accel = kappa * speed_squared;
+                let cap = accel_cap(scale, road_accel);
                 let accel_per_m = 2. * (v / lookahead(v)).min(0.5).powi(2);
-                let wanted = clip(scale * accel_per_m * path + self.integral, -cap, cap) * weight;
+                // Only where the path agrees the car sits off the centre.
+                let car_curve = if car * path > 0. {
+                    let ramp = (road_accel.abs() - CAR_CURVE_RAMP.0)
+                        / (CAR_CURVE_RAMP.1 - CAR_CURVE_RAMP.0);
+                    CAR_CURVE_GAIN
+                        * scale
+                        * clip(ramp, 0., 1.)
+                        * clip(car, -CAR_CURVE_OFFSET_MAX, CAR_CURVE_OFFSET_MAX)
+                } else {
+                    0.
+                };
+                let wanted = clip(
+                    scale * accel_per_m * path + car_curve + self.integral,
+                    -cap,
+                    cap,
+                ) * weight;
+                self.car_held += (car - self.car_held) * DT / STRAIGHT_OFFSET_TAU_S;
                 if wanted < lo || self.accel < lo {
                     self.block |= left_reasons;
                 }
@@ -653,8 +869,10 @@ impl Centering {
                 if fails & (URGENT_BLOCKS | Block::Off as u32) != 0 {
                     self.blend = 0.;
                     self.accel = 0.;
+                    self.car_held = 0.;
                 } else {
                     self.accel *= (-DT / ACCEL_TAU_S).exp();
+                    self.car_held *= (-DT / STRAIGHT_OFFSET_TAU_S).exp();
                 }
                 self.integral = if scale > 0. {
                     self.integral * (-DT / INTEGRAL_LEAK_S).exp()
@@ -666,9 +884,24 @@ impl Centering {
         self.integral = clip(self.integral, lo, hi);
         self.accel = clip(self.accel, lo, hi);
         self.accel_out = if permit_output {
-            self.blend * self.accel
+            self.blend * self.accel * speed_ramp
         } else {
             0.
+        };
+        let held = self.car_held.abs();
+        let opening = clip(
+            (held - STRAIGHT_OFFSET_RAMP.0) / (STRAIGHT_OFFSET_RAMP.1 - STRAIGHT_OFFSET_RAMP.0),
+            0.,
+            1.,
+        );
+        // Never toward a side the traffic or BSD forbids.
+        self.straight_boost = if !permit_output
+            || (self.car_held < 0. && lo == 0.)
+            || (self.car_held > 0. && hi == 0.)
+        {
+            0.
+        } else {
+            opening * self.car_held.signum() * weight * speed_ramp
         };
         self.accel_out / speed_squared
     }
@@ -704,6 +937,7 @@ mod tests {
             strength: 1.,
             speed,
             model_curvature: 0.,
+            bounds: None,
             lane: Some(Lane {
                 left_x: &XS,
                 left_y: left,
@@ -933,7 +1167,7 @@ mod tests {
                     ..sample(70. / 3.6, &lines)
                 },
             ),
-            ("slow", sample(25. / 3.6, &lines)),
+            ("slow", sample(19.9 / 3.6, &lines)),
             (
                 "a curve tighter than 50 m",
                 Sample {
@@ -1331,6 +1565,7 @@ mod tests {
                     speed: st["v"].as_f64().unwrap(),
                     model_curvature: st["k"].as_f64().unwrap(),
                     lane,
+                    bounds: None,
                     frame_id: st["fid"].as_u64().unwrap() as u32,
                     desire: st["desire"].as_u64().unwrap() as u16,
                     lane_change: st["lcs"].as_u64().unwrap() != 0,
@@ -1352,12 +1587,17 @@ mod tests {
                 // no longer have the Python fixture's thresholds or history.
                 let unchanged = Block::LaneChange as u32 | Block::Driver as u32 | Block::Off as u32;
                 assert_eq!(c.block & unchanged, golden & unchanged, "{name}, tick {i}");
-                if sample.lane.is_some() {
+                // The Python fixture stops at 30 km/h; this ramps in from 20.
+                let ramp = (20. / 3.6..30. / 3.6).contains(&sample.speed);
+                if sample.lane.is_some() && !ramp {
                     assert_eq!(
                         c.block & Block::Speed as u32,
                         golden & Block::Speed as u32,
                         "{name}, tick {i}"
                     );
+                }
+                if ramp {
+                    assert_eq!(c.block & Block::Speed as u32, 0, "{name}, tick {i}");
                 }
                 if c.block & (super::URGENT_BLOCKS | Block::Off as u32) != 0 {
                     assert_eq!(ret, 0., "{name}, tick {i}");

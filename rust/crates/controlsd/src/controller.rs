@@ -271,6 +271,7 @@ impl Controls {
                 raw,
                 strength,
                 limits: centering.curvature_limits,
+                straight_boost: centering.straight_boost,
                 urgent: laneless && centering.block & crate::centering::URGENT_BLOCKS != 0,
             })?;
             self.desired = desired;
@@ -357,6 +358,8 @@ struct CenteringRequest {
     raw: f64,
     strength: f64,
     limits: (f64, f64),
+    /// `Centering::straight_boost`: a held car offset's opening of the straight cap.
+    straight_boost: f64,
     urgent: bool,
 }
 
@@ -371,6 +374,7 @@ fn apply_centering(request: CenteringRequest) -> Result<(f64, bool), Error> {
         raw,
         strength,
         limits,
+        straight_boost,
         urgent,
     } = request;
     let speed_squared = maximum(speed, 1.).powi(2);
@@ -380,7 +384,13 @@ fn apply_centering(request: CenteringRequest) -> Result<(f64, bool), Error> {
     let curve_cap = crate::centering::accel_cap(strength, model_accel);
     // Keep weak straight-line corrections out of the curve's larger authority.
     // Start opening the cap once the vehicle is already following a curve.
-    let straight_cap = (0.012 * strength / 1.4).min(curve_cap);
+    // A car held well off the centre may open it up to 4× in the direction back.
+    let boost = if raw * straight_boost > 0. {
+        straight_boost.abs().min(1.)
+    } else {
+        0.
+    };
+    let straight_cap = ((0.012 + 0.036 * boost) * strength / 1.4).min(curve_cap);
     let opening = ((measured.abs() - 0.001) / 0.0007).clamp(0., 1.);
     let cap = straight_cap + (curve_cap - straight_cap) * opening;
     let target = (raw * speed_squared)
@@ -460,6 +470,7 @@ mod centering_limits_tests {
             raw: 0.,
             strength: 1.4,
             limits: (f64::NEG_INFINITY, f64::INFINITY),
+            straight_boost: 0.,
             urgent: false,
         }
     }
@@ -521,6 +532,40 @@ mod centering_limits_tests {
             }
             assert_eq!(last, 0.);
         }
+    }
+
+    /// On a straight the cap opens only toward the held offset, at most 4×,
+    /// and every tick stays inside the 0.05 m/s² jerk interval.
+    #[test]
+    fn a_held_offset_opens_the_straight_cap_only_toward_the_centre() {
+        let straight = |raw: f64, boost: f64| {
+            let mut previous = 0.;
+            for _ in 0..400 {
+                let (actual, _) = apply_centering(CenteringRequest {
+                    model: 0.,
+                    measured: 0.,
+                    previous_command: previous / S,
+                    previous_correction: previous / S,
+                    raw: raw / S,
+                    straight_boost: boost,
+                    ..request()
+                })
+                .unwrap();
+                let next = actual * S;
+                assert!((next - previous).abs() <= 0.05 + 1e-12);
+                previous = next;
+            }
+            previous
+        };
+        assert!((straight(-0.15, 0.) + 0.012).abs() < 1e-9);
+        assert!((straight(-0.15, -1.) + 0.048).abs() < 1e-9);
+        assert!((straight(-0.15, -0.5) + 0.030).abs() < 1e-9);
+        // Opposite signs, or a boost past ±1, open nothing more.
+        assert!((straight(-0.15, 1.) + 0.012).abs() < 1e-9);
+        assert!((straight(0.15, -1.) - 0.012).abs() < 1e-9);
+        assert!((straight(-0.15, -3.) + 0.048).abs() < 1e-9);
+        // A small request is never raised.
+        assert!((straight(-0.02, -1.) + 0.02).abs() < 1e-9);
     }
 
     #[test]

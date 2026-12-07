@@ -87,6 +87,25 @@ pub fn decode_model(state: &State) -> Result<Model, Error> {
         value.right_prob = f64::from(probs.get(2));
         value.left_std = f64::from(stds.get(1));
         value.right_std = f64::from(stds.get(2));
+        let (outer_left, outer_right) = (lines.get(0), lines.get(3));
+        value.outer_left_x = floats(outer_left.get_x()?);
+        value.outer_left_y = floats(outer_left.get_y()?);
+        value.outer_right_x = floats(outer_right.get_x()?);
+        value.outer_right_y = floats(outer_right.get_y()?);
+        value.outer_left_prob = f64::from(probs.get(0));
+        value.outer_right_prob = f64::from(probs.get(3));
+    }
+    let edges = model.get_road_edges()?;
+    let edge_stds = model.get_road_edge_stds()?;
+    value.edges = edges.len() >= 2 && edge_stds.len() >= 2;
+    if value.edges {
+        let (left, right) = (edges.get(0), edges.get(1));
+        value.edge_left_x = floats(left.get_x()?);
+        value.edge_left_y = floats(left.get_y()?);
+        value.edge_right_x = floats(right.get_x()?);
+        value.edge_right_y = floats(right.get_y()?);
+        value.edge_left_std = f64::from(edge_stds.get(0));
+        value.edge_right_std = f64::from(edge_stds.get(1));
     }
     Ok(value)
 }

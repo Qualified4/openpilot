@@ -82,6 +82,23 @@ pub struct Model {
     pub right_std: f64,
     pub path_x: Vec<f64>,
     pub path_y: Vec<f64>,
+    /// The lines beyond the ego lane (laneLines[0] left, [3] right) and their
+    /// probabilities, set with `lanes`.
+    pub outer_left_x: Vec<f64>,
+    pub outer_left_y: Vec<f64>,
+    pub outer_right_x: Vec<f64>,
+    pub outer_right_y: Vec<f64>,
+    pub outer_left_prob: f64,
+    pub outer_right_prob: f64,
+    /// roadEdges[0] left, [1] right and roadEdgeStds; `edges` is set when
+    /// modelV2 has both edges and both stds.
+    pub edges: bool,
+    pub edge_left_x: Vec<f64>,
+    pub edge_left_y: Vec<f64>,
+    pub edge_right_x: Vec<f64>,
+    pub edge_right_y: Vec<f64>,
+    pub edge_left_std: f64,
+    pub edge_right_std: f64,
 }
 #[derive(Default)]
 pub struct LongPlan {

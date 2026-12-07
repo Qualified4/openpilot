@@ -130,6 +130,26 @@ struct Run {
     previous: Option<(f64, f64)>,
 }
 
+/// The model frame's y (+ right) at x on a line, by linear interpolation.
+fn line_at(xs: &[f64], ys: &[f64], x: f64) -> f64 {
+    if xs.len() < 2 || xs.len() != ys.len() || x < xs[0] || x > xs[xs.len() - 1] {
+        return f64::NAN;
+    }
+    let i = xs.windows(2).position(|w| x <= w[1]).unwrap();
+    ys[i] + (ys[i + 1] - ys[i]) * (x - xs[i]) / (xs[i + 1] - xs[i])
+}
+
+/// The closest radar side track in the centring window (d_rel, y_rel, v_lead).
+fn side_track(leads: &[openpilot_controlsd::centering::SideLead]) -> (f64, f64, f64) {
+    leads
+        .iter()
+        .filter(|lead| (-5. ..=10.).contains(&lead.d_rel))
+        .min_by(|a, b| a.y_rel.abs().total_cmp(&b.y_rel.abs()))
+        .map_or((f64::NAN, f64::NAN, f64::NAN), |lead| {
+            (lead.d_rel, lead.y_rel, lead.v_lead)
+        })
+}
+
 fn env_path(name: &str) -> PathBuf {
     std::env::var_os(name)
         .unwrap_or_else(|| panic!("missing {name}"))
@@ -138,7 +158,7 @@ fn env_path(name: &str) -> PathBuf {
 
 #[test]
 #[ignore = "requires a recorded route, verified numerics, and original torque assets"]
-fn centering_route_000004a7() {
+fn centering_route_replay() {
     let input_dir = env_path("CENTERING_REPLAY_INPUT");
     let output_dir = env_path("CENTERING_REPLAY_OUTPUT");
     let assets = env_path("CENTERING_REPLAY_ASSETS");
@@ -163,12 +183,30 @@ fn centering_route_000004a7() {
         let controller = Controls::new(config, interface, &mut params).unwrap();
         (controller, params)
     };
+    let segments = fs::read_dir(&input_dir)
+        .unwrap()
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".events")
+        })
+        .count();
+    let strengths: Vec<i32> = std::env::var("CENTERING_REPLAY_STRENGTHS")
+        .unwrap_or_else(|_| "0,140,200".into())
+        .split(',')
+        .map(|value| value.trim().parse().unwrap())
+        .collect();
+    // The synthetic lane-mode check needs the 000004a7 segment 19 inputs.
+    let lane_check = std::env::var("CENTERING_REPLAY_LANE_CHECK").is_ok_and(|value| value == "1");
     let mut lane_runs = [0, 140, 200].map(make_controller);
     let mut active_lane_ticks = 0;
-    let mut runs: Vec<Run> = [0, 140, 200].into_iter().map(|strength| {
+    let mut runs: Vec<Run> = strengths.iter().copied().map(|strength| {
         let (controller, params) = make_controller(strength);
         let mut output = BufWriter::new(File::create(output_dir.join(format!("{strength}.csv"))).unwrap());
-        writeln!(output,"segment,mono,kst,model_mono,recorded_active,active,speed,roll,actual,base,desired,applied,blend,internal,block,iso_jerk,derivative_jerk,recorded_desired,recorded_internal,recorded_block,lane_lines,left_veto,right_veto,blinker,change,driver,bsd_left,bsd_right").unwrap();
+        writeln!(output,"segment,mono,kst,model_mono,recorded_active,active,speed,roll,actual,base,desired,applied,blend,internal,block,iso_jerk,derivative_jerk,recorded_desired,recorded_internal,recorded_block,lane_lines,left_veto,right_veto,blinker,change,driver,bsd_left,bsd_right,steer_torque,bias0,pathoff,left_prob,right_prob,left_std,right_std,outer_left_prob,outer_right_prob,edges,edge_left_gap,edge_right_gap,edge_left_dist,edge_right_dist,edge_left_std,edge_right_std,outer_left_gap,outer_right_gap,model_kappa,left_d,left_y,left_v,right_d,right_y,right_v").unwrap();
         Run { controller, params, output, previous: None }
     }).collect();
     let mut state = State::new(
@@ -189,8 +227,8 @@ fn centering_route_000004a7() {
     let mut last_offset = 0;
     let mut next_controls_pair = BTreeMap::new();
     let mut events = first;
-    for segment in 0..=82 {
-        let next_events = if segment < 82 {
+    for segment in 0..segments {
+        let next_events = if segment + 1 < segments {
             read_events(&input_dir, segment + 1)
         } else {
             Vec::new()
@@ -301,6 +339,53 @@ fn centering_route_000004a7() {
             let kst = (packet.time as i64 + last_offset) as f64 * 1e-9 + 9. * 3600.;
             let speed = input.car.speed;
             let speed_squared = speed.max(1.).powi(2);
+            let m = &input.model;
+            let lookahead = (speed * 2.).clamp(15., 50.);
+            let lane_centre = |x: f64| {
+                (line_at(&m.left_x, &m.left_y, x) + line_at(&m.right_x, &m.right_y, x)) / 2.
+            };
+            let bias0 = if m.lanes { -lane_centre(0.) } else { f64::NAN };
+            let pathoff = if m.lanes {
+                line_at(&m.path_x, &m.path_y, lookahead) - lane_centre(lookahead)
+            } else {
+                f64::NAN
+            };
+            let gap = |line_x: &[f64], line_y: &[f64], other_x: &[f64], other_y: &[f64]| {
+                [0., 5., 10.]
+                    .map(|x| (line_at(line_x, line_y, x) - line_at(other_x, other_y, x)).abs())
+                    .into_iter()
+                    .fold(f64::NAN, f64::max)
+            };
+            let (edge_left_gap, edge_right_gap, edge_left_dist, edge_right_dist) =
+                if m.lanes && m.edges {
+                    (
+                        gap(&m.left_x, &m.left_y, &m.edge_left_x, &m.edge_left_y),
+                        gap(&m.right_x, &m.right_y, &m.edge_right_x, &m.edge_right_y),
+                        -line_at(&m.edge_left_x, &m.edge_left_y, 5.),
+                        line_at(&m.edge_right_x, &m.edge_right_y, 5.),
+                    )
+                } else {
+                    (f64::NAN, f64::NAN, f64::NAN, f64::NAN)
+                };
+            let (outer_left_gap, outer_right_gap) = if m.lanes {
+                (
+                    line_at(&m.left_x, &m.left_y, 5.)
+                        - line_at(&m.outer_left_x, &m.outer_left_y, 5.),
+                    line_at(&m.outer_right_x, &m.outer_right_y, 5.)
+                        - line_at(&m.right_x, &m.right_y, 5.),
+                )
+            } else {
+                (f64::NAN, f64::NAN)
+            };
+            let left_track = side_track(&input.radar.leads_left);
+            let right_track = side_track(&input.radar.leads_right);
+            let diagnostics = format!(
+                "{:.1},{bias0:.4},{pathoff:.4},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{edge_left_gap:.3},{edge_right_gap:.3},{edge_left_dist:.3},{edge_right_dist:.3},{:.3},{:.3},{outer_left_gap:.3},{outer_right_gap:.3},{:.6},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2}",
+                input.car.steer_torque, m.left_prob, m.right_prob, m.left_std, m.right_std,
+                m.outer_left_prob, m.outer_right_prob, u8::from(m.edges),
+                m.edge_left_std, m.edge_right_std, m.desired_curvature,
+                left_track.0, left_track.1, left_track.2, right_track.0, right_track.1, right_track.2,
+            );
             for run in &mut runs {
                 let command = run
                     .controller
@@ -334,7 +419,7 @@ fn centering_route_000004a7() {
                     });
                 run.previous = Some((desired, speed_squared));
                 writeln!(run.output,
-                    "{segment},{},{kst:.9},{model_time},{recorded_active},{},{speed:.9},{:.9},{:.12},{:.12},{desired},{:.9},{blend:.6},{internal:.9},{block},{iso:.9},{derivative:.9},{:.12},{:.9},{},{},{},{},{},{},{},{},{}",
+                    "{segment},{},{kst:.9},{model_time},{recorded_active},{},{speed:.9},{:.9},{:.12},{:.12},{desired},{:.9},{blend:.6},{internal:.9},{block},{iso:.9},{derivative:.9},{:.12},{:.9},{},{},{},{},{},{},{},{},{},{diagnostics}",
                     packet.time, u8::from(command.lateral), input.live.roll, run.controller.curvature,
                     run.controller.model_curvature, run.controller.centering_curvature * speed_squared,
                     recorded_controls.get_desired_curvature(), recorded_controls.get_laneless_centering_accel(),
@@ -345,7 +430,7 @@ fn centering_route_000004a7() {
                     u8::from(input.car.left_blindspot), u8::from(input.car.right_blindspot),
                 ).unwrap();
             }
-            if segment == 19 && recorded_active == 1 && active_lane_ticks < 300 {
+            if lane_check && segment == 19 && recorded_active == 1 && active_lane_ticks < 300 {
                 // Reuse recorded engaged inputs with a valid synthetic lane
                 // plan. The actual drive had no lane-line active examples.
                 input.lateral = LateralPlan {
@@ -393,7 +478,7 @@ fn centering_route_000004a7() {
     eprintln!("unpaired carControl: {unpaired}; unavailable consumed model: {missing_model}");
     assert_eq!(unpaired, 0, "source carControl unavailable");
     assert_eq!(missing_model, 0, "source modelV2 unavailable");
-    assert_eq!(active_lane_ticks, 300);
+    assert_eq!(active_lane_ticks, if lane_check { 300 } else { 0 });
     eprintln!("synthetic activeLaneLine: {active_lane_ticks} identical ticks at 0/140/200%");
     for mut run in runs {
         run.output.flush().unwrap();

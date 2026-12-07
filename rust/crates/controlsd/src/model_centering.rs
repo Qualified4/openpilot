@@ -1,5 +1,5 @@
 use crate::{
-    centering::{strength_from_param, Centering, Lane, Sample},
+    centering::{strength_from_param, Bounds, Centering, Lane, Sample},
     inputs::Inputs,
     parameters::Parameters,
     Error,
@@ -35,6 +35,20 @@ impl ModelCentering {
             left_std: model.left_std,
             right_std: model.right_std,
         });
+        let bounds = (model.lanes && model.edges && input.model_fresh).then(|| Bounds {
+            left_edge_x: &model.edge_left_x,
+            left_edge_y: &model.edge_left_y,
+            right_edge_x: &model.edge_right_x,
+            right_edge_y: &model.edge_right_y,
+            left_edge_std: model.edge_left_std,
+            right_edge_std: model.edge_right_std,
+            left_outer_x: &model.outer_left_x,
+            left_outer_y: &model.outer_left_y,
+            right_outer_x: &model.outer_right_x,
+            right_outer_y: &model.outer_right_y,
+            left_outer_prob: model.outer_left_prob,
+            right_outer_prob: model.outer_right_prob,
+        });
         let strength = if active {
             strength_from_param(params.integer("LanelessCentering")?)
         } else {
@@ -45,6 +59,7 @@ impl ModelCentering {
             speed: cs.speed,
             model_curvature: model.desired_curvature,
             lane,
+            bounds,
             frame_id: model.frame_id,
             desire: model.desire_raw,
             lane_change: model.lane_change,
