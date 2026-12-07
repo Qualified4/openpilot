@@ -47,6 +47,8 @@ fn lane_kick_matches_ccnc_hda1_carcontroller() {
     for scenario in &scenarios {
         let name = scenario["name"].as_str().unwrap();
         let mut kick = LaneKick::new(CanBus { ecan: 0, acan: 1, cam: 2 });
+        // the original kicks on the first crossing frame
+        kick.crossing.confirm = 0;
         for row in scenario["rows"].as_array().unwrap() {
             let frame = row["frame"].as_i64().unwrap();
             let s = &row["settings"];

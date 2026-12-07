@@ -8,7 +8,9 @@
 //! blinker path nor the CANFD_SPAS_BLINKERS lease; carrot-wip's KickOutput
 //! (`kick.rs`, safety flag CANFD_BLINKER_KICK) is never configured there.
 //! Constants, conditions and timing follow the original line by line; the
-//! golden tests in `lane_kick_golden.rs` replay the original's outputs.
+//! golden tests in `lane_kick_golden.rs` replay the original's outputs. One
+//! difference: a crossing must hold for `crossing::CONFIRM_FRAMES` more model
+//! frames before it kicks (`lane_kick_confirm.rs`).
 use super::{bus::CanBus, canfd_maintenance, spas, wire::CanWriter, Error};
 use crate::lane_marking::LaneMarking;
 use openpilot_can::{Frame, Packet};
@@ -59,6 +61,11 @@ pub mod crossing {
     pub const EDGE_ROOM_UNSEEN_M: f64 = 3.0;
     pub const OUTER_UNSEEN_S: f64 = 5.0;
     pub const TORQUE_S: f64 = 1.0;
+    /// Model frames the line must stay inside NEAR_M after the crossing
+    /// conditions first hold. A car closing on a line stays near it; a line
+    /// back outside within these frames was the model's line jumping
+    /// (000004ad--10: 1.35 -> 0.79 -> 1.72 m in 0.4 s while driving straight).
+    pub const CONFIRM_FRAMES: u32 = 2;
 
     /// The modelV2 fields LaneCrossing reads.
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -82,6 +89,10 @@ pub mod crossing {
         hold: f64,
         last: f64,
         torque: VecDeque<(f64, f64)>,
+        /// Side (1 left, 2 right) waiting for this many more frames inside NEAR_M.
+        pending: Option<(usize, u32)>,
+        /// 0 kicks on the first frame, as the original does.
+        pub(super) confirm: u32,
     }
 
     impl Default for LaneCrossing {
@@ -96,6 +107,8 @@ pub mod crossing {
                 hold: -99.,
                 last: -99.,
                 torque: VecDeque::new(),
+                pending: None,
+                confirm: CONFIRM_FRAMES,
             }
         }
     }
@@ -149,11 +162,23 @@ pub mod crossing {
                     self.outer_seen[i] = t;
                 }
             }
-            if !allowed || t - self.hold < RELABEL_HOLD_S || t - self.last < COOLDOWN_S {
+            if !allowed
+                || t - self.hold < RELABEL_HOLD_S
+                || t - self.last < COOLDOWN_S
+                || t - self.seen[1].min(self.seen[2]) >= SEEN_S
+            {
+                self.pending = None;
                 return 0;
             }
-            if t - self.seen[1].min(self.seen[2]) >= SEEN_S {
-                return 0;
+            if let Some((i, left)) = self.pending.take() {
+                if y[i] < NEAR_M {
+                    if left > 1 {
+                        self.pending = Some((i, left - 1));
+                        return 0;
+                    }
+                    self.last = t;
+                    return if i == 1 { 3 } else { 4 };
+                }
             }
             for i in 1..=2 {
                 let from = self.hist[i].iter().map(|(_, hy)| *hy).fold(f64::NEG_INFINITY, f64::max);
@@ -164,6 +189,10 @@ pub mod crossing {
                     && !self.no_lane_beyond(md, i, y[i], t)
                     && self.pushed(i, torque.is_some(), torque_min)
                 {
+                    if self.confirm > 0 {
+                        self.pending = Some((i, self.confirm));
+                        return 0;
+                    }
                     self.last = t;
                     return if i == 1 { 3 } else { 4 };
                 }
@@ -607,4 +636,8 @@ pub fn model_input(model: Option<openpilot_cereal::log_capnp::model_data_v2::Rea
 #[cfg(test)]
 #[path = "lane_kick_golden.rs"]
 mod golden;
+
+#[cfg(test)]
+#[path = "lane_kick_confirm.rs"]
+mod confirm;
 
