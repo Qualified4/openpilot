@@ -231,6 +231,28 @@ test('video choices default off, can be selected independently, and cancel sends
   }
 });
 
+test("upload result offers copy only for web uploads", async () => {
+  const source = readFileSync(new URL("../src/features/logs/dashcam.js", import.meta.url), "utf8");
+  const fn = source.slice(source.indexOf("async function showDashcamUploadResult("), source.indexOf("function makeDashcamUploadCanceledError("));
+  let dialog;
+  const show = runInNewContext(`${fn}; showDashcamUploadResult`, {
+    openAppDialog: (options) => { dialog = options; },
+    getUIText: (_key, fallback) => fallback,
+    dashcamUploadResultHtml: () => "",
+  });
+  for (const [result, expected] of [
+    [{ target: "road_viewer", message: "Upload complete" }, ""],
+    [{ target: "road_viewer", message: "Upload failed", retry_job_id: "retry-1" }, ""],
+    [{ target: "road_viewer", message: "Upload canceled" }, ""],
+    [{ target: "web", shareText: " share link ", message: "Upload complete" }, "share link"],
+    [{ target: "web", message: "Upload complete" }, "Upload complete"],
+  ]) {
+    await show(result);
+    assert.equal(dialog.copyText, expected);
+    assert.equal(dialog.choices.length, result.retry_job_id ? 1 : 0);
+  }
+});
+
 test('partial segment completion keeps successful rows and identifies only unfinished registration', () => {
   const source = readFileSync(new URL('../src/features/logs/dashcam.js', import.meta.url), 'utf8');
   const fn = source.slice(source.indexOf('function dashcamUploadResultHtml('), source.indexOf('async function showDashcamUploadResult('));

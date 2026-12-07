@@ -1642,7 +1642,6 @@ function dashcamUploadResultHtml(result) {
 }
 
 async function showDashcamUploadResult(result) {
-  const text = String(result?.shareText || result?.message || "").trim();
   const selected = await openAppDialog({
     mode: "choice",
     choices: result.retry_job_id ? [{ label: getUIText("rv_retry", "Resume upload"), value: "retry" }] : [],
@@ -1650,7 +1649,7 @@ async function showDashcamUploadResult(result) {
     html: true,
     messageHtml: dashcamUploadResultHtml(result),
     showCancel: false,
-    copyText: text,
+    copyText: result?.target === "road_viewer" ? "" : String(result?.shareText || result?.message || "").trim(),
     copyLabel: getUIText("copy", "Copy"),
   });
   if (selected === "retry") await uploadDashcamSegments(result.results.map((item) => item.segment), {
