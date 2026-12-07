@@ -131,11 +131,24 @@ impl Lateral {
         command: Option<f64>,
         measured: f64,
     ) -> f64 {
+        // `f64::max` drops a NaN operand, which would read as a straight road.
+        let command = command.map_or(0., f64::abs);
+        let curvature = if measured.is_finite() && command.is_finite() {
+            measured.abs().max(command)
+        } else {
+            f64::NAN
+        };
         self.roll.update(Sample {
-            roll: input.live.roll,
+            // `live`, not `input.live`: the caller clears it until lateral is ready.
+            roll: live.roll,
             speed: input.car.speed,
-            curvature: measured.abs().max(command.map_or(0., f64::abs)),
-            valid: live.valid && live.sensor_valid && live.posenet_valid,
+            curvature,
+            // The flags keep their last value when paramsd stops or publishes
+            // an invalid event, so the service checks gate them.
+            valid: input.startup.services.live.ready()
+                && live.valid
+                && live.sensor_valid
+                && live.posenet_valid,
             // The live value, not `torque.offset`: LateralTorqueCustom only
             // decides whether that copy is refreshed, and nothing reads it.
             torque_offset: input.torque_checks.then(|| f64::from(input.torque.offset)),
@@ -264,7 +277,7 @@ impl Lateral {
 mod road_roll_tests {
     use super::*;
     use crate::inputs::TorqueParameters;
-    use openpilot_control_policy::pid::Gains;
+    use openpilot_control_policy::{lateral_readiness::Service, pid::Gains};
 
     fn lateral(custom: i32) -> Lateral {
         let torque = Torque {
@@ -296,7 +309,15 @@ mod road_roll_tests {
             posenet_valid: true,
             ..LiveParameters::default()
         };
+        let mut startup = openpilot_control_policy::lateral_readiness::State::default();
+        startup.services.live = Service {
+            seen: true,
+            valid: true,
+            alive: true,
+            checks: true,
+        };
         Inputs {
+            startup,
             car: CarState {
                 speed: 20.,
                 ..CarState::default()
@@ -354,5 +375,78 @@ mod road_roll_tests {
         }
         assert_eq!(lateral.roll.bias, 0.);
         assert!((roll - 0.04).abs() < 1e-9, "{roll}");
+    }
+
+    /// paramsd stopping or publishing invalid events leaves the last flags
+    /// true: the service checks stop the learning, seen or not.
+    #[test]
+    fn unready_live_service_teaches_nothing() {
+        for (seen, checks) in [(false, true), (true, false)] {
+            let mut input = input(0.04);
+            input.torque_checks = false;
+            input.startup.services.live.seen = seen;
+            input.startup.services.live.checks = checks;
+            let mut lateral = lateral(1);
+            for _ in 0..500 {
+                lateral.road_roll(&input, &input.live, None, 0.);
+            }
+            assert_eq!(lateral.roll.bias, 0., "seen {seen} checks {checks}");
+
+            input.startup.services.live.seen = true;
+            input.startup.services.live.checks = true;
+            lateral.road_roll(&input, &input.live, None, 0.);
+            assert!(lateral.roll.bias > 0.);
+        }
+    }
+
+    /// The roll comes from the `live` the controller passes, which is cleared
+    /// until lateral is ready, not from the raw message.
+    #[test]
+    fn roll_is_read_from_the_passed_live_parameters() {
+        let mut input = input(0.04);
+        input.torque_checks = false;
+        let cleared = input.live.for_inactive(Service::default(), 15.).roll;
+        assert_eq!(cleared, 0.);
+        let passed = LiveParameters {
+            roll: 0.01,
+            ..input.live
+        };
+        input.live.roll = 0.04;
+        let mut lateral = lateral(1);
+        let mut roll = 0.;
+        for _ in 0..500 {
+            roll = lateral.road_roll(&input, &passed, None, 0.);
+        }
+        assert!((roll - 0.01).abs() < 1e-3, "{roll}");
+        assert!(lateral.roll.bias < 0.01, "{}", lateral.roll.bias);
+    }
+
+    /// A NaN curvature on either side is not a straight road.
+    #[test]
+    fn nan_curvature_teaches_nothing() {
+        let input = {
+            let mut input = input(0.04);
+            input.torque_checks = false;
+            input
+        };
+        let cases = [
+            (None, f64::NAN),
+            (Some(0.), f64::NAN),
+            (Some(f64::NAN), 0.),
+            (Some(f64::INFINITY), 0.),
+            (Some(f64::NAN), f64::NAN),
+        ];
+        for (command, measured) in cases {
+            let mut lateral = lateral(1);
+            let mut roll = 0.;
+            for _ in 0..500 {
+                roll = lateral.road_roll(&input, &input.live, command, measured);
+            }
+            assert_eq!(lateral.roll.bias, 0., "{command:?} {measured}");
+            assert!((roll - 0.04).abs() < 1e-9, "{roll}");
+        }
+        let mut lateral = lateral(1);
+        lateral.road_roll(&input, &input.live, Some(0.), 0.);
+        assert!(lateral.roll.bias > 0.);
     }
 }

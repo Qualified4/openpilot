@@ -72,6 +72,9 @@ impl RollFeedforward {
         if sample.valid && sample.speed >= LEARN_SPEED && straight {
             let target = clip(sample.roll, -BIAS_LIMIT, BIAS_LIMIT);
             self.bias += (target - self.bias) * (DT / BIAS_TAU);
+            // A torqued that starts or restarts after this must not replace
+            // what the road has taught with its stored or uncalibrated offset.
+            self.seeded = true;
         }
         let target = clip(sample.roll - self.bias, -ROAD_LIMIT, ROAD_LIMIT);
         let step = ROAD_RATE * DT;
@@ -219,6 +222,42 @@ mod tests {
         assert_eq!(state.bias, 0.);
         state.update(seeded(-0.26));
         assert!(state.bias > 0.02, "a later valid offset still seeds");
+    }
+
+    /// torqued starting late or restarting does not replace a bias already
+    /// learned on the road, calibrated offset or not.
+    #[test]
+    fn late_torqued_offset_keeps_the_learned_bias() {
+        for offset in [0., 0.3, -0.45] {
+            let mut state = RollFeedforward::default();
+            run(&mut state, 180., |_| sample(0.04, 20.));
+            let learned = state.bias;
+            assert!((learned - 0.04).abs() < 0.0025, "{learned}");
+            state.update(Sample {
+                torque_offset: Some(offset),
+                ..sample(0.04, 0.)
+            });
+            assert_eq!(state.bias, learned, "offset {offset}");
+        }
+
+        // One learning step is enough to close the seed.
+        let mut state = RollFeedforward::default();
+        state.update(sample(0.04, 20.));
+        let learned = state.bias;
+        assert!(learned > 0.);
+        state.update(Sample {
+            torque_offset: Some(-0.26),
+            ..sample(0.04, 0.)
+        });
+        assert_eq!(state.bias, learned);
+
+        // An offset on the same step as the first learning still seeds first.
+        let mut state = RollFeedforward::default();
+        state.update(Sample {
+            torque_offset: Some(-0.26),
+            ..sample(0.0265, 20.)
+        });
+        assert!((state.bias - 0.0265).abs() < 1e-4, "{}", state.bias);
     }
 
     /// (c) The 4ad4 rise, −0.013 → +0.069 in 3 s → +0.116 rad, gave 0.45
