@@ -101,7 +101,7 @@ manual regions using the setting key to identify each page.
 
 `laneless-centering-side.patch` adds the Korean and English MANUAL behavior
 explanation for `LanelessCentering`: the return toward the lane centre beside
-traffic and the BSD block. It replaces the former HDA1 corner-centering note
+traffic, the BSD block and the single-line anchor. It replaces the former HDA1 corner-centering note
 (`LatCornerCenterBlend` is removed, as on ccnc-hda1). Generate the staging
 pages with the current catalog, apply it with `git apply --unidiff-zero` and
 validate the edited pages.

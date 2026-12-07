@@ -130,6 +130,11 @@ impl Controls {
         }
     }
     /// Blend and directional vetoes used for offline replay diagnostics.
+    /// The line the laneless centre came from: −1 left, +1 right, 0 both.
+    pub fn centering_anchor(&self) -> i8 {
+        self.model_centering.centering.anchor_side
+    }
+
     pub fn centering_diagnostics(&self) -> (f64, (f64, f64)) {
         let centering = &self.model_centering.centering;
         (centering.blend, centering.curvature_limits)
@@ -272,6 +277,7 @@ impl Controls {
                 strength,
                 limits: centering.curvature_limits,
                 straight_boost: centering.straight_boost,
+                anchor: centering.anchor_side != 0,
                 urgent: laneless && centering.block & crate::centering::URGENT_BLOCKS != 0,
             })?;
             self.desired = desired;
@@ -360,6 +366,8 @@ struct CenteringRequest {
     limits: (f64, f64),
     /// `Centering::straight_boost`: a held car offset's opening of the straight cap.
     straight_boost: f64,
+    /// `Centering::anchor_side` is set: the curve's larger cap stays shut.
+    anchor: bool,
     urgent: bool,
 }
 
@@ -375,6 +383,7 @@ fn apply_centering(request: CenteringRequest) -> Result<(f64, bool), Error> {
         strength,
         limits,
         straight_boost,
+        anchor,
         urgent,
     } = request;
     let speed_squared = maximum(speed, 1.).powi(2);
@@ -391,7 +400,11 @@ fn apply_centering(request: CenteringRequest) -> Result<(f64, bool), Error> {
         0.
     };
     let straight_cap = ((0.012 + 0.036 * boost) * strength / 1.4).min(curve_cap);
-    let opening = ((measured.abs() - 0.001) / 0.0007).clamp(0., 1.);
+    let opening = if anchor {
+        0.
+    } else {
+        ((measured.abs() - 0.001) / 0.0007).clamp(0., 1.)
+    };
     let cap = straight_cap + (curve_cap - straight_cap) * opening;
     let target = (raw * speed_squared)
         .clamp(-cap, cap)
@@ -471,6 +484,7 @@ mod centering_limits_tests {
             strength: 1.4,
             limits: (f64::NEG_INFINITY, f64::INFINITY),
             straight_boost: 0.,
+            anchor: false,
             urgent: false,
         }
     }
@@ -548,6 +562,7 @@ mod centering_limits_tests {
                     previous_correction: previous / S,
                     raw: raw / S,
                     straight_boost: boost,
+                    anchor: false,
                     ..request()
                 })
                 .unwrap();

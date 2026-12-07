@@ -872,6 +872,7 @@ struct ControlsState @0x97ff69c53601abf1 {
   activeLaneLine @67 : Bool;
   # Lane centering added to the laneless target (laneless_centering.py): lateral acceleration
   # in m/s² (+ = right, as curvature) and the bit mask of laneless_centering.BLOCK_REASONS holding it off.
+  # Bit 14 ("anchor") is a state, not a block: the lane centre came from one sure line and the remembered width.
   lanelessCenteringAccel @68 :Float32;
   lanelessCenteringBlock @69 :UInt32;
 

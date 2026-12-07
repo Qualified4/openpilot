@@ -235,6 +235,7 @@ fn unsure_or_missing_road_edges_fail_closed() {
     for (name, road, edge_std, bounds) in [
         ("edge std 1.5", &narrow, 1.5, true),
         ("edge std NaN", &narrow, f64::NAN, true),
+        ("edge std negative", &narrow, -0.1, true),
         ("gap + std over 2.6", &roomier, 0.9, true),
         ("no roadEdges", &narrow, 0.6, false),
     ] {
@@ -248,6 +249,26 @@ fn unsure_or_missing_road_edges_fail_closed() {
         let (accel, seen) = scene.run(&mut c, 300);
         assert_ne!(seen & SIDE, 0, "{name}");
         assert_eq!(accel, 0., "{name}");
+    }
+}
+
+#[test]
+fn an_outer_line_probability_that_is_not_a_number_fails_closed() {
+    // An outer line 2.0 m past the left line would not mark a lane, so only
+    // the NaN probability may keep the guardrail return as traffic.
+    let mut close_outer = first_lane_bend();
+    close_outer.left_outer = close_outer.left.map(|y| y - 2.0);
+    let leads = [lead(2.5, 3.0)];
+    for (outer_prob, blocked) in [(0.8, false), (f64::NAN, true)] {
+        let scene = Scene {
+            outer_prob,
+            leads_left: &leads,
+            ..Scene::new(&close_outer, 11.7, 1. / 170.)
+        };
+        let mut c = Centering::default();
+        let (accel, seen) = scene.run(&mut c, 300);
+        assert_eq!(seen & SIDE != 0, blocked, "{outer_prob}");
+        assert_eq!(accel == 0., blocked, "{outer_prob}");
     }
 }
 

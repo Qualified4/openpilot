@@ -206,7 +206,7 @@ fn centering_route_replay() {
     let mut runs: Vec<Run> = strengths.iter().copied().map(|strength| {
         let (controller, params) = make_controller(strength);
         let mut output = BufWriter::new(File::create(output_dir.join(format!("{strength}.csv"))).unwrap());
-        writeln!(output,"segment,mono,kst,model_mono,recorded_active,active,speed,roll,actual,base,desired,applied,blend,internal,block,iso_jerk,derivative_jerk,recorded_desired,recorded_internal,recorded_block,lane_lines,left_veto,right_veto,blinker,change,driver,bsd_left,bsd_right,steer_torque,bias0,pathoff,left_prob,right_prob,left_std,right_std,outer_left_prob,outer_right_prob,edges,edge_left_gap,edge_right_gap,edge_left_dist,edge_right_dist,edge_left_std,edge_right_std,outer_left_gap,outer_right_gap,model_kappa,left_d,left_y,left_v,right_d,right_y,right_v").unwrap();
+        writeln!(output,"segment,mono,kst,model_mono,recorded_active,active,speed,roll,actual,base,desired,applied,blend,internal,block,iso_jerk,derivative_jerk,recorded_desired,recorded_internal,recorded_block,lane_lines,left_veto,right_veto,blinker,change,driver,bsd_left,bsd_right,steer_torque,bias0,pathoff,left_prob,right_prob,left_std,right_std,outer_left_prob,outer_right_prob,edges,edge_left_gap,edge_right_gap,edge_left_dist,edge_right_dist,edge_left_std,edge_right_std,outer_left_gap,outer_right_gap,model_kappa,left_d,left_y,left_v,right_d,right_y,right_v,anchor").unwrap();
         Run { controller, params, output, previous: None }
     }).collect();
     let mut state = State::new(
@@ -419,7 +419,7 @@ fn centering_route_replay() {
                     });
                 run.previous = Some((desired, speed_squared));
                 writeln!(run.output,
-                    "{segment},{},{kst:.9},{model_time},{recorded_active},{},{speed:.9},{:.9},{:.12},{:.12},{desired},{:.9},{blend:.6},{internal:.9},{block},{iso:.9},{derivative:.9},{:.12},{:.9},{},{},{},{},{},{},{},{},{},{diagnostics}",
+                    "{segment},{},{kst:.9},{model_time},{recorded_active},{},{speed:.9},{:.9},{:.12},{:.12},{desired},{:.9},{blend:.6},{internal:.9},{block},{iso:.9},{derivative:.9},{:.12},{:.9},{},{},{},{},{},{},{},{},{},{diagnostics},{}",
                     packet.time, u8::from(command.lateral), input.live.roll, run.controller.curvature,
                     run.controller.model_curvature, run.controller.centering_curvature * speed_squared,
                     recorded_controls.get_desired_curvature(), recorded_controls.get_laneless_centering_accel(),
@@ -428,6 +428,7 @@ fn centering_route_replay() {
                     u8::from(input.car.left_blinker || input.car.right_blinker),
                     u8::from(input.model.lane_change), u8::from(input.car.steering_pressed),
                     u8::from(input.car.left_blindspot), u8::from(input.car.right_blindspot),
+                    run.controller.centering_anchor(),
                 ).unwrap();
             }
             if lane_check && segment == 19 && recorded_active == 1 && active_lane_ticks < 300 {

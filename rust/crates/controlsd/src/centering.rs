@@ -106,10 +106,38 @@ const LANE_CHANGE_DESIRE_MIN: f64 = 0.1;
 /// log.Desire laneChangeLeft / laneChangeRight.
 const LANE_CHANGE_LEFT: usize = 3;
 const LANE_CHANGE_RIGHT: usize = 4;
+/// Single-line anchor. Both lines this sure, with the lane this wide at 5 m,
+/// are a good lane whose width the anchor remembers.
+const ANCHOR_STRONG_PROB: f64 = 0.8;
+const ANCHOR_STRONG_STD: f64 = 0.2;
+const ANCHOR_GOOD_WIDTH: (f64, f64) = (2.8, 3.9);
+const ANCHOR_WIDTH_TAU_S: f64 = 2.;
+const ANCHOR_HALF_WIDTH: (f64, f64) = (1.45, 1.80);
+/// A line this unsure is weak.
+const ANCHOR_WEAK_PROB: f64 = 0.5;
+const ANCHOR_WEAK_STD: f64 = 0.5;
+/// A line that moved this far outward within `ANCHOR_SPREAD_FRAMES` while
+/// the lane grew past `ANCHOR_WIDE` (or the good width plus `ANCHOR_WIDE_MARGIN`)
+/// is spreading into a pocket or shoulder: weak too.
+const ANCHOR_SPREAD: f64 = 0.4;
+const ANCHOR_SPREAD_FRAMES: usize = 20;
+const ANCHOR_WIDE: f64 = 3.6;
+const ANCHOR_WIDE_MARGIN: f64 = 0.5;
+/// The anchor line at 0 m may move this much per model frame and this much
+/// from where it was in the last good lane; more is another line.
+const ANCHOR_STEP_MAX: f64 = 0.15;
+const ANCHOR_DRIFT_MAX: f64 = 0.6;
+/// From the last good lane, full weight to `ANCHOR_FADE_S`, then a linear
+/// fade to nothing at `ANCHOR_FADE_END_S`; the anchor ends at `ANCHOR_HOLD_S`,
+/// once the smoothed correction has followed the fade down.
+const ANCHOR_FADE_S: f64 = 3.;
+const ANCHOR_FADE_END_S: f64 = 7.;
+const ANCHOR_HOLD_S: f64 = 8.;
 
 /// Why the correction is off or ramping out this step, as bits of `block`
 /// (ccnc-hda1 controlsState.lanelessCenteringBlock).
-pub const BLOCK_REASONS: [&str; 14] = [
+/// `anchor` is a state, not a block: the lane centre came from one line.
+pub const BLOCK_REASONS: [&str; 15] = [
     "input",
     "speed",
     "curvature",
@@ -124,6 +152,7 @@ pub const BLOCK_REASONS: [&str; 14] = [
     "side",
     "bsd",
     "off",
+    "anchor",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -143,6 +172,8 @@ pub enum Block {
     Side = 1 << 11,
     Bsd = 1 << 12,
     Off = 1 << 13,
+    /// The lane centre came from one sure line and the remembered width.
+    Anchor = 1 << 14,
 }
 
 /// The names of the bits set in `mask`, in `BLOCK_REASONS` order.
@@ -279,6 +310,154 @@ pub struct Centering {
     w_filtered: Option<f64>,
     merge: bool,
     merge_geometry_valid: bool,
+    anchor: Anchor,
+    /// The line the lane centre came from this step: −1 left, +1 right, 0 none.
+    pub anchor_side: i8,
+}
+
+/// What the single-line anchor remembers between model frames. Index 0 is
+/// the left line, 1 the right.
+#[derive(Default)]
+struct Anchor {
+    /// The lane width at 5 m while both lines were good, smoothed.
+    good_width: Option<f64>,
+    /// Seconds since the last good lane.
+    age: f64,
+    /// Each line at 0 m in the last good lane, and in the last frame.
+    good_y0: [f64; 2],
+    last_y0: [f64; 2],
+    /// Each line has stayed sure and continuous since the last good lane.
+    tracked: [bool; 2],
+    /// Each line's outward position at 5 m over the last frames.
+    outward: [[f64; 2]; ANCHOR_SPREAD_FRAMES],
+    outward_len: usize,
+    outward_next: usize,
+    spreading: [bool; 2],
+    /// The anchor line, when the centre comes from it.
+    side: Option<usize>,
+    /// Consecutive frames a line has been the candidate (to start), or the
+    /// anchor line has not been (to stop): one-frame flicker changes nothing.
+    pending: (Option<usize>, u8),
+    lost: u8,
+}
+
+impl Anchor {
+    fn forget(&mut self) {
+        self.tracked = [false; 2];
+        self.spreading = [false; 2];
+        self.outward_len = 0;
+        self.side = None;
+        self.pending = (None, 0);
+        self.lost = 0;
+    }
+
+    /// Per model frame: whether one sure, continuously tracked line should
+    /// set the lane centre, and which.
+    fn update_frame(&mut self, lane: &Lane<'_>) {
+        let points = [
+            at(lane.left_x, lane.left_y, 0.),
+            at(lane.right_x, lane.right_y, 0.),
+            at(lane.left_x, lane.left_y, CAR_POINT),
+            at(lane.right_x, lane.right_y, CAR_POINT),
+        ];
+        let [Some(l0), Some(r0), Some(l5), Some(r5)] = points else {
+            self.forget();
+            return;
+        };
+        let y0 = [l0, r0];
+        let outward = [-l5, r5];
+        let width = r5 - l5;
+        let prob = [lane.left_prob, lane.right_prob];
+        let std = [lane.left_std, lane.right_std];
+        let strong = |i: usize| prob[i] >= ANCHOR_STRONG_PROB && std[i] <= ANCHOR_STRONG_STD;
+        if strong(0) && strong(1) && (ANCHOR_GOOD_WIDTH.0..=ANCHOR_GOOD_WIDTH.1).contains(&width) {
+            let alpha = DT_MDL / (ANCHOR_WIDTH_TAU_S + DT_MDL);
+            self.good_width = Some(self.good_width.map_or(width, |w| w + alpha * (width - w)));
+            self.age = 0.;
+            self.good_y0 = y0;
+            self.tracked = [true; 2];
+            self.spreading = [false; 2];
+            self.side = None;
+            self.pending = (None, 0);
+        } else {
+            for i in 0..2 {
+                self.tracked[i] &= strong(i)
+                    && (y0[i] - self.last_y0[i]).abs() <= ANCHOR_STEP_MAX
+                    && (y0[i] - self.good_y0[i]).abs() <= ANCHOR_DRIFT_MAX;
+            }
+            let wide = self
+                .good_width
+                .is_some_and(|w| width > ANCHOR_WIDE.max(w + ANCHOR_WIDE_MARGIN));
+            let rise = [0, 1].map(|i| {
+                outward[i]
+                    - self.outward[..self.outward_len]
+                        .iter()
+                        .map(|o| o[i])
+                        .fold(f64::INFINITY, f64::min)
+            });
+            for i in 0..2 {
+                self.spreading[i] = wide && (self.spreading[i] || rise[i] >= ANCHOR_SPREAD);
+            }
+            // The car drifting toward the spreading side moves the other line
+            // outward too: only the line that moved out more is spreading.
+            if self.spreading == [true; 2] {
+                self.spreading = [rise[0] > rise[1], rise[1] > rise[0]];
+            }
+            let weak = |i: usize| {
+                prob[i] < ANCHOR_WEAK_PROB || std[i] >= ANCHOR_WEAK_STD || self.spreading[i]
+            };
+            let candidate = match (weak(0), weak(1)) {
+                (true, false) => Some(1),
+                (false, true) => Some(0),
+                _ => None,
+            };
+            let candidate = candidate.filter(|&i| {
+                self.tracked[i] && self.good_width.is_some() && self.age <= ANCHOR_HOLD_S
+            });
+            match self.side {
+                // A broken track or the hold running out ends it at once.
+                Some(i) if !self.tracked[i] || self.age > ANCHOR_HOLD_S => self.side = None,
+                Some(i) if candidate == Some(i) => self.lost = 0,
+                Some(_) => {
+                    self.lost += 1;
+                    if self.lost >= ACQUIRE_FRAMES {
+                        self.side = None;
+                    }
+                }
+                None => {
+                    self.pending = match (candidate, self.pending) {
+                        (Some(i), (Some(j), count)) if i == j => (Some(i), count.saturating_add(1)),
+                        (Some(i), _) => (Some(i), 1),
+                        (None, _) => (None, 0),
+                    };
+                    if self.pending.1 >= ACQUIRE_FRAMES {
+                        self.side = self.pending.0;
+                        self.pending = (None, 0);
+                        self.lost = 0;
+                    }
+                }
+            }
+        }
+        self.last_y0 = y0;
+        self.outward[self.outward_next] = outward;
+        self.outward_next = (self.outward_next + 1) % ANCHOR_SPREAD_FRAMES;
+        self.outward_len = (self.outward_len + 1).min(ANCHOR_SPREAD_FRAMES);
+    }
+
+    /// The weight left as the hold runs out.
+    fn fade(&self) -> f64 {
+        clip(
+            (ANCHOR_FADE_END_S - self.age) / (ANCHOR_FADE_END_S - ANCHOR_FADE_S),
+            0.,
+            1.,
+        )
+    }
+
+    fn half_width(&self) -> f64 {
+        self.good_width.map_or(ANCHOR_HALF_WIDTH.0, |w| {
+            clip(w / 2., ANCHOR_HALF_WIDTH.0, ANCHOR_HALF_WIDTH.1)
+        })
+    }
 }
 
 /// numpy.clip: NaN passes through, bounds may be infinite.
@@ -352,7 +531,9 @@ impl Side<'_> {
     fn edge_without_lane(&self, x: f64) -> Option<f64> {
         // `at` gives finite values only and `valid_lane` checked the probability.
         if !self.edge_std.is_finite()
+            || self.edge_std < 0.
             || self.edge_std > EDGE_STD_MAX
+            || !self.outer_prob.is_finite()
             || self.line_prob < EDGE_LINE_PROB
         {
             return None;
@@ -364,7 +545,7 @@ impl Side<'_> {
             if edge - line + self.edge_std >= NO_LANE_GAP || edge - line <= -0.5 {
                 return None;
             }
-            if self.outer_prob >= OUTER_LANE_PROB || !self.outer_prob.is_finite() {
+            if self.outer_prob >= OUTER_LANE_PROB {
                 let outer = at(self.outer_x, self.outer_y, point)? * self.sign;
                 if outer - line >= OUTER_LANE_GAP {
                     return None;
@@ -721,6 +902,7 @@ impl Centering {
                 self.std_count = 0;
                 self.merge_count = 0;
                 self.merge_clear = 0;
+                self.anchor.forget();
             }
             self.frame = Some(sample.frame_id);
         }
@@ -728,11 +910,64 @@ impl Centering {
         if self.last_car_age > CAR_OFFSET_MEMORY_S {
             self.last_car = None;
         }
+        self.anchor.age += DT;
+        let anchor = match &lane {
+            Some(lane) => {
+                if new_frame {
+                    self.anchor.update_frame(lane);
+                }
+                let anchor = &self.anchor;
+                anchor
+                    .side
+                    .filter(|_| scale > 0. && anchor.age <= ANCHOR_HOLD_S)
+            }
+            None => {
+                self.anchor.forget();
+                None
+            }
+        };
+        // With an anchor the weak line is replaced by the anchor line moved
+        // across by the remembered width. Its probability is 0 so the side
+        // test never takes a radar track on that side for a road edge.
+        let synthetic: Vec<f64>;
+        let lane = match (lane, anchor) {
+            (Some(lane), Some(side)) => {
+                let width = 2. * self.anchor.half_width();
+                Some(if side == 0 {
+                    synthetic = lane.left_y.iter().map(|y| y + width).collect();
+                    Lane {
+                        right_x: lane.left_x,
+                        right_y: &synthetic,
+                        right_prob: 0.,
+                        right_std: lane.left_std,
+                        ..lane
+                    }
+                } else {
+                    synthetic = lane.right_y.iter().map(|y| y - width).collect();
+                    Lane {
+                        left_x: lane.right_x,
+                        left_y: &synthetic,
+                        left_prob: 0.,
+                        left_std: lane.right_std,
+                        ..lane
+                    }
+                })
+            }
+            (lane, _) => lane,
+        };
         let mut offsets = None;
         let mut weight = 0.;
         if let Some(lane) = &lane {
-            let prob = lane.left_prob.min(lane.right_prob);
-            let curvature_max = if prob >= CONFIDENT_PROB {
+            // An anchored lane is as sure as its one real line.
+            let (prob, std) = match anchor {
+                Some(0) => (lane.left_prob, lane.left_std),
+                Some(_) => (lane.right_prob, lane.right_std),
+                None => (
+                    lane.left_prob.min(lane.right_prob),
+                    lane.left_std.max(lane.right_std),
+                ),
+            };
+            let curvature_max = if prob >= CONFIDENT_PROB && anchor.is_none() {
                 CURVATURE_MAX_CONFIDENT
             } else {
                 CURVATURE_MAX
@@ -753,7 +988,8 @@ impl Centering {
             if self.merge {
                 fails |= Block::Merge as u32;
             }
-            offsets = Self::offsets(lane, v, kappa, self.offset_confident, &mut fails);
+            let confident = self.offset_confident && anchor.is_none();
+            offsets = Self::offsets(lane, v, kappa, confident, &mut fails);
             if let Some((car, _, _)) = offsets {
                 if self
                     .last_car
@@ -764,7 +1000,6 @@ impl Centering {
                 self.last_car = Some(car);
                 self.last_car_age = 0.;
             }
-            let std = lane.left_std.max(lane.right_std);
             if std >= 0.65 {
                 self.noisy = true;
                 self.std_count = 0;
@@ -812,6 +1047,12 @@ impl Centering {
         let (left, left_reasons) = side_limit(sample.leads_left, self.bsd_left > 0., left_side, v);
         let (right, right_reasons) =
             side_limit(sample.leads_right, self.bsd_right > 0., right_side, v);
+        // An anchor corrects only back toward its own line.
+        let (left, right) = match anchor {
+            Some(0) => (left, 0.),
+            Some(_) => (0., right),
+            None => (left, right),
+        };
         let (lo, hi) = (-left, right);
         let speed_squared = if v.is_finite() {
             v.max(MIN_SPEED).powi(2)
@@ -822,6 +1063,13 @@ impl Centering {
 
         self.block = fails;
         let permit_output = fails == 0 && weight > 0.;
+        // The anchor's hold fades what it asks for, not whether it may act,
+        // so the smoothed correction follows the fade down without a step.
+        let weight = if anchor.is_some() {
+            weight * self.anchor.fade()
+        } else {
+            weight
+        };
         match offsets {
             Some((car, path, _)) if permit_output => {
                 let i_max = INTEGRAL_MAX * scale;
@@ -835,10 +1083,11 @@ impl Centering {
                     hi,
                 );
                 let road_accel = kappa * speed_squared;
-                let cap = accel_cap(scale, road_accel);
+                // An anchor keeps the straight-road cap and no curve term.
+                let cap = accel_cap(scale, if anchor.is_some() { 0. } else { road_accel });
                 let accel_per_m = 2. * (v / lookahead(v)).min(0.5).powi(2);
                 // Only where the path agrees the car sits off the centre.
-                let car_curve = if car * path > 0. {
+                let car_curve = if car * path > 0. && anchor.is_none() {
                     let ramp = (road_accel.abs() - CAR_CURVE_RAMP.0)
                         / (CAR_CURVE_RAMP.1 - CAR_CURVE_RAMP.0);
                     CAR_CURVE_GAIN
@@ -880,6 +1129,14 @@ impl Centering {
                     0.
                 };
             }
+        }
+        self.anchor_side = match anchor {
+            Some(0) => -1,
+            Some(_) => 1,
+            None => 0,
+        };
+        if anchor.is_some() {
+            self.block |= Block::Anchor as u32;
         }
         self.integral = clip(self.integral, lo, hi);
         self.accel = clip(self.accel, lo, hi);
@@ -1707,8 +1964,10 @@ mod tests {
         );
         assert_ne!(center.block & Block::Merge as u32, 0);
 
+        // Rain raises both lines' std: no single sure line to anchor on.
         let mut lane = base.lane.unwrap();
         lane.right_std = 0.65;
+        lane.left_std = 0.65;
         center.update(&Sample {
             frame_id: start + 1,
             lane: Some(lane),
@@ -1717,6 +1976,7 @@ mod tests {
         assert_ne!(center.block & Block::Std as u32, 0);
         for frame_id in start + 2..=start + 4 {
             lane.right_std = 0.50;
+            lane.left_std = 0.50;
             center.update(&Sample {
                 frame_id,
                 lane: Some(lane),
