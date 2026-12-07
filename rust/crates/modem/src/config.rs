@@ -14,10 +14,13 @@ pub struct Config {
     pub modem_manager: PathBuf,
     pub sudo: PathBuf,
     pub ip: PathBuf,
+    pub resolvectl: PathBuf,
+    pub proc_net_route: PathBuf,
     pub launcher: PathBuf,
     pub serial_timeout_ms: u64,
     pub state_wait_ms: u64,
     pub iccid_interval: f64,
+    pub dns_sync_interval: f64,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -31,10 +34,13 @@ impl Default for Config {
             modem_manager: "/lib/systemd/system/ModemManager.service".into(),
             sudo: "sudo".into(),
             ip: "ip".into(),
+            resolvectl: "resolvectl".into(),
+            proc_net_route: "/proc/net/route".into(),
             launcher: "openpilot-process-child".into(),
             serial_timeout_ms: 5000,
             state_wait_ms: 1000,
             iccid_interval: 60.0,
+            dns_sync_interval: 5.0,
         }
     }
 }

@@ -137,6 +137,8 @@ fn poll_interface(
     if !ip.is_empty() {
         if session.routes(config, &ip, &peer)? {
             session.dns(config, &dns(config))?;
+        } else {
+            session.sync_dns_route(config);
         }
         state.ip_address = ip;
         state.connected = true;
