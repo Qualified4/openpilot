@@ -34,6 +34,7 @@ libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 openpilot-card = { path = "../card", default-features = false }
+zstd = "0.13"
 
 [[bin]]
 name = "openpilot-controlsd"

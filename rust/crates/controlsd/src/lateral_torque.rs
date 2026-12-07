@@ -25,6 +25,12 @@ impl Lateral {
         } = request;
         self.refresh(params)?;
         let cs = &input.car;
+        let actual_vm = -vm.curvature(
+            (cs.steer_angle - live.offset).to_radians(),
+            cs.speed,
+            live.roll,
+        )?;
+        let roll = self.road_roll(input, live, active.then_some(curvature), actual_vm);
         if !active {
             return Ok((-0., cs.steer_angle, Log::default()));
         }
@@ -33,11 +39,6 @@ impl Lateral {
             .torque
             .as_ref()
             .ok_or(Error::Contract("torque tuning"))?;
-        let actual_vm = -vm.curvature(
-            (cs.steer_angle - live.offset).to_radians(),
-            cs.speed,
-            live.roll,
-        )?;
         let mut actual_jerk = 0.;
         let (actual, deadzone) = if torque.steering_angle {
             if interface.use_nnff || interface.use_nnff_lite {
@@ -60,6 +61,7 @@ impl Lateral {
             actual: actual_accel,
             deadzone: deadzone * cs.speed.powi(2),
             actual_jerk,
+            roll,
             setpoint: desired_accel + low * curvature,
             measurement: actual_accel + low * actual,
         };

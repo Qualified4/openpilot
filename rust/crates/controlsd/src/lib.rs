@@ -15,6 +15,7 @@ pub mod parameters;
 pub mod physical_hold;
 pub mod publication;
 mod readiness;
+pub mod roll_ff;
 pub mod sanitize;
 pub mod suspend;
 pub mod torque_neural;

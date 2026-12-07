@@ -23,6 +23,8 @@ pub struct Acceleration {
     pub actual: f64,
     pub deadzone: f64,
     pub actual_jerk: f64,
+    /// Road roll for the linear feedforward, rad (`roll_ff`).
+    pub roll: f64,
     pub setpoint: f64,
     pub measurement: f64,
 }
@@ -95,7 +97,7 @@ impl Neural {
                 [lookahead_jerk, jerk_setpoint, jerk_measurement],
             )
         } else {
-            let roll = input.live.roll * 9.81;
+            let roll = accel.roll * 9.81;
             let setpoint = interface.torque(
                 [accel.setpoint, roll, cs.speed, cs.accel],
                 tuning,

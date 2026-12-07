@@ -3,6 +3,7 @@ use crate::{
     inputs::{CarState, Inputs, LiveParameters},
     interface::ControlInterface,
     parameters::Parameters,
+    roll_ff::{RollFeedforward, Sample},
     torque_neural::Neural,
     Error,
 };
@@ -49,6 +50,7 @@ pub struct Lateral {
     pub custom: i32,
     pub frame: u64,
     pub neural: Option<Neural>,
+    pub roll: RollFeedforward,
 }
 impl Lateral {
     pub fn new(
@@ -65,6 +67,7 @@ impl Lateral {
             custom: 0,
             frame: 0,
             neural: None,
+            roll: RollFeedforward::default(),
         };
         if !config.angle {
             match &config.tuning {
@@ -117,6 +120,26 @@ impl Lateral {
                 torque.friction = input.torque.friction;
             }
         }
+    }
+    /// The road roll for the torque feedforward, updated every step so the
+    /// constant part is already learned when steering engages. `measured` is
+    /// the path curvature from the steering angle, `command` the one asked for.
+    pub(crate) fn road_roll(
+        &mut self,
+        input: &Inputs,
+        live: &LiveParameters,
+        command: Option<f64>,
+        measured: f64,
+    ) -> f64 {
+        self.roll.update(Sample {
+            roll: input.live.roll,
+            speed: input.car.speed,
+            curvature: measured.abs().max(command.map_or(0., f64::abs)),
+            valid: live.valid && live.sensor_valid && live.posenet_valid,
+            // The live value, not `torque.offset`: LateralTorqueCustom only
+            // decides whether that copy is refreshed, and nothing reads it.
+            torque_offset: input.torque_checks.then(|| f64::from(input.torque.offset)),
+        })
     }
     pub(crate) fn refresh(&mut self, params: &mut impl Parameters) -> Result<(), Error> {
         self.frame += 1;
@@ -234,5 +257,102 @@ impl Lateral {
             0.
         };
         Ok((output, angle, log))
+    }
+}
+
+#[cfg(test)]
+mod road_roll_tests {
+    use super::*;
+    use crate::inputs::TorqueParameters;
+    use openpilot_control_policy::pid::Gains;
+
+    fn lateral(custom: i32) -> Lateral {
+        let torque = Torque {
+            gains: Gains::constants(1., 0.1, 1.),
+            factor: 2.5,
+            offset: 0.,
+            friction: 0.1,
+            steering_angle: true,
+            deadzone: 0.,
+        };
+        Lateral {
+            saturation: 0.,
+            limit: 1.,
+            pid: Some(Pid::new(torque.gains.clone(), [-1., 1.])),
+            defaults: Some(torque.clone()),
+            torque: Some(torque),
+            custom,
+            frame: 0,
+            neural: None,
+            roll: RollFeedforward::default(),
+        }
+    }
+
+    fn input(roll: f64) -> Inputs {
+        let live = LiveParameters {
+            roll,
+            valid: true,
+            sensor_valid: true,
+            posenet_valid: true,
+            ..LiveParameters::default()
+        };
+        Inputs {
+            car: CarState {
+                speed: 20.,
+                ..CarState::default()
+            },
+            live,
+            torque: TorqueParameters {
+                use_params: true,
+                factor: 2.4,
+                offset: -0.26,
+                friction: 0.12,
+            },
+            torque_checks: true,
+            ..Inputs::default()
+        }
+    }
+
+    /// LateralTorqueCustom=0 copies torqued's offset into the tuning and =1
+    /// does not, but the feedforward never reads that copy. Both modes take
+    /// the same constant roll out exactly once.
+    #[test]
+    fn custom_and_live_tuning_subtract_the_same_roll_once() {
+        let input = input(0.0265 + 0.02);
+        let mut rolls = Vec::new();
+        for custom in [0, 1] {
+            let mut lateral = lateral(custom);
+            lateral.live(&input);
+            let copied = lateral.torque.as_ref().unwrap().offset;
+            assert_eq!(copied, if custom == 0 { -0.26 } else { 0. });
+            let mut roll = 0.;
+            for _ in 0..100 {
+                roll = lateral.road_roll(&input, &input.live, Some(0.), 0.);
+            }
+            assert!(
+                (lateral.roll.bias - 0.0265).abs() < 1e-3,
+                "{}",
+                lateral.roll.bias
+            );
+            assert!((roll - 0.02).abs() < 1e-3, "{roll}");
+            rolls.push(roll);
+        }
+        assert_eq!(rolls[0], rolls[1]);
+    }
+
+    /// Without a checked liveTorqueParameters or valid liveParameters nothing
+    /// is learned, and the roll still passes through its limits.
+    #[test]
+    fn unchecked_services_teach_nothing() {
+        let mut input = input(0.04);
+        input.torque_checks = false;
+        input.live.posenet_valid = false;
+        let mut lateral = lateral(1);
+        let mut roll = 0.;
+        for _ in 0..500 {
+            roll = lateral.road_roll(&input, &input.live, None, 0.);
+        }
+        assert_eq!(lateral.roll.bias, 0.);
+        assert!((roll - 0.04).abs() < 1e-9, "{roll}");
     }
 }
