@@ -278,7 +278,7 @@ impl Controls {
                 limits: centering.curvature_limits,
                 straight_boost: centering.straight_boost,
                 anchor: centering.anchor_side != 0,
-                urgent: laneless && centering.block & crate::centering::URGENT_BLOCKS != 0,
+                urgent: laneless && centering.urgent,
             })?;
             self.desired = desired;
             curvature_limited = limited;

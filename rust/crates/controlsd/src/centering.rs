@@ -85,6 +85,8 @@ const NO_LANE_GAP: f64 = 2.6;
 /// An outer line this sure and this far from the ego line marks a lane.
 const OUTER_LANE_PROB: f64 = 0.3;
 const OUTER_LANE_GAP: f64 = 2.5;
+/// The side-lane test reads edges and outer lines to here, m.
+const SIDE_REACH: f64 = 10.;
 /// The road edge std the side-lane test trusts at most, m.
 const EDGE_STD_MAX: f64 = 1.0;
 /// The ego line a trusted edge is measured from must be at least this sure.
@@ -133,11 +135,24 @@ const ANCHOR_DRIFT_MAX: f64 = 0.6;
 const ANCHOR_FADE_S: f64 = 3.;
 const ANCHOR_FADE_END_S: f64 = 7.;
 const ANCHOR_HOLD_S: f64 = 8.;
+/// Sure-line floor: a line sure (`ANCHOR_STRONG_*`) and continuous for
+/// `ACQUIRE_FRAMES` frames keeps the car the anchor half width from it. The
+/// correction per metre inside that, m/s² at strength 1.
+const FLOOR_GAIN: f64 = 0.55;
+/// A shortfall only the model's path at the lookahead shows counts this much.
+const FLOOR_FAR_WEIGHT: f64 = 0.5;
+/// Once acting, the floor holds to this curvature; it starts only within
+/// `CURVATURE_MAX_CONFIDENT`.
+const FLOOR_CURVATURE_HOLD: f64 = 1. / 45.;
+/// Time constant of the floor's correction falling back, s, and the size
+/// below which it has ended, m/s².
+const FLOOR_RELEASE_TAU_S: f64 = 0.18;
+const FLOOR_END: f64 = 5e-3;
 
 /// Why the correction is off or ramping out this step, as bits of `block`
 /// (ccnc-hda1 controlsState.lanelessCenteringBlock).
 /// `anchor` is a state, not a block: the lane centre came from one line.
-pub const BLOCK_REASONS: [&str; 15] = [
+pub const BLOCK_REASONS: [&str; 16] = [
     "input",
     "speed",
     "curvature",
@@ -153,6 +168,7 @@ pub const BLOCK_REASONS: [&str; 15] = [
     "bsd",
     "off",
     "anchor",
+    "floor",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -174,6 +190,8 @@ pub enum Block {
     Off = 1 << 13,
     /// The lane centre came from one sure line and the remembered width.
     Anchor = 1 << 14,
+    /// The sure-line floor set the correction this step (a state).
+    Floor = 1 << 15,
 }
 
 /// The names of the bits set in `mask`, in `BLOCK_REASONS` order.
@@ -313,6 +331,12 @@ pub struct Centering {
     anchor: Anchor,
     /// The line the lane centre came from this step: −1 left, +1 right, 0 none.
     pub anchor_side: i8,
+    /// The controller withdraws the correction at once (`URGENT_BLOCKS`),
+    /// unless the sure-line floor is what acts.
+    pub urgent: bool,
+    /// Last step's output came from the sure-line floor, or from the centre.
+    floor_on: bool,
+    centre_on: bool,
 }
 
 /// What the single-line anchor remembers between model frames. Index 0 is
@@ -339,10 +363,14 @@ struct Anchor {
     /// anchor line has not been (to stop): one-frame flicker changes nothing.
     pending: (Option<usize>, u8),
     lost: u8,
+    /// Consecutive frames each line has been sure and moved at most
+    /// `ANCHOR_STEP_MAX`, for the sure-line floor.
+    sure: [u8; 2],
 }
 
 impl Anchor {
     fn forget(&mut self) {
+        self.sure = [0; 2];
         self.tracked = [false; 2];
         self.spreading = [false; 2];
         self.outward_len = 0;
@@ -438,6 +466,10 @@ impl Anchor {
                 }
             }
         }
+        self.sure = [0, 1].map(|i| {
+            let steady = (y0[i] - self.last_y0[i]).abs() <= ANCHOR_STEP_MAX;
+            consecutive(self.sure[i], strong(i) && (steady || self.sure[i] == 0))
+        });
         self.last_y0 = y0;
         self.outward[self.outward_next] = outward;
         self.outward_next = (self.outward_next + 1) % ANCHOR_SPREAD_FRAMES;
@@ -457,6 +489,57 @@ impl Anchor {
         self.good_width.map_or(ANCHOR_HALF_WIDTH.0, |w| {
             clip(w / 2., ANCHOR_HALF_WIDTH.0, ANCHOR_HALF_WIDTH.1)
         })
+    }
+
+    /// Sure-line floor: how far (m, + right) to move the car so that no sure
+    /// line is nearer than the half width, and each sure line's shortfall now
+    /// and at 5 m with the car carried along the curve. The push also counts
+    /// (at `FLOOR_FAR_WEIGHT`) where the model's path puts the car at the
+    /// lookahead. A lane narrower than two half widths gets nothing.
+    fn floor(&self, lane: &Lane<'_>, speed: f64, kappa: f64) -> (f64, [f64; 2]) {
+        let floor = self.half_width();
+        let projected = kappa * CAR_POINT.powi(2) / 2.;
+        let l = lookahead(speed);
+        let path_l = at(lane.path_x, lane.path_y, l);
+        let lines = [
+            (lane.left_x, lane.left_y, -1.),
+            (lane.right_x, lane.right_y, 1.),
+        ];
+        // Outward clearance of line i now and at 5 m, and from the path at l.
+        let clearance = |i: usize| {
+            let (x, y, sign) = lines[i];
+            let near = at(x, y, 0.).zip(at(x, y, CAR_POINT))?;
+            let far = at(x, y, l).zip(path_l)?;
+            Some((
+                (near.0 * sign).min((near.1 - projected) * sign),
+                (far.0 - far.1) * sign,
+            ))
+        };
+        let (Some(left), Some(right)) = (clearance(0), clearance(1)) else {
+            return (0., [0.; 2]);
+        };
+        // Lines that cross are a confused model.
+        if left.0 <= -right.0 {
+            return (0., [0.; 2]);
+        }
+        let sure = |i: usize, value: f64| {
+            if self.sure[i] >= ACQUIRE_FRAMES {
+                value
+            } else {
+                0.
+            }
+        };
+        let close = [0, 1].map(|i| sure(i, (floor - [left, right][i].0).max(0.)));
+        let deficit = [0, 1].map(|i| {
+            let far = (floor - [left, right][i].1).max(0.);
+            sure(i, close[i].max(FLOOR_FAR_WEIGHT * far))
+        });
+        if deficit[0] > 0. && deficit[1] > 0. {
+            return (0., [0.; 2]);
+        }
+        // Never closer to the other line than its own floor.
+        let room = [left, right].map(|(near, _)| (near - floor).max(0.));
+        (deficit[0].min(room[1]) - deficit[1].min(room[0]), close)
     }
 }
 
@@ -518,6 +601,9 @@ struct Side<'a> {
     edge_x: &'a [f64],
     edge_y: &'a [f64],
     edge_std: f64,
+    /// The edge is finite with x increasing to `SIDE_REACH`; the edge and
+    /// outer arrays are cut there.
+    edge_known: bool,
     outer_x: &'a [f64],
     outer_y: &'a [f64],
     outer_prob: f64,
@@ -556,8 +642,11 @@ impl Side<'_> {
     }
 
     /// The road edge, less its std, is within `EDGE_CLEARANCE` of the lane
-    /// centre. Edges the model does not give leave the correction as before.
+    /// centre. An edge that does not reach `SIDE_REACH` counts as close.
     fn edge_too_close(&self) -> bool {
+        if !self.edge_known {
+            return true;
+        }
         // A std that is not a finite number counts as close.
         let std = if self.edge_std.is_finite() {
             self.edge_std.max(0.)
@@ -597,6 +686,17 @@ impl Side<'_> {
 /// The two sides for the side-lane test, or None without lane or bounds.
 fn sides<'a>(lane: Option<&Lane<'a>>, bounds: Option<&Bounds<'a>>) -> Option<[Side<'a>; 2]> {
     let (lane, b) = (lane?, bounds?);
+    // Only the first `SIDE_REACH` m is read: a hairpin's far edge may turn back.
+    let reaching = |x: &'a [f64], y: &'a [f64]| {
+        near(x, y, SIDE_REACH).filter(|(x, _)| x[x.len() - 1] >= SIDE_REACH)
+    };
+    let left_edge = reaching(b.left_edge_x, b.left_edge_y);
+    let right_edge = reaching(b.right_edge_x, b.right_edge_y);
+    let (left_outer_x, left_outer_y) = reaching(b.left_outer_x, b.left_outer_y).unwrap_or_default();
+    let (right_outer_x, right_outer_y) =
+        reaching(b.right_outer_x, b.right_outer_y).unwrap_or_default();
+    let (left_edge_x, left_edge_y) = left_edge.unwrap_or_default();
+    let (right_edge_x, right_edge_y) = right_edge.unwrap_or_default();
     Some([
         Side {
             line_x: lane.left_x,
@@ -604,11 +704,12 @@ fn sides<'a>(lane: Option<&Lane<'a>>, bounds: Option<&Bounds<'a>>) -> Option<[Si
             line_prob: lane.left_prob,
             other_x: lane.right_x,
             other_y: lane.right_y,
-            edge_x: b.left_edge_x,
-            edge_y: b.left_edge_y,
+            edge_x: left_edge_x,
+            edge_y: left_edge_y,
             edge_std: b.left_edge_std,
-            outer_x: b.left_outer_x,
-            outer_y: b.left_outer_y,
+            edge_known: left_edge.is_some(),
+            outer_x: left_outer_x,
+            outer_y: left_outer_y,
             outer_prob: b.left_outer_prob,
             sign: -1.,
         },
@@ -618,11 +719,12 @@ fn sides<'a>(lane: Option<&Lane<'a>>, bounds: Option<&Bounds<'a>>) -> Option<[Si
             line_prob: lane.right_prob,
             other_x: lane.left_x,
             other_y: lane.left_y,
-            edge_x: b.right_edge_x,
-            edge_y: b.right_edge_y,
+            edge_x: right_edge_x,
+            edge_y: right_edge_y,
             edge_std: b.right_edge_std,
-            outer_x: b.right_outer_x,
-            outer_y: b.right_outer_y,
+            edge_known: right_edge.is_some(),
+            outer_x: right_outer_x,
+            outer_y: right_outer_y,
             outer_prob: b.right_outer_prob,
             sign: 1.,
         },
@@ -644,36 +746,47 @@ fn side_limit(leads: &[SideLead], bsd: bool, side: Option<&Side<'_>>, speed: f64
     (if reasons == 0 { f64::INFINITY } else { 0. }, reasons)
 }
 
-/// The ego lane when every array is finite and each x strictly increases.
-fn valid_lane<'a>(lane: Option<Lane<'a>>) -> Option<Lane<'a>> {
+/// `x` and `y` up to the first x at `reach` (all of them if none is), when
+/// they are the same length, finite there and x strictly increases there.
+fn near<'a>(x: &'a [f64], y: &'a [f64], reach: f64) -> Option<(&'a [f64], &'a [f64])> {
+    if x.len() < 2 || x.len() != y.len() {
+        return None;
+    }
+    let end = x
+        .iter()
+        .position(|v| *v >= reach)
+        .map_or(x.len(), |i| i + 1);
+    let (x, y) = (&x[..end], &y[..end]);
+    let ok = x.len() >= 2
+        && x.iter().chain(y).all(|v| v.is_finite())
+        && x.windows(2).all(|w| w[1] - w[0] > 0.);
+    ok.then_some((x, y))
+}
+
+/// The ego lane over the range the correction reads (to the first point at
+/// `lookahead + 1` m) when every value there is finite and each x strictly
+/// increases. A sharp curve's far plan may turn back; it is dropped, not the lane.
+fn valid_lane<'a>(lane: Option<Lane<'a>>, speed: f64) -> Option<Lane<'a>> {
     let lane = lane?;
-    let arrays = [
-        lane.left_x,
-        lane.left_y,
-        lane.right_x,
-        lane.right_y,
-        lane.path_x,
-        lane.path_y,
-    ];
-    let finite = arrays.iter().all(|a| a.iter().all(|v| v.is_finite()));
-    let increasing = [lane.left_x, lane.right_x, lane.path_x]
-        .iter()
-        .all(|xs| xs.windows(2).all(|w| w[1] - w[0] > 0.));
-    let sizes = [
-        (lane.left_x, lane.left_y),
-        (lane.right_x, lane.right_y),
-        (lane.path_x, lane.path_y),
-    ];
-    let arrays_match = sizes
-        .iter()
-        .all(|(x, y)| x.len() >= 2 && x.len() == y.len());
+    let reach = lookahead(speed) + 1.;
+    let (left_x, left_y) = near(lane.left_x, lane.left_y, reach)?;
+    let (right_x, right_y) = near(lane.right_x, lane.right_y, reach)?;
+    let (path_x, path_y) = near(lane.path_x, lane.path_y, reach)?;
     let probabilities = [lane.left_prob, lane.right_prob]
         .into_iter()
         .all(|p| (0. ..=1.).contains(&p));
     let deviations = [lane.left_std, lane.right_std]
         .into_iter()
         .all(|std| std.is_finite() && std >= 0.);
-    (finite && increasing && arrays_match && probabilities && deviations).then_some(lane)
+    (probabilities && deviations).then_some(Lane {
+        left_x,
+        left_y,
+        right_x,
+        right_y,
+        path_x,
+        path_y,
+        ..lane
+    })
 }
 
 fn consecutive(count: u8, pass: bool) -> u8 {
@@ -886,7 +999,7 @@ impl Centering {
         };
 
         let lane = if v.is_finite() && kappa.is_finite() {
-            valid_lane(sample.lane)
+            valid_lane(sample.lane, v)
         } else {
             None
         };
@@ -926,6 +1039,9 @@ impl Centering {
                 None
             }
         };
+        let (floor_push, floor_close) = lane
+            .as_ref()
+            .map_or((0., [0.; 2]), |lane| self.anchor.floor(lane, v, kappa));
         // With an anchor the weak line is replaced by the anchor line moved
         // across by the remembered width. Its probability is 0 so the side
         // test never takes a radar track on that side for a road edge.
@@ -967,7 +1083,7 @@ impl Centering {
                     lane.left_std.max(lane.right_std),
                 ),
             };
-            let curvature_max = if prob >= CONFIDENT_PROB && anchor.is_none() {
+            let curvature_max = if prob >= CONFIDENT_PROB && std <= STD_RAMP.0 && anchor.is_none() {
                 CURVATURE_MAX_CONFIDENT
             } else {
                 CURVATURE_MAX
@@ -1047,6 +1163,8 @@ impl Centering {
         let (left, left_reasons) = side_limit(sample.leads_left, self.bsd_left > 0., left_side, v);
         let (right, right_reasons) =
             side_limit(sample.leads_right, self.bsd_right > 0., right_side, v);
+        // The floor keeps to the side limits whatever the anchor allows.
+        let (floor_lo, floor_hi) = (-left, right);
         // An anchor corrects only back toward its own line.
         let (left, right) = match anchor {
             Some(0) => (left, 0.),
@@ -1059,10 +1177,49 @@ impl Centering {
         } else {
             MIN_SPEED.powi(2)
         };
-        self.curvature_limits = (lo / speed_squared, hi / speed_squared);
 
         self.block = fails;
         let permit_output = fails == 0 && weight > 0.;
+        // The floor guards a curve (ramping in as the car-offset curve term)
+        // and never one sharper than the centring trusts at all.
+        let road_accel = kappa * speed_squared;
+        let floor_accel = {
+            let cap = accel_cap(scale, road_accel);
+            let ramp =
+                (road_accel.abs() - CAR_CURVE_RAMP.0) / (CAR_CURVE_RAMP.1 - CAR_CURVE_RAMP.0);
+            clip(
+                FLOOR_GAIN * scale * floor_push * clip(ramp, 0., 1.),
+                -cap,
+                cap,
+            )
+        };
+        let floor_gate = Block::Off as u32
+            | Block::Speed as u32
+            | Block::LaneChange as u32
+            | Block::Driver as u32
+            | Block::Input as u32
+            | Block::Jump as u32;
+        let floor_curvature = if self.floor_on {
+            FLOOR_CURVATURE_HOLD
+        } else {
+            CURVATURE_MAX_CONFIDENT
+        };
+        let floor_ok = fails & floor_gate == 0 && kappa.abs() <= floor_curvature;
+        // An anchor pulls toward its line; a floor pushing off that line wins.
+        let floor_against_anchor = matches!(anchor, Some(0) if floor_accel > 0.)
+            || matches!(anchor, Some(1) if floor_accel < 0.);
+        // The floor acts where the centre may not (or an anchor would hold it
+        // off) while a line is too close, and until its correction has fallen back.
+        let floor_on = floor_ok
+            && (!permit_output || floor_against_anchor || (anchor.is_some() && self.floor_on))
+            && (floor_accel != 0. || (self.floor_on && self.accel.abs() > FLOOR_END));
+        let centre_on = permit_output && !floor_on;
+        let (lo, hi) = if floor_on {
+            (floor_lo, floor_hi)
+        } else {
+            (lo, hi)
+        };
+        self.curvature_limits = (lo / speed_squared, hi / speed_squared);
         // The anchor's hold fades what it asks for, not whether it may act,
         // so the smoothed correction follows the fade down without a step.
         let weight = if anchor.is_some() {
@@ -1071,7 +1228,7 @@ impl Centering {
             weight
         };
         match offsets {
-            Some((car, path, _)) if permit_output => {
+            Some((car, path, _)) if centre_on => {
                 let i_max = INTEGRAL_MAX * scale;
                 self.integral = clip(
                     clip(
@@ -1102,6 +1259,27 @@ impl Centering {
                     -cap,
                     cap,
                 ) * weight;
+                // The floor fills in what the centre's confidence leaves out,
+                // and the centre never moves the car toward a line too close.
+                let fill = if floor_ok {
+                    floor_accel * (1. - weight)
+                } else {
+                    0.
+                };
+                let wanted = if fill > 0. {
+                    wanted.max(fill)
+                } else if fill < 0. {
+                    wanted.min(fill)
+                } else {
+                    wanted
+                };
+                let wanted = if floor_close[0] > 0. {
+                    wanted.max(0.)
+                } else if floor_close[1] > 0. {
+                    wanted.min(0.)
+                } else {
+                    wanted
+                };
                 self.car_held += (car - self.car_held) * DT / STRAIGHT_OFFSET_TAU_S;
                 if wanted < lo || self.accel < lo {
                     self.block |= left_reasons;
@@ -1113,6 +1291,40 @@ impl Centering {
                 self.blend = (self.blend + DT / RAMP_IN_S).min(1.);
                 let step = ACCEL_RATE_MAX * scale * DT;
                 self.accel += clip((target - self.accel) * DT / ACCEL_TAU_S, -step, step);
+            }
+            _ if floor_on => {
+                if !self.floor_on {
+                    // Start from what was applied (a centre ramping in, or
+                    // nothing), never from a pull toward the line it guards.
+                    let applied = if self.centre_on {
+                        self.accel * self.blend
+                    } else {
+                        0.
+                    };
+                    self.accel = if applied * floor_accel < 0. {
+                        0.
+                    } else {
+                        applied
+                    };
+                }
+                if floor_accel < lo || self.accel < lo {
+                    self.block |= left_reasons;
+                }
+                if floor_accel > hi || self.accel > hi {
+                    self.block |= right_reasons;
+                }
+                let target = clip(floor_accel, lo, hi);
+                // A floor is a limit, not a centre: no ramp-in, a quick release.
+                self.blend = 1.;
+                let tau = if target * self.accel <= 0. || target.abs() < self.accel.abs() {
+                    FLOOR_RELEASE_TAU_S
+                } else {
+                    ACCEL_TAU_S
+                };
+                let step = ACCEL_RATE_MAX * scale * DT;
+                self.accel += clip((target - self.accel) * DT / tau, -step, step);
+                self.integral *= (-DT / INTEGRAL_LEAK_S).exp();
+                self.car_held *= (-DT / STRAIGHT_OFFSET_TAU_S).exp();
             }
             _ => {
                 if fails & (URGENT_BLOCKS | Block::Off as u32) != 0 {
@@ -1131,16 +1343,22 @@ impl Centering {
             }
         }
         self.anchor_side = match anchor {
+            _ if floor_on => 0,
             Some(0) => -1,
             Some(_) => 1,
             None => 0,
         };
-        if anchor.is_some() {
+        if floor_on {
+            self.block |= Block::Floor as u32;
+        } else if anchor.is_some() {
             self.block |= Block::Anchor as u32;
         }
+        self.urgent = !floor_on && self.block & URGENT_BLOCKS != 0;
+        self.floor_on = floor_on;
+        self.centre_on = centre_on;
         self.integral = clip(self.integral, lo, hi);
         self.accel = clip(self.accel, lo, hi);
-        self.accel_out = if permit_output {
+        self.accel_out = if centre_on || floor_on {
             self.blend * self.accel * speed_ramp
         } else {
             0.
@@ -1152,14 +1370,12 @@ impl Centering {
             1.,
         );
         // Never toward a side the traffic or BSD forbids.
-        self.straight_boost = if !permit_output
-            || (self.car_held < 0. && lo == 0.)
-            || (self.car_held > 0. && hi == 0.)
-        {
-            0.
-        } else {
-            opening * self.car_held.signum() * weight * speed_ramp
-        };
+        self.straight_boost =
+            if !centre_on || (self.car_held < 0. && lo == 0.) || (self.car_held > 0. && hi == 0.) {
+                0.
+            } else {
+                opening * self.car_held.signum() * weight * speed_ramp
+            };
         self.accel_out / speed_squared
     }
 }
@@ -1856,7 +2072,7 @@ mod tests {
                 if ramp {
                     assert_eq!(c.block & Block::Speed as u32, 0, "{name}, tick {i}");
                 }
-                if c.block & (super::URGENT_BLOCKS | Block::Off as u32) != 0 {
+                if c.urgent || c.block & Block::Off as u32 != 0 {
                     assert_eq!(ret, 0., "{name}, tick {i}");
                 }
                 assert!(
@@ -2009,5 +2225,324 @@ mod tests {
             center.update_probability(0.53, true);
         }
         assert!(!center.offset_confident);
+    }
+
+    // Sure-line floor (000004ae--13, 000004b0--5/6): a curve where the
+    // centre may not act and one sure line is too close.
+
+    const FLOOR: u32 = super::Block::Floor as u32;
+    const FLOOR_SPEED: f64 = 55. / 3.6;
+    const FLOOR_CURVE: f64 = 1. / 150.;
+
+    /// A curve of `curvature` with the lines `left` and `right` m from the
+    /// car and the model's path `path` m from it, all the way.
+    fn bent(curvature: f64, left: f64, right: f64, path: f64) -> ([f64; 33], [f64; 33], [f64; 33]) {
+        let c = |x: f64| curvature * x * x / 2.;
+        (
+            XS.map(|x| c(x) + left),
+            XS.map(|x| c(x) + right),
+            XS.map(|x| c(x) + path),
+        )
+    }
+
+    fn on(curvature: f64, lines: &([f64; 33], [f64; 33], [f64; 33])) -> Sample<'_> {
+        Sample {
+            model_curvature: curvature,
+            ..sample(FLOOR_SPEED, lines)
+        }
+    }
+
+    /// Runs `ticks` steps; per step accel_out and block.
+    fn run(c: &mut Centering, s: &Sample<'_>, ticks: usize) -> Vec<(f64, u32)> {
+        let first = c.frame.map_or(s.frame_id, |id| id.wrapping_add(1));
+        (0..ticks)
+            .map(|tick| {
+                c.update(&Sample {
+                    frame_id: first.wrapping_add((tick / 5) as u32),
+                    ..*s
+                });
+                (c.accel_out, c.block)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_far_plan_that_turns_back_keeps_the_lane_but_a_near_one_does_not() {
+        let speed = 55. / 3.6;
+        let reach = super::lookahead(speed) + 1.;
+        let (left, right, path) = straight(0., 0.);
+        let mut far_x = XS;
+        let mut near_x = XS;
+        // the point after the first one at or past `reach` goes back
+        let first = XS.iter().position(|x| *x >= reach).unwrap();
+        far_x[first + 1] = far_x[first] - 1.;
+        near_x[first - 1] = near_x[first - 2] - 0.1;
+        let lane = |path_x: &'static [f64; 33]| Lane {
+            path_x,
+            ..base(speed, &left, &right, &path).lane.unwrap()
+        };
+        let far: &'static [f64; 33] = Box::leak(Box::new(far_x));
+        let near: &'static [f64; 33] = Box::leak(Box::new(near_x));
+        let kept = super::valid_lane(Some(lane(far)), speed).unwrap();
+        assert_eq!(kept.path_x.len(), first + 1);
+        assert!(super::valid_lane(Some(lane(near)), speed).is_none());
+    }
+
+    #[test]
+    fn a_wide_lane_curve_keeps_the_car_off_a_sure_line() {
+        // 4ae--13: 4.6 m lane (Width), the right line 1.2 m from the car
+        let close = bent(FLOOR_CURVE, -3.4, 1.2, 0.);
+        let mut c = Centering::default();
+        let log = run(&mut c, &on(FLOOR_CURVE, &close), 300);
+        let (accel, block) = log[log.len() - 1];
+        assert!(block & super::Block::Width as u32 != 0, "{block:b}");
+        assert!(block & FLOOR != 0 && !c.urgent, "{block:b}");
+        // toward the left, within the curve cap
+        assert!(accel < -0.05, "{accel}");
+        let road = FLOOR_CURVE * FLOOR_SPEED * FLOOR_SPEED;
+        assert!(accel >= -super::accel_cap(1., road) - 1e-12, "{accel}");
+        // 1.8 m off it: nothing
+        let clear = bent(FLOOR_CURVE, -3.4, 1.8, 0.);
+        let mut c = Centering::default();
+        let log = run(&mut c, &on(FLOOR_CURVE, &clear), 300);
+        assert!(log.iter().all(|(a, b)| *a == 0. && b & FLOOR == 0));
+    }
+
+    #[test]
+    fn the_floor_lets_go_quickly_once_the_line_is_clear() {
+        let mut c = Centering::default();
+        run(
+            &mut c,
+            &on(FLOOR_CURVE, &bent(FLOOR_CURVE, -3.4, 1.2, 0.)),
+            300,
+        );
+        assert!(c.accel_out < -0.05);
+        let log = run(
+            &mut c,
+            &on(FLOOR_CURVE, &bent(FLOOR_CURVE, -3.4, 1.9, 0.)),
+            300,
+        );
+        let end = log.iter().position(|(a, _)| *a == 0.).unwrap();
+        // 0.5 s smoothing would hold it for about 2.8 s
+        assert!(end <= 80, "{end}");
+        assert!(log[end..].iter().all(|(a, b)| *a == 0. && b & FLOOR == 0));
+        assert!(log.windows(2).all(|w| w[1].0 >= w[0].0 && w[1].0 <= 0.));
+    }
+
+    #[test]
+    fn the_floor_never_pushes_toward_traffic_bsd_or_past_the_other_lines_floor() {
+        let close = bent(FLOOR_CURVE, -3.4, 1.2, 0.);
+        let bsd = Sample {
+            left_blindspot: true,
+            ..on(FLOOR_CURVE, &close)
+        };
+        let mut c = Centering::default();
+        assert!(run(&mut c, &bsd, 300).iter().all(|(a, _)| *a == 0.));
+        let lead = [super::SideLead {
+            status: true,
+            radar: true,
+            d_rel: 2.,
+            y_rel: 3.5,
+            v_lead: 15.,
+            v_lat: 0.,
+        }];
+        let traffic = Sample {
+            leads_left: &lead,
+            ..on(FLOOR_CURVE, &close)
+        };
+        let mut c = Centering::default();
+        assert!(run(&mut c, &traffic, 300).iter().all(|(a, _)| *a == 0.));
+        // the left line (unsure, so not a floor itself) at its own floor
+        let tight_lines = bent(FLOOR_CURVE, -1.45, 1.2, 0.);
+        let tight = with_probs(on(FLOOR_CURVE, &tight_lines), 0.4, 0.9);
+        let mut c = Centering::default();
+        assert!(run(&mut c, &tight, 300).iter().all(|(a, _)| *a == 0.));
+    }
+
+    #[test]
+    fn a_lane_narrower_than_two_floors_gets_no_floor() {
+        let narrow = bent(FLOOR_CURVE, -1.35, 1.35, 0.);
+        let mut c = Centering::default();
+        let log = run(&mut c, &on(FLOOR_CURVE, &narrow), 300);
+        assert!(log.iter().all(|(_, b)| b & FLOOR == 0));
+    }
+
+    #[test]
+    fn at_zero_percent_the_floor_does_nothing() {
+        let close = bent(FLOOR_CURVE, -3.4, 1.2, 0.);
+        let off = Sample {
+            strength: 0.,
+            ..on(FLOOR_CURVE, &close)
+        };
+        let mut c = Centering::default();
+        for (accel, block) in run(&mut c, &off, 300) {
+            assert_eq!(accel, 0.);
+            assert_eq!(block & FLOOR, 0);
+            assert_eq!(c.urgent, block & super::URGENT_BLOCKS != 0);
+        }
+    }
+
+    #[test]
+    fn a_curve_lane_swap_holds_the_floor_off_for_the_jump_hold() {
+        // as `a_lane_the_model_swaps_...`, but the swapped lane leaves the
+        // right line 0.95 m from the car: the floor must not chase it either
+        let here = curve(FLOOR_CURVE, 0.4);
+        let next = (here.0.map(|y| y - 0.8), here.1.map(|y| y - 0.8), here.2);
+        let mut c = Centering::default();
+        run(&mut c, &on(FLOOR_CURVE, &here), 300);
+        assert!(c.accel_out.abs() > 0.05);
+        let log = run(&mut c, &on(FLOOR_CURVE, &next), 100);
+        assert!(log
+            .iter()
+            .all(|(a, b)| *a == 0. && b & super::Block::Jump as u32 != 0));
+    }
+
+    #[test]
+    fn a_floor_starting_after_a_soft_block_does_not_replay_the_old_correction() {
+        // Curve to the left with the path cutting it: the centre pushes right.
+        let k = -FLOOR_CURVE;
+        let cut = curve(k, 0.5);
+        let mut c = Centering::default();
+        run(&mut c, &on(k, &cut), 300);
+        assert!(c.accel_out > 0.05, "{}", c.accel_out);
+        // The left line goes unsure (Prob, not urgent) and the right one is
+        // now 1.2 m away: only leftward output may follow.
+        let shifted = bent(k, -2.0, 1.2, -0.4);
+        let soft = with_probs(on(k, &shifted), 0.3, 0.9);
+        let log = run(&mut c, &soft, 200);
+        assert!(log.iter().any(|(_, b)| b & FLOOR != 0));
+        assert!(log.iter().all(|(a, _)| *a <= 0.), "{log:?}");
+    }
+
+    #[test]
+    fn an_acting_floor_holds_to_a_45_m_radius() {
+        let speed = 40. / 3.6;
+        let lines = |k: f64| bent(k, -3.4, 1.2, 0.);
+        let mut c = Centering::default();
+        let start = lines(1. / 52.);
+        run(
+            &mut c,
+            &Sample {
+                model_curvature: 1. / 52.,
+                ..sample(speed, &start)
+            },
+            200,
+        );
+        assert!(c.block & FLOOR != 0);
+        let tighter = lines(1. / 48.);
+        let log = run(
+            &mut c,
+            &Sample {
+                model_curvature: 1. / 48.,
+                ..sample(speed, &tighter)
+            },
+            100,
+        );
+        assert!(log.iter().all(|(_, b)| b & FLOOR != 0));
+        let past = lines(1. / 44.);
+        run(
+            &mut c,
+            &Sample {
+                model_curvature: 1. / 44.,
+                ..sample(speed, &past)
+            },
+            1,
+        );
+        assert!(c.block & FLOOR == 0 && c.urgent);
+        // a floor not yet acting does not start past 50 m
+        let mut fresh = Centering::default();
+        let log = run(
+            &mut fresh,
+            &Sample {
+                model_curvature: 1. / 48.,
+                ..sample(speed, &tighter)
+            },
+            200,
+        );
+        assert!(log.iter().all(|(a, b)| *a == 0. && b & FLOOR == 0));
+    }
+
+    #[test]
+    fn the_centre_never_moves_the_car_toward_a_line_already_too_close() {
+        // After a 3.2 m lane with the same right line, a straight 3.95 m one (too wide to be
+        // remembered): the car 0.625 m right of its centre (1.35 m from the
+        // sure right line) and the model's path 0.225 m left of the centre,
+        // so the path term pushes right.
+        let lines = (XS.map(|_| -2.6), XS.map(|_| 1.35), XS.map(|_| -0.85));
+        let good = (XS.map(|_| -1.85), XS.map(|_| 1.35), XS.map(|_| -0.25));
+        let s = sample(70. / 3.6, &lines);
+        let mut c = Centering::default();
+        run(&mut c, &sample(70. / 3.6, &good), 200);
+        let log = run(&mut c, &s, 300);
+        let deficit = c.anchor.floor(&s.lane.unwrap(), s.speed, 0.).1;
+        assert!(
+            deficit[0] == 0. && (deficit[1] - 0.25).abs() < 1e-9,
+            "{deficit:?}"
+        );
+        assert!(log.iter().all(|(a, _)| *a <= 0.), "{:?}", log.last());
+        // the same lane with the right line short of sure: it does push right
+        let mut c = Centering::default();
+        run(&mut c, &sample(70. / 3.6, &good), 200);
+        let log = run(&mut c, &with_probs(s, 0.9, 0.75), 300);
+        assert!(log.iter().any(|(a, _)| *a > 0.02), "{:?}", log.last());
+    }
+
+    #[test]
+    fn noisy_lines_keep_the_80_m_curvature_limit() {
+        // 1/60 needs sure lines with a std within the ramp's start
+        let lines = curve(1. / 60., 0.3);
+        let s = |std: f64| {
+            let mut s = Sample {
+                model_curvature: 1. / 60.,
+                ..sample(40. / 3.6, &lines)
+            };
+            let lane = s.lane.as_mut().unwrap();
+            lane.left_std = std;
+            lane.right_std = std;
+            s
+        };
+        let curvature = super::Block::Curvature as u32;
+        let mut c = Centering::default();
+        assert!(run(&mut c, &s(0.1), 100)
+            .iter()
+            .all(|(_, b)| b & curvature == 0));
+        let mut c = Centering::default();
+        assert!(run(&mut c, &s(0.3), 100)
+            .iter()
+            .all(|(_, b)| b & curvature != 0));
+    }
+
+    #[test]
+    fn an_edge_that_turns_back_within_10_m_counts_as_close() {
+        let (left, right, path) = straight(0., 0.);
+        let lane = base(70. / 3.6, &left, &right, &path).lane.unwrap();
+        let far = XS.map(|_| 6.);
+        let mut back = XS;
+        back[3] = back[2] - 0.5; // x 1.69 m, under 10 m
+        let mut far_back = XS;
+        far_back[20] = far_back[19] - 1.; // ~70 m
+        let bounds = |edge_x: &'static [f64]| super::Bounds {
+            left_edge_x: &XS,
+            left_edge_y: Box::leak(Box::new(XS.map(|_| -6.))),
+            right_edge_x: edge_x,
+            right_edge_y: Box::leak(Box::new(far)),
+            left_edge_std: 0.2,
+            right_edge_std: 0.2,
+            left_outer_x: &XS,
+            left_outer_y: Box::leak(Box::new(XS.map(|_| -5.))),
+            right_outer_x: &XS,
+            right_outer_y: Box::leak(Box::new(XS.map(|_| 5.))),
+            left_outer_prob: 0.05,
+            right_outer_prob: 0.05,
+        };
+        let back: &'static [f64; 33] = Box::leak(Box::new(back));
+        let far_back: &'static [f64; 33] = Box::leak(Box::new(far_back));
+        let close = |b: super::Bounds<'static>| {
+            let [l, r] = super::sides(Some(&lane), Some(&b)).unwrap();
+            (l.edge_too_close(), r.edge_too_close())
+        };
+        assert_eq!(close(bounds(&XS)), (false, false));
+        assert_eq!(close(bounds(far_back)), (false, false));
+        assert_eq!(close(bounds(back)), (false, true));
     }
 }

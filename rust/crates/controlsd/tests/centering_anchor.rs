@@ -31,6 +31,8 @@ struct Frame {
     left_edge_gap: f64,
     right_edge_gap: f64,
     edge_std: f64,
+    /// The road's and the model's curvature; every line bends with it.
+    curvature: f64,
 }
 
 /// A good 3.27 m lane with the car 0.1 m right of its centre.
@@ -44,6 +46,7 @@ fn good() -> Frame {
         left_edge_gap: 3.,
         right_edge_gap: 0.6,
         edge_std: 0.4,
+        curvature: 0.,
     }
 }
 
@@ -54,6 +57,7 @@ struct Inputs {
     steering: bool,
     left_blindspot: bool,
     leads_left: Vec<SideLead>,
+    leads_right: Vec<SideLead>,
     strength: f64,
 }
 
@@ -75,13 +79,14 @@ impl Drive {
 
     /// Five 100 Hz ticks of one 20 Hz model frame.
     fn frame(&mut self, f: Frame, inputs: &Inputs) {
-        let left = XS.map(|_| f.left);
-        let right = XS.map(|_| f.right);
-        let path = XS.map(|_| f.path);
-        let left_edge = XS.map(|_| f.left - f.left_edge_gap);
-        let right_edge = XS.map(|_| f.right + f.right_edge_gap);
-        let left_outer = XS.map(|_| f.left - 3.3);
-        let right_outer = XS.map(|_| f.right + 3.3);
+        let bend = |y: f64| XS.map(|x| y + f.curvature * x * x / 2.);
+        let left = bend(f.left);
+        let right = bend(f.right);
+        let path = bend(f.path);
+        let left_edge = bend(f.left - f.left_edge_gap);
+        let right_edge = bend(f.right + f.right_edge_gap);
+        let left_outer = bend(f.left - 3.3);
+        let right_outer = bend(f.right + 3.3);
         for _ in 0..5 {
             self.c.update(&Sample {
                 strength: if inputs.strength.is_nan() {
@@ -90,7 +95,7 @@ impl Drive {
                     inputs.strength
                 },
                 speed: SPEED,
-                model_curvature: 0.,
+                model_curvature: f.curvature,
                 lane: Some(Lane {
                     left_x: &XS,
                     left_y: &left,
@@ -128,7 +133,7 @@ impl Drive {
                 right_blindspot: false,
                 atc_type: "",
                 leads_left: &inputs.leads_left,
-                leads_right: &[],
+                leads_right: &inputs.leads_right,
                 radar_valid: true,
             });
             self.log
@@ -164,6 +169,7 @@ fn pocket(i: usize) -> Frame {
         left_edge_gap: 3.,
         right_edge_gap: 0.6 + (i as f64 * 0.1).min(3.),
         edge_std: 0.4,
+        curvature: 0.,
     }
 }
 
@@ -465,4 +471,64 @@ fn nan_or_out_of_range_line_inputs_drop_the_anchor_until_a_good_lane() {
         d.frames(40, |i| pocket(16 + i), &plain());
         assert!(d.log[start..].iter().all(|(_, _, s)| *s == 0), "{name}");
     }
+}
+
+#[test]
+fn in_a_curve_a_sure_line_too_close_takes_over_from_its_anchor() {
+    // 4b0--6 shaped, within the anchor's hold: a good lane on a 150 m curve,
+    // then the right line goes weak (anchor on the left) while the car slides
+    // to 1.2 m from the sure left line. The anchor would only pull left; the
+    // floor pushes right, off the line, under the side limits alone.
+    let curve = 1. / 150.;
+    let bent = |f: Frame| Frame {
+        curvature: curve,
+        ..f
+    };
+    let slid = |i: usize| {
+        let slide = (i as f64 * 0.02).min(0.54);
+        bent(Frame {
+            left: -1.74 + slide,
+            right: 1.53 + slide,
+            prob: (0.97, 0.15),
+            std: (0.08, 0.3),
+            path: -0.1,
+            ..good()
+        })
+    };
+    let mut d = Drive::new();
+    d.frames(60, |_| bent(good()), &plain());
+    let start = d.log.len();
+    d.frames(80, slid, &plain());
+    let run = &d.log[start..];
+    assert!(run.iter().any(|(_, b, s)| b & ANCHOR != 0 && *s == -1));
+    let floor = Block::Floor as u32;
+    let pushed: Vec<_> = run.iter().filter(|(_, b, _)| b & floor != 0).collect();
+    assert!(!pushed.is_empty());
+    // floor steps: no anchor bit or side, and right only
+    assert!(pushed
+        .iter()
+        .all(|(a, b, s)| b & ANCHOR == 0 && *s == 0 && *a >= 0.));
+    assert!(
+        pushed.iter().any(|(a, _, _)| *a > 0.05),
+        "{:?}",
+        d.log.last()
+    );
+    assert!(!d.c.urgent && d.c.curvature_limits.1 > 0.);
+    // traffic on the right keeps it at nothing that way
+    let mut d = Drive::new();
+    d.frames(60, |_| bent(good()), &plain());
+    let start = d.log.len();
+    let side = Inputs {
+        leads_right: vec![SideLead {
+            status: true,
+            radar: true,
+            d_rel: 2.,
+            y_rel: -3.5,
+            v_lead: 15.,
+            v_lat: 0.,
+        }],
+        ..plain()
+    };
+    d.frames(80, slid, &side);
+    assert!(d.log[start..].iter().all(|(a, _, _)| *a <= 0.));
 }
