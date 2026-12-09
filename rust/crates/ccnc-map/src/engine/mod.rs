@@ -232,6 +232,7 @@ impl MapEngine {
             .is_some()
             .then(|| self.pose.at(time_ns as f64 * 1e-9));
         self.tracker.heavy_boxes(time_ns, camera, boxes, capture_pose);
+        self.tracker.motorcycle_boxes(time_ns, camera, boxes);
     }
 
     pub(crate) fn kind_wanted(&mut self, vid: u32, now: f64, range_m: f64) -> bool {
@@ -625,5 +626,7 @@ impl MapEngine {
     }
 }
 
+#[cfg(test)]
+mod moto_tests;
 #[cfg(test)]
 mod tests;

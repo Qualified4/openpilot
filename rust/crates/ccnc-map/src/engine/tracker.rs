@@ -10,8 +10,10 @@ use super::{selector, RoadObservation, VehicleKind, VisionObservation};
 use crate::input::{live_tracks::RawPoint, map_events::DisplayLead};
 use crate::vision::kind::{
     front_gate, front_height, front_stationary_gate, is_front_bottom_cut, FrontCam, KindResult,
-    KindView, Kinds, COCO_BUS, COCO_TRUCK, KIND_CAR, MAX_TALL_M, SAME_CAR_LON_M, SAME_TRUCK_LON_M,
+    KindView, Kinds, COCO_BUS, COCO_TRUCK, FOCAL as FRONT_FOCAL, KIND_CAR, MAX_TALL_M,
+    SAME_CAR_LON_M, SAME_TRUCK_LON_M,
 };
+use crate::vision::FrontBox;
 use crate::world::PoseAt;
 use det_rules::{Track, CAM2B};
 use std::collections::VecDeque;
@@ -43,6 +45,23 @@ const STATIONARY_CAND_NEAR_GAP_S: f64 = 2.2;
 const STATIONARY_CAND_MAX_GAP_S: f64 = 5.8;
 // Beyond the side crop's reliable reach, a queued car can depend on sparse front captures.
 const STATIONARY_FRONT_RANGE_M: f64 = 10.;
+// Bonnet-cut road camera motorcycle boxes: their radar track and how they vote.
+const CUT_MOTO_MIN_CONF: f64 = 0.45;
+const CUT_MOTO_MAX_RANGE_M: f64 = 8.;
+const CUT_MOTO_MAX_RADAR_AGE_NS: u64 = 150_000_000;
+const CUT_MOTO_WIDTH_M: std::ops::RangeInclusive<f64> = 0.4..=1.3;
+const CUT_MOTO_MAX_LATERAL_M: f64 = 0.6;
+const CUT_MOTO_COMPETE_IOA: f64 = 0.3;
+const CUT_MOTO_HITS: u8 = 2;
+// Whole passenger-car boxes that undo a wrong motorcycle classification.
+const CAR_RECOVER_MIN_CONF: f64 = 0.6;
+const CAR_RECOVER_WIDTH_M: std::ops::RangeInclusive<f64> = 1.4..=2.6;
+const CAR_RECOVER_MAX_RANGE_M: f64 = 40.;
+const CAR_RECOVER_HITS: u8 = 3;
+// Pixels from the 1344 px road frame's left and right sides where a box is cut there.
+const FRONT_SIDE_CUT_PX: (f64, f64) = (4.0, 1340.0);
+// The 760 px road frame's height: a box reaching past it is not a box on that frame.
+const FRONT_H_PX: f64 = 760.0;
 
 fn in_adjacent_lane_center(lane_u: f64) -> bool {
     (0.75..=1.25).contains(&lane_u.abs())
@@ -70,6 +89,8 @@ struct OncomingRay {
 #[derive(Clone, Copy)]
 struct CameraTrackEntry {
     track: Track,
+    /// Measured by radar on this tick, not held for a blind stop.
+    measured: bool,
     v_ground: f64,
     outside_boundary: bool,
     has_radar_history: bool,
@@ -160,6 +181,9 @@ impl Tracker {
             moto_hits: 0,
             ped_hits: 0,
             last_ped_t: None,
+            cut_moto_hits: 0,
+            car_recover_hits: 0,
+            last_kind_capture_t: None,
         });
         self.objects.last_mut()
     }
@@ -516,6 +540,135 @@ impl Tracker {
         }
     }
 
+    /// Road camera motorcycle boxes cut by the bonnet, and whole passenger-car boxes, against the radar
+    /// tracks measured at most CUT_MOTO_MAX_RADAR_AGE_S before the capture. A cut box votes only for the
+    /// single near track it can be, and only two distinct captures make a motorcycle. Repeated whole car
+    /// boxes on one track undo a wrong motorcycle. Neither changes position or existence.
+    pub fn motorcycle_boxes(&mut self, capture: u64, camera: &FrontCam, boxes: &[FrontBox]) {
+        let i = self
+            .camera_history
+            .partition_point(|snap| snap.stamp_ns <= capture);
+        let Some(snapshot) = i.checked_sub(1).and_then(|j| self.camera_history.get(j)) else {
+            return;
+        };
+        if capture - snapshot.stamp_ns > CUT_MOTO_MAX_RADAR_AGE_NS {
+            return;
+        }
+        let t = capture as f64 * 1e-9;
+        let sound = |b: &[f64; 4]| {
+            b.iter().all(|v| v.is_finite())
+                && b[0] >= 0.
+                && b[2] > b[0]
+                && 0. <= b[1]
+                && b[1] < b[3]
+                && b[3] <= FRONT_H_PX
+        };
+        let side_cut = |b: &[f64; 4]| b[0] <= FRONT_SIDE_CUT_PX.0 || b[2] >= FRONT_SIDE_CUT_PX.1;
+        // The single measured track a box can be: its ground pixel falls in the box, within a
+        // motorcycle's half width of the box centre, and the box's width at that range fits `width`.
+        let unique = |bbox: &[f64; 4], max_range: f64, width: &std::ops::RangeInclusive<f64>| {
+            let mut found = None;
+            for entry in snapshot.tracks.iter().filter(|e| e.measured) {
+                let track = &entry.track;
+                if !(0. ..=max_range).contains(&track.d_rel) {
+                    continue;
+                }
+                let x = track.d_rel + CAM2B;
+                let Some((u, _)) = camera.radar_ground(track.d_rel, track.y_rel) else {
+                    continue;
+                };
+                let centre = 0.5 * (bbox[0] + bbox[2]);
+                if front_gate(camera, track, bbox).is_none()
+                    || (u - centre).abs() * x / FRONT_FOCAL > CUT_MOTO_MAX_LATERAL_M
+                    || !width.contains(&((bbox[2] - bbox[0]) * x / FRONT_FOCAL))
+                {
+                    continue;
+                }
+                if found.replace(track.id).is_some() {
+                    return None;
+                }
+            }
+            found.and_then(|id| u64::try_from(id).ok())
+        };
+        let vehicle = |b: &FrontBox| det_rules::VEH.contains(&i32::from(b.detection.class_id));
+        for b in boxes {
+            let (class, conf, bbox) = (
+                b.detection.class_id,
+                b.detection.confidence,
+                b.detection.xyxy,
+            );
+            if !sound(&bbox) || side_cut(&bbox) || !conf.is_finite() {
+                continue;
+            }
+            if class == 3 && b.cut && conf >= CUT_MOTO_MIN_CONF && is_front_bottom_cut(&bbox) {
+                // A car, bus or truck box over this one that the detector trusts as much wins it.
+                let contested = boxes.iter().any(|other| {
+                    vehicle(other)
+                        && other.detection.class_id != 3
+                        && other.detection.confidence >= conf
+                        && box_ioa(&bbox, &other.detection.xyxy) >= CUT_MOTO_COMPETE_IOA
+                });
+                if contested {
+                    continue;
+                }
+                let Some(id) = unique(&bbox, CUT_MOTO_MAX_RANGE_M, &CUT_MOTO_WIDTH_M) else {
+                    continue;
+                };
+                let heavy = u32::try_from(id)
+                    .ok()
+                    .and_then(|vid| self.kinds.confirmed_kind(vid))
+                    .is_some_and(|kind| kind != KIND_CAR);
+                let Some(o) = self.objects.iter_mut().find(|o| o.obj_id == id) else {
+                    continue;
+                };
+                if heavy
+                    || o.detector_kind == VehicleKind::Heavy
+                    || o.radar_hits < 3
+                    || o.evidence.last_kind_t.is_some_and(|k| k > t)
+                    || o.last_kind_capture_t.is_some_and(|c| c >= t)
+                {
+                    continue;
+                }
+                o.last_kind_capture_t = Some(t);
+                o.cut_moto_hits = o.cut_moto_hits.saturating_add(1);
+                o.car_recover_hits = 0;
+                if o.cut_moto_hits >= CUT_MOTO_HITS {
+                    o.detector_kind = VehicleKind::Motorcycle;
+                    o.moto_hits = o.moto_hits.max(CUT_MOTO_HITS);
+                    o.ped_hits = 0;
+                }
+            } else if class == 2 && !b.cut && conf >= CAR_RECOVER_MIN_CONF {
+                let rider = boxes.iter().any(|other| {
+                    other.detection.class_id == 3
+                        && (box_ioa(&bbox, &other.detection.xyxy) >= CUT_MOTO_COMPETE_IOA
+                            || box_ioa(&other.detection.xyxy, &bbox) >= CUT_MOTO_COMPETE_IOA)
+                });
+                if rider {
+                    continue;
+                }
+                let Some(id) = unique(&bbox, CAR_RECOVER_MAX_RANGE_M, &CAR_RECOVER_WIDTH_M) else {
+                    continue;
+                };
+                let Some(o) = self.objects.iter_mut().find(|o| o.obj_id == id) else {
+                    continue;
+                };
+                if o.detector_kind != VehicleKind::Motorcycle
+                    || o.last_kind_capture_t.is_some_and(|c| c >= t)
+                {
+                    continue;
+                }
+                o.last_kind_capture_t = Some(t);
+                o.car_recover_hits = o.car_recover_hits.saturating_add(1);
+                if o.car_recover_hits >= CAR_RECOVER_HITS {
+                    o.detector_kind = VehicleKind::Car;
+                    o.moto_hits = 0;
+                    o.cut_moto_hits = 0;
+                    o.car_recover_hits = 0;
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn predict(
         &mut self,
@@ -813,6 +966,7 @@ impl Tracker {
                 && outside_boundary(frame.lane_u(o.s, o.d), m.x, m.y);
             camera.push(CameraTrackEntry {
                 track: camera_track(o, m),
+                measured: true,
                 v_ground: m.v_ground,
                 outside_boundary: outside_b,
                 has_radar_history: true,
@@ -844,6 +998,7 @@ impl Tracker {
                             && outside_boundary(frame.lane_u(owner.s, owner.d), m.x, m.y);
                         camera.push(CameraTrackEntry {
                             track: camera_track(owner, m),
+                            measured: true,
                             v_ground: m.v_ground,
                             outside_boundary: outside_b,
                             has_radar_history: true,
@@ -857,6 +1012,7 @@ impl Tracker {
                     let outside_b = m.v_ground.abs() <= 0.8 + 1e-9 && outside_boundary(u, m.x, m.y);
                     camera.push(CameraTrackEntry {
                         track: camera_track(o, m),
+                        measured: true,
                         v_ground: m.v_ground,
                         outside_boundary: outside_b,
                         has_radar_history: true,
@@ -889,6 +1045,7 @@ impl Tracker {
                             y_rel: -cy,
                             v_rel: o.v_s,
                         },
+                        measured: false,
                         v_ground,
                         outside_boundary: outside_b,
                         has_radar_history: o.radar_hits > 0,
@@ -1957,6 +2114,10 @@ impl Tracker {
                 .ok()
                 .and_then(|id| self.kinds.confirmed_kind(id))
             {
+                // The classifier has no motorcycle class: its car answer cannot undo a detector motorcycle.
+                Some(KIND_CAR) if o.detector_kind == VehicleKind::Motorcycle => {
+                    VehicleKind::Motorcycle
+                }
                 Some(KIND_CAR) => VehicleKind::Car,
                 Some(_) => VehicleKind::Heavy,
                 None => o.detector_kind,
@@ -2229,6 +2390,18 @@ fn update_stationary_vision(
             o.state = TrackState::Confirmed;
             o.existence_log_odds = o.existence_log_odds.max(SIDE_CONFIRM);
         }
+    }
+}
+
+/// Intersection over the area of `of`.
+fn box_ioa(of: &[f64; 4], other: &[f64; 4]) -> f64 {
+    let iw = (of[2].min(other[2]) - of[0].max(other[0])).max(0.0);
+    let ih = (of[3].min(other[3]) - of[1].max(other[1])).max(0.0);
+    let area = (of[2] - of[0]) * (of[3] - of[1]);
+    if area > 0. {
+        iw * ih / area
+    } else {
+        0.
     }
 }
 

@@ -101,6 +101,13 @@ pub struct TrackedObject {
     pub(super) moto_hits: u8,
     pub(super) ped_hits: u8,
     pub(super) last_ped_t: Option<f64>,
+    /// Bonnet-cut road camera motorcycle boxes on distinct captures; not motorcycle evidence until two.
+    pub(super) cut_moto_hits: u8,
+    /// Whole passenger-car boxes on distinct captures against a motorcycle classification.
+    pub(super) car_recover_hits: u8,
+    /// Newest capture either a cut motorcycle box or a whole car box voted with: an older capture
+    /// arriving later cannot undo a newer vote.
+    pub(super) last_kind_capture_t: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -216,6 +223,7 @@ impl TrackedObject {
             if confidence >= 0.45 && self.detector_kind != VehicleKind::Heavy {
                 self.moto_hits = self.moto_hits.saturating_add(1);
                 self.ped_hits = 0;
+                self.car_recover_hits = 0;
                 // Rider priority: motorcycle overrides pedestrian. Confirm on N >= 2 or high confidence
                 // (require N >= 2 if previously voted Car to prevent single-frame false positives).
                 let high_conf = confidence >= 0.75 && self.detector_kind != VehicleKind::Car;
@@ -248,6 +256,7 @@ impl TrackedObject {
         {
             self.detector_kind = VehicleKind::Car;
             self.ped_hits = 0;
+            self.cut_moto_hits = 0;
         }
     }
 }

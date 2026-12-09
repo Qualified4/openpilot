@@ -942,6 +942,14 @@ impl Kinds {
         self.count_with(vid, t, kind, prob, height, true);
     }
 
+    /// Engine tests: make `kind` the confirmed answer of `vid`.
+    #[cfg(test)]
+    pub(crate) fn force_confirmed_for_test(&mut self, vid: u32, kind: u8) {
+        let vote = self.votes.entry(vid).or_insert_with(Vote::new);
+        vote.shown = kind;
+        vote.confirmed_at = 0.;
+    }
+
     /// One answer about `vid` for a frame at `t`.
     fn count_with(
         &mut self,

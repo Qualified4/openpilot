@@ -542,9 +542,11 @@ impl Pipeline {
                 v_rel: s.v_s as f32,
                 kind,
                 kind_confirmed: kind != 0,
+                // The classifier has no motorcycle class; its answer cannot change a motorcycle.
                 kind_wanted: index < 3
                     && asking
                     && s.last_track_id.is_some()
+                    && s.kind != VehicleKind::Motorcycle
                     && self.engine.kind_wanted(vid, now, s.x),
                 vision,
             })
