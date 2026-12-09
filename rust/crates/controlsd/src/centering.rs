@@ -506,7 +506,10 @@ impl Anchor {
     /// and at 5 m with the car carried along the curve. The push also counts
     /// (at `FLOOR_FAR_WEIGHT`) where the model's path puts the car at the
     /// lookahead. A lane narrower than two half widths gets nothing.
-    fn floor(&self, lane: &Lane<'_>, speed: f64, kappa: f64) -> (f64, [f64; 2]) {
+    ///
+    /// Also whether each sure line is that close now, even where both are
+    /// and the push and per-line shortfall are 0.
+    fn floor(&self, lane: &Lane<'_>, speed: f64, kappa: f64) -> (f64, [f64; 2], [bool; 2]) {
         let floor = self.half_width();
         let projected = kappa * CAR_POINT.powi(2) / 2.;
         let l = lookahead(speed);
@@ -526,11 +529,11 @@ impl Anchor {
             ))
         };
         let (Some(left), Some(right)) = (clearance(0), clearance(1)) else {
-            return (0., [0.; 2]);
+            return (0., [0.; 2], [false; 2]);
         };
         // Lines that cross are a confused model.
         if left.0 <= -right.0 {
-            return (0., [0.; 2]);
+            return (0., [0.; 2], [false; 2]);
         }
         let sure = |i: usize, value: f64| {
             if self.sure[i] >= ACQUIRE_FRAMES {
@@ -544,12 +547,17 @@ impl Anchor {
             let far = (floor - [left, right][i].1).max(0.);
             sure(i, close[i].max(FLOOR_FAR_WEIGHT * far))
         });
+        let near = close.map(|c| c > 0.);
         if deficit[0] > 0. && deficit[1] > 0. {
-            return (0., [0.; 2]);
+            return (0., [0.; 2], near);
         }
         // Never closer to the other line than its own floor.
         let room = [left, right].map(|(near, _)| (near - floor).max(0.));
-        (deficit[0].min(room[1]) - deficit[1].min(room[0]), close)
+        (
+            deficit[0].min(room[1]) - deficit[1].min(room[0]),
+            close,
+            near,
+        )
     }
 }
 
@@ -560,8 +568,8 @@ impl Anchor {
 /// `OUTWARD_INSIDE_DEADBAND`. It ramps in from the term itself over
 /// `OUTWARD_RAMP`, so a straight keeps the term as it is and it never grows.
 fn limit_outward(path_term: f64, kappa: f64, road_accel: f64, car: f64, per_m: f64) -> f64 {
-    // NaN in the term, the curvature or the road keeps the term as it was.
-    if path_term * kappa < 0. && road_accel.abs() > OUTWARD_RAMP.0 {
+    // A term, curvature or road that is not finite keeps the term as it was.
+    if path_term.is_finite() && path_term * kappa < 0. && road_accel.abs() > OUTWARD_RAMP.0 {
         let ramp = clip(
             (road_accel.abs() - OUTWARD_RAMP.0) / (OUTWARD_RAMP.1 - OUTWARD_RAMP.0),
             0.,
@@ -1072,9 +1080,10 @@ impl Centering {
                 None
             }
         };
-        let (floor_push, floor_close) = lane
-            .as_ref()
-            .map_or((0., [0.; 2]), |lane| self.anchor.floor(lane, v, kappa));
+        let (floor_push, floor_close, sure_close) =
+            lane.as_ref().map_or((0., [0.; 2], [false; 2]), |lane| {
+                self.anchor.floor(lane, v, kappa)
+            });
         // With an anchor the weak line is replaced by the anchor line moved
         // across by the remembered width. Its probability is 0 so the side
         // test never takes a radar track on that side for a road edge.
@@ -1394,8 +1403,8 @@ impl Centering {
             && !centre_on
             && !floor_on
             && fails == 0
-            && !(floor_close[0] > 0. && self.accel < 0.)
-            && !(floor_close[1] > 0. && self.accel > 0.);
+            && !(sure_close[0] && self.accel < 0.)
+            && !(sure_close[1] && self.accel > 0.);
         if release_on {
             if self.accel < lo {
                 self.block |= left_reasons;
@@ -2743,9 +2752,10 @@ mod tests {
 
     #[test]
     fn two_sure_close_lines_never_meet_a_zero_weight_release() {
-        // `floor` drops `close` when both lines fall short. Both sure means
-        // both strong this frame (std ≤ 0.2, prob ≥ 0.8), so the weight is
-        // the offset margin's, and a margin of 0 is an Offset block.
+        // `floor` drops `close` when both lines fall short. On a new frame
+        // both sure means both strong (std ≤ 0.2, prob ≥ 0.8), so the weight
+        // is the offset margin's, and a margin of 0 is an Offset block. (The
+        // same frame id with other confidences is the next test.)
         let speed = 70. / 3.6;
         let mut both = 0;
         for (std, prob, path) in [
@@ -2768,6 +2778,32 @@ mod tests {
             }
         }
         assert!(both > 0);
+    }
+
+    #[test]
+    fn a_frame_id_repeated_with_an_unsure_line_never_releases_toward_two_close_lines() {
+        // Codex S4 Major 1: both lines 1.35 m off and sure, the centre pushing
+        // toward the right one; the same frame id then comes with the left
+        // line at std 0.45 (weight 0, no block), so `sure` stays from before
+        // and `floor` drops both closes.
+        let speed = 70. / 3.6;
+        let narrow = bent(0., -1.35, 1.35, -0.3);
+        let mut c = Centering::default();
+        run(&mut c, &sample(speed, &narrow), 300);
+        assert!(c.accel_out > 0.05, "{}", c.accel_out);
+        let frame_id = c.frame.unwrap();
+        assert_eq!(frame_id, 59);
+        let unsure = with_stds(sample(speed, &narrow), 0.45, 0.);
+        c.update(&Sample { frame_id, ..unsure });
+        assert!(c.anchor.sure.iter().all(|n| *n >= super::ACQUIRE_FRAMES));
+        assert_eq!(c.anchor.floor(&unsure.lane.unwrap(), speed, 0.).1, [0.; 2]);
+        assert!(!c.release_on && !c.floor_on && !c.centre_on);
+        assert_eq!((c.accel_out, c.block), (0., 0));
+        // and the following ticks stay off
+        for _ in 0..20 {
+            c.update(&Sample { frame_id, ..unsure });
+            assert_eq!(c.accel_out, 0.);
+        }
     }
 
     #[test]
@@ -2863,8 +2899,12 @@ mod tests {
                 }
             }
         }
-        // NaN keeps the term
+        // NaN keeps the term, and so does an infinite one (never inf − inf)
         assert!(limit_outward(f64::NAN, 1e-3, 1., 0., 0.5).is_nan());
+        for s in [1., -1.] {
+            let inf = -s * f64::INFINITY;
+            assert_eq!(limit_outward(inf, s * 1e-3, s * 0.2, 0., 0.5), inf);
+        }
         assert_eq!(limit_outward(-0.3, f64::NAN, 1., 0., 0.5), -0.3);
         assert_eq!(limit_outward(-0.3, 1e-3, f64::NAN, 0., 0.5), -0.3);
         // the ramp is continuous at both ends, mirrored, and never grows the term
