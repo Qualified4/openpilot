@@ -7,6 +7,7 @@ mod speed;
 mod tick;
 mod turn;
 pub mod types;
+mod vehicle_turn;
 pub use projection::TrafficAction;
 pub use tick::Decision;
 pub use turn::turn_mapping;
@@ -48,6 +49,8 @@ pub struct CarrotServ {
     corner_last_tick: Option<f64>,
     #[serde(skip)]
     pub main_text_python_json: Option<String>,
+    #[serde(skip)]
+    vehicle_turn: vehicle_turn::VehicleTurn,
 }
 
 impl CarrotServ {
@@ -77,6 +80,7 @@ impl CarrotServ {
             corner_exit_direction: None,
             corner_last_tick: None,
             main_text_python_json: None,
+            vehicle_turn: vehicle_turn::VehicleTurn::default(),
         }
     }
 

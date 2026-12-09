@@ -1,7 +1,7 @@
 use super::{
-    CarState, CarrotServ, TickInput,
     speed::{countdown, current_speed},
     turn::turn_mapping,
+    CarState, CarrotServ, TickInput,
 };
 use serde::Serialize;
 
@@ -21,6 +21,9 @@ pub struct Decision {
     pub decel_provider: String,
     pub debug_text: String,
     pub position_speed: f64,
+    /// Stock-navigation ADASIS turn published as `xTurnInfo`/`xDistToTurn` for this tick only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vehicle_turn: Option<(i64, f64)>,
 }
 
 impl CarrotServ {
@@ -60,10 +63,15 @@ impl CarrotServ {
         self.nav.active_carrot = if self.nav.active_kisa_count > 0 {
             2
         } else if self.nav.active_count > 0 {
-            if self.nav.active_sdi_count > 0 { 2 } else { 1 }
+            if self.nav.active_sdi_count > 0 {
+                2
+            } else {
+                1
+            }
         } else {
             0
         };
+        let external_navigation = self.nav.active_carrot > 0;
         let mut limit_speed = 200.;
         if self.settings.road_limit_offset >= 0.
             && self.nav.active_carrot >= 2
@@ -199,7 +207,23 @@ impl CarrotServ {
                 self.nav.active_carrot = 4;
             }
         }
+        // After the `active_carrot <= 1` reset and the stale-turn cleanup above, so a turn
+        // left in `nav` means external navigation owns it.
+        let external = self.speed.external_active
+            || external_navigation
+            || self.nav.turn_info >= 0
+            || self.nav.goal_distance > 0.;
+        let vehicle_turn = self.vehicle_turn.apply(
+            input.now,
+            input.distance_traveled,
+            car,
+            external,
+            self.settings.auto_turn_control,
+        );
         let mut atc = self.auto_turn((self.nav.turn_info, self.nav.x_turn_distance), car, true);
+        if let Some(turn) = vehicle_turn {
+            atc = self.auto_turn((turn.turn_info, turn.distance), car, false);
+        }
         let mut next_atc = self.auto_turn(
             (self.nav.next_turn_info, self.nav.x_next_turn_distance),
             car,
@@ -367,6 +391,7 @@ impl CarrotServ {
             decel_provider: provider.into(),
             debug_text,
             position_speed: v_ego * 3.6,
+            vehicle_turn: vehicle_turn.map(|turn| (turn.turn_info, turn.distance)),
         }
     }
 }
@@ -619,5 +644,101 @@ mod tests {
         assert_eq!(before.source, "hda");
         assert_eq!(after.source, "hda");
         assert_eq!(before.desired_speed, after.desired_speed);
+    }
+
+    fn adasis(time: f64, odo: f64, info: i8, distance: f64) -> TickInput {
+        TickInput {
+            now: time,
+            car: Some(CarState {
+                v_ego: 10.,
+                vehicle_navi_turn_info: info,
+                vehicle_navi_turn_distance: distance,
+                vehicle_navi_turn_source: 2,
+                ..CarState::default()
+            }),
+            selfdrive_alive: true,
+            distance_traveled: odo,
+            vision_speed: 0.,
+            route_speed: 0.,
+            gps: Default::default(),
+            nav_instruction: None,
+        }
+    }
+
+    #[test]
+    fn auto_turn_control_gates_adasis_kind_and_speed() {
+        for (mode, kind, slowed, shown) in [
+            (0, "none", false, false),
+            (1, "atc right", false, true),
+            (2, "atc right", true, true),
+            (3, "none", true, true),
+        ] {
+            let mut serv = serv();
+            serv.settings.turn_speed_mode = 0;
+            serv.settings.auto_turn_control = mode;
+            serv.tick(adasis(0., 0., 2, 300.));
+            let decision = serv.tick(adasis(0.05, 200., 2, 100.));
+            assert_eq!(decision.atc_type, kind, "mode {mode}");
+            assert_eq!(decision.source == "atc", slowed, "mode {mode}");
+            assert_eq!(decision.desired_speed < 200., slowed, "mode {mode}");
+            assert_eq!(
+                decision.vehicle_turn,
+                shown.then_some((2, 100.)),
+                "mode {mode}"
+            );
+            // Odometry alone moves `x_turn_distance`; ADASIS never writes `nav`.
+            assert_eq!((serv.nav.turn_info, serv.nav.x_turn_distance), (-1, -200.));
+        }
+    }
+
+    #[test]
+    fn adasis_never_lingers_into_external_navigation() {
+        for external in 0..3 {
+            let mut serv = serv();
+            serv.settings.turn_speed_mode = 0;
+            serv.settings.auto_turn_control = 2;
+            serv.tick(adasis(0., 0., 1, 300.));
+            let decision = serv.tick(adasis(0.05, 270., 1, 30.));
+            assert_eq!(decision.atc_type, "turn left");
+            assert_eq!(decision.source, "atc");
+            match external {
+                0 => serv.nav.active_kisa_count = 100,
+                1 => {
+                    serv.nav.active_count = 100;
+                    serv.nav.active_sdi_count = 100;
+                }
+                _ => serv.nav.active_count = 100,
+            }
+            for tick in 2..40 {
+                let time = f64::from(tick) * 0.05;
+                let decision = serv.tick(adasis(time, 270. + time * 10., 1, 30. - time * 10.));
+                assert_eq!(decision.atc_type, "none", "external {external}");
+                assert_eq!(
+                    (decision.desired_speed, decision.source.as_str()),
+                    (200., "road"),
+                    "external {external}"
+                );
+                assert_eq!(decision.vehicle_turn, None);
+            }
+        }
+    }
+
+    #[test]
+    fn an_unguided_drive_matches_source_zero() {
+        let mut guided = serv();
+        let mut plain = serv();
+        guided.settings.auto_turn_control = 2;
+        plain.settings.auto_turn_control = 2;
+        for tick in 0..200 {
+            let time = f64::from(tick) * 0.05;
+            let a = guided.tick(adasis(time, time * 10., -1, 0.));
+            let mut input = adasis(time, time * 10., -1, 0.);
+            input.car.as_mut().unwrap().vehicle_navi_turn_source = 0;
+            let b = plain.tick(input);
+            assert_eq!(
+                serde_json::to_string(&a).unwrap(),
+                serde_json::to_string(&b).unwrap()
+            );
+        }
     }
 }

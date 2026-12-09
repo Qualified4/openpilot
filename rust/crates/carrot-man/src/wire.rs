@@ -70,10 +70,11 @@ pub fn carrot(
         i32::try_from(state.speed.left_speed_seconds)
             .map_err(|_| Error::Contract("speed countdown Int32"))?,
     );
-    carrot.set_x_turn_info(
-        i32::try_from(state.nav.turn_info).map_err(|_| Error::Contract("turn Int32"))?,
-    );
-    carrot.set_x_dist_to_turn(integer(state.nav.x_turn_distance)?);
+    let (turn_info, turn_distance) = decision
+        .vehicle_turn
+        .unwrap_or((state.nav.turn_info, state.nav.x_turn_distance));
+    carrot.set_x_turn_info(i32::try_from(turn_info).map_err(|_| Error::Contract("turn Int32"))?);
+    carrot.set_x_dist_to_turn(integer(turn_distance)?);
     carrot.set_x_turn_count_down(
         i32::try_from(state.speed.left_turn_seconds)
             .map_err(|_| Error::Contract("turn countdown Int32"))?,

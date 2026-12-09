@@ -24,6 +24,11 @@ pub struct CarState {
     pub steering_torque: f64,
     pub steering_angle_deg: f64,
     pub corner_exit_inhibited: bool,
+    pub left_blinker: bool,
+    pub right_blinker: bool,
+    pub vehicle_navi_turn_info: i8,
+    pub vehicle_navi_turn_distance: f64,
+    pub vehicle_navi_turn_source: u8,
     pub can_valid: bool,
     pub can_timeout: bool,
 }

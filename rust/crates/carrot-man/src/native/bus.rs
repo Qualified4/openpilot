@@ -70,6 +70,11 @@ pub fn car(reader: car_state::Reader<'_>) -> Result<CarState, Error> {
         steering_torque: f64::from(reader.get_steering_torque()),
         steering_angle_deg: f64::from(reader.get_steering_angle_deg()),
         corner_exit_inhibited: false,
+        left_blinker: reader.get_left_blinker(),
+        right_blinker: reader.get_right_blinker(),
+        vehicle_navi_turn_info: reader.get_vehicle_navi_turn_info(),
+        vehicle_navi_turn_distance: f64::from(reader.get_vehicle_navi_turn_distance()),
+        vehicle_navi_turn_source: reader.get_vehicle_navi_turn_source(),
         can_valid: reader.get_can_valid(),
         can_timeout: reader.get_can_timeout(),
     })
