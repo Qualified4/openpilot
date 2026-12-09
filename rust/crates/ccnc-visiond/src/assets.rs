@@ -14,6 +14,11 @@ pub fn verify(dir: &Path) -> Result<PathBuf> {
     verify_manifest(dir, MANIFEST)?.context("missing ORT library in embedded asset manifest")
 }
 
+pub fn verify_kind(dir: &Path) -> Result<()> {
+    verify_manifest(dir, include_str!("../assets-kind.sha256"))?;
+    Ok(())
+}
+
 pub fn verify_mnn(dir: &Path) -> Result<()> {
     ensure!(cfg!(target_arch = "aarch64"), "no pinned MNN host runtime");
     verify_manifest(dir, include_str!("../assets-mnn-aarch64.sha256"))?;

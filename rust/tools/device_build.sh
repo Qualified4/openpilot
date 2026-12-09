@@ -204,6 +204,10 @@ if [[ -L rust/bin || ! -f $assets_stamp || $(<"$assets_stamp") != "$assets_id" ]
   install_update_helper
   start_ui
 fi
+if [[ -d device-inputs/ccnc-visiond-models ]]; then
+  mkdir -p rust/bin/ccnc_visiond_models && cp -R device-inputs/ccnc-visiond-models/. rust/bin/ccnc_visiond_models/ \
+    || fail 'Could not install vision classifier models'
+fi
 # Downloaded eGPU weights share the installed camera kernels and firmware.
 cp -R device-inputs/usbgpu-models/. rust/bin/usbgpu-assets/models/ \
   || fail 'Could not install eGPU model descriptors'

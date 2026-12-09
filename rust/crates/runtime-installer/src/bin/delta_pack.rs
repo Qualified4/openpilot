@@ -43,7 +43,7 @@ const USAGE: &str =
     "usage: openpilot-runtime-delta-pack [--store-generation N] [--store-sizes FILE] \
                      [--verify-usbgpu-models REPO_ROOT] ARTIFACTS OUT \
                      | --delta-bytes OLD_MANIFEST INDEX | --verify-store-sizes INDEX STORE_SIZES \
-                     | --verify-usbgpu-models MANIFEST REPO_ROOT";
+                     | --verify-usbgpu-models MANIFEST REPO_ROOT | --verify-visiond-models MANIFEST";
 
 /// One parsed command line.
 #[derive(Debug, PartialEq, Eq)]
@@ -51,6 +51,7 @@ enum Command {
     DeltaBytes { old: PathBuf, index: PathBuf },
     VerifyStoreSizes { index: PathBuf, sizes: PathBuf },
     VerifyUsbgpuModels { manifest: PathBuf, repo: PathBuf },
+    VerifyVisiondModels(PathBuf),
     Pack(PackArgs),
 }
 
@@ -78,6 +79,7 @@ fn main() {
             .map(|(files, bytes)| println!("delta_files={files} delta_bytes={bytes}")),
         Command::VerifyStoreSizes { index, sizes } => verify_cli(&index, &sizes),
         Command::VerifyUsbgpuModels { manifest, repo } => models_cli(&manifest, &repo),
+        Command::VerifyVisiondModels(manifest) => verify_visiond_models(&manifest),
         Command::Pack(args) => pack_cli(args),
     };
     if let Err(error) = result {
@@ -93,6 +95,9 @@ fn is_flag(arg: &Path) -> bool {
 fn parse(args: &[PathBuf]) -> std::result::Result<Command, String> {
     let flag = |arg: &PathBuf, name: &str| arg.as_os_str() == name;
     match args {
+        [f, manifest] if flag(f, "--verify-visiond-models") && !is_flag(manifest) => {
+            return Ok(Command::VerifyVisiondModels(manifest.clone()))
+        }
         [f, old, index] if flag(f, "--delta-bytes") => {
             return Ok(Command::DeltaBytes {
                 old: old.clone(),
@@ -478,6 +483,7 @@ fn walk_inputs(
 /// The packaged model files of a runtime manifest, by path relative to
 /// `rust/bin/usbgpu-assets/models/`.
 fn packaged_models(
+    prefix: &str,
     manifest: &Path,
     problems: &mut Vec<String>,
 ) -> Result<BTreeMap<String, (String, bool)>> {
@@ -500,7 +506,7 @@ fn packaged_models(
     let manifest: Manifest = serde_json::from_slice(&fs::read(manifest)?)?;
     let mut files = BTreeMap::new();
     let mut folded = BTreeMap::new();
-    let prefix_folded = PACKAGED_MODELS.to_ascii_lowercase();
+    let prefix_folded = prefix.to_ascii_lowercase();
     for file in manifest.files {
         let lower = file.path.to_ascii_lowercase();
         if let Some(previous) = folded.insert(lower.clone(), file.path.clone()) {
@@ -512,7 +518,7 @@ fn packaged_models(
             problems.push(format!("{kind}\t{}\t{previous}", file.path));
             continue;
         }
-        let Some(relative) = file.path.strip_prefix(PACKAGED_MODELS) else {
+        let Some(relative) = file.path.strip_prefix(prefix) else {
             if lower.starts_with(&prefix_folded) {
                 problems.push(format!("case_alias\t{}", file.path));
             }
@@ -527,11 +533,30 @@ fn packaged_models(
     Ok(files)
 }
 
+fn verify_visiond_models(manifest: &Path) -> Result<()> {
+    let mut problems = Vec::new();
+    let actual = packaged_models("rust/bin/ccnc_visiond_models/", manifest, &mut problems)?;
+    let expected = include_str!("../../../ccnc-visiond/assets-kind.sha256")
+        .lines()
+        .map(|line| {
+            let (hash, name) = line.split_once("  ").expect("embedded kind pin");
+            (name.to_string(), (hash.to_string(), false))
+        })
+        .collect();
+    if actual != expected || !problems.is_empty() {
+        return Err(invalid(format!(
+            "visiond model pins or executable flags differ in {}",
+            manifest.display()
+        )));
+    }
+    Ok(())
+}
+
 /// The eGPU model gate (see the module comment).
 fn verify_usbgpu_models(manifest: &Path, repo: &Path) -> Result<ModelsReport> {
     let models = selectable_models(repo)?;
     let mut problems = Vec::new();
-    let packaged = packaged_models(manifest, &mut problems)?;
+    let packaged = packaged_models(PACKAGED_MODELS, manifest, &mut problems)?;
     let inputs = walk_inputs(&repo.join(INPUT_MODELS), &mut problems)?;
     let expected: BTreeSet<String> = models
         .iter()
@@ -586,6 +611,33 @@ fn verify_usbgpu_models(manifest: &Path, repo: &Path) -> Result<ModelsReport> {
 mod tests {
     use super::*;
     use flate2::{write::GzEncoder, Compression};
+
+    #[test]
+    fn visiond_gate_checks_every_hash_and_executable_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime-manifest.json");
+        let pins:Vec<_>=include_str!("../../../ccnc-visiond/assets-kind.sha256").lines().map(|line| {
+            let (hash,name)=line.split_once("  ").unwrap();
+            serde_json::json!({"path":format!("rust/bin/ccnc_visiond_models/{name}"),"sha256":hash,"executable":false})
+        }).collect();
+        for case in 0..4 {
+            let mut files = pins.clone();
+            match case {
+                1 => {
+                    files.pop();
+                }
+                2 => files[1]["sha256"] = "wrong".into(),
+                3 => files[0]["executable"] = true.into(),
+                _ => {}
+            }
+            fs::write(
+                &path,
+                serde_json::to_vec(&serde_json::json!({"files":files})).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(verify_visiond_models(&path).is_ok(), case == 0);
+        }
+    }
 
     fn sha(data: &[u8]) -> String {
         format!("{:x}", Sha256::digest(data))

@@ -4,10 +4,10 @@
 //! * Front detector: `yolox_s_416x192_fp16.mnn` (`1x3x192x416`, `decode_in_inference=True`)
 //! * Side detector:  `yolox_s_416x320_fp16.mnn` (`1x3x320x416`, `decode_in_inference=True`)
 //! * Raw detector:   `yolox_s_416_fp16.mnn`     (`1x3x416x416`, `decode_in_inference=True`)
-//! * Classifier:     `kind1_fp16.mnn` (`1x3x128x128`) and `kind4_fp16.mnn` (`4x3x128x128`)
+//! * Classifier:     `kind1_fp16.mnn` (`1x3x192x192`) and `kind4_fp16.mnn` (`4x3x192x192`)
 
-use crate::engine::Engine;
-use anyhow::{anyhow, bail, Context, Result};
+use crate::{classify::SIZE, engine::Engine};
+use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -326,6 +326,7 @@ impl MnnSession {
         if rc != 0 {
             bail!("mnn_session_run failed ({rc}): {}", c_err(&err_buf));
         }
+        anyhow::ensure!(written <= out.len(), "MNN reported an oversized output");
         out.truncate(written);
         Ok((self.out_shape.clone(), out))
     }
@@ -428,10 +429,19 @@ fn opencl_driver_fingerprint() -> String {
     "none".to_string()
 }
 
-pub fn compute_cache_manifest(assets: &Path, models: &[&str]) -> Result<BTreeMap<String, String>> {
+pub fn compute_cache_manifest(
+    assets: &Path,
+    kind_dir: &Path,
+    models: &[&str],
+) -> Result<BTreeMap<String, String>> {
     let mut map = BTreeMap::new();
     for &model in models {
-        map.insert(model.to_string(), sha256_file(&assets.join(model))?);
+        let source = if CLASSIFIER_MODELS.contains(&model) {
+            kind_dir
+        } else {
+            assets
+        };
+        map.insert(model.to_string(), sha256_file(&source.join(model))?);
     }
     for lib in RUNTIME_LIBS {
         let p = assets.join(lib);
@@ -449,8 +459,13 @@ pub fn compute_cache_manifest(assets: &Path, models: &[&str]) -> Result<BTreeMap
     Ok(map)
 }
 
-pub fn write_cache_manifest(assets: &Path, dir: &Path, models: &[&str]) -> Result<()> {
-    let entries = compute_cache_manifest(assets, models)?;
+pub fn write_cache_manifest(
+    assets: &Path,
+    kind_dir: &Path,
+    dir: &Path,
+    models: &[&str],
+) -> Result<()> {
+    let entries = compute_cache_manifest(assets, kind_dir, models)?;
     let mut text = String::from("# ccnc_visiond mnn opencl cache manifest v1\n");
     for (key, hash) in &entries {
         text.push_str(hash);
@@ -489,8 +504,14 @@ fn read_cache_manifest(dir: &Path) -> Result<BTreeMap<String, String>> {
     Ok(map)
 }
 
-fn verify_cache_ready(assets: &Path, dir: &Path, models: &[&str], backend: Backend) -> Result<()> {
-    if backend != Backend::OpenClFp16 || allow_cold_tuning() {
+fn verify_cache_ready(
+    assets: &Path,
+    kind_dir: &Path,
+    dir: &Path,
+    models: &[&str],
+    backend: Backend,
+) -> Result<()> {
+    if backend != Backend::OpenClFp16 {
         return Ok(());
     }
     let missing = missing_caches(dir, models);
@@ -510,7 +531,7 @@ fn verify_cache_ready(assets: &Path, dir: &Path, models: &[&str], backend: Backe
         );
     }
     let cached = read_cache_manifest(dir)?;
-    let expected = compute_cache_manifest(assets, models)?;
+    let expected = compute_cache_manifest(assets, kind_dir, models)?;
     for (key, cur_hash) in &expected {
         match cached.get(key) {
             Some(old_hash) if old_hash == cur_hash => {}
@@ -530,8 +551,16 @@ fn verify_cache_ready(assets: &Path, dir: &Path, models: &[&str], backend: Backe
 }
 
 /// Check whether all 5 MNN OpenCL `.clcache` files and `cache.manifest` match current assets/driver.
-pub fn verify_all_caches_ready(assets: &Path, dir: &Path) -> Result<()> {
-    verify_cache_ready(assets, dir, &ALL_MODELS, Backend::OpenClFp16)
+pub fn verify_all_caches_ready(assets: &Path, kind_dir: &Path, dir: &Path) -> Result<()> {
+    verify_cache_ready(assets, kind_dir, dir, &DETECTOR_MODELS, Backend::OpenClFp16)?;
+    crate::assets::verify_kind(kind_dir)?;
+    verify_cache_ready(
+        assets,
+        kind_dir,
+        dir,
+        &CLASSIFIER_MODELS,
+        Backend::OpenClFp16,
+    )
 }
 
 /// Multi-shape YOLOX-s MNN detector: routes `416x192` (front), `416x320` (side), and `416x416` (raw).
@@ -544,7 +573,9 @@ pub struct MnnDetectorEngine {
 impl MnnDetectorEngine {
     pub fn open(assets: &Path, backend: Backend, threads: usize) -> Result<Self> {
         let cdir = cache_dir();
-        verify_cache_ready(assets, &cdir, &DETECTOR_MODELS, backend)?;
+        if !allow_cold_tuning() {
+            verify_cache_ready(assets, assets, &cdir, &DETECTOR_MODELS, backend)?;
+        }
         let api = MnnApi::load(assets)?;
         let open_one = |name: &str, expected: [usize; 4]| -> Result<MnnSession> {
             let cf = (backend == Backend::OpenClFp16).then(|| cache_file_for(&cdir, name));
@@ -594,15 +625,17 @@ pub struct MnnClassifierEngine {
 }
 
 impl MnnClassifierEngine {
-    pub fn open(assets: &Path, backend: Backend, threads: usize) -> Result<Self> {
+    pub fn open(assets: &Path, kind_dir: &Path, backend: Backend, threads: usize) -> Result<Self> {
         let cdir = cache_dir();
-        verify_cache_ready(assets, &cdir, &CLASSIFIER_MODELS, backend)?;
+        if !allow_cold_tuning() {
+            verify_cache_ready(assets, kind_dir, &cdir, &CLASSIFIER_MODELS, backend)?;
+        }
         let api = MnnApi::load(assets)?;
         let open_one = |name: &str, expected: [usize; 4]| -> Result<MnnSession> {
             let cf = (backend == Backend::OpenClFp16).then(|| cache_file_for(&cdir, name));
             let s = MnnSession::open(
                 Arc::clone(&api),
-                &assets.join(name),
+                &kind_dir.join(name),
                 backend,
                 threads,
                 cf.as_deref(),
@@ -616,8 +649,8 @@ impl MnnClassifierEngine {
             }
             Ok(s)
         };
-        let kind1 = open_one(MODEL_KIND1, [1, 3, 128, 128])?;
-        let kind4 = open_one(MODEL_KIND4, [4, 3, 128, 128])?;
+        let kind1 = open_one(MODEL_KIND1, [1, 3, SIZE, SIZE])?;
+        let kind4 = open_one(MODEL_KIND4, [4, 3, SIZE, SIZE])?;
         Ok(Self { kind1, kind4 })
     }
 }
@@ -625,27 +658,29 @@ impl MnnClassifierEngine {
 impl Engine for MnnClassifierEngine {
     fn run(&mut self, shape: [usize; 4], mut data: Vec<f32>) -> Result<(Vec<usize>, Vec<f32>)> {
         let [n, c, h, w] = shape;
-        if c != 3 || h != 128 || w != 128 || n == 0 || n > 4 {
+        if c != 3 || h != SIZE || w != SIZE || n == 0 || n > 4 {
             bail!("MnnClassifierEngine: unsupported input shape {shape:?}");
         }
+        if data.len() != n * 3 * SIZE * SIZE {
+            bail!("wrong classifier input length");
+        }
         if n == 1 {
-            return self.kind1.run_slice(&data);
-        }
-        let crop_elems = 3 * 128 * 128;
-        if data.len() != n * crop_elems {
-            bail!(
-                "MnnClassifierEngine: input len {} != {}",
-                data.len(),
-                n * crop_elems
+            let (shape, values) = self.kind1.run_slice(&data)?;
+            anyhow::ensure!(
+                crate::classify::valid_output(1, &shape, &values),
+                "invalid kind1 output"
             );
+            return Ok((shape, values));
         }
+        let crop_elems = 3 * SIZE * SIZE;
         data.resize(4 * crop_elems, 0.0);
         let (out_shape, mut out) = self.kind4.run_slice(&data)?;
-        let classes = *out_shape
-            .last()
-            .ok_or_else(|| anyhow!("empty kind4 output shape"))?;
-        out.truncate(n * classes);
-        Ok((vec![n, classes], out))
+        anyhow::ensure!(
+            crate::classify::valid_output(4, &out_shape, &out),
+            "invalid kind4 output"
+        );
+        out.truncate(n * 4);
+        Ok((vec![n, 4], out))
     }
 }
 
@@ -653,64 +688,84 @@ impl Engine for MnnClassifierEngine {
 /// Compiles and tunes all 5 `.mnn` models into `cache_dir` so onroad startup reloads in ~1.2 s with 0 DM drops.
 pub fn warmup_cache(
     assets: &Path,
+    kind_dir: &Path,
     cache_dir: &Path,
     backend: Backend,
     threads: usize,
 ) -> Result<()> {
     std::fs::create_dir_all(cache_dir)
         .with_context(|| format!("create cache dir {}", cache_dir.display()))?;
-    if backend == Backend::OpenClFp16
-        && verify_cache_ready(assets, cache_dir, &ALL_MODELS, backend).is_err()
-    {
-        // Purge stale .clcache files before rebuilding so MNN never attempts to load mismatched kernels.
-        for &model_name in &ALL_MODELS {
-            let _ = std::fs::remove_file(cache_file_for(cache_dir, model_name));
+    for (models, source) in [
+        (&DETECTOR_MODELS[..], assets),
+        (&CLASSIFIER_MODELS[..], kind_dir),
+    ] {
+        let kind_valid = if models == CLASSIFIER_MODELS {
+            crate::assets::verify_kind(kind_dir)
+        } else {
+            Ok(())
+        };
+        if backend == Backend::OpenClFp16 {
+            if kind_valid.is_ok()
+                && verify_cache_ready(assets, kind_dir, cache_dir, models, backend).is_ok()
+            {
+                continue;
+            }
+            // Invalidate this group's seal before touching its caches, including on interrupted warmup.
+            if models == CLASSIFIER_MODELS {
+                write_cache_manifest(assets, kind_dir, cache_dir, &DETECTOR_MODELS)?;
+            } else {
+                let seal = cache_dir.join(CACHE_MANIFEST);
+                if seal.exists() {
+                    std::fs::remove_file(seal)?;
+                }
+            }
         }
-        let _ = std::fs::remove_file(cache_dir.join(CACHE_MANIFEST));
-    }
-    let api = MnnApi::load(assets)?;
-    let t_all = Instant::now();
-    for &model_name in &ALL_MODELS {
-        let model_path = assets.join(model_name);
-        let cf = cache_file_for(cache_dir, model_name);
-        let t0 = Instant::now();
-        let mut sess = MnnSession::open(
-            Arc::clone(&api),
-            &model_path,
-            backend,
-            threads,
-            (backend == Backend::OpenClFp16).then_some(cf.as_path()),
-        )?;
-        let in_elems: usize = sess.in_shape().iter().product();
-        let dummy = vec![0.0f32; in_elems];
-        let (_out_shape, out) = sess.run_slice(&dummy)?;
-        if !out.iter().all(|v| v.is_finite()) {
-            bail!("warmup {model_name}: non-finite output detected");
+        kind_valid?;
+        let api = MnnApi::load(assets)?;
+        for &model_name in models {
+            let model_path = source.join(model_name);
+            let cf = cache_file_for(cache_dir, model_name);
+            if backend == Backend::OpenClFp16 && cf.exists() {
+                std::fs::remove_file(&cf)?;
+            }
+            let t0 = Instant::now();
+            let mut sess = MnnSession::open(
+                Arc::clone(&api),
+                &model_path,
+                backend,
+                threads,
+                (backend == Backend::OpenClFp16).then_some(cf.as_path()),
+            )?;
+            let in_elems: usize = sess.in_shape().iter().product();
+            let dummy = vec![0.0f32; in_elems];
+            let (_out_shape, out) = sess.run_slice(&dummy)?;
+            if !out.iter().all(|v| v.is_finite()) {
+                bail!("warmup {model_name}: non-finite output detected");
+            }
+            if backend == Backend::OpenClFp16 {
+                sess.update_cache()?;
+            }
+            let cache_bytes = cf.metadata().map(|m| m.len()).unwrap_or(0);
+            eprintln!(
+                "ccnc_visiond: warmup {} backend={} in={:?} out={:?} ms={:.1} cache={} ({} B)",
+                model_name,
+                sess.active_backend(),
+                sess.in_shape(),
+                sess.out_shape(),
+                t0.elapsed().as_secs_f64() * 1000.0,
+                cf.display(),
+                cache_bytes,
+            );
         }
         if backend == Backend::OpenClFp16 {
-            sess.update_cache()?;
+            let sealed = if models == CLASSIFIER_MODELS {
+                &ALL_MODELS[..]
+            } else {
+                &DETECTOR_MODELS[..]
+            };
+            write_cache_manifest(assets, kind_dir, cache_dir, sealed)?;
         }
-        let cache_bytes = cf.metadata().map(|m| m.len()).unwrap_or(0);
-        eprintln!(
-            "ccnc_visiond: warmup {} backend={} in={:?} out={:?} ms={:.1} cache={} ({} B)",
-            model_name,
-            sess.active_backend(),
-            sess.in_shape(),
-            sess.out_shape(),
-            t0.elapsed().as_secs_f64() * 1000.0,
-            cf.display(),
-            cache_bytes,
-        );
     }
-    if backend == Backend::OpenClFp16 {
-        write_cache_manifest(assets, cache_dir, &ALL_MODELS)?;
-    }
-    eprintln!(
-        "ccnc_visiond: warmup complete ({} models) in {:.2} s -> {}",
-        ALL_MODELS.len(),
-        t_all.elapsed().as_secs_f64(),
-        cache_dir.display(),
-    );
     Ok(())
 }
 
@@ -749,11 +804,19 @@ mod tests {
         std::fs::create_dir_all(&assets).unwrap();
         std::fs::create_dir_all(&cache).unwrap();
         std::env::remove_var("CCNC_VISIOND_MNN_ALLOW_COLD");
-        let err =
-            verify_cache_ready(&assets, &cache, &DETECTOR_MODELS, Backend::OpenClFp16).unwrap_err();
+        let err = verify_cache_ready(
+            &assets,
+            &assets,
+            &cache,
+            &DETECTOR_MODELS,
+            Backend::OpenClFp16,
+        )
+        .unwrap_err();
         assert!(format!("{err:#}").contains("OpenCL cache missing"));
         // CPU backend does not require OpenCL cache.
-        assert!(verify_cache_ready(&assets, &cache, &DETECTOR_MODELS, Backend::Cpu).is_ok());
+        assert!(
+            verify_cache_ready(&assets, &assets, &cache, &DETECTOR_MODELS, Backend::Cpu).is_ok()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -776,37 +839,113 @@ mod tests {
         std::fs::write(assets.join("libMNN_CL.so"), b"mnn-cl-v362").unwrap();
 
         // Missing manifest must fail even when .clcache files exist.
-        let err =
-            verify_cache_ready(&assets, &cache, &DETECTOR_MODELS, Backend::OpenClFp16).unwrap_err();
+        let err = verify_cache_ready(
+            &assets,
+            &assets,
+            &cache,
+            &DETECTOR_MODELS,
+            Backend::OpenClFp16,
+        )
+        .unwrap_err();
         assert!(
             format!("{err:#}").contains("manifest missing"),
             "got: {err:#}"
         );
 
         // Writing manifest makes both detector and classifier verification succeed.
-        write_cache_manifest(&assets, &cache, &ALL_MODELS).unwrap();
-        assert!(verify_cache_ready(&assets, &cache, &DETECTOR_MODELS, Backend::OpenClFp16).is_ok());
-        assert!(
-            verify_cache_ready(&assets, &cache, &CLASSIFIER_MODELS, Backend::OpenClFp16).is_ok()
-        );
+        write_cache_manifest(&assets, &assets, &cache, &ALL_MODELS).unwrap();
+        assert!(verify_cache_ready(
+            &assets,
+            &assets,
+            &cache,
+            &DETECTOR_MODELS,
+            Backend::OpenClFp16
+        )
+        .is_ok());
+        assert!(verify_cache_ready(
+            &assets,
+            &assets,
+            &cache,
+            &CLASSIFIER_MODELS,
+            Backend::OpenClFp16
+        )
+        .is_ok());
 
         // Replacing a .mnn model file triggers hash mismatch.
         std::fs::write(assets.join(MODEL_SIDE), b"updated-side-model-v2").unwrap();
-        let err =
-            verify_cache_ready(&assets, &cache, &DETECTOR_MODELS, Backend::OpenClFp16).unwrap_err();
+        let err = verify_cache_ready(
+            &assets,
+            &assets,
+            &cache,
+            &DETECTOR_MODELS,
+            Backend::OpenClFp16,
+        )
+        .unwrap_err();
         assert!(format!("{err:#}").contains("hash mismatch"), "got: {err:#}");
         assert!(format!("{err:#}").contains(MODEL_SIDE), "got: {err:#}");
 
         // Restoring model and mutating libMNN.so triggers runtime hash mismatch.
         std::fs::write(assets.join(MODEL_SIDE), format!("model-bytes-{MODEL_SIDE}")).unwrap();
-        assert!(verify_cache_ready(&assets, &cache, &DETECTOR_MODELS, Backend::OpenClFp16).is_ok());
+        assert!(verify_cache_ready(
+            &assets,
+            &assets,
+            &cache,
+            &DETECTOR_MODELS,
+            Backend::OpenClFp16
+        )
+        .is_ok());
         std::fs::write(assets.join("libMNN.so"), b"mnn-runtime-v370").unwrap();
-        let err =
-            verify_cache_ready(&assets, &cache, &DETECTOR_MODELS, Backend::OpenClFp16).unwrap_err();
+        let err = verify_cache_ready(
+            &assets,
+            &assets,
+            &cache,
+            &DETECTOR_MODELS,
+            Backend::OpenClFp16,
+        )
+        .unwrap_err();
         assert!(format!("{err:#}").contains("hash mismatch"), "got: {err:#}");
         assert!(format!("{err:#}").contains("libMNN.so"), "got: {err:#}");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_or_corrupt_kind_bundle_preserves_detector_caches_and_seal() {
+        let root = std::env::temp_dir().join(format!("kind-preserve-{}", std::process::id()));
+        let runtime = root.join("runtime");
+        let kind = root.join("kind");
+        let cache = root.join("cache");
+        for dir in [&runtime, &kind, &cache] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for name in DETECTOR_MODELS {
+            std::fs::write(runtime.join(name), name).unwrap();
+            std::fs::write(cache_file_for(&cache, name), b"detector kernels").unwrap();
+        }
+        write_cache_manifest(&runtime, &kind, &cache, &DETECTOR_MODELS).unwrap();
+        for corrupt in [false, true] {
+            if corrupt {
+                for name in CLASSIFIER_MODELS {
+                    std::fs::write(kind.join(name), b"broken").unwrap();
+                }
+            }
+            assert!(warmup_cache(&runtime, &kind, &cache, Backend::OpenClFp16, 1).is_err());
+            verify_cache_ready(
+                &runtime,
+                &kind,
+                &cache,
+                &DETECTOR_MODELS,
+                Backend::OpenClFp16,
+            )
+            .unwrap();
+            for name in DETECTOR_MODELS {
+                assert_eq!(
+                    std::fs::read(cache_file_for(&cache, name)).unwrap(),
+                    b"detector kernels"
+                );
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -823,7 +962,7 @@ mod tests {
             std::fs::write(assets.join(m), format!("v1-{m}")).unwrap();
             std::fs::write(cache_file_for(&cache, m), b"stale-clcache").unwrap();
         }
-        write_cache_manifest(&assets, &cache, &ALL_MODELS).unwrap();
+        write_cache_manifest(&assets, &assets, &cache, &ALL_MODELS).unwrap();
         // Mutate models so cache manifest is now stale.
         std::fs::write(assets.join(MODEL_FRONT), b"v2-front-model").unwrap();
         std::fs::write(assets.join(MODEL_KIND1), b"v2-kind1-model").unwrap();
@@ -843,7 +982,7 @@ mod tests {
         );
 
         // Classifier open_engine("mnn") must likewise reject stale MNN cache and attempt CPU ORT fallback.
-        let cls_err = crate::classify::open_engine(&assets, &fake_ort, "mnn")
+        let cls_err = crate::classify::open_engine(&assets, &assets, &fake_ort, "mnn")
             .err()
             .unwrap();
         let cls_msg = format!("{cls_err:#}");
@@ -867,8 +1006,8 @@ mod tests {
             PathBuf::from(std::env::var("CCNC_VISIOND_ASSETS").expect("CCNC_VISIOND_ASSETS"));
         let mut det =
             MnnDetectorEngine::open(&assets, Backend::Cpu, 2).expect("open MnnDetectorEngine");
-        let mut cls =
-            MnnClassifierEngine::open(&assets, Backend::Cpu, 2).expect("open MnnClassifierEngine");
+        let mut cls = MnnClassifierEngine::open(&assets, &assets, Backend::Cpu, 2)
+            .expect("open MnnClassifierEngine");
         assert!(!det.needs_grid_decode());
 
         let manifest =
@@ -912,14 +1051,14 @@ mod tests {
                     &picked,
                 );
                 let n = job.boxes.len();
-                let (kshape, probs) = cls.run([n, 3, 128, 128], job.input).expect("cls run");
-                assert_eq!(kshape, vec![n, 3]);
+                let (kshape, probs) = cls.run([n, 3, SIZE, SIZE], job.input()).expect("cls run");
+                assert_eq!(kshape, vec![n, 4]);
                 let kinds = [
                     ccnc_vision_msg::KIND_CAR,
                     ccnc_vision_msg::KIND_TRUCK,
                     ccnc_vision_msg::KIND_BUS,
                 ];
-                for (det_ref, p) in picked.iter().zip(probs.chunks_exact(3)) {
+                for (det_ref, p) in picked.iter().zip(probs.chunks_exact(4)) {
                     let (best, prob) = p.iter().enumerate().fold((0, f32::MIN), |acc, (i, &v)| {
                         if v > acc.1 {
                             (i, v)
@@ -927,7 +1066,9 @@ mod tests {
                             acc
                         }
                     });
-                    kind_map.push((det_ref.b, kinds[best], prob));
+                    if let Some(kind) = kinds.get(best) {
+                        kind_map.push((det_ref.b, *kind, prob));
+                    }
                 }
             }
             for b in &boxes {

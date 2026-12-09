@@ -11,8 +11,6 @@
 //!   a standing car never gives one). The shape is what the cluster draws: car, or truck for a truck and a bus
 //!   alike, so a truck the classifier calls truck once and bus once is confirmed; the kind shown is the last one;
 //! * one truck or bus answer of `SURE_TRUCK` about a box at least `SURE_TALL_M` tall confirms the truck shape alone;
-//! * a truck or bus answer below `MIN_PROB_TRUCK` (but at least `MIN_PROB`) is not counted, yet it ends a run of
-//!   car answers: it still says "not a car";
 //! * a vid not confirmed yet is confirmed a truck (or bus) by the detector alone after `N_TALL_BODY` road frames whose
 //!   truck or bus box on its track, of any score, is a whole tall body there (`tall_body`): the classifier is asked
 //!   only about boxes the detector is sure of, and at night a box truck's body is a truck of 0.1-0.2 while the
@@ -50,10 +48,9 @@ pub const KIND_BUS: u8 = 3;
 pub const KIND_PEDESTRIAN: u8 = 4;
 pub const KIND_MOTORCYCLE: u8 = 5;
 
-/// Car answers count from this probability, truck and bus answers from `MIN_PROB_TRUCK` (the det-kind replay's one
-/// wrong truck was a dusk SUV at 0.82 and 0.76).
+/// Car answers count from this probability, truck and bus answers from `MIN_PROB_TRUCK`.
 pub const MIN_PROB: f64 = 0.6;
-pub const MIN_PROB_TRUCK: f64 = 0.8;
+pub const MIN_PROB_TRUCK: f64 = 0.60;
 pub const GAP_S: f64 = 0.45;
 pub const MAX_GAP_S: f64 = 10.0;
 pub const N_CONFIRM: u32 = 2;
@@ -95,7 +92,7 @@ const BODY_MIN_SCORE: f64 = 0.58;
 const BODY_PEAK_SCORE: f64 = 0.70;
 /// Two independent, confident classifier answers protect a confirmed passenger shape
 /// from detector-only reclassification (for example, an SUV carrying a roof box).
-const SURE_CAR: f64 = 0.95;
+const SURE_CAR: f64 = 0.90;
 const BODY_STREAK_GAP_S: f64 = 1.5;
 // Match the capture-time radar association tolerance without carrying weak conflicts forward
 // into the next normal detector frame.
@@ -1209,7 +1206,7 @@ mod tests {
             !vote.confirmed_at.is_finite(),
             "below MIN_PROB: not counted"
         );
-        vote.observe(1.0, KIND_TRUCK, 0.79, f64::NAN);
+        vote.observe(1.0, KIND_TRUCK, MIN_PROB_TRUCK - 0.01, f64::NAN);
         assert!(
             !vote.confirmed_at.is_finite(),
             "a truck needs MIN_PROB_TRUCK"
@@ -1294,19 +1291,19 @@ mod tests {
     }
 
     #[test]
-    fn an_unsure_truck_answer_ends_a_run_of_car_answers() {
+    fn a_counted_truck_answer_ends_a_run_of_car_answers() {
         let mut vote = Vote::new();
         vote.observe(0.0, KIND_CAR, 0.9, f64::NAN);
-        assert!(!vote.observe(0.5, KIND_TRUCK, 0.7, f64::NAN), "not counted");
+        assert!(vote.observe(0.5, KIND_TRUCK, MIN_PROB_TRUCK, f64::NAN));
         vote.observe(1.0, KIND_CAR, 0.9, f64::NAN);
         assert!(
             !vote.confirmed(),
             "the run of car answers started again at 1 s"
         );
-        assert_eq!(vote.counted, 2);
+        assert_eq!(vote.counted, 3);
         vote.observe(2.0, KIND_CAR, 0.9, f64::NAN);
         assert!(vote.confirmed());
-        // A confirmed truck: an unsure truck answer among the car answers keeps it a truck.
+        // A bus answer keeps the confirmed heavy shape and updates its reported class.
         let mut truck = Vote::new();
         truck.observe(0.0, KIND_TRUCK, 0.9, f64::NAN);
         truck.observe(1.0, KIND_TRUCK, 0.9, f64::NAN);
@@ -1316,8 +1313,8 @@ mod tests {
         truck.observe(4.5, KIND_BUS, 0.65, f64::NAN);
         truck.observe(5.0, KIND_CAR, 0.9, f64::NAN);
         assert_eq!(
-            truck.shown, KIND_TRUCK,
-            "three car answers, then the run ended"
+            truck.shown, KIND_BUS,
+            "three car answers, then a counted bus answer"
         );
         // Below MIN_PROB an answer says nothing.
         let mut car = Vote::new();
@@ -1354,7 +1351,7 @@ mod tests {
         );
         let mut tall = Vote::new();
         assert!(
-            !tall.observe(0.0, KIND_BUS, 0.7, 2.2),
+            !tall.observe(0.0, KIND_BUS, MIN_PROB_TRUCK - 0.01, 2.2),
             "a box under TALL_M needs MIN_PROB_TRUCK"
         );
         assert!(tall.observe(0.0, KIND_BUS, 0.7, 2.4));
@@ -1375,7 +1372,7 @@ mod tests {
         // Boxes taller than MAX_CAR_CONFIRM_HEIGHT_M (2.55 m) cannot be counted or confirmed as CAR.
         assert!(!Vote::new().observe(0.0, KIND_CAR, 0.99, 3.0));
         assert!(
-            !Vote::new().observe(0.0, KIND_TRUCK, 0.7, f64::NAN),
+            !Vote::new().observe(0.0, KIND_TRUCK, MIN_PROB_TRUCK - 0.01, f64::NAN),
             "height not known: MIN_PROB_TRUCK"
         );
         // A confirmed car flips only after N_FLIP answers, sure or not.
@@ -1791,7 +1788,7 @@ mod tests {
         let mut unsure = Kinds::default();
         for i in 0..ASK_ANSWERS {
             assert!(unsure.wanted(4, f64::from(i)));
-            answer(&mut unsure, 4, f64::from(i), KIND_TRUCK, 0.7);
+            answer(&mut unsure, 4, f64::from(i), KIND_TRUCK, MIN_PROB_TRUCK - 0.01);
         }
         assert!(!unsure.wanted(4, 8.0));
         assert!(!unsure.votes[&4].confirmed());
@@ -2374,6 +2371,22 @@ mod tests {
         vote.observe_strong_body(2.4, COCO_TRUCK, 0.729);
         assert!(vote.confirmed());
         assert_eq!(vote.shown, KIND_TRUCK);
+    }
+
+    #[test]
+    fn sure_car_requires_two_qualifying_captures_inside_the_time_window() {
+        for (gap, p, sure) in [
+            (0.449, SURE_CAR, false),
+            (GAP_S, SURE_CAR, true),
+            (MAX_GAP_S, SURE_CAR, true),
+            (10.001, SURE_CAR, false),
+            (1.0, SURE_CAR - 0.001, false),
+        ] {
+            let mut vote = Vote::new();
+            vote.observe(0., KIND_CAR, SURE_CAR, 1.7);
+            vote.observe(gap, KIND_CAR, p, 1.7);
+            assert_eq!(vote.sure_car, sure, "gap={gap} p={p}");
+        }
     }
 
     #[test]

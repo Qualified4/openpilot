@@ -273,7 +273,7 @@ fn run() -> anyhow::Result<()> {
     let mut backend = engine_name();
     if matches!(backend.as_str(), "mnn" | "mnn-cpu") {
         if let Err(error) = assets::verify_mnn(&assets) {
-            eprintln!("ccnc_visiond: MNN assets unavailable ({error:#}); using CPU ORT");
+            eprintln!("ccnc_visiond: classifier=ort-fallback MNN runtime unavailable ({error:#})");
             backend = "ort".into();
         }
     }
@@ -293,14 +293,15 @@ fn run() -> anyhow::Result<()> {
         Ok(detector) => detector,
         Err(err) => return halt("load", err, &mut publisher),
     };
-    let kind_assets = assets.clone();
-    let kind_engine = backend;
-    let mut classifier = match classify::Classifier::start(move || {
-        classify::open_engine(&kind_assets, &library, &kind_engine)
-    }) {
-        Ok(classifier) => classifier,
-        Err(err) => return halt("load", err.context("kind model"), &mut publisher),
-    };
+    let mut classifier = resolve_kind_dir()
+        .and_then(|kind_dir| {
+            assets::verify_kind(&kind_dir)?;
+            classify::Classifier::start(move || {
+                classify::open_engine(&assets, &kind_dir, &library, &backend)
+            })
+        })
+        .map_err(|err| eprintln!("ccnc_visiond: classifier=disabled ({err:#})"))
+        .ok();
     let applied = sched_cfg.apply_all_threads();
     eprintln!(
         "ccnc_visiond: sched policy={} cpus={} active={} threads={} min_period_ms={} front_ms={} tasks={}/{}/{}",
@@ -319,7 +320,7 @@ fn run() -> anyhow::Result<()> {
     // When the last road frame's detection ended: the pace is the rest after it, so a slow detection never runs
     // back to back.
     let mut last_front = None;
-    let mut front_pace = sched_cfg.front;
+    let front_pace = sched_cfg.front;
     let mut road_wrong_size = None;
     let mut gate = gate::Gate::with_low_speed_only(!detector.is_gpu());
     if !detector.is_gpu() {
@@ -386,15 +387,14 @@ fn run() -> anyhow::Result<()> {
             );
         }
         let latest = calib.usable().copied().unwrap_or(Calibration::UNKNOWN);
-        for (answers, calibration) in classifier.answers() {
+        for (answers, calibration) in classifier.iter().flat_map(classify::Classifier::answers) {
             if !answers.is_empty() {
                 quiet.kinds(&mut publisher, answers, calibration)?;
             }
         }
-        if front_pace.is_some() && !classifier.alive() {
-            // No restart: the side views go on, the road camera stops (its boxes are only for the classifier).
-            eprintln!("ccnc_visiond: kind thread ended; road camera off until restart");
-            front_pace = None;
+        if classifier.as_ref().is_some_and(|c| !c.alive()) {
+            eprintln!("ccnc_visiond: classifier=disabled (thread ended)");
+            classifier = None;
         }
         let ready = detector.fixed() || calibrated;
         let phase = gate.phase(clock_ns(libc::CLOCK_MONOTONIC), ready);
@@ -443,38 +443,14 @@ fn run() -> anyhow::Result<()> {
                             );
                             let frame_mono =
                                 frame_mono_time(frame.timestamp_sof, boot_now, mono_now);
-                            let dets: Vec<_> = found.boxes.iter().map(|(d, _)| *d).collect();
-                            let picked = classify::pick(&dets, |d| {
-                                found.boxes.iter().any(|(b, cut)| *cut && b.b == d.b)
-                            });
-                            classifier.submit(classify::Job::new(
+                            let out = front_output(
+                                classifier.as_mut(),
+                                found,
+                                &frame,
                                 frame_mono,
-                                View::CropFront,
                                 latest,
-                                &found.image,
-                                &picked,
-                            ));
-                            let out = VisionOut {
-                                status: Status::Frame,
-                                frame_id: frame.frame_id,
-                                timestamp_sof: frame.timestamp_sof,
-                                frame_mono_time: frame_mono,
-                                view: View::CropFront,
-                                processing_ms: started.elapsed().as_secs_f32() * 1000.0,
-                                night_corrected: found.night,
-                                calibration: latest,
-                                boxes: found
-                                    .boxes
-                                    .iter()
-                                    .map(|(b, cut)| VisionBox {
-                                        xyxy: b.b.map(|v| v as f32),
-                                        confidence: b.score,
-                                        class_id: b.cls as u8,
-                                        cut: *cut,
-                                    })
-                                    .collect(),
-                                kinds: Vec::new(),
-                            };
+                                started,
+                            );
                             send(&mut publisher, &out)?;
                             quiet.frame();
                         }
@@ -583,7 +559,10 @@ fn run() -> anyhow::Result<()> {
             clock_ns(libc::CLOCK_MONOTONIC),
         );
         let frame_mono = frame_mono_time(frame.timestamp_sof, boot_now, mono_now);
-        if classify::SIDE_KINDS && target != gate::Target::Raw && !found.night {
+        if let Some(classifier) = classifier
+            .as_mut()
+            .filter(|_| classify::SIDE_KINDS && target != gate::Target::Raw && !found.night)
+        {
             let picked = classify::pick(&found.boxes, |_| false);
             classifier.submit(classify::Job::new(
                 frame_mono,
@@ -625,6 +604,57 @@ fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn front_output(
+    classifier: Option<&mut classify::Classifier>,
+    found: detect::FrontFound,
+    frame: &vipc::Frame,
+    frame_mono: u64,
+    latest: Calibration,
+    started: Instant,
+) -> VisionOut {
+    if let Some(classifier) = classifier {
+        let dets: Vec<_> = found.boxes.iter().map(|(d, _)| *d).collect();
+        let picked = classify::pick(&dets, |d| {
+            found.boxes.iter().any(|(b, cut)| *cut && b.b == d.b)
+        });
+        classifier.submit(classify::Job::new(
+            frame_mono,
+            View::CropFront,
+            latest,
+            &found.image,
+            &picked,
+        ));
+    }
+    VisionOut {
+        status: Status::Frame,
+        frame_id: frame.frame_id,
+        timestamp_sof: frame.timestamp_sof,
+        frame_mono_time: frame_mono,
+        view: View::CropFront,
+        processing_ms: started.elapsed().as_secs_f32() * 1000.0,
+        night_corrected: found.night,
+        calibration: latest,
+        boxes: found
+            .boxes
+            .iter()
+            .map(|(b, cut)| VisionBox {
+                xyxy: b.b.map(|v| v as f32),
+                confidence: b.score,
+                class_id: b.cls as u8,
+                cut: *cut,
+            })
+            .collect(),
+        kinds: Vec::new(),
+    }
+}
+
+fn resolve_kind_dir() -> anyhow::Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("CCNC_VISIOND_KIND_DIR") {
+        return Ok(dir.into());
+    }
+    Ok(std::env::current_exe()?.with_file_name("ccnc_visiond_models"))
+}
+
 fn run_warmup_cache() -> io::Result<()> {
     let sched_cfg = sched::Config::from_env();
     let _ = sched_cfg.apply_current();
@@ -637,8 +667,14 @@ fn run_warmup_cache() -> io::Result<()> {
         Ok("cpu") => mnn::Backend::Cpu,
         _ => mnn::Backend::OpenClFp16,
     };
-    mnn::warmup_cache(&assets, &cache_dir, backend, sched_cfg.threads)
-        .map_err(|err| io::Error::other(format!("warmup-cache failed: {err:#}")))
+    mnn::warmup_cache(
+        &assets,
+        &resolve_kind_dir().map_err(io::Error::other)?,
+        &cache_dir,
+        backend,
+        sched_cfg.threads,
+    )
+    .map_err(|err| io::Error::other(format!("warmup-cache failed: {err:#}")))
 }
 
 fn run_check_cache() -> io::Result<()> {
@@ -647,8 +683,12 @@ fn run_check_cache() -> io::Result<()> {
     );
     assets::verify_mnn(&assets).map_err(io::Error::other)?;
     let cache_dir = mnn::cache_dir();
-    mnn::verify_all_caches_ready(&assets, &cache_dir)
-        .map_err(|err| io::Error::other(format!("check-cache failed: {err:#}")))
+    mnn::verify_all_caches_ready(
+        &assets,
+        &resolve_kind_dir().map_err(io::Error::other)?,
+        &cache_dir,
+    )
+    .map_err(|err| io::Error::other(format!("check-cache failed: {err:#}")))
 }
 
 fn warmup_if_needed() -> anyhow::Result<()> {
@@ -715,6 +755,52 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn road_frame_boxes_survive_a_disabled_classifier() {
+        let found = detect::FrontFound {
+            boxes: vec![(
+                yolox::Det {
+                    cls: 3,
+                    b: [1., 2., 31., 48.],
+                    score: 0.83,
+                },
+                false,
+            )],
+            image: pre::Img {
+                w: 0,
+                h: 0,
+                data: vec![],
+            },
+            night: false,
+        };
+        let frame = vipc::Frame {
+            frame_id: 42,
+            timestamp_sof: 15,
+            layout: nv12::Layout {
+                width: 1344,
+                height: 760,
+                stride: 1344,
+                uv_offset: 1344 * 760,
+            },
+            nv12: vec![],
+        };
+        let out = front_output(
+            None,
+            found,
+            &frame,
+            17,
+            Calibration::UNKNOWN,
+            Instant::now(),
+        );
+        assert_eq!(
+            (out.status, out.view, out.frame_id),
+            (Status::Frame, View::CropFront, 42)
+        );
+        assert_eq!(out.boxes.len(), 1);
+        assert_eq!(out.boxes[0].class_id, 3);
+        assert!(out.kinds.is_empty());
+    }
 
     #[test]
     fn largest_message_fits_the_queue() {

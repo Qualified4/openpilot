@@ -280,3 +280,111 @@ fn the_radar_age_bound_includes_exactly_150_ms() {
         assert_eq!(engine.objects()[0].cut_moto_hits, votes, "age {age_ns} ns");
     }
 }
+
+#[test]
+fn motorcycle_and_omitted_classifier_sequences_keep_the_expected_slot() {
+    use crate::vision::kind::{KindView, KIND_BUS, KIND_TRUCK};
+    // The fourth model class never reaches the map. Exercise its empty answer along with
+    // the preceding detection, a weak heavy answer, an existing vote and an inherited vote.
+    for case in 0..6 {
+        let cut_moto = matches!(case, 0 | 3 | 4);
+        let distance = if cut_moto { 3.5 } else { 12. };
+        let (mut engine, start) = near_track(&[(5, distance, 0.)]);
+        let id = engine.objects()[0].obj_id as u32;
+        if case == 3 {
+            engine
+                .tracker
+                .kinds
+                .force_confirmed_for_test(id, KIND_TRUCK);
+        } else if case == 4 {
+            engine
+                .tracker
+                .kinds
+                .force_confirmed_for_test(id + 1, KIND_TRUCK);
+            engine.tracker.kinds.inherit_confirmed(id + 1, id);
+        }
+        let raw = [radar(5, distance, 0., 0.)];
+        for tick in 1..=32 {
+            let now = start + f64::from(tick) * STEP;
+            let ns = (now * 1e9).round() as u64;
+            let detector_cls = if cut_moto { 3 } else { 2 };
+            let mut body = front_box(
+                distance,
+                0.,
+                if cut_moto { 0.8 } else { 1.8 },
+                detector_cls,
+                0.9,
+                cut_moto,
+            );
+            // Keep the body at a plausible motorcycle height.
+            if !cut_moto {
+                body.detection.xyxy[1] = body.detection.xyxy[3]
+                    - 1.5 * crate::vision::kind::FOCAL / (distance + det_rules::CAM2B);
+            }
+            let xyxy = body.detection.xyxy;
+            let mut detections = vec![body];
+            if case == 5 {
+                let mut smaller = front_box(distance, 0., 0.8, 2, 0.9, false);
+                smaller.detection.xyxy = xyxy;
+                smaller.detection.xyxy[1] += 12.;
+                detections.push(smaller);
+            }
+            frame(&mut engine, now, &detections);
+            let mut answers = Vec::new();
+            if case == 2 || case == 5 {
+                let mut xyxy = xyxy;
+                if case == 5 {
+                    // The larger box produced motorcycle and was omitted. Its sub-box is a car answer.
+                    xyxy[1] += 12.;
+                }
+                answers.push(KindResult {
+                    time_ns: ns,
+                    view: KindView::Front,
+                    xyxy,
+                    kind: if case == 5 {
+                        KIND_CAR
+                    } else if tick % 2 == 0 {
+                        KIND_TRUCK
+                    } else {
+                        KIND_BUS
+                    },
+                    prob: if case == 5 { 0.96 } else { 0.59 },
+                });
+            }
+            engine.observe_front_kinds(ns, &camera(), &answers);
+            let output = engine.step(EngineInput {
+                time: now,
+                speed: 0.,
+                yaw: None,
+                road: None,
+                radar: &raw,
+                lead: None,
+                vision: &[],
+                blind: [false; 2],
+                blinkers: [false; 2],
+                steering_pressed: false,
+            });
+            if tick == 32 {
+                let object = output
+                    .objects
+                    .iter()
+                    .find(|o| o.obj_id == u64::from(id))
+                    .unwrap();
+                let slot = output
+                    .slots
+                    .iter()
+                    .flatten()
+                    .find(|s| s.obj_id == object.obj_id)
+                    .expect("front slot");
+                assert_eq!(slot.kind, object.kind, "case {case}");
+                match case {
+                    0 => assert_eq!(slot.kind, VehicleKind::Motorcycle),
+                    1 | 2 => assert_ne!(slot.kind, VehicleKind::Heavy),
+                    3 | 4 => assert_eq!(slot.kind, VehicleKind::Heavy),
+                    5 => assert_eq!(slot.kind, VehicleKind::Car),
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+}
