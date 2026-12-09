@@ -166,6 +166,8 @@ pub fn update(
     } else {
         camera
     };
+    // Upstream runs the turn receiver before this cycle's vEgo * DT_CTRL integration.
+    let turn_distance = state.navigation.total_distance;
     state.navigation.speed_limit(
         &mut output,
         &input,
@@ -196,6 +198,12 @@ pub fn update(
         ret.set_vehicle_navi_section_active(output.section_active);
         ret.set_vehicle_navi_speed(float32(output.speed)?);
         ret.set_vehicle_navi_available(output.available);
+    }
+    if state.navi_turn_supported() {
+        let turn = state
+            .navi_turn
+            .update(state.inputs.pt.last_update, turn_distance);
+        super::navigation::navi_turn::publish(&mut ret, turn);
     }
     Ok(())
 }

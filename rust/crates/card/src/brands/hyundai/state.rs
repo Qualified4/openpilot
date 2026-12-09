@@ -41,6 +41,7 @@ pub struct State {
     pub inputs: Inputs,
     pub monitor: Monitor,
     pub navigation: Navigation,
+    pub navi_turn: super::navigation::navi_turn::NaviTurn,
     pub vehicle_gps: super::vehicle_gps::VehicleGps,
     pub navigation_policy: super::navigation::policy::Policy,
     pub navigation_config: super::navigation::policy::Config,
@@ -158,6 +159,7 @@ impl State {
             navigation,
             vehicle_gps: super::vehicle_gps::VehicleGps::default(),
             navigation_policy: super::navigation::policy::Policy::default(),
+            navi_turn: Default::default(),
             navigation_long_press: false,
             soft_hold: 0,
             speedcam_engaged: false,
@@ -204,6 +206,14 @@ impl State {
         })
     }
 
+    pub fn navi_turn_supported(&self) -> bool {
+        super::navigation::navi_turn::supported(
+            self.config.flags & f::CANFD != 0,
+            self.navigation.wrapped,
+            self.navigation.ev4,
+        )
+    }
+
     pub fn commit(&mut self, reader: car_state::Reader<'_>) -> Result<(), Error> {
         // set_root on a kept Builder leaves the old root in its arena, so card grew
         // by two CarStates a frame (~5 MB/min) until selfdrived's lowMemory.
@@ -219,6 +229,9 @@ impl State {
         now: u64,
     ) -> Result<Builder<HeapAllocator>, Error> {
         self.inputs.update(packets)?;
+        if self.navi_turn_supported() {
+            self.navi_turn.ingest(packets, self.config.bus.ecan);
+        }
         self.monitor
             .update(&mut self.inputs, &self.config, &self.settings, now)?;
         let mut message = Builder::new_default();
