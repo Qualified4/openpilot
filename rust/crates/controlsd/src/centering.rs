@@ -148,6 +148,13 @@ const FLOOR_CURVATURE_HOLD: f64 = 1. / 45.;
 /// below which it has ended, m/s².
 const FLOOR_RELEASE_TAU_S: f64 = 0.18;
 const FLOOR_END: f64 = 5e-3;
+/// In a curve the path term may take at most this share of the road's
+/// lateral acceleration toward the outside (a model cutting the curve).
+const OUTWARD_PATH_SHARE: f64 = 0.15;
+/// It may take more by what the car itself sits inside the centre beyond this, m.
+const OUTWARD_INSIDE_DEADBAND: f64 = 0.2;
+/// |road lateral acceleration| (m/s²) over which that limit comes in.
+const OUTWARD_RAMP: (f64, f64) = (0.1, 0.25);
 
 /// Why the correction is off or ramping out this step, as bits of `block`
 /// (ccnc-hda1 controlsState.lanelessCenteringBlock).
@@ -337,6 +344,9 @@ pub struct Centering {
     /// Last step's output came from the sure-line floor, or from the centre.
     floor_on: bool,
     centre_on: bool,
+    /// Last step's output was the centre's correction decaying while its
+    /// weight was 0 without a block.
+    release_on: bool,
 }
 
 /// What the single-line anchor remembers between model frames. Index 0 is
@@ -540,6 +550,29 @@ impl Anchor {
         // Never closer to the other line than its own floor.
         let room = [left, right].map(|(near, _)| (near - floor).max(0.));
         (deficit[0].min(room[1]) - deficit[1].min(room[0]), close)
+    }
+}
+
+/// The path term `path_term` (m/s²) when it pulls toward the outside of a
+/// curve of `kappa` (a model cutting it): at most `OUTWARD_PATH_SHARE` of the
+/// road's lateral acceleration, plus `per_m` (m/s² per m) for each metre the
+/// car offset `car` (lane centre − car, m) puts the car inside the centre past
+/// `OUTWARD_INSIDE_DEADBAND`. It ramps in from the term itself over
+/// `OUTWARD_RAMP`, so a straight keeps the term as it is and it never grows.
+fn limit_outward(path_term: f64, kappa: f64, road_accel: f64, car: f64, per_m: f64) -> f64 {
+    // NaN in the term, the curvature or the road keeps the term as it was.
+    if path_term * kappa < 0. && road_accel.abs() > OUTWARD_RAMP.0 {
+        let ramp = clip(
+            (road_accel.abs() - OUTWARD_RAMP.0) / (OUTWARD_RAMP.1 - OUTWARD_RAMP.0),
+            0.,
+            1.,
+        );
+        let inside = (-car * kappa.signum() - OUTWARD_INSIDE_DEADBAND).max(0.);
+        let limit = OUTWARD_PATH_SHARE * road_accel.abs() + per_m * inside;
+        let p = path_term.abs();
+        path_term.signum() * (p + (p.min(limit) - p) * ramp)
+    } else {
+        path_term
     }
 }
 
@@ -1254,11 +1287,9 @@ impl Centering {
                 } else {
                     0.
                 };
-                let wanted = clip(
-                    scale * accel_per_m * path + car_curve + self.integral,
-                    -cap,
-                    cap,
-                ) * weight;
+                let per_m = scale * accel_per_m;
+                let path_term = limit_outward(per_m * path, kappa, road_accel, car, per_m);
+                let wanted = clip(path_term + car_curve + self.integral, -cap, cap) * weight;
                 // The floor fills in what the centre's confidence leaves out,
                 // and the centre never moves the car toward a line too close.
                 let fill = if floor_ok {
@@ -1296,7 +1327,7 @@ impl Centering {
                 if !self.floor_on {
                     // Start from what was applied (a centre ramping in, or
                     // nothing), never from a pull toward the line it guards.
-                    let applied = if self.centre_on {
+                    let applied = if self.centre_on || self.release_on {
                         self.accel * self.blend
                     } else {
                         0.
@@ -1353,12 +1384,33 @@ impl Centering {
         } else if anchor.is_some() {
             self.block |= Block::Anchor as u32;
         }
+        // A lane the centre trusts less without any block (weight 0) lets
+        // the correction it was giving decay as it does, instead of stepping
+        // it out and back in. Only a correction still being given: never one
+        // a block, the floor or a close line already stopped, and never
+        // toward a sure line that is too close.
+        let was_outputting = self.centre_on || self.release_on;
+        let release_on = was_outputting
+            && !centre_on
+            && !floor_on
+            && fails == 0
+            && !(floor_close[0] > 0. && self.accel < 0.)
+            && !(floor_close[1] > 0. && self.accel > 0.);
+        if release_on {
+            if self.accel < lo {
+                self.block |= left_reasons;
+            }
+            if self.accel > hi {
+                self.block |= right_reasons;
+            }
+        }
         self.urgent = !floor_on && self.block & URGENT_BLOCKS != 0;
         self.floor_on = floor_on;
         self.centre_on = centre_on;
+        self.release_on = release_on;
         self.integral = clip(self.integral, lo, hi);
         self.accel = clip(self.accel, lo, hi);
-        self.accel_out = if centre_on || floor_on {
+        self.accel_out = if centre_on || floor_on || release_on {
             self.blend * self.accel * speed_ramp
         } else {
             0.
@@ -2544,5 +2596,463 @@ mod tests {
         assert_eq!(close(bounds(&XS)), (false, false));
         assert_eq!(close(bounds(far_back)), (false, false));
         assert_eq!(close(bounds(back)), (false, true));
+    }
+
+    fn with_stds(mut s: Sample<'_>, left: f64, right: f64) -> Sample<'_> {
+        let lane = s.lane.as_mut().unwrap();
+        lane.left_std = left;
+        lane.right_std = right;
+        s
+    }
+
+    /// One step on `s` as the next model frame.
+    fn next_frame(c: &mut Centering, s: &Sample<'_>) {
+        let frame_id = c.frame.map_or(s.frame_id, |id| id.wrapping_add(1));
+        c.update(&Sample { frame_id, ..*s });
+    }
+
+    /// 15 m/s on a curve whose road lateral acceleration is `road` m/s²
+    /// (sign of the curve), lines `left`/`right` and the path `path` m from
+    /// the car. Lines short of sure (0.75), so no floor or close line acts.
+    fn unsure_curve(road: f64, left: f64, right: f64, path: f64) -> (f64, [[f64; 33]; 3]) {
+        let k = road / 225.;
+        let (l, r, p) = bent(k, left, right, path);
+        (k, [l, r, p])
+    }
+
+    fn at_15<'a>(k: f64, lines: &'a [[f64; 33]; 3]) -> Sample<'a> {
+        with_probs(
+            Sample {
+                model_curvature: k,
+                ..base(15., &lines[0], &lines[1], &lines[2])
+            },
+            0.75,
+            0.75,
+        )
+    }
+
+    /// The centre's settled target on `at_15(k, lines)` at strength 1 (weight
+    /// 1, no floor): the limited path term, the car-curve term and the integral.
+    fn settled_target(c: &Centering, k: f64, lines: &[[f64; 33]; 3]) -> f64 {
+        let mut fails = 0;
+        let (car, path, margin) =
+            Centering::offsets(&at_15(k, lines).lane.unwrap(), 15., k, true, &mut fails).unwrap();
+        assert!(margin == 1. && fails == 0);
+        let road = k * 225.;
+        let ramp = super::clip((road.abs() - 0.3) / 0.7, 0., 1.);
+        let car_curve = if car * path > 0. {
+            0.12 * ramp * super::clip(car, -0.6, 0.6)
+        } else {
+            0.
+        };
+        let cap = super::accel_cap(1., road);
+        super::clip(
+            super::limit_outward(0.5 * path, k, road, car, 0.5) + car_curve + c.integral,
+            -cap,
+            cap,
+        )
+    }
+
+    #[test]
+    fn a_weight_that_flickers_to_zero_does_not_step_the_output() {
+        // 4b1 seg3: std crossing 0.40 frame by frame, no block
+        for k in [FLOOR_CURVE, -FLOOR_CURVE] {
+            let cut = curve(k, 0.5);
+            let mut c = Centering::default();
+            run(&mut c, &with_stds(on(k, &cut), 0.26, 0.26), 300);
+            let mut last = c.accel_out;
+            assert!(last.abs() > 0.02 && last * k < 0., "{last}");
+            for frame in 0..40 {
+                let std = if frame % 2 == 0 { 0.43 } else { 0.26 };
+                for (tick, (out, block)) in run(&mut c, &with_stds(on(k, &cut), std, std), 5)
+                    .into_iter()
+                    .enumerate()
+                {
+                    assert!((out - last).abs() < 0.01, "{frame}.{tick}: {last} -> {out}");
+                    assert!(out != 0. || last.abs() <= 0.02, "{frame}.{tick}: dropped");
+                    assert_eq!(block, 0, "{frame}.{tick}");
+                    last = out;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_weight_without_a_block_decays_the_output() {
+        for k in [FLOOR_CURVE, -FLOOR_CURVE] {
+            let cut = curve(k, 0.5);
+            let mut c = Centering::default();
+            run(&mut c, &on(k, &cut), 300);
+            let out0 = c.accel_out;
+            assert!(out0.abs() > 0.02 && c.blend == 1., "{out0}");
+            // std 0.45: weight 0, short of the Std block
+            let log = run(&mut c, &with_stds(on(k, &cut), 0.45, 0.45), 100);
+            assert!(log.iter().all(|(a, b)| *b == 0 && a * out0 > 0.), "{log:?}");
+            let expected = out0 * (-100. * super::DT / super::ACCEL_TAU_S).exp();
+            let out = log[99].0;
+            assert!(
+                (out - expected).abs() <= 1e-9 * out0.abs(),
+                "{out} vs {expected}"
+            );
+        }
+    }
+
+    /// A straight at 70 km/h: the centre pushing toward the right line
+    /// (`toward`) or away from it, then that line 1.3 m from the car, sure for
+    /// three frames, then the left line at std 0.45 (weight 0, no block).
+    fn close_right_line_at_zero_weight(toward: bool) -> (Centering, f64) {
+        let speed = 70. / 3.6;
+        let path = if toward { -0.3 } else { 0.3 };
+        let mut c = Centering::default();
+        run(&mut c, &sample(speed, &bent(0., -1.75, 1.75, path)), 300);
+        assert!(
+            c.accel_out * path < 0. && c.accel_out.abs() > 0.05,
+            "{}",
+            c.accel_out
+        );
+        let close = bent(0., -2.2, 1.3, path - 0.45);
+        run(&mut c, &sample(speed, &close), 15);
+        let accel = c.accel;
+        assert!(accel * path < 0., "{accel}");
+        (c, accel)
+    }
+
+    #[test]
+    fn a_decaying_output_never_pushes_toward_a_close_sure_line() {
+        let speed = 70. / 3.6;
+        let close = bent(0., -2.2, 1.3, -0.75);
+        let soft = with_stds(sample(speed, &close), 0.45, 0.);
+        // toward it: off at once, and no floor on a straight
+        let (mut c, _) = close_right_line_at_zero_weight(true);
+        let log = run(&mut c, &soft, 100);
+        assert!(c.anchor.sure[1] >= super::ACQUIRE_FRAMES);
+        assert!(c.accel > 0., "the residual is still there: {}", c.accel);
+        assert!(log.iter().all(|(a, b)| *a == 0. && *b == 0), "{log:?}");
+        assert!(!c.floor_on && !c.release_on);
+        // away from it: the output decays without a step
+        let (mut c, _) = close_right_line_at_zero_weight(false);
+        let before = c.accel_out;
+        let away = bent(0., -2.2, 1.3, -0.15);
+        let away = with_stds(sample(speed, &away), 0.45, 0.);
+        let log = run(&mut c, &away, 100);
+        assert!(c.release_on && !c.floor_on);
+        assert!(log.iter().all(|(a, b)| *a < 0. && *b == 0), "{log:?}");
+        assert!((log[0].0 - before).abs() < 0.01, "{before} -> {}", log[0].0);
+        assert!(log.windows(2).all(|w| w[1].0.abs() < w[0].0.abs()));
+    }
+
+    #[test]
+    fn two_sure_close_lines_never_meet_a_zero_weight_release() {
+        // `floor` drops `close` when both lines fall short. Both sure means
+        // both strong this frame (std ≤ 0.2, prob ≥ 0.8), so the weight is
+        // the offset margin's, and a margin of 0 is an Offset block.
+        let speed = 70. / 3.6;
+        let mut both = 0;
+        for (std, prob, path) in [
+            (0., 0.9, -0.3),
+            (0.1, 0.8, -0.3),
+            (0.2, 0.85, 0.3),
+            (0.2, 0.9, -1.2),
+            (0.45, 0.9, -0.3),
+        ] {
+            let mut c = Centering::default();
+            run(&mut c, &sample(speed, &bent(0., -1.75, 1.75, -0.3)), 300);
+            let narrow = bent(0., -1.35, 1.35, path);
+            let s = with_probs(with_stds(sample(speed, &narrow), std, std), prob, prob);
+            for _ in 0..200 {
+                next_frame(&mut c, &s);
+                if c.anchor.sure.iter().all(|n| *n >= super::ACQUIRE_FRAMES) {
+                    both += 1;
+                    assert!(!c.release_on, "{std} {prob} {path}: {:b}", c.block);
+                }
+            }
+        }
+        assert!(both > 0);
+    }
+
+    #[test]
+    fn a_curve_the_model_cuts_with_the_car_on_the_centre_loses_at_most_its_share() {
+        use super::limit_outward;
+        // the term: 0.5 m inside at 0.5 m/s² per m on a 1 m/s² road
+        for k in [1. / 225., -1. / 225.0_f64] {
+            let term = -k.signum() * 0.25;
+            let limited = limit_outward(term, k, k * 225., 0., 0.5);
+            assert!(limited * k < 0., "{limited}");
+            assert!((limited.abs() - 0.15).abs() < 1e-12, "{limited}");
+        }
+        // the output: centre on, no integral or car-curve term
+        for road in [1., -1.] {
+            let (k, lines) = unsure_curve(road, -1.75, 1.75, 0.5 * road);
+            let mut c = Centering::default();
+            let log = run(&mut c, &at_15(k, &lines), 800);
+            let (out, block) = log[799];
+            assert!(c.centre_on && block == 0, "{block:b}");
+            assert!(out * k < 0., "{out}");
+            // the share, less what the integral of a ~1 mm car offset takes
+            // (the output trails that integral's slow growth by ~1e-5)
+            let expected = settled_target(&c, k, &lines);
+            assert!((out - expected).abs() < 5e-5, "{out} vs {expected}");
+            assert!((out.abs() - 0.15).abs() < 1e-3, "{out}");
+            // unlimited it would be the whole 0.25, inside the curve cap
+            assert!(super::accel_cap(1., road) > 0.25 + 0.04);
+        }
+    }
+
+    #[test]
+    fn a_car_cut_inside_still_gets_the_cut_correction() {
+        use super::limit_outward;
+        // the term (PLAN example): 1.4 × 0.5 m/s² per m, path 0.6 m and car
+        // 0.5 m inside on a 1 m/s² road: 0.15 + 0.7 × (0.5 − 0.2) = 0.36 of 0.42
+        for k in [1. / 225., -1. / 225.0_f64] {
+            let s = k.signum();
+            let limited = limit_outward(-s * 0.42, k, s, -s * 0.5, 0.7);
+            assert!((limited + s * 0.36).abs() < 1e-12, "{limited}");
+            // never more than the term itself
+            assert_eq!(limit_outward(-s * 0.42, k, s, -s * 1.2, 0.7), -s * 0.42);
+            // the deadband: nothing more up to 0.2 m inside
+            let at_deadband = limit_outward(-s * 0.42, k, s, -s * 0.2, 0.7);
+            assert!((at_deadband + s * 0.15).abs() < 1e-12, "{at_deadband}");
+            assert_eq!(limit_outward(-s * 0.42, k, s, s * 0.5, 0.7), at_deadband);
+        }
+        // the output: car 0.25 m inside, path 0.5 m inside the centre. The
+        // integral saturates (0.08) and the car-curve term adds 0.12 × 0.25.
+        let mut centred = 0.;
+        for road in [1., -1.] {
+            let s = road;
+            let (k, lines) = unsure_curve(road, -0.25 * s - 1.75, -0.25 * s + 1.75, 0.25 * s);
+            let mut c = Centering::default();
+            let log = run(&mut c, &at_15(k, &lines), 2500);
+            let (out, block) = log[2499];
+            assert!(c.centre_on && block == 0, "{block:b}");
+            assert!((c.integral + s * 0.08).abs() < 1e-12, "{}", c.integral);
+            let expected = settled_target(&c, k, &lines);
+            assert!((out - expected).abs() < 1e-5, "{out} vs {expected}");
+            let nominal = -s * (0.15 + 0.5 * (0.25 - 0.2) + 0.12 * 0.25 + 0.08);
+            assert!((out - nominal).abs() < 2e-3, "{out} vs {nominal}");
+            let (k0, lines0) = unsure_curve(road, -1.75, 1.75, 0.5 * s);
+            let mut c0 = Centering::default();
+            centred = run(&mut c0, &at_15(k0, &lines0), 800)[799].0;
+            assert!(out.abs() > centred.abs() + 0.1, "{out} vs {centred}");
+        }
+        assert!(centred != 0.);
+    }
+
+    #[test]
+    fn the_outward_limit_leaves_straights_and_inward_pulls_alone() {
+        use super::limit_outward;
+        let kappas: [f64; 8] = [0., -0., 1e-300, -1e-300, 1e-6, -1e-6, 1. / 225., -1. / 225.];
+        let terms = [-0.5, -0.25, -1e-12, -0., 0., 1e-12, 0.25, 0.5];
+        for k in kappas {
+            for term in terms {
+                for car in [-0.6, -0.2, 0., 0.2, 0.6] {
+                    for per_m in [0.5, 1.4] {
+                        // |road| up to 0.1: the term as it was, bit for bit
+                        for road in [0., 0.05, 0.1] {
+                            let road = road * k.signum();
+                            let got = limit_outward(term, k, road, car, per_m);
+                            assert_eq!(got.to_bits(), term.to_bits(), "{k} {term} {road}");
+                        }
+                        // inward (or no curve) on any road: unchanged
+                        if term * k >= 0. {
+                            for road in [0.2, 1., 3.] {
+                                let got = limit_outward(term, k, road, car, per_m);
+                                assert_eq!(got.to_bits(), term.to_bits(), "{k} {term} {road}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // NaN keeps the term
+        assert!(limit_outward(f64::NAN, 1e-3, 1., 0., 0.5).is_nan());
+        assert_eq!(limit_outward(-0.3, f64::NAN, 1., 0., 0.5), -0.3);
+        assert_eq!(limit_outward(-0.3, 1e-3, f64::NAN, 0., 0.5), -0.3);
+        // the ramp is continuous at both ends, mirrored, and never grows the term
+        for s in [1., -1.] {
+            let f = |road: f64| limit_outward(-s * 0.3, s * 1e-3, s * road, 0., 0.5);
+            assert!((f(0.1 + 1e-9) + s * 0.3).abs() < 1e-8);
+            assert!((f(0.25 - 1e-9) - f(0.25)).abs() < 1e-8);
+            assert!((f(0.25) + s * 0.0375).abs() < 1e-12, "{}", f(0.25));
+            let mut last = 0.3;
+            for i in 0..=150 {
+                let v = -s * f(0.1 + i as f64 * 1e-3);
+                assert!(v <= last + 1e-15 && v > 0., "{i}: {v}");
+                last = v;
+            }
+            assert_eq!(
+                limit_outward(-s * 0.3, s * 1e-3, s * 0.2, 0., 0.5),
+                -limit_outward(s * 0.3, -s * 1e-3, -s * 0.2, 0., 0.5)
+            );
+        }
+        // update: a gentle curve whose path term is past the cap with an
+        // integral against it (Codex M1). The step's target is the clip of
+        // the whole sum, as before the limit.
+        for road in [0.05, 0.1, -0.05, -0.1] {
+            let (mut k, centred) = unsure_curve(road, -1.75, 1.75, 0.);
+            while (k * 225.).abs() > road.abs() {
+                k = f64::from_bits(k.to_bits() - 1);
+            }
+            let mut c = Centering::default();
+            run(&mut c, &at_15(k, &centred), 100);
+            let s = road.signum();
+            c.integral = 0.04 * s;
+            c.accel = 0.;
+            let cut = bent(k, -1.75, 1.75, 0.4 * s);
+            let cut = [cut.0, cut.1, cut.2];
+            let sample = at_15(k, &cut);
+            next_frame(&mut c, &sample);
+            assert!(c.centre_on && c.block == 0, "{:b}", c.block);
+            assert_eq!(c.curvature_limits, (f64::NEG_INFINITY, f64::INFINITY));
+            let mut fails = 0;
+            let (_, path, margin) =
+                Centering::offsets(&sample.lane.unwrap(), 15., k, false, &mut fails).unwrap();
+            assert!(margin == 1. && fails == 0);
+            let term = 0.5 * path;
+            let cap = super::accel_cap(1., k * 225.);
+            assert!(
+                term * s < -cap && c.integral * s > 0.03,
+                "{term} {}",
+                c.integral
+            );
+            let target = super::clip(term + c.integral, -cap, cap);
+            let step = super::ACCEL_RATE_MAX * super::DT;
+            let expected = 0. + super::clip(target * super::DT / super::ACCEL_TAU_S, -step, step);
+            assert_eq!(c.accel.to_bits(), expected.to_bits(), "{road}");
+            // the plan's first form (term capped first) would differ
+            let early = super::clip(term, -cap, cap) + c.integral;
+            assert!((early - target).abs() > 0.01);
+        }
+    }
+
+    #[test]
+    fn a_floor_taking_over_a_decaying_output_starts_from_it() {
+        let k = FLOOR_CURVE;
+        let cut = curve(k, 0.5);
+        // the centre ramping in (blend < 1), then weight 0 at std 0.45
+        let ramping = |c: &mut Centering| {
+            run(c, &on(k, &cut), 60);
+            run(c, &with_stds(on(k, &cut), 0.45, 0.45), 20);
+            assert!(
+                c.release_on && c.blend < 1. && c.accel_out < -0.02,
+                "{}",
+                c.accel_out
+            );
+        };
+        // the inside (right, + y) line comes 1.3 m close and sure: the floor
+        // pushes out, as the release does
+        let inside = bent(k, -2.2, 1.3, 0.05);
+        let inside = with_stds(on(k, &inside), 0.45, 0.);
+        let mut c = Centering::default();
+        ramping(&mut c);
+        let log = run(&mut c, &inside, 100);
+        let start = log.iter().position(|(_, b)| b & FLOOR != 0).unwrap();
+        let before = if start == 0 { -1. } else { log[start - 1].0 };
+        assert!(start > 0 && before < -0.01, "{start} {before}");
+        assert!(
+            (log[start].0 - before).abs() < 0.01,
+            "{before} -> {}",
+            log[start].0
+        );
+        assert!(log[start..].iter().all(|(a, b)| *a < 0. && b & FLOOR != 0));
+        // the outside (left) line instead: the floor pushes in, against the
+        // release, so it starts from nothing and never pulls toward that line
+        let outside = bent(k, -1.3, 2.2, 0.95);
+        let outside = with_stds(on(k, &outside), 0., 0.45);
+        let mut c = Centering::default();
+        ramping(&mut c);
+        let log = run(&mut c, &outside, 100);
+        let start = log.iter().position(|(_, b)| b & FLOOR != 0).unwrap();
+        assert!(log[start - 1].0 < -0.01, "{:?}", log[start - 1]);
+        assert!(log[start..].iter().all(|(a, _)| *a >= 0.), "{log:?}");
+        assert!(log[start].0 <= super::ACCEL_RATE_MAX * super::DT + 1e-12);
+        // a release at exactly 0, or a hair against the floor: from nothing
+        for residual in [0., 1e-12] {
+            let mut c = Centering::default();
+            ramping(&mut c);
+            c.accel = residual;
+            let log = run(&mut c, &inside, 100);
+            let start = log.iter().position(|(_, b)| b & FLOOR != 0).unwrap();
+            assert!(
+                log[start].0 <= 0. && log[start].0 >= -super::ACCEL_RATE_MAX * super::DT - 1e-12
+            );
+            assert!(log[start..].iter().all(|(a, _)| *a <= 0.), "{log:?}");
+        }
+    }
+
+    #[test]
+    fn a_correction_a_block_or_close_line_stopped_does_not_come_back_at_zero_weight() {
+        // Std block (std 0.7) over a pushing centre, then std 0.45: the block
+        // ends with the weight at 0 and the old correction stays off.
+        for k in [FLOOR_CURVE, -FLOOR_CURVE] {
+            let cut = curve(k, 0.5);
+            let mut c = Centering::default();
+            run(&mut c, &on(k, &cut), 300);
+            assert!(c.accel_out.abs() > 0.05);
+            let log = run(&mut c, &with_stds(on(k, &cut), 0.7, 0.7), 50);
+            let std = super::Block::Std as u32;
+            assert!(log.iter().all(|(a, b)| *a == 0. && b & std != 0));
+            let log = run(&mut c, &with_stds(on(k, &cut), 0.45, 0.45), 100);
+            assert!(log.iter().any(|(_, b)| *b == 0), "the block ends");
+            assert!(c.accel.abs() > 0.005, "a residual remains: {}", c.accel);
+            assert!(log.iter().all(|(a, _)| *a == 0.), "{log:?}");
+            assert!(!c.release_on);
+        }
+        // the close-line guard stopped it; the line moves off, weight still 0
+        let speed = 70. / 3.6;
+        let (mut c, _) = close_right_line_at_zero_weight(true);
+        let close = bent(0., -2.2, 1.3, -0.75);
+        run(&mut c, &with_stds(sample(speed, &close), 0.45, 0.), 20);
+        assert_eq!(c.accel_out, 0.);
+        let clear = bent(0., -1.75, 1.75, -0.3);
+        let log = run(&mut c, &with_stds(sample(speed, &clear), 0.45, 0.), 100);
+        assert!(c.accel > 0., "a residual remains: {}", c.accel);
+        assert!(log.iter().all(|(a, b)| *a == 0. && *b == 0), "{log:?}");
+    }
+
+    #[test]
+    fn traffic_or_bsd_stopping_a_decaying_output_is_logged() {
+        let lead = [super::SideLead {
+            status: true,
+            radar: true,
+            d_rel: 2.,
+            y_rel: 3.5,
+            v_lead: 15.,
+            v_lat: 0.,
+        }];
+        for k in [FLOOR_CURVE, -FLOOR_CURVE] {
+            let cut = curve(k, 0.5);
+            let soft = with_stds(on(k, &cut), 0.45, 0.45);
+            // a left curve's correction is + (right): the right side stops it
+            let left = k < 0.;
+            for (why, s, bit) in [
+                (
+                    "bsd",
+                    Sample {
+                        left_blindspot: !left,
+                        right_blindspot: left,
+                        ..soft
+                    },
+                    super::Block::Bsd as u32,
+                ),
+                (
+                    "traffic",
+                    Sample {
+                        leads_left: if left { &[] } else { &lead },
+                        leads_right: if left { &lead } else { &[] },
+                        ..soft
+                    },
+                    super::Block::Side as u32,
+                ),
+            ] {
+                let mut c = Centering::default();
+                run(&mut c, &on(k, &cut), 300);
+                run(&mut c, &soft, 10);
+                assert!(c.release_on && c.accel_out.abs() > 0.02, "{why}");
+                let log = run(&mut c, &s, 50);
+                assert!(log[0].1 & bit != 0, "{why}: {:b}", log[0].1);
+                assert!(log.iter().all(|(a, _)| *a == 0.), "{why}: {log:?}");
+                assert_eq!(c.accel, 0., "{why}");
+            }
+        }
     }
 }
