@@ -67,11 +67,15 @@ fn remember(params: &Params) -> Result<(), openpilot_params::Error> {
     }
 }
 
+/// One delivery attempt. `known` receives the model as soon as this attempt
+/// has identified it (local pin or fetched manifest), so a later failure can
+/// name it.
 fn update(
     config: &DeliveryConfig<'_>,
     reporter: &mut Reporter,
     retry_network: bool,
     cancelled: &AtomicBool,
+    known: &mut Option<Manifest>,
 ) -> Result<bool, Error> {
     let started = Instant::now();
     let empty = || Values {
@@ -90,7 +94,10 @@ fn update(
         smoke::wall_time()?,
     )?;
     let packaged = match super::source_manifest(config.manifest_url) {
-        Some(model) => super::packaged::seed(config.paths, &model)?,
+        Some(model) => {
+            *known = Some(model.clone());
+            super::packaged::seed(config.paths, &model)?
+        }
         None => false,
     };
     if !retry_network
@@ -125,6 +132,7 @@ fn update(
         }
     }
     let model = fetch_manifest(&super::agent(15), config.manifest_url)?;
+    *known = Some(model.clone());
     let (path, changed) = ensure_fallible(
         &super::agent(30),
         &model,
@@ -338,39 +346,22 @@ fn deliver(
     let mut reporter = Reporter::new(&config.paths.cache, smoke::wall_time()?);
     let mut attempts = 0u32;
     while !cancelled.load(Ordering::Acquire) {
-        match update(config, &mut reporter, retry_network, cancelled) {
+        // Each attempt identifies its own model; nothing carries over.
+        let mut known = None;
+        match update(config, &mut reporter, retry_network, cancelled, &mut known) {
             Ok(delivered) => return Ok(delivered),
             Err(error) => {
                 if cancelled.load(Ordering::Acquire) {
                     return Ok(false);
                 }
-                let class = match &error {
-                    Error::Delivery(error) => super::delivery_error::classify(error),
-                    Error::Io(error) => super::delivery_error::io(error),
-                    Error::Params(openpilot_params::Error::Io(error))
-                    | Error::Clock(crate::Error::Io(error)) => super::delivery_error::io(error),
-                    _ => super::delivery_error::Classification {
-                        code: "install",
-                        retryable: false,
-                    },
-                };
                 attempts = attempts.saturating_add(1);
-                let retry = retry_network && class.retryable;
-                let detail: String = error.to_string().chars().take(2000).collect();
-                reporter.error(
-                    if retry {
-                        Phase::WaitingForNetwork
-                    } else {
-                        Phase::Error
-                    },
-                    Values {
-                        model: None,
-                        downloaded: None,
-                        detail: Some(&detail),
-                    },
-                    class,
+                let (class, retry) = report_failure(
+                    &mut reporter,
+                    &error,
+                    known.as_ref(),
+                    &config.paths.assets,
+                    retry_network,
                     attempts,
-                    if retry { 30 } else { 0 },
                     smoke::wall_time()?,
                 )?;
                 writeln!(
@@ -399,6 +390,81 @@ fn deliver(
         }
     }
     Ok(false)
+}
+
+/// Writes the failed attempt to `status.json`, naming the model the attempt
+/// had identified (or none) and, for a missing file, which companion of that
+/// model is absent. Returns the classification and whether to retry.
+fn report_failure(
+    reporter: &mut Reporter,
+    error: &Error,
+    known: Option<&Manifest>,
+    assets: &Path,
+    retry_network: bool,
+    attempts: u32,
+    wall_time: f64,
+) -> Result<(super::delivery_error::Classification, bool), Error> {
+    let class = match error {
+        Error::Delivery(error) => super::delivery_error::classify(error),
+        Error::Io(error) => super::delivery_error::io(error),
+        Error::Params(openpilot_params::Error::Io(error))
+        | Error::Clock(crate::Error::Io(error)) => super::delivery_error::io(error),
+        _ => super::delivery_error::Classification {
+            code: "install",
+            retryable: false,
+        },
+    };
+    let retry = retry_network && class.retryable;
+    let mut detail = error.to_string();
+    if let Some(missing) = known.and_then(|model| missing_companions(error, assets, model)) {
+        detail = format!("{detail}; {missing}");
+    }
+    let detail: String = detail.chars().take(2000).collect();
+    reporter.error(
+        if retry {
+            Phase::WaitingForNetwork
+        } else {
+            Phase::Error
+        },
+        Values {
+            model: known,
+            downloaded: None,
+            detail: Some(&detail),
+        },
+        class,
+        attempts,
+        if retry { 30 } else { 0 },
+        wall_time,
+    )?;
+    Ok((class, retry))
+}
+
+/// For a "file not found" failure: the asset root, or the companions of
+/// `model` under it, that do not exist. `None` for any other error or when
+/// nothing is missing, so other details stay as they were.
+fn missing_companions(error: &Error, assets: &Path, model: &Manifest) -> Option<String> {
+    let io = match error {
+        Error::Io(io) | Error::Delivery(super::Error::Io(io)) => io,
+        _ => return None,
+    };
+    if io.kind() != std::io::ErrorKind::NotFound {
+        return None;
+    }
+    if !assets.is_dir() {
+        return Some(format!("eGPU asset root missing: {}", assets.display()));
+    }
+    let missing: Vec<String> = ["manifest.json", "model.hcq-meta.json", "model.hcq.json"]
+        .iter()
+        .map(|name| format!("models/{}/{name}", model.sha256))
+        .filter(|relative| !assets.join(relative).is_file())
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "missing native companion under {}: {}",
+            assets.display(),
+            missing.join(", ")
+        )
+    })
 }
 
 #[cfg(test)]

@@ -16,12 +16,22 @@
 //! `delta-store-reused.txt` (`<tag>\t<asset>\t<size>`); `delta-assets.txt`
 //! still lists every blob.
 //!
+//! `--verify-usbgpu-models MANIFEST REPO_ROOT` is the eGPU model gate: every
+//! selectable (non-retired) catalog model must ship its three native companion
+//! files under `rust/bin/usbgpu-assets/models/<sha256>/`, byte-identical to
+//! `device-inputs/usbgpu-models/<sha256>/` and not executable. Both trees are
+//! compared in both directions; any missing, extra, hidden, linked, aliased or
+//! differing path is listed and the exit is non-zero. The same check runs
+//! before packing with `--verify-usbgpu-models REPO_ROOT` and then writes
+//! nothing when it fails.
+//!
 //! This lives in the binary, not in `pack`, so the library linked into
 //! `openpilot-runtime-install` stays byte-identical.
 use openpilot_runtime_installer::{pack, Result};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -29,18 +39,46 @@ use std::{
 
 const INDEX_ASSET: &str = "runtime-delta.json";
 const REUSED_ASSETS: &str = "delta-store-reused.txt";
-const USAGE: &str = "usage: openpilot-runtime-delta-pack [--store-generation N] [--store-sizes FILE] ARTIFACTS OUT \
-                     | --delta-bytes OLD_MANIFEST INDEX | --verify-store-sizes INDEX STORE_SIZES";
+const USAGE: &str =
+    "usage: openpilot-runtime-delta-pack [--store-generation N] [--store-sizes FILE] \
+                     [--verify-usbgpu-models REPO_ROOT] ARTIFACTS OUT \
+                     | --delta-bytes OLD_MANIFEST INDEX | --verify-store-sizes INDEX STORE_SIZES \
+                     | --verify-usbgpu-models MANIFEST REPO_ROOT";
+
+/// One parsed command line.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    DeltaBytes { old: PathBuf, index: PathBuf },
+    VerifyStoreSizes { index: PathBuf, sizes: PathBuf },
+    VerifyUsbgpuModels { manifest: PathBuf, repo: PathBuf },
+    Pack(PackArgs),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PackArgs {
+    store: pack::BlobStore,
+    store_sizes: Option<PathBuf>,
+    verify_models: Option<PathBuf>,
+    artifacts: PathBuf,
+    out: PathBuf,
+}
 
 fn main() {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
-    let result = match args.as_slice() {
-        [flag, old, index] if flag.as_os_str() == "--delta-bytes" => pack::delta_bytes(old, index)
-            .map(|(files, bytes)| println!("delta_files={files} delta_bytes={bytes}")),
-        [flag, index, sizes] if flag.as_os_str() == "--verify-store-sizes" => {
-            verify_cli(index, sizes)
+    let command = match parse(&args) {
+        Ok(command) => command,
+        Err(why) => {
+            eprintln!("runtime delta pack: {why}");
+            eprintln!("{USAGE}");
+            std::process::exit(2);
         }
-        _ => pack_cli(&args),
+    };
+    let result = match command {
+        Command::DeltaBytes { old, index } => pack::delta_bytes(&old, &index)
+            .map(|(files, bytes)| println!("delta_files={files} delta_bytes={bytes}")),
+        Command::VerifyStoreSizes { index, sizes } => verify_cli(&index, &sizes),
+        Command::VerifyUsbgpuModels { manifest, repo } => models_cli(&manifest, &repo),
+        Command::Pack(args) => pack_cli(args),
     };
     if let Err(error) = result {
         eprintln!("runtime delta pack: {error}");
@@ -48,57 +86,127 @@ fn main() {
     }
 }
 
-fn usage() -> ! {
-    eprintln!("{USAGE}");
-    std::process::exit(2);
+fn is_flag(arg: &Path) -> bool {
+    arg.to_string_lossy().starts_with("--")
 }
 
-fn pack_cli(args: &[PathBuf]) -> Result<()> {
+fn parse(args: &[PathBuf]) -> std::result::Result<Command, String> {
+    let flag = |arg: &PathBuf, name: &str| arg.as_os_str() == name;
+    match args {
+        [f, old, index] if flag(f, "--delta-bytes") => {
+            return Ok(Command::DeltaBytes {
+                old: old.clone(),
+                index: index.clone(),
+            })
+        }
+        [f, index, sizes] if flag(f, "--verify-store-sizes") => {
+            return Ok(Command::VerifyStoreSizes {
+                index: index.clone(),
+                sizes: sizes.clone(),
+            })
+        }
+        [f, manifest, repo] if flag(f, "--verify-usbgpu-models") => {
+            if is_flag(manifest) || is_flag(repo) {
+                return Err("--verify-usbgpu-models takes MANIFEST REPO_ROOT".into());
+            }
+            return Ok(Command::VerifyUsbgpuModels {
+                manifest: manifest.clone(),
+                repo: repo.clone(),
+            });
+        }
+        _ => {}
+    }
     let mut store = pack::BlobStore::CURRENT;
-    let mut store_sizes = None;
-    let mut generation_set = false;
+    let (mut generation_set, mut store_sizes, mut verify_models) = (false, None, None);
     let mut rest = args;
     loop {
         match rest {
-            [flag, value, tail @ ..]
-                if flag.as_os_str() == "--store-generation" && !generation_set =>
-            {
-                let Some(generation) = value.to_str().and_then(|g| g.parse().ok()) else {
-                    eprintln!("runtime delta pack: store generation must be a number");
-                    std::process::exit(2);
-                };
-                store.generation = generation;
+            [f, value, tail @ ..] if flag(f, "--store-generation") && !generation_set => {
+                store.generation = value
+                    .to_str()
+                    .and_then(|g| g.parse().ok())
+                    .ok_or("store generation must be a number")?;
                 generation_set = true;
                 rest = tail;
             }
-            [flag, value, tail @ ..]
-                if flag.as_os_str() == "--store-sizes" && store_sizes.is_none() =>
+            [f, value, tail @ ..]
+                if flag(f, "--store-sizes") && store_sizes.is_none() && !is_flag(value) =>
             {
-                store_sizes = Some(read_store_sizes(value)?);
+                store_sizes = Some(value.clone());
                 rest = tail;
             }
-            [artifacts, out] if !artifacts.to_string_lossy().starts_with("--") => {
-                let report = pack::run(artifacts, out, store)?;
-                let (reused, packed_bytes) = match &store_sizes {
-                    Some(sizes) => keep_store_sizes(out, store, sizes)?,
-                    None => (0, report.packed_bytes),
-                };
-                println!(
-                    "files={} blobs={} packed_bytes={packed_bytes} store_generation={} fullest_shard={}{}",
-                    report.files,
-                    report.blobs,
-                    store.generation,
-                    report.fullest_shard,
-                    match store_sizes {
-                        Some(_) => format!(" reused_blobs={reused}"),
-                        None => String::new(),
-                    }
-                );
-                return Ok(());
+            [f, value, tail @ ..]
+                if flag(f, "--verify-usbgpu-models")
+                    && verify_models.is_none()
+                    && !is_flag(value) =>
+            {
+                verify_models = Some(value.clone());
+                rest = tail;
             }
-            _ => usage(),
+            [artifacts, out] if !is_flag(artifacts) && !is_flag(out) => {
+                return Ok(Command::Pack(PackArgs {
+                    store,
+                    store_sizes,
+                    verify_models,
+                    artifacts: artifacts.clone(),
+                    out: out.clone(),
+                }))
+            }
+            _ => return Err("unrecognised arguments".into()),
         }
     }
+}
+
+fn pack_cli(args: PackArgs) -> Result<()> {
+    let PackArgs {
+        store,
+        store_sizes,
+        verify_models,
+        artifacts,
+        out,
+    } = args;
+    let store_sizes = store_sizes.map(|p| read_store_sizes(&p)).transpose()?;
+    if let Some(repo) = &verify_models {
+        // Checked before anything is written, so a failing package leaves no output.
+        models_cli(&artifacts.join("runtime-manifest.json"), repo)?;
+    }
+    let report = pack::run(&artifacts, &out, store)?;
+    let (reused, packed_bytes) = match &store_sizes {
+        Some(sizes) => keep_store_sizes(&out, store, sizes)?,
+        None => (0, report.packed_bytes),
+    };
+    println!(
+        "files={} blobs={} packed_bytes={packed_bytes} store_generation={} fullest_shard={}{}",
+        report.files,
+        report.blobs,
+        store.generation,
+        report.fullest_shard,
+        match store_sizes {
+            Some(_) => format!(" reused_blobs={reused}"),
+            None => String::new(),
+        }
+    );
+    Ok(())
+}
+
+/// Runs the eGPU model gate and prints its findings; any finding is an error.
+fn models_cli(manifest: &Path, repo: &Path) -> Result<()> {
+    let report = verify_usbgpu_models(manifest, repo)?;
+    for problem in &report.problems {
+        println!("{problem}");
+    }
+    println!(
+        "usbgpu_models={} expected_files={} problems={}",
+        report.models,
+        report.models * COMPANIONS.len(),
+        report.problems.len()
+    );
+    if !report.problems.is_empty() {
+        return Err(invalid(
+            "eGPU model companions are incomplete; do not publish".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn verify_cli(index: &Path, sizes: &Path) -> Result<()> {
@@ -253,11 +361,231 @@ fn verify_store_sizes(index: &Path, sizes: &StoreSizes) -> Result<(usize, Vec<Si
     Ok((index.blobs.len(), mismatches))
 }
 
+/// The native companion files each selectable eGPU model ships.
+const COMPANIONS: [&str; 3] = ["manifest.json", "model.hcq-meta.json", "model.hcq.json"];
+const CATALOG: &str = "openpilot/selfdrive/modeld/model_catalog/catalog.json";
+const INPUT_MODELS: &str = "device-inputs/usbgpu-models";
+const PACKAGED_MODELS: &str = "rust/bin/usbgpu-assets/models/";
+
+#[derive(Debug, Default)]
+struct ModelsReport {
+    /// Selectable catalog models the gate expects.
+    models: usize,
+    /// One tab-separated line per finding: `<kind>\t<path>[\t<detail>]`.
+    problems: Vec<String>,
+}
+
+/// SHA-256 of every selectable (non-retired) catalog model.
+fn selectable_models(repo: &Path) -> Result<BTreeSet<String>> {
+    let path = repo.join(CATALOG);
+    let catalog: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(
+        &fs::read(&path).map_err(|e| invalid(format!("{}: {e}", path.display())))?,
+    )?;
+    let mut models = BTreeSet::new();
+    for (key, entry) in &catalog {
+        if entry.get("retired") == Some(&serde_json::Value::Bool(true)) {
+            continue;
+        }
+        let sha = entry
+            .pointer("/egpu/sha256")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| is_sha256(s))
+            .ok_or_else(|| invalid(format!("{CATALOG}: {key} has no lowercase egpu.sha256")))?;
+        models.insert(sha.to_owned());
+    }
+    if models.is_empty() {
+        return Err(invalid(format!("{CATALOG}: no selectable model")));
+    }
+    Ok(models)
+}
+
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn file_sha256(path: &Path) -> Result<String> {
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// A path relative to a models root, refused when it could name the same file
+/// another way (empty, `.`, `..`, absolute, backslash) or is hidden.
+fn path_fault(relative: &str) -> Option<&'static str> {
+    if relative.contains('\\') {
+        return Some("bad_path");
+    }
+    for segment in relative.split('/') {
+        match segment {
+            "" | "." | ".." => return Some("bad_path"),
+            s if s.starts_with('.') => return Some("hidden"),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Regular files under `root` by relative path, with their SHA-256 and
+/// executable bit. Links, hidden entries, empty directories and anything that
+/// is not a file or directory are reported instead.
+fn walk_inputs(
+    root: &Path,
+    problems: &mut Vec<String>,
+) -> Result<BTreeMap<String, (String, bool)>> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta =
+        fs::symlink_metadata(root).map_err(|e| invalid(format!("{}: {e}", root.display())))?;
+    if !meta.is_dir() {
+        return Err(invalid(format!(
+            "{} is not a directory (links are refused)",
+            root.display()
+        )));
+    }
+    let mut files = BTreeMap::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(relative) = pending.pop() {
+        let mut entries: Vec<_> =
+            fs::read_dir(root.join(&relative))?.collect::<std::io::Result<_>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        if entries.is_empty() && !relative.as_os_str().is_empty() {
+            problems.push(format!("empty_dir\t{INPUT_MODELS}/{}", relative.display()));
+        }
+        for entry in entries {
+            let child = relative.join(entry.file_name());
+            let shown = format!("{INPUT_MODELS}/{}", child.display());
+            let Some(name) = child.to_str().map(str::to_owned) else {
+                problems.push(format!("bad_path\t{shown}"));
+                continue;
+            };
+            let meta = fs::symlink_metadata(entry.path())?;
+            if meta.file_type().is_symlink() {
+                problems.push(format!("symlink\t{shown}"));
+            } else if entry.file_name().to_string_lossy().starts_with('.') {
+                problems.push(format!("hidden\t{shown}"));
+            } else if meta.is_dir() {
+                pending.push(child);
+            } else if meta.is_file() {
+                let executable = meta.permissions().mode() & 0o111 != 0;
+                files.insert(name, (file_sha256(&entry.path())?, executable));
+            } else {
+                problems.push(format!("not_a_file\t{shown}"));
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The packaged model files of a runtime manifest, by path relative to
+/// `rust/bin/usbgpu-assets/models/`.
+fn packaged_models(
+    manifest: &Path,
+    problems: &mut Vec<String>,
+) -> Result<BTreeMap<String, (String, bool)>> {
+    #[derive(Deserialize)]
+    struct File {
+        path: String,
+        sha256: String,
+        executable: bool,
+    }
+    #[derive(Deserialize)]
+    struct Manifest {
+        files: Vec<File>,
+    }
+    if !manifest.is_file() {
+        return Err(invalid(format!(
+            "{} is not a runtime manifest file",
+            manifest.display()
+        )));
+    }
+    let manifest: Manifest = serde_json::from_slice(&fs::read(manifest)?)?;
+    let mut files = BTreeMap::new();
+    let mut folded = BTreeMap::new();
+    let prefix_folded = PACKAGED_MODELS.to_ascii_lowercase();
+    for file in manifest.files {
+        let lower = file.path.to_ascii_lowercase();
+        if let Some(previous) = folded.insert(lower.clone(), file.path.clone()) {
+            let kind = if previous == file.path {
+                "duplicate"
+            } else {
+                "case_alias"
+            };
+            problems.push(format!("{kind}\t{}\t{previous}", file.path));
+            continue;
+        }
+        let Some(relative) = file.path.strip_prefix(PACKAGED_MODELS) else {
+            if lower.starts_with(&prefix_folded) {
+                problems.push(format!("case_alias\t{}", file.path));
+            }
+            continue;
+        };
+        if let Some(kind) = path_fault(relative) {
+            problems.push(format!("{kind}\t{}", file.path));
+            continue;
+        }
+        files.insert(relative.to_owned(), (file.sha256, file.executable));
+    }
+    Ok(files)
+}
+
+/// The eGPU model gate (see the module comment).
+fn verify_usbgpu_models(manifest: &Path, repo: &Path) -> Result<ModelsReport> {
+    let models = selectable_models(repo)?;
+    let mut problems = Vec::new();
+    let packaged = packaged_models(manifest, &mut problems)?;
+    let inputs = walk_inputs(&repo.join(INPUT_MODELS), &mut problems)?;
+    let expected: BTreeSet<String> = models
+        .iter()
+        .flat_map(|sha| COMPANIONS.iter().map(move |name| format!("{sha}/{name}")))
+        .collect();
+
+    // A tree may hold another spelling of an expected path (`ABC…/manifest.json`).
+    let mut aliases = |tree: &BTreeMap<String, (String, bool)>, shown: &str| {
+        let wanted: BTreeMap<String, &String> = expected
+            .iter()
+            .map(|p| (p.to_ascii_lowercase(), p))
+            .collect();
+        for path in tree.keys().filter(|p| !expected.contains(*p)) {
+            match wanted.get(&path.to_ascii_lowercase()) {
+                Some(_) => problems.push(format!("case_alias\t{shown}{path}")),
+                None => problems.push(format!("extra\t{shown}{path}")),
+            }
+        }
+    };
+    aliases(&inputs, &format!("{INPUT_MODELS}/"));
+    aliases(&packaged, PACKAGED_MODELS);
+    for path in &expected {
+        let input = inputs.get(path);
+        let package = packaged.get(path);
+        if input.is_none() {
+            problems.push(format!("missing\t{INPUT_MODELS}/{path}"));
+        }
+        if package.is_none() {
+            problems.push(format!("missing\t{PACKAGED_MODELS}{path}"));
+        }
+        if let Some((_, true)) = input {
+            problems.push(format!("executable\t{INPUT_MODELS}/{path}"));
+        }
+        if let Some((_, true)) = package {
+            problems.push(format!("executable\t{PACKAGED_MODELS}{path}"));
+        }
+        if let (Some((want, _)), Some((have, _))) = (input, package) {
+            if want != have {
+                problems.push(format!(
+                    "sha256_mismatch\t{PACKAGED_MODELS}{path}\tinput={want}\tmanifest={have}"
+                ));
+            }
+        }
+    }
+    Ok(ModelsReport {
+        models: models.len(),
+        problems,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use flate2::{write::GzEncoder, Compression};
-    use sha2::{Digest, Sha256};
 
     fn sha(data: &[u8]) -> String {
         format!("{:x}", Sha256::digest(data))
@@ -540,5 +868,394 @@ mod tests {
             .path()
             .join(format!("blob-{}.gz", sha(&files[0].1)))
             .exists());
+    }
+
+    // ---- eGPU model gate ----
+
+    /// A repository with two selectable models, one retired model and their
+    /// inputs, plus a manifest that packages all of them correctly.
+    struct ModelRepo {
+        repo: tempfile::TempDir,
+        shas: [String; 2],
+        entries: Vec<serde_json::Value>,
+    }
+
+    impl ModelRepo {
+        fn new() -> Self {
+            let repo = tempfile::tempdir().unwrap();
+            let shas = ["a".repeat(64), "b".repeat(64)];
+            let retired = "c".repeat(64);
+            let catalog = serde_json::json!({
+                "a": {"egpu": {"sha256": shas[0]}},
+                "old": {"retired": true, "egpu": {"sha256": retired}},
+                "b": {"egpu": {"sha256": shas[1]}},
+            });
+            let catalog_path = repo.path().join(CATALOG);
+            fs::create_dir_all(catalog_path.parent().unwrap()).unwrap();
+            fs::write(&catalog_path, catalog.to_string()).unwrap();
+            let mut entries = vec![serde_json::json!({
+                "path": "rust/bin/openpilot-launch", "sha256": "0".repeat(64), "executable": true,
+            })];
+            for model in &shas {
+                let dir = repo.path().join(INPUT_MODELS).join(model);
+                fs::create_dir_all(&dir).unwrap();
+                for name in COMPANIONS {
+                    let data = format!("{model}/{name}");
+                    fs::write(dir.join(name), &data).unwrap();
+                    entries.push(serde_json::json!({
+                        "path": format!("{PACKAGED_MODELS}{model}/{name}"),
+                        "sha256": sha(data.as_bytes()),
+                        "executable": false,
+                    }));
+                }
+            }
+            Self {
+                repo,
+                shas,
+                entries,
+            }
+        }
+
+        fn inputs(&self) -> PathBuf {
+            self.repo.path().join(INPUT_MODELS)
+        }
+
+        fn check(&self) -> Vec<String> {
+            let manifest = self.repo.path().join("runtime-manifest.json");
+            fs::write(
+                &manifest,
+                serde_json::json!({"files": self.entries}).to_string(),
+            )
+            .unwrap();
+            let mut problems = verify_usbgpu_models(&manifest, self.repo.path())
+                .unwrap()
+                .problems;
+            problems.sort();
+            problems
+        }
+
+        fn drop_entry(&mut self, suffix: &str) {
+            self.entries
+                .retain(|e| !e["path"].as_str().unwrap().ends_with(suffix));
+        }
+    }
+
+    #[test]
+    fn model_gate_passes_a_complete_package() {
+        let repo = ModelRepo::new();
+        let manifest = repo.repo.path().join("m.json");
+        fs::write(
+            &manifest,
+            serde_json::json!({"files": repo.entries}).to_string(),
+        )
+        .unwrap();
+        let report = verify_usbgpu_models(&manifest, repo.repo.path()).unwrap();
+        assert_eq!((report.models, report.problems), (2, vec![]));
+    }
+
+    #[test]
+    fn model_gate_lists_every_companion_a_package_lacks() {
+        // The 0563eb39f8 failure: only one model packaged.
+        let mut repo = ModelRepo::new();
+        let b = repo.shas[1].clone();
+        repo.drop_entry(&format!("{b}/manifest.json"));
+        repo.drop_entry(&format!("{b}/model.hcq-meta.json"));
+        repo.drop_entry(&format!("{b}/model.hcq.json"));
+        let want: Vec<String> = COMPANIONS
+            .iter()
+            .map(|n| format!("missing\t{PACKAGED_MODELS}{b}/{n}"))
+            .collect();
+        let mut want = want;
+        want.sort();
+        assert_eq!(repo.check(), want);
+    }
+
+    #[test]
+    fn model_gate_refuses_hash_and_executable_differences() {
+        let mut repo = ModelRepo::new();
+        let a = repo.shas[0].clone();
+        for entry in &mut repo.entries {
+            let path = entry["path"].as_str().unwrap().to_owned();
+            if path.ends_with(&format!("{a}/model.hcq.json")) {
+                entry["sha256"] = serde_json::json!("f".repeat(64));
+            }
+            if path.ends_with(&format!("{a}/manifest.json")) {
+                entry["executable"] = serde_json::json!(true);
+            }
+        }
+        let problems = repo.check();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].starts_with(&format!("executable\t{PACKAGED_MODELS}{a}/manifest.json")));
+        assert!(problems[1].starts_with(&format!(
+            "sha256_mismatch\t{PACKAGED_MODELS}{a}/model.hcq.json"
+        )));
+    }
+
+    #[test]
+    fn model_gate_compares_both_directions() {
+        // Catalog gains a model with no inputs and no package; an unlisted
+        // model sits in both trees.
+        let mut repo = ModelRepo::new();
+        let catalog_path = repo.repo.path().join(CATALOG);
+        let mut catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(&catalog_path).unwrap()).unwrap();
+        let new = "d".repeat(64);
+        catalog["c"] = serde_json::json!({"egpu": {"sha256": new}});
+        fs::write(&catalog_path, catalog.to_string()).unwrap();
+        let stray = "e".repeat(64);
+        fs::create_dir_all(repo.inputs().join(&stray)).unwrap();
+        fs::write(repo.inputs().join(&stray).join("manifest.json"), "x").unwrap();
+        repo.entries.push(serde_json::json!({
+            "path": format!("{PACKAGED_MODELS}{stray}/manifest.json"),
+            "sha256": sha(b"x"), "executable": false,
+        }));
+        let problems = repo.check();
+        for name in COMPANIONS {
+            assert!(problems.contains(&format!("missing\t{INPUT_MODELS}/{new}/{name}")));
+            assert!(problems.contains(&format!("missing\t{PACKAGED_MODELS}{new}/{name}")));
+        }
+        assert!(problems.contains(&format!("extra\t{INPUT_MODELS}/{stray}/manifest.json")));
+        assert!(problems.contains(&format!("extra\t{PACKAGED_MODELS}{stray}/manifest.json")));
+        assert_eq!(problems.len(), 8, "{problems:?}");
+    }
+
+    #[test]
+    fn model_gate_refuses_odd_input_entries() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = ModelRepo::new();
+        let (a, b) = (repo.shas[0].clone(), repo.shas[1].clone());
+        let inputs = repo.inputs();
+        fs::write(inputs.join(&a).join(".DS_Store"), "x").unwrap();
+        fs::create_dir(inputs.join("empty")).unwrap();
+        fs::write(inputs.join(&a).join("notes.txt"), "x").unwrap();
+        // Final-component link replacing a real companion, and a linked model directory.
+        fs::remove_file(inputs.join(&b).join("model.hcq.json")).unwrap();
+        std::os::unix::fs::symlink(
+            inputs.join(&a).join("model.hcq.json"),
+            inputs.join(&b).join("model.hcq.json"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(inputs.join(&a), inputs.join("9".repeat(64))).unwrap();
+        // Executable input and a differently cased alias of a model directory.
+        let meta = inputs.join(&a).join("model.hcq-meta.json");
+        fs::set_permissions(&meta, fs::Permissions::from_mode(0o755)).unwrap();
+        let upper = a.to_ascii_uppercase();
+        fs::create_dir(inputs.join(&upper)).unwrap();
+        fs::write(inputs.join(&upper).join("manifest.json"), "x").unwrap();
+        let problems = repo.check();
+        let want = [
+            format!("case_alias\t{INPUT_MODELS}/{upper}/manifest.json"),
+            format!("empty_dir\t{INPUT_MODELS}/empty"),
+            format!("executable\t{INPUT_MODELS}/{a}/model.hcq-meta.json"),
+            format!("extra\t{INPUT_MODELS}/{a}/notes.txt"),
+            format!("hidden\t{INPUT_MODELS}/{a}/.DS_Store"),
+            format!("missing\t{INPUT_MODELS}/{b}/model.hcq.json"),
+            format!("symlink\t{INPUT_MODELS}/{}", "9".repeat(64)),
+            format!("symlink\t{INPUT_MODELS}/{b}/model.hcq.json"),
+        ];
+        let mut want = want.to_vec();
+        want.sort();
+        assert_eq!(problems, want);
+    }
+
+    #[test]
+    fn model_gate_refuses_odd_manifest_paths() {
+        let mut repo = ModelRepo::new();
+        let a = repo.shas[0].clone();
+        let entry = |path: String| serde_json::json!({"path": path, "sha256": "0".repeat(64), "executable": false});
+        repo.entries.extend([
+            entry(format!("{PACKAGED_MODELS}{a}/manifest.json")),
+            entry(format!(
+                "{PACKAGED_MODELS}{}/manifest.json",
+                a.to_ascii_uppercase()
+            )),
+            entry(format!("{PACKAGED_MODELS}{a}/./model.hcq.json")),
+            entry(format!("{PACKAGED_MODELS}{a}//model.hcq.json")),
+            entry(format!("{PACKAGED_MODELS}{a}/../x")),
+            entry(format!("{PACKAGED_MODELS}.cache/x")),
+            entry(format!("RUST/bin/usbgpu-assets/models/{a}/x")),
+        ]);
+        let problems = repo.check();
+        let kinds: Vec<&str> = problems
+            .iter()
+            .map(|p| p.split('\t').next().unwrap())
+            .collect();
+        let mut want = vec![
+            "duplicate",
+            "case_alias",
+            "bad_path",
+            "bad_path",
+            "bad_path",
+            "hidden",
+            "case_alias",
+        ];
+        want.sort();
+        let mut kinds = kinds;
+        kinds.sort();
+        assert_eq!(kinds, want, "{problems:?}");
+    }
+
+    #[test]
+    fn model_gate_refuses_wrong_path_kinds() {
+        let repo = ModelRepo::new();
+        // MANIFEST given a directory, REPO_ROOT given a file: the shape of a
+        // pack call that lost one argument.
+        assert!(verify_usbgpu_models(repo.repo.path(), repo.repo.path()).is_err());
+        let manifest = repo.repo.path().join("m.json");
+        fs::write(&manifest, r#"{"files": []}"#).unwrap();
+        assert!(verify_usbgpu_models(&manifest, &manifest).is_err());
+        // A catalog whose selectable model has no lowercase hash.
+        fs::write(
+            repo.repo.path().join(CATALOG),
+            r#"{"a": {"egpu": {"sha256": "ABC"}}}"#,
+        )
+        .unwrap();
+        assert!(verify_usbgpu_models(&manifest, repo.repo.path()).is_err());
+    }
+
+    #[test]
+    fn real_selectable_models_ship_complete_inputs() {
+        // The checked-in inputs against themselves: only package problems may
+        // remain, never input ones.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let dir = tempfile::tempdir().unwrap();
+        let mut entries = vec![];
+        for model in selectable_models(&root).unwrap() {
+            for name in COMPANIONS {
+                let data = fs::read(root.join(INPUT_MODELS).join(&model).join(name)).unwrap();
+                entries.push(serde_json::json!({
+                    "path": format!("{PACKAGED_MODELS}{model}/{name}"),
+                    "sha256": sha(&data), "executable": false,
+                }));
+            }
+        }
+        let manifest = dir.path().join("m.json");
+        fs::write(&manifest, serde_json::json!({"files": entries}).to_string()).unwrap();
+        let report = verify_usbgpu_models(&manifest, &root).unwrap();
+        assert_eq!(report.problems, Vec::<String>::new());
+        assert!(report.models >= 4);
+    }
+
+    fn args(list: &[&str]) -> Vec<PathBuf> {
+        list.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn command_line_keeps_old_forms_and_adds_the_model_gate() {
+        let p = PathBuf::from;
+        assert_eq!(
+            parse(&args(&["--delta-bytes", "o", "i"])),
+            Ok(Command::DeltaBytes {
+                old: p("o"),
+                index: p("i")
+            })
+        );
+        assert_eq!(
+            parse(&args(&["--verify-store-sizes", "i", "s"])),
+            Ok(Command::VerifyStoreSizes {
+                index: p("i"),
+                sizes: p("s")
+            })
+        );
+        assert_eq!(
+            parse(&args(&["--verify-usbgpu-models", "m", "r"])),
+            Ok(Command::VerifyUsbgpuModels {
+                manifest: p("m"),
+                repo: p("r")
+            })
+        );
+        let plain = PackArgs {
+            store: pack::BlobStore::CURRENT,
+            store_sizes: None,
+            verify_models: None,
+            artifacts: p("a"),
+            out: p("o"),
+        };
+        assert_eq!(parse(&args(&["a", "o"])), Ok(Command::Pack(plain)));
+        let full = |generation| {
+            Command::Pack(PackArgs {
+                store: pack::BlobStore {
+                    generation,
+                    ..pack::BlobStore::CURRENT
+                },
+                store_sizes: Some(p("s")),
+                verify_models: Some(p("r")),
+                artifacts: p("a"),
+                out: p("o"),
+            })
+        };
+        assert_eq!(
+            parse(&args(&[
+                "--verify-usbgpu-models",
+                "r",
+                "--store-sizes",
+                "s",
+                "--store-generation",
+                "7",
+                "a",
+                "o"
+            ])),
+            Ok(full(7))
+        );
+        assert_eq!(
+            parse(&args(&[
+                "--store-generation",
+                "7",
+                "--store-sizes",
+                "s",
+                "--verify-usbgpu-models",
+                "r",
+                "a",
+                "o"
+            ])),
+            Ok(full(7))
+        );
+        for bad in [
+            &[
+                "--verify-usbgpu-models",
+                "r",
+                "--verify-usbgpu-models",
+                "r",
+                "a",
+                "o",
+            ][..],
+            &["--verify-usbgpu-models", "r", "a"],
+            &["--verify-usbgpu-models", "r"],
+            &["--verify-usbgpu-models"],
+            &["--verify-usbgpu-models", "--store-sizes", "s"],
+            &["--verify-usbgpu-models", "--store-sizes", "a", "o"],
+            &["--store-generation", "x", "a", "o"],
+            &["a"],
+            &["a", "o", "extra"],
+        ] {
+            // `--verify-usbgpu-models r a` parses as the standalone gate and
+            // is refused later by path kind (see model_gate_refuses_wrong_path_kinds).
+            if bad == ["--verify-usbgpu-models", "r", "a"] {
+                assert!(matches!(
+                    parse(&args(bad)),
+                    Ok(Command::VerifyUsbgpuModels { .. })
+                ));
+                continue;
+            }
+            assert!(parse(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn failing_model_gate_writes_no_pack_output() {
+        let files = files();
+        let package = sealed(&files);
+        let repo = ModelRepo::new();
+        let out = tempfile::tempdir().unwrap();
+        let target = out.path().join("out");
+        let result = pack_cli(PackArgs {
+            store: pack::BlobStore::CURRENT,
+            store_sizes: None,
+            verify_models: Some(repo.repo.path().to_owned()),
+            artifacts: package.path().to_owned(),
+            out: target.clone(),
+        });
+        assert!(result.is_err());
+        assert!(!target.exists());
     }
 }

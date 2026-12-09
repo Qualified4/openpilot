@@ -4,6 +4,7 @@ use hyper::{header, Method, Request, Response, StatusCode};
 use num_traits::{ToPrimitive, Zero};
 use openpilot_usbgpu::{
     hardware::USB_IDS,
+    library::Library,
     model::{self, Manifest, Paths},
     model_delivery::failure,
 };
@@ -55,6 +56,9 @@ pub struct ModelFiles {
     pub usb_devices: PathBuf,
     pub timestamp: Option<f64>,
     pub telemetry: diagnostics::Telemetry,
+    /// Repository whose model library names this boot's selection; `None`
+    /// compares a delivery error with the active cache model only.
+    pub repository: Option<PathBuf>,
 }
 
 pub fn matches(path: &str) -> bool {
@@ -71,6 +75,31 @@ fn stored_status(cache: &Path) -> Value {
                 && STATES.iter().any(|state| value.get("state").text_eq(state))
         })
         .unwrap_or_else(|| Value::Object(Vec::new()))
+}
+
+/// A non-blank text value, trimmed.
+fn text(value: &Value) -> Option<String> {
+    let Value::Text(_) = value else { return None };
+    let value = value.string().ok()?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Whether a stored delivery error belongs to the past: written in another
+/// boot (both boot ids known and different), or for a model that is none of
+/// `current_models`. Anything unknown keeps the error.
+fn stale_delivery_error(
+    status: &Value,
+    current_boot: Option<&str>,
+    current_models: &[String],
+) -> bool {
+    if let (Some(written), Some(now)) = (text(status.get("boot_id")), current_boot) {
+        if written != now.trim() {
+            return true;
+        }
+    }
+    text(status.get("sha256"))
+        .is_some_and(|sha| !current_models.is_empty() && !current_models.contains(&sha))
 }
 
 fn name(value: &Value) -> Option<String> {
@@ -177,7 +206,37 @@ impl ModelFiles {
             usb_devices: "/sys/bus/usb/devices".into(),
             timestamp: None,
             telemetry: Default::default(),
+            repository: Some(repository.to_owned()),
         }
+    }
+
+    /// This kernel boot's id, trimmed; `None` when unreadable or blank.
+    fn current_boot_id(&self) -> Option<String> {
+        let text = fs::read_to_string(&self.telemetry.boot_id).ok()?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
+    /// SHA-256 of every model this boot can be working on: the active cache
+    /// model, this boot's frozen selection and the pending preference.
+    fn current_models(&self, manifest: Option<&Manifest>) -> Vec<String> {
+        let mut shas: Vec<String> = manifest.map(|m| m.sha256.clone()).into_iter().collect();
+        if let Some(repository) = &self.repository {
+            let library = Library::for_runtime(repository);
+            let sha = |entry: &serde_json::Value| {
+                entry
+                    .pointer("/egpu/sha256")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            };
+            if let Ok(entry) = library.selected() {
+                shas.extend(sha(&entry));
+            }
+            if let (Ok(key), Ok(catalog)) = (library.preferred(), library.catalog()) {
+                shas.extend(catalog.get(&key).and_then(sha));
+            }
+        }
+        shas
     }
 
     fn active_manifest(&self) -> Result<Option<Manifest>, Error> {
@@ -252,14 +311,43 @@ impl ModelFiles {
         }
         let status = stored_status(&self.paths.cache);
         let manifest = self.active_manifest()?;
+        let stale = status.get("state").text_eq("error")
+            && stale_delivery_error(
+                &status,
+                self.current_boot_id().as_deref(),
+                &self.current_models(manifest.as_ref()),
+            );
+        let stale_detail = if stale {
+            status.get("detail").clone()
+        } else {
+            Value::Null
+        };
+        // A delivery error of another boot or model says nothing about now.
+        let status = if stale {
+            Value::Object(Vec::new())
+        } else {
+            status
+        };
+        let boolean = |key| {
+            params
+                .native_params()
+                .is_some_and(|params| params.get_bool(key).unwrap_or(false))
+        };
+        let active = boolean("UsbGpuActive") && !boolean("UsbGpuLoading");
         let same_model = manifest
             .as_ref()
             .is_some_and(|model| !status.truth() || status.get("sha256").text_eq(&model.sha256));
         let phase = status.get("state");
         let updating = UPDATING.iter().any(|state| phase.text_eq(state));
-        let compiled =
-            same_model && !updating && model::active_compiled_path(&self.paths).is_some();
-        let mut state = if updating {
+        // Without a fresh status only a running worker proves the model works.
+        let unproven = stale && !active;
+        let compiled = same_model
+            && !updating
+            && !unproven
+            && model::active_compiled_path(&self.paths).is_some();
+        let mut state = if unproven {
+            Value::text("checking")
+        } else if updating {
             phase.clone()
         } else if compiled {
             Value::text(if phase.text_eq("installed") {
@@ -329,12 +417,6 @@ impl ModelFiles {
                     .unwrap_or(Value::Null)
             }
         };
-        let boolean = |key| {
-            params
-                .native_params()
-                .is_some_and(|params| params.get_bool(key).unwrap_or(false))
-        };
-        let active = boolean("UsbGpuActive") && !boolean("UsbGpuLoading");
         let mut error_code = status.get("error_code").clone();
         let mut detail = status.get("detail").clone();
         let root = manifest
@@ -446,6 +528,8 @@ impl ModelFiles {
             ("compiled", Value::Bool(compiled)),
             ("engaged", Value::Bool(engaged)),
             ("can_restart", Value::Bool(can_restart)),
+            ("stale_delivery_error", Value::Bool(stale)),
+            ("stale_delivery_detail", stale_detail),
         ]))
     }
 
@@ -455,35 +539,74 @@ impl ModelFiles {
             || Value::Object(Vec::new()),
             |manifest| diagnostics::saved(&self.paths.cache, &manifest.sha256),
         );
-        if !failure.truth() {
+        let delivery = stored_status(&self.paths.cache);
+        let delivery_failed = delivery.get("state").text_eq("error")
+            && (delivery.get("detail").truth() || delivery.get("error_code").truth());
+        let boot = self.current_boot_id();
+        // true/false only when both sides name a boot; otherwise unknown.
+        let same_boot = |recorded: &Value| match (&boot, text(recorded)) {
+            (Some(now), Some(then)) => Value::Bool(*now == then),
+            _ => Value::Null,
+        };
+        let delivery_from_current_boot = same_boot(delivery.get("boot_id"));
+        if failure.truth() {
+            // A runtime failure keeps its fields and meaning; a delivery
+            // error beside it is named separately, by its own model and boot.
+            let manifest = manifest
+                .ok_or_else(|| Error::Source("missing matching diagnostic manifest".into()))?;
+            // Unchanged comparison of the runtime failure's boot.
+            let failure_boot = fs::read_to_string(&self.telemetry.boot_id)
+                .ok()
+                .filter(|id| !id.trim().is_empty() && failure.get("boot_id").truth())
+                .map_or(Value::Null, |id| {
+                    Value::Bool(failure.get("boot_id").text_eq(id.trim()))
+                });
+            let mut fields = vec![
+                ("model_id", Value::text(&manifest.model_id)),
+                ("sha256", Value::text(&manifest.sha256)),
+                ("failure_from_current_boot", failure_boot),
+                ("usb_present", Value::Bool(self.present())),
+            ];
+            if delivery_failed {
+                fields.extend([
+                    ("report_source", Value::text("runtime+delivery")),
+                    ("delivery_model_id", delivery.get("model_id").clone()),
+                    ("delivery_sha256", delivery.get("sha256").clone()),
+                    ("delivery_from_current_boot", delivery_from_current_boot),
+                ]);
+            }
+            fields.extend([("delivery_status", delivery), ("failure", failure)]);
+            let fields = fields
+                .into_iter()
+                .map(|(key, value)| (key.chars().map(u32::from).collect(), value))
+                .collect();
+            return Ok((StatusCode::OK, Value::Object(fields)));
+        }
+        if delivery_failed {
+            // Delivery alone: identity comes from the delivery record only,
+            // never from another model that happens to be active.
             return Ok((
-                StatusCode::NOT_FOUND,
+                StatusCode::OK,
                 Value::object([
-                    ("ok", Value::Bool(false)),
-                    (
-                        "error",
-                        Value::text("No matching saved eGPU failure report."),
-                    ),
+                    ("report_source", Value::text("delivery")),
+                    ("model_id", delivery.get("model_id").clone()),
+                    ("sha256", delivery.get("sha256").clone()),
+                    ("failure_from_current_boot", Value::Null),
+                    ("delivery_from_current_boot", delivery_from_current_boot),
+                    ("usb_present", Value::Bool(self.present())),
+                    ("delivery_status", delivery),
+                    ("failure", Value::Object(Vec::new())),
                 ]),
             ));
         }
-        let manifest =
-            manifest.ok_or_else(|| Error::Source("missing matching diagnostic manifest".into()))?;
-        let same_boot = fs::read_to_string(&self.telemetry.boot_id)
-            .ok()
-            .filter(|id| !id.trim().is_empty() && failure.get("boot_id").truth())
-            .map_or(Value::Null, |id| {
-                Value::Bool(failure.get("boot_id").text_eq(id.trim()))
-            });
         Ok((
-            StatusCode::OK,
+            StatusCode::NOT_FOUND,
             Value::object([
-                ("model_id", Value::text(&manifest.model_id)),
-                ("sha256", Value::text(&manifest.sha256)),
-                ("failure_from_current_boot", same_boot),
-                ("usb_present", Value::Bool(self.present())),
-                ("delivery_status", stored_status(&self.paths.cache)),
-                ("failure", failure),
+                ("ok", Value::Bool(false)),
+                (
+                    "error",
+                    Value::text("No matching saved eGPU failure report."),
+                ),
             ]),
         ))
     }
@@ -697,5 +820,281 @@ pub async fn handle<T>(
             eprintln!("eGPU model task: {error}");
             failure()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACTIVE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    struct Fixture {
+        _root: tempfile::TempDir,
+        files: ModelFiles,
+        params: Backend,
+    }
+
+    fn fixture(active_model: bool) -> Fixture {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(root.path().join("usb")).unwrap();
+        fs::write(root.path().join("boot_id"), "boot-now\n").unwrap();
+        if active_model {
+            let model = serde_json::json!({
+                "model_id": "active-model", "filename": "big.pkl", "size": 7,
+                "sha256": ACTIVE, "url": "https://example.invalid/big.pkl",
+            });
+            fs::write(
+                cache.join("state.json"),
+                serde_json::json!({"active": model, "previous": null}).to_string(),
+            )
+            .unwrap();
+            let manifest: Manifest = serde_json::from_value(model).unwrap();
+            fs::write(cache.join(cache_filename(&manifest)), b"1234567").unwrap();
+        }
+        let params = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
+        params.put_bool("UsbGpuHardwareSeen", true).unwrap();
+        let files = ModelFiles {
+            paths: Paths {
+                models: root.path().join("models"),
+                cache,
+                assets: root.path().join("assets"),
+            },
+            usb_devices: root.path().join("usb"),
+            timestamp: Some(1.0),
+            telemetry: diagnostics::Telemetry {
+                root: root.path().to_owned(),
+                boot_id: root.path().join("boot_id"),
+                now: Some(1.0),
+            },
+            repository: None,
+        };
+        let params = Backend::native(params, root.path().join("state"));
+        Fixture {
+            _root: root,
+            files,
+            params,
+        }
+    }
+
+    fn delivery_error(files: &ModelFiles, sha: Option<&str>, boot: Option<&str>) {
+        let mut status = serde_json::json!({
+            "schema_version": 1, "state": "error", "started_at": 5.0, "updated_at": 5.0,
+            "detail": "No such file or directory (os error 2); missing native companion",
+            "error_code": "install", "retry_count": 1, "retry_in_seconds": 0,
+        });
+        if let Some(sha) = sha {
+            status["sha256"] = sha.into();
+            status["model_id"] = format!("model-{}", &sha[..4]).into();
+        }
+        if let Some(boot) = boot {
+            status["boot_id"] = boot.into();
+        }
+        fs::write(files.paths.cache.join("status.json"), status.to_string()).unwrap();
+    }
+
+    fn get(value: &Value, key: &str) -> Value {
+        value.get(key).clone()
+    }
+
+    #[test]
+    fn stale_only_when_boot_or_model_is_known_to_differ() {
+        let status = |sha: Option<&str>, boot: Option<&str>| {
+            let mut value = serde_json::json!({"state": "error"});
+            if let Some(sha) = sha {
+                value["sha256"] = sha.into();
+            }
+            if let Some(boot) = boot {
+                value["boot_id"] = boot.into();
+            }
+            Value::parse(&value.to_string()).unwrap()
+        };
+        let current = [ACTIVE.to_owned()];
+        // Another boot, both ids known.
+        assert!(stale_delivery_error(
+            &status(Some(ACTIVE), Some("old")),
+            Some("now"),
+            &current
+        ));
+        // Same boot (whitespace ignored) and same model: a real error.
+        assert!(!stale_delivery_error(
+            &status(Some(ACTIVE), Some("now")),
+            Some(" now\n"),
+            &current
+        ));
+        // Unknown boot on either side never proves a boot change.
+        assert!(!stale_delivery_error(
+            &status(Some(ACTIVE), None),
+            Some("now"),
+            &current
+        ));
+        assert!(!stale_delivery_error(
+            &status(Some(ACTIVE), Some("old")),
+            None,
+            &current
+        ));
+        assert!(!stale_delivery_error(
+            &status(Some(ACTIVE), Some(" ")),
+            Some("now"),
+            &current
+        ));
+        // Legacy file: no boot, no model.
+        assert!(!stale_delivery_error(
+            &status(None, None),
+            Some("now"),
+            &current
+        ));
+        // A model this boot is not working on.
+        assert!(stale_delivery_error(
+            &status(Some(OTHER), Some("now")),
+            Some("now"),
+            &current
+        ));
+        // ... unless nothing is known about this boot's models.
+        assert!(!stale_delivery_error(
+            &status(Some(OTHER), None),
+            Some("now"),
+            &[]
+        ));
+        // The error's model is this boot's selection while only the next-boot
+        // preference changed: still current.
+        let both = [ACTIVE.to_owned(), OTHER.to_owned()];
+        assert!(!stale_delivery_error(
+            &status(Some(OTHER), Some("now")),
+            Some("now"),
+            &both
+        ));
+    }
+
+    #[test]
+    fn this_boots_delivery_error_is_shown() {
+        let f = fixture(true);
+        delivery_error(&f.files, Some(ACTIVE), Some("boot-now"));
+        let value = f.files.status(&f.params).unwrap();
+        assert!(get(&value, "state").text_eq("error"));
+        assert!(get(&value, "error_code").text_eq("install"));
+        assert_eq!(get(&value, "stale_delivery_error"), Value::Bool(false));
+        // A legacy error without boot or model is kept as well.
+        delivery_error(&f.files, None, None);
+        let value = f.files.status(&f.params).unwrap();
+        assert!(get(&value, "state").text_eq("error"));
+    }
+
+    #[test]
+    fn a_previous_boots_delivery_error_is_not_shown_as_current() {
+        let f = fixture(true);
+        delivery_error(&f.files, Some(ACTIVE), Some("boot-before"));
+        let value = f.files.status(&f.params).unwrap();
+        // No worker running: not proven to work, so checking, never compiled.
+        assert!(get(&value, "state").text_eq("checking"), "{value:?}");
+        assert_eq!(get(&value, "compiled"), Value::Bool(false));
+        assert_eq!(get(&value, "error_code"), Value::Null);
+        assert_eq!(get(&value, "stale_delivery_error"), Value::Bool(true));
+        assert!(get(&value, "stale_delivery_detail").truth());
+        assert!(get(&value, "sha256").text_eq(ACTIVE));
+
+        // Another model's error, this boot.
+        delivery_error(&f.files, Some(OTHER), Some("boot-now"));
+        let value = f.files.status(&f.params).unwrap();
+        assert!(get(&value, "state").text_eq("checking"));
+        assert_eq!(get(&value, "stale_delivery_error"), Value::Bool(true));
+    }
+
+    #[test]
+    fn a_stale_error_with_a_running_worker_shows_the_model() {
+        let f = fixture(true);
+        delivery_error(&f.files, Some(ACTIVE), Some("boot-before"));
+        f.params
+            .native_params()
+            .unwrap()
+            .put_bool("UsbGpuActive", true)
+            .unwrap();
+        let value = f.files.status(&f.params).unwrap();
+        assert!(get(&value, "state").text_eq("ready"), "{value:?}");
+    }
+
+    #[test]
+    fn startup_failure_still_wins_over_a_stale_delivery_error() {
+        let f = fixture(true);
+        delivery_error(&f.files, Some(ACTIVE), Some("boot-before"));
+        f.params
+            .native_params()
+            .unwrap()
+            .put_bool("UsbGpuStartupFailed", true)
+            .unwrap();
+        let value = f.files.status(&f.params).unwrap();
+        assert!(get(&value, "state").text_eq("error"));
+        assert!(get(&value, "error_code").text_eq("runtime"));
+    }
+
+    #[test]
+    fn diagnostics_reports_a_delivery_error_by_its_own_model() {
+        let f = fixture(true);
+        let (code, _) = f.files.diagnostics().unwrap();
+        assert_eq!(code, StatusCode::NOT_FOUND);
+
+        delivery_error(&f.files, Some(OTHER), Some("boot-now"));
+        let (code, value) = f.files.diagnostics().unwrap();
+        assert_eq!(code, StatusCode::OK);
+        assert!(get(&value, "report_source").text_eq("delivery"));
+        assert!(
+            get(&value, "sha256").text_eq(OTHER),
+            "never the active model"
+        );
+        assert_eq!(get(&value, "delivery_from_current_boot"), Value::Bool(true));
+        assert_eq!(get(&value, "failure_from_current_boot"), Value::Null);
+        assert!(value.get("delivery_status").get("detail").truth());
+
+        // No boot id or model recorded: unknown, not guessed.
+        delivery_error(&f.files, None, None);
+        let (_, value) = f.files.diagnostics().unwrap();
+        assert_eq!(get(&value, "sha256"), Value::Null);
+        assert_eq!(get(&value, "delivery_from_current_boot"), Value::Null);
+    }
+
+    #[test]
+    fn diagnostics_without_an_active_model_returns_the_delivery_error() {
+        let f = fixture(false);
+        delivery_error(&f.files, Some(OTHER), Some("boot-before"));
+        let (code, value) = f.files.diagnostics().unwrap();
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(
+            get(&value, "delivery_from_current_boot"),
+            Value::Bool(false)
+        );
+    }
+
+    #[test]
+    fn diagnostics_keeps_a_runtime_failure_and_names_a_delivery_error_beside_it() {
+        let f = fixture(true);
+        let root = f.files.paths.cache.join("precompiled").join(ACTIVE);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("last_failure.json"),
+            r#"{"error":"worker died","pickle_sha256":"p","boot_id":"boot-now"}"#,
+        )
+        .unwrap();
+        fs::write(root.join("installed.json"), r#"{"pickle":{"sha256":"p"}}"#).unwrap();
+        let (code, value) = f.files.diagnostics().unwrap();
+        assert_eq!(code, StatusCode::OK);
+        assert!(get(&value, "sha256").text_eq(ACTIVE));
+        assert_eq!(get(&value, "failure_from_current_boot"), Value::Bool(true));
+        assert!(
+            !value.has("report_source"),
+            "runtime-only response unchanged"
+        );
+
+        delivery_error(&f.files, Some(OTHER), Some("boot-before"));
+        let (_, value) = f.files.diagnostics().unwrap();
+        assert!(get(&value, "sha256").text_eq(ACTIVE));
+        assert!(get(&value, "report_source").text_eq("runtime+delivery"));
+        assert!(get(&value, "delivery_sha256").text_eq(OTHER));
+        assert_eq!(
+            get(&value, "delivery_from_current_boot"),
+            Value::Bool(false)
+        );
     }
 }

@@ -47,6 +47,19 @@ pub struct Status {
     pub retry_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_in_seconds: Option<u32>,
+    /// Kernel boot the status was written in, so a reader can tell a
+    /// previous boot's state apart. Absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot_id: Option<String>,
+}
+
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+
+/// The trimmed contents of `path`, or `None` when unreadable or blank.
+fn boot_id_from(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 pub fn read(cache: &Path) -> Option<Status> {
@@ -104,6 +117,7 @@ pub fn write_extended(
         error_code: extra.error_code.map(str::to_owned),
         retry_count: extra.retry_count,
         retry_in_seconds: extra.retry_in_seconds,
+        boot_id: boot_id_from(Path::new(BOOT_ID)),
     };
     fs::create_dir_all(cache)?;
     let mut staging = tempfile::Builder::new()
@@ -175,5 +189,50 @@ impl Reporter {
             self.started_at = wall_time;
         }
         write(&self.cache, phase, values, wall_time, Some(self.started_at)).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boot_id_is_trimmed_and_blank_or_missing_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("boot_id");
+        assert_eq!(boot_id_from(&path), None);
+        fs::write(&path, " \n").unwrap();
+        assert_eq!(boot_id_from(&path), None);
+        fs::write(&path, "abc-123\n").unwrap();
+        assert_eq!(boot_id_from(&path).as_deref(), Some("abc-123"));
+    }
+
+    #[test]
+    fn status_records_this_boot_and_reads_files_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let written = write(
+            dir.path(),
+            Phase::Error,
+            Values {
+                model: None,
+                downloaded: None,
+                detail: Some("x"),
+            },
+            10.0,
+            None,
+        )
+        .unwrap();
+        assert_eq!(written.boot_id, boot_id_from(Path::new(BOOT_ID)));
+        let stored = read(dir.path()).unwrap();
+        assert_eq!(stored.boot_id, written.boot_id);
+
+        // A status.json from before boot_id existed still reads.
+        fs::write(
+            dir.path().join("status.json"),
+            r#"{"schema_version":1,"state":"error","started_at":1.0,"updated_at":2.0,"detail":"old"}"#,
+        )
+        .unwrap();
+        let legacy = read(dir.path()).unwrap();
+        assert_eq!((legacy.state, legacy.boot_id), (Phase::Error, None));
     }
 }
