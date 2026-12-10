@@ -284,6 +284,10 @@ model such as N16 directly. NOO therefore works from a destination chosen on the
 position is the phone's while it is fresh, otherwise the freshest GPS fix, and the last position is kept while
 the car stands in P.
 
+With neither external navigation nor a web destination, N16 receives only the stock navigation's (ADASIS) next
+city left/right turn and its distance (map input zero, independent of `AutoTurnControl`, not on PV5 or EV4). See
+[settings](settings.md) for details.
+
 The left panel shows the black-and-white route map the navigation model receives. It is rendered only while
 this page is open, Cluster HUD mode is `7`, or a navigation model or eGPU uses it. Without a destination, a
 position or guidance, the page shows why.

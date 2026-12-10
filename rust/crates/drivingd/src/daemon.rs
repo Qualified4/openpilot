@@ -334,6 +334,28 @@ pub fn run(
             .update(
                 usb_navigation.is_some() || external.navigation_model(),
                 f64::from(sources.car.get_v_ego()),
+                || {
+                    let car = subscribers.state.topic("carState");
+                    let carrot = subscribers.state.topic("carrotMan");
+                    match (car, carrot) {
+                        (Ok(car), Ok(carrot)) => {
+                            openpilot_driving_modeld::navigation::StockTurn::read(
+                                car,
+                                sources.car,
+                                carrot,
+                                sources.navigation,
+                                process::monotonic(),
+                            )
+                        }
+                        _ => openpilot_driving_modeld::navigation::StockTurn {
+                            source: 0,
+                            info: -1,
+                            distance: 0.,
+                            fresh: false,
+                            external_active: true,
+                        },
+                    }
+                },
             )
             .unwrap_or([0.; openpilot_modeld::navigation::NAVIGATION_LEN]);
         if let Some(model) = usb_navigation {
