@@ -60,6 +60,7 @@ fn lane_kick_matches_ccnc_hda1_carcontroller() {
                 hold_change: s["hold_change"].as_bool().unwrap(),
                 hold_wait: s["hold_wait"].as_bool().unwrap(),
                 bvm_view: s["bvm_view"].as_i64().unwrap() as i32,
+                bvm_reverse: 0,
             };
             if frame % 50 == 0 {
                 kick.settings = settings;
@@ -67,6 +68,7 @@ fn lane_kick_matches_ccnc_hda1_carcontroller() {
             let c = &row["car"];
             let car = Car {
                 drive: c["drive"].as_bool().unwrap(),
+                reverse: false,
                 left_blinker: c["left"].as_bool().unwrap(),
                 right_blinker: c["right"].as_bool().unwrap(),
                 steering_torque: c["torque"].as_f64().unwrap(),

@@ -246,3 +246,43 @@ pub(crate) async fn handle(
         }
     }
 }
+
+#[cfg(test)]
+mod bvm_reverse_tests {
+    use super::*;
+    use crate::{config::Config, params::Backend};
+
+    fn app(root: &std::path::Path) -> Arc<Application> {
+        let settings = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../openpilot/selfdrive/carrot_settings.json");
+        let config = Config::at(root, &root.join("data"), &settings);
+        let params = openpilot_params::Params::for_runtime_at(&root.join("params")).unwrap();
+        Application::new(config.clone(), Backend::native(params, config.state))
+    }
+
+    /// Each choice is stored as the integer file and survives a new server and
+    /// the manager-start clears; out-of-range input clamps to the catalog.
+    #[test]
+    fn web_choice_is_stored_and_kept_across_restart_and_clears() {
+        let root = tempfile::tempdir().unwrap();
+        for (input, stored) in [("0", "0"), ("1", "1"), ("2", "2"), ("7", "2")] {
+            let body = Value::object([("name", Value::text("CanfdBvmReverse")), ("value", Value::parse(input).unwrap())]);
+            let (status, reply) = set_value(&app(root.path()), &body).unwrap();
+            assert_eq!(status, StatusCode::OK, "{reply:?}");
+            let fresh = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
+            assert_eq!(fresh.get("CanfdBvmReverse").unwrap().as_deref(), Some(stored.as_bytes()));
+        }
+        let params = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
+        for flag in [
+            openpilot_params::CLEAR_ON_MANAGER_START,
+            openpilot_params::CLEAR_ON_ONROAD_TRANSITION,
+            openpilot_params::CLEAR_ON_OFFROAD_TRANSITION,
+            openpilot_params::CLEAR_ON_IGNITION_ON,
+            openpilot_params::DEVELOPMENT_ONLY,
+        ] {
+            params.clear(flag).unwrap();
+        }
+        let fresh = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
+        assert_eq!(fresh.get("CanfdBvmReverse").unwrap().as_deref(), Some(&b"2"[..]));
+    }
+}

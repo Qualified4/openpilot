@@ -119,7 +119,7 @@ test("commit rejects a non-object catalog", () => {
 test("presentation uses the full catalog without overwriting API definitions", () => {
   const source = { items_by_group: { original: catalogSource.params } };
   const { catalog } = createSettingsCatalogState(settingsMenu).commit(source);
-  assert.equal(source.items_by_group.original.length, 226);
+  assert.equal(source.items_by_group.original.length, 227);
   const definitions = Object.values(catalog.items_by_group).flat()
     .map(({ __section, ...rest }) => rest);
   const byName = (items) => Object.fromEntries(items.map((item) => [item.name, item]));

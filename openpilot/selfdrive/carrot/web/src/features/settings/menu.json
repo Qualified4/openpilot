@@ -86,7 +86,8 @@
           "CanfdBlinkerKick",
           "CanfdBlinkerKickModel",
           "CanfdBlinkerHoldChange",
-          "CanfdBlinkerHoldWait"
+          "CanfdBlinkerHoldWait",
+          "CanfdBvmReverse"
         ]
       },
       {

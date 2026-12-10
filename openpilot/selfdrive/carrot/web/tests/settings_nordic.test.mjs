@@ -7,9 +7,9 @@ import { directRulerValue, displaySetting, nordicDefault, nordicFocus, rulerBoun
 const schema = JSON.parse(readFileSync(new URL("../../../carrot_settings.json", import.meta.url)));
 const definitions = new Map(schema.params.map(item => [item.name, item]));
 
-test("all 54 focus settings use the original storage schema and product labels", () => {
+test("all 56 focus settings use the original storage schema and product labels", () => {
   const focus = menu.find(category => category.id === "FOCUS").groups.flatMap(group => group.params);
-  assert.equal(focus.length, 54);
+  assert.equal(focus.length, 56);
   assert.deepEqual(new Set(focus), new Set(Object.keys(nordicFocus)));
   for (const name of focus) {
     const definition = definitions.get(name);

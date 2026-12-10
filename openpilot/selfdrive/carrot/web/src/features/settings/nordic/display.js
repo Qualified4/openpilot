@@ -43,6 +43,7 @@ const focus = {
   CanfdBlinkerKick: ["차선 넘을 때 자동 깜빡이", "깜빡이 없이 차선을 넘기 시작하면 해당 방향 깜빡이를 잠깐 켭니다."],
   CanfdBlinkerKickModel: ["자동 차로 변경 깜빡이", "모델이 시작한 차로 변경에도 깜빡이를 켭니다."],
   CanfdBlinkerHoldWait: ["차로 변경 대기 중 깜빡이 유지", "옆 차로 차량 등으로 기다리는 동안 방향지시등을 유지합니다."],
+  CanfdBvmReverse: ["후진 시 후측방 카메라", "R 기어에서 계기판에 고른 쪽 후측방 영상을 자동으로 띄웁니다. 외부 깜빡이는 켜지지 않습니다."],
   CcncClusterDisplay: ["계기판 순정형 주행 표시", "지원 차량의 순정 계기판에 차선, 차간 거리와 주행 보조 상태를 표시합니다."],
   CcncTrafficBackground: ["계기판 정지·출발 배경", "지원 차량의 계기판에서 정지와 출발 상태를 배경색으로 표시합니다."],
   RecordRoadCam: ["주행 영상 저장", "기기에 저장할 주행 카메라 영상 범위를 고릅니다."],
@@ -72,6 +73,7 @@ const choiceLabels = {
   TurnSpeedControlMode: [["끄기", "카메라", "카메라·경로", "항상 경로"], ["Off", "Camera", "Camera and route", "Always route"], ["关闭", "摄像头", "摄像头和路线", "始终按路线"]],
   MyDrivingMode: [["에코", "안전", "일반", "고속"], ["Eco", "Safe", "Normal", "Highway"], ["节能", "安全", "普通", "高速"]],
   RecordRoadCam: [["끄기", "전방", "전방 + 광각"], ["Off", "Front", "Front + wide"], ["关闭", "前方", "前方和广角"]],
+  CanfdBvmReverse: [["끄기", "왼쪽", "오른쪽"], ["Off", "Left", "Right"], ["关闭", "左侧", "右侧"]],
   MyDrivingModeAuto: [["수동", "일반 ↔ 안전", "에코 ↔ 안전"], ["Manual", "Normal ↔ Safe", "Eco ↔ Safe"], ["手动", "普通 ↔ 安全", "节能 ↔ 安全"]],
 };
 
@@ -93,6 +95,7 @@ export const nordicSubgroups = Object.freeze([
   [["커브·회전 속도", "Curve & turn speed", "弯道与转弯速度"], ["AutoCurveSpeedFactor", "TurnSpeedControlMode", "MapTurnSpeedFactor", "CarrotCruiseAtcDecel"]],
   [["계기판 표시", "Cluster display", "仪表显示"], ["CcncExtendedDisplay", "CcncClusterDisplay", "CcncTrafficBackground"]],
   [["차로 변경 깜빡이", "Lane change signals", "变道转向灯"], ["CanfdBlinkerKick", "CanfdBlinkerKickModel", "CanfdBlinkerHoldChange", "CanfdBlinkerHoldWait"]],
+  [["후진 카메라", "Reverse camera", "倒车摄像头"], ["CanfdBvmReverse"]],
 ]);
 const subgroupByName = new Map(nordicSubgroups.flatMap(([labels, names]) => names.map(name => [name, labels])));
 

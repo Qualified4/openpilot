@@ -27,7 +27,7 @@
       "kind": "bundle",
       "source": "src/entries/settings.js",
       "path": "js/generated/settings.js",
-      "hash": "8c38dc2131b5fa827daf07de9d53b02395f57e2e3af776c9d352a8ec2dc01669"
+      "hash": "7c0bdbff4d1fb2f39d6737b9e5877d86961d1d9661e49a3736b8264a60b8b607"
     },
     {
       "id": "nordic.runtime",

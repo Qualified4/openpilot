@@ -371,6 +371,8 @@ Lane Change Auto Blinker is the parent switch for Auto Blinker for Model Lane Ch
 
 Changes the panda firmware. The lamp has been verified on the Ioniq 5 PE, and on the Sonata 2024 in the 11-14 drive. The tunnel and roundabout guards only work where the car provides that information. The yellow (centre) line guard uses the stock camera colour or the CCNC lane marking result (`CcncExtendedDisplay`): no flash toward a side where a yellow line was seen in the last 2 s.
 
+`CanfdBvmReverse` (Reverse Blind-Spot View): 0 off (default), 1 left, 2 right. Shows the chosen blind-spot camera (BVM) on the cluster automatically while the gear is R, and clears within 0.5 s after leaving R. It copies the stock surround-view status (0x400) and changes only the view, so exterior turn lamps stay off and the panda firmware is unchanged. Hazards keep the chosen side; a single driver turn signal yields to the stock view. Nothing is sent when the stock 0x400 is older than 0.5 s. The value survives a reboot and works without `CanfdBlinkerKick`. Verified in R with hazards on a Sonata 2024.
+
 ### CCNC cluster display
 
 Applies to Hyundai, Kia and Genesis CAN-FD vehicles with camera SCC, openpilot longitudinal control and reception of cluster frame 0x161. Extended display and the HDP icon also require frame 0x162.
