@@ -180,7 +180,7 @@ fn installed_attempt(
     cancelled: &AtomicBool,
 ) -> Result<Option<Failed>, Error> {
     if presence::present(&config.devices) {
-        let binding = crate::worker_artifact::bind(path, &config.paths.assets)?;
+        let binding = crate::worker_artifact::bind(path, &config.paths.assets, &model.sha256)?;
         let (cameras, key) = compute_provider_key(config, path, &binding);
         if validation::cached(path, key.as_deref()) {
             writeln!(
@@ -541,8 +541,15 @@ mod p03_p13_tests {
         fs::create_dir_all(&empty_assets).unwrap();
         let (paths, model, install_root) =
             setup_known_generic_install(temp.path(), empty_assets.clone());
-        crate::library::TEST_PYTHON_ONLY
-            .with(|marked| marked.borrow_mut().push(model.sha256.clone()));
+        let installed: serde_json::Value =
+            serde_json::from_slice(&fs::read(install_root.join("installed.json")).unwrap()).unwrap();
+        crate::library::mark_python_only_for_test(
+            &model.sha256,
+            Some((
+                installed["runtime"]["sha256"].as_str().unwrap(),
+                installed["runtime"]["size"].as_u64().unwrap(),
+            )),
+        );
         let devices = temp.path().join("usb");
         fs::create_dir_all(devices.join("1-1")).unwrap();
         fs::write(devices.join("1-1/idVendor"), "add1\n").unwrap();

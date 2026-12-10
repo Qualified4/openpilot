@@ -86,7 +86,9 @@
       "size": 748018990,
       "sha256": "5235c4f41e4066fb78a56c827fd819dee16838c5d235396e6f862dd7eb574cf1",
       "url": "https://github.com/Qualified4/openpilot/releases/download/egpu-ft2-v1/big_driving_tinygrad.pkl",
-      "python_only": true
+      "python_only": true,
+      "runtime_sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
+      "runtime_size": 3001284
     }
   }
 }

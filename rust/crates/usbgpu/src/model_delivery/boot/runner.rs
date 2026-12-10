@@ -158,7 +158,9 @@ pub(super) fn validate(
         .arg("--assets")
         .arg(binding.root())
         .arg("--expect-assets-manifest")
-        .arg(binding.manifest_sha256());
+        .arg(binding.manifest_sha256())
+        .arg("--expect-model-sha256")
+        .arg(binding.model_sha256());
     for camera in cameras {
         command
             .arg("--camera")

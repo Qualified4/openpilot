@@ -39,7 +39,7 @@ fn package(catalog: &Catalog, assets: &Path) -> Result<Binding, Error> {
         ));
     }
     if crate::library::python_only_model(&catalog.pickle.sha256) {
-        return Ok(Binding::python_only(assets));
+        return Ok(Binding::python_only(assets, &catalog.pickle.sha256));
     }
     let root = assets.canonicalize()?;
     let package = assets::validate(&root, &catalog.pickle.sha256, catalog.pickle.size)?;
@@ -48,7 +48,7 @@ fn package(catalog: &Catalog, assets: &Path) -> Result<Binding, Error> {
             "native model checkpoint differs from precompiled catalog".into(),
         ));
     }
-    Ok(Binding::from_verified_package(package))
+    Ok(Binding::from_verified_package(package, &catalog.pickle.sha256))
 }
 
 pub(super) struct BootVerified {
@@ -398,5 +398,28 @@ mod tests {
         fs::remove_file(root.join("rejected")).unwrap();
         fs::write(root.join("model.pkl"), b"mod").unwrap();
         assert_eq!(listed(&model, &cache, &assets).unwrap(), None);
+    }
+
+    #[test]
+    fn an_existing_python_only_cache_with_another_runtime_is_not_installed() {
+        let directory = tempfile::tempdir().unwrap();
+        let (cache, assets) = (directory.path().join("cache"), directory.path().join("assets"));
+        fs::create_dir_all(&assets).unwrap();
+        let (model, root) = install(&cache);
+        // The repository pins a different runtime than the cached installed.json.
+        crate::library::mark_python_only_for_test(DIGEST, Some((&"1".repeat(64), 1)));
+        assert_eq!(installed(&model, &cache, &assets).unwrap(), None);
+        assert_eq!(listed(&model, &cache, &assets).unwrap(), None);
+        assert!(root.join("installed.json").is_file(), "the cache itself is untouched");
+    }
+
+    #[test]
+    fn an_existing_python_only_cache_with_its_pinned_runtime_is_installed() {
+        let directory = tempfile::tempdir().unwrap();
+        let (cache, assets) = (directory.path().join("cache"), directory.path().join("assets"));
+        fs::create_dir_all(&assets).unwrap();
+        let (model, root) = install(&cache);
+        crate::library::mark_python_only_for_test(DIGEST, Some((&"0".repeat(64), 1)));
+        assert_eq!(listed(&model, &cache, &assets).unwrap(), Some(root.join("model.pkl")));
     }
 }

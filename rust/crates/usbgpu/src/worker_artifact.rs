@@ -18,22 +18,25 @@ pub struct Artifact {
 pub struct Binding {
     root: PathBuf,
     manifest_sha256: String,
+    model_sha256: String,
 }
 /// The binding identity of a `python_only` catalog model: it has no native
 /// companion manifest, and only carrot's precompiled_worker.py runs it.
 pub const PYTHON_ONLY_MANIFEST: &str = "python-only";
 
 impl Binding {
-    pub(crate) fn from_verified_package(package: assets::Package) -> Self {
+    pub(crate) fn from_verified_package(package: assets::Package, model_sha256: &str) -> Self {
         Self {
             root: package.root,
             manifest_sha256: package.manifest_sha256,
+            model_sha256: model_sha256.into(),
         }
     }
-    pub(crate) fn python_only(root: &Path) -> Self {
+    pub(crate) fn python_only(root: &Path, model_sha256: &str) -> Self {
         Self {
             root: root.to_path_buf(),
             manifest_sha256: PYTHON_ONLY_MANIFEST.into(),
+            model_sha256: model_sha256.into(),
         }
     }
     #[must_use]
@@ -44,6 +47,11 @@ impl Binding {
     pub fn manifest_sha256(&self) -> &str {
         &self.manifest_sha256
     }
+    /// The selected model SHA-256 this binding was checked against.
+    #[must_use]
+    pub fn model_sha256(&self) -> &str {
+        &self.model_sha256
+    }
 }
 
 struct Identity {
@@ -52,15 +60,14 @@ struct Identity {
     package: assets::Package,
 }
 
-/// The installed catalog model is generic and marked `python_only` in the
-/// repository catalog (by its verified pickle hash, never by the server).
-fn python_only(model: &Path) -> Result<bool, Error> {
+/// The installed catalog of a downloaded (generic or native) model, if any.
+fn installed_catalog(model: &Path) -> Result<Option<Catalog>, Error> {
     let Some(directory) = model.parent() else {
-        return Ok(false);
+        return Ok(None);
     };
     let bytes = match fs::read(directory.join("installed.json")) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let value: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -68,10 +75,33 @@ fn python_only(model: &Path) -> Result<bool, Error> {
         value["pickle"]["sha256"].as_str(),
         value["catalog_url"].as_str(),
     ) else {
-        return Ok(false);
+        return Ok(None);
     };
-    let catalog = Catalog::parse(&bytes, digest, url)?;
-    Ok(catalog.generic && crate::library::python_only_model(&catalog.pickle.sha256))
+    Catalog::parse(&bytes, digest, url).map(Some)
+}
+
+/// The installed catalog model is generic and marked `python_only` in the
+/// repository catalog (by its verified pickle hash, never by the server).
+fn python_only(model: &Path) -> Result<bool, Error> {
+    Ok(installed_catalog(model)?.is_some_and(|catalog| {
+        catalog.generic && crate::library::python_only_model(&catalog.pickle.sha256)
+    }))
+}
+
+/// installed.json must name the independently selected model, both as its
+/// pickle and as its `model_sha256`; a self-consistent but different install
+/// never binds.
+fn selected_identity(catalog: &Catalog, expected: &str) -> Result<(), Error> {
+    if catalog.pickle.sha256 != expected
+        || catalog.value["model_sha256"]
+            .as_str()
+            .is_some_and(|digest| digest != expected)
+    {
+        return Err(Error::Invalid(
+            "installed model differs from the selected model".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn package(model: &Path, root: &Path) -> Result<Identity, Error> {
@@ -121,21 +151,56 @@ fn package(model: &Path, root: &Path) -> Result<Identity, Error> {
     })
 }
 
-pub fn bind(model: &Path, root: &Path) -> Result<Binding, Error> {
+/// Bind the installed model at `model` to its asset package, checked against
+/// `expected_model_sha256`: the selected model's SHA-256 from the repository
+/// catalog or the boot manifest, never from installed.json itself.
+///
+/// # Errors
+/// A model whose installed identity or file differs from the selected model,
+/// or whose companions fail validation, is refused.
+pub fn bind(model: &Path, root: &Path, expected_model_sha256: &str) -> Result<Binding, Error> {
+    let model_sha256 = expected_model_sha256.to_owned();
     if crate::local_artifact::is_local(model) {
-        let package = crate::local_artifact::Package::open(model, root, None)?;
+        let package =
+            crate::local_artifact::Package::open(model, root, Some(expected_model_sha256))?;
         return Ok(Binding {
             root: package.assets,
             manifest_sha256: package.manifest_sha256,
+            model_sha256,
         });
     }
     if python_only(model)? {
-        return Ok(Binding::python_only(root));
+        let catalog = installed_catalog(model)?
+            .ok_or_else(|| Error::Invalid("python_only model catalog missing".into()))?;
+        selected_identity(&catalog, expected_model_sha256)?;
+        // No native worker re-hashes a python_only pickle before it runs.
+        if model.metadata()?.len() != catalog.pickle.size || sha256(model)? != expected_model_sha256
+        {
+            return Err(Error::Invalid("precompiled PKL checksum mismatch".into()));
+        }
+        return Ok(Binding {
+            root: root.to_path_buf(),
+            manifest_sha256: PYTHON_ONLY_MANIFEST.into(),
+            model_sha256,
+        });
     }
-    let Identity { package, .. } = package(model, root)?;
+    if let Some(catalog) = installed_catalog(model)? {
+        selected_identity(&catalog, expected_model_sha256)?;
+    }
+    let Identity {
+        digest,
+        bytes,
+        package,
+    } = package(model, root)?;
+    if digest != expected_model_sha256 || model.metadata()?.len() != bytes {
+        return Err(Error::Invalid(
+            "installed model differs from the selected model".into(),
+        ));
+    }
     Ok(Binding {
         root: package.root,
         manifest_sha256: package.manifest_sha256,
+        model_sha256,
     })
 }
 
@@ -215,7 +280,7 @@ mod tests {
     }
 
     fn mark_python_only(digest: &str) {
-        crate::library::TEST_PYTHON_ONLY.with(|marked| marked.borrow_mut().push(digest.into()));
+        crate::library::mark_python_only_for_test(digest, Some((&"0".repeat(64), 1)));
     }
 
     #[test]
@@ -223,8 +288,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (model, assets, digest) = install(dir.path());
         mark_python_only(&digest);
-        let binding = bind(&model, &assets).unwrap();
+        let binding = bind(&model, &assets, &digest).unwrap();
         assert_eq!(binding.manifest_sha256(), PYTHON_ONLY_MANIFEST);
+        assert_eq!(binding.model_sha256(), digest);
         assert_eq!(binding.root(), assets);
         let refused = prepare(&model, &assets, [1344, 760], None).err().unwrap();
         assert!(refused.to_string().contains("python_only"), "{refused}");
@@ -233,8 +299,8 @@ mod tests {
     #[test]
     fn an_unmarked_model_still_needs_its_native_companions() {
         let dir = tempfile::tempdir().unwrap();
-        let (model, assets, _) = install(dir.path());
-        assert!(bind(&model, &assets).is_err());
+        let (model, assets, digest) = install(dir.path());
+        assert!(bind(&model, &assets, &digest).is_err());
         let refused = prepare(&model, &assets, [1344, 760], None).err().unwrap();
         assert!(!refused.to_string().contains("python_only"), "{refused}");
     }
@@ -252,12 +318,58 @@ mod tests {
         }
         // A server-side flag in the installed catalog is ignored.
         let dir = tempfile::tempdir().unwrap();
-        let (model, assets, _) = install(dir.path());
+        let (model, assets, digest) = install(dir.path());
         let path = model.with_file_name("installed.json");
         let mut value: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         value["python_only"] = json!(true);
         fs::write(&path, value.to_string()).unwrap();
-        assert!(bind(&model, &assets).is_err());
+        assert!(bind(&model, &assets, &digest).is_err());
+    }
+
+    /// Rewrite the install as another self-consistent python_only model.
+    fn reinstall_as(model: &Path, pickle: &[u8]) -> String {
+        let digest = sha256_bytes(pickle);
+        fs::write(model, pickle).unwrap();
+        let path = model.with_file_name("installed.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value["model_sha256"] = json!(digest);
+        value["pickle"]["sha256"] = json!(digest);
+        value["pickle"]["size"] = json!(pickle.len());
+        fs::write(&path, value.to_string()).unwrap();
+        digest
+    }
+
+    #[test]
+    fn a_self_consistent_install_of_another_model_does_not_bind_to_the_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, assets, selected) = install(dir.path());
+        mark_python_only(&selected);
+        let other = reinstall_as(&model, b"another-python-only-pickle");
+        mark_python_only(&other);
+        // installed.json and the PKL agree with each other, not with the selection.
+        assert!(bind(&model, &assets, &other).is_ok());
+        let refused = bind(&model, &assets, &selected).err().unwrap();
+        assert!(refused.to_string().contains("selected model"), "{refused}");
+    }
+
+    #[test]
+    fn an_installed_python_only_model_with_an_unpinned_runtime_does_not_bind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, assets, digest) = install(dir.path());
+        crate::library::mark_python_only_for_test(&digest, Some((&"1".repeat(64), 1)));
+        let refused = bind(&model, &assets, &digest).err().unwrap();
+        assert!(refused.to_string().contains("repository pin"), "{refused}");
+    }
+
+    #[test]
+    fn a_python_only_pickle_that_differs_from_its_install_does_not_bind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, assets, digest) = install(dir.path());
+        mark_python_only(&digest);
+        fs::write(&model, b"python-only-pickle-changed").unwrap();
+        let refused = bind(&model, &assets, &digest).err().unwrap();
+        assert!(refused.to_string().contains("checksum"), "{refused}");
     }
 }

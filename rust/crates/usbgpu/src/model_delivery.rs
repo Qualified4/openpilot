@@ -44,7 +44,18 @@ pub enum Error {
 }
 
 /// urllib's timeout is a per-socket deadline, including progressive body reads.
+/// Every request and every redirect must stay on HTTPS.
 pub fn agent(seconds: u64) -> ureq::Agent {
+    agent_with(seconds, true)
+}
+
+/// A plain-HTTP agent for tests against a local 127.0.0.1 server only.
+#[cfg(test)]
+pub(crate) fn test_http_agent(seconds: u64) -> ureq::Agent {
+    agent_with(seconds, false)
+}
+
+fn agent_with(seconds: u64, https_only: bool) -> ureq::Agent {
     let native = rustls_native_certs::load_native_certs();
     for error in native.errors {
         eprintln!("model TLS certificate loading: {error}");
@@ -64,6 +75,7 @@ pub fn agent(seconds: u64) -> ureq::Agent {
         .http_status_as_error(false)
         .accept_encoding(ureq::config::AutoHeaderValue::None)
         .max_redirects(10)
+        .https_only(https_only)
         .build();
     openpilot_http_transport::socket_timeout_agent_typed_dns(config, Duration::from_secs(seconds))
 }

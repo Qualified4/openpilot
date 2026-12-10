@@ -205,6 +205,19 @@ pub fn compiled_path(paths: &Paths) -> Option<PathBuf> {
     active_compiled_path(paths)
 }
 
+/// The selected model's compiled path together with the selected manifest
+/// whose SHA-256 binds it (the identity is never read back from the install).
+pub fn compiled_selection(paths: &Paths) -> Option<(PathBuf, Manifest)> {
+    let model = selected_manifest(paths)?;
+    if let Some(path) = installed(paths, &model) {
+        return Some((path, model));
+    }
+    if model.precompiled_only() {
+        return None;
+    }
+    local_ready(paths, &model).map(|path| (path, model))
+}
+
 pub fn remove_active_chunk_manifest(paths: &Paths) -> Result<bool, Error> {
     let Some(model) = active_manifest(paths) else {
         return Ok(false);

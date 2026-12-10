@@ -260,6 +260,25 @@ impl Library {
         })
     }
 
+    /// The repository pin of a `python_only` model's carrot runtime archive.
+    /// Such a model runs from that runtime, so a catalog entry without a valid
+    /// `runtime_sha256`/`runtime_size` pin is refused rather than trusted.
+    pub fn python_only_runtime(&self, digest: &str) -> Result<Option<RuntimePin>, Error> {
+        let Ok(catalog) = self.catalog() else {
+            return Ok(None);
+        };
+        let Some(entry) = catalog.values().find(|entry| {
+            entry["egpu"]["sha256"] == digest && entry["egpu"]["python_only"] == true
+        }) else {
+            return Ok(None);
+        };
+        RuntimePin::from_entry(&entry["egpu"])
+            .map(Some)
+            .ok_or(Error::Invalid(
+                "python_only model has no runtime_sha256/runtime_size pin",
+            ))
+    }
+
     fn protected_ids(&self) -> Result<BTreeSet<String>, Error> {
         let mut protected = BTreeSet::from([self.effective_id()?, self.preferred()?]);
         let state = read_json(&self.storage.join("state.json"));
@@ -488,6 +507,26 @@ impl Library {
     }
 }
 
+/// The approved runtime archive of a `python_only` eGPU model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimePin {
+    pub sha256: String,
+    pub size: u64,
+}
+
+impl RuntimePin {
+    fn from_entry(egpu: &Value) -> Option<Self> {
+        let sha256 = egpu["runtime_sha256"].as_str().filter(|sha| {
+            sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })?;
+        let size = egpu["runtime_size"].as_u64().filter(|size| *size > 0)?;
+        Some(Self {
+            sha256: sha256.into(),
+            size,
+        })
+    }
+}
+
 /// The library of the repository this process runs from.
 pub fn current() -> Library {
     Library::for_runtime(&std::env::current_dir().unwrap_or_default())
@@ -498,6 +537,48 @@ thread_local! {
     /// Digests a test marks `python_only` without a repository catalog.
     pub(crate) static TEST_PYTHON_ONLY: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// Runtime pins of test-marked `python_only` digests (digest, pin).
+    pub(crate) static TEST_RUNTIME_PINS: std::cell::RefCell<Vec<(String, RuntimePin)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Test helper: mark `digest` python_only with an optional runtime pin.
+#[cfg(test)]
+pub(crate) fn mark_python_only_for_test(digest: &str, runtime: Option<(&str, u64)>) {
+    TEST_PYTHON_ONLY.with(|marked| marked.borrow_mut().push(digest.into()));
+    if let Some((sha256, size)) = runtime {
+        TEST_RUNTIME_PINS.with(|pins| {
+            pins.borrow_mut().push((
+                digest.into(),
+                RuntimePin {
+                    sha256: sha256.into(),
+                    size,
+                },
+            ));
+        });
+    }
+}
+
+/// `Library::python_only_runtime` for the repository this process runs from.
+///
+/// # Errors
+/// A `python_only` model without a valid runtime pin.
+pub fn python_only_runtime_pin(digest: &str) -> Result<Option<RuntimePin>, Error> {
+    #[cfg(test)]
+    if TEST_PYTHON_ONLY.with(|marked| marked.borrow().iter().any(|sha| sha == digest)) {
+        return TEST_RUNTIME_PINS
+            .with(|pins| {
+                pins.borrow()
+                    .iter()
+                    .find(|(sha, _)| sha == digest)
+                    .map(|(_, pin)| pin.clone())
+            })
+            .map(Some)
+            .ok_or(Error::Invalid(
+                "python_only model has no runtime_sha256/runtime_size pin",
+            ));
+    }
+    current().python_only_runtime(digest)
 }
 
 /// `Library::python_only` for the repository this process runs from. An
@@ -549,6 +630,52 @@ mod tests {
         let status = lib.status(0.).unwrap();
         assert_eq!(status["effective"], "light-speed");
         assert_eq!(status["reboot_required"], false);
+    }
+
+    #[test]
+    fn fairy_tale_2_pins_its_approved_runtime_and_an_unpinned_python_only_model_is_refused() {
+        let lib = library();
+        let ft2 = "5235c4f41e4066fb78a56c827fd819dee16838c5d235396e6f862dd7eb574cf1";
+        assert_eq!(
+            lib.python_only_runtime(ft2).unwrap(),
+            Some(RuntimePin {
+                sha256: "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf".into(),
+                size: 3_001_284,
+            })
+        );
+        for (_, entry) in lib.available().unwrap() {
+            let digest = entry["egpu"]["sha256"].as_str().unwrap();
+            if digest != ft2 {
+                assert_eq!(lib.python_only_runtime(digest).unwrap(), None);
+            }
+        }
+        // A python_only entry without a runtime pin is an error, not "no pin".
+        let dir = tempfile::tempdir().unwrap();
+        let mut catalog = lib.catalog().unwrap();
+        for field in ["runtime_sha256", "runtime_size"] {
+            let mut edited = catalog.clone();
+            edited["fairy-tale-2"]["egpu"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            fs::write(
+                dir.path().join("catalog.json"),
+                serde_json::to_vec(&Value::Object(edited)).unwrap(),
+            )
+            .unwrap();
+            let mut unpinned = library();
+            unpinned.directory = dir.path().to_path_buf();
+            assert!(unpinned.python_only_runtime(ft2).is_err(), "{field}");
+        }
+        catalog["fairy-tale-2"]["egpu"]["runtime_sha256"] = json!("F0660608");
+        fs::write(
+            dir.path().join("catalog.json"),
+            serde_json::to_vec(&Value::Object(catalog)).unwrap(),
+        )
+        .unwrap();
+        let mut malformed = library();
+        malformed.directory = dir.path().to_path_buf();
+        assert!(malformed.python_only_runtime(ft2).is_err());
     }
 
     #[test]

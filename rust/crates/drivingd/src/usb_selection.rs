@@ -79,15 +79,16 @@ pub fn monitor(
                     if present {
                         refresh_status(&params, "UsbGpuHardwareSeen", true)?;
                     }
-                    let path = model::compiled_path(&config.paths);
-                    refresh_status(&params, "UsbGpuCompiled", path.is_some())?;
+                    let compiled = model::compiled_selection(&config.paths);
+                    refresh_status(&params, "UsbGpuCompiled", compiled.is_some())?;
                     if present && !selected && !params.get_bool("UsbGpuStartupFailed")? {
-                        if let Some(path) = path {
+                        if let Some((path, manifest)) = compiled {
                             let preparation = Preparation::capture(
                                 &path,
                                 &config.worker,
                                 &config.paths.assets,
                                 camera,
+                                &manifest.sha256,
                             )?;
                             let mut recovery = Recovery::new(preparation)?;
                             recovery.policy.startup();

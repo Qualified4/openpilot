@@ -85,6 +85,7 @@ impl Bench {
             identity_file: PathBuf::new(),
             identity: serde_json::json!({"format": "comma-generic-onnx"}),
             asset_manifest_sha256: String::new(),
+            model_sha256: String::new(),
         };
         let plan: Arc<Mutex<VecDeque<(f64, String)>>> = Arc::new(Mutex::new(
             workers

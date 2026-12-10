@@ -24,6 +24,8 @@ pub struct Preparation {
     pub identity_file: PathBuf,
     pub identity: serde_json::Value,
     pub asset_manifest_sha256: String,
+    /// The selected model's SHA-256 (from the selection, not installed.json).
+    pub model_sha256: String,
 }
 impl Preparation {
     pub fn capture(
@@ -31,6 +33,7 @@ impl Preparation {
         worker: &Path,
         assets: &Path,
         camera: [u32; 2],
+        model_sha256: &str,
     ) -> Result<Self, Error> {
         let parent = model
             .parent()
@@ -51,7 +54,7 @@ impl Preparation {
         };
         let identity = serde_json::from_slice(&fs::read(&identity_file)?)
             .map_err(openpilot_usbgpu::Error::from)?;
-        let binding = worker_artifact::bind(model, assets).map_err(|error| {
+        let binding = worker_artifact::bind(model, assets, model_sha256).map_err(|error| {
             openpilot_usbgpu::Error::Protocol(format!("native model assets: {error}"))
         })?;
         Ok(Self {
@@ -62,6 +65,7 @@ impl Preparation {
             identity_file,
             identity,
             asset_manifest_sha256: binding.manifest_sha256().into(),
+            model_sha256: model_sha256.into(),
         })
     }
     /// `startup`: the drive's first eGPU load. carrot loads it at modeld start
@@ -92,9 +96,10 @@ impl Preparation {
                 "insufficient memory for background eGPU recovery",
             ));
         }
-        let binding = worker_artifact::bind(&self.model, &self.assets).map_err(|error| {
-            openpilot_usbgpu::Error::Protocol(format!("native model assets: {error}"))
-        })?;
+        let binding = worker_artifact::bind(&self.model, &self.assets, &self.model_sha256)
+            .map_err(|error| {
+                openpilot_usbgpu::Error::Protocol(format!("native model assets: {error}"))
+            })?;
         if binding.manifest_sha256() != self.asset_manifest_sha256 {
             return Err(Error::Contract("eGPU recovery asset manifest changed"));
         }

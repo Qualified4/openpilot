@@ -20,6 +20,13 @@ fn jetlink_cache() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("/data/jetlink"))
 }
 
+/// The catalog entry has a Jetson export a Jetlink App can run.
+fn runs_on_jetlink(entry: &serde_json::Value) -> bool {
+    entry
+        .get("jetson_spec")
+        .is_some_and(serde_json::Value::is_string)
+}
+
 /// A Jetlink App switches models whenever asked, so a choice made here is
 /// handed to it as a pick at the next connection while parked instead of
 /// waiting for a reboot (the eGPU keeps its next-boot rule).
@@ -185,16 +192,19 @@ pub async fn handle(request: Request<RequestBody>, repository: &Path) -> Respons
             return Err("unknown model action".into());
         }
         library.select(key).map_err(|e| e.to_string())?;
-        let app_pick = pick_for_app(&library, key);
-        if let Err(error) = &app_pick {
+        // A USB eGPU-only model (no Jetson export, e.g. Fairy Tale 2) has
+        // nothing to hand a Jetlink App, so no pick is attempted for it.
+        let app_pick = runs_on_jetlink(&available[key]).then(|| pick_for_app(&library, key));
+        if let Some(Err(error)) = &app_pick {
             eprintln!("model library: App pick not saved: {error}");
         }
         let mut status = library.status(monotonic()).map_err(|e| e.to_string())?;
         status["internal_model"] = internal_status(&repository);
-        if app_pick.is_ok() {
+        if matches!(app_pick, Some(Ok(()))) {
             status["app_pick"] = serde_json::json!({"model": key});
         }
-        Ok(serde_json::json!({"ok": true, "library": status, "app_pick_error": app_pick.err()}))
+        let app_pick_error = app_pick.and_then(Result::err);
+        Ok(serde_json::json!({"ok": true, "library": status, "app_pick_error": app_pick_error}))
     })
     .await;
     match result {
@@ -226,4 +236,22 @@ pub fn start_maintenance(repository: &Path, params: Option<openpilot_params::Par
             library.reconcile_retired(&offroad);
             std::thread::sleep(std::time::Duration::from_secs(30));
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_models_with_a_jetson_export_are_picked_for_the_jetlink_app() {
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let available = Library::for_runtime(&repository).available().unwrap();
+        assert!(!runs_on_jetlink(&available["fairy-tale-2"]));
+        for (key, entry) in &available {
+            if key != "fairy-tale-2" {
+                assert!(runs_on_jetlink(entry), "{key}");
+            }
+        }
+        assert!(!runs_on_jetlink(&serde_json::json!({"jetson_spec": null})));
+    }
 }

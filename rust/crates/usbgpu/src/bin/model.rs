@@ -67,6 +67,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut devices = PathBuf::from(hardware::SYSFS);
     let mut identity_root = PathBuf::from("/");
     let mut expected_assets = None;
+    let mut expected_model: Option<String> = None;
     let mut manifest_url = None;
     let mut network_wait_seconds = 0.0;
     let mut retry_network = false;
@@ -85,6 +86,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
             "--devices" => devices = argument(&mut args)?.into(),
             "--identity-root" => identity_root = argument(&mut args)?.into(),
             "--expect-assets-manifest" => expected_assets = Some(argument(&mut args)?),
+            "--expect-model-sha256" => expected_model = Some(argument(&mut args)?),
             "--manifest-url" => manifest_url = Some(argument(&mut args)?),
             "--retry-network" => retry_network = true,
             "--defer-companion-verify" => defer_companion_verify = true,
@@ -143,7 +145,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         "--smoke" => {
             let model = model_path.ok_or(Error::Contract("missing smoke model"))?;
             if cameras.is_empty() {cameras = model_delivery::validation::cameras("");}
-            let binding = openpilot_usbgpu::worker_artifact::bind(&model, &paths.assets)?;
+            let expected_model =
+                expected_model.ok_or(Error::Contract("missing smoke --expect-model-sha256"))?;
+            let binding =
+                openpilot_usbgpu::worker_artifact::bind(&model, &paths.assets, &expected_model)?;
             if expected_assets
                 .as_deref()
                 .is_some_and(|expected| expected != binding.manifest_sha256())
@@ -199,7 +204,7 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         "--ready" => return Ok(if model::compiled_path(&paths).is_some() {ExitCode::SUCCESS} else {ExitCode::FAILURE}),
         "--active-sha" => emit(model::selected_manifest(&paths).map_or_else(String::new, |model| model.sha256))?,
         "--active-path" => emit(model::selected_manifest(&paths).map_or_else(String::new, |model| paths.cache.join(model.cache_filename()).display().to_string()))?,
-        "--help" => emit("openpilot-usbgpu-model --boot|--present|--ready|--active-sha|--active-path|--ensure-if-egpu|--prepare-for-startup|--smoke MODEL.pkl [--camera WIDTHxHEIGHT]")?,
+        "--help" => emit("openpilot-usbgpu-model --boot|--present|--ready|--active-sha|--active-path|--ensure-if-egpu|--prepare-for-startup|--smoke MODEL.pkl --expect-model-sha256 SHA256 [--camera WIDTHxHEIGHT]")?,
         _ => return Err(Error::Contract("unknown model command").into()),
     }
     Ok(ExitCode::SUCCESS)

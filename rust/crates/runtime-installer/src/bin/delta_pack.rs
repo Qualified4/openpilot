@@ -407,7 +407,23 @@ fn selectable_models(repo: &Path) -> Result<(BTreeSet<String>, usize)> {
             None | Some(serde_json::Value::Bool(false)) => {
                 models.insert(sha.to_owned());
             }
-            Some(serde_json::Value::Bool(true)) => python_only += 1,
+            Some(serde_json::Value::Bool(true)) => {
+                // The model runs from carrot's runtime archive: it must be pinned.
+                let pinned = entry
+                    .pointer("/egpu/runtime_sha256")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(is_sha256)
+                    && entry
+                        .pointer("/egpu/runtime_size")
+                        .and_then(serde_json::Value::as_u64)
+                        .is_some_and(|size| size > 0);
+                if !pinned {
+                    return Err(invalid(format!(
+                        "{CATALOG}: {key} python_only needs egpu.runtime_sha256 and egpu.runtime_size"
+                    )));
+                }
+                python_only += 1;
+            }
             Some(_) => {
                 return Err(invalid(format!(
                     "{CATALOG}: {key} egpu.python_only must be true or false"
@@ -1212,7 +1228,39 @@ mod tests {
         let mut catalog: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         catalog[key]["egpu"]["python_only"] = value;
+        catalog[key]["egpu"]["runtime_sha256"] = serde_json::json!("f".repeat(64));
+        catalog[key]["egpu"]["runtime_size"] = serde_json::json!(1);
         fs::write(&path, catalog.to_string()).unwrap();
+    }
+
+    #[test]
+    fn model_gate_refuses_a_python_only_model_without_a_runtime_pin() {
+        let repo = ModelRepo::new();
+        set_python_only(&repo, "b", serde_json::json!(true));
+        let manifest = repo.repo.path().join("m.json");
+        fs::write(
+            &manifest,
+            serde_json::json!({"files": repo.entries}).to_string(),
+        )
+        .unwrap();
+        let path = repo.repo.path().join(CATALOG);
+        let pinned: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (field, value) in [
+            ("runtime_sha256", None),
+            ("runtime_size", None),
+            ("runtime_sha256", Some(serde_json::json!("F".repeat(64)))),
+            ("runtime_size", Some(serde_json::json!(0))),
+        ] {
+            let mut catalog = pinned.clone();
+            let egpu = catalog["b"]["egpu"].as_object_mut().unwrap();
+            match value {
+                Some(value) => egpu.insert(field.into(), value),
+                None => egpu.remove(field),
+            };
+            fs::write(&path, catalog.to_string()).unwrap();
+            let refused = verify_usbgpu_models(&manifest, repo.repo.path()).err();
+            assert!(refused.is_some(), "{field}");
+        }
     }
 
     #[test]

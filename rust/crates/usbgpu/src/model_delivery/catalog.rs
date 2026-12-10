@@ -38,6 +38,20 @@ fn cameras(value: &Value) -> bool {
             })
 }
 
+/// A `python_only` model runs from its carrot runtime, so the runtime named by
+/// the server (new download) or by installed.json (existing cache) must be the
+/// archive pinned in the repository catalog, not merely self-consistent.
+fn pinned_runtime(model_sha: &str, runtime: &Artifact) -> Result<(), Error> {
+    match crate::library::python_only_runtime_pin(model_sha) {
+        Ok(None) => Ok(()),
+        Ok(Some(pin)) if pin.sha256 == runtime.sha256 && pin.size == runtime.size => Ok(()),
+        Ok(Some(_)) => Err(Error::Invalid(
+            "python_only runtime differs from the repository pin".into(),
+        )),
+        Err(error) => Err(Error::Invalid(error.to_string())),
+    }
+}
+
 impl Catalog {
     pub fn parse(bytes: &[u8], model_sha: &str, catalog_url: &str) -> Result<Self, Error> {
         if bytes.len() > 65536 {
@@ -131,6 +145,9 @@ impl Catalog {
                 "generic artifact must match selected model hash".into(),
             ));
         }
+        if generic {
+            pinned_runtime(&pickle.sha256, &runtime)?;
+        }
         Ok(Self {
             value,
             pickle,
@@ -184,6 +201,32 @@ mod tests {
         })
         .to_string()
         .into_bytes()
+    }
+
+    #[test]
+    fn a_python_only_download_must_carry_the_repository_runtime_pin() {
+        let url = format!("{RELEASE}/precompiled.json");
+        let bytes = ft2("big_driving_tinygrad.pkl", "precompiled-runtime.tar.gz");
+        crate::library::mark_python_only_for_test(FT2, None);
+        let refused = Catalog::parse(&bytes, FT2, &url).err().unwrap();
+        assert!(refused.to_string().contains("runtime_sha256"), "{refused}");
+        crate::library::mark_python_only_for_test(
+            FT2,
+            Some((
+                "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
+                3_001_284,
+            )),
+        );
+        assert!(Catalog::parse(&bytes, FT2, &url).is_ok());
+        let mut other: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        other["runtime"]["sha256"] = json!("a".repeat(64));
+        let refused = Catalog::parse(other.to_string().as_bytes(), FT2, &url)
+            .err()
+            .unwrap();
+        assert!(refused.to_string().contains("repository pin"), "{refused}");
+        let mut resized: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        resized["runtime"]["size"] = json!(3_001_285);
+        assert!(Catalog::parse(resized.to_string().as_bytes(), FT2, &url).is_err());
     }
 
     #[test]
@@ -300,7 +343,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{release_port}/big_driving_tinygrad.pkl");
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("model.pkl");
-        let agent = super::super::agent(5);
+        let agent = super::super::test_http_agent(5);
         let mut observe = |_| Ok(());
         // Resume: 6 bytes already downloaded.
         std::fs::write(dir.path().join("model.pkl.part"), &body[..6]).unwrap();
@@ -327,5 +370,30 @@ mod tests {
             &mut observe,
         )
         .is_err());
+        // The production agent refuses the same plain-HTTP URL and redirect.
+        let refused = super::super::download_fallible(
+            &super::super::agent(5),
+            &url,
+            &target,
+            body.len() as u64,
+            &digest,
+            super::super::DownloadKind::Precompiled,
+            &mut observe,
+        );
+        assert!(refused.is_err());
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn the_production_agent_is_https_only() {
+        assert!(super::super::agent(5).config().https_only());
+        let error = super::super::agent(5)
+            .get("http://127.0.0.1:9/manifest.json")
+            .call()
+            .expect_err("plain HTTP accepted");
+        assert!(
+            matches!(error, ureq::Error::RequireHttpsOnly(_)),
+            "{error:?}"
+        );
     }
 }
