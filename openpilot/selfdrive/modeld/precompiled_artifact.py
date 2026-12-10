@@ -20,12 +20,20 @@ def load_artifact(path, serialization):
     return artifact
 
 
+def _lower_and_compile():
+  try:
+    from tinygrad.engine.realize import lower_and_compile
+  except ImportError:
+    # tinygrad 9ae5c0bd (Fairy Tale 2) moved it, as upstream load_pickle.py imports it.
+    from tinygrad.codegen.compile import lower_and_compile
+  return lower_and_compile
+
+
 def prepare_jit(run):
   # New retargetable artifacts retain GPU kernels but must compile the host
   # dispatch for the current architecture (the export host can be x86).
   if hasattr(getattr(run, 'captured', None), '_linear'):
-    from tinygrad.engine.realize import lower_and_compile
-    run.captured._linear = lower_and_compile(run.captured._linear)
+    run.captured._linear = _lower_and_compile()(run.captured._linear)
   return run
 
 
