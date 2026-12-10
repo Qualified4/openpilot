@@ -19,11 +19,21 @@ pub struct Binding {
     root: PathBuf,
     manifest_sha256: String,
 }
+/// The binding identity of a `python_only` catalog model: it has no native
+/// companion manifest, and only carrot's precompiled_worker.py runs it.
+pub const PYTHON_ONLY_MANIFEST: &str = "python-only";
+
 impl Binding {
     pub(crate) fn from_verified_package(package: assets::Package) -> Self {
         Self {
             root: package.root,
             manifest_sha256: package.manifest_sha256,
+        }
+    }
+    pub(crate) fn python_only(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            manifest_sha256: PYTHON_ONLY_MANIFEST.into(),
         }
     }
     #[must_use]
@@ -40,6 +50,28 @@ struct Identity {
     digest: String,
     bytes: u64,
     package: assets::Package,
+}
+
+/// The installed catalog model is generic and marked `python_only` in the
+/// repository catalog (by its verified pickle hash, never by the server).
+fn python_only(model: &Path) -> Result<bool, Error> {
+    let Some(directory) = model.parent() else {
+        return Ok(false);
+    };
+    let bytes = match fs::read(directory.join("installed.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+    let (Some(digest), Some(url)) = (
+        value["pickle"]["sha256"].as_str(),
+        value["catalog_url"].as_str(),
+    ) else {
+        return Ok(false);
+    };
+    let catalog = Catalog::parse(&bytes, digest, url)?;
+    Ok(catalog.generic && crate::library::python_only_model(&catalog.pickle.sha256))
 }
 
 fn package(model: &Path, root: &Path) -> Result<Identity, Error> {
@@ -97,6 +129,9 @@ pub fn bind(model: &Path, root: &Path) -> Result<Binding, Error> {
             manifest_sha256: package.manifest_sha256,
         });
     }
+    if python_only(model)? {
+        return Ok(Binding::python_only(root));
+    }
     let Identity { package, .. } = package(model, root)?;
     Ok(Binding {
         root: package.root,
@@ -115,6 +150,12 @@ pub fn prepare(
     camera: [u32; 2],
     expected: Option<&str>,
 ) -> Result<Artifact, Error> {
+    if python_only(model)? {
+        return Err(Error::Invalid(
+            "python_only eGPU model has no native worker; carrot's precompiled_worker.py runs it"
+                .into(),
+        ));
+    }
     let Identity {
         digest,
         bytes,
@@ -141,4 +182,82 @@ pub fn prepare(
         info,
         manifest_sha256: package.manifest_sha256,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model_delivery::sha256_bytes;
+    use serde_json::json;
+
+    /// An installed generic catalog model and an asset root without companions.
+    fn install(dir: &Path) -> (PathBuf, PathBuf, String) {
+        let pickle = b"python-only-pickle";
+        let digest = sha256_bytes(pickle);
+        let runtime = "0".repeat(64);
+        let root = dir.join("precompiled").join(&digest);
+        fs::create_dir_all(root.join(format!("runtime-{}", &runtime[..16]))).unwrap();
+        fs::write(root.join("model.pkl"), pickle).unwrap();
+        let installed = json!({
+            "catalog_url": "https://github.com/Qualified4/openpilot/releases/download/egpu-ft2-v1/precompiled.json",
+            "format": "comma-generic-onnx", "protocol": 1, "model_sha256": digest,
+            "serialization": "persistent-buffer-v1",
+            "gpu_arch": "gfx1200", "frame_skip": 4,
+            "camera_resolutions": [[1928, 1208], [1344, 760]],
+            "pickle": {"url": "big_driving_tinygrad.pkl", "size": pickle.len(), "sha256": digest},
+            "runtime": {"url": "precompiled-runtime.tar.gz", "size": 1, "sha256": runtime},
+            "runtime_directory": format!("runtime-{}", &runtime[..16]),
+        });
+        fs::write(root.join("installed.json"), installed.to_string()).unwrap();
+        let assets = dir.join("assets");
+        fs::create_dir_all(&assets).unwrap();
+        (root.join("model.pkl"), assets, digest)
+    }
+
+    fn mark_python_only(digest: &str) {
+        crate::library::TEST_PYTHON_ONLY.with(|marked| marked.borrow_mut().push(digest.into()));
+    }
+
+    #[test]
+    fn python_only_model_binds_for_the_python_worker_and_the_native_worker_refuses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, assets, digest) = install(dir.path());
+        mark_python_only(&digest);
+        let binding = bind(&model, &assets).unwrap();
+        assert_eq!(binding.manifest_sha256(), PYTHON_ONLY_MANIFEST);
+        assert_eq!(binding.root(), assets);
+        let refused = prepare(&model, &assets, [1344, 760], None).err().unwrap();
+        assert!(refused.to_string().contains("python_only"), "{refused}");
+    }
+
+    #[test]
+    fn an_unmarked_model_still_needs_its_native_companions() {
+        let dir = tempfile::tempdir().unwrap();
+        let (model, assets, _) = install(dir.path());
+        assert!(bind(&model, &assets).is_err());
+        let refused = prepare(&model, &assets, [1344, 760], None).err().unwrap();
+        assert!(!refused.to_string().contains("python_only"), "{refused}");
+    }
+
+    #[test]
+    fn python_only_is_read_from_the_repository_catalog_not_the_server() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let library = crate::library::Library::for_runtime(&repo);
+        assert!(
+            library.python_only("5235c4f41e4066fb78a56c827fd819dee16838c5d235396e6f862dd7eb574cf1")
+        );
+        for (key, entry) in library.available().unwrap() {
+            let digest = entry["egpu"]["sha256"].as_str().unwrap();
+            assert_eq!(library.python_only(digest), key == "fairy-tale-2", "{key}");
+        }
+        // A server-side flag in the installed catalog is ignored.
+        let dir = tempfile::tempdir().unwrap();
+        let (model, assets, _) = install(dir.path());
+        let path = model.with_file_name("installed.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value["python_only"] = json!(true);
+        fs::write(&path, value.to_string()).unwrap();
+        assert!(bind(&model, &assets).is_err());
+    }
 }

@@ -76,5 +76,17 @@
       "url": "https://upload.shind0.synology.me/models/comma4-big-cinque-v3/big_driving_tinygrad.pkl"
     },
     "jetson_spec": "../jetlink/cinque-v3.json"
+  },
+  "fairy-tale-2": {
+    "name": "Fairy Tale 2",
+    "manifest_url": "https://github.com/Qualified4/openpilot/releases/download/egpu-ft2-v1/manifest.json",
+    "egpu": {
+      "model_id": "comma-pr39490-fairy-tale-2-66bb2939-5235c4f4",
+      "filename": "big_driving_tinygrad.pkl",
+      "size": 748018990,
+      "sha256": "5235c4f41e4066fb78a56c827fd819dee16838c5d235396e6f862dd7eb574cf1",
+      "url": "https://github.com/Qualified4/openpilot/releases/download/egpu-ft2-v1/big_driving_tinygrad.pkl",
+      "python_only": true
+    }
   }
 }

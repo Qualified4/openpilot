@@ -19,7 +19,9 @@
 //! `--verify-usbgpu-models MANIFEST REPO_ROOT` is the eGPU model gate: every
 //! selectable (non-retired) catalog model must ship its three native companion
 //! files under `rust/bin/usbgpu-assets/models/<sha256>/`, byte-identical to
-//! `device-inputs/usbgpu-models/<sha256>/` and not executable. Both trees are
+//! `device-inputs/usbgpu-models/<sha256>/` and not executable. A model whose
+//! catalog entry sets `"python_only": true` (run only by carrot's
+//! precompiled_worker.py) ships no companions, and any it has are extra. Both trees are
 //! compared in both directions; any missing, extra, hidden, linked, aliased or
 //! differing path is listed and the exit is non-zero. The same check runs
 //! before packing with `--verify-usbgpu-models REPO_ROOT` and then writes
@@ -201,8 +203,9 @@ fn models_cli(manifest: &Path, repo: &Path) -> Result<()> {
         println!("{problem}");
     }
     println!(
-        "usbgpu_models={} expected_files={} problems={}",
+        "usbgpu_models={} python_only={} expected_files={} problems={}",
         report.models,
+        report.python_only,
         report.models * COMPANIONS.len(),
         report.problems.len()
     );
@@ -374,19 +377,23 @@ const PACKAGED_MODELS: &str = "rust/bin/usbgpu-assets/models/";
 
 #[derive(Debug, Default)]
 struct ModelsReport {
-    /// Selectable catalog models the gate expects.
+    /// Selectable catalog models whose companions the gate expects.
     models: usize,
+    /// Selectable `python_only` models, which ship no companions.
+    python_only: usize,
     /// One tab-separated line per finding: `<kind>\t<path>[\t<detail>]`.
     problems: Vec<String>,
 }
 
-/// SHA-256 of every selectable (non-retired) catalog model.
-fn selectable_models(repo: &Path) -> Result<BTreeSet<String>> {
+/// SHA-256 of every selectable (non-retired) catalog model that ships native
+/// companions, and the number of selectable `python_only` models.
+fn selectable_models(repo: &Path) -> Result<(BTreeSet<String>, usize)> {
     let path = repo.join(CATALOG);
     let catalog: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(
         &fs::read(&path).map_err(|e| invalid(format!("{}: {e}", path.display())))?,
     )?;
     let mut models = BTreeSet::new();
+    let mut python_only = 0;
     for (key, entry) in &catalog {
         if entry.get("retired") == Some(&serde_json::Value::Bool(true)) {
             continue;
@@ -396,12 +403,22 @@ fn selectable_models(repo: &Path) -> Result<BTreeSet<String>> {
             .and_then(serde_json::Value::as_str)
             .filter(|s| is_sha256(s))
             .ok_or_else(|| invalid(format!("{CATALOG}: {key} has no lowercase egpu.sha256")))?;
-        models.insert(sha.to_owned());
+        match entry.pointer("/egpu/python_only") {
+            None | Some(serde_json::Value::Bool(false)) => {
+                models.insert(sha.to_owned());
+            }
+            Some(serde_json::Value::Bool(true)) => python_only += 1,
+            Some(_) => {
+                return Err(invalid(format!(
+                    "{CATALOG}: {key} egpu.python_only must be true or false"
+                )))
+            }
+        }
     }
     if models.is_empty() {
         return Err(invalid(format!("{CATALOG}: no selectable model")));
     }
-    Ok(models)
+    Ok((models, python_only))
 }
 
 fn is_sha256(text: &str) -> bool {
@@ -554,7 +571,7 @@ fn verify_visiond_models(manifest: &Path) -> Result<()> {
 
 /// The eGPU model gate (see the module comment).
 fn verify_usbgpu_models(manifest: &Path, repo: &Path) -> Result<ModelsReport> {
-    let models = selectable_models(repo)?;
+    let (models, python_only) = selectable_models(repo)?;
     let mut problems = Vec::new();
     let packaged = packaged_models(PACKAGED_MODELS, manifest, &mut problems)?;
     let inputs = walk_inputs(&repo.join(INPUT_MODELS), &mut problems)?;
@@ -603,6 +620,7 @@ fn verify_usbgpu_models(manifest: &Path, repo: &Path) -> Result<ModelsReport> {
     }
     Ok(ModelsReport {
         models: models.len(),
+        python_only,
         problems,
     })
 }
@@ -1172,7 +1190,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let dir = tempfile::tempdir().unwrap();
         let mut entries = vec![];
-        for model in selectable_models(&root).unwrap() {
+        for model in selectable_models(&root).unwrap().0 {
             for name in COMPANIONS {
                 let data = fs::read(root.join(INPUT_MODELS).join(&model).join(name)).unwrap();
                 entries.push(serde_json::json!({
@@ -1185,7 +1203,63 @@ mod tests {
         fs::write(&manifest, serde_json::json!({"files": entries}).to_string()).unwrap();
         let report = verify_usbgpu_models(&manifest, &root).unwrap();
         assert_eq!(report.problems, Vec::<String>::new());
-        assert!(report.models >= 4);
+        assert!(report.models >= 5);
+        assert_eq!(report.python_only, 1);
+    }
+
+    fn set_python_only(repo: &ModelRepo, key: &str, value: serde_json::Value) {
+        let path = repo.repo.path().join(CATALOG);
+        let mut catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        catalog[key]["egpu"]["python_only"] = value;
+        fs::write(&path, catalog.to_string()).unwrap();
+    }
+
+    #[test]
+    fn model_gate_skips_companions_only_for_python_only_models() {
+        // `b` is python_only: no companions in either tree passes.
+        let mut repo = ModelRepo::new();
+        let b = repo.shas[1].clone();
+        set_python_only(&repo, "b", serde_json::json!(true));
+        for name in COMPANIONS {
+            repo.drop_entry(&format!("{b}/{name}"));
+        }
+        fs::remove_dir_all(repo.inputs().join(&b)).unwrap();
+        let manifest = repo.repo.path().join("m.json");
+        fs::write(
+            &manifest,
+            serde_json::json!({"files": repo.entries}).to_string(),
+        )
+        .unwrap();
+        let report = verify_usbgpu_models(&manifest, repo.repo.path()).unwrap();
+        assert_eq!((report.models, report.python_only), (1, 1));
+        assert_eq!(report.problems, Vec::<String>::new());
+        // The same tree with `b` an ordinary model again fails on all six paths.
+        set_python_only(&repo, "b", serde_json::json!(false));
+        assert_eq!(repo.check().len(), 2 * COMPANIONS.len());
+        // So does dropping one companion of the non-python_only model `a`.
+        set_python_only(&repo, "b", serde_json::json!(true));
+        let a = repo.shas[0].clone();
+        repo.drop_entry(&format!("{a}/model.hcq.json"));
+        assert_eq!(
+            repo.check(),
+            vec![format!("missing\t{PACKAGED_MODELS}{a}/model.hcq.json")]
+        );
+        // A non-boolean flag is refused rather than read as either.
+        set_python_only(&repo, "b", serde_json::json!("true"));
+        assert!(verify_usbgpu_models(&manifest, repo.repo.path()).is_err());
+    }
+
+    #[test]
+    fn model_gate_lists_companions_shipped_for_a_python_only_model_as_extra() {
+        let repo = ModelRepo::new();
+        set_python_only(&repo, "b", serde_json::json!(true));
+        let problems = repo.check();
+        assert_eq!(problems.len(), 2 * COMPANIONS.len(), "{problems:?}");
+        assert!(
+            problems.iter().all(|p| p.starts_with("extra\t")),
+            "{problems:?}"
+        );
     }
 
     fn args(list: &[&str]) -> Vec<PathBuf> {

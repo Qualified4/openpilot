@@ -570,7 +570,7 @@ CCNC 계기판(`CcncClusterDisplay`에 적은 차량):
 
 Carrot Web의 **기기 → Nav Map / 내비 지도**에서 지도를 보고 목적지를 검색·선택하거나 취소합니다. **설정 → 일반 → 네트워크·지도 → Mapbox**에 Public 키를 먼저 등록하세요. Secret 키는 이 기능에 필요하지 않습니다. 목적지는 재시작 후에도 유지하며, 외부 네비가 연결되어 있으면 외부 TBT와 경로를 우선합니다. 외부 경로가 없을 때 저장된 Mapbox 경로를 섞어 쓰지 않습니다.
 
-지도는 onroad에서 위치와 안내가 유효할 때 생성됩니다. USB 화면은 `ClusterHudScreenMode=7`로 주행 화면 오른쪽에 같은 이미지를 표시합니다. N16 Nav는 eGPU와 Jetson 모두에서 내비 경로 입력을 사용합니다. Flip Flop, Light speed, Light speed 2, Cinque Terre v3는 NOO를 지원하지 않으며 내부 모델(CD210, Cheddar 또는 POPv2, 당근웹에서 선택)과 운전자 감시 모델은 별도로 유지됩니다. Mapbox 검색·경로·타일은 네트워크와 사용 가능한 계정/키가 필요하며, 저장 가능한 검색 결과를 요청하므로 Permanent Geocoding 권한이 필요합니다. [설계·검증 범위](../../nav_model_integration_20261012.md)를 참고하세요.
+지도는 onroad에서 위치와 안내가 유효할 때 생성됩니다. USB 화면은 `ClusterHudScreenMode=7`로 주행 화면 오른쪽에 같은 이미지를 표시합니다. N16 Nav는 eGPU와 Jetson 모두에서 내비 경로 입력을 사용합니다. Flip Flop, Light speed, Light speed 2, Cinque Terre v3, Fairy Tale 2(eGPU 전용, Python 워커 실행)는 NOO를 지원하지 않으며 내부 모델(CD210, Cheddar 또는 POPv2, 당근웹에서 선택)과 운전자 감시 모델은 별도로 유지됩니다. Mapbox 검색·경로·타일은 네트워크와 사용 가능한 계정/키가 필요하며, 저장 가능한 검색 결과를 요청하므로 Permanent Geocoding 권한이 필요합니다. [설계·검증 범위](../../nav_model_integration_20261012.md)를 참고하세요.
 
 순정 내비 폴백: 외부 내비 경로(Carrot 내비 앱·KISA·웹 목적지 경로)가 없을 때 N16 Nav는 순정 내비(ADASIS)가 알려 주는 다음 도심 좌/우회전과 그 거리만 내비 입력(`[1, 47]`)으로 받습니다. 회전 지점을 지난 뒤에는 순정 내비가 안내를 지울 때까지(최대 35m) 거리 0으로 유지합니다. 분기·램프·U턴·로터리와 지도 입력(`nav_map`)은 전달하지 않으며 지도는 0입니다. 외부 내비(KISA 포함)가 연결돼 있으면 어린이보호구역·과속방지턱·구간단속 감속 중에도 순정 내비 회전은 쓰지 않고, 외부 내비 없이 순정 내비만 쓸 때는 이런 감속 중에도 그대로 씁니다. 이 입력은 `AutoTurnControl` 설정과 무관하게 N16 Nav를 고르면 항상 연결되며, 다른 모델에는 영향이 없습니다. PV5·EV4는 순정 내비 회전을 지원하지 않습니다.
 # 앞차 브레이크등 관찰 (시험)

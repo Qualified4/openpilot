@@ -210,8 +210,16 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let models = repo.join("device-inputs/usbgpu-models");
         let library = Library::for_runtime(&repo);
+        let mut python_only = Vec::new();
         for (key, entry) in library.available().unwrap() {
             let model: Manifest = serde_json::from_value(entry["egpu"].clone()).unwrap();
+            if library.python_only(&model.sha256) {
+                // carrot's precompiled_worker.py runs it: no companions, no NOO.
+                assert!(!models.join(&model.sha256).exists(), "{key}");
+                assert!(!library.noo(&key).unwrap(), "{key}");
+                python_only.push(key);
+                continue;
+            }
             let root = models.join(&model.sha256);
             let manifest: PackageManifest = serde_json::from_slice(
                 &fs::read(root.join("manifest.json")).unwrap_or_else(|e| panic!("{key}: {e}")),
@@ -238,5 +246,6 @@ mod tests {
                 "{key}"
             );
         }
+        assert_eq!(python_only, ["fairy-tale-2"]);
     }
 }

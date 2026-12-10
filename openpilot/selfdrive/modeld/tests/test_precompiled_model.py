@@ -141,3 +141,22 @@ def test_generic_install_reuses_verified_download(tmp_path, monkeypatch):
   path = pm.ensure_precompiled(model, tmp_path)
   assert path.read_bytes() == data['pickle']
   assert pm.installed(model, tmp_path) == path
+
+
+def test_github_release_catalog_keeps_its_artifacts_on_the_release_origin():
+  release = 'https://github.com/Qualified4/openpilot/releases/download/egpu-ft2-v1'
+  sha = '5235c4f41e4066fb78a56c827fd819dee16838c5d235396e6f862dd7eb574cf1'
+  value = {
+    'protocol': 1, 'format': 'comma-generic-onnx', 'serialization': 'persistent-buffer-v1',
+    'gpu_arch': 'gfx1200', 'frame_skip': 4, 'camera_resolutions': [[1928, 1208], [1344, 760]],
+    'model_sha256': sha,
+    'pickle': {'url': 'big_driving_tinygrad.pkl', 'size': 748018990, 'sha256': sha},
+    'runtime': {'url': 'precompiled-runtime.tar.gz', 'size': 3001284, 'sha256': 'f' * 64},
+  }
+  checked = pm.validate_catalog(copy.deepcopy(value), sha, f'{release}/precompiled.json')
+  assert checked['pickle']['url'] == f'{release}/big_driving_tinygrad.pkl'
+  assert checked['runtime']['url'] == f'{release}/precompiled-runtime.tar.gz'
+  # The asset host GitHub redirects to may not be declared in the catalog.
+  value['pickle']['url'] = 'https://objects.githubusercontent.com/github-production-release-asset/x'
+  with pytest.raises(ValueError, match='HTTPS origin'):
+    pm.validate_catalog(value, sha, f'{release}/precompiled.json')

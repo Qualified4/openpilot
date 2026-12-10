@@ -2,7 +2,7 @@ use super::{
     archive, assets, catalog::Catalog, download_fallible, packaged, sha256, DownloadKind, Error,
     Event,
 };
-use crate::model::Manifest;
+use crate::{model::Manifest, worker_artifact::Binding};
 use std::{
     fs,
     io::Write,
@@ -29,11 +29,17 @@ fn marker(root: &Path, model: &Manifest) -> Result<Option<Catalog>, Error> {
     }
 }
 
-fn package(catalog: &Catalog, assets: &Path) -> Result<assets::Package, Error> {
+/// The worker binding of an installed catalog: the verified native companion
+/// package, or none for a repository-catalog `python_only` model, which only
+/// carrot's precompiled_worker.py runs (the pickle and runtime stay verified).
+fn package(catalog: &Catalog, assets: &Path) -> Result<Binding, Error> {
     if !catalog.generic {
         return Err(Error::Invalid(
             "native comma-run-model companions/runtime adapter unavailable".into(),
         ));
+    }
+    if crate::library::python_only_model(&catalog.pickle.sha256) {
+        return Ok(Binding::python_only(assets));
     }
     let root = assets.canonicalize()?;
     let package = assets::validate(&root, &catalog.pickle.sha256, catalog.pickle.size)?;
@@ -42,13 +48,13 @@ fn package(catalog: &Catalog, assets: &Path) -> Result<assets::Package, Error> {
             "native model checkpoint differs from precompiled catalog".into(),
         ));
     }
-    Ok(package)
+    Ok(Binding::from_verified_package(package))
 }
 
 pub(super) struct BootVerified {
     pub path: PathBuf,
     pub catalog: Catalog,
-    pub binding: crate::worker_artifact::Binding,
+    pub binding: Binding,
 }
 
 /// Present-level check for an already-installed generic catalog model, used
@@ -90,7 +96,7 @@ pub(super) fn inspect_boot_generic(
     Ok(Some(BootVerified {
         path,
         catalog,
-        binding: crate::worker_artifact::Binding::from_verified_package(pkg),
+        binding: pkg,
     }))
 }
 
@@ -337,7 +343,7 @@ fn ensure_original(
     Ok(Some(BootVerified {
         path,
         catalog,
-        binding: crate::worker_artifact::Binding::from_verified_package(pkg),
+        binding: pkg,
     }))
 }
 

@@ -243,8 +243,9 @@ If only video is missing, check whether another browser owns the stream, whether
 
 ### External driving model selection (`carrot-wip`)
 
-In Tools, choose N16 Nav, Flip Flop, Light speed, Light speed 2 or Cinque Terre v3 under **External driving model**. The choice saves automatically.
+In Tools, choose N16 Nav, Flip Flop, Light speed, Light speed 2, Cinque Terre v3 or Fairy Tale 2 under **External driving model**. The choice saves automatically.
 Cinque Terre v3 runs on the USB eGPU only. It has no signed Jetson release, so Jetson and the Jetlink App do not run it.
+Fairy Tale 2 (FT2) also runs on the USB eGPU only. It has no native Rust eGPU worker files, so only carrot's Python worker (`precompiled_worker.py`) runs it, and it has no Jetson release or Jetson model information. The downloaded model and runtime are checked by size and SHA-256 like the other models. If the boot check or the worker fails, the car drives on the internal model (CD210 or the one you chose).
 The choice applies to both eGPU and Jetson. "Internal model" in the same dialog picks the model the comma itself runs: CD210 (default), Cheddar or POPv2. POPv2 combines CD210's vision with a different comma policy (sunnypilot "Pop Model v2"). It changes at the next ignition. While a model other than CD210 drives, a white badge (`CHEDDAR`, `POPV2`) shows at the top right of the driving view. If the chosen model cannot be loaded, the drive runs on CD210, a red badge (for example `POPV2 ERROR`) shows, and this dialog reports "Last drive ran: CD210 · POPv2 could not be loaded" with the reason. A model not installed on the device is shown as "not installed" and cannot be chosen.
 Saving does not switch a running model. With ignition off and internet available, reboot
 both comma and Jetson to download, verify, and apply the choice. A new Jetson model also
@@ -261,7 +262,7 @@ link rejoins once within a second of choosing in P. During the upload and the Ap
 the comma drives on its internal model; while driving the App keeps the model it runs.
 
 `NOO supported` identifies models accepting route images and navigation inputs. Currently
-N16 supports these inputs; Flip Flop, Light speed, Light speed 2 and Cinque Terre v3 do not. This label does not establish current
+N16 supports these inputs; Flip Flop, Light speed, Light speed 2, Cinque Terre v3 and Fairy Tale 2 do not. This label does not establish current
 route validity or driving performance. MD v3 has been retired from the list. Flip Flop uses
 the official ONNX replaced on 2026-10-24; its hash differs from the historical MD v3 ONNX.
 

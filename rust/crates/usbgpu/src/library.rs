@@ -231,8 +231,33 @@ impl Library {
 
     /// The model takes the navigation map and route inputs.
     pub fn noo(&self, key: &str) -> Result<bool, Error> {
-        let inputs = &self.model_spec(key)?["input_shapes"];
+        let Some(spec) = self.host_spec(key)? else {
+            return Ok(false);
+        };
+        let inputs = &spec["input_shapes"];
         Ok(inputs["nav_map"] == json!([1, 1, 256, 256]) && inputs["navigation"] == json!([1, 47]))
+    }
+
+    /// `model_spec`, except that a `python_only` eGPU model without a Jetson
+    /// export has none (it is offered for the eGPU only, without NOO).
+    fn host_spec(&self, key: &str) -> Result<Option<Value>, Error> {
+        let catalog = self.catalog()?;
+        let entry = catalog.get(key).ok_or(Error::Invalid("unknown model"))?;
+        if entry.get("jetson_spec").is_none() && entry["egpu"]["python_only"] == true {
+            return Ok(None);
+        }
+        self.model_spec(key).map(Some)
+    }
+
+    /// The catalog marks this eGPU pickle `python_only`: carrot's
+    /// precompiled_worker.py runs it and no native HCQ companions ship for it.
+    /// Every other model keeps the companion requirement.
+    pub fn python_only(&self, digest: &str) -> bool {
+        self.catalog().is_ok_and(|catalog| {
+            catalog.values().any(|entry| {
+                entry["egpu"]["sha256"] == digest && entry["egpu"]["python_only"] == true
+            })
+        })
     }
 
     fn protected_ids(&self) -> Result<BTreeSet<String>, Error> {
@@ -422,8 +447,9 @@ impl Library {
             .unwrap_or_default();
         let mut rows = Vec::new();
         for (key, entry) in self.available()? {
-            let spec = self.model_spec(&key)?;
-            let sha = spec["sha256"].clone();
+            let sha = self
+                .host_spec(&key)?
+                .map_or(Value::Null, |spec| spec["sha256"].clone());
             rows.push(json!({
                 "id": key, "name": entry["name"], "noo": self.noo(&key)?,
                 "protected": protected.contains(&key), "egpu_bytes": self.cached_bytes(&key)?,
@@ -465,6 +491,24 @@ impl Library {
 /// The library of the repository this process runs from.
 pub fn current() -> Library {
     Library::for_runtime(&std::env::current_dir().unwrap_or_default())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Digests a test marks `python_only` without a repository catalog.
+    pub(crate) static TEST_PYTHON_ONLY: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `Library::python_only` for the repository this process runs from. An
+/// unreadable catalog means no: the model then needs its native companions.
+#[must_use]
+pub fn python_only_model(digest: &str) -> bool {
+    #[cfg(test)]
+    if TEST_PYTHON_ONLY.with(|marked| marked.borrow().iter().any(|sha| sha == digest)) {
+        return true;
+    }
+    current().python_only(digest)
 }
 
 #[cfg(test)]

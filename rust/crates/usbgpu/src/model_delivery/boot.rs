@@ -535,6 +535,90 @@ mod p03_p13_tests {
     }
 
     #[test]
+    fn python_only_model_boots_without_companions_and_falls_back_when_its_worker_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let empty_assets = temp.path().join("empty-assets");
+        fs::create_dir_all(&empty_assets).unwrap();
+        let (paths, model, install_root) =
+            setup_known_generic_install(temp.path(), empty_assets.clone());
+        crate::library::TEST_PYTHON_ONLY
+            .with(|marked| marked.borrow_mut().push(model.sha256.clone()));
+        let devices = temp.path().join("usb");
+        fs::create_dir_all(devices.join("1-1")).unwrap();
+        fs::write(devices.join("1-1/idVendor"), "add1\n").unwrap();
+        fs::write(devices.join("1-1/idProduct"), "0001\n").unwrap();
+        fs::write(devices.join("1-1/speed"), "10000\n").unwrap();
+        let smoke_log = temp.path().join("smoke.log");
+        let runner = temp.path().join("runner");
+        write_script(
+            &runner,
+            &format!("#!/bin/sh\necho \"$*\" >> \"{}\"\nexit 0\n", smoke_log.display()),
+        );
+        let cfg = Config {
+            paths,
+            devices,
+            identity_root: temp.path().join("id"),
+            runner: runner.clone(),
+            worker: PathBuf::from("/bin/true"),
+        };
+        let cancelled = AtomicBool::new(false);
+
+        // `prepare`'s installed path: no companion package is read, and the
+        // smoke runs with the python-only binding.
+        let before = assets::validate_calls();
+        let inspect = || {
+            precompiled::inspect_boot_generic(&model, &cfg.paths.cache, &cfg.paths.assets)
+                .unwrap()
+                .unwrap()
+        };
+        let ready = inspect();
+        assert_eq!(
+            ready.binding.manifest_sha256(),
+            crate::worker_artifact::PYTHON_ONLY_MANIFEST
+        );
+        assert!(matches!(
+            installed_attempt_generic(&cfg, &model, &ready, false, &cancelled).unwrap(),
+            GenericAttempt::Ready
+        ));
+        assert_eq!(assets::validate_calls(), before);
+        let smoke = fs::read_to_string(&smoke_log).unwrap();
+        assert!(
+            smoke.contains("--expect-assets-manifest python-only"),
+            "{smoke}"
+        );
+
+        // The Python worker fails its smoke: the internal model drives.
+        let _ = validation::invalidate(&install_root);
+        write_script(&runner, "#!/bin/sh\necho 'worker failed' >&2\nexit 1\n");
+        let ready = inspect();
+        let GenericAttempt::Failed(failed) =
+            installed_attempt_generic(&cfg, &model, &ready, false, &cancelled).unwrap()
+        else {
+            panic!("a failed smoke must not be ready");
+        };
+        assert_eq!(
+            record_failed_attempt(&cfg, &model, &ready.path, failed).unwrap(),
+            Preparation::Unavailable
+        );
+        assert!(install_root.join("last_failure.json").is_file());
+        assert!(!install_root.join("boot_validation.json").exists());
+
+        // A smoke timeout also keeps the internal model this boot.
+        let timed_out = record_failed_attempt(
+            &cfg,
+            &model,
+            &install_root.join("model.pkl"),
+            Failed {
+                detail: "python worker timeout".into(),
+                kind: failure::Kind::Timeout,
+                worker: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(timed_out, Preparation::TimedOut);
+    }
+
+    #[test]
     fn boot_prepare_with_real_assets_tracks_companion_calls_and_smoke_timeout_and_cancel() {
         // Test record_failed_attempt Timeout -> Preparation::TimedOut directly (always runs).
         let t0 = tempfile::tempdir().unwrap();

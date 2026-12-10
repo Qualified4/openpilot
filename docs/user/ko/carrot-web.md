@@ -247,8 +247,9 @@ SSID·비밀번호 변경 때문에 SD카드를 꺼낼 필요는 없습니다. P
 
 ### 외부 주행 모델 선택 (`carrot-wip`)
 
-도구의 **외부 주행 모델** 콤보에서 N16 Nav, Flip Flop, Light speed, Light speed 2 또는 Cinque Terre v3를 선택하면 자동으로 저장됩니다.
+도구의 **외부 주행 모델** 콤보에서 N16 Nav, Flip Flop, Light speed, Light speed 2, Cinque Terre v3 또는 Fairy Tale 2를 선택하면 자동으로 저장됩니다.
 Cinque Terre v3는 USB eGPU 전용입니다. 서명된 Jetson 배포본이 없어 Jetson과 Jetlink 앱에서는 이 모델을 실행하지 않습니다.
+Fairy Tale 2(FT2)도 USB eGPU 전용입니다. 네이티브 Rust eGPU 워커용 실행 파일이 없어 당근의 Python 워커(`precompiled_worker.py`)로만 실행하고, Jetson 배포본과 Jetson용 모델 정보가 없습니다. 내려받은 모델과 런타임은 다른 모델과 같이 크기·SHA-256으로 확인하고, 부팅 확인이나 실행에 실패하면 내부 모델(CD210 등)로 주행합니다.
 eGPU와 Jetson에 같은 선택이 적용됩니다. 같은 창의 "내부 주행 모델"에서 콤마가 직접 돌리는 모델을 CD210(기본), Cheddar, POPv2 중에서 고릅니다. POPv2는 CD210과 같은 vision에 comma의 다른 policy(sunnypilot "Pop Model v2")를 결합한 모델입니다. 내부 모델은 다음 시동부터 바뀝니다. CD210이 아닌 모델로 주행 중이면 주행 화면 오른쪽 위에 흰색 배지(`CHEDDAR`, `POPV2`)가 보입니다. 고른 모델을 불러오지 못하면 CD210으로 주행하고, 빨간 배지(예: `POPV2 ERROR`)가 뜨며, 이 창에 "지난 주행 모델: CD210 · POPv2 불러오기 실패"와 사유가 표시됩니다. 기기에 설치되지 않은 모델은 "설치 안 됨"으로 표시되고 고를 수 없습니다.
 저장만으로 실행 중인 모델은 바뀌지 않습니다. 시동을 끈 상태에서 인터넷을 유지하고
 콤마와 Jetson을 모두 재부팅하면 다운로드·검증 후 적용합니다. 처음 사용하는 Jetson
@@ -264,7 +265,7 @@ Jetlink 앱(안드로이드 태블릿·폰)은 재부팅 없이 다음 연결 �
 중에는 콤마 내부 모델로 주행하고, 주행 중에는 앱이 쓰던 모델을 유지합니다.
 
 `NOO 지원`은 경로 영상과 내비게이션 입력을 받는 모델이라는 표시입니다. 현재 N16이
-지원하며 Flip Flop, Light speed, Light speed 2, Cinque Terre v3는 지원하지 않습니다. 이 표시는 경로 입력의 현재 유효성이나
+지원하며 Flip Flop, Light speed, Light speed 2, Cinque Terre v3, Fairy Tale 2는 지원하지 않습니다. 이 표시는 경로 입력의 현재 유효성이나
 주행 성능을 보장하지 않습니다. MD v3는 목록에서 제외했습니다. Flip Flop은 2026-10-24에
 교체된 공식 ONNX를 사용합니다. 과거 MD v3 ONNX와는 파일 해시가 다릅니다.
 

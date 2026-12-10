@@ -160,3 +160,172 @@ impl Catalog {
         Self::parse(&data, model_sha, url)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    const RELEASE: &str = "https://github.com/Qualified4/openpilot/releases/download/egpu-ft2-v1";
+    const FT2: &str = "5235c4f41e4066fb78a56c827fd819dee16838c5d235396e6f862dd7eb574cf1";
+
+    fn ft2(pickle: &str, runtime: &str) -> Vec<u8> {
+        json!({
+            "protocol": 1, "format": "comma-generic-onnx",
+            "serialization": "persistent-buffer-v1", "gpu_arch": "gfx1200", "frame_skip": 4,
+            "camera_resolutions": [[1928, 1208], [1344, 760]], "model_sha256": FT2,
+            "pickle": {"url": pickle, "size": 748_018_990u64, "sha256": FT2},
+            "runtime": {"url": runtime, "size": 3_001_284,
+                "sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf"},
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn github_release_artifacts_resolve_on_the_declared_release_origin() {
+        // The catalog URL carrot derives from the model URL (`precompiled.json` beside it).
+        let model = crate::model::Manifest {
+            model_id: "ft2".into(),
+            filename: "big_driving_tinygrad.pkl".into(),
+            size: 748_018_990,
+            sha256: FT2.into(),
+            url: format!("{RELEASE}/big_driving_tinygrad.pkl"),
+        };
+        let url = super::super::precompiled::catalog_url(&model).unwrap();
+        assert_eq!(url, format!("{RELEASE}/precompiled.json"));
+        let catalog = Catalog::parse(
+            &ft2("big_driving_tinygrad.pkl", "precompiled-runtime.tar.gz"),
+            FT2,
+            &url,
+        )
+        .unwrap();
+        assert!(catalog.generic);
+        assert_eq!(
+            catalog.pickle.url,
+            format!("{RELEASE}/big_driving_tinygrad.pkl")
+        );
+        assert_eq!(
+            catalog.runtime.url,
+            format!("{RELEASE}/precompiled-runtime.tar.gz")
+        );
+        // Absolute URLs on the same release origin pass; the redirect target host does not.
+        assert!(Catalog::parse(
+            &ft2(
+                &format!("{RELEASE}/big_driving_tinygrad.pkl"),
+                "precompiled-runtime.tar.gz"
+            ),
+            FT2,
+            &url
+        )
+        .is_ok());
+        for pickle in [
+            "https://objects.githubusercontent.com/github-production-release-asset/x",
+            "http://github.com/Qualified4/openpilot/releases/download/egpu-ft2-v1/big_driving_tinygrad.pkl",
+            "//objects.githubusercontent.com/x",
+        ] {
+            assert!(
+                Catalog::parse(&ft2(pickle, "precompiled-runtime.tar.gz"), FT2, &url).is_err(),
+                "{pickle}"
+            );
+        }
+    }
+
+    /// One HTTP/1.1 exchange per connection; returns the request head.
+    fn serve(listener: TcpListener, reply: impl Fn(&str) -> Vec<u8> + Send + 'static) {
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                stream.write_all(&reply(&head)).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn a_release_redirect_keeps_the_resume_range_and_the_hash_check() {
+        // GitHub answers the release URL with a 302 to its asset host; the
+        // download follows it, resumes with Range and still verifies the hash.
+        let body = b"0123456789abcdef".to_vec();
+        let digest = super::super::sha256_bytes(&body);
+        let assets = TcpListener::bind("127.0.0.1:0").unwrap();
+        let asset_port = assets.local_addr().unwrap().port();
+        let served = body.clone();
+        serve(assets, move |head| {
+            let lower = head.to_ascii_lowercase();
+            let start = lower
+                .lines()
+                .find_map(|l| l.strip_prefix("range: bytes="))
+                .map_or(0, |r| {
+                    r.trim_end_matches('-').trim().parse::<usize>().unwrap()
+                });
+            let part = &served[start..];
+            let status = if start == 0 {
+                "200 OK".to_string()
+            } else {
+                format!(
+                    "206 Partial Content\r\nContent-Range: bytes {start}-{}/{}",
+                    served.len() - 1,
+                    served.len()
+                )
+            };
+            let mut reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                part.len()
+            )
+            .into_bytes();
+            reply.extend_from_slice(part);
+            reply
+        });
+        let release = TcpListener::bind("127.0.0.1:0").unwrap();
+        let release_port = release.local_addr().unwrap().port();
+        serve(release, move |_| {
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{asset_port}/asset\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes()
+        });
+        let url = format!("http://127.0.0.1:{release_port}/big_driving_tinygrad.pkl");
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("model.pkl");
+        let agent = super::super::agent(5);
+        let mut observe = |_| Ok(());
+        // Resume: 6 bytes already downloaded.
+        std::fs::write(dir.path().join("model.pkl.part"), &body[..6]).unwrap();
+        super::super::download_fallible(
+            &agent,
+            &url,
+            &target,
+            body.len() as u64,
+            &digest,
+            super::super::DownloadKind::Precompiled,
+            &mut observe,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), body);
+        // A redirect to bytes with another hash is refused.
+        std::fs::remove_file(&target).unwrap();
+        assert!(super::super::download_fallible(
+            &agent,
+            &url,
+            &target,
+            body.len() as u64,
+            &"0".repeat(64),
+            super::super::DownloadKind::Precompiled,
+            &mut observe,
+        )
+        .is_err());
+    }
+}
