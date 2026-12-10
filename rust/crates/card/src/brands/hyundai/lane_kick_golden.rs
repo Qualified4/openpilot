@@ -104,7 +104,7 @@ fn lane_kick_matches_ccnc_hda1_carcontroller() {
             kick.svm_status_400 = can["svm"]
                 .as_array()
                 .map(|a| a.iter().map(|v| v.as_u64().unwrap() as u8).collect());
-            let got = encode(&kick.sends(&car, &model, frame, true));
+            let got = encode(&kick.sends(&car, &model, frame, frame as u64 * 10_000_000, true));
             let expected = row["expected"].as_array().unwrap();
             assert_eq!(&got, expected, "{name} frame {frame}");
             frames += 1;
@@ -121,7 +121,7 @@ fn everything_off_adds_no_frame() {
     kick.svm_status_400 = Some(vec![0, 0, 0, 0x70, 0, 0, 0, 0]);
     let car = Car { drive: true, steering_torque: 300., ..Car::default() };
     for frame in 0..2000 {
-        assert!(kick.sends(&car, &Model::default(), frame, true).is_empty());
+        assert!(kick.sends(&car, &Model::default(), frame, frame as u64 * 10_000_000, true).is_empty());
     }
     assert!(!kick.running());
 }

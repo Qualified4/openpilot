@@ -31,9 +31,9 @@ const YELLOW_HOLD_FRAMES: i64 = 200;
 const HOLD_AFTER_KICK_FRAMES: i64 = 300;
 /// `int(0.2 / DT_CTRL)`: SVM_STATUS_400 at the car's own 5 Hz.
 const BVM_SEND_FRAMES: i64 = 20;
-/// `int(0.5 / DT_CTRL)`: a stock SVM_STATUS_400 older than this is stale for
-/// the reverse view.
-const BVM_STALE_FRAMES: i64 = 50;
+/// A stock SVM_STATUS_400 older than 0.5 s on the card monotonic clock is
+/// stale for the reverse view.
+const BVM_STALE_NS: u64 = 500_000_000;
 /// CarControllerParams.STEER_THRESHOLD on CAN-FD.
 const STEER_THRESHOLD_CANFD: f64 = 250.;
 const DT_CTRL: f64 = 0.01;
@@ -314,10 +314,8 @@ pub struct LaneKick {
     pub stock_nanos: i64,
     pub ack_nanos: i64,
     pub svm_status_400: Option<Vec<u8>>,
-    /// A stock SVM_STATUS_400 arrived since the last `sends`.
-    svm_new: bool,
-    /// The control frame of the latest stock SVM_STATUS_400.
-    svm_frame: Option<i64>,
+    /// Card monotonic time the latest stock SVM_STATUS_400 was received.
+    svm_seen_ns: Option<u64>,
 }
 
 fn side_bit(direction: log_capnp::LaneChangeDirection) -> u8 {
@@ -349,15 +347,15 @@ impl LaneKick {
             stock_nanos: 0,
             ack_nanos: 0,
             svm_status_400: None,
-            svm_new: false,
-            svm_frame: None,
+            svm_seen_ns: None,
         }
     }
 
     /// carstate `_update_aprk`: last CAN update, last stock SPAS1/SPAS2 on
     /// ECAN, last positive `50 03` from APRK on ECAN or ACAN, latest stock
-    /// SVM_STATUS_400 on ECAN.
-    pub fn observe(&mut self, packets: &[Packet]) {
+    /// SVM_STATUS_400 on ECAN, stamped with the card monotonic `now_ns` it was
+    /// received at.
+    pub fn observe(&mut self, packets: &[Packet], now_ns: u64) {
         for packet in packets {
             let t = i64::try_from(packet.mono_time).unwrap_or(i64::MAX);
             self.can_nanos = self.can_nanos.max(t);
@@ -373,7 +371,7 @@ impl LaneKick {
                     self.ack_nanos = self.ack_nanos.max(t);
                 } else if frame.bus == self.bus.ecan && frame.address == SVM_STATUS_400 {
                     self.svm_status_400 = Some(frame.data.clone());
-                    self.svm_new = true;
+                    self.svm_seen_ns = Some(now_ns);
                 }
             }
         }
@@ -573,27 +571,28 @@ impl LaneKick {
         ret
     }
 
-    /// CanfdBvmReverse in reverse, unless the driver signals one side only
-    /// (the stock view of that side wins); hazards keep the chosen side.
-    fn reverse_view(&self, car: &Car) -> Option<i32> {
-        let side = self.settings.bvm_reverse;
-        (car.reverse && matches!(side, 1 | 2) && !(car.left_blinker ^ car.right_blinker)).then_some(side)
+    /// The latest stock SVM_STATUS_400 was received 0..=0.5 s before `now_ns`;
+    /// a clock that went backwards is not fresh.
+    fn stock_fresh(&self, now_ns: u64) -> bool {
+        self.svm_seen_ns
+            .and_then(|seen| now_ns.checked_sub(seen))
+            .is_some_and(|age| age <= BVM_STALE_NS)
     }
 
     /// The carcontroller CAN-FD blinker block after the HDA2 branch: APRK and
-    /// SPAS while `running()`, then the blind-spot view: the reverse view on a
-    /// fresh stock frame, otherwise CanfdBvmView.
-    pub fn sends(&mut self, car: &Car, model: &Model, frame: i64, aprk: bool) -> Vec<Send> {
-        if std::mem::take(&mut self.svm_new) {
-            self.svm_frame = Some(frame);
-        }
+    /// SPAS while `running()`, then the blind-spot view. In reverse with
+    /// CanfdBvmReverse set, the reverse side goes on a fresh stock frame unless
+    /// the driver signals one side only, which yields to stock (CanfdBvmView
+    /// too); hazards keep the chosen side. Otherwise CanfdBvmView.
+    pub fn sends(&mut self, car: &Car, model: &Model, frame: i64, now_ns: u64, aprk: bool) -> Vec<Send> {
         let mut out = if aprk && self.running() {
             self.aprk_blinkers(car, model, frame)
         } else {
             Vec::new()
         };
-        if let Some(side) = self.reverse_view(car) {
-            if self.svm_frame.is_some_and(|seen| frame - seen <= BVM_STALE_FRAMES) {
+        let side = self.settings.bvm_reverse;
+        if car.reverse && matches!(side, 1 | 2) {
+            if !(car.left_blinker ^ car.right_blinker) && self.stock_fresh(now_ns) {
                 out.extend(self.bvm_view_msg(side, frame));
             }
         } else if self.settings.bvm_view != 0 {
@@ -686,8 +685,24 @@ mod reverse_view_tests {
         k
     }
 
-    fn stock_packet(k: &mut LaneKick) {
-        k.observe(&[Packet { mono_time: 1, frames: vec![Frame { address: SVM_STATUS_400, data: STOCK.to_vec(), bus: 0 }] }]);
+    /// Card monotonic time of a control frame at 100 Hz.
+    fn ns(frame: i64) -> u64 {
+        u64::try_from(frame).unwrap() * 10_000_000
+    }
+
+    fn stock_packet(k: &mut LaneKick, now_ns: u64) {
+        k.observe(&[Packet { mono_time: 1, frames: vec![Frame { address: SVM_STATUS_400, data: STOCK.to_vec(), bus: 0 }] }], now_ns);
+    }
+
+    /// byte 4 of each 0x400 one `sends` call returns.
+    fn views(k: &mut LaneKick, car: &Car, frame: i64, now_ns: u64) -> Vec<u8> {
+        k.sends(car, &Model::default(), frame, now_ns, true)
+            .into_iter()
+            .map(|send| match send {
+                Send::Raw { data, .. } => data[4],
+                Send::Spas { .. } => panic!("unexpected SPAS"),
+            })
+            .collect()
     }
 
     fn reverse() -> Car {
@@ -699,9 +714,9 @@ mod reverse_view_tests {
         let mut out = Vec::new();
         for frame in frames {
             if stock && frame % 20 == 0 {
-                stock_packet(k);
+                stock_packet(k, ns(frame));
             }
-            for send in k.sends(car, &Model::default(), frame, true) {
+            for send in k.sends(car, &Model::default(), frame, ns(frame), true) {
                 match send {
                     Send::Raw { address, bus, data } => {
                         assert_eq!((address, bus, data.len()), (SVM_STATUS_400, 0, 8));
@@ -790,6 +805,54 @@ mod reverse_view_tests {
     }
 
     #[test]
+    fn one_driver_blinker_yields_over_manual_view_then_manual_returns_after_reverse() {
+        for (l, r) in [(true, false), (false, true)] {
+            let mut k = kick(1, 2);
+            let car = Car { left_blinker: l, right_blinker: r, ..reverse() };
+            assert!(run(&mut k, &car, 0..400, true).is_empty());
+            let after = run(&mut k, &Car { drive: true, left_blinker: l, right_blinker: r, ..Car::default() }, 400..500, true);
+            assert_eq!(after, (20..25).map(|i| (i * 20, 6)).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn apply_skipped_two_seconds_after_last_stock_sends_nothing() {
+        let mut k = kick(1, 0);
+        stock_packet(&mut k, ns(80));
+        assert_eq!(views(&mut k, &reverse(), 80, ns(80)), vec![3]);
+        // update kept running without stock; apply was skipped until 2 s later
+        assert!(views(&mut k, &reverse(), 100, ns(80) + 2_000_000_000).is_empty());
+        // the 0.5 s edge is still fresh, one nanosecond past it is not
+        let mut k = kick(1, 0);
+        stock_packet(&mut k, ns(0));
+        assert_eq!(views(&mut k, &reverse(), 20, BVM_STALE_NS), vec![3]);
+        assert!(views(&mut k, &reverse(), 40, BVM_STALE_NS + 1).is_empty());
+    }
+
+    #[test]
+    fn clock_or_frame_going_backwards_sends_nothing() {
+        let mut k = kick(1, 0);
+        stock_packet(&mut k, ns(100));
+        // apply clock earlier than the receive stamp
+        assert!(views(&mut k, &reverse(), 120, ns(99)).is_empty());
+        assert!(views(&mut k, &reverse(), 80, ns(80)).is_empty());
+        // the frame counter going back does not revive stale stock either
+        let mut k = kick(1, 0);
+        stock_packet(&mut k, ns(100));
+        assert!(views(&mut k, &reverse(), 160, ns(160)).is_empty());
+        assert!(views(&mut k, &reverse(), 80, ns(160)).is_empty());
+    }
+
+    #[test]
+    fn new_stock_after_a_gap_resumes() {
+        let mut k = kick(1, 0);
+        stock_packet(&mut k, ns(0));
+        assert!(views(&mut k, &reverse(), 400, ns(400)).is_empty());
+        stock_packet(&mut k, ns(415));
+        assert_eq!(views(&mut k, &reverse(), 420, ns(420)), vec![3]);
+    }
+
+    #[test]
     fn never_seen_stock_sends_nothing() {
         let mut k = kick(1, 0);
         assert!(run(&mut k, &reverse(), 0..400, false).is_empty());
@@ -841,14 +904,14 @@ mod reverse_view_tests {
                             .collect();
                         stock += frames.iter().filter(|f| f.address == SVM_STATUS_400).count();
                         let packet = [Packet { mono_time: root.get_log_mono_time(), frames }];
-                        off.observe(&packet);
-                        left.observe(&packet);
+                        off.observe(&packet, root.get_log_mono_time());
+                        left.observe(&packet, root.get_log_mono_time());
                     }
                     Ok(event::Which::CarState(Ok(cs))) => {
                         let car = car_input(cs, None, root.get_log_mono_time());
                         reverse_cs += usize::from(car.reverse);
-                        off_sends += off.sends(&car, &Model::default(), frame, false).len();
-                        for send in left.sends(&car, &Model::default(), frame, false) {
+                        off_sends += off.sends(&car, &Model::default(), frame, root.get_log_mono_time(), false).len();
+                        for send in left.sends(&car, &Model::default(), frame, root.get_log_mono_time(), false) {
                             let Send::Raw { data, .. } = send else { panic!("SPAS") };
                             bytes.insert(data[4]);
                             if car.reverse {
@@ -875,7 +938,7 @@ mod reverse_view_tests {
     #[test]
     fn malformed_stock_sends_nothing() {
         let mut k = kick(1, 0);
-        k.observe(&[Packet { mono_time: 1, frames: vec![Frame { address: SVM_STATUS_400, data: vec![0, 0, 0, 0x70, 3, 0, 1, 0], bus: 0 }] }]);
-        assert!(k.sends(&reverse(), &Model::default(), 0, true).is_empty());
+        k.observe(&[Packet { mono_time: 1, frames: vec![Frame { address: SVM_STATUS_400, data: vec![0, 0, 0, 0x70, 3, 0, 1, 0], bus: 0 }] }], 0);
+        assert!(k.sends(&reverse(), &Model::default(), 0, 0, true).is_empty());
     }
 }

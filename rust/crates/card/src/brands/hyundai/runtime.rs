@@ -71,7 +71,7 @@ impl Hyundai {
         let now = now_ns as f64 * 1e-9;
         self.spas.observe(packets, now);
         if self.state.config.flags & f::CANFD != 0 {
-            self.lane_kick.observe(packets);
+            self.lane_kick.observe(packets, now_ns);
         }
         Ok(message)
     }
@@ -128,7 +128,7 @@ impl Hyundai {
         let cs = self.state.out.get_root_as_reader::<car_state::Reader<'_>>()?;
         let car = super::lane_kick::car_input(cs, input.lane_marking.as_ref(), input.monotonic_ns);
         let model = super::lane_kick::model_input(input.model);
-        let sends = self.lane_kick.sends(&car, &model, i64::from(frame), aprk);
+        let sends = self.lane_kick.sends(&car, &model, i64::from(frame), input.monotonic_ns, aprk);
         super::lane_kick::LaneKick::pack(&mut self.controller.writer, self.state.config.bus, sends)
     }
 
