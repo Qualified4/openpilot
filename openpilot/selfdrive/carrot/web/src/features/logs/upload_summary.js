@@ -53,18 +53,25 @@ export function dashcamUploadSpeed(snapshot) {
   return Math.max(0, Number(snapshot?.bytes_per_second) || 0);
 }
 
-// Remaining upload time from the job's own byte counters and its whole-job
-// wall-clock average (preparation and registration pauses included), so it is
-// not optimistic like the burst speed. Rounded coarser as it grows (5 s under a
-// minute, 10 s under an hour, then minutes) so the label does not jump on every
-// progress poll.
+// A PUT retry in progress (server `upload_retry`). `attempt` counts PUT
+// retries of the slowest recovering file; status GET retries are not counted.
+export function dashcamUploadRecovery(snapshot) {
+  const retry = snapshot?.upload_retry;
+  if (!retry?.active) return null;
+  return { attempt: Math.max(1, Number(retry.attempt) || 1), reason: String(retry.reason || "") };
+}
+
+// Remaining upload time at the displayed speed (the ~30 s window), so speed
+// and ETA never disagree. Hidden while a PUT is being retried and during the
+// first 10 s (no whole-job average yet), when the burst speed would be
+// optimistic. Rounded coarser as it grows (5 s under a minute, 10 s under an
+// hour, then minutes) so the label does not jump on every progress poll.
 export function dashcamUploadEta(snapshot) {
+  if (dashcamUploadRecovery(snapshot)) return null;
+  if (snapshot?.average_bytes_per_second == null) return null;
   const total = Number(snapshot?.bytes_total) || 0;
   const current = Number(snapshot?.bytes_current) || 0;
-  const average = Number(snapshot?.average_bytes_per_second);
-  const speed = snapshot?.average_bytes_per_second != null && Number.isFinite(average)
-    ? average
-    : Number(snapshot?.bytes_per_second) || 0;
+  const speed = dashcamUploadSpeed(snapshot);
   const remaining = total - current;
   if (!(speed > 0) || !(remaining > 0)) return null;
   const seconds = remaining / speed;

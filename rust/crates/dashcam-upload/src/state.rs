@@ -31,6 +31,9 @@ pub struct Job {
     pub window_bytes_per_second: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub average_bytes_per_second: Option<u64>,
+    /// Active PUT retry, `{"active":true,"attempt":N,"reason":..,"backoff_ms":..}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload_retry: Option<Value>,
     pub error: Option<String>,
     pub created_at: f64,
     pub updated_at: f64,
@@ -112,6 +115,7 @@ impl Job {
             bytes_per_second: 0,
             window_bytes_per_second: None,
             average_bytes_per_second: None,
+            upload_retry: None,
             error: None,
             result: None,
             created_at: clock.wall,
@@ -213,6 +217,7 @@ impl Job {
             return Ok(response);
         }
         self.cancel_requested = true;
+        self.upload_retry = None;
         let changed = assign(&mut self.message, "Canceling upload".into())
             | assign(&mut self.phase, "canceling".into());
         if changed {
@@ -250,6 +255,7 @@ impl Job {
             }
         });
         self.result = Some(result);
+        self.upload_retry = None;
         if finish.ok {
             self.progress = 100;
             self.phase_current = 1;

@@ -181,34 +181,107 @@ pub fn builder() -> Result<reqwest::ClientBuilder> {
         .connect_timeout(Duration::from_secs(15)))
 }
 
+/// Transport-level cause of a failed request, kept beside the unchanged
+/// `Fault` code for diagnostics and the narrow gateway retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    Connect,
+    Dns,
+    Tls,
+    Timeout,
+    BodyRead,
+    Http(u16),
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub fault: Fault,
+    pub cause: Cause,
+}
+
+impl Failure {
+    fn other(fault: Fault) -> Self {
+        Self {
+            fault,
+            cause: Cause::Other,
+        }
+    }
+
+    /// A non-JSON gateway error page (502/503/504 or Cloudflare 520-524).
+    /// It keeps the `invalid_response` code but is worth retrying a PUT.
+    pub fn gateway(self) -> bool {
+        self.fault == INVALID && matches!(self.cause, Cause::Http(502..=504 | 520..=524))
+    }
+}
+
 async fn request(builder: reqwest::RequestBuilder, deadline: u64) -> Result<Value> {
+    request_traced(builder, deadline).await.map_err(|f| f.fault)
+}
+
+async fn request_traced(
+    builder: reqwest::RequestBuilder,
+    deadline: u64,
+) -> std::result::Result<Value, Failure> {
     let mut response = builder
         .header(reqwest::header::USER_AGENT, DEFAULT_USER_AGENT)
         .timeout(Duration::from_secs(deadline))
         .send()
         .await
-        .map_err(network)?;
+        .map_err(|error| sending(&error))?;
     let status = response.status();
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(network)? {
+    loop {
+        let chunk = response.chunk().await.map_err(|error| Failure {
+            fault: network(&error),
+            cause: if error.is_timeout() {
+                Cause::Timeout
+            } else {
+                Cause::BodyRead
+            },
+        })?;
+        let Some(chunk) = chunk else { break };
         if body.len() + chunk.len() > 2 * 1024 * 1024 {
-            return Err(INVALID);
+            return Err(Failure::other(INVALID));
         }
         body.extend_from_slice(&chunk);
     }
-    let result: Value = serde_json::from_slice(&body).map_err(|_| INVALID)?;
+    let failed = |fault| Failure {
+        fault,
+        cause: if status.is_success() {
+            Cause::Other
+        } else {
+            Cause::Http(status.as_u16())
+        },
+    };
+    let result: Value = serde_json::from_slice(&body).map_err(|_| failed(INVALID))?;
     if !result.is_object() {
-        return Err(INVALID);
+        return Err(failed(INVALID));
     }
     if !status.is_success() {
-        return Err(Fault::remote(&result));
+        return Err(failed(Fault::remote(&result)));
     }
     Ok(result)
 }
 
-fn network(error: reqwest::Error) -> Fault {
+fn sending(error: &reqwest::Error) -> Failure {
+    let fault = network(error);
+    // A connect timeout is both `is_connect` and `is_timeout` in reqwest.
+    // Check connect first so only a request that outlived its deadline after
+    // connecting counts as a timeout (which lowers the next chunk size).
+    let cause = match fault.0 {
+        "tls_error" => Cause::Tls,
+        "dns_error" => Cause::Dns,
+        _ if error.is_connect() => Cause::Connect,
+        _ if error.is_timeout() => Cause::Timeout,
+        _ => Cause::Other,
+    };
+    Failure { fault, cause }
+}
+
+fn network(error: &reqwest::Error) -> Fault {
     // Classify locally and expose only the fixed error code.
-    let mut cause = std::error::Error::source(&error);
+    let mut cause = std::error::Error::source(error);
     while let Some(error) = cause {
         if error.is::<rustls::Error>() {
             return Fault("tls_error");
@@ -315,6 +388,19 @@ impl Session {
         suffix: &str,
         body: Option<Vec<u8>>,
     ) -> Result<Value> {
+        self.request_traced(http, url, method, suffix, body)
+            .await
+            .map_err(|f| f.fault)
+    }
+
+    pub async fn request_traced(
+        &self,
+        http: &Client,
+        url: &str,
+        method: Method,
+        suffix: &str,
+        body: Option<Vec<u8>>,
+    ) -> std::result::Result<Value, Failure> {
         let deadline = if suffix == "/finish" {
             180
         } else if method == Method::PUT {
@@ -335,6 +421,126 @@ impl Session {
             Some(body) => builder.body(body),
             None => builder,
         };
-        request(builder, deadline).await
+        request_traced(builder, deadline).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    fn serve(reply: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 1024];
+            let _ = std::io::Read::read(&mut stream, &mut request);
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+        (url, server)
+    }
+
+    async fn get(url: &str, deadline: u64) -> std::result::Result<Value, Failure> {
+        request_traced(Client::new().get(url), deadline).await
+    }
+
+    #[tokio::test]
+    async fn refused_connection_is_connect_and_keeps_unreachable() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let failure = get(&url, 5).await.unwrap_err();
+        assert_eq!(failure.fault, Fault("unreachable"));
+        assert_eq!(failure.cause, Cause::Connect);
+    }
+
+    #[tokio::test]
+    async fn connect_timeout_is_connect_not_request_timeout() {
+        // The kernel completes TCP, but the TLS handshake never answers, so
+        // reqwest's connect timeout fires inside the connector.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let http = builder()
+            .unwrap()
+            .connect_timeout(Duration::from_millis(300))
+            .build()
+            .unwrap();
+        let error = http.get(&url).send().await.unwrap_err();
+        assert!(error.is_connect() && error.is_timeout(), "{error:?}");
+        let failure = request_traced(http.get(&url), 5).await.unwrap_err();
+        assert_eq!(failure.fault, Fault("unreachable"));
+        assert_eq!(failure.cause, Cause::Connect);
+        drop(listener);
+    }
+
+    #[tokio::test]
+    async fn request_deadline_after_connecting_is_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let held = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+            drop(stream);
+        });
+        let failure = get(&url, 1).await.unwrap_err();
+        assert_eq!(failure.fault, Fault("unreachable"));
+        assert_eq!(failure.cause, Cause::Timeout);
+        held.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn html_gateway_error_keeps_invalid_response_with_status() {
+        let (url, server) = serve(
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\nContent-Length: 20\r\nConnection: close\r\n\r\n<html>bad gate</html",
+        );
+        let failure = get(&url, 5).await.unwrap_err();
+        server.join().unwrap();
+        assert_eq!(failure.fault, INVALID);
+        assert_eq!(failure.cause, Cause::Http(502));
+        assert!(failure.gateway());
+        assert!(!failure.fault.transient());
+    }
+
+    #[tokio::test]
+    async fn json_server_error_keeps_its_code_and_status() {
+        let (url, server) = serve(
+            "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: 23\r\nConnection: close\r\n\r\n{\"error\":\"upload_busy\"}",
+        );
+        let failure = get(&url, 5).await.unwrap_err();
+        server.join().unwrap();
+        assert_eq!(failure.fault, Fault("upload_busy"));
+        assert_eq!(failure.cause, Cause::Http(409));
+        assert!(!failure.gateway());
+    }
+
+    #[test]
+    fn only_non_json_gateway_statuses_are_gateway_failures() {
+        for status in [502, 503, 504, 520, 521, 522, 523, 524] {
+            assert!(Failure {
+                fault: INVALID,
+                cause: Cause::Http(status)
+            }
+            .gateway());
+        }
+        for status in [400, 500, 501, 505, 519, 525] {
+            assert!(!Failure {
+                fault: INVALID,
+                cause: Cause::Http(status)
+            }
+            .gateway());
+        }
+        assert!(!Failure {
+            fault: Fault("upload_failed"),
+            cause: Cause::Http(502)
+        }
+        .gateway());
+        assert!(!Failure {
+            fault: INVALID,
+            cause: Cause::Other
+        }
+        .gateway());
     }
 }

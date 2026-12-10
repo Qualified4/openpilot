@@ -22,6 +22,7 @@ struct Trace {
     status_requests: usize,
     deleted: usize,
     finished: Vec<u64>,
+    gateway_errors: usize,
     sessions: HashMap<String, Session>,
 }
 
@@ -48,7 +49,13 @@ enum Scenario {
     Recovery,
     Restart,
     Cancel,
+    // The first PUT gets a non-JSON 502 page from a gateway.
+    Gateway,
+    // Every PUT gets a non-JSON 502 page.
+    GatewayDown,
 }
+
+const GATEWAY_PAGE: &str = "<html><body><h1>502 Bad Gateway</h1></body></html>";
 
 impl Peer {
     async fn reply(&self, request: Request<Incoming>) -> (StatusCode, Json) {
@@ -117,6 +124,12 @@ impl Peer {
                 self.put_release.notified().await;
             }
             let mut trace = self.trace.lock().unwrap();
+            if self.scenario == Scenario::GatewayDown
+                || (self.scenario == Scenario::Gateway && trace.gateway_errors == 0)
+            {
+                trace.gateway_errors += 1;
+                return (StatusCode::BAD_GATEWAY, Json::String(GATEWAY_PAGE.into()));
+            }
             let session = trace.sessions.get_mut(id).unwrap();
             assert_eq!(offset, session.received);
             let segment = session.segment;
@@ -238,7 +251,11 @@ impl Fixture {
                                 let peer = Arc::clone(&peer);
                                 async move {
                                     let (status, body) = peer.reply(request).await;
-                                    let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
+                                    let body = match body {
+                                        Json::String(page) => page,
+                                        body => body.to_string(),
+                                    };
+                                    let mut response = Response::new(Full::new(Bytes::from(body)));
                                     *response.status_mut() = status;
                                     Ok::<_, Infallible>(response)
                                 }
@@ -276,12 +293,42 @@ impl Fixture {
 
     async fn result(&self) -> Json {
         let (id, task) = self.service.control.lock().await.active.take().unwrap();
-        tokio::time::timeout(Duration::from_secs(25), task)
+        // GatewayDown waits through six backoffs (31.5 s) before failing.
+        tokio::time::timeout(Duration::from_secs(60), task)
             .await
             .unwrap()
             .unwrap();
         let snapshot = self.uploads.snapshot(id).await.unwrap().encode().unwrap();
         serde_json::from_str::<Json>(&snapshot).unwrap()["result"].clone()
+    }
+}
+
+impl Fixture {
+    async fn snapshot(&self, id: &str) -> Json {
+        let snapshot = self
+            .uploads
+            .snapshot(id.to_owned())
+            .await
+            .unwrap()
+            .encode()
+            .unwrap();
+        serde_json::from_str(&snapshot).unwrap()
+    }
+
+    fn assert_masked(&self, log: &str) {
+        let temp = self._temp.path().to_string_lossy().into_owned();
+        for secret in [
+            "fixture",
+            "https://",
+            "Bearer",
+            "X-RV-",
+            "device_secret",
+            &"2".repeat(64),
+            &format!("{:032x}", 1),
+            &temp,
+        ] {
+            assert!(!log.contains(secret), "{secret} in {log}");
+        }
     }
 }
 
@@ -381,4 +428,102 @@ async fn restarting_a_job_hashes_the_remote_prefix_including_eof() {
         }
         assert_eq!(trace.finished, [0]);
     }
+}
+
+#[tokio::test]
+async fn gateway_html_502_is_retried_once_and_logged_masked() {
+    let fixture = Fixture::new(Mode::Streaming, 1, 2 * MIB, Scenario::Gateway);
+    let id = fixture.start(None).await;
+    let mut retry = None;
+    for _ in 0..300 {
+        let snapshot = fixture.snapshot(&id).await;
+        if snapshot["upload_retry"]["active"] == true {
+            retry = Some(snapshot["upload_retry"].clone());
+            break;
+        }
+        if snapshot["done"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        retry,
+        Some(json!({"active":true,"attempt":1,"reason":"http","backoff_ms":500}))
+    );
+    let result = fixture.result().await;
+    assert_eq!(result["uploaded"], 1, "{result}");
+    assert_eq!(result["diagnostics"]["counts"]["http"], 1);
+    assert_eq!(result["diagnostics"]["outcomes"]["not_delivered"], 1);
+    let snapshot = fixture.snapshot(&id).await;
+    assert!(snapshot.get("upload_retry").is_none(), "{snapshot}");
+    let log = snapshot["log"].as_str().unwrap();
+    let lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("put_fail "))
+        .collect();
+    assert_eq!(lines.len(), 1, "{log}");
+    assert!(
+        lines[0].starts_with(
+            "road_viewer put_fail kind=http status=502 file=rlog chunk=1048576 offset=0 "
+        ),
+        "{log}"
+    );
+    assert!(lines[0].contains(" backoff_ms=500 recovery=not_delivered "));
+    assert!(lines[0].ends_with(" host=localhost"), "{log}");
+    assert!(log.contains("road_viewer put_fail_summary total=1 logged=1 http=1 host=localhost"));
+    fixture.assert_masked(log);
+    assert_eq!(fixture.peer.trace.lock().unwrap().gateway_errors, 1);
+    assert_eq!(fixture.service.status()["state"], "connected");
+}
+
+#[tokio::test]
+async fn gateway_html_502_gives_up_after_seven_puts_as_invalid_response() {
+    let fixture = Fixture::new(Mode::Streaming, 1, 2 * MIB, Scenario::GatewayDown);
+    let id = fixture.start(None).await;
+    let result = fixture.result().await;
+    assert_eq!(result["error"], "invalid_response", "{result}");
+    assert_eq!(result["diagnostics"]["counts"]["http"], 7);
+    assert_eq!(result["diagnostics"]["outcomes"]["not_delivered"], 6);
+    {
+        let trace = fixture.peer.trace.lock().unwrap();
+        assert_eq!(trace.gateway_errors, 7);
+        assert_eq!(trace.status_requests, 6);
+        assert!(trace.chunks.is_empty());
+    }
+    let snapshot = fixture.snapshot(&id).await;
+    assert!(snapshot.get("upload_retry").is_none(), "{snapshot}");
+    let log = snapshot["log"].as_str().unwrap();
+    let lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.contains("put_fail "))
+        .collect();
+    assert_eq!(lines.len(), 7, "{log}");
+    assert!(lines[..6]
+        .iter()
+        .all(|line| line.contains("status=502") && line.contains("recovery=not_delivered")));
+    assert!(
+        lines[6].contains("backoff_ms=- recovery=- recovery_ms=- "),
+        "{log}"
+    );
+    fixture.assert_masked(log);
+    // The final code is unchanged, so the connection state stays connected.
+    assert_eq!(fixture.service.status()["state"], "connected");
+}
+
+#[tokio::test]
+async fn stalled_put_still_refreshes_the_window_speed() {
+    let fixture = Fixture::new(Mode::Streaming, 1, 2 * MIB, Scenario::Cancel);
+    let id = fixture.start(None).await;
+    tokio::time::timeout(Duration::from_secs(5), fixture.peer.put_started.notified())
+        .await
+        .unwrap();
+    // No PUT completes; only the progress tick can move the 3 s window.
+    tokio::time::sleep(Duration::from_millis(3600)).await;
+    let snapshot = fixture.snapshot(&id).await;
+    assert_eq!(snapshot["window_bytes_per_second"], 0, "{snapshot}");
+    assert_eq!(snapshot["bytes_per_second"], 0, "{snapshot}");
+    fixture.uploads.cancel(id).await.unwrap();
+    fixture.peer.put_release.notify_one();
+    let result = fixture.result().await;
+    assert_eq!(result["canceled"], true, "{result}");
 }

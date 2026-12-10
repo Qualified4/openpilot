@@ -1,4 +1,5 @@
 mod client;
+mod diagnostics;
 mod ledger;
 pub(super) use ledger::SegmentSnapshot;
 mod salvage;
@@ -413,6 +414,7 @@ impl Service {
             "unconfirmed_files":run.checkpoint.unconfirmed_files(),
             "error":error.map(|e|e.0),"canceled":canceled,
             "message":error.map_or(if canceled { "Upload canceled" } else { "Upload complete" }, |e|e.0),
+            "diagnostics":run.diagnostics_totals(),
         });
         self.set_error(error);
         if let Some(error) = error {

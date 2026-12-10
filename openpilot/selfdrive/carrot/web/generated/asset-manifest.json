@@ -55,7 +55,7 @@
       "kind": "bundle",
       "source": "src/entries/logs.js",
       "path": "js/generated/logs.js",
-      "hash": "ff7a6e28df53c8a50d357565f0bd876821dfc9b1eff0c4445f19427eb9e8552a"
+      "hash": "b72792577faaf8bd7471c661544bac463a0deacc063f59c4754a85a9335ca936"
     },
     {
       "id": "terminal.runtime",
@@ -104,7 +104,7 @@
       "kind": "bundle",
       "source": "src/entries/design_system.css",
       "path": "css/generated/design-system.css",
-      "hash": "52c269b3abc1a6cc34e8b7bc49f0fec256735dbbed9a20a0c5f0c3e5b6eff3da"
+      "hash": "d5147cdb4e7467904d4acd4a6ebf7c0d9b017ad3b3dbbde55c6169627d98ba29"
     },
     {
       "id": "drive.styles",

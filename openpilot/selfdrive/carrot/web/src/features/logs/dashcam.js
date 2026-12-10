@@ -26,7 +26,7 @@ import {
   createDashcamUploadProgressModel,
   dashcamUploadProgressState,
 } from "./upload_progress.js";
-import { dashcamUploadEta, dashcamUploadSpeed, dashcamUploadStats } from "./upload_summary.js";
+import { dashcamUploadEta, dashcamUploadRecovery, dashcamUploadSpeed, dashcamUploadStats } from "./upload_summary.js";
 import {
   fetchUploadSnapshotWithRetry,
   isUploadPollRetryableError,
@@ -1711,6 +1711,14 @@ function dashcamUploadEtaLabel(snapshot) {
   return getUIText("upload_eta", "about {time} left", { time });
 }
 
+function dashcamUploadRecoveryLabel(recovery) {
+  const network = getUIText("upload_retry_reason_network", "network");
+  const reason = recovery.reason
+    ? getUIText(`upload_retry_reason_${recovery.reason}`, network)
+    : network;
+  return getUIText("upload_recovering", "Reconnecting (retry {count} · {reason})", { count: recovery.attempt, reason });
+}
+
 function dashcamUploadProgressView(snapshot = {}, totalFallback = 0, stats = null, stateOverride = null) {
   const current = Math.max(0, Number(snapshot.step_current || 0));
   const total = Math.max(0, Number(snapshot.step_total || totalFallback || 0));
@@ -1732,8 +1740,9 @@ function dashcamUploadProgressView(snapshot = {}, totalFallback = 0, stats = nul
   if (!isPreparing && bytesTotal > 0) {
     summary = `${formatLogBytes(Math.min(bytesCurrent, bytesTotal))} / ${formatLogBytes(bytesTotal)}`;
     if (bytesPerSecond > 0) summary += ` · ${formatLogBytes(bytesPerSecond)}/s`;
-    const eta = dashcamUploadEtaLabel(snapshot);
-    if (eta) summary += ` · ${eta}`;
+    const recovery = dashcamUploadRecovery(snapshot);
+    const status = recovery ? dashcamUploadRecoveryLabel(recovery) : dashcamUploadEtaLabel(snapshot);
+    if (status) summary += ` · ${status}`;
   }
   return {
     message,

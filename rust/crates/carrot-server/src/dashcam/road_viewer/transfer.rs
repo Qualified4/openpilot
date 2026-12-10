@@ -1,7 +1,9 @@
 use super::{
     client::{
-        self, Credentials, Fault, Result, Session, CANCELED, INVALID, LOCAL_FILE, MAX_CHUNK, STREAM,
+        self, Cause, Credentials, Fault, Result, Session, CANCELED, INVALID, LOCAL_FILE, MAX_CHUNK,
+        STREAM,
     },
+    diagnostics::{self, Diagnostics, Outcome, RecoveryGuard, Report},
     ledger::Store,
     salvage::{Staged, Staging},
     source::{self, Fingerprint, Options, Summary, CHANGED, INCOMPLETE},
@@ -37,6 +39,12 @@ const FIRST_SAMPLE_WAIT: Duration = Duration::from_millis(
     CHUNK_TARGET.as_millis() as u64 * INITIAL_CHUNK as u64 / MAX_CHUNK as u64,
 );
 const RETRIES: usize = 7;
+// PUT deadline (120 s) halved: a new file's first chunk should finish in
+// this time at the last full-chunk rate even if the link slows further.
+const TIMEOUT_SAFE: Duration = Duration::from_secs(60);
+// Refresh speed and retry state while PUTs are in flight, so a stalled link
+// shows a falling window speed instead of the last completed chunk's.
+const PROGRESS_TICK: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 struct Plan {
@@ -221,6 +229,8 @@ pub struct Run {
     chunk_sizing: Mutex<ChunkSizing>,
     first_sample: watch::Sender<bool>,
     meter: Mutex<Meter>,
+    diagnostics: Mutex<Diagnostics>,
+    host: String,
 }
 
 impl Run {
@@ -239,6 +249,7 @@ impl Run {
             job: Arc::new(job),
             root,
             http,
+            host: diagnostics::host_label(&credentials.url),
             credentials,
             ledger,
             staging,
@@ -247,6 +258,7 @@ impl Run {
             chunk_sizing: Mutex::default(),
             first_sample: watch::channel(false).0,
             meter: Mutex::default(),
+            diagnostics: Mutex::default(),
         }
     }
 
@@ -347,6 +359,17 @@ impl Run {
     }
 
     fn progress(&self, phase: &str, message: &str) {
+        self.report(Some(phase), Some(message));
+    }
+
+    /// Refreshes speed, ETA inputs and retry state without changing the
+    /// phase or message.
+    fn tick(&self) {
+        self.report(None, None);
+    }
+
+    fn report(&self, phase: Option<&str>, message: Option<&str>) {
+        let upload_retry = self.diagnostics().upload_retry();
         let mut meter = self
             .meter
             .lock()
@@ -371,27 +394,32 @@ impl Run {
         }
         let now = Instant::now();
         let (window, average) = meter.observe(now, bytes);
-        let burst = if phase == "uploading" {
-            meter.origin.map_or(0, |(since, start)| {
-                ((bytes - start) as f64 / now.duration_since(since).as_secs_f64().max(0.01)) as u64
-            })
-        } else {
-            0
-        };
+        let burst = meter.origin.map_or(0, |(since, start)| {
+            ((bytes - start) as f64 / now.duration_since(since).as_secs_f64().max(0.01)) as u64
+        });
         self.job.update(|job| {
             if job.cancel_requested {
                 return;
             }
-            if job.window_bytes_per_second != window || job.average_bytes_per_second != average {
+            let burst = if phase.unwrap_or(&job.phase) == "uploading" {
+                burst
+            } else {
+                0
+            };
+            if job.window_bytes_per_second != window
+                || job.average_bytes_per_second != average
+                || job.upload_retry != upload_retry
+            {
                 job.revision += 1;
             }
             job.window_bytes_per_second = window;
             job.average_bytes_per_second = average;
+            job.upload_retry = upload_retry;
             let limit = self.checkpoint.summaries.len();
             let _ = job.update(
                 Progress {
-                    message: Some(message.into()),
-                    phase: Some(phase.into()),
+                    message: message.map(Into::into),
+                    phase: phase.map(Into::into),
                     current: Some(done),
                     bytes_current: Some(bytes as i64),
                     bytes_total: Some(total as i64),
@@ -607,11 +635,11 @@ impl Run {
         self.checkpoint.batch(index).received = offsets(&reply, &plan.payload)?;
         admitted.send_replace(true);
         self.progress("uploading", &summary.segment);
-        let hashes: Vec<_> = stream::iter(0..summary.files.len())
+        let files = stream::iter(0..summary.files.len())
             .map(|file| self.send_file(index, file, &plan, &session, cap, staged.as_ref()))
             .buffered(PARALLEL)
-            .try_collect()
-            .await?;
+            .try_collect::<Vec<_>>();
+        let hashes = self.ticking(files).await?;
         let body = if plan.streaming {
             Some(serde_json::to_vec(&json!({"sha256":hashes})).map_err(|_| INVALID)?)
         } else {
@@ -656,6 +684,42 @@ impl Run {
         *plan = self.prepare(index, false, Some(plan), staged).await?;
         self.checkpoint.batch(index).plan = Some(plan.clone());
         self.admit(index, plan, ahead).await
+    }
+
+    async fn ticking<T>(&self, work: impl Future<Output = T>) -> T {
+        tokio::pin!(work);
+        let mut tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + PROGRESS_TICK, PROGRESS_TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                result = &mut work => return result,
+                _ = tick.tick() => self.tick(),
+            }
+        }
+    }
+
+    fn diagnostics(&self) -> std::sync::MutexGuard<'_, Diagnostics> {
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn diagnose(&self, report: &Report) {
+        let line = self.diagnostics().record(report, &self.host);
+        if let Some(line) = line {
+            self.emit(&line);
+        }
+    }
+
+    fn emit(&self, line: &str) {
+        eprintln!("{line}");
+        self.job.update(|job| job.append(Some(line), clock()));
+    }
+
+    /// Fixed-key failure totals for the job result.
+    pub fn diagnostics_totals(&self) -> Value {
+        self.diagnostics().totals()
     }
 
     fn chunk_sizing(&self) -> std::sync::MutexGuard<'_, ChunkSizing> {
@@ -705,6 +769,8 @@ impl Run {
             cap.min(INITIAL_CHUNK)
         };
         let mut failures = 0;
+        let mut recovery: Option<RecoveryGuard<'_>> = None;
+        let file_label = diagnostics::file_label(&item.name);
         loop {
             self.check_io(summary.stale)?;
             let offset = self.checkpoint.batch(index).received[file_index];
@@ -741,7 +807,7 @@ impl Run {
             let path = format!("/files/{file_index}?offset={offset}");
             self.check_io(summary.stale)?;
             let sent = session
-                .request(
+                .request_traced(
                     &self.http,
                     &self.credentials.url,
                     Method::PUT,
@@ -749,27 +815,57 @@ impl Run {
                     Some(payload),
                 )
                 .await;
+            let elapsed = start.elapsed();
+            let report = |kind, status, backoff, recovery| Report {
+                kind,
+                status,
+                file: file_label,
+                chunk: (end - offset) as usize,
+                offset,
+                elapsed,
+                backoff,
+                recovery,
+            };
             let received = match sent {
                 Ok(reply) if reply["received"].as_u64() == Some(end) => {
                     failures = 0;
-                    send_size = self.chunk_sizing().sent(
-                        cap,
-                        send_size,
-                        (end - offset) as usize,
-                        start.elapsed(),
-                    );
+                    recovery = None;
+                    send_size =
+                        self.chunk_sizing()
+                            .sent(cap, send_size, (end - offset) as usize, elapsed);
                     self.first_sample
                         .send_if_modified(|ready| !std::mem::replace(ready, true));
                     end
                 }
-                Ok(_) => return Err(INVALID),
-                Err(error) if error.transient() && failures + 1 < RETRIES => {
-                    send_size = self.chunk_sizing().failed(cap, send_size);
+                Ok(_) => {
+                    self.diagnose(&report("offset_mismatch", None, None, None));
+                    return Err(INVALID);
+                }
+                // A non-JSON gateway page keeps its `invalid_response` code
+                // but is retried here like a transient error, PUT only.
+                Err(failure)
+                    if (failure.fault.transient() || failure.gateway())
+                        && failures + 1 < RETRIES =>
+                {
+                    let kind = diagnostics::kind(failure);
+                    let status = match failure.cause {
+                        Cause::Http(status) => Some(status),
+                        _ => None,
+                    };
+                    send_size =
+                        self.chunk_sizing()
+                            .failed(cap, send_size, failure.cause == Cause::Timeout);
                     self.first_sample
                         .send_if_modified(|ready| !std::mem::replace(ready, true));
-                    backoff(failures).await;
+                    let delay = backoff_delay(failures);
                     failures += 1;
-                    let status = self
+                    recovery
+                        .get_or_insert_with(|| RecoveryGuard::enter(&self.diagnostics))
+                        .update(failures, kind, delay);
+                    self.tick();
+                    tokio::time::sleep(delay).await;
+                    let probe = Instant::now();
+                    let status_reply = self
                         .retry(|| {
                             session.request(
                                 &self.http,
@@ -779,15 +875,42 @@ impl Run {
                                 None,
                             )
                         })
-                        .await?;
-                    let received = offsets(&status, &plan.payload)?[file_index];
+                        .await;
+                    let received =
+                        match status_reply.and_then(|reply| offsets(&reply, &plan.payload)) {
+                            Ok(offsets) => offsets[file_index],
+                            Err(error) => {
+                                if error != CANCELED {
+                                    self.diagnose(&report(
+                                        kind,
+                                        status,
+                                        Some(delay),
+                                        Some((Outcome::Unknown, probe.elapsed())),
+                                    ));
+                                }
+                                return Err(error);
+                            }
+                        };
+                    self.diagnose(&report(
+                        kind,
+                        status,
+                        Some(delay),
+                        Some((Outcome::classify(received, offset, end), probe.elapsed())),
+                    ));
                     if plan.streaming && received == offset {
                         digest = previous_digest;
                         hashed = offset;
                     }
                     received
                 }
-                Err(error) => return Err(error),
+                Err(failure) => {
+                    let status = match failure.cause {
+                        Cause::Http(status) => Some(status),
+                        _ => None,
+                    };
+                    self.diagnose(&report(diagnostics::kind(failure), status, None, None));
+                    return Err(failure.fault);
+                }
             };
             self.checkpoint.batch(index).received[file_index] = received;
             self.progress("uploading", &format!("{} / {}", summary.segment, item.name));
@@ -956,6 +1079,10 @@ impl Run {
         {
             drop(self.staging.reserve().await);
         }
+        let summary = self.diagnostics().summary(&self.host);
+        if let Some(line) = summary {
+            self.emit(&line);
+        }
         let canceled = self.job.canceled() || outcome == Err(CANCELED);
         let bad_source = matches!(
             outcome,
@@ -1080,8 +1207,12 @@ fn next_chunk_size(cap: usize, length: usize, elapsed: Duration) -> usize {
 
 struct ChunkSizing {
     started: bool,
+    // Fast-link hint for the next file's first chunk. A new file never
+    // starts below INITIAL_CHUNK because of it.
     learned: usize,
-    after_error: Option<usize>,
+    // Set only when the link is too slow to send INITIAL_CHUNK within
+    // TIMEOUT_SAFE (after a request timeout or a slow full-size chunk).
+    timeout_cap: Option<usize>,
 }
 
 impl Default for ChunkSizing {
@@ -1089,39 +1220,53 @@ impl Default for ChunkSizing {
         Self {
             started: false,
             learned: INITIAL_CHUNK,
-            after_error: None,
+            timeout_cap: None,
         }
     }
 }
 
 impl ChunkSizing {
     fn start(&mut self, cap: usize) -> usize {
-        let limit = self.after_error.take().unwrap_or(self.learned);
-        cap.min(limit).min(self.learned)
+        cap.min(self.learned.max(INITIAL_CHUNK))
+            .min(self.timeout_cap.unwrap_or(usize::MAX))
     }
 
     fn sent(&mut self, cap: usize, requested: usize, length: usize, elapsed: Duration) -> usize {
         let next = next_chunk_size(cap, length, elapsed);
         // A short tail mostly measures request overhead. Lower the hint for
         // a full chunk or a tail that itself took longer than the 4 s target.
-        if length == requested || next > self.learned || elapsed >= CHUNK_TARGET {
+        let full = length == requested || elapsed >= CHUNK_TARGET;
+        if full || next > self.learned {
             self.learned = next;
+        }
+        if full {
+            let safe = (length as f64 * TIMEOUT_SAFE.as_secs_f64()
+                / elapsed.as_secs_f64().max(0.01)) as usize
+                / 65536
+                * 65536;
+            self.timeout_cap = (safe < INITIAL_CHUNK).then(|| cap.min(source::BLOCK.max(safe)));
         }
         next
     }
 
-    fn failed(&mut self, cap: usize, requested: usize) -> usize {
+    fn failed(&mut self, cap: usize, requested: usize, timed_out: bool) -> usize {
         let next = (requested / 2).max(cap.min(source::BLOCK));
-        let conservative = next.min(INITIAL_CHUNK).min(self.learned);
-        self.learned = conservative;
-        let previous = self.after_error.unwrap_or(conservative);
-        self.after_error = Some(previous.min(conservative));
+        self.learned = self.learned.min(next);
+        // Only a request that outlived its deadline says the chunk was too
+        // large for the link; connect, DNS and server errors do not.
+        if timed_out {
+            self.timeout_cap = Some(self.timeout_cap.map_or(next, |limit| limit.min(next)));
+        }
         next
     }
 }
 
+fn backoff_delay(attempt: usize) -> Duration {
+    Duration::from_millis((500 << attempt).min(30_000))
+}
+
 async fn backoff(attempt: usize) {
-    tokio::time::sleep(Duration::from_millis((500 << attempt).min(30_000))).await;
+    tokio::time::sleep(backoff_delay(attempt)).await;
 }
 
 #[cfg(test)]
@@ -1180,13 +1325,109 @@ mod tests {
     }
 
     #[test]
-    fn chunk_start_keeps_slower_hint_learned_after_an_error() {
+    fn new_file_restarts_at_initial_after_slow_put_or_error() {
         let mut sizing = ChunkSizing::default();
-        let retry = sizing.failed(MAX_CHUNK, MAX_CHUNK);
+        let retry = sizing.failed(MAX_CHUNK, MAX_CHUNK, false);
         let slow = sizing.sent(MAX_CHUNK, retry, retry, Duration::from_secs(60));
 
         assert_eq!(slow, source::BLOCK);
-        assert_eq!(sizing.start(MAX_CHUNK), slow);
+        assert_eq!(sizing.start(MAX_CHUNK), INITIAL_CHUNK);
+    }
+
+    #[test]
+    fn timeout_caps_new_files_until_link_recovers() {
+        let mut sizing = ChunkSizing::default();
+        assert_eq!(
+            sizing.failed(MAX_CHUNK, INITIAL_CHUNK, true),
+            INITIAL_CHUNK / 2
+        );
+        assert_eq!(sizing.start(MAX_CHUNK), INITIAL_CHUNK / 2);
+        // 512 KiB in 100 ms is far above the 60 s safety margin.
+        sizing.sent(
+            MAX_CHUNK,
+            INITIAL_CHUNK / 2,
+            INITIAL_CHUNK / 2,
+            Duration::from_millis(100),
+        );
+        assert!(sizing.start(MAX_CHUNK) >= INITIAL_CHUNK);
+    }
+
+    #[test]
+    fn timeout_cap_clears_at_slow_but_safe_slot_rates() {
+        let mut sizing = ChunkSizing::default();
+        sizing.failed(MAX_CHUNK, INITIAL_CHUNK, true);
+        // 20 KiB/s per slot (about 60 KiB/s for three slots): a full 256 KiB
+        // chunk takes 12.8 s and 1 MiB fits in about 51 s < 60 s.
+        sizing.sent(
+            MAX_CHUNK,
+            source::BLOCK,
+            source::BLOCK,
+            Duration::from_millis(12_800),
+        );
+        assert_eq!(sizing.start(MAX_CHUNK), INITIAL_CHUNK);
+        // 8 KiB/s: 1 MiB would need 128 s, so the cap comes back at 448 KiB.
+        sizing.sent(
+            MAX_CHUNK,
+            source::BLOCK,
+            source::BLOCK,
+            Duration::from_secs(32),
+        );
+        assert_eq!(sizing.start(MAX_CHUNK), 448 * 1024);
+        // A slightly faster full sample raises the cap again.
+        sizing.sent(
+            MAX_CHUNK,
+            source::BLOCK,
+            source::BLOCK,
+            Duration::from_secs(20),
+        );
+        assert_eq!(sizing.start(MAX_CHUNK), 768 * 1024);
+    }
+
+    #[test]
+    fn short_tail_does_not_clear_timeout_cap() {
+        let mut sizing = ChunkSizing::default();
+        sizing.failed(MAX_CHUNK, INITIAL_CHUNK, true);
+        sizing.sent(
+            MAX_CHUNK,
+            INITIAL_CHUNK / 2,
+            64 * 1024,
+            Duration::from_millis(100),
+        );
+        assert_eq!(sizing.start(MAX_CHUNK), INITIAL_CHUNK / 2);
+    }
+
+    #[test]
+    fn non_timeout_error_does_not_shrink_next_file() {
+        let mut sizing = ChunkSizing::default();
+        sizing.failed(MAX_CHUNK, MAX_CHUNK, false);
+        assert!(sizing.start(MAX_CHUNK) >= INITIAL_CHUNK);
+        sizing.failed(MAX_CHUNK, source::BLOCK, false);
+        assert_eq!(sizing.start(MAX_CHUNK), INITIAL_CHUNK);
+    }
+
+    #[test]
+    fn small_server_cap_still_wins() {
+        let mut sizing = ChunkSizing::default();
+        assert_eq!(sizing.start(INITIAL_CHUNK / 2), INITIAL_CHUNK / 2);
+        assert_eq!(sizing.start(1024), 1024);
+        sizing.failed(MAX_CHUNK, MAX_CHUNK, true);
+        assert_eq!(sizing.start(1024), 1024);
+    }
+
+    #[test]
+    fn stalled_ticks_drain_the_window_speed() {
+        let now = Instant::now();
+        let mut meter = Meter::default();
+        meter.observe(now, 0);
+        meter.observe(now + Duration::from_secs(5), 5_000_000);
+        // No PUT completes from here on; only the 1 s progress tick samples.
+        let mut window = None;
+        for second in 6..=36 {
+            window = meter
+                .observe(now + Duration::from_secs(second), 5_000_000)
+                .0;
+        }
+        assert_eq!(window, Some(0));
     }
 
     #[test]
@@ -1243,20 +1484,21 @@ mod tests {
         assert_eq!(sizing.start(MAX_CHUNK), MAX_CHUNK);
         assert_eq!(sizing.start(INITIAL_CHUNK / 2), INITIAL_CHUNK / 2);
 
-        assert_eq!(sizing.failed(MAX_CHUNK, MAX_CHUNK), MAX_CHUNK / 2);
+        assert_eq!(sizing.failed(MAX_CHUNK, MAX_CHUNK, false), MAX_CHUNK / 2);
         sizing.sent(
             MAX_CHUNK,
             MAX_CHUNK / 2,
             MAX_CHUNK / 2,
             Duration::from_millis(200),
         );
-        assert_eq!(sizing.start(MAX_CHUNK), INITIAL_CHUNK);
+        // A fast sample after a non-timeout error is trusted again.
+        assert_eq!(sizing.start(MAX_CHUNK), MAX_CHUNK);
         assert_eq!(
             sizing.sent(MAX_CHUNK, MAX_CHUNK, MAX_CHUNK, Duration::from_secs(60)),
             MAX_CHUNK / 16
         );
-        assert_eq!(sizing.start(MAX_CHUNK), MAX_CHUNK / 16);
-        assert_eq!(sizing.failed(1024, 1024), 1024);
+        assert_eq!(sizing.start(MAX_CHUNK), INITIAL_CHUNK);
+        assert_eq!(sizing.failed(1024, 1024, false), 1024);
         assert_eq!(sizing.start(1024), 1024);
     }
 }

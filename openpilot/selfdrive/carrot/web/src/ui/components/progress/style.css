@@ -79,10 +79,12 @@
 }
 
 .app-progress__summary {
+  min-width: 0;
   color: var(--md-on-surface-var);
   font-size: var(--fs-label-md);
   font-weight: 750;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 @keyframes app-progress-indeterminate {
