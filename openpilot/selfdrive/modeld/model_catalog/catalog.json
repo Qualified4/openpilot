@@ -64,5 +64,17 @@
     },
     "jetson_spec": "light-speed-2.json",
     "jetson_release": "light-speed-2-release.json"
+  },
+  "cinque-v3": {
+    "name": "Cinque Terre v3",
+    "manifest_url": "https://upload.shind0.synology.me/models/comma4-big-cinque-v3/manifest.json",
+    "egpu": {
+      "model_id": "comma-pr38932-cinque-v3-892fc3a1-e758b96d",
+      "filename": "big_driving_tinygrad.pkl",
+      "size": 776634338,
+      "sha256": "e758b96df27858ea97122d18554930d04f9f8bda417417074edfb3a72b008d0b",
+      "url": "https://upload.shind0.synology.me/models/comma4-big-cinque-v3/big_driving_tinygrad.pkl"
+    },
+    "jetson_spec": "../jetlink/cinque-v3.json"
   }
 }
