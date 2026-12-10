@@ -83,23 +83,30 @@ struct Segment {
 }
 
 impl Segment {
-    pub fn decode(data: &Values) -> Result<Self, Error> {
+    pub fn decode(data: &Values) -> Result<Option<Self>, Error> {
         let mut raw = 0u64;
-        for index in 0..8 {
+        let signals = [
+            "BYTE_1", "BYTE_2", "BYTE_3", "BYTE_4", "BYTE_5", "BYTE_6", "BYTE_7", "BYTE_8",
+        ];
+        for (index, signal) in signals.iter().enumerate() {
             let byte = data
-                .get(format!("BYTE_{}", index + 1).as_str())
+                .get(*signal)
                 .copied()
                 .unwrap_or(0.)
                 .to_u64()
                 .ok_or(Error::Numeric)?;
             raw = raw.wrapping_add(byte << (index * 8));
         }
-        Ok(Self {
+        // Empty legacy segments and wrapped EV4 segments supply no route evidence.
+        if raw == u64::MAX {
+            return Ok(None);
+        }
+        Ok(Some(Self {
             route: u8::try_from((raw >> 22) & 3).map_err(|_| Error::Numeric)?,
             path: u8::try_from((raw >> 13) & 63).map_err(|_| Error::Numeric)?,
             road: u8::try_from((raw >> 24) & 7).map_err(|_| Error::Numeric)?,
             offset: u16::try_from(raw & 0x1fff).map_err(|_| Error::Numeric)?,
-        })
+        }))
     }
 }
 
@@ -137,38 +144,33 @@ impl Navigation {
     }
 
     pub fn update_route(&mut self, input: &Input<'_>) -> Result<(), Error> {
-        let mut announcement = None;
-        if let Some(data) = input.segment {
-            // EV4 wraps padding after sparse route updates. Padding supplies no
-            // new route evidence and must not renew the existing route timeout.
-            let padding = self.ev4
-                && (1..=8).all(|index| {
-                    data.get(format!("BYTE_{index}").as_str())
-                        .copied()
-                        .unwrap_or(0.)
-                        == 255.
-                });
-            if input.segment_timestamp > self.segment_timestamp && !padding {
-                self.segment_timestamp = input.segment_timestamp;
-                let segment = Segment::decode(data)?;
-                let previous = (self.route_state, self.route_path);
-                self.route_state = segment.route;
-                self.route_path = if [0, 1].contains(&segment.route) {
-                    Some(segment.path)
-                } else {
-                    None
-                };
-                if segment.route == 2 {
-                    self.route_reset_timestamp = input.segment_timestamp;
-                    self.clear_events();
-                    self.clear_speed_zone();
-                    self.clear_school();
-                } else if self.mode >= 2
-                    && (segment.route != 1 || (previous.0 == 1 && previous.1 != Some(segment.path)))
-                {
-                    self.clear_route_filtered();
-                }
-                announcement = Some(segment);
+        let announcement = match input.segment {
+            Some(data)
+                if input.segment_timestamp > self.segment_timestamp
+                    && (self.ev4 || input.segment_size == 8) =>
+            {
+                Segment::decode(data)?
+            }
+            _ => None,
+        };
+        if let Some(segment) = &announcement {
+            self.segment_timestamp = input.segment_timestamp;
+            let previous = (self.route_state, self.route_path);
+            self.route_state = segment.route;
+            self.route_path = if [0, 1].contains(&segment.route) {
+                Some(segment.path)
+            } else {
+                None
+            };
+            if segment.route == 2 {
+                self.route_reset_timestamp = input.segment_timestamp;
+                self.clear_events();
+                self.clear_speed_zone();
+                self.clear_school();
+            } else if self.mode >= 2
+                && (segment.route != 1 || (previous.0 == 1 && previous.1 != Some(segment.path)))
+            {
+                self.clear_route_filtered();
             }
         }
         let age = i128::from(input.last_update) - i128::from(self.segment_timestamp);
@@ -199,10 +201,10 @@ impl Navigation {
                 })
             });
         let position_stale = input.position_timestamp != 0
-            && !input
+            && input
                 .last_update
                 .checked_sub(input.position_timestamp)
-                .is_some_and(|age| age <= POSITION_TIMEOUT_NS);
+                .is_none_or(|age| age > POSITION_TIMEOUT_NS);
         if !motion_valid || position_stale {
             self.road_segments.clear();
         }

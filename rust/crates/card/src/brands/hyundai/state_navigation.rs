@@ -17,6 +17,7 @@ pub struct NavigationData {
     profile_timestamp: u64,
     position_timestamp: u64,
     segment_timestamp: u64,
+    segment_size: usize,
     hda_timestamp: u64,
     status_timestamp: u64,
     last_update: u64,
@@ -38,6 +39,7 @@ impl NavigationData {
             profile_timestamp: self.profile_timestamp,
             position_timestamp: self.position_timestamp,
             segment_timestamp: self.segment_timestamp,
+            segment_size: self.segment_size,
             hda_timestamp: self.hda_timestamp,
             status_timestamp: self.status_timestamp,
             last_update: self.last_update,
@@ -56,6 +58,7 @@ pub fn data(state: &State) -> Result<NavigationData, Error> {
         hda: state.inputs.captured("hda_info_4a3")?,
         position: state.inputs.captured("navi_position_4b4")?,
         segment: state.inputs.captured("navi_segment_4b9")?,
+        segment_size: state.inputs.pt.raw.get(&0x4b9).map_or(0, Vec::len),
         profile: state.inputs.captured("navi_profile_4be")?,
         status: state.inputs.captured("navi_status_380")?,
         profile_timestamp: timestamp(

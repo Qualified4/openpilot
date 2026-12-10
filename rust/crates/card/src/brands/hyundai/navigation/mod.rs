@@ -38,6 +38,8 @@ pub struct Input<'a> {
     pub hda: Option<&'a Values>,
     pub position: Option<&'a Values>,
     pub segment: Option<&'a Values>,
+    /// Received legacy 0x4B9 length. EV4 carries these signals in a wrapper.
+    pub segment_size: usize,
     pub profile: Option<&'a Values>,
     pub status: Option<&'a Values>,
     pub profile_timestamp: u64,
@@ -232,6 +234,7 @@ mod ev4_tests {
             hda: None,
             position: None,
             segment,
+            segment_size: 8,
             profile: None,
             status: None,
             profile_timestamp: 0,
@@ -268,20 +271,56 @@ mod ev4_tests {
     }
 
     #[test]
-    fn ev4_padding_does_not_renew_the_route() {
+    fn segment_padding_preserves_route_events_without_renewing_the_route() {
         // BYTE_3 bit 6 is route state 1 (on route).
         let route = segment([0, 0, 0x40, 0, 0, 0, 0, 0]);
         let padding = segment([0xff; 8]);
-        for (ev4, expected) in [(true, 100), (false, 200)] {
-            let mut navigation = Navigation::with(false, ev4, 3., 1, false);
+        for ev4 in [false, true] {
+            let mut navigation = Navigation::with(false, ev4, 3., 3, false);
             navigation
                 .update_route(&input(Some(&route), 100, 0))
                 .expect("route");
             assert_eq!(navigation.route_state, 1);
+            navigation.add_event(super::EventType::Bump, 0., 6, 100);
             navigation
                 .update_route(&input(Some(&padding), 200, 0))
                 .expect("padding");
-            assert_eq!(navigation.segment_timestamp, expected, "ev4 {ev4}");
+            assert_eq!(navigation.segment_timestamp, 100);
+            assert_eq!(navigation.route_state, 1);
+            assert_eq!(navigation.events.len(), 1);
+            navigation
+                .update_route(&input(Some(&padding), 2_000_000_101, 0))
+                .expect("expired");
+            assert_eq!(navigation.route_state, 0);
+            assert!(navigation.events.is_empty());
         }
+    }
+
+    #[test]
+    fn legacy_route_end_requires_a_complete_nonpadding_segment() {
+        let route = segment([0, 0, 0x40, 0, 0, 0, 0, 0]);
+        // A short CAN payload can decode to these same DBC values (missing byte = 0).
+        let end = segment([255, 255, 255, 255, 255, 255, 255, 0]);
+        let mut navigation = Navigation::with(false, false, 3., 3, false);
+        navigation
+            .update_route(&input(Some(&route), 100, 0))
+            .unwrap();
+        navigation.add_event(super::EventType::Bump, 0., 6, 100);
+        for size in [0, 7, 12] {
+            let mut malformed = input(Some(&end), 200, 0);
+            malformed.segment_size = size;
+            navigation.update_route(&malformed).unwrap();
+            assert_eq!(
+                (navigation.route_state, navigation.segment_timestamp),
+                (1, 100)
+            );
+            assert_eq!(navigation.events.len(), 1);
+        }
+        navigation.update_route(&input(Some(&end), 300, 0)).unwrap();
+        assert_eq!(
+            (navigation.route_state, navigation.segment_timestamp),
+            (3, 300)
+        );
+        assert!(navigation.events.is_empty());
     }
 }
