@@ -131,7 +131,7 @@ pub fn carrot(
             .and_then(|s| s.safety_age_s)
             .map_or(Ok(-1), |v| integer(v * 1000.))?,
     );
-    carrot.set_navi_lifecycle(lifecycle(state, owner.map(|s| s.lifecycle)));
+    carrot.set_navi_lifecycle(lifecycle(state, decision, owner.map(|s| s.lifecycle)));
     carrot.set_navi_control_allowed(owner.is_some() && state.has_control);
     carrot.set_navi_safety_rejection(decision.safety_rejection.as_str());
     carrot.set_decel_provider(decision.decel_provider.as_str());
@@ -146,17 +146,26 @@ fn external_navigation_connected(state: &CarrotServ) -> bool {
 }
 
 /// The owner's lifecycle; without an owner, "connected" while an external
-/// source (e.g. KISA) is connected, else "idle". `activeCarrot` cannot carry the
-/// connection: the vehicle bump/school/section overrides (`serv/tick.rs`)
-/// replace KISA's 2 with 5/6/4. Readers compare with "guiding" only, so
-/// "connected" shows as "idle" does; drivingd keeps the stock ADASIS turn off it.
-fn lifecycle(state: &CarrotServ, owner: Option<crate::sources::Lifecycle>) -> &'static str {
+/// source (e.g. KISA) is connected or this tick's ATC judged a turn or goal in
+/// `nav` external (`Decision::external_navigation`, `serv/tick.rs`), else
+/// "idle". `activeCarrot` cannot carry it: the vehicle bump/school/section
+/// overrides replace KISA's 2 with 5/6/4, and on the tick KISA's counters reach
+/// 0 navd refills the turn after the reset while the 4/5/6 instruction drops it.
+/// Readers compare with "guiding" only, so "connected" shows as "idle" does;
+/// drivingd keeps the stock ADASIS turn off anything but "idle".
+fn lifecycle(
+    state: &CarrotServ,
+    decision: &Decision,
+    owner: Option<crate::sources::Lifecycle>,
+) -> &'static str {
     match owner {
         Some(crate::sources::Lifecycle::Idle) => "idle",
         Some(crate::sources::Lifecycle::Guiding) => "guiding",
         Some(crate::sources::Lifecycle::Stopped) => "stopped",
         Some(crate::sources::Lifecycle::Arrived) => "arrived",
-        None if external_navigation_connected(state) => "connected",
+        None if decision.external_navigation || external_navigation_connected(state) => {
+            "connected"
+        }
         None => "idle",
     }
 }
@@ -257,20 +266,116 @@ mod tests {
     fn lifecycle_reports_an_ownerless_connection() {
         use crate::sources::Lifecycle;
         let mut state = serv();
-        assert_eq!(lifecycle(&state, None), "idle");
+        let idle = state.tick(tick(0., 0, None));
+        assert!(!idle.external_navigation);
+        assert_eq!(lifecycle(&state, &idle, None), "idle");
         for active_carrot in [2, 4, 5, 6] {
             state.nav.active_kisa_count = 100;
             state.nav.active_carrot = active_carrot;
-            assert_eq!(lifecycle(&state, None), "connected");
+            assert_eq!(lifecycle(&state, &idle, None), "connected");
         }
         state.nav.active_kisa_count = 0;
         state.nav.active_count = 1;
-        assert_eq!(lifecycle(&state, None), "connected");
+        assert_eq!(lifecycle(&state, &idle, None), "connected");
         state.nav.active_count = 0;
         state.nav.active_carrot = 6;
-        assert_eq!(lifecycle(&state, None), "idle");
+        assert_eq!(lifecycle(&state, &idle, None), "idle");
         state.nav.active_kisa_count = 100;
-        assert_eq!(lifecycle(&state, Some(Lifecycle::Guiding)), "guiding");
-        assert_eq!(lifecycle(&state, Some(Lifecycle::Idle)), "idle");
+        assert_eq!(lifecycle(&state, &idle, Some(Lifecycle::Guiding)), "guiding");
+        assert_eq!(lifecycle(&state, &idle, Some(Lifecycle::Idle)), "idle");
+    }
+
+    /// One tick with the stock ADASIS turn `info` at 120 m and `stock` the
+    /// vehicle override (0 none, 4 section, 5 bump, 6 school).
+    fn tick(now: f64, stock: i64, navd_modifier: Option<&str>) -> crate::serv::TickInput {
+        let info = if navd_modifier == Some("right") { 2 } else { 1 };
+        crate::serv::TickInput {
+            now,
+            car: Some(crate::serv::CarState {
+                v_ego: 10.,
+                vehicle_navi_turn_info: info,
+                vehicle_navi_turn_distance: 120.,
+                vehicle_navi_turn_source: 2,
+                speed_bump_distance: if stock == 5 { 100. } else { 0. },
+                school_zone_active: stock == 6,
+                vehicle_navi_section_active: stock == 4,
+                vehicle_navi_speed: if stock == 4 { 60. } else { 0. },
+                ..Default::default()
+            }),
+            selfdrive_alive: true,
+            distance_traveled: now * 10.,
+            vision_speed: 0.,
+            route_speed: 0.,
+            gps: Default::default(),
+            nav_instruction: navd_modifier.map(|modifier| crate::serv::InstructionInput {
+                distance_remaining: 0.8,
+                time_remaining: 1.,
+                speed_limit: 0.,
+                maneuver_distance: 0.8,
+                primary_text: String::new(),
+                kind: "turn".into(),
+                modifier: modifier.into(),
+            }),
+        }
+    }
+
+    fn vehicle_serv() -> CarrotServ {
+        let mut state = serv();
+        state.settings.control_mode = 2;
+        state.settings.vehicle_can_control = 1;
+        state.settings.school_control = true;
+        state.settings.camera_control_mode = 1;
+        state.settings.safety_factor = 1.;
+        state.settings.bump_speed = 30.;
+        state.settings.deceleration = 1.;
+        state
+    }
+
+    /// Codex R2 Major 1: on the tick KISA's counter reaches 0, navd refills a
+    /// same-side 0.8 m turn (goal truncated to 0) and a stock section/bump/
+    /// school override replaces activeCarrot, so the 4/5/6 instruction drops the
+    /// maneuver. Ownerless "idle" would let drivingd take the stock 120 m turn.
+    #[test]
+    fn kisa_release_tick_with_navd_turn_stays_connected() {
+        for modifier in ["left", "right"] {
+            let side = if modifier == "left" { 1 } else { 2 };
+            for stock in [0, 4, 5, 6] {
+                let mut state = vehicle_serv();
+                state.nav.active_kisa_count = 2;
+                state.tick(tick(0., stock, Some(modifier)));
+                let decision = state.tick(tick(0.05, stock, Some(modifier)));
+                assert_eq!(state.nav.active_kisa_count, 0, "{modifier} {stock}");
+                assert_eq!(state.nav.active_carrot, stock, "{modifier} {stock}");
+                assert_eq!(state.nav.turn_info, side, "{modifier} {stock}");
+                assert_eq!(state.nav.goal_distance, 0., "{modifier} {stock}");
+                assert!(!external_navigation_connected(&state), "{modifier} {stock}");
+                assert!(decision.external_navigation, "{modifier} {stock}");
+                assert_eq!(
+                    lifecycle(&state, &decision, None),
+                    "connected",
+                    "{modifier} {stock}"
+                );
+            }
+        }
+    }
+
+    /// The stock navigation alone (no navd, no KISA) stays "idle" through its
+    /// own section/bump/school overrides, left and right.
+    #[test]
+    fn stock_alone_stays_idle() {
+        for side in [1_i8, 2] {
+            for stock in [0, 4, 5, 6] {
+                let mut state = vehicle_serv();
+                let mut input = tick(0., stock, None);
+                input.car.as_mut().unwrap().vehicle_navi_turn_info = side;
+                state.tick(input.clone());
+                input.now = 0.05;
+                input.distance_traveled = 0.5;
+                let decision = state.tick(input);
+                assert_eq!(state.nav.active_carrot, stock, "{side} {stock}");
+                assert!(!decision.external_navigation, "{side} {stock}");
+                assert_eq!(lifecycle(&state, &decision, None), "idle", "{side} {stock}");
+            }
+        }
     }
 }

@@ -68,7 +68,7 @@ impl StockTurn {
                     .get_navi_lifecycle()
                     .ok()
                     .and_then(|s| s.to_str().ok())
-                    .unwrap_or(CONNECTED),
+                    .unwrap_or(""),
                 carrot_man.get_active_carrot(),
                 carrot_man.get_n_go_pos_dist(),
                 carrot_man.get_x_turn_info(),
@@ -83,14 +83,19 @@ fn fresh(ok: bool, age: f64, limit: f64) -> bool {
     ok && (0. ..limit).contains(&age)
 }
 
-/// carrot-man's ownerless `naviLifecycle` while an external source is connected.
-const CONNECTED: &str = "connected";
+/// The only ownerless `naviLifecycle` carrot-man publishes with no external
+/// navigation (`carrot-man/src/wire.rs` `lifecycle`). Anything else ownerless,
+/// "connected" or an unexpected or unreadable value, keeps the stock turn off.
+const IDLE: &str = "idle";
 
 /// carrot-man's ATC `external` (`carrot-man/src/serv/tick.rs:212-215`) read back
 /// from carrotMan:
 /// - `navi_active` is `naviOwner != ""` (`wire.rs`, `serv/projection.rs:25`).
-/// - `active_count > 0 || active_kisa_count > 0` (incl. KISA) is
-///   `naviLifecycle == "connected"` without an owner (`wire.rs` `lifecycle`).
+/// - `active_count > 0 || active_kisa_count > 0` (incl. KISA), and a turn or
+///   goal navd filled into `nav` on the tick those counters reach 0, are
+///   `naviLifecycle == "connected"` without an owner (`wire.rs` `lifecycle`,
+///   from carrot-man's own `external`). Any ownerless value other than "idle"
+///   blocks (fail-closed).
 ///   `activeCarrot` cannot say it: the vehicle bump/school/section overrides
 ///   (`serv/tick.rs:193-207`) replace KISA's 2 with 5/6/4, and the same 4/5/6 come
 ///   from the stock navigation alone. 1..=3 still counts as proof.
@@ -98,9 +103,8 @@ const CONNECTED: &str = "connected";
 /// - `turn_info >= 0` is `xTurnInfo >= 0`, except that with no external
 ///   navigation ATC publishes the ADASIS side there (`vehicle_turn`, only when
 ///   `!external`). An `xTurnInfo` equal to the stock side is that echo: while any
-///   source is connected the lifecycle already blocks, and the tick that sees the
-///   connection counters reach 0 (`serv/tick.rs:52-54`) resets `turn_info` to -1
-///   (`serv/tick.rs:88-99`) before publishing, so no external turn outlives it.
+///   source is connected, or navd refills the turn after the reset, the
+///   lifecycle already blocks.
 pub fn external_navigation(
     owner: &str,
     lifecycle: &str,
@@ -110,7 +114,7 @@ pub fn external_navigation(
     stock_info: i8,
 ) -> bool {
     !owner.is_empty()
-        || lifecycle == CONNECTED
+        || lifecycle != IDLE
         || (1..=3).contains(&active_carrot)
         || goal_distance > 0
         || (turn_info >= 0 && turn_info != i32::from(stock_info))
@@ -236,6 +240,7 @@ mod tests {
     const RIGHT: usize = 10;
     const DIST: usize = NAVIGATION_LEN - 1;
     const ZERO: [f32; NAVIGATION_LEN] = [0.; NAVIGATION_LEN];
+    const CONNECTED: &str = "connected";
 
     fn turn(info: i8, distance: f32) -> StockTurn {
         StockTurn {
@@ -328,8 +333,42 @@ mod tests {
         // external turn agreeing in side may be another junction.
         assert!(external_navigation("", CONNECTED, 6, 0, 1, 1));
         assert!(external_navigation("", CONNECTED, 0, 0, 2, 2));
-        // An unreadable lifecycle counts as connected (StockTurn::read).
-        assert!(external_navigation("", CONNECTED, 6, 0, -1, 1));
+        // An unreadable lifecycle reads as "" (StockTurn::read) and blocks.
+        assert!(external_navigation("", "", 6, 0, -1, 1));
+    }
+
+    #[test]
+    fn stock_alone_passes_left_and_right() {
+        // No navd, no KISA: carrot-man publishes "idle", activeCarrot 0/4/5/6,
+        // and xTurnInfo is the ADASIS echo or -1.
+        for stock_info in [1_i8, 2] {
+            for active_carrot in [0, 4, 5, 6] {
+                for turn_info in [-1, i32::from(stock_info)] {
+                    let external_active =
+                        external_navigation("", IDLE, active_carrot, 0, turn_info, stock_info);
+                    assert!(!external_active, "{stock_info} {active_carrot} {turn_info}");
+                    let stock = StockTurn {
+                        external_active,
+                        ..turn(stock_info, 120.)
+                    };
+                    let picked = select(None, stock);
+                    assert_ne!(picked, ZERO, "{stock_info} {active_carrot}");
+                    assert_eq!(picked, stock_input(turn(stock_info, 120.)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ownerless_lifecycle_other_than_idle_blocks() {
+        for lifecycle in ["guiding", "stopped", "arrived", "unknown", ""] {
+            for stock_info in [1_i8, 2] {
+                assert!(
+                    external_navigation("", lifecycle, 6, 0, i32::from(stock_info), stock_info),
+                    "{lifecycle:?} {stock_info}"
+                );
+            }
+        }
     }
 
     #[test]

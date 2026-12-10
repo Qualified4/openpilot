@@ -24,6 +24,10 @@ pub struct Decision {
     /// Stock-navigation ADASIS turn published as `xTurnInfo`/`xDistToTurn` for this tick only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vehicle_turn: Option<(i64, f64)>,
+    /// This tick's ATC `external`: external navigation owns the turn, so
+    /// `naviLifecycle` stays off "idle" (`wire.rs` `lifecycle`).
+    #[serde(skip)]
+    pub external_navigation: bool,
 }
 
 impl CarrotServ {
@@ -392,6 +396,7 @@ impl CarrotServ {
             debug_text,
             position_speed: v_ego * 3.6,
             vehicle_turn: vehicle_turn.map(|turn| (turn.turn_info, turn.distance)),
+            external_navigation: external,
         }
     }
 }
