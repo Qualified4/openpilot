@@ -422,4 +422,134 @@ mod tests {
         crate::library::mark_python_only_for_test(DIGEST, Some((&"0".repeat(64), 1)));
         assert_eq!(listed(&model, &cache, &assets).unwrap(), Some(root.join("model.pkl")));
     }
+
+    /// A local model server that records every request path and answers
+    /// `precompiled.json` with `catalog`; anything else gets a 404.
+    fn model_server(catalog: Vec<u8>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!(
+            "http://127.0.0.1:{}/m",
+            listener.local_addr().unwrap().port()
+        );
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let path = first
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                seen.lock().unwrap().push(path.clone());
+                let (status, body) = if path.ends_with("/precompiled.json") {
+                    ("200 OK", catalog.clone())
+                } else {
+                    ("404 Not Found", Vec::new())
+                };
+                let mut reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                reply.extend_from_slice(&body);
+                stream.write_all(&reply).unwrap();
+            }
+        });
+        (base, requests)
+    }
+
+    fn deliver(base: &str, cache: &Path, assets: &Path) -> Result<Option<BootVerified>, Error> {
+        let model = Manifest {
+            model_id: "ft2".into(),
+            filename: "big_driving_tinygrad.pkl".into(),
+            size: 748_018_990,
+            sha256: DIGEST.into(),
+            url: format!("{base}/big_driving_tinygrad.pkl"),
+        };
+        let agent = super::super::test_http_agent(5);
+        ensure_original(&agent, &agent, &model, cache, assets, &mut |_, _| Ok(()))
+    }
+
+    #[test]
+    fn an_unreadable_repository_catalog_stops_delivery_before_any_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let (cache, assets) = (
+            directory.path().join("cache"),
+            directory.path().join("assets"),
+        );
+        let repository = directory.path().join("repo");
+        let catalogs = repository.join("openpilot/selfdrive/modeld/model_catalog");
+        fs::create_dir_all(&catalogs).unwrap();
+        let (base, requests) = model_server(b"{}".to_vec());
+        crate::library::set_repository_for_test(Some(repository));
+        // Missing, then corrupt: both refuse before the model server is asked.
+        let missing = deliver(&base, &cache, &assets).err().unwrap();
+        fs::write(catalogs.join("catalog.json"), b"{not json").unwrap();
+        let corrupt = deliver(&base, &cache, &assets).err().unwrap();
+        crate::library::set_repository_for_test(None);
+        for error in [missing, corrupt] {
+            assert!(error.to_string().contains("repository catalog"), "{error}");
+        }
+        assert!(
+            requests.lock().unwrap().is_empty(),
+            "{:?}",
+            requests.lock().unwrap()
+        );
+        assert!(!cache.join("precompiled").exists(), "nothing was installed");
+    }
+
+    #[test]
+    fn a_python_only_model_offered_in_another_format_and_runtime_is_refused_before_download() {
+        let directory = tempfile::tempdir().unwrap();
+        let (cache, assets) = (
+            directory.path().join("cache"),
+            directory.path().join("assets"),
+        );
+        crate::library::mark_python_only_for_test(DIGEST, Some((&"0".repeat(64), 1)));
+        // A legacy (non-generic) catalog that would otherwise parse, with another runtime.
+        let legacy = json!({
+            "protocol": 1, "format": "comma-run-model", "onnx_sha256": DIGEST,
+            "gpu_arch": "gfx1200", "frame_skip": 4,
+            "camera_resolutions": [[1928, 1208], [1344, 760]],
+            "pickle": {"url": "model.pkl", "size": 5, "sha256": "2".repeat(64)},
+            "runtime": {"url": "runtime.tar.gz", "size": 7, "sha256": "3".repeat(64)},
+        });
+        let (base, requests) = model_server(legacy.to_string().into_bytes());
+        let error = deliver(&base, &cache, &assets).err().unwrap();
+        assert!(
+            error.to_string().contains("generic precompiled format"),
+            "{error}"
+        );
+        // The same runtime offered as generic is refused by the pin instead.
+        let mut generic = legacy.clone();
+        generic["format"] = json!("comma-generic-onnx");
+        generic["model_sha256"] = json!(DIGEST);
+        generic["pickle"]["sha256"] = json!(DIGEST);
+        let (base_generic, generic_requests) = model_server(generic.to_string().into_bytes());
+        let error = deliver(&base_generic, &cache, &assets).err().unwrap();
+        assert!(error.to_string().contains("repository pin"), "{error}");
+        for seen in [requests, generic_requests] {
+            assert_eq!(
+                *seen.lock().unwrap(),
+                ["/m/precompiled.json"],
+                "only the catalog"
+            );
+        }
+        let root = cache.join("precompiled").join(DIGEST);
+        assert!(
+            !root.exists(),
+            "no archive download and no runtime-* extraction"
+        );
+    }
 }

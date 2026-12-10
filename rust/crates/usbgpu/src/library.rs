@@ -263,10 +263,12 @@ impl Library {
     /// The repository pin of a `python_only` model's carrot runtime archive.
     /// Such a model runs from that runtime, so a catalog entry without a valid
     /// `runtime_sha256`/`runtime_size` pin is refused rather than trusted.
+    ///
+    /// # Errors
+    /// An unreadable repository catalog: without it no model's identity can be
+    /// established, so delivery stops before any download (fail-closed).
     pub fn python_only_runtime(&self, digest: &str) -> Result<Option<RuntimePin>, Error> {
-        let Ok(catalog) = self.catalog() else {
-            return Ok(None);
-        };
+        let catalog = self.catalog()?;
         let Some(entry) = catalog.values().find(|entry| {
             entry["egpu"]["sha256"] == digest && entry["egpu"]["python_only"] == true
         }) else {
@@ -529,11 +531,30 @@ impl RuntimePin {
 
 /// The library of the repository this process runs from.
 pub fn current() -> Library {
+    #[cfg(test)]
+    return TEST_REPOSITORY.with(|r| Library::for_runtime(&r.borrow()));
+    #[cfg(not(test))]
     Library::for_runtime(&std::env::current_dir().unwrap_or_default())
+}
+
+/// Test helper: make `current()` read the catalog under `repository`
+/// (`None`: the checkout under test).
+#[cfg(test)]
+pub(crate) fn set_repository_for_test(repository: Option<PathBuf>) {
+    TEST_REPOSITORY.with(|r| *r.borrow_mut() = repository.unwrap_or_else(checkout_for_test));
+}
+
+#[cfg(test)]
+fn checkout_for_test() -> PathBuf {
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.."))
 }
 
 #[cfg(test)]
 thread_local! {
+    /// Repository whose catalog `current()` reads in this test thread
+    /// (default: the checkout under test).
+    pub(crate) static TEST_REPOSITORY: std::cell::RefCell<PathBuf> =
+        std::cell::RefCell::new(checkout_for_test());
     /// Digests a test marks `python_only` without a repository catalog.
     pub(crate) static TEST_PYTHON_ONLY: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };

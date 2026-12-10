@@ -38,22 +38,28 @@ fn cameras(value: &Value) -> bool {
             })
 }
 
-/// A `python_only` model runs from its carrot runtime, so the runtime named by
-/// the server (new download) or by installed.json (existing cache) must be the
-/// archive pinned in the repository catalog, not merely self-consistent.
-fn pinned_runtime(model_sha: &str, runtime: &Artifact) -> Result<(), Error> {
-    match crate::library::python_only_runtime_pin(model_sha) {
-        Ok(None) => Ok(()),
-        Ok(Some(pin)) if pin.sha256 == runtime.sha256 && pin.size == runtime.size => Ok(()),
-        Ok(Some(_)) => Err(Error::Invalid(
-            "python_only runtime differs from the repository pin".into(),
-        )),
-        Err(error) => Err(Error::Invalid(error.to_string())),
-    }
+/// The selected model's repository identity: `Some(pin)` for a `python_only`
+/// model, whose runtime (named by the server or by installed.json) must be the
+/// archive pinned in the repository catalog, not merely self-consistent. An
+/// unreadable repository catalog is an error, so callers stop before any
+/// catalog request, download or archive install.
+fn repository_pin(model_sha: &str) -> Result<Option<crate::library::RuntimePin>, Error> {
+    crate::library::python_only_runtime_pin(model_sha)
+        .map_err(|error| Error::Invalid(format!("repository catalog: {error}")))
 }
 
 impl Catalog {
     pub fn parse(bytes: &[u8], model_sha: &str, catalog_url: &str) -> Result<Self, Error> {
+        let pin = repository_pin(model_sha)?;
+        Self::parse_pinned(bytes, model_sha, catalog_url, pin.as_ref())
+    }
+
+    fn parse_pinned(
+        bytes: &[u8],
+        model_sha: &str,
+        catalog_url: &str,
+        pin: Option<&crate::library::RuntimePin>,
+    ) -> Result<Self, Error> {
         if bytes.len() > 65536 {
             return Err(Error::Invalid("precompiled catalog too large".into()));
         }
@@ -64,6 +70,22 @@ impl Catalog {
             ));
         }
         let generic = value["format"] == "comma-generic-onnx";
+        // A `python_only` model must arrive as the generic format with exactly
+        // the pinned runtime; checked before anything else in the catalog.
+        if let Some(pin) = pin {
+            if !generic {
+                return Err(Error::Invalid(
+                    "python_only model requires the generic precompiled format".into(),
+                ));
+            }
+            if value["runtime"]["sha256"].as_str() != Some(pin.sha256.as_str())
+                || value["runtime"]["size"].as_u64() != Some(pin.size)
+            {
+                return Err(Error::Invalid(
+                    "python_only runtime differs from the repository pin".into(),
+                ));
+            }
+        }
         let serialization = match value.get("serialization") {
             None => "oob-v1",
             Some(value) => value
@@ -145,9 +167,6 @@ impl Catalog {
                 "generic artifact must match selected model hash".into(),
             ));
         }
-        if generic {
-            pinned_runtime(&pickle.sha256, &runtime)?;
-        }
         Ok(Self {
             value,
             pickle,
@@ -157,6 +176,7 @@ impl Catalog {
     }
 
     pub fn fetch(agent: &ureq::Agent, model_sha: &str, url: &str) -> Result<Self, Error> {
+        let pin = repository_pin(model_sha)?;
         let response = agent
             .get(url)
             .header("Accept-Encoding", "identity")
@@ -174,7 +194,7 @@ impl Catalog {
             .into_reader()
             .take(65537)
             .read_to_end(&mut data)?;
-        Self::parse(&data, model_sha, url)
+        Self::parse_pinned(&data, model_sha, url, pin.as_ref())
     }
 }
 
