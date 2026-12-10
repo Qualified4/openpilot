@@ -131,12 +131,7 @@ pub fn carrot(
             .and_then(|s| s.safety_age_s)
             .map_or(Ok(-1), |v| integer(v * 1000.))?,
     );
-    carrot.set_navi_lifecycle(owner.map_or("idle", |s| match s.lifecycle {
-        crate::sources::Lifecycle::Idle => "idle",
-        crate::sources::Lifecycle::Guiding => "guiding",
-        crate::sources::Lifecycle::Stopped => "stopped",
-        crate::sources::Lifecycle::Arrived => "arrived",
-    }));
+    carrot.set_navi_lifecycle(lifecycle(state, owner.map(|s| s.lifecycle)));
     carrot.set_navi_control_allowed(owner.is_some() && state.has_control);
     carrot.set_navi_safety_rejection(decision.safety_rejection.as_str());
     carrot.set_decel_provider(decision.decel_provider.as_str());
@@ -148,6 +143,22 @@ pub fn carrot(
 /// active guidance.
 fn external_navigation_connected(state: &CarrotServ) -> bool {
     state.navi_active || state.nav.active_count > 0 || state.nav.active_kisa_count > 0
+}
+
+/// The owner's lifecycle; without an owner, "connected" while an external
+/// source (e.g. KISA) is connected, else "idle". `activeCarrot` cannot carry the
+/// connection: the vehicle bump/school/section overrides (`serv/tick.rs`)
+/// replace KISA's 2 with 5/6/4. Readers compare with "guiding" only, so
+/// "connected" shows as "idle" does; drivingd keeps the stock ADASIS turn off it.
+fn lifecycle(state: &CarrotServ, owner: Option<crate::sources::Lifecycle>) -> &'static str {
+    match owner {
+        Some(crate::sources::Lifecycle::Idle) => "idle",
+        Some(crate::sources::Lifecycle::Guiding) => "guiding",
+        Some(crate::sources::Lifecycle::Stopped) => "stopped",
+        Some(crate::sources::Lifecycle::Arrived) => "arrived",
+        None if external_navigation_connected(state) => "connected",
+        None => "idle",
+    }
 }
 
 pub fn instruction(
@@ -238,5 +249,28 @@ mod tests {
         state.nav.active_count = 0;
         state.nav.active_kisa_count = 1;
         assert!(external_navigation_connected(&state));
+    }
+
+    /// KISA's connection survives the vehicle overrides of `activeCarrot` in
+    /// `naviLifecycle`; with nothing connected it stays "idle".
+    #[test]
+    fn lifecycle_reports_an_ownerless_connection() {
+        use crate::sources::Lifecycle;
+        let mut state = serv();
+        assert_eq!(lifecycle(&state, None), "idle");
+        for active_carrot in [2, 4, 5, 6] {
+            state.nav.active_kisa_count = 100;
+            state.nav.active_carrot = active_carrot;
+            assert_eq!(lifecycle(&state, None), "connected");
+        }
+        state.nav.active_kisa_count = 0;
+        state.nav.active_count = 1;
+        assert_eq!(lifecycle(&state, None), "connected");
+        state.nav.active_count = 0;
+        state.nav.active_carrot = 6;
+        assert_eq!(lifecycle(&state, None), "idle");
+        state.nav.active_kisa_count = 100;
+        assert_eq!(lifecycle(&state, Some(Lifecycle::Guiding)), "guiding");
+        assert_eq!(lifecycle(&state, Some(Lifecycle::Idle)), "idle");
     }
 }

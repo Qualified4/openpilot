@@ -64,6 +64,11 @@ impl StockTurn {
                     .ok()
                     .and_then(|s| s.to_str().ok())
                     .unwrap_or("x"),
+                carrot_man
+                    .get_navi_lifecycle()
+                    .ok()
+                    .and_then(|s| s.to_str().ok())
+                    .unwrap_or(CONNECTED),
                 carrot_man.get_active_carrot(),
                 carrot_man.get_n_go_pos_dist(),
                 carrot_man.get_x_turn_info(),
@@ -78,30 +83,34 @@ fn fresh(ok: bool, age: f64, limit: f64) -> bool {
     ok && (0. ..limit).contains(&age)
 }
 
+/// carrot-man's ownerless `naviLifecycle` while an external source is connected.
+const CONNECTED: &str = "connected";
+
 /// carrot-man's ATC `external` (`carrot-man/src/serv/tick.rs:212-215`) read back
 /// from carrotMan:
-/// - `navi_active` is `naviOwner != ""` (`wire.rs:119-121`, `serv/projection.rs:25`).
-/// - `active_count > 0 || active_kisa_count > 0` (incl. KISA) is a pre-override
-///   `active_carrot` of 1 or 2 (`serv/tick.rs:62-73`); the legacy SDI override to
-///   3/4/5 needs `external_active` (`serv/tick.rs:154-170`), but 4/5/6 also come
-///   from the vehicle camera/school/section overrides without external navigation
-///   (`serv/tick.rs:180-207`), so only 1..=3 is taken as proof.
-/// - `goal_distance > 0` is `nGoPosDist > 0` (`wire.rs:104`).
-/// - `turn_info >= 0` is `xTurnInfo >= 0` (`wire.rs:73-76`), except that with no
-///   external navigation ATC publishes the ADASIS side there (`vehicle_turn`, only
-///   when `!external`): an `xTurnInfo` equal to the stock side is not proof, and
-///   it points the same way, so desire and this input cannot disagree.
-///
-/// The ambiguous 4/5/6 case without a turn, goal or owner leaves no external turn
-/// for desire, so it cannot set desire and this input against each other.
+/// - `navi_active` is `naviOwner != ""` (`wire.rs`, `serv/projection.rs:25`).
+/// - `active_count > 0 || active_kisa_count > 0` (incl. KISA) is
+///   `naviLifecycle == "connected"` without an owner (`wire.rs` `lifecycle`).
+///   `activeCarrot` cannot say it: the vehicle bump/school/section overrides
+///   (`serv/tick.rs:193-207`) replace KISA's 2 with 5/6/4, and the same 4/5/6 come
+///   from the stock navigation alone. 1..=3 still counts as proof.
+/// - `goal_distance > 0` is `nGoPosDist > 0`.
+/// - `turn_info >= 0` is `xTurnInfo >= 0`, except that with no external
+///   navigation ATC publishes the ADASIS side there (`vehicle_turn`, only when
+///   `!external`). An `xTurnInfo` equal to the stock side is that echo: while any
+///   source is connected the lifecycle already blocks, and the tick that sees the
+///   connection counters reach 0 (`serv/tick.rs:52-54`) resets `turn_info` to -1
+///   (`serv/tick.rs:88-99`) before publishing, so no external turn outlives it.
 pub fn external_navigation(
     owner: &str,
+    lifecycle: &str,
     active_carrot: i32,
     goal_distance: i32,
     turn_info: i32,
     stock_info: i8,
 ) -> bool {
     !owner.is_empty()
+        || lifecycle == CONNECTED
         || (1..=3).contains(&active_carrot)
         || goal_distance > 0
         || (turn_info >= 0 && turn_info != i32::from(stock_info))
@@ -266,29 +275,61 @@ mod tests {
 
     #[test]
     fn kisa_active_blocks_stock_while_instruction_is_invalid() {
-        // KISA: navInstructionCarrot published invalid (wire.rs:162, 212), carrotMan
-        // activeCarrot 2 (tick.rs:62).
-        let external_active = external_navigation("", 2, 0, -1, 1);
-        assert!(external_active);
-        let stock = StockTurn {
-            external_active,
-            ..turn(1, 120.)
-        };
-        assert_eq!(select(None, stock), ZERO);
+        // KISA: navInstructionCarrot invalid, no owner, activeCarrot 2 or, after
+        // the vehicle bump/section/school override, 5/4/6.
+        for active_carrot in [2, 4, 5, 6] {
+            for turn_info in [-1, 1, 2] {
+                let external_active =
+                    external_navigation("", CONNECTED, active_carrot, 0, turn_info, 1);
+                assert!(external_active, "{active_carrot} {turn_info}");
+                let stock = StockTurn {
+                    external_active,
+                    ..turn(1, 120.)
+                };
+                assert_eq!(select(None, stock), ZERO);
+            }
+        }
+    }
+
+    #[test]
+    fn stock_alone_passes_through_vehicle_overrides() {
+        // Stock school zone 6, bump 5, section 4 with nothing connected.
+        for active_carrot in [0, 4, 5, 6] {
+            for turn_info in [-1, 1] {
+                let external_active =
+                    external_navigation("", "idle", active_carrot, 0, turn_info, 1);
+                assert!(!external_active, "{active_carrot} {turn_info}");
+                let stock = StockTurn {
+                    external_active,
+                    ..turn(1, 120.)
+                };
+                assert_eq!(select(None, stock), only(LEFT, 1.2));
+            }
+        }
     }
 
     #[test]
     fn external_navigation_matches_carrot_man_fields() {
-        assert!(!external_navigation("", 0, 0, -1, -1));
-        assert!(external_navigation("tmap_legacy", 0, 0, -1, -1));
-        assert!(external_navigation("", 1, 0, -1, -1));
-        assert!(external_navigation("", 3, 0, -1, -1));
-        assert!(external_navigation("", 0, 1200, -1, -1));
-        // External right turn while stock says left.
-        assert!(external_navigation("", 5, 0, 2, 1));
-        // ATC echo of the stock side, vehicle camera override.
-        assert!(!external_navigation("", 5, 0, 1, 1));
-        assert!(!external_navigation("", 6, 0, -1, 2));
+        assert!(!external_navigation("", "idle", 0, 0, -1, -1));
+        assert!(external_navigation("tmap_legacy", "guiding", 0, 0, -1, -1));
+        assert!(external_navigation("tmap_legacy", "idle", 0, 0, -1, -1));
+        assert!(external_navigation("", CONNECTED, 0, 0, -1, -1));
+        assert!(external_navigation("", "idle", 1, 0, -1, -1));
+        assert!(external_navigation("", "idle", 3, 0, -1, -1));
+        assert!(external_navigation("", "idle", 0, 1200, -1, -1));
+        // A turn the other way than stock.
+        assert!(external_navigation("", "idle", 5, 0, 2, 1));
+        assert!(external_navigation("", "idle", 0, 0, 2, 1));
+        assert!(external_navigation("", "idle", 0, 0, 1, -1));
+        // ATC echo of the stock side with nothing connected.
+        assert!(!external_navigation("", "idle", 5, 0, 1, 1));
+        assert!(!external_navigation("", "idle", 0, 0, 2, 2));
+        // The same direction while connected is still blocked: a KISA or
+        // external turn agreeing in side may be another junction.
+        assert!(external_navigation("", CONNECTED, 6, 0, 1, 1));
+        assert!(external_navigation("", CONNECTED, 0, 0, 2, 2));
+        // An unreadable lifecycle counts as connected (StockTurn::read).
+        assert!(external_navigation("", CONNECTED, 6, 0, -1, 1));
     }
 
     #[test]
