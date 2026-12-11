@@ -314,7 +314,12 @@ mod tests {
         );
         for (key, entry) in library.available().unwrap() {
             let digest = entry["egpu"]["sha256"].as_str().unwrap();
-            assert_eq!(library.python_only(digest), key == "fairy-tale-2", "{key}");
+            let python_only = ["fairy-tale-1-1", "behavior-conditioning", "fairy-tale-2"];
+            assert_eq!(
+                library.python_only(digest),
+                python_only.contains(&key.as_str()),
+                "{key}"
+            );
         }
         // A server-side flag in the installed catalog is ignored.
         let dir = tempfile::tempdir().unwrap();

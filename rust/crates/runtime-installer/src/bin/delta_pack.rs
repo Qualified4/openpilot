@@ -1220,7 +1220,7 @@ mod tests {
         let report = verify_usbgpu_models(&manifest, &root).unwrap();
         assert_eq!(report.problems, Vec::<String>::new());
         assert!(report.models >= 5);
-        assert_eq!(report.python_only, 1);
+        assert_eq!(report.python_only, 3);
     }
 
     fn set_python_only(repo: &ModelRepo, key: &str, value: serde_json::Value) {

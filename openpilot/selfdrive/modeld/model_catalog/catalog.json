@@ -90,5 +90,33 @@
       "runtime_sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
       "runtime_size": 3001284
     }
+  },
+  "fairy-tale-1-1": {
+    "name": "Fairy Tale v1.1",
+    "manifest_url": "https://github.com/Qualified4/openpilot/releases/download/egpu-ft11-v1/manifest.json",
+    "egpu": {
+      "model_id": "comma-pr39415-fairy-tale-1-1-be5faaed-e62c2ae9",
+      "filename": "big_driving_tinygrad.pkl",
+      "size": 764592225,
+      "sha256": "e62c2ae933bd6d3e7a4b3c548a8b6b90ebf9aee7420bb9cbafbd2b2e1e9379bc",
+      "url": "https://github.com/Qualified4/openpilot/releases/download/egpu-ft11-v1/big_driving_tinygrad.pkl",
+      "python_only": true,
+      "runtime_sha256": "96c6ecc92fe5085096cddb4a0683e10d5ed5c8693184af301cd5f21753acf2dd",
+      "runtime_size": 2985140
+    }
+  },
+  "behavior-conditioning": {
+    "name": "Behavior Conditioning",
+    "manifest_url": "https://github.com/Qualified4/openpilot/releases/download/egpu-bcm-v1/manifest.json",
+    "egpu": {
+      "model_id": "comma-cb734f8b-behavior-conditioning-2830994e-b6d68f7b",
+      "filename": "big_driving_tinygrad.pkl",
+      "size": 765722041,
+      "sha256": "b6d68f7bd8e8f3c0ee3e82a785b536133a5fb0551b2bcb0febbeab0e57887c4f",
+      "url": "https://github.com/Qualified4/openpilot/releases/download/egpu-bcm-v1/big_driving_tinygrad.pkl",
+      "python_only": true,
+      "runtime_sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
+      "runtime_size": 3001284
+    }
   }
 }

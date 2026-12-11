@@ -246,11 +246,13 @@ mod tests {
     fn only_models_with_a_jetson_export_are_picked_for_the_jetlink_app() {
         let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let available = Library::for_runtime(&repository).available().unwrap();
-        assert!(!runs_on_jetlink(&available["fairy-tale-2"]));
+        let python_only = ["fairy-tale-1-1", "behavior-conditioning", "fairy-tale-2"];
         for (key, entry) in &available {
-            if key != "fairy-tale-2" {
-                assert!(runs_on_jetlink(entry), "{key}");
-            }
+            assert_eq!(
+                runs_on_jetlink(entry),
+                !python_only.contains(&key.as_str()),
+                "{key}"
+            );
         }
         assert!(!runs_on_jetlink(&serde_json::json!({"jetson_spec": null})));
     }

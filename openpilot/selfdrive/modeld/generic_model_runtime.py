@@ -44,6 +44,22 @@ def input_view(buffer, shape, dtype, offset=0):
   return Tensor(uop).reshape(shape)
 
 
+# Upstream cb734f8 (Behavior Conditioning Model): modeld.py feeds behavior_cond = 1.0.
+# Device-side constants, never part of the shared host layout the Rust client validates.
+CONSTANT_INPUTS = {'behavior_cond': ((1, 1), np.dtype(np.float32), 1.0)}
+
+
+def constant_inputs(specs, device='AMD'):
+  found = {}
+  for name, (shape, dtype, value) in CONSTANT_INPUTS.items():
+    if name in specs:
+      s_shape, s_dtype, s_device = specs[name]
+      if tuple(s_shape) != shape or np.dtype(s_dtype) != dtype or s_device != device:
+        raise ValueError('unsupported behavior conditioning input')
+      found[name] = (shape, dtype, value)
+  return found
+
+
 def model_metadata(jits, *, device='AMD'):
   metadata = jits['metadata']
   specs = jits['input_specs']
@@ -61,7 +77,8 @@ def model_metadata(jits, *, device='AMD'):
     if (tuple(specs['nav_map'][0]) != (1, 1, 256, 256) or np.dtype(specs['navigation'][1]) != np.float32
         or contract not in ((np.dtype(np.uint8), (47,)), (np.dtype(np.float32), (1, 47)))):
       raise ValueError('unsupported navigation input contract')
-  if set(specs) != {'new_img', 'desire', 'traffic_convention', 'action_t'} | set(state_pairs) | nav:
+  constants = constant_inputs(specs, device)
+  if set(specs) != {'new_img', 'desire', 'traffic_convention', 'action_t'} | set(state_pairs) | nav | set(constants):
     raise ValueError('unsupported generic model inputs')
   for name, next_name in state_pairs.items():
     shape, dtype, state_device = specs[name]
@@ -79,7 +96,8 @@ def model_metadata(jits, *, device='AMD'):
 
 def host_input_layout(specs, frame_size, state_pairs):
   """Pack maps and commands at declared widths, aligned to 128 bytes."""
-  shapes = {name: tuple(spec[0]) for name, spec in specs.items() if name not in state_pairs and name != 'new_img'}
+  shapes = {name: tuple(spec[0]) for name, spec in specs.items() if name not in state_pairs and name != 'new_img'
+            and name not in CONSTANT_INPUTS}
   sizes = {name: (math.prod(shape) * np.dtype(specs[name][1]).itemsize + 127) // 128 * 128 for name, shape in shapes.items()}
   packed = np.zeros(128 + sum(sizes.values()) + 2 * frame_size, np.uint8)
   views = {'tfm': np.ndarray((3, 3), np.float32, buffer=packed, offset=0),
@@ -115,6 +133,8 @@ class GenericModelRuntime:
     self.packed, self.views, self.frames_offset = host_input_layout(self.specs, self.frame_size, self.state_pairs)
     self.queues = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize()
                    for name, (shape, dtype, device) in self.specs.items() if name in self.state_pairs}
+    for name, (shape, dtype, value) in constant_inputs(self.specs, self.device).items():
+      self.queues[name] = Tensor(np.full(shape, value, dtype=dtype), device=self.device).realize()
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize()
                     for name, (shape, dtype, device) in jits['output_specs'].items() if name not in self.state_pairs.values()}
     # Match upstream: next_state outputs alias the existing state input buffers.
