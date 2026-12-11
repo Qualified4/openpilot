@@ -66,8 +66,10 @@ pub enum F {
     Wrot,
     /// Lead car closeness 0 (far / none) … 1 (at the bumper), smoothed so radar noise does not jitter it.
     Lead,
+    BodyX,
+    BodyY,
 }
-pub const FACE_COUNT: usize = 22;
+pub const FACE_COUNT: usize = 24;
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -92,9 +94,19 @@ const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (1.0, 260.0, 0.35),
     (0.0, 140.0, 0.45),
     (0.0, 40.0, 1.0),
+    (0.0, 52.0, 0.54),
+    (0.0, 52.0, 0.54),
 ];
 
 pub type Rgb = [f32; 3];
+
+#[derive(Clone, Copy, Default)]
+pub struct Digit {
+    pub previous: Option<u8>,
+    pub current: Option<u8>,
+    pub age: f32,
+    pub direction: f32,
+}
 
 pub struct Rig {
     pub face: [Spring; FACE_COUNT],
@@ -104,6 +116,11 @@ pub struct Rig {
     pub t: f32,
     pub targets: Targets,
     pub wind_dir: f32,
+    pub grip_time: f32,
+    /// Seconds since the number started handing back to the eyes (drives the small confirm sparkle).
+    pub confirm_time: f32,
+    /// Three decimal places, each with independent glyph offsets measured in cell heights.
+    pub digits: [Digit; 3],
     inited: bool,
 }
 
@@ -128,6 +145,9 @@ impl Rig {
             t: 0.0,
             targets: Targets::default(),
             wind_dir: 1.0,
+            grip_time: 0.0,
+            confirm_time: 9.0,
+            digits: [Digit::default(); 3],
             inited: false,
         }
     }
@@ -145,6 +165,25 @@ impl Rig {
         self.props.get(index).map_or(0.0, |s| s.x)
     }
 
+    fn update_digits(&mut self, value: i32, dt: f32) {
+        let direction = if value >= self.targets.val { 1.0 } else { -1.0 };
+        for (place, cell) in self.digits.iter_mut().enumerate() {
+            let div = 10_i32.pow(place as u32);
+            let next = (place == 0 || value >= div).then_some((value / div % 10) as u8);
+            if cell.current != next {
+                cell.previous = cell.current;
+                cell.current = next;
+                cell.age = if self.inited {
+                    -(place as f32) * 0.08
+                } else {
+                    9.0
+                };
+                cell.direction = direction;
+            }
+            cell.age = (cell.age + dt).min(9.0);
+        }
+    }
+
     /// Advances the rig by `dt` seconds towards `targets` (dt is clamped: NaN, negative or huge gaps are safe).
     pub fn update(&mut self, dt: f32, t: f32, targets: Targets) {
         let dt = if dt.is_finite() {
@@ -158,8 +197,37 @@ impl Rig {
         for (spring, target) in self.props.iter_mut().zip(targets.props) {
             spring.t = if target.is_finite() { target } else { 0.0 };
         }
-        let wrot = if targets.rate > 0.0 {
-            super::math::sin(t * std::f32::consts::PI * targets.rate) * 0.08
+        self.update_digits(targets.val, dt);
+        let leaving = self.inited
+            && self.targets.face[F::Nm as usize] >= 0.5
+            && targets.face[F::Nm as usize] < 0.5;
+        self.confirm_time = if leaving {
+            0.0
+        } else {
+            (self.confirm_time + dt).min(9.0)
+        };
+        self.face[F::Nlen as usize].t = if targets.val >= 100 {
+            3.0
+        } else if targets.val >= 10 {
+            2.0
+        } else {
+            1.0
+        };
+        if targets.face[F::Wh as usize] > 0.0 {
+            self.grip_time = if self.targets.face[F::Wh as usize] > 0.0 {
+                (self.grip_time + dt).min(0.9)
+            } else {
+                0.0
+            };
+        }
+        if !targets.body_active {
+            for axis in [F::BodyX, F::BodyY] {
+                self.face[axis as usize].x = 0.0;
+                self.face[axis as usize].v = 0.0;
+            }
+        }
+        let wrot = if targets.face[F::Wh as usize] > 0.0 {
+            -(targets.steer * 0.25).clamp(-40.0, 40.0).to_radians()
         } else {
             0.0
         };
@@ -212,6 +280,12 @@ impl Rig {
                 spring.v = 0.0;
             }
             self.inited = true;
+        }
+        let wheel = &mut self.face[F::Wrot as usize];
+        let bounded = wheel.x.clamp(-40_f32.to_radians(), 40_f32.to_radians());
+        if wheel.x != bounded {
+            wheel.x = bounded;
+            wheel.v = 0.0;
         }
         self.t = t;
         self.targets = targets;

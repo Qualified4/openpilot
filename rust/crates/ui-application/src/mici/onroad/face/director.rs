@@ -58,6 +58,11 @@ pub struct Overlays {
     /// A short reaction to lateral or longitudinal control alone switching on or off while engaged,
     /// with its age in seconds.
     pub react: Option<(React, f32)>,
+    pub rolling_speed: Option<i32>,
+    pub focus: bool,
+    pub acquire: f32,
+    pub depart: f32,
+    pub settle: f32,
 }
 
 /// One control axis switching while the other state (engaged) holds.
@@ -213,7 +218,109 @@ pub fn lead_close(s: &Signals, was: bool) -> bool {
     s.lead_d / s.v_ego < headway || (s.lead_v < -0.5 && s.lead_d / -s.lead_v < ttc)
 }
 
+#[derive(Default)]
+struct MotionEdges {
+    lead_samples: u8,
+    absent_samples: u8,
+    focus: bool,
+    known_absent: bool,
+    acquire_at: Option<f64>,
+    rising_samples: u8,
+    departure_seen: bool,
+    depart_at: Option<f64>,
+    moving_since: Option<f64>,
+    settle_at: Option<f64>,
+}
+
+impl MotionEdges {
+    fn update(&mut self, now: f64, scene: Scene, s: &Signals, prev: &Signals, ov: &mut Overlays) {
+        let watching = matches!(scene, Scene::Lead | Scene::Cruise) && ov.react.is_none();
+        if s.radar_frame.is_none() {
+            self.focus = false;
+            self.known_absent = false;
+            self.lead_samples = 0;
+            self.absent_samples = 0;
+            self.acquire_at = None;
+        } else if s.radar_frame != prev.radar_frame {
+            if s.lead {
+                self.absent_samples = 0;
+                self.lead_samples = self.lead_samples.saturating_add(1);
+                if self.lead_samples >= 2 && !self.focus {
+                    self.focus = true;
+                    if watching && self.known_absent {
+                        self.acquire_at = Some(now);
+                    }
+                    self.known_absent = false;
+                }
+            } else {
+                self.lead_samples = 0;
+                self.absent_samples = self.absent_samples.saturating_add(1);
+                if self.absent_samples >= 2 {
+                    self.focus = false;
+                    self.known_absent = true;
+                    self.acquire_at = None;
+                }
+            }
+        }
+        if !watching {
+            self.acquire_at = None;
+        }
+        ov.focus = self.focus && watching;
+        let pulse = |at: Option<f64>, duration: f64| {
+            at.map_or(0.0, |at| {
+                let progress = (now - at) / duration;
+                if (0.0..1.0).contains(&progress) {
+                    (std::f64::consts::PI * progress).sin() as f32
+                } else {
+                    0.0
+                }
+            })
+        };
+        ov.acquire = pulse(self.acquire_at, 0.26);
+        let stopped = scene == Scene::Stop && s.standstill && s.car_fresh && ov.react.is_none();
+        if !s.car_fresh || !s.started {
+            self.moving_since = None;
+        } else if !s.standstill && s.v_ego > 0.5 {
+            self.moving_since.get_or_insert(now);
+        } else if s.standstill {
+            if stopped && !prev.standstill && self.moving_since.is_some_and(|at| now - at >= 0.4) {
+                self.settle_at = Some(now);
+            }
+            self.moving_since = None;
+        }
+        if !stopped {
+            self.settle_at = None;
+        }
+        ov.settle = pulse(self.settle_at, 0.35);
+        let continuous = stopped
+            && s.lead
+            && prev.lead
+            && s.lead_track >= 0
+            && s.lead_track == prev.lead_track
+            && s.radar_frame.is_some()
+            && prev.radar_frame.is_some();
+        if !continuous {
+            self.rising_samples = 0;
+            self.depart_at = None;
+            self.departure_seen = false;
+        } else if s.radar_frame != prev.radar_frame {
+            let delta = s.lead_d - prev.lead_d;
+            if delta > 0.0 && delta < 1.5 && s.lead_v > 0.0 {
+                self.rising_samples = self.rising_samples.saturating_add(1);
+                if self.rising_samples >= 3 && !self.departure_seen {
+                    self.depart_at = Some(now);
+                    self.departure_seen = true;
+                }
+            } else {
+                self.rising_samples = 0;
+            }
+        }
+        ov.depart = pulse(self.depart_at, 1.7);
+    }
+}
+
 pub struct Director {
+    motion: MotionEdges,
     last: Option<f64>,
     scene: Scene,
     scene_start: f64,
@@ -231,6 +338,7 @@ pub struct Director {
     alarm_start: f64,
     egpu_failed_at: Option<f64>,
     speed_dir: i8,
+    last_speed: i32,
     event_since: [f64; 32],
     react: Option<(React, f64)>,
 }
@@ -244,6 +352,7 @@ impl Default for Director {
 impl Director {
     pub fn new() -> Self {
         Self {
+            motion: MotionEdges::default(),
             last: None,
             scene: Scene::Boot,
             scene_start: 0.0,
@@ -261,6 +370,7 @@ impl Director {
             alarm_start: 0.0,
             egpu_failed_at: None,
             speed_dir: 1,
+            last_speed: 0,
             event_since: [f64::NEG_INFINITY; 32],
             react: None,
         }
@@ -321,6 +431,7 @@ impl Director {
             .last
             .is_some_and(|last| now < last || now - last > MAX_GAP)
         {
+            self.motion = MotionEdges::default();
             self.accel = Latch::default();
             self.brake = Latch::default();
             self.gear.since = now;
@@ -449,8 +560,12 @@ impl Director {
         };
 
         if scene != self.scene {
+            self.scene_start = if self.scene == Scene::Speedup && scene == Scene::Limit {
+                now - 3.3
+            } else {
+                now
+            };
             self.scene = scene;
-            self.scene_start = now;
         }
         let t = match timeline {
             Some((start, offset)) => {
@@ -464,7 +579,8 @@ impl Director {
             }
             None => now - self.scene_start,
         };
-        let overlays = self.overlays(now, scene, &s);
+        let mut overlays = self.overlays(now, scene, &s);
+        self.motion.update(now, scene, &s, &p, &mut overlays);
         self.prev = s;
         Output {
             scene,
@@ -520,13 +636,28 @@ impl Director {
         if !s.enabled && p.enabled && !s.critical {
             self.fire(now, Scene::Disengage, false);
         }
-        if s.started && !s.standstill && p.standstill {
+        if s.started
+            && !s.standstill
+            && p.standstill
+            && !(s.enabled && p.enabled && s.long_active && !p.long_active)
+        {
             self.fire(now, Scene::Go, false);
         }
         let valid = |v: f32| v > 1.0 && v < 250.0;
         if s.enabled && p.enabled && valid(s.v_cruise) && valid(p.v_cruise) {
-            let (a, b) = (s.v_cruise.round(), p.v_cruise.round());
+            let (a, b) = if s.v_cruise.round() == p.v_cruise.round() {
+                match (s.camera_target(), p.camera_target()) {
+                    (Some(next), Some(prev)) => (next.round(), prev.round()),
+                    (None, Some(prev)) if s.source == Source::Hda => {
+                        (s.v_cruise.round(), prev.round())
+                    }
+                    _ => (s.v_cruise.round(), p.v_cruise.round()),
+                }
+            } else {
+                (s.v_cruise.round(), p.v_cruise.round())
+            };
             if a != b {
+                self.last_speed = a as i32;
                 self.speed_dir = if a > b { 1 } else { -1 };
                 self.fire(now, Scene::Speedup, true);
             }
@@ -675,11 +806,13 @@ impl Director {
             wifi: s.wifi,
             corner,
             eye_on: s.lat_active,
+            rolling_speed: (scene == Scene::Speedup).then_some(self.last_speed),
             badge,
             react: self
                 .react
                 .map(|(r, at)| (r, (now - at) as f32))
                 .filter(|(_, age)| (0.0..REACT_SECS).contains(age)),
+            ..Overlays::default()
         }
     }
 }

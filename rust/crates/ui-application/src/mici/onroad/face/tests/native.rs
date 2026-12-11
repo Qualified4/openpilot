@@ -19,6 +19,7 @@ use std::path::Path;
 pub fn cases() -> Vec<(&'static str, Scene, Signals, Overlays, f32)> {
     let base = Signals {
         v_cruise: 60.0,
+        car_fresh: true,
         ..driving()
     };
     let ov = |eye_on: bool, corner: Corner| Overlays {
@@ -57,6 +58,20 @@ pub fn cases() -> Vec<(&'static str, Scene, Signals, Overlays, f32)> {
             },
             ov(false, spd),
             1.5,
+        ),
+        (
+            "03b_engage_star_a",
+            Scene::Engage,
+            base,
+            ov(true, spd),
+            1.75,
+        ),
+        (
+            "03c_engage_star_b",
+            Scene::Engage,
+            base,
+            ov(true, spd),
+            1.95,
         ),
         (
             "04_off",
@@ -180,6 +195,49 @@ pub fn cases() -> Vec<(&'static str, Scene, Signals, Overlays, f32)> {
             ov(false, Corner::None),
             1.0,
         ),
+        (
+            "17_yoke_straight",
+            Scene::SteerSat,
+            base,
+            ov(true, Corner::None),
+            2.0,
+        ),
+        (
+            "18_yoke_left_curve",
+            Scene::SteerSat,
+            Signals {
+                yaw_rate: Some(0.10),
+                ..base
+            },
+            ov(true, Corner::None),
+            2.0,
+        ),
+        (
+            "19_follow_braking",
+            Scene::Lead,
+            Signals {
+                lead: true,
+                lead_d: 9.0,
+                a_ego: -1.4,
+                ..base
+            },
+            Overlays {
+                focus: true,
+                ..ov(true, spd)
+            },
+            2.0,
+        ),
+        (
+            "20_stopped",
+            Scene::Stop,
+            Signals {
+                standstill: true,
+                v_ego: 0.0,
+                ..base
+            },
+            ov(true, Corner::None),
+            2.0,
+        ),
     ]
 }
 
@@ -191,6 +249,7 @@ fn mockup_steer(name: &str, t: f32) -> f32 {
     };
     match name {
         "01_cruise" | "02_lat_only" | "03_long_only" => sin(t * 0.7) * 6.0,
+        "17_yoke_straight" | "18_yoke_left_curve" => 80.0,
         "05_curve_left" => curve(t, 1.0),
         "06_curve_right" | "07_atc_right" => curve(t, -1.0),
         _ => 0.0,
@@ -286,7 +345,7 @@ fn native_visuals() {
 }
 
 /// The same review set through the software rasterizer (no X display), 2× supersampled, to
-/// `FACE_RASTER_DIR`. Text is block placeholders, so only shapes and colours are comparable.
+/// `FACE_RASTER_DIR`. The software renderer uses the same badge and speed glyph atlases as the device.
 #[test]
 fn raster_visuals() {
     let Ok(dir) = std::env::var("FACE_RASTER_DIR") else {
@@ -313,6 +372,18 @@ fn raster_visuals() {
         }
         let mut raster = super::raster::Raster::new(1072, 480);
         raster.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
+        upload_glyphs(&mut painter, &mut raster);
+        let yoke_tex = if rig.v(super::super::rig::F::Wh) > 0.01 {
+            let texture = raster
+                .upload_pixels(PixelBuffer {
+                    dimensions: (yoke::WIDTH as i32, yoke::HEIGHT as i32),
+                    rgba: &yoke::rasterize(),
+                })
+                .expect("software yoke texture");
+            Some((texture.id(), yoke::WIDTH as f32, yoke::HEIGHT as f32))
+        } else {
+            None
+        };
         let mut pen = Pen {
             draw: &mut raster,
             ox: 0.0,
@@ -321,8 +392,80 @@ fn raster_visuals() {
             calls: 0,
         };
         painter
-            .paint(&mut pen, &rig, &DAY, at, None)
+            .paint(&mut pen, &rig, &DAY, at, yoke_tex)
             .expect("paint");
         std::fs::write(format!("{dir}/{name}.png"), raster.downsample().png()).expect("write");
+    }
+}
+
+fn upload_glyphs(painter: &mut Painter, raster: &mut super::raster::Raster) {
+    let (gw, gh, mask, over) = super::super::glyphs::rasterize();
+    let mut upload = |rgba: &[u8]| {
+        raster
+            .upload_pixels(PixelBuffer {
+                dimensions: (gw as i32, gh as i32),
+                rgba,
+            })
+            .expect("software glyph atlas")
+            .id()
+    };
+    painter.glyphs = Some(super::super::paint::Glyphs {
+        mask: upload(&mask),
+        over: upload(&over),
+    });
+}
+
+#[test]
+fn speed_frames() {
+    let Ok(dir) = std::env::var("FACE_SPEED_DIR") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, base) in [("40_45", 40), ("45_50", 45), ("camera", 80)] {
+        let mut rig = Rig::new();
+        let mut painter = Painter::new();
+        let mut raster = super::raster::Raster::new(1072, 480);
+        upload_glyphs(&mut painter, &mut raster);
+        for frame in 0..=192 {
+            let t = frame as f32 / 120.0;
+            let value = if frame < 60 {
+                base
+            } else if name == "camera" {
+                80 - 1 - (frame - 60) / 48
+            } else {
+                base + 5
+            };
+            let o = Output {
+                scene: Scene::Speedup,
+                t,
+                overlays: super::ov(true, Corner::Speed { slowing: false }),
+                speed_dir: if name == "camera" { -1 } else { 1 },
+                signals: Signals {
+                    v_cruise: value as f32,
+                    ..driving()
+                },
+            };
+            rig.update(
+                if frame == 0 { 0.0 } else { 1.0 / 120.0 },
+                t,
+                targets(&o, &DAY),
+            );
+            if frame >= 60 && (frame - 60) % 12 == 0 {
+                let mut pen = Pen {
+                    draw: &mut raster,
+                    ox: 0.0,
+                    oy: 0.0,
+                    s: 2.0,
+                    calls: 0,
+                };
+                painter.paint(&mut pen, &rig, &DAY, t, None).unwrap();
+                let index = (frame - 60) / 12;
+                std::fs::write(
+                    format!("{dir}/{name}_{index:02}.png"),
+                    raster.downsample().png(),
+                )
+                .unwrap();
+            }
+        }
     }
 }

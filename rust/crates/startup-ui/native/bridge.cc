@@ -323,6 +323,7 @@ void Surface::offscreen_begin(uint32_t index) {
   offscreen.has_scissor = openpilot_active_scissor(&offscreen.scissor_on, offscreen.scissor);
   if (offscreen.has_scissor) rlDisableScissorTest();
   offscreen.active = true;
+  offscreen.height = value.texture.height;
   const float w = float(value.texture.width), h = float(value.texture.height);
   rlEnableFramebuffer(value.id);
   rlViewport(0, 0, value.texture.width, value.texture.height);
@@ -351,6 +352,8 @@ void Surface::offscreen_end() {
   if (offscreen.has_scissor && offscreen.scissor_on) {
     rlEnableScissorTest();
     rlScissor(offscreen.scissor[0], offscreen.scissor[1], offscreen.scissor[2], offscreen.scissor[3]);
+  } else {
+    rlDisableScissorTest();  // a box left open inside the pass must not clip the frame
   }
   offscreen.active = false;
 }
@@ -902,6 +905,18 @@ void Surface::rounded(Rect rect, float roundness, uint32_t tint, bool border) {
     DrawRectangleRounded(rectangle(rect), roundness, 10, color(tint));
 }
 void Surface::scissor(Rect rect, bool enabled) {
+  // inside an offscreen pass raylib's BeginScissorMode flips against the frame's height, not the
+  // bound target's, so the box lands off the target and clips everything away
+  if (offscreen.active) {
+    rlDrawRenderBatchActive();
+    if (enabled) {
+      rlEnableScissorTest();
+      rlScissor(int(rect.x), offscreen.height - int(rect.y + rect.height), int(rect.width), int(rect.height));
+    } else {
+      rlDisableScissorTest();
+    }
+    return;
+  }
   if (enabled)
     BeginScissorMode(int(rect.x), int(rect.y), int(rect.width),
                      int(rect.height));

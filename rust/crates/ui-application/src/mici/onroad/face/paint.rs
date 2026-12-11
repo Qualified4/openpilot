@@ -60,6 +60,13 @@ enum Align {
 /// colour ends up about 1.22× brighter than its palette token (#86F2D6 → #A6FFFF on screen). The painter
 /// has no blur pass (too costly on the device), so this gain stands in.
 pub const BLOOM: f32 = 1.22;
+/// A changed digit: the old one shrinks away in POP_OUT s, the new one grows in by POP_IN s.
+const POP_OUT: f32 = 0.16;
+const POP_IN: f32 = 0.34;
+/// Slot travel of a changed digit, in cap heights (the mockup rolls 1.5; the owner found that too far).
+const SLOT: f32 = 0.6;
+/// Length of the confirm sparkle when the number hands back to the eyes.
+const CONFIRM: f32 = 0.5;
 
 pub fn rgba(c: Rgb, a: f32) -> u32 {
     rgba_gain(c, a, 1.0)
@@ -412,15 +419,15 @@ fn star_radius(th: f32, r: f32) -> f32 {
     }
 }
 
-/// Glow rings outside the stroke edge (mockup px, outermost first) and their coverage, sampled from
-/// the mockup render (its `shadowBlur` + 22 % bloom): ≈ .55 one px out, .31 at 3, .13 at 5, .03 at 8,
-/// gone by 12. The GPU interpolates linearly between rings.
-const GLOW: [(f32, f32); 5] = [
-    (12.0, 0.0),
-    (7.0, 0.047),
-    (4.0, 0.2),
-    (1.5, 0.49),
-    (0.0, 0.72),
+/// Coverage outside the stroke edge in logical pixels. The mockup blurs the
+/// unboosted eye colour into the dark background, while its bright interior saturates.
+const GLOW: [(f32, f32); 6] = [
+    (13.0, 0.0),
+    (8.0, 0.075),
+    (6.0, 0.163),
+    (4.0, 0.308),
+    (2.0, 0.48),
+    (0.0, 0.635),
 ];
 /// Body rows at the mockup gradient's stops (fractions of the eye box incl. 4 px margin): white .30
 /// at the top → .07 at 38 % → 0 at 62 %, then black from 70 % to the bottom. `None` = the edge itself.
@@ -473,12 +480,58 @@ fn eye_edges(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> 
         tp = lerp(tp, at, o.lid_b);
         bt = lerp(bt, at + th, o.lid_b);
     }
-    if bt - tp < MIN_T {
-        let mid = (tp + bt) / 2.0 + o.bend * 7.0 * (1.0 - xn * xn);
-        tp = mid - MIN_T / 2.0;
-        bt = mid + MIN_T / 2.0;
+    // minimum thickness as a smooth max: the mockup's hard clamp switches column by column while a lid
+    // closes or opens, which kinks the outline (canvas blur hid it; the mesh showed it as edge noise)
+    let t = bt - tp;
+    let soft = 4.0;
+    let ts = 0.5 * (t + MIN_T + ((t - MIN_T) * (t - MIN_T) + soft * soft).sqrt());
+    let closed = clamp((ts - t) / MIN_T, 0.0, 1.0);
+    let mid = (tp + bt) / 2.0 + o.bend * 7.0 * (1.0 - xn * xn) * closed;
+    (mid - ts / 2.0, mid + ts / 2.0)
+}
+
+/// Panel calibration selected on the mici display. Other eye colours keep their own palette.
+#[derive(Clone, Copy, PartialEq)]
+enum EyeTone {
+    Mint,
+    Warm,
+    Other,
+}
+
+fn emerald_edge(c: Rgb) -> Rgb {
+    let chroma = c[1] - c[0];
+    if chroma <= 0.0 {
+        return c;
     }
-    (tp, bt)
+    let light = (c[1] + c[0]) * 0.5;
+    let span = (chroma * 1.35).min(2.0 * light.min(255.0 - light));
+    let low = light - span * 0.5;
+    let blue = ((c[2] - c[0]) / chroma - 24.0 / 60.0).clamp(0.0, 1.0);
+    [low, light + span * 0.5, low + span * blue]
+}
+
+const LOWER_ORANGE: Rgb = [255.0, 128.0, 0.0];
+
+fn panel_body(c: Rgb, tone: EyeTone, lower: f32, height: f32) -> Rgb {
+    match tone {
+        EyeTone::Mint => {
+            let mint = [c[0], c[1], c[0] + (c[1] - c[0]) * (44.6 / 60.0)];
+            let lit = mix(mint, WHITE, 0.30 * (1.0 - 0.5 * lower));
+            let edge = clamp((height - 0.75) / 0.25, 0.0, 1.0);
+            mix(lit, emerald_edge(lit), edge)
+        }
+        EyeTone::Warm => {
+            let base = mix(c, LOWER_ORANGE, 0.25 * lower);
+            let hi = c[0].max(c[1]).max(c[2]);
+            let lo = c[0].min(c[1]).min(c[2]);
+            let light = ((hi + lo) * 0.5 - 2.55).clamp(0.0, 255.0);
+            let span = ((hi - lo + 255.0 * 0.12) * 1.08).min(2.0 * light.min(255.0 - light));
+            let low = light - span * 0.5;
+            let beige = [low + span, low + span * (43.3 / 60.0), low];
+            mix(base, beige, 1.0 - lower)
+        }
+        EyeTone::Other => c,
+    }
 }
 
 /// One eye (glow, body and gradient) as a single vertex-coloured triangle list, following the
@@ -497,6 +550,7 @@ fn eye_mesh(
     rot: (f32, f32, f32),
     eye: Rgb,
     alpha: f32,
+    tone: EyeTone,
 ) {
     let (rc, rs, pivot) = (cos(rot.0), sin(rot.0), (rot.1, rot.2));
     let rotate = |(x, y): (f32, f32)| {
@@ -518,8 +572,11 @@ fn eye_mesh(
     if o.star > 0.01 {
         let spin = sin(t * 2.4) * 0.15 * mir;
         let star_r = w.max(h) * 0.62;
-        for p in &mut mesh.poly {
-            let th = atan2(p.1 - cy, p.0 - cx) - spin;
+        // each sample keeps a fixed angle in the star's own frame (polygon order: top edge left → right,
+        // bottom edge right → left = −π → π), so samples do not slide across the tips while the star wobbles
+        let n = mesh.poly.len().max(1);
+        for (i, p) in mesh.poly.iter_mut().enumerate() {
+            let th = -PI + 2.0 * PI * (i as f32 + 0.5) / n as f32;
             let sr = star_radius(th, star_r);
             *p = (
                 lerp(p.0, cx + cos(th + spin) * sr, o.star),
@@ -598,7 +655,13 @@ fn eye_mesh(
         }
     };
     // glow band, outer ring → stroke edge
-    let glow = GLOW.map(|(_, c)| pen.rgba(eye, alpha * c));
+    let lower = |y: f32| clamp((y - cy) / (h * 0.40), 0.0, 1.0);
+    let rim = if tone == EyeTone::Mint {
+        emerald_edge(eye)
+    } else {
+        eye
+    };
+    let glow = GLOW.map(|(_, coverage)| rgba(rim, alpha * coverage));
     let j = mesh.joins.len();
     for r in 0..GLOW.len() - 1 {
         let (d0, d1) = (
@@ -609,13 +672,33 @@ fn eye_mesh(
             let ring = |k: usize, d: f32| {
                 let (i, nv) = mesh.joins.get(k % j).copied().unwrap_or_default();
                 let p = mesh.edge.get(i).copied().unwrap_or_default();
+                // a star's concave notches fold normal offsets over each other (overlapping glow reads as
+                // speckle); the star is star-shaped about its centre, so offset it radially instead
+                let nv = if o.star > 0.01 {
+                    let (rx, ry) = (p.0 - cx, p.1 - cy);
+                    let rl = (rx * rx + ry * ry).sqrt().max(1e-3);
+                    let (bx, by) = (lerp(nv.0, rx / rl, o.star), lerp(nv.1, ry / rl, o.star));
+                    let bl = (bx * bx + by * by).sqrt().max(1e-3);
+                    (bx / bl, by / bl)
+                } else {
+                    nv
+                };
                 (p.0 + nv.0 * d, p.1 + nv.1 * d)
             };
+            let vertex = |k, d, r: usize| {
+                let p = ring(k, d);
+                let colour = if tone == EyeTone::Warm {
+                    rgba(mix(eye, LOWER_ORANGE, 0.25 * lower(p.1)), alpha * GLOW[r].1)
+                } else {
+                    glow[r]
+                };
+                (p, colour)
+            };
             let q = [
-                (ring(k, d0), glow[r]),
-                (ring(k, d1), glow[r + 1]),
-                (ring(k + 1, d0), glow[r]),
-                (ring(k + 1, d1), glow[r + 1]),
+                vertex(k, d0, r),
+                vertex(k, d1, r + 1),
+                vertex(k + 1, d0, r),
+                vertex(k + 1, d1, r + 1),
             ];
             quad(mesh, q);
         }
@@ -625,7 +708,8 @@ fn eye_mesh(
     let body = |y: f32| {
         let (white, black) = shade((y - g0) / gh);
         let c = mix(mix(eye, [255.0 / BLOOM; 3], white), BLACK, black);
-        pen.rgba(c, alpha)
+        let lit = c.map(|channel| (channel * BLOOM).min(255.0));
+        rgba(panel_body(lit, tone, lower(y), (y - g0) / gh), alpha)
     };
     let edge = std::mem::take(&mut mesh.edge);
     let pair = |a: usize| {
@@ -646,6 +730,33 @@ fn eye_mesh(
             (lerp(top.0, bottom.0, k), y)
         })
     };
+    if o.star > 0.01 {
+        // top/bottom columns cross inside a star's arms (overlapping quads double the alpha); fill it as
+        // rings around the centre instead, shaded by height like the columns
+        const RINGS: [f32; 5] = [0.0, 0.35, 0.6, 0.8, 1.0];
+        let at = |k: usize, f: f32| {
+            let e = edge.get(k % m).copied().unwrap_or_default();
+            (lerp(cx, e.0, f), lerp(cy, e.1, f))
+        };
+        for k in 0..m {
+            for f in RINGS.windows(2) {
+                if let [f0, f1] = f {
+                    let (a0, a1, b0, b1) = (at(k, *f0), at(k, *f1), at(k + 1, *f0), at(k + 1, *f1));
+                    quad(
+                        mesh,
+                        [
+                            (a0, body(a0.1)),
+                            (a1, body(a1.1)),
+                            (b0, body(b0.1)),
+                            (b1, body(b1.1)),
+                        ],
+                    );
+                }
+            }
+        }
+        mesh.edge = edge;
+        return;
+    }
     for a in 0..(m / 2).saturating_sub(1) {
         let (mut ra, mut rb) = (rows(pair(a)), rows(pair(a + 1)));
         if let (Some(la), Some(lb)) = (ra.last_mut(), rb.last_mut()) {
@@ -842,7 +953,10 @@ impl Painter {
         };
         let land = hop * (1.0 - sin(t * 6.5).abs()).powi(6) * 0.14;
         let rot = v(F::Rot);
-        let pivot = (fx, fy + 40.0);
+        let bx = v(F::BodyX);
+        let by = v(F::BodyY);
+        let scale = 1.0 + 0.026 * by;
+        let pivot = (fx + 14.0 * bx, fy + 40.0 + 12.0 * by);
         let fy_n = fy - 20.0 * clamp(v(F::Wh), 0.0, 1.0);
         let len = v(F::Nlen).max(1.0);
         let cell_x = |i: f32| fx + (len / 2.0 - i - 0.5) * CW;
@@ -915,7 +1029,7 @@ impl Painter {
             let red = tg.colors.get(EYE) == Some(&pal.bad);
             let quiet =
                 v(F::LidT) < 0.6 && v(F::Swirl) < 0.5 && v(F::Star) < 0.5 && nm < 0.2 && !red;
-            let bl = if quiet {
+            let bl = if quiet && !tg.acquiring {
                 blink(if tg.slow { t / 1.7 } else { t })
             } else {
                 1.0
@@ -985,6 +1099,9 @@ impl Painter {
                 let ey = if back { py } else { lerp(py, fy_n, e1) };
                 let ww = w * asym * if back { wsc } else { lerp(wsc, 1.0, e1) };
                 let hh = h * asym * if back { hsc } else { lerp(hsc, 1.0, e1) };
+                let ex = pivot.0 + (ex - fx) * scale;
+                let ey = pivot.1 + (ey - fy - 40.0) * scale;
+                let (ww, hh) = (ww * scale, hh * scale);
                 let xx = clamp(v(F::Xx), 0.0, 1.15);
                 if xx > 0.02 && nm < 0.05 {
                     let l = lerp(ww, ww * 0.78, xx.min(1.0));
@@ -1014,9 +1131,16 @@ impl Painter {
                     &lids,
                     mir,
                     t,
-                    (rot, pivot.0, pivot.1),
+                    (rot + 0.046 * bx, pivot.0, pivot.1),
                     eye,
                     e_a,
+                    if tg.colors[EYE] == pal.eye_on {
+                        EyeTone::Mint
+                    } else if tg.colors[EYE] == pal.eye {
+                        EyeTone::Warm
+                    } else {
+                        EyeTone::Other
+                    },
                 );
                 let mesh = &self.mesh;
                 pen.mesh(&mesh.points, &mesh.colors)?;
@@ -1043,21 +1167,83 @@ impl Painter {
         if rev > 0.01 && !back {
             // mockup: each digit in its own cell, scaled about (cell x, fyN)
             let sc = lerp(0.55, 1.0, back_out(rev));
-            for (j, ch) in digits.char_indices() {
-                let i = (n_dig - 1 - j) as f32;
-                let text = digits.get(j..j + ch.len_utf8()).unwrap_or("");
-                self.font_text(
+            for (place, digit) in rig.digits.iter().enumerate() {
+                if digit.current.is_none() && digit.previous.is_none() {
+                    continue;
+                }
+                let x = cell_x(place as f32);
+                // owner: keep the slot roll (up when rising, down when falling) but short, and let the old digit
+                // shrink away while the new one grows in quickly with a small overshoot
+                let swapping = digit.age < POP_IN && (digit.previous.is_some() || place > 0);
+                let glyph_mid = base - CAP / 2.0;
+                let mut draw_digit =
+                    |ch: Option<u8>, size: f32, alpha: f32, dy: f32| -> Result<(), Error> {
+                        if let (Some(n), true) = (ch, size > 0.01 && alpha > 0.01) {
+                            let n = usize::from(n);
+                            self.font_text(
+                                pen,
+                                Face::Num,
+                                "0123456789".get(n..n + 1).unwrap_or(""),
+                                DSIZE * sc * size,
+                                x,
+                                fy_n + (glyph_mid + dy - fy_n) * sc + CAP / 2.0 * sc * size,
+                                Align::Center,
+                                false,
+                                true,
+                                col(NUM),
+                                rev * alpha,
+                            )?;
+                        }
+                        Ok(())
+                    };
+                let result = if swapping {
+                    let out = clamp(digit.age / POP_OUT, 0.0, 1.0);
+                    let grow = clamp(
+                        (digit.age - POP_OUT * 0.5) / (POP_IN - POP_OUT * 0.5),
+                        0.0,
+                        1.0,
+                    );
+                    let slot = CAP * SLOT * digit.direction;
+                    draw_digit(
+                        digit.previous,
+                        1.0 - ease_in(out),
+                        1.0 - out,
+                        -slot * ease(out),
+                    )
+                    .and_then(|_| {
+                        // owner: the new digit arrives as before (full size, rolling in); only the old one shrinks
+                        draw_digit(
+                            digit.current,
+                            1.0,
+                            clamp(grow * 3.0, 0.0, 1.0),
+                            slot * (1.0 - back_out(grow)),
+                        )
+                    })
+                } else {
+                    draw_digit(digit.current, 1.0, 1.0, 0.0)
+                };
+                result?;
+            }
+        }
+        // owner: when the number settles and starts shrinking back, a small sparkle pops around it ("confirmed")
+        if rig.confirm_time < CONFIRM && n_dig > 0 {
+            let k = rig.confirm_time / CONFIRM;
+            let mid = (0..n_dig).map(|i| cell_x(i as f32)).sum::<f32>() / n_dig as f32;
+            let (my, span) = (base - CAP / 2.0, CW * n_dig as f32 / 2.0 + CAP * 0.35);
+            let tint = mix(col(NUM), [255.0; 3], 0.55);
+            for i in 0..6 {
+                let an = -PI / 2.0 + i as f32 * PI / 3.0 + 0.35;
+                let r = lerp(0.55, 1.0, ease(k * 1.4)) * span;
+                let size =
+                    7.5 * sin(PI * clamp(k * 1.15, 0.0, 1.0)) * if i % 2 == 0 { 1.0 } else { 0.7 };
+                let alpha = 1.0 - ease_in(k);
+                twinkle(
                     pen,
-                    Face::Num,
-                    text,
-                    DSIZE * sc,
-                    cell_x(i),
-                    fy_n + (base - fy_n) * sc,
-                    Align::Center,
-                    false,
-                    true,
-                    col(NUM),
-                    rev,
+                    mid + cos(an) * r,
+                    my + sin(an) * r * 0.62,
+                    size,
+                    tint,
+                    alpha,
                 )?;
             }
         }
@@ -1102,24 +1288,9 @@ impl Painter {
                     tint: pen.rgba(tint, clamp(wh, 0.0, 1.0)),
                 })?;
             }
-            let cyc = if tg.rate > 2.0 { 1.6 } else { 2.4 };
-            let hp = wrap(t, cyc) / cyc;
-            let drop = if hp < 0.5 {
-                0.0
-            } else if hp < 0.62 {
-                ease((hp - 0.5) / 0.12)
-            } else if hp < 0.82 {
-                1.0
-            } else {
-                1.0 - ease((hp - 0.82) / 0.18)
-            };
+            let drop = ease(clamp((rig.grip_time - 0.12) / 0.55, 0.0, 1.0));
             let bob = sin(t * PI * 2.0 / 1.1) * 3.0 * (1.0 - drop);
-            // mockup: hands live in the yoke's rotated frame and squash as they land on the grips
-            let land = if (0.6..0.7).contains(&hp) {
-                sin(PI * (hp - 0.6) / 0.1)
-            } else {
-                0.0
-            };
+            let land = sin(PI * clamp((rig.grip_time - 0.55) / 0.35, 0.0, 1.0));
             let (rc, rs) = (cos(v(F::Wrot)), sin(v(F::Wrot)));
             for d in [-1.0, 1.0] {
                 let hx = d * (lerp(r + 38.0, r + 8.0, drop) + bob + r * 0.04);
@@ -1201,7 +1372,7 @@ impl Painter {
                     1.0,
                 )?;
             }
-        } else if a(p::SPD) > 0.01 {
+        } else if nm <= 0.02 && a(p::SPD) > 0.01 {
             let k = a(p::SPD);
             let y = CY0 + (1.0 - clamp(k, 0.0, 1.0)) * 20.0;
             // set speed ⇄ lateral-only dash cross-fade, each sliding a little as it goes
@@ -2107,19 +2278,6 @@ fn chevron_strip(
 /// Gear badge: D chevrons sweep up once, R chevrons keep flowing down, P a ring closes with a dot.
 fn gear(pen: &mut Pen<'_>, rig: &Rig, fx: f32, pal: &Palette, k: f32) -> Result<(), Error> {
     let tg = &rig.targets;
-    let chev = |pen: &mut Pen<'_>, y: f32, al: f32, up: bool, c: Rgb| {
-        let f = if up { 1.0 } else { -1.0 };
-        pen.polyline(
-            &[
-                (fx - 18.0, y + 8.0 * f),
-                (fx, y - 7.0 * f),
-                (fx + 18.0, y + 8.0 * f),
-            ],
-            8.0,
-            c,
-            k * clamp(al, 0.0, 1.0),
-        )
-    };
     match tg.gear {
         b'D' => {
             let d = tg.d_t.unwrap_or(0.0);
@@ -2128,13 +2286,17 @@ fn gear(pen: &mut Pen<'_>, rig: &Rig, fx: f32, pal: &Palette, k: f32) -> Result<
                 if q <= 0.0 || q >= 1.0 {
                     continue;
                 }
-                chev(
-                    pen,
-                    lerp(240.0, 146.0, ease(q)),
-                    sin(PI * q) * 1.2,
-                    true,
-                    pal.ok,
-                )?;
+                // mitred strip like the R chevrons: a translucent polyline doubles its alpha where its
+                // segments and caps overlap, which showed as blotches while the chevrons fade
+                let al = clamp(sin(PI * q) * 1.2, 0.0, 1.0) * clamp(k, 0.0, 1.0);
+                let y = lerp(240.0, 146.0, ease(q));
+                let pts = [(fx - 18.0, y + 8.0), (fx, y - 7.0), (fx + 18.0, y + 8.0)];
+                chevron_strip(pen, pts, 8.0, pal.ok, al)?;
+                if al > 0.98 {
+                    for (x, y) in [pts[0], pts[2]] {
+                        pen.circle(x, y, 4.0, pal.ok, al)?;
+                    }
+                }
             }
         }
         b'R' => {

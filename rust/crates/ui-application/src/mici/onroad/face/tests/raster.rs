@@ -25,6 +25,7 @@ pub struct Raster {
     pub w: usize,
     pub h: usize,
     pub px: Vec<[f32; 4]>,
+    clip: Option<Rect>,
     textures: Vec<(usize, usize, Vec<u8>)>,
     pub calls: usize,
     pub texts: Vec<String>,
@@ -54,6 +55,7 @@ impl Raster {
             w,
             h,
             px: vec![[0.0, 0.0, 0.0, 1.0]; w * h],
+            clip: None,
             textures: Vec::new(),
             calls: 0,
             texts: Vec::new(),
@@ -61,6 +63,12 @@ impl Raster {
     }
     fn blend(&mut self, x: i64, y: i64, c: [f32; 4]) {
         if x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 || c[3] <= 0.0 {
+            return;
+        }
+        if self.clip.is_some_and(|r| {
+            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+            x < r.x || x >= r.x + r.width || y < r.y || y >= r.y + r.height
+        }) {
             return;
         }
         let p = &mut self.px[y as usize * self.w + x as usize];
@@ -264,7 +272,8 @@ impl Draw for Raster {
     fn texture(&mut self, _: bool, _: Rect, _: Point, _: f32) -> Result<(), Error> {
         Err(Error::Contract("camera texture is not part of the face"))
     }
-    fn scissor(&mut self, _: Option<Rect>) -> Result<(), Error> {
+    fn scissor(&mut self, rect: Option<Rect>) -> Result<(), Error> {
+        self.clip = rect;
         Ok(())
     }
     fn circle(&mut self, center: Point, radius: f32, color: u32) -> Result<(), Error> {

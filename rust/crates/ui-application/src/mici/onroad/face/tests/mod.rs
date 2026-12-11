@@ -19,6 +19,7 @@ const DT: f64 = 0.05;
 fn driving() -> Signals {
     Signals {
         car_seen: true,
+        car_fresh: true,
         started: true,
         enabled: true,
         engageable: true,
@@ -948,4 +949,308 @@ fn per_axis_reactions_and_lead_gap() {
     assert_eq!(gap(60.0), 0.0);
     assert!(gap(20.0) > 0.3 && gap(20.0) < gap(8.0));
     assert_eq!(gap(5.0), 1.0);
+}
+
+#[test]
+fn body_inertia_and_yoke_transitions() {
+    let s = Signals {
+        a_ego: -1.0,
+        yaw_rate: Some(0.10),
+        steering_deg: 80.0,
+        ..driving()
+    };
+    let frame = |scene, signals, t| Output {
+        scene,
+        signals,
+        t,
+        overlays: Overlays::default(),
+        speed_dir: 1,
+    };
+    let mut r = Rig::new();
+    let step = |r: &mut Rig, scene, signals, t| {
+        r.update(1.0 / 30.0, t, targets(&frame(scene, signals, t), &DAY))
+    };
+    step(&mut r, Scene::Cruise, s, 0.0);
+    assert_eq!((r.v(F::BodyY), r.v(F::BodyX)), (1.0, 2.0));
+    let accel = Signals {
+        a_ego: 1.0,
+        yaw_rate: None,
+        ..s
+    };
+    for i in 0..90 {
+        step(&mut r, Scene::Cruise, accel, i as f32 / 30.0);
+    }
+    assert!(r.v(F::BodyY) < -0.99 && r.v(F::BodyX).abs() < 0.001);
+    step(&mut r, Scene::HardBrake, s, 0.1);
+    for axis in [F::BodyX, F::BodyY] {
+        assert_eq!((r.spring(axis).x, r.spring(axis).v), (0.0, 0.0));
+    }
+    step(&mut r, Scene::SteerSat, s, 0.0);
+    assert_eq!(r.grip_time, 0.0);
+    for i in 1..130 {
+        step(&mut r, Scene::SteerSat, s, i as f32 / 30.0);
+    }
+    assert_eq!(r.grip_time, 0.9);
+    assert!((r.v(F::Wrot).to_degrees() + 20.0).abs() < 0.01);
+    for angle in [-400.0, 400.0] {
+        for i in 0..60 {
+            step(
+                &mut r,
+                Scene::Hands,
+                Signals {
+                    steering_deg: angle,
+                    ..s
+                },
+                i as f32 / 30.0,
+            );
+            assert!(r.v(F::Wrot).to_degrees().abs() <= 40.00001);
+            assert_eq!(r.grip_time, 0.9);
+        }
+    }
+    step(&mut r, Scene::Cruise, s, 0.0);
+    step(&mut r, Scene::Hands, s, 0.0);
+    assert_eq!(r.grip_time, 0.0);
+    for scene in Scene::ALL {
+        let t = targets(&frame(scene, s, 0.8), &DAY);
+        assert_eq!(t.props[p::I_LEAD] > 0.0, scene == Scene::LeadBrake);
+    }
+}
+
+#[test]
+fn stop_landing_and_lead_edges_require_continuity() {
+    let (mut d, mut now) = settled();
+    let mut s = driving();
+    let mut sample = |s: Signals| {
+        now += DT;
+        d.step(now, s)
+    };
+    for i in 0..20 {
+        s.radar_frame = Some(i);
+        sample(s);
+    }
+    s.lead = true;
+    s.lead_track = 22;
+    s.lead_d = 16.0;
+    let mut blink = false;
+    for i in 20..35 {
+        s.radar_frame = Some(i);
+        blink |= sample(s).overlays.acquire > 0.0;
+    }
+    assert!(blink);
+    s.standstill = true;
+    s.v_ego = 0.0;
+    let mut landing = 0;
+    let mut previous = false;
+    for i in 35..90 {
+        s.radar_frame = Some(i);
+        let o = sample(s);
+        let active = o.overlays.settle > 0.0;
+        landing += usize::from(active && !previous);
+        previous = active;
+    }
+    assert_eq!(landing, 1);
+    s.lead_v = 1.0;
+    let mut depart = false;
+    for i in 90..100 {
+        s.lead_d += 0.15;
+        s.radar_frame = Some(i);
+        depart |= sample(s).overlays.depart > 0.0;
+    }
+    assert!(depart);
+    s.radar_frame = None;
+    assert_eq!(sample(s).overlays.depart, 0.0);
+    for i in 100..109 {
+        s.radar_frame = Some(i);
+        assert_eq!(sample(s).overlays.acquire, 0.0);
+    }
+}
+
+#[test]
+fn attentive_eyes_stay_open_while_following_and_waiting() {
+    for distance in [5.0, 20.0, 60.0] {
+        for scene in [
+            Scene::Cruise,
+            Scene::Lead,
+            Scene::StatLead,
+            Scene::Cutin,
+            Scene::Stop,
+        ] {
+            let out = Output {
+                scene,
+                t: 3.2,
+                speed_dir: 1,
+                overlays: Overlays {
+                    focus: true,
+                    ..Overlays::default()
+                },
+                signals: Signals {
+                    lead: true,
+                    lead_d: distance,
+                    ..driving()
+                },
+            };
+            let t = targets(&out, &DAY);
+            assert!(t.face[F::LidT as usize] <= if scene == Scene::Stop { 0.18 } else { 0.10 });
+            if matches!(scene, Scene::Cruise | Scene::Lead) {
+                assert_eq!(t.face[F::Ew as usize], 66.0 * 0.96);
+                assert_eq!(t.face[F::Gx as usize], 0.0);
+                assert!(t.face[F::Gy as usize] < 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn following_keeps_shorter_glances_and_longer_rests() {
+    fn sample(t: f32, distance: Option<f32>) -> f32 {
+        let out = Output {
+            scene: Scene::Cruise,
+            t,
+            speed_dir: 1,
+            signals: Signals {
+                lead: distance.is_some(),
+                lead_d: distance.unwrap_or(0.0),
+                ..driving()
+            },
+            overlays: Overlays {
+                focus: distance.is_some(),
+                ..Overlays::default()
+            },
+        };
+        targets(&out, &DAY).face[F::Gx as usize]
+    }
+    let first = |gap| {
+        (0..400)
+            .find(|i| sample(*i as f32 * 0.05, gap).abs() > 0.0)
+            .unwrap() as f32
+            * 0.05
+    };
+    let plain = first(None);
+    let following = first(Some(50.0));
+    assert!((following - plain * 1.5).abs() < 0.1);
+    let amplitude = sample(plain + 0.3, None);
+    assert!(amplitude.abs() > 1.0);
+    assert!((sample(following + 0.3, Some(50.0)) / amplitude - 0.5).abs() < 0.001);
+    assert!((sample(following + 0.3, Some(5.0)) / amplitude - 0.3).abs() < 0.001);
+    assert_eq!(sample(following + 3.0, Some(50.0)), 0.0);
+}
+
+#[test]
+fn rendered_eye_matches_selected_panel_body_and_glow() {
+    for (active, body, glow) in [
+        (true, [194, 255, 239], [40, 85, 53]),
+        (false, [255, 239, 199], [87, 72, 54]),
+    ] {
+        let out = Output {
+            scene: Scene::Cruise,
+            t: 1.5,
+            speed_dir: 1,
+            signals: driving(),
+            overlays: ov(active, Corner::None),
+        };
+        let mut rig = Rig::new();
+        rig.update(0.0, 1.5, targets(&out, &DAY));
+        let mut raster = Raster::new(1072, 480);
+        Painter::new()
+            .paint(
+                &mut Pen {
+                    draw: &mut raster,
+                    ox: 0.0,
+                    oy: 0.0,
+                    s: 2.0,
+                    calls: 0,
+                },
+                &rig,
+                &DAY,
+                1.5,
+                None,
+            )
+            .expect("render eye");
+        let image = raster.downsample();
+        for (x, expected, tolerance) in [(204, body, 8.0), (163, glow, 20.0)] {
+            let actual = image.px[112 * 536 + x];
+            for (v, reference) in actual.iter().zip(expected) {
+                assert!((v - reference as f32).abs() < tolerance, "{x}: {actual:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn speed_roll_tracks_previous_target_and_delays_higher_places() {
+    for (from, to) in [(40, 45), (45, 50), (50, 45), (99, 100)] {
+        let mut rig = Rig::new();
+        let mut s = super::targets::Targets {
+            val: from,
+            ..Default::default()
+        };
+        rig.update(0.0, 0.0, s);
+        s.val = to;
+        rig.update(0.04, 0.04, s);
+        for (i, div) in [1, 10, 100].into_iter().enumerate() {
+            let digit = rig.digits[i];
+            let old = (from >= div).then_some((from / div % 10) as u8);
+            let new = (to >= div).then_some((to / div % 10) as u8);
+            assert_eq!(digit.current, new);
+            if old != new {
+                assert_eq!(digit.previous, old);
+                assert_eq!(digit.direction, if to > from { 1.0 } else { -1.0 });
+                assert!((digit.age - (0.04 - i as f32 * 0.08)).abs() < 1e-5);
+            }
+        }
+        s.val = from;
+        rig.update(0.0, 0.04, s);
+        assert_eq!(rig.digits[0].previous, Some((to % 10) as u8));
+        assert_eq!(rig.digits[0].age, 0.0);
+    }
+}
+
+#[test]
+fn continuous_speed_holds_number_then_morphs_back_and_corner_fades() {
+    let (mut d, mut now) = settled();
+    let mut rig = Rig::new();
+    let mut s = Signals {
+        source: Source::Hda,
+        desired_speed: 80.0,
+        ..driving()
+    };
+    let mut frame = |rig: &mut Rig, s| {
+        now += 0.05;
+        let out = d.step(now, s);
+        rig.update(0.05, now as f32, targets(&out, &DAY));
+        out
+    };
+    frame(&mut rig, s);
+    for (k, value) in (60..80).rev().chain(61..=80).enumerate() {
+        s.desired_speed = value as f32;
+        let out = frame(&mut rig, s);
+        assert_eq!(out.scene, Scene::Speedup);
+        assert_eq!(rig.targets.val, value);
+        if k == 0 {
+            assert!(rig.v(F::Nm) > 0.0 && rig.v(F::Nm) < 1.0);
+        } else {
+            assert!(rig.v(F::Nm) > 0.9);
+        }
+        for _ in 0..6 {
+            frame(&mut rig, s);
+        }
+    }
+    let mut returning = false;
+    for _ in 0..100 {
+        frame(&mut rig, s);
+        returning |= rig.targets.face[F::Nm as usize] == 0.0 && (0.1..0.9).contains(&rig.v(F::Nm));
+    }
+    assert!(returning && rig.v(F::Nm) < 0.02);
+    let mut corner = Rig::new();
+    let mut target = super::targets::Targets::default();
+    corner.update(0.0, 0.0, target);
+    target.props[p::SPD] = 1.0;
+    corner.update(0.08, 0.08, target);
+    assert!((0.01..0.99).contains(&corner.prop(p::SPD)));
+    for _ in 0..30 {
+        corner.update(0.05, 0.2, target);
+    }
+    target.props[p::SPD] = 0.0;
+    corner.update(0.08, 2.0, target);
+    assert!((0.01..0.99).contains(&corner.prop(p::SPD)));
 }

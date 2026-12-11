@@ -147,6 +147,8 @@ pub struct Targets {
     pub colors: [Rgb; 5],
     pub rate: f32,
     pub steer: f32,
+    pub body_active: bool,
+    pub acquiring: bool,
     pub slow: bool,
     pub slow_gaze: bool,
     pub scan_gaze: bool,
@@ -204,6 +206,8 @@ impl Default for Targets {
             colors: [DAY.eye, DAY.fg, DAY.fg, DAY.dim, DAY.fg],
             rate: 0.0,
             steer: 0.0,
+            body_active: false,
+            acquiring: false,
             slow: false,
             slow_gaze: false,
             scan_gaze: false,
@@ -359,14 +363,17 @@ impl T {
             self.set(F::Rot, sin(p * 20.0) * 0.015);
         }
     }
-    /// Eyes on the lead car: the closer it is, the lower and wider they look (mockup: the close
-    /// part of its approach loop).
-    fn lead_look(&mut self) {
-        self.on(p::I_LEAD, 1.0);
+    /// Hold an open gaze on the lead; its distance only changes gaze elevation.
+    fn lead_look(&mut self, t: f32) {
         let near = clamp(self.get(F::Lead), 0.0, 1.0);
-        self.set(F::LidT, lerp(0.36, 0.2, near));
-        self.set(F::Tilt, lerp(0.45, 0.3, near));
-        self.set(F::Gy, lerp(10.0, 16.0, near));
+        self.set(F::LidT, 0.08);
+        self.set(F::Tilt, 0.0);
+        self.set(F::Ew, 66.0 * 0.96);
+        self.o.scan_gaze = true;
+        let (glance, _) = cruise_glance(t, 1.5);
+        self.set(F::Gx, glance * lerp(0.5, 0.3, near));
+        self.set(F::Gy, -10.0 - 5.0 * near);
+        self.set(F::Eh, 76.0);
     }
     fn pop(&mut self, q: f32, depth: f32) {
         self.o.psc = Some(
@@ -583,7 +590,10 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Xx, 1.0);
             }
         }
-        Scene::Cruise => cruise(&mut x, t),
+        Scene::Cruise if !ov.focus => cruise(&mut x, t),
+        Scene::Cruise => {
+            x.o.slow = true;
+        }
         Scene::Bsd if !(ov.bsd_left || ov.bsd_right) => cruise(&mut x, t),
         Scene::Bsd => {
             x.on(p::BSD, 1.0);
@@ -601,6 +611,9 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             }
         }
         Scene::Speedup => {
+            if let Some(speed) = ov.rolling_speed {
+                x.o.val = speed;
+            }
             x.set(F::LidT, 0.12);
             if (0.5..3.8).contains(&t) {
                 x.show_num();
@@ -683,18 +696,20 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Ew, 62.0);
                 x.set(F::Eh, 82.0);
             } else {
-                x.set(F::LidT, 0.36);
-                x.set(F::Tilt, 0.45);
+                x.set(F::LidT, 0.10);
+                x.set(F::Tilt, 0.0);
                 x.set(F::Gy, 10.0);
             }
         }
-        Scene::Lead => x.lead_look(),
+        Scene::Lead => {}
         Scene::Stop => {
             x.text("정차");
-            x.set(F::LidT, 0.55);
-            x.set(F::Gx, -6.0);
-            x.set(F::Gy, -6.0);
-            x.yawn(wrap(t, 6.0), 3.3, 1.6);
+            let depart = out.overlays.depart;
+            x.set(F::LidT, 0.18 * (1.0 - 0.8 * depart));
+            x.set(F::Eh, 76.0 + 10.0 * depart);
+            x.set(F::Gy, 2.0 - 7.0 * depart);
+            x.o.slow = true;
+            x.o.slow_gaze = true;
         }
         Scene::TrafficLight => {
             x.on(p::I_LIGHT, 1.0);
@@ -711,13 +726,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Eh, 86.0);
             }
         }
-        Scene::Go => {
-            x.set(F::Eh, 94.0);
-            x.set(F::Ew, 56.0);
-            x.set(F::Gy, -7.0);
-            x.on(p::EXCL, 1.0);
-            x.set(F::Hop, 0.5);
-        }
+        Scene::Go => {}
         Scene::BlinkOnly => {
             let d = if s.left_blinker { -1.0 } else { 1.0 };
             x.on(p::CHEV, 1.0);
@@ -745,7 +754,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::Gx, 20.0 * d);
             x.set(F::Gy, 4.0);
             x.set(F::LidT, 0.16);
-            x.set(F::Sx, 30.0 * d * ease(clamp(t / 1.4, 0.0, 1.0)));
         }
         Scene::DmLook => {
             x.on(p::DMG, 1.0);
@@ -893,12 +901,11 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.o.slow_gaze = true;
         }
         Scene::Cutin => {
-            x.on(p::I_LEAD, 1.0);
             let k = ease(clamp(t / 1.6, 0.0, 1.0));
             x.o.lead_x = 210.0 * (1.0 - k);
             x.set(F::Gx, lerp(24.0, 0.0, k));
-            x.set(F::LidT, if t < 0.6 { 0.0 } else { 0.3 });
-            x.set(F::Tilt, if t < 0.6 { 0.0 } else { 0.4 });
+            x.set(F::LidT, if t < 0.6 { 0.0 } else { 0.10 });
+            x.set(F::Tilt, 0.0);
             x.set(F::Eh, if t < 0.6 { 92.0 } else { 78.0 });
         }
         Scene::LaneBlocked => {
@@ -927,14 +934,14 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.text("재출발 필요");
             x.set(F::Gy, -10.0);
             x.set(F::Eh, 84.0);
-            x.set(F::Hop, if wrap(t, 1.6) < 0.3 { 0.55 } else { 0.0 });
+            x.set(F::LidT, 0.16);
+            x.o.slow_gaze = true;
         }
         Scene::StatLead => {
-            x.on(p::I_LEAD, 1.0);
             x.text("정지 차량");
             x.set(F::Eh, 86.0);
-            x.set(F::LidT, 0.2);
-            x.set(F::Tilt, 0.35);
+            x.set(F::LidT, 0.10);
+            x.set(F::Tilt, 0.0);
             x.set(F::Gy, 8.0);
         }
         Scene::Personality => {
@@ -1111,13 +1118,11 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     x.o
 }
 
-fn cruise(x: &mut T, t: f32) {
-    x.set(F::LidT, 0.12);
-    x.o.slow = true;
+fn cruise_glance(t: f32, rest_scale: f32) -> (f32, f32) {
     // long rests at the front (5–11 s), then one glance to a random side, sometimes a glance back
     let (mut acc, mut k) = (0.0, 0.0);
     for _ in 0..512 {
-        let rest = 5.0 + 6.0 * rnd(k, 91.731, 12.17);
+        let rest = (5.0 + 6.0 * rnd(k, 91.731, 12.17)) * rest_scale;
         let side = if rnd(k + 50.0, 91.731, 12.17) < 0.5 {
             -1.0
         } else {
@@ -1129,17 +1134,24 @@ fn cruise(x: &mut T, t: f32) {
         if t < acc + total {
             let q = t - acc;
             if q >= rest && q < rest + 1.5 {
-                x.set(F::Gx, side * amp);
-                x.set(F::Gy, -1.0);
+                return (side * amp, -1.0);
             } else if two && q >= rest + 1.5 {
-                x.set(F::Gx, -side * amp * 0.8);
-                x.set(F::Gy, -2.0);
+                return (-side * amp * 0.8, -2.0);
             }
             break;
         }
         acc += total;
         k += 1.0;
     }
+    (0.0, 0.0)
+}
+
+fn cruise(x: &mut T, t: f32) {
+    x.set(F::LidT, 0.12);
+    x.o.slow = true;
+    let (gx, gy) = cruise_glance(t, 1.0);
+    x.set(F::Gx, gx);
+    x.set(F::Gy, gy);
     x.o.scan_gaze = true;
     // idle eye styles change every 4–9 s, never twice the same in a row
     let (mut acc, mut k, mut prev, mut style) = (0.0, 0.0, -1, 0);
@@ -1165,8 +1177,8 @@ fn cruise(x: &mut T, t: f32) {
             x.set(F::LidT, 0.0);
         }
         2 => {
-            x.set(F::LidT, 0.36);
-            x.set(F::LidB, 0.14);
+            x.set(F::LidT, 0.22);
+            x.set(F::LidB, 0.10);
         }
         3 => {
             x.set(F::Ew, 78.0);
@@ -1209,21 +1221,66 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         x.on(p::BSD, 1.0);
         x.o.bsd = (ov.bsd_left || x.o.bsd.0, ov.bsd_right || x.o.bsd.1);
     }
-    // steering: with a blinker the face is pushed to the outside of the turn; without, the eyes look into it
-    let lean = clamp(s.steering_deg / 180.0, -1.0, 1.0);
-    let blinker = s.left_blinker != s.right_blinker;
-    if s.started && !matches!(scene, Scene::Lane | Scene::Sleep | Scene::Boot) {
-        if blinker {
-            let sx = x.get(F::Sx) + lean * 46.0;
-            let rot = x.get(F::Rot) + lean * 0.12;
-            let gx = x.get(F::Gx) - lean * 26.0;
-            x.set(F::Sx, sx);
-            x.set(F::Rot, rot);
-            x.set(F::Gx, gx);
-        } else {
-            let gx = x.get(F::Gx) - lean * 30.0;
-            x.set(F::Gx, gx);
+    let calm = matches!(scene, Scene::Lead | Scene::Cruise);
+    if calm && ov.focus {
+        x.lead_look(out.t);
+        if ov.acquire > 0.0 {
+            x.o.acquiring = true;
+            x.set(F::LidT, x.get(F::LidT).max(0.78 * ov.acquire));
         }
+    }
+    let yoke = x.get(F::Wh) > 0.0;
+    let ordinary = calm
+        || matches!(
+            scene,
+            Scene::Ready
+                | Scene::Stop
+                | Scene::Go
+                | Scene::BlinkOnly
+                | Scene::BlinkTurn
+                | Scene::Lane
+                | Scene::Atc
+                | Scene::Curve
+        );
+    x.o.body_active = s.started && (ordinary || yoke);
+    if x.o.body_active && s.car_fresh {
+        let lateral = if s.standstill {
+            0.0
+        } else {
+            s.v_ego * s.yaw_rate.unwrap_or(0.0)
+        };
+        x.set(F::BodyX, lateral.clamp(-2.5, 2.5));
+        if ordinary {
+            let landing = if !s.standstill && s.a_ego < -0.15 {
+                (1.0 - s.v_ego / 2.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let launch = if scene == Scene::Go {
+                sin(PI * (out.t / 1.5).clamp(0.0, 1.0))
+            } else {
+                0.0
+            };
+            let decel = if s.standstill { 0.0 } else { -s.a_ego };
+            x.set(
+                F::BodyY,
+                (decel + 0.35 * landing + 0.45 * ov.settle - 1.25 * launch).clamp(-1.6, 2.5),
+            );
+        }
+    }
+    if s.started && !matches!(scene, Scene::Lane | Scene::Sleep | Scene::Boot) && !yoke && !ov.focus
+    {
+        let lean = clamp(s.steering_deg / 180.0, -1.0, 1.0);
+        x.set(
+            F::Gx,
+            x.get(F::Gx)
+                - lean
+                    * if s.left_blinker != s.right_blinker {
+                        26.0
+                    } else {
+                        30.0
+                    },
+        );
     }
     // per-axis reaction on top of a calm scene (not over warnings): lateral on = one quick blink and a
     // small pop as the eyes turn mint, lateral off = a brief droop, longitudinal on = a small hop as the

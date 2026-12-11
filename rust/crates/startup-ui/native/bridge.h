@@ -211,6 +211,7 @@ private:
     int viewport[4] = {};
     bool has_scissor = false, scissor_on = false;
     int scissor[4] = {};
+    int height = 0;  // the bound target's height: scissor boxes flip against it, not the frame's
     ::Matrix projection{}, modelview{};
   } offscreen;
   std::vector<::RenderTexture> targets;
