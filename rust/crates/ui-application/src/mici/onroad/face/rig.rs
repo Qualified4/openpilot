@@ -66,8 +66,10 @@ pub enum F {
     Wrot,
     /// Lead car closeness 0 (far / none) … 1 (at the bumper), smoothed so radar noise does not jitter it.
     Lead,
+    BodyX,
+    BodyY,
 }
-pub const FACE_COUNT: usize = 22;
+pub const FACE_COUNT: usize = 24;
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -92,6 +94,8 @@ const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (1.0, 260.0, 0.35),
     (0.0, 140.0, 0.45),
     (0.0, 40.0, 1.0),
+    (0.0, 52.0, 0.54),
+    (0.0, 52.0, 0.54),
 ];
 
 pub type Rgb = [f32; 3];
@@ -104,6 +108,7 @@ pub struct Rig {
     pub t: f32,
     pub targets: Targets,
     pub wind_dir: f32,
+    pub grip_time: f32,
     inited: bool,
 }
 
@@ -128,6 +133,7 @@ impl Rig {
             t: 0.0,
             targets: Targets::default(),
             wind_dir: 1.0,
+            grip_time: 0.0,
             inited: false,
         }
     }
@@ -158,8 +164,21 @@ impl Rig {
         for (spring, target) in self.props.iter_mut().zip(targets.props) {
             spring.t = if target.is_finite() { target } else { 0.0 };
         }
-        let wrot = if targets.rate > 0.0 {
-            super::math::sin(t * std::f32::consts::PI * targets.rate) * 0.08
+        if targets.face[F::Wh as usize] > 0.0 {
+            self.grip_time = if self.targets.face[F::Wh as usize] > 0.0 {
+                (self.grip_time + dt).min(0.9)
+            } else {
+                0.0
+            };
+        }
+        if !targets.body_active {
+            for axis in [F::BodyX, F::BodyY] {
+                self.face[axis as usize].x = 0.0;
+                self.face[axis as usize].v = 0.0;
+            }
+        }
+        let wrot = if targets.face[F::Wh as usize] > 0.0 {
+            -(targets.steer * 0.25).clamp(-40.0, 40.0).to_radians()
         } else {
             0.0
         };
@@ -212,6 +231,12 @@ impl Rig {
                 spring.v = 0.0;
             }
             self.inited = true;
+        }
+        let wheel = &mut self.face[F::Wrot as usize];
+        let bounded = wheel.x.clamp(-40_f32.to_radians(), 40_f32.to_radians());
+        if wheel.x != bounded {
+            wheel.x = bounded;
+            wheel.v = 0.0;
         }
         self.t = t;
         self.targets = targets;

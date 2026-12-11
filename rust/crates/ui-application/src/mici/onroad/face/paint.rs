@@ -842,7 +842,10 @@ impl Painter {
         };
         let land = hop * (1.0 - sin(t * 6.5).abs()).powi(6) * 0.14;
         let rot = v(F::Rot);
-        let pivot = (fx, fy + 40.0);
+        let bx = v(F::BodyX);
+        let by = v(F::BodyY);
+        let scale = 1.0 + 0.026 * by;
+        let pivot = (fx + 14.0 * bx, fy + 40.0 + 12.0 * by);
         let fy_n = fy - 20.0 * clamp(v(F::Wh), 0.0, 1.0);
         let len = v(F::Nlen).max(1.0);
         let cell_x = |i: f32| fx + (len / 2.0 - i - 0.5) * CW;
@@ -915,7 +918,7 @@ impl Painter {
             let red = tg.colors.get(EYE) == Some(&pal.bad);
             let quiet =
                 v(F::LidT) < 0.6 && v(F::Swirl) < 0.5 && v(F::Star) < 0.5 && nm < 0.2 && !red;
-            let bl = if quiet {
+            let bl = if quiet && !tg.acquiring {
                 blink(if tg.slow { t / 1.7 } else { t })
             } else {
                 1.0
@@ -985,6 +988,9 @@ impl Painter {
                 let ey = if back { py } else { lerp(py, fy_n, e1) };
                 let ww = w * asym * if back { wsc } else { lerp(wsc, 1.0, e1) };
                 let hh = h * asym * if back { hsc } else { lerp(hsc, 1.0, e1) };
+                let ex = pivot.0 + (ex - fx) * scale;
+                let ey = pivot.1 + (ey - fy - 40.0) * scale;
+                let (ww, hh) = (ww * scale, hh * scale);
                 let xx = clamp(v(F::Xx), 0.0, 1.15);
                 if xx > 0.02 && nm < 0.05 {
                     let l = lerp(ww, ww * 0.78, xx.min(1.0));
@@ -1014,7 +1020,7 @@ impl Painter {
                     &lids,
                     mir,
                     t,
-                    (rot, pivot.0, pivot.1),
+                    (rot + 0.046 * bx, pivot.0, pivot.1),
                     eye,
                     e_a,
                 );
@@ -1102,24 +1108,9 @@ impl Painter {
                     tint: pen.rgba(tint, clamp(wh, 0.0, 1.0)),
                 })?;
             }
-            let cyc = if tg.rate > 2.0 { 1.6 } else { 2.4 };
-            let hp = wrap(t, cyc) / cyc;
-            let drop = if hp < 0.5 {
-                0.0
-            } else if hp < 0.62 {
-                ease((hp - 0.5) / 0.12)
-            } else if hp < 0.82 {
-                1.0
-            } else {
-                1.0 - ease((hp - 0.82) / 0.18)
-            };
+            let drop = ease(clamp((rig.grip_time - 0.12) / 0.55, 0.0, 1.0));
             let bob = sin(t * PI * 2.0 / 1.1) * 3.0 * (1.0 - drop);
-            // mockup: hands live in the yoke's rotated frame and squash as they land on the grips
-            let land = if (0.6..0.7).contains(&hp) {
-                sin(PI * (hp - 0.6) / 0.1)
-            } else {
-                0.0
-            };
+            let land = sin(PI * clamp((rig.grip_time - 0.55) / 0.35, 0.0, 1.0));
             let (rc, rs) = (cos(v(F::Wrot)), sin(v(F::Wrot)));
             for d in [-1.0, 1.0] {
                 let hx = d * (lerp(r + 38.0, r + 8.0, drop) + bob + r * 0.04);

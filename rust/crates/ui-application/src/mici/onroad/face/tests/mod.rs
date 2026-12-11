@@ -19,6 +19,7 @@ const DT: f64 = 0.05;
 fn driving() -> Signals {
     Signals {
         car_seen: true,
+        car_fresh: true,
         started: true,
         enabled: true,
         engageable: true,
@@ -948,4 +949,188 @@ fn per_axis_reactions_and_lead_gap() {
     assert_eq!(gap(60.0), 0.0);
     assert!(gap(20.0) > 0.3 && gap(20.0) < gap(8.0));
     assert_eq!(gap(5.0), 1.0);
+}
+
+#[test]
+fn body_inertia_and_yoke_transitions() {
+    let s = Signals {
+        a_ego: -1.0,
+        yaw_rate: Some(0.10),
+        steering_deg: 80.0,
+        ..driving()
+    };
+    let frame = |scene, signals, t| Output {
+        scene,
+        signals,
+        t,
+        overlays: Overlays::default(),
+        speed_dir: 1,
+    };
+    let mut r = Rig::new();
+    let step = |r: &mut Rig, scene, signals, t| {
+        r.update(1.0 / 30.0, t, targets(&frame(scene, signals, t), &DAY))
+    };
+    step(&mut r, Scene::Cruise, s, 0.0);
+    assert_eq!((r.v(F::BodyY), r.v(F::BodyX)), (1.0, 2.0));
+    let accel = Signals {
+        a_ego: 1.0,
+        yaw_rate: None,
+        ..s
+    };
+    for i in 0..90 {
+        step(&mut r, Scene::Cruise, accel, i as f32 / 30.0);
+    }
+    assert!(r.v(F::BodyY) < -0.99 && r.v(F::BodyX).abs() < 0.001);
+    step(&mut r, Scene::HardBrake, s, 0.1);
+    for axis in [F::BodyX, F::BodyY] {
+        assert_eq!((r.spring(axis).x, r.spring(axis).v), (0.0, 0.0));
+    }
+    step(&mut r, Scene::SteerSat, s, 0.0);
+    assert_eq!(r.grip_time, 0.0);
+    for i in 1..130 {
+        step(&mut r, Scene::SteerSat, s, i as f32 / 30.0);
+    }
+    assert_eq!(r.grip_time, 0.9);
+    assert!((r.v(F::Wrot).to_degrees() + 20.0).abs() < 0.01);
+    for angle in [-400.0, 400.0] {
+        for i in 0..60 {
+            step(
+                &mut r,
+                Scene::Hands,
+                Signals {
+                    steering_deg: angle,
+                    ..s
+                },
+                i as f32 / 30.0,
+            );
+            assert!(r.v(F::Wrot).to_degrees().abs() <= 40.00001);
+            assert_eq!(r.grip_time, 0.9);
+        }
+    }
+    step(&mut r, Scene::Cruise, s, 0.0);
+    step(&mut r, Scene::Hands, s, 0.0);
+    assert_eq!(r.grip_time, 0.0);
+    for scene in Scene::ALL {
+        let t = targets(&frame(scene, s, 0.8), &DAY);
+        assert_eq!(t.props[p::I_LEAD] > 0.0, scene == Scene::LeadBrake);
+    }
+}
+
+#[test]
+fn stop_landing_and_lead_edges_require_continuity() {
+    let (mut d, mut now) = settled();
+    let mut s = driving();
+    let mut sample = |s: Signals| {
+        now += DT;
+        d.step(now, s)
+    };
+    for i in 0..20 {
+        s.radar_frame = Some(i);
+        sample(s);
+    }
+    s.lead = true;
+    s.lead_track = 22;
+    s.lead_d = 16.0;
+    let mut blink = false;
+    for i in 20..35 {
+        s.radar_frame = Some(i);
+        blink |= sample(s).overlays.acquire > 0.0;
+    }
+    assert!(blink);
+    s.standstill = true;
+    s.v_ego = 0.0;
+    let mut landing = 0;
+    let mut previous = false;
+    for i in 35..90 {
+        s.radar_frame = Some(i);
+        let o = sample(s);
+        let active = o.overlays.settle > 0.0;
+        landing += usize::from(active && !previous);
+        previous = active;
+    }
+    assert_eq!(landing, 1);
+    s.lead_v = 1.0;
+    let mut depart = false;
+    for i in 90..100 {
+        s.lead_d += 0.15;
+        s.radar_frame = Some(i);
+        depart |= sample(s).overlays.depart > 0.0;
+    }
+    assert!(depart);
+    s.radar_frame = None;
+    assert_eq!(sample(s).overlays.depart, 0.0);
+    for i in 100..109 {
+        s.radar_frame = Some(i);
+        assert_eq!(sample(s).overlays.acquire, 0.0);
+    }
+}
+
+#[test]
+fn attentive_eyes_stay_open_while_following_and_waiting() {
+    for distance in [5.0, 20.0, 60.0] {
+        for scene in [
+            Scene::Cruise,
+            Scene::Lead,
+            Scene::StatLead,
+            Scene::Cutin,
+            Scene::Stop,
+        ] {
+            let out = Output {
+                scene,
+                t: 3.2,
+                speed_dir: 1,
+                overlays: Overlays {
+                    focus: true,
+                    ..Overlays::default()
+                },
+                signals: Signals {
+                    lead: true,
+                    lead_d: distance,
+                    ..driving()
+                },
+            };
+            let t = targets(&out, &DAY);
+            assert!(t.face[F::LidT as usize] <= if scene == Scene::Stop { 0.18 } else { 0.10 });
+            if matches!(scene, Scene::Cruise | Scene::Lead) {
+                assert_eq!(t.face[F::Ew as usize], 66.0 * 0.96);
+                assert_eq!(t.face[F::Gx as usize], 0.0);
+                assert!(t.face[F::Gy as usize] < 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn following_keeps_shorter_glances_and_longer_rests() {
+    fn sample(t: f32, distance: Option<f32>) -> f32 {
+        let out = Output {
+            scene: Scene::Cruise,
+            t,
+            speed_dir: 1,
+            signals: Signals {
+                lead: distance.is_some(),
+                lead_d: distance.unwrap_or(0.0),
+                ..driving()
+            },
+            overlays: Overlays {
+                focus: distance.is_some(),
+                ..Overlays::default()
+            },
+        };
+        targets(&out, &DAY).face[F::Gx as usize]
+    }
+    let first = |gap| {
+        (0..400)
+            .find(|i| sample(*i as f32 * 0.05, gap).abs() > 0.0)
+            .unwrap() as f32
+            * 0.05
+    };
+    let plain = first(None);
+    let following = first(Some(50.0));
+    assert!((following - plain * 1.5).abs() < 0.1);
+    let amplitude = sample(plain + 0.3, None);
+    assert!(amplitude.abs() > 1.0);
+    assert!((sample(following + 0.3, Some(50.0)) / amplitude - 0.5).abs() < 0.001);
+    assert!((sample(following + 0.3, Some(5.0)) / amplitude - 0.3).abs() < 0.001);
+    assert_eq!(sample(following + 3.0, Some(50.0)), 0.0);
 }

@@ -112,6 +112,10 @@ pub struct Signals {
     pub standstill: bool,
     pub v_ego: f32,
     pub a_ego: f32,
+    pub car_fresh: bool,
+    pub yaw_rate: Option<f32>,
+    pub radar_frame: Option<i64>,
+    pub lead_track: i32,
     pub left_blinker: bool,
     pub right_blinker: bool,
     pub left_blindspot: bool,
@@ -171,6 +175,10 @@ impl Signals {
         standstill: false,
         v_ego: 0.0,
         a_ego: 0.0,
+        car_fresh: false,
+        yaw_rate: None,
+        radar_frame: None,
+        lead_track: -1,
         left_blinker: false,
         right_blinker: false,
         left_blindspot: false,
@@ -277,6 +285,11 @@ fn car(s: &mut Signals, sm: &State) -> Read {
     s.standstill = cs.get_standstill();
     s.v_ego = cs.get_v_ego();
     s.a_ego = cs.get_a_ego();
+    s.car_fresh = sm
+        .topic("carState")
+        .is_ok_and(|t| t.seen && t.valid && t.alive)
+        && cs.get_can_valid();
+    s.yaw_rate = (s.car_fresh && cs.get_yaw_rate().is_finite()).then(|| cs.get_yaw_rate());
     s.left_blinker = cs.get_left_blinker();
     s.right_blinker = cs.get_right_blinker();
     s.left_blindspot = cs.get_left_blindspot();
@@ -306,6 +319,17 @@ fn control(s: &mut Signals, sm: &State) -> Read {
 
 fn radar(s: &mut Signals, sm: &State) -> Read {
     let lead = messages::radar_state(sm)?.get_lead_one()?;
+    let topic = sm.topic("radarState")?;
+    if !(topic.seen
+        && topic.alive
+        && topic.valid
+        && lead.get_d_rel().is_finite()
+        && lead.get_v_rel().is_finite())
+    {
+        return Ok(());
+    }
+    s.radar_frame = Some(topic.receive_frame);
+    s.lead_track = lead.get_radar_track_id();
     s.lead = lead.get_status();
     s.lead_d = lead.get_d_rel();
     s.lead_v = lead.get_v_rel();

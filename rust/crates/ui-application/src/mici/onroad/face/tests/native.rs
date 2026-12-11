@@ -19,6 +19,7 @@ use std::path::Path;
 pub fn cases() -> Vec<(&'static str, Scene, Signals, Overlays, f32)> {
     let base = Signals {
         v_cruise: 60.0,
+        car_fresh: true,
         ..driving()
     };
     let ov = |eye_on: bool, corner: Corner| Overlays {
@@ -180,6 +181,49 @@ pub fn cases() -> Vec<(&'static str, Scene, Signals, Overlays, f32)> {
             ov(false, Corner::None),
             1.0,
         ),
+        (
+            "17_yoke_straight",
+            Scene::SteerSat,
+            base,
+            ov(true, Corner::None),
+            2.0,
+        ),
+        (
+            "18_yoke_left_curve",
+            Scene::SteerSat,
+            Signals {
+                yaw_rate: Some(0.10),
+                ..base
+            },
+            ov(true, Corner::None),
+            2.0,
+        ),
+        (
+            "19_follow_braking",
+            Scene::Lead,
+            Signals {
+                lead: true,
+                lead_d: 9.0,
+                a_ego: -1.4,
+                ..base
+            },
+            Overlays {
+                focus: true,
+                ..ov(true, spd)
+            },
+            2.0,
+        ),
+        (
+            "20_stopped",
+            Scene::Stop,
+            Signals {
+                standstill: true,
+                v_ego: 0.0,
+                ..base
+            },
+            ov(true, Corner::None),
+            2.0,
+        ),
     ]
 }
 
@@ -191,6 +235,7 @@ fn mockup_steer(name: &str, t: f32) -> f32 {
     };
     match name {
         "01_cruise" | "02_lat_only" | "03_long_only" => sin(t * 0.7) * 6.0,
+        "17_yoke_straight" | "18_yoke_left_curve" => 80.0,
         "05_curve_left" => curve(t, 1.0),
         "06_curve_right" | "07_atc_right" => curve(t, -1.0),
         _ => 0.0,
@@ -313,6 +358,17 @@ fn raster_visuals() {
         }
         let mut raster = super::raster::Raster::new(1072, 480);
         raster.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
+        let yoke_tex = if rig.v(super::super::rig::F::Wh) > 0.01 {
+            let texture = raster
+                .upload_pixels(PixelBuffer {
+                    dimensions: (yoke::WIDTH as i32, yoke::HEIGHT as i32),
+                    rgba: &yoke::rasterize(),
+                })
+                .expect("software yoke texture");
+            Some((texture.id(), yoke::WIDTH as f32, yoke::HEIGHT as f32))
+        } else {
+            None
+        };
         let mut pen = Pen {
             draw: &mut raster,
             ox: 0.0,
@@ -321,7 +377,7 @@ fn raster_visuals() {
             calls: 0,
         };
         painter
-            .paint(&mut pen, &rig, &DAY, at, None)
+            .paint(&mut pen, &rig, &DAY, at, yoke_tex)
             .expect("paint");
         std::fs::write(format!("{dir}/{name}.png"), raster.downsample().png()).expect("write");
     }
