@@ -493,7 +493,7 @@ fn driver_monitoring_gauge_phone_and_lockout() {
 
 #[test]
 fn curve_and_atc_direction() {
-    for (v, want) in [(-50, -1.0), (50, 1.0), (300, 0.0)] {
+    for (v, want) in [(-65, -1.0), (65, 1.0)] {
         let (mut d, mut now) = settled();
         let o = last(&run(
             &mut d,
@@ -507,6 +507,20 @@ fn curve_and_atc_direction() {
         ));
         assert_eq!(o.scene, Scene::Curve);
         assert_eq!(targets(&o, &DAY).cdir, want, "vTurnSpeed {v}");
+    }
+    for v in [-250, 250] {
+        let (mut d, mut now) = settled();
+        let o = last(&run(
+            &mut d,
+            &mut now,
+            Signals {
+                source: Source::Vturn,
+                vturn_speed: v,
+                ..driving()
+            },
+            0.5,
+        ));
+        assert_ne!(o.scene, Scene::Curve, "vTurnSpeed {v} is inactive");
     }
     let (mut d, mut now) = settled();
     let o = last(&run(

@@ -548,7 +548,8 @@ impl Director {
             Scene::DmSearch
         } else if navigating(Source::Atc) || (s.enabled && s.atc_active) {
             Scene::Atc
-        } else if navigating(Source::Vturn) {
+        } else if navigating(Source::Vturn) && (1..200).contains(&s.vturn_speed.abs()) {
+            // vTurnSpeed is only an active curve target while |v| < 200
             Scene::Curve
         } else if navigating(Source::Hda) && s.desired_speed < s.v_cruise {
             Scene::Limit
