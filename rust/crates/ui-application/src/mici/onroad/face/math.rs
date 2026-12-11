@@ -1,0 +1,53 @@
+//! Scalar helpers. Transcendentals go through f64 (`sin`, `cos`, `exp`, `atan2`), which the UI binary
+//! already imports, so the face adds no new libm symbols (`sinf`, `expf`, …) to the ELF.
+pub fn sin(x: f32) -> f32 {
+    f64::from(x).sin() as f32
+}
+pub fn cos(x: f32) -> f32 {
+    f64::from(x).cos() as f32
+}
+pub fn exp(x: f32) -> f32 {
+    f64::from(x).exp() as f32
+}
+pub fn atan2(y: f32, x: f32) -> f32 {
+    f64::from(y).atan2(f64::from(x)) as f32
+}
+/// NaN-safe clamp: NaN becomes `lo`.
+pub fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
+    if x.is_nan() {
+        lo
+    } else {
+        x.max(lo).min(hi)
+    }
+}
+pub fn lerp(a: f32, b: f32, k: f32) -> f32 {
+    a + (b - a) * k
+}
+/// Smoothstep-like ease used throughout the mockup (`ease`).
+pub fn ease(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+pub fn ease_in(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0);
+    x * x * x
+}
+pub fn back_out(x: f32) -> f32 {
+    let x = clamp(x, 0.0, 1.0) - 1.0;
+    let s = 1.9;
+    1.0 + (s + 1.0) * x * x * x + s * x * x
+}
+/// `x mod m` in [0, m).
+pub fn wrap(x: f32, m: f32) -> f32 {
+    if m <= 0.0 || !x.is_finite() {
+        return 0.0;
+    }
+    // floor-based (frintm on aarch64): `%` on floats would import fmodf
+    let r = x - (x / m).floor() * m;
+    clamp(r, 0.0, m)
+}
+/// Deterministic hash noise in [0, 1) (mockup `rnd`).
+pub fn rnd(k: f32, a: f32, b: f32) -> f32 {
+    let x = (f64::from(k) * f64::from(a) + f64::from(b)).sin() * 43758.5453;
+    (x - x.floor()) as f32
+}

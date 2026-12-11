@@ -1,0 +1,470 @@
+//! One frame of inputs for the face, copied out of the SubMaster and UI state.
+//! A topic that is missing or unreadable falls back to the neutral value: the face never fails a frame.
+use crate::state::{messages, UiState};
+use openpilot_cereal::{
+    car_capnp::car_state::GearShifter,
+    log_capnp::{
+        device_state::NetworkType,
+        driver_monitoring_state::{AlertLevel, MonitoringPolicy},
+        event,
+        live_calibration_data::Status,
+        onroad_event::EventName,
+        selfdrive_state::AlertStatus,
+        LaneChangeState,
+    },
+};
+use openpilot_messaging::state::State;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Gear {
+    #[default]
+    Other,
+    Park,
+    Drive,
+    Neutral,
+    Reverse,
+}
+
+/// `carrotMan.desiredSource`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Source {
+    #[default]
+    None,
+    Hda,
+    Atc,
+    Vturn,
+    Bump,
+    School,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Calibration {
+    #[default]
+    Calibrated,
+    Uncalibrated,
+    Recalibrating,
+    Invalid,
+}
+
+/// `onroadEvents` the face reacts to, one bit each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Events(pub u32);
+impl Events {
+    pub const FCW: u32 = 1;
+    pub const AEB: u32 = 1 << 1;
+    pub const IMPACT: u32 = 1 << 2;
+    pub const STEER_SAT: u32 = 1 << 3;
+    pub const CALIB_INVALID: u32 = 1 << 4;
+    pub const DEVICE: u32 = 1 << 5;
+    pub const FAULT: u32 = 1 << 6;
+    pub const GAS_OVERRIDE: u32 = 1 << 7;
+    pub const STEER_OVERRIDE: u32 = 1 << 8;
+    pub const CUTIN: u32 = 1 << 9;
+    pub const LANE_BLOCKED: u32 = 1 << 10;
+    pub const BRAKE_HOLD: u32 = 1 << 11;
+    pub const RESUME: u32 = 1 << 12;
+    pub const STAT_LEAD: u32 = 1 << 13;
+    pub const PERSONALITY: u32 = 1 << 14;
+    pub const BOOKMARK: u32 = 1 << 15;
+    pub const UNRESP: u32 = 1 << 16;
+    pub const LDW: u32 = 1 << 17;
+    pub const REBOOT: u32 = 1 << 18;
+    pub const NO_ENTRY: u32 = 1 << 19;
+    pub const BRAKE_HOLD_NO_ENTRY: u32 = 1 << 20;
+    pub const fn has(self, bit: u32) -> bool {
+        self.0 & bit != 0
+    }
+}
+
+/// Device-state reasons in display order (mockup `device`).
+pub const DEVICE_REASONS: [&str; 6] = [
+    "과열",
+    "저장공간 부족",
+    "메모리 부족",
+    "모델 지연",
+    "eGPU 연결 끊김",
+    "카메라 오류",
+];
+/// Engage refusal reasons (mockup `noengage`).
+pub const NO_ENTRY_REASONS: [&str; 8] = [
+    "문 열림",
+    "안전벨트",
+    "기어 확인",
+    "주차 브레이크",
+    "ESP 꺼짐",
+    "크루즈 꺼짐",
+    "속도 낮음",
+    "켤 수 없음",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Signals {
+    /// carState has been received at least once (boot screen until then).
+    pub car_seen: bool,
+    pub started: bool,
+    pub enabled: bool,
+    pub engageable: bool,
+    pub critical: bool,
+    pub refuse_sound: bool,
+    pub lat_active: bool,
+    pub long_active: bool,
+    pub gear: Gear,
+    pub standstill: bool,
+    pub v_ego: f32,
+    pub a_ego: f32,
+    pub left_blinker: bool,
+    pub right_blinker: bool,
+    pub left_blindspot: bool,
+    pub right_blindspot: bool,
+    pub steering_deg: f32,
+    pub v_cruise: f32,
+    pub brake_hold: bool,
+    pub lead: bool,
+    pub lead_d: f32,
+    pub lead_v: f32,
+    pub fcw: bool,
+    pub traffic: i32,
+    pub lane_change: bool,
+    pub face_detected: bool,
+    pub dm_level: u8,
+    pub dm_vision: bool,
+    pub dm_pose: bool,
+    pub dm_phone: bool,
+    pub awareness: f32,
+    pub pose_yaw: f32,
+    pub pose_pitch: f32,
+    pub lockout: bool,
+    pub lockout_recovery: f32,
+    pub calibration: Calibration,
+    pub cal_perc: f32,
+    pub source: Source,
+    pub desired_speed: f32,
+    pub road_limit: i32,
+    /// -1 left, 1 right, 0 none (`carrotMan.xTurnInfo` 1 = left, 2 = right).
+    pub turn_dir: i8,
+    pub turn_dist: i32,
+    pub atc_active: bool,
+    pub vturn_speed: i32,
+    pub wifi: bool,
+    pub egpu_present: bool,
+    pub egpu_loading: bool,
+    pub egpu_active: bool,
+    pub egpu_failed: bool,
+    pub personality: i32,
+    pub events: Events,
+    pub device_reason: u8,
+    pub no_entry_reason: u8,
+}
+
+impl Signals {
+    /// Everything off: what the face assumes before any message arrives.
+    pub const NEUTRAL: Signals = Signals {
+        car_seen: false,
+        started: false,
+        enabled: false,
+        engageable: false,
+        critical: false,
+        refuse_sound: false,
+        lat_active: false,
+        long_active: false,
+        gear: Gear::Other,
+        standstill: false,
+        v_ego: 0.0,
+        a_ego: 0.0,
+        left_blinker: false,
+        right_blinker: false,
+        left_blindspot: false,
+        right_blindspot: false,
+        steering_deg: 0.0,
+        v_cruise: 0.0,
+        brake_hold: false,
+        lead: false,
+        lead_d: 0.0,
+        lead_v: 0.0,
+        fcw: false,
+        traffic: 0,
+        lane_change: false,
+        face_detected: true,
+        dm_level: 0,
+        dm_vision: true,
+        dm_pose: false,
+        dm_phone: false,
+        awareness: 100.0,
+        pose_yaw: 0.0,
+        pose_pitch: 0.0,
+        lockout: false,
+        lockout_recovery: 100.0,
+        calibration: Calibration::Calibrated,
+        cal_perc: 100.0,
+        source: Source::None,
+        desired_speed: 0.0,
+        road_limit: 0,
+        turn_dir: 0,
+        turn_dist: 0,
+        atc_active: false,
+        vturn_speed: 0,
+        wifi: false,
+        egpu_present: false,
+        egpu_loading: false,
+        egpu_active: false,
+        egpu_failed: false,
+        personality: 1,
+        events: Events(0),
+        device_reason: 0,
+        no_entry_reason: 0,
+    };
+
+    /// Reads one frame. Each source is read on its own so one bad topic only neutralises its own fields.
+    pub fn read(ui: &UiState, sm: &State) -> Self {
+        let mut s = Self::NEUTRAL;
+        s.started = ui.started;
+        s.personality = ui.personality;
+        s.egpu_present = ui.slow.usbgpu_present;
+        s.egpu_loading = ui.slow.usbgpu_loading;
+        s.egpu_active = ui.slow.usbgpu_active;
+        s.egpu_failed = ui.slow.usbgpu_startup_failed;
+        s.car_seen = sm.topic("carState").is_ok_and(|topic| topic.seen);
+        let _ = car(&mut s, sm);
+        let _ = selfdrive(&mut s, sm);
+        let _ = control(&mut s, sm);
+        let _ = radar(&mut s, sm);
+        let _ = plan(&mut s, sm);
+        let _ = model(&mut s, sm);
+        let _ = monitoring(&mut s, sm);
+        let _ = calibration(&mut s, sm);
+        let _ = carrot(&mut s, sm);
+        let _ = device(&mut s, sm);
+        let _ = events(&mut s, sm);
+        s.sanitize();
+        s
+    }
+
+    /// Non-finite numbers become neutral so nothing downstream sees NaN.
+    pub fn sanitize(&mut self) {
+        let fix = |value: &mut f32, neutral: f32| {
+            if !value.is_finite() {
+                *value = neutral;
+            }
+        };
+        fix(&mut self.v_ego, 0.0);
+        fix(&mut self.a_ego, 0.0);
+        fix(&mut self.steering_deg, 0.0);
+        fix(&mut self.v_cruise, 0.0);
+        fix(&mut self.lead_d, 0.0);
+        fix(&mut self.lead_v, 0.0);
+        fix(&mut self.awareness, 100.0);
+        fix(&mut self.pose_yaw, 0.0);
+        fix(&mut self.pose_pitch, 0.0);
+        fix(&mut self.lockout_recovery, 100.0);
+        fix(&mut self.cal_perc, 100.0);
+        fix(&mut self.desired_speed, 0.0);
+    }
+}
+
+type Read = Result<(), crate::Error>;
+
+fn car(s: &mut Signals, sm: &State) -> Read {
+    let cs = messages::car_state(sm)?;
+    s.gear = match cs.get_gear_shifter() {
+        Ok(GearShifter::Park) => Gear::Park,
+        Ok(GearShifter::Drive | GearShifter::Sport | GearShifter::Low | GearShifter::Eco) => {
+            Gear::Drive
+        }
+        Ok(GearShifter::Neutral) => Gear::Neutral,
+        Ok(GearShifter::Reverse) => Gear::Reverse,
+        _ => Gear::Other,
+    };
+    s.standstill = cs.get_standstill();
+    s.v_ego = cs.get_v_ego();
+    s.a_ego = cs.get_a_ego();
+    s.left_blinker = cs.get_left_blinker();
+    s.right_blinker = cs.get_right_blinker();
+    s.left_blindspot = cs.get_left_blindspot();
+    s.right_blindspot = cs.get_right_blindspot();
+    s.steering_deg = cs.get_steering_angle_deg();
+    s.v_cruise = cs.get_v_cruise_cluster();
+    s.brake_hold = cs.get_brake_hold_active();
+    Ok(())
+}
+
+fn selfdrive(s: &mut Signals, sm: &State) -> Read {
+    let ss = messages::selfdrive_state(sm)?;
+    s.enabled = ss.get_enabled();
+    s.engageable = ss.get_engageable();
+    s.critical = ss.get_alert_status() == Ok(AlertStatus::Critical);
+    s.refuse_sound = ss.get_alert_sound()
+        == Ok(openpilot_cereal::car_capnp::car_control::h_u_d_control::AudibleAlert::Refuse);
+    Ok(())
+}
+
+fn control(s: &mut Signals, sm: &State) -> Read {
+    let cc = messages::car_control(sm)?;
+    s.lat_active = cc.get_lat_active();
+    s.long_active = cc.get_long_active();
+    Ok(())
+}
+
+fn radar(s: &mut Signals, sm: &State) -> Read {
+    let lead = messages::radar_state(sm)?.get_lead_one()?;
+    s.lead = lead.get_status();
+    s.lead_d = lead.get_d_rel();
+    s.lead_v = lead.get_v_rel();
+    Ok(())
+}
+
+fn plan(s: &mut Signals, sm: &State) -> Read {
+    let plan = messages::longitudinal_plan(sm)?;
+    s.fcw = plan.get_fcw();
+    s.traffic = plan.get_traffic_state();
+    Ok(())
+}
+
+fn model(s: &mut Signals, sm: &State) -> Read {
+    let state = messages::model(sm)?.get_meta()?.get_lane_change_state();
+    s.lane_change = matches!(
+        state,
+        Ok(LaneChangeState::LaneChangeStarting | LaneChangeState::LaneChangeFinishing)
+    );
+    Ok(())
+}
+
+fn monitoring(s: &mut Signals, sm: &State) -> Read {
+    let dm = messages::driver_monitoring_state(sm)?;
+    s.dm_level = match dm.get_alert_level() {
+        Ok(AlertLevel::One) => 1,
+        Ok(AlertLevel::Two) => 2,
+        Ok(AlertLevel::Three) => 3,
+        _ => 0,
+    };
+    s.dm_vision = dm.get_active_policy() != Ok(MonitoringPolicy::Wheeltouch);
+    s.lockout = dm.get_lockout();
+    s.lockout_recovery = f32::from(dm.get_lockout_recovery_percent());
+    let vision = dm.get_vision_policy_state()?;
+    s.face_detected = vision.get_face_detected();
+    s.awareness = f32::from(if s.dm_vision {
+        vision.get_awareness_percent()
+    } else {
+        dm.get_wheeltouch_policy_state()?.get_awareness_percent()
+    });
+    let types = vision.get_distracted_types()?;
+    s.dm_pose = types.get_pose() || types.get_eye();
+    s.dm_phone = types.get_phone();
+    let pose = vision.get_pose()?;
+    s.pose_yaw = pose.get_yaw();
+    s.pose_pitch = pose.get_pitch();
+    Ok(())
+}
+
+fn calibration(s: &mut Signals, sm: &State) -> Read {
+    let topic = sm.topic("liveCalibration")?;
+    if !topic.seen {
+        return Ok(());
+    }
+    if let event::Which::LiveCalibration(value) = topic.event()?.which()? {
+        let calibration = value?;
+        s.calibration = match calibration.get_cal_status() {
+            Ok(Status::Uncalibrated) => Calibration::Uncalibrated,
+            Ok(Status::Recalibrating) => Calibration::Recalibrating,
+            Ok(Status::Invalid) => Calibration::Invalid,
+            _ => Calibration::Calibrated,
+        };
+        s.cal_perc = f32::from(calibration.get_cal_perc());
+    }
+    Ok(())
+}
+
+fn carrot(s: &mut Signals, sm: &State) -> Read {
+    let man = messages::carrot_man(sm)?;
+    let source = man.get_desired_source()?.to_str()?;
+    s.source = match source {
+        "hda" => Source::Hda,
+        "atc" => Source::Atc,
+        "vturn" => Source::Vturn,
+        "hda_bump" => Source::Bump,
+        "school" => Source::School,
+        _ => Source::None,
+    };
+    let atc = man.get_atc_type()?.to_str()?;
+    s.atc_active = matches!(atc, "atc left" | "atc right" | "turn left" | "turn right");
+    s.desired_speed = man.get_desired_speed() as f32;
+    s.road_limit = man.get_n_road_limit_speed();
+    s.turn_dir = match man.get_x_turn_info() {
+        1 => -1,
+        2 => 1,
+        _ if atc.ends_with("left") => -1,
+        _ if atc.ends_with("right") => 1,
+        _ => 0,
+    };
+    s.turn_dist = man.get_x_dist_to_turn();
+    s.vturn_speed = man.get_v_turn_speed();
+    Ok(())
+}
+
+fn device(s: &mut Signals, sm: &State) -> Read {
+    s.wifi = messages::device_state(sm)?.get_network_type() == Ok(NetworkType::Wifi);
+    Ok(())
+}
+
+fn events(s: &mut Signals, sm: &State) -> Read {
+    let mut bits = 0;
+    for event in messages::onroad_events(sm)? {
+        let Ok(name) = event.get_name() else {
+            continue;
+        };
+        let device = |reason: u8, s: &mut Signals| {
+            s.device_reason = reason;
+            Events::DEVICE
+        };
+        bits |= match name {
+            EventName::Fcw | EventName::StockFcw => Events::FCW,
+            EventName::Aeb | EventName::StockAeb => Events::AEB,
+            EventName::ImpactDetected => Events::IMPACT,
+            EventName::SteerSaturated => Events::STEER_SAT,
+            EventName::CalibrationInvalid => Events::CALIB_INVALID,
+            EventName::Overheat => device(0, s),
+            EventName::OutOfSpace => device(1, s),
+            EventName::LowMemory => device(2, s),
+            EventName::ModeldLagging => device(3, s),
+            EventName::JetlinkLost => device(4, s),
+            EventName::CameraMalfunction => device(5, s),
+            EventName::CommIssue
+            | EventName::CommIssueAvgFreq
+            | EventName::CanError
+            | EventName::ControlsMismatch
+            | EventName::ProcessNotRunning => Events::FAULT,
+            EventName::GasPressedOverride => Events::GAS_OVERRIDE,
+            EventName::SteerOverride => Events::STEER_OVERRIDE,
+            EventName::RadarCutin => Events::CUTIN,
+            EventName::LaneChangeBlocked => Events::LANE_BLOCKED,
+            EventName::BrakeHold if event.get_no_entry() => {
+                Events::BRAKE_HOLD | Events::BRAKE_HOLD_NO_ENTRY
+            }
+            EventName::BrakeHold => Events::BRAKE_HOLD,
+            EventName::ResumeRequired => Events::RESUME,
+            EventName::RadarStationaryLead => Events::STAT_LEAD,
+            EventName::PersonalityChanged => Events::PERSONALITY,
+            EventName::UserBookmark => Events::BOOKMARK,
+            EventName::DriverUnresponsive1
+            | EventName::DriverUnresponsive2
+            | EventName::DriverUnresponsive3 => Events::UNRESP,
+            EventName::Ldw => Events::LDW,
+            EventName::UpdateRebootRequired => Events::REBOOT,
+            _ if event.get_no_entry() => {
+                s.no_entry_reason = match name {
+                    EventName::DoorOpen => 0,
+                    EventName::SeatbeltNotLatched => 1,
+                    EventName::WrongGear => 2,
+                    EventName::ParkBrake => 3,
+                    EventName::EspDisabled => 4,
+                    EventName::CruiseDisabled => 5,
+                    EventName::BelowEngageSpeed => 6,
+                    _ => 7,
+                };
+                Events::NO_ENTRY
+            }
+            _ => 0,
+        };
+    }
+    s.events = Events(bits);
+    Ok(())
+}

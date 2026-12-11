@@ -1,0 +1,214 @@
+//! Spring rig (mockup `Sp`/`stepSp`/`update`): every face parameter chases its target through a damped
+//! spring. Semi-implicit Euler with sub-steps ≤ 1/240 s keeps the mockup's 60 fps stiffness stable at the
+//! device's 20 fps. Fixed arrays only: no allocation per frame.
+use super::{
+    math::{clamp, exp},
+    targets::{Targets, PROPS},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    pub x: f32,
+    pub v: f32,
+    pub t: f32,
+    pub k: f32,
+    pub c: f32,
+}
+impl Spring {
+    pub fn new(x: f32, k: f32, zeta: f32) -> Self {
+        Self {
+            x,
+            v: 0.0,
+            t: x,
+            k,
+            c: 2.0 * k.sqrt() * zeta,
+        }
+    }
+    pub fn tune(&mut self, k: f32, zeta: f32) {
+        self.k = k;
+        self.c = 2.0 * k.sqrt() * zeta;
+    }
+    fn step(&mut self, dt: f32) {
+        let a = self.k * (self.t - self.x) - self.c * self.v;
+        self.v += a * dt;
+        self.x += self.v * dt;
+        if !(self.x.is_finite() && self.v.is_finite()) {
+            self.x = if self.t.is_finite() { self.t } else { 0.0 };
+            self.v = 0.0;
+        }
+    }
+}
+
+/// Face parameters (mockup `FACE`, mouth dropped: the face speaks with its eyes only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum F {
+    Ew,
+    Eh,
+    Er,
+    Asym,
+    LidT,
+    Tilt,
+    LidB,
+    Bend,
+    Star,
+    Swirl,
+    Xx,
+    Gx,
+    Gy,
+    Sx,
+    Rot,
+    Hop,
+    Nm,
+    Wh,
+    Nlen,
+    GpuS,
+    Wrot,
+}
+pub const FACE_COUNT: usize = 21;
+/// (rest value, stiffness, damping ratio) from mockup `FACE`.
+const FACE: [(f32, f32, f32); FACE_COUNT] = [
+    (66.0, 200.0, 0.5),
+    (78.0, 200.0, 0.45),
+    (31.0, 200.0, 0.7),
+    (0.0, 150.0, 0.6),
+    (0.0, 170.0, 0.7),
+    (0.0, 150.0, 0.7),
+    (0.0, 170.0, 0.7),
+    (0.0, 120.0, 0.8),
+    (0.0, 150.0, 0.55),
+    (0.0, 90.0, 1.0),
+    (0.0, 150.0, 0.55),
+    (0.0, 90.0, 0.62),
+    (0.0, 90.0, 0.62),
+    (0.0, 40.0, 0.7),
+    (0.0, 70.0, 0.55),
+    (0.0, 90.0, 1.0),
+    (0.0, 110.0, 0.58),
+    (0.0, 120.0, 0.6),
+    (2.0, 160.0, 0.8),
+    (1.0, 260.0, 0.35),
+    (0.0, 140.0, 0.45),
+];
+
+pub type Rgb = [f32; 3];
+
+pub struct Rig {
+    pub face: [Spring; FACE_COUNT],
+    pub props: [Spring; PROPS],
+    /// eye, number, wheel, eGPU badge, corner speed
+    pub colors: [Rgb; 5],
+    pub t: f32,
+    pub targets: Targets,
+    pub wind_dir: f32,
+    inited: bool,
+}
+
+impl Default for Rig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Rig {
+    pub fn new() -> Self {
+        let mut face = [Spring::new(0.0, 1.0, 1.0); FACE_COUNT];
+        for (spring, (x, k, z)) in face.iter_mut().zip(FACE) {
+            *spring = Spring::new(x, k, z);
+        }
+        Self {
+            face,
+            props: [Spring::new(0.0, 150.0, 0.58); PROPS],
+            colors: [[1.0; 3]; 5],
+            t: 0.0,
+            targets: Targets::default(),
+            wind_dir: 1.0,
+            inited: false,
+        }
+    }
+
+    pub fn v(&self, key: F) -> f32 {
+        self.face.get(key as usize).map_or(0.0, |s| s.x)
+    }
+    pub fn spring(&self, key: F) -> Spring {
+        self.face
+            .get(key as usize)
+            .copied()
+            .unwrap_or(Spring::new(0.0, 1.0, 1.0))
+    }
+    pub fn prop(&self, index: usize) -> f32 {
+        self.props.get(index).map_or(0.0, |s| s.x)
+    }
+
+    /// Advances the rig by `dt` seconds towards `targets` (dt is clamped: NaN, negative or huge gaps are safe).
+    pub fn update(&mut self, dt: f32, t: f32, targets: Targets) {
+        let dt = if dt.is_finite() {
+            clamp(dt, 0.0, 0.25)
+        } else {
+            0.0
+        };
+        for (spring, target) in self.face.iter_mut().zip(targets.face) {
+            spring.t = if target.is_finite() { target } else { spring.t };
+        }
+        for (spring, target) in self.props.iter_mut().zip(targets.props) {
+            spring.t = if target.is_finite() { target } else { 0.0 };
+        }
+        let wrot = if targets.rate > 0.0 {
+            super::math::sin(t * std::f32::consts::PI * targets.rate) * 0.08
+        } else {
+            0.0
+        };
+        if let Some(s) = self.face.get_mut(F::Wrot as usize) {
+            s.t = wrot;
+        }
+        let (gk, gz) = if targets.slow_gaze {
+            (22.0, 0.92)
+        } else if targets.scan_gaze {
+            (14.0, 0.88)
+        } else {
+            (90.0, 0.62)
+        };
+        for key in [F::Gx, F::Gy] {
+            if let Some(s) = self.face.get_mut(key as usize) {
+                s.tune(gk, gz);
+            }
+        }
+        // eyes → number is snappy; number → corner is a slower, readable glide
+        if let Some(s) = self.face.get_mut(F::Nm as usize) {
+            if targets.face[F::Nm as usize] < 0.5 {
+                s.tune(18.0, 0.95);
+            } else {
+                s.tune(110.0, 0.58);
+            }
+        }
+        if targets.wind_dir != 0.0 {
+            self.wind_dir = targets.wind_dir;
+        }
+        let k = 1.0 - exp(-dt * 8.0);
+        for (color, target) in self.colors.iter_mut().zip(targets.colors) {
+            for (c, t) in color.iter_mut().zip(target) {
+                *c = if self.inited { *c + (t - *c) * k } else { t };
+                if !c.is_finite() {
+                    *c = t;
+                }
+            }
+        }
+        if self.inited {
+            let n = ((dt * 240.0).ceil() as usize).clamp(1, 60);
+            let h = dt / n as f32;
+            for _ in 0..n {
+                for spring in self.face.iter_mut().chain(self.props.iter_mut()) {
+                    spring.step(h);
+                }
+            }
+        } else {
+            for spring in self.face.iter_mut().chain(self.props.iter_mut()) {
+                spring.x = spring.t;
+                spring.v = 0.0;
+            }
+            self.inited = true;
+        }
+        self.t = t;
+        self.targets = targets;
+    }
+}

@@ -1,0 +1,1271 @@
+//! Scene → rig targets (port of mockup.html `targets()`). Where the mockup cycles demo values (DM level,
+//! curve direction, refusal reason, calibration %, …) the real signal is used instead.
+use super::{
+    director::{Badge, Corner, Output},
+    math::{clamp, ease, lerp, rnd, sin, wrap},
+    rig::{Rgb, F, FACE_COUNT},
+    scene::Scene,
+    signals::{Gear, DEVICE_REASONS, NO_ENTRY_REASONS},
+};
+use std::f32::consts::PI;
+use std::fmt::Write;
+
+/// Prop springs (mockup `PROPS`), each a 0..1 visibility.
+pub mod p {
+    pub const GPU: usize = 0;
+    pub const ZZ: usize = 1;
+    pub const SWEAT: usize = 2;
+    pub const SPARK: usize = 3;
+    pub const EXCL: usize = 4;
+    pub const MARK: usize = 5;
+    pub const PROG: usize = 6;
+    pub const LIMIT: usize = 7;
+    pub const CHEV: usize = 8;
+    pub const BSD: usize = 9;
+    pub const BORDER: usize = 10;
+    pub const TXT: usize = 11;
+    pub const SPD: usize = 12;
+    pub const I_UP: usize = 13;
+    pub const I_DOWN: usize = 14;
+    pub const I_CURVE: usize = 15;
+    pub const I_LEAD: usize = 16;
+    pub const I_CAM: usize = 17;
+    pub const I_BUMP: usize = 18;
+    pub const I_SCHOOL: usize = 19;
+    pub const I_PHONE: usize = 20;
+    pub const I_LIGHT: usize = 21;
+    pub const I_GEAR: usize = 22;
+    pub const HZ: usize = 23;
+    pub const FCWCAR: usize = 24;
+    pub const PUFF: usize = 25;
+    pub const HORIZON: usize = 26;
+    pub const I_FACE: usize = 27;
+    pub const WIFI: usize = 28;
+    pub const DMG: usize = 29;
+    pub const LOCK: usize = 30;
+    pub const WIND: usize = 31;
+    pub const I_TURN: usize = 32;
+}
+pub const PROPS: usize = 33;
+
+/// Colour slots in `Targets::colors` / `Rig::colors`.
+pub const EYE: usize = 0;
+pub const NUM: usize = 1;
+pub const WHEEL: usize = 2;
+pub const GPU_COLOR: usize = 3;
+pub const SPD: usize = 4;
+
+pub struct Palette {
+    pub eye: Rgb,
+    pub eye_on: Rgb,
+    pub fg: Rgb,
+    pub ok: Rgb,
+    pub warn: Rgb,
+    pub bad: Rgb,
+    pub dim: Rgb,
+    pub amber: Rgb,
+    pub mint: Rgb,
+    pub sweat: Rgb,
+}
+const fn hex(v: u32) -> Rgb {
+    [
+        ((v >> 16) & 255) as f32,
+        ((v >> 8) & 255) as f32,
+        (v & 255) as f32,
+    ]
+}
+/// mockup `PAL.day` (the device has no night palette rule yet).
+pub const DAY: Palette = Palette {
+    eye: hex(0xFFD4A4),
+    eye_on: hex(0x86F2D6),
+    fg: hex(0xFFFFFF),
+    ok: hex(0x7CF5B8),
+    warn: hex(0xFFD23F),
+    bad: hex(0xFF5A4A),
+    dim: hex(0xAEB6C0),
+    amber: hex(0xFFB648),
+    mint: hex(0xA6F7D8),
+    sweat: hex(0x8FD3FF),
+};
+
+/// Short fixed-capacity caption: no allocation per frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Caption {
+    buf: [u8; 64],
+    len: usize,
+}
+impl Default for Caption {
+    fn default() -> Self {
+        Self {
+            buf: [0; 64],
+            len: 0,
+        }
+    }
+}
+impl Caption {
+    pub fn as_str(&self) -> &str {
+        self.buf
+            .get(..self.len)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("")
+    }
+    pub fn set(&mut self, text: &str) {
+        self.len = 0;
+        let _ = self.write_str(text);
+    }
+}
+impl Write for Caption {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        for ch in s.chars() {
+            let mut tmp = [0; 4];
+            let bytes = ch.encode_utf8(&mut tmp).as_bytes();
+            let end = self.len + bytes.len();
+            let Some(slot) = self.buf.get_mut(self.len..end) else {
+                return Err(std::fmt::Error);
+            };
+            slot.copy_from_slice(bytes);
+            self.len = end;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FaceIcon {
+    #[default]
+    Search,
+    Found,
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Targets {
+    pub face: [f32; FACE_COUNT],
+    pub props: [f32; PROPS],
+    pub colors: [Rgb; 5],
+    pub rate: f32,
+    pub steer: f32,
+    pub slow: bool,
+    pub slow_gaze: bool,
+    pub scan_gaze: bool,
+    pub pulse_eye: bool,
+    pub psc: Option<f32>,
+    pub pst: f32,
+    pub gear: u8,
+    pub d_t: Option<f32>,
+    pub r_t: Option<f32>,
+    pub r_out: Option<f32>,
+    pub p_t: Option<f32>,
+    pub light_green: bool,
+    pub chev_side: i8,
+    pub bsd: (bool, bool),
+    pub wind_dir: f32,
+    pub dm_n: f32,
+    pub dm_m: f32,
+    pub dm_col: Rgb,
+    pub lock_p: f32,
+    pub lock_ref: bool,
+    pub hz_pct: f32,
+    pub hz_tilt: f32,
+    pub hz_col: Rgb,
+    pub face_icon: FaceIcon,
+    pub cdir: f32,
+    pub atc_dist: i32,
+    pub lead_x: f32,
+    pub puff_t: f32,
+    pub phone_shake: bool,
+    pub yoke_level: u8,
+    pub val: i32,
+    pub limit: i32,
+    pub spd_dash: bool,
+    pub badge: Badge,
+    pub caption: Caption,
+}
+
+impl Default for Targets {
+    fn default() -> Self {
+        let mut face = [0.0; FACE_COUNT];
+        for (key, value) in [
+            (F::Ew, 66.0),
+            (F::Eh, 78.0),
+            (F::Er, 31.0),
+            (F::Nlen, 2.0),
+            (F::GpuS, 1.0),
+        ] {
+            if let Some(slot) = face.get_mut(key as usize) {
+                *slot = value;
+            }
+        }
+        Self {
+            face,
+            props: [0.0; PROPS],
+            colors: [DAY.eye, DAY.fg, DAY.fg, DAY.dim, DAY.fg],
+            rate: 0.0,
+            steer: 0.0,
+            slow: false,
+            slow_gaze: false,
+            scan_gaze: false,
+            pulse_eye: false,
+            psc: None,
+            pst: 0.0,
+            gear: 0,
+            d_t: None,
+            r_t: None,
+            r_out: None,
+            p_t: None,
+            light_green: false,
+            chev_side: 0,
+            bsd: (false, false),
+            wind_dir: 0.0,
+            dm_n: 0.0,
+            dm_m: 0.0,
+            dm_col: DAY.amber,
+            lock_p: 0.0,
+            lock_ref: false,
+            hz_pct: 0.0,
+            hz_tilt: 0.0,
+            hz_col: DAY.fg,
+            face_icon: FaceIcon::Search,
+            cdir: 0.0,
+            atc_dist: 0,
+            lead_x: 0.0,
+            puff_t: 0.0,
+            phone_shake: false,
+            yoke_level: 0,
+            val: 0,
+            limit: 0,
+            spd_dash: false,
+            badge: Badge::Hidden,
+            caption: Caption::default(),
+        }
+    }
+}
+
+struct T {
+    o: Targets,
+}
+impl T {
+    fn set(&mut self, key: F, value: f32) {
+        if let Some(slot) = self.o.face.get_mut(key as usize) {
+            *slot = value;
+        }
+    }
+    fn get(&self, key: F) -> f32 {
+        self.o.face.get(key as usize).copied().unwrap_or(0.0)
+    }
+    fn on(&mut self, prop: usize, value: f32) {
+        if let Some(slot) = self.o.props.get_mut(prop) {
+            *slot = value;
+        }
+    }
+    fn text(&mut self, text: &str) {
+        self.on(p::TXT, 1.0);
+        self.o.caption.set(text);
+    }
+    fn eye(&mut self, color: Rgb) {
+        if let Some(slot) = self.o.colors.get_mut(EYE) {
+            *slot = color;
+        }
+    }
+    fn num(&mut self, color: Rgb) {
+        if let Some(slot) = self.o.colors.get_mut(NUM) {
+            *slot = color;
+        }
+    }
+    fn wheel(&mut self, color: Rgb) {
+        if let Some(slot) = self.o.colors.get_mut(WHEEL) {
+            *slot = color;
+        }
+    }
+    fn wander(&mut self, t: f32, a: f32) {
+        let k = (t / 2.2).floor();
+        let f = rnd(k, 12.9898, 3.1).abs();
+        self.set(F::Gx, (f - 0.5) * a);
+        self.set(F::Gy, sin(k * 7.31) * a * 0.18);
+    }
+    fn yawn(&mut self, p: f32, a: f32, d: f32) {
+        if p > a && p < a + d {
+            let o = sin(PI * clamp((p - a) / d * 1.1, 0.0, 1.0));
+            let lid = self.get(F::LidT).max(0.35 + 0.5 * o);
+            self.set(F::LidT, lid);
+            self.set(F::LidB, 0.25 * o);
+            let gy = self.get(F::Gy) - 3.0 * o;
+            self.set(F::Gy, gy);
+        }
+    }
+    fn show_num(&mut self) {
+        self.set(F::Nm, 1.0);
+    }
+    /// mockup `hands`/`unresp`/`steer_sat`: the 01F yoke rises; level 1 white, 2 amber, 3 red.
+    fn yoke(&mut self, level: u8, pal: &Palette) {
+        self.set(F::Wh, 1.0);
+        self.set(F::Gy, -14.0);
+        self.set(F::Eh, 68.0);
+        self.set(F::Ew, 60.0);
+        self.o.yoke_level = level;
+        match level {
+            0 | 1 => self.wheel(pal.fg),
+            2 => {
+                self.wheel(pal.warn);
+                self.o.rate = 1.1;
+                self.on(p::SWEAT, 1.0);
+            }
+            _ => {
+                self.wheel(pal.bad);
+                self.o.rate = 2.6;
+                self.on(p::BORDER, 1.0);
+                self.on(p::EXCL, 1.0);
+            }
+        }
+    }
+    /// The FCW / AEB "휴~" breath (one-shot, 1.6 s).
+    fn phew(&mut self, q: f32) {
+        self.on(p::PUFF, 1.0);
+        self.o.puff_t = q;
+        if q < 0.3 {
+            self.set(F::LidT, 0.95);
+            self.set(F::Bend, 0.6);
+            self.set(F::Gy, 2.0);
+        } else if q < 0.75 {
+            self.set(F::LidT, 0.9);
+            self.set(F::Bend, 0.6);
+            self.set(F::Gy, 9.0);
+            self.set(F::Rot, 0.03);
+        } else {
+            self.set(F::LidT, 0.3);
+            self.set(F::Gy, 4.0);
+        }
+    }
+    fn thrown(&mut self, p: f32, end: f32, dir: f32) {
+        self.on(p::WIND, 1.0);
+        self.o.wind_dir = dir;
+        if dir > 0.0 {
+            let k = (p / 0.18).min(1.0);
+            self.set(F::Gy, lerp(0.0, 22.0, k));
+            self.set(F::Ew, lerp(66.0, 96.0, k));
+            self.set(F::Eh, lerp(78.0, 56.0, k));
+            self.set(F::Er, 26.0);
+            self.set(F::LidT, 0.1);
+            self.set(F::Rot, sin(p * 18.0) * 0.02 * (1.0 - p / end));
+        } else {
+            let k = (p / 0.2).min(1.0);
+            self.set(F::Gy, lerp(0.0, -26.0, k));
+            self.set(F::Ew, lerp(66.0, 44.0, k));
+            self.set(F::Eh, lerp(78.0, 70.0, k));
+            self.set(F::Er, 20.0);
+            self.set(F::LidT, 0.16);
+            self.set(F::Rot, sin(p * 20.0) * 0.015);
+        }
+    }
+    fn lead_look(&mut self, t: f32) {
+        self.on(p::I_LEAD, 1.0);
+        self.set(F::LidT, 0.36);
+        self.set(F::Tilt, 0.45);
+        self.set(F::Gy, 10.0);
+        let ph = wrap(t, 4.2) / 4.2;
+        if ph > 0.62 && ph < 0.86 {
+            self.set(F::Gy, 16.0);
+            self.set(F::LidT, 0.2);
+            self.set(F::Tilt, 0.3);
+        }
+    }
+    fn pop(&mut self, q: f32, depth: f32) {
+        self.o.psc = Some(
+            (1.0 - super::math::exp(-4.5 * q) * super::math::cos(q * PI * 3.0) * depth)
+                .max(1.0 - depth),
+        );
+        self.o.pst = sin(PI * q);
+    }
+}
+
+/// Builds the rig targets for one frame.
+pub fn targets(out: &Output, pal: &Palette) -> Targets {
+    let s = &out.signals;
+    let ov = &out.overlays;
+    let t = out.t;
+    let mut x = T {
+        o: Targets::default(),
+    };
+    x.eye(if ov.eye_on { pal.eye_on } else { pal.eye });
+    x.o.val = s.v_cruise.round().clamp(0.0, 999.0) as i32;
+    x.o.limit = s.road_limit;
+    x.o.bsd = (ov.bsd_left, ov.bsd_right);
+    x.o.badge = ov.badge;
+    match out.scene {
+        Scene::Sleep => {
+            x.set(F::LidT, 1.0);
+            x.set(F::Bend, 1.0);
+            x.set(F::Gy, 12.0);
+            x.on(p::ZZ, 1.0);
+        }
+        Scene::Update => {
+            x.set(F::LidT, 0.42);
+            x.set(F::Gy, 6.0);
+            x.set(F::Gx, sin(t * 1.9) * 14.0);
+            x.on(p::PROG, 1.0);
+            x.text("업데이트");
+        }
+        Scene::Wake => {
+            let p = t;
+            if p < 0.9 {
+                x.set(F::LidT, 1.0);
+                x.set(F::Bend, 1.0);
+                x.set(F::Gy, 10.0);
+            } else if p < 2.5 {
+                x.set(F::LidT, 0.6);
+                x.set(F::Bend, 0.4);
+                x.yawn(p, 0.9, 1.5);
+            } else if p < 3.1 {
+                x.set(F::Eh, 92.0);
+                x.set(F::Ew, 56.0);
+                x.set(F::Gy, -4.0);
+            } else {
+                x.wander(t, 20.0);
+            }
+        }
+        Scene::EgpuLoading | Scene::PEgpu => {
+            if out.scene == Scene::PEgpu {
+                x.o.gear = b'P';
+                x.on(p::I_GEAR, 1.0);
+            }
+            let k = (t / 1.4).floor() as i32 % 3;
+            x.set(F::Gx, [-30.0, -22.0, -34.0][k.clamp(0, 2) as usize]);
+            x.set(F::Gy, [-13.0, -11.0, -14.0][k.clamp(0, 2) as usize]);
+            x.set(F::Eh, 82.0);
+            x.set(F::Tilt, -0.12);
+            x.o.slow_gaze = true;
+        }
+        Scene::EgpuOn => {
+            if t < 0.7 {
+                x.set(F::Gx, -30.0);
+                x.set(F::Gy, -13.0);
+                x.set(F::Eh, 82.0);
+                x.set(F::Tilt, -0.12);
+            } else {
+                x.set(F::LidB, 1.0);
+                x.set(F::Hop, 0.6);
+                x.on(p::SPARK, 1.0);
+                x.set(F::Gy, 2.0);
+            }
+        }
+        Scene::EgpuFail => {
+            let p = t;
+            if p < 2.6 {
+                x.set(F::Gx, -30.0);
+                x.set(F::Gy, -12.0);
+                x.set(F::Eh, 82.0);
+                x.set(F::Tilt, -0.4);
+                x.on(p::SWEAT, 1.0);
+            } else if p < 3.3 {
+                x.set(F::Gx, -30.0);
+                x.set(F::Gy, -12.0);
+                x.set(F::Eh, 80.0);
+            } else if p < 3.55 {
+                x.set(F::Gx, -6.0);
+                x.set(F::Gy, 12.0);
+                x.set(F::LidT, 0.25);
+            } else if p < 3.8 {
+                x.set(F::Gx, -4.0);
+                x.set(F::Gy, -4.0);
+            } else {
+                x.set(F::LidT, 0.12);
+                x.o.slow = true;
+            }
+        }
+        Scene::GearD => {
+            let p = t;
+            x.o.gear = b'D';
+            if p < 1.0 {
+                x.set(F::LidT, 0.4);
+                x.set(F::Gy, 4.0);
+                x.o.slow = true;
+                x.o.gear = b'P';
+                x.on(p::I_GEAR, 1.0);
+            } else {
+                x.on(p::I_GEAR, if p < 3.4 { 1.0 } else { 0.0 });
+                x.o.d_t = Some(p - 1.0);
+                if p < 1.12 {
+                    x.o.psc = Some(lerp(1.0, 0.35, (p - 1.0) / 0.12));
+                } else {
+                    x.pop(clamp((p - 1.12) / 0.4, 0.0, 1.0), 0.65);
+                }
+                x.set(F::Gy, -3.0);
+                x.set(F::Eh, 84.0);
+                if p > 1.15 && p < 1.7 {
+                    x.set(F::Hop, 0.6);
+                }
+            }
+        }
+        Scene::Boot => {
+            let p = t;
+            if p > 0.8 {
+                x.text("준비 중");
+            }
+            if p < 2.2 {
+                x.set(F::LidT, 1.0);
+                x.o.psc = Some(
+                    lerp(0.12, 1.0, ease(clamp((p - 0.4) / 1.8, 0.0, 1.0)))
+                        * (1.0 + 0.06 * sin(p * 5.0)),
+                );
+            } else if p < 3.4 {
+                x.set(F::LidT, 1.0 - ease((p - 2.2) / 1.2) * 0.7);
+                x.o.slow = true;
+            } else {
+                x.set(F::LidT, 0.3 - 0.3 * ease(clamp((p - 3.4) / 1.0, 0.0, 1.0)));
+                x.o.slow = true;
+            }
+        }
+        Scene::GearP => {
+            x.o.gear = b'P';
+            x.on(p::I_GEAR, 1.0);
+            x.o.p_t = Some(t);
+            let p = t;
+            let lid = if p > 0.4 && p < 0.75 {
+                sin(PI * (p - 0.4) / 0.35)
+            } else if p < 0.4 {
+                0.1
+            } else {
+                0.1 + 0.32 * ease(clamp((p - 0.75) / 1.4, 0.0, 1.0))
+            };
+            x.set(F::LidT, lid);
+            x.o.slow = true;
+            x.set(F::Gy, 3.0);
+        }
+        Scene::Hazard => {
+            x.on(p::HZ, 1.0);
+            let k = (t / 1.6).floor() as i32 % 2;
+            x.set(F::Gx, if k == 1 { 16.0 } else { -16.0 });
+            x.set(F::Gy, 2.0);
+            x.set(F::LidT, 0.12);
+            x.o.slow_gaze = true;
+        }
+        Scene::GearR => {
+            x.o.gear = b'R';
+            x.o.r_t = Some(t);
+            x.on(p::I_GEAR, 1.0);
+            if s.left_blinker && s.right_blinker {
+                x.on(p::HZ, 1.0);
+            }
+            let beat = wrap(t, 1.1) / 1.1;
+            x.set(F::Gy, 15.0);
+            x.set(F::Gx, sin(t * PI * 2.0 / 4.4) * 16.0);
+            x.set(F::LidT, 0.2);
+            x.o.slow_gaze = true;
+            if beat < 0.12 {
+                x.o.psc = Some(1.0 - 0.07 * sin(PI * beat / 0.12));
+            }
+        }
+        Scene::Ready => x.wander(t, 24.0),
+        Scene::Engage => {
+            let p = t;
+            x.eye(if p < 1.4 { pal.eye } else { pal.eye_on });
+            if p > 1.15 && p < 1.45 {
+                x.set(F::LidT, 0.92 * sin(PI * (p - 1.15) / 0.3));
+            }
+            if (1.4..2.3).contains(&p) {
+                x.set(F::Star, 1.0);
+                x.set(F::Ew, 72.0);
+                x.set(F::Eh, 72.0);
+                x.on(p::SPARK, 1.0);
+            }
+        }
+        Scene::Disengage => {
+            let p = t;
+            x.eye(if p < 1.4 { pal.eye_on } else { pal.eye });
+            if p > 1.1 && p < 2.75 {
+                x.set(F::LidT, 1.0);
+                x.set(F::Bend, 0.0);
+            }
+            if p > 1.35 && p < 2.5 {
+                x.set(F::Xx, 1.0);
+            }
+        }
+        Scene::Cruise => cruise(&mut x, t),
+        Scene::Bsd if !(ov.bsd_left || ov.bsd_right) => cruise(&mut x, t),
+        Scene::Bsd => {
+            x.on(p::BSD, 1.0);
+            if ov.bsd_left && ov.bsd_right {
+                x.set(F::LidT, 0.38);
+                x.set(F::LidB, 0.16);
+                x.set(F::Tilt, 0.38);
+                x.set(F::Gy, -2.0);
+            } else {
+                let look = if wrap(t, 3.4) < 2.6 { 1.0 } else { 0.0 };
+                x.set(F::Gx, if ov.bsd_left { -30.0 } else { 30.0 } * look);
+                x.set(F::Gy, -1.0);
+                x.set(F::LidT, 0.3);
+                x.set(F::Tilt, 0.12 * look);
+            }
+        }
+        Scene::Speedup => {
+            x.set(F::LidT, 0.12);
+            if (0.5..3.8).contains(&t) {
+                x.show_num();
+                if out.speed_dir > 0 {
+                    x.num(pal.ok);
+                    x.on(p::I_UP, 1.0);
+                } else {
+                    x.num(pal.warn);
+                    x.on(p::I_DOWN, 1.0);
+                }
+            }
+        }
+        Scene::Limit => {
+            x.on(p::LIMIT, 1.0);
+            x.set(F::LidT, 0.24);
+            x.set(F::Tilt, -0.2);
+            x.o.val = s.desired_speed.round().clamp(0.0, 999.0) as i32;
+            if t < 3.3 {
+                x.show_num();
+                x.num(pal.warn);
+                x.on(p::I_DOWN, 1.0);
+            }
+        }
+        Scene::Cam | Scene::Bump | Scene::School => {
+            let icon = match out.scene {
+                Scene::Cam => p::I_CAM,
+                Scene::Bump => p::I_BUMP,
+                _ => p::I_SCHOOL,
+            };
+            if s.desired_speed > 0.0 {
+                x.o.val = s.desired_speed.round().clamp(0.0, 999.0) as i32;
+            }
+            if t < 2.4 {
+                x.show_num();
+            }
+            x.num(pal.warn);
+            x.on(icon, 1.0);
+            x.set(F::LidT, 0.22);
+            x.set(F::Tilt, -0.15);
+            if out.scene == Scene::Bump && wrap(t, 3.0) > 2.2 && wrap(t, 3.0) < 2.8 {
+                x.set(F::Hop, 0.9);
+            }
+        }
+        Scene::Curve | Scene::Atc => {
+            let d = if out.scene == Scene::Atc {
+                f32::from(s.turn_dir)
+            } else if s.vturn_speed.abs() < 200 && s.vturn_speed != 0 {
+                if s.vturn_speed < 0 {
+                    -1.0
+                } else {
+                    1.0
+                }
+            } else {
+                0.0
+            };
+            x.o.cdir = d;
+            x.o.atc_dist = s.turn_dist.max(0);
+            // look into the turn (cdir: -1 left, +1 right)
+            x.set(F::Gx, d * 16.0);
+            x.set(F::Gy, -2.0);
+            x.o.slow_gaze = true;
+            x.on(
+                if out.scene == Scene::Atc {
+                    p::I_TURN
+                } else {
+                    p::I_CURVE
+                },
+                1.0,
+            );
+            x.set(F::Eh, 82.0);
+            x.set(F::Er, 34.0);
+        }
+        Scene::LeadBrake => {
+            x.on(p::I_LEAD, 1.0);
+            let p = t;
+            if p < 1.7 {
+                x.thrown(p, 1.7, 1.0);
+            } else if p < 2.1 {
+                x.set(F::Gy, -6.0);
+                x.set(F::Ew, 62.0);
+                x.set(F::Eh, 82.0);
+            } else {
+                x.set(F::LidT, 0.36);
+                x.set(F::Tilt, 0.45);
+                x.set(F::Gy, 10.0);
+            }
+        }
+        Scene::Lead => x.lead_look(t),
+        Scene::Stop => {
+            x.text("정차");
+            x.set(F::LidT, 0.55);
+            x.set(F::Gx, -6.0);
+            x.set(F::Gy, -6.0);
+            x.yawn(wrap(t, 6.0), 3.3, 1.6);
+        }
+        Scene::TrafficLight => {
+            x.on(p::I_LIGHT, 1.0);
+            if s.traffic != 2 {
+                x.set(F::Gy, -12.0);
+                x.set(F::Gx, -2.0);
+                x.set(F::LidT, 0.24);
+                x.o.slow = true;
+                x.o.slow_gaze = true;
+            } else {
+                x.o.light_green = true;
+                x.pop(clamp(t / 0.36, 0.0, 1.0), 0.88);
+                x.set(F::Gy, -2.0);
+                x.set(F::Eh, 86.0);
+            }
+        }
+        Scene::Go => {
+            x.set(F::Eh, 94.0);
+            x.set(F::Ew, 56.0);
+            x.set(F::Gy, -7.0);
+            x.on(p::EXCL, 1.0);
+            x.set(F::Hop, 0.5);
+        }
+        Scene::BlinkOnly => {
+            let d = if s.left_blinker { -1.0 } else { 1.0 };
+            x.on(p::CHEV, 1.0);
+            x.o.chev_side = d as i8;
+            x.set(F::LidT, 0.1);
+            x.o.slow_gaze = true;
+            let p = wrap(t, 5.0);
+            if p > 1.2 && p < 2.6 {
+                x.set(F::Gx, 18.0 * d);
+                x.set(F::Gy, 1.0);
+                x.set(F::LidT, 0.14);
+            }
+        }
+        Scene::BlinkTurn => {
+            x.on(p::CHEV, 1.0);
+            x.o.chev_side = if s.left_blinker { -1 } else { 1 };
+            x.o.slow_gaze = true;
+        }
+        Scene::Lane => {
+            let d = if s.right_blinker { 1.0 } else { -1.0 };
+            x.set(F::Eh, 72.0);
+            x.o.slow_gaze = true;
+            x.on(p::CHEV, 1.0);
+            x.o.chev_side = d as i8;
+            x.set(F::Gx, 20.0 * d);
+            x.set(F::Gy, 4.0);
+            x.set(F::LidT, 0.16);
+            x.set(F::Sx, 30.0 * d * ease(clamp(t / 1.4, 0.0, 1.0)));
+        }
+        Scene::DmLook => {
+            x.on(p::DMG, 1.0);
+            dm_gauge(&mut x, s.awareness, 0, pal);
+            x.set(
+                F::Gx,
+                clamp(s.pose_yaw.to_degrees() / 30.0, -1.0, 1.0) * -34.0,
+            );
+            x.set(
+                F::Gy,
+                clamp(s.pose_pitch.to_degrees() / 25.0, -1.0, 1.0) * -16.0,
+            );
+            x.set(F::LidT, 0.3);
+            x.set(F::LidB, 0.12);
+            x.set(F::Tilt, 0.28);
+        }
+        Scene::Phone | Scene::Distracted => {
+            let phone = out.scene == Scene::Phone;
+            x.on(p::DMG, 1.0);
+            dm_gauge(&mut x, s.awareness, s.dm_level, pal);
+            if phone {
+                x.on(p::I_PHONE, 1.0);
+            }
+            match s.dm_level {
+                0 => {
+                    x.set(F::Gx, if phone { -24.0 } else { -26.0 });
+                    x.set(F::Gy, if phone { 6.0 } else { 4.0 });
+                    x.set(F::LidT, if phone { 0.3 } else { 0.12 });
+                    x.set(F::Tilt, if phone { 0.22 } else { 0.0 });
+                    x.o.slow_gaze = true;
+                }
+                level => {
+                    let color = if level == 1 { pal.amber } else { pal.bad };
+                    x.eye(color);
+                    if level >= 2 {
+                        x.o.rate = 1.6;
+                        x.o.pulse_eye = true;
+                        x.text("전방 주시");
+                    }
+                    if phone {
+                        // 도리도리: only once a warning is up
+                        x.o.phone_shake = true;
+                        x.set(F::Gx, sin(t * PI * 2.0 * 1.8) * 9.0);
+                        x.set(F::Gy, -3.0);
+                        x.set(F::LidT, 0.18);
+                        x.set(F::Tilt, 0.3);
+                    } else {
+                        x.set(F::LidT, if level >= 2 { 0.36 } else { 0.26 });
+                        x.set(F::Tilt, if level >= 2 { 0.42 } else { 0.3 });
+                        x.set(F::Gy, 2.0);
+                    }
+                }
+            }
+        }
+        Scene::Lockout => {
+            let minutes = ((100.0 - clamp(s.lockout_recovery, 0.0, 100.0)) * 30.0 / 100.0)
+                .ceil()
+                .max(1.0) as i32;
+            x.on(p::TXT, 1.0);
+            let _ = write!(x.o.caption, "활성화 잠김 · {minutes}분");
+            x.o.lock_p = clamp(s.lockout_recovery / 100.0, 0.0, 1.0);
+            x.on(p::LOCK, 1.0);
+            x.o.lock_ref = s.refuse_sound;
+            x.set(F::Tilt, -0.25);
+            x.set(F::LidT, 0.3);
+            x.set(F::Gy, 2.0);
+        }
+        Scene::Hands => x.yoke(s.dm_level, pal),
+        Scene::Unresp => {
+            x.yoke(s.dm_level.max(1), pal);
+            x.on(p::I_FACE, 1.0);
+            x.o.face_icon = FaceIcon::Lost;
+        }
+        Scene::SteerSat => {
+            x.yoke(if t < 3.0 { 1 } else { 2 }, pal);
+            x.on(p::I_CURVE, 1.0);
+            x.o.cdir = if s.steering_deg > 0.0 { -1.0 } else { 1.0 };
+        }
+        Scene::Fcw | Scene::Aeb | Scene::HardBrake => {
+            let (end, fcw) = match out.scene {
+                Scene::Fcw => (2.4, 1),
+                Scene::Aeb => (2.8, 2),
+                _ => (1.7, 0),
+            };
+            if t < end {
+                match fcw {
+                    1 => {
+                        x.eye(pal.bad);
+                        x.set(F::Ew, 62.0);
+                        x.set(F::Eh, 92.0);
+                        x.set(F::Er, 28.0);
+                        x.set(F::Gy, 12.0);
+                        x.on(p::FCWCAR, 1.0);
+                        x.on(p::BORDER, 1.0);
+                        x.on(p::EXCL, 1.0);
+                        x.o.rate = 3.2;
+                        x.o.pulse_eye = true;
+                        x.text("앞차 충돌 주의");
+                    }
+                    2 => {
+                        x.eye(pal.bad);
+                        x.on(p::FCWCAR, 1.0);
+                        x.on(p::BORDER, 1.0);
+                        x.on(p::MARK, 1.0);
+                        x.o.rate = 4.0;
+                        x.o.pulse_eye = true;
+                        x.set(F::LidT, 0.42);
+                        x.set(F::Tilt, 0.55);
+                        x.set(F::Ew, 94.0);
+                        x.set(F::Eh, 64.0);
+                        x.set(F::Er, 26.0);
+                        x.set(F::Gy, 22.0);
+                        x.set(F::Rot, sin(t * 30.0) * 0.03);
+                        x.text("긴급 제동");
+                    }
+                    _ => x.thrown(t, end, 1.0),
+                }
+            } else if fcw == 0 {
+                x.set(F::Gy, -6.0);
+                x.set(F::Ew, 62.0);
+                x.set(F::Eh, 82.0);
+            } else {
+                x.phew(clamp((t - end) / 1.6, 0.0, 1.0));
+            }
+        }
+        Scene::HardAccel => {
+            if t < 1.8 {
+                x.thrown(t, 1.8, -1.0);
+            } else {
+                x.set(F::Gy, 8.0);
+                x.set(F::Ew, 72.0);
+                x.set(F::Eh, 70.0);
+            }
+        }
+        Scene::GasOverride => {
+            x.set(F::Gy, -7.0);
+            x.set(F::LidB, 0.35);
+            x.set(F::Eh, 80.0);
+            x.o.slow_gaze = true;
+        }
+        Scene::SteerOverride => {
+            x.eye(if sin(t * 2.2) > 0.0 {
+                pal.eye_on
+            } else {
+                pal.eye
+            });
+            x.o.slow_gaze = true;
+        }
+        Scene::Cutin => {
+            x.on(p::I_LEAD, 1.0);
+            let k = ease(clamp(t / 1.6, 0.0, 1.0));
+            x.o.lead_x = 210.0 * (1.0 - k);
+            x.set(F::Gx, lerp(24.0, 0.0, k));
+            x.set(F::LidT, if t < 0.6 { 0.0 } else { 0.3 });
+            x.set(F::Tilt, if t < 0.6 { 0.0 } else { 0.4 });
+            x.set(F::Eh, if t < 0.6 { 92.0 } else { 78.0 });
+        }
+        Scene::LaneBlocked => {
+            let d = if s.left_blinker { -1.0 } else { 1.0 };
+            x.on(p::CHEV, 1.0);
+            x.o.chev_side = d as i8;
+            x.on(p::BSD, 1.0);
+            x.o.bsd = (d < 0.0, d > 0.0);
+            if t < 1.0 {
+                x.set(F::Gx, 22.0 * d);
+            } else if t < 2.2 {
+                x.set(F::Gx, sin((t - 1.0) * 12.0) * 10.0);
+                x.set(F::LidT, 0.2);
+                x.set(F::Tilt, 0.3);
+            } else {
+                x.set(F::LidT, 0.12);
+            }
+        }
+        Scene::Hold => {
+            x.text("정지 유지");
+            x.set(F::LidT, 0.6);
+            x.set(F::Bend, 0.3);
+            x.set(F::Gy, 4.0);
+        }
+        Scene::Resume => {
+            x.text("재출발 필요");
+            x.set(F::Gy, -10.0);
+            x.set(F::Eh, 84.0);
+            x.set(F::Hop, if wrap(t, 1.6) < 0.3 { 0.55 } else { 0.0 });
+        }
+        Scene::StatLead => {
+            x.on(p::I_LEAD, 1.0);
+            x.text("정지 차량");
+            x.set(F::Eh, 86.0);
+            x.set(F::LidT, 0.2);
+            x.set(F::Tilt, 0.35);
+            x.set(F::Gy, 8.0);
+        }
+        Scene::Personality => {
+            let name = match s.personality {
+                0 => "민첩",
+                2 => "편안",
+                _ => "표준",
+            };
+            x.on(p::TXT, 1.0);
+            let _ = write!(x.o.caption, "주행 성향 · {name}");
+            if t < 0.22 {
+                x.set(F::LidT, 1.0);
+            }
+            x.set(F::Hop, if t > 0.22 && t < 0.6 { 0.45 } else { 0.0 });
+        }
+        Scene::Bookmark => {
+            x.on(p::SPARK, if t < 1.2 { 1.0 } else { 0.0 });
+            x.set(F::LidB, 0.6);
+            x.set(F::Gy, -4.0);
+            x.text("북마크 저장");
+        }
+        Scene::Ldw => {
+            let d = if s.steering_deg > 0.0 { -1.0 } else { 1.0 };
+            x.eye(pal.amber);
+            x.set(F::Gx, d * 20.0);
+            x.set(F::Rot, d * 0.04);
+            x.set(F::LidT, 0.2);
+            x.set(F::Tilt, 0.3);
+            x.text("차선 이탈");
+        }
+        Scene::Impact => {
+            if t < 0.6 {
+                x.set(F::Rot, sin(t * 55.0) * 0.14 * (1.0 - t / 0.6));
+                x.set(F::Gx, sin(t * 41.0) * 14.0 * (1.0 - t / 0.6));
+                x.set(F::Eh, 96.0);
+                x.set(F::Ew, 56.0);
+                x.on(p::EXCL, 1.0);
+            } else {
+                x.set(F::Swirl, 1.0);
+                x.set(F::Ew, 66.0);
+                x.set(F::Eh, 66.0);
+                x.set(F::Er, 33.0);
+                x.set(F::Rot, sin(t * 3.0) * 0.08);
+                x.text("충격 감지");
+            }
+        }
+        Scene::NoEngage | Scene::HoldRefuse => {
+            let reason = if out.scene == Scene::HoldRefuse {
+                "오토홀드 중 · 켤 수 없음"
+            } else {
+                NO_ENTRY_REASONS
+                    .get(usize::from(s.no_entry_reason))
+                    .copied()
+                    .unwrap_or("켤 수 없음")
+            };
+            x.text(reason);
+            x.set(F::Tilt, -0.28);
+            x.set(F::LidT, 0.3);
+            x.set(F::Gy, 6.0);
+            let q = t - if out.scene == Scene::HoldRefuse {
+                1.5
+            } else {
+                0.0
+            };
+            if (0.0..0.6).contains(&q) {
+                x.set(F::Gx, sin(q * 20.0) * 8.0 * (1.0 - q / 0.6));
+            }
+        }
+        Scene::RebootReq => {
+            let p = wrap(t, 3.0);
+            x.set(F::LidT, 0.18);
+            x.set(
+                F::Gy,
+                -6.0 + if p < 0.45 {
+                    sin(p / 0.45 * PI) * 8.0
+                } else {
+                    0.0
+                },
+            );
+            x.text("재부팅 필요");
+        }
+        Scene::Device => {
+            let reason = usize::from(s.device_reason);
+            x.text(DEVICE_REASONS.get(reason).copied().unwrap_or("기기 점검"));
+            x.eye(pal.amber);
+            x.set(F::Tilt, -0.22);
+            x.set(F::LidT, 0.25);
+            x.set(F::Gy, 4.0);
+            if reason == 0 {
+                x.on(p::SWEAT, 1.0);
+            }
+        }
+        Scene::Calib | Scene::Recalib => {
+            let pct = clamp(s.cal_perc, 0.0, 100.0).round() as i32;
+            x.on(p::HORIZON, 1.0);
+            x.o.hz_pct = pct as f32;
+            x.o.hz_tilt = 0.1 * (1.0 - pct as f32 / 100.0);
+            x.o.hz_col = pal.fg;
+            x.set(F::Gx, sin(t * 1.1) * 22.0);
+            x.set(F::Gy, -4.0);
+            x.set(F::LidT, 0.1);
+            x.o.slow_gaze = true;
+            x.on(p::TXT, 1.0);
+            let what = if out.scene == Scene::Recalib {
+                "다시 보정 중"
+            } else {
+                "보정 중"
+            };
+            let _ = write!(x.o.caption, "{what} {pct}%");
+        }
+        Scene::CalibFail => {
+            x.on(p::HORIZON, 1.0);
+            x.o.hz_tilt = 0.1;
+            x.o.hz_col = pal.bad;
+            x.o.hz_pct = -1.0;
+            x.eye(pal.amber);
+            x.set(F::Tilt, -0.22);
+            x.set(F::LidT, 0.25);
+            x.set(F::Gy, 4.0);
+            x.text("보정 실패 · 장착 확인");
+        }
+        Scene::DmSearch => {
+            x.on(p::I_FACE, 1.0);
+            x.o.face_icon = FaceIcon::Search;
+            x.set(F::Gy, -8.0);
+            x.set(F::Gx, sin(t * 0.9) * 20.0);
+            x.set(F::LidT, 0.1);
+            x.o.slow_gaze = true;
+            x.text("운전자 찾는 중");
+        }
+        Scene::DmFound => {
+            if t < 2.6 {
+                x.on(p::I_FACE, 1.0);
+                x.o.face_icon = FaceIcon::Found;
+                x.set(F::Gy, -10.0);
+                if t < 1.2 {
+                    x.set(F::LidT, 1.0);
+                }
+                x.set(F::Hop, if t > 1.2 && t < 1.6 { 0.5 } else { 0.0 });
+                x.set(F::LidB, 0.3);
+            } else {
+                x.set(F::LidT, 0.12);
+            }
+        }
+        Scene::DmLost => {
+            x.on(p::I_FACE, 1.0);
+            x.o.face_icon = FaceIcon::Lost;
+            x.eye(pal.amber);
+            let k = ((t / 1.3).floor() as i32 % 3).clamp(0, 2) as usize;
+            x.set(F::Gx, [-22.0, 20.0, -8.0][k]);
+            x.set(F::Gy, -6.0);
+            x.set(F::LidT, 0.15);
+            x.set(F::Tilt, -0.15);
+            x.text("운전자 안 보임");
+        }
+        Scene::Takeover => {
+            x.set(F::Ew, 60.0);
+            x.set(F::Eh, 94.0);
+            x.set(F::Er, 27.0);
+            x.eye(pal.bad);
+            x.on(p::MARK, 1.0);
+            x.on(p::BORDER, 1.0);
+            x.o.rate = 1.8;
+            x.text("즉시 개입");
+        }
+        Scene::Fault => {
+            x.set(F::Swirl, 1.0);
+            x.set(F::Ew, 66.0);
+            x.set(F::Eh, 66.0);
+            x.set(F::Er, 33.0);
+            x.set(F::Rot, sin(t * 1.7) * 0.07);
+            x.text("시스템 오류");
+        }
+    }
+    finish(&mut x, out, pal);
+    x.o
+}
+
+fn cruise(x: &mut T, t: f32) {
+    x.set(F::LidT, 0.12);
+    x.o.slow = true;
+    // long rests at the front (5–11 s), then one glance to a random side, sometimes a glance back
+    let (mut acc, mut k) = (0.0, 0.0);
+    for _ in 0..512 {
+        let rest = 5.0 + 6.0 * rnd(k, 91.731, 12.17);
+        let side = if rnd(k + 50.0, 91.731, 12.17) < 0.5 {
+            -1.0
+        } else {
+            1.0
+        };
+        let amp = 14.0 + 8.0 * rnd(k + 70.0, 91.731, 12.17);
+        let two = rnd(k + 90.0, 91.731, 12.17) < 0.4;
+        let total = rest + 1.5 + if two { 1.3 } else { 0.0 };
+        if t < acc + total {
+            let q = t - acc;
+            if q >= rest && q < rest + 1.5 {
+                x.set(F::Gx, side * amp);
+                x.set(F::Gy, -1.0);
+            } else if two && q >= rest + 1.5 {
+                x.set(F::Gx, -side * amp * 0.8);
+                x.set(F::Gy, -2.0);
+            }
+            break;
+        }
+        acc += total;
+        k += 1.0;
+    }
+    x.o.scan_gaze = true;
+    // idle eye styles change every 4–9 s, never twice the same in a row
+    let (mut acc, mut k, mut prev, mut style) = (0.0, 0.0, -1, 0);
+    for _ in 0..512 {
+        let len = 4.0 + 5.0 * rnd(k, 12.9898, 78.233);
+        let mut id = (rnd(k + 100.0, 12.9898, 78.233) * 4.0).floor() as i32;
+        if id == prev {
+            id = (id + 1) % 4;
+        }
+        if t < acc + len {
+            style = id;
+            break;
+        }
+        acc += len;
+        prev = id;
+        k += 1.0;
+    }
+    match style {
+        1 => {
+            x.set(F::Ew, 60.0);
+            x.set(F::Eh, 94.0);
+            x.set(F::Er, 27.0);
+            x.set(F::LidT, 0.0);
+        }
+        2 => {
+            x.set(F::LidT, 0.36);
+            x.set(F::LidB, 0.14);
+        }
+        3 => {
+            x.set(F::Ew, 78.0);
+            x.set(F::Eh, 64.0);
+            x.set(F::Er, 24.0);
+            x.set(F::LidT, 0.06);
+        }
+        _ => {}
+    }
+}
+
+/// Six pills fill as awareness drains, merge into one amber bar at the first warning, red from the second.
+fn dm_gauge(x: &mut T, awareness: f32, level: u8, pal: &Palette) {
+    x.o.dm_n = 6.0 * (1.0 - clamp(awareness, 0.0, 100.0) / 100.0);
+    x.o.dm_m = if level >= 1 { 1.0 } else { 0.0 };
+    x.o.dm_col = if level >= 2 { pal.bad } else { pal.amber };
+}
+
+/// Shared tail of mockup `targets()`: eGPU badge, blinker arrows, steering lean, Wi-Fi and the corner speed.
+fn finish(x: &mut T, out: &Output, pal: &Palette) {
+    let s = &out.signals;
+    let ov = &out.overlays;
+    let scene = out.scene;
+    if !matches!(scene, Scene::Sleep | Scene::Boot) && ov.badge != Badge::Hidden {
+        x.on(p::GPU, 1.0);
+    }
+    if let Some(slot) = x.o.colors.get_mut(GPU_COLOR) {
+        *slot = match ov.badge {
+            Badge::Active => pal.ok,
+            Badge::Loading => pal.amber,
+            Badge::Error => pal.bad,
+            Badge::Hidden | Badge::Internal => pal.dim,
+        };
+    }
+    if ov.blinker != 0 {
+        x.on(p::CHEV, 1.0);
+        x.o.chev_side = ov.blinker;
+    }
+    if ov.bsd_left || ov.bsd_right {
+        x.on(p::BSD, 1.0);
+        x.o.bsd = (ov.bsd_left || x.o.bsd.0, ov.bsd_right || x.o.bsd.1);
+    }
+    // steering: with a blinker the face is pushed to the outside of the turn; without, the eyes look into it
+    let lean = clamp(s.steering_deg / 180.0, -1.0, 1.0);
+    let blinker = s.left_blinker != s.right_blinker;
+    if s.started && !matches!(scene, Scene::Lane | Scene::Sleep | Scene::Boot) {
+        if blinker {
+            let sx = x.get(F::Sx) + lean * 46.0;
+            let rot = x.get(F::Rot) + lean * 0.12;
+            let gx = x.get(F::Gx) - lean * 26.0;
+            x.set(F::Sx, sx);
+            x.set(F::Rot, rot);
+            x.set(F::Gx, gx);
+        } else {
+            let gx = x.get(F::Gx) - lean * 30.0;
+            x.set(F::Gx, gx);
+        }
+    }
+    x.o.steer = s.steering_deg;
+    // D2: under a critical alert the banner is hidden, so the face always carries a short caption
+    if s.critical && x.o.caption.as_str().is_empty() {
+        x.text(match scene {
+            Scene::Hands | Scene::SteerSat => "핸들 잡기",
+            Scene::Unresp => "운전자 확인",
+            _ => "즉시 개입",
+        });
+    }
+    if ov.wifi {
+        x.on(p::WIFI, 1.0);
+    }
+    match ov.corner {
+        Corner::None => {}
+        Corner::Dash => {
+            x.on(p::SPD, 1.0);
+            x.o.spd_dash = true;
+        }
+        Corner::Speed { slowing } => {
+            x.on(p::SPD, 1.0);
+            if let Some(slot) = x.o.colors.get_mut(SPD) {
+                *slot = if slowing { pal.warn } else { pal.mint };
+            }
+        }
+    }
+    if x.o.spd_dash {
+        if let Some(slot) = x.o.colors.get_mut(SPD) {
+            *slot = pal.dim;
+        }
+    }
+    if scene == Scene::GasOverride && !x.o.spd_dash {
+        if let Some(slot) = x.o.colors.get_mut(SPD) {
+            *slot = if wrap(out.t, 1.2) < 0.6 {
+                pal.dim
+            } else {
+                pal.mint
+            };
+        }
+    }
+    if s.gear == Gear::Reverse && scene != Scene::GearR && x.o.gear == 0 {
+        x.o.gear = b'R';
+    }
+}

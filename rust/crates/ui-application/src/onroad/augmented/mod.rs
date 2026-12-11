@@ -101,6 +101,9 @@ pub struct Road {
     border_params: crate::cache::TimedCache<border::Parameters>,
     nav_map: onroad::nav_map::NavMap,
     diagnostics: Option<crate::render_diagnostics::RenderDiagnostics>,
+    face: compact::face::FaceView,
+    /// mici: robot face (default) or camera view; a tap switches while onroad.
+    pub face_mode: bool,
 }
 impl Road {
     pub fn new(
@@ -199,6 +202,8 @@ impl Road {
             } else {
                 None
             },
+            face: compact::face::FaceView::new(),
+            face_mode: !big,
         })
     }
     pub fn set_cluster_hud_connected(&mut self, connected: bool, show_camera: bool) {
@@ -251,70 +256,18 @@ impl Road {
         widget.render(frame, draw)?;
         Ok(())
     }
-}
-impl Widget for Road {
-    fn state(&self) -> &WidgetState {
-        &self.state
-    }
-    fn state_mut(&mut self) -> &mut WidgetState {
-        &mut self.state
-    }
-    fn update(&mut self, _: &Frame<'_>, _: &mut dyn Draw) -> Result<(), Error> {
-        let ui = self.context.ui.borrow();
-        self.label.text = (if ui.panda_type == 0 {
-            "system booting"
-        } else if ui.ignition && !ui.started {
-            "openpilot can't start\ncheck alerts"
-        } else {
-            "start the car to\nuse openpilot"
-        })
-        .to_owned()
-        .into();
-        Ok(())
-    }
-    fn mouse_press(&mut self, _: Point, _: &Frame<'_>, _: &mut dyn Draw) -> Result<(), Error> {
-        if let Hud::Big(hud) = &self.hud {
-            if !hud.user_interacting() {
-                if let Some(callback) = self.state.click.as_mut() {
-                    callback();
-                }
-            }
-        }
-        Ok(())
-    }
-    fn mouse_release(
+    #[allow(clippy::too_many_arguments)]
+    fn paint_road(
         &mut self,
-        _: Point,
         frame: &Frame<'_>,
-        _: &mut dyn Draw,
-    ) -> Result<(), Error> {
-        if !self.context.big {
-            self.state.release(frame.now);
-        }
-        Ok(())
-    }
-    fn paint(&mut self, frame: &Frame<'_>, draw: &mut dyn Draw) -> Result<RenderResult, Error> {
-        let now = (self.context.now_monotonic)();
-        if now >= self.plot_next {
-            self.plot_next = now + 2.0;
-            self.plot_mode = self
-                .context
-                .params
-                .integer("ShowPlotMode")
-                .unwrap_or(0)
-                .clamp(0, 255);
-        }
-        let big = self.context.big;
-        let started = self.context.ui.borrow().started;
-        if big && !started {
-            return Ok(RenderResult::None);
-        }
-        let elapsed = std::time::Instant::now();
-        let mut timing = self.diagnostics.take();
-        if let Some(timing) = &mut timing {
-            timing.start();
-        }
-        let rect = self.state.rect;
+        draw: &mut dyn Draw,
+        rect: Rect,
+        big: bool,
+        started: bool,
+        now: f64,
+        timing: &mut Option<crate::render_diagnostics::RenderDiagnostics>,
+    ) -> Result<[f64; 6], Error> {
+        let _ = now;
         let content = if big {
             Rect {
                 x: float(f64::from(rect.x) + 30.0),
@@ -343,7 +296,7 @@ impl Widget for Road {
         let mut measure =
             |index: usize, run: &mut dyn FnMut() -> Result<(), Error>| -> Result<(), Error> {
                 let start = std::time::Instant::now();
-                let result = match &mut timing {
+                let result = match timing.as_mut() {
                     Some(timing) => timing
                         .call(
                             ["camera", "model", "driver_state", "hud", "alert", "border"][index],
@@ -520,6 +473,130 @@ impl Widget for Road {
             }
             Ok(())
         })?;
+        Ok(values)
+    }
+    /// D1: the face replaces camera, model path, HUD, alerts (D2), traffic light and confidence ball;
+    /// only it is drawn. The offroad dimming, label and recording dot stay.
+    fn paint_face(
+        &mut self,
+        frame: &Frame<'_>,
+        draw: &mut dyn Draw,
+        rect: Rect,
+        started: bool,
+        now: f64,
+        timing: &mut Option<crate::render_diagnostics::RenderDiagnostics>,
+    ) -> Result<[f64; 6], Error> {
+        let mut values = [0.0; 6];
+        let start = std::time::Instant::now();
+        let face = &mut self.face;
+        let context = &self.context;
+        let mut run = || face.render(context, rect, now, draw);
+        match timing.as_mut() {
+            Some(timing) => timing
+                .call("hud", || run().map_err(crate::Error::from))
+                .map_err(Error::from)?,
+            None => run()?,
+        }
+        values[3] = start.elapsed().as_secs_f64() * 1000.0;
+        if !started {
+            draw.rounded(
+                Rect {
+                    x: rect.x.trunc(),
+                    y: rect.y.trunc(),
+                    width: rect.width.trunc(),
+                    height: rect.height.trunc(),
+                },
+                0.0,
+                color(0, 0, 0, 175),
+            )?;
+            Self::render_child(&mut self.label, rect, frame, draw)?;
+        }
+        if self.recording.get() {
+            draw.circle(
+                Point {
+                    x: float((f64::from(rect.x) + 16.0).trunc()),
+                    y: float((f64::from(rect.y) + f64::from(rect.height) - 16.0).trunc()),
+                },
+                6.0,
+                color(255, 0, 0, 220),
+            )?;
+        }
+        Ok(values)
+    }
+}
+impl Widget for Road {
+    fn state(&self) -> &WidgetState {
+        &self.state
+    }
+    fn state_mut(&mut self) -> &mut WidgetState {
+        &mut self.state
+    }
+    fn update(&mut self, _: &Frame<'_>, _: &mut dyn Draw) -> Result<(), Error> {
+        let ui = self.context.ui.borrow();
+        self.label.text = (if ui.panda_type == 0 {
+            "system booting"
+        } else if ui.ignition && !ui.started {
+            "openpilot can't start\ncheck alerts"
+        } else {
+            "start the car to\nuse openpilot"
+        })
+        .to_owned()
+        .into();
+        Ok(())
+    }
+    fn mouse_press(&mut self, _: Point, _: &Frame<'_>, _: &mut dyn Draw) -> Result<(), Error> {
+        if let Hud::Big(hud) = &self.hud {
+            if !hud.user_interacting() {
+                if let Some(callback) = self.state.click.as_mut() {
+                    callback();
+                }
+            }
+        }
+        Ok(())
+    }
+    fn mouse_release(
+        &mut self,
+        _: Point,
+        frame: &Frame<'_>,
+        _: &mut dyn Draw,
+    ) -> Result<(), Error> {
+        if !self.context.big {
+            let started = self.context.ui.borrow().started;
+            match compact::face::on_tap(self.face_mode, started) {
+                compact::face::Tap::Toggle(face_mode) => self.face_mode = face_mode,
+                compact::face::Tap::Home => self.state.release(frame.now),
+            }
+        }
+        Ok(())
+    }
+    fn paint(&mut self, frame: &Frame<'_>, draw: &mut dyn Draw) -> Result<RenderResult, Error> {
+        let now = (self.context.now_monotonic)();
+        if now >= self.plot_next {
+            self.plot_next = now + 2.0;
+            self.plot_mode = self
+                .context
+                .params
+                .integer("ShowPlotMode")
+                .unwrap_or(0)
+                .clamp(0, 255);
+        }
+        let big = self.context.big;
+        let started = self.context.ui.borrow().started;
+        if big && !started {
+            return Ok(RenderResult::None);
+        }
+        let elapsed = std::time::Instant::now();
+        let mut timing = self.diagnostics.take();
+        if let Some(timing) = &mut timing {
+            timing.start();
+        }
+        let rect = self.state.rect;
+        let face_mode = !big && self.face_mode;
+        let values = if face_mode {
+            self.paint_face(frame, draw, rect, started, now, &mut timing)?
+        } else {
+            self.paint_road(frame, draw, rect, big, started, now, &mut timing)?
+        };
         let mut message = capnp::message::Builder::new_default();
         let mut event = message.init_root::<openpilot_cereal::log_capnp::event::Builder>();
         event.set_valid(true);

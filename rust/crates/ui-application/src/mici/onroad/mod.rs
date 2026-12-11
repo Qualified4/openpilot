@@ -3,6 +3,7 @@ pub mod confidence_ball;
 pub mod debug_plot;
 pub mod driver_camera;
 pub mod driver_state;
+pub mod face;
 pub mod hud;
 pub mod model_renderer;
 pub mod torque_bar;
