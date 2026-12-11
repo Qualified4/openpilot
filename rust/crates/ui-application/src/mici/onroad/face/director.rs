@@ -648,9 +648,8 @@ impl Director {
             let (a, b) = if s.v_cruise.round() == p.v_cruise.round() {
                 match (s.camera_target(), p.camera_target()) {
                     (Some(next), Some(prev)) => (next.round(), prev.round()),
-                    (None, Some(prev)) if s.source == Source::Hda => {
-                        (s.v_cruise.round(), prev.round())
-                    }
+                    // a released camera drops its source with it: the number climbs back to the set speed
+                    (None, Some(prev)) => (s.v_cruise.round(), prev.round()),
                     _ => (s.v_cruise.round(), p.v_cruise.round()),
                 }
             } else {

@@ -29,6 +29,7 @@ pub fn cases() -> Vec<(&'static str, Scene, Signals, Overlays, f32)> {
         badge: Badge::Active,
         ..Overlays::default()
     };
+    let plain = ov(false, Corner::None);
     let spd = Corner::Speed { slowing: false };
     let lead = Signals {
         lead: true,
@@ -59,6 +60,43 @@ pub fn cases() -> Vec<(&'static str, Scene, Signals, Overlays, f32)> {
             ov(false, spd),
             1.5,
         ),
+        (
+            "09_wake_a",
+            Scene::Wake,
+            base,
+            ov(false, Corner::None),
+            0.95,
+        ),
+        ("09_wake_b", Scene::Wake, base, ov(false, Corner::None), 1.1),
+        (
+            "09_wake_c",
+            Scene::Wake,
+            base,
+            ov(false, Corner::None),
+            2.55,
+        ),
+        (
+            "09_wake_d",
+            Scene::Wake,
+            base,
+            ov(false, Corner::None),
+            2.62,
+        ),
+        ("09_wake_e", Scene::Wake, base, ov(false, Corner::None), 2.7),
+        ("09_wake_f", Scene::Wake, base, ov(false, Corner::None), 2.8),
+        ("09_wake_0900ms", Scene::Wake, base, plain, 0.9),
+        ("09_wake_0925ms", Scene::Wake, base, plain, 0.925),
+        ("09_wake_0975ms", Scene::Wake, base, plain, 0.975),
+        ("09_wake_1000ms", Scene::Wake, base, plain, 1.0),
+        ("09_wake_1025ms", Scene::Wake, base, plain, 1.025),
+        ("09_wake_1050ms", Scene::Wake, base, plain, 1.05),
+        ("09_wake_1075ms", Scene::Wake, base, plain, 1.075),
+        ("21_takeover", Scene::Takeover, base, plain, 1.5),
+        ("22_unresp", Scene::Unresp, base, plain, 1.4),
+        ("23_egpu_on_smile", Scene::EgpuOn, base, plain, 1.8),
+        ("24_disengage_x", Scene::Disengage, base, plain, 2.0),
+        ("25_fault_swirl", Scene::Fault, base, plain, 1.5),
+        ("26_gear_d", Scene::GearD, base, plain, 1.7),
         (
             "03b_engage_star_a",
             Scene::Engage,

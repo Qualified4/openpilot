@@ -66,6 +66,8 @@ pub struct Palette {
     pub bad: Rgb,
     pub dim: Rgb,
     pub amber: Rgb,
+    /// Falling numbers (set speed down, slowing for a target): orange, not the warning yellow.
+    pub down: Rgb,
     pub mint: Rgb,
     pub sweat: Rgb,
 }
@@ -86,6 +88,7 @@ pub const DAY: Palette = Palette {
     bad: hex(0xFF5A4A),
     dim: hex(0xAEB6C0),
     amber: hex(0xFFB648),
+    down: hex(0xFFA632),
     mint: hex(0xA6F7D8),
     sweat: hex(0x8FD3FF),
 };
@@ -621,7 +624,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                     x.num(pal.ok);
                     x.on(p::I_UP, 1.0);
                 } else {
-                    x.num(pal.warn);
+                    x.num(pal.down);
                     x.on(p::I_DOWN, 1.0);
                 }
             }
@@ -633,7 +636,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.o.val = s.desired_speed.round().clamp(0.0, 999.0) as i32;
             if t < 3.3 {
                 x.show_num();
-                x.num(pal.warn);
+                x.num(pal.down);
                 x.on(p::I_DOWN, 1.0);
             }
         }
@@ -649,7 +652,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             if t < 2.4 {
                 x.show_num();
             }
-            x.num(pal.warn);
+            x.num(pal.down);
             x.on(icon, 1.0);
             x.set(F::LidT, 0.22);
             x.set(F::Tilt, -0.15);
@@ -1325,7 +1328,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         Corner::Speed { slowing } => {
             x.on(p::SPD, 1.0);
             if let Some(slot) = x.o.colors.get_mut(SPD) {
-                *slot = if slowing { pal.warn } else { pal.mint };
+                *slot = if slowing { pal.down } else { pal.mint };
             }
         }
     }

@@ -3,7 +3,7 @@
 //! device's 20 fps. Fixed arrays only: no allocation per frame.
 use super::{
     math::{clamp, exp},
-    targets::{Targets, PROPS},
+    targets::{Targets, NUM, PROPS},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -258,7 +258,13 @@ impl Rig {
             self.wind_dir = targets.wind_dir;
         }
         let k = 1.0 - exp(-dt * 8.0);
-        for (color, target) in self.colors.iter_mut().zip(targets.colors) {
+        // a number shrinking back into the eyes keeps the colour it was shown in (the scene's colour
+        // target falls back to white as soon as the number is released)
+        let num_leaving = targets.face[F::Nm as usize] < 0.5;
+        for (i, (color, target)) in self.colors.iter_mut().zip(targets.colors).enumerate() {
+            if self.inited && num_leaving && i == NUM {
+                continue;
+            }
             for (c, t) in color.iter_mut().zip(target) {
                 *c = if self.inited { *c + (t - *c) * k } else { t };
                 if !c.is_finite() {

@@ -461,7 +461,12 @@ fn shade(f: f32) -> (f32, f32) {
 /// Top and bottom edge of the eye at `xn` ∈ [−1, 1] (mockup `eyeShape`: rounded box, upper lid and
 /// tilt, lower-lid smile, minimum thickness), before the outline's outward `grow`.
 fn eye_edges(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f32, f32) {
-    const MIN_T: f32 = 9.0;
+    let (tp, bt) = eye_raw(xn, cy, w, h, rad, o, mir);
+    eye_floor(xn, tp, bt, o, MIN_T)
+}
+
+/// Columns before the minimum-thickness floor (`bt − tp` goes negative where a lid covers the eye).
+fn eye_raw(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f32, f32) {
     let ax = xn.abs() * w / 2.0;
     let edge = w / 2.0 - rad;
     let mut cut = 0.0;
@@ -480,12 +485,32 @@ fn eye_edges(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> 
         tp = lerp(tp, at, o.lid_b);
         bt = lerp(bt, at + th, o.lid_b);
     }
+    (tp, bt)
+}
+
+const MIN_T: f32 = 9.0;
+
+/// Thickness left by the lids where they (not the rounded box's own ends) make a column thin; `None`
+/// where the box itself narrows to its rounded end.
+fn lid_thickness(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> Option<f32> {
+    let ax = xn.abs() * w / 2.0;
+    let edge = w / 2.0 - rad;
+    let mut cut = 0.0;
+    if ax > edge {
+        let d = (ax - edge) / rad.max(1.0);
+        cut = rad * (1.0 - (1.0 - d * d).max(0.0).sqrt());
+    }
+    let (tp, bt) = eye_raw(xn, cy, w, h, rad, o, mir);
+    (h - 2.0 * cut >= MIN_T * 1.5).then_some(bt - tp)
+}
+
+fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32) -> (f32, f32) {
     // minimum thickness as a smooth max: the mockup's hard clamp switches column by column while a lid
     // closes or opens, which kinks the outline (canvas blur hid it; the mesh showed it as edge noise)
     let t = bt - tp;
     let soft = 4.0;
-    let ts = 0.5 * (t + MIN_T + ((t - MIN_T) * (t - MIN_T) + soft * soft).sqrt());
-    let closed = clamp((ts - t) / MIN_T, 0.0, 1.0);
+    let ts = 0.5 * (t + min_t + ((t - min_t) * (t - min_t) + soft * soft).sqrt());
+    let closed = clamp((ts - t) / min_t, 0.0, 1.0);
     let mid = (tp + bt) / 2.0 + o.bend * 7.0 * (1.0 - xn * xn) * closed;
     (mid - ts / 2.0, mid + ts / 2.0)
 }
@@ -534,6 +559,40 @@ fn panel_body(c: Rgb, tone: EyeTone, lower: f32, height: f32) -> Rgb {
     }
 }
 
+/// The `xn` range where the eye is open (raw thickness ≥ 0), when a lid covers its ends but its middle
+/// is still clearly open; otherwise the full width (open eyes, and fully closed eyes drawn as a line).
+fn visible_span(thick: impl Fn(f32) -> f32) -> (f32, f32) {
+    let peak = (0..=8)
+        .map(|i| -0.8 + 0.2 * i as f32)
+        .map(|x| (x, thick(x)))
+        .fold((0.0, f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
+    // blend from the full width (a closing eye becomes the floor line, as in the mockup) to the visible
+    // span as the middle opens, so blinks never switch the width abruptly
+    let open = clamp((peak.1 - MIN_T * 1.5) / MIN_T, 0.0, 1.0);
+    if open <= 0.0 {
+        return (-1.0, 1.0);
+    }
+    // stop where the lid still leaves a comfortable band: at the very edge the floor would lift the top
+    // by a few px into a spike at the corner
+    let keep = MIN_T * 1.5;
+    let bound = |end: f32| {
+        if thick(end) >= keep {
+            return end;
+        }
+        let (mut open, mut shut) = (peak.0, end);
+        for _ in 0..14 {
+            let m = (open + shut) / 2.0;
+            if thick(m) >= keep {
+                open = m;
+            } else {
+                shut = m;
+            }
+        }
+        open
+    };
+    (lerp(-1.0, bound(-1.0), open), lerp(1.0, bound(1.0), open))
+}
+
 /// One eye (glow, body and gradient) as a single vertex-coloured triangle list, following the
 /// mockup `eyeShape`: `COLS + 1` uniform columns give a polygon whose corners are rounded by
 /// quadratic curves through the edge midpoints; the 6 px stroke and the glow rings are offsets of
@@ -559,13 +618,17 @@ fn eye_mesh(
     };
     // polygon (mockup space): top edge left → right, then bottom edge right → left
     mesh.poly.clear();
+    // while a lid half covers the eye, the covered end columns would keep a thin floor band that climbs
+    // the rounded corner (a spike above each corner); sample only the visible span instead
+    let (xl, xr) = visible_span(|xn| lid_thickness(xn, cy, w, h, rad, o, mir).unwrap_or(f32::MAX));
+    let col_x = |i: usize| lerp(xl, xr, i as f32 / COLS as f32);
     for i in 0..=COLS {
-        let xn = -1.0 + 2.0 * i as f32 / COLS as f32;
+        let xn = col_x(i);
         let (tp, _) = eye_edges(xn, cy, w, h, rad, o, mir);
         mesh.poly.push((cx + xn * w / 2.0, tp));
     }
     for i in (0..=COLS).rev() {
-        let xn = -1.0 + 2.0 * i as f32 / COLS as f32;
+        let xn = col_x(i);
         let (_, bt) = eye_edges(xn, cy, w, h, rad, o, mir);
         mesh.poly.push((cx + xn * w / 2.0, bt));
     }
@@ -633,6 +696,12 @@ fn eye_mesh(
             n_in.0 * n_out.1 - n_in.1 * n_out.0,
             n_in.0 * n_out.0 + n_in.1 * n_out.1,
         );
+        // round joins only on convex turns: at a concave crease (a lid meeting the rounded corner) the
+        // sweep folds back across the body and the glow rings fan into spikes, so use the averaged normal
+        if turn < 0.0 {
+            mesh.joins.push((k, avg));
+            continue;
+        }
         let steps = ((turn.abs() / (PI / 10.0)).ceil() as usize).min(10);
         for st in 0..=steps {
             let an = if steps == 0 {
@@ -1145,15 +1214,17 @@ impl Painter {
                 let mesh = &self.mesh;
                 pen.mesh(&mesh.points, &mesh.colors)?;
                 if lids.swirl > 0.02 {
-                    let mut prev = (ex, ey);
-                    for i in 1..=24 {
-                        let q = i as f32 / 24.0;
-                        let an = q * PI * 5.0 + t * 5.0 * mir;
-                        let r2 = q * ww.min(hh) * 0.46;
-                        let next = (ex + cos(an) * r2, ey + sin(an) * r2);
-                        pen.line(prev, next, 5.0 * lids.swirl.min(1.0), BLACK, e_a)?;
-                        prev = next;
-                    }
+                    // mockup: one 60-step round-capped stroke; separate segments overlapped at each
+                    // joint and the coarse steps showed as a broken, beaded spiral
+                    let pts: Vec<(f32, f32)> = (0..=60)
+                        .map(|i| {
+                            let q = i as f32 / 60.0;
+                            let an = q * PI * 5.0 + t * 5.0 * mir;
+                            let r2 = q * ww.min(hh) * 0.46;
+                            (ex + cos(an) * r2, ey + sin(an) * r2)
+                        })
+                        .collect();
+                    stroke_strip(pen, &pts, 5.0 * lids.swirl.min(1.0), BLACK, e_a, true)?;
                 }
             }
         }
@@ -1786,7 +1857,7 @@ impl Painter {
                 fx,
                 30.0 + 3.0 * sin(t * 4.0),
                 14.0 * icon_k(p::I_DOWN),
-                pal.warn,
+                pal.down,
                 true,
                 a(p::I_DOWN),
             )?;
@@ -2243,7 +2314,47 @@ fn car_rear(
     Ok(())
 }
 
-/// Three-point stroke as one mitred triangle strip (no self-overlap, so it fades evenly).
+/// Open stroke as one mitred triangle strip (no self-overlap, so it fades evenly), with round end caps
+/// when `caps` is set.
+fn stroke_strip(
+    pen: &mut Pen<'_>,
+    pts: &[(f32, f32)],
+    w: f32,
+    c: Rgb,
+    a: f32,
+    caps: bool,
+) -> Result<(), Error> {
+    let n = pts.len();
+    if n < 2 {
+        return Ok(());
+    }
+    let normal = |a: (f32, f32), b: (f32, f32)| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l = (dx * dx + dy * dy).sqrt().max(1e-3);
+        (-dy / l, dx / l)
+    };
+    let h = w / 2.0;
+    let mut strip = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let n_in = normal(pts[i.saturating_sub(1)], pts[i.max(1)]);
+        let n_out = normal(pts[i.min(n - 2)], pts[(i + 1).min(n - 1)]);
+        let (mx, my) = (n_in.0 + n_out.0, n_in.1 + n_out.1);
+        let ml = (mx * mx + my * my).sqrt().max(1e-3);
+        let cosh = (mx / ml * n_in.0 + my / ml * n_in.1).max(0.2);
+        let m = (mx / ml * h / cosh, my / ml * h / cosh);
+        // same winding as the eye strips (the side opposite the normal first), or raylib culls it
+        strip.push(pen.pt(pts[i].0 - m.0, pts[i].1 - m.1));
+        strip.push(pen.pt(pts[i].0 + m.0, pts[i].1 + m.1));
+    }
+    pen.strip(&strip, c, a)?;
+    if caps {
+        for p in [pts[0], pts[n - 1]] {
+            pen.circle(p.0, p.1, h, c, a)?;
+        }
+    }
+    Ok(())
+}
+
 fn chevron_strip(
     pen: &mut Pen<'_>,
     pts: [(f32, f32); 3],
@@ -2251,28 +2362,7 @@ fn chevron_strip(
     c: Rgb,
     a: f32,
 ) -> Result<(), Error> {
-    let [p0, p1, p2] = pts;
-    let normal = |a: (f32, f32), b: (f32, f32)| {
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let l = (dx * dx + dy * dy).sqrt().max(1e-3);
-        (-dy / l, dx / l)
-    };
-    let (n1, n2) = (normal(p0, p1), normal(p1, p2));
-    let (mx, my) = (n1.0 + n2.0, n1.1 + n2.1);
-    let ml = (mx * mx + my * my).sqrt().max(1e-3);
-    let cosh = (mx / ml * n1.0 + my / ml * n1.1).max(0.2);
-    let m = (mx / ml * w / 2.0 / cosh, my / ml * w / 2.0 / cosh);
-    let h = w / 2.0;
-    // same winding as the eye strips (the side opposite the normal first), or raylib culls it
-    let strip = [
-        pen.pt(p0.0 - n1.0 * h, p0.1 - n1.1 * h),
-        pen.pt(p0.0 + n1.0 * h, p0.1 + n1.1 * h),
-        pen.pt(p1.0 - m.0, p1.1 - m.1),
-        pen.pt(p1.0 + m.0, p1.1 + m.1),
-        pen.pt(p2.0 - n2.0 * h, p2.1 - n2.1 * h),
-        pen.pt(p2.0 + n2.0 * h, p2.1 + n2.1 * h),
-    ];
-    pen.strip(&strip, c, a)
+    stroke_strip(pen, &pts, w, c, a, false)
 }
 
 /// Gear badge: D chevrons sweep up once, R chevrons keep flowing down, P a ring closes with a dot.
