@@ -2,6 +2,8 @@
 //! switches between the face and the camera view; only the visible one is rendered.
 //! Signals → Director (scene) → targets → spring Rig → vector Painter.
 pub mod director;
+mod glyph_data;
+mod glyphs;
 pub mod math;
 pub mod paint;
 pub mod rig;
@@ -14,10 +16,12 @@ mod yoke;
 mod yoke_data;
 
 use crate::context::Context;
+use crate::paint::color;
 use director::{Director, Output};
+use openpilot_startup_ui::renderer::{RenderTarget, Renderer, TargetPaint, TextureFilter};
 use openpilot_ui_framework::{
     draw::{Draw, PixelBuffer, TextureResource},
-    geometry::Rect,
+    geometry::{Point, Rect},
     Error,
 };
 use paint::{Painter, Pen, H, W};
@@ -52,11 +56,104 @@ pub struct FaceView {
     painter: Painter,
     yoke: Option<Box<dyn TextureResource>>,
     yoke_failed: bool,
+    /// Nunito atlases (mask, gradient overlay), kept alive while the painter uses their ids.
+    glyph_tex: Option<[Box<dyn TextureResource>; 2]>,
+    glyph_failed: bool,
+    supersample: Option<Supersample>,
+    supersample_failed: bool,
+    stats: Option<FrameStats>,
     last: Option<f64>,
     clock: f64,
     badge: director::Badge,
     /// Last frame's director output (scene, overlays) for callers and tests.
     pub output: Option<Output>,
+}
+
+/// Frame pacing seen by the face: start-to-start gaps (include the swap wait, so GPU stalls show up)
+/// and the CPU time spent recording the face.
+#[derive(Default)]
+struct FrameStats {
+    window: Option<std::time::Instant>,
+    last: Option<std::time::Instant>,
+    frames: u32,
+    hitches: u32,
+    gap_max: f64,
+    draw_sum: f64,
+    draw_max: f64,
+}
+
+impl FrameStats {
+    fn record(&mut self, start: std::time::Instant) {
+        let draw = start.elapsed().as_secs_f64() * 1000.0;
+        if let Some(last) = self.last {
+            let gap = start.duration_since(last).as_secs_f64() * 1000.0;
+            self.gap_max = self.gap_max.max(gap);
+            if gap > 75.0 {
+                self.hitches += 1;
+            }
+        }
+        self.last = Some(start);
+        self.frames += 1;
+        self.draw_sum += draw;
+        self.draw_max = self.draw_max.max(draw);
+        let window = *self.window.get_or_insert(start);
+        let span = start.duration_since(window).as_secs_f64();
+        if span >= 5.0 {
+            eprintln!(
+                "mici face stats: fps={:.1} gap_max={:.0}ms hitches>75ms={} draw_avg={:.1}ms draw_max={:.1}ms",
+                f64::from(self.frames - 1) / span,
+                self.gap_max,
+                self.hitches,
+                self.draw_sum / f64::from(self.frames),
+                self.draw_max,
+            );
+            *self = Self {
+                window: Some(start),
+                last: Some(start),
+                frames: 1,
+                ..Self::default()
+            };
+        }
+    }
+}
+
+/// Double-size face target, drawn back with bilinear filtering.
+struct Supersample {
+    size: (i32, i32),
+    target: RenderTarget,
+}
+
+impl Supersample {
+    fn new(r: &mut Renderer, size: (i32, i32)) -> Result<Self, Error> {
+        let target = r.render_target(size)?;
+        r.target_filter(&target, TextureFilter::Bilinear)?;
+        Ok(Self { size, target })
+    }
+
+    /// Copies the target into `rect` (the painter fills the whole face opaque, so no blending).
+    fn draw(&self, r: &mut Renderer, rect: Rect) -> Result<(), Error> {
+        const GL_ONE: i32 = 1;
+        const GL_FUNC_ADD: i32 = 0x8006;
+        r.custom_blend(GL_ONE, 0, GL_FUNC_ADD);
+        // render textures are stored bottom-up: flip the source
+        let drawn = r.target_texture(
+            &self.target,
+            TargetPaint {
+                source: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: self.size.0 as f32,
+                    height: -(self.size.1 as f32),
+                },
+                destination: rect,
+                origin: Point { x: 0.0, y: 0.0 },
+                rotation: 0.0,
+                tint: color(255, 255, 255, 255),
+            },
+        );
+        r.end_blend();
+        drawn
+    }
 }
 
 impl Default for FaceView {
@@ -73,6 +170,13 @@ impl FaceView {
             painter: Painter::new(),
             yoke: None,
             yoke_failed: false,
+            glyph_tex: None,
+            glyph_failed: false,
+            supersample: None,
+            supersample_failed: false,
+            // diagnostics only: `MICI_FACE_STATS=1` logs frame pacing every 5 s
+            stats: (std::env::var("MICI_FACE_STATS").as_deref() == Ok("1"))
+                .then(FrameStats::default),
             last: None,
             clock: 0.0,
             badge: director::Badge::Hidden,
@@ -98,6 +202,21 @@ impl FaceView {
 
     /// Draws one frame from explicit signals; returns the number of draw calls.
     pub fn render_signals(
+        &mut self,
+        signals: Signals,
+        rect: Rect,
+        now: f64,
+        draw: &mut dyn Draw,
+    ) -> Result<usize, Error> {
+        let start = std::time::Instant::now();
+        let result = self.render_frame(signals, rect, now, draw);
+        if let Some(stats) = self.stats.as_mut() {
+            stats.record(start);
+        }
+        result
+    }
+
+    fn render_frame(
         &mut self,
         signals: Signals,
         rect: Rect,
@@ -137,22 +256,92 @@ impl FaceView {
                 Err(_) => self.yoke_failed = true,
             }
         }
+        if self.glyph_tex.is_none() && !self.glyph_failed {
+            let (w, h, mask, over) = glyphs::rasterize();
+            let dims = (w as i32, h as i32);
+            let up = |draw: &mut dyn Draw, rgba: &[u8]| {
+                draw.upload_pixels(PixelBuffer {
+                    dimensions: dims,
+                    rgba,
+                })
+            };
+            match (up(draw, &mask), up(draw, &over)) {
+                (Ok(m), Ok(o)) => {
+                    self.painter.glyphs = Some(paint::Glyphs {
+                        mask: m.id(),
+                        over: o.id(),
+                    });
+                    self.glyph_tex = Some([m, o]);
+                }
+                _ => self.glyph_failed = true,
+            }
+        }
         let yoke = self.yoke.as_ref().map(|texture| {
             let (w, h) = texture.dimensions();
             (texture.id(), w as f32, h as f32)
         });
         let s = (rect.width / W).min(rect.height / H);
         let s = if s.is_finite() && s > 0.0 { s } else { 1.0 };
-        let mut pen = Pen {
-            draw,
-            ox: rect.x + (rect.width - W * s) / 2.0,
-            oy: rect.y + (rect.height - H * s) / 2.0,
-            s,
-            calls: 0,
+        let (ox, oy) = (
+            rect.x + (rect.width - W * s) / 2.0,
+            rect.y + (rect.height - H * s) / 2.0,
+        );
+        // The device rasterises without anti-aliasing: paint into a 2× target and draw it back with
+        // bilinear filtering (a 2×2 box filter per screen pixel). Plain painting where there is no
+        // native renderer (tests) or the target cannot be made.
+        let size = (
+            (rect.width * 2.0).round() as i32,
+            (rect.height * 2.0).round() as i32,
+        );
+        let mut ss = false;
+        if !self.supersample_failed && size.0 > 2 && size.1 > 2 {
+            if let Some(r) = draw.native_renderer() {
+                if self.supersample.as_ref().is_none_or(|t| t.size != size) {
+                    self.supersample = None;
+                    match Supersample::new(r, size) {
+                        Ok(t) => self.supersample = Some(t),
+                        Err(e) => {
+                            eprintln!("mici face: supersampling off ({e:?})");
+                            self.supersample_failed = true;
+                        }
+                    }
+                }
+                if let Some(t) = self.supersample.as_ref() {
+                    match r.offscreen_begin(&t.target) {
+                        Ok(()) => ss = true,
+                        Err(e) => {
+                            eprintln!("mici face: supersampling off ({e:?})");
+                            self.supersample_failed = true;
+                        }
+                    }
+                }
+            }
+        }
+        let calls = {
+            let mut pen = Pen {
+                draw: &mut *draw,
+                ox: if ss { (ox - rect.x) * 2.0 } else { ox },
+                oy: if ss { (oy - rect.y) * 2.0 } else { oy },
+                s: if ss { s * 2.0 } else { s },
+                calls: 0,
+            };
+            let painted = self
+                .painter
+                .paint(&mut pen, &self.rig, &DAY, self.clock as f32, yoke);
+            (painted, pen.calls)
         };
-        self.painter
-            .paint(&mut pen, &self.rig, &DAY, self.clock as f32, yoke)?;
+        if ss {
+            if let (Some(t), Some(r)) = (self.supersample.as_ref(), draw.native_renderer()) {
+                r.offscreen_end();
+                if let Err(e) = t.draw(r, rect) {
+                    eprintln!("mici face: supersampling off ({e:?})");
+                    self.supersample_failed = true;
+                }
+            }
+        }
+        calls.0?;
+        let calls = calls.1;
         self.output = Some(out);
-        Ok(pen.calls)
+        Ok(calls)
     }
 }

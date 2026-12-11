@@ -38,6 +38,7 @@ pub struct Application {
     pub awake: bool,
     pub should_render: bool,
     target_fps: i32,
+    base_fps: i32,
     mouse: Mouse,
     last_event: MouseEvent,
     pub ticks: TickRegistry,
@@ -98,6 +99,7 @@ impl Application {
             awake: true,
             should_render: true,
             target_fps: config.fps,
+            base_fps: config.fps,
             mouse: Mouse::default(),
             last_event: MouseEvent::default(),
             ticks: TickRegistry::default(),
@@ -122,6 +124,15 @@ impl Application {
     }
     pub fn target_fps(&self) -> i32 {
         self.target_fps
+    }
+    /// Runs at `fps` while a screen asks for it (e.g. an animated face), else at the configured rate.
+    pub fn boost_fps(&mut self, fps: Option<i32>) {
+        let fps = fps.unwrap_or(self.base_fps);
+        if fps == self.target_fps || std::env::var("OFFSCREEN").as_deref() == Ok("1") {
+            return;
+        }
+        self.target_fps = fps;
+        self.canvas.renderer.set_target_fps(fps);
     }
     pub fn frame_count(&self) -> u64 {
         self.diagnostics.frames

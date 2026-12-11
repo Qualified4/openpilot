@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "rlgl.h"
 #include "openpilot-startup-ui/src/bridge.rs.h"
 #include <limits>
 #include <stdexcept>
@@ -45,6 +46,24 @@ void Surface::triangle_strip(rust::Slice<const Point> points, uint32_t tint, uin
   if (shaded) BeginShaderMode(shader);
   DrawTriangleStrip(vertices.data(),int(vertices.size()),{uint8_t(tint),uint8_t(tint>>8),uint8_t(tint>>16),uint8_t(tint>>24)});
   if (shaded) EndShaderMode();
+}
+// Triangle list with one RGBA colour per vertex (interpolated), in one batch.
+void Surface::colored_triangles(rust::Slice<const Point> points, rust::Slice<const uint32_t> colors) {
+  if (points.size() != colors.size() || points.size() % 3 != 0)
+    throw std::runtime_error("colored triangles need three vertices per triangle and one colour per vertex");
+  if (points.empty()) return;
+  // winding-agnostic (meshes may fold under morphs); flush so the culling change covers only this batch
+  rlDrawRenderBatchActive();
+  rlDisableBackfaceCulling();
+  rlBegin(RL_TRIANGLES);
+  for (size_t i = 0; i < points.size(); ++i) {
+    const auto c = colors[i];
+    rlColor4ub(uint8_t(c), uint8_t(c >> 8), uint8_t(c >> 16), uint8_t(c >> 24));
+    rlVertex2f(points[i].x, points[i].y);
+  }
+  rlEnd();
+  rlDrawRenderBatchActive();
+  rlEnableBackfaceCulling();
 }
 void Surface::spline(rust::Slice<const Point> points, float thick, uint32_t color) {
   if (points.size() > std::numeric_limits<int>::max()) throw std::runtime_error("spline too large");

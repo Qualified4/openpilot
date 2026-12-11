@@ -64,8 +64,10 @@ pub enum F {
     Nlen,
     GpuS,
     Wrot,
+    /// Lead car closeness 0 (far / none) … 1 (at the bumper), smoothed so radar noise does not jitter it.
+    Lead,
 }
-pub const FACE_COUNT: usize = 21;
+pub const FACE_COUNT: usize = 22;
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -89,6 +91,7 @@ const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (2.0, 160.0, 0.8),
     (1.0, 260.0, 0.35),
     (0.0, 140.0, 0.45),
+    (0.0, 40.0, 1.0),
 ];
 
 pub type Rgb = [f32; 3];
@@ -118,7 +121,9 @@ impl Rig {
         }
         Self {
             face,
-            props: [Spring::new(0.0, 150.0, 0.58); PROPS],
+            // softer than the mockup's (150, 0.58): every icon and overlay visibly grows / slides in
+            // and out over ~0.5 s instead of popping (owner 2026-12-11)
+            props: [Spring::new(0.0, 70.0, 0.7); PROPS],
             colors: [[1.0; 3]; 5],
             t: 0.0,
             targets: Targets::default(),

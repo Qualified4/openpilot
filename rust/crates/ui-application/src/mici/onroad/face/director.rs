@@ -55,7 +55,21 @@ pub struct Overlays {
     /// Eye colour follows latActive (mint) / off (warm white).
     pub eye_on: bool,
     pub badge: Badge,
+    /// A short reaction to lateral or longitudinal control alone switching on or off while engaged,
+    /// with its age in seconds.
+    pub react: Option<(React, f32)>,
 }
+
+/// One control axis switching while the other state (engaged) holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum React {
+    LatOn,
+    LatOff,
+    LongOn,
+    LongOff,
+}
+/// How long a per-axis reaction plays.
+pub const REACT_SECS: f32 = 0.8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Output {
@@ -218,6 +232,7 @@ pub struct Director {
     egpu_failed_at: Option<f64>,
     speed_dir: i8,
     event_since: [f64; 32],
+    react: Option<(React, f64)>,
 }
 
 impl Default for Director {
@@ -247,6 +262,7 @@ impl Director {
             egpu_failed_at: None,
             speed_dir: 1,
             event_since: [f64::NEG_INFINITY; 32],
+            react: None,
         }
     }
 
@@ -483,6 +499,24 @@ impl Director {
         if s.enabled && !p.enabled {
             self.fire(now, Scene::Engage, false);
         }
+        // one axis switching while engaged both before and after (enable/disable has its own scenes)
+        if s.enabled && p.enabled {
+            if s.lat_active != p.lat_active {
+                let r = if s.lat_active {
+                    React::LatOn
+                } else {
+                    React::LatOff
+                };
+                self.react = Some((r, now));
+            } else if s.long_active != p.long_active {
+                let r = if s.long_active {
+                    React::LongOn
+                } else {
+                    React::LongOff
+                };
+                self.react = Some((r, now));
+            }
+        }
         if !s.enabled && p.enabled && !s.critical {
             self.fire(now, Scene::Disengage, false);
         }
@@ -642,6 +676,10 @@ impl Director {
             corner,
             eye_on: s.lat_active,
             badge,
+            react: self
+                .react
+                .map(|(r, at)| (r, (now - at) as f32))
+                .filter(|(_, age)| (0.0..REACT_SECS).contains(age)),
         }
     }
 }

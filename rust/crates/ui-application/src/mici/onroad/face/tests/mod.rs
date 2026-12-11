@@ -1,7 +1,8 @@
+mod native;
 mod raster;
 
 use super::{
-    director::{Badge, Corner, Director, Output, Overlays},
+    director::{Badge, Corner, Director, Output, Overlays, React},
     on_tap,
     paint::{Painter, Pen, H, W},
     rig::{Rig, Spring, F},
@@ -541,7 +542,7 @@ fn curve_and_atc_direction() {
 }
 
 #[test]
-fn critical_alert_hides_banner_and_face_carries_the_caption() {
+fn critical_alert_hides_banner_and_face_shows_no_caption() {
     let (mut d, mut now) = settled();
     let o = last(&run(
         &mut d,
@@ -553,7 +554,8 @@ fn critical_alert_hides_banner_and_face_carries_the_caption() {
         0.5,
     ));
     assert_eq!(o.scene, Scene::Takeover);
-    assert_eq!(targets(&o, &DAY).caption.as_str(), "즉시 개입");
+    // owner 2026-12-11: everything as the mockup, which shows no caption on critical alerts
+    assert_eq!(targets(&o, &DAY).caption.as_str(), "");
     let o = last(&run(
         &mut d,
         &mut now,
@@ -564,7 +566,7 @@ fn critical_alert_hides_banner_and_face_carries_the_caption() {
         },
         0.5,
     ));
-    assert_eq!(targets(&o, &DAY).caption.as_str(), "앞차 충돌 주의");
+    assert_eq!(targets(&o, &DAY).caption.as_str(), "");
 }
 
 #[test]
@@ -905,4 +907,45 @@ fn ov(eye_on: bool, corner: Corner) -> Overlays {
         badge: Badge::Active,
         ..Overlays::default()
     }
+}
+
+/// One control axis switching while engaged plays a short reaction (lateral and longitudinal each);
+/// the lead car's closeness follows the real gap.
+#[test]
+fn per_axis_reactions_and_lead_gap() {
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let base = driving();
+    run(&mut d, &mut now, base, 4.0);
+    let lat_off = Signals {
+        lat_active: false,
+        ..base
+    };
+    let o = last(&run(&mut d, &mut now, lat_off, 0.2));
+    assert_eq!(o.overlays.react.map(|r| r.0), Some(React::LatOff));
+    let o = last(&run(&mut d, &mut now, lat_off, 1.0));
+    assert_eq!(o.overlays.react, None, "the reaction is short");
+    let o = last(&run(&mut d, &mut now, base, 0.2));
+    assert_eq!(o.overlays.react.map(|r| r.0), Some(React::LatOn));
+    run(&mut d, &mut now, base, 1.0);
+    let long_off = Signals {
+        long_active: false,
+        ..base
+    };
+    let o = last(&run(&mut d, &mut now, long_off, 0.2));
+    assert_eq!(o.overlays.react.map(|r| r.0), Some(React::LongOff));
+    let gap = |lead_d: f32| {
+        let out = Output {
+            signals: Signals {
+                lead: true,
+                lead_d,
+                ..base
+            },
+            ..o
+        };
+        targets(&out, &DAY).face[F::Lead as usize]
+    };
+    assert_eq!(gap(60.0), 0.0);
+    assert!(gap(20.0) > 0.3 && gap(20.0) < gap(8.0));
+    assert_eq!(gap(5.0), 1.0);
 }

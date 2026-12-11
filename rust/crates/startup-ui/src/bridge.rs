@@ -267,6 +267,8 @@ pub mod ffi {
         fn target_begin(self: Pin<&mut Surface>, target: u32) -> Result<()>;
         fn external_target_begin(self: Pin<&mut Surface>, target: TargetInfo) -> Result<()>;
         fn target_end(self: Pin<&mut Surface>);
+        fn offscreen_begin(self: Pin<&mut Surface>, target: u32) -> Result<()>;
+        fn offscreen_end(self: Pin<&mut Surface>);
         fn target_info(self: &Surface, target: u32) -> Result<TargetInfo>;
         fn target_pixels(self: &Surface, target: u32, flip_vertical: bool) -> Result<Vec<u8>>;
         fn target_draw(self: Pin<&mut Surface>, target: u32, paint: TexturePaint) -> Result<()>;
@@ -414,6 +416,11 @@ pub mod ffi {
             shader: u32,
             name: &str,
             values: &[f32],
+        ) -> Result<()>;
+        fn colored_triangles(
+            self: Pin<&mut Surface>,
+            points: &[Point],
+            colors: &[u32],
         ) -> Result<()>;
         fn triangle_strip(
             self: Pin<&mut Surface>,

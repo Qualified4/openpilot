@@ -17,6 +17,8 @@
 #endif
 bool openpilot_raylib_symbol_available(const char *name);
 uint32_t openpilot_active_framebuffer();
+bool openpilot_active_viewport(int *viewport);
+bool openpilot_active_scissor(bool *enabled, int *box);
 void openpilot_install_hud_gbm_cleanup(const char *,int);
 namespace startup_ui {
 void hud_trim_heap() {
@@ -261,7 +263,11 @@ void Surface::color4(uint32_t tint) { auto value=color(tint); rlColor4ub(value.r
 void Surface::vertices_end() { rlEnd(); }
 uint32_t Surface::target_create(int32_t width,int32_t height) {
   if (width<=0 || height<=0) throw std::runtime_error("render target dimensions must be positive");
+  // LoadRenderTexture leaves framebuffer 0 bound; keep whatever the caller was drawing into
+  const auto previous=openpilot_active_framebuffer();
+  rlDrawRenderBatchActive();
   auto value=LoadRenderTexture(width,height);
+  rlEnableFramebuffer(previous);
   if (!value.id) throw std::runtime_error("render target allocation failed");
   for (size_t index=0;index<targets.size();++index) if (!targets[index].id) {targets[index]=value;return index;}
   targets.push_back(value);return targets.size()-1;
@@ -301,6 +307,53 @@ void Surface::external_target_begin(TargetInfo info) {
   BeginTextureMode(value);
 }
 void Surface::target_end() { EndTextureMode(); }
+// Draw into a render target in the middle of a frame without raylib's texture mode: EndTextureMode
+// returns to framebuffer 0 and the window's viewport, not to the target the frame is drawing into
+// (the device's rotated output), so bind directly and restore the caller's state afterwards.
+void Surface::offscreen_begin(uint32_t index) {
+  const auto value=targets.at(index);
+  if (!value.id) throw std::runtime_error("render target released");
+  if (offscreen.active) throw std::runtime_error("offscreen pass already open");
+  rlDrawRenderBatchActive();
+  offscreen.framebuffer = openpilot_active_framebuffer();
+  offscreen.has_viewport = openpilot_active_viewport(offscreen.viewport);
+  offscreen.projection = rlGetMatrixProjection();
+  offscreen.modelview = rlGetMatrixModelview();
+  // the frame's scissor box is in its own target's pixels: it would clip the larger target
+  offscreen.has_scissor = openpilot_active_scissor(&offscreen.scissor_on, offscreen.scissor);
+  if (offscreen.has_scissor) rlDisableScissorTest();
+  offscreen.active = true;
+  const float w = float(value.texture.width), h = float(value.texture.height);
+  rlEnableFramebuffer(value.id);
+  rlViewport(0, 0, value.texture.width, value.texture.height);
+  ::Matrix ortho{};  // rlOrtho(0, w, h, 0, 0, 1), as raylib sets up a 2D target
+  ortho.m0 = 2.0f / w;
+  ortho.m5 = -2.0f / h;
+  ortho.m10 = -2.0f;
+  ortho.m12 = -1.0f;
+  ortho.m13 = 1.0f;
+  ortho.m14 = -1.0f;
+  ortho.m15 = 1.0f;
+  ::Matrix identity{};
+  identity.m0 = identity.m5 = identity.m10 = identity.m15 = 1.0f;
+  rlSetMatrixProjection(ortho);
+  rlSetMatrixModelview(identity);
+  ClearBackground(BLANK);
+}
+void Surface::offscreen_end() {
+  if (!offscreen.active) return;
+  rlDrawRenderBatchActive();
+  rlEnableFramebuffer(offscreen.framebuffer);
+  if (offscreen.has_viewport)
+    rlViewport(offscreen.viewport[0], offscreen.viewport[1], offscreen.viewport[2], offscreen.viewport[3]);
+  rlSetMatrixProjection(offscreen.projection);
+  rlSetMatrixModelview(offscreen.modelview);
+  if (offscreen.has_scissor && offscreen.scissor_on) {
+    rlEnableScissorTest();
+    rlScissor(offscreen.scissor[0], offscreen.scissor[1], offscreen.scissor[2], offscreen.scissor[3]);
+  }
+  offscreen.active = false;
+}
 TargetInfo Surface::target_info(uint32_t index) const { const auto value=targets.at(index);if(!value.id)throw std::runtime_error("render target released");return {value.id,value.texture.id,value.texture.width,value.texture.height}; }
 rust::Vec<uint8_t> Surface::target_pixels(uint32_t index,bool flip_vertical) const {
   const auto value=targets.at(index);if(!value.id)throw std::runtime_error("render target released");

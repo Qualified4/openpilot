@@ -110,23 +110,44 @@ bool openpilot_raylib_symbol_available(const char *name) {return dlsym(library()
 // Raylib's ES2 rlGetActiveFramebuffer is a zero-returning stub. Resolve the
 // actual binding reader once, before accepting the window, and query the GL
 // context that owns the caller's rotated/recording target on each draw.
-uint32_t openpilot_active_framebuffer() {
-  using GetInteger = void (*)(unsigned int, int *);
-  static GetInteger es_reader = []() -> GetInteger {
+using GlGetInteger = void (*)(unsigned int, int *);
+static GlGetInteger gl_integer_reader() {
+  static GlGetInteger es_reader = []() -> GlGetInteger {
     const auto version = resolve<decltype(&rlGetVersion)>("rlGetVersion")();
     if (version != RL_OPENGL_ES_20 && version != RL_OPENGL_ES_30) return nullptr;
     void *gles = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
     if (!gles) gles = dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_LOCAL);
     if (!gles) throw std::runtime_error(std::string("overlay GLES library: ")+dlerror());
-    auto query = reinterpret_cast<GetInteger>(dlsym(gles, "glGetIntegerv"));
+    auto query = reinterpret_cast<GlGetInteger>(dlsym(gles, "glGetIntegerv"));
     if (!query) {dlclose(gles);throw std::runtime_error("overlay glGetIntegerv unavailable");}
     // As with the raylib provider, keep this loader handle for its full lifetime.
     return query;
   }();
+  return es_reader;
+}
+uint32_t openpilot_active_framebuffer() {
+  const auto es_reader = gl_integer_reader();
   if (!es_reader) return rlGetActiveFramebuffer();
   int binding = 0;
   es_reader(0x8CA6, &binding); // GL_FRAMEBUFFER_BINDING, valid in ES2.
   return static_cast<uint32_t>(binding);
+}
+// GL_VIEWPORT of the current context; false where only rlgl state is available (desktop GL).
+bool openpilot_active_viewport(int *viewport) {
+  const auto es_reader = gl_integer_reader();
+  if (!es_reader) return false;
+  es_reader(0x0BA2, viewport);
+  return true;
+}
+// GL_SCISSOR_TEST and GL_SCISSOR_BOX; false where only rlgl state is available (desktop GL).
+bool openpilot_active_scissor(bool *enabled, int *box) {
+  const auto es_reader = gl_integer_reader();
+  if (!es_reader) return false;
+  int on = 0;
+  es_reader(0x0C11, &on);
+  es_reader(0x0C10, box);
+  *enabled = on != 0;
+  return true;
 }
 
 #define FORWARD(result, name, parameters, arguments)                           \
@@ -155,6 +176,7 @@ FORWARD(void, rlEnableBackfaceCulling, (), ())
 FORWARD(void, rlDisableBackfaceCulling, (), ())
 FORWARD(void, rlBegin, (int mode), (mode))
 FORWARD(void, rlVertex3f, (float x,float y,float z), (x,y,z))
+FORWARD(void, rlVertex2f, (float x,float y), (x,y))
 FORWARD(void, rlColor4ub, (unsigned char r,unsigned char g,unsigned char b,unsigned char a), (r,g,b,a))
 FORWARD(void, rlEnd, (), ())
 FORWARD(void *, MemAlloc, (unsigned int size), (size))
@@ -226,6 +248,13 @@ FORWARD(void, rlPopMatrix, (), ())
 FORWARD(void, EndTextureMode, (), ())
 FORWARD(void, EndDrawing, (), ())
 FORWARD(void, rlDrawRenderBatchActive, (), ())
+FORWARD(Matrix, rlGetMatrixProjection, (), ())
+FORWARD(void, rlEnableScissorTest, (), ())
+FORWARD(void, rlDisableScissorTest, (), ())
+FORWARD(void, rlScissor, (int x,int y,int width,int height), (x,y,width,height))
+FORWARD(Matrix, rlGetMatrixModelview, (), ())
+FORWARD(void, rlSetMatrixProjection, (Matrix projection), (projection))
+FORWARD(void, rlSetMatrixModelview, (Matrix view), (view))
 FORWARD(Image, LoadImageFromTexture, (Texture2D texture), (texture))
 FORWARD(Image, LoadImageFromScreen, (), ())
 FORWARD(void, ImageFlipVertical, (Image * image), (image))

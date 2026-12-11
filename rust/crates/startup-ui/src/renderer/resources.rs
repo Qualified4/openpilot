@@ -192,6 +192,15 @@ impl Renderer {
         self.release_resources()?;
         Ok(self.surface.pin_mut().target_begin(target.id)?)
     }
+    /// Draws into `target` mid-frame (cleared to transparent) and keeps the frame's own target:
+    /// `offscreen_end` restores its framebuffer, viewport and matrices (unlike `end_target`).
+    pub fn offscreen_begin(&mut self, target: &RenderTarget) -> Result<(), Error> {
+        self.check_resource(&target.releases)?;
+        Ok(self.surface.pin_mut().offscreen_begin(target.id)?)
+    }
+    pub fn offscreen_end(&mut self) {
+        self.surface.pin_mut().offscreen_end();
+    }
     pub fn end_target(&mut self) {
         self.surface.pin_mut().target_end();
     }

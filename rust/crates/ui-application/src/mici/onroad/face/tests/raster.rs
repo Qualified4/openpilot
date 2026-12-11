@@ -336,6 +336,23 @@ impl Draw for Raster {
         }
         Ok(())
     }
+    fn colored_triangles(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
+        self.calls += 1;
+        // flat shading with the mean vertex colour (the mesh cells are ~1–2 px, so this reads as the
+        // device's interpolated gradient)
+        for (tri, cols) in points.chunks_exact(3).zip(colors.chunks_exact(3)) {
+            let mut c = [0.0; 4];
+            for &v in cols {
+                for (acc, x) in c.iter_mut().zip(unpack(v)) {
+                    *acc += x / 3.0;
+                }
+            }
+            if let [a, b, d] = tri {
+                self.triangle(*a, *b, *d, c);
+            }
+        }
+        Ok(())
+    }
     fn upload_pixels(
         &mut self,
         pixels: PixelBuffer<'_>,

@@ -148,6 +148,10 @@ pub trait Draw: Measure {
     fn triangle_strip(&mut self, _points: &[Point], _color: u32) -> Result<(), Error> {
         Err(Error::Contract("triangle drawing unavailable"))
     }
+    /// Triangle list (three points each), one colour per vertex.
+    fn colored_triangles(&mut self, _points: &[Point], _colors: &[u32]) -> Result<(), Error> {
+        Err(Error::Contract("vertex-coloured triangles unavailable"))
+    }
     fn shaded_strip(&mut self, _points: &[Point], _paint: PolygonPaint<'_>) -> Result<(), Error> {
         Err(Error::Contract("polygon shader unavailable"))
     }

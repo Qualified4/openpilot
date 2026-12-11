@@ -18,9 +18,14 @@ const ROW: f32 = 0.0045;
 /// The body between outline and windows is a soft tint of the line colour (mockup `globalAlpha *= .32`).
 const FILL_ALPHA: u8 = 82;
 
-/// White RGBA mask of the 01F yoke: outline opaque, body at 32 %.
+/// Coverage supersampling per texture pixel and axis: the spans are rasterised at 4× and box-filtered,
+/// so the mask has anti-aliased edges (a binary mask showed stair steps on the device).
+const SS: usize = 4;
+
+/// White RGBA mask of the 01F yoke: outline opaque, body at 32 %, edges anti-aliased.
 pub fn rasterize() -> Vec<u8> {
-    let mut alpha = vec![0u8; WIDTH * HEIGHT];
+    let (sw, sh, unit) = (WIDTH * SS, HEIGHT * SS, PX_PER_UNIT * SS as f32);
+    let mut alpha = vec![0u8; sw * sh];
     let mut paint = |spans: &[(i16, i16, i16)], value: u8| {
         for &(x0, x1, y) in spans {
             let (x0, x1, y) = (
@@ -28,14 +33,14 @@ pub fn rasterize() -> Vec<u8> {
                 f32::from(x1) / 1000.0,
                 f32::from(y) / 1000.0,
             );
-            let r0 = ((y - TOP) * PX_PER_UNIT).floor().max(0.0) as usize;
-            let r1 = (((y + ROW) - TOP) * PX_PER_UNIT).ceil().max(0.0) as usize;
+            let r0 = ((y - TOP) * unit).round().max(0.0) as usize;
+            let r1 = (((y + ROW) - TOP) * unit).round().max(0.0) as usize;
             for (lo, hi) in [(x0, x1), (-x1, -x0)] {
-                let c0 = ((lo + HALF_W) * PX_PER_UNIT).floor().max(0.0) as usize;
-                let c1 = ((hi + HALF_W) * PX_PER_UNIT).ceil().max(0.0) as usize;
-                for row in r0..r1.min(HEIGHT) {
-                    for col in c0..c1.min(WIDTH) {
-                        if let Some(px) = alpha.get_mut(row * WIDTH + col) {
+                let c0 = ((lo + HALF_W) * unit).round().max(0.0) as usize;
+                let c1 = ((hi + HALF_W) * unit).round().max(0.0) as usize;
+                for row in r0..r1.min(sh) {
+                    for col in c0..c1.min(sw) {
+                        if let Some(px) = alpha.get_mut(row * sw + col) {
                             *px = (*px).max(value);
                         }
                     }
@@ -46,9 +51,17 @@ pub fn rasterize() -> Vec<u8> {
     paint(&FILL, FILL_ALPHA);
     paint(&OUTLINE, 255);
     let mut rgba = vec![255u8; WIDTH * HEIGHT * 4];
-    for (px, a) in rgba.chunks_exact_mut(4).zip(alpha) {
+    for (i, px) in rgba.chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % WIDTH, i / WIDTH);
+        let mut sum = 0u32;
+        for dy in 0..SS {
+            let row = (y * SS + dy) * sw + x * SS;
+            sum += alpha
+                .get(row..row + SS)
+                .map_or(0, |cells| cells.iter().map(|&v| u32::from(v)).sum());
+        }
         if let Some(slot) = px.get_mut(3) {
-            *slot = a;
+            *slot = (sum / (SS * SS) as u32) as u8;
         }
     }
     rgba

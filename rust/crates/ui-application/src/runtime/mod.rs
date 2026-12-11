@@ -15,6 +15,8 @@ use openpilot_ui_framework::{
     widget::{NavigationRequest, WidgetHandle},
     Error,
 };
+/// Frame rate while the mici robot face is on screen.
+const FACE_FPS: i32 = 30;
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -218,6 +220,9 @@ impl Runtime {
         )?;
         app.awake = context.device.borrow().awake;
         app.should_render = app.awake;
+        // the robot face's springs and bobbing read as judder at the 20 Hz base rate
+        let fast = std::mem::take(&mut context.ui.borrow_mut().fast_frame);
+        app.boost_fps(fast.then_some(FACE_FPS));
         app.set_show_touches(effects.show_touches);
         app.set_show_fps(effects.show_fps);
         Ok(rendered)

@@ -39,6 +39,9 @@ pub struct UiState {
     pub engaged: bool,
     engaged_previous: bool,
     started_previous: bool,
+    /// Set by a screen drawn this frame that animates faster than the base rate (the mici face).
+    #[serde(skip)]
+    pub fast_frame: bool,
 }
 impl UiState {
     pub fn new(params: &impl Read, now: f64, models: ModelStatus) -> Result<Self, Error> {
@@ -65,6 +68,7 @@ impl UiState {
             engaged: false,
             engaged_previous: false,
             started_previous: false,
+            fast_frame: false,
         })
     }
     pub fn update(

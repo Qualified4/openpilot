@@ -593,6 +593,7 @@ impl Widget for Road {
         let rect = self.state.rect;
         let face_mode = !big && self.face_mode;
         let values = if face_mode {
+            self.context.ui.borrow_mut().fast_frame = true;
             self.paint_face(frame, draw, rect, started, now, &mut timing)?
         } else {
             self.paint_road(frame, draw, rect, big, started, now, &mut timing)?

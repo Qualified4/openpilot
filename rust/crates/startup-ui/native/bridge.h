@@ -113,6 +113,8 @@ public:
   void target_begin(uint32_t index);
   void external_target_begin(TargetInfo target);
   void target_end();
+  void offscreen_begin(uint32_t index);
+  void offscreen_end();
   TargetInfo target_info(uint32_t index) const;
   rust::Vec<uint8_t> target_pixels(uint32_t index,bool flip_vertical) const;
   void target_draw(uint32_t index,TexturePaint paint);
@@ -176,6 +178,7 @@ public:
   void uniform_int(uint32_t shader, rust::Str name, int32_t value);
   void uniform_matrix(uint32_t shader, rust::Str name, rust::Slice<const float> values);
   void triangle_strip(rust::Slice<const Point> points, uint32_t color, uint32_t shader, bool shaded);
+  void colored_triangles(rust::Slice<const Point> points, rust::Slice<const uint32_t> colors);
   void set_title(rust::Str title);
   int32_t fps() const;
   void draw_fps(int32_t x, int32_t y);
@@ -201,6 +204,15 @@ public:
   float wheel() const;
 
 private:
+  struct Offscreen {
+    bool active = false;
+    uint32_t framebuffer = 0;
+    bool has_viewport = false;
+    int viewport[4] = {};
+    bool has_scissor = false, scissor_on = false;
+    int scissor[4] = {};
+    ::Matrix projection{}, modelview{};
+  } offscreen;
   std::vector<::RenderTexture> targets;
   std::vector<::Model> models;
   std::vector<::Mesh> meshes;

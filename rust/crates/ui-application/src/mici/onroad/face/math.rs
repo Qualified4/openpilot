@@ -47,7 +47,15 @@ pub fn wrap(x: f32, m: f32) -> f32 {
     clamp(r, 0.0, m)
 }
 /// Deterministic hash noise in [0, 1) (mockup `rnd`).
-pub fn rnd(k: f32, a: f32, b: f32) -> f32 {
-    let x = (f64::from(k) * f64::from(a) + f64::from(b)).sin() * 43758.5453;
+/// Mockup hash `fract(sin(k·a + b) · 43758.5453)`, in f64 like the browser: with f32 constants
+/// (12.9898f32 ≠ 12.9898) the result drifted and the idle styles / glances ran in a different order.
+pub fn rnd(k: f32, a: f64, b: f64) -> f32 {
+    let x = (f64::from(k) * a + b).sin() * 43758.5453;
+    (x - x.floor()) as f32
+}
+
+/// Mockup `Math.abs(sin(k·a + b) · 43758.5453) % 1` (abs before the fraction).
+pub fn rnd_abs(k: f32, a: f64, b: f64) -> f32 {
+    let x = ((f64::from(k) * a + b).sin() * 43758.5453).abs();
     (x - x.floor()) as f32
 }

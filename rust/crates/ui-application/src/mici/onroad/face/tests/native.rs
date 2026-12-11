@@ -1,0 +1,328 @@
+//! Review renders through the real raylib renderer (fonts, textures, the device's draw path), one PNG
+//! per scene at the same scene time as the mockup reference (`mockup.html?s=<id>&at=<t>`).
+//! Runs only when `FACE_NATIVE_DIR` and an X display (e.g. `xvfb-run`) are set.
+use super::super::{
+    director::{Badge, Corner, Output, Overlays},
+    paint::{Painter, Pen},
+    rig::Rig,
+    scene::Scene,
+    signals::{Gear, Signals, Source},
+    targets::{targets, DAY},
+    yoke,
+};
+use super::driving;
+use openpilot_startup_ui::{config::Config, draw::Draw, renderer::Renderer};
+use openpilot_ui_framework::{canvas::Canvas, draw::PixelBuffer};
+use std::path::Path;
+
+/// (file name, scene, signals, overlays, scene time) — mirrors the mockup_ref set 01–16.
+pub fn cases() -> Vec<(&'static str, Scene, Signals, Overlays, f32)> {
+    let base = Signals {
+        v_cruise: 60.0,
+        ..driving()
+    };
+    let ov = |eye_on: bool, corner: Corner| Overlays {
+        wifi: true,
+        eye_on,
+        corner,
+        badge: Badge::Active,
+        ..Overlays::default()
+    };
+    let spd = Corner::Speed { slowing: false };
+    let lead = Signals {
+        lead: true,
+        lead_d: 8.0,
+        lead_v: -6.0,
+        a_ego: -4.0,
+        ..base
+    };
+    vec![
+        ("01_cruise", Scene::Cruise, base, ov(true, spd), 1.5),
+        (
+            "02_lat_only",
+            Scene::Cruise,
+            Signals {
+                long_active: false,
+                ..base
+            },
+            ov(true, Corner::Dash),
+            1.5,
+        ),
+        (
+            "03_long_only",
+            Scene::Cruise,
+            Signals {
+                lat_active: false,
+                ..base
+            },
+            ov(false, spd),
+            1.5,
+        ),
+        (
+            "04_off",
+            Scene::Ready,
+            Signals {
+                enabled: false,
+                lat_active: false,
+                long_active: false,
+                ..base
+            },
+            ov(false, Corner::None),
+            1.5,
+        ),
+        (
+            "05_curve_left",
+            Scene::Curve,
+            Signals {
+                source: Source::Vturn,
+                vturn_speed: -65,
+                steering_deg: 70.0,
+                ..base
+            },
+            ov(true, spd),
+            2.5,
+        ),
+        (
+            "06_curve_right",
+            Scene::Curve,
+            Signals {
+                source: Source::Vturn,
+                vturn_speed: 65,
+                steering_deg: -70.0,
+                ..base
+            },
+            ov(true, spd),
+            2.5,
+        ),
+        (
+            "07_atc_right",
+            Scene::Atc,
+            Signals {
+                source: Source::Atc,
+                turn_dir: 1,
+                turn_dist: 140,
+                steering_deg: -70.0,
+                ..base
+            },
+            ov(true, spd),
+            2.5,
+        ),
+        ("08_brake_lead", Scene::LeadBrake, lead, ov(true, spd), 0.9),
+        ("09_fcw", Scene::Fcw, lead, ov(true, spd), 1.2),
+        ("10_relief", Scene::Fcw, lead, ov(true, spd), 3.0),
+        (
+            "11_dm_ok",
+            Scene::Distracted,
+            Signals {
+                dm_level: 0,
+                awareness: 50.0,
+                ..base
+            },
+            ov(true, spd),
+            1.5,
+        ),
+        (
+            "12_dm_amber",
+            Scene::Distracted,
+            Signals {
+                dm_level: 1,
+                awareness: 0.0,
+                ..base
+            },
+            ov(true, spd),
+            4.0,
+        ),
+        (
+            "13_dm_red",
+            Scene::Distracted,
+            Signals {
+                dm_level: 2,
+                awareness: 0.0,
+                ..base
+            },
+            ov(true, spd),
+            6.0,
+        ),
+        (
+            "14_dm_phone",
+            Scene::Phone,
+            Signals {
+                dm_phone: true,
+                dm_level: 1,
+                awareness: 0.0,
+                ..base
+            },
+            ov(true, spd),
+            4.0,
+        ),
+        (
+            "15_hands",
+            Scene::Hands,
+            Signals {
+                dm_level: 2,
+                dm_vision: false,
+                ..base
+            },
+            ov(true, Corner::None),
+            1.4,
+        ),
+        (
+            "16_gear_r",
+            Scene::GearR,
+            Signals {
+                gear: Gear::Reverse,
+                enabled: false,
+                lat_active: false,
+                long_active: false,
+                v_ego: 0.0,
+                ..base
+            },
+            ov(false, Corner::None),
+            1.0,
+        ),
+    ]
+}
+
+/// The mockup simulates the steering angle per scene (`T.steer`); feed the same profile.
+fn mockup_steer(name: &str, t: f32) -> f32 {
+    use super::super::math::{clamp, ease, sin};
+    let curve = |p: f32, d: f32| {
+        70.0 * d * (ease(clamp((p - 1.2) / 1.2, 0.0, 1.0)) - ease(clamp((p - 4.6) / 1.2, 0.0, 1.0)))
+    };
+    match name {
+        "01_cruise" | "02_lat_only" | "03_long_only" => sin(t * 0.7) * 6.0,
+        "05_curve_left" => curve(t, 1.0),
+        "06_curve_right" | "07_atc_right" => curve(t, -1.0),
+        _ => 0.0,
+    }
+}
+
+#[test]
+fn native_visuals() {
+    let Ok(dir) = std::env::var("FACE_NATIVE_DIR") else {
+        return;
+    };
+    if std::env::var_os("DISPLAY").is_none() {
+        return;
+    }
+    std::env::set_var("OFFSCREEN", "1");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openpilot/selfdrive/assets");
+    let r = Renderer::new(
+        Config {
+            big: false,
+            large_viewport: false,
+            pc: true,
+            scale: 1.0,
+        },
+        &assets,
+        false,
+        "ko",
+    )
+    .expect("renderer");
+    let mut r = Canvas::new(r, &assets);
+    let rgba = yoke::rasterize();
+    let tex = r
+        .upload_pixels(PixelBuffer {
+            dimensions: (yoke::WIDTH as i32, yoke::HEIGHT as i32),
+            rgba: &rgba,
+        })
+        .expect("yoke upload");
+    let yoke_tex = Some((
+        tex.id(),
+        tex.dimensions().0 as f32,
+        tex.dimensions().1 as f32,
+    ));
+    let (gw, gh, gmask, gover) = super::super::glyphs::rasterize();
+    let gup = |r: &mut Canvas, rgba: &[u8]| {
+        r.upload_pixels(PixelBuffer {
+            dimensions: (gw as i32, gh as i32),
+            rgba,
+        })
+        .expect("glyph upload")
+    };
+    let glyph_tex = (gup(&mut r, &gmask), gup(&mut r, &gover));
+    std::fs::create_dir_all(&dir).expect("dir");
+    for (name, scene, s, overlays, at) in cases() {
+        let mut rig = Rig::new();
+        let mut painter = Painter::new();
+        painter.glyphs = Some(super::super::paint::Glyphs {
+            mask: glyph_tex.0.id(),
+            over: glyph_tex.1.id(),
+        });
+        let steps = (at / 0.025).round() as usize;
+        for i in 0..=steps {
+            let t = i as f32 * 0.025;
+            let o = Output {
+                scene,
+                t,
+                overlays,
+                speed_dir: 1,
+                signals: Signals {
+                    steering_deg: mockup_steer(name, t),
+                    ..s
+                },
+            };
+            rig.update(if i == 0 { 0.0 } else { 0.025 }, t, targets(&o, &DAY));
+        }
+        // draw twice so the second frame is the one read back (first frame primes the batch)
+        for _ in 0..2 {
+            r.renderer.begin();
+            let mut pen = Pen {
+                draw: &mut r,
+                ox: 0.0,
+                oy: 0.0,
+                s: 1.0,
+                calls: 0,
+            };
+            painter
+                .paint(&mut pen, &rig, &DAY, at, yoke_tex)
+                .expect("paint");
+            r.renderer
+                .screen_screenshot(Path::new(&format!("{dir}/{name}.png")))
+                .expect("screenshot");
+            r.renderer.end();
+        }
+    }
+}
+
+/// The same review set through the software rasterizer (no X display), 2× supersampled, to
+/// `FACE_RASTER_DIR`. Text is block placeholders, so only shapes and colours are comparable.
+#[test]
+fn raster_visuals() {
+    let Ok(dir) = std::env::var("FACE_RASTER_DIR") else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("dir");
+    for (name, scene, s, overlays, at) in cases() {
+        let mut rig = Rig::new();
+        let mut painter = Painter::new();
+        let steps = (at / 0.025).round() as usize;
+        for i in 0..=steps {
+            let t = i as f32 * 0.025;
+            let o = Output {
+                scene,
+                t,
+                overlays,
+                speed_dir: 1,
+                signals: Signals {
+                    steering_deg: mockup_steer(name, t),
+                    ..s
+                },
+            };
+            rig.update(if i == 0 { 0.0 } else { 0.025 }, t, targets(&o, &DAY));
+        }
+        let mut raster = super::raster::Raster::new(1072, 480);
+        raster.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 2.0,
+            calls: 0,
+        };
+        painter
+            .paint(&mut pen, &rig, &DAY, at, None)
+            .expect("paint");
+        std::fs::write(format!("{dir}/{name}.png"), raster.downsample().png()).expect("write");
+    }
+}

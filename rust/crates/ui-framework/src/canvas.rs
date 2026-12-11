@@ -150,6 +150,9 @@ impl Draw for Canvas {
     fn triangle_strip(&mut self, points: &[Point], color: u32) -> Result<(), Error> {
         self.renderer.triangle_strip(points, color)
     }
+    fn colored_triangles(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
+        self.renderer.colored_triangles(points, colors)
+    }
     fn shaded_strip(
         &mut self,
         points: &[Point],

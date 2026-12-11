@@ -1,10 +1,10 @@
 //! Scene → rig targets (port of mockup.html `targets()`). Where the mockup cycles demo values (DM level,
 //! curve direction, refusal reason, calibration %, …) the real signal is used instead.
 use super::{
-    director::{Badge, Corner, Output},
-    math::{clamp, ease, lerp, rnd, sin, wrap},
+    director::{Badge, Corner, Output, React, REACT_SECS},
+    math::{clamp, ease, lerp, rnd, rnd_abs, sin, wrap},
     rig::{Rgb, F, FACE_COUNT},
-    scene::Scene,
+    scene::{Layer, Scene},
     signals::{Gear, DEVICE_REASONS, NO_ENTRY_REASONS},
 };
 use std::f32::consts::PI;
@@ -45,8 +45,10 @@ pub mod p {
     pub const LOCK: usize = 30;
     pub const WIND: usize = 31;
     pub const I_TURN: usize = 32;
+    /// Corner shows the lateral-only dash instead of the set speed (cross-fades between the two).
+    pub const DASH: usize = 33;
 }
-pub const PROPS: usize = 33;
+pub const PROPS: usize = 34;
 
 /// Colour slots in `Targets::colors` / `Rig::colors`.
 pub const EYE: usize = 0;
@@ -279,7 +281,7 @@ impl T {
     }
     fn wander(&mut self, t: f32, a: f32) {
         let k = (t / 2.2).floor();
-        let f = rnd(k, 12.9898, 3.1).abs();
+        let f = rnd_abs(k, 12.9898, 3.1);
         self.set(F::Gx, (f - 0.5) * a);
         self.set(F::Gy, sin(k * 7.31) * a * 0.18);
     }
@@ -357,17 +359,14 @@ impl T {
             self.set(F::Rot, sin(p * 20.0) * 0.015);
         }
     }
-    fn lead_look(&mut self, t: f32) {
+    /// Eyes on the lead car: the closer it is, the lower and wider they look (mockup: the close
+    /// part of its approach loop).
+    fn lead_look(&mut self) {
         self.on(p::I_LEAD, 1.0);
-        self.set(F::LidT, 0.36);
-        self.set(F::Tilt, 0.45);
-        self.set(F::Gy, 10.0);
-        let ph = wrap(t, 4.2) / 4.2;
-        if ph > 0.62 && ph < 0.86 {
-            self.set(F::Gy, 16.0);
-            self.set(F::LidT, 0.2);
-            self.set(F::Tilt, 0.3);
-        }
+        let near = clamp(self.get(F::Lead), 0.0, 1.0);
+        self.set(F::LidT, lerp(0.36, 0.2, near));
+        self.set(F::Tilt, lerp(0.45, 0.3, near));
+        self.set(F::Gy, lerp(10.0, 16.0, near));
     }
     fn pop(&mut self, q: f32, depth: f32) {
         self.o.psc = Some(
@@ -391,6 +390,10 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     x.o.limit = s.road_limit;
     x.o.bsd = (ov.bsd_left, ov.bsd_right);
     x.o.badge = ov.badge;
+    // lead car drawing follows the real gap: far (≥ 40 m) small at the top, near (≤ 6 m) big and low
+    if s.lead && s.lead_d > 0.0 {
+        x.set(F::Lead, ease(clamp((40.0 - s.lead_d) / 34.0, 0.0, 1.0)));
+    }
     match out.scene {
         Scene::Sleep => {
             x.set(F::LidT, 1.0);
@@ -685,7 +688,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Gy, 10.0);
             }
         }
-        Scene::Lead => x.lead_look(t),
+        Scene::Lead => x.lead_look(),
         Scene::Stop => {
             x.text("정차");
             x.set(F::LidT, 0.55);
@@ -840,7 +843,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                         x.on(p::EXCL, 1.0);
                         x.o.rate = 3.2;
                         x.o.pulse_eye = true;
-                        x.text("앞차 충돌 주의");
                     }
                     2 => {
                         x.eye(pal.bad);
@@ -856,7 +858,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                         x.set(F::Er, 26.0);
                         x.set(F::Gy, 22.0);
                         x.set(F::Rot, sin(t * 30.0) * 0.03);
-                        x.text("긴급 제동");
                     }
                     _ => x.thrown(t, end, 1.0),
                 }
@@ -1097,7 +1098,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.on(p::MARK, 1.0);
             x.on(p::BORDER, 1.0);
             x.o.rate = 1.8;
-            x.text("즉시 개입");
         }
         Scene::Fault => {
             x.set(F::Swirl, 1.0);
@@ -1105,7 +1105,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::Eh, 66.0);
             x.set(F::Er, 33.0);
             x.set(F::Rot, sin(t * 1.7) * 0.07);
-            x.text("시스템 오류");
         }
     }
     finish(&mut x, out, pal);
@@ -1226,15 +1225,36 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
             x.set(F::Gx, gx);
         }
     }
-    x.o.steer = s.steering_deg;
-    // D2: under a critical alert the banner is hidden, so the face always carries a short caption
-    if s.critical && x.o.caption.as_str().is_empty() {
-        x.text(match scene {
-            Scene::Hands | Scene::SteerSat => "핸들 잡기",
-            Scene::Unresp => "운전자 확인",
-            _ => "즉시 개입",
-        });
+    // per-axis reaction on top of a calm scene (not over warnings): lateral on = one quick blink and a
+    // small pop as the eyes turn mint, lateral off = a brief droop, longitudinal on = a small hop as the
+    // set speed appears, longitudinal off = a short sink
+    if let Some((r, age)) = ov.react {
+        if scene.layer() >= Layer::P2 {
+            let q = clamp(age / REACT_SECS, 0.0, 1.0);
+            let bump = sin(PI * q);
+            match r {
+                React::LatOn => {
+                    if age < 0.3 {
+                        let lid = x.get(F::LidT).max(0.92 * sin(PI * age / 0.3));
+                        x.set(F::LidT, lid);
+                    }
+                    x.pop(q, 0.08);
+                }
+                React::LatOff => {
+                    let lid = x.get(F::LidT).max(0.34 * bump);
+                    let gy = x.get(F::Gy) + 6.0 * bump;
+                    x.set(F::LidT, lid);
+                    x.set(F::Gy, gy);
+                }
+                React::LongOn => x.set(F::Hop, if age < 0.45 { 0.4 } else { 0.0 }),
+                React::LongOff => {
+                    let gy = x.get(F::Gy) + 8.0 * bump;
+                    x.set(F::Gy, gy);
+                }
+            }
+        }
     }
+    x.o.steer = s.steering_deg;
     if ov.wifi {
         x.on(p::WIFI, 1.0);
     }
@@ -1243,6 +1263,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         Corner::Dash => {
             x.on(p::SPD, 1.0);
             x.o.spd_dash = true;
+            x.on(p::DASH, 1.0);
         }
         Corner::Speed { slowing } => {
             x.on(p::SPD, 1.0);

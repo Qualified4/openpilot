@@ -57,6 +57,14 @@ impl Renderer {
             .pin_mut()
             .triangle_strip(&points, color, 0, false)?)
     }
+    /// Triangle list (three points each) with one colour per vertex, interpolated across each triangle.
+    pub fn colored_triangles(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
+        let points: Vec<_> = points
+            .iter()
+            .map(|p| ffi::Point { x: p.x, y: p.y })
+            .collect();
+        Ok(self.surface.pin_mut().colored_triangles(&points, colors)?)
+    }
     pub fn shaded_strip(&mut self, points: &[Point], paint: PolygonPaint<'_>) -> Result<(), Error> {
         let id = if let Some(id) = self.polygon_shader {
             id
