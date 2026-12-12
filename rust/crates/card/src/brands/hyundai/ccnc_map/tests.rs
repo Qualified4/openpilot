@@ -545,6 +545,7 @@ fn cluster_input() -> ClusterInput<'static> {
             blindspot: [false; 2],
             blinker: [false; 2],
             desire: 0,
+            atc_turn: false,
             standstill: true,
             accel: 0.,
             drive_mode: None,
@@ -845,6 +846,92 @@ fn stopped_front_lead_background_is_packed_into_0x161() {
                 .unwrap();
             assert_eq!(code, if frame < 50 { 7. } else { expected });
         }
+    }
+}
+
+/// An ATC turn loses only the flashing background: alerts, sounds, the stop colour, the paddle
+/// flash and every other field stay as in a driver's turn.
+#[test]
+fn atc_turn_changes_only_the_flashing_background() {
+    let mut writer = CanWriter::new(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
+    )
+    .unwrap();
+    let mut camera = signals(&writer, "ADRV_0x161");
+    camera.insert("ALERTS_2".into(), 10.);
+    camera.insert("SOUNDS_2".into(), 1.);
+    let vehicles = signals(&writer, "CCNC_0x162");
+    let dbc = std::sync::Arc::clone(&writer.packer.dbc);
+    let mut render = |atc_turn, desire, enabled, alert: &str, stop: bool, paddle: bool| {
+        let mut state = ClusterState::default();
+        let mut input = cluster_input();
+        input.hud.ccnc.display = true;
+        input.hud.ccnc.traffic_background = true;
+        input.hud.ccnc.alert_type = alert.into();
+        input.hud.enabled = enabled;
+        input.hud.active = true;
+        input.hud.lat_enabled = true;
+        input.hud.dm_alert = if alert.is_empty() { 0 } else { 3 };
+        input.hud.desire = desire;
+        input.hud.atc_turn = atc_turn;
+        input.hud.paddle = paddle;
+        input.hud.paddle_mode = 1;
+        input.hud.standstill = stop;
+        input.speed = if stop { 0. } else { 8. };
+        let source = ClusterMessages {
+            adrv161: Some(&camera),
+            ccnc162: Some(&vehicles),
+            ..Default::default()
+        };
+        let mut fields = std::collections::BTreeMap::new();
+        for frame in (0..=100).step_by(5) {
+            input.hud.frame = frame;
+            for sent in messages(&mut writer, &mut state, &input, &source).unwrap() {
+                let name = match sent.address {
+                    0x161 => "ADRV_0x161",
+                    0x162 => "CCNC_0x162",
+                    _ => continue,
+                };
+                for signal in &dbc.message(name).unwrap().signals {
+                    if !matches!(signal.name.as_str(), "CHECKSUM" | "COUNTER") {
+                        let value = signal.physical(&signal.raw(&sent.data).unwrap()).unwrap();
+                        fields.insert((sent.address, signal.name.to_string()), value);
+                    }
+                }
+            }
+        }
+        fields
+    };
+    let key = (0x161, "BACKGROUND".to_owned());
+    for desire in [1, 2] {
+        for alert in ["", "steerSaturated/warning"] {
+            for (enabled, stop, paddle, driver, atc) in [
+                (true, false, false, 6., 1.),
+                (false, false, false, 6., 3.),
+                (true, true, false, 5., 5.),
+                (true, false, true, 6., 6.),
+            ] {
+                let mut before = render(false, desire, enabled, alert, stop, paddle);
+                let mut after = render(true, desire, enabled, alert, stop, paddle);
+                assert_eq!(before.remove(&key), Some(driver));
+                assert_eq!(after.remove(&key), Some(atc));
+                // The camera's own DM alert passes only during a DM warning.
+                let oem = if alert.is_empty() {
+                    [0., 0.]
+                } else {
+                    [10., 1.]
+                };
+                for (name, value) in ["ALERTS_2", "SOUNDS_2"].into_iter().zip(oem) {
+                    assert_eq!(after.get(&(0x161, name.to_owned())), Some(&value), "{name}");
+                }
+                assert_eq!(before, after);
+            }
+        }
+    }
+    for desire in [0, 3, 4] {
+        let fields = render(false, desire, true, "", false, false);
+        assert_eq!(fields.get(&key), Some(&1.));
     }
 }
 

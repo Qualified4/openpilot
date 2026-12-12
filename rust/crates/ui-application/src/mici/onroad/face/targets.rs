@@ -1,11 +1,11 @@
 //! Scene → rig targets (port of mockup.html `targets()`). Where the mockup cycles demo values (DM level,
 //! curve direction, refusal reason, calibration %, …) the real signal is used instead.
 use super::{
-    director::{Badge, Corner, Output, React, REACT_SECS},
+    director::{Badge, Corner, Output, React, REACT_SECS, REST_AFTER},
     math::{clamp, ease, lerp, rnd, rnd_abs, sin, wrap},
     rig::{Rgb, F, FACE_COUNT},
     scene::{Layer, Scene},
-    signals::{Gear, DEVICE_REASONS, NO_ENTRY_REASONS},
+    signals::{DriveMode, Events, Gear, DEVICE_REASONS, NO_ENTRY_REASONS},
 };
 use std::f32::consts::PI;
 use std::fmt::Write;
@@ -59,7 +59,11 @@ pub const SPD: usize = 4;
 
 pub struct Palette {
     pub eye: Rgb,
+    /// Automatic steering, by openpilot driving mode: `eye_on` is Normal and the fallback.
     pub eye_on: Rgb,
+    pub eye_eco: Rgb,
+    pub eye_safe: Rgb,
+    pub eye_high: Rgb,
     pub fg: Rgb,
     pub ok: Rgb,
     pub warn: Rgb,
@@ -82,6 +86,9 @@ const fn hex(v: u32) -> Rgb {
 pub const DAY: Palette = Palette {
     eye: hex(0xFFD4A4),
     eye_on: hex(0x86F2D6),
+    eye_eco: hex(0x78CBFF),
+    eye_safe: hex(0x80ED72),
+    eye_high: hex(0xFFEA45),
     fg: hex(0xFFFFFF),
     ok: hex(0x7CF5B8),
     warn: hex(0xFFD23F),
@@ -152,6 +159,10 @@ pub struct Targets {
     pub steer: f32,
     pub body_active: bool,
     pub acquiring: bool,
+    pub resting: bool,
+    /// From REST_AFTER onward: closure progress and the lead departure pulse.
+    pub sleep: Option<(f32, f32)>,
+    pub waking: bool,
     pub slow: bool,
     pub slow_gaze: bool,
     pub scan_gaze: bool,
@@ -165,6 +176,7 @@ pub struct Targets {
     pub p_t: Option<f32>,
     pub light_green: bool,
     pub chev_side: i8,
+    pub allow_arrow_exit: bool,
     pub bsd: (bool, bool),
     pub wind_dir: f32,
     pub dm_n: f32,
@@ -183,6 +195,8 @@ pub struct Targets {
     pub puff_t: f32,
     pub phone_shake: bool,
     pub yoke_level: u8,
+    pub cut_speed: bool,
+    pub camera_braking: bool,
     pub val: i32,
     pub limit: i32,
     pub spd_dash: bool,
@@ -212,6 +226,9 @@ impl Default for Targets {
             steer: 0.0,
             body_active: false,
             acquiring: false,
+            resting: false,
+            sleep: None,
+            waking: false,
             slow: false,
             slow_gaze: false,
             scan_gaze: false,
@@ -225,6 +242,7 @@ impl Default for Targets {
             p_t: None,
             light_green: false,
             chev_side: 0,
+            allow_arrow_exit: false,
             bsd: (false, false),
             wind_dir: 0.0,
             dm_n: 0.0,
@@ -243,6 +261,8 @@ impl Default for Targets {
             puff_t: 0.0,
             phone_shake: false,
             yoke_level: 0,
+            cut_speed: false,
+            camera_braking: false,
             val: 0,
             limit: 0,
             spd_dash: false,
@@ -397,9 +417,29 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     let mut x = T {
         o: Targets::default(),
     };
-    x.eye(if ov.eye_on { pal.eye_on } else { pal.eye });
+    // While the driver steers, no scene may show the automatic-steering colour. Warnings keep theirs.
+    let eye_on = if s.events.has(Events::STEER_OVERRIDE) {
+        pal.eye
+    } else {
+        match s.drive_mode {
+            DriveMode::Normal => pal.eye_on,
+            DriveMode::Eco => pal.eye_eco,
+            DriveMode::Safe => pal.eye_safe,
+            DriveMode::High => pal.eye_high,
+        }
+    };
+    x.eye(if ov.eye_on { eye_on } else { pal.eye });
     x.o.val = s.v_cruise.round().clamp(0.0, 999.0) as i32;
     x.o.limit = s.road_limit;
+    // Warnings and one-shot reactions own the eyes immediately, even mid-glide.
+    x.o.camera_braking = s.camera_braking();
+    x.o.cut_speed = out.scene != Scene::Speedup
+        && (out.scene.layer() <= Layer::P2
+            || !s.started
+            || !s.enabled
+            || !s.long_active
+            || (x.o.camera_braking && out.scene != Scene::Cam)
+            || (s.bump_braking() && out.scene != Scene::Bump));
     x.o.bsd = (ov.bsd_left, ov.bsd_right);
     x.o.badge = ov.badge;
     // lead car drawing follows the real gap: far (≥ 40 m) small at the top, near (≤ 6 m) big and low
@@ -573,7 +613,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         Scene::Ready => x.wander(t, 24.0),
         Scene::Engage => {
             let p = t;
-            x.eye(if p < 1.4 { pal.eye } else { pal.eye_on });
+            x.eye(if p < 1.4 { pal.eye } else { eye_on });
             if p > 1.15 && p < 1.45 {
                 x.set(F::LidT, 0.92 * sin(PI * (p - 1.15) / 0.3));
             }
@@ -586,7 +626,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Disengage => {
             let p = t;
-            x.eye(if p < 1.4 { pal.eye_on } else { pal.eye });
+            x.eye(if p < 1.4 { eye_on } else { pal.eye });
             if p > 1.1 && p < 2.75 {
                 x.set(F::LidT, 1.0);
                 x.set(F::Bend, 0.0);
@@ -608,11 +648,9 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Tilt, 0.38);
                 x.set(F::Gy, -2.0);
             } else {
-                let look = if wrap(t, 3.4) < 2.6 { 1.0 } else { 0.0 };
-                x.set(F::Gx, if ov.bsd_left { -30.0 } else { 30.0 } * look);
                 x.set(F::Gy, -1.0);
                 x.set(F::LidT, 0.3);
-                x.set(F::Tilt, 0.12 * look);
+                x.set(F::Tilt, 0.12);
             }
         }
         Scene::Speedup => {
@@ -622,7 +660,12 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::LidT, 0.12);
             if (0.5..3.8).contains(&t) {
                 x.show_num();
-                if out.speed_dir > 0 {
+                // Rolling targets occupy the Speedup scene throughout a camera approach.
+                if s.camera_braking() {
+                    x.o.val = s.desired_speed.round() as i32;
+                    x.num(pal.down);
+                    x.on(p::I_CAM, 1.0);
+                } else if out.speed_dir > 0 {
                     x.num(pal.ok);
                     x.on(p::I_UP, 1.0);
                 } else {
@@ -707,10 +750,19 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             }
         }
         Scene::Lead => {}
-        Scene::Stop => {
-            x.text("정차");
-            let depart = out.overlays.depart;
-            x.set(F::LidT, 0.18 * (1.0 - 0.8 * depart));
+        Scene::Stop | Scene::Hold => {
+            x.text(if out.scene == Scene::Hold {
+                "정지 유지"
+            } else {
+                "정차"
+            });
+            let depart = ov.depart;
+            // The lead can briefly open the eyes without restarting the stop clock.
+            x.o.resting = true;
+            if ov.stopped_secs >= REST_AFTER {
+                x.o.sleep = Some((ease((ov.stopped_secs - REST_AFTER) / 0.18), depart));
+            }
+            // Keep the open pose intact. The painter closes the finished eye around its midpoint.
             x.set(F::Eh, 76.0 + 10.0 * depart);
             x.set(F::Gy, 2.0 - 7.0 * depart);
             x.o.slow = true;
@@ -754,8 +806,10 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             let d = if s.right_blinker { 1.0 } else { -1.0 };
             x.set(F::Eh, 72.0);
             x.o.slow_gaze = true;
-            x.on(p::CHEV, 1.0);
-            x.o.chev_side = d as i8;
+            if s.left_blinker != s.right_blinker {
+                x.on(p::CHEV, 1.0);
+                x.o.chev_side = d as i8;
+            }
             x.set(F::Gx, 20.0 * d);
             x.set(F::Gy, 4.0);
             x.set(F::LidT, 0.16);
@@ -894,11 +948,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.o.slow_gaze = true;
         }
         Scene::SteerOverride => {
-            x.eye(if sin(t * 2.2) > 0.0 {
-                pal.eye_on
-            } else {
-                pal.eye
-            });
             x.o.slow_gaze = true;
         }
         Scene::Cutin => {
@@ -924,12 +973,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             } else {
                 x.set(F::LidT, 0.12);
             }
-        }
-        Scene::Hold => {
-            x.text("정지 유지");
-            x.set(F::LidT, 0.6);
-            x.set(F::Bend, 0.3);
-            x.set(F::Gy, 4.0);
         }
         Scene::Resume => {
             x.text("재출발 필요");
@@ -1251,6 +1294,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
             Badge::Hidden | Badge::Internal => pal.dim,
         };
     }
+    x.o.allow_arrow_exit = scene.layer() == Layer::P3 && !s.left_blinker && !s.right_blinker;
     if ov.blinker != 0 {
         x.on(p::CHEV, 1.0);
         x.o.chev_side = ov.blinker;
@@ -1311,7 +1355,18 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
             );
         }
     }
-    if s.started && !matches!(scene, Scene::Lane | Scene::Sleep | Scene::Boot) && !yoke && !ov.focus
+    // A live blind spot owns horizontal gaze over steering lean and ordinary
+    // glances. Keep the scene itself (including DM and warning priority) intact.
+    if (scene == Scene::Bsd
+        || ((calm || matches!(scene, Scene::BlinkOnly | Scene::BlinkTurn)) && s.enabled))
+        && (ov.bsd_left || ov.bsd_right)
+    {
+        let side = i8::from(ov.bsd_right) - i8::from(ov.bsd_left);
+        x.set(F::Gx, 30.0 * f32::from(side));
+    } else if s.started
+        && !matches!(scene, Scene::Lane | Scene::Sleep | Scene::Boot)
+        && !yoke
+        && !ov.focus
     {
         let lean = clamp(s.steering_deg / 180.0, -1.0, 1.0);
         x.set(
@@ -1328,13 +1383,19 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
     // per-axis reaction on top of a calm scene (not over warnings): lateral on = one quick blink and a
     // small pop as the eyes turn mint, lateral off = a brief droop, longitudinal on = a small hop as the
     // set speed appears, longitudinal off = a short sink
+    if let Some(q) = ov.wake_progress {
+        x.o.waking = true;
+        x.set(F::Eh, lerp(94.0, x.get(F::Eh), ease(q)));
+        x.set(F::LidT, 0.0);
+        x.on(p::EXCL, 1.0 - ease(q));
+    }
     if let Some((r, age)) = ov.react {
         if scene.layer() >= Layer::P2 {
             let q = clamp(age / REACT_SECS, 0.0, 1.0);
             let bump = sin(PI * q);
             match r {
                 React::LatOn => {
-                    if age < 0.3 {
+                    if age < 0.3 && !x.o.resting && !x.o.waking {
                         let lid = x.get(F::LidT).max(0.92 * sin(PI * age / 0.3));
                         x.set(F::LidT, lid);
                     }
@@ -1385,6 +1446,18 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
                 pal.mint
             };
         }
+    }
+    // Both Cam and the rolling Speedup scene own the same camera icon.
+    // Keep the sign tied to the visible icon, never to a background target.
+    if x.o.props[p::I_CAM] > 0. && s.camera_braking() {
+        x.o.limit = s.camera_limit;
+        if (10..=200).contains(&s.camera_limit) {
+            x.on(p::LIMIT, 1.);
+        }
+    }
+    if s.camera_braking() || s.bump_braking() {
+        x.o.val = s.desired_speed.round() as i32;
+        x.o.colors[SPD] = pal.down;
     }
     if s.gear == Gear::Reverse && scene != Scene::GearR && x.o.gear == 0 {
         x.o.gear = b'R';

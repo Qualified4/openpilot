@@ -227,3 +227,41 @@ impl Events {
         Ok(alerts)
     }
 }
+
+#[cfg(test)]
+#[test]
+fn audio_turn_is_published_without_an_alert() {
+    use openpilot_cereal::car_capnp::car_control::h_u_d_control::AudibleAlert;
+    use EventName::{AudioLaneChange, AudioTurn, Fcw, PreLaneChangeLeft};
+
+    let all = [
+        EventType::Enable,
+        EventType::PreEnable,
+        EventType::OverrideLateral,
+        EventType::OverrideLongitudinal,
+        EventType::NoEntry,
+        EventType::Warning,
+        EventType::UserDisable,
+        EventType::SoftDisable,
+        EventType::ImmediateDisable,
+        EventType::Permanent,
+    ];
+    for mici in [false, true] {
+        let alerts = |names: &[EventName]| {
+            let mut events = Events::new(Catalog::load(mici).unwrap());
+            for name in names {
+                events.add(*name, false);
+            }
+            assert_eq!(events.names().len(), names.len());
+            events
+                .create_alerts(&all, |_| Err(()), str::to_owned)
+                .unwrap()
+        };
+        assert!(alerts(&[AudioTurn]).is_empty());
+        for other in [AudioLaneChange, Fcw, PreLaneChangeLeft] {
+            assert!(!alerts(&[other]).is_empty());
+            assert_eq!(alerts(&[other, AudioTurn]), alerts(&[other]));
+        }
+        assert!(alerts(&[AudioLaneChange])[0].audible_alert == AudibleAlert::LaneChange);
+    }
+}

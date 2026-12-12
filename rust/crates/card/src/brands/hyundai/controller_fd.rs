@@ -237,6 +237,10 @@ pub fn messages(
             (cc, state, model),
             (&c.settings, command, c.frame, c.lane_check, c.ccnc_keys),
         )?;
+        hud.atc_turn = c.atc_turn.update(
+            hud.desire,
+            controller_hud::atc_type(display_input.subscribers).unwrap_or_default(),
+        );
         let template = captures.get("ccnc_0x162").filter(|_| {
             c.cluster.extended
                 && captures.contains_key("adrv_0x161")

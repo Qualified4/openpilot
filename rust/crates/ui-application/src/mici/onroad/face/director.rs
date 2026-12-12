@@ -15,6 +15,7 @@ pub const RETRIGGER: f64 = 2.0;
 pub const FACE_LOST: f64 = 1.0;
 /// A frame gap longer than this (UI paused, face hidden) restarts the hold timers.
 const MAX_GAP: f64 = 1.0;
+pub const REST_AFTER: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Corner {
@@ -44,7 +45,7 @@ pub struct Overlays {
     pub blinker: i8,
     pub wifi: bool,
     pub corner: Corner,
-    /// Eye colour follows latActive (mint) / off (warm white).
+    /// Eye colour follows latActive (driving mode colour) / off (warm white).
     pub eye_on: bool,
     pub badge: Badge,
     /// A short reaction to lateral or longitudinal control alone switching on or off while engaged,
@@ -55,6 +56,9 @@ pub struct Overlays {
     pub acquire: f32,
     pub depart: f32,
     pub settle: f32,
+    pub stopped_secs: f32,
+    /// One forward launch after a long stop, from wide awake (0) to settled (1).
+    pub wake_progress: Option<f32>,
 }
 
 /// One control axis switching while the other state (engaged) holds.
@@ -220,6 +224,8 @@ struct MotionEdges {
     depart_at: Option<f64>,
     moving_since: Option<f64>,
     settle_at: Option<f64>,
+    stopped_since: Option<f64>,
+    wake_at: Option<f64>,
 }
 
 impl MotionEdges {
@@ -267,6 +273,33 @@ impl MotionEdges {
             })
         };
         ov.acquire = pulse(self.acquire_at, 0.26);
+        // Scene time restarts for Hold, traffic lights and warnings. Physical standstill does not.
+        if s.started && s.car_fresh && s.standstill {
+            ov.stopped_secs = (now - *self.stopped_since.get_or_insert(now)) as f32;
+            self.wake_at = None;
+        } else {
+            let stop = self.stopped_since.take();
+            // Consume the edge even when a warning owns the face. Never replay it later.
+            if !s.started
+                || !s.car_fresh
+                || s.gear != Gear::Drive
+                || s.v_ego <= 0.0
+                || !matches!(
+                    scene,
+                    Scene::Go | Scene::Cruise | Scene::Lead | Scene::Ready
+                )
+            {
+                self.wake_at = None;
+            } else {
+                if stop.is_some_and(|at| (now - at) as f32 >= REST_AFTER) {
+                    self.wake_at = Some(now);
+                }
+                ov.wake_progress = self
+                    .wake_at
+                    .map(|at| ((now - at) / 0.6) as f32)
+                    .filter(|&q| q < 1.0);
+            }
+        }
         let stopped = scene == Scene::Stop && s.standstill && s.car_fresh && ov.react.is_none();
         if !s.car_fresh || !s.started {
             self.moving_since = None;
@@ -309,7 +342,16 @@ impl MotionEdges {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CameraCue {
+    Normal,
+    Corner,
+    PendingReturn,
+    Returning,
+}
+
 pub struct Director {
+    camera: CameraCue,
     motion: MotionEdges,
     last: Option<f64>,
     scene: Scene,
@@ -342,6 +384,7 @@ impl Default for Director {
 impl Director {
     pub fn new() -> Self {
         Self {
+            camera: CameraCue::Normal,
             motion: MotionEdges::default(),
             last: None,
             scene: Scene::Boot,
@@ -431,6 +474,10 @@ impl Director {
         self.last = Some(now);
         let p = self.prev;
         self.edges(now, &s, &p);
+        if reset {
+            self.camera = CameraCue::Normal;
+            self.cancel_speed();
+        }
 
         // ---- continuous physics ----
         self.highlight = if s.started && s.car_fresh {
@@ -491,7 +538,7 @@ impl Director {
         let gear = self.prev_gear;
 
         let mut timeline: Option<(f64, f64)> = None;
-        let scene = if !s.started && !s.car_seen {
+        let mut scene = if !s.started && !s.car_seen {
             Scene::Boot
         } else if !s.started {
             Scene::Sleep
@@ -541,11 +588,38 @@ impl Director {
             self.state_scene(&s, gear, gas, steer_override)
         };
 
+        // Consume a preempted number. The camera target stays live, but its
+        // animation must not restart when the warning (including its tail) ends.
+        if scene != Scene::Speedup {
+            self.cancel_speed();
+            if s.camera_braking() && scene != Scene::Cam {
+                self.camera = CameraCue::Corner;
+            } else if self.camera == CameraCue::PendingReturn
+                && matches!(
+                    scene,
+                    Scene::Cruise
+                        | Scene::DmLook
+                        | Scene::Lead
+                        | Scene::Bsd
+                        | Scene::BlinkOnly
+                        | Scene::BlinkTurn
+                )
+            {
+                self.camera = CameraCue::Returning;
+                self.last_speed = s.v_cruise.round() as i32;
+                self.speed_dir = 1;
+                self.fire(now, Scene::Speedup, true);
+                timeline = Some((now, shot_timing(Scene::Speedup).0));
+                scene = Scene::Speedup;
+            } else if self.camera == CameraCue::Returning {
+                self.camera = CameraCue::Normal;
+            }
+        }
+
         // Only extend a visible look into plain cruising. Never replay the remainder
         // after another scene or an axis reaction has taken over.
         let mut overlays = self.overlays(now, scene, &s);
         let mut display = s;
-        let mut scene = scene;
         if scene == Scene::DmLook {
             self.dm_gaze = Some((s.pose_yaw, s.pose_pitch, s.steering_deg));
         } else if scene == Scene::Cruise
@@ -565,7 +639,10 @@ impl Director {
         }
 
         if scene != self.scene || (reset && scene == Scene::DmLook) {
-            self.scene_start = if self.scene == Scene::Speedup && scene == Scene::Limit {
+            self.scene_start = if scene == Scene::Cam
+                && ((self.scene == Scene::Speedup && p.camera_braking())
+                    || self.camera == CameraCue::Corner)
+            {
                 now - 3.3
             } else {
                 now
@@ -592,6 +669,70 @@ impl Director {
             overlays,
             speed_dir: self.speed_dir,
             signals: display,
+        }
+    }
+
+    fn cancel_speed(&mut self) {
+        self.shot = self.shot.filter(|shot| shot.scene != Scene::Speedup);
+    }
+
+    fn speed_edges(&mut self, now: f64, s: &Signals, p: &Signals) {
+        let camera = s.camera_braking();
+        let was_camera = p.camera_braking();
+        let set = s.v_cruise.round();
+        let prev_set = p.v_cruise.round();
+        let valid = |v: f32| v > 1.0 && v < 250.0;
+        let can_return = s.started
+            && s.enabled
+            && s.long_active
+            && s.car_fresh
+            && !s.standstill
+            && s.gear == Gear::Drive
+            && valid(s.v_cruise)
+            && (s.source == Source::None
+                || (s.source == Source::Hda && s.desired_speed == s.set_kph));
+
+        if camera && !was_camera {
+            self.cancel_speed();
+            self.camera = CameraCue::Normal;
+        } else if !camera && was_camera {
+            self.cancel_speed();
+            self.camera = if can_return && set > p.desired_speed.round() {
+                CameraCue::PendingReturn
+            } else {
+                CameraCue::Normal
+            };
+            return;
+        } else if matches!(self.camera, CameraCue::PendingReturn | CameraCue::Returning)
+            && (!can_return || set != prev_set)
+        {
+            self.cancel_speed();
+            self.camera = CameraCue::Normal;
+        }
+        if s.bump_braking() || self.camera == CameraCue::Corner {
+            self.cancel_speed();
+            return;
+        }
+        if !s.enabled || !p.enabled || !valid(s.v_cruise) || !valid(p.v_cruise) {
+            self.cancel_speed();
+            return;
+        }
+        // A moving HDA candidate alone must not trigger a speed animation.
+        let (a, b) = if camera {
+            if was_camera {
+                (s.desired_speed.round(), p.desired_speed.round())
+            } else if p.source == Source::Hda && p.desired_speed == p.set_kph {
+                (s.desired_speed.round(), prev_set)
+            } else {
+                return;
+            }
+        } else {
+            (set, prev_set)
+        };
+        if a != b {
+            self.last_speed = a as i32;
+            self.speed_dir = if a > b { 1 } else { -1 };
+            self.fire(now, Scene::Speedup, true);
         }
     }
 
@@ -647,24 +788,7 @@ impl Director {
         {
             self.fire(now, Scene::Go, false);
         }
-        let valid = |v: f32| v > 1.0 && v < 250.0;
-        if s.enabled && p.enabled && valid(s.v_cruise) && valid(p.v_cruise) {
-            let (a, b) = if s.v_cruise.round() == p.v_cruise.round() {
-                match (s.camera_target(), p.camera_target()) {
-                    (Some(next), Some(prev)) => (next.round(), prev.round()),
-                    // a released camera drops its source with it: the number climbs back to the set speed
-                    (None, Some(prev)) => (s.v_cruise.round(), prev.round()),
-                    _ => (s.v_cruise.round(), p.v_cruise.round()),
-                }
-            } else {
-                (s.v_cruise.round(), p.v_cruise.round())
-            };
-            if a != b {
-                self.last_speed = a as i32;
-                self.speed_dir = if a > b { 1 } else { -1 };
-                self.fire(now, Scene::Speedup, true);
-            }
-        }
+        self.speed_edges(now, s, p);
         if s.started && s.face_detected && !self.face_found {
             if !p.face_detected {
                 self.fire(now, Scene::DmFound, false);
@@ -718,9 +842,9 @@ impl Director {
             Scene::Atc
         } else if s.curve_braking() {
             Scene::Curve
-        } else if navigating(Source::Hda) && s.desired_speed < s.v_cruise {
-            Scene::Limit
-        } else if navigating(Source::Bump) {
+        } else if s.camera_braking() {
+            Scene::Cam
+        } else if s.bump_braking() {
             Scene::Bump
         } else if navigating(Source::School) {
             Scene::School
@@ -738,7 +862,9 @@ impl Director {
             Scene::BlinkTurn
         } else if s.left_blinker || s.right_blinker {
             Scene::BlinkOnly
-        } else if gas {
+        } else if s.enabled && gas {
+            // The pedal event also fires while disengaged. Engagement, not longActive, is the gate:
+            // the pedal itself drops longActive until it is released.
             Scene::GasOverride
         } else if steer_override {
             Scene::SteerOverride
@@ -765,13 +891,18 @@ impl Director {
                 scene,
                 Scene::Takeover | Scene::Hands | Scene::SteerSat | Scene::Unresp
             );
-        let corner = if !corner_scene || !s.enabled {
+        let corner = if s.camera_braking() || s.bump_braking() {
+            Corner::Speed { slowing: true }
+        } else if !corner_scene || !s.enabled {
+            Corner::None
+        } else if s.long_active && s.source == Source::Bump && !(2.0..250.0).contains(&s.v_cruise) {
             Corner::None
         } else if s.long_active {
             Corner::Speed {
-                slowing: s.source != Source::None
-                    && s.desired_speed > 0.0
-                    && s.desired_speed < s.v_cruise - 0.5,
+                slowing: match s.source {
+                    Source::Hda | Source::Bump | Source::None => false,
+                    _ => s.desired_speed > 0.0 && s.desired_speed < s.v_cruise - 0.5,
+                },
             }
         } else if s.lat_active {
             Corner::Dash

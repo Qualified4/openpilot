@@ -72,6 +72,7 @@ fn cluster_replay() {
         nesting_limit: 128,
     };
     let mut cluster = ClusterState::default();
+    let mut atc_turn = super::controller_hud::AtcTurn::default();
     let mut lateral = LeadLateralFilter::default();
     let mut params = BTreeMap::new();
     let mut candidate = String::new();
@@ -123,6 +124,7 @@ fn cluster_replay() {
                 Ok(event::Which::RadarState(_)) => drop(latest.insert("radarState", bytes)),
                 Ok(event::Which::LiveTracks(_)) => drop(latest.insert("liveTracks", bytes)),
                 Ok(event::Which::CustomReserved3(_)) => drop(latest.insert("map", bytes)),
+                Ok(event::Which::CarrotMan(_)) => drop(latest.insert("carrotMan", bytes)),
                 Ok(event::Which::LongitudinalPlan(_)) => drop(latest.insert("plan", bytes)),
                 Ok(event::Which::CustomReservedRawData2(_)) => {
                     lane_marking = crate::lane_marking::LaneMarking::read(&bytes);
@@ -200,6 +202,19 @@ fn cluster_replay() {
                             Ok(event::Which::LongitudinalPlan(Ok(p))) if matches!(p.get_x_state(), 3 | 5)
                         )
                     });
+                    let man_msg = latest.get("carrotMan").map(|b| read_event(b, options));
+                    let atc_type = man_msg
+                        .as_ref()
+                        .and_then(|m| {
+                            let event = m.get_root::<event::Reader<'_>>().ok()?;
+                            match event.which().ok()? {
+                                event::Which::CarrotMan(Ok(man)) if event.get_valid() => {
+                                    man.get_atc_type().ok()?.to_str().ok()
+                                }
+                                _ => None,
+                            }
+                        })
+                        .unwrap_or_default();
                     let hud = cc.get_hud_control().unwrap();
                     let values: BTreeMap<u32, Values> = ADDRESSES
                         .iter()
@@ -242,6 +257,7 @@ fn cluster_replay() {
                         blindspot: [cs.get_left_blindspot(), cs.get_right_blindspot()],
                         blinker: [cs.get_left_blinker(), cs.get_right_blinker()],
                         desire: model.desire,
+                        atc_turn: atc_turn.update(model.desire, atc_type),
                         standstill: cs.get_standstill(),
                         accel: f64::from(cs.get_a_ego()),
                         drive_mode: (cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Drive))

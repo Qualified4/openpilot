@@ -33,6 +33,7 @@ pub struct Controller {
     pub(super) hda1_hold: super::blink_hold::Hda1Hold,
     /// carrot `create_ccnc_messages` state (PR580: camera sync, CCNC display).
     pub cluster: super::canfd_cluster::ClusterState,
+    pub atc_turn: super::controller_hud::AtcTurn,
     #[cfg(feature = "native")]
     pub(super) ccnc_debug: super::ccnc_debug::DebugOverride,
     /// CcncClusterDisplay / CcncTrafficBackground, read every second.
@@ -69,6 +70,7 @@ impl Controller {
             blink_hold: super::blink_hold::BlinkHold::default(),
             hda1_hold: super::blink_hold::Hda1Hold::default(),
             cluster: super::canfd_cluster::ClusterState::default(),
+            atc_turn: Default::default(),
             #[cfg(feature = "native")]
             ccnc_debug: Default::default(),
             ccnc_keys: (false, false),

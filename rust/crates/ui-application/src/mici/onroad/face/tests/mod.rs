@@ -1,3 +1,4 @@
+mod live;
 mod native;
 mod raster;
 
@@ -7,7 +8,7 @@ use super::{
     paint::{Painter, Pen, H, W},
     rig::{Rig, Spring, F},
     scene::Scene,
-    signals::{Events, Gear, Signals, Source},
+    signals::{DriveMode, Events, Gear, Signals, Source},
     targets::{p, targets, DAY},
     FaceView, Tap,
 };
@@ -102,10 +103,12 @@ fn corner_speed_turns_amber_while_slowing_for_a_target() {
         source: Source::Hda,
         desired_speed: 60.0,
         road_limit: 60,
+        set_kph: 80.,
+        binding_cruise: Some(60.),
         ..driving()
     };
     let o = last(&run(&mut d, &mut now, s, 1.0));
-    assert_eq!(o.scene, Scene::Limit);
+    assert_eq!(o.scene, Scene::Cam);
     assert_eq!(o.overlays.corner, Corner::Speed { slowing: true });
 }
 
@@ -447,6 +450,33 @@ fn exits_cannot_show_reversed_directions_colours_or_motion() {
             );
             assert_eq!(r.prop(prop), 0., "{scene:?} frame {i}");
         }
+    }
+}
+
+#[test]
+fn reverse_chevrons_keep_the_last_tip_visible_before_exit() {
+    let mut painter = Painter::new();
+    let mut rig = Rig::new();
+    let signals = Signals {
+        gear: Gear::Reverse,
+        ..driving()
+    };
+    // Three arrows in flight, first at full brightness and then fading.
+    for t in [1.0, 1.14] {
+        let output = frame(Scene::GearR, signals, t);
+        rig.update(0.0, t, targets(&output, &DAY));
+        let mut raster = Raster::new(W as usize, H as usize);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 1.0,
+            calls: 0,
+        };
+        painter.paint(&mut pen, &rig, &DAY, t, None).unwrap();
+        let bright = |y: usize| raster.px[y * raster.w + raster.w / 2][0] > 80.0;
+        assert!((224..238).any(bright), "missing last tip at {t}");
+        assert!(!(238..240).any(bright), "clipped last tip at {t}");
     }
 }
 
@@ -1064,7 +1094,7 @@ fn visuals() {
         lead_v: -4.0,
         ..base
     };
-    let cases: [(&str, Scene, Signals, f32, Overlays); 10] = [
+    let cases: [(&str, Scene, Signals, f32, Overlays); 12] = [
         (
             "01_cruise_lat_long",
             Scene::Cruise,
@@ -1174,6 +1204,26 @@ fn visuals() {
             },
             1.0,
             ov(false, Corner::None),
+        ),
+        (
+            "11_drive_mode_safe",
+            Scene::Cruise,
+            Signals {
+                drive_mode: DriveMode::Safe,
+                ..base
+            },
+            1.5,
+            ov(true, Corner::Speed { slowing: false }),
+        ),
+        (
+            "12_drive_mode_high",
+            Scene::Cruise,
+            Signals {
+                drive_mode: DriveMode::High,
+                ..base
+            },
+            1.5,
+            ov(true, Corner::Speed { slowing: false }),
         ),
     ];
     std::fs::create_dir_all(&dir).expect("dir");
@@ -1528,6 +1578,9 @@ fn continuous_speed_holds_number_then_morphs_back_and_corner_fades() {
     let mut s = Signals {
         source: Source::Hda,
         desired_speed: 80.0,
+        set_kph: 80.0,
+        v_ego: 25.0,
+        binding_cruise: Some(80.0),
         ..driving()
     };
     let mut frame = |rig: &mut Rig, s| {
@@ -1539,6 +1592,7 @@ fn continuous_speed_holds_number_then_morphs_back_and_corner_fades() {
     frame(&mut rig, s);
     for (k, value) in (60..80).rev().chain(61..=80).enumerate() {
         s.desired_speed = value as f32;
+        s.binding_cruise = Some(s.desired_speed);
         let out = frame(&mut rig, s);
         assert_eq!(out.scene, Scene::Speedup);
         assert_eq!(rig.targets.val, value);
@@ -1734,6 +1788,1495 @@ fn cruising_eyes_vary_while_tracking_but_not_on_close_lead() {
                 eyes.face[F::LidB as usize],
                 if scene == Scene::Cruise { lower } else { 0. }
             );
+        }
+    }
+}
+
+fn stopped(hold: bool) -> Signals {
+    Signals {
+        standstill: true,
+        v_ego: 0.,
+        brake_hold: hold,
+        ..driving()
+    }
+}
+
+#[test]
+fn stop_closes_smoothly_from_twenty_seconds_even_across_hold() {
+    for hold in [false, true] {
+        let (mut d, mut now) = settled();
+        let mut rig = Rig::new();
+        for i in 0..=460 {
+            now += DT;
+            let out = d.step(now, stopped(hold ^ (200..420).contains(&i)));
+            assert!(matches!(out.scene, Scene::Stop | Scene::Hold));
+            let t = targets(&out, &DAY);
+            assert!(t.resting && !t.waking);
+            rig.update(DT as f32, out.t, t);
+            assert_eq!(rig.v(F::LidT), 0.);
+            match i {
+                0..400 => assert_eq!(t.sleep, None),
+                400 => assert_eq!(t.sleep, Some((0.0, 0.0))),
+                401..404 => {
+                    let (progress, _) = t.sleep.expect("closing");
+                    assert!(progress > 0.0 && progress < 1.0);
+                }
+                _ => assert_eq!(t.sleep, Some((1.0, 0.0))),
+            }
+            assert_eq!(rig.prop(p::EXCL), 0.);
+        }
+    }
+}
+
+fn eye_bounds(painter: &mut Painter, rig: &Rig, clock: f32) -> [(f32, usize); 2] {
+    let mut image = Raster::new(536, 240);
+    painter
+        .paint(
+            &mut Pen {
+                draw: &mut image,
+                ox: 0.0,
+                oy: 0.0,
+                s: 1.0,
+                calls: 0,
+            },
+            rig,
+            &DAY,
+            clock,
+            None,
+        )
+        .expect("paint eyes");
+    [(156, 280), (285, 414)].map(|(left, right)| {
+        let mut rows =
+            (40..190).filter(|y| (left..right).any(|x| image.px[y * 536 + x][1] > 180.0));
+        let top = rows.next().expect("visible eye");
+        let bottom = rows.next_back().expect("visible closed line");
+        ((top + bottom) as f32 * 0.5, bottom - top)
+    })
+}
+
+#[test]
+fn blinks_keep_each_visible_eye_centered() {
+    for scene in [Scene::Stop, Scene::Hold, Scene::Cruise] {
+        let out = Output {
+            scene,
+            t: 1.0,
+            speed_dir: 1,
+            signals: driving(),
+            overlays: Overlays::default(),
+        };
+        let mut rig = Rig::new();
+        let mut pose = targets(&out, &DAY);
+        pose.face[F::LidT as usize] = 0.34;
+        pose.face[F::Gx as usize] = 12.0;
+        pose.face[F::Gy as usize] = 6.0;
+        if scene == Scene::Cruise {
+            pose.face[F::LidB as usize] = 0.24;
+            pose.face[F::Asym as usize] = 0.6;
+            pose.face[F::Tilt as usize] = -0.3;
+        }
+        rig.update(0.0, out.t, pose);
+        for phase in [3.43, 3.48, 3.53, 6.87, 7.18] {
+            let mut bounds = |inhibit| {
+                rig.targets.acquiring = inhibit;
+                eye_bounds(&mut Painter::new(), &rig, phase * 1.7)
+            };
+            for ((mid, h), (open_mid, open_h)) in bounds(false).into_iter().zip(bounds(true)) {
+                assert!(
+                    (mid - open_mid).abs() <= 1.0,
+                    "{scene:?} {phase}: {mid} vs {open_mid}"
+                );
+                assert!(h + 6 < open_h, "{scene:?} {phase}: {h} vs {open_h}");
+            }
+        }
+    }
+}
+
+#[test]
+fn stop_sleep_continues_an_interrupted_double_blink() {
+    let (mut d, now) = settled();
+    let mut out = d.step(now + DT, stopped(true));
+    let mut rig = Rig::new();
+    let mut painter = Painter::new();
+    let mut last = usize::MAX;
+    for dt in [-0.05, 0.0, 0.05, 0.10, 0.15, 0.18, 0.25, 6.0] {
+        out.overlays.stopped_secs = 20.0 + dt;
+        rig.update(0.05, out.t, targets(&out, &DAY));
+        let (_, height) = eye_bounds(&mut painter, &rig, 6.87 * 1.7 + dt)[0];
+        assert!(height <= last.saturating_add(1), "{dt}: {height} vs {last}");
+        if dt >= 0.18 {
+            assert!((13..=16).contains(&height));
+        }
+        last = height;
+    }
+}
+
+#[test]
+fn stop_time_survives_hold_and_temporary_light() {
+    let (mut d, mut now) = settled();
+    run(&mut d, &mut now, stopped(false), 3.);
+    run(&mut d, &mut now, stopped(true), 4.);
+    let light = Signals {
+        traffic: 1,
+        ..stopped(false)
+    };
+    let o = last(&run(&mut d, &mut now, light, 2.));
+    assert_eq!(o.scene, Scene::TrafficLight);
+    assert!(!targets(&o, &DAY).resting);
+    let o = d.step(now + DT, stopped(false));
+    assert_eq!(o.overlays.stopped_secs, 9.);
+}
+
+#[test]
+fn stop_timer_restarts_on_missing_car_offroad_and_clock_discontinuity() {
+    for (s, delta) in [
+        (
+            Signals {
+                car_fresh: false,
+                ..stopped(false)
+            },
+            DT,
+        ),
+        (
+            Signals {
+                started: false,
+                ..stopped(false)
+            },
+            DT,
+        ),
+        (driving(), DT),
+        (stopped(false), -0.1),
+        (stopped(false), 2.),
+    ] {
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, stopped(false), 10.);
+        assert_eq!(d.step(now + delta, s).overlays.stopped_secs, 0.);
+        assert!(
+            d.step(now + delta + DT, stopped(true))
+                .overlays
+                .stopped_secs
+                <= 0.051
+        );
+    }
+}
+
+#[test]
+fn long_stop_wakes_once_per_forward_launch() {
+    let (mut d, mut now) = settled();
+    let mut rig = Rig::new();
+    for hold in [false, true] {
+        let out = last(&run(&mut d, &mut now, stopped(hold), 21.));
+        rig.update(DT as f32, out.t, targets(&out, &DAY));
+        assert_eq!(rig.targets.sleep, Some((1.0, 0.0)));
+        for (i, out) in run(&mut d, &mut now, driving(), 3.).iter().enumerate() {
+            let t = targets(out, &DAY);
+            assert_eq!(t.waking, i < 12);
+            rig.update(DT as f32, out.t, t);
+            assert_eq!(rig.prop(p::EXCL) > 0., i < 12);
+            if i == 0 {
+                assert_eq!(rig.v(F::Eh), 94.);
+                assert_eq!(rig.prop(p::EXCL), 1.);
+            }
+        }
+    }
+}
+
+#[test]
+fn stop_wake_requires_fresh_motion_and_yields_to_warnings() {
+    for (secs, s) in [
+        (19.95, driving()),
+        (
+            21.,
+            Signals {
+                car_fresh: false,
+                ..driving()
+            },
+        ),
+        (
+            21.,
+            Signals {
+                gear: Gear::Reverse,
+                ..driving()
+            },
+        ),
+        (
+            21.,
+            Signals {
+                v_ego: 0.,
+                ..driving()
+            },
+        ),
+        (
+            21.,
+            Signals {
+                fcw: true,
+                ..driving()
+            },
+        ),
+        (
+            21.,
+            Signals {
+                dm_level: 2,
+                ..driving()
+            },
+        ),
+    ] {
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, stopped(false), secs);
+        let out = d.step(now + DT, s);
+        assert!(!targets(&out, &DAY).waking);
+        if s.fcw {
+            assert_eq!(out.scene, Scene::Fcw);
+        } else if s.dm_level == 2 {
+            assert_eq!(out.scene, Scene::Distracted);
+        }
+        assert!(d
+            .step(now + 2. * DT, driving())
+            .overlays
+            .wake_progress
+            .is_none());
+    }
+}
+
+#[test]
+fn stop_lead_departure_opens_resting_eyes_without_restarting_timer() {
+    let (mut d, mut now) = settled();
+    run(&mut d, &mut now, stopped(false), 21.);
+    let mut peak = 0_f32;
+    for i in 0..45 {
+        now += DT;
+        let out = d.step(
+            now,
+            Signals {
+                lead: true,
+                lead_d: 6. + i as f32 * 0.1,
+                lead_v: 2.,
+                radar_frame: Some(i),
+                lead_track: 3,
+                ..stopped(false)
+            },
+        );
+        let t = targets(&out, &DAY);
+        assert_eq!(t.props[p::EXCL], 0.);
+        let h = t.face[F::Eh as usize];
+        peak = peak.max(h);
+        if i == 44 {
+            assert_eq!(t.sleep, Some((1.0, 0.0)));
+        }
+    }
+    assert!(peak > 80.);
+}
+
+fn camera() -> Signals {
+    Signals {
+        source: Source::Hda,
+        desired_speed: 60.,
+        binding_cruise: Some(60.),
+        set_kph: 80.,
+        camera_limit: 50,
+        road_limit: 70,
+        cluster_ratio: 1.,
+        ..driving()
+    }
+}
+
+#[test]
+fn camera_requires_effective_cruise_deceleration() {
+    let c = camera();
+    for s in [
+        Signals {
+            source: Source::None,
+            ..c
+        },
+        Signals {
+            source: Source::Bump,
+            ..c
+        },
+        Signals {
+            source: Source::School,
+            ..c
+        },
+        Signals {
+            binding_cruise: None,
+            ..c
+        },
+        Signals {
+            binding_cruise: Some(59.),
+            ..c
+        },
+        Signals { set_kph: 60., ..c },
+        Signals { v_ego: 16., ..c },
+        Signals {
+            cluster_ratio: 1.25,
+            ..c
+        },
+        Signals {
+            cluster_ratio: f32::NAN,
+            ..c
+        },
+        Signals {
+            car_fresh: false,
+            ..c
+        },
+        Signals {
+            standstill: true,
+            ..c
+        },
+        Signals {
+            enabled: false,
+            ..c
+        },
+        Signals {
+            long_active: false,
+            ..c
+        },
+        Signals {
+            started: false,
+            ..c
+        },
+    ] {
+        let (mut d, now) = settled();
+        let o = d.step(now + DT, s);
+        assert_ne!(o.scene, Scene::Cam);
+        for out in [o, frame(Scene::Speedup, s, 1.)] {
+            assert_eq!(targets(&out, &DAY).props[p::I_CAM], 0.);
+        }
+    }
+}
+
+#[test]
+fn camera_stays_visible_across_rolling_targets_and_return_to_eyes() {
+    let (mut d, mut now) = settled();
+    let mut rig = Rig::new();
+    let mut c = camera();
+    for i in 0..110 {
+        if i == 6 || i == 16 {
+            c.desired_speed -= 1.;
+            c.binding_cruise = Some(c.desired_speed);
+        }
+        now += DT;
+        let o = d.step(now, c);
+        let t = targets(&o, &DAY);
+        assert_eq!(t.props[p::I_CAM], 1., "{i} {:?}", o.scene);
+        assert_eq!(t.props[p::LIMIT], 1.);
+        assert_eq!(t.limit, 50);
+        assert_eq!(t.props[p::I_DOWN] + t.props[p::I_UP], 0.);
+        if i == 16 {
+            assert_eq!(o.scene, Scene::Speedup);
+            assert_eq!(t.val, 58);
+        }
+        if i == 109 {
+            assert_eq!(o.scene, Scene::Cam);
+            assert_eq!(t.face[F::Nm as usize], 0.);
+        }
+        rig.update(DT as f32, now as f32, t);
+    }
+    let o = d.step(now + DT, driving());
+    rig.update(DT as f32, now as f32, targets(&o, &DAY));
+    assert_eq!(rig.prop(p::I_CAM), 0.);
+}
+
+#[test]
+fn camera_yields_to_fcw_and_replaces_old_arrow_without_overlap() {
+    let (mut d, mut now) = settled();
+    let mut rig = Rig::new();
+    rig.update(0., 0., targets(&frame(Scene::Speedup, driving(), 1.), &DAY));
+    assert_eq!(rig.prop(p::I_UP), 1.);
+    let out = last(&run(&mut d, &mut now, camera(), 0.5));
+    rig.update(0.1, 0.1, targets(&out, &DAY));
+    assert_eq!(rig.prop(p::I_UP), 0.);
+    assert!(rig.prop(p::I_CAM) > 0.);
+    let out = d.step(
+        now + DT,
+        Signals {
+            fcw: true,
+            ..camera()
+        },
+    );
+    assert_eq!(out.scene, Scene::Fcw);
+    rig.update(0.05, 0.15, targets(&out, &DAY));
+    assert_eq!(rig.prop(p::I_CAM), 0.);
+}
+#[test]
+fn sustained_blind_spot_owns_gaze_through_turns_side_changes_and_release() {
+    let (mut d, mut now) = settled();
+    let mut rig = Rig::new();
+    for (left, right, want, secs) in [
+        (true, false, -30., 11.),
+        (false, true, 30., 11.),
+        (true, true, 0., 1.5),
+        (true, false, -30., 1.5),
+        (false, false, 0., 1.5),
+    ] {
+        let s = Signals {
+            left_blindspot: left,
+            right_blindspot: right,
+            steering_deg: if left || right { want * 6. } else { 0. },
+            ..driving()
+        };
+        let prev = rig.v(F::Gx);
+        for (i, o) in run(&mut d, &mut now, s, secs).iter().enumerate() {
+            assert_eq!(
+                o.scene,
+                if left || right {
+                    Scene::Bsd
+                } else {
+                    Scene::Cruise
+                }
+            );
+            let t = targets(o, &DAY);
+            assert_eq!(t.face[F::Gx as usize], want);
+            rig.update(DT as f32, o.t, t);
+            if i == 0 && prev != 0. {
+                assert!((rig.v(F::Gx) - prev).abs() < 15.);
+            }
+        }
+        assert!((rig.v(F::Gx) - want).abs() < 0.1);
+    }
+}
+
+#[test]
+fn blind_spot_overrides_ordinary_lead_gaze_but_yields_to_dm_and_fcw() {
+    let b = Signals {
+        left_blindspot: true,
+        ..driving()
+    };
+    for (s, scene) in [
+        (
+            Signals {
+                lead: true,
+                lead_d: 8.,
+                lead_v: -2.,
+                ..b
+            },
+            Scene::Lead,
+        ),
+        (Signals { dm_pose: true, ..b }, Scene::DmLook),
+        (Signals { fcw: true, ..b }, Scene::Fcw),
+    ] {
+        let (mut d, mut now) = settled();
+        let o = last(&run(&mut d, &mut now, s, 1.));
+        assert_eq!(o.scene, scene);
+        let gx = targets(&o, &DAY).face[F::Gx as usize];
+        if scene == Scene::Lead {
+            assert_eq!(gx, -30.);
+        } else {
+            let mut control = o;
+            control.overlays.bsd_left = false;
+            control.signals.left_blindspot = false;
+            assert_eq!(gx, targets(&control, &DAY).face[F::Gx as usize]);
+        }
+    }
+}
+
+#[test]
+fn unbound_camera_cannot_roll_numbers_or_keep_a_previous_speed_cue() {
+    let (mut d, mut now) = settled();
+    let mut c = camera();
+    for speed in [68., 67., 66., 65.] {
+        c.desired_speed = speed;
+        c.binding_cruise = Some(if speed == 67. || speed == 66. {
+            speed
+        } else {
+            80.
+        });
+        now += DT;
+        let o = d.step(now, c);
+        if speed == 68. || speed == 65. {
+            assert_eq!(o.scene, Scene::Cruise);
+            assert_eq!(o.overlays.corner, Corner::Speed { slowing: false });
+            assert_eq!(targets(&o, &DAY).face[F::Nm as usize], 0.);
+        } else {
+            assert_eq!(targets(&o, &DAY).props[p::I_CAM], 1.);
+        }
+    }
+}
+
+mod extra_cues {
+    use super::*;
+
+    fn bump(speed: f32) -> Signals {
+        Signals {
+            source: Source::Bump,
+            desired_speed: speed,
+            v_cruise: 50.,
+            set_kph: 50.,
+            road_limit: 70,
+            v_ego: 16.,
+            binding_cruise: Some(speed.min(50.)),
+            ..driving()
+        }
+    }
+
+    fn settled_at_fifty() -> (Director, f64) {
+        let mut d = Director::new();
+        let mut now = 0.;
+        run(
+            &mut d,
+            &mut now,
+            Signals {
+                source: Source::None,
+                ..bump(50.)
+            },
+            6.,
+        );
+        (d, now)
+    }
+
+    #[test]
+    fn bump_candidates_never_raise_display_and_do_not_change_road_limit_or_ego() {
+        let (mut d, mut now) = settled_at_fifty();
+        let mut rig = Rig::new();
+        for speed in [70., 50., 49., 25., 70., 25., 50.] {
+            let s = bump(speed);
+            for o in run(&mut d, &mut now, s, 0.4) {
+                let active = speed < 50.;
+                assert_eq!(o.scene == Scene::Bump, active);
+                assert_eq!(o.overlays.corner, Corner::Speed { slowing: active });
+                assert_eq!(o.signals.v_ego, 16.);
+                let t = targets(&o, &DAY);
+                assert_eq!(t.limit, 70);
+                assert_eq!(t.val, speed.min(50.) as i32);
+                assert_eq!(t.props[p::I_BUMP] > 0., active);
+                assert_eq!(t.face[F::Nm as usize] > 0., active);
+                rig.update(DT as f32, o.t, t);
+                if !active {
+                    assert_eq!(rig.prop(p::I_BUMP), 0.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bump_needs_a_valid_set_speed_and_an_effective_plan() {
+        let b = bump(25.);
+        for s in [
+            Signals { set_kph: 0., ..b },
+            Signals { set_kph: 255., ..b },
+            Signals {
+                set_kph: f32::NAN,
+                ..b
+            },
+            Signals { v_cruise: 0., ..b },
+            Signals {
+                v_cruise: 255.,
+                ..b
+            },
+            Signals { v_cruise: 25., ..b },
+            Signals { v_ego: 6., ..b },
+            Signals {
+                binding_cruise: None,
+                ..b
+            },
+            Signals {
+                binding_cruise: Some(30.),
+                ..b
+            },
+            Signals {
+                long_active: false,
+                ..b
+            },
+            Signals {
+                standstill: true,
+                ..b
+            },
+            Signals {
+                car_fresh: false,
+                ..b
+            },
+            bump(0.),
+        ] {
+            assert!(!s.bump_braking());
+            let (mut d, now) = settled_at_fifty();
+            let o = d.step(now + DT, s);
+            assert_ne!(o.scene, Scene::Bump);
+            assert_ne!(o.overlays.corner, Corner::Speed { slowing: true });
+            if !(2.0..250.0).contains(&s.v_cruise) {
+                assert_eq!(o.overlays.corner, Corner::None);
+            }
+        }
+    }
+
+    #[test]
+    fn camera_and_bump_swap_without_an_intermediate_set_speed_or_shared_icon() {
+        let (mut d, mut now) = settled_at_fifty();
+        let mut rig = Rig::new();
+        for (source, speed) in [
+            (Source::Hda, 45.),
+            (Source::Hda, 40.),
+            (Source::Bump, 25.),
+            (Source::Hda, 35.),
+        ] {
+            let s = Signals {
+                source,
+                camera_limit: 30,
+                ..bump(speed)
+            };
+            for o in run(&mut d, &mut now, s, 0.4) {
+                rig.update(DT as f32, o.t, targets(&o, &DAY));
+                assert_eq!(rig.targets.val, speed as i32);
+                assert_eq!(rig.prop(p::I_CAM) > 0., source == Source::Hda);
+                assert_eq!(rig.prop(p::I_BUMP) > 0., source == Source::Bump);
+                assert_eq!(rig.prop(p::I_UP), 0.);
+                assert_eq!(rig.prop(p::LIMIT), rig.prop(p::I_CAM));
+            }
+        }
+    }
+
+    #[test]
+    fn hazards_blinker_reversal_release_and_lane_tail() {
+        let (mut d, mut now) = settled();
+        let mut rig = Rig::new();
+        for (l, r, lane, side) in [
+            (true, false, false, -1),
+            (false, true, false, 1),
+            (false, false, false, 0),
+            (false, true, false, 1),
+            (true, true, false, 0),
+            (false, false, false, 0),
+            (false, true, true, 1),
+            (false, false, true, 0),
+        ] {
+            let s = Signals {
+                left_blinker: l,
+                right_blinker: r,
+                left_blindspot: true,
+                lane_change: lane,
+                ..driving()
+            };
+            for o in run(&mut d, &mut now, s, 0.4) {
+                rig.update(DT as f32, o.t, targets(&o, &DAY));
+                assert_eq!(rig.targets.chev_side, side);
+                assert_eq!(rig.prop(p::CHEV) > 0., side != 0);
+                assert_eq!(rig.prop(p::HZ) > 0., l && r);
+                assert!(rig.targets.bsd.0);
+                if l && r {
+                    assert_eq!(o.scene, Scene::Hazard);
+                }
+                if !lane && l != r {
+                    assert_eq!(rig.targets.face[F::Gx as usize], -30.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hazards_render_both_sides_and_clear_without_a_ghost() {
+        let (director, _) = settled();
+        let mut face = FaceView::new();
+        face.director = director;
+        let mut raster = Raster::new(W as usize, H as usize);
+        let rect = Rect {
+            x: 0.,
+            y: 0.,
+            width: W,
+            height: H,
+        };
+        // Measure inward from each edge. The last lit column tracks the arrow even
+        // when the tip has left the viewport. Exclude the eyes and the set speed.
+        let amber = |r: &Raster, right: bool| {
+            let (mut pixels, mut peak, mut edge, mut height) = (0, 0_f32, 0, 0);
+            for y in 60..180_usize {
+                for inset in 0..96 {
+                    let x = if right { r.w - 1 - inset } else { inset };
+                    let [red, green, blue, _] = r.px[y * r.w + x];
+                    if red > 15. && green > 0.53 * red && green < 0.88 * red && blue < 0.47 * red {
+                        pixels += 1;
+                        peak = peak.max(red);
+                        edge = edge.max(inset);
+                        height = height.max(y.abs_diff(120));
+                    }
+                }
+            }
+            (pixels, peak, edge, height)
+        };
+        let mut frame = 0;
+        face.clock = 11.6;
+        let mut draw = |left, right, fcw| {
+            let s = Signals {
+                left_blinker: left,
+                right_blinker: right,
+                fcw,
+                ..driving()
+            };
+            raster.px.fill([0., 0., 0., 1.]);
+            raster.calls = 0;
+            raster.texts.clear();
+            face.render_signals(s, rect, 6. + frame as f64 * DT, &mut raster)
+                .expect("blinkers");
+            frame += 1;
+            [amber(&raster, false), amber(&raster, true)]
+        };
+        for _ in 0..8 {
+            draw(false, false, false);
+        }
+        for sides in [[true, true], [true, false], [false, true]] {
+            let mut last = [(0, 0., 0, 0); 2];
+            let (mut bright, mut dim) = (false, false);
+            for i in 0..39 {
+                let bands = draw(sides[0], sides[1], false);
+                if sides == [true, true] {
+                    assert_eq!(bands[0].2, bands[1].2);
+                    assert_eq!(bands[0].1, bands[1].1);
+                }
+                for (active, (pixels, peak, edge, height)) in sides.into_iter().zip(bands) {
+                    if !active {
+                        assert_eq!(pixels, 0);
+                    } else if i == 0 {
+                        assert!(pixels > 0 && height < 16);
+                        assert!(edge.abs_diff(if sides[0] && sides[1] { 45 } else { 88 }) <= 1);
+                    } else if i == 4 {
+                        assert!(height > if sides[0] && sides[1] { 30 } else { 42 });
+                    } else if i >= 7 {
+                        assert!(pixels > 200);
+                        assert!(edge.abs_diff(if sides[0] && sides[1] { 46 } else { 87 }) <= 1);
+                        // The round caps extend 4.5 px past the 24 / 26 px centreline.
+                        assert!(height.abs_diff(if sides[0] && sides[1] { 28 } else { 30 }) <= 1);
+                        bright |= peak > 200.;
+                        dim |= peak < 80.;
+                    }
+                }
+                last = bands;
+            }
+            assert!(bright && dim);
+            for i in 1..=9 {
+                let bands = draw(false, false, false);
+                for ((active, before), (pixels, peak, edge, _)) in
+                    sides.into_iter().zip(last).zip(bands)
+                {
+                    if active && i < 4 {
+                        assert!(pixels > 0 && edge < before.2);
+                        assert!(peak <= before.1 + 1.);
+                        if i == 3 {
+                            assert!(peak < before.1);
+                        }
+                    } else {
+                        assert_eq!(pixels, 0, "ghost after {i} frames");
+                    }
+                }
+                last = bands;
+            }
+        }
+        // Release in the dim phase just before the next bright pulse.
+        for _ in 0..16 {
+            draw(true, true, false);
+        }
+        for _ in 0..3 {
+            let bands = draw(false, false, false);
+            assert!(bands.iter().all(|b| b.0 > 0 && b.1 < 80.));
+        }
+        // Re-activation reverses the exit. Switching replaces the old group immediately.
+        for _ in 0..8 {
+            draw(true, true, false);
+        }
+        for (left, right) in [(true, false), (false, true), (true, true), (false, true)] {
+            for _ in 0..8 {
+                let [l, r] = draw(left, right, false);
+                assert_eq!((l.0 > 0, r.0 > 0), (left, right));
+            }
+        }
+        let [_, r] = draw(false, false, false);
+        assert!(r.0 > 0);
+        let [_, r] = draw(false, false, true);
+        assert_eq!(r.0, 0);
+    }
+}
+
+/// `driving()` with the given axes; `enabled` follows either axis.
+fn axes(lat: bool, long: bool, events: u32) -> Signals {
+    Signals {
+        enabled: lat || long,
+        lat_active: lat,
+        long_active: long,
+        events: Events(events),
+        ..driving()
+    }
+}
+
+#[test]
+fn steering_override_turns_the_eyes_warm_at_once_and_release_follows_the_lateral_axis() {
+    for (lat, long) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut d, mut now) = settled();
+        let before = last(&run(&mut d, &mut now, axes(lat, long, 0), 4.0));
+        let auto = if lat { DAY.eye_on } else { DAY.eye };
+        assert_eq!(targets(&before, &DAY).colors[0], auto);
+
+        // every frame from the first one: no alternation however long the driver holds the wheel
+        for o in run(
+            &mut d,
+            &mut now,
+            axes(lat, long, Events::STEER_OVERRIDE),
+            6.0,
+        ) {
+            assert_eq!(o.scene, Scene::SteerOverride);
+            assert_eq!(
+                targets(&o, &DAY).colors[0],
+                DAY.eye,
+                "lat={lat} long={long}"
+            );
+        }
+        let released = d.step(now + DT, axes(lat, long, 0));
+        assert_eq!(
+            targets(&released, &DAY).colors[0],
+            auto,
+            "lat={lat} long={long}"
+        );
+    }
+
+    // lateral control ended during the override: release must not bring the automatic colour back
+    let (mut d, mut now) = settled();
+    run(
+        &mut d,
+        &mut now,
+        axes(true, true, Events::STEER_OVERRIDE),
+        1.0,
+    );
+    let o = last(&run(&mut d, &mut now, axes(false, true, 0), 1.0));
+    assert_eq!(targets(&o, &DAY).colors[0], DAY.eye);
+}
+
+#[test]
+fn gas_override_expression_needs_engagement() {
+    // the pedal drops longActive while engagement holds, so both values must keep the expression
+    for (lat, long) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (mut d, mut now) = settled();
+        let s = Signals {
+            enabled: true,
+            ..axes(lat, long, Events::GAS_OVERRIDE)
+        };
+        let o = last(&run(&mut d, &mut now, s, 4.0));
+        assert_eq!(o.scene, Scene::GasOverride, "lat={lat} long={long}");
+        assert_eq!(targets(&o, &DAY).face[F::LidB as usize], 0.35);
+    }
+
+    // disengaged: frame for frame the same face as without the pedal
+    let play = |events| {
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, axes(false, false, events), 8.0)
+            .iter()
+            .map(|o| (o.scene, targets(o, &DAY)))
+            .collect::<Vec<_>>()
+    };
+    let pedal = play(Events::GAS_OVERRIDE);
+    assert_eq!(pedal.last().map(|(scene, _)| *scene), Some(Scene::Ready));
+    assert!(pedal == play(0));
+}
+
+#[test]
+fn overrides_together_and_under_higher_priority_scenes() {
+    let both = Events::GAS_OVERRIDE | Events::STEER_OVERRIDE;
+    let settle = |s: Signals| {
+        let (mut d, mut now) = settled();
+        let o = last(&run(&mut d, &mut now, s, 4.0));
+        (o.scene, targets(&o, &DAY).colors[0])
+    };
+    assert_eq!(
+        settle(axes(true, false, both)),
+        (Scene::GasOverride, DAY.eye)
+    );
+    assert_eq!(
+        settle(axes(false, false, both)),
+        (Scene::SteerOverride, DAY.eye)
+    );
+
+    let base = axes(true, true, 0);
+    for (scene, s) in [
+        (
+            Scene::Aeb,
+            Signals {
+                events: Events(Events::AEB),
+                ..base
+            },
+        ),
+        (Scene::Fcw, Signals { fcw: true, ..base }),
+        (
+            Scene::Takeover,
+            Signals {
+                critical: true,
+                ..base
+            },
+        ),
+        (
+            Scene::SteerSat,
+            Signals {
+                events: Events(Events::STEER_SAT),
+                ..base
+            },
+        ),
+        (
+            Scene::Distracted,
+            Signals {
+                dm_vision: true,
+                dm_level: 2,
+                ..base
+            },
+        ),
+        (
+            Scene::HardBrake,
+            Signals {
+                a_ego: -4.0,
+                ..base
+            },
+        ),
+    ] {
+        let (plain, colour) = settle(s);
+        assert_eq!(plain, scene);
+        let (overridden, held) = settle(Signals {
+            events: Events(s.events.0 | both),
+            ..s
+        });
+        assert_eq!(overridden, scene);
+        // a warning keeps its own colour; only the automatic-steering mint gives way
+        let want = if colour == DAY.eye_on {
+            DAY.eye
+        } else {
+            colour
+        };
+        assert_eq!(held, want, "{scene:?}");
+    }
+}
+
+const MODES: [(DriveMode, [f32; 3]); 4] = [
+    (DriveMode::Normal, DAY.eye_on),
+    (DriveMode::Safe, DAY.eye_safe),
+    (DriveMode::High, DAY.eye_high),
+    (DriveMode::Eco, DAY.eye_eco),
+];
+
+#[test]
+fn driving_mode_follows_the_planner_numbering_and_falls_back_to_normal() {
+    // plannerd::driving_mode: 1 Eco, 2 Safe, 3 Normal, 4 High; 0 is an unset field
+    for (value, mode) in [
+        (2, DriveMode::Safe),
+        (3, DriveMode::Normal),
+        (4, DriveMode::High),
+        (1, DriveMode::Eco),
+        (0, DriveMode::Normal),
+        (5, DriveMode::Normal),
+        (-1, DriveMode::Normal),
+    ] {
+        assert_eq!(DriveMode::from_plan(value), mode, "{value}");
+    }
+    assert_eq!(Signals::NEUTRAL.drive_mode, DriveMode::Normal);
+}
+
+#[test]
+fn driving_mode_colours_only_the_automatic_steering_eyes() {
+    let base = driving();
+    let atc = Signals {
+        source: Source::Atc,
+        atc_active: true,
+        turn_dir: 1,
+        ..base
+    };
+    let lead = Signals {
+        lead: true,
+        lead_d: 12.0,
+        ..base
+    };
+    let stop = Signals {
+        standstill: true,
+        v_ego: 0.0,
+        ..base
+    };
+    let gas = axes(true, false, Events::GAS_OVERRIDE);
+    let off = axes(false, false, 0);
+    let long_only = axes(false, true, 0);
+    let held = axes(true, true, Events::STEER_OVERRIDE);
+    let phone = Signals {
+        dm_vision: true,
+        dm_phone: true,
+        dm_level: 1,
+        ..base
+    };
+    let distracted = Signals {
+        dm_vision: true,
+        dm_level: 2,
+        ..base
+    };
+    // None: the mode colour; Some: the same colour in every mode
+    for (s, fixed) in [
+        (base, None),
+        (atc, None),
+        (lead, None),
+        (stop, None),
+        (gas, None),
+        (off, Some(DAY.eye)),
+        (long_only, Some(DAY.eye)),
+        (held, Some(DAY.eye)),
+        (phone, Some(DAY.amber)),
+        (distracted, Some(DAY.bad)),
+    ] {
+        let play = |drive_mode| {
+            let (mut d, mut now) = settled();
+            let o = last(&run(&mut d, &mut now, Signals { drive_mode, ..s }, 4.0));
+            (o.scene, targets(&o, &DAY))
+        };
+        let (scene, normal) = play(DriveMode::Normal);
+        for (mode, colour) in MODES {
+            let (same, mut tg) = play(mode);
+            assert_eq!(same, scene);
+            assert_eq!(tg.colors[0], fixed.unwrap_or(colour), "{scene:?} {mode:?}");
+            // expression, gauges and the corner speed do not depend on the mode
+            tg.colors[0] = normal.colors[0];
+            assert_eq!(tg, normal, "{scene:?} {mode:?}");
+        }
+    }
+}
+
+#[test]
+fn driving_mode_change_fades_at_once_and_override_release_uses_the_current_mode() {
+    let with = |drive_mode, s| Signals { drive_mode, ..s };
+    let (mut d, mut now) = settled();
+    let mut rig = Rig::new();
+    let mut show = |d: &mut Director, s: Signals, secs: f64| {
+        let mut eyes = Vec::new();
+        for o in run(d, &mut now, s, secs) {
+            rig.update(DT as f32, o.t, targets(&o, &DAY));
+            eyes.push(rig.colors[0]);
+        }
+        eyes
+    };
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.0);
+    let mut from = DAY.eye_on;
+    show(&mut d, driving(), 1.0);
+    for (mode, to) in [MODES[1], MODES[2], MODES[3], MODES[0]] {
+        let eyes = show(&mut d, with(mode, driving()), 1.0);
+        assert!(!near(eyes[0], from) && !near(eyes[0], to), "{mode:?} fades");
+        assert!(near(eyes[eyes.len() - 1], to), "{mode:?}");
+        from = to;
+    }
+
+    let held = axes(true, true, Events::STEER_OVERRIDE);
+    show(&mut d, with(DriveMode::Safe, driving()), 1.0);
+    for mode in [DriveMode::Safe, DriveMode::High] {
+        let eyes = show(&mut d, with(mode, held), 1.0);
+        assert!(near(eyes[eyes.len() - 1], DAY.eye), "{mode:?}");
+    }
+    let eyes = show(&mut d, with(DriveMode::High, driving()), 1.0);
+    assert!(near(eyes[eyes.len() - 1], DAY.eye_high));
+}
+
+#[test]
+fn rendered_driving_mode_eyes_keep_distinct_bodies_and_glows() {
+    let pixels = |name: &str, signals: Signals, scene, expected| {
+        let out = Output {
+            scene,
+            t: 1.5,
+            speed_dir: 1,
+            signals,
+            overlays: ov(signals.lat_active, Corner::None),
+        };
+        let mut rig = Rig::new();
+        rig.update(0.0, 1.5, targets(&out, &DAY));
+        let mut raster = Raster::new(1072, 480);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 2.0,
+            calls: 0,
+        };
+        Painter::new()
+            .paint(&mut pen, &rig, &DAY, 1.5, None)
+            .expect("render eye");
+        let image = raster.downsample();
+        assert_eq!(rig.colors[0], expected, "{name}");
+        if let Ok(dir) = std::env::var("FACE_VISUALS_DIR") {
+            std::fs::write(format!("{dir}/{name}.png"), image.png()).expect("write");
+        }
+        let samples = [204, 176, 163].map(|x| image.px[112 * 536 + x]);
+        println!("{name} centre, edge, glow {samples:?}");
+        samples
+    };
+    let auto = |name, drive_mode, expected| {
+        pixels(
+            name,
+            Signals {
+                drive_mode,
+                ..driving()
+            },
+            Scene::Cruise,
+            expected,
+        )
+    };
+    let normal = auto("normal", DriveMode::Normal, [134., 242., 214.]);
+    let eco = auto("eco", DriveMode::Eco, [120., 203., 255.]);
+    let safe = auto("safe", DriveMode::Safe, [128., 237., 114.]);
+    let high = auto("high", DriveMode::High, [255., 234., 69.]);
+    let high_mode = |s| Signals {
+        drive_mode: DriveMode::High,
+        ..s
+    };
+    let off = high_mode(axes(false, false, 0));
+    let held = high_mode(axes(true, true, Events::STEER_OVERRIDE));
+    let warm = pixels("inactive", off, Scene::Cruise, DAY.eye);
+    assert_eq!(warm, pixels("override", held, Scene::Cruise, DAY.eye));
+    let warning = pixels("fcw", Signals { fcw: true, ..held }, Scene::Fcw, DAY.bad);
+    assert!(warning[0][0] > 2.0 * warning[0][1]);
+    for (v, reference) in normal[0].iter().zip([194.0, 255.0, 239.0]) {
+        assert!((v - reference).abs() < 8.0, "{normal:?}");
+    }
+    for [r, g, b, _] in eco {
+        assert!(b > g && g > r, "ice blue {r} {g} {b}");
+    }
+    for [r, g, b, _] in safe {
+        assert!(g > r * 1.4 && g > b * 1.5, "lime {r} {g} {b}");
+    }
+    let [centre, edge, [r, g, b, _]] = high;
+    assert!(centre[2] > edge[2] + 40.0 && centre[2] > 165.0);
+    assert!(r > 0.0 && g > r * 0.94 && b < r * 0.26, "lemon {r} {g} {b}");
+}
+
+#[test]
+fn camera_warning_render_trace() {
+    use super::targets::{EYE, SPD};
+    let (director, _) = settled();
+    let mut face = FaceView::new();
+    face.director = director;
+    let mut raster = Raster::new(W as usize, H as usize);
+    let rect = Rect {
+        x: 0.,
+        y: 0.,
+        width: W,
+        height: H,
+    };
+    let mut returns = 0;
+    let mut previous_nm = 0.;
+    let mut up = false;
+    for i in 0..=270 {
+        let target = if i < 54 { 60. } else { 50. };
+        let s = if (20..170).contains(&i) {
+            Signals {
+                desired_speed: target,
+                binding_cruise: Some(target),
+                fcw: (44..64).contains(&i),
+                ..camera()
+            }
+        } else {
+            driving()
+        };
+        raster.calls = 0;
+        raster.texts.clear();
+        face.render_signals(s, rect, 6. + i as f64 * DT, &mut raster)
+            .unwrap();
+        let r = &face.rig;
+        let t = &r.targets;
+        let nm = r.v(F::Nm);
+        let cam = r.prop(p::I_CAM);
+        let sign = r.prop(p::LIMIT);
+        let next = t.props[p::I_UP] > 0.;
+        returns += usize::from(next && !up);
+        up = next;
+        if matches!(
+            i,
+            20 | 43 | 44 | 54 | 64 | 96 | 97 | 169 | 170 | 235 | 236 | 270
+        ) {
+            println!("camera frame={i} val={} nm={nm:.3} cam={cam:.3} sign={sign} limit={} up={up} puff={}", t.val, t.limit, t.props[p::PUFF]);
+        }
+        assert_eq!(sign, cam);
+        if (20..170).contains(&i) {
+            if cam > 0. {
+                assert_eq!(t.limit, 50);
+            }
+            assert_eq!(t.val, target as i32);
+            assert_eq!(t.colors[SPD], DAY.down);
+            assert_eq!(t.props[p::SPD], 1.);
+        }
+        if i == 43 {
+            assert!(nm > 0.99 && cam > 0.99);
+        }
+        if (44..170).contains(&i) {
+            assert!(nm <= previous_nm || nm <= 0.02, "restarted at frame {i}");
+            match i {
+                44 => assert!(nm > 0.9 && nm < 1.0),
+                50 => assert!((0.3..0.7).contains(&nm)),
+                57.. => assert!(nm <= 0.2),
+                _ => {}
+            }
+            assert!(r.confirm_time > 0.5);
+            assert_eq!(r.prop(p::I_UP) + r.prop(p::I_DOWN), 0.);
+        }
+        previous_nm = nm;
+        if (44..64).contains(&i) {
+            assert_eq!(cam, 0.);
+            assert!(r.prop(p::BORDER) > 0.);
+            assert_eq!(r.colors[EYE], DAY.bad);
+            for x in [204, 332] {
+                let rows = match i {
+                    44..=51 => 198..199,
+                    52..=55 => 112..199,
+                    _ => 112..113,
+                };
+                assert!(
+                    rows.into_iter().any(|y| {
+                        let [red, green, blue, _] = raster.px[y * raster.w + x];
+                        red > green * 2. && red > blue * 2.
+                    }),
+                    "missing red eye {i} {x}"
+                );
+            }
+        }
+        if i == 64 {
+            assert_eq!(t.props[p::PUFF], 1.);
+        }
+        if (97..170).contains(&i) {
+            assert!(cam > 0.);
+        }
+        if i >= 170 {
+            assert_eq!(cam, 0.);
+            assert_eq!(t.val, 80);
+        }
+        if i == 170 {
+            assert!(up && nm > 0.);
+        }
+        if i == 270 {
+            assert!(!up && nm < 0.02);
+        }
+    }
+    assert_eq!(returns, 1);
+}
+
+#[test]
+fn camera_return_waits_for_warning_tail_and_drops_invalid_requests() {
+    for cancel in [
+        None,
+        Some(axes(true, false, 0)),
+        Some(axes(false, false, 0)),
+        Some(Signals {
+            car_fresh: false,
+            ..driving()
+        }),
+        Some(Signals {
+            source: Source::Bump,
+            ..camera()
+        }),
+        Some(Signals {
+            source: Source::Hda,
+            binding_cruise: None,
+            ..camera()
+        }),
+    ] {
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, camera(), 0.8);
+        let aeb = Signals {
+            events: Events(Events::AEB),
+            ..camera()
+        };
+        let o = last(&run(&mut d, &mut now, aeb, DT));
+        assert_eq!(o.scene, Scene::Aeb);
+        assert_eq!(targets(&o, &DAY).val, 60);
+        let release = Signals {
+            fcw: true,
+            ..driving()
+        };
+        for s in [
+            release,
+            Signals {
+                fcw: true,
+                ..cancel.unwrap_or(release)
+            },
+            release,
+        ] {
+            let o = last(&run(&mut d, &mut now, s, DT));
+            assert_eq!(o.scene, Scene::Fcw);
+            assert_eq!(o.overlays.rolling_speed, None);
+        }
+        let tail = run(&mut d, &mut now, driving(), 1.6);
+        assert!(tail.iter().all(|o| o.scene == Scene::Fcw));
+        let after = run(&mut d, &mut now, driving(), 6.);
+        let count = after
+            .iter()
+            .filter(|o| o.overlays.rolling_speed == Some(80))
+            .count();
+        if cancel.is_none() {
+            assert!((65..=67).contains(&count), "{count}");
+        } else {
+            assert_eq!(count, 0);
+        }
+    }
+}
+
+#[test]
+fn interrupted_camera_roll_does_not_restart_and_new_camera_gets_its_own_cue() {
+    let (mut d, mut now) = settled();
+    let mut r = Rig::new();
+    let mut step = |s: Signals, r: &mut Rig| {
+        now += DT;
+        let o = d.step(now, s);
+        r.update(DT as f32, o.t, targets(&o, &DAY));
+        o.scene
+    };
+    step(camera(), &mut r);
+    let c = Signals {
+        desired_speed: 55.,
+        binding_cruise: Some(55.),
+        ..camera()
+    };
+    assert_eq!(step(c, &mut r), Scene::Speedup);
+    assert!(r.v(F::Nm) > 0.);
+    assert_eq!(
+        step(
+            Signals {
+                events: Events(Events::AEB),
+                ..c
+            },
+            &mut r
+        ),
+        Scene::Aeb
+    );
+    // The warning owns the eyes and border immediately, but the number
+    // starts its trip to the corner here (frame 44 at 20 Hz).
+    let mut previous = r.v(F::Nm);
+    assert!(r.warning_glide && previous > 0.9 && previous < 1.);
+    assert_eq!(r.colors[super::targets::EYE], DAY.bad);
+    assert_eq!(r.prop(p::BORDER), 1.);
+    assert_eq!(r.targets.val, 55);
+    assert_eq!(r.targets.face[F::Nm as usize], 0.);
+    for frame in 45..=94 {
+        // Change the target mid-glide and again once the number has settled.
+        let s = if (54..64).contains(&frame) || frame >= 85 {
+            camera()
+        } else {
+            c
+        };
+        step(s, &mut r);
+        assert_eq!(r.targets.val, s.desired_speed as i32);
+        assert_eq!(r.targets.face[F::Nm as usize], 0.);
+        assert!(r.confirm_time > 0.5);
+        let nm = r.v(F::Nm);
+        assert!(
+            nm <= previous && previous - nm < 0.12,
+            "frame {frame}: {previous} -> {nm}"
+        );
+        // The painter finishes shrinking at Nm = 0.2, before the spring settles.
+        if frame < 57 {
+            assert!(r.warning_glide && nm > 0.2 && nm < previous);
+        } else {
+            assert!(nm <= 0.2);
+        }
+        previous = nm;
+    }
+    assert_eq!(r.v(F::Nm), 0.);
+    assert_eq!(step(driving(), &mut r), Scene::Speedup);
+    assert_eq!(step(c, &mut r), Scene::Cam);
+    assert_eq!(r.targets.val, 55);
+    assert_eq!(r.targets.face[F::Nm as usize], 1.);
+    assert_eq!(r.prop(p::I_UP), 0.);
+    assert!(r.digits.iter().all(|d| d.previous.is_none()));
+    let unbound = Signals {
+        binding_cruise: None,
+        ..c
+    };
+    assert_eq!(step(unbound, &mut r), Scene::Cruise);
+    assert_eq!(r.v(F::Nm), 0.);
+    assert_eq!(r.targets.val, 80);
+    assert!(r.confirm_time > 0.5);
+}
+
+#[test]
+fn camera_sign_uses_only_the_current_stock_camera_limit() {
+    let mut msg = capnp::message::Builder::new_default();
+    let mut car = msg.init_root::<openpilot_cereal::car_capnp::car_state::Builder>();
+    let mut s = camera();
+    for (limit, distance, fresh, expected) in [
+        (50., 250., true, 50),
+        (50., 0., true, 0),
+        (50., f32::NAN, true, 0),
+        (50., 250., false, 0),
+        (f32::NAN, 250., true, 0),
+        (255., 250., true, 0),
+        (50.5, 250., true, 0),
+        (40., 100., true, 40),
+        (0., 100., true, 0),
+    ] {
+        car.set_speed_limit(limit);
+        car.set_speed_limit_distance(distance);
+        s.car_fresh = fresh;
+        s.read_camera_limit(car.reborrow_as_reader());
+        assert_eq!(s.camera_limit, expected);
+        let t = targets(&frame(Scene::Speedup, s, 1.), &DAY);
+        assert_eq!(t.props[p::LIMIT] > 0., expected > 0);
+        if fresh {
+            assert_eq!(t.val, 60);
+            assert_eq!(t.limit, expected);
+            assert_eq!(t.props[p::I_CAM], 1.);
+        }
+    }
+    for scene in [
+        Scene::Atc,
+        Scene::Bump,
+        Scene::Aeb,
+        Scene::Takeover,
+        Scene::Ready,
+    ] {
+        let t = targets(&frame(scene, camera(), 1.), &DAY);
+        assert_eq!(t.props[p::I_CAM] + t.props[p::LIMIT], 0.);
+    }
+}
+
+#[test]
+fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
+    let (director, start) = settled();
+    let mut face = FaceView::new();
+    face.director = director;
+    let mut raster = Raster::new(W as usize, H as usize);
+    let rect = Rect {
+        x: 0.,
+        y: 0.,
+        width: W,
+        height: H,
+    };
+    for i in 0..=125 {
+        let s = match i {
+            70..=71 => Signals {
+                fcw: true,
+                ..camera()
+            },
+            120 => Signals {
+                camera_limit: 0,
+                ..camera()
+            },
+            122 => Signals {
+                atc_active: true,
+                ..camera()
+            },
+            124.. => driving(),
+            _ => camera(),
+        };
+        raster.texts.clear();
+        raster.calls = 0;
+        face.render_signals(s, rect, start + i as f64 * DT, &mut raster)
+            .unwrap();
+        let r = &face.rig;
+        let cam = r.prop(p::I_CAM);
+        let sign = r.prop(p::LIMIT);
+        let label = raster.texts.iter().any(|text| text == "50");
+        assert_eq!(label, sign > 0.01, "frame {i}");
+        assert!(!raster.texts.iter().any(|text| text == "70"));
+        if matches!(i, 20 | 53 | 70 | 105 | 119..=124) {
+            println!(
+                "sign frame={i} val={} nm={:.3} cam={cam:.3} sign={sign:.3} label50={label}",
+                r.targets.val,
+                r.v(F::Nm)
+            );
+        }
+        if matches!(i, 70..=103 | 122 | 124..) {
+            assert_eq!((cam, sign), (0., 0.), "frame {i}");
+        } else if i == 120 {
+            assert!(cam > 0.99 && sign == 0.);
+        } else if i < 70 || (105..120).contains(&i) {
+            assert!(cam > 0. && cam == sign);
+            assert_eq!((r.targets.val, r.targets.limit), (60, 50));
+        }
+        if matches!(i, 20 | 53 | 119) {
+            // Yellow camera body, red ring, two dark digits centred on
+            // (492,47) with the white gap between them, in the 536x240 face.
+            let pixel = |x: usize, y: usize| raster.px[y * raster.w + x];
+            assert!(pixel(257, 30)[1] > 150.);
+            let [red, green, _, _] = pixel(519, 46);
+            assert!(red > 200. && green < 60.);
+            assert!(pixel(483, 47)[0] < 80. && pixel(501, 47)[0] < 80.);
+            assert!(pixel(492, 47)[0] > 220.);
         }
     }
 }

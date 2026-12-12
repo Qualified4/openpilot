@@ -122,6 +122,7 @@ struct Lids {
     /// Outward offset of the outline: the mockup strokes the eye (6 px wide → 3 px out), and the
     /// painter's own glow grows it further. Applied after the shape (lids, closed-eye line) is built.
     grow: f32,
+    openness: f32,
 }
 
 /// Mockup-space pen: maps 536×240 onto the target rect and multiplies a global alpha.
@@ -602,6 +603,9 @@ fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32) -> (f32, f32) {
 #[derive(Clone, Copy, PartialEq)]
 enum EyeTone {
     Mint,
+    /// Eco and Safe keep their own hue under the top light.
+    Mode,
+    High,
     Warm,
     Other,
 }
@@ -628,6 +632,7 @@ fn panel_body(c: Rgb, tone: EyeTone, lower: f32, height: f32) -> Rgb {
             let edge = clamp((height - 0.75) / 0.25, 0.0, 1.0);
             mix(lit, emerald_edge(lit), edge)
         }
+        EyeTone::Mode => mix(c, WHITE, 0.12 * (1.0 - 0.5 * lower)),
         EyeTone::Warm => {
             let base = mix(c, LOWER_ORANGE, 0.25 * lower);
             let hi = c[0].max(c[1]).max(c[2]);
@@ -638,7 +643,7 @@ fn panel_body(c: Rgb, tone: EyeTone, lower: f32, height: f32) -> Rgb {
             let beige = [low + span, low + span * (43.3 / 60.0), low];
             mix(base, beige, 1.0 - lower)
         }
-        EyeTone::Other => c,
+        EyeTone::High | EyeTone::Other => c,
     }
 }
 
@@ -797,6 +802,29 @@ fn eye_mesh(
                 .push((k, (n_in.0 * c - n_in.1 * s, n_in.0 * s + n_in.1 * c)));
         }
     }
+    // Measure each opaque stroke edge after gaze, lids and rotation. Collapse
+    // the glow with the body without letting it influence the visible midpoint.
+    let blink_transform = if o.openness < 1.0 {
+        let (top, bottom) = mesh
+            .edge
+            .iter()
+            .map(|&p| rotate(p).y)
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| {
+                (lo.min(y), hi.max(y))
+            });
+        let min_height = (MIN_T + 2.0 * stroke) * pen.s;
+        let scale = lerp((min_height / (bottom - top)).min(1.0), 1.0, o.openness);
+        Some(((top + bottom) * 0.5, scale))
+    } else {
+        None
+    };
+    let rotate = |p| {
+        let mut point = rotate(p);
+        if let Some((mid, scale)) = blink_transform {
+            point.y = mid + (point.y - mid) * scale;
+        }
+        point
+    };
     mesh.points.clear();
     mesh.colors.clear();
     let quad = |mesh: &mut EyeMesh, q: [((f32, f32), u32); 4]| {
@@ -808,10 +836,12 @@ fn eye_mesh(
     };
     // glow band, outer ring → stroke edge
     let lower = |y: f32| clamp((y - cy) / (h * 0.40), 0.0, 1.0);
-    let rim = if tone == EyeTone::Mint {
-        emerald_edge(eye)
-    } else {
-        eye
+    // Fade the white core and lemon halo in with the rig colour (R - B = 186 at #FFEA45).
+    let strength = clamp((eye[0] - eye[2]) / 186.0, 0.0, 1.0);
+    let rim = match tone {
+        EyeTone::Mint => emerald_edge(eye),
+        EyeTone::High => [eye[0], eye[1] + 12.0 * strength, eye[2] - 10.0 * strength],
+        _ => eye,
     };
     let glow = GLOW.map(|(_, coverage)| rgba(rim, alpha * coverage));
     let j = mesh.joins.len();
@@ -857,10 +887,16 @@ fn eye_mesh(
     }
     // body: stroke-edge samples paired top/bottom, filled at the gradient stops
     let (g0, gh) = (cy - h / 2.0 - 4.0, h + 8.0);
-    let body = |y: f32| {
+    let body = |(x, y): (f32, f32)| {
         let (white, black) = shade((y - g0) / gh);
         let c = mix(mix(eye, [255.0 / BLOOM; 3], white), BLACK, black);
         let lit = c.map(|channel| (channel * BLOOM).min(255.0));
+        if tone == EyeTone::High {
+            let dx = (x - cx) / (w * 0.5 + 4.0);
+            let dy = (y - cy) / (h * 0.5 + 4.0);
+            let core = (1.0 - dx * dx - dy * dy).max(0.0);
+            return rgba(mix(lit, WHITE, 0.65 * strength * core), alpha);
+        }
         rgba(panel_body(lit, tone, lower(y), (y - g0) / gh), alpha)
     };
     let edge = std::mem::take(&mut mesh.edge);
@@ -897,10 +933,10 @@ fn eye_mesh(
                     quad(
                         mesh,
                         [
-                            (a0, body(a0.1)),
-                            (a1, body(a1.1)),
-                            (b0, body(b0.1)),
-                            (b1, body(b1.1)),
+                            (a0, body(a0)),
+                            (a1, body(a1)),
+                            (b0, body(b0)),
+                            (b1, body(b1)),
                         ],
                     );
                 }
@@ -918,10 +954,10 @@ fn eye_mesh(
         for (u, v) in ra.windows(2).zip(rb.windows(2)) {
             if let ([a0, a1], [b0, b1]) = (u, v) {
                 let q = [
-                    (*a0, body(a0.1)),
-                    (*a1, body(a1.1)),
-                    (*b0, body(b0.1)),
-                    (*b1, body(b1.1)),
+                    (*a0, body(*a0)),
+                    (*a1, body(*a1)),
+                    (*b0, body(*b0)),
+                    (*b1, body(*b1)),
                 ];
                 quad(mesh, q);
             }
@@ -942,8 +978,186 @@ struct EyeMesh {
     colors: Vec<u32>,
 }
 
+/// Distance is measured inward from either edge, so the two hazards share one pose.
+#[derive(Clone, Copy)]
+struct ArrowPose {
+    inset: f32,
+    scale: f32,
+    alpha: [f32; 3],
+}
+
+#[derive(Clone, Copy)]
+struct Arrows {
+    side: i8, // 0 = both hazards
+    clock: f32,
+    phase: f32,
+    age: f32,
+    exiting: bool,
+    from: ArrowPose,
+}
+
+impl Arrows {
+    fn update(previous: Option<Self>, rig: &Rig, clock: f32) -> Option<Self> {
+        let tg = &rig.targets;
+        let active = if tg.props[p::HZ] > 0.0 {
+            Some(0)
+        } else if tg.props[p::CHEV] > 0.0 {
+            Some(tg.chev_side)
+        } else {
+            None
+        };
+        if let Some(side) = active {
+            if previous.is_none_or(|a| a.side != side) {
+                return Some(Self {
+                    side,
+                    clock,
+                    phase: wrap(clock, 1.2),
+                    age: 0.0,
+                    exiting: false,
+                    from: ArrowPose {
+                        inset: 10.0,
+                        scale: 0.38,
+                        alpha: [0.08; 3],
+                    },
+                });
+            }
+        } else if !tg.allow_arrow_exit {
+            return None;
+        }
+        let mut a = previous?;
+        // Snapshot the last *painted* phase on release or reversal, never the next blink.
+        if a.exiting != active.is_none() {
+            a.from = a.pose();
+            a.exiting = active.is_none();
+            a.age = 0.0;
+        }
+        let dt = wrap(clock - a.clock, super::CLOCK_WRAP as f32);
+        // The face clock wraps at 7400 s, partway through a 1.2 s sweep.
+        a.phase = wrap(a.phase + dt, 1.2);
+        a.age = (a.age + dt).min(1.0);
+        a.clock = clock;
+        // Allow one f32 clock tick (up to 0.49 ms) at the 200 ms boundary.
+        (!a.exiting || a.age < 0.1995).then_some(a)
+    }
+
+    fn pose(self) -> ArrowPose {
+        if self.exiting {
+            let t = self.age / 0.2;
+            let travel = if self.side == 0 {
+                56.0 * t * (0.4 + 0.6 * t)
+            } else {
+                // Leave rest with zero initial velocity.
+                100.0 * t * t * (2.0 - t)
+            };
+            let fade = 1.0 - ease((t - 0.55) / 0.45);
+            return ArrowPose {
+                inset: self.from.inset - travel,
+                scale: self.from.scale,
+                alpha: self.from.alpha.map(|a| a * fade),
+            };
+        }
+        let t = self.age / 0.32;
+        let q = self.phase / 1.2;
+        let alpha = std::array::from_fn(|i| {
+            let blink = if self.side == 0 {
+                if wrap(self.clock, 0.8) < 0.42 {
+                    1.0
+                } else {
+                    0.12
+                }
+            } else {
+                let on = ease((q - (2 - i) as f32 * 0.12) / 0.18);
+                let off = 1.0 - ease((q - 0.7) / 0.24);
+                0.18 + 0.82 * on.min(off)
+            };
+            lerp(self.from.alpha[i], blink, ease(self.age / 0.15))
+        });
+        ArrowPose {
+            inset: self.from.inset * (1.0 - ease(t * 1.4)),
+            scale: lerp(self.from.scale, 1.0, back_out(t)),
+            alpha,
+        }
+    }
+
+    fn draw(self, pen: &mut Pen<'_>, amber: Rgb) -> Result<(), Error> {
+        let pose = self.pose();
+        let hazard = self.side == 0;
+        for side in [-1, 1] {
+            if !hazard && side != self.side {
+                continue;
+            }
+            let d = f32::from(side);
+            let x_at = |inset| if side < 0 { inset } else { W - inset };
+            let (tail, tip, h) = if hazard {
+                (12.0, 8.0, 24.0)
+            } else {
+                (9.0, 9.0, 26.0)
+            };
+            for i in 0..if hazard { 1 } else { 3 } {
+                let base = if hazard { 30.0 } else { 34.0 + i as f32 * 20.0 };
+                let x = x_at(base + pose.inset);
+                pen.zoom((x, 120.0), pose.scale, |pen| {
+                    let path = [
+                        (x - d * tail, 120.0 - h),
+                        (x + d * tip, 120.0),
+                        (x - d * tail, 120.0 + h),
+                    ];
+                    let alpha = pose.alpha[i];
+                    if !hazard {
+                        // Faint concentric strokes follow the same rounded path and fade.
+                        chevron_strip(pen, path, 17.0, amber, alpha * 0.012)?;
+                        chevron_strip(pen, path, 13.0, amber, alpha * 0.03)?;
+                    }
+                    chevron_strip(pen, path, 9.0, amber, alpha)
+                })?;
+            }
+            // A fixed burst on entry only. No particle list survives a signal change.
+            if !self.exiting && self.age < 0.32 {
+                let t = self.age / 0.32;
+                let k = 1.0 - (1.0 - t).powi(2);
+                let a = ease(t * 5.0) * (1.0 - ease((t - 0.3) / 0.7));
+                let center = if hazard { 30.0 } else { 54.0 };
+                let span = if hazard { 1.0 } else { 1.4 };
+                for (dx, dy, r) in [
+                    (-20., -21., 1.6),
+                    (-5., -36., 2.3),
+                    (21., -27., 1.8),
+                    (-18., 25., 2.2),
+                    (7., 39., 1.5),
+                    (24., 17., 2.0),
+                ] {
+                    let x = x_at(center + pose.inset + dx * span * k);
+                    pen.circle(x, 120.0 + dy * span * k, r * (1.0 - 0.6 * t), amber, a)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn sweep_across_clock_wrap_and_release() {
+    let mut rig = Rig::new();
+    rig.targets.props[p::CHEV] = 1.0;
+    rig.targets.chev_side = -1;
+    let mut arrows = None;
+    for t in [7399.5, 7399.75, 7399.999, 0.001] {
+        arrows = Arrows::update(arrows, &rig, t);
+    }
+    let lit = arrows.unwrap().pose();
+    assert_eq!(lit.alpha, [1.0; 3]);
+    rig.targets.props[p::CHEV] = 0.0;
+    rig.targets.allow_arrow_exit = true;
+    let release = Arrows::update(arrows, &rig, 0.002).unwrap().pose();
+    assert_eq!(release.alpha, lit.alpha);
+    assert!((release.inset - lit.inset).abs() < 0.01);
+}
+
 pub struct Painter {
+    arrows: Option<Arrows>,
     mesh: EyeMesh,
+    blink_origin: f32,
+    last_blink: f32,
     /// Nunito atlases once uploaded; without them text falls back to the renderer's Inter.
     pub glyphs: Option<Glyphs>,
 }
@@ -957,7 +1171,10 @@ impl Default for Painter {
 impl Painter {
     pub fn new() -> Self {
         Self {
+            arrows: None,
             mesh: EyeMesh::default(),
+            blink_origin: 0.0,
+            last_blink: 1.0,
             glyphs: None,
         }
     }
@@ -1113,6 +1330,7 @@ impl Painter {
         let len = v(F::Nlen).max(1.0);
         let cell_x = |i: f32| fx + (len / 2.0 - i - 0.5) * CW;
         let back = tg.face[F::Nm as usize] < 0.5;
+        let glide = ease((1.0 - clamp(nm, 0.0, 1.0)) / 0.8);
         let pop_p = clamp((0.42 - nm) / 0.3, 0.0, 1.0);
         let pop_g = if pop_p <= 0.0 {
             0.0
@@ -1121,7 +1339,7 @@ impl Painter {
         };
         let e1 = ease(nm / 0.55);
         let e_a = if back {
-            if pop_p > 0.0 {
+            if rig.warning_glide || pop_p > 0.0 {
                 1.0
             } else {
                 0.0
@@ -1175,32 +1393,54 @@ impl Painter {
             }
         }
 
+        // Suppress idle blinks while asleep and restart their clock after waking.
+        let suppress_blink = tg.sleep.is_some() || tg.waking;
+        if suppress_blink || t < self.blink_origin {
+            self.blink_origin = t;
+        }
         // ---- eyes ----
         if e_a > 0.01 {
             // no blinking while the eyes are warning red (owner 2026-12-11); amber warnings still blink
             let red = tg.colors.get(EYE) == Some(&pal.bad);
             let quiet =
                 v(F::LidT) < 0.6 && v(F::Swirl) < 0.5 && v(F::Star) < 0.5 && nm < 0.2 && !red;
-            let bl = if quiet && !tg.acquiring {
-                blink(if tg.slow { t / 1.7 } else { t })
+            // Hold the last visible fraction through sleep entry, including a partial
+            // double blink. Only a departing lead can open the eyes during sleep.
+            let openness = if let Some((progress, depart)) = tg.sleep {
+                lerp(self.last_blink, depart, progress)
+            } else if quiet && !tg.acquiring && !suppress_blink {
+                let idle = t - self.blink_origin;
+                blink(if tg.slow { idle / 1.7 } else { idle })
             } else {
                 1.0
             };
+            if tg.sleep.is_none() {
+                self.last_blink = openness;
+            }
             let mut w = v(F::Ew).max(8.0)
                 * (1.0 + 0.012 * br)
                 * (1.0 + stretch)
                 * (1.0 + rot.abs() * 0.35)
-                * (1.0 + (1.0 - bl) * 0.12)
                 * (1.0 + land);
             let mut h =
-                v(F::Eh).max(6.0) * (1.0 + 0.015 * br) * bl * (1.0 - stretch * 0.55) * (1.0 - land);
+                v(F::Eh).max(6.0) * (1.0 + 0.015 * br) * (1.0 - stretch * 0.55) * (1.0 - land);
             if let Some(psc) = tg.psc {
                 w *= psc * (1.0 - 0.12 * tg.pst);
                 h *= psc * (1.0 + 0.2 * tg.pst);
             }
             let (dw, dh) = (CW * 0.62, CAP * 0.62);
             let sq = sin(PI * e1);
-            if back {
+            // Open below the flying digits from the first warning frame.
+            // Rise into the normal pose once the last digit clears the left eye.
+            let rise = if rig.warning_glide {
+                ease((glide - 0.68) / 0.32)
+            } else {
+                1.0
+            };
+            if rig.warning_glide {
+                w *= lerp(0.5, 1.0, ease(glide / 0.7));
+                h = lerp(18.0 + 14.0 * glide, h, rise);
+            } else if back {
                 let sp = sin(PI * pop_p);
                 w *= pop_g * (1.0 - 0.12 * sp);
                 h *= pop_g * (1.0 + 0.2 * sp);
@@ -1222,6 +1462,7 @@ impl Painter {
                 star: clamp(v(F::Star), 0.0, 1.0) * (1.0 - e1),
                 swirl: v(F::Swirl) * (1.0 - e1),
                 grow: STROKE,
+                openness,
             };
             let mut eye = col(EYE);
             if tg.pulse_eye {
@@ -1253,6 +1494,11 @@ impl Painter {
                 let hh = h * asym * if back { hsc } else { lerp(hsc, 1.0, e1) };
                 let ex = pivot.0 + (ex - fx) * scale;
                 let ey = pivot.1 + (ey - fy - 40.0) * scale;
+                let ey = if rise < 1.0 {
+                    lerp(198.0, ey, rise)
+                } else {
+                    ey
+                };
                 let (ww, hh) = (ww * scale, hh * scale);
                 let xx = clamp(v(F::Xx), 0.0, 1.15);
                 if xx > 0.02 && nm < 0.05 {
@@ -1274,6 +1520,12 @@ impl Painter {
                     continue;
                 }
                 let r = (rad * asym).min(ww / 2.0);
+                // Keep the corner arcs inside a compressed eye during rest.
+                let r = if rig.warning_glide || tg.resting {
+                    r.min(hh / 2.0)
+                } else {
+                    r
+                };
                 // mockup `eyeShape`: own-colour shadow glow + a 6 px stroke, then a top-light /
                 // bottom-shade gradient clipped to the eye — one vertex-coloured mesh per eye.
                 eye_mesh(
@@ -1288,6 +1540,10 @@ impl Painter {
                     e_a,
                     if tg.colors[EYE] == pal.eye_on {
                         EyeTone::Mint
+                    } else if tg.colors[EYE] == pal.eye_high {
+                        EyeTone::High
+                    } else if [pal.eye_eco, pal.eye_safe].contains(&tg.colors[EYE]) {
+                        EyeTone::Mode
                     } else if tg.colors[EYE] == pal.eye {
                         EyeTone::Warm
                     } else {
@@ -1509,7 +1765,7 @@ impl Painter {
         let corner = |i: f32| 20.0 + (len.round() - i - 0.5) * CW * SC;
         let digit_at = |j: usize| digits.get(j..j + 1).unwrap_or("");
         if back && nm > 0.02 {
-            let ek = ease((1.0 - clamp(nm, 0.0, 1.0)) / 0.8);
+            let ek = glide;
             for j in 0..n_dig {
                 let i = (n_dig - 1 - j) as f32;
                 self.font_text(
@@ -2205,23 +2461,9 @@ impl Painter {
                 }
             }
         }
-        if a(p::HZ) > 0.01 {
-            let on = if wrap(t, 0.8) < 0.42 { 1.0 } else { 0.12 };
-            for d in [-1.0, 1.0] {
-                let x = if d < 0.0 { 30.0 } else { W - 30.0 };
-                pen.zoom((x, 120.0), grow(rig, p::HZ), |pen| {
-                    pen.polyline(
-                        &[
-                            (x - d * 12.0, 96.0),
-                            (x + d * 8.0, 120.0),
-                            (x - d * 12.0, 144.0),
-                        ],
-                        9.0,
-                        pal.amber,
-                        a(p::HZ) * on,
-                    )
-                })?;
-            }
+        self.arrows = Arrows::update(self.arrows, rig, t);
+        if let Some(arrows) = self.arrows.filter(|a| a.side == 0) {
+            arrows.draw(pen, pal.amber)?;
         }
         if a(p::I_GEAR) > 0.01 {
             gear(pen, rig, fx, pal, a(p::I_GEAR))?;
@@ -2266,30 +2508,8 @@ impl Painter {
             let pul = 0.5 + 0.5 * cos(t * PI * 2.0 * rate);
             pen.frame(pal.bad, a(p::BORDER) * (0.35 + 0.65 * pul), false)?;
         }
-        if a(p::CHEV) > 0.01 {
-            let k = v_prop(rig, p::CHEV);
-            let q = wrap(t, 1.2) / 1.2;
-            for i in 0..3 {
-                let j = (2 - i) as f32;
-                let on = ease((q - j * 0.12) / 0.18);
-                let off = 1.0 - ease((q - 0.7) / 0.24);
-                let x0 = 34.0 + i as f32 * 20.0 - (1.0 - clamp(k, 0.0, 1.0)) * 100.0;
-                let (x, f) = if tg.chev_side > 0 {
-                    (W - x0, -1.0)
-                } else {
-                    (x0, 1.0)
-                };
-                pen.polyline(
-                    &[
-                        (x + 9.0 * f, 86.0),
-                        (x - 9.0 * f, 120.0),
-                        (x + 9.0 * f, 154.0),
-                    ],
-                    9.0,
-                    pal.amber,
-                    clamp(k, 0.0, 1.0) * (0.18 + 0.82 * on.min(off)),
-                )?;
-            }
+        if let Some(arrows) = self.arrows.filter(|a| a.side != 0) {
+            arrows.draw(pen, pal.amber)?;
         }
         if a(p::BSD) > 0.01 {
             let k = a(p::BSD);
@@ -2475,7 +2695,47 @@ fn chevron_strip(
     c: Rgb,
     a: f32,
 ) -> Result<(), Error> {
-    stroke_strip(pen, &pts, w, c, a, false)
+    // One strip, including both semicircles. A separate disk would blend twice during fades.
+    // Each pair runs from -normal to +normal, matching the winding of stroke_strip.
+    const STEPS: usize = 6;
+    let [start, tip, end] = pts;
+    let normal = |(x, y): (f32, f32), (u, v): (f32, f32)| {
+        let (dx, dy) = (u - x, v - y);
+        let len = (dx * dx + dy * dy).sqrt();
+        (-dy / len, dx / len)
+    };
+    let (nx, ny) = normal(start, tip);
+    let (mx, my) = normal(tip, end);
+    let r = w * 0.5;
+    let dot = nx * mx + ny * my;
+    let turn = atan2(nx * my - ny * mx, dot);
+    // Pin the inside of the bend to the intersection of the two offset edges.
+    let d = turn.signum() * r / (1.0 + dot);
+    let inner = pen.pt(tip.0 + (nx + mx) * d, tip.1 + (ny + my) * d);
+    let outer = -turn.signum() * r;
+    let outer_side = usize::from(turn < 0.0);
+    let mut strip = [inner; 6 * (STEPS + 1)];
+    for i in 0..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let (along, across) = (r * cos(t * PI * 0.5), r * sin(t * PI * 0.5));
+        for (side, j) in [(-1.0, 0), (1.0, 1)] {
+            strip[2 * i + j] = pen.pt(
+                start.0 - ny * along + side * nx * across,
+                start.1 + nx * along + side * ny * across,
+            );
+            let last = strip.len() - 2 * (i + 1);
+            strip[last + j] = pen.pt(
+                end.0 + my * along + side * mx * across,
+                end.1 - mx * along + side * my * across,
+            );
+        }
+        let (s, c) = (sin(turn * t), cos(turn * t));
+        strip[2 * (STEPS + 1 + i) + outer_side] = pen.pt(
+            tip.0 + outer * (nx * c - ny * s),
+            tip.1 + outer * (ny * c + nx * s),
+        );
+    }
+    pen.strip(&strip, c, a)
 }
 
 /// Gear badge: D chevrons sweep up once, R chevrons keep flowing down, P a ring closes with a dot.
@@ -2489,17 +2749,10 @@ fn gear(pen: &mut Pen<'_>, rig: &Rig, fx: f32, pal: &Palette, k: f32) -> Result<
                 if q <= 0.0 || q >= 1.0 {
                     continue;
                 }
-                // mitred strip like the R chevrons: a translucent polyline doubles its alpha where its
-                // segments and caps overlap, which showed as blotches while the chevrons fade
                 let al = clamp(sin(PI * q) * 1.2, 0.0, 1.0) * clamp(k, 0.0, 1.0);
                 let y = lerp(240.0, 146.0, ease(q));
                 let pts = [(fx - 18.0, y + 8.0), (fx, y - 7.0), (fx + 18.0, y + 8.0)];
                 chevron_strip(pen, pts, 8.0, pal.ok, al)?;
-                if al > 0.98 {
-                    for (x, y) in [pts[0], pts[2]] {
-                        pen.circle(x, y, 4.0, pal.ok, al)?;
-                    }
-                }
             }
         }
         b'R' => {
@@ -2510,18 +2763,12 @@ fn gear(pen: &mut Pen<'_>, rig: &Rig, fx: f32, pal: &Palette, k: f32) -> Result<
             while n >= 0.0 && shown < 4 {
                 let q = (e - n * gap) / per;
                 if q > 0.0 && q < 1.0 {
-                    // one mitred strip per chevron: a translucent polyline doubles its alpha where the
-                    // segments and round caps overlap, which showed as a dark beaded diagonal while fading in
                     let al = clamp(sin(PI * q) * 1.6, 0.0, 1.0) * clamp(k, 0.0, 1.0);
-                    let y = lerp(176.0, 246.0, q);
+                    // Leave room for the downward gaze and cross the edge only at the end of the fade.
+                    let y = lerp(188.0, 232.0, q);
                     let pts = [(fx - 18.0, y - 8.0), (fx, y + 7.0), (fx + 18.0, y - 8.0)];
                     chevron_strip(pen, pts, 15.0, pal.amber, al * 0.2)?;
                     chevron_strip(pen, pts, 8.0, pal.amber, al)?;
-                    if al > 0.98 {
-                        for (x, y) in [pts[0], pts[2]] {
-                            pen.circle(x, y, 4.0, pal.amber, al)?;
-                        }
-                    }
                 }
                 n -= 1.0;
                 shown += 1;

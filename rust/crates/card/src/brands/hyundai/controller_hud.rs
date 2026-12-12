@@ -56,6 +56,7 @@ pub fn input(
         blindspot: [cs.get_left_blindspot(), cs.get_right_blindspot()],
         blinker: [cs.get_left_blinker(), cs.get_right_blinker()],
         desire: model.desire,
+        atc_turn: false,
         standstill: cs.get_standstill(),
         accel: f64::from(cs.get_a_ego()),
         drive_mode: (cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Drive))
@@ -80,6 +81,40 @@ pub fn input(
             lane_wip_car: super::ccnc_display::lane_wip_car(candidate),
         },
     })
+}
+
+/// Whether the current turn desire is navigation's (carrotMan.atcType), also when
+/// the driver's blinker is on: modelV2.meta.autoTurnSignal stays none then. Latched
+/// until the desire ends, as atcType may clear first.
+#[derive(Debug, Default)]
+pub struct AtcTurn {
+    desire: u16,
+    active: bool,
+}
+
+impl AtcTurn {
+    pub(super) fn update(&mut self, desire: u16, atc_type: &str) -> bool {
+        if desire != self.desire {
+            *self = Self {
+                desire,
+                active: false,
+            };
+        }
+        self.active |= matches!((desire, atc_type), (1, "turn left") | (2, "turn right"));
+        self.active
+    }
+}
+
+pub(super) fn atc_type(subscribers: Option<&openpilot_messaging::state::State>) -> Option<&str> {
+    use openpilot_cereal::log_capnp::event::Which;
+    let topic = subscribers?.topic("carrotMan").ok()?;
+    if !topic.alive || !topic.valid {
+        return None;
+    }
+    match topic.event().ok()?.which().ok()? {
+        Which::CarrotMan(Ok(man)) => man.get_atc_type().ok()?.to_str().ok(),
+        _ => None,
+    }
 }
 
 /// The CCNC background follows planner-owned stops (e2eStop/e2eStopped).
@@ -133,5 +168,72 @@ fn ccnc_stop_intent_reads_planner_state_and_ignores_raw_traffic_color() {
             .unwrap();
         assert_eq!(stop_intent(Some(&state), now), expected);
         assert!(!stop_intent(Some(&state), now - 1));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn atc_turn_covers_the_whole_desire_and_only_navigation_turns() {
+    let run = |steps: &[(u16, &str)]| {
+        let mut turn = AtcTurn::default();
+        steps
+            .iter()
+            .map(|(desire, kind)| turn.update(*desire, kind))
+            .collect::<Vec<_>>()
+    };
+    for (desire, kind, other, opposite) in [
+        (1, "turn left", "turn right", 2),
+        (2, "turn right", "turn left", 1),
+    ] {
+        // atcType leads the desire and may clear before it.
+        assert_eq!(
+            run(&[
+                (0, kind),
+                (desire, kind),
+                (desire, "none"),
+                (0, "none"),
+                (desire, "none")
+            ]),
+            [false, true, true, false, false]
+        );
+        // The driver's own turn, until navigation takes it over.
+        assert_eq!(run(&[(desire, "none"), (desire, kind)]), [false, true]);
+        assert_eq!(run(&[(desire, kind), (opposite, "none")]), [true, false]);
+        assert_eq!(run(&[(desire, other)]), [false]);
+        assert_eq!(run(&[(desire, &format!("{kind} prepare"))]), [false]);
+    }
+    for kind in ["atc left", "atc right", "fork left", "fork right", ""] {
+        assert_eq!(
+            run(&[(1, kind), (2, kind), (3, kind), (4, kind)]),
+            [false; 4]
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn atc_type_needs_a_live_valid_message() {
+    use openpilot_cereal::log_capnp::event;
+    use openpilot_messaging::state::State;
+
+    assert_eq!(atc_type(None), None);
+    let mut state = State::new(&crate::core::SERVICES, Default::default()).unwrap();
+    assert_eq!(atc_type(Some(&state)).unwrap_or_default(), "");
+    for (index, (valid, expected)) in [(true, Some("turn left")), (false, None)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut message = capnp::message::Builder::new_default();
+        let mut event = message.init_root::<event::Builder>();
+        event.set_log_mono_time(5_000_000_000);
+        event.set_valid(valid);
+        event.init_carrot_man().set_atc_type("turn left");
+        state
+            .update(
+                5. + index as f64 * 0.05,
+                &[capnp::serialize::write_message_to_words(&message)],
+            )
+            .unwrap();
+        assert_eq!(atc_type(Some(&state)), expected);
     }
 }

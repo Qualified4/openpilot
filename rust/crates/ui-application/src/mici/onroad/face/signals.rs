@@ -5,7 +5,7 @@ use crate::{
     state::{messages, UiState},
 };
 use openpilot_cereal::{
-    car_capnp::car_state::GearShifter,
+    car_capnp::car_state::{self, GearShifter},
     log_capnp::{
         device_state::NetworkType,
         driver_monitoring_state::{AlertLevel, MonitoringPolicy},
@@ -39,6 +39,28 @@ pub enum Source {
     Vturn,
     Bump,
     School,
+}
+
+/// openpilot's own driving mode in effect (`longitudinalPlan.myDrivingMode`): MyDrivingMode, or the
+/// one MyDrivingModeAuto picked. Not the car's drive mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DriveMode {
+    Eco,
+    /// Normal (3), unset or unknown.
+    #[default]
+    Normal,
+    Safe,
+    High,
+}
+impl DriveMode {
+    pub(super) const fn from_plan(value: i32) -> Self {
+        match value {
+            1 => Self::Eco,
+            2 => Self::Safe,
+            4 => Self::High,
+            _ => Self::Normal,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -112,6 +134,7 @@ pub struct Signals {
     pub refuse_sound: bool,
     pub lat_active: bool,
     pub long_active: bool,
+    pub drive_mode: DriveMode,
     pub gear: Gear,
     pub standstill: bool,
     pub v_ego: f32,
@@ -152,6 +175,8 @@ pub struct Signals {
     pub cal_perc: f32,
     pub source: Source,
     pub desired_speed: f32,
+    /// Raw HDA limit, before the planner's safety factor and approach ramp.
+    pub camera_limit: i32,
     pub road_limit: i32,
     /// -1 left, 1 right, 0 none (`carrotMan.xTurnInfo` 1 = left, 2 = right).
     pub turn_dir: i8,
@@ -171,6 +196,47 @@ pub struct Signals {
 
 impl Signals {
     pub(super) fn curve_braking(&self) -> bool {
+        self.source == Source::Vturn
+            && (1..200).contains(&self.vturn_speed.unsigned_abs())
+            && self.navigation_braking()
+    }
+
+    pub(super) fn camera_braking(&self) -> bool {
+        self.source == Source::Hda && self.safety_braking()
+    }
+
+    // Match carrot-man's vehicle_camera input. The same speed field can be
+    // an ordinary road limit once the matching camera distance is gone.
+    pub(super) fn read_camera_limit(&mut self, cs: car_state::Reader<'_>) {
+        let distance = cs.get_speed_limit_distance();
+        let limit = cs.get_speed_limit();
+        self.camera_limit = if self.car_fresh
+            && distance.is_finite()
+            && distance > 0.
+            && (10.0..=200.0).contains(&limit)
+            && limit.fract() == 0.
+        {
+            limit as i32
+        } else {
+            0
+        };
+    }
+
+    pub(super) fn bump_braking(&self) -> bool {
+        self.source == Source::Bump
+            && (2.0..250.0).contains(&self.v_cruise)
+            && self.desired_speed < self.v_cruise
+            && self.safety_braking()
+    }
+
+    fn safety_braking(&self) -> bool {
+        self.started
+            && self.desired_speed >= 2.0
+            && self.v_ego.is_finite()
+            && self.navigation_braking()
+    }
+
+    fn navigation_braking(&self) -> bool {
         // navigation() takes min(set, desired); the planner then applies vCluRatio.
         // A candidate or a rising target above ego is not a request to slow down.
         let ratio = if self.cluster_ratio > 0.5 {
@@ -178,25 +244,16 @@ impl Signals {
         } else {
             1.
         };
-        self.source == Source::Vturn
-            && self.enabled
+        self.enabled
             && self.long_active
             && self.car_fresh
             && !self.standstill
-            && (1..200).contains(&self.vturn_speed.unsigned_abs())
             && (0.0..255.0).contains(&self.set_kph)
             && self.desired_speed > 0.
             && self.desired_speed < self.set_kph.min(145.)
             && self.binding_cruise == Some(self.desired_speed)
             && self.cluster_ratio.is_finite()
             && self.desired_speed * ratio < self.v_ego * 3.6
-    }
-
-    pub fn camera_target(&self) -> Option<f32> {
-        (self.source == Source::Hda
-            && self.desired_speed >= 2.0
-            && self.desired_speed <= self.v_cruise)
-            .then_some(self.desired_speed)
     }
 
     /// Everything off: what the face assumes before any message arrives.
@@ -209,6 +266,7 @@ impl Signals {
         refuse_sound: false,
         lat_active: false,
         long_active: false,
+        drive_mode: DriveMode::Normal,
         gear: Gear::Other,
         standstill: false,
         v_ego: 0.0,
@@ -247,6 +305,7 @@ impl Signals {
         cal_perc: 100.0,
         source: Source::None,
         desired_speed: 0.0,
+        camera_limit: 0,
         road_limit: 0,
         turn_dir: 0,
         turn_dist: 0,
@@ -330,6 +389,7 @@ fn car(s: &mut Signals, sm: &State) -> Read {
         .topic("carState")
         .is_ok_and(|t| t.seen && t.valid && t.alive)
         && cs.get_can_valid();
+    s.read_camera_limit(cs);
     s.yaw_rate = (s.car_fresh && cs.get_yaw_rate().is_finite()).then(|| cs.get_yaw_rate());
     s.left_blinker = cs.get_left_blinker();
     s.right_blinker = cs.get_right_blinker();
@@ -415,6 +475,13 @@ pub(super) fn confirmed_color(color: u8, tracks: &[signal_display::Track]) -> u8
 fn plan(s: &mut Signals, sm: &State, lights: &mut signal_display::Reader) -> Read {
     let plan = messages::longitudinal_plan(sm)?;
     s.fcw = plan.get_fcw();
+    // The mode is a setting, so it stays true while the plan itself is marked invalid.
+    if sm
+        .topic("longitudinalPlan")
+        .is_ok_and(|topic| topic.seen && topic.alive)
+    {
+        s.drive_mode = DriveMode::from_plan(plan.get_my_driving_mode());
+    }
     if !fresh(sm, "longitudinalPlan") || !s.car_fresh {
         return Ok(());
     }

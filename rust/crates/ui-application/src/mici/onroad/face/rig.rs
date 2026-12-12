@@ -3,7 +3,7 @@
 //! device's 20 fps. Fixed arrays only: no allocation per frame.
 use super::{
     math::{clamp, exp},
-    targets::{p, Targets, NUM, PROPS},
+    targets::{p, Targets, EYE, NUM, PROPS, SPD},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,6 +163,7 @@ pub struct Rig {
     pub grip_time: f32,
     /// Seconds since the number started handing back to the eyes (drives the small confirm sparkle).
     pub confirm_time: f32,
+    pub warning_glide: bool,
     /// Three decimal places, each with independent glyph offsets measured in cell heights.
     pub digits: [Digit; 3],
     inited: bool,
@@ -192,6 +193,7 @@ impl Rig {
             wind_dir: 1.0,
             grip_time: 0.0,
             confirm_time: 9.0,
+            warning_glide: false,
             digits: [Digit::default(); 3],
             inited: false,
         }
@@ -242,13 +244,52 @@ impl Rig {
         for (spring, target) in self.props.iter_mut().zip(targets.props) {
             spring.t = if target.is_finite() { target } else { 0.0 };
         }
+        // The stop and launch timelines already define the pose on each frame.
+        if targets.resting || targets.waking {
+            for key in [F::Eh, F::Bend, F::LidT, F::LidB] {
+                let spring = &mut self.face[key as usize];
+                spring.x = spring.t;
+                spring.v = 0.0;
+            }
+        }
+        if targets.waking || self.targets.waking {
+            let mark = &mut self.props[p::EXCL];
+            mark.x = mark.t;
+            mark.v = 0.0;
+        }
         // These props encode a current observation/direction. A fading spring would
         // draw the next scene's default colour or direction after the evidence ends.
-        for index in [p::I_CURVE, p::I_TURN, p::I_LIGHT, p::WIND] {
+        for index in [
+            p::I_CURVE,
+            p::I_TURN,
+            p::I_LIGHT,
+            p::WIND,
+            p::I_CAM,
+            p::LIMIT,
+            p::I_BUMP,
+            p::CHEV,
+            p::HZ,
+        ] {
             let spring = &mut self.props[index];
             if spring.t == 0. {
                 spring.x = 0.;
                 spring.v = 0.;
+            }
+        }
+        // A cancelled camera has no destination for a glide (a real return
+        // has its own number). Never roll an old set speed into a new target.
+        let cut_speed = targets.cut_speed
+            || (self.targets.props[p::I_CAM] > 0.
+                && targets.props[p::I_CAM] == 0.
+                && targets.face[F::Nm as usize] == 0.);
+        let new_target = [p::I_CAM, p::I_BUMP]
+            .into_iter()
+            .any(|i| targets.props[i] > 0. && self.targets.props[i] == 0.);
+        // Speed arrows, the bump and the camera share the same top-centre slot.
+        if cut_speed || targets.props[p::I_CAM] > 0.0 || targets.props[p::I_BUMP] > 0.0 {
+            for index in [p::I_UP, p::I_DOWN] {
+                self.props[index].x = 0.0;
+                self.props[index].v = 0.0;
             }
         }
         // Only geometry has memory. A warning changes the palette on this very frame.
@@ -265,10 +306,37 @@ impl Rig {
             gap.advance(open, dt, reset, within_amber);
         }
         self.update_digits(targets.val, dt);
+        if new_target {
+            for digit in &mut self.digits {
+                digit.previous = None;
+                digit.age = 9.;
+            }
+        }
         let leaving = self.inited
             && self.targets.face[F::Nm as usize] >= 0.5
             && targets.face[F::Nm as usize] < 0.5;
-        self.confirm_time = if leaving {
+        // A warning consumes the cue, but a visible camera number still has
+        // a live corner destination. Don't launch digits that haven't appeared.
+        let nm = &mut self.face[F::Nm as usize];
+        self.warning_glide = targets.camera_braking
+            && self.targets.camera_braking
+            && nm.t < 0.5
+            && nm.x > 0.02
+            && (self.warning_glide || (cut_speed && (!leaving || nm.x > 0.38)));
+        self.confirm_time = if cut_speed || new_target || self.warning_glide {
+            if self.warning_glide {
+                nm.v = nm.v.min(0.);
+                let border = &mut self.props[p::BORDER];
+                if border.t > 0. {
+                    border.x = border.t;
+                    border.v = 0.;
+                }
+            } else {
+                nm.x = 0.;
+                nm.v = 0.;
+            }
+            9.
+        } else if leaving {
             0.0
         } else {
             (self.confirm_time + dt).min(9.0)
@@ -329,6 +397,12 @@ impl Rig {
         // target falls back to white as soon as the number is released)
         let num_leaving = targets.face[F::Nm as usize] < 0.5;
         for (i, (color, target)) in self.colors.iter_mut().zip(targets.colors).enumerate() {
+            if cut_speed
+                && (i == SPD || (i == EYE && (targets.pulse_eye || targets.props[p::BORDER] > 0.)))
+            {
+                *color = target;
+                continue;
+            }
             if self.inited && num_leaving && i == NUM {
                 continue;
             }

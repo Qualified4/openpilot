@@ -43,6 +43,8 @@ pub struct HudInput {
     pub blindspot: [bool; 2],
     pub blinker: [bool; 2],
     pub desire: u16,
+    /// The turn desire belongs to an ATC turn (`controller_hud::AtcTurn`).
+    pub atc_turn: bool,
     pub standstill: bool,
     /// CarState.aEgo (m/s^2).
     pub accel: f64,
@@ -250,7 +252,7 @@ pub(super) fn hud(
                         i.active,
                         i.paddle,
                         i.paddle_mode,
-                        [1, 2].contains(&i.desire),
+                        [1, 2].contains(&i.desire) && !i.atc_turn,
                     )
                 }),
             ),

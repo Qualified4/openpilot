@@ -1134,9 +1134,8 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   EventName.audioLaneChange: {
      ET.WARNING: EngagementAlert(AudibleAlert.laneChange),
   },
-  EventName.audioTurn: {
-     ET.WARNING: EngagementAlert(AudibleAlert.audioTurn),
-  },
+  # Silent: the event still times the turn indicator cue (atcTurnStartMonoTime).
+  EventName.audioTurn: {},
   EventName.trafficSignGreen: {
     ET.WARNING: EngagementAlert(AudibleAlert.trafficSignGreen),
     #ET.WARNING: Alert(
