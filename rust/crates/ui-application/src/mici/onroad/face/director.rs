@@ -57,8 +57,9 @@ pub struct Overlays {
     pub depart: f32,
     pub settle: f32,
     pub stopped_secs: f32,
-    /// One forward launch after a long stop, from wide awake (0) to settled (1).
-    pub wake_progress: Option<f32>,
+    /// Suppress the ordinary Go bounce for the entire launch after a doze.
+    pub from_rest: bool,
+    pub wake_age: Option<f32>,
 }
 
 /// One control axis switching while the other state (engaged) holds.
@@ -294,10 +295,11 @@ impl MotionEdges {
                 if stop.is_some_and(|at| (now - at) as f32 >= REST_AFTER) {
                     self.wake_at = Some(now);
                 }
-                ov.wake_progress = self
+                ov.from_rest = self.wake_at.is_some();
+                ov.wake_age = self
                     .wake_at
-                    .map(|at| ((now - at) / 0.6) as f32)
-                    .filter(|&q| q < 1.0);
+                    .map(|at| (now - at) as f32)
+                    .filter(|&age| age < 0.6);
             }
         }
         let stopped = scene == Scene::Stop && s.standstill && s.car_fresh && ov.react.is_none();

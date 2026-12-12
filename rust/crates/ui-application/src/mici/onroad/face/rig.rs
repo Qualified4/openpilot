@@ -2,8 +2,8 @@
 //! spring. Semi-implicit Euler with sub-steps ≤ 1/240 s keeps the mockup's 60 fps stiffness stable at the
 //! device's 20 fps. Fixed arrays only: no allocation per frame.
 use super::{
-    math::{clamp, exp},
-    targets::{p, Targets, EYE, NUM, PROPS, SPD},
+    math::{clamp, ease, exp, lerp},
+    targets::{p, Doze, Targets, EYE, NUM, PROPS, SPD},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,7 +150,23 @@ impl GaugeGap {
     }
 }
 
+const WAKE_AXES: [F; 11] = [
+    F::Eh,
+    F::Ew,
+    F::Er,
+    F::LidT,
+    F::LidB,
+    F::Bend,
+    F::Tilt,
+    F::Gx,
+    F::Gy,
+    F::BodyX,
+    F::BodyY,
+];
+
 pub struct Rig {
+    wake_pose: Doze,
+    wake_axes: [f32; WAKE_AXES.len()],
     pub face: [Spring; FACE_COUNT],
     pub props: [Spring; PROPS],
     /// eye, number, wheel, eGPU badge, corner speed
@@ -183,6 +199,8 @@ impl Rig {
         }
         Self {
             face,
+            wake_pose: Doze::default(),
+            wake_axes: [0.0; WAKE_AXES.len()],
             // softer than the mockup's (150, 0.58): every icon and overlay visibly grows / slides in
             // and out over ~0.5 s instead of popping (owner 2026-12-11)
             props: [Spring::new(0.0, 70.0, 0.7); PROPS],
@@ -232,7 +250,7 @@ impl Rig {
     }
 
     /// Advances the rig by `dt` seconds towards `targets` (dt is clamped: NaN, negative or huge gaps are safe).
-    pub fn update(&mut self, dt: f32, t: f32, targets: Targets) {
+    pub fn update(&mut self, dt: f32, t: f32, mut targets: Targets) {
         let dt = if dt.is_finite() {
             clamp(dt, 0.0, 0.25)
         } else {
@@ -245,14 +263,43 @@ impl Rig {
             spring.t = if target.is_finite() { target } else { 0.0 };
         }
         // The stop and launch timelines already define the pose on each frame.
-        if targets.resting || targets.waking {
+        if targets.resting {
             for key in [F::Eh, F::Bend, F::LidT, F::LidB] {
                 let spring = &mut self.face[key as usize];
                 spring.x = spring.t;
                 spring.v = 0.0;
             }
         }
-        if targets.waking || self.targets.waking {
+        if let Some(age) = targets.wake_age {
+            // Capture the displayed frame, including a partial blink or nod.
+            if self.targets.wake_age.is_none() {
+                self.wake_pose = self.targets.sleep.unwrap_or_default();
+                self.wake_axes = WAKE_AXES.map(|key| self.v(key));
+            }
+            let open = ease(age / 0.2);
+            let settle = ease((age - 0.2) / 0.4);
+            let lift = ease((age - 0.05) / 0.27);
+            let rebound = 0.12 * (lift - ease((age - 0.32) / 0.28));
+            let pose = self.wake_pose;
+            targets.sleep = Some(Doze {
+                closure: pose.closure * (1.0 - open),
+                pitch: pose.pitch * (1.0 - lift - rebound),
+                roll: pose.roll * (1.0 - lift),
+                breath: pose.breath * (1.0 - lift),
+                entering: pose.entering,
+            });
+            for (key, from) in WAKE_AXES.into_iter().zip(self.wake_axes) {
+                let spring = &mut self.face[key as usize];
+                spring.t = match key {
+                    F::Eh => lerp(lerp(from, 94.0, open), spring.t, settle),
+                    F::LidT | F::LidB => lerp(from * (1.0 - open), spring.t, settle),
+                    _ => lerp(from, spring.t, lift),
+                };
+                spring.x = spring.t;
+                spring.v = 0.0;
+            }
+        }
+        if targets.wake_age.is_some() || self.targets.wake_age.is_some() {
             let mark = &mut self.props[p::EXCL];
             mark.x = mark.t;
             mark.v = 0.0;

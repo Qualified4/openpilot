@@ -156,6 +156,8 @@ pub struct Doze {
     pub closure: f32,
     pub entering: bool,
     pub pitch: f32,
+    pub roll: f32,
+    pub breath: f32,
 }
 
 impl Doze {
@@ -172,14 +174,20 @@ impl Doze {
         } else {
             0.56 + 0.44 * ease((t - 2.5) / 2.0)
         };
-        // Slow lean, sudden drop, brief hold, soft recovery and a quiet pause.
-        let phase = (t - 4.5).max(0.0) % 3.6;
-        let pitch = 0.32 * ease(phase / 1.1) + 0.68 * ease((phase - 1.1) / 0.25)
-            - ease((phase - 1.7) / 1.05);
+        // Only the first nod recovers. The second settles into a rightward lean.
+        let elapsed = (t - 4.5).max(0.0);
+        let drop = |s: f32| 0.32 * ease(s / 1.1) + 0.68 * ease((s - 1.1) / 0.25);
+        let first = drop(elapsed) - ease((elapsed - 1.7) / 1.05);
+        let second = drop(elapsed - 3.6);
+        // A shorter inhale and longer exhale, starting at rest.
+        let phase = elapsed % 4.0;
+        let inhale = ease(phase / 1.7) - ease((phase - 1.7) / 2.3);
         Self {
             closure,
             entering: t < 0.4,
-            pitch,
+            pitch: first + second,
+            roll: (1.7 * first + 3.5 * second).to_radians(),
+            breath: (1.8 - 3.6 * inhale) * ease(elapsed / 1.7),
         }
     }
 }
@@ -195,7 +203,7 @@ pub struct Targets {
     pub acquiring: bool,
     pub resting: bool,
     pub sleep: Option<Doze>,
-    pub waking: bool,
+    pub wake_age: Option<f32>,
     pub slow: bool,
     pub slow_gaze: bool,
     pub scan_gaze: bool,
@@ -261,7 +269,7 @@ impl Default for Targets {
             acquiring: false,
             resting: false,
             sleep: None,
-            waking: false,
+            wake_age: None,
             slow: false,
             slow_gaze: false,
             scan_gaze: false,
@@ -1383,7 +1391,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
             } else {
                 0.0
             };
-            let launch = if scene == Scene::Go {
+            let launch = if scene == Scene::Go && !ov.from_rest {
                 sin(PI * (out.t / 1.5).clamp(0.0, 1.0))
             } else {
                 0.0
@@ -1407,6 +1415,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         && !matches!(scene, Scene::Lane | Scene::Sleep | Scene::Boot)
         && !yoke
         && !ov.focus
+        && x.o.sleep.is_none()
     {
         let lean = clamp(s.steering_deg / 180.0, -1.0, 1.0);
         x.set(
@@ -1423,11 +1432,9 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
     // per-axis reaction on top of a calm scene (not over warnings): lateral on = one quick blink and a
     // small pop as the eyes turn mint, lateral off = a brief droop, longitudinal on = a small hop as the
     // set speed appears, longitudinal off = a short sink
-    if let Some(q) = ov.wake_progress {
-        x.o.waking = true;
-        x.set(F::Eh, lerp(94.0, x.get(F::Eh), ease(q)));
-        x.set(F::LidT, 0.0);
-        x.on(p::EXCL, 1.0 - ease(q));
+    if let Some(age) = ov.wake_age {
+        x.o.wake_age = Some(age);
+        x.on(p::EXCL, ease(age / 0.2) * (1.0 - ease((age - 0.32) / 0.28)));
     }
     if let Some((r, age)) = ov.react {
         if scene.layer() >= Layer::P2 {
@@ -1435,7 +1442,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
             let bump = sin(PI * q);
             match r {
                 React::LatOn => {
-                    if age < 0.3 && !x.o.resting && !x.o.waking {
+                    if age < 0.3 && !x.o.resting && x.o.wake_age.is_none() {
                         let lid = x.get(F::LidT).max(0.92 * sin(PI * age / 0.3));
                         x.set(F::LidT, lid);
                     }

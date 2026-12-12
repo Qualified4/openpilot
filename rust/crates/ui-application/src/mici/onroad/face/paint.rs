@@ -1428,7 +1428,7 @@ impl Painter {
         }
 
         // Suppress idle blinks while asleep and restart their clock after waking.
-        let suppress_blink = tg.sleep.is_some() || tg.waking;
+        let suppress_blink = tg.sleep.is_some();
         if suppress_blink || t < self.blink_origin {
             self.blink_origin = t;
         }
@@ -1441,7 +1441,7 @@ impl Painter {
             // Freeze both the blink and breathing pose at the last visible frame.
             let doze = tg.sleep.unwrap_or_default();
             let openness = if doze.entering {
-                self.last_blink
+                lerp(self.last_blink, 1.0, ease(tg.wake_age.unwrap_or(0.0) / 0.2))
             } else if quiet && !tg.acquiring && !suppress_blink {
                 let idle = t - self.blink_origin;
                 blink(if tg.slow { idle / 1.7 } else { idle })
@@ -1452,16 +1452,15 @@ impl Painter {
                 self.last_blink = openness;
                 self.eye_breath = br;
             }
-            let eye_y = 112.0 + hop_y + self.eye_breath * 1.2;
+            let breath = lerp(self.eye_breath, br, ease(tg.wake_age.unwrap_or(0.0) / 0.6));
+            let eye_y = 112.0 + hop_y + breath * 1.2 + doze.breath;
             let mut w = v(F::Ew).max(8.0)
-                * (1.0 + 0.012 * self.eye_breath)
+                * (1.0 + 0.012 * breath)
                 * (1.0 + stretch)
                 * (1.0 + rot.abs() * 0.35)
                 * (1.0 + land);
-            let mut h = v(F::Eh).max(6.0)
-                * (1.0 + 0.015 * self.eye_breath)
-                * (1.0 - stretch * 0.55)
-                * (1.0 - land);
+            let mut h =
+                v(F::Eh).max(6.0) * (1.0 + 0.015 * breath) * (1.0 - stretch * 0.55) * (1.0 - land);
             if let Some(psc) = tg.psc {
                 w *= psc * (1.0 - 0.12 * tg.pst);
                 h *= psc * (1.0 + 0.2 * tg.pst);
@@ -1527,7 +1526,7 @@ impl Painter {
                 let wsc = lerp(1.0, f, 0.36);
                 let hsc = cos(pitch * 1.1);
                 let asym = 1.0 + v(F::Asym) * (if d < 0.0 { 0.28 } else { -0.22 }) * (1.0 - e1);
-                let px = fx + v(F::Sx) + hr * depth * sin(ang);
+                let px = fx + v(F::Sx) + 88.0 * doze.roll + hr * depth * sin(ang);
                 let py = eye_y + 84.0 * sin(pitch) + d * yaw * pitch * 10.0;
                 let ex = if back { px } else { lerp(px, cell_x(cell), e1) };
                 let ey = if back { py } else { lerp(py, fy_n, e1) };
@@ -1576,7 +1575,12 @@ impl Painter {
                     &lids,
                     mir,
                     t,
-                    (rot + 0.046 * bx, pivot.0, pivot.1),
+                    // Both lids rotate around one centre. Keep breathing vertical.
+                    (
+                        rot + 0.046 * bx + doze.roll,
+                        pivot.0,
+                        pivot.1 + (eye_y - fy),
+                    ),
                     eye,
                     e_a,
                     if tg.colors[EYE] == pal.eye_on {

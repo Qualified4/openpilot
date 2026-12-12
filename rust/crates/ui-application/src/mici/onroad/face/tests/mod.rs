@@ -1888,7 +1888,7 @@ fn stop_closes_smoothly_from_twenty_seconds_even_across_hold() {
             let out = d.step(now, stopped(hold ^ (200..420).contains(&i)));
             assert!(matches!(out.scene, Scene::Stop | Scene::Hold));
             let t = targets(&out, &DAY);
-            assert!(t.resting && !t.waking);
+            assert!(t.resting && t.wake_age.is_none());
             rig.update(DT as f32, out.t, t);
             assert_eq!(rig.v(F::LidT), 0.);
             if i < 400 {
@@ -1990,8 +1990,13 @@ fn stop_sleep_continues_an_interrupted_double_blink() {
         out.overlays.stopped_secs = 20.0 + dt;
         rig.update(0.05, out.t, targets(&out, &DAY));
         let [left, right] = eye_bounds(&mut painter, &rig, 6.87 * 1.7 + dt);
-        let (mid, height) = left;
-        assert!((mid - right.0).abs() <= 1.0);
+        let mid = (left.0 + right.0) * 0.5;
+        let height = left.1;
+        let pose = rig.targets.sleep.unwrap_or_default();
+        let delta = 128.0 * (1.0 - 0.045 * pose.pitch) * pose.roll.sin();
+        // The outer tips of the mirrored arcs have opposite slopes. After roll,
+        // the bounding boxes can differ by the tip rise plus one raster row.
+        assert!((right.0 - left.0 - delta).abs() <= 1.0 + 1.5 * pose.pitch);
         if i == -1 {
             center = mid;
             assert!((17..70).contains(&height));
@@ -2008,11 +2013,21 @@ fn stop_sleep_continues_an_interrupted_double_blink() {
             _ => {}
         }
         if i >= 90 {
-            assert!((10..=16).contains(&height), "{dt}: {height}");
-            match (i - 90) % 72 {
+            for h in [left.1, right.1] {
+                assert!(
+                    (10..=16 + (30.0 * pose.roll).ceil() as usize).contains(&h),
+                    "{dt}: {h}"
+                );
+            }
+            let mid = mid - pose.breath;
+            match i - 90 {
                 22 => assert!((5.0..=9.0).contains(&(mid - center))),
                 27..=34 => assert!((19.0..=23.0).contains(&(mid - center))),
-                55..=71 | 0 => assert!((mid - center).abs() <= 1.0),
+                55..=72 | 0 => assert!((mid - center).abs() <= 1.0),
+                99.. => {
+                    assert!((19.0..=23.0).contains(&(mid - center)));
+                    assert!((6.0..=10.0).contains(&(right.0 - left.0)));
+                }
                 _ => {}
             }
         }
@@ -2089,33 +2104,58 @@ fn stop_timer_restarts_on_missing_car_offroad_and_clock_discontinuity() {
 
 #[test]
 fn stop_wakes_once_per_forward_launch() {
-    let (mut d, mut now) = settled();
-    let mut rig = Rig::new();
-    for (hold, secs) in [
-        (false, 20.25),
-        (true, 21.7),
-        (false, 23.55),
-        (true, 25.95),
-        (false, 26.8),
-    ] {
-        let out = last(&run(&mut d, &mut now, stopped(hold), secs));
-        rig.update(DT as f32, out.t, targets(&out, &DAY));
-        let pose = rig.targets.sleep.unwrap();
-        if secs == 25.95 {
-            assert_eq!(pose.pitch, 1.);
-        }
-        if secs == 26.8 {
-            assert!(pose.pitch > 0. && pose.pitch < 1.);
-        }
-        for (i, out) in run(&mut d, &mut now, driving(), 3.).iter().enumerate() {
-            let t = targets(out, &DAY);
-            assert_eq!(t.waking, i < 12);
-            assert_eq!(t.sleep, None);
-            rig.update(DT as f32, out.t, t);
-            assert_eq!(rig.prop(p::EXCL) > 0., i < 12);
-            if i == 0 {
-                assert_eq!(rig.v(F::Eh), 94.);
-                assert_eq!(rig.prop(p::EXCL), 1.);
+    for hz in [20, 30] {
+        let dt = 1.0 / hz as f64;
+        for secs in [20.25, 21.7, 23.55, 25.95, 26.8, 29.3, 90.0] {
+            let (mut d, now) = settled();
+            let mut rig = Rig::new();
+            let mut painter = Painter::new();
+            let mut low = f32::MAX;
+            let mut high = f32::MIN;
+            let frames = (secs / dt).round() as usize;
+            for i in 0..=frames {
+                let out = d.step(now + i as f64 * dt, stopped(i > hz * 5));
+                rig.update(dt as f32, out.t, targets(&out, &DAY));
+                if i >= hz * 30 {
+                    let pose = rig.targets.sleep.unwrap();
+                    assert_eq!((pose.closure, pose.pitch), (1.0, 1.0));
+                    assert!((pose.roll.to_degrees() - 3.5).abs() < 0.001);
+                    low = low.min(pose.breath);
+                    high = high.max(pose.breath);
+                }
+            }
+            if secs == 90.0 {
+                assert!((high - low - 3.6).abs() < 0.01);
+            }
+            let pose = rig.targets.sleep.unwrap();
+            let before = eye_bounds(&mut painter, &rig, 10.);
+            let mut previous = pose.closure;
+            for i in 0..hz * 2 {
+                let out = d.step(now + (frames + 1 + i) as f64 * dt, driving());
+                rig.update(dt as f32, out.t, targets(&out, &DAY));
+                let waking = i < hz * 3 / 5;
+                assert_eq!(rig.targets.wake_age.is_some(), waking);
+                assert_eq!(rig.prop(p::EXCL) > 0., i > 0 && waking);
+                let current = rig.targets.sleep.unwrap_or_default();
+                assert!(current.closure <= previous);
+                previous = current.closure;
+                if i == 0 {
+                    assert_eq!(current, pose);
+                    assert_eq!(eye_bounds(&mut painter, &rig, 10. + dt as f32), before);
+                    assert_eq!(rig.v(F::Eh), 76.);
+                } else if i == hz / 10 {
+                    assert!((current.closure - pose.closure * 0.5).abs() < 1e-5);
+                    assert!((rig.v(F::Eh) - 85.).abs() < 0.01);
+                    assert!(current.pitch >= 0.85 * pose.pitch);
+                } else if i == hz / 5 {
+                    assert_eq!(current.closure, 0.);
+                    assert_eq!(rig.v(F::Eh), 94.);
+                    assert_eq!(rig.prop(p::EXCL), 1.);
+                } else if i == hz * 3 / 10 && pose.pitch > 0. {
+                    assert!(current.pitch < 0. && current.pitch > -0.13);
+                } else if !waking {
+                    assert!(rig.targets.sleep.is_none());
+                }
             }
         }
     }
@@ -2164,17 +2204,13 @@ fn stop_wake_requires_fresh_motion_and_yields_to_warnings() {
         let (mut d, mut now) = settled();
         run(&mut d, &mut now, stopped(false), secs);
         let out = d.step(now + DT, s);
-        assert!(!targets(&out, &DAY).waking);
+        assert!(targets(&out, &DAY).wake_age.is_none());
         if s.fcw {
             assert_eq!(out.scene, Scene::Fcw);
         } else if s.dm_level == 2 {
             assert_eq!(out.scene, Scene::Distracted);
         }
-        assert!(d
-            .step(now + 2. * DT, driving())
-            .overlays
-            .wake_progress
-            .is_none());
+        assert!(d.step(now + 2. * DT, driving()).overlays.wake_age.is_none());
     }
 }
 
