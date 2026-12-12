@@ -190,8 +190,8 @@ fn phew_only_after_fcw_or_aeb() {
         "hard braking alone has no 휴~"
     );
     assert!(
-        after.iter().take(8).any(|o| o.scene == Scene::HardBrake),
-        "short rebound after braking"
+        after.iter().all(|o| o.scene != Scene::HardBrake),
+        "braking ends on the release frame"
     );
     assert_eq!(last(&after).scene, Scene::Cruise);
 
@@ -211,95 +211,243 @@ fn phew_only_after_fcw_or_aeb() {
 }
 
 #[test]
-fn hard_accel_and_brake_thresholds_with_hysteresis() {
-    let at = |a: f32, secs: f64| {
-        let (mut d, mut now) = settled();
-        let v = run(
-            &mut d,
-            &mut now,
-            Signals {
-                a_ego: a,
-                ..driving()
-            },
-            secs,
-        );
-        v.iter()
-            .any(|o| matches!(o.scene, Scene::HardAccel | Scene::HardBrake))
-    };
-    assert!(!at(1.5, 3.0), "+1.5 is below the +1.6 entry");
-    assert!(!at(1.6, 0.45), "+1.6 must hold 0.5 s");
-    assert!(at(1.6, 0.55));
-    assert!(!at(-2.4, 3.0), "-2.4 is above the -2.5 entry");
-    assert!(!at(-2.5, 0.25), "-2.5 must hold 0.3 s");
-    assert!(at(-2.5, 0.35));
-    // stays on inside the hysteresis band, leaves past it
-    let (mut d, mut now) = settled();
-    run(
-        &mut d,
-        &mut now,
-        Signals {
-            a_ego: 2.0,
-            ..driving()
-        },
-        1.0,
-    );
-    assert_eq!(
-        last(&run(
-            &mut d,
-            &mut now,
-            Signals {
-                a_ego: 1.1,
-                ..driving()
-            },
-            1.0
-        ))
-        .scene,
-        Scene::HardAccel
-    );
-    let v = run(
-        &mut d,
-        &mut now,
-        Signals {
-            a_ego: 0.9,
-            ..driving()
-        },
-        2.0,
-    );
-    assert_eq!(last(&v).scene, Scene::Cruise);
-    // a 1 Hz saw-tooth through the band never re-enters more than once per tooth
-    let (mut d, mut now) = settled();
-    let mut entries = 0;
-    let mut was = false;
-    for i in 0..200 {
-        let a = if (i / 10) % 2 == 0 { -2.6 } else { -1.4 };
-        now += DT;
-        let on = d
-            .step(
-                now,
-                Signals {
-                    a_ego: a,
-                    ..driving()
-                },
-            )
-            .scene
-            == Scene::HardBrake;
-        entries += usize::from(on && !was);
-        was = on;
+fn cluster_strict_thresholds_and_low_speed() {
+    use super::director::Highlight::{Accel, Brake, None};
+    for (previous, a, v, want) in [
+        (None, 10., 80., None),
+        (None, -10., 80., None),
+        (None, 10.001, 0., Accel),
+        (None, -10.001, 0., Brake),
+        (Accel, 5.001, 0., Accel),
+        (Accel, 5., 80., None),
+        (Brake, -1.001, 1.001, Brake),
+        (Brake, -1., 80., None),
+        (Brake, -2., 1., None),
+        (Brake, -11., 1., Brake),
+        (Brake, 11., 30., Accel),
+        (Accel, -11., 40., Brake),
+    ] {
+        assert_eq!(previous.next(a, v), want, "{previous:?} {a} {v}");
     }
-    assert!(entries <= 10, "entries {entries}");
-    // below 1 m/s nothing fires (parking manoeuvres)
+}
+
+#[test]
+fn motion_edges_are_immediate_and_independent_of_engagement_colour() {
     let (mut d, mut now) = settled();
-    let v = run(
-        &mut d,
-        &mut now,
+    let mut s = driving();
+    s.lat_active = false;
+    for (a, want) in [
+        (1.8, Scene::Cruise),
+        (2.8, Scene::HardAccel),
+        (1.4, Scene::HardAccel),
+        (1.38, Scene::Cruise),
+        (-2.6, Scene::Cruise),
+        (-2.8, Scene::HardBrake),
+        (-0.3, Scene::HardBrake),
+        (-0.27, Scene::Cruise),
+    ] {
+        now += DT;
+        s.a_ego = a;
+        assert_eq!(d.step(now, s).scene, want, "{a}");
+    }
+    s.a_ego = 3.;
+    assert_eq!(d.step(now + DT, s).scene, Scene::HardAccel);
+    s.car_fresh = false;
+    assert_eq!(d.step(now + 2. * DT, s).scene, Scene::Cruise);
+}
+
+#[test]
+fn collision_events_override_motion_and_lead() {
+    let (mut d, now) = settled();
+    let mut s = Signals {
+        lead: true,
+        lead_d: 8.,
+        a_ego: -3.,
+        ..driving()
+    };
+    assert_eq!(d.step(now + DT, s).scene, Scene::LeadBrake);
+    s.fcw = true;
+    assert_eq!(d.step(now + 2. * DT, s).scene, Scene::Fcw);
+    s.events = Events(Events::AEB);
+    assert_eq!(d.step(now + 3. * DT, s).scene, Scene::Aeb);
+}
+
+fn curve() -> Signals {
+    Signals {
+        source: Source::Vturn,
+        vturn_speed: -65,
+        desired_speed: 65.,
+        set_kph: 80.,
+        binding_cruise: Some(65.),
+        ..driving()
+    }
+}
+
+#[test]
+fn curve_requires_a_binding_lower_target_and_can_precede_deceleration() {
+    let c = curve();
+    assert!(c.curve_braking());
+    for s in [
+        Signals { set_kph: 65., ..c },
+        Signals { set_kph: 64., ..c },
+        Signals { set_kph: 255., ..c },
         Signals {
-            a_ego: -4.0,
-            v_ego: 0.5,
-            ..driving()
+            binding_cruise: None,
+            ..c
         },
-        2.0,
-    );
-    assert!(v.iter().all(|o| o.scene != Scene::HardBrake));
+        Signals {
+            binding_cruise: Some(55.),
+            ..c
+        },
+        Signals {
+            binding_cruise: Some(80.),
+            ..c
+        },
+        Signals { v_ego: 17., ..c },
+        Signals {
+            standstill: true,
+            ..c
+        },
+        Signals {
+            long_active: false,
+            ..c
+        },
+        Signals {
+            car_fresh: false,
+            ..c
+        },
+        Signals {
+            vturn_speed: 0,
+            ..c
+        },
+        Signals {
+            vturn_speed: i32::MIN,
+            ..c
+        },
+        Signals {
+            source: Source::None,
+            ..c
+        },
+    ] {
+        assert!(!s.curve_braking(), "{s:?}");
+    }
+    assert!(Signals {
+        cluster_ratio: 0.92,
+        v_ego: 17.,
+        ..c
+    }
+    .curve_braking());
+}
+
+#[test]
+fn observation_must_be_single_fresh_and_confirmed() {
+    use super::signals::confirmed_color;
+    let red = crate::signal_display::Track {
+        id: 1,
+        bounds: [600., 200., 640., 210.],
+        state: "red".into(),
+        confirmed: true,
+        held: false,
+        age: 0.1,
+    };
+    let green = crate::signal_display::Track {
+        id: 2,
+        state: "green".into(),
+        ..red.clone()
+    };
+    for c in [0, 2, 3, 255] {
+        assert_eq!(confirmed_color(c, std::slice::from_ref(&red)), 0);
+    }
+    assert_eq!(confirmed_color(1, &[]), 0);
+    assert_eq!(confirmed_color(1, std::slice::from_ref(&red)), 1);
+    assert_eq!(confirmed_color(2, std::slice::from_ref(&green)), 2);
+    assert_eq!(confirmed_color(1, &[red.clone(), green]), 0);
+    use crate::signal_display::Track;
+    for track in [
+        Track {
+            held: true,
+            ..red.clone()
+        },
+        Track {
+            confirmed: false,
+            ..red.clone()
+        },
+        Track {
+            age: 0.351,
+            ..red.clone()
+        },
+        Track {
+            age: f64::NAN,
+            ..red
+        },
+    ] {
+        assert_eq!(confirmed_color(1, &[track]), 0);
+    }
+}
+
+#[test]
+fn stopped_lead_allows_confirmed_lights_but_hold_wins() {
+    let (mut d, mut now) = settled();
+    let mut s = Signals {
+        lead: true,
+        lead_d: 5.,
+        v_ego: 0.,
+        standstill: true,
+        ..driving()
+    };
+    for (color, want) in [
+        (0, Scene::Stop),
+        (1, Scene::TrafficLight),
+        (2, Scene::TrafficLight),
+        (3, Scene::Stop),
+    ] {
+        s.traffic = color;
+        now += DT;
+        let out = d.step(now, s);
+        assert_eq!(out.scene, want);
+        assert_eq!(targets(&out, &DAY).light_green, color == 2);
+    }
+    s.traffic = 2;
+    s.brake_hold = true;
+    assert_eq!(d.step(now + DT, s).scene, Scene::Hold);
+}
+
+fn frame(scene: Scene, signals: Signals, t: f32) -> Output {
+    Output {
+        scene,
+        signals,
+        t,
+        overlays: Overlays::default(),
+        speed_dir: 1,
+    }
+}
+
+#[test]
+fn exits_cannot_show_reversed_directions_colours_or_motion() {
+    for (scene, prop) in [
+        (Scene::Curve, p::I_CURVE),
+        (Scene::Atc, p::I_TURN),
+        (Scene::TrafficLight, p::I_LIGHT),
+        (Scene::HardBrake, p::WIND),
+        (Scene::HardAccel, p::WIND),
+    ] {
+        let mut r = Rig::new();
+        let s = Signals {
+            turn_dir: -1,
+            traffic: 2,
+            ..curve()
+        };
+        r.update(0., 0., targets(&frame(scene, s, 0.5), &DAY));
+        assert!(r.prop(prop) > 0.);
+        for i in 1..=20 {
+            r.update(
+                1. / 30.,
+                i as f32 / 30.,
+                targets(&frame(Scene::Cruise, driving(), 0.), &DAY),
+            );
+            assert_eq!(r.prop(prop), 0., "{scene:?} frame {i}");
+        }
+    }
 }
 
 #[test]
@@ -400,11 +548,188 @@ fn gear_debounce_ignores_passing_r_and_n() {
 }
 
 #[test]
+fn vision_gauge_morph_reverses_and_settles_without_delaying_warnings() {
+    let (mut director, mut now) = settled();
+    let mut frame = |rig: &mut Rig, dt: f32, awareness, dm_level| {
+        now += f64::from(dt);
+        let out = director.step(
+            now,
+            Signals {
+                awareness,
+                dm_level,
+                ..driving()
+            },
+        );
+        rig.update(dt, out.t, targets(&out, &DAY));
+        rig.dm_gaps.map(|gap| gap.phase())
+    };
+    let mut rig = Rig::new();
+    assert_eq!(frame(&mut rig, 0.0, 61., 0), [1.; 5]);
+    let dt = 1. / 30.;
+    let closing = frame(&mut rig, dt, 61., 1);
+    assert!(closing.iter().all(|v| (0.0..0.1).contains(v)));
+    assert_eq!(rig.targets.dm_col, DAY.amber);
+    let joined = frame(&mut rig, dt, 61., 1);
+    assert!(joined.iter().all(|v| (-0.18..-0.17).contains(v)));
+    assert_eq!(super::paint::gauge_end_kicks(&rig, joined), (4., 4.));
+    let kick = super::paint::gauge_kick;
+    assert_eq!(kick(joined.into_iter()), 4.);
+    assert_eq!(kick([-0.175, 0., 0., 1., 0.].into_iter()), 0.);
+    let settling = frame(&mut rig, dt, 61., 1);
+    assert!((2.0..2.3).contains(&kick(settling.into_iter())));
+    assert!(settling[0] > joined[0] && settling[0] < 0.);
+    assert_eq!(frame(&mut rig, dt, 61., 1), [0.; 5]);
+    let mut fine = Rig::new();
+    assert_eq!(frame(&mut fine, 0.0, 61., 1), [0.; 5]);
+    frame(&mut fine, dt / 2., 60., 1);
+    let split = frame(&mut rig, dt, 60., 1);
+    assert_eq!(frame(&mut fine, dt / 2., 60., 1), split);
+    assert!((0.9..1.).contains(&split[0]));
+    assert_eq!(frame(&mut rig, 0., 61., 1), split);
+    let reversed = frame(&mut rig, dt / 2., 61., 1);
+    assert!(reversed[0] > 0. && reversed[0] < split[0]);
+    // Tiny changes near the threshold must neither reverse nor retrigger a split.
+    assert!(frame(&mut fine, dt, 60.2, 1)[0] > 1.17);
+    assert!(frame(&mut fine, dt, 60., 1)[0] < 1.1);
+    assert_eq!(frame(&mut fine, dt, 60.2, 1), [1., 0., 0., 0., 0.]);
+    for (a, split) in [
+        (59., 1),
+        (55., 2),
+        (51., 3),
+        (47., 4),
+        (43., 5),
+        (38., 5),
+        (47., 4),
+        (61., 0),
+    ] {
+        let gaps = frame(&mut rig, 0.25, a, 1);
+        assert_eq!(
+            gaps,
+            std::array::from_fn(|i| if i < split { 1. } else { 0. })
+        );
+    }
+    frame(&mut rig, 0.25, 38., 1);
+    for (i, awareness) in [45., 49., 53., 57., 61.].into_iter().enumerate() {
+        let boundary = 4 - i;
+        frame(&mut rig, dt, awareness, 1);
+        let impact = frame(&mut rig, dt, awareness, 1);
+        assert!(impact[boundary] < 0.);
+        assert_eq!(super::paint::gauge_end_kicks(&rig, impact), (0., 0.));
+        assert_eq!(frame(&mut rig, 0.25, awareness, 1)[boundary], 0.);
+    }
+    frame(&mut rig, 0.25, 38., 1);
+    assert!(frame(&mut rig, dt, 38., 2).iter().all(|v| *v < 0.1));
+    assert_eq!(rig.targets.dm_col, DAY.bad);
+    assert!(rig.dm_gaps.iter().all(|gap| !gap.local_join));
+    assert_eq!(frame(&mut rig, 0.25, 38., 2), [0.; 5]);
+    // A skipped stage must never force an intermediate warning.
+    assert!(frame(&mut rig, dt, 61., 0).iter().all(|v| *v > 0.9));
+    assert_eq!(rig.targets.dm_m, 0.);
+    assert_eq!(frame(&mut rig, 0.25, 61., 0), [1.; 5]);
+    assert_eq!(frame(&mut rig, 0.25, 38., 2), [0.; 5]);
+    assert_eq!(frame(&mut rig, 0.25, 55., 1), [1., 1., 0., 0., 0.]);
+    assert_eq!(rig.targets.dm_col, DAY.amber);
+    rig.update(0., 0., Default::default());
+    assert_eq!(rig.dm_gaps.map(|gap| gap.phase()), [1.; 5]);
+    assert_eq!(frame(&mut rig, 0.0, 61., 1), [0.; 5]);
+}
+
+#[test]
+fn vision_gauge_orange_follows_awareness_and_event() {
+    let (mut director, mut now) = settled();
+    let mut frame = |awareness, dm_level| {
+        now += DT;
+        let out = director.step(
+            now,
+            Signals {
+                awareness,
+                dm_level,
+                ..driving()
+            },
+        );
+        let tg = targets(&out, &DAY);
+        assert_eq!(tg.dm_m > 0.0, dm_level > 0);
+        if dm_level > 0 {
+            assert_eq!(tg.dm_n, 6.0);
+            assert_eq!(tg.dm_col, if dm_level == 1 { DAY.amber } else { DAY.bad });
+        }
+        tg.dm_orange
+    };
+    assert_eq!(frame(61.0, 0), None);
+    for (a, cells) in [
+        (61.0, 0.0),
+        (61.0 - 23.0 / 3.0, 2.0),
+        (61.0 - 46.0 / 3.0, 4.0),
+        (39.0, 132.0 / 23.0),
+        (38.0, 6.0),
+    ] {
+        assert!((frame(a, 1).unwrap() - cells).abs() < 1e-5);
+    }
+    assert_eq!(frame(38.0, 2), None);
+    let mut previous = 6.0;
+    for a in 38..=61 {
+        let n = frame(a as f32, 1).unwrap();
+        assert!(n <= previous);
+        assert_eq!(frame(a as f32, 1), Some(n));
+        previous = n;
+    }
+    assert_eq!(previous, 0.0);
+    assert_eq!(frame(38.0, 0), None);
+    assert_eq!(frame(99.0, 3), None);
+    for a in [-1.0, 101.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(frame(a, 1), Some(0.0));
+        assert_eq!(frame(a, 2), None);
+    }
+}
+
+#[test]
+fn vision_gauge_boundaries_and_recovery() {
+    let (mut director, mut now) = settled();
+    let mut frame = |awareness, dm_level, dm_vision| {
+        now += DT;
+        let o = director.step(
+            now,
+            Signals {
+                awareness,
+                dm_level,
+                dm_vision,
+                ..driving()
+            },
+        );
+        let tg = targets(&o, &DAY);
+        assert_eq!(tg.dm_m > 0.0, dm_vision && dm_level > 0);
+        (
+            tg.props[p::DMG],
+            tg.dm_n,
+            if tg.dm_m > 0.0 { tg.dm_col } else { DAY.fg },
+        )
+    };
+    assert_eq!(frame(100.0, 0, true), (0.0, 0.0, DAY.fg));
+    for i in 1..=6 {
+        let edge = 100.0 - i as f32 * 6.5;
+        let before = frame(edge + 0.5, 0, true).1;
+        assert!(before > i as f32 - 1.0 && before < i as f32);
+        assert_eq!(frame(edge, 0, true), (1.0, i as f32, DAY.fg));
+    }
+    assert_eq!(frame(61.0, 1, true), (1.0, 6.0, DAY.amber));
+    assert_eq!(frame(60.0, 1, true), (1.0, 6.0, DAY.amber));
+    assert_eq!(frame(90.0, 2, true), (1.0, 6.0, DAY.bad));
+    assert_eq!(frame(f32::NAN, 3, true), (1.0, 6.0, DAY.bad));
+    assert_eq!(frame(58.0, 0, true), (1.0, 6.0, DAY.fg));
+    assert_eq!(frame(74.0, 0, true), (1.0, 4.0, DAY.fg));
+    assert_eq!(frame(87.0, 0, true), (1.0, 2.0, DAY.fg));
+    for a in [100.0, -1.0, 101.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(frame(a, 0, true), (0.0, 0.0, DAY.fg));
+    }
+    assert_eq!(frame(50.0, 1, false).0, 0.0);
+}
+
+#[test]
 fn driver_monitoring_gauge_phone_and_lockout() {
     let (mut d, mut now) = settled();
     let phone = Signals {
         dm_phone: true,
-        awareness: 50.0,
+        awareness: 80.5,
         ..driving()
     };
     let o = last(&run(&mut d, &mut now, phone, 0.5));
@@ -424,7 +749,7 @@ fn driver_monitoring_gauge_phone_and_lockout() {
     ));
     let tg = targets(&o, &DAY);
     assert!(tg.phone_shake, "도리도리 from level 1");
-    assert_eq!((tg.dm_m, tg.dm_col), (1.0, DAY.amber));
+    assert_eq!((tg.dm_n, tg.dm_col), (6.0, DAY.amber));
     // vision warning level 2: red, caption
     let o = last(&run(
         &mut d,
@@ -501,9 +826,8 @@ fn curve_and_atc_direction() {
             &mut d,
             &mut now,
             Signals {
-                source: Source::Vturn,
                 vturn_speed: v,
-                ..driving()
+                ..curve()
             },
             0.5,
         ));
@@ -516,9 +840,8 @@ fn curve_and_atc_direction() {
             &mut d,
             &mut now,
             Signals {
-                source: Source::Vturn,
                 vturn_speed: v,
-                ..driving()
+                ..curve()
             },
             0.5,
         ));
@@ -959,13 +1282,6 @@ fn body_inertia_and_yoke_transitions() {
         steering_deg: 80.0,
         ..driving()
     };
-    let frame = |scene, signals, t| Output {
-        scene,
-        signals,
-        t,
-        overlays: Overlays::default(),
-        speed_dir: 1,
-    };
     let mut r = Rig::new();
     let step = |r: &mut Rig, scene, signals, t| {
         r.update(1.0 / 30.0, t, targets(&frame(scene, signals, t), &DAY))
@@ -1253,4 +1569,171 @@ fn continuous_speed_holds_number_then_morphs_back_and_corner_fades() {
     target.props[p::SPD] = 0.0;
     corner.update(0.08, 2.0, target);
     assert!((0.01..0.99).contains(&corner.prop(p::SPD)));
+}
+
+#[test]
+fn dm_look_holds_visible_pose_from_first_selection_only() {
+    let (mut d, _) = settled();
+    let look = Signals {
+        dm_pose: true,
+        pose_yaw: 0.35,
+        pose_pitch: -0.1,
+        steering_deg: 7.,
+        ..driving()
+    };
+    let first = d.step(7., look);
+    assert_eq!(first.scene, Scene::DmLook);
+    let eyes = targets(&first, &DAY);
+    for (at, input) in [(7.03, driving()), (7.7, look), (7.999, driving())] {
+        let out = d.step(at, input);
+        assert_eq!(out.scene, Scene::DmLook);
+        let pose = targets(&out, &DAY);
+        for f in [F::Gx, F::Gy, F::LidT, F::LidB, F::Tilt] {
+            assert_eq!(pose.face[f as usize], eyes.face[f as usize]);
+        }
+    }
+    assert_eq!(d.step(8., driving()).scene, Scene::Cruise);
+    for at in [9., 9.9, 10.2] {
+        assert_eq!(d.step(at, look).scene, Scene::DmLook);
+    }
+    assert_eq!(d.step(10.21, driving()).scene, Scene::Cruise);
+}
+
+#[test]
+fn dm_extension_yields_and_never_reappears() {
+    let look = Signals {
+        dm_pose: true,
+        ..driving()
+    };
+    for (event, scene) in [
+        (
+            Signals {
+                dm_level: 1,
+                ..driving()
+            },
+            Scene::Distracted,
+        ),
+        (
+            Signals {
+                left_blinker: true,
+                ..driving()
+            },
+            Scene::BlinkOnly,
+        ),
+        (
+            Signals {
+                left_blindspot: true,
+                ..driving()
+            },
+            Scene::Bsd,
+        ),
+        (
+            Signals {
+                critical: true,
+                ..driving()
+            },
+            Scene::Takeover,
+        ),
+        (
+            Signals {
+                lat_active: false,
+                ..driving()
+            },
+            Scene::Cruise,
+        ),
+    ] {
+        let (mut d, _) = settled();
+        assert_eq!(d.step(7., look).scene, Scene::DmLook);
+        assert_eq!(d.step(7.1, driving()).scene, Scene::DmLook);
+        assert_eq!(d.step(7.2, event).scene, scene);
+        assert_eq!(d.step(7.3, driving()).scene, Scene::Cruise);
+    }
+    let (mut d, _) = settled();
+    assert_eq!(
+        d.step(
+            7.,
+            Signals {
+                critical: true,
+                ..look
+            }
+        )
+        .scene,
+        Scene::Takeover
+    );
+    assert_eq!(d.step(7.5, look).scene, Scene::DmLook);
+    assert_eq!(d.step(8.4, driving()).scene, Scene::DmLook);
+    assert_eq!(d.step(8.5, driving()).scene, Scene::Cruise);
+}
+
+#[test]
+fn dm_extension_resets_with_clock_or_mode() {
+    for time in [6.9, 8.1, f64::NAN] {
+        let (mut d, _) = settled();
+        d.step(
+            7.,
+            Signals {
+                dm_pose: true,
+                ..driving()
+            },
+        );
+        assert_eq!(d.step(time, driving()).scene, Scene::Cruise);
+    }
+    for exit in [
+        Signals {
+            enabled: false,
+            ..driving()
+        },
+        Signals {
+            started: false,
+            ..driving()
+        },
+    ] {
+        let (mut d, _) = settled();
+        d.step(
+            7.,
+            Signals {
+                dm_pose: true,
+                ..driving()
+            },
+        );
+        assert_ne!(d.step(7.1, exit).scene, Scene::DmLook);
+        assert_ne!(d.step(7.2, driving()).scene, Scene::DmLook);
+    }
+}
+
+#[test]
+fn cruising_eyes_vary_while_tracking_but_not_on_close_lead() {
+    for (t, width, lower) in [
+        (1., 66. * 0.96, 0.10),
+        (5., 66. * 0.96, 0.),
+        (13., 60., 0.),
+        (20., 78., 0.),
+    ] {
+        for scene in [Scene::Cruise, Scene::Lead] {
+            let out = Output {
+                scene,
+                t,
+                speed_dir: 1,
+                signals: driving(),
+                overlays: Overlays {
+                    focus: true,
+                    ..Default::default()
+                },
+            };
+            let eyes = targets(&out, &DAY);
+            assert!(eyes.face[F::Gy as usize] < 0.);
+            assert_eq!(
+                eyes.face[F::Ew as usize],
+                if scene == Scene::Cruise {
+                    width
+                } else {
+                    66. * 0.96
+                }
+            );
+            assert_eq!(
+                eyes.face[F::LidB as usize],
+                if scene == Scene::Cruise { lower } else { 0. }
+            );
+        }
+    }
 }

@@ -3,7 +3,7 @@
 //! device's 20 fps. Fixed arrays only: no allocation per frame.
 use super::{
     math::{clamp, exp},
-    targets::{Targets, NUM, PROPS},
+    targets::{p, Targets, NUM, PROPS},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +108,48 @@ pub struct Digit {
     pub direction: f32,
 }
 
+/// One timed impulse per change of state. Negative travel drives the joining rebound;
+/// travel past one compresses the separated tips. Sample in seconds, not frames.
+#[derive(Clone, Copy)]
+pub struct GaugeGap {
+    from: f32,
+    open: bool,
+    pub local_join: bool,
+    elapsed: f32,
+}
+
+impl GaugeGap {
+    fn settled(open: bool) -> Self {
+        Self {
+            from: u8::from(open) as f32,
+            local_join: false,
+            open,
+            elapsed: 1.0,
+        }
+    }
+
+    pub fn phase(self) -> f32 {
+        let goal = u8::from(self.open) as f32;
+        let t = (self.elapsed / (4.0 / 30.0)).min(1.0);
+        // Cross the target after 39 ms, rebound once and stop with zero velocity.
+        goal + (self.from - goal) * (1.0 - t).powi(2) * (1.0 - 3.4 * t)
+    }
+
+    fn advance(&mut self, open: bool, dt: f32, reset: bool, within_amber: bool) {
+        if reset {
+            *self = Self::settled(open);
+        } else {
+            if self.open != open {
+                self.from = self.phase();
+                self.open = open;
+                self.local_join = !open && within_amber;
+                self.elapsed = 0.0;
+            }
+            self.elapsed = (self.elapsed + dt).min(1.0);
+        }
+    }
+}
+
 pub struct Rig {
     pub face: [Spring; FACE_COUNT],
     pub props: [Spring; PROPS],
@@ -115,6 +157,8 @@ pub struct Rig {
     pub colors: [Rgb; 5],
     pub t: f32,
     pub targets: Targets,
+    /// Five gauge boundaries, from joined (0) to fully separated (1).
+    pub dm_gaps: [GaugeGap; 5],
     pub wind_dir: f32,
     pub grip_time: f32,
     /// Seconds since the number started handing back to the eyes (drives the small confirm sparkle).
@@ -144,6 +188,7 @@ impl Rig {
             colors: [[1.0; 3]; 5],
             t: 0.0,
             targets: Targets::default(),
+            dm_gaps: [GaugeGap::settled(true); 5],
             wind_dir: 1.0,
             grip_time: 0.0,
             confirm_time: 9.0,
@@ -196,6 +241,28 @@ impl Rig {
         }
         for (spring, target) in self.props.iter_mut().zip(targets.props) {
             spring.t = if target.is_finite() { target } else { 0.0 };
+        }
+        // These props encode a current observation/direction. A fading spring would
+        // draw the next scene's default colour or direction after the evidence ends.
+        for index in [p::I_CURVE, p::I_TURN, p::I_LIGHT, p::WIND] {
+            let spring = &mut self.props[index];
+            if spring.t == 0. {
+                spring.x = 0.;
+                spring.v = 0.;
+            }
+        }
+        // Only geometry has memory. A warning changes the palette on this very frame.
+        // Move along the same curve in either direction, including mid-transition reversals.
+        let orange = targets.dm_orange.unwrap_or(0.0);
+        let reset =
+            !self.inited || self.targets.props[p::DMG] == 0.0 || targets.props[p::DMG] == 0.0;
+        let within_amber = self.targets.dm_orange.is_some() && targets.dm_orange.is_some();
+        for (i, gap) in self.dm_gaps.iter_mut().enumerate() {
+            // Snap once per cell. Hysteresis lies between adjacent integer awareness
+            // samples, so rounding noise cannot keep restarting the same impulse.
+            let threshold = if gap.open && !reset { 0.18 } else { 0.25 };
+            let open = targets.dm_m == 0.0 || orange - i as f32 >= threshold;
+            gap.advance(open, dt, reset, within_amber);
         }
         self.update_digits(targets.val, dt);
         let leaving = self.inited

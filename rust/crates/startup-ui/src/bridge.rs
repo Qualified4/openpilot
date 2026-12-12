@@ -129,6 +129,7 @@ pub mod ffi {
         fn error(self: &EglApi) -> i32;
         fn create_image(self: &EglApi, display: u64, attributes: &[i32]) -> Result<u64>;
         fn destroy_image(self: &EglApi, display: u64, image: u64) -> bool;
+        fn active_texture(self: &EglApi, unit: u32);
         fn bind_image(self: &EglApi, texture: u32, image: u64);
         type Surface;
         type Image;

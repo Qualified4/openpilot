@@ -89,6 +89,9 @@ impl Context {
         }
         Ok(())
     }
+    pub fn active_texture(&self, unit: u32) {
+        self.api.active_texture(unit);
+    }
     pub fn create(&self, layout: FrameLayout, fd: BorrowedFd<'_>) -> Result<Image<'_>, EglError> {
         let (image, fd) = self.create_handle(layout, fd)?;
         Ok(Image {

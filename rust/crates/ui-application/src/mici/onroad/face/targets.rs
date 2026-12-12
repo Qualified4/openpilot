@@ -170,6 +170,7 @@ pub struct Targets {
     pub dm_n: f32,
     pub dm_m: f32,
     pub dm_col: Rgb,
+    pub dm_orange: Option<f32>,
     pub lock_p: f32,
     pub lock_ref: bool,
     pub hz_pct: f32,
@@ -229,6 +230,7 @@ impl Default for Targets {
             dm_n: 0.0,
             dm_m: 0.0,
             dm_col: DAY.amber,
+            dm_orange: None,
             lock_p: 0.0,
             lock_ref: false,
             hz_pct: 0.0,
@@ -759,8 +761,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::LidT, 0.16);
         }
         Scene::DmLook => {
-            x.on(p::DMG, 1.0);
-            dm_gauge(&mut x, s.awareness, 0, pal);
             x.set(
                 F::Gx,
                 clamp(s.pose_yaw.to_degrees() / 30.0, -1.0, 1.0) * -34.0,
@@ -775,8 +775,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Phone | Scene::Distracted => {
             let phone = out.scene == Scene::Phone;
-            x.on(p::DMG, 1.0);
-            dm_gauge(&mut x, s.awareness, s.dm_level, pal);
             if phone {
                 x.on(p::I_PHONE, 1.0);
             }
@@ -1117,6 +1115,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::Rot, sin(t * 1.7) * 0.07);
         }
     }
+    dm_gauge(&mut x, out, pal);
     finish(&mut x, out, pal);
     x.o
 }
@@ -1156,6 +1155,10 @@ fn cruise(x: &mut T, t: f32) {
     x.set(F::Gx, gx);
     x.set(F::Gy, gy);
     x.o.scan_gaze = true;
+    cruise_eyes(x, t, false);
+}
+
+fn cruise_eyes(x: &mut T, t: f32, focused: bool) {
     // idle eye styles change every 4–9 s, never twice the same in a row
     let (mut acc, mut k, mut prev, mut style) = (0.0, 0.0, -1, 0);
     for _ in 0..512 {
@@ -1180,7 +1183,9 @@ fn cruise(x: &mut T, t: f32) {
             x.set(F::LidT, 0.0);
         }
         2 => {
-            x.set(F::LidT, 0.22);
+            if !focused {
+                x.set(F::LidT, 0.22);
+            }
             x.set(F::LidB, 0.10);
         }
         3 => {
@@ -1193,11 +1198,41 @@ fn cruise(x: &mut T, t: f32) {
     }
 }
 
-/// Six pills fill as awareness drains, merge into one amber bar at the first warning, red from the second.
-fn dm_gauge(x: &mut T, awareness: f32, level: u8, pal: &Palette) {
-    x.o.dm_n = 6.0 * (1.0 - clamp(awareness, 0.0, 100.0) / 100.0);
-    x.o.dm_m = if level >= 1 { 1.0 } else { 0.0 };
-    x.o.dm_col = if level >= 2 { pal.bad } else { pal.amber };
+/// Vision scales all three timeouts together (monitoring/dm2.rs). Packet percentages
+/// truncate, so 61 and 38 each straddle an alert edge. Only the event selects the stage.
+fn dm_gauge(x: &mut T, out: &Output, pal: &Palette) {
+    let s = &out.signals;
+    if !s.started || !s.dm_vision {
+        return;
+    }
+    const FIRST: f32 = (100.0_f32 * 8.0 / 13.0).trunc();
+    const SECOND: f32 = (100.0_f32 * 5.0 / 13.0).trunc();
+    let warning = s.dm_level > 0;
+    let valid = (0.0..=100.0).contains(&s.awareness);
+    let filled = if warning {
+        6.0
+    } else if valid {
+        6.0 * ((100.0 - s.awareness) / (100.0 - FIRST)).min(1.0)
+    } else {
+        0.0
+    };
+    // Continue displaying the remaining fill after the gaze scene has ended.
+    if warning
+        || matches!(out.scene, Scene::DmLook | Scene::Phone | Scene::Distracted)
+        || (s.enabled && filled > 0.0)
+    {
+        x.on(p::DMG, 1.0);
+        x.o.dm_n = filled;
+        x.o.dm_m = if warning { 1.0 } else { 0.0 };
+        if s.dm_level == 1 {
+            x.o.dm_orange = Some(if valid {
+                6.0 * clamp((FIRST - s.awareness) / (FIRST - SECOND), 0.0, 1.0)
+            } else {
+                0.0
+            });
+        }
+        x.o.dm_col = if s.dm_level >= 2 { pal.bad } else { pal.amber };
+    }
 }
 
 /// Shared tail of mockup `targets()`: eGPU badge, blinker arrows, steering lean, Wi-Fi and the corner speed.
@@ -1227,6 +1262,11 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
     let calm = matches!(scene, Scene::Lead | Scene::Cruise);
     if calm && ov.focus {
         x.lead_look(out.t);
+        // Keep the upward gaze and shorter scans, but let ordinary cruise
+        // vary the eye shape. Close lead and acquisition keep their own pose.
+        if scene == Scene::Cruise && ov.acquire == 0.0 {
+            cruise_eyes(x, out.t, true);
+        }
         if ov.acquire > 0.0 {
             x.o.acquiring = true;
             x.set(F::LidT, x.get(F::LidT).max(0.78 * ov.acquire));

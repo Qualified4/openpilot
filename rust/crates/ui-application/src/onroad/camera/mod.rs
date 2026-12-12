@@ -127,7 +127,7 @@ impl CameraView {
         source: Rect,
         destination: Rect,
     ) -> Result<(), Error> {
-        if self.textures.bind(draw)? {
+        self.textures.draw(|luma, chroma| {
             let style = if self.config.compact {
                 Style::Compact {
                     engaged: self.context.ui.borrow().status != Status::Disengaged,
@@ -137,19 +137,13 @@ impl CameraView {
                 Style::Large
             };
             draw.camera(CameraDraw {
-                luma: self
-                    .textures
-                    .luma
-                    .as_ref()
-                    .ok_or(Error::Contract("camera texture missing"))?
-                    .id(),
-                chroma: self.textures.chroma.as_ref().map(|t| t.id()),
+                luma,
+                chroma,
                 source,
                 destination,
                 style,
-            })?;
-        }
-        Ok(())
+            })
+        })
     }
     pub fn close(&mut self) {
         self.textures.close();

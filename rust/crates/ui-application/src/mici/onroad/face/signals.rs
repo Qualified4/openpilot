@@ -1,6 +1,9 @@
 //! One frame of inputs for the face, copied out of the SubMaster and UI state.
 //! A topic that is missing or unreadable falls back to the neutral value: the face never fails a frame.
-use crate::state::{messages, UiState};
+use crate::{
+    signal_display,
+    state::{messages, UiState},
+};
 use openpilot_cereal::{
     car_capnp::car_state::GearShifter,
     log_capnp::{
@@ -8,6 +11,7 @@ use openpilot_cereal::{
         driver_monitoring_state::{AlertLevel, MonitoringPolicy},
         event,
         live_calibration_data::Status,
+        longitudinal_plan::LongitudinalPlanSource,
         onroad_event::EventName,
         selfdrive_state::AlertStatus,
         LaneChangeState,
@@ -127,7 +131,12 @@ pub struct Signals {
     pub lead_d: f32,
     pub lead_v: f32,
     pub fcw: bool,
-    pub traffic: i32,
+    /// Confirmed front light only (1 red, 2 green), never predicted trafficState.
+    pub traffic: u8,
+    pub set_kph: f32,
+    pub cluster_ratio: f32,
+    /// Cruise target in cluster km/h only while MPC binds on cruise.
+    pub binding_cruise: Option<f32>,
     pub lane_change: bool,
     pub face_detected: bool,
     pub dm_level: u8,
@@ -161,6 +170,28 @@ pub struct Signals {
 }
 
 impl Signals {
+    pub(super) fn curve_braking(&self) -> bool {
+        // navigation() takes min(set, desired); the planner then applies vCluRatio.
+        // A candidate or a rising target above ego is not a request to slow down.
+        let ratio = if self.cluster_ratio > 0.5 {
+            self.cluster_ratio
+        } else {
+            1.
+        };
+        self.source == Source::Vturn
+            && self.enabled
+            && self.long_active
+            && self.car_fresh
+            && !self.standstill
+            && (1..200).contains(&self.vturn_speed.unsigned_abs())
+            && (0.0..255.0).contains(&self.set_kph)
+            && self.desired_speed > 0.
+            && self.desired_speed < self.set_kph.min(145.)
+            && self.binding_cruise == Some(self.desired_speed)
+            && self.cluster_ratio.is_finite()
+            && self.desired_speed * ratio < self.v_ego * 3.6
+    }
+
     pub fn camera_target(&self) -> Option<f32> {
         (self.source == Source::Hda
             && self.desired_speed >= 2.0
@@ -198,6 +229,9 @@ impl Signals {
         lead_v: 0.0,
         fcw: false,
         traffic: 0,
+        set_kph: 0.,
+        cluster_ratio: 1.,
+        binding_cruise: None,
         lane_change: false,
         face_detected: true,
         dm_level: 0,
@@ -230,7 +264,7 @@ impl Signals {
     };
 
     /// Reads one frame. Each source is read on its own so one bad topic only neutralises its own fields.
-    pub fn read(ui: &UiState, sm: &State) -> Self {
+    pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Self {
         let mut s = Self::NEUTRAL;
         s.started = ui.started;
         s.personality = ui.personality;
@@ -243,7 +277,7 @@ impl Signals {
         let _ = selfdrive(&mut s, sm);
         let _ = control(&mut s, sm);
         let _ = radar(&mut s, sm);
-        let _ = plan(&mut s, sm);
+        let _ = plan(&mut s, sm, lights);
         let _ = model(&mut s, sm);
         let _ = monitoring(&mut s, sm);
         let _ = calibration(&mut s, sm);
@@ -303,6 +337,8 @@ fn car(s: &mut Signals, sm: &State) -> Read {
     s.right_blindspot = cs.get_right_blindspot();
     s.steering_deg = cs.get_steering_angle_deg();
     s.v_cruise = cs.get_v_cruise_cluster();
+    s.set_kph = cs.get_v_cruise();
+    s.cluster_ratio = cs.get_v_clu_ratio();
     s.brake_hold = cs.get_brake_hold_active();
     Ok(())
 }
@@ -343,10 +379,78 @@ fn radar(s: &mut Signals, sm: &State) -> Read {
     Ok(())
 }
 
-fn plan(s: &mut Signals, sm: &State) -> Read {
+fn fresh(sm: &State, name: &str) -> bool {
+    sm.topic(name)
+        .is_ok_and(|topic| topic.seen && topic.valid && topic.alive)
+}
+
+pub(super) fn confirmed_color(color: u8, tracks: &[signal_display::Track]) -> u8 {
+    let expected = match color {
+        1 => "red",
+        2 => "green",
+        _ => return 0,
+    };
+    // Same front region as plannerd::signal::start::front. Never reuse held boxes.
+    let mut found = false;
+    for track in tracks {
+        let [x1, y1, x2, y2] = track.bounds;
+        if track.held
+            || !(0.3..=0.75).contains(&((x1 + x2) / 2688.))
+            || !(0.08..=0.55).contains(&((y1 + y2) / 1520.))
+        {
+            continue;
+        }
+        if !track.confirmed || !(0.0..=0.35).contains(&track.age) || track.state != expected {
+            return 0;
+        }
+        found = true;
+    }
+    if found {
+        color
+    } else {
+        0
+    }
+}
+
+fn plan(s: &mut Signals, sm: &State, lights: &mut signal_display::Reader) -> Read {
     let plan = messages::longitudinal_plan(sm)?;
     s.fcw = plan.get_fcw();
-    s.traffic = plan.get_traffic_state();
+    if !fresh(sm, "longitudinalPlan") || !s.car_fresh {
+        return Ok(());
+    }
+    if fresh(sm, "carrotMan")
+        && fresh(sm, "carControl")
+        && fresh(sm, "selfdriveState")
+        && !plan.get_should_stop()
+        && plan.get_longitudinal_plan_source() == Ok(LongitudinalPlanSource::Cruise)
+    {
+        s.binding_cruise = Some(plan.get_cruise_target());
+    }
+    let color = plan.get_signal_observation_color();
+    if s.standstill
+        && !plan.get_signal_detection_suspended()
+        && matches!(color, 1 | 2)
+        && fresh(sm, "roadCameraState")
+    {
+        if let event::Which::RoadCameraState(camera) =
+            sm.topic("roadCameraState")?.event()?.which()?
+        {
+            let camera = camera?;
+            let frame = (
+                camera.get_frame_id(),
+                camera.get_timestamp_eof() as f64 * 1e-9,
+                1344,
+                760,
+                false,
+            );
+            let tracks = lights.read(
+                signal_display::monotonic(),
+                Some(frame),
+                signal_display::display_requested,
+            );
+            s.traffic = confirmed_color(color, &tracks);
+        }
+    }
     Ok(())
 }
 

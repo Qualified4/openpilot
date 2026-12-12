@@ -2,6 +2,7 @@ use openpilot_msgq::{VisionFrame, VisionLayout, VisionMetadata};
 use openpilot_startup_ui::{
     camera::PlaneFormat,
     egl::{Context, FrameLayout, OwnedImage},
+    gles::GlesApi,
 };
 use openpilot_ui_framework::{
     draw::{Draw, PixelBuffer, TextureResource},
@@ -13,11 +14,79 @@ use std::{
     rc::Rc,
 };
 
+// Raylib binds the quad texture as GL_TEXTURE_2D. The samplerExternalOES on
+// the same unit needs a different name, first bound as GL_TEXTURE_EXTERNAL_OES.
+const TEXTURE0: u32 = 0x84C0;
+const ACTIVE_TEXTURE: u32 = 0x84E0;
+const EXTERNAL: u32 = 0x8D65;
+const BINDING_EXTERNAL: u32 = 0x8D67;
+const TEXTURE_2D: u32 = 0x0DE1;
+const BINDING_2D: u32 = 0x8069;
+
+struct External {
+    gl: GlesApi,
+    name: u32,
+}
+
+impl External {
+    fn new(mut gl: GlesApi) -> Result<Self, Error> {
+        let name = gl.generate_texture()?;
+        if name == 0 {
+            return Err(Error::Contract("external texture allocation failed"));
+        }
+        Ok(Self { gl, name })
+    }
+
+    fn bind<'a>(&'a mut self, egl: &'a Context, image: &OwnedImage) -> Binding<'a> {
+        let active = self.gl.integer(ACTIVE_TEXTURE) as u32;
+        egl.active_texture(TEXTURE0);
+        let external = self.gl.integer(BINDING_EXTERNAL) as u32;
+        let plane = self.gl.integer(BINDING_2D) as u32;
+        image.bind(self.name);
+        Binding {
+            gl: &mut self.gl,
+            egl,
+            active,
+            external,
+            plane,
+        }
+    }
+}
+
+impl Drop for External {
+    fn drop(&mut self) {
+        if let Err(err) = self.gl.delete_texture(self.name) {
+            eprintln!("Failed to delete external camera texture: {err}");
+        }
+    }
+}
+
+struct Binding<'a> {
+    gl: &'a mut GlesApi,
+    egl: &'a Context,
+    active: u32,
+    external: u32,
+    plane: u32,
+}
+
+impl Drop for Binding<'_> {
+    fn drop(&mut self) {
+        self.egl.active_texture(TEXTURE0);
+        for (target, name) in [(EXTERNAL, self.external), (TEXTURE_2D, self.plane)] {
+            if let Err(err) = self.gl.bind_texture(target, name) {
+                eprintln!("Failed to restore camera texture binding: {err}");
+            }
+        }
+        self.egl.active_texture(self.active);
+    }
+}
+
 pub(super) struct Textures {
     pub frame: Option<VisionMetadata>,
     pub luma: Option<Box<dyn TextureResource>>,
     pub chroma: Option<Box<dyn TextureResource>>,
     egl: Option<Rc<Context>>,
+    external: Option<External>,
     images: HashMap<usize, OwnedImage>,
     bytes: Vec<u8>,
     pending_image: Option<(usize, FrameLayout, OwnedFd)>,
@@ -48,12 +117,14 @@ impl Textures {
             luma,
             chroma: None,
             egl,
+            external: None,
             images: HashMap::new(),
             bytes: Vec::new(),
             pending_image: None,
         })
     }
     pub fn initialize(&mut self, layout: VisionLayout, draw: &mut dyn Draw) -> Result<(), Error> {
+        self.external = None;
         self.images.clear();
         self.pending_image = None;
         if self.egl.is_none() {
@@ -101,11 +172,14 @@ impl Textures {
         self.frame = Some(metadata);
         Ok(())
     }
-    pub fn bind(&mut self, draw: &dyn Draw) -> Result<bool, Error> {
+    pub fn draw(
+        &mut self,
+        draw: impl FnOnce(u32, Option<u32>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let Some(frame) = self.frame else {
-            return Ok(false);
+            return Ok(());
         };
-        if let Some(egl) = &self.egl {
+        let _binding = if let Some(egl) = &self.egl {
             if let Some((index, layout, fd)) = &self.pending_image {
                 if *index == frame.index {
                     match egl.create_owned(*layout, fd.as_fd()) {
@@ -115,23 +189,31 @@ impl Textures {
                         }
                         Err(error) => {
                             eprintln!("Failed to create EGL image: {error}");
-                            return Ok(false);
+                            return Ok(());
                         }
                     }
                 }
             }
             let Some(image) = self.images.get(&frame.index) else {
-                return Ok(false);
+                return Ok(());
             };
-            let texture = self
-                .luma
-                .as_ref()
-                .ok_or(Error::Contract("external camera texture missing"))?;
-            image.bind(draw.native_texture(texture.id())?);
-        }
-        Ok(true)
+            if self.external.is_none() {
+                self.external = Some(External::new(GlesApi::open("libGLESv2.so")?)?);
+            }
+            self.external
+                .as_mut()
+                .map(|texture| texture.bind(egl, image))
+        } else {
+            None
+        };
+        let quad = self
+            .luma
+            .as_ref()
+            .ok_or(Error::Contract("camera texture missing"))?;
+        draw(quad.id(), self.chroma.as_ref().map(|t| t.id()))
     }
     pub fn close(&mut self) {
+        self.external = None;
         self.images.clear();
         self.pending_image = None;
         self.frame = None;
@@ -139,4 +221,93 @@ impl Textures {
         self.chroma = None;
         self.bytes.clear();
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn external_camera_egl_binding_lifetime() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, process::Command};
+    let temp = tempfile::tempdir()?;
+    let source = temp.path().join("camera.c");
+    let library = temp.path().join("camera.so");
+    fs::write(
+        &source,
+        r#"
+#define glGetIntegerv old_query
+#define glActiveTexture old_active
+#define glBindTexture old_bind
+#define glEGLImageTargetTexture2DOES old_target
+#define eglGetProcAddress old_proc
+#include "cluster_gles_dmabuf_provider.c"
+#undef glGetIntegerv
+#undef glActiveTexture
+#undef glBindTexture
+#undef glEGLImageTargetTexture2DOES
+#undef eglGetProcAddress
+static unsigned int unit=0x84C1, external=17, samples;
+void glActiveTexture(unsigned int value){unit=value;}
+void glGetIntegerv(unsigned int pname, int *value){
+  switch(pname){
+    case 0x84E0:*value=unit;break;
+    case 0x8D67:*value=external;break;
+    case 1:*value=live_textures;break;
+    case 2:*value=samples;break;
+    case 3:*value=live_images;break;
+    default:old_query(pname,value);
+  }
+}
+void glBindTexture(unsigned int target,unsigned int name){
+  if(unit!=0x84C0) error_code=0x502;
+  if(target==0x8D65 && name!=texture) external=name;
+  else if(target==0x0DE1 && name!=external) texture=name;
+  else error_code=0x502;
+}
+void glEGLImageTargetTexture2DOES(unsigned int target,void *image){
+  if(target==0x8D65 && external==next_texture && live_textures==1 && image) ++samples;
+  else error_code=0x502;
+}
+void *eglGetProcAddress(const char *name){
+  if(!strcmp(name,"glEGLImageTargetTexture2DOES")) return (void *)glEGLImageTargetTexture2DOES;
+  return old_proc(name);
+}
+"#,
+    )?;
+    assert!(Command::new("cc")
+        .args(["-shared", "-fPIC", "-I../../tools/fixtures"])
+        .arg(source)
+        .arg("-o")
+        .arg(&library)
+        .status()?
+        .success());
+    let path = library.to_str().unwrap();
+    let egl = Rc::new(Context::with_libraries(path, path)?);
+    let gl = GlesApi::open(path)?;
+    let file = fs::File::open("/dev/null")?;
+    for _ in 0..2 {
+        let image = egl.create_owned(
+            FrameLayout {
+                width: 16,
+                height: 8,
+                stride: 16,
+                uv_offset: 128,
+            },
+            file.as_fd(),
+        )?;
+        let mut texture = External::new(GlesApi::open(path)?)?;
+        for _ in 0..2 {
+            {
+                let binding = texture.bind(&egl, &image);
+                assert_eq!(gl.integer(ACTIVE_TEXTURE), TEXTURE0 as i32);
+                assert_ne!(gl.integer(BINDING_EXTERNAL), gl.integer(BINDING_2D));
+                binding.gl.bind_texture(TEXTURE_2D, 42)?;
+                egl.active_texture(TEXTURE0 + 2);
+            }
+            assert_eq!(gl.integer(ACTIVE_TEXTURE), (TEXTURE0 + 1) as i32);
+            assert_eq!(gl.integer(BINDING_EXTERNAL), 17);
+            assert_eq!(gl.integer(BINDING_2D), 23);
+            assert_eq!(gl.error(), 0);
+        }
+    }
+    assert_eq!((gl.integer(1), gl.integer(2), gl.integer(3)), (0, 4, 0));
+    Ok(())
 }

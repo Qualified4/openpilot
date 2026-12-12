@@ -18,6 +18,26 @@ use openpilot_ui_framework::{
 };
 use std::f32::consts::PI;
 
+pub(super) fn gauge_kick(gaps: impl Iterator<Item = f32>) -> f32 {
+    // Never add simultaneous impacts: a five-way join has the same 4 px limit.
+    let impulse = gaps.fold(0.0_f32, |kick, phase| {
+        (-phase).max(kick * (1.0 - ease(phase)))
+    });
+    4.0 * clamp(impulse / 0.175, 0.0, 1.0)
+}
+
+pub(super) fn gauge_end_kicks(rig: &Rig, mut gaps: [f32; 5]) -> (f32, f32) {
+    for (phase, gap) in gaps.iter_mut().zip(rig.dm_gaps) {
+        if gap.local_join {
+            *phase = phase.max(0.0);
+        }
+    }
+    (
+        gauge_kick(gaps.into_iter().rev()),
+        gauge_kick(gaps.into_iter()),
+    )
+}
+
 pub const W: f32 = 536.0;
 /// Half the mockup's 6 px eye stroke (`lineWidth = 6`, `lineJoin = round`).
 const STROKE: f32 = 3.0;
@@ -202,6 +222,69 @@ impl Pen<'_> {
             width: w * self.s,
             height: h * self.s,
         }
+    }
+    /// Keep both horizontal edges fixed. Only the tips slide along the x axis.
+    /// The body and its halo follow the same contour, without overdraw at the join.
+    fn gauge_span(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        gap: f32,
+        left: f32,
+        right: f32,
+        col: Rgb,
+        glow: f32,
+        alpha: f32,
+    ) -> Result<(), Error> {
+        for (pad, opacity) in [(2.0, glow), (0.0, alpha)] {
+            if opacity <= 0.004 {
+                continue;
+            }
+            let half = h * 0.5 + pad;
+            let radius = if w < h { 4.5 + pad } else { half };
+            if left == 1.0 && right == 1.0 {
+                self.rrect(
+                    x - pad,
+                    y - half,
+                    w + 2.0 * pad,
+                    half * 2.0,
+                    radius,
+                    col,
+                    opacity,
+                )?;
+                continue;
+            }
+            // Sample each end from its tip to the flat top (right end in reverse).
+            let mut pts = [Point::default(); 36];
+            for (j, phase) in [left, right].into_iter().enumerate() {
+                let pull = clamp(phase, 0.0, 1.0);
+                let retreat = 1.5 * clamp((phase - 1.0) / 0.175, 0.0, 1.0);
+                let extra = lerp(gap * 0.5, pad, pull) - retreat;
+                let opposite = if j == 0 { right } else { left };
+                let cap = lerp(half, radius, ease(opposite));
+                // Flatten the facing corners as they meet. Reserve the centre of
+                // even the narrowest cell for its full-height straight shoulder.
+                let depth = cap * pull;
+                let r = depth.min(w * 0.5 + extra - 0.5);
+                for i in 0..=8 {
+                    let u = i as f32 / 8.0;
+                    let dx = r * u * u - extra;
+                    let arc = 1.0 - (1.0 - (1.0 - u * u).powi(2)).sqrt();
+                    let dy = half - depth * arc;
+                    let (n, px) = if j == 0 {
+                        (i, x + dx)
+                    } else {
+                        (17 - i, x + w - dx)
+                    };
+                    pts[2 * n] = self.pt(px, y - dy);
+                    pts[2 * n + 1] = self.pt(px, y + dy);
+                }
+            }
+            self.strip(&pts, col, opacity)?;
+        }
+        Ok(())
     }
     fn rrect(
         &mut self,
@@ -1661,35 +1744,65 @@ impl Painter {
                 )?;
             }
         }
-        if a(p::DMG) > 0.01 {
-            let k = a(p::DMG);
+        // A warning must be visible even on the first frame of the gauge's entrance.
+        if tg.dm_m > 0.0 || a(p::DMG) > 0.01 {
+            let k = a(p::DMG).max(tg.dm_m);
             let (pw, gap, y, h) = (10.0, 5.0, 72.0, 16.0);
-            let tw = 6.0 * pw + 5.0 * gap;
             let x0 = 18.0;
-            pen.zoom((x0 + tw / 2.0, y), grow(rig, p::DMG), |pen| {
-                if tg.dm_m >= 0.999 {
-                    pen.rrect(
-                        x0 - 2.0,
-                        y - h / 2.0 - 2.0,
-                        tw + 4.0,
-                        h + 4.0,
-                        h / 2.0 + 2.0,
-                        tg.dm_col,
-                        k * 0.25,
+            let gaps = rig.dm_gaps.map(|gap| gap.phase());
+            if tg.dm_m > 0.0 || gaps != [1.0; 5] {
+                // Only warning transitions move both ends. During amber recovery
+                // the newly attached cell springs left into the preceding gap.
+                let (left_kick, right_kick) = gauge_end_kicks(rig, gaps);
+                // Draw a single span across every uninterrupted run of yellow.
+                let mut first = 0;
+                for (i, right) in gaps.into_iter().chain([1.0]).enumerate() {
+                    if right <= 0.0 && tg.dm_orange.unwrap_or(0.0) <= i as f32 {
+                        continue;
+                    }
+                    let left = if first == 0 { 1.0 } else { gaps[first - 1] };
+                    let l = if first < 5 && rig.dm_gaps[first].local_join && gaps[first] < 0.0 {
+                        1.5 * clamp(-gaps[first] / 0.175, 0.0, 1.0) * ease(left)
+                    } else if first == 0 {
+                        left_kick
+                    } else {
+                        0.0
+                    };
+                    let r = if i == 5 { right_kick } else { 0.0 };
+                    let x = x0 + first as f32 * (pw + gap) - l;
+                    let width = pw + (i - first) as f32 * (pw + gap) + l + r;
+                    let t = ease(tg.dm_orange.unwrap_or(0.0) - first as f32);
+                    let col = if tg.dm_m > 0.0 {
+                        mix(tg.dm_col, [255.0, 132.0, 28.0], t)
+                    } else {
+                        pal.fg
+                    };
+                    let glow = 0.25 + 0.4 * t * (1.0 - t) * ease(right);
+                    let fill = clamp(tg.dm_n - first as f32, 0.0, 1.0);
+                    pen.gauge_span(
+                        x,
+                        y,
+                        width,
+                        h,
+                        gap,
+                        left,
+                        right,
+                        col,
+                        k * glow * tg.dm_m,
+                        k * (0.14 + 0.86 * fill),
                     )?;
-                    pen.rrect(x0, y - h / 2.0, tw, h, h / 2.0, tg.dm_col, k)?;
-                } else {
-                    for i in 0..6 {
-                        let x = x0 + i as f32 * (pw + gap);
-                        let fill = clamp(tg.dm_n - i as f32, 0.0, 1.0);
-                        pen.rrect(x, y - h / 2.0, pw, h, 4.5, WHITE, k * 0.14)?;
-                        if fill > 0.0 {
-                            pen.rrect(x, y - h / 2.0, pw, h, 4.5, pal.fg, k * fill)?;
-                        }
+                    first = i + 1;
+                }
+            } else {
+                for i in 0..6 {
+                    let x = x0 + i as f32 * (pw + gap);
+                    let fill = clamp(tg.dm_n - i as f32, 0.0, 1.0);
+                    pen.rrect(x, y - h / 2.0, pw, h, 4.5, WHITE, k * 0.14)?;
+                    if fill > 0.0 {
+                        pen.rrect(x, y - h / 2.0, pw, h, 4.5, pal.fg, k * fill)?;
                     }
                 }
-                Ok(())
-            })?;
+            }
         }
         if a(p::LOCK) > 0.01 {
             let (k, y, x) = (a(p::LOCK), 74.0, 32.0);

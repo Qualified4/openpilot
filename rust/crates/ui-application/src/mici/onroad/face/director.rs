@@ -5,14 +5,6 @@ use super::{
     signals::{Calibration, Events, Gear, Signals, Source},
 };
 
-/// Hard acceleration: aEgo ≥ +1.6 held 0.5 s enters, < +1.0 leaves (PLAN §1-4, p99 of 4 drives).
-pub const ACCEL_ON: f32 = 1.6;
-pub const ACCEL_OFF: f32 = 1.0;
-pub const ACCEL_HOLD: f64 = 0.5;
-/// Hard braking: aEgo ≤ −2.5 held 0.3 s enters, > −1.5 leaves.
-pub const BRAKE_ON: f32 = -2.5;
-pub const BRAKE_OFF: f32 = -1.5;
-pub const BRAKE_HOLD: f64 = 0.3;
 /// Gear debounce: P→R→N→D passes R for 0.08–0.09 s and N for 0.05–0.11 s on the real car.
 pub const GEAR_D_HOLD: f64 = 0.3;
 pub const GEAR_R_HOLD: f64 = 0.5;
@@ -95,28 +87,29 @@ struct Shot {
     duration: f64,
 }
 
-/// `enter` held for `hold` seconds turns on; losing `keep` turns off.
-#[derive(Clone, Copy, Debug, Default)]
-struct Latch {
-    since: Option<f64>,
-    on: bool,
+/// Acceleration-only branch of Hyundai cluster_hud::drive_highlight.
+/// Mode and lateral-control colours are not acceleration measurements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Highlight {
+    #[default]
+    None,
+    Accel,
+    Brake,
 }
-impl Latch {
-    fn step(&mut self, now: f64, enter: bool, keep: bool, hold: f64) -> bool {
-        if self.on {
-            if !keep {
-                self.on = false;
-                self.since = None;
-            }
-        } else if enter {
-            let since = *self.since.get_or_insert(now);
-            if now - since >= hold - 1e-6 {
-                self.on = true;
-            }
+
+impl Highlight {
+    pub(super) fn next(self, accel_kph_s: f64, speed_kph: f64) -> Self {
+        if (self == Self::Brake && accel_kph_s < -1. && speed_kph > 1.)
+            || (self == Self::Accel && accel_kph_s > 5.)
+        {
+            self
+        } else if accel_kph_s < -10. {
+            Self::Brake
+        } else if accel_kph_s > 10. {
+            Self::Accel
         } else {
-            self.since = None;
+            Self::None
         }
-        self.on
     }
 }
 
@@ -163,11 +156,9 @@ const fn shot_timing(scene: Scene) -> (f64, f64) {
         Scene::DmFound => (1.0, 1.8),
         Scene::HoldRefuse => (1.5, 1.9),
         Scene::Impact => (0.0, 3.6),
-        // "휴~" after FCW / AEB; a short rebound after hard braking / acceleration
+        // "휴~" after FCW / AEB
         Scene::Fcw => (2.4, 1.6),
         Scene::Aeb => (2.8, 1.6),
-        Scene::HardBrake | Scene::LeadBrake => (1.7, 0.4),
-        Scene::HardAccel => (1.8, 0.4),
         _ => (0.0, 1.5),
     }
 }
@@ -190,7 +181,6 @@ const fn shot_rank(scene: Scene) -> u8 {
         Scene::Impact => 1,
         Scene::HoldRefuse | Scene::NoEngage => 2,
         Scene::Cutin | Scene::Ldw | Scene::LaneBlocked => 3,
-        Scene::HardBrake | Scene::LeadBrake | Scene::HardAccel => 4,
         Scene::Engage | Scene::Disengage => 5,
         _ => 6,
     }
@@ -324,11 +314,11 @@ pub struct Director {
     last: Option<f64>,
     scene: Scene,
     scene_start: f64,
+    dm_gaze: Option<(f32, f32, f32)>,
     shot: Option<Shot>,
     fired: [f64; Scene::ALL.len()],
     gear: GearFilter,
-    accel: Latch,
-    brake: Latch,
+    highlight: Highlight,
     lead: bool,
     prev: Signals,
     prev_gear: Gear,
@@ -356,11 +346,11 @@ impl Director {
             last: None,
             scene: Scene::Boot,
             scene_start: 0.0,
+            dm_gaze: None,
             shot: None,
             fired: [f64::NEG_INFINITY; Scene::ALL.len()],
             gear: GearFilter::default(),
-            accel: Latch::default(),
-            brake: Latch::default(),
+            highlight: Highlight::None,
             lead: false,
             prev: Signals::NEUTRAL,
             prev_gear: Gear::Other,
@@ -422,18 +412,19 @@ impl Director {
     pub fn step(&mut self, now: f64, signals: Signals) -> Output {
         let mut s = signals;
         s.sanitize();
-        let now = if now.is_finite() {
+        let invalid_clock = !now.is_finite();
+        let now = if !invalid_clock {
             now
         } else {
             self.last.unwrap_or(0.0)
         };
-        if self
-            .last
-            .is_some_and(|last| now < last || now - last > MAX_GAP)
-        {
+        let reset = invalid_clock
+            || self
+                .last
+                .is_some_and(|last| now < last || now - last > MAX_GAP);
+        if reset {
             self.motion = MotionEdges::default();
-            self.accel = Latch::default();
-            self.brake = Latch::default();
+            self.highlight = Highlight::None;
             self.gear.since = now;
             self.face_lost_since = None;
         }
@@ -442,19 +433,13 @@ impl Director {
         self.edges(now, &s, &p);
 
         // ---- continuous physics ----
-        let moving = s.v_ego > 1.0;
-        let accel = self.accel.step(
-            now,
-            moving && s.a_ego >= ACCEL_ON,
-            s.a_ego >= ACCEL_OFF,
-            ACCEL_HOLD,
-        );
-        let brake = self.brake.step(
-            now,
-            moving && s.a_ego <= BRAKE_ON,
-            s.a_ego <= BRAKE_OFF,
-            BRAKE_HOLD,
-        );
+        self.highlight = if s.started && s.car_fresh {
+            self.highlight
+                .next(f64::from(s.a_ego) * 3.6, f64::from(s.v_ego) * 3.6)
+        } else {
+            Highlight::None
+        };
+        let brake = self.highlight == Highlight::Brake;
         self.lead = lead_close(&s, self.lead);
         let alarm = if !s.started {
             None
@@ -466,18 +451,15 @@ impl Director {
             Some(Scene::LeadBrake)
         } else if brake {
             Some(Scene::HardBrake)
-        } else if accel {
+        } else if self.highlight == Highlight::Accel {
             Some(Scene::HardAccel)
         } else {
             None
         };
         if alarm != self.alarm {
-            if let Some(old) = self.alarm {
-                // A release phase plays only when the alarm ends, not when it turns into its sibling
-                // or into a lesser alarm under FCW/AEB (FCW + hard braking keeps the FCW face).
-                let same = alarm.is_some_and(|a| family(a) == family(old));
-                let lesser = family(old) == 2 && alarm.is_some();
-                if !same && !lesser && s.started {
+            // Only collision alarms have a release scene. End motion cues on the HUD edge.
+            if let Some(old @ (Scene::Fcw | Scene::Aeb)) = self.alarm {
+                if alarm.is_none() && s.started {
                     self.fire(now, old, true);
                 }
             }
@@ -559,7 +541,30 @@ impl Director {
             self.state_scene(&s, gear, gas, steer_override)
         };
 
-        if scene != self.scene {
+        // Only extend a visible look into plain cruising. Never replay the remainder
+        // after another scene or an axis reaction has taken over.
+        let mut overlays = self.overlays(now, scene, &s);
+        let mut display = s;
+        let mut scene = scene;
+        if scene == Scene::DmLook {
+            self.dm_gaze = Some((s.pose_yaw, s.pose_pitch, s.steering_deg));
+        } else if scene == Scene::Cruise
+            && !reset
+            && overlays.react.is_none()
+            && now - self.scene_start < 1.0
+        {
+            if let Some((yaw, pitch, steer)) = self.dm_gaze {
+                scene = Scene::DmLook;
+                display.pose_yaw = yaw;
+                display.pose_pitch = pitch;
+                display.steering_deg = steer;
+                overlays = self.overlays(now, scene, &s);
+            }
+        } else {
+            self.dm_gaze = None;
+        }
+
+        if scene != self.scene || (reset && scene == Scene::DmLook) {
             self.scene_start = if self.scene == Scene::Speedup && scene == Scene::Limit {
                 now - 3.3
             } else {
@@ -579,7 +584,6 @@ impl Director {
             }
             None => now - self.scene_start,
         };
-        let mut overlays = self.overlays(now, scene, &s);
         self.motion.update(now, scene, &s, &p, &mut overlays);
         self.prev = s;
         Output {
@@ -587,7 +591,7 @@ impl Director {
             t: t.clamp(0.0, 1.0e6) as f32,
             overlays,
             speed_dir: self.speed_dir,
-            signals: s,
+            signals: display,
         }
     }
 
@@ -712,8 +716,7 @@ impl Director {
             Scene::DmSearch
         } else if navigating(Source::Atc) || (s.enabled && s.atc_active) {
             Scene::Atc
-        } else if navigating(Source::Vturn) && (1..200).contains(&s.vturn_speed.abs()) {
-            // vTurnSpeed is only an active curve target while |v| < 200
+        } else if s.curve_braking() {
             Scene::Curve
         } else if navigating(Source::Hda) && s.desired_speed < s.v_cruise {
             Scene::Limit

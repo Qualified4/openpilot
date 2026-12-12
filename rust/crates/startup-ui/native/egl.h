@@ -12,6 +12,7 @@ public:
   int32_t error() const;
   uint64_t create_image(uint64_t display, rust::Slice<const int32_t> attributes) const;
   bool destroy_image(uint64_t display,uint64_t image) const;
+  void active_texture(uint32_t unit) const;
   void bind_image(uint32_t texture,uint64_t image) const;
   bool prepare_images() const;
   void image_target(uint32_t target,uint64_t image) const;

@@ -52,6 +52,7 @@ const CLOCK_WRAP: f64 = 7400.0;
 
 pub struct FaceView {
     director: Director,
+    lights: crate::signal_display::Reader,
     rig: Rig,
     painter: Painter,
     yoke: Option<Box<dyn TextureResource>>,
@@ -166,6 +167,7 @@ impl FaceView {
     pub fn new() -> Self {
         Self {
             director: Director::new(),
+            lights: Default::default(),
             rig: Rig::new(),
             painter: Painter::new(),
             yoke: None,
@@ -195,7 +197,7 @@ impl FaceView {
         let signals = {
             let ui = context.ui.borrow();
             let messages = context.messages.borrow();
-            Signals::read(&ui, &messages.state)
+            Signals::read(&ui, &messages.state, &mut self.lights)
         };
         self.render_signals(signals, rect, now, draw).map(|_| ())
     }

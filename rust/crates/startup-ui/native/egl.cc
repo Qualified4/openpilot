@@ -60,6 +60,7 @@ uint64_t EglApi::create_image(uint64_t display,rust::Slice<const int32_t> attrib
   return reinterpret_cast<uintptr_t>(state->create(reinterpret_cast<void *>(display),nullptr,0x3270,nullptr,attributes.data()));
 }
 bool EglApi::destroy_image(uint64_t display,uint64_t image)const{return state->destroy(reinterpret_cast<void *>(display),reinterpret_cast<void *>(image))!=0;}
+void EglApi::active_texture(uint32_t unit)const{state->active(unit);}
 void EglApi::bind_image(uint32_t texture,uint64_t image)const{state->active(0x84C0);state->bind(0x8D65,texture);state->image_target(0x8D65,reinterpret_cast<void *>(image));}
 bool EglApi::prepare_images()const {
   auto create=state->proc("eglCreateImageKHR"),destroy=state->proc("eglDestroyImageKHR"),target=state->proc("glEGLImageTargetTexture2DOES");
