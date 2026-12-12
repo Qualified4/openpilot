@@ -281,7 +281,15 @@ impl Pen<'_> {
     }
     /// Round caps and 135° bends share one strip. The glow occupies only the
     /// band outside it, so even a nearly transparent Z has no brighter joints.
-    fn sleep_letter(&mut self, x: f32, y: f32, r: f32, c: Rgb, alpha: f32) -> Result<(), Error> {
+    fn sleep_letter(
+        &mut self,
+        x: f32,
+        y: f32,
+        r: f32,
+        c: Rgb,
+        alpha: f32,
+        glow: f32,
+    ) -> Result<(), Error> {
         let shape = |h: f32| {
             let mut strip = [Point::default(); 48];
             let inset = h * (1.0 + std::f32::consts::SQRT_2);
@@ -303,7 +311,7 @@ impl Pen<'_> {
         };
         let h = r * 0.26;
         let body = shape(h);
-        if alpha * 0.07 > 0.004 {
+        if glow > 0.004 {
             let outer = shape(h + 2.0);
             let mut rim = [Point::default(); 98];
             // Follow the two edges in opposite directions and close at the tip.
@@ -314,9 +322,9 @@ impl Pen<'_> {
             for (pair, i) in rim.chunks_exact_mut(2).zip(edges) {
                 pair.copy_from_slice(&[outer[i], body[i]]);
             }
-            self.strip(&rim, c, alpha * 0.07)?;
+            self.strip(&rim, c, glow)?;
         }
-        self.strip(&body, c, alpha * 0.68)
+        self.strip(&body, c, alpha)
     }
     /// Horizontal spans, top to bottom. Right first for raylib winding.
     fn spans<const N: usize>(
@@ -1842,7 +1850,7 @@ impl Painter {
                 let x = 339.0 + 53.0 * u;
                 let y = 101.0 - 68.0 * u;
                 let r = 3.6 + 4.6 * u;
-                pen.sleep_letter(x, y, r, col(EYE), alpha)?;
+                pen.sleep_letter(x, y, r, col(EYE), alpha * 0.68, alpha * 0.07)?;
             }
         }
 
@@ -2125,7 +2133,9 @@ impl Painter {
                     * (ph * 5.0).min(1.0)
                     * (1.0 - ease_in(clamp((ph - 0.6) / 0.4, 0.0, 1.0)));
                 let x = fx + sep / 2.0 + 56.0 + ph * 70.0 + sin(ph * 7.0 + i as f32) * 7.0;
-                pen.text("Z", Font::Bold, z * k, x, fy - 18.0 - ph * 92.0, pal.fg, al)?;
+                // With round caps the height is 2.52r, matching the old 0.73em cap height.
+                let y = fy - 18.0 - ph * 92.0;
+                pen.sleep_letter(x, y, z * k * 0.29, pal.fg, al, 0.0)?;
             }
         }
         if a(p::PROG) > 0.01 {
@@ -2791,7 +2801,9 @@ impl Painter {
             // leaving at least 0.05r between the ink and the red arc.
             let nominal = r * 0.95;
             let w = self.text_width(pen, Face::Num, text, nominal);
-            let radius = (w * 0.5).hypot(nominal * 0.37);
+            let x = w * 0.5;
+            let y = nominal * 0.37;
+            let radius = (x * x + y * y).sqrt();
             let size = nominal * (0.69 * r / radius.max(0.01)).min(1.0);
             self.font_text(
                 pen,
