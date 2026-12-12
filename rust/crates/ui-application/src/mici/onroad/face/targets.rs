@@ -161,6 +161,11 @@ pub struct Doze {
 }
 
 impl Doze {
+    const CLOSED: f32 = 4.5;
+    const SECOND: f32 = 3.6;
+    const DROP: f32 = 1.1 + 0.25;
+    pub const BREATH: f32 = 4.0;
+
     fn at(t: f32) -> Self {
         // Heavy blink, slower blink with a smaller reopening, then drift shut.
         let closure = if t < 0.4 {
@@ -175,12 +180,12 @@ impl Doze {
             0.56 + 0.44 * ease((t - 2.5) / 2.0)
         };
         // Only the first nod recovers. The second settles into a rightward lean.
-        let elapsed = (t - 4.5).max(0.0);
+        let elapsed = (t - Self::CLOSED).max(0.0);
         let drop = |s: f32| 0.32 * ease(s / 1.1) + 0.68 * ease((s - 1.1) / 0.25);
         let first = drop(elapsed) - ease((elapsed - 1.7) / 1.05);
-        let second = drop(elapsed - 3.6);
+        let second = drop(elapsed - Self::SECOND);
         // A shorter inhale and longer exhale, starting at rest.
-        let phase = elapsed % 4.0;
+        let phase = elapsed % Self::BREATH;
         let inhale = ease(phase / 1.7) - ease((phase - 1.7) / 2.3);
         Self {
             closure,
@@ -203,6 +208,7 @@ pub struct Targets {
     pub acquiring: bool,
     pub resting: bool,
     pub sleep: Option<Doze>,
+    pub zzz_age: Option<f32>,
     pub wake_age: Option<f32>,
     pub slow: bool,
     pub slow_gaze: bool,
@@ -269,6 +275,7 @@ impl Default for Targets {
             acquiring: false,
             resting: false,
             sleep: None,
+            zzz_age: None,
             wake_age: None,
             slow: false,
             slow_gaze: false,
@@ -480,7 +487,8 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             || !s.enabled
             || !s.long_active
             || (x.o.camera_braking && out.scene != Scene::Cam)
-            || (s.bump_braking() && out.scene != Scene::Bump));
+            || (s.bump_braking() && out.scene != Scene::Bump)
+            || (s.school_braking() && out.scene != Scene::School));
     x.o.bsd = (ov.bsd_left, ov.bsd_right);
     x.o.badge = ov.badge;
     // lead car drawing follows the real gap: far (≥ 40 m) small at the top, near (≤ 6 m) big and low
@@ -818,9 +826,10 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.o.slow_gaze = true;
             } else {
                 x.o.light_green = true;
-                // A late green signal changes the icon, not the sleeping eyelids.
-                if ov.stopped_secs < REST_AFTER {
-                    x.pop(clamp(t / 0.36, 0.0, 1.0), 0.88);
+                // Only start a pop that can finish before the eyelids begin to close.
+                const POP_SECS: f32 = 0.36;
+                if ov.stopped_secs < REST_AFTER && ov.stopped_secs - t <= REST_AFTER - POP_SECS {
+                    x.pop(clamp(t / POP_SECS, 0.0, 1.0), 0.88);
                 }
                 x.set(F::Gy, -2.0);
                 x.set(F::Eh, 86.0);
@@ -1204,7 +1213,13 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     if ov.stopped_secs >= REST_AFTER
         && matches!(out.scene, Scene::Stop | Scene::Hold | Scene::TrafficLight)
     {
-        x.o.sleep = Some(Doze::at(ov.stopped_secs - REST_AFTER));
+        let t = ov.stopped_secs - REST_AFTER;
+        x.o.sleep = Some(Doze::at(t));
+        // Keep the glyph clock out of the pose carried into the wake animation.
+        let age = t - (Doze::CLOSED + Doze::SECOND + Doze::DROP);
+        if age >= 0.0 && ov.wake_age.is_none() && s.dm_level == 0 {
+            x.o.zzz_age = Some(age);
+        }
     }
     dm_gauge(&mut x, out, pal);
     finish(&mut x, out, pal);
@@ -1501,8 +1516,12 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         if (10..=200).contains(&s.camera_limit) {
             x.on(p::LIMIT, 1.);
         }
+    } else if x.o.props[p::I_SCHOOL] > 0. && s.school_braking() {
+        // carrot-man serv/tick.rs sets the school limit independently of HDA distance.
+        x.o.limit = 30;
+        x.on(p::LIMIT, 1.);
     }
-    if s.camera_braking() || s.bump_braking() {
+    if s.camera_braking() || s.bump_braking() || s.school_braking() {
         x.o.val = s.desired_speed.round() as i32;
         x.o.colors[SPD] = pal.down;
     }

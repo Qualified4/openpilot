@@ -711,7 +711,7 @@ impl Director {
             self.cancel_speed();
             self.camera = CameraCue::Normal;
         }
-        if s.bump_braking() || self.camera == CameraCue::Corner {
+        if s.bump_braking() || s.school_braking() || self.camera == CameraCue::Corner {
             self.cancel_speed();
             return;
         }
@@ -848,7 +848,7 @@ impl Director {
             Scene::Cam
         } else if s.bump_braking() {
             Scene::Bump
-        } else if navigating(Source::School) {
+        } else if s.school_braking() {
             Scene::School
         } else if self.lead && !s.standstill {
             Scene::Lead
@@ -893,16 +893,19 @@ impl Director {
                 scene,
                 Scene::Takeover | Scene::Hands | Scene::SteerSat | Scene::Unresp
             );
-        let corner = if s.camera_braking() || s.bump_braking() {
+        let corner = if s.camera_braking() || s.bump_braking() || s.school_braking() {
             Corner::Speed { slowing: true }
         } else if !corner_scene || !s.enabled {
             Corner::None
-        } else if s.long_active && s.source == Source::Bump && !(2.0..250.0).contains(&s.v_cruise) {
+        } else if s.long_active
+            && matches!(s.source, Source::Bump | Source::School)
+            && !(2.0..250.0).contains(&s.v_cruise)
+        {
             Corner::None
         } else if s.long_active {
             Corner::Speed {
                 slowing: match s.source {
-                    Source::Hda | Source::Bump | Source::None => false,
+                    Source::Hda | Source::Bump | Source::School | Source::None => false,
                     _ => s.desired_speed > 0.0 && s.desired_speed < s.v_cruise - 0.5,
                 },
             }

@@ -1931,9 +1931,15 @@ fn eye_bounds(painter: &mut Painter, rig: &Rig, clock: f32) -> [(f32, usize); 2]
             None,
         )
         .expect("paint eyes");
+    // The right eye's sleep letters end above row 110, outside the closed eyelid.
     [(156, 280), (285, 414)].map(|(left, right)| {
+        let start = if left == 285 && rig.targets.zzz_age.is_some() {
+            110
+        } else {
+            40
+        };
         let mut rows =
-            (40..190).filter(|y| (left..right).any(|x| image.px[y * 536 + x][1] > 180.0));
+            (start..190).filter(|y| (left..right).any(|x| image.px[y * 536 + x][1] > 180.0));
         let top = rows.next().expect("visible eye");
         let bottom = rows.next_back().expect("visible closed line");
         ((top + bottom) as f32 * 0.5, bottom - top)
@@ -3469,5 +3475,365 @@ fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
             assert!(pixel(483, 47)[0] < 80. && pixel(501, 47)[0] < 80.);
             assert!(pixel(492, 47)[0] > 220.);
         }
+    }
+}
+
+#[test]
+fn green_one_frame_before_rest_keeps_eyes_visible() {
+    let green = super::signals::confirmed_color(
+        2,
+        &[crate::signal_display::Track {
+            id: 2,
+            bounds: [600., 200., 640., 210.],
+            state: "green".into(),
+            confirmed: true,
+            held: false,
+            age: 0.1,
+        }],
+    );
+    assert_eq!(green, 2);
+    let mut continuous = true;
+    for hz in [20, 30] {
+        let (director, start) = settled();
+        let mut face = FaceView::new();
+        face.director = director;
+        let mut raster = Raster::new(W as usize, H as usize);
+        let rect = Rect {
+            x: 0.,
+            y: 0.,
+            width: W,
+            height: H,
+        };
+        let mut previous: Option<[(usize, f32, f32, bool); 2]> = None;
+        for i in 0..=20 * hz + hz / 5 {
+            let elapsed = i as f64 / hz as f64;
+            let light = i >= 20 * hz - 1;
+            let s = Signals {
+                traffic: if light { green } else { 0 },
+                ..stopped(false)
+            };
+            raster.px.fill([0.; 4]);
+            raster.texts.clear();
+            raster.calls = 0;
+            face.render_signals(s, rect, start + elapsed, &mut raster)
+                .unwrap();
+            if i < 20 * hz - hz / 10 {
+                continue;
+            }
+            let t = &face.rig.targets;
+            assert_eq!(t.light_green, light);
+            assert_eq!(t.resting, !light);
+            assert_eq!(t.sleep.is_some(), i >= 20 * hz);
+            let eyes = [(156, 280), (285, 414)].map(|(l, r)| {
+                let mut bounds = (r, l, 190usize, 0usize);
+                for y in 40..190 {
+                    for x in l..r {
+                        if raster.px[y * 536 + x][1] > 180. {
+                            bounds = (
+                                bounds.0.min(x),
+                                bounds.1.max(x),
+                                bounds.2.min(y),
+                                bounds.3.max(y),
+                            );
+                        }
+                    }
+                }
+                let (x0, x1, y0, y1) = bounds;
+                (
+                    y1.saturating_sub(y0),
+                    (x0 + x1) as f32 / 2.,
+                    (y0 + y1) as f32 / 2.,
+                    y1 >= y0,
+                )
+            });
+            println!(
+                "{hz} {elapsed:.5} green={light} psc={:?} L/R(h,x,y,visible)={eyes:?}",
+                t.psc
+            );
+            if let Some(prev) = previous {
+                for ((h, x, y, v), (ph, px, py, _)) in eyes.into_iter().zip(prev) {
+                    continuous &=
+                        v && h.abs_diff(ph) <= 20 && (x - px).abs() <= 3. && (y - py).abs() <= 3.;
+                }
+            }
+            previous = Some(eyes);
+        }
+    }
+    assert!(continuous);
+}
+
+#[test]
+fn sleep_letters_start_after_second_nod_and_clear_on_exit() {
+    for hold in [false, true] {
+        for next in [
+            driving(),
+            Signals {
+                fcw: true,
+                ..stopped(hold)
+            },
+            Signals {
+                dm_level: 2,
+                ..stopped(hold)
+            },
+            Signals {
+                started: false,
+                ..stopped(hold)
+            },
+        ] {
+            let (mut d, now) = settled();
+            for i in 0..=760 {
+                let out = d.step(now + i as f64 * DT, stopped(hold));
+                let t = targets(&out, &DAY);
+                assert_eq!(t.zzz_age.is_some(), i >= 589);
+                if let Some(age) = t.zzz_age {
+                    assert!((age - (i - 589) as f32 * 0.05).abs() < 0.001);
+                    assert_eq!(t.sleep.unwrap().pitch, 1.);
+                }
+            }
+            let out = d.step(now + 761. * DT, next);
+            assert!(targets(&out, &DAY).zzz_age.is_none());
+        }
+    }
+}
+
+fn school() -> Signals {
+    Signals {
+        source: Source::School,
+        desired_speed: 30.,
+        binding_cruise: Some(30.),
+        camera_limit: 0,
+        ..camera()
+    }
+}
+
+#[test]
+fn school_needs_actual_deceleration() {
+    let s = school();
+    for candidate in [
+        Signals { v_ego: 8., ..s },
+        Signals { v_cruise: 30., ..s },
+        Signals { set_kph: 30., ..s },
+        Signals {
+            binding_cruise: None,
+            ..s
+        },
+        Signals {
+            binding_cruise: Some(25.),
+            ..s
+        },
+        Signals {
+            car_fresh: false,
+            ..s
+        },
+        Signals {
+            long_active: false,
+            ..s
+        },
+        Signals {
+            standstill: true,
+            ..s
+        },
+        Signals {
+            source: Source::None,
+            ..s
+        },
+    ] {
+        let (mut d, now) = settled();
+        let out = d.step(now + DT, candidate);
+        assert_ne!(out.scene, Scene::School);
+        assert_ne!(out.overlays.corner, Corner::Speed { slowing: true });
+        let t = targets(&out, &DAY);
+        assert_eq!(t.props[p::I_SCHOOL] + t.props[p::LIMIT], 0.);
+    }
+}
+
+#[test]
+fn school_sign_tracks_the_braking_source_and_clears_immediately() {
+    let (mut d, mut now) = settled();
+    let mut rig = Rig::new();
+    let mut msg = capnp::message::Builder::new_default();
+    let mut car = msg.init_root::<openpilot_cereal::car_capnp::car_state::Builder>();
+    car.set_school_zone_active(true);
+    car.set_speed_limit(50.);
+    let bump = Signals {
+        source: Source::Bump,
+        desired_speed: 25.,
+        binding_cruise: Some(25.),
+        ..camera()
+    };
+    for (mut s, distance, scene, sign, frames) in [
+        (camera(), 100., Scene::Cam, 50, 10),
+        (school(), 0., Scene::School, 30, 65),
+        (bump, 100., Scene::Bump, 0, 10),
+        (school(), 100., Scene::School, 30, 10),
+        (camera(), 0., Scene::Cam, 0, 10),
+        (school(), 0., Scene::School, 30, 10),
+        (driving(), 0., Scene::Cruise, 0, 1),
+        (school(), 0., Scene::School, 30, 10),
+        (
+            Signals {
+                fcw: true,
+                ..school()
+            },
+            0.,
+            Scene::Fcw,
+            0,
+            1,
+        ),
+    ] {
+        car.set_speed_limit_distance(distance);
+        s.read_camera_limit(car.reborrow_as_reader());
+        for _ in 0..frames {
+            now += DT;
+            let out = d.step(now, s);
+            assert_eq!(out.scene, scene);
+            rig.update(DT as f32, out.t, targets(&out, &DAY));
+            assert_eq!(rig.prop(p::I_CAM) > 0., scene == Scene::Cam);
+            assert_eq!(rig.prop(p::I_SCHOOL) > 0., scene == Scene::School);
+            assert_eq!(rig.prop(p::I_BUMP) > 0., scene == Scene::Bump);
+            assert_eq!(rig.prop(p::LIMIT) > 0., sign > 0);
+            if sign > 0 {
+                assert_eq!(rig.targets.limit, sign);
+            }
+            if matches!(scene, Scene::Cam | Scene::School | Scene::Bump) {
+                assert_eq!(rig.targets.val, s.desired_speed as i32);
+                assert_eq!(rig.targets.face[F::Nm as usize] > 0., out.t < 2.4);
+            }
+        }
+    }
+}
+
+#[test]
+fn motion_response_selection_and_eye_geometry() {
+    use super::reactions::{Reactions, LOOKS};
+    let mut picker = Reactions::default();
+    let mut count = [[0; 4]; 3];
+    let mut previous = [None; 3];
+    for n in 1..=24000 {
+        let scene = if n % 2 == 0 {
+            Scene::HardAccel
+        } else {
+            Scene::HardBrake
+        };
+        let Some(look) = picker.choose(scene, f64::from(n) * DT) else {
+            assert_eq!(scene, Scene::HardAccel);
+            continue;
+        };
+        let g = LOOKS.iter().position(|row| row.contains(&look)).unwrap();
+        assert_eq!(g == 0, scene == Scene::HardAccel);
+        assert_ne!(previous[g], Some(look));
+        previous[g] = Some(look);
+        count[g][LOOKS[g].iter().position(|&v| v == look).unwrap()] += 1;
+    }
+    eprintln!("release distribution {count:?}");
+    for (group, row) in count.iter().enumerate() {
+        let expected = if group == 0 { 1000 } else { 1500 };
+        for n in row {
+            assert!((expected - 250..=expected + 250).contains(n));
+        }
+    }
+    for look in LOOKS.into_iter().flatten() {
+        for i in 0..=22 {
+            let pose = look.pose(i as f32 * 0.05);
+            let gx = pose.value(F::Gx, 0.);
+            assert!((-36.1..=0.).contains(&gx));
+            if LOOKS[0].contains(&look) && i == 14 {
+                assert!(gx < -24.);
+            }
+            for key in [F::Gx, F::Gy, F::LidT, F::LidB, F::Tilt, F::Asym, F::Eh] {
+                if i == 0 || i == 22 {
+                    assert_eq!(pose.value(key, 1.), 1.);
+                }
+            }
+            assert_eq!(pose.value(F::Nm, 0.42), 0.42);
+        }
+    }
+}
+
+#[test]
+fn motion_response_consumes_the_edge_and_never_resumes() {
+    use super::reactions::Reactions;
+    let (mut director, mut now) = settled();
+    let mut picker = Reactions::default();
+    let mut prev = None;
+    for i in 0..60 {
+        now += DT;
+        let s = Signals {
+            a_ego: match i {
+                0..=9 => -3.,
+                10..=19 => -0.3,
+                _ => 0.,
+            },
+            ..driving()
+        };
+        let out = director.step(now, s);
+        let response = picker.update(now, DT, prev.as_ref(), &out);
+        assert_eq!(response.is_some(), (20..42).contains(&i), "{i}");
+        prev = Some(out);
+    }
+    for interrupt in [
+        Signals {
+            fcw: true,
+            ..driving()
+        },
+        Signals {
+            gear: Gear::Neutral,
+            ..driving()
+        },
+        Signals {
+            standstill: true,
+            ..driving()
+        },
+        Signals {
+            car_fresh: false,
+            ..driving()
+        },
+        Signals {
+            dm_pose: true,
+            ..driving()
+        },
+        Signals {
+            a_ego: 3.,
+            ..driving()
+        },
+        Signals {
+            a_ego: -3.,
+            ..driving()
+        },
+        Signals {
+            right_blinker: true,
+            ..driving()
+        },
+        Signals {
+            left_blindspot: true,
+            ..driving()
+        },
+        Signals {
+            lat_active: false,
+            ..driving()
+        },
+        camera(),
+    ] {
+        let (mut d, t) = settled();
+        let brake = d.step(
+            t + DT,
+            Signals {
+                a_ego: -3.,
+                ..driving()
+            },
+        );
+        let release = d.step(t + 2. * DT, driving());
+        let conflict = d.step(t + 3. * DT, interrupt);
+        let mut r = Reactions::default();
+        assert!(r.update(t, DT, Some(&brake), &release).is_some());
+        assert!(r.update(t + DT, DT, Some(&release), &conflict).is_none());
+        assert!(r
+            .update(t + 2. * DT, DT, Some(&release), &release)
+            .is_none());
+        assert!(r.update(t + 3. * DT, DT, Some(&brake), &conflict).is_none());
+        assert!(r
+            .update(t + 4. * DT, DT, Some(&release), &release)
+            .is_none());
+        assert!(r.update(t + 1., 0.8, Some(&brake), &release).is_none());
     }
 }

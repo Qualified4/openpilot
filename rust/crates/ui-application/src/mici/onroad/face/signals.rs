@@ -205,6 +205,10 @@ impl Signals {
         self.source == Source::Hda && self.safety_braking()
     }
 
+    pub(super) fn school_braking(&self) -> bool {
+        self.source == Source::School && self.below_cruise()
+    }
+
     // Match carrot-man's vehicle_camera input. The same speed field can be
     // an ordinary road limit once the matching camera distance is gone.
     pub(super) fn read_camera_limit(&mut self, cs: car_state::Reader<'_>) {
@@ -223,8 +227,11 @@ impl Signals {
     }
 
     pub(super) fn bump_braking(&self) -> bool {
-        self.source == Source::Bump
-            && (2.0..250.0).contains(&self.v_cruise)
+        self.source == Source::Bump && self.below_cruise()
+    }
+
+    fn below_cruise(&self) -> bool {
+        (2.0..250.0).contains(&self.v_cruise)
             && self.desired_speed < self.v_cruise
             && self.safety_braking()
     }

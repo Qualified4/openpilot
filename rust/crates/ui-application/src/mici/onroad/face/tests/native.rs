@@ -507,3 +507,175 @@ fn speed_frames() {
         }
     }
 }
+
+/// Optional host review. Pick a start time for each real draw instead of
+/// overriding the selector, the director or the eye renderer.
+#[test]
+fn motion_response_native() {
+    use super::super::{reactions::LOOKS, FaceView};
+    use openpilot_ui_framework::geometry::Rect;
+    let Ok(dir) = std::env::var("FACE_RESPONSE_DIR") else {
+        return;
+    };
+    std::env::set_var("OFFSCREEN", "1");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openpilot/selfdrive/assets");
+    let r = Renderer::new(
+        Config {
+            big: false,
+            large_viewport: false,
+            pc: true,
+            scale: 1.,
+        },
+        &assets,
+        false,
+        "ko",
+    )
+    .unwrap();
+    let mut canvas = Canvas::new(r, &assets);
+    let rect = Rect {
+        x: 0.,
+        y: 0.,
+        width: 536.,
+        height: 240.,
+    };
+    for (id, look) in LOOKS.into_iter().flatten().enumerate() {
+        let mut face = FaceView::new();
+        let (director, t) = super::settled();
+        face.director = director;
+        let cue = if id < 4 {
+            Scene::HardAccel
+        } else {
+            Scene::HardBrake
+        };
+        let edge = (0..10000)
+            .map(|n| t + 1.5 + f64::from(n) * 0.00001)
+            .find(|&time| face.reactions.clone().choose(cue, time) == Some(look))
+            .unwrap();
+        for i in -28..=32 {
+            let mut s = driving();
+            if (-18..0).contains(&i) {
+                s.a_ego = if id < 4 { 3.2 } else { -3.2 };
+            }
+            canvas.renderer.begin();
+            face.render_signals(s, rect, edge + f64::from(i) * super::DT, &mut canvas)
+                .unwrap();
+            assert!(face.supersample.is_some());
+            let out = face.output.unwrap();
+            assert_eq!(
+                out.scene,
+                if (-18..0).contains(&i) {
+                    cue
+                } else {
+                    Scene::Cruise
+                }
+            );
+            assert_eq!(face.painter.response.is_some(), (0..22).contains(&i));
+            if let Some(pose) = face.painter.response {
+                use super::super::rig::F;
+                let expected = look.pose(i as f32 * 0.05);
+                for k in [F::Gx, F::Gy, F::Eh, F::Tilt, F::LidT, F::LidB, F::Asym] {
+                    assert!((pose.value(k, 0.) - expected.value(k, 0.)).abs() < 0.001);
+                }
+            }
+            if i >= -24 {
+                // Desktop GL lacks the GLES viewport query in offscreen_end.
+                // Present the same 2x texture again at the host window size.
+                canvas.renderer.viewport([0, 0, 536, 240]);
+                face.supersample
+                    .as_ref()
+                    .unwrap()
+                    .draw(&mut canvas.renderer, rect)
+                    .unwrap();
+                canvas
+                    .renderer
+                    .screen_screenshot(Path::new(&format!("{dir}/{id}-{}.png", i + 24)))
+                    .unwrap();
+            }
+            canvas.renderer.end();
+        }
+    }
+}
+
+#[test]
+fn decel_native() {
+    use super::super::FaceView;
+    use openpilot_ui_framework::geometry::Rect;
+    let Ok(dir) = std::env::var("FACE_DECEL_DIR") else {
+        return;
+    };
+    std::env::set_var("OFFSCREEN", "1");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openpilot/selfdrive/assets");
+    let renderer = Renderer::new(
+        Config {
+            big: false,
+            large_viewport: false,
+            pc: true,
+            scale: 1.,
+        },
+        &assets,
+        false,
+        "ko",
+    )
+    .unwrap();
+    let mut canvas = Canvas::new(renderer, &assets);
+    let rect = Rect {
+        x: 0.,
+        y: 0.,
+        width: 536.,
+        height: 240.,
+    };
+    let (director, mut now) = super::settled();
+    let mut face = FaceView::new();
+    face.director = director;
+    let mut msg = capnp::message::Builder::new_default();
+    let mut car = msg.init_root::<openpilot_cereal::car_capnp::car_state::Builder>();
+    car.set_school_zone_active(true);
+    car.set_speed_limit(50.);
+    let bump = Signals {
+        source: Source::Bump,
+        desired_speed: 25.,
+        binding_cruise: Some(25.),
+        ..super::camera()
+    };
+    let slow = Signals {
+        v_ego: 7.,
+        ..super::school()
+    };
+    for (name, mut s, distance, count) in [
+        ("slow", slow, 0., 20),
+        ("hda", super::camera(), 100., 24),
+        ("bump", bump, 100., 24),
+        ("school", super::school(), 0., 68),
+        ("clear", driving(), 0., 20),
+        ("again", super::school(), 0., 20),
+        (
+            "fcw",
+            Signals {
+                fcw: true,
+                ..super::school()
+            },
+            0.,
+            12,
+        ),
+    ] {
+        car.set_speed_limit_distance(distance);
+        s.read_camera_limit(car.reborrow_as_reader());
+        for i in 0..count {
+            now += super::DT;
+            canvas.renderer.begin();
+            face.render_signals(s, rect, now, &mut canvas).unwrap();
+            canvas.renderer.viewport([0, 0, 536, 240]);
+            face.supersample
+                .as_ref()
+                .unwrap()
+                .draw(&mut canvas.renderer, rect)
+                .unwrap();
+            canvas
+                .renderer
+                .screen_screenshot(Path::new(&format!("{dir}/{name}-{i}.png")))
+                .unwrap();
+            canvas.renderer.end();
+        }
+        println!("{name}: {:?}, {count} frames", face.output.unwrap().scene);
+    }
+}

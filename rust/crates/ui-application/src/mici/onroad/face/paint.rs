@@ -7,7 +7,7 @@ use super::{
     director::Badge,
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     rig::{Rgb, Rig, F},
-    targets::{p, FaceIcon, Palette, EYE, GPU_COLOR, NUM, SPD, WHEEL},
+    targets::{p, Doze, FaceIcon, Palette, EYE, GPU_COLOR, NUM, SPD, WHEEL},
 };
 use crate::paint::color;
 use openpilot_ui_framework::{
@@ -1186,6 +1186,7 @@ fn sweep_across_clock_wrap_and_release() {
 }
 
 pub struct Painter {
+    pub(super) response: Option<super::reactions::Pose>,
     arrows: Option<Arrows>,
     mesh: EyeMesh,
     blink_origin: f32,
@@ -1204,6 +1205,7 @@ impl Default for Painter {
 impl Painter {
     pub fn new() -> Self {
         Self {
+            response: None,
             arrows: None,
             mesh: EyeMesh::default(),
             blink_origin: 0.0,
@@ -1334,7 +1336,11 @@ impl Painter {
         let tg = &rig.targets;
         let t = clock;
         // shadow pass: only the elements the mockup draws with `shadowBlur`
-        let v = |k: F| rig.v(k);
+        let response = self.response;
+        let v = |k: F| {
+            let base = rig.v(k);
+            response.map_or(base, |pose| pose.value(k, base))
+        };
         let a = |i: usize| clamp(rig.prop(i), 0.0, 1.0);
         let col = |i: usize| rig.colors.get(i).copied().unwrap_or(WHITE);
         pen.rrect(0.0, 0.0, W, H, 0.0, BLACK, 1.0)?;
@@ -1428,7 +1434,7 @@ impl Painter {
         }
 
         // Suppress idle blinks while asleep and restart their clock after waking.
-        let suppress_blink = tg.sleep.is_some();
+        let suppress_blink = tg.sleep.is_some() || response.is_some();
         if suppress_blink || t < self.blink_origin {
             self.blink_origin = t;
         }
@@ -1610,6 +1616,44 @@ impl Painter {
                         .collect();
                     stroke_strip(pen, &pts, 5.0 * lids.swirl.min(1.0), BLACK, e_a, true)?;
                 }
+            }
+        }
+
+        if let Some(age) = tg.zzz_age {
+            // Three evenly spaced births per breath. Stay between the light and right HUD.
+            for i in 0..3 {
+                let elapsed = age - i as f32 * Doze::BREATH / 3.0;
+                if elapsed < 0.0 {
+                    continue;
+                }
+                let u = (elapsed % Doze::BREATH) / Doze::BREATH;
+                let alpha = ease(u / 0.14) * ease((1.0 - u) / 0.24);
+                let x = 339.0 + 53.0 * u;
+                let y = 101.0 - 68.0 * u;
+                let r = 3.6 + 4.6 * u;
+                // One bevelled strip per Z. Repeated inner vertices turn the strip
+                // without blending overlapping caps or leaving a separate halo.
+                let h = r * 0.26;
+                let inset = h * (1.0 + std::f32::consts::SQRT_2);
+                let bevel = inset - 2.0 * h;
+                let (l, t, r, b) = (x - r, y - r, x + r, y + r);
+                let upper = pen.pt(r - inset, t + h);
+                let lower = pen.pt(l + inset, b - h);
+                let strip = [
+                    pen.pt(l - h, t - h),
+                    pen.pt(l - h, t + h),
+                    pen.pt(r + bevel, t - h),
+                    upper,
+                    pen.pt(r + h, t + bevel),
+                    upper,
+                    lower,
+                    pen.pt(l - h, b - bevel),
+                    lower,
+                    pen.pt(l - bevel, b + h),
+                    pen.pt(r + h, b - h),
+                    pen.pt(r + h, b + h),
+                ];
+                pen.strip(&strip, col(EYE), alpha * 0.68)?;
             }
         }
 

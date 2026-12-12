@@ -312,6 +312,7 @@ impl Rig {
             p::I_LIGHT,
             p::WIND,
             p::I_CAM,
+            p::I_SCHOOL,
             p::LIMIT,
             p::I_BUMP,
             p::CHEV,
@@ -323,17 +324,22 @@ impl Rig {
                 spring.v = 0.;
             }
         }
-        // A cancelled camera has no destination for a glide (a real return
+        // A cancelled cue has no destination for a glide (a real return
         // has its own number). Never roll an old set speed into a new target.
         let cut_speed = targets.cut_speed
-            || (self.targets.props[p::I_CAM] > 0.
-                && targets.props[p::I_CAM] == 0.
-                && targets.face[F::Nm as usize] == 0.);
-        let new_target = [p::I_CAM, p::I_BUMP]
+            || (targets.face[F::Nm as usize] == 0.
+                && [p::I_CAM, p::I_SCHOOL]
+                    .into_iter()
+                    .any(|i| self.targets.props[i] > 0. && targets.props[i] == 0.));
+        let new_target = [p::I_CAM, p::I_BUMP, p::I_SCHOOL]
             .into_iter()
             .any(|i| targets.props[i] > 0. && self.targets.props[i] == 0.);
         // Speed arrows, the bump and the camera share the same top-centre slot.
-        if cut_speed || targets.props[p::I_CAM] > 0.0 || targets.props[p::I_BUMP] > 0.0 {
+        if cut_speed
+            || targets.props[p::I_CAM] > 0.0
+            || targets.props[p::I_SCHOOL] > 0.0
+            || targets.props[p::I_BUMP] > 0.0
+        {
             for index in [p::I_UP, p::I_DOWN] {
                 self.props[index].x = 0.0;
                 self.props[index].v = 0.0;

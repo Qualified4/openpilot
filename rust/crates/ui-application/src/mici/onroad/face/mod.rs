@@ -6,6 +6,7 @@ mod glyph_data;
 mod glyphs;
 pub mod math;
 pub mod paint;
+mod reactions;
 pub mod rig;
 pub mod scene;
 pub mod signals;
@@ -55,6 +56,7 @@ pub struct FaceView {
     lights: crate::signal_display::Reader,
     rig: Rig,
     painter: Painter,
+    reactions: reactions::Reactions,
     yoke: Option<Box<dyn TextureResource>>,
     yoke_failed: bool,
     /// Nunito atlases (mask, gradient overlay), kept alive while the painter uses their ids.
@@ -170,6 +172,7 @@ impl FaceView {
             lights: Default::default(),
             rig: Rig::new(),
             painter: Painter::new(),
+            reactions: Default::default(),
             yoke: None,
             yoke_failed: false,
             glyph_tex: None,
@@ -226,6 +229,11 @@ impl FaceView {
         draw: &mut dyn Draw,
     ) -> Result<usize, Error> {
         let out = self.director.step(now, signals);
+        let gap = self
+            .last
+            .filter(|_| signals.a_ego.is_finite())
+            .map_or(f64::INFINITY, |last| now - last);
+        self.painter.response = self.reactions.update(now, gap, self.output.as_ref(), &out);
         let dt = match self.last {
             Some(last) if now.is_finite() && now >= last => (now - last).min(0.25),
             _ => 0.0,
