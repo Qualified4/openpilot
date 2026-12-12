@@ -160,8 +160,9 @@ pub struct Targets {
     pub body_active: bool,
     pub acquiring: bool,
     pub resting: bool,
-    /// From REST_AFTER onward: closure progress and the lead departure pulse.
-    pub sleep: Option<(f32, f32)>,
+    /// Closure from the last painted blink, then vertical travel of the eyes only.
+    pub sleep: Option<f32>,
+    pub nod_y: f32,
     pub waking: bool,
     pub slow: bool,
     pub slow_gaze: bool,
@@ -228,6 +229,7 @@ impl Default for Targets {
             acquiring: false,
             resting: false,
             sleep: None,
+            nod_y: 0.0,
             waking: false,
             slow: false,
             slow_gaze: false,
@@ -756,11 +758,17 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             } else {
                 "정차"
             });
-            let depart = ov.depart;
-            // The lead can briefly open the eyes without restarting the stop clock.
             x.o.resting = true;
+            let mut depart = ov.depart;
             if ov.stopped_secs >= REST_AFTER {
-                x.o.sleep = Some((ease((ov.stopped_secs - REST_AFTER) / 0.18), depart));
+                // Only our own launch wakes the face. Keep physical time across Hold changes.
+                depart = 0.0;
+                const CLOSE_SECS: f32 = 2.0;
+                let elapsed = ov.stopped_secs - REST_AFTER;
+                x.o.sleep = Some(ease(elapsed / CLOSE_SECS));
+                // Dip for 1.25 s, lift for 0.8 s, then pause until the next nod.
+                let phase = (elapsed - CLOSE_SECS).max(0.0) % 3.0;
+                x.o.nod_y = 8.0 * (ease(phase / 1.25) - ease((phase - 1.25) / 0.8));
             }
             // Keep the open pose intact. The painter closes the finished eye around its midpoint.
             x.set(F::Eh, 76.0 + 10.0 * depart);

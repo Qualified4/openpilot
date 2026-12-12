@@ -1156,6 +1156,7 @@ pub struct Painter {
     mesh: EyeMesh,
     blink_origin: f32,
     last_blink: f32,
+    eye_breath: f32,
     /// Nunito atlases once uploaded; without them text falls back to the renderer's Inter.
     pub glyphs: Option<Glyphs>,
 }
@@ -1173,6 +1174,7 @@ impl Painter {
             mesh: EyeMesh::default(),
             blink_origin: 0.0,
             last_blink: 1.0,
+            eye_breath: 0.0,
             glyphs: None,
         }
     }
@@ -1402,10 +1404,9 @@ impl Painter {
             let red = tg.colors.get(EYE) == Some(&pal.bad);
             let quiet =
                 v(F::LidT) < 0.6 && v(F::Swirl) < 0.5 && v(F::Star) < 0.5 && nm < 0.2 && !red;
-            // Hold the last visible fraction through sleep entry, including a partial
-            // double blink. Only a departing lead can open the eyes during sleep.
-            let openness = if let Some((progress, depart)) = tg.sleep {
-                lerp(self.last_blink, depart, progress)
+            // Freeze both the blink and breathing pose at the last visible frame.
+            let openness = if let Some(progress) = tg.sleep {
+                self.last_blink * (1.0 - progress)
             } else if quiet && !tg.acquiring && !suppress_blink {
                 let idle = t - self.blink_origin;
                 blink(if tg.slow { idle / 1.7 } else { idle })
@@ -1414,14 +1415,18 @@ impl Painter {
             };
             if tg.sleep.is_none() {
                 self.last_blink = openness;
+                self.eye_breath = br;
             }
+            let eye_y = 112.0 + hop_y + self.eye_breath * 1.2 + tg.nod_y;
             let mut w = v(F::Ew).max(8.0)
-                * (1.0 + 0.012 * br)
+                * (1.0 + 0.012 * self.eye_breath)
                 * (1.0 + stretch)
                 * (1.0 + rot.abs() * 0.35)
                 * (1.0 + land);
-            let mut h =
-                v(F::Eh).max(6.0) * (1.0 + 0.015 * br) * (1.0 - stretch * 0.55) * (1.0 - land);
+            let mut h = v(F::Eh).max(6.0)
+                * (1.0 + 0.015 * self.eye_breath)
+                * (1.0 - stretch * 0.55)
+                * (1.0 - land);
             if let Some(psc) = tg.psc {
                 w *= psc * (1.0 - 0.12 * tg.pst);
                 h *= psc * (1.0 + 0.2 * tg.pst);
@@ -1485,7 +1490,7 @@ impl Painter {
                 let hsc = cos(pitch * 1.1);
                 let asym = 1.0 + v(F::Asym) * (if d < 0.0 { 0.28 } else { -0.22 }) * (1.0 - e1);
                 let px = fx + v(F::Sx) + hr * sin(ang);
-                let py = fy + 84.0 * sin(pitch) + d * yaw * pitch * 10.0;
+                let py = eye_y + 84.0 * sin(pitch) + d * yaw * pitch * 10.0;
                 let ex = if back { px } else { lerp(px, cell_x(cell), e1) };
                 let ey = if back { py } else { lerp(py, fy_n, e1) };
                 let ww = w * asym * if back { wsc } else { lerp(wsc, 1.0, e1) };

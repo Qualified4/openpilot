@@ -1893,12 +1893,12 @@ fn stop_closes_smoothly_from_twenty_seconds_even_across_hold() {
             assert_eq!(rig.v(F::LidT), 0.);
             match i {
                 0..400 => assert_eq!(t.sleep, None),
-                400 => assert_eq!(t.sleep, Some((0.0, 0.0))),
-                401..404 => {
-                    let (progress, _) = t.sleep.expect("closing");
+                400 => assert_eq!(t.sleep, Some(0.0)),
+                401..440 => {
+                    let progress = t.sleep.expect("closing");
                     assert!(progress > 0.0 && progress < 1.0);
                 }
-                _ => assert_eq!(t.sleep, Some((1.0, 0.0))),
+                _ => assert_eq!(t.sleep, Some(1.0)),
             }
             assert_eq!(rig.prop(p::EXCL), 0.);
         }
@@ -1975,13 +1975,29 @@ fn stop_sleep_continues_an_interrupted_double_blink() {
     let mut rig = Rig::new();
     let mut painter = Painter::new();
     let mut last = usize::MAX;
-    for dt in [-0.05, 0.0, 0.05, 0.10, 0.15, 0.18, 0.25, 6.0] {
+    let mut center = 0.0;
+    for i in -1..=160 {
+        let dt = i as f32 / 20.0;
         out.overlays.stopped_secs = 20.0 + dt;
         rig.update(0.05, out.t, targets(&out, &DAY));
-        let (_, height) = eye_bounds(&mut painter, &rig, 6.87 * 1.7 + dt)[0];
+        let [left, right] = eye_bounds(&mut painter, &rig, 6.87 * 1.7 + dt);
+        let (mid, height) = left;
+        if i == -1 {
+            center = mid;
+            assert!((17..70).contains(&height));
+        }
+        assert!((mid - right.0).abs() <= 1.0);
         assert!(height <= last.saturating_add(1), "{dt}: {height} vs {last}");
-        if dt >= 0.18 {
+        if i <= 40 {
+            assert!((mid - center).abs() <= 1.0);
+        }
+        if i >= 40 {
             assert!((13..=16).contains(&height));
+            match (i - 40) % 60 {
+                25 => assert!((7.0..=9.0).contains(&(mid - center))),
+                41..=59 | 0 => assert!((mid - center).abs() <= 1.0),
+                _ => {}
+            }
         }
         last = height;
     }
@@ -2037,16 +2053,19 @@ fn stop_timer_restarts_on_missing_car_offroad_and_clock_discontinuity() {
 }
 
 #[test]
-fn long_stop_wakes_once_per_forward_launch() {
+fn stop_wakes_once_per_forward_launch() {
     let (mut d, mut now) = settled();
     let mut rig = Rig::new();
-    for hold in [false, true] {
-        let out = last(&run(&mut d, &mut now, stopped(hold), 21.));
+    for (hold, secs) in [(false, 21.05), (true, 23.3)] {
+        let out = last(&run(&mut d, &mut now, stopped(hold), secs));
         rig.update(DT as f32, out.t, targets(&out, &DAY));
-        assert_eq!(rig.targets.sleep, Some((1.0, 0.0)));
+        assert_eq!(rig.targets.sleep, Some(if hold { 1.0 } else { 0.5 }));
+        assert_eq!(rig.targets.nod_y, if hold { 8.0 } else { 0.0 });
         for (i, out) in run(&mut d, &mut now, driving(), 3.).iter().enumerate() {
             let t = targets(out, &DAY);
             assert_eq!(t.waking, i < 12);
+            assert_eq!(t.sleep, None);
+            assert_eq!(t.nod_y, 0.0);
             rig.update(DT as f32, out.t, t);
             assert_eq!(rig.prop(p::EXCL) > 0., i < 12);
             if i == 0 {
@@ -2083,7 +2102,7 @@ fn stop_wake_requires_fresh_motion_and_yields_to_warnings() {
             },
         ),
         (
-            21.,
+            23.3,
             Signals {
                 fcw: true,
                 ..driving()
@@ -2115,10 +2134,10 @@ fn stop_wake_requires_fresh_motion_and_yields_to_warnings() {
 }
 
 #[test]
-fn stop_lead_departure_opens_resting_eyes_without_restarting_timer() {
+fn stop_lead_departure_does_not_wake_or_interrupt_nods() {
     let (mut d, mut now) = settled();
-    run(&mut d, &mut now, stopped(false), 21.);
-    let mut peak = 0_f32;
+    run(&mut d, &mut now, stopped(false), 22.);
+    let mut departed = false;
     for i in 0..45 {
         now += DT;
         let out = d.step(
@@ -2134,13 +2153,14 @@ fn stop_lead_departure_opens_resting_eyes_without_restarting_timer() {
         );
         let t = targets(&out, &DAY);
         assert_eq!(t.props[p::EXCL], 0.);
-        let h = t.face[F::Eh as usize];
-        peak = peak.max(h);
-        if i == 44 {
-            assert_eq!(t.sleep, Some((1.0, 0.0)));
+        departed |= out.overlays.depart > 0.;
+        assert_eq!(t.sleep, Some(1.0));
+        assert_eq!(t.face[F::Eh as usize], 76.);
+        if i == 25 {
+            assert_eq!(t.nod_y, 8.0);
         }
     }
-    assert!(peak > 80.);
+    assert!(departed);
 }
 
 fn camera() -> Signals {
