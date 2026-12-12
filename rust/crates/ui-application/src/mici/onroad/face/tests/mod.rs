@@ -1991,7 +1991,7 @@ fn stop_sleep_continues_an_interrupted_double_blink() {
     let mut painter = Painter::new();
     let mut previous = None;
     let mut center = 0.0;
-    for i in -1..=234 {
+    for i in -1..=364 {
         let dt = i as f32 / 20.0;
         out.overlays.stopped_secs = 20.0 + dt;
         rig.update(0.05, out.t, targets(&out, &DAY));
@@ -2027,10 +2027,11 @@ fn stop_sleep_continues_an_interrupted_double_blink() {
             }
             let mid = mid - pose.breath;
             match i - 90 {
-                22 => assert!((5.0..=9.0).contains(&(mid - center))),
-                27..=34 => assert!((19.0..=23.0).contains(&(mid - center))),
-                55..=72 | 0 => assert!((mid - center).abs() <= 1.0),
-                99.. => {
+                22 | 94 => assert!((5.0..=9.0).contains(&(mid - center))),
+                27..=34 | 99..=106 => assert!((19.0..=23.0).contains(&(mid - center))),
+                0 | 55..=72 | 127..=144 => assert!((mid - center).abs() <= 1.0),
+                169 => assert!((9.0..=13.0).contains(&(mid - center))),
+                194.. => {
                     assert!((19.0..=23.0).contains(&(mid - center)));
                     assert!((6.0..=10.0).contains(&(right.0 - left.0)));
                 }
@@ -2112,7 +2113,9 @@ fn stop_timer_restarts_on_missing_car_offroad_and_clock_discontinuity() {
 fn stop_wakes_once_per_forward_launch() {
     for hz in [20, 30] {
         let dt = 1.0 / hz as f64;
-        for secs in [20.25, 21.7, 23.55, 25.95, 26.8, 29.3, 90.0] {
+        for secs in [
+            20.25, 21.7, 23.55, 25.95, 26.8, 29.3, 30.3, 32.95, 34.2, 90.0,
+        ] {
             let (mut d, now) = settled();
             let mut rig = Rig::new();
             let mut painter = Painter::new();
@@ -2122,7 +2125,7 @@ fn stop_wakes_once_per_forward_launch() {
             for i in 0..=frames {
                 let out = d.step(now + i as f64 * dt, stopped(i > hz * 5));
                 rig.update(dt as f32, out.t, targets(&out, &DAY));
-                if i >= hz * 30 {
+                if i >= hz * 342 / 10 {
                     let pose = rig.targets.sleep.unwrap();
                     assert_eq!((pose.closure, pose.pitch), (1.0, 1.0));
                     assert!((pose.roll.to_degrees() - 3.5).abs() < 0.001);
@@ -3618,7 +3621,7 @@ fn sleep_letters_round_caps_and_bends_fade_evenly() {
 }
 
 #[test]
-fn sleep_letters_start_after_second_nod_and_clear_on_exit() {
+fn sleep_letters_start_after_third_nod_and_clear_on_exit() {
     for hold in [false, true] {
         for next in [
             driving(),
@@ -3639,9 +3642,9 @@ fn sleep_letters_start_after_second_nod_and_clear_on_exit() {
             for i in 0..=760 {
                 let out = d.step(now + i as f64 * DT, stopped(hold));
                 let t = targets(&out, &DAY);
-                assert_eq!(t.zzz_age.is_some(), i >= 589);
+                assert_eq!(t.zzz_age.is_some(), i >= 684);
                 if let Some(age) = t.zzz_age {
-                    assert!((age - (i - 589) as f32 * 0.05).abs() < 0.001);
+                    assert!((age - (i - 684) as f32 * 0.05).abs() < 0.001);
                     assert_eq!(t.sleep.unwrap().pitch, 1.);
                 }
             }

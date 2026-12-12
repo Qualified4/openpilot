@@ -162,8 +162,9 @@ pub struct Doze {
 
 impl Doze {
     const CLOSED: f32 = 4.5;
-    const SECOND: f32 = 3.6;
-    const DROP: f32 = 1.1 + 0.25;
+    const NOD_INTERVAL: f32 = 3.6;
+    const THIRD: f32 = 2.0 * Self::NOD_INTERVAL;
+    const SETTLE: f32 = 2.5;
     pub const BREATH: f32 = 4.0;
 
     fn at(t: f32) -> Self {
@@ -179,19 +180,20 @@ impl Doze {
         } else {
             0.56 + 0.44 * ease((t - 2.5) / 2.0)
         };
-        // Only the first nod recovers. The second settles into a rightward lean.
+        // Recover twice, then ease into the sleeping lean over one uninterrupted arc.
         let elapsed = (t - Self::CLOSED).max(0.0);
-        let drop = |s: f32| 0.32 * ease(s / 1.1) + 0.68 * ease((s - 1.1) / 0.25);
-        let first = drop(elapsed) - ease((elapsed - 1.7) / 1.05);
-        let second = drop(elapsed - Self::SECOND);
+        let nod =
+            |s: f32| 0.32 * ease(s / 1.1) + 0.68 * ease((s - 1.1) / 0.25) - ease((s - 1.7) / 1.05);
+        let upright_nods = nod(elapsed) + nod(elapsed - Self::NOD_INTERVAL);
+        let lean = ease((elapsed - Self::THIRD) / Self::SETTLE);
         // A shorter inhale and longer exhale, starting at rest.
         let phase = elapsed % Self::BREATH;
         let inhale = ease(phase / 1.7) - ease((phase - 1.7) / 2.3);
         Self {
             closure,
             entering: t < 0.4,
-            pitch: first + second,
-            roll: (1.7 * first + 3.5 * second).to_radians(),
+            pitch: upright_nods + lean,
+            roll: (1.7 * upright_nods + 3.5 * lean).to_radians(),
             breath: (1.8 - 3.6 * inhale) * ease(elapsed / 1.7),
         }
     }
@@ -1216,7 +1218,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         let t = ov.stopped_secs - REST_AFTER;
         x.o.sleep = Some(Doze::at(t));
         // Keep the glyph clock out of the pose carried into the wake animation.
-        let age = t - (Doze::CLOSED + Doze::SECOND + Doze::DROP);
+        let age = t - (Doze::CLOSED + Doze::THIRD + Doze::SETTLE);
         if age >= 0.0 && ov.wake_age.is_none() && s.dm_level == 0 {
             x.o.zzz_age = Some(age);
         }
