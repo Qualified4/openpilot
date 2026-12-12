@@ -2374,17 +2374,43 @@ impl Painter {
             let k = a(p::WIFI);
             let (x, y) = (W - 27.0, H - 13.0);
             pen.zoom((x, y), grow(rig, p::WIFI), |pen| {
-                // The dot already has two glow layers. Do not feather the
-                // interior again on each layer during a fade.
-                let dot = |pen: &mut Pen<'_>, r: f32, c, a| {
+                // Match the original dot's soft edge. Collapse its three
+                // source-over fills into disjoint bands, including during fades.
+                let dot = |pen: &mut Pen<'_>, r: f32, c, a: f32| {
+                    let center = pen.pt(x, y - 0.5);
+                    let outer = 0.22 * a;
+                    let edge = outer + (1.0 - outer) * 0.45 * a;
+                    for (lo, hi, opacity) in [(0.4, 0.9, outer), (0.0, 0.4, edge)] {
+                        pen.calls += 1;
+                        pen.draw.ring(Ring {
+                            center,
+                            inner: (r + lo) * pen.s,
+                            outer: (r + hi) * pen.s,
+                            start: 0.0,
+                            end: 360.0,
+                            segments: 24,
+                            color: pen.rgba(c, opacity),
+                        })?;
+                    }
                     pen.calls += 1;
                     pen.draw
-                        .circle(pen.pt(x, y - 0.5), r * pen.s, pen.rgba(c, a))
+                        .circle(center, r * pen.s, pen.rgba(c, edge + (1.0 - edge) * a))
                 };
                 let top = [230.0, 255.0, 245.0];
                 for (thick, alpha) in [(11.0, 0.08), (7.5, 0.16)] {
                     for r in [8.0, 15.0] {
-                        pen.arc(x, y, r, thick, -PI * 0.76, -PI * 0.24, pal.mint, k * alpha)?;
+                        // Only the lit strokes have round caps. The original
+                        // halo stops at the radial edges of the two arcs.
+                        pen.calls += 1;
+                        pen.draw.ring(Ring {
+                            center: pen.pt(x, y),
+                            inner: (r - thick * 0.5) * pen.s,
+                            outer: (r + thick * 0.5) * pen.s,
+                            start: -0.76 * 180.0,
+                            end: -0.24 * 180.0,
+                            segments: 24,
+                            color: pen.rgba(pal.mint, k * alpha),
+                        })?;
                     }
                     dot(pen, 3.3 + (thick - 4.6) / 2.0, pal.mint, k * alpha)?;
                 }
@@ -2655,36 +2681,22 @@ impl Painter {
         if a(p::I_SCHOOL) > 0.01 {
             let k = icon_k(p::I_SCHOOL);
             let al = a(p::I_SCHOOL);
-            // Keep both gaps in Jua's ㄹ open at 536×240. Scale the syllable
-            // centres with the badge so the tracking survives the entrance.
-            let size = 32.0;
-            let pitch = 29.0;
-            let w = 2.0 * pitch + size * 0.8 + 22.0;
-            let h = size + 10.0;
+            let w = pen
+                .draw
+                .measure(Font::Pretendard, "어린이", 22.0 * pen.s, 0.0)
+                .x
+                / pen.s
+                + 22.0;
             pen.rrect(
                 fx - w / 2.0 * k,
-                30.0 - h / 2.0 * k,
+                30.0 - 16.0 * k,
                 w * k,
-                h * k,
-                h / 2.0 * k,
+                32.0 * k,
+                16.0 * k,
                 pal.warn,
                 al,
             )?;
-            for (offset, syllable) in [(-pitch, "어"), (0.0, "린"), (pitch, "이")] {
-                self.font_text(
-                    pen,
-                    Face::Ko,
-                    syllable,
-                    size * k,
-                    fx + offset * k,
-                    30.0 + 2.0 * k,
-                    Align::Center,
-                    true,
-                    false,
-                    BLACK,
-                    al,
-                )?;
-            }
+            pen.text("어린이", Font::Pretendard, 22.0 * k, fx, 31.0, BLACK, al)?;
         }
         if a(p::I_PHONE) > 0.01 {
             // mockup: tilted phone (−0.18 rad, shaking ±0.16 rad), scaled 1.2
@@ -2806,25 +2818,15 @@ impl Painter {
             let text = format_num(tg.limit.max(0), &mut buf);
             // The ring starts at 0.74r. Fit the entire digit box inside 0.69r,
             // leaving at least 0.05r between the ink and the red arc.
-            let nominal = r * 0.95;
-            let w = self.text_width(pen, Face::Num, text, nominal);
+            let font = Font::PretendardRaw;
+            // Pretendard SemiBold digits occupy 123 of 200 atlas pixels in height.
+            let nominal = r * 1.1;
+            let w = pen.draw.measure(font, text, nominal * pen.s, 0.0).x / pen.s;
             let x = w * 0.5;
-            let y = nominal * 0.37;
+            let y = nominal * 0.32;
             let radius = (x * x + y * y).sqrt();
             let size = nominal * (0.69 * r / radius.max(0.01)).min(1.0);
-            self.font_text(
-                pen,
-                Face::Num,
-                text,
-                size,
-                492.0,
-                46.0 + 0.353 * size,
-                Align::Center,
-                false,
-                false,
-                BLACK,
-                1.0,
-            )?;
+            pen.text(text, font, size, 492.0, 46.0, BLACK, 1.0)?;
         }
         if a(p::MARK) > 0.01 {
             let k = v_prop(rig, p::MARK).max(0.0);

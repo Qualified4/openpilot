@@ -29,6 +29,7 @@ pub struct Raster {
     textures: Vec<(usize, usize, Vec<u8>)>,
     pub calls: usize,
     pub texts: Vec<String>,
+    pub font_trace: Option<Vec<(String, Font)>>,
     pub image_trace: Option<Vec<(Rect, Rect)>>,
 }
 
@@ -60,6 +61,7 @@ impl Raster {
             textures: Vec::new(),
             calls: 0,
             texts: Vec::new(),
+            font_trace: None,
             image_trace: None,
         }
     }
@@ -197,6 +199,9 @@ impl Draw for Raster {
     fn text(&mut self, text: TextDraw<'_>) -> Result<(), Error> {
         self.calls += 1;
         self.texts.push(text.text.to_owned());
+        if let Some(trace) = &mut self.font_trace {
+            trace.push((text.text.to_owned(), text.font));
+        }
         let c = unpack(text.color);
         let mut x = text.position.x;
         for ch in text.text.chars() {

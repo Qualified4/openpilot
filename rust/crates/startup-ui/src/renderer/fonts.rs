@@ -38,6 +38,7 @@ impl Renderer {
 
     pub fn font_for_text(&self, font: Font, text: &str) -> Font {
         if font != Font::NormalRaw
+            && font != Font::PretendardRaw
             && font != Font::Unifont
             && use_display(self.fallback, self.display.is_some(), text)
         {
@@ -52,6 +53,7 @@ impl Renderer {
     pub(super) fn font_id(&self, font: Font) -> u32 {
         match font {
             Font::NormalRaw => self.normal,
+            Font::PretendardRaw => self.pretendard,
             Font::Normal => {
                 if self.fallback {
                     self.display.unwrap_or(self.normal)
@@ -553,6 +555,14 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
             .expect("ko renderer init");
             assert!(!r.has_loaded_font("unifont"));
             assert!(r.has_loaded_font("KaiGenGothicKR-Bold"));
+            assert_eq!(
+                r.font_id_for_text(Font::PretendardRaw, "120"),
+                r.fonts["Pretendard-SemiBold"]
+            );
+            assert_eq!(
+                r.font_id_for_text(Font::Pretendard, "어린이"),
+                r.fonts["KaiGenGothicKR-Bold"]
+            );
             assert_eq!(r.font_for_text(Font::Unifont, "한국어"), Font::Unifont);
             assert_eq!(r.font_for_text(Font::Normal, "한국어"), Font::Display);
 

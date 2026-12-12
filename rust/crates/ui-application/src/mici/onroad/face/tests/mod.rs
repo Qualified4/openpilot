@@ -3441,6 +3441,7 @@ fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
             _ => camera(),
         };
         raster.texts.clear();
+        raster.font_trace = Some(Vec::new());
         raster.image_trace = Some(Vec::new());
         raster.calls = 0;
         face.render_signals(s, rect, start + i as f64 * DT, &mut raster)
@@ -3448,23 +3449,28 @@ fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
         let r = &face.rig;
         let cam = r.prop(p::I_CAM);
         let sign = r.prop(p::LIMIT);
-        let digits: Vec<_> = raster
+        // The sign is one text draw, never a second copy from the digit atlas.
+        assert!(!raster
             .image_trace
             .as_ref()
             .unwrap()
             .iter()
-            .filter(|(_, dst)| dst.x > 450.0 && dst.y < 80.0)
-            .map(|(src, _)| src.x)
-            .collect();
-        let label = !digits.is_empty();
-        assert_eq!(label, sign > 0.01, "frame {i}");
-        if label {
-            assert_eq!(
-                digits,
-                ['5', '0'].map(|ch| super::glyphs::find(ch).unwrap().1.x)
-            );
-        }
-        assert!(!raster.texts.iter().any(|text| text == "50" || text == "70"));
+            .any(|(_, dst)| dst.x > 450.0 && dst.y < 80.0));
+        let mut labels = raster
+            .font_trace
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|(text, _)| text == "50");
+        let font = labels.next().map(|(_, font)| *font);
+        let label = font.is_some();
+        assert_eq!(
+            font,
+            (sign > 0.01).then_some(openpilot_ui_framework::text::Font::PretendardRaw),
+            "frame {i}"
+        );
+        assert!(labels.next().is_none(), "duplicate sign at frame {i}");
+        assert!(!raster.texts.iter().any(|text| text == "70"));
         if matches!(i, 20 | 53 | 70 | 105 | 119..=124) {
             println!(
                 "sign frame={i} val={} nm={:.3} cam={cam:.3} sign={sign:.3} label50={label}",
@@ -3481,16 +3487,15 @@ fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
             assert_eq!((r.targets.val, r.targets.limit), (60, 50));
         }
         if matches!(i, 20 | 53 | 119) {
-            // Yellow camera body, red ring, two dark digits centred on
-            // (492,46) with a gap between them and a white counter inside zero.
+            // Raster represents each text glyph as a solid cell. Check the
+            // camera, ring, both cells and the white gap at the sign centre.
             let pixel = |x: usize, y: usize| raster.px[y * raster.w + x];
             assert!(pixel(257, 30)[1] > 150.);
             let [red, green, _, _] = pixel(519, 46);
             assert!(red > 200. && green < 60.);
             assert!((475..491).any(|x| pixel(x, 46)[0] < 80.));
-            assert!((493..501).any(|x| pixel(x, 46)[0] < 80.));
-            assert!((502..510).any(|x| pixel(x, 46)[0] < 80.));
-            assert!(pixel(492, 46)[0] > 220. && pixel(501, 46)[0] > 220.);
+            assert!((493..510).any(|x| pixel(x, 46)[0] < 80.));
+            assert!(pixel(492, 46)[0] > 220.);
         }
     }
 }

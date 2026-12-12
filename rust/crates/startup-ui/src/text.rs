@@ -11,6 +11,8 @@ pub enum Font {
     SemiBold,
     Unifont,
     Regular,
+    /// Use Pretendard SemiBold without locale-based display font substitution.
+    PretendardRaw,
 }
 pub trait Measure {
     fn resolve_font(&self, font: Font, _text: &str) -> Font {
