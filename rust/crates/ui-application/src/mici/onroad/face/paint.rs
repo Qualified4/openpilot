@@ -2655,29 +2655,36 @@ impl Painter {
         if a(p::I_SCHOOL) > 0.01 {
             let k = icon_k(p::I_SCHOOL);
             let al = a(p::I_SCHOOL);
-            let w = self.text_width(pen, Face::Ko, "어린이", 22.0) + 22.0;
+            // Keep both gaps in Jua's ㄹ open at 536×240. Scale the syllable
+            // centres with the badge so the tracking survives the entrance.
+            let size = 32.0;
+            let pitch = 29.0;
+            let w = 2.0 * pitch + size * 0.8 + 22.0;
+            let h = size + 10.0;
             pen.rrect(
                 fx - w / 2.0 * k,
-                30.0 - 16.0 * k,
+                30.0 - h / 2.0 * k,
                 w * k,
-                32.0 * k,
-                16.0 * k,
+                h * k,
+                h / 2.0 * k,
                 pal.warn,
                 al,
             )?;
-            self.font_text(
-                pen,
-                Face::Ko,
-                "어린이",
-                22.0 * k,
-                fx,
-                30.0 + k,
-                Align::Center,
-                true,
-                false,
-                BLACK,
-                al,
-            )?;
+            for (offset, syllable) in [(-pitch, "어"), (0.0, "린"), (pitch, "이")] {
+                self.font_text(
+                    pen,
+                    Face::Ko,
+                    syllable,
+                    size * k,
+                    fx + offset * k,
+                    30.0 + 2.0 * k,
+                    Align::Center,
+                    true,
+                    false,
+                    BLACK,
+                    al,
+                )?;
+            }
         }
         if a(p::I_PHONE) > 0.01 {
             // mockup: tilted phone (−0.18 rad, shaking ±0.16 rad), scaled 1.2
