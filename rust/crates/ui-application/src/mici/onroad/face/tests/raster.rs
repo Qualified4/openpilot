@@ -29,6 +29,7 @@ pub struct Raster {
     textures: Vec<(usize, usize, Vec<u8>)>,
     pub calls: usize,
     pub texts: Vec<String>,
+    pub image_trace: Option<Vec<(Rect, Rect)>>,
 }
 
 fn unpack(c: u32) -> [f32; 4] {
@@ -59,6 +60,7 @@ impl Raster {
             textures: Vec::new(),
             calls: 0,
             texts: Vec::new(),
+            image_trace: None,
         }
     }
     fn blend(&mut self, x: i64, y: i64, c: [f32; 4]) {
@@ -380,6 +382,9 @@ impl Draw for Raster {
         let Some((tw, th, data)) = self.textures.get(image.id as usize - 1).cloned() else {
             return Err(Error::Contract("unknown texture"));
         };
+        if let Some(trace) = &mut self.image_trace {
+            trace.push((image.source, image.destination));
+        }
         let tint = unpack(image.tint);
         let d = image.destination;
         let (sin, cos) = image.rotation.to_radians().sin_cos();

@@ -479,7 +479,6 @@ impl Road {
     /// only it is drawn. The offroad dimming, label and recording dot stay.
     fn paint_face(
         &mut self,
-        frame: &Frame<'_>,
         draw: &mut dyn Draw,
         rect: Rect,
         started: bool,
@@ -509,7 +508,7 @@ impl Road {
                 0.0,
                 color(0, 0, 0, 175),
             )?;
-            Self::render_child(&mut self.label, rect, frame, draw)?;
+            face.offroad_label(draw, rect, &self.label.text.get())?;
         }
         if self.recording.get() {
             draw.circle(
@@ -594,7 +593,7 @@ impl Widget for Road {
         let face_mode = !big && self.face_mode;
         let values = if face_mode {
             self.context.ui.borrow_mut().fast_frame = true;
-            self.paint_face(frame, draw, rect, started, now, &mut timing)?
+            self.paint_face(draw, rect, started, now, &mut timing)?
         } else {
             self.paint_road(frame, draw, rect, big, started, now, &mut timing)?
         };

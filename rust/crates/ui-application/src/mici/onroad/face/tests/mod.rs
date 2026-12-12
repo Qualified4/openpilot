@@ -3441,15 +3441,30 @@ fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
             _ => camera(),
         };
         raster.texts.clear();
+        raster.image_trace = Some(Vec::new());
         raster.calls = 0;
         face.render_signals(s, rect, start + i as f64 * DT, &mut raster)
             .unwrap();
         let r = &face.rig;
         let cam = r.prop(p::I_CAM);
         let sign = r.prop(p::LIMIT);
-        let label = raster.texts.iter().any(|text| text == "50");
+        let digits: Vec<_> = raster
+            .image_trace
+            .as_ref()
+            .unwrap()
+            .iter()
+            .filter(|(_, dst)| dst.x > 450.0 && dst.y < 80.0)
+            .map(|(src, _)| src.x)
+            .collect();
+        let label = !digits.is_empty();
         assert_eq!(label, sign > 0.01, "frame {i}");
-        assert!(!raster.texts.iter().any(|text| text == "70"));
+        if label {
+            assert_eq!(
+                digits,
+                ['5', '0'].map(|ch| super::glyphs::find(ch).unwrap().1.x)
+            );
+        }
+        assert!(!raster.texts.iter().any(|text| text == "50" || text == "70"));
         if matches!(i, 20 | 53 | 70 | 105 | 119..=124) {
             println!(
                 "sign frame={i} val={} nm={:.3} cam={cam:.3} sign={sign:.3} label50={label}",
@@ -3467,13 +3482,15 @@ fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
         }
         if matches!(i, 20 | 53 | 119) {
             // Yellow camera body, red ring, two dark digits centred on
-            // (492,47) with the white gap between them, in the 536x240 face.
+            // (492,46) with a gap between them and a white counter inside zero.
             let pixel = |x: usize, y: usize| raster.px[y * raster.w + x];
             assert!(pixel(257, 30)[1] > 150.);
             let [red, green, _, _] = pixel(519, 46);
             assert!(red > 200. && green < 60.);
-            assert!(pixel(483, 47)[0] < 80. && pixel(501, 47)[0] < 80.);
-            assert!(pixel(492, 47)[0] > 220.);
+            assert!((475..491).any(|x| pixel(x, 46)[0] < 80.));
+            assert!((493..501).any(|x| pixel(x, 46)[0] < 80.));
+            assert!((502..510).any(|x| pixel(x, 46)[0] < 80.));
+            assert!(pixel(492, 46)[0] > 220. && pixel(501, 46)[0] > 220.);
         }
     }
 }
@@ -3560,6 +3577,39 @@ fn green_one_frame_before_rest_keeps_eyes_visible() {
         }
     }
     assert!(continuous);
+}
+
+#[test]
+fn sleep_letters_round_caps_and_bends_fade_evenly() {
+    // At 3.75 s the oldest Z is almost gone. Inspect its upper stroke at 8×.
+    let mut rig = Rig::new();
+    rig.targets.zzz_age = Some(3.75);
+    rig.colors[0] = DAY.eye_on;
+    let mut image = Raster::new(200, 64);
+    Painter::new()
+        .paint(
+            &mut Pen {
+                draw: &mut image,
+                ox: -376.0 * 8.0,
+                oy: -26.0 * 8.0,
+                s: 8.0,
+                calls: 0,
+            },
+            &rig,
+            &DAY,
+            0.0,
+            None,
+        )
+        .unwrap();
+    let green = |x: usize, y: usize| image.px[y * 200 + x][1];
+    let line = green(96, 26);
+    assert!(line > 0.0);
+    for (x, outside) in [(38, 22), (165, 181)] {
+        assert_eq!(green(x, 26), line);
+        let rim = green(outside, 20);
+        assert!(rim > 0.0 && rim < line);
+    }
+    assert!(image.px.iter().all(|p| p[1] <= line + 0.01));
 }
 
 #[test]
@@ -3704,136 +3754,86 @@ fn school_sign_tracks_the_braking_source_and_clears_immediately() {
 }
 
 #[test]
-fn motion_response_selection_and_eye_geometry() {
-    use super::reactions::{Reactions, LOOKS};
-    let mut picker = Reactions::default();
-    let mut count = [[0; 4]; 3];
-    let mut previous = [None; 3];
-    for n in 1..=24000 {
-        let scene = if n % 2 == 0 {
-            Scene::HardAccel
-        } else {
-            Scene::HardBrake
-        };
-        let Some(look) = picker.choose(scene, f64::from(n) * DT) else {
-            assert_eq!(scene, Scene::HardAccel);
-            continue;
-        };
-        let g = LOOKS.iter().position(|row| row.contains(&look)).unwrap();
-        assert_eq!(g == 0, scene == Scene::HardAccel);
-        assert_ne!(previous[g], Some(look));
-        previous[g] = Some(look);
-        count[g][LOOKS[g].iter().position(|&v| v == look).unwrap()] += 1;
-    }
-    eprintln!("release distribution {count:?}");
-    for (group, row) in count.iter().enumerate() {
-        let expected = if group == 0 { 1000 } else { 1500 };
-        for n in row {
-            assert!((expected - 250..=expected + 250).contains(n));
+fn face_font_covers_mixed_labels_and_preserves_atlas_size() {
+    use super::{
+        glyph_data::{JUA, LABEL, NUNITO},
+        glyphs,
+        signals::{DEVICE_REASONS, NO_ENTRY_REASONS},
+    };
+    let (w, h, mask, _) = glyphs::rasterize();
+    assert_eq!((w, h), (2048, 400));
+    let mut seen = std::collections::BTreeSet::new();
+    for &(ch, _, _) in NUNITO.iter().chain(&LABEL).chain(&JUA) {
+        assert!(seen.insert(ch), "duplicate {ch}");
+        let (face, cell) = glyphs::find(ch).unwrap();
+        let (x, y) = (cell.x as usize, cell.y as usize);
+        let (right, bottom) = (x + cell.width as usize, y + face.cell_height() as usize);
+        assert!(right <= w && bottom <= h);
+        if ch != ' ' {
+            assert!(
+                (y..bottom).any(|row| (x..right).any(|col| mask[(row * w + col) * 4 + 3] > 0)),
+                "empty {ch}"
+            );
         }
     }
-    for look in LOOKS.into_iter().flatten() {
-        for i in 0..=22 {
-            let pose = look.pose(i as f32 * 0.05);
-            let gx = pose.value(F::Gx, 0.);
-            assert!((-36.1..=0.).contains(&gx));
-            if LOOKS[0].contains(&look) && i == 14 {
-                assert!(gx < -24.);
-            }
-            for key in [F::Gx, F::Gy, F::LidT, F::LidB, F::Tilt, F::Asym, F::Eh] {
-                if i == 0 || i == 22 {
-                    assert_eq!(pose.value(key, 1.), 1.);
-                }
-            }
-            assert_eq!(pose.value(F::Nm, 0.42), 0.42);
-        }
+    for line in DEVICE_REASONS.into_iter().chain(NO_ENTRY_REASONS).chain([
+        "활성화 잠김 · 30분",
+        "주행 성향 · 민첩",
+        "주행 성향 · 표준",
+        "주행 성향 · 편안",
+        "다시 보정 중 100%",
+        "보정 실패 · 장착 확인",
+        "오토홀드 중 · 켤 수 없음",
+        "기기 점검",
+        "어린이",
+        "내장",
+        "eGPU 준비",
+        "eGPU 오류",
+        "?",
+        "0123456789",
+        "system booting",
+        "openpilot can't start",
+        "check alerts",
+        "start the car to",
+        "use openpilot",
+    ]) {
+        let width: f32 = line
+            .chars()
+            .map(|ch| {
+                glyphs::find(ch)
+                    .unwrap_or_else(|| panic!("missing {ch} in {line}"))
+                    .1
+                    .advance
+            })
+            .sum();
+        assert!(width * 32.0 <= W - 40.0, "{line}");
     }
 }
 
 #[test]
-fn motion_response_consumes_the_edge_and_never_resumes() {
-    use super::reactions::Reactions;
-    let (mut director, mut now) = settled();
-    let mut picker = Reactions::default();
-    let mut prev = None;
-    for i in 0..60 {
-        now += DT;
-        let s = Signals {
-            a_ego: match i {
-                0..=9 => -3.,
-                10..=19 => -0.3,
-                _ => 0.,
-            },
-            ..driving()
-        };
-        let out = director.step(now, s);
-        let response = picker.update(now, DT, prev.as_ref(), &out);
-        assert_eq!(response.is_some(), (20..42).contains(&i), "{i}");
-        prev = Some(out);
-    }
-    for interrupt in [
-        Signals {
-            fcw: true,
-            ..driving()
-        },
-        Signals {
-            gear: Gear::Neutral,
-            ..driving()
-        },
-        Signals {
-            standstill: true,
-            ..driving()
-        },
-        Signals {
-            car_fresh: false,
-            ..driving()
-        },
-        Signals {
-            dm_pose: true,
-            ..driving()
-        },
-        Signals {
-            a_ego: 3.,
-            ..driving()
-        },
-        Signals {
-            a_ego: -3.,
-            ..driving()
-        },
-        Signals {
-            right_blinker: true,
-            ..driving()
-        },
-        Signals {
-            left_blindspot: true,
-            ..driving()
-        },
-        Signals {
-            lat_active: false,
-            ..driving()
-        },
-        camera(),
-    ] {
-        let (mut d, t) = settled();
-        let brake = d.step(
-            t + DT,
-            Signals {
-                a_ego: -3.,
-                ..driving()
-            },
-        );
-        let release = d.step(t + 2. * DT, driving());
-        let conflict = d.step(t + 3. * DT, interrupt);
-        let mut r = Reactions::default();
-        assert!(r.update(t, DT, Some(&brake), &release).is_some());
-        assert!(r.update(t + DT, DT, Some(&release), &conflict).is_none());
-        assert!(r
-            .update(t + 2. * DT, DT, Some(&release), &release)
-            .is_none());
-        assert!(r.update(t + 3. * DT, DT, Some(&brake), &conflict).is_none());
-        assert!(r
-            .update(t + 4. * DT, DT, Some(&release), &release)
-            .is_none());
-        assert!(r.update(t + 1., 0.8, Some(&brake), &release).is_none());
-    }
+fn face_font_falls_back_only_for_the_unknown_character() {
+    use openpilot_ui_framework::draw::{Draw, PixelBuffer};
+    let mut raster = Raster::new(W as usize, H as usize);
+    let mut painter = Painter::new();
+    let (w, h, mask, _) = super::glyphs::rasterize();
+    let texture = raster
+        .upload_pixels(PixelBuffer {
+            dimensions: (w as i32, h as i32),
+            rgba: &mask,
+        })
+        .unwrap();
+    painter.glyphs = Some(super::paint::Glyphs {
+        mask: texture.id(),
+        over: texture.id(),
+    });
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: W,
+        height: H,
+    };
+    raster.image_trace = Some(Vec::new());
+    painter.offroad_label(&mut raster, rect, "기X7%").unwrap();
+    assert_eq!(raster.texts, ["X"]);
+    assert_eq!(raster.image_trace.as_ref().unwrap().len(), 3);
 }

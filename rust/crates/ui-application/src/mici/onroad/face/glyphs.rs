@@ -3,16 +3,18 @@
 //! (`glyph_data.rs`, generated from the OFL fonts for exactly the characters the face uses) are
 //! rasterised once into one atlas, uploaded twice: a white coverage mask (tinted per draw) and the
 //! mockup's digit top-light / bottom-shade gradient as an overlay.
-use super::glyph_data::{Glyph, JUA, NUNITO};
+use super::glyph_data::{Glyph, JUA, LABEL, NUNITO};
+use std::sync::OnceLock;
 
 const ATLAS_W: usize = 2048;
-const PAD: usize = 4;
 const SS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
     /// Nunito Black at 128 px/em (the face number reaches 124 px).
     Num,
+    /// Extra Nunito characters at 64 px/em, including lowercase descenders.
+    Label,
     /// Jua at 64 px/em (captions are 32 px).
     Ko,
 }
@@ -21,34 +23,44 @@ impl Face {
     fn glyphs(self) -> &'static [Glyph] {
         match self {
             Face::Num => &NUNITO,
+            Face::Label => &LABEL,
             Face::Ko => &JUA,
         }
     }
     pub fn px_per_em(self) -> f32 {
         match self {
             Face::Num => 128.0,
-            Face::Ko => 64.0,
+            Face::Ko | Face::Label => 64.0,
         }
     }
     /// Em box kept per cell above / below the baseline.
     fn ascent(self) -> f32 {
         match self {
             Face::Num => 0.9,
+            Face::Label => 0.78,
             Face::Ko => 0.95,
         }
     }
     fn descent(self) -> f32 {
         match self {
             Face::Num => 0.1,
+            Face::Label => 0.22,
             Face::Ko => 0.3,
         }
     }
+    fn pad(self) -> usize {
+        if self == Face::Label {
+            2
+        } else {
+            4
+        }
+    }
     pub fn cell_height(self) -> f32 {
-        ((self.ascent() + self.descent()) * self.px_per_em()).ceil() + 2.0 * PAD as f32
+        ((self.ascent() + self.descent()) * self.px_per_em()).ceil() + 2.0 * self.pad() as f32
     }
     /// Baseline row inside a cell.
     pub fn baseline(self) -> f32 {
-        PAD as f32 + self.ascent() * self.px_per_em()
+        self.pad() as f32 + self.ascent() * self.px_per_em()
     }
 }
 
@@ -63,21 +75,25 @@ pub struct Cell {
     pub pad: f32,
 }
 
-/// Atlas layout: Nunito on the first row(s), then Jua, rows wrapped at `ATLAS_W`.
+/// Two short rows of extra Latin glyphs fit beside the original Nunito cells.
+/// Start Jua below both groups, preserving all existing atlas coordinates.
 fn layout(mut visit: impl FnMut(Face, &Glyph, Cell)) -> usize {
-    let (mut x, mut y) = (0usize, 0usize);
-    for face in [Face::Num, Face::Ko] {
-        let h = face.cell_height() as usize;
-        if x > 0 {
+    let (mut x, mut y, mut bottom) = (0, 0, 0);
+    for face in [Face::Num, Face::Label, Face::Ko] {
+        if face == Face::Ko {
             x = 0;
-            y += Face::Num.cell_height() as usize;
+            y = bottom;
         }
+        let left = x;
+        let h = face.cell_height() as usize;
         for glyph in face.glyphs() {
-            let w = (f32::from(glyph.1) / 1000.0 * face.px_per_em()).ceil() as usize + 2 * PAD;
+            let w =
+                (f32::from(glyph.1) / 1000.0 * face.px_per_em()).ceil() as usize + 2 * face.pad();
             if x + w > ATLAS_W {
-                x = 0;
+                x = left;
                 y += h;
             }
+            bottom = bottom.max(y + h);
             visit(
                 face,
                 glyph,
@@ -86,36 +102,27 @@ fn layout(mut visit: impl FnMut(Face, &Glyph, Cell)) -> usize {
                     y: y as f32,
                     width: w as f32,
                     advance: f32::from(glyph.1) / 1000.0,
-                    pad: PAD as f32,
+                    pad: face.pad() as f32,
                 },
             );
             x += w;
         }
-        y += h;
-        x = 0;
     }
-    y
+    bottom
 }
 
-pub fn find(face: Face, ch: char) -> Option<Cell> {
-    let mut out = None;
-    layout(|f, g, cell| {
-        if out.is_none() && f == face && g.0 == ch {
-            out = Some(cell);
-        }
+/// Character sets are disjoint. Measurement and painting share the same cell,
+/// including in captions mixing Jua, digits and Latin abbreviations.
+pub fn find(ch: char) -> Option<(Face, Cell)> {
+    static CELLS: OnceLock<Vec<(char, Face, Cell)>> = OnceLock::new();
+    let cells = CELLS.get_or_init(|| {
+        let mut cells = Vec::with_capacity(NUNITO.len() + LABEL.len() + JUA.len());
+        layout(|face, glyph, cell| cells.push((glyph.0, face, cell)));
+        cells.sort_unstable_by_key(|item| item.0);
+        cells
     });
-    out
-}
-
-/// Width in px of `text` at `size`, or `None` when a character is missing from the atlas.
-pub fn measure(face: Face, text: &str, size: f32) -> Option<f32> {
-    let glyphs = face.glyphs();
-    text.chars().try_fold(0.0, |w, ch| {
-        glyphs
-            .iter()
-            .find(|g| g.0 == ch)
-            .map(|g| w + f32::from(g.1) / 1000.0 * size)
-    })
+    let index = cells.binary_search_by_key(&ch, |item| item.0).ok()?;
+    cells.get(index).map(|&(_, face, cell)| (face, cell))
 }
 
 /// Mockup `digit()` gradient over the glyph: white .5 at the cap top (0.74 em above the baseline) →
@@ -133,6 +140,8 @@ fn shade(t: f32) -> (bool, f32) {
 
 /// (width, height, white coverage mask RGBA, gradient overlay RGBA).
 pub fn rasterize() -> (usize, usize, Vec<u8>, Vec<u8>) {
+    // The device package can ship only the executable. Retain the notices through linker GC.
+    std::hint::black_box(include_str!("OFL.txt"));
     let height = layout(|_, _, _| {});
     let width = ATLAS_W;
     let mut cover = vec![0.0f32; width * height];
