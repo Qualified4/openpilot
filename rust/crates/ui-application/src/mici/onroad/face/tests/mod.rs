@@ -454,15 +454,92 @@ fn exits_cannot_show_reversed_directions_colours_or_motion() {
 }
 
 #[test]
-fn reverse_chevrons_keep_the_last_tip_visible_before_exit() {
+fn arrow_glow_profiles_follow_the_body_and_clear() {
+    let mut painter = Painter::new();
+    let mut raster = Raster::new(536, 240);
+    let mut rig = Rig::new();
+    let mut render = |rig: &Rig, clock: f32, (x, y, dx, dy): (i32, i32, i32, i32)| {
+        raster.calls = 0;
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.,
+            oy: 0.,
+            s: 1.,
+            calls: 0,
+        };
+        painter.paint(&mut pen, rig, &DAY, clock, None).unwrap();
+        let samples = [0, 6, 10, 15].map(|d| {
+            let pixel = raster.px[(y + dy * d) as usize * raster.w + (x + dx * d) as usize];
+            pixel[0].max(pixel[1]).round() as u8
+        });
+        (samples, raster.calls)
+    };
+    let (_, base) = render(&rig, 0., (0, 0, 0, 0));
+    for (icon, gear, probe) in [
+        (p::I_GEAR, b'D', (268, 186, 0, -1)),
+        (p::I_GEAR, b'R', (268, 204, 0, 1)),
+        (p::I_UP, 0, (268, 23, 0, -1)),
+        (p::I_DOWN, 0, (268, 36, 0, 1)),
+        (p::I_CURVE, 0, (259, 45, 0, 1)),
+        (p::I_TURN, 0, (262, 30, -1, 0)),
+        (p::CHEV, 0, (25, 120, -1, 0)),
+        (p::HZ, 0, (22, 120, -1, 0)),
+    ] {
+        rig.targets.gear = gear;
+        rig.targets.d_t = Some(0.5);
+        rig.targets.r_t = Some(0.39);
+        rig.targets.chev_side = -1;
+        rig.targets.props[icon] = 1.;
+        rig.props[icon].x = 1.;
+        let signal = icon == p::HZ || icon == p::CHEV;
+        if signal {
+            render(&rig, 0., probe);
+        }
+        let (samples, calls) = render(
+            &rig,
+            if icon == p::HZ {
+                0.4
+            } else if signal {
+                0.6
+            } else {
+                0.
+            },
+            probe,
+        );
+        eprintln!(
+            "icon {icon}, gear {gear}, profile {samples:?}, calls +{}",
+            calls - base
+        );
+        let [body, near, mid, far] = samples;
+        assert_eq!(body, 255);
+        assert!(near > mid && near < 100 && near > 10);
+        // The turn sign has a separate border 13 px to the left of the shaft.
+        if icon != p::I_TURN {
+            assert!(mid > far && far < 10);
+        }
+        assert!(calls <= base + 32);
+        if signal || gear != 0 {
+            rig.props[icon].x = 0.5;
+            let (dim, _) = render(&rig, if icon == p::HZ { 0.6 } else { 1.15 }, probe);
+            eprintln!("dim {dim:?}");
+            assert!(dim[0] > 0 && dim[0] < body && dim[1] < near);
+        }
+        rig.props[icon].x = 0.;
+        rig.targets.props[icon] = 0.;
+        assert_eq!(render(&rig, 1.5, probe).0, [0; 4]);
+    }
+}
+
+#[test]
+fn reverse_chevrons_pass_through_the_bottom_edge() {
     let mut painter = Painter::new();
     let mut rig = Rig::new();
     let signals = Signals {
         gear: Gear::Reverse,
         ..driving()
     };
-    // Three arrows in flight, first at full brightness and then fading.
-    for t in [1.0, 1.14] {
+    // Track the first tip as it approaches, crosses and leaves the bottom row.
+    for (t, at_edge) in [(0.93, false), (1.05, true), (1.20, false)] {
         let output = frame(Scene::GearR, signals, t);
         rig.update(0.0, t, targets(&output, &DAY));
         let mut raster = Raster::new(W as usize, H as usize);
@@ -475,8 +552,8 @@ fn reverse_chevrons_keep_the_last_tip_visible_before_exit() {
         };
         painter.paint(&mut pen, &rig, &DAY, t, None).unwrap();
         let bright = |y: usize| raster.px[y * raster.w + raster.w / 2][0] > 80.0;
-        assert!((224..238).any(bright), "missing last tip at {t}");
-        assert!(!(238..240).any(bright), "clipped last tip at {t}");
+        assert!((208..240).any(bright), "missing reverse stream at {t}");
+        assert_eq!(bright(raster.h - 1), at_edge, "bottom crossing at {t}");
     }
 }
 
@@ -2474,7 +2551,10 @@ mod extra_cues {
         // Measure inward from each edge. The last lit column tracks the arrow even
         // when the tip has left the viewport. Exclude the eyes and the set speed.
         let amber = |r: &Raster, right: bool| {
-            let (mut pixels, mut peak, mut edge, mut height) = (0, 0_f32, 0, 0);
+            let (mut pixels, mut peak) = (0, 0_f32);
+            // Count even faint residual light, but measure geometry on the stroke itself.
+            let mut columns = [0_f32; 96];
+            let mut rows = [0_f32; 61];
             for y in 60..180_usize {
                 for inset in 0..96 {
                     let x = if right { r.w - 1 - inset } else { inset };
@@ -2482,11 +2562,17 @@ mod extra_cues {
                     if red > 15. && green > 0.53 * red && green < 0.88 * red && blue < 0.47 * red {
                         pixels += 1;
                         peak = peak.max(red);
-                        edge = edge.max(inset);
-                        height = height.max(y.abs_diff(120));
+                        columns[inset] = columns[inset].max(red);
+                        let line = y.abs_diff(120);
+                        rows[line] = rows[line].max(red);
                     }
                 }
             }
+            // The software raster includes both triangles on a shared edge.
+            // Even two 28% halo samples stay below 60% of the lit stroke.
+            let body = |v: &f32| *v > 0.6 * peak;
+            let edge = columns.iter().rposition(body).unwrap_or(0);
+            let height = rows.iter().rposition(body).unwrap_or(0);
             (pixels, peak, edge, height)
         };
         let mut frame = 0;
@@ -2516,7 +2602,8 @@ mod extra_cues {
                 let bands = draw(sides[0], sides[1], false);
                 if sides == [true, true] {
                     assert_eq!(bands[0].2, bands[1].2);
-                    assert_eq!(bands[0].1, bands[1].1);
+                    // Interpolated light is blended in floating point. Compare display bytes.
+                    assert_eq!(bands[0].1.round(), bands[1].1.round());
                 }
                 for (active, (pixels, peak, edge, height)) in sides.into_iter().zip(bands) {
                     if !active {
@@ -2530,7 +2617,10 @@ mod extra_cues {
                         assert!(pixels > 200);
                         assert!(edge.abs_diff(if sides[0] && sides[1] { 46 } else { 87 }) <= 1);
                         // The round caps extend 4.5 px past the 24 / 26 px centreline.
-                        assert!(height.abs_diff(if sides[0] && sides[1] { 28 } else { 30 }) <= 1);
+                        assert!(
+                            height.abs_diff(if sides[0] && sides[1] { 28 } else { 30 }) <= 1,
+                            "{sides:?} {i} {bands:?}"
+                        );
                         bright |= peak > 200.;
                         dim |= peak < 80.;
                     }

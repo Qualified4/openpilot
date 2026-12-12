@@ -1079,7 +1079,7 @@ impl Arrows {
         }
     }
 
-    fn draw(self, pen: &mut Pen<'_>, amber: Rgb) -> Result<(), Error> {
+    fn draw(self, pen: &mut Pen<'_>, mesh: &mut EyeMesh, amber: Rgb) -> Result<(), Error> {
         let pose = self.pose();
         let hazard = self.side == 0;
         for side in [-1, 1] {
@@ -1093,24 +1093,22 @@ impl Arrows {
             } else {
                 (9.0, 9.0, 26.0)
             };
-            for i in 0..if hazard { 1 } else { 3 } {
+            let count = if hazard { 1 } else { 3 };
+            let mut paths = [([(0., 0.); 3], 0.); 3];
+            for (i, slot) in paths[..count].iter_mut().enumerate() {
                 let base = if hazard { 30.0 } else { 34.0 + i as f32 * 20.0 };
                 let x = x_at(base + pose.inset);
-                pen.zoom((x, 120.0), pose.scale, |pen| {
-                    let path = [
-                        (x - d * tail, 120.0 - h),
-                        (x + d * tip, 120.0),
-                        (x - d * tail, 120.0 + h),
-                    ];
-                    let alpha = pose.alpha[i];
-                    if !hazard {
-                        // Faint concentric strokes follow the same rounded path and fade.
-                        chevron_strip(pen, path, 17.0, amber, alpha * 0.012)?;
-                        chevron_strip(pen, path, 13.0, amber, alpha * 0.03)?;
-                    }
-                    chevron_strip(pen, path, 9.0, amber, alpha)
-                })?;
+                let k = pose.scale;
+                *slot = (
+                    [
+                        (x - d * tail * k, 120.0 - h * k),
+                        (x + d * tip * k, 120.0),
+                        (x - d * tail * k, 120.0 + h * k),
+                    ],
+                    pose.alpha[i],
+                );
             }
+            chevrons(pen, mesh, &paths[..count], 9.0 * pose.scale, amber)?;
             // A fixed burst on entry only. No particle list survives a signal change.
             if !self.exiting && self.age < 0.32 {
                 let t = self.age / 0.32;
@@ -2167,24 +2165,24 @@ impl Painter {
                 a(p::I_TURN),
             )?;
             let q = |u: f32, w: f32| (x + m * u * k, y + w * k);
-            pen.polyline(
-                &[
-                    q(-6.0, 12.0),
-                    q(-6.0, 0.0),
-                    q(-4.0, -4.5),
-                    q(0.0, -6.0),
-                    q(7.0, -6.0),
-                ],
-                6.0,
+            let shaft = [
+                q(-6.0, 12.0),
+                q(-6.0, 0.0),
+                q(-4.0, -4.5),
+                q(0.0, -6.0),
+                q(7.0, -6.0),
+            ];
+            let head = [q(3.0, -12.0), q(9.0, -6.0), q(3.0, 0.0)];
+            let alpha = a(p::I_TURN);
+            arrow_glow(
+                pen,
+                &mut self.mesh,
+                &[(&shaft, alpha), (&head, alpha)],
+                6.0 * k,
                 c,
-                a(p::I_TURN),
             )?;
-            pen.polyline(
-                &[q(3.0, -12.0), q(9.0, -6.0), q(3.0, 0.0)],
-                6.0,
-                c,
-                a(p::I_TURN),
-            )?;
+            pen.polyline(&shaft, 6.0, c, alpha)?;
+            pen.polyline(&head, 6.0, c, alpha)?;
             if tg.atc_dist > 0 {
                 let mut buf = [0u8; 8];
                 let text = format_dist(tg.atc_dist, &mut buf);
@@ -2209,27 +2207,24 @@ impl Painter {
                 )?;
             }
         }
-        if a(p::I_UP) > 0.01 {
-            chev(
-                pen,
-                fx,
-                30.0 - 3.0 * sin(t * 4.0),
-                14.0 * icon_k(p::I_UP),
-                pal.ok,
-                false,
-                a(p::I_UP),
-            )?;
-        }
-        if a(p::I_DOWN) > 0.01 {
-            chev(
-                pen,
-                fx,
-                30.0 + 3.0 * sin(t * 4.0),
-                14.0 * icon_k(p::I_DOWN),
-                pal.down,
-                true,
-                a(p::I_DOWN),
-            )?;
+        for (icon, f, color) in [(p::I_UP, 1.0, pal.ok), (p::I_DOWN, -1.0, pal.down)] {
+            if a(icon) > 0.01 {
+                let y = 30.0 - f * 3.0 * sin(t * 4.0);
+                let s = 14.0 * icon_k(icon);
+                let path = [
+                    (fx - s, y + f * s * 0.55),
+                    (fx, y - f * s * 0.45),
+                    (fx + s, y + f * s * 0.55),
+                ];
+                arrow_glow(
+                    pen,
+                    &mut self.mesh,
+                    &[(&path, a(icon))],
+                    8.0 * icon_k(icon),
+                    color,
+                )?;
+                pen.polyline(&path, 8.0, color, a(icon))?;
+            }
         }
         if a(p::I_CURVE) > 0.01 {
             let k = icon_k(p::I_CURVE);
@@ -2244,17 +2239,21 @@ impl Painter {
                 let by = (1.0 - u) * (1.0 - u) * 1.0 + 2.0 * u * (1.0 - u) * -0.2 + u * u * -0.5;
                 *slot = (x + m * bx * s, y + by * s);
             }
-            pen.polyline(&pts, 8.0, pal.warn, a(p::I_CURVE))?;
-            pen.polyline(
-                &[
-                    (x + m * 0.15 * s, y - 0.95 * s),
-                    (x + m * 0.6 * s, y - 0.5 * s),
-                    (x + m * 0.15 * s, y - 0.05 * s),
-                ],
-                8.0,
+            let head = [
+                (x + m * 0.15 * s, y - 0.95 * s),
+                (x + m * 0.6 * s, y - 0.5 * s),
+                (x + m * 0.15 * s, y - 0.05 * s),
+            ];
+            let alpha = a(p::I_CURVE);
+            arrow_glow(
+                pen,
+                &mut self.mesh,
+                &[(&pts, alpha), (&head, alpha)],
+                8.0 * k,
                 pal.warn,
-                a(p::I_CURVE),
             )?;
+            pen.polyline(&pts, 8.0, pal.warn, alpha)?;
+            pen.polyline(&head, 8.0, pal.warn, alpha)?;
         }
         if a(p::FCWCAR) > 0.01 {
             let k = a(p::FCWCAR);
@@ -2463,10 +2462,10 @@ impl Painter {
         }
         self.arrows = Arrows::update(self.arrows, rig, t);
         if let Some(arrows) = self.arrows.filter(|a| a.side == 0) {
-            arrows.draw(pen, pal.amber)?;
+            arrows.draw(pen, &mut self.mesh, pal.amber)?;
         }
         if a(p::I_GEAR) > 0.01 {
-            gear(pen, rig, fx, pal, a(p::I_GEAR))?;
+            gear(pen, &mut self.mesh, rig, fx, pal, a(p::I_GEAR))?;
         }
         if a(p::LIMIT) > 0.01 {
             let q = v_prop(rig, p::LIMIT);
@@ -2509,7 +2508,7 @@ impl Painter {
             pen.frame(pal.bad, a(p::BORDER) * (0.35 + 0.65 * pul), false)?;
         }
         if let Some(arrows) = self.arrows.filter(|a| a.side != 0) {
-            arrows.draw(pen, pal.amber)?;
+            arrows.draw(pen, &mut self.mesh, pal.amber)?;
         }
         if a(p::BSD) > 0.01 {
             let k = a(p::BSD);
@@ -2571,28 +2570,6 @@ fn format_dist(meters: i32, buf: &mut [u8; 8]) -> &str {
         *slot = b'm';
     }
     std::str::from_utf8(buf.get(..n + 1).unwrap_or(&[])).unwrap_or("")
-}
-
-fn chev(
-    pen: &mut Pen<'_>,
-    x: f32,
-    y: f32,
-    s: f32,
-    c: Rgb,
-    down: bool,
-    a: f32,
-) -> Result<(), Error> {
-    let f = if down { -1.0 } else { 1.0 };
-    pen.polyline(
-        &[
-            (x - s, y + f * s * 0.55),
-            (x, y - f * s * 0.45),
-            (x + s, y + f * s * 0.55),
-        ],
-        8.0,
-        c,
-        a,
-    )
 }
 
 fn twinkle(pen: &mut Pen<'_>, x: f32, y: f32, s: f32, c: Rgb, a: f32) -> Result<(), Error> {
@@ -2688,6 +2665,100 @@ fn stroke_strip(
     Ok(())
 }
 
+type ArrowPoint = (f32, f32);
+
+/// Sample a compact, smooth falloff around the centre lines. Take the maximum
+/// rather than adding light at elbows, arrowheads or between neighbouring strokes.
+/// One local mesh per group; reuse the eye buffers after their draw has completed.
+fn arrow_glow(
+    pen: &mut Pen<'_>,
+    mesh: &mut EyeMesh,
+    paths: &[(&[ArrowPoint], f32)],
+    width: f32,
+    color: Rgb,
+) -> Result<(), Error> {
+    let radius = 2.0 * width;
+    let (mut left, mut top) = (f32::INFINITY, f32::INFINITY);
+    let (mut right, mut bottom) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &(path, alpha) in paths {
+        if alpha <= 0.004 {
+            continue;
+        }
+        for &(x, y) in path {
+            left = left.min(x - radius);
+            top = top.min(y - radius);
+            right = right.max(x + radius);
+            bottom = bottom.max(y + radius);
+        }
+    }
+    if left >= right || top >= bottom || radius < 0.5 {
+        return Ok(());
+    }
+    // At most 24 × 28 cells even during a spring overshoot.
+    let nx = (((right - left) / 4.0).ceil() as usize).clamp(2, 24);
+    let ny = (((bottom - top) / 4.0).ceil() as usize).clamp(2, 28);
+    let mut row = [(Point::default(), 0u32); 25];
+    mesh.points.clear();
+    mesh.colors.clear();
+    for j in 0..=ny {
+        let y = lerp(top, bottom, j as f32 / ny as f32);
+        let mut prev = row[0];
+        for i in 0..=nx {
+            let x = lerp(left, right, i as f32 / nx as f32);
+            let mut light = 0.0_f32;
+            for &(path, alpha) in paths {
+                if alpha <= 0.004 {
+                    continue;
+                }
+                let mut d2 = radius * radius;
+                for pair in path.windows(2) {
+                    let (u, v) = pair[0];
+                    let (dx, dy) = (pair[1].0 - u, pair[1].1 - v);
+                    let t = clamp(
+                        ((x - u) * dx + (y - v) * dy) / (dx * dx + dy * dy).max(1e-6),
+                        0.,
+                        1.,
+                    );
+                    d2 = d2.min((x - u - dx * t).powi(2) + (y - v - dy * t).powi(2));
+                }
+                light = light.max(alpha * (1.0 - d2 / (radius * radius)).powi(3));
+            }
+            let next = (pen.pt(x, y), pen.rgba(color, 0.28 * light));
+            let above = row[i];
+            if i > 0 && j > 0 {
+                let side = row[i - 1];
+                if (prev.1 | above.1 | side.1 | next.1) >> 24 != 0 {
+                    for (point, col) in [prev, side, above, above, side, next] {
+                        mesh.points.push(point);
+                        mesh.colors.push(col);
+                    }
+                }
+            }
+            prev = above;
+            row[i] = next;
+        }
+    }
+    pen.mesh(&mesh.points, &mesh.colors)
+}
+
+fn chevrons(
+    pen: &mut Pen<'_>,
+    mesh: &mut EyeMesh,
+    arrows: &[([ArrowPoint; 3], f32)],
+    width: f32,
+    color: Rgb,
+) -> Result<(), Error> {
+    let mut paths: [(&[ArrowPoint], f32); 4] = [(&[], 0.); 4];
+    for (slot, (path, alpha)) in paths.iter_mut().zip(arrows) {
+        *slot = (path, *alpha);
+    }
+    arrow_glow(pen, mesh, &paths[..arrows.len()], width, color)?;
+    for &(path, alpha) in arrows {
+        chevron_strip(pen, path, width, color, alpha)?;
+    }
+    Ok(())
+}
+
 fn chevron_strip(
     pen: &mut Pen<'_>,
     pts: [(f32, f32); 3],
@@ -2739,8 +2810,17 @@ fn chevron_strip(
 }
 
 /// Gear badge: D chevrons sweep up once, R chevrons keep flowing down, P a ring closes with a dot.
-fn gear(pen: &mut Pen<'_>, rig: &Rig, fx: f32, pal: &Palette, k: f32) -> Result<(), Error> {
+fn gear(
+    pen: &mut Pen<'_>,
+    mesh: &mut EyeMesh,
+    rig: &Rig,
+    fx: f32,
+    pal: &Palette,
+    k: f32,
+) -> Result<(), Error> {
     let tg = &rig.targets;
+    let mut paths = [([(0., 0.); 3], 0.); 4];
+    let mut count = 0;
     match tg.gear {
         b'D' => {
             let d = tg.d_t.unwrap_or(0.0);
@@ -2752,8 +2832,10 @@ fn gear(pen: &mut Pen<'_>, rig: &Rig, fx: f32, pal: &Palette, k: f32) -> Result<
                 let al = clamp(sin(PI * q) * 1.2, 0.0, 1.0) * clamp(k, 0.0, 1.0);
                 let y = lerp(240.0, 146.0, ease(q));
                 let pts = [(fx - 18.0, y + 8.0), (fx, y - 7.0), (fx + 18.0, y + 8.0)];
-                chevron_strip(pen, pts, 8.0, pal.ok, al)?;
+                paths[count] = (pts, al);
+                count += 1;
             }
+            chevrons(pen, mesh, &paths[..count], 8., pal.ok)?;
         }
         b'R' => {
             let e = tg.r_t.unwrap_or(0.0);
@@ -2764,15 +2846,15 @@ fn gear(pen: &mut Pen<'_>, rig: &Rig, fx: f32, pal: &Palette, k: f32) -> Result<
                 let q = (e - n * gap) / per;
                 if q > 0.0 && q < 1.0 {
                     let al = clamp(sin(PI * q) * 1.6, 0.0, 1.0) * clamp(k, 0.0, 1.0);
-                    // Leave room for the downward gaze and cross the edge only at the end of the fade.
-                    let y = lerp(188.0, 232.0, q);
+                    let y = lerp(176.0, 246.0, q);
                     let pts = [(fx - 18.0, y - 8.0), (fx, y + 7.0), (fx + 18.0, y - 8.0)];
-                    chevron_strip(pen, pts, 15.0, pal.amber, al * 0.2)?;
-                    chevron_strip(pen, pts, 8.0, pal.amber, al)?;
+                    paths[count] = (pts, al);
+                    count += 1;
                 }
                 n -= 1.0;
                 shown += 1;
             }
+            chevrons(pen, mesh, &paths[..count], 8., pal.amber)?;
         }
         b'P' => {
             if let Some(e) = tg.p_t.filter(|e| *e > 0.0 && *e < 1.8) {
