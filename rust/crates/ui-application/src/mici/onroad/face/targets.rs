@@ -150,6 +150,40 @@ pub enum FaceIcon {
     Lost,
 }
 
+/// Physical standstill time continues across Stop, Hold and signal changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Doze {
+    pub closure: f32,
+    pub entering: bool,
+    pub pitch: f32,
+}
+
+impl Doze {
+    fn at(t: f32) -> Self {
+        // Heavy blink, slower blink with a smaller reopening, then drift shut.
+        let closure = if t < 0.4 {
+            ease(t / 0.4)
+        } else if t < 1.0 {
+            1.0 - 0.76 * ease((t - 0.5) / 0.5)
+        } else if t < 1.65 {
+            0.24 + 0.76 * ease((t - 1.0) / 0.65)
+        } else if t < 2.5 {
+            1.0 - 0.44 * ease((t - 1.8) / 0.7)
+        } else {
+            0.56 + 0.44 * ease((t - 2.5) / 2.0)
+        };
+        // Slow lean, sudden drop, brief hold, soft recovery and a quiet pause.
+        let phase = (t - 4.5).max(0.0) % 3.6;
+        let pitch = 0.32 * ease(phase / 1.1) + 0.68 * ease((phase - 1.1) / 0.25)
+            - ease((phase - 1.7) / 1.05);
+        Self {
+            closure,
+            entering: t < 0.4,
+            pitch,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Targets {
     pub face: [f32; FACE_COUNT],
@@ -160,9 +194,7 @@ pub struct Targets {
     pub body_active: bool,
     pub acquiring: bool,
     pub resting: bool,
-    /// Closure from the last painted blink, then vertical travel of the eyes only.
-    pub sleep: Option<f32>,
-    pub nod_y: f32,
+    pub sleep: Option<Doze>,
     pub waking: bool,
     pub slow: bool,
     pub slow_gaze: bool,
@@ -229,7 +261,6 @@ impl Default for Targets {
             acquiring: false,
             resting: false,
             sleep: None,
-            nod_y: 0.0,
             waking: false,
             slow: false,
             slow_gaze: false,
@@ -759,18 +790,11 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 "정차"
             });
             x.o.resting = true;
-            let mut depart = ov.depart;
-            if ov.stopped_secs >= REST_AFTER {
-                // Only our own launch wakes the face. Keep physical time across Hold changes.
-                depart = 0.0;
-                const CLOSE_SECS: f32 = 2.0;
-                let elapsed = ov.stopped_secs - REST_AFTER;
-                x.o.sleep = Some(ease(elapsed / CLOSE_SECS));
-                // Dip for 1.25 s, lift for 0.8 s, then pause until the next nod.
-                let phase = (elapsed - CLOSE_SECS).max(0.0) % 3.0;
-                x.o.nod_y = 8.0 * (ease(phase / 1.25) - ease((phase - 1.25) / 0.8));
-            }
-            // Keep the open pose intact. The painter closes the finished eye around its midpoint.
+            let depart = if ov.stopped_secs >= REST_AFTER {
+                0.0
+            } else {
+                ov.depart
+            };
             x.set(F::Eh, 76.0 + 10.0 * depart);
             x.set(F::Gy, 2.0 - 7.0 * depart);
             x.o.slow = true;
@@ -786,7 +810,10 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.o.slow_gaze = true;
             } else {
                 x.o.light_green = true;
-                x.pop(clamp(t / 0.36, 0.0, 1.0), 0.88);
+                // A late green signal changes the icon, not the sleeping eyelids.
+                if ov.stopped_secs < REST_AFTER {
+                    x.pop(clamp(t / 0.36, 0.0, 1.0), 0.88);
+                }
                 x.set(F::Gy, -2.0);
                 x.set(F::Eh, 86.0);
             }
@@ -1165,6 +1192,11 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::Er, 33.0);
             x.set(F::Rot, sin(t * 1.7) * 0.07);
         }
+    }
+    if ov.stopped_secs >= REST_AFTER
+        && matches!(out.scene, Scene::Stop | Scene::Hold | Scene::TrafficLight)
+    {
+        x.o.sleep = Some(Doze::at(ov.stopped_secs - REST_AFTER));
     }
     dm_gauge(&mut x, out, pal);
     finish(&mut x, out, pal);

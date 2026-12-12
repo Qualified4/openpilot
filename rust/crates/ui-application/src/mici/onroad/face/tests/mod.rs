@@ -1883,7 +1883,7 @@ fn stop_closes_smoothly_from_twenty_seconds_even_across_hold() {
     for hold in [false, true] {
         let (mut d, mut now) = settled();
         let mut rig = Rig::new();
-        for i in 0..=460 {
+        for i in 0..=500 {
             now += DT;
             let out = d.step(now, stopped(hold ^ (200..420).contains(&i)));
             assert!(matches!(out.scene, Scene::Stop | Scene::Hold));
@@ -1891,14 +1891,23 @@ fn stop_closes_smoothly_from_twenty_seconds_even_across_hold() {
             assert!(t.resting && !t.waking);
             rig.update(DT as f32, out.t, t);
             assert_eq!(rig.v(F::LidT), 0.);
-            match i {
-                0..400 => assert_eq!(t.sleep, None),
-                400 => assert_eq!(t.sleep, Some(0.0)),
-                401..440 => {
-                    let progress = t.sleep.expect("closing");
-                    assert!(progress > 0.0 && progress < 1.0);
+            if i < 400 {
+                assert_eq!(t.sleep, None);
+            } else {
+                let pose = t.sleep.expect("dozing");
+                let expected = match i {
+                    400 => Some(0.0),
+                    408 | 433 | 490.. => Some(1.0),
+                    420 => Some(0.24),
+                    450 => Some(0.56),
+                    _ => None,
+                };
+                if let Some(k) = expected {
+                    assert!((pose.closure - k).abs() < 1e-5);
                 }
-                _ => assert_eq!(t.sleep, Some(1.0)),
+                if i <= 490 {
+                    assert_eq!(pose.pitch, 0.0);
+                }
             }
             assert_eq!(rig.prop(p::EXCL), 0.);
         }
@@ -1974,32 +1983,40 @@ fn stop_sleep_continues_an_interrupted_double_blink() {
     let mut out = d.step(now + DT, stopped(true));
     let mut rig = Rig::new();
     let mut painter = Painter::new();
-    let mut last = usize::MAX;
+    let mut previous = None;
     let mut center = 0.0;
-    for i in -1..=160 {
+    for i in -1..=234 {
         let dt = i as f32 / 20.0;
         out.overlays.stopped_secs = 20.0 + dt;
         rig.update(0.05, out.t, targets(&out, &DAY));
         let [left, right] = eye_bounds(&mut painter, &rig, 6.87 * 1.7 + dt);
         let (mid, height) = left;
+        assert!((mid - right.0).abs() <= 1.0);
         if i == -1 {
             center = mid;
             assert!((17..70).contains(&height));
         }
-        assert!((mid - right.0).abs() <= 1.0);
-        assert!(height <= last.saturating_add(1), "{dt}: {height} vs {last}");
-        if i <= 40 {
+        if i <= 90 {
             assert!((mid - center).abs() <= 1.0);
         }
-        if i >= 40 {
-            assert!((13..=16).contains(&height));
-            match (i - 40) % 60 {
-                25 => assert!((7.0..=9.0).contains(&(mid - center))),
-                41..=59 | 0 => assert!((mid - center).abs() <= 1.0),
+        match i {
+            0 => assert_eq!(previous, Some(height)),
+            8 | 33 => assert!((11..=15).contains(&height)),
+            20 => assert!((55..=72).contains(&height)),
+            50 => assert!((35..=49).contains(&height)),
+            51..=90 => assert!(height <= previous.unwrap() + 1),
+            _ => {}
+        }
+        if i >= 90 {
+            assert!((10..=16).contains(&height), "{dt}: {height}");
+            match (i - 90) % 72 {
+                22 => assert!((5.0..=9.0).contains(&(mid - center))),
+                27..=34 => assert!((19.0..=23.0).contains(&(mid - center))),
+                55..=71 | 0 => assert!((mid - center).abs() <= 1.0),
                 _ => {}
             }
         }
-        last = height;
+        previous = Some(height);
     }
 }
 
@@ -2017,6 +2034,24 @@ fn stop_time_survives_hold_and_temporary_light() {
     assert!(!targets(&o, &DAY).resting);
     let o = d.step(now + DT, stopped(false));
     assert_eq!(o.overlays.stopped_secs, 9.);
+    for traffic in [1, 2] {
+        let o = last(&run(&mut d, &mut now, Signals { traffic, ..light }, 16.));
+        let t = targets(&o, &DAY);
+        assert_eq!(t.sleep.unwrap().closure, 1.0);
+        assert_eq!(t.light_green, traffic == 2);
+        assert_eq!(t.props[p::I_LIGHT], 1.);
+    }
+    run(&mut d, &mut now, stopped(true), 0.5);
+    let green = d.step(
+        now + DT,
+        Signals {
+            traffic: 2,
+            ..light
+        },
+    );
+    let t = targets(&green, &DAY);
+    assert!(t.light_green && t.psc.is_none());
+    assert_eq!(t.sleep.unwrap().closure, 1.);
 }
 
 #[test]
@@ -2056,16 +2091,26 @@ fn stop_timer_restarts_on_missing_car_offroad_and_clock_discontinuity() {
 fn stop_wakes_once_per_forward_launch() {
     let (mut d, mut now) = settled();
     let mut rig = Rig::new();
-    for (hold, secs) in [(false, 21.05), (true, 23.3)] {
+    for (hold, secs) in [
+        (false, 20.25),
+        (true, 21.7),
+        (false, 23.55),
+        (true, 25.95),
+        (false, 26.8),
+    ] {
         let out = last(&run(&mut d, &mut now, stopped(hold), secs));
         rig.update(DT as f32, out.t, targets(&out, &DAY));
-        assert_eq!(rig.targets.sleep, Some(if hold { 1.0 } else { 0.5 }));
-        assert_eq!(rig.targets.nod_y, if hold { 8.0 } else { 0.0 });
+        let pose = rig.targets.sleep.unwrap();
+        if secs == 25.95 {
+            assert_eq!(pose.pitch, 1.);
+        }
+        if secs == 26.8 {
+            assert!(pose.pitch > 0. && pose.pitch < 1.);
+        }
         for (i, out) in run(&mut d, &mut now, driving(), 3.).iter().enumerate() {
             let t = targets(out, &DAY);
             assert_eq!(t.waking, i < 12);
             assert_eq!(t.sleep, None);
-            assert_eq!(t.nod_y, 0.0);
             rig.update(DT as f32, out.t, t);
             assert_eq!(rig.prop(p::EXCL) > 0., i < 12);
             if i == 0 {
@@ -2102,7 +2147,7 @@ fn stop_wake_requires_fresh_motion_and_yields_to_warnings() {
             },
         ),
         (
-            23.3,
+            25.95,
             Signals {
                 fcw: true,
                 ..driving()
@@ -2136,7 +2181,7 @@ fn stop_wake_requires_fresh_motion_and_yields_to_warnings() {
 #[test]
 fn stop_lead_departure_does_not_wake_or_interrupt_nods() {
     let (mut d, mut now) = settled();
-    run(&mut d, &mut now, stopped(false), 22.);
+    run(&mut d, &mut now, stopped(false), 24.5);
     let mut departed = false;
     for i in 0..45 {
         now += DT;
@@ -2154,10 +2199,10 @@ fn stop_lead_departure_does_not_wake_or_interrupt_nods() {
         let t = targets(&out, &DAY);
         assert_eq!(t.props[p::EXCL], 0.);
         departed |= out.overlays.depart > 0.;
-        assert_eq!(t.sleep, Some(1.0));
+        assert_eq!(t.sleep.unwrap().closure, 1.0);
         assert_eq!(t.face[F::Eh as usize], 76.);
-        if i == 25 {
-            assert_eq!(t.nod_y, 8.0);
+        if i == 28 {
+            assert_eq!(t.sleep.unwrap().pitch, 1.0);
         }
     }
     assert!(departed);

@@ -123,6 +123,8 @@ struct Lids {
     /// painter's own glow grows it further. Applied after the shape (lids, closed-eye line) is built.
     grow: f32,
     openness: f32,
+    closure: f32,
+    pitch: f32,
 }
 
 /// Mockup-space pen: maps 536×240 onto the target rect and multiplies a global alpha.
@@ -720,6 +722,24 @@ fn eye_mesh(
         let (_, bt) = eye_edges(xn, cy, w, h, rad, o, mir);
         mesh.poly.push((cx + xn * w / 2.0, bt));
     }
+    // Morph corresponding columns into a curved capsule before building the stroke
+    // and glow. Three samples per quarter circle keep both tips round at full closure.
+    let mut lid_mid = cy;
+    if o.closure > 0.0 {
+        let (top, bottom) = eye_edges(0.0, cy, w, h, rad, o, mir);
+        lid_mid = (top + bottom) * 0.5;
+        let half = w * 0.46 - 1.2;
+        for (i, p) in mesh.poly.iter_mut().enumerate() {
+            let col = i.min(2 * COLS + 1 - i) as f32;
+            let u = (col - 20.0) / 17.0;
+            let x = u.clamp(-1.0, 1.0);
+            let cap = (u - x) * (17.0 * PI / 6.0);
+            let arc = (5.6 - 1.2 * o.pitch) * (0.5 - x * x) + mir * x * 1.5 * o.pitch;
+            let edge = if i <= COLS { -1.2 } else { 1.2 };
+            p.0 = lerp(p.0, cx + half * x + 1.2 * sin(cap), o.closure);
+            p.1 = lerp(p.1, lid_mid + arc + edge * cos(cap), o.closure);
+        }
+    }
     if o.star > 0.01 {
         let spin = sin(t * 2.4) * 0.15 * mir;
         let star_r = w.max(h) * 0.62;
@@ -802,6 +822,20 @@ fn eye_mesh(
                 .push((k, (n_in.0 * c - n_in.1 * s, n_in.0 * s + n_in.1 * c)));
         }
     }
+    // The top and bottom extrema move to different columns as the curve forms.
+    // Keep their midpoint fixed on this eye, including when the gaze is off-centre.
+    let offset = if o.closure > 0.0 {
+        let (top, bottom) = mesh
+            .edge
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &(_, y)| {
+                (lo.min(y), hi.max(y))
+            });
+        lid_mid - (top + bottom) * 0.5
+    } else {
+        0.0
+    };
+    let rotate = |(x, y)| rotate((x, y + offset));
     // Measure each opaque stroke edge after gaze, lids and rotation. Collapse
     // the glow with the body without letting it influence the visible midpoint.
     let blink_transform = if o.openness < 1.0 {
@@ -1405,8 +1439,9 @@ impl Painter {
             let quiet =
                 v(F::LidT) < 0.6 && v(F::Swirl) < 0.5 && v(F::Star) < 0.5 && nm < 0.2 && !red;
             // Freeze both the blink and breathing pose at the last visible frame.
-            let openness = if let Some(progress) = tg.sleep {
-                self.last_blink * (1.0 - progress)
+            let doze = tg.sleep.unwrap_or_default();
+            let openness = if doze.entering {
+                self.last_blink
             } else if quiet && !tg.acquiring && !suppress_blink {
                 let idle = t - self.blink_origin;
                 blink(if tg.slow { idle / 1.7 } else { idle })
@@ -1417,7 +1452,7 @@ impl Painter {
                 self.last_blink = openness;
                 self.eye_breath = br;
             }
-            let eye_y = 112.0 + hop_y + self.eye_breath * 1.2 + tg.nod_y;
+            let eye_y = 112.0 + hop_y + self.eye_breath * 1.2;
             let mut w = v(F::Ew).max(8.0)
                 * (1.0 + 0.012 * self.eye_breath)
                 * (1.0 + stretch)
@@ -1466,6 +1501,8 @@ impl Painter {
                 swirl: v(F::Swirl) * (1.0 - e1),
                 grow: STROKE,
                 openness,
+                closure: doze.closure,
+                pitch: doze.pitch,
             };
             let mut eye = col(EYE);
             if tg.pulse_eye {
@@ -1479,7 +1516,8 @@ impl Painter {
             let ea = 0.56;
             let hr = (sep / 2.0) / sin(ea);
             let yaw = clamp(gx / 58.0, -0.78, 0.78);
-            let pitch = clamp(gy / 60.0, -0.45, 0.45);
+            let pitch = clamp(gy / 60.0, -0.45, 0.45) + 0.26 * doze.pitch;
+            let depth = 1.0 - 0.045 * doze.pitch;
             for (d, mir, cell) in [
                 (-1.0_f32, 1.0_f32, len.round().max(1.0) - 1.0),
                 (1.0, -1.0, 0.0),
@@ -1489,11 +1527,11 @@ impl Painter {
                 let wsc = lerp(1.0, f, 0.36);
                 let hsc = cos(pitch * 1.1);
                 let asym = 1.0 + v(F::Asym) * (if d < 0.0 { 0.28 } else { -0.22 }) * (1.0 - e1);
-                let px = fx + v(F::Sx) + hr * sin(ang);
+                let px = fx + v(F::Sx) + hr * depth * sin(ang);
                 let py = eye_y + 84.0 * sin(pitch) + d * yaw * pitch * 10.0;
                 let ex = if back { px } else { lerp(px, cell_x(cell), e1) };
                 let ey = if back { py } else { lerp(py, fy_n, e1) };
-                let ww = w * asym * if back { wsc } else { lerp(wsc, 1.0, e1) };
+                let ww = w * depth * asym * if back { wsc } else { lerp(wsc, 1.0, e1) };
                 let hh = h * asym * if back { hsc } else { lerp(hsc, 1.0, e1) };
                 let ex = pivot.0 + (ex - fx) * scale;
                 let ey = pivot.1 + (ey - fy - 40.0) * scale;
