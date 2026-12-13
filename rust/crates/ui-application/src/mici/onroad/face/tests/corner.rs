@@ -275,10 +275,10 @@ fn the_set_speed_steps_aside_for_the_landing_limit() {
             }
         }
     }
-    assert!((40..=52).contains(&big), "{big}");
+    assert!((66..=67).contains(&big), "{big}");
     let (at, split) = landed.expect("landed");
     // The flight hands over to the corner at full size: no step.
-    assert!(at < 90 && (split - 1.).abs() < 0.06, "{at} {split}");
+    assert!(at < 108 && (split - 1.).abs() < 0.06, "{at} {split}");
     assert!((st.split() - 1.).abs() < 0.01);
     assert_eq!(st.rig.pair.limit, 105);
 }
@@ -524,6 +524,371 @@ fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
         "set_len should ease to 2.0 after exit, got {:.3}",
         st.rig.pair.set_len
     );
+}
+
+/// Drive 4c3 on 2026-12-14, 07:36:27.5 to 07:38:13: a section entry camera of 100 under a set speed
+/// of 130, then the section itself. Every change as logged: seconds, `desiredSpeed`,
+/// `carrotMan.vehicleNaviSpeed`, `speedLimitDistance` and `vehicleNaviSectionActive`.
+const SECTION_DRIVE: [(f64, f32, i32, f32, bool); 37] = [
+    (0.0, 131., 105, 756., false),
+    (0.72, 130., 105, 736., false),
+    (1.42, 129., 105, 716., false),
+    (2.12, 128., 105, 695., false),
+    (2.77, 127., 105, 676., false),
+    (3.47, 126., 105, 655., false),
+    (4.12, 125., 105, 635., false),
+    (4.77, 124., 105, 616., false),
+    (5.42, 123., 105, 597., false),
+    (6.02, 122., 105, 579., false),
+    (6.67, 121., 105, 560., false),
+    (7.32, 120., 105, 541., false),
+    (7.97, 119., 105, 523., false),
+    (8.62, 118., 105, 504., false),
+    (9.27, 117., 105, 486., false),
+    (9.97, 116., 105, 467., false),
+    (10.62, 115., 105, 449., false),
+    (11.27, 114., 105, 431., false),
+    (11.87, 113., 105, 414., false),
+    (12.52, 112., 105, 397., false),
+    (13.17, 111., 105, 379., false),
+    (13.77, 110., 105, 362., false),
+    (14.42, 109., 105, 344., false),
+    (15.02, 108., 105, 327., false),
+    (15.62, 107., 105, 310., false),
+    (16.17, 106., 105, 295., false),
+    (16.77, 105., 105, 278., false),
+    (26.47, 105., 100, 12., true),
+    (26.92, 105., 100, 1., true),
+    (26.97, 126., 105, 1., true),
+    (31.47, 123., 105, 1., true),
+    (35.02, 105., 105, 1., true),
+    (38.57, 100., 105, 1., true),
+    (59.18, 105., 105, 1., true),
+    (60.72, 100., 105, 1., true),
+    (85.87, 105., 105, 1., true),
+    (89.92, 100., 105, 1., true),
+];
+const SECTION_DRIVE_SECS: f64 = 105.5;
+
+fn section_drive(at: f64) -> Signals {
+    let &(_, desired_speed, navi_target, distance, section) = SECTION_DRIVE
+        .iter()
+        .rev()
+        .find(|row| row.0 <= at)
+        .expect("before the drive");
+    Signals {
+        source: Source::Hda,
+        desired_speed,
+        camera_limit: 100,
+        navi_posted: 100,
+        navi_target,
+        // The two frames with a listed camera are the ones without the factor.
+        navi_bare: navi_target == 100,
+        section_hold: section && distance <= 1.,
+        ..open(130.)
+    }
+}
+
+/// A camera ahead, as the stock navigation and carrot-man (factor 105 %) report it.
+fn camera_at(posted: i32, desired: f32) -> Signals {
+    Signals {
+        source: Source::Hda,
+        desired_speed: desired,
+        camera_limit: posted,
+        navi_posted: posted,
+        navi_target: posted * 105 / 100,
+        ..open(130.)
+    }
+}
+
+#[test]
+fn the_section_drive_announces_105_once_and_frees_the_face() {
+    use super::hud::counting::ALLOCATIONS;
+    for lead in [false, true] {
+        let mut st = Stage::new(130.);
+        let (mut pops, mut up, mut big) = (0, false, 0);
+        let (mut corner, mut held) = (Vec::new(), 0);
+        for i in 0..(SECTION_DRIVE_SECS / DT) as usize {
+            let at = i as f64 * DT;
+            let s = Signals {
+                lead,
+                lead_d: 18.,
+                ..section_drive(at)
+            };
+            let before = ALLOCATIONS.get();
+            st.step(s);
+            let mut null = super::hud::Null;
+            let mut pen = Pen {
+                draw: &mut null,
+                ox: 0.,
+                oy: 0.,
+                s: 1.,
+                calls: 0,
+            };
+            st.painter
+                .paint(&mut pen, &st.rig, &DAY, st.now as f32, None)
+                .unwrap();
+            // The first frames grow the painter's reused buffers.
+            assert!(i < 120 || ALLOCATIONS.get() == before, "allocated at {at}");
+
+            let t = st.rig.targets;
+            let scene = st.out.unwrap().scene;
+            pops += usize::from(st.big() && !up);
+            up = st.big();
+            if up {
+                big += 1;
+                assert_eq!(t.val, 105, "{at}");
+            }
+            if !s.slowing_for_target() {
+                continue;
+            }
+            assert_eq!(t.corner_set, Some(130), "{at}");
+            if corner.last() != t.corner_target.as_ref() {
+                corner.push(t.corner_target.unwrap());
+            }
+            if s.section_hold {
+                held += 1;
+                let calm = if lead { Scene::Lead } else { Scene::Cruise };
+                assert_eq!(scene, calm, "{at}");
+                assert_eq!(t.props[p::I_CAM] + t.props[p::LIMIT], 0., "{at}");
+                assert!(
+                    !up && (t.face[F::Tilt as usize] + 0.15).abs() > 0.01,
+                    "{at}"
+                );
+            } else {
+                assert!(
+                    matches!(scene, Scene::Speedup | Scene::Cam),
+                    "{at} {scene:?}"
+                );
+            }
+        }
+        println!("4c3 lead={lead}: pops {pops}, big {big} frames, corner {corner:?}, held {held}");
+        // 3.3 s without a break, then only the corner rolls.
+        assert_eq!((pops, big), (1, 66));
+        assert_eq!(corner, [105, 126, 123, 105, 100, 105, 100, 105, 100]);
+        assert!(held > 1500);
+        assert!((st.split() - 1.).abs() < 0.01);
+    }
+}
+
+#[test]
+fn only_a_lower_camera_is_announced_again() {
+    let hold = |kph| Signals {
+        section_hold: true,
+        ..camera_at(100, kph)
+    };
+    let mut st = Stage::new(130.);
+    let mut count = |s: Signals, frames: usize| {
+        let mut big = 0;
+        for _ in 0..frames {
+            st.step(s);
+            big += usize::from(st.big());
+        }
+        (big, st.rig.targets.val, st.out.unwrap().scene)
+    };
+    assert!(count(camera_at(100, 129.), 160).0 > 40);
+    assert_eq!(count(hold(126.), 60), (0, 126, Scene::Cruise));
+    // The camera at the end of the section: the braking face, the number stays in the corner.
+    assert_eq!(count(camera_at(100, 120.), 60), (0, 105, Scene::Cam));
+    assert_eq!(count(hold(100.), 60), (0, 100, Scene::Cruise));
+    // A lower one ahead, from the section and while already slowing for a camera. Inside a section
+    // the navigation keeps naming the section's own limit.
+    let inside = Signals {
+        navi_posted: 100,
+        navi_target: 100,
+        navi_bare: true,
+        ..camera_at(80, 99.)
+    };
+    let (big, val, scene) = count(inside, 160);
+    assert!((66..=67).contains(&big), "{big}");
+    assert_eq!((val, scene), (84, Scene::Cam));
+    let (big, val, _) = count(camera_at(60, 83.), 160);
+    assert_eq!((big, val), (66, 63));
+    // The braking curve running down to it changes nothing.
+    for kph in 63..=82 {
+        assert_eq!(count(camera_at(60, (145 - kph) as f32), 8).0, 0);
+    }
+    // A camera after an open road is a new slowdown.
+    count(open(130.), 160);
+    assert!(count(camera_at(100, 129.), 160).0 > 40);
+}
+
+#[test]
+fn a_section_holds_only_while_no_camera_is_ahead() {
+    let mut msg = capnp::message::Builder::new_default();
+    let mut car = msg.init_root::<openpilot_cereal::car_capnp::car_state::Builder>();
+    car.set_speed_limit(100.);
+    car.set_vehicle_navi_speed(100.);
+    let mut s = camera_at(100, 105.);
+    for (section, distance, fresh, hold) in [
+        (true, 1., true, true),
+        (true, 0., true, true),
+        (true, 12., true, false),
+        (true, f32::NAN, true, false),
+        (false, 1., true, false),
+        (true, 1., false, false),
+    ] {
+        car.set_vehicle_navi_section_active(section);
+        car.set_speed_limit_distance(distance);
+        s.car_fresh = fresh;
+        s.read_camera_limit(car.reborrow_as_reader());
+        assert_eq!((s.section_hold, s.navi_posted), (hold, 100));
+        assert_eq!(s.camera_braking(), fresh && !hold);
+        assert_eq!(s.slowing_for_target(), fresh);
+    }
+    // carrot-man leaves the factor out for a listed camera inside a section and in a school zone.
+    assert!(!s.navi_bare);
+    car.reborrow().init_vehicle_navi_camera_points(1);
+    s.read_camera_limit(car.reborrow_as_reader());
+    assert!(s.navi_bare);
+    car.set_vehicle_navi_section_active(false);
+    s.read_camera_limit(car.reborrow_as_reader());
+    assert!(!s.navi_bare);
+    car.set_school_zone_active(true);
+    s.read_camera_limit(car.reborrow_as_reader());
+    assert!(s.navi_bare);
+}
+
+/// `desiredSpeed` may skip the set speed on its way down, so the camera scene starts by itself.
+#[test]
+fn a_camera_number_stays_as_long_whichever_way_it_starts() {
+    for last in [131., 130.] {
+        let mut st = Stage::new(130.);
+        for _ in 0..40 {
+            st.step(camera_at(100, last));
+        }
+        let (mut big, mut left) = (0, false);
+        for i in 0..160 {
+            st.step(camera_at(100, 129. - (i / 13) as f32));
+            let scene = st.out.unwrap().scene;
+            let first = if last == 130. {
+                Scene::Speedup
+            } else {
+                Scene::Cam
+            };
+            assert_eq!(scene, if i < 66 { first } else { Scene::Cam }, "{last} {i}");
+            if st.big() {
+                assert!(!left, "{last}: back at {i}");
+                assert_eq!(st.rig.targets.val, 105);
+                big += 1;
+            } else {
+                left = true;
+            }
+        }
+        assert!((66..=67).contains(&big), "{last}: {big}");
+    }
+}
+
+#[test]
+fn a_low_limit_does_not_blur_the_target_of_a_higher_one() {
+    let low = Signals {
+        desired_speed: 200.,
+        ..camera_at(30, 200.)
+    };
+    let bare = |posted| Signals {
+        navi_target: posted,
+        navi_bare: true,
+        ..camera_at(posted, 129.)
+    };
+    assert_eq!(low.navi_target, 31);
+    let after = |before: &[Signals], s: Signals| {
+        let mut st = Stage::new(130.);
+        for &b in before {
+            for _ in 0..40 {
+                st.step(b);
+            }
+        }
+        for i in 0..60 {
+            st.step(s);
+            assert_eq!(st.rig.targets.val, s.camera_limit * 105 / 100, "frame {i}");
+            assert!(st.big());
+        }
+    };
+    // From the first frame, with and without carrot-man's number for the new limit yet.
+    after(&[low], camera_at(100, 129.));
+    after(
+        &[low],
+        Signals {
+            navi_target: 31,
+            ..camera_at(100, 129.)
+        },
+    );
+    // Inside a section only the bare limit is given.
+    after(&[low], bare(100));
+    after(&[], bare(100));
+    after(&[camera_at(100, 200.), low], bare(110));
+}
+
+/// Other factors than the usual one, and a change of it while driving.
+#[test]
+fn the_target_follows_the_drivers_own_factor() {
+    let mut st = Stage::new(150.);
+    for percent in [100, 110, 103, 105] {
+        let at = |posted: i32, desired| Signals {
+            navi_target: posted * percent / 100,
+            ..Signals {
+                v_cruise: 150.,
+                set_kph: 150.,
+                ..camera_at(posted, desired)
+            }
+        };
+        for _ in 0..40 {
+            st.step(at(100, 200.));
+        }
+        for _ in 0..80 {
+            st.step(at(100, 149.));
+        }
+        assert_eq!(st.rig.targets.val, percent);
+        for _ in 0..80 {
+            st.step(Signals {
+                navi_target: 100,
+                navi_posted: 100,
+                navi_bare: true,
+                ..at(80, 140.)
+            });
+        }
+        assert_eq!(st.rig.targets.val, 80 * percent / 100);
+    }
+}
+
+/// carState changes a frame or two before carrotMan: the old target must not pass as the new one.
+#[test]
+fn a_new_limit_never_borrows_the_old_target() {
+    let mut st = Stage::new(130.);
+    for _ in 0..100 {
+        st.step(camera_at(100, 120.));
+    }
+    let late = Signals {
+        navi_target: 105,
+        ..camera_at(90, 104.)
+    };
+    for s in std::iter::repeat_n(late, 2).chain(std::iter::repeat_n(camera_at(90, 104.), 40)) {
+        st.step(s);
+        assert_eq!((st.big(), st.rig.targets.val), (true, 94));
+    }
+}
+
+/// The section begins while the number is still up: it lands in the corner, it does not vanish.
+#[test]
+fn a_section_entered_early_lets_the_number_land() {
+    let mut st = Stage::new(130.);
+    for _ in 0..30 {
+        st.step(camera_at(100, 105.));
+    }
+    assert!(st.big());
+    let mut flight = 0;
+    let mut before = st.rig.v(F::Nm);
+    for _ in 0..40 {
+        st.step(Signals {
+            section_hold: true,
+            ..camera_at(100, 105.)
+        });
+        let nm = st.rig.v(F::Nm);
+        assert!(!st.big() && before - nm < 0.2);
+        flight += usize::from((0.1..0.9).contains(&nm));
+        before = nm;
+    }
+    assert!(flight >= 5 && before < 0.02, "{flight} {before}");
 }
 
 #[test]

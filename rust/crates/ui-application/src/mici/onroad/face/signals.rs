@@ -257,6 +257,16 @@ pub struct Signals {
     pub desired_speed: f32,
     /// Raw HDA limit, before the planner's safety factor and approach ramp.
     pub camera_limit: i32,
+    /// Posted limit of the stock navigation (`carState.vehicleNaviSpeed`), 0 without one.
+    pub navi_posted: i32,
+    /// What carrot-man aims for under it (`carrotMan.vehicleNaviSpeed`): the posted limit times the
+    /// safety factor, unless `navi_bare`.
+    pub navi_target: i32,
+    /// `navi_target` carries no safety factor: a section lists a camera ahead, or a school zone.
+    pub navi_bare: bool,
+    /// Inside a section with no camera ahead. `desiredSource` cannot tell: it alternates between
+    /// `hda` and `hda_section` as the average is corrected.
+    pub section_hold: bool,
     pub road_limit: i32,
     /// -1 left, 1 right, 0 none (`carrotMan.xTurnInfo` 1 = left, 2 = right).
     pub turn_dir: i8,
@@ -306,8 +316,9 @@ impl Signals {
         self.slowing_for(Source::Vturn) && (1..200).contains(&self.vturn_speed.unsigned_abs())
     }
 
+    /// Slowing for a camera that is still ahead, not just keeping a section's speed.
     pub(super) fn camera_braking(&self) -> bool {
-        self.slowing_for(Source::Hda)
+        self.slowing_for(Source::Hda) && !self.section_hold
     }
 
     pub(super) fn school_braking(&self) -> bool {
@@ -323,6 +334,15 @@ impl Signals {
     pub(super) fn read_camera_limit(&mut self, cs: car_state::Reader<'_>) {
         let distance = cs.get_speed_limit_distance();
         let limit = cs.get_speed_limit();
+        self.section_hold =
+            self.car_fresh && cs.get_vehicle_navi_section_active() && distance <= 1.0;
+        self.navi_posted = cs.get_vehicle_navi_speed() as i32;
+        // As carrot-man's `vehicle_display` decides it.
+        self.navi_bare = cs.get_school_zone_active()
+            || (cs.get_vehicle_navi_section_active()
+                && cs
+                    .get_vehicle_navi_camera_points()
+                    .is_ok_and(|points| !points.is_empty()));
         self.camera_limit = if self.car_fresh
             && distance.is_finite()
             && distance > 0.
@@ -400,6 +420,10 @@ impl Signals {
         source: Source::None,
         desired_speed: 0.0,
         camera_limit: 0,
+        navi_posted: 0,
+        navi_target: 0,
+        navi_bare: false,
+        section_hold: false,
         road_limit: 0,
         turn_dir: 0,
         turn_dist: 0,
@@ -965,6 +989,7 @@ fn carrot(s: &mut Signals, sm: &State) -> Read {
     let atc = man.get_atc_type()?.to_str()?;
     s.atc_active = matches!(atc, "atc left" | "atc right" | "turn left" | "turn right");
     s.desired_speed = man.get_desired_speed() as f32;
+    s.navi_target = man.get_vehicle_navi_speed();
     s.road_limit = man.get_n_road_limit_speed();
     s.turn_dir = match man.get_x_turn_info() {
         1 => -1,

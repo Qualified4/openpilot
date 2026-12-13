@@ -3367,6 +3367,7 @@ fn camera_sign_renders_beside_the_camera_and_clears_after_its_exit() {
                 camera_limit: 0,
                 ..camera()
             },
+            // A turn ahead leaves the camera alone.
             122 => Signals {
                 atc_active: true,
                 ..camera()
@@ -3418,10 +3419,12 @@ fn camera_sign_renders_beside_the_camera_and_clears_after_its_exit() {
                 r.v(F::Nm)
             );
         }
-        if matches!(i, 70..=103 | 122 | 124..) {
+        if matches!(i, 70..=103 | 124..) {
             assert_eq!((cam, sign), (0., 0.), "frame {i}");
         } else if i == 120 {
             assert!(cam > 0.99 && sign == 0.);
+        } else if i == 122 {
+            assert!(cam > 0.99 && sign > 0.);
         } else if i < 70 || (105..120).contains(&i) {
             assert!(cam > 0. && cam == sign);
             assert_eq!((r.targets.val, r.targets.limit), (60, 50));
@@ -3680,7 +3683,8 @@ fn school_sign_tracks_the_braking_source_and_clears_immediately() {
             }
             if matches!(scene, Scene::Cam | Scene::School | Scene::Bump) {
                 assert_eq!(rig.targets.val, s.desired_speed as i32);
-                assert_eq!(rig.targets.face[F::Nm as usize] > 0., out.t < 2.4);
+                let shown = if scene == Scene::Cam { 3.3 } else { 2.4 };
+                assert_eq!(rig.targets.face[F::Nm as usize] > 0., out.t < shown);
             }
         }
     }
@@ -6142,7 +6146,10 @@ fn ultrasonic_respects_driving_cues_and_preserves_reverse_r_and_hazard_render() 
         parking_proximity: 3,
         ..cruise
     };
-    assert_eq!(d.step(now + DT, lane_prox).scene, Scene::Lane);
+    // The set speed returns through the centre first, whatever the car is doing.
+    let lane = run(&mut d, &mut now, lane_prox, 4.0);
+    assert!(lane[..60].iter().all(|o| o.scene == Scene::Speedup));
+    assert!(lane[70..].iter().all(|o| o.scene == Scene::Lane));
 
     // Reverse + ultrasonic lv3 + hazard lights: real Rig + Painter render keeps R chevrons & hazard arrows.
     let mut face = FaceView::new();
@@ -6816,6 +6823,280 @@ mod slow_deceleration {
     }
 
     #[test]
+    fn camera_bump_and_school_outrank_the_turn_notice() {
+        let atc = Signals {
+            atc_active: true,
+            turn_dir: 1,
+            turn_dist: 300,
+            ..driving()
+        };
+        for (source, scene, icon) in [
+            (Source::Hda, Scene::Cam, p::I_CAM),
+            (Source::Bump, Scene::Bump, p::I_BUMP),
+            (Source::School, Scene::School, p::I_SCHOOL),
+        ] {
+            let (mut d, mut now) = settled();
+            let before = last(&run(&mut d, &mut now, atc, 1.));
+            assert_eq!(before.scene, Scene::Atc);
+            let braking = Signals {
+                atc_active: true,
+                ..slowing(source, 60.)
+            };
+            for out in run(&mut d, &mut now, braking, 5.) {
+                assert_eq!(out.scene, scene);
+                let t = targets(&out, &DAY);
+                assert_eq!((t.props[icon], t.props[p::I_TURN], t.val), (1., 0., 60));
+            }
+            // The notice is back once nothing holds the speed, and while ATC itself slows the car.
+            let after = last(&run(&mut d, &mut now, atc, 5.));
+            assert_eq!(after.scene, Scene::Atc, "{source:?}");
+            let turning = Signals {
+                atc_active: true,
+                ..slowing(Source::Atc, 60.)
+            };
+            assert_eq!(last(&run(&mut d, &mut now, turning, 1.)).scene, Scene::Atc);
+        }
+    }
+
+    /// Anything that is not a warning, starting with, during or just before a speed change.
+    #[test]
+    fn no_notice_cuts_a_speed_change_short() {
+        let event = |bit| {
+            move |s: Signals| Signals {
+                events: Events(bit),
+                ..s
+            }
+        };
+        let notices: [(&str, &dyn Fn(Signals) -> Signals); 8] = [
+            ("atc", &|s| Signals {
+                atc_active: true,
+                turn_dir: 1,
+                ..s
+            }),
+            ("lane change", &|s| Signals {
+                lane_change: true,
+                left_blinker: true,
+                ..s
+            }),
+            ("blinker", &|s| Signals {
+                right_blinker: true,
+                ..s
+            }),
+            ("lead", &|s| Signals {
+                lead: true,
+                lead_d: 12.,
+                ..s
+            }),
+            ("blind spot", &|s| Signals {
+                left_blindspot: true,
+                ..s
+            }),
+            ("personality", &event(Events::PERSONALITY)),
+            ("bookmark", &event(Events::BOOKMARK)),
+            ("gas", &event(Events::GAS_OVERRIDE)),
+        ];
+        let set_100 = Signals {
+            v_cruise: 100.,
+            set_kph: 100.,
+            ..driving()
+        };
+        for (name, notice) in notices {
+            for (change, calm, value) in [
+                (set_100, driving(), 100),
+                (slowing(Source::Hda, 60.), driving(), 60),
+                (slowing(Source::Bump, 30.), driving(), 30),
+                (slowing(Source::School, 30.), driving(), 30),
+                // The limit ends: back to the set speed.
+                (driving(), slowing(Source::Hda, 60.), 80),
+            ] {
+                let plain = {
+                    let (mut d, mut now) = settled();
+                    run(&mut d, &mut now, calm, 5.);
+                    let out = run(&mut d, &mut now, change, 4.);
+                    out.iter()
+                        .take_while(|o| targets(o, &DAY).face[F::Nm as usize] > 0.)
+                        .count()
+                };
+                assert!(plain >= 45, "{name} {value}: {plain}");
+                for at in [0, 1, 20] {
+                    let (mut d, mut now) = settled();
+                    run(&mut d, &mut now, calm, 5.);
+                    if at == 0 {
+                        // Already there when the speed changes.
+                        run(&mut d, &mut now, notice(calm), DT);
+                    }
+                    for i in 0..plain {
+                        let s = if i + 1 >= at { notice(change) } else { change };
+                        let out = last(&run(&mut d, &mut now, s, DT));
+                        let t = targets(&out, &DAY);
+                        assert!(
+                            t.face[F::Nm as usize] > 0. && t.val == value,
+                            "{name} over {value} from {at}: frame {i} {:?}",
+                            out.scene
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reverse_and_hazard_lights_cut_a_running_number_at_once() {
+        let set_100 = Signals {
+            v_cruise: 100.,
+            set_kph: 100.,
+            ..driving()
+        };
+        let camera_started = slowing(Source::Hda, 60.);
+        let waiting = slowing(Source::Hda, 80.);
+        for (before, change, up) in [
+            (driving(), set_100, Scene::Speedup),
+            (waiting, camera_started, Scene::Speedup),
+            (driving(), camera_started, Scene::Cam),
+        ] {
+            let hazard = Signals {
+                left_blinker: true,
+                right_blinker: true,
+                ..change
+            };
+            let reverse = Signals {
+                gear: Gear::Reverse,
+                ..change
+            };
+            for (s, scene) in [(hazard, Scene::Hazard), (reverse, Scene::GearR)] {
+                let (mut d, mut now) = settled();
+                let mut rig = Rig::new();
+                run(&mut d, &mut now, before, 1.);
+                for out in run(&mut d, &mut now, change, 1.) {
+                    assert_eq!(out.scene, up);
+                    rig.update(DT as f32, out.t, targets(&out, &DAY));
+                }
+                assert!(rig.v(F::Nm) > 0.9);
+                // Reverse counts once the gear filter has confirmed it.
+                let mut waited = 0;
+                let out = loop {
+                    now += DT;
+                    let out = d.step(now, s);
+                    if out.scene != up {
+                        break out;
+                    }
+                    waited += 1;
+                    assert!(scene == Scene::GearR && waited < 12, "{scene:?} {waited}");
+                };
+                assert_eq!(out.scene, scene);
+                let t = targets(&out, &DAY);
+                assert_eq!(t.face[F::Nm as usize], 0.);
+                assert!(t.cut_speed);
+                // It does not come back while the lights flash or the car backs up.
+                assert!(run(&mut d, &mut now, s, 5.)
+                    .iter()
+                    .all(|o| o.scene == scene));
+            }
+        }
+    }
+
+    #[test]
+    fn warnings_still_cut_a_speed_change_at_once() {
+        let event = |bit| Events(bit);
+        for base in [
+            slowing(Source::Hda, 60.),
+            Signals {
+                v_cruise: 100.,
+                set_kph: 100.,
+                ..driving()
+            },
+        ] {
+            for (s, scene) in [
+                (
+                    Signals {
+                        events: event(Events::AEB),
+                        ..base
+                    },
+                    Scene::Aeb,
+                ),
+                (Signals { fcw: true, ..base }, Scene::Fcw),
+                (
+                    Signals {
+                        events: event(Events::STEER_SAT),
+                        ..base
+                    },
+                    Scene::SteerSat,
+                ),
+                (
+                    Signals {
+                        dm_level: 2,
+                        dm_vision: false,
+                        ..base
+                    },
+                    Scene::Hands,
+                ),
+                (
+                    Signals {
+                        dm_level: 1,
+                        ..base
+                    },
+                    Scene::Distracted,
+                ),
+                (
+                    Signals {
+                        events: event(Events::LDW),
+                        ..base
+                    },
+                    Scene::Ldw,
+                ),
+                (
+                    Signals {
+                        events: event(Events::CUTIN),
+                        ..base
+                    },
+                    Scene::Cutin,
+                ),
+                (
+                    Signals {
+                        events: event(Events::LANE_BLOCKED),
+                        ..base
+                    },
+                    Scene::LaneBlocked,
+                ),
+                (
+                    Signals {
+                        events: event(Events::IMPACT),
+                        ..base
+                    },
+                    Scene::Impact,
+                ),
+            ] {
+                let (mut d, mut now) = settled();
+                let up = last(&run(&mut d, &mut now, base, 1.));
+                assert!(targets(&up, &DAY).face[F::Nm as usize] > 0.);
+                let out = d.step(now + DT, s);
+                assert_eq!(out.scene, scene);
+                assert_eq!(targets(&out, &DAY).face[F::Nm as usize], 0., "{scene:?}");
+            }
+        }
+        // Reverse and the hazard lights keep the face too.
+        for s in [
+            Signals {
+                gear: Gear::Reverse,
+                ..slowing(Source::Hda, 60.)
+            },
+            Signals {
+                left_blinker: true,
+                right_blinker: true,
+                ..slowing(Source::Hda, 60.)
+            },
+        ] {
+            let (mut d, mut now) = settled();
+            let out = last(&run(&mut d, &mut now, s, 2.));
+            assert!(
+                matches!(out.scene, Scene::GearR | Scene::Hazard),
+                "{:?}",
+                out.scene
+            );
+        }
+    }
+
+    #[test]
     fn a_new_target_shows_again_and_a_car_held_lower_by_a_lead_keeps_it() {
         let (mut d, mut now) = settled();
         run(&mut d, &mut now, slowing(Source::Hda, 60.), 5.);
@@ -6846,7 +7127,7 @@ mod slow_deceleration {
             ("camera", Scene::Cam, cam),
             (
                 "atc",
-                Scene::Atc,
+                Scene::Cam,
                 Signals {
                     atc_active: true,
                     ..cam
@@ -6879,7 +7160,7 @@ mod slow_deceleration {
             let (mut d, mut now) = settled();
             let mut rig = Rig::new();
             let mut shown = None;
-            for (i, s) in std::iter::repeat_n(cam, 80)
+            for (i, s) in std::iter::repeat_n(cam, 98)
                 .chain(std::iter::repeat_n(s, 60))
                 .enumerate()
             {
@@ -6887,7 +7168,7 @@ mod slow_deceleration {
                 let out = d.step(now, s);
                 rig.update(DT as f32, out.t, targets(&out, &DAY));
                 shown = Some(out.scene);
-                if i < 65 || i % 5 != 0 {
+                if i < 83 || i % 5 != 0 {
                     continue;
                 }
                 let mut raster = Raster::new(W as usize, H as usize);

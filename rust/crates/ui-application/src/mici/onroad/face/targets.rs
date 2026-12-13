@@ -4,7 +4,7 @@ use super::{
     bump::JoltPose,
     director::{
         Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, ParkMood, React,
-        SeatGazeVariant, TapReactKind, REACT_SECS, REST_AFTER,
+        SeatGazeVariant, TapReactKind, REACT_SECS, REST_AFTER, SPEED_LANDED,
     },
     math::{clamp, ease, exp, lerp, rnd, rnd_abs, sin, wrap},
     pass::{sample_pass_pose, PassMode, PassPose, Turn},
@@ -282,6 +282,7 @@ pub struct Targets {
     pub yoke_level: u8,
     pub cut_speed: bool,
     pub camera_braking: bool,
+    pub section_hold: bool,
     pub val: i32,
     /// Corner numbers: the limit that slows the car, and the set speed (beside the limit while there
     /// is one, alone in the corner otherwise).
@@ -370,6 +371,7 @@ impl Default for Targets {
             yoke_level: 0,
             cut_speed: false,
             camera_braking: false,
+            section_hold: false,
             val: 0,
             corner_target: None,
             corner_set: None,
@@ -563,11 +565,13 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     x.o.limit = s.road_limit;
     // Warnings and one-shot reactions own the eyes immediately, even mid-glide.
     x.o.camera_braking = s.camera_braking();
+    x.o.section_hold = s.section_hold && s.slowing_for_target();
     x.o.cut_speed = out.scene != Scene::Speedup
         && (out.scene.layer() <= Layer::P2
             || !s.started
             || !s.enabled
             || !s.long_active
+            || matches!(out.scene, Scene::GearR | Scene::Hazard)
             || (x.o.camera_braking && out.scene != Scene::Cam)
             || (s.bump_braking() && out.scene != Scene::Bump)
             || (s.school_braking() && out.scene != Scene::School));
@@ -859,7 +863,13 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             if target > 0 {
                 x.o.val = target;
             }
-            if t < 2.4 {
+            // A camera shows its number as long as the rolling Speedup scene does.
+            let shown = if out.scene == Scene::Cam {
+                SPEED_LANDED as f32
+            } else {
+                2.4
+            };
+            if t < shown {
                 x.show_num();
             }
             x.num(pal.down);

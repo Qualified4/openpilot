@@ -469,7 +469,7 @@ pub(super) const fn shot_timing(scene: Scene) -> (f64, f64) {
         Scene::ParkClear => (0.0, 2.4),
         Scene::Engage => (1.1, 1.3),
         Scene::Disengage => (1.0, 1.9),
-        Scene::Speedup => (0.5, 3.3),
+        Scene::Speedup => (0.5, SPEED_LANDED),
         Scene::Go => (0.0, 1.2),
         Scene::Cutin | Scene::Ldw | Scene::Personality | Scene::Bookmark => (0.0, 2.0),
         Scene::LaneBlocked | Scene::NoEngage => (0.0, 2.4),
@@ -501,7 +501,8 @@ const fn shot_rank(scene: Scene) -> u8 {
         Scene::Impact => 1,
         Scene::HoldRefuse | Scene::NoEngage => 2,
         Scene::Cutin | Scene::Ldw | Scene::LaneBlocked => 3,
-        Scene::Engage | Scene::Disengage => 5,
+        // A speed change gives way to warnings, refusals and control switching, not to notices.
+        Scene::Engage | Scene::Disengage | Scene::EgpuFail | Scene::Speedup => 5,
         Scene::ParkWake => 7,
         Scene::TouchWake => 8,
         Scene::ParkClear => 4,
@@ -513,6 +514,24 @@ const fn shot_rank(scene: Scene) -> u8 {
         _ => 6,
     }
 }
+
+/// One-shots that only tell something. A speed change on its way to the corner outranks them.
+const fn is_notice(scene: Scene) -> bool {
+    matches!(
+        scene,
+        Scene::Personality
+            | Scene::Bookmark
+            | Scene::Go
+            | Scene::DmFound
+            | Scene::EgpuOn
+            | Scene::GearP
+            | Scene::GearD
+            | Scene::Wake
+    )
+}
+
+/// How long a new speed stays in the centre before it leaves for the corner.
+pub(super) const SPEED_LANDED: f64 = 3.3;
 
 const fn is_p0_shot(scene: Scene) -> bool {
     matches!(scene, Scene::Fcw | Scene::Aeb | Scene::Impact)
@@ -1066,8 +1085,85 @@ impl Readout {
     }
 }
 
+/// carrot-man's safety factor, a whole percentage, as the range that explains every target it made
+/// of a posted limit so far. Targets are cut off to whole km/h, so 30 -> 31 leaves 104 to 106 % open
+/// while 100 -> 105 leaves one. `low` is 0 before the first pair.
+#[derive(Clone, Copy, Default)]
+struct SafetyFactor {
+    pair: (i32, i32),
+    since: f64,
+    low: i32,
+    high: i32,
+}
+
+impl SafetyFactor {
+    /// The two numbers come from different processes: a pair counts once it has outlived their lag.
+    const SETTLE: f64 = 0.25;
+    /// `AutoNaviSpeedSafetyFactor` unless the driver changed it.
+    const DEFAULT: i32 = 105;
+    /// What the setting accepts.
+    const LIMITS: (i32, i32) = (80, 120);
+
+    /// The percentages that turn `posted` into `target`.
+    fn range(posted: i32, target: i32) -> Option<(i32, i32)> {
+        if !(1..=250).contains(&posted) || !(1..=500).contains(&target) {
+            return None;
+        }
+        let reach = |kph: i32| (kph * 100 + posted - 1) / posted;
+        let low = reach(target).max(Self::LIMITS.0);
+        let high = (reach(target + 1) - 1).min(Self::LIMITS.1);
+        (low <= high).then_some((low, high))
+    }
+
+    fn learn(&mut self, now: f64, s: &Signals) {
+        let pair = (s.navi_posted, s.navi_target);
+        if s.navi_bare || self.pair != pair {
+            (self.pair, self.since) = (pair, now);
+        }
+        if now - self.since < Self::SETTLE {
+            return;
+        }
+        if let Some((low, high)) = Self::range(pair.0, pair.1) {
+            let both = (low.max(self.low), high.min(self.high));
+            // No common percentage: the setting has changed.
+            (self.low, self.high) = if both.0 <= both.1 { both } else { (low, high) };
+        }
+    }
+
+    /// The speed to pass a camera of this posted limit at.
+    fn target(&self, posted: i32, s: &Signals) -> Option<i32> {
+        if posted <= 0 {
+            return None;
+        }
+        // carrot-man's own number for this limit, unless it is the bare limit or still belongs to
+        // the previous one.
+        if !s.navi_bare && posted == s.navi_posted {
+            if let Some((low, high)) = Self::range(posted, s.navi_target) {
+                if self.low == 0 || (low <= self.high && self.low <= high) {
+                    return Some(s.navi_target);
+                }
+            }
+        }
+        let percent = if self.low == 0 {
+            // Without the stock navigation nothing says that a factor applies at all.
+            if s.navi_posted <= 0 {
+                return None;
+            }
+            Self::DEFAULT
+        } else if (self.low..=self.high).contains(&Self::DEFAULT) {
+            Self::DEFAULT
+        } else {
+            (self.low + self.high) / 2
+        };
+        Some(posted * percent / 100)
+    }
+}
+
 pub struct Director {
     camera: CameraCue,
+    factor: SafetyFactor,
+    /// Posted limit the big number has announced in this slowdown, 0 before that.
+    announced: i32,
     slowing: bool,
     /// The driver set a speed at or under a limit that is still ahead: the corner keeps both
     /// numbers to itself until that limit is gone.
@@ -1135,6 +1231,8 @@ impl Director {
     pub fn new() -> Self {
         Self {
             camera: CameraCue::Normal,
+            factor: SafetyFactor::default(),
+            announced: 0,
             slowing: false,
             absorbed: false,
             edge_since: None,
@@ -1573,10 +1671,15 @@ impl Director {
         let was_slowing = std::mem::replace(&mut self.slowing, s.slowing_for_target());
         let shown = (self.set.kph, self.target.kph);
         self.set.follow(s.v_cruise);
+        self.factor.learn(now, &s);
+        // On the way to a camera `desiredSpeed` is the braking curve. Show where it ends.
+        let goal = self
+            .approach(&s)
+            .map_or(s.desired_speed, |(_, kph)| s.desired_speed.min(kph as f32));
         if was_slowing && self.slowing {
-            self.target.follow_target(now, s.desired_speed);
+            self.target.follow_target(now, goal);
         } else {
-            self.target.restart(s.desired_speed);
+            self.target.restart(goal);
         }
         self.edges(now, &s, &p, shown);
         if reset {
@@ -1666,6 +1769,19 @@ impl Director {
         let stat_lead = self.event_live(now, &s, Events::STAT_LEAD, 2.0);
         let gas = s.events.has(Events::GAS_OVERRIDE);
         let steer_override = s.events.has(Events::STEER_OVERRIDE);
+        // The big number is up or due: no notice may cut it short or use it up.
+        let slowing_ahead = s.camera_braking() || s.bump_braking() || s.school_braking();
+        let speed_new = self
+            .shot
+            .is_some_and(|sh| sh.scene == Scene::Speedup && now - sh.start < sh.duration)
+            || self.camera == CameraCue::PendingReturn
+            || (slowing_ahead
+                && self.camera != CameraCue::Corner
+                && (!matches!(self.scene, Scene::Cam | Scene::Bump | Scene::School)
+                    || now - self.scene_start < SPEED_LANDED));
+        if speed_new {
+            self.shot = self.shot.filter(|shot| !is_notice(shot.scene));
+        }
         let shot = self.shot.filter(|shot| {
             if now - shot.start >= shot.duration {
                 return false;
@@ -1715,6 +1831,12 @@ impl Director {
                 return false;
             }
             if shot.scene == Scene::GazeMatch && s.steering_deg.abs() > 25.0 {
+                return false;
+            }
+            // Backing up and the hazard lights take the face even from a running number.
+            if shot.scene == Scene::Speedup
+                && (self.prev_gear == Gear::Reverse || (s.left_blinker && s.right_blinker))
+            {
                 return false;
             }
             if shot.scene == Scene::DriveBreak && (s.standstill || !s.enabled) {
@@ -1783,7 +1905,7 @@ impl Director {
             Scene::Hands
         } else if face_lost {
             Scene::DmLost
-        } else if let Some(alarm) = alarm {
+        } else if let Some(alarm) = alarm.filter(|a| !speed_new || *a != Scene::HardAccel) {
             timeline = Some((self.alarm_start, 0.0));
             alarm
         } else if let Some(shot) = high_shot {
@@ -1998,15 +2120,8 @@ impl Director {
             if s.camera_braking() && scene != Scene::Cam {
                 self.camera = CameraCue::Corner;
             } else if self.camera == CameraCue::PendingReturn
-                && matches!(
-                    scene,
-                    Scene::Cruise
-                        | Scene::DmLook
-                        | Scene::Lead
-                        | Scene::Bsd
-                        | Scene::BlinkOnly
-                        | Scene::BlinkTurn
-                )
+                && scene.layer() == Layer::P3
+                && !matches!(scene, Scene::GearR | Scene::Hazard)
             {
                 self.camera = CameraCue::Returning;
                 self.last_speed = self.set.kph;
@@ -2048,7 +2163,7 @@ impl Director {
                     || (matches!(scene, Scene::Cam | Scene::Bump | Scene::School)
                         && self.camera == CameraCue::Corner)
                 {
-                    now - 3.3
+                    now - SPEED_LANDED
                 } else {
                     now
                 };
@@ -2123,6 +2238,19 @@ impl Director {
         }
     }
 
+    /// The camera being approached: its posted limit and the speed to pass it at.
+    fn approach(&self, s: &Signals) -> Option<(i32, i32)> {
+        if !s.camera_braking() {
+            return None;
+        }
+        let posted = if s.camera_limit > 0 {
+            s.camera_limit
+        } else {
+            self.announced
+        };
+        Some((posted, self.factor.target(posted, s)?))
+    }
+
     /// `shown` is the set and target speed of the previous frame.
     fn speed_edges(&mut self, now: f64, s: &Signals, p: &Signals, shown: (i32, i32)) {
         let camera = s.camera_braking();
@@ -2143,6 +2271,15 @@ impl Director {
             && valid(s.v_cruise)
             && unlimited;
         let same_limit = s.source == p.source && s.source != Source::None;
+        let announced = self.announced;
+        let posted = self.approach(s).map(|(posted, _)| posted);
+        // Each camera is announced once: only a lower one brings the big number back.
+        let lower = posted.is_some_and(|limit| announced == 0 || limit < announced);
+        self.announced = if slowing {
+            posted.unwrap_or(announced)
+        } else {
+            0
+        };
 
         if slowing && !was_slowing {
             // Raised past a limit that was there already: the corner splits again by itself.
@@ -2154,8 +2291,14 @@ impl Director {
             } else {
                 CameraCue::Normal
             };
-        } else if slowing && s.source != p.source {
+        } else if slowing && (s.source != p.source || camera != was_camera) {
             self.cancel_speed();
+            self.camera = if posted.is_some() && !lower {
+                CameraCue::Corner
+            } else {
+                CameraCue::Normal
+            };
+        } else if camera && lower {
             self.camera = CameraCue::Normal;
         } else if !slowing && was_slowing {
             self.cancel_speed();
@@ -2185,7 +2328,11 @@ impl Director {
         // A moving HDA candidate alone must not trigger a speed animation.
         let (a, b) = if camera {
             if was_camera {
-                if (target - prev_target).abs() < NEW_TARGET_KPH {
+                let new = match posted {
+                    Some(_) => lower,
+                    None => (target - prev_target).abs() >= NEW_TARGET_KPH,
+                };
+                if !new {
                     return;
                 }
                 (target, prev_target)
@@ -2197,7 +2344,7 @@ impl Director {
         } else {
             (set, prev_set)
         };
-        if a != b {
+        if a != b || lower {
             self.last_speed = a;
             self.speed_dir = if a > b { 1 } else { -1 };
             self.fire(now, Scene::Speedup, true);
@@ -2452,6 +2599,13 @@ impl Director {
             Scene::GearR
         } else if s.left_blinker && s.right_blinker {
             Scene::Hazard
+        } else if s.camera_braking() {
+            // What holds the speed right now outranks every state that is not a warning.
+            Scene::Cam
+        } else if s.bump_braking() {
+            Scene::Bump
+        } else if s.school_braking() {
+            Scene::School
         } else if s.egpu_present && s.egpu_loading && gear == Gear::Park {
             Scene::PEgpu
         } else if s.egpu_present && s.egpu_loading {
@@ -2462,12 +2616,6 @@ impl Director {
             Scene::Atc
         } else if s.curve_braking() {
             Scene::Curve
-        } else if s.camera_braking() {
-            Scene::Cam
-        } else if s.bump_braking() {
-            Scene::Bump
-        } else if s.school_braking() {
-            Scene::School
         } else if self.lead && !s.standstill {
             Scene::Lead
         } else if s.standstill && (s.brake_hold || s.events.has(Events::BRAKE_HOLD)) {
