@@ -5,7 +5,7 @@ pub mod ffi {
     extern "Rust" {
         fn trace_log(level: i32, message: &[u8]);
     }
-    #[derive(Clone, Copy, Debug, Default)]
+    #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
     struct Point {
         x: f32,
         y: f32,

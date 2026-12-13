@@ -27,7 +27,7 @@ impl Car {
             mono_ms: 1_000_000,
             s: Signals {
                 v_ego: 8.0,
-                bump_guided: true,
+                bump_guided_ns: Some((now * 1e9) as u64),
                 bump_distance: 12.0,
                 ..driving()
             },
@@ -47,6 +47,9 @@ impl Car {
 
     fn frame(&mut self) -> Output {
         self.now += DT;
+        if self.s.bump_guided_ns.is_some() {
+            self.s.bump_guided_ns = Some((self.now * 1e9).round() as u64);
+        }
         self.d.step(self.now, self.s)
     }
 
@@ -129,7 +132,7 @@ fn only_an_announced_bump_close_ahead_is_listened_for() {
         (true, 12.0, 2.1, true),
     ] {
         let mut car = Car::new();
-        car.s.bump_guided = guided;
+        car.s.bump_guided_ns = guided.then_some((car.now * 1e9) as u64);
         car.s.bump_distance = distance;
         car.s.v_ego = speed;
         assert_eq!(car.bounces(), bounce, "{guided} {distance} {speed}");
@@ -143,7 +146,7 @@ fn listening_outlasts_the_guidance_and_the_distance_only_for_so_long() {
         let mut car = Car::new();
         car.s.bump_distance = 60.0;
         car.calm(0.5);
-        car.s.bump_guided = false;
+        car.s.bump_guided_ns = None;
         car.calm(secs);
         car.s.bump_distance = 14.0;
         assert_eq!(car.bounces(), bounce, "{secs} s after the guidance");
@@ -152,10 +155,36 @@ fn listening_outlasts_the_guidance_and_the_distance_only_for_so_long() {
     for (secs, bounce) in [(1.3, true), (1.5, false)] {
         let mut car = Car::new();
         car.calm(0.5);
-        car.s.bump_guided = false;
+        car.s.bump_guided_ns = None;
         car.s.bump_distance = 0.0;
         car.calm(secs);
         assert_eq!(car.bounces(), bounce, "{secs} s after the distance");
+    }
+}
+
+#[test]
+fn cached_guidance_expires_even_with_the_distance_latch_armed() {
+    for (stamp, end, bounce) in [
+        (1_000_000_000, 10.999, true),
+        (1_000_000_000, 11.0, true),
+        (1_000_000_000, 11.000_000_001, false),
+        (0, 2.0, false),
+    ] {
+        let mut watch = super::super::bump::BumpWatch::new();
+        let mut s = Car::new().s;
+        s.bump_guided_ns = Some(stamp);
+        for (i, now) in [1.0, end - 0.05, end].into_iter().enumerate() {
+            s.live_pose = Some(PoseSample {
+                mono_ns: (now * 1e9) as u64,
+                acc_z: HIT.0,
+                gyro_y: HIT.1,
+            });
+            assert_eq!(
+                watch.step(now, &s, false).is_some(),
+                i == 2 && bounce,
+                "{stamp} {end}"
+            );
+        }
     }
 }
 
@@ -221,7 +250,7 @@ fn warnings_prevent_and_end_the_bounce() {
     for warning in cases {
         let warned = |car: &Car| Signals {
             v_ego: car.s.v_ego,
-            bump_guided: true,
+            bump_guided_ns: car.s.bump_guided_ns,
             bump_distance: 12.0,
             ..warning
         };

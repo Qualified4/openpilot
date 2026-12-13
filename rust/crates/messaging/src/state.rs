@@ -266,28 +266,62 @@ impl State {
         messages: &[Vec<u8>],
         clock: impl FnOnce() -> f64,
     ) -> Result<(), Error> {
-        let messages: Vec<_> = messages
-            .iter()
-            .map(|bytes| read_message(bytes))
-            .collect::<Result<_, _>>()?;
+        self.update_packets(messages.iter().map(|m| (None, m.as_slice())), &[], clock)
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Result<(usize, message::Reader<OwnedSegments>), Error> {
+        let message = read_message(bytes)?;
+        let event: event::Reader<'_> = message.get_root()?;
+        let dynamic_value::Reader::Struct(dynamic) = event.into() else {
+            return Err(Error::Configuration("Event schema must be a struct"));
+        };
+        let field = dynamic
+            .which()?
+            .ok_or(Error::Configuration("missing Event service"))?;
+        let name = field.get_proto().get_name()?.to_str()?;
+        let index = *self
+            .indices
+            .get(name)
+            .ok_or_else(|| Error::UnknownService(name.to_owned()))?;
+        Ok((index, message))
+    }
+
+    pub(crate) fn update_packets<'a>(
+        &mut self,
+        packets: impl Iterator<Item = (Option<usize>, &'a [u8])>,
+        optional: &[&str],
+        clock: impl FnOnce() -> f64,
+    ) -> Result<(), Error> {
+        let mut messages = Vec::with_capacity(packets.size_hint().0);
+        for (endpoint, bytes) in packets {
+            let decoded = self.decode(bytes);
+            // A truncated packet may have no readable Event discriminant. Only
+            // the subscription index can identify its source in that case.
+            if let Some(index) =
+                endpoint.filter(|&i| optional.contains(&self.topics[i].service.name))
+            {
+                if !matches!(&decoded, Ok((actual, _)) if *actual == index) {
+                    messages.push((index, None));
+                    continue;
+                }
+            }
+            let (index, message) = decoded?;
+            messages.push((index, Some(message)));
+        }
         let now = clock();
         self.frame = self.frame.saturating_add(1);
         for topic in &mut self.topics {
             topic.updated = false;
         }
-        for message in messages {
-            let event: event::Reader<'_> = message.get_root()?;
-            let dynamic_value::Reader::Struct(dynamic) = event.into() else {
-                return Err(Error::Configuration("Event schema must be a struct"));
+        for (index, message) in messages {
+            let Some(message) = message else {
+                let topic = &mut self.topics[index];
+                topic.valid = false;
+                topic.updated = false;
+                topic.log_mono_time = 0;
+                continue;
             };
-            let field = dynamic
-                .which()?
-                .ok_or(Error::Configuration("missing Event service"))?;
-            let name = field.get_proto().get_name()?.to_str()?;
-            let index = *self
-                .indices
-                .get(name)
-                .ok_or_else(|| Error::UnknownService(name.to_owned()))?;
+            let event: event::Reader<'_> = message.get_root()?;
             let topic = &mut self.topics[index];
             topic.seen = true;
             topic.updated = true;

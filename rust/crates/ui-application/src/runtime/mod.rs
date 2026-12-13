@@ -181,7 +181,7 @@ impl Runtime {
                 context
                     .messages
                     .borrow_mut()
-                    .update(Duration::ZERO)
+                    .update_with_optional(Duration::ZERO, &["livePose"])
                     .map_err(|error| Error::Io(std::io::Error::other(error)))?;
                 let input = state::Input::from_messages(
                     &context.messages.borrow().state,

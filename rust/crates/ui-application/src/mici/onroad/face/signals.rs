@@ -282,8 +282,8 @@ pub struct Signals {
     pub pass_obs: PassObsList,
     /// OEM navigation tunnel flag (`carState.naviTunnel`, populated from `0x4A3 HDA_INFO_4A3.TunnelExist`).
     pub navi_tunnel: bool,
-    /// Fresh `carrotMan` is slowing for the car navigation's speed bump (`hda_bump`).
-    pub bump_guided: bool,
+    /// Original monotonic timestamp of a valid navigation bump announcement.
+    pub bump_guided_ns: Option<u64>,
     /// `carState.speedBumpDistance` in metres, 0 when none is ahead.
     pub bump_distance: f32,
     /// Newest valid `livePose` sample.
@@ -449,7 +449,7 @@ impl Signals {
             from_radar_state: false,
         }; 8],
         navi_tunnel: false,
-        bump_guided: false,
+        bump_guided_ns: None,
         bump_distance: 0.0,
         live_pose: None,
         light_sensor: -1.0,
@@ -961,7 +961,9 @@ fn calibration(s: &mut Signals, sm: &State) -> Read {
 }
 
 fn pose(s: &mut Signals, sm: &State) -> Read {
-    if !topic_fresh_against_car(sm, "livePose", 500_000_000) {
+    if !topic_fresh_against_car(sm, "livePose", 500_000_000)
+        || sm.topic("livePose")?.log_mono_time == 0
+    {
         return Ok(());
     }
     let pose = messages::live_pose(sm)?;
@@ -980,6 +982,10 @@ fn pose(s: &mut Signals, sm: &State) -> Read {
 fn carrot(s: &mut Signals, sm: &State) -> Read {
     let man = messages::carrot_man(sm)?;
     let source = man.get_desired_source()?.to_str()?;
+    let stamp = sm.topic("carrotMan")?.log_mono_time;
+    if source == "hda_bump" && stamp == 0 {
+        return Ok(());
+    }
     s.source = match source {
         "hda" => Source::Hda,
         "atc" => Source::Atc,
@@ -1002,7 +1008,9 @@ fn carrot(s: &mut Signals, sm: &State) -> Read {
     s.turn_dist = man.get_x_dist_to_turn();
     s.vturn_speed = man.get_v_turn_speed();
     let carrot_fresh = topic_fresh_against_car(sm, "carrotMan", 5_000_000_000);
-    s.bump_guided = carrot_fresh && s.source == Source::Bump;
+    if carrot_fresh && s.source == Source::Bump {
+        s.bump_guided_ns = Some(stamp);
+    }
     let navi_owner = man
         .get_navi_owner()
         .ok()

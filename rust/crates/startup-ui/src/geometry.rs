@@ -1,3 +1,7 @@
+// Native draws borrow the original slice directly across the CXX boundary.
+#[cfg(feature = "native")]
+pub use crate::bridge::ffi::Point;
+#[cfg(not(feature = "native"))]
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Point {
     pub x: f32,

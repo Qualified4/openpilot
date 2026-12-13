@@ -446,12 +446,7 @@ fn sign_number(pen: &mut Pen<'_>, value: i32, dy: f32, a: f32) -> Result<(), Err
 
 /// Time-of-day picture of the startup greeting in the limit sign's corner; a sign always wins. It runs
 /// on the greeting's own clock, so anything that cuts the greeting short takes it away at once.
-pub(super) fn greeting(
-    pen: &mut Pen<'_>,
-    mesh: &mut EyeMesh,
-    rig: &Rig,
-    t: f32,
-) -> Result<(), Error> {
+pub(in super::super) fn greeting(pen: &mut Pen<'_>, rig: &Rig, t: f32) -> Result<(), Error> {
     let Some((kind, age, left)) = rig.targets.greeting else {
         return Ok(());
     };
@@ -460,15 +455,12 @@ pub(super) fn greeting(
     }
     let al = ease(age / 0.3) * ease(left / 0.4);
     let scale = pop(age, 0.7, 1.06, 0.4) * lerp(0.9, 1.0, ease(left / 0.4));
-    pen.zoom(SIGN, scale, |pen| {
-        greeting_picture(pen, mesh, kind, age, t, al)
-    })
+    pen.zoom(SIGN, scale, |pen| greeting_picture(pen, kind, age, t, al))
 }
 
 /// The shapes of one picture never overlap, so it stays one picture while it is half transparent.
 fn greeting_picture(
     pen: &mut Pen<'_>,
-    mesh: &mut EyeMesh,
     kind: GreetingKind,
     age: f32,
     t: f32,
@@ -476,7 +468,7 @@ fn greeting_picture(
 ) -> Result<(), Error> {
     let (x, y) = SIGN;
     match kind {
-        GreetingKind::Morning => coffee(pen, mesh, age, al),
+        GreetingKind::Morning => coffee(pen, age, al),
         GreetingKind::Noon => {
             const SUN: Rgb = [240.0, 170.0, 44.0];
             let y = y + 2.0 * sin(age * 1.9);
@@ -651,7 +643,7 @@ fn mug(
 }
 
 /// A warm mug with two strands of steam swaying upwards.
-fn coffee(pen: &mut Pen<'_>, mesh: &mut EyeMesh, age: f32, a: f32) -> Result<(), Error> {
+fn coffee(pen: &mut Pen<'_>, age: f32, a: f32) -> Result<(), Error> {
     const MUG: Rgb = [214.0, 186.0, 152.0];
     const BREW: Rgb = [104.0, 60.0, 34.0];
     const STEAM: Rgb = [255.0, 246.0, 236.0];
@@ -659,8 +651,10 @@ fn coffee(pen: &mut Pen<'_>, mesh: &mut EyeMesh, age: f32, a: f32) -> Result<(),
     let (x, top) = (x - 3.0, y + 1.0);
     mug(pen, (x, top), [MUG, BREW], a)?;
     const N: usize = 14;
-    mesh.points.clear();
-    mesh.colors.clear();
+    const VERTICES: usize = 2 * N * 6;
+    let mut points = [Point::default(); VERTICES];
+    let mut colors = [0; VERTICES];
+    let mut next = 0;
     for (dx, phase) in [(-6.0, 0.0), (6.0, 1.9)] {
         // The sway travels up the strand, and both ends fade into the air.
         let row = |i: usize| {
@@ -678,13 +672,15 @@ fn coffee(pen: &mut Pen<'_>, mesh: &mut EyeMesh, age: f32, a: f32) -> Result<(),
         for i in 1..=N {
             let high = row(i);
             for (point, col) in [high[0], low[0], high[1], high[1], low[0], low[1]] {
-                mesh.points.push(point);
-                mesh.colors.push(col);
+                points[next] = point;
+                colors[next] = col;
+                next += 1;
             }
             low = high;
         }
     }
-    pen.mesh(&mesh.points, &mesh.colors)
+    debug_assert_eq!(next, VERTICES);
+    pen.mesh(&points, &colors)
 }
 
 /// Dot, inner arc and outer arc light up in turn: as they appear, and as a faint ripple afterwards.
@@ -795,7 +791,7 @@ mod tests {
                 s: S,
                 calls: 0,
             };
-            greeting_picture(&mut pen, &mut EyeMesh::default(), kind, age, age, al).expect("paint");
+            greeting_picture(&mut pen, kind, age, age, al).expect("paint");
             raster
         };
         for kind in [

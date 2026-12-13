@@ -1,6 +1,7 @@
 #include "bridge.h"
 #include "rlgl.h"
 #include "openpilot-startup-ui/src/bridge.rs.h"
+#include <array>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -38,13 +39,19 @@ void Surface::uniform_matrix(uint32_t id, rust::Str name, rust::Slice<const floa
 void Surface::triangle_strip(rust::Slice<const Point> points, uint32_t tint, uint32_t id, bool shaded) {
   if(!strip2d_available())throw std::runtime_error("2D triangle strip primitive is unavailable");
   if (points.size()>std::numeric_limits<int>::max()) throw std::runtime_error("triangle strip too large");
-  std::vector<Vector2> vertices;
-  vertices.reserve(points.size());
-  for (const auto &point:points) vertices.push_back({point.x,point.y});
+  // The HUD mug uses 52 vertices per band and 30 for its handle.
+  std::array<Vector2, 64> local;
+  std::vector<Vector2> large;
+  Vector2 *vertices = local.data();
+  if (points.size() > local.size()) {
+    large.resize(points.size());
+    vertices = large.data();
+  }
+  for (size_t i = 0; i < points.size(); ++i) vertices[i] = {points[i].x, points[i].y};
   auto shader=shaded ? shaders.at(id) : Shader{};
   if (shaded && !shader.id) throw std::runtime_error("shader already released");
   if (shaded) BeginShaderMode(shader);
-  DrawTriangleStrip(vertices.data(),int(vertices.size()),{uint8_t(tint),uint8_t(tint>>8),uint8_t(tint>>16),uint8_t(tint>>24)});
+  DrawTriangleStrip(vertices,int(points.size()),{uint8_t(tint),uint8_t(tint>>8),uint8_t(tint>>16),uint8_t(tint>>24)});
   if (shaded) EndShaderMode();
 }
 // Triangle list with one RGBA colour per vertex (interpolated), in one batch.

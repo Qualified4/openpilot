@@ -2,7 +2,7 @@
 //! the widget rect. Eyes only (no mouth), one continuous eye outline morphing between all expressions.
 //! No blur pass (too costly on the device): the mockup's bloom/`shadowBlur` glow is drawn as
 //! vertex-coloured falloff bands (eyes: one mesh each with glow, body and gradient), plus a 1.22× gain.
-mod hud;
+pub(super) mod hud;
 
 use super::cue;
 use super::glyphs::{self, Face};
@@ -2968,7 +2968,7 @@ impl Painter {
             gear(pen, &mut self.mesh, rig, fx, pal, a(p::I_GEAR))?;
         }
         hud::limit_sign(pen, rig)?;
-        hud::greeting(pen, &mut self.mesh, rig, t)?;
+        hud::greeting(pen, rig, t)?;
         if a(p::MARK) > 0.01 {
             let k = v_prop(rig, p::MARK).max(0.0);
             let pul = 0.6 + 0.4 * cos(t * PI * 2.0 * 1.8);

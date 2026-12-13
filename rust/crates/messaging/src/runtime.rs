@@ -66,9 +66,19 @@ impl SubMaster {
     }
 
     pub fn update(&mut self, timeout: Duration) -> Result<(), Error> {
+        self.update_with_optional(timeout, &[])
+    }
+
+    /// Isolate malformed events only on explicitly optional transport endpoints.
+    /// Transport failures and decode errors on every other endpoint still propagate.
+    pub fn update_with_optional(
+        &mut self,
+        timeout: Duration,
+        optional: &[&str],
+    ) -> Result<(), Error> {
         let messages = self.subscriptions.receive(timeout)?;
-        let messages: Vec<_> = messages.into_iter().map(|message| message.bytes).collect();
-        Ok(self.state.update_with_clock(&messages, || {
+        let packets = messages.iter().map(|m| (Some(m.index), m.bytes.as_slice()));
+        Ok(self.state.update_packets(packets, optional, || {
             let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
             now.tv_sec as f64 + now.tv_nsec as f64 / 1e9
         })?)

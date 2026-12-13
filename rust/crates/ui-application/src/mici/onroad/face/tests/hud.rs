@@ -958,6 +958,30 @@ impl Draw for Null {
 }
 
 #[test]
+fn morning_mug_and_steam_allocate_nothing_from_the_first_frame() {
+    check_morning_allocations(&mut Null);
+}
+
+fn check_morning_allocations(draw: &mut dyn Draw) {
+    let mut rig = Rig::new();
+    for i in 1..=30 {
+        let t = i as f32 * DT;
+        rig.update(DT, t, targets(&greeting(GreetingKind::Morning, t), &DAY));
+        let mut pen = Pen {
+            draw,
+            ox: 0.0,
+            oy: 0.0,
+            s: 1.0,
+            calls: 0,
+        };
+        let before = ALLOCATIONS.get();
+        super::super::paint::hud::greeting(&mut pen, &rig, t).expect("coffee");
+        assert_eq!(ALLOCATIONS.get() - before, 0);
+        assert_eq!(pen.calls, 5);
+    }
+}
+
+#[test]
 fn a_frame_allocates_nothing_and_stays_within_the_draw_budget() {
     let mut player = Player::new();
     let mut null = Null;
@@ -1068,6 +1092,9 @@ fn hud_native() {
     };
     let renderer = Renderer::new(config, &assets, false, "ko").expect("renderer");
     let mut canvas = Canvas::new(renderer, &assets);
+    canvas.renderer.begin();
+    check_morning_allocations(&mut canvas);
+    canvas.renderer.end();
     let only = std::env::var("HUD_NATIVE_ONLY").unwrap_or_default();
     for action in DEMOS
         .iter()

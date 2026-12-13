@@ -1,4 +1,4 @@
-use crate::{bridge::ffi, draw::PolygonPaint, geometry::Point, number, renderer::Renderer, Error};
+use crate::{draw::PolygonPaint, geometry::Point, number, renderer::Renderer, Error};
 const VERTEX:&str="in vec3 vertexPosition;in vec2 vertexTexCoord;out vec2 fragTexCoord;uniform mat4 mvp;void main(){fragTexCoord=vertexTexCoord;gl_Position=mvp*vec4(vertexPosition,1.0);}";
 const FRAGMENT: &str = r#"
 in vec2 fragTexCoord;
@@ -34,11 +34,7 @@ void main() {
 "#;
 impl Renderer {
     pub fn spline(&mut self, points: &[Point], thick: f32, color: u32) -> Result<(), Error> {
-        let points: Vec<_> = points
-            .iter()
-            .map(|p| ffi::Point { x: p.x, y: p.y })
-            .collect();
-        Ok(self.surface.pin_mut().spline(&points, thick, color)?)
+        Ok(self.surface.pin_mut().spline(points, thick, color)?)
     }
 
     pub fn cleanup_polygon(&mut self) -> Result<(), Error> {
@@ -48,22 +44,14 @@ impl Renderer {
         Ok(())
     }
     pub fn triangle_strip(&mut self, points: &[Point], color: u32) -> Result<(), Error> {
-        let points: Vec<_> = points
-            .iter()
-            .map(|p| ffi::Point { x: p.x, y: p.y })
-            .collect();
         Ok(self
             .surface
             .pin_mut()
-            .triangle_strip(&points, color, 0, false)?)
+            .triangle_strip(points, color, 0, false)?)
     }
     /// Triangle list (three points each) with one colour per vertex, interpolated across each triangle.
     pub fn colored_triangles(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
-        let points: Vec<_> = points
-            .iter()
-            .map(|p| ffi::Point { x: p.x, y: p.y })
-            .collect();
-        Ok(self.surface.pin_mut().colored_triangles(&points, colors)?)
+        Ok(self.surface.pin_mut().colored_triangles(points, colors)?)
     }
     pub fn shaded_strip(&mut self, points: &[Point], paint: PolygonPaint<'_>) -> Result<(), Error> {
         let id = if let Some(id) = self.polygon_shader {
@@ -175,13 +163,9 @@ impl Renderer {
                 }
             }
         }
-        let points: Vec<_> = points
-            .iter()
-            .map(|p| ffi::Point { x: p.x, y: p.y })
-            .collect();
         Ok(self
             .surface
             .pin_mut()
-            .triangle_strip(&points, u32::MAX, id, true)?)
+            .triangle_strip(points, u32::MAX, id, true)?)
     }
 }

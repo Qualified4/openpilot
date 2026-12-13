@@ -2,7 +2,7 @@
 //! `Signals::read`, then the eye colour. Nothing here sets a `Signals` field.
 use super::super::{
     director::Director,
-    signals::Signals,
+    signals::{Signals, Source},
     targets::{targets, DAY},
 };
 use crate::{
@@ -175,7 +175,7 @@ fn receive_bump() {
     let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui state");
     let mut lights = Default::default();
     let mut director = Director::new();
-    let (mut now, mut mono) = (0.0, 1_000_000_000_u64);
+    let (mut now, mut mono) = (1.0, 1_000_000_000_u64);
     let mut frame = |acc_z: f32, gyro_y: f32, event_valid: bool, fields_valid: bool| {
         mono += 50_000_000;
         for (name, bytes) in &base {
@@ -216,7 +216,7 @@ fn receive_bump() {
         assert_eq!(frame(0.1, 0.01, true, true).1, None);
     }
     let (signals, _) = frame(0.1, 0.01, true, true);
-    assert!(signals.bump_guided && signals.bump_distance == 12.0);
+    assert!(signals.bump_guided_ns.is_some() && signals.bump_distance == 12.0);
     let pose = signals.live_pose.expect("pose");
     assert_eq!((pose.acc_z, pose.gyro_y), (0.1, 0.01));
     for (acc_z, event_valid, fields_valid) in [
@@ -231,6 +231,62 @@ fn receive_bump() {
     }
     assert_eq!(frame(-1.4, 0.09, true, true).1, None);
     assert_eq!(frame(1.6, -0.12, true, true).1, Some(0.0));
+}
+
+#[test]
+fn corrupt_live_pose_does_not_drop_the_ui_frame() {
+    isolated("corrupt_live_pose_does_not_drop_the_ui_frame", || {
+        let mut publisher =
+            PubMaster::isolated(&["carState", "livePose", "carrotMan"]).expect("publish");
+        let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
+        let ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui");
+        let mut lights = Default::default();
+        for i in 1..=5 {
+            let ns = i * 50_000_000;
+            let car = message_at(ns, true, |e| e.init_car_state().set_v_ego(i as f32));
+            let man = message_at(if i == 2 { 0 } else { ns }, true, |e| {
+                e.init_carrot_man().set_desired_source("hda_bump");
+            });
+            let mut pose = message_at(ns, true, |e| {
+                let mut pose = e.init_live_pose();
+                pose.reborrow().init_acceleration_device().set_valid(true);
+                pose.init_angular_velocity_device().set_valid(true);
+            });
+            match i {
+                2 => pose.truncate(3),
+                3 => pose.truncate(pose.len() - 8),
+                4 => pose.clone_from(&car),
+                _ => (),
+            }
+            publisher.send("livePose", &pose).expect("pose");
+            publisher.send("carState", &car).expect("car");
+            publisher.send("carrotMan", &man).expect("man");
+            sub.update_with_optional(Duration::from_millis(100), &["livePose"])
+                .expect("frame");
+            Input::from_messages(
+                &sub.state,
+                Clock {
+                    now: ns as f64 / 1e9,
+                    fps: 20,
+                },
+            )
+            .expect("input");
+            let signals = Signals::read(&ui, &sub.state, &mut lights);
+            assert_eq!(signals.v_ego, i as f32);
+            assert_eq!(signals.source == Source::Bump, i != 2);
+            assert_eq!(signals.bump_guided_ns, (i != 2).then_some(ns));
+            let valid = i == 1 || i == 5;
+            assert_eq!(sub.state.topic("livePose").unwrap().valid, valid);
+            assert_eq!(
+                signals.live_pose.map(|pose| pose.mono_ns),
+                valid.then_some(ns)
+            );
+        }
+        publisher.send("carState", &[1, 2, 3]).expect("bad car");
+        assert!(sub
+            .update_with_optional(Duration::from_millis(100), &["livePose"])
+            .is_err());
+    });
 }
 
 #[test]

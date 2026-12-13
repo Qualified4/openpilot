@@ -7,7 +7,7 @@ use super::{
 use std::f32::consts::PI;
 
 /// Navigation must have announced the bump within this time...
-const GUIDED_SECS: f64 = 10.0;
+const GUIDED_NS: u64 = 10_000_000_000;
 /// ...and put it this close ahead.
 const NEAR_M: f32 = 15.0;
 /// The distance drops to zero before the wheels arrive: keep listening this long after it.
@@ -44,7 +44,7 @@ impl PoseSample {
 }
 
 pub(super) struct BumpWatch {
-    guided_at: f64,
+    guided_ns: Option<u64>,
     near_at: f64,
     /// Time of the newest sample, and whether it was a hit while listening.
     last: Option<(u64, bool)>,
@@ -55,7 +55,7 @@ pub(super) struct BumpWatch {
 impl BumpWatch {
     pub const fn new() -> Self {
         Self {
-            guided_at: f64::NEG_INFINITY,
+            guided_ns: None,
             near_at: f64::NEG_INFINITY,
             last: None,
             fired_at: f64::NEG_INFINITY,
@@ -84,16 +84,21 @@ impl BumpWatch {
                 return None;
             }
         }
-        if s.bump_guided {
-            self.guided_at = now;
+        // A 0 Hz service can stay alive indefinitely. Re-reading it must never
+        // move the deadline, even while the distance latch is still armed.
+        if let Some(ns) = s.bump_guided_ns.filter(|&ns| ns != 0) {
+            self.guided_ns = Some(ns);
         }
-        if s.bump_distance > 0.0
-            && s.bump_distance <= NEAR_M
-            && now - self.guided_at <= GUIDED_SECS + 1e-6
-        {
+        let now_ns = (now * 1e9).round() as u64;
+        let guided = self
+            .guided_ns
+            .and_then(|ns| now_ns.checked_sub(ns))
+            .is_some_and(|age| age <= GUIDED_NS);
+        if guided && s.bump_distance > 0.0 && s.bump_distance <= NEAR_M {
             self.near_at = now;
         }
-        let listening = !warning && now - self.near_at <= ARM_SECS + 1e-6 && s.v_ego > MIN_SPEED;
+        let listening =
+            guided && !warning && now - self.near_at <= ARM_SECS + 1e-6 && s.v_ego > MIN_SPEED;
         let crossed = self.sample(s.live_pose, listening);
         if crossed && now - self.fired_at >= COOLDOWN_SECS - 1e-6 {
             self.fired_at = now;
