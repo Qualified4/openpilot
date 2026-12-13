@@ -312,15 +312,6 @@ impl StockSection {
         })
     }
 
-    pub(super) fn is_recovered_passed_entry(
-        &self,
-        nav: &super::Navigation,
-        input: &super::Input<'_>,
-        output: &super::Output,
-    ) -> bool {
-        self.blocked.is_none() && self.recovered && self.has_valid_passed_entry(nav, input, output)
-    }
-
     fn matching_camera(
         &self,
         nav: &super::Navigation,
@@ -614,19 +605,17 @@ mod tests {
         nav.profile_timestamp = 100;
         nav.add_event(EventType::Camera, 70., 0, 10);
         nav.add_event(EventType::Camera, 70., 0, 2006);
-        nav.camera_event = Some(nav.events[0].clone());
-        nav.camera_target = Some(10.);
-        // Positive fixture: both estimates are behind. The old 427 m case
-        // is exercised independently as an unmatched warning.
-        nav.camera_status_target = Some(9.);
+        nav.camera_event = Some(nav.events[1].clone());
+        nav.camera_target = Some(2006.);
+        nav.camera_status_target = Some(2006.);
         nav.total_distance = 11.;
-        nav.virtual_1m_floor = true;
+        nav.virtual_1m_floor = false;
         let o = Output {
             active: true,
             section_active: true,
             speed: 70.,
             speed_limit: 70.,
-            speed_limit_distance: 1.,
+            speed_limit_distance: 1995.,
             ..Default::default()
         };
         (nav, o)
@@ -656,7 +645,7 @@ mod tests {
         let (mut nav, mut o) = scene();
         let mut i = input(&h, &p);
         nav.add_event(EventType::Camera, 60., 0, 30);
-        assert_eq!(read(&mut nav, &i, &o, &config(), true), (84., true, 2));
+        assert_eq!(read(&mut nav, &i, &o, &config(), true), (84., false, 2));
         nav.route_state = 2;
         nav.route_reset_timestamp = 101;
         nav.route_path = None;
@@ -715,7 +704,7 @@ mod tests {
             let mut i = input(&h, &p);
             let mut cfg = config();
             nav.add_event(EventType::Camera, 60., 0, 30);
-            assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., true, 2));
+            assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., false, 2));
             nav.route_state = 2;
             nav.route_reset_timestamp = 101;
             nav.route_path = None;
@@ -765,7 +754,7 @@ mod tests {
                     .unwrap()
                     .target += 1.;
             }
-            assert_eq!(read(&mut nav, &i, &o, &config(), true), (84., true, 3));
+            assert_eq!(read(&mut nav, &i, &o, &config(), true), (84., false, 3));
             assert_eq!(nav.stock_section.protection.len(), 2);
             assert_eq!(nav.stock_section.protection[0].target, 1511.);
             assert_eq!(nav.stock_section.protection[1].target, 1541.);
@@ -776,20 +765,23 @@ mod tests {
     #[test]
     fn nav779_reject_forward_or_unmatched_status() {
         let (h, p) = signals();
-        for (status, allowed) in [(427., false), (11., false), (9., true), (-40., false)] {
-            let (mut nav, o) = scene();
+        for (status, passed_entry_recorded) in
+            [(427., false), (11., false), (9., true), (-40., false)]
+        {
+            let (mut nav, mut o) = scene();
+            nav.camera_event = Some(nav.events[0].clone());
+            nav.camera_target = Some(10.);
             nav.camera_speed = 70.;
             nav.camera_status_target = Some(status);
+            nav.virtual_1m_floor = true;
+            o.speed_limit_distance = 1.;
             let result = read(&mut nav, &input(&h, &p), &o, &config(), true);
+            // Continuous 1 m 0x4A3 warning never lifts cap or excludes 1 m.
+            assert_eq!(result, (0., false, 1));
             assert_eq!(
-                result,
-                if allowed {
-                    (84., true, 1)
-                } else {
-                    (0., false, 1)
-                }
+                nav.stock_section.passed_entry.is_some(),
+                passed_entry_recorded
             );
-            assert_eq!(nav.stock_section.passed_entry.is_some(), allowed);
         }
     }
 
@@ -813,14 +805,14 @@ mod tests {
         cfg.section_control = false;
         policy.section(&nav, &mut o, context(), false, &cfg);
         assert_eq!(read(&mut nav, &i, &o, &cfg, true), (0., false, 0));
-        assert_eq!((o.speed, o.speed_limit_distance), (70., 1.));
+        assert_eq!((o.speed, o.speed_limit_distance), (70., 1995.));
         cfg.section_control = true;
         let (mut nav, mut o) = scene();
         o.section_active = false;
         assert_eq!(read(&mut nav, &i, &o, &cfg, true), (0., false, 0));
         o.section_active = true;
         nav.add_event(EventType::Camera, 30., 0, 30);
-        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., true, 1));
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., false, 1));
         o.speed_limit = 30.;
         assert_eq!(read(&mut nav, &i, &o, &cfg, true), (0., false, 0));
     }
@@ -866,8 +858,11 @@ mod tests {
                 }
                 nav.speed_limit(&mut o, &i, true, 0., false);
                 assert_eq!(o.speed_limit_distance, distance.max(1.));
-                let (_, exclude, _) = read(&mut nav, &i, &o, &config(), true);
-                assert_eq!(exclude, matched && distance < 0.);
+                let (cap, exclude, _) = read(&mut nav, &i, &o, &config(), true);
+                assert!(!exclude);
+                if distance <= 1. {
+                    assert_eq!(cap, 0.);
+                }
             }
         }
     }
@@ -879,14 +874,14 @@ mod tests {
         let cfg = config();
         let mut pol = Policy::default();
         pol.section(&nav, &mut o, context(), false, &cfg);
-        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., true, 1));
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., false, 1));
         for gas in [false, true] {
             let decel_down = vec![(true, Type::DecelCruise)];
             let decel_up = vec![(false, Type::DecelCruise)];
             assert_eq!(pol.filter_buttons(decel_down.clone(), false), decel_down);
             pol.section(&nav, &mut o, context(), true, &cfg);
             assert_eq!(pol.filter_buttons(decel_up.clone(), true), decel_up);
-            assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., true, 1));
+            assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., false, 1));
             let c = Context {
                 gas_tap: gas,
                 accel_rising: !gas,
@@ -899,9 +894,9 @@ mod tests {
             assert!(!pol.input_consumed && !pol.gas_consumed && !pol.accel_swallow);
             let accel = vec![(true, Type::AccelCruise), (false, Type::AccelCruise)];
             assert_eq!(pol.filter_buttons(accel.clone(), false), accel);
-            assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., true, 1));
+            assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., false, 1));
         }
-        assert_eq!((o.speed, o.speed_limit_distance), (70., 1.));
+        assert_eq!((o.speed, o.speed_limit_distance), (70., 1995.));
     }
     #[test]
     fn r5_overlap_camera_and_bump_do_not_consume_or_release() {
@@ -975,7 +970,7 @@ mod tests {
         i.last_update = 3_000_000_000;
         i.hda_timestamp = i.last_update;
         i.position_timestamp = i.last_update;
-        assert_eq!(read(&mut nav, &i, &o, &config(), true), (84., true, 1));
+        assert_eq!(read(&mut nav, &i, &o, &config(), true), (84., false, 1));
         nav.mode = 2;
         assert_eq!(read(&mut nav, &i, &o, &config(), true), (0., false, 0));
         nav.mode = 1;
@@ -997,7 +992,7 @@ mod tests {
         i.last_update = 60_000_000_100;
         i.hda_timestamp = i.last_update;
         i.position_timestamp = i.last_update;
-        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., true, 1));
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., false, 1));
 
         // 2. Mode 2/3 regression: 0x4B9 age > 2s still blocked in mode 2 and mode 3.
         for mode in [2, 3] {
@@ -1042,7 +1037,7 @@ mod tests {
         // 5. Path change mid-section blocked in mode 1.
         let (mut nav, o) = scene();
         let i = input(&h, &p);
-        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., true, 1));
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., false, 1));
         nav.route_path = Some(9);
         assert_eq!(read(&mut nav, &i, &o, &cfg, true), (0., false, 0));
         assert_eq!(nav.stock_section.blocked(), Some("route"));
@@ -1071,7 +1066,7 @@ mod tests {
         let (mut nav, o) = scene();
         nav.add_event(EventType::Camera, 60., 0, 30);
         let cfg = config();
-        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., true, 2));
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., false, 2));
         nav.route_reset_timestamp = 101;
         nav.route_state = 2;
         nav.route_path = None;
@@ -1206,7 +1201,7 @@ mod tests {
             assert_eq!(
                 r,
                 if controlled && !flagged {
-                    (84., true, 1)
+                    (84., false, 1)
                 } else {
                     (0., false, 1)
                 }
@@ -1325,7 +1320,8 @@ mod tests {
             read(nav, &i, o, &cfg, true)
         };
 
-        // 1. Valid empty-points reroute recovery with passed entry -> recovers, excludes 1m, keeps raw 1m.
+        // 1. Valid empty-points reroute recovery: route unblocks, 1 m warning stays protected,
+        // and cap returns once the warning clears to the forward registered camera.
         let (mut nav, o) = empty_passed_scene();
         trigger_reroute(&mut nav, &o, 200);
         nav.route_state = 1;
@@ -1339,10 +1335,23 @@ mod tests {
         assert_eq!(nav.stock_section.blocked(), Some("route"));
         assert_eq!(
             deliver_camera(&mut nav, &o, 220, 8, 70, 1995, &h, &p),
-            (84., true, 1)
+            (0., false, 1)
         );
         assert_eq!(nav.stock_section.blocked(), None);
         assert_eq!(o.speed_limit_distance, 1.);
+        let mut h_clear = h.clone();
+        h_clear.insert("MapSource".into(), 0.);
+        nav.camera_target = Some(nav.total_distance + 1995.);
+        let mut o_clear = o.clone();
+        o_clear.speed_limit_distance = 1995.;
+        let mut i_clear = input(&h_clear, &p);
+        i_clear.last_update = 221;
+        i_clear.hda_timestamp = 221;
+        i_clear.position_timestamp = 221;
+        assert_eq!(
+            read(&mut nav, &i_clear, &o_clear, &cfg, true),
+            (84., false, 1)
+        );
 
         // 2. Empty points WITHOUT prior passed-entry proof (never matched) -> stays blocked.
         let (mut nav, o) = empty_passed_scene();
@@ -1478,8 +1487,9 @@ mod tests {
         read(&mut nav, &i, &o, &cfg, true);
         assert_eq!(
             deliver_camera(&mut nav, &o, 250, 8, 70, 1995, &h, &p),
-            (84., true, 1)
+            (0., false, 1)
         );
+        assert_eq!(nav.stock_section.blocked(), None);
 
         // 9. Independent warning (0x4A3 drops and re-arms with new status_target) -> clears passed_entry, blocked.
         let (mut nav, o) = empty_passed_scene();
@@ -1514,7 +1524,7 @@ mod tests {
         i.last_update = 150;
         i.hda_timestamp = 150;
         i.position_timestamp = 150;
-        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (84., true, 1));
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (0., false, 1));
         trigger_reroute(&mut nav, &o, 200);
         nav.route_state = 1;
         nav.route_path = Some(8);
@@ -1696,11 +1706,12 @@ mod tests {
             assert_eq!(nav.stock_section.blocked(), Some("route"));
         }
 
-        // 6. Clean mode 1 real update_route(route=2) -> normal(path=8) -> new 0x4BE recovers and preserves raw 1m.
+        // 6. Clean mode 1 real update_route(route=2) -> normal(path=8) -> new 0x4BE unblocks route,
+        // while keeping 1 m warning protected.
         let (mut nav, o) = setup_passed(1);
         real_reroute(&mut nav, &o, 200);
         real_normal(&mut nav, &o, 210, 8);
-        assert_eq!(deliver(&mut nav, &o, 220, 8, 1995, &p), (84., true, 1));
+        assert_eq!(deliver(&mut nav, &o, 220, 8, 1995, &p), (0., false, 1));
         assert_eq!(nav.stock_section.blocked(), None);
         assert_eq!(o.speed_limit_distance, 1.);
     }
@@ -1730,9 +1741,9 @@ mod tests {
         // 2. just-before new kind=3 preview (ts 199 < reset 200) -> blocked
         // 3. old cached re-read (ts == old profile_timestamp 100) -> recovers
         for (prof_ts, prof_val, expect_recover) in [
-            (200u64, (15u32 << 4) | 0, false),
+            (200u64, 15u32 << 4, false),
             (199u64, (15u32 << 4) | 3, false),
-            (100u64, (15u32 << 4) | 0, true),
+            (100u64, 15u32 << 4, true),
         ] {
             let mut nav = Navigation::with(false, false, 6.1, 1, false);
             nav.route_path = Some(8);
@@ -1774,7 +1785,8 @@ mod tests {
                 speed_limit: 70.,
                 ..Default::default()
             };
-            let cam = nav.update_events(&i, &mut o2, true).unwrap() || true;
+            let _ = nav.update_events(&i, &mut o2, true).unwrap();
+            let cam = true;
             nav.speed_limit(&mut o2, &i, cam, 0., false);
             assert_eq!(read(&mut nav, &i, &o2, &cfg, cam), (0., false, 0));
             assert_eq!(nav.stock_section.blocked(), Some("route"));
@@ -1793,11 +1805,12 @@ mod tests {
                 speed_limit: 70.,
                 ..Default::default()
             };
-            let cam1 = nav.update_events(&i1, &mut o3, true).unwrap() || true;
+            let _ = nav.update_events(&i1, &mut o3, true).unwrap();
+            let cam1 = true;
             nav.speed_limit(&mut o3, &i1, cam1, 0., false);
             assert_eq!(read(&mut nav, &i1, &o3, &cfg, cam1), (0., false, 0));
 
-            let prof_new = cam_profile(8, (15 << 4) | 0, 1995);
+            let prof_new = cam_profile(8, 15 << 4, 1995);
             let mut i2 = input(&h, &p);
             i2.segment = Some(&seg1);
             i2.segment_timestamp = 210;
@@ -1810,11 +1823,12 @@ mod tests {
                 speed_limit: 70.,
                 ..Default::default()
             };
-            let cam2 = nav.update_events(&i2, &mut o4, true).unwrap() || true;
+            let _ = nav.update_events(&i2, &mut o4, true).unwrap();
+            let cam2 = true;
             nav.speed_limit(&mut o4, &i2, cam2, 0., false);
             let res = read(&mut nav, &i2, &o4, &cfg, cam2);
             if expect_recover {
-                assert_eq!(res, (84., true, 1));
+                assert_eq!(res, (0., false, 1));
                 assert_eq!(nav.stock_section.blocked(), None);
             } else {
                 assert_eq!(res, (0., false, 1));
@@ -1838,7 +1852,7 @@ mod tests {
             Values::from([
                 ("PROLONG_PATH_INDEX".into(), f64::from(path)),
                 ("PROLONG_PROFILE_TYPE".into(), 16.),
-                ("PROLONG_VALUE".into(), f64::from((15u32 << 4) | 0)),
+                ("PROLONG_VALUE".into(), f64::from(15u32 << 4)),
                 ("PROLONG_OFFSET".into(), f64::from(dist)),
             ])
         };
@@ -1912,5 +1926,47 @@ mod tests {
         nav.add_event_on_path(EventType::Camera, 70., 0, 1995, 8);
         assert_eq!(read(&mut nav, &ic, &o, &cfg, true), (0., false, 1));
         assert_eq!(nav.stock_section.blocked(), Some("route"));
+    }
+
+    #[test]
+    fn b1_continuous_same_speed_4a3_warning_blocks_cap_and_recovers_on_clear() {
+        let (h_warn, p) = signals();
+        let cfg = config();
+        let (mut nav, mut o) = scene();
+        // B1: continuous same-speed 0x4A3 warning at 1 m floor after entry camera.
+        nav.camera_event = Some(nav.events[0].clone());
+        nav.camera_target = Some(10.);
+        nav.camera_speed = 70.;
+        nav.camera_status_target = Some(9.);
+        nav.virtual_1m_floor = true;
+        o.speed_limit_distance = 1.;
+        let i_warn = input(&h_warn, &p);
+        assert_eq!(read(&mut nav, &i_warn, &o, &cfg, true), (0., false, 1));
+
+        // Lower registered 60 km/h camera inside 70 km/h section is still published.
+        nav.add_event(EventType::Camera, 60., 0, 30);
+        assert_eq!(read(&mut nav, &i_warn, &o, &cfg, true), (0., false, 2));
+
+        // Warning clears (MapSource != 2) and resolves to forward registered camera (> 1 m):
+        // normal section cap (84.0) returns with exclude_virtual_1m = false.
+        let mut h_clear = h_warn.clone();
+        h_clear.insert("MapSource".into(), 0.);
+        let mut i_clear = input(&h_clear, &p);
+        i_clear.last_update = 101;
+        i_clear.hda_timestamp = 101;
+        i_clear.position_timestamp = 101;
+        nav.camera_event = None;
+        nav.camera_status_target = None;
+        nav.camera_speed = 0.;
+        nav.camera_target = Some(nav.events[1].target);
+        nav.virtual_1m_floor = false;
+        o.speed_limit_distance = nav.events[1].target - nav.total_distance;
+        assert_eq!(read(&mut nav, &i_clear, &o, &cfg, true), (84., false, 2));
+
+        // Outside section: no cap, lower 60 km/h point stays retained until passed, then 0.
+        o.section_active = false;
+        assert_eq!(read(&mut nav, &i_clear, &o, &cfg, true), (0., false, 1));
+        nav.total_distance = 50.;
+        assert_eq!(read(&mut nav, &i_clear, &o, &cfg, true), (0., false, 0));
     }
 }

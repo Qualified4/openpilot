@@ -184,7 +184,7 @@ impl CarrotServ {
         let mut school = 250.;
         let mut section = 250.;
         if let Some(car) = car {
-            if self.vehicle_camera(car) && !self.exclude_virtual(car) {
+            if self.vehicle_camera(car) {
                 vehicle_camera = current_speed(
                     car.speed_limit_distance,
                     (
@@ -338,9 +338,7 @@ impl CarrotServ {
                 let close_handoff = previous == (1., 0)
                     && distance > 1.
                     && distance - 1. <= 20_f64.max(v_ego * 2.)
-                    && car.is_some_and(|c| {
-                        c.vehicle_navi_exclude_virtual_1m && self.trusted_distance(c).is_some()
-                    });
+                    && car.is_some_and(|c| self.trusted_distance(c).is_some());
                 let (speed, sd, sr) = countdown(
                     distance,
                     if close_handoff { (0., 100) } else { previous },
@@ -564,12 +562,12 @@ mod tests {
     fn section_car(distance: f64) -> CarState {
         CarState {
             speed_limit: 70.,
-            speed_limit_distance: 1.,
+            speed_limit_distance: distance,
             vehicle_navi_active: true,
             vehicle_navi_section_active: true,
             vehicle_navi_speed: 70.,
             vehicle_navi_section_cap: 84.,
-            vehicle_navi_exclude_virtual_1m: true,
+            vehicle_navi_exclude_virtual_1m: false,
             vehicle_navi_camera_points: vec![crate::serv::VehicleCameraPoint {
                 speed_limit: 70.,
                 distance,
@@ -649,6 +647,7 @@ mod tests {
             (63., (true, 70, true))
         );
         assert_eq!(s.speed.speed_countdown_distance, 29.8);
+        car.speed_limit_distance = 1.;
         car.vehicle_navi_section_cap = 0.;
         car.vehicle_navi_exclude_virtual_1m = false;
         let unmatched = section_tick(&mut s, car.clone(), 250.);
@@ -684,7 +683,7 @@ mod tests {
             });
         let d = section_tick(&mut s, c.clone(), 250.);
         assert_eq!((d.desired_speed, d.source.as_str()), (63., "hda"));
-        assert_eq!(c.speed_limit_distance, 1.);
+        assert_eq!(c.speed_limit_distance, 1995.);
         c.speed_bump_distance = 5.;
         let d = section_tick(&mut s, c.clone(), 250.);
         assert_eq!((d.desired_speed, d.source.as_str()), (25., "hda_bump"));
@@ -697,14 +696,17 @@ mod tests {
     #[test]
     fn section_bad_points_and_inactive_section_never_hide_warning() {
         for distance in [0., -1., f64::NAN, f64::INFINITY, 0.5, 1.] {
-            let c = section_car(distance);
+            let mut c = section_car(distance);
+            c.speed_limit_distance = 1.;
             let d = section_tick(&mut serv(), c, 250.);
             assert_eq!((d.desired_speed, d.source.as_str()), (73.5, "hda"));
         }
         let mut c = section_car(1995.);
+        c.speed_limit_distance = 1.;
         c.vehicle_navi_camera_points.clear();
         assert_eq!(section_tick(&mut serv(), c, 250.).desired_speed, 73.5);
         let mut c = section_car(30.);
+        c.speed_limit_distance = 1.;
         c.vehicle_navi_section_active = false;
         c.vehicle_navi_camera_points[0].speed_limit = 40.;
         assert_eq!(section_tick(&mut serv(), c, 250.).desired_speed, 73.5);
@@ -721,10 +723,11 @@ mod tests {
         assert_eq!(s.speed.left_speed_seconds, 100);
         section_tick(&mut s, c.clone(), 250.);
         assert_eq!(s.speed.left_speed_seconds, 5);
+        c.speed_limit_distance = 50.;
         c.vehicle_navi_camera_points[0].distance = 50.;
         section_tick(&mut s, c.clone(), 250.);
         assert_eq!(s.speed.carrot_left_seconds, 4);
-        c.vehicle_navi_exclude_virtual_1m = false;
+        c.speed_limit_distance = 1.;
         assert_eq!(s.countdown_distance(Some(&c)), 1.);
         s.settings.camera_control_mode = 2;
         c.gas_pressed = true;
@@ -971,6 +974,7 @@ mod tests {
     #[test]
     fn r3_mixed_invalid_point_preserves_single_warning() {
         let mut c = section_car(1995.);
+        c.speed_limit_distance = 1.;
         c.vehicle_navi_camera_points
             .push(crate::serv::VehicleCameraPoint {
                 distance: f64::NAN,
@@ -993,8 +997,49 @@ mod tests {
             (s.speed.speed_countdown_distance, s.speed.left_speed_seconds),
             (20., 1)
         );
+        c.speed_limit_distance = 10.;
         c.vehicle_navi_camera_points[0].distance = 10.;
         section_tick(&mut s, c, 250.);
         assert_eq!(s.speed.carrot_left_seconds, 0);
+    }
+    #[test]
+    fn b1_1m_warning_preserves_decel_display_countdown_and_recovers_on_clear() {
+        let mut s = serv();
+        s.settings.countdown_mode = 1;
+        // Continuous 1 m warning: even if legacy flag/cap were set, 70/84 must stay <= 73.5.
+        let mut c = section_car(1995.);
+        c.v_cruise = 90.;
+        c.speed_limit_distance = 1.;
+        c.vehicle_navi_exclude_virtual_1m = true;
+        let d = section_tick(&mut s, c.clone(), 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (73.5, "hda"));
+        assert_eq!(d.vehicle_display, (true, 70, true));
+        assert_eq!(s.speed.speed_countdown_distance, 1.);
+
+        // Lower registered 60 km/h point still decelerates to 63.0 during 1 m warning.
+        c.vehicle_navi_camera_points
+            .push(crate::serv::VehicleCameraPoint {
+                speed_limit: 60.,
+                distance: 30.,
+            });
+        let d = section_tick(&mut s, c.clone(), 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (63., "hda"));
+        assert_eq!(d.vehicle_display, (true, 70, true));
+
+        // Warning clears to forward registered camera (> 1 m): normal cap 84.0 resumes.
+        c.vehicle_navi_camera_points.pop();
+        c.speed_limit_distance = 1995.;
+        c.vehicle_navi_exclude_virtual_1m = false;
+        let d = section_tick(&mut s, c.clone(), 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (84., "hda_section"));
+        c.v_cruise = 80.;
+        let d = section_tick(&mut s, c.clone(), 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (80., "hda_section"));
+
+        // Outside section: legacy 73.5 limit preserved.
+        c.vehicle_navi_section_active = false;
+        c.speed_limit_distance = 1.;
+        let d = section_tick(&mut s, c, 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (73.5, "hda"));
     }
 }

@@ -126,20 +126,17 @@ impl CarrotServ {
         let base = car.vehicle_navi_speed * self.settings.safety_factor;
         // Match plannerd's vCruise input before its eco increment. A lower
         // cruise setting must not change the legacy section ceiling itself.
+        // Never lift the ceiling while a 1 m warning is active: a continuous
+        // same-speed 0x4A3 warning cannot be distinguished from an unregistered
+        // standalone camera.
         (cap.is_finite()
             && cap > base
             && car.v_cruise.is_finite()
             && car.v_cruise > base
             && car.v_cruise < 255.
-            && (car.speed_limit_distance > 1.
-                || (car.speed_limit_distance == 1. && car.vehicle_navi_exclude_virtual_1m))
+            && car.speed_limit_distance > 1.
             && self.trusted_distance(car).is_some())
         .then_some(cap.min(car.v_cruise))
-    }
-    pub(super) fn exclude_virtual(&self, car: &CarState) -> bool {
-        car.speed_limit_distance == 1.
-            && car.vehicle_navi_exclude_virtual_1m
-            && self.section_cap(car).is_some()
     }
     pub fn vehicle_bump(&self, car: &CarState) -> bool {
         !self.external_safety()
@@ -269,14 +266,7 @@ impl CarrotServ {
                 && c.vehicle_navi_active
         }) {
             if car.speed_limit_distance > 0. {
-                let target =
-                    if car.speed_limit_distance == 1. && car.vehicle_navi_exclude_virtual_1m {
-                        self.trusted_distance(car)
-                            .unwrap_or(car.speed_limit_distance)
-                    } else {
-                        car.speed_limit_distance
-                    };
-                distance = distance.min(target);
+                distance = distance.min(car.speed_limit_distance);
             }
             if self.settings.countdown_mode >= 2 && car.speed_bump_distance > 0. {
                 distance = distance.min(car.speed_bump_distance);

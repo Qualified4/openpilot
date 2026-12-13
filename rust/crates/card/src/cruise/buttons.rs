@@ -651,18 +651,17 @@ mod tests {
             nav.profile_timestamp = 100;
             nav.add_event(EventType::Camera, 70., 0, 10);
             nav.add_event(EventType::Camera, 70., 0, 2006);
-            nav.camera_event = Some(nav.events[0].clone());
-            nav.camera_target = Some(10.);
-            // Both estimates must have passed for the positive button fixture.
-            nav.camera_status_target = Some(9.);
+            nav.camera_event = Some(nav.events[1].clone());
+            nav.camera_target = Some(2006.);
+            nav.camera_status_target = Some(2006.);
             nav.total_distance = 11.;
-            nav.virtual_1m_floor = true;
+            nav.virtual_1m_floor = false;
             let o = Output {
                 active: true,
                 section_active: true,
                 speed: 70.,
                 speed_limit: 70.,
-                speed_limit_distance: 1.,
+                speed_limit_distance: 1995.,
                 ..Default::default()
             };
             (nav, o)
@@ -795,7 +794,7 @@ mod tests {
                 Number::int(90.),
                 1.01,
             );
-            assert_eq!((s.value, out), (90., (84., true, 1)));
+            assert_eq!((s.value, out), (90., (84., false, 1)));
             let (s, out, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -810,7 +809,7 @@ mod tests {
                 s,
                 1.02,
             );
-            assert_eq!((s.value, out), (91., (84., true, 1)));
+            assert_eq!((s.value, out), (91., (84., false, 1)));
             let (mut s, _, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -841,7 +840,7 @@ mod tests {
                     1.03 + 0.01 * f64::from(k),
                 );
                 s = ns;
-                assert_eq!(out, (84., true, 1));
+                assert_eq!(out, (84., false, 1));
             }
             assert_eq!(s.value, 110.);
             let (s, _, _) = step(
@@ -880,7 +879,7 @@ mod tests {
                 Number::int(90.),
                 1.01,
             );
-            assert_eq!((s.value, out), (90., (84., true, 1)));
+            assert_eq!((s.value, out), (90., (84., false, 1)));
             let (s, out, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -895,7 +894,7 @@ mod tests {
                 s,
                 1.02,
             );
-            assert_eq!((s.value, out), (89., (84., true, 1)));
+            assert_eq!((s.value, out), (89., (84., false, 1)));
             let (mut s, _, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -926,7 +925,7 @@ mod tests {
                     1.03 + 0.01 * f64::from(k),
                 );
                 s = ns;
-                assert_eq!(out, (84., true, 1));
+                assert_eq!(out, (84., false, 1));
             }
             assert_eq!(s.value, 70.);
             let (s, out, _) = step(
@@ -943,7 +942,7 @@ mod tests {
                 s,
                 1.08,
             );
-            assert_eq!((s.value, out), (70., (84., true, 1)));
+            assert_eq!((s.value, out), (70., (84., false, 1)));
         }
 
         // 3. Section active, cap not triggered (avg=74): + and - still adjust set speed normally.
@@ -1102,7 +1101,7 @@ mod tests {
                 Number::int(90.),
                 1.02,
             );
-            assert_eq!(out, (84., true, 1));
+            assert_eq!(out, (84., false, 1));
             assert!(!pol.gas_consumed && cruise.s._gas_tok);
         }
 

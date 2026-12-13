@@ -384,35 +384,30 @@ impl Navigation {
             item.set_speed_limit(super::super::state_fields::float32(speed)?);
             item.set_distance(super::super::state_fields::float32(distance)?);
         }
-        if retained || !live || (self.virtual_1m_floor && !self.passed_status_matches()) {
-            return Ok(());
-        }
-        let recovered_passed_1m = output.speed_limit_distance <= 1.
-            && self.camera_event.is_none()
-            && self.camera_target.is_none()
-            && self
-                .stock_section
-                .is_recovered_passed_entry(self, input, output);
-        let exclude_virtual_1m = self.virtual_1m_floor || recovered_passed_1m;
-        if !valid
+        // A continuous same-speed 0x4A3 warning at the 1 m floor cannot be
+        // distinguished from an unregistered standalone camera without 0x4BE.
+        // Preserve the existing warning deceleration ceiling, display, and
+        // countdown until the warning clears or resolves to a forward camera.
+        if retained
+            || !live
+            || !valid
+            || self.virtual_1m_floor
             || self.unmatched_preview(&points, controlled)
             || self.events.iter().any(|e| {
                 e.kind == EventType::Camera && e.path == u8::MAX && e.target >= self.total_distance
             })
             || points.iter().any(|e| e.target - self.total_distance <= 1.)
             || !output.speed_limit_distance.is_finite()
-            || (output.speed_limit_distance <= 1. && !exclude_virtual_1m)
-            || !(recovered_passed_1m
-                || self.camera_target.is_some_and(|target| {
-                    target.is_finite()
-                        && (self.virtual_1m_floor
-                            || self.events.iter().any(|e| {
-                                e.kind == EventType::Camera
-                                    && !e.cancelled
-                                    && Some(e.path) == self.route_path
-                                    && e.target == target
-                            }))
-                }))
+            || output.speed_limit_distance <= 1.
+            || !self.camera_target.is_some_and(|target| {
+                target.is_finite()
+                    && self.events.iter().any(|e| {
+                        e.kind == EventType::Camera
+                            && !e.cancelled
+                            && Some(e.path) == self.route_path
+                            && e.target == target
+                    })
+            })
             || self
                 .camera_event
                 .as_ref()
@@ -426,9 +421,6 @@ impl Navigation {
         if let Some(cap) =
             super::section_average::stock_cap(output.speed, average, config.safety_factor)
         {
-            // Trust the passed point for countdown independently of whether
-            // the average permits a higher speed this tick.
-            car.set_vehicle_navi_exclude_virtual1m(exclude_virtual_1m);
             if cap > output.speed * config.safety_factor {
                 car.set_vehicle_navi_section_cap(cap);
             }

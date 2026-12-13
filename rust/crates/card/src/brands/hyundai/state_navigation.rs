@@ -369,19 +369,45 @@ mod tests {
                     r.get_vehicle_navi_camera_points().unwrap().len(),
                     u32::from(k != 5)
                 );
-                assert_eq!(
-                    r.get_vehicle_navi_exclude_virtual1m(),
-                    entry == 427 && k != 5
-                );
-                assert_eq!(
-                    r.get_vehicle_navi_section_cap(),
-                    if entry == 427 && (k == 2 || k == 4) {
-                        84.
-                    } else {
-                        0.
-                    }
-                );
+                // Continuous 1 m 0x4A3 warning never excludes 1 m or lifts section cap.
+                assert!(!r.get_vehicle_navi_exclude_virtual1m());
+                assert_eq!(r.get_vehicle_navi_section_cap(), 0.);
             }
         }
+        // Re-enable section control and clear 0x4A3 warning (MapSource=0):
+        // forward registered 4BE camera restores section cap 84.0 without 1 m exclusion.
+        s.settings
+            .put_bool("VehicleNaviSectionAvgControl", true)
+            .unwrap();
+        s.navigation.params_counter = 99;
+        let frame = |address, x: u64| Frame {
+            address,
+            data: x.to_le_bytes().to_vec(),
+            bus,
+        };
+        let stamp = 60_000_000u64;
+        s.inputs
+            .pt
+            .update(&[Packet {
+                mono_time: stamp,
+                frames: vec![
+                    frame(1187, 70 << 8),
+                    frame(1204, 70 << 21),
+                    frame(1209, (1 << 22) | (8 << 13)),
+                    frame(1214, (16 << 54) | (8 << 48) | (1500 << 32) | (15 << 4)),
+                ],
+            }])
+            .unwrap();
+        let mut msg = capnp::message::Builder::new_default();
+        let mut car = msg.init_root::<car_state::Builder<'_>>();
+        car.set_speed_limit(70.);
+        car.set_gear_shifter(car_state::GearShifter::Drive);
+        car.set_v_ego(20.);
+        car.set_v_clu_ratio(1.);
+        update(&mut s, car.reborrow(), false, true, false).unwrap();
+        let r = car.into_reader();
+        assert!(r.get_speed_limit_distance() > 1.);
+        assert!(!r.get_vehicle_navi_exclude_virtual1m());
+        assert_eq!(r.get_vehicle_navi_section_cap(), 84.);
     }
 }
