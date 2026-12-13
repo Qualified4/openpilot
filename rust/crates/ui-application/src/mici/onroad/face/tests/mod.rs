@@ -6657,3 +6657,118 @@ fn evening_greeting_keeps_base_color_and_pdw_relief_no_final_smile() {
         assert_eq!(relief_open.colors[EYE], DAY.eye, "calm base color at t={t}");
     }
 }
+
+#[test]
+fn normal_driving_eyes_and_smile_transitions_have_no_top_step() {
+    use super::targets::EYE;
+    let dump_dir = std::env::var("DUMP_EYE_PNG_DIR").ok();
+    if let Some(dir) = &dump_dir {
+        std::fs::create_dir_all(dir).expect("create dump dir");
+    }
+
+    let render_eye = |name: &str, ew: f32, eh: f32, er: f32, lid_t: f32, lid_b: f32| -> Raster {
+        let mut rig = Rig::new();
+        rig.face[F::Ew as usize].x = ew;
+        rig.face[F::Eh as usize].x = eh;
+        rig.face[F::Er as usize].x = er;
+        rig.face[F::LidT as usize].x = lid_t;
+        rig.face[F::LidB as usize].x = lid_b;
+        rig.face[F::Ln as usize].x = 0.0;
+        rig.face[F::Tilt as usize].x = 0.0;
+        rig.face[F::Bend as usize].x = 0.0;
+        rig.face[F::Star as usize].x = 0.0;
+        rig.face[F::Swirl as usize].x = 0.0;
+        rig.face[F::Gx as usize].x = 0.0;
+        rig.face[F::Gy as usize].x = 0.0;
+        rig.face[F::Rot as usize].x = 0.0;
+        rig.face[F::Hop as usize].x = 0.0;
+        rig.colors[EYE] = DAY.eye_on;
+        rig.targets.colors[EYE] = DAY.eye_on;
+        rig.targets.body_active = true;
+        rig.targets.suppress_blink = true;
+        rig.targets.props = [0.0; p::BLUSH + 1];
+        let mut painter = Painter::new();
+        let mut raster = Raster::new(536, 240);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 1.0,
+            calls: 0,
+        };
+        painter
+            .paint(&mut pen, &rig, &DAY, 0.5, None)
+            .expect("paint face");
+        if let Some(dir) = &dump_dir {
+            std::fs::write(format!("{dir}/{name}.png"), raster.png()).expect("write png");
+        }
+        raster
+    };
+
+    let check_top_monotonic = |name: &str, raster: &Raster| {
+        // Left eye sits in x in [100..260], y in [40..200]. Find opaque body columns (luma > 180).
+        let mut top_y: Vec<(usize, usize)> = Vec::new();
+        for x in 100..260 {
+            if let Some(y) = (40..200).find(|&y| {
+                let px = raster.px[y * raster.w + x];
+                px[0].max(px[1]).max(px[2]) > 180.0
+            }) {
+                top_y.push((x, y));
+            }
+        }
+        assert!(
+            top_y.len() >= 30,
+            "{name}: expected wide eye body, got {} columns",
+            top_y.len()
+        );
+        // Top profile must be unimodal: monotonically non-increasing from left to highest point (min y),
+        // then monotonically non-decreasing from highest point to right. Allow 1px raster tolerance.
+        let min_y = top_y.iter().map(|&(_, y)| y).min().unwrap();
+        let first_min = top_y.iter().position(|&(_, y)| y == min_y).unwrap();
+        let last_min = top_y.iter().rposition(|&(_, y)| y == min_y).unwrap();
+        let mut worst_left_dip = 0i32;
+        let mut cur_min = top_y[0].1 as i32;
+        for &(_, y) in &top_y[..=first_min] {
+            let yi = y as i32;
+            if yi < cur_min {
+                cur_min = yi;
+            }
+            worst_left_dip = worst_left_dip.max(yi - cur_min);
+        }
+        let mut worst_right_dip = 0i32;
+        let mut cur_min = top_y[top_y.len() - 1].1 as i32;
+        for &(_, y) in top_y[last_min..].iter().rev() {
+            let yi = y as i32;
+            if yi < cur_min {
+                cur_min = yi;
+            }
+            worst_right_dip = worst_right_dip.max(yi - cur_min);
+        }
+        assert!(
+            worst_left_dip <= 1 && worst_right_dip <= 1,
+            "{name}: top outline step/notch detected (left_dip={worst_left_dip}px, right_dip={worst_right_dip}px, min_y={min_y}, span={}..{})",
+            top_y.first().unwrap().0,
+            top_y.last().unwrap().0,
+        );
+    };
+
+    let cases = [
+        ("idle_0", 68.0, 78.0, 31.0, 0.12, 0.00),
+        ("idle_1", 60.0, 94.0, 27.0, 0.00, 0.00),
+        ("idle_2_cruise", 68.0, 78.0, 31.0, 0.22, 0.10),
+        ("idle_2_squint", 68.0, 78.0, 31.0, 0.36, 0.14),
+        ("idle_3", 78.0, 64.0, 24.0, 0.06, 0.00),
+        ("trans_036_025", 68.0, 78.0, 31.0, 0.36, 0.25),
+        ("trans_012_035", 68.0, 78.0, 31.0, 0.12, 0.35),
+        ("trans_000_038", 68.0, 78.0, 31.0, 0.00, 0.38),
+        ("trans_000_040", 68.0, 78.0, 31.0, 0.00, 0.40),
+        ("trans_000_042", 68.0, 78.0, 31.0, 0.00, 0.42),
+        ("mild_045", 68.0, 78.0, 31.0, 0.00, 0.45),
+        ("mild_050", 68.0, 78.0, 31.0, 0.08, 0.50),
+        ("full_smile_100", 68.0, 78.0, 31.0, 0.00, 1.00),
+    ];
+    for (name, ew, eh, er, lid_t, lid_b) in cases {
+        let raster = render_eye(name, ew, eh, er, lid_t, lid_b);
+        check_top_monotonic(name, &raster);
+    }
+}

@@ -966,9 +966,12 @@ fn resample(path: &[(f32, f32)], out: &mut [(f32, f32)]) {
 
 /// Replaces only the two pointed outer ends of a smiling eye with round caps of radius `r`, like a
 /// round-capped brush. Between the caps the outline still runs along the original arch.
-fn round_smile_ends(poly: &mut [(f32, f32)], r: f32, k: f32) {
+fn round_smile_ends(poly: &mut [(f32, f32)], r: f32) {
     const CAP: usize = 6;
     const BODY: usize = COLS + 1 - 2 * CAP;
+    if r <= 0.1 {
+        return;
+    }
     let Ok(src) = <[(f32, f32); EYE_POLY]>::try_from(&*poly) else {
         return;
     };
@@ -1019,9 +1022,7 @@ fn round_smile_ends(poly: &mut [(f32, f32)], r: f32, k: f32) {
             out[(first + i) % EYE_POLY] = (c.0 + r * cos(an), c.1 + r * sin(an));
         }
     }
-    for (p, q) in poly.iter_mut().zip(out) {
-        *p = (lerp(p.0, q.0, k), lerp(p.1, q.1, k));
-    }
+    poly.copy_from_slice(&out);
 }
 
 /// One eye (glow, body and gradient) as a single vertex-coloured triangle list, following the
@@ -1069,9 +1070,13 @@ fn eye_mesh(
         let (_, bt) = eye_edges(xn, cy, w, h, rad, o, mir);
         mesh.poly.push((cx + xn * w / 2.0, bt));
     }
-    if round > 0.001 {
-        let tip_r = lerp(SMILE_TIP_MILD, SMILE_TIP_FULL, ease((o.lid_b - 0.4) / 0.35)) * h;
-        round_smile_ends(&mut mesh.poly, tip_r, round);
+    // Only round the lower-outer crescent tips once `lid_b` enters a smile (> 0.35), scaling the
+    // cap radius smoothly instead of blending mismatched polygon indices (which pulled top-edge
+    // vertices toward the lower cap and created a top step on normal/squint eyes).
+    let cap_k = ease((o.lid_b - 0.35) / 0.10) * (1.0 - o.wink) * (1.0 - o.closure);
+    if cap_k > 0.001 {
+        let tip_r = lerp(SMILE_TIP_MILD, SMILE_TIP_FULL, ease((o.lid_b - 0.4) / 0.35)) * h * cap_k;
+        round_smile_ends(&mut mesh.poly, tip_r);
     }
     // Morph corresponding columns into a curved capsule before building the stroke
     // and glow. Three samples per quarter circle keep both tips round at full closure.
