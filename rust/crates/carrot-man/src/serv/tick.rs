@@ -211,7 +211,11 @@ impl CarrotServ {
             });
         let car = crossed.as_ref().or(car);
         if let Some(car) = car {
-            if self.vehicle_camera(car) {
+            let cap = self.section_cap(car);
+            // Only replace the persistent section warning, never point limits.
+            let section_floor = car.speed_limit_distance == 1.
+                && cap.is_some_and(|v| v > car.vehicle_navi_speed * self.settings.safety_factor);
+            if self.vehicle_camera(car) && !section_floor {
                 vehicle_camera = current_speed(
                     car.speed_limit_distance,
                     (
@@ -239,9 +243,7 @@ impl CarrotServ {
                 self.nav.active_carrot = 6;
             }
             if self.vehicle_section(car) {
-                section = self
-                    .section_cap(car)
-                    .unwrap_or(car.vehicle_navi_speed * self.settings.safety_factor);
+                section = cap.unwrap_or(car.vehicle_navi_speed * self.settings.safety_factor);
                 self.nav.active_carrot = 4;
             }
         }
@@ -730,6 +732,28 @@ mod tests {
         assert_eq!((d.desired_speed, d.source.as_str()), (30., "school"));
     }
     #[test]
+    fn section_floor_uses_card_cap_and_preserves_independent_limits() {
+        let mut c = section_car(1.);
+        c.vehicle_navi_camera_points.clear();
+        c.vehicle_navi_speed = 110.;
+        c.speed_limit = 110.;
+        c.v_cruise = 130.;
+        c.vehicle_navi_section_cap = 174.;
+        let d = section_tick(&mut serv(), c.clone(), 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (130., "hda_section"));
+        assert_eq!(section_tick(&mut serv(), c.clone(), 92.).desired_speed, 92.);
+        c.speed_limit = 80.;
+        assert_eq!(
+            section_tick(&mut serv(), c.clone(), 250.).desired_speed,
+            84.
+        );
+        c.speed_limit = 100.;
+        c.vehicle_navi_speed = 100.;
+        c.vehicle_navi_section_cap = 100.;
+        assert_eq!(section_tick(&mut serv(), c, 250.).desired_speed, 100.);
+    }
+
+    #[test]
     fn section_bad_points_and_inactive_section_never_hide_warning() {
         for distance in [0., -1., f64::NAN, f64::INFINITY, 0.5, 1.] {
             let mut c = section_car(distance);
@@ -740,6 +764,7 @@ mod tests {
         let mut c = section_car(1995.);
         c.speed_limit_distance = 1.;
         c.vehicle_navi_camera_points.clear();
+        c.vehicle_navi_section_cap = 0.;
         assert_eq!(section_tick(&mut serv(), c, 250.).desired_speed, 73.5);
         let mut c = section_car(30.);
         c.speed_limit_distance = 1.;

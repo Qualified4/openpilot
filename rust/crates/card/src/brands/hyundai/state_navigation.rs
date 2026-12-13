@@ -320,7 +320,7 @@ mod tests {
         }
         for (k, dist, avg) in [
             (1u64, entry, 70u64),
-            (2, 1995, 70),
+            (2, 1995, 60),
             (3, 1995, 74),
             (4, 1995, 70),
             (5, 1995, 70),
@@ -369,9 +369,17 @@ mod tests {
                     r.get_vehicle_navi_camera_points().unwrap().len(),
                     u32::from(k != 5)
                 );
-                // Continuous 1 m 0x4A3 warning never excludes 1 m or lifts section cap.
+                // A low average only lifts the floor after both targets pass.
+                // The high average tightens the cap regardless of entry offset.
                 assert!(!r.get_vehicle_navi_exclude_virtual1m());
-                assert_eq!(r.get_vehicle_navi_section_cap(), 0.);
+                assert_eq!(
+                    r.get_vehicle_navi_section_cap(),
+                    match (k, entry) {
+                        (2, 427) => 114.,
+                        (3, _) => 70.,
+                        _ => 0.,
+                    }
+                );
             }
         }
         // Re-enable section control and clear 0x4A3 warning (MapSource=0):

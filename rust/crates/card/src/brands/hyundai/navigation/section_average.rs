@@ -82,6 +82,9 @@ pub fn stock_cap(limit: f64, average: f64, factor: f64) -> Option<f64> {
     {
         return None;
     }
+    if average > limit {
+        return Some(limit.min(base));
+    }
     let cap = base + 3. * (base - average).max(0.);
     cap.is_finite().then_some(cap)
 }
@@ -500,7 +503,9 @@ impl StockSection {
         self.points
             .extend(nav.events.iter().filter(upcoming).cloned());
         self.path = nav.route_path;
-        if output.section_active {
+        // The HDA warning can temporarily replace both output speeds with
+        // a standalone camera limit. Keep the section identity until a fresh zero.
+        if output.section_active && self.limit == 0. {
             self.limit = output.speed;
         }
         if nav.mode == 1 && enabled && nav.virtual_1m_floor {
@@ -529,7 +534,7 @@ impl StockSection {
                 }
             }
         }
-        true
+        self.limit == output.speed
     }
 }
 
@@ -776,7 +781,7 @@ mod tests {
             nav.virtual_1m_floor = true;
             o.speed_limit_distance = 1.;
             let result = read(&mut nav, &input(&h, &p), &o, &config(), true);
-            // Continuous 1 m 0x4A3 warning never lifts cap or excludes 1 m.
+            // An average at the posted speed never lifts the 1 m warning.
             assert_eq!(result, (0., false, 1));
             assert_eq!(
                 nav.stock_section.passed_entry.is_some(),
@@ -786,9 +791,54 @@ mod tests {
     }
 
     #[test]
+    fn passed_warning_without_points_requires_fresh_matching_section() {
+        let (mut h, mut p) = signals();
+        let (mut nav, mut o) = scene();
+        nav.events.clear();
+        nav.camera_target = None;
+        nav.camera_event = None;
+        nav.camera_status_target = Some(9.);
+        nav.camera_speed = 110.;
+        o.speed = 110.;
+        o.speed_limit = 110.;
+        o.speed_limit_distance = 1.;
+        h.insert("SPEED_LIMIT".into(), 110.);
+        p.insert("POS_RANGE_AVG_SPEED".into(), 89.);
+        let cfg = config();
+        let mut i = input(&h, &p);
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true), (195., false, 0));
+        i.forward_motion = false;
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true).0, 0.);
+        i.forward_motion = true;
+        nav.camera_status_target = Some(nav.total_distance + 0.5);
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true).0, 0.);
+        nav.camera_status_target = Some(9.);
+        // Both output speeds can follow the new HDA camera warning.
+        h.insert("SPEED_LIMIT".into(), 100.);
+        nav.camera_speed = 100.;
+        o.speed = 100.;
+        o.speed_limit = 100.;
+        for _ in 0..2 {
+            assert_eq!(read(&mut nav, &input(&h, &p), &o, &cfg, true).0, 0.);
+        }
+        h.insert("SPEED_LIMIT".into(), 110.);
+        nav.camera_speed = 110.;
+        o.speed = 110.;
+        o.speed_limit = 110.;
+        let mut i = input(&h, &p);
+        i.last_update += super::super::POSITION_TIMEOUT_NS;
+        i.hda_timestamp = i.last_update;
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true).0, 195.);
+        i.last_update += 1;
+        assert_eq!(read(&mut nav, &i, &o, &cfg, true).0, 0.);
+    }
+
+    #[test]
     fn stock_average_bounds() {
         assert_eq!(stock_cap(70., 70., 1.05), Some(84.));
-        assert_eq!(stock_cap(70., 74., 1.05), Some(73.5));
+        assert_eq!(stock_cap(70., 74., 1.05), Some(70.));
+        assert_eq!(stock_cap(100., 101., 1.05), Some(100.));
+        assert_eq!(stock_cap(100., 105., 0.95), Some(95.));
         assert_eq!(stock_cap(70., 1., 1.05), Some(291.));
         for avg in [0., 511., f64::NAN, 70.5] {
             assert_eq!(stock_cap(70., avg, 1.05), None);
@@ -1929,7 +1979,7 @@ mod tests {
     }
 
     #[test]
-    fn b1_continuous_same_speed_4a3_warning_blocks_cap_and_recovers_on_clear() {
+    fn at_limit_floor_preserves_warning_and_recovers_on_clear() {
         let (h_warn, p) = signals();
         let cfg = config();
         let (mut nav, mut o) = scene();

@@ -250,7 +250,7 @@ Force-sensor trends do not establish loss of hand contact or driver consent to h
 | [Curves and turns](speed-deceleration.md#curve-turn) | `AutoCurveSpeedFactor`, `AutoCurveSpeedLowerLimit`, `TurnSpeedControlMode`, `MapTurnSpeedFactor`, `ApplyModelSpeed` | Curve slowing from curvature and distance, prompt recovery after confirmed easing, and route-turn speed |
 | [Traffic lights](speed-deceleration.md#traffic-light) | `TrafficLightDetectMode`, `TrafficStopDistanceAdjust` | Stop/go detection, stop-position adjustment, and automatic stopped-vehicle alignment |
 
-On supported vehicles, `VehicleNaviSectionAvgControl` can raise the section cap automatically while keeping the cruise setting unchanged. See [automatic adjustment behavior](speed-deceleration.md#vehiclenavisectionavgcontrol).
+On supported vehicles, `VehicleNaviSectionAvgControl` adjusts the section cap without changing the cruise setting. A low average can allow an increase despite a persistent 1 m warning after entry. If the average exceeds the posted limit, the cap stays at or below that limit. See [automatic adjustment behavior](speed-deceleration.md#vehiclenavisectionavgcontrol).
 
 `AutoNaviSpeedCtrlMode` is `0` off, `1` fixed speed cameras, `2` cameras plus speed bumps, or `3` those events plus mobile-camera events.
 

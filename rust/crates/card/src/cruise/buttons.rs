@@ -945,7 +945,7 @@ mod tests {
             assert_eq!((s.value, out), (70., (84., false, 1)));
         }
 
-        // 3. Section active, cap not triggered (avg=74): + and - still adjust set speed normally.
+        // 3. Section active, cap tightened (avg=74): + and - still adjust set speed normally.
         {
             let (h74, p74) = signals(74., 0.);
             let inp74 = input(&h74, &p74);
@@ -966,7 +966,7 @@ mod tests {
                 Number::int(90.),
                 1.01,
             );
-            assert_eq!((s.value, out.0), (91., 0.));
+            assert_eq!((s.value, out.0), (91., 70.));
             let (s, out, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -981,7 +981,7 @@ mod tests {
                 s,
                 1.02,
             );
-            assert_eq!((s.value, out.0), (90., 0.));
+            assert_eq!((s.value, out.0), (90., 70.));
         }
 
         // 4. Overlap: section + box/mobile camera -> + is not consumed, camera stays active, set speed rises.

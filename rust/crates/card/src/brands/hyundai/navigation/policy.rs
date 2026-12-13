@@ -370,35 +370,78 @@ impl Navigation {
                 controlled,
                 &mut points,
             );
-        if points.is_empty() {
+        if !points.is_empty() {
+            let mut list = car.reborrow().init_vehicle_navi_camera_points(
+                u32::try_from(points.len()).map_err(|_| Error::Numeric)?,
+            );
+            for (idx, point) in points.iter().enumerate() {
+                let (speed, distance) = (point.speed, point.target - self.total_distance);
+                let mut item = list
+                    .reborrow()
+                    .get(u32::try_from(idx).map_err(|_| Error::Numeric)?);
+                item.set_speed_limit(super::super::state_fields::float32(speed)?);
+                item.set_distance(super::super::state_fields::float32(distance)?);
+            }
+        }
+        if !enabled || self.stock_section.blocked() == Some("frame") {
             return Ok(());
         }
-        let mut list = car.reborrow().init_vehicle_navi_camera_points(
-            u32::try_from(points.len()).map_err(|_| Error::Numeric)?,
-        );
-        for (idx, point) in points.iter().enumerate() {
-            let (speed, distance) = (point.speed, point.target - self.total_distance);
-            let mut item = list
-                .reborrow()
-                .get(u32::try_from(idx).map_err(|_| Error::Numeric)?);
-            item.set_speed_limit(super::super::state_fields::float32(speed)?);
-            item.set_distance(super::super::state_fields::float32(distance)?);
+        // A route reset invalidates permission to raise speed, but cannot
+        // cancel a tighter limit based on still-fresh HDA and position data.
+        let Some(average) = input.stock_average(output.speed, 0) else {
+            return Ok(());
+        };
+        let Some(cap) =
+            super::section_average::stock_cap(output.speed, average, config.safety_factor)
+        else {
+            return Ok(());
+        };
+        let base = output.speed * config.safety_factor;
+        if cap <= base {
+            if cap < base {
+                car.set_vehicle_navi_section_cap(cap);
+            }
+            return Ok(());
         }
-        // A continuous same-speed 0x4A3 warning at the 1 m floor cannot be
-        // distinguished from an unregistered standalone camera without 0x4BE.
-        // Preserve the existing warning deceleration ceiling, display, and
-        // countdown until the warning clears or resolves to a forward camera.
         if retained
             || !live
             || !valid
-            || self.virtual_1m_floor
+            || input.position_timestamp <= self.route_reset_timestamp
+            || input.hda_timestamp <= self.route_reset_timestamp
             || self.unmatched_preview(&points, controlled)
             || self.events.iter().any(|e| {
                 e.kind == EventType::Camera && e.path == u8::MAX && e.target >= self.total_distance
             })
             || points.iter().any(|e| e.target - self.total_distance <= 1.)
             || !output.speed_limit_distance.is_finite()
-            || output.speed_limit_distance <= 1.
+            || output.speed_limit_distance < 1.
+            || self
+                .camera_event
+                .as_ref()
+                .is_some_and(|event| Some(event.path) != self.route_path)
+        {
+            return Ok(());
+        }
+        // The entry warning can persist for the entire measured section.
+        // Require both the estimated warning and any tracked camera to be
+        // behind us. A real approaching point still owns its deceleration.
+        if output.speed_limit_distance == 1. {
+            if average >= output.speed
+                || output.speed_limit != output.speed
+                || self.camera_speed != output.speed
+                || input.hda.and_then(|h| h.get("MapSource")) != Some(&2.)
+                || !self
+                    .camera_status_target
+                    .is_some_and(|t| t.is_finite() && t < self.total_distance)
+                || self
+                    .camera_target
+                    .is_some_and(|t| !t.is_finite() || t >= self.total_distance)
+                || points.iter().any(|p| p.speed < output.speed)
+            {
+                return Ok(());
+            }
+        } else if points.is_empty()
+            || self.virtual_1m_floor
             || !self.camera_target.is_some_and(|target| {
                 target.is_finite()
                     && self.events.iter().any(|e| {
@@ -408,23 +451,10 @@ impl Navigation {
                             && e.target == target
                     })
             })
-            || self
-                .camera_event
-                .as_ref()
-                .is_some_and(|event| Some(event.path) != self.route_path)
         {
             return Ok(());
         }
-        let Some(average) = input.stock_average(output.speed, self.route_reset_timestamp) else {
-            return Ok(());
-        };
-        if let Some(cap) =
-            super::section_average::stock_cap(output.speed, average, config.safety_factor)
-        {
-            if cap > output.speed * config.safety_factor {
-                car.set_vehicle_navi_section_cap(cap);
-            }
-        }
+        car.set_vehicle_navi_section_cap(cap);
         Ok(())
     }
 }

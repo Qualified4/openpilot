@@ -254,7 +254,7 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 | [커브·턴](speed-deceleration.md#curve-turn) | `AutoCurveSpeedFactor`, `AutoCurveSpeedLowerLimit`, `TurnSpeedControlMode`, `MapTurnSpeedFactor`, `ApplyModelSpeed` | 곡률·남은 거리 기반 감속, 회전 완화 확인 후 빠른 복구와 경로 턴 속도 |
 | [신호감지](speed-deceleration.md#traffic-light) | `TrafficLightDetectMode`, `TrafficStopDistanceAdjust` | 신호 정지·출발 감지, 정지 위치 및 정지차 기준 자동 보정 |
 
-순정 내비의 `VehicleNaviSectionAvgControl`은 지원 차량에서 설정 속도를 바꾸지 않고 구간 상한을 자동으로 높일 수 있습니다. [자동 조절 동작](speed-deceleration.md#vehiclenavisectionavgcontrol)을 확인하세요.
+순정 내비의 `VehicleNaviSectionAvgControl`은 지원 차량에서 크루즈 설정을 유지하면서 구간 상한을 자동 조절합니다. 진입 후 1m 경고가 계속돼도 평균이 낮으면 상향할 수 있고, 평균이 표지 제한을 넘으면 상한을 표지 제한 이하로 유지합니다. [자동 조절 동작](speed-deceleration.md#vehiclenavisectionavgcontrol)을 확인하세요.
 
 `AutoNaviSpeedCtrlMode`는 `0` 미사용, `1` 과속카메라, `2` 과속카메라+방지턱, `3` 과속카메라+방지턱+이동식카메라입니다.
 
