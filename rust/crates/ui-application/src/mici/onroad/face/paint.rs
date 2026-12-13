@@ -741,8 +741,12 @@ fn eye_raw(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f
         let sx = (1.0 - xn * xn).max(0.0).sqrt();
         let at = cy + h * 0.16 - h * 0.46 * sx;
         let th = h * 0.27 * (0.6 + 0.4 * sx);
+        // Ease-out the lower edge so mild smiles (~0.45..0.55) curve upward into a soft
+        // smiling arch instead of cancelling the rounded-box bottom into a flat horizontal line,
+        // while keeping lid_b=0.0 (neutral) and lid_b=1.0 (full crescent) identical.
+        let kb = 1.0 - (1.0 - o.lid_b) * (1.0 - o.lid_b);
         tp = lerp(tp, at, o.lid_b);
-        bt = lerp(bt, at + th, o.lid_b);
+        bt = lerp(bt, at + th, kb);
     }
     (tp, bt)
 }
@@ -3434,4 +3438,53 @@ fn gear(
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod lid_b_curve_tests {
+    use super::{eye_edges, Lids};
+
+    fn lids_with_lid_b(lid_b: f32, lid_t: f32) -> Lids {
+        Lids {
+            lid_t,
+            tilt: 0.0,
+            lid_b,
+            squint_b: 0.0,
+            bend: 0.0,
+            star: 0.0,
+            swirl: 0.0,
+            grow: 0.0,
+            openness: 1.0,
+            closure: 0.0,
+            pitch: 0.0,
+        }
+    }
+
+    #[test]
+    fn mild_smile_lower_edge_curves_upward_instead_of_flat() {
+        let (cy, w, h, rad) = (0.0, 66.0, 74.0, 31.0);
+        for (lid_b, lid_t) in [(0.48, 0.06), (0.52, 0.08)] {
+            let o = lids_with_lid_b(lid_b, lid_t);
+            let (tp0, bt0) = eye_edges(0.0, cy, w, h, rad, &o, 1.0);
+            let (_, bt50) = eye_edges(0.5, cy, w, h, rad, &o, 1.0);
+            let (_, bt75) = eye_edges(0.75, cy, w, h, rad, &o, 1.0);
+            let (_, bt90) = eye_edges(0.90, cy, w, h, rad, &o, 1.0);
+            assert!(
+                bt0 < bt50 && bt50 < bt75 && bt75 < bt90,
+                "lid_b={lid_b}: bottom edge must arch smoothly upward toward center: \
+                 bt0={bt0:.2}, bt50={bt50:.2}, bt75={bt75:.2}, bt90={bt90:.2}"
+            );
+            assert!(
+                bt90 - bt0 >= 6.0,
+                "lid_b={lid_b}: arch rise must be clearly curved (got {:.2} px)",
+                bt90 - bt0
+            );
+            let (full_tp0, full_bt0) =
+                eye_edges(0.0, cy, w, h, rad, &lids_with_lid_b(1.0, 0.0), 1.0);
+            assert!(
+                (bt0 - tp0) > (full_bt0 - full_tp0) + 8.0,
+                "lid_b={lid_b}: mild smile must stay distinctly more open than full smile"
+            );
+        }
+    }
 }
