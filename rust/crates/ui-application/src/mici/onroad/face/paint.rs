@@ -136,6 +136,8 @@ struct Lids {
     openness: f32,
     closure: f32,
     pitch: f32,
+    /// Continuous single-eye wink morph (`0..1`, no 80% stroke discontinuity).
+    wink: f32,
 }
 
 /// Mockup-space pen: maps 536×240 onto the target rect and multiplies a global alpha.
@@ -712,7 +714,14 @@ fn shade(f: f32) -> (f32, f32) {
 /// tilt, lower-lid smile, minimum thickness), before the outline's outward `grow`.
 fn eye_edges(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f32, f32) {
     let (tp, bt) = eye_raw(xn, cy, w, h, rad, o, mir);
-    eye_floor(xn, tp, bt, o, MIN_T)
+    let min_t = (MIN_T - 8.0 * o.wink).max(1.0);
+    let (tp, bt) = eye_floor(xn, tp, bt, o, min_t);
+    if o.wink > 0.001 {
+        let arch = -11.0 * o.wink * (0.5 - xn * xn);
+        (tp + arch, bt + arch)
+    } else {
+        (tp, bt)
+    }
 }
 
 /// Columns before the minimum-thickness floor (`bt − tp` goes negative where a lid covers the eye).
@@ -1698,6 +1707,29 @@ impl Painter {
             }
         };
         self.turn = (turn, t);
+        // ---- cheek blush (soft rounded ellipses under both eyes) ----
+        let blush = a(p::BLUSH);
+        if blush > 0.01 && e_a > 0.01 {
+            let ba = blush * e_a;
+            let (rc, rs) = (cos(rot), sin(rot));
+            for d in [-1.0_f32, 1.0] {
+                let lx = fx + d * (sep / 2.0 + 30.0) + gx * 1.1 - pivot.0;
+                let ly = fy + 52.0 + gy - pivot.1;
+                let bx_p = pivot.0 + (lx * rc - ly * rs) * scale;
+                let by_p = pivot.1 + (lx * rs + ly * rc) * scale;
+                let rx = 17.0 * blush * scale;
+                let ry = 7.0 * blush * scale;
+                pen.ellipse(
+                    bx_p,
+                    by_p,
+                    rx + 5.0 * scale,
+                    ry + 3.5 * scale,
+                    pal.blush,
+                    ba * 0.16,
+                )?;
+                pen.ellipse(bx_p, by_p, rx, ry, pal.blush, ba * 0.56)?;
+            }
+        }
         // ---- eyes ----
         if e_a > 0.01 {
             // no blinking while the eyes are warning red (owner 2026-12-11); amber warnings still blink
@@ -1717,7 +1749,7 @@ impl Painter {
                 blink(if tg.slow { idle / 1.7 } else { idle })
             } else {
                 1.0
-            };
+            } * clamp(tg.blink_scale, 0.0, 1.0);
             if tg.sleep.is_none() {
                 self.last_blink = openness;
                 self.eye_breath = br;
@@ -1773,6 +1805,7 @@ impl Painter {
                 openness,
                 closure: doze.closure,
                 pitch: doze.pitch,
+                wink: 0.0,
             };
             let mut eye = col(EYE);
             if tg.pulse_eye {
@@ -1797,7 +1830,7 @@ impl Painter {
                 let wsc = lerp(1.0, f, 0.36);
                 let hsc = cos(pitch * 1.1);
                 let asym = 1.0 + v(F::Asym) * (if d < 0.0 { 0.28 } else { -0.22 }) * (1.0 - e1);
-                let px = fx + v(F::Sx) + 88.0 * doze.roll + hr * depth * sin(ang);
+                let px = fx + v(F::Sx) + v(F::Jx) + 88.0 * doze.roll + hr * depth * sin(ang);
                 let py = eye_y + 84.0 * sin(pitch) + d * yaw * pitch * 10.0;
                 let ex = if back { px } else { lerp(px, cell_x(cell), e1) };
                 let ey = if back { py } else { lerp(py, fy_n, e1) };
@@ -1812,6 +1845,60 @@ impl Painter {
                 };
                 let (ww, hh) = (ww * scale, hh * scale);
                 let xx = clamp(v(F::Xx), 0.0, 1.15);
+                let sq = clamp(v(F::Sq), 0.0, 1.12);
+                let ln = clamp(v(F::Ln), 0.0, 1.0);
+                let wk = clamp(v(if d < 0.0 { F::LnL } else { F::LnR }), 0.0, 1.0);
+                // Closed-eye curved stroke (petting, morning stretch, night sleep, yawn) or
+                // rounded folded `> <` stroke (tickle). Uses stack-allocated round_stroke (0 alloc).
+                if ln > 0.8 && nm < 0.05 {
+                    let z = clamp((ln - 0.8) / 0.2, 0.0, 1.0);
+                    let u = (ww * 0.5 - 7.0 * scale).max(4.0);
+                    let half = 7.0 * scale;
+                    let glow_half = 11.5 * scale;
+                    let (rc, rs) = (cos(rot), sin(rot));
+                    let xform = |lx: f32, ly: f32| {
+                        let px = ex + d * lx;
+                        let py = ey + ly;
+                        let dx = px - pivot.0;
+                        let dy = py - pivot.1;
+                        (pivot.0 + dx * rc - dy * rs, pivot.1 + dx * rs + dy * rc)
+                    };
+                    if sq > 0.02 {
+                        let hy = 24.0 * sq * scale;
+                        let hx2 = u * (1.0 - 0.2 * sq);
+                        let p0 = xform(hx2, -hy);
+                        let pc = xform(-hx2 * 0.95, 0.0);
+                        let p2 = xform(hx2, hy);
+                        let sample = |q: f32| {
+                            let inv = 1.0 - q;
+                            let px = inv * inv * p0.0 + 2.0 * inv * q * pc.0 + q * q * p2.0;
+                            let py = inv * inv * p0.1 + 2.0 * inv * q * pc.1 + q * q * p2.1;
+                            let tx = 2.0 * inv * (pc.0 - p0.0) + 2.0 * q * (p2.0 - pc.0);
+                            let ty = 2.0 * inv * (pc.1 - p0.1) + 2.0 * q * (p2.1 - pc.1);
+                            let len = (tx * tx + ty * ty).sqrt().max(1e-4);
+                            ((px, py), (tx / len, ty / len))
+                        };
+                        pen.round_stroke(18, glow_half, None, sample, eye, e_a * 0.16)?;
+                        pen.round_stroke(18, half, None, sample, eye, e_a)?;
+                    } else {
+                        let cq = v(F::Cv) * z * scale;
+                        let p0 = xform(-u, -cq * 0.5);
+                        let pc = xform(0.0, cq * 1.5);
+                        let p2 = xform(u, -cq * 0.5);
+                        let sample = |q: f32| {
+                            let inv = 1.0 - q;
+                            let px = inv * inv * p0.0 + 2.0 * inv * q * pc.0 + q * q * p2.0;
+                            let py = inv * inv * p0.1 + 2.0 * inv * q * pc.1 + q * q * p2.1;
+                            let tx = 2.0 * inv * (pc.0 - p0.0) + 2.0 * q * (p2.0 - pc.0);
+                            let ty = 2.0 * inv * (pc.1 - p0.1) + 2.0 * q * (p2.1 - pc.1);
+                            let len = (tx * tx + ty * ty).sqrt().max(1e-4);
+                            ((px, py), (tx / len, ty / len))
+                        };
+                        pen.round_stroke(16, glow_half, None, sample, eye, e_a * 0.16)?;
+                        pen.round_stroke(16, half, None, sample, eye, e_a)?;
+                    }
+                    continue;
+                }
                 if xx > 0.02 && nm < 0.05 {
                     let l = lerp(ww, ww * 0.78, xx.min(1.0));
                     let an = xx * PI / 4.0;
@@ -1873,12 +1960,28 @@ impl Painter {
                 if ww < 0.5 || hh < 0.5 {
                     continue;
                 }
+                let (ey, hh) = if wk > 0.001 && nm < 0.05 {
+                    (ey + 5.0 * wk * scale, lerp(hh, 8.0 * scale, wk))
+                } else if ln > 0.01 && nm < 0.05 {
+                    (ey, (hh * (1.0 - ln)).max(14.0 * scale))
+                } else {
+                    (ey, hh)
+                };
                 let r = (rad * asym).min(ww / 2.0);
-                // Keep the corner arcs inside a compressed eye during rest.
-                let r = if rig.warning_glide || tg.resting {
+                // Keep the corner arcs inside a compressed eye during rest, wink, or closed-line morph.
+                let r = if rig.warning_glide || tg.resting || ln > 0.01 || wk > 0.001 {
                     r.min(hh / 2.0)
                 } else {
                     r
+                };
+                let eye_lids = Lids {
+                    lid_b: clamp(
+                        lids.lid_b + v(if d < 0.0 { F::LbL } else { F::LbR }) * (1.0 - e1),
+                        0.0,
+                        1.0,
+                    ),
+                    wink: if nm < 0.05 { wk } else { 0.0 },
+                    ..lids
                 };
                 // mockup `eyeShape`: own-colour shadow glow + a 6 px stroke, then a top-light /
                 // bottom-shade gradient clipped to the eye — one vertex-coloured mesh per eye.
@@ -1886,7 +1989,7 @@ impl Painter {
                     &mut self.mesh,
                     pen,
                     (ex, ey, ww, hh, r),
-                    &lids,
+                    &eye_lids,
                     mir,
                     t,
                     // Both lids rotate around one centre. Keep breathing vertical.
@@ -2148,27 +2251,53 @@ impl Painter {
         let (ew, eh) = (v(F::Ew), v(F::Eh));
         if a(p::SWEAT) > 0.01 {
             let k = a(p::SWEAT);
-            let q = wrap(t * 0.55, 1.0);
-            let (x, y) = (
-                fx + sep / 2.0 + ew / 2.0 + 14.0 + gx * 1.6,
-                fy - eh / 2.0 - 12.0 + gy * 1.2 - (1.0 - k) * 30.0 + q * 18.0,
-            );
-            // Tangent hull of the two original droplets.
+            // Tangent hull of the two original rounded droplets (zero heap alloc).
             let join = atan2(3.5, (36_f32 - 3.5 * 3.5).sqrt());
-            pen.spans::<19>(
-                |i| {
-                    let small = i < 7;
-                    let (r, dy, th) = if small {
-                        (4.5, -6., lerp(-PI * 0.5, -join, i as f32 / 6.))
-                    } else {
-                        (8., 0., lerp(-join, PI * 0.5, (i - 7) as f32 / 11.))
-                    };
-                    let h = r * k * cos(th).max(0.);
-                    (y + k * (dy + r * sin(th)), x - h, x + h)
-                },
-                pal.sweat,
-                1. - q * 0.6,
-            )?;
+            let count = tg.sweat_count.min(2);
+            if count > 0 {
+                const DROPS: [(f32, f32, f32, f32); 2] =
+                    [(1.0, 14.0, -0.38, 1.15), (-1.0, 14.0, -0.26, 0.92)];
+                for (i, &(side, dx, dy, sz)) in DROPS.iter().take(usize::from(count)).enumerate() {
+                    let q = wrap(t * 0.65 + i as f32 * 0.42, 1.0);
+                    let x = fx + side * (sep / 2.0 + ew / 2.0 + dx) + gx * 1.4;
+                    let y = fy + gy + dy * 90.0 + q * 22.0;
+                    let sc = k * sz;
+                    pen.spans::<19>(
+                        |j| {
+                            let small = j < 7;
+                            let (r, o_y, th) = if small {
+                                (4.5, -6., lerp(-PI * 0.5, -join, j as f32 / 6.))
+                            } else {
+                                (8., 0., lerp(-join, PI * 0.5, (j - 7) as f32 / 11.))
+                            };
+                            let h = r * sc * cos(th).max(0.);
+                            (y + sc * (o_y + r * sin(th)), x - h, x + h)
+                        },
+                        pal.sweat,
+                        k * (1.0 - q * q),
+                    )?;
+                }
+            } else {
+                let q = wrap(t * 0.55, 1.0);
+                let (x, y) = (
+                    fx + sep / 2.0 + ew / 2.0 + 14.0 + gx * 1.6,
+                    fy - eh / 2.0 - 12.0 + gy * 1.2 - (1.0 - k) * 30.0 + q * 18.0,
+                );
+                pen.spans::<19>(
+                    |i| {
+                        let small = i < 7;
+                        let (r, dy, th) = if small {
+                            (4.5, -6., lerp(-PI * 0.5, -join, i as f32 / 6.))
+                        } else {
+                            (8., 0., lerp(-join, PI * 0.5, (i - 7) as f32 / 11.))
+                        };
+                        let h = r * k * cos(th).max(0.);
+                        (y + k * (dy + r * sin(th)), x - h, x + h)
+                    },
+                    pal.sweat,
+                    k * (1. - q * 0.6),
+                )?;
+            }
         }
         if a(p::EXCL) > 0.01 {
             let k = a(p::EXCL);
@@ -2727,6 +2856,7 @@ impl Painter {
             car_rear(pen, fx + sh, y0, sc, (pal.bad, pal.bad), k, 0.2, 1.0, None)?;
         }
         if a(p::PUFF) > 0.01 {
+            let pk = a(p::PUFF);
             for i in 0..3 {
                 let i = i as f32;
                 let u = clamp((tg.puff_t - 0.18 - i * 0.08) / 0.6, 0.0, 1.0);
@@ -2738,7 +2868,7 @@ impl Painter {
                     fy + 30.0 - u * 34.0 + i * 6.0,
                     9.0 + u * 10.0 - i * 2.0,
                     col(EYE),
-                    0.75 * sin(PI * u),
+                    pk * 0.75 * sin(PI * u),
                 )?;
             }
         }
@@ -3457,6 +3587,7 @@ mod lid_b_curve_tests {
             openness: 1.0,
             closure: 0.0,
             pitch: 0.0,
+            wink: 0.0,
         }
     }
 

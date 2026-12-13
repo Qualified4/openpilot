@@ -279,6 +279,7 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         camera = state.navigation.pv5_camera_warning(&data.input())?;
     }
     ret.set_navi_tunnel(fresh_hda_4a3_tunnel(&state.inputs, now)?);
+    ret.set_parking_proximity(fresh_spas1_parking_proximity(&state.inputs, now));
     let step = if state.capabilities.gear {
         pt(state, ("GEAR", "GEAR_STEP"), now)?
     } else {
@@ -356,6 +357,8 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
 
 /// Maximum age for `0x4A3 HDA_INFO_4A3` (5 Hz) before `naviTunnel` clears on reception loss.
 const HDA_INFO_4A3_MAX_AGE_NS: u64 = 1_000_000_000;
+/// Maximum age for `0x165 SPAS1` parking ultrasonic frame before proximity clears immediately.
+const SPAS1_MAX_AGE_NS: u64 = 1_000_000_000;
 
 fn fresh_hda_4a3_tunnel(inputs: &super::parser_inputs::Inputs, now: u64) -> Result<bool, Error> {
     if !inputs.message_fresh(Channel::Pt, "HDA_INFO_4A3", 8, now, HDA_INFO_4A3_MAX_AGE_NS) {
@@ -363,6 +366,50 @@ fn fresh_hda_4a3_tunnel(inputs: &super::parser_inputs::Inputs, now: u64) -> Resu
     }
     let data = inputs.values(Channel::Pt, "HDA_INFO_4A3")?;
     Ok(data.get("TunnelExist").is_some_and(|value| *value == 1.))
+}
+
+/// Decodes 8 ultrasonic parking zones from CAN-FD `0x165 SPAS1` payload (strict DLC 24):
+/// `byte[5]`, `byte[6]`, `byte[7]`, `byte[15]`, each split into `b & 0x07` and `(b >> 3) & 0x07`.
+/// Returns `1..=3` (max active proximity), `5` (sensors on & clear), or `0` (sensors off / invalid).
+pub(crate) fn decode_spas1_parking_proximity(raw: &[u8]) -> u8 {
+    if raw.len() != 24 {
+        return 0;
+    }
+    let mut max_level = 0_u8;
+    let mut any_active_clear = false;
+    for idx in [5usize, 6, 7, 15] {
+        let b = raw[idx];
+        for zone in [b & 0x07, (b >> 3) & 0x07] {
+            match zone {
+                1..=3 => max_level = max_level.max(zone),
+                5 => any_active_clear = true,
+                _ => {}
+            }
+        }
+    }
+    if max_level > 0 {
+        max_level
+    } else if any_active_clear {
+        5
+    } else {
+        0
+    }
+}
+
+fn fresh_spas1_parking_proximity(inputs: &super::parser_inputs::Inputs, now: u64) -> u8 {
+    let Some(state) = inputs.pt.states.get(&0x165) else {
+        return 0;
+    };
+    let Some(&stamp) = state.timestamps.back() else {
+        return 0;
+    };
+    if now < stamp || now - stamp > SPAS1_MAX_AGE_NS {
+        return 0;
+    }
+    let Some(raw) = inputs.pt.raw.get(&0x165) else {
+        return 0;
+    };
+    decode_spas1_parking_proximity(raw)
 }
 
 #[cfg(test)]
@@ -447,5 +494,77 @@ mod tests {
             !fresh_hda_4a3_tunnel(&ev4_inputs, t0).expect("ev4 0x364 ignored"),
             "0x364 capture key must never set 0x4A3 naviTunnel"
         );
+    }
+
+    #[test]
+    fn spas1_0x165_parking_proximity_decodes_8_zones_and_times_out() {
+        let mut inputs = test_inputs();
+        let t0 = 2_000_000_000_u64;
+        inputs
+            .pt
+            .add("SPAS1", Some(f64::NAN), true, t0)
+            .expect("register SPAS1");
+        let sig = inputs
+            .pt
+            .dbc
+            .message("SPAS1")
+            .expect("SPAS1 in dbc")
+            .signals
+            .iter()
+            .find(|s| s.name == "CHECKSUM")
+            .expect("SPAS1 CHECKSUM")
+            .clone();
+        let sign_frame = |mut data: Vec<u8>| {
+            let crc = openpilot_can::checksum::Kind::HyundaiFd
+                .compute(0x165, &sig, &mut data)
+                .expect("crc");
+            data[0..2].copy_from_slice(&crc.to_le_bytes());
+            data
+        };
+
+        // All zero -> 0 (off)
+        receive_pt(&mut inputs, t0, 0x165, sign_frame(vec![0; 24]));
+        assert_eq!(fresh_spas1_parking_proximity(&inputs, t0), 0);
+
+        // All 8 zones = 5 (on, clear) -> 5
+        let mut clear = vec![0; 24];
+        for idx in [5, 6, 7, 15] {
+            clear[idx] = 5 | (5 << 3);
+        }
+        receive_pt(
+            &mut inputs,
+            t0 + 100_000_000,
+            0x165,
+            sign_frame(clear.clone()),
+        );
+        assert_eq!(fresh_spas1_parking_proximity(&inputs, t0 + 100_000_000), 5);
+
+        // One zone = 1 (byte 5 upper), another = 2 (byte 15 lower), rest = 5 -> max 2
+        let mut lv2 = clear.clone();
+        lv2[5] = 5 | (1 << 3);
+        lv2[15] = 2 | (5 << 3);
+        receive_pt(&mut inputs, t0 + 200_000_000, 0x165, sign_frame(lv2));
+        assert_eq!(fresh_spas1_parking_proximity(&inputs, t0 + 200_000_000), 2);
+
+        // Byte 15 upper = 3 -> max 3
+        let mut lv3 = clear;
+        lv3[15] = 5 | (3 << 3);
+        receive_pt(&mut inputs, t0 + 300_000_000, 0x165, sign_frame(lv3));
+        assert_eq!(fresh_spas1_parking_proximity(&inputs, t0 + 300_000_000), 3);
+
+        // Future timestamp (now < stamp) -> 0 (defensive reject)
+        assert_eq!(fresh_spas1_parking_proximity(&inputs, t0 + 250_000_000), 0);
+
+        // Past 1.0s freshness timeout -> 0 immediately
+        assert_eq!(
+            fresh_spas1_parking_proximity(&inputs, t0 + 1_350_000_000),
+            0
+        );
+
+        // Non-24 DLC payloads (short or oversized) -> 0
+        assert_eq!(decode_spas1_parking_proximity(&[0xFF; 8]), 0);
+        assert_eq!(decode_spas1_parking_proximity(&[0xFF; 16]), 0);
+        assert_eq!(decode_spas1_parking_proximity(&[0xFF; 23]), 0);
+        assert_eq!(decode_spas1_parking_proximity(&[0xFF; 25]), 0);
     }
 }

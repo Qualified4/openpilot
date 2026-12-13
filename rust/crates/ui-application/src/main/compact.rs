@@ -135,6 +135,9 @@ impl Compact {
             return Ok(());
         }
         let started = context.ui.borrow().started;
+        self.road
+            .get_mut::<Road>()?
+            .sync_face_background((context.now_monotonic)());
         match step_onroad_transition(
             &mut self.previous_onroad,
             &mut self.onroad_delay,

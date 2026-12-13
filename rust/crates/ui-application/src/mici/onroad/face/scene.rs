@@ -108,6 +108,14 @@ scenes! {
     TouchWake => ("touch_wake", P2),
     TunnelEntry => ("tunnel_entry", P3),
     TunnelExit => ("tunnel_exit", P3),
+    ParkProximity => ("park_proximity", P2),
+    ParkClear => ("park_clear", P2),
+    Greeting => ("greeting", P2),
+    TapReact => ("tap_react", P3),
+    Pet => ("pet", P2),
+    Tickle => ("tickle", P2),
+    GazeMatch => ("gaze_match", P3),
+    DriveBreak => ("drive_break", P3),
 }
 
 impl Scene {
@@ -156,6 +164,11 @@ impl Scene {
                 | Scene::PassLook
                 | Scene::TunnelEntry
                 | Scene::TunnelExit
+                | Scene::TapReact
+                | Scene::Pet
+                | Scene::Tickle
+                | Scene::GazeMatch
+                | Scene::DriveBreak
         )
     }
 }

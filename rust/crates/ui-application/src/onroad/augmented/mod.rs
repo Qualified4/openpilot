@@ -102,6 +102,7 @@ pub struct Road {
     nav_map: onroad::nav_map::NavMap,
     diagnostics: Option<crate::render_diagnostics::RenderDiagnostics>,
     face: compact::face::FaceView,
+    face_touch: compact::face::FaceTouch,
     /// mici: robot face (default) or camera view; a tap switches while onroad.
     pub face_mode: bool,
 }
@@ -205,11 +206,42 @@ impl Road {
                 None
             },
             face: compact::face::FaceView::new(),
+            face_touch: compact::face::FaceTouch::default(),
             face_mode: show_mici_face,
         })
     }
     pub fn set_cluster_hud_connected(&mut self, connected: bool, show_camera: bool) {
         self.suppress_camera = connected && !show_camera;
+    }
+    /// Called every frame by `Compact::tick` even when `Road` is offscreen (e.g. clock / home)
+    /// so ignition OFF resets greeting/30-min timers and non-Park driving time stays accurate.
+    pub fn sync_face_background(&mut self, now: f64) {
+        if self.context.big {
+            return;
+        }
+        let (started, started_time) = {
+            let ui = self.context.ui.borrow();
+            (ui.started, ui.started_time)
+        };
+        let non_park_fresh = if started {
+            let sm = self.context.messages.borrow();
+            let car_fresh = sm
+                .state
+                .topic("carState")
+                .is_ok_and(|t| t.seen && t.valid && t.alive);
+            let is_park = crate::state::messages::car_state(&sm.state).is_ok_and(|cs| {
+                cs.get_gear_shifter()
+                    == Ok(openpilot_cereal::car_capnp::car_state::GearShifter::Park)
+            });
+            car_fresh && !is_park
+        } else {
+            false
+        };
+        if !started {
+            self.face_touch.reset(now, &mut self.face);
+        }
+        self.face
+            .sync_background(now, started, started_time, non_park_fresh);
     }
     pub fn is_swiping_left(&self) -> bool {
         false
@@ -533,24 +565,57 @@ impl Widget for Road {
         &mut self.state
     }
     fn update(&mut self, _: &Frame<'_>, _: &mut dyn Draw) -> Result<(), Error> {
-        let ui = self.context.ui.borrow();
-        self.label.text = (if ui.panda_type == 0 {
-            "system booting"
-        } else if ui.ignition && !ui.started {
-            "openpilot can't start\ncheck alerts"
-        } else {
-            "start the car to\nuse openpilot"
-        })
-        .to_owned()
-        .into();
+        let started = {
+            let ui = self.context.ui.borrow();
+            self.label.text = (if ui.panda_type == 0 {
+                "system booting"
+            } else if ui.ignition && !ui.started {
+                "openpilot can't start\ncheck alerts"
+            } else {
+                "start the car to\nuse openpilot"
+            })
+            .to_owned()
+            .into();
+            ui.started
+        };
+        if !self.context.big {
+            let now = (self.context.now_monotonic)();
+            if self.face_mode && started {
+                self.face_touch.update(
+                    self.state.is_pressed(),
+                    self.state.interaction_gate,
+                    now,
+                    &mut self.face,
+                );
+            } else {
+                self.face_touch.reset(now, &mut self.face);
+            }
+        }
         Ok(())
     }
-    fn mouse_press(&mut self, _: Point, _: &Frame<'_>, _: &mut dyn Draw) -> Result<(), Error> {
+    fn mouse_press(&mut self, pos: Point, _: &Frame<'_>, _: &mut dyn Draw) -> Result<(), Error> {
         if let Hud::Big(hud) = &self.hud {
             if !hud.user_interacting() {
                 if let Some(callback) = self.state.click.as_mut() {
                     callback();
                 }
+            }
+        } else if self.face_mode && self.context.ui.borrow().started {
+            let now = (self.context.now_monotonic)();
+            self.face_touch.on_press(pos, now, &mut self.face);
+        }
+        Ok(())
+    }
+    fn mouse_event(
+        &mut self,
+        event: openpilot_ui_framework::geometry::MouseEvent,
+        _: &Frame<'_>,
+        _: &mut dyn Draw,
+    ) -> Result<(), Error> {
+        if !self.context.big && self.face_mode && self.context.ui.borrow().started {
+            let now = (self.context.now_monotonic)();
+            if !event.pressed && !event.released {
+                self.face_touch.on_move(event.pos, now, &mut self.face);
             }
         }
         Ok(())
@@ -566,7 +631,7 @@ impl Widget for Road {
             match compact::face::on_tap(self.face_mode, started) {
                 compact::face::Tap::Face => {
                     let now = (self.context.now_monotonic)();
-                    self.face.on_tap(now);
+                    self.face_touch.on_release(now, &mut self.face);
                 }
                 compact::face::Tap::Ignore => {}
                 compact::face::Tap::Home => self.state.release(frame.now),

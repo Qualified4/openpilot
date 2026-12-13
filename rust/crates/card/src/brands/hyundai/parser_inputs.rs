@@ -43,6 +43,9 @@ impl Inputs {
                     pt.add(name, Some(f64::NAN), true, now)?;
                 }
             }
+            if dbc.names.contains_key("SPAS1") {
+                pt.add("SPAS1", Some(f64::NAN), true, now)?;
+            }
             if dbc.names.contains_key("BLINDSPOTS_FRONT_CORNER_1") {
                 cam.add("BLINDSPOTS_FRONT_CORNER_1", Some(f64::NAN), true, now)?;
             }

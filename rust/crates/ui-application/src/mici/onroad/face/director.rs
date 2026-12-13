@@ -24,6 +24,146 @@ pub const REST_AFTER: f32 = 20.0;
 pub const PARK_COOLDOWN: f64 = 60.0;
 /// Continuous Park duration before entering Park sleep (separate from D-stop 20 s doze / 34.2 s zzz).
 pub const PARK_SLEEP_AFTER: f64 = 30.0;
+/// 3+ taps within this window trigger the tickle (`> <`) reaction.
+pub const TICKLE_WINDOW_SECS: f64 = 2.0;
+/// Smooth return tail after releasing a petting long-press.
+pub const PET_RELEASE_TAIL_SECS: f64 = 0.35;
+/// Ultrasonic 1..3 -> 5 blink-hold duration before transitioning to clear + relief.
+pub const PARK_PROX_HOLD_SECS: f64 = 0.65;
+/// Continuous onroad driving interval (30 min = 1800 s) for the driving refresher.
+pub const DRIVE_BREAK_INTERVAL_SECS: f64 = 1800.0;
+/// Continuous gaze-at-device duration required to trigger eye-contact reaction.
+pub const GAZE_HOLD_SECS: f64 = 0.8;
+/// Continuous look-away duration required to re-arm a seat's edge trigger.
+pub const GAZE_AWAY_SECS: f64 = 0.5;
+/// Eye-contact cooldowns (s): driver 60 s, passenger/both 25 s.
+pub const GAZE_DRIVER_COOLDOWN_SECS: f64 = 60.0;
+pub const GAZE_PASSENGER_COOLDOWN_SECS: f64 = 25.0;
+pub const GAZE_BOTH_COOLDOWN_SECS: f64 = 25.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TapReactKind {
+    #[default]
+    Wink,
+    Smile,
+    Wow,
+    Tilt,
+    Blink,
+    Shy,
+}
+
+impl TapReactKind {
+    pub const ALL: [Self; 6] = [
+        Self::Wink,
+        Self::Smile,
+        Self::Wow,
+        Self::Tilt,
+        Self::Blink,
+        Self::Shy,
+    ];
+
+    pub const fn duration(self) -> f64 {
+        match self {
+            Self::Wink | Self::Wow => 1.6,
+            Self::Smile => 1.9,
+            Self::Tilt | Self::Shy => 2.0,
+            Self::Blink => 1.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GreetingKind {
+    Morning,
+    #[default]
+    Noon,
+    Evening,
+    Night,
+}
+
+impl GreetingKind {
+    /// 4 time-of-day periods: Morning 06~10, Noon 10~17, Evening 17~21, Night 21~06.
+    pub const fn from_hour(hour: u8) -> Self {
+        match hour % 24 {
+            6..=9 => Self::Morning,
+            10..=16 => Self::Noon,
+            17..=20 => Self::Evening,
+            _ => Self::Night,
+        }
+    }
+
+    pub const fn duration(self) -> f64 {
+        match self {
+            Self::Morning | Self::Evening => 3.0,
+            Self::Noon => 2.4,
+            Self::Night => 3.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SeatGazeVariant {
+    #[default]
+    Smile,
+    Wink,
+    Tilt,
+    DoubleBlink,
+}
+
+impl SeatGazeVariant {
+    pub const ALL: [Self; 4] = [Self::Smile, Self::Wink, Self::Tilt, Self::DoubleBlink];
+
+    pub const fn duration(self) -> f64 {
+        match self {
+            Self::Smile | Self::Wink => 1.9,
+            Self::Tilt | Self::DoubleBlink => 2.1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GazeReactKind {
+    Driver(SeatGazeVariant),
+    Passenger(SeatGazeVariant),
+    BothAlternate,
+    BothShy,
+    BothBlink,
+}
+
+impl Default for GazeReactKind {
+    fn default() -> Self {
+        Self::Driver(SeatGazeVariant::Smile)
+    }
+}
+
+impl GazeReactKind {
+    pub const BOTH: [Self; 3] = [Self::BothAlternate, Self::BothShy, Self::BothBlink];
+
+    pub const fn duration(self) -> f64 {
+        match self {
+            Self::Driver(v) | Self::Passenger(v) => v.duration(),
+            Self::BothBlink => 1.9,
+            Self::BothAlternate => 3.2,
+            Self::BothShy => 3.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DriveBreakKind {
+    #[default]
+    Yawn,
+    Cheer,
+}
+
+impl DriveBreakKind {
+    pub const fn duration(self) -> f64 {
+        match self {
+            Self::Yawn => 3.4,
+            Self::Cheer => 2.8,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ParkMood {
@@ -88,6 +228,20 @@ pub struct Overlays {
     pub resleep_age: Option<f32>,
     /// True when `Scene::TunnelEntry` / `Scene::TunnelExit` represents a bright daytime contrast.
     pub tunnel_day: bool,
+    /// Active single-tap random reaction variant (`Scene::TapReact`).
+    pub tap_react: TapReactKind,
+    /// Active 24h startup greeting period (`Scene::Greeting`).
+    pub greeting: GreetingKind,
+    /// Active DM eye-contact reaction variant (`Scene::GazeMatch`).
+    pub gaze_react: GazeReactKind,
+    /// Active 30-minute driving refresher variant (`Scene::DriveBreak`).
+    pub drive_break: DriveBreakKind,
+    /// Cumulative onroad driving minutes shown in `Scene::DriveBreak` caption (30, 60, 90, ...).
+    pub drive_break_mins: u16,
+    /// Active parking ultrasonic proximity level `1..=3` (`Scene::ParkProximity`).
+    pub park_prox_level: u8,
+    /// True while the petting long-press is actively held (`Scene::Pet`).
+    pub pet_active: bool,
 }
 
 /// One control axis switching while the other state (engaged) holds.
@@ -286,6 +440,8 @@ const fn shot_timing(scene: Scene) -> (f64, f64) {
         Scene::GearD => (1.0, 2.4),
         Scene::ParkWake => (0.0, 2.6),
         Scene::TouchWake => (0.0, 2.1),
+        Scene::Tickle => (0.0, 2.5),
+        Scene::ParkClear => (0.0, 2.4),
         Scene::Engage => (1.1, 1.3),
         Scene::Disengage => (1.0, 1.9),
         Scene::Speedup => (0.5, 3.3),
@@ -323,6 +479,12 @@ const fn shot_rank(scene: Scene) -> u8 {
         Scene::Engage | Scene::Disengage => 5,
         Scene::ParkWake => 7,
         Scene::TouchWake => 8,
+        Scene::ParkClear => 4,
+        Scene::Greeting => 7,
+        Scene::Tickle => 8,
+        Scene::TapReact => 9,
+        Scene::GazeMatch => 10,
+        Scene::DriveBreak => 11,
         _ => 6,
     }
 }
@@ -658,11 +820,200 @@ impl TunnelState {
     }
 }
 
+/// Parking ultrasonic (`0x165`) proximity state with 0.65 s flicker hold on `1..=3 -> 5`.
+#[derive(Clone, Copy, Debug, Default)]
+struct ParkProxState {
+    level: u8,
+    clear_since: Option<f64>,
+}
+
+impl ParkProxState {
+    fn reset(&mut self) {
+        self.level = 0;
+        self.clear_since = None;
+    }
+
+    /// Returns `(active_level, cleared_with_relief)`.
+    fn step(&mut self, now: f64, s: &Signals) -> (u8, bool) {
+        if !s.started || !s.car_fresh {
+            self.reset();
+            return (0, false);
+        }
+        match s.parking_proximity {
+            1..=3 => {
+                self.level = s.parking_proximity;
+                self.clear_since = None;
+                (self.level, false)
+            }
+            5 => {
+                if self.level > 0 {
+                    let since = *self.clear_since.get_or_insert(now);
+                    if now - since >= PARK_PROX_HOLD_SECS - 1e-6 {
+                        self.reset();
+                        (0, true)
+                    } else {
+                        (self.level, false)
+                    }
+                } else {
+                    self.clear_since = None;
+                    (0, false)
+                }
+            }
+            // 0 (sensor off or 1.0 s timeout) or unknown: clear immediately, no relief.
+            _ => {
+                self.reset();
+                (0, false)
+            }
+        }
+    }
+}
+
+/// Per-seat gaze hold, look-away re-arming (edge trigger), and cooldown.
+#[derive(Clone, Copy, Debug)]
+struct SeatGazeTracker {
+    looking_since: Option<f64>,
+    away_since: Option<f64>,
+    armed: bool,
+    last_fired: f64,
+}
+
+impl Default for SeatGazeTracker {
+    fn default() -> Self {
+        Self {
+            looking_since: None,
+            away_since: None,
+            armed: true,
+            last_fired: f64::NEG_INFINITY,
+        }
+    }
+}
+
+impl SeatGazeTracker {
+    fn reset_hold(&mut self) {
+        self.looking_since = None;
+    }
+
+    /// Updates continuous hold and look-away timers. Returns true if currently held >= 0.8 s.
+    fn update(&mut self, now: f64, looking: bool) -> bool {
+        if looking {
+            self.away_since = None;
+            let since = *self.looking_since.get_or_insert(now);
+            now - since >= GAZE_HOLD_SECS - 1e-6
+        } else {
+            self.looking_since = None;
+            if !self.armed {
+                let since = *self.away_since.get_or_insert(now);
+                if now - since >= GAZE_AWAY_SECS - 1e-6 {
+                    self.armed = true;
+                    self.away_since = None;
+                }
+            }
+            false
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GazeState {
+    driver: SeatGazeTracker,
+    passenger: SeatGazeTracker,
+    last_both_fired: f64,
+    last_both_kind: Option<GazeReactKind>,
+    last_driver_variant: Option<SeatGazeVariant>,
+    last_passenger_variant: Option<SeatGazeVariant>,
+}
+
+impl Default for GazeState {
+    fn default() -> Self {
+        Self {
+            driver: SeatGazeTracker::default(),
+            passenger: SeatGazeTracker::default(),
+            last_both_fired: f64::NEG_INFINITY,
+            last_both_kind: None,
+            last_driver_variant: None,
+            last_passenger_variant: None,
+        }
+    }
+}
+
+impl GazeState {
+    fn reset_holds(&mut self) {
+        self.driver.reset_hold();
+        self.passenger.reset_hold();
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DriveBreakState {
+    onroad_secs: f64,
+    next_milestone: u16,
+    pending_mins: Option<u16>,
+    last_kind: Option<DriveBreakKind>,
+    last_t: Option<f64>,
+}
+
+impl Default for DriveBreakState {
+    fn default() -> Self {
+        Self {
+            onroad_secs: 0.0,
+            next_milestone: 1,
+            pending_mins: None,
+            last_kind: None,
+            last_t: None,
+        }
+    }
+}
+
+impl DriveBreakState {
+    fn reset(&mut self) {
+        self.onroad_secs = 0.0;
+        self.next_milestone = 1;
+        self.pending_mins = None;
+        self.last_t = None;
+    }
+
+    fn accumulate(&mut self, now: f64, active: bool) {
+        if !now.is_finite() {
+            return;
+        }
+        let dt = match self.last_t {
+            Some(prev) if now >= prev && now - prev <= MAX_GAP => now - prev,
+            _ => 0.0,
+        };
+        self.last_t = Some(now);
+        if !active || dt <= 0.0 {
+            return;
+        }
+        self.onroad_secs += dt;
+        while self.onroad_secs >= f64::from(self.next_milestone) * DRIVE_BREAK_INTERVAL_SECS - 1e-6
+        {
+            self.pending_mins = Some(self.next_milestone.saturating_mul(30));
+            self.next_milestone = self.next_milestone.saturating_add(1);
+        }
+    }
+}
+
 pub struct Director {
     camera: CameraCue,
     motion: MotionEdges,
     pass: PassWatch,
     tunnel: TunnelState,
+    park_prox: ParkProxState,
+    gaze: GazeState,
+    drive_break: DriveBreakState,
+    rng_state: u64,
+    tap_times: [f64; 3],
+    tap_count: usize,
+    last_tap_react: Option<TapReactKind>,
+    tap_react: TapReactKind,
+    greeting: GreetingKind,
+    gaze_react: GazeReactKind,
+    drive_break_kind: DriveBreakKind,
+    drive_break_mins: u16,
+    pet_held: bool,
+    pet_start: Option<f64>,
+    pet_release_at: Option<f64>,
+    last_started_time: f64,
     last: Option<f64>,
     scene: Scene,
     scene_start: f64,
@@ -705,6 +1056,22 @@ impl Director {
             motion: MotionEdges::default(),
             pass: PassWatch::new(),
             tunnel: TunnelState::default(),
+            park_prox: ParkProxState::default(),
+            gaze: GazeState::default(),
+            drive_break: DriveBreakState::default(),
+            rng_state: 0x9E37_79B9_7F4A_7C15,
+            tap_times: [f64::NEG_INFINITY; 3],
+            tap_count: 0,
+            last_tap_react: None,
+            tap_react: TapReactKind::Wink,
+            greeting: GreetingKind::Noon,
+            gaze_react: GazeReactKind::Driver(SeatGazeVariant::Smile),
+            drive_break_kind: DriveBreakKind::Yawn,
+            drive_break_mins: 30,
+            pet_held: false,
+            pet_start: None,
+            pet_release_at: None,
+            last_started_time: 0.0,
             last: None,
             scene: Scene::Boot,
             scene_start: 0.0,
@@ -735,9 +1102,117 @@ impl Director {
         }
     }
 
+    fn next_rand(&mut self, now: f64) -> usize {
+        let mut x = self.rng_state ^ now.to_bits().rotate_left(13);
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        if x == 0 {
+            x = 0x9E37_79B9_7F4A_7C15;
+        }
+        self.rng_state = x;
+        x as usize
+    }
+
+    fn pick_tap_react(&mut self, now: f64) -> TapReactKind {
+        let idx = self.next_rand(now) % TapReactKind::ALL.len();
+        let mut kind = TapReactKind::ALL[idx];
+        if Some(kind) == self.last_tap_react {
+            kind = TapReactKind::ALL[(idx + 1) % TapReactKind::ALL.len()];
+        }
+        self.last_tap_react = Some(kind);
+        kind
+    }
+
+    fn pick_seat_gaze_variant(&mut self, now: f64, driver: bool) -> SeatGazeVariant {
+        let idx = self.next_rand(now) % SeatGazeVariant::ALL.len();
+        let mut variant = SeatGazeVariant::ALL[idx];
+        let prev = if driver {
+            self.gaze.last_driver_variant
+        } else {
+            self.gaze.last_passenger_variant
+        };
+        if Some(variant) == prev {
+            variant = SeatGazeVariant::ALL[(idx + 1) % SeatGazeVariant::ALL.len()];
+        }
+        if driver {
+            self.gaze.last_driver_variant = Some(variant);
+        } else {
+            self.gaze.last_passenger_variant = Some(variant);
+        }
+        variant
+    }
+
+    fn pick_both_gaze(&mut self, now: f64) -> GazeReactKind {
+        let idx = self.next_rand(now) % GazeReactKind::BOTH.len();
+        let mut kind = GazeReactKind::BOTH[idx];
+        if Some(kind) == self.gaze.last_both_kind {
+            kind = GazeReactKind::BOTH[(idx + 1) % GazeReactKind::BOTH.len()];
+        }
+        self.gaze.last_both_kind = Some(kind);
+        kind
+    }
+
+    fn pick_drive_break(&mut self, now: f64) -> DriveBreakKind {
+        let kind = if self.next_rand(now).is_multiple_of(2) {
+            DriveBreakKind::Yawn
+        } else {
+            DriveBreakKind::Cheer
+        };
+        self.drive_break.last_kind = Some(kind);
+        kind
+    }
+
+    fn in_park_sleep(&self, now: f64) -> bool {
+        self.prev_gear == Gear::Park
+            && self
+                .park_since
+                .is_some_and(|at| now - at >= PARK_SLEEP_AFTER - 1e-6)
+    }
+
+    fn in_stop_doze(&self, now: f64) -> bool {
+        self.prev_gear != Gear::Park
+            && self.prev.standstill
+            && self
+                .motion
+                .stopped_since
+                .is_some_and(|at| (now - at) as f32 >= REST_AFTER)
+    }
+
+    fn touch_interactive_allowed(&self, now: f64) -> bool {
+        if !self.prev.started
+            || !self.prev.car_fresh
+            || self.prev.dm_level > 0
+            || self.prev_gear == Gear::Reverse
+            || self.prev.gear == Gear::Reverse
+            || self.park_prox.level > 0
+            || self.prev.lane_change
+            || self.prev.camera_braking()
+            || self.prev.bump_braking()
+            || self.prev.school_braking()
+            || self.prev.curve_braking()
+            || self.in_park_sleep(now)
+            || self.in_stop_doze(now)
+        {
+            return false;
+        }
+        matches!(
+            self.scene,
+            Scene::Cruise
+                | Scene::Ready
+                | Scene::TapReact
+                | Scene::Pet
+                | Scene::GazeMatch
+                | Scene::DriveBreak
+        )
+    }
+
     /// Handles an onroad tap on the mici face.
-    /// Wakes only from D-stop doze/sleep or P-sleep, resets that state's sleep timer from 0,
-    /// prevents duplicate triggers on rapid taps, and never modifies driver-monitoring state.
+    /// - In D-stop doze or P-sleep: wakes via `TouchWake` (highest touch priority).
+    /// - In calm driving (`Cruise`) or awake standby (`Ready`): single tap triggers one of
+    ///   6 random reactions (`TapReact`); 3+ taps within 2.0 s trigger `Tickle` (`> <`).
+    ///
+    /// Blocked during warnings, auto-deceleration, lane change, reverse, ultrasonic, or `Tickle`.
     pub fn on_tap(&mut self, now: f64) -> bool {
         if !now.is_finite() || !self.prev.started || !self.prev.car_fresh {
             return false;
@@ -754,34 +1229,166 @@ impl Director {
         {
             return false;
         }
-        if !matches!(
-            self.scene,
-            Scene::Stop | Scene::Hold | Scene::TrafficLight | Scene::PassLook | Scene::Ready
-        ) {
+        // 1. Sleep wake always takes precedence in P-sleep or D-stop doze.
+        let in_park_sleep = self.in_park_sleep(now);
+        let in_stop_doze = self.in_stop_doze(now);
+        if (in_park_sleep || in_stop_doze)
+            && matches!(
+                self.scene,
+                Scene::Stop | Scene::Hold | Scene::TrafficLight | Scene::PassLook | Scene::Ready
+            )
+        {
+            if in_park_sleep {
+                self.park_since = None;
+            } else {
+                self.motion.stopped_since = None;
+            }
+            self.motion.wake_at = None;
+            self.pass.resleep_at = None;
+            self.tap_count = 0;
+            self.fire(now, Scene::TouchWake, true);
+            return true;
+        }
+        // 2. Ignore taps while Tickle or Pet is active.
+        if self.pet_held
+            || self
+                .shot
+                .is_some_and(|sh| sh.scene == Scene::Tickle && now - sh.start < sh.duration)
+        {
             return false;
         }
-        let in_park_sleep = self.prev_gear == Gear::Park
-            && self
-                .park_since
-                .is_some_and(|at| now - at >= PARK_SLEEP_AFTER - 1e-6);
-        let in_stop_doze = self.prev_gear != Gear::Park
-            && self.prev.standstill
-            && self
-                .motion
-                .stopped_since
-                .is_some_and(|at| (now - at) as f32 >= REST_AFTER);
-        if !in_park_sleep && !in_stop_doze {
+        if !self.touch_interactive_allowed(now) {
             return false;
         }
-        if in_park_sleep {
-            self.park_since = None;
+        // Track taps within 2.0 s for Tickle (3+ taps).
+        let mut kept = [f64::NEG_INFINITY; 3];
+        let mut n = 0usize;
+        for &ts in &self.tap_times[..self.tap_count] {
+            if now - ts < TICKLE_WINDOW_SECS && now >= ts {
+                kept[n] = ts;
+                n += 1;
+            }
+        }
+        if n < 3 {
+            kept[n] = now;
+            n += 1;
+        }
+        self.tap_times = kept;
+        self.tap_count = n;
+        if self.tap_count >= 3 {
+            self.tap_count = 0;
+            self.fire_timed(now, Scene::Tickle, 0.0, 2.5, true);
         } else {
-            self.motion.stopped_since = None;
+            let kind = self.pick_tap_react(now);
+            self.tap_react = kind;
+            self.fire_timed(now, Scene::TapReact, 0.0, kind.duration(), true);
         }
-        self.motion.wake_at = None;
-        self.pass.resleep_at = None;
-        self.fire(now, Scene::TouchWake, true);
         true
+    }
+
+    /// Begins or sustains a 0.5 s long-press petting interaction (higher priority than single tap).
+    pub fn hold_pet(&mut self, now: f64) -> bool {
+        if !now.is_finite() || !self.touch_interactive_allowed(now) {
+            return false;
+        }
+        if self
+            .shot
+            .is_some_and(|sh| sh.scene == Scene::Tickle && now - sh.start < sh.duration)
+        {
+            return false;
+        }
+        self.tap_count = 0;
+        self.pet_held = true;
+        self.pet_start.get_or_insert(now);
+        self.pet_release_at = None;
+        // Clear lower-priority tap/gaze/break shots immediately so petting owns the face.
+        if self.shot.is_some_and(|sh| {
+            matches!(
+                sh.scene,
+                Scene::TapReact | Scene::GazeMatch | Scene::DriveBreak
+            )
+        }) {
+            self.shot = None;
+        }
+        true
+    }
+
+    /// Releases or cancels the petting long-press (e.g. finger lifted, pointer lost, or swipe began).
+    pub fn end_pet(&mut self, now: f64, immediate: bool) {
+        let was_active = self.pet_held || self.pet_release_at.is_some();
+        self.pet_held = false;
+        if immediate || !now.is_finite() || !was_active {
+            self.pet_start = None;
+            self.pet_release_at = None;
+        } else {
+            self.pet_release_at = Some(now);
+        }
+    }
+
+    /// Background sync called when the face may be hidden (e.g. clock / home screen).
+    /// Resets session timers on ignition OFF or `started_time` change, and keeps non-Park driving
+    /// time accurate for the 30-minute refresher without double-counting with `step()`.
+    pub fn sync_background(
+        &mut self,
+        now: f64,
+        started: bool,
+        started_time: f64,
+        non_park_fresh: bool,
+    ) {
+        if !now.is_finite() {
+            return;
+        }
+        let session_changed = started
+            && started_time.is_finite()
+            && started_time > 0.0
+            && self.last_started_time > 0.0
+            && (started_time - self.last_started_time).abs() > 1e-3;
+        if !started || session_changed {
+            self.drive_break.reset();
+            self.park_prox.reset();
+            self.gaze.reset_holds();
+            self.cancel_pet();
+            self.tap_count = 0;
+            self.shot = None;
+            self.alarm = None;
+            self.prev.started = false;
+            if !started {
+                self.last_started_time = 0.0;
+                return;
+            }
+        }
+        if started_time.is_finite() && started_time > 0.0 {
+            self.last_started_time = started_time;
+        }
+        self.drive_break.accumulate(now, non_park_fresh);
+    }
+
+    fn cancel_pet(&mut self) {
+        self.pet_held = false;
+        self.pet_start = None;
+        self.pet_release_at = None;
+    }
+
+    fn fire_timed(&mut self, now: f64, scene: Scene, offset: f64, duration: f64, force: bool) {
+        let i = Self::index(scene);
+        let last = self.fired.get(i).copied().unwrap_or(f64::NEG_INFINITY);
+        if !force && now - last < RETRIGGER {
+            return;
+        }
+        if let Some(shot) = self.shot {
+            if now - shot.start < shot.duration && shot_rank(shot.scene) < shot_rank(scene) {
+                return;
+            }
+        }
+        if let Some(slot) = self.fired.get_mut(i) {
+            *slot = now;
+        }
+        self.shot = Some(Shot {
+            scene,
+            start: now,
+            offset,
+            duration,
+        });
     }
 
     fn index(scene: Scene) -> usize {
@@ -840,15 +1447,34 @@ impl Director {
             || self
                 .last
                 .is_some_and(|last| now < last || now - last > MAX_GAP);
-        if reset {
+        let session_changed = s.started
+            && s.started_time > 0.0
+            && self.last_started_time > 0.0
+            && (s.started_time - self.last_started_time).abs() > 1e-3;
+        if reset || session_changed {
             self.motion = MotionEdges::default();
             self.pass.reset(now);
             self.tunnel.reset(now);
+            self.park_prox.reset();
+            self.gaze.reset_holds();
+            self.cancel_pet();
+            self.tap_count = 0;
+            self.shot = None;
+            self.alarm = None;
             self.highlight = Highlight::None;
             self.gear.since = now;
             self.face_lost_since = None;
             self.park_since = None;
             self.park_signal_valid = false;
+            if session_changed {
+                self.drive_break.reset();
+                self.prev.started = false;
+            }
+        }
+        if !s.started {
+            self.last_started_time = 0.0;
+        } else if s.started_time > 0.0 {
+            self.last_started_time = s.started_time;
         }
         self.last = Some(now);
         let p = self.prev;
@@ -856,6 +1482,32 @@ impl Director {
         if reset {
             self.camera = CameraCue::Normal;
             self.cancel_speed();
+        }
+        if !s.started {
+            self.drive_break.reset();
+        } else {
+            let non_park_fresh =
+                s.car_fresh && self.prev_gear != Gear::Park && s.gear != Gear::Park;
+            self.drive_break.accumulate(now, non_park_fresh);
+        }
+        let (prox_level, prox_cleared) = self.park_prox.step(now, &s);
+        if prox_cleared {
+            self.fire(now, Scene::ParkClear, true);
+        } else if prox_level > 0 {
+            self.cancel_pet();
+            if self.shot.is_some_and(|sh| {
+                matches!(
+                    sh.scene,
+                    Scene::Greeting
+                        | Scene::Tickle
+                        | Scene::TapReact
+                        | Scene::GazeMatch
+                        | Scene::DriveBreak
+                        | Scene::ParkClear
+                )
+            }) {
+                self.shot = None;
+            }
         }
 
         // ---- continuous physics ----
@@ -922,14 +1574,74 @@ impl Director {
             // with the Reverse R badge and arrows shown from the first frame.
             if (matches!(
                 shot.scene,
-                Scene::GearP | Scene::GearD | Scene::TouchWake | Scene::Go | Scene::Wake
+                Scene::GearP
+                    | Scene::GearD
+                    | Scene::TouchWake
+                    | Scene::Go
+                    | Scene::Wake
+                    | Scene::Greeting
+                    | Scene::TapReact
+                    | Scene::Tickle
+                    | Scene::GazeMatch
+                    | Scene::DriveBreak
             ) && self.prev_gear == Gear::Reverse)
                 || (shot.scene == Scene::TouchWake && !s.standstill)
                 || (shot.scene == Scene::ParkWake && !s.standstill)
             {
                 return false;
             }
+            if matches!(
+                shot.scene,
+                Scene::Greeting
+                    | Scene::TapReact
+                    | Scene::Tickle
+                    | Scene::GazeMatch
+                    | Scene::DriveBreak
+            ) && (s.dm_level > 0
+                || prox_level > 0
+                || s.camera_braking()
+                || s.bump_braking()
+                || s.school_braking()
+                || s.curve_braking()
+                || s.lane_change
+                || self.lead)
+            {
+                return false;
+            }
+            if matches!(shot.scene, Scene::GazeMatch | Scene::DriveBreak)
+                && (s.left_blinker || s.right_blinker)
+            {
+                return false;
+            }
+            if shot.scene == Scene::GazeMatch && s.steering_deg.abs() > 25.0 {
+                return false;
+            }
+            if shot.scene == Scene::DriveBreak && (s.standstill || !s.enabled) {
+                return false;
+            }
             true
+        });
+        let high_shot = shot.filter(|sh| {
+            !matches!(
+                sh.scene,
+                Scene::ParkClear
+                    | Scene::Greeting
+                    | Scene::Tickle
+                    | Scene::TapReact
+                    | Scene::GazeMatch
+                    | Scene::DriveBreak
+            )
+        });
+        let soft_shot = shot.filter(|sh| {
+            matches!(
+                sh.scene,
+                Scene::ParkClear
+                    | Scene::Greeting
+                    | Scene::Tickle
+                    | Scene::TapReact
+                    | Scene::GazeMatch
+                    | Scene::DriveBreak
+            )
         });
         let gear = self.prev_gear;
 
@@ -973,7 +1685,7 @@ impl Director {
         } else if let Some(alarm) = alarm {
             timeline = Some((self.alarm_start, 0.0));
             alarm
-        } else if let Some(shot) = shot {
+        } else if let Some(shot) = high_shot {
             {
                 timeline = Some((shot.start, shot.offset));
                 shot.scene
@@ -1017,6 +1729,166 @@ impl Director {
                 scene = Scene::PassLook;
                 info
             });
+
+        let sleeping_now = self.in_park_sleep(now) || self.in_stop_doze(now);
+        // Priority 3: Parking ultrasonic (1..=3) & clear relief — NEVER preempts warnings, DM,
+        // auto-deceleration, curves, ATC, or lane changes. Preserves Reverse R/hazard overlays.
+        let prox_eligible = s.started
+            && s.car_fresh
+            && s.dm_level == 0
+            && !s.camera_braking()
+            && !s.bump_braking()
+            && !s.school_braking()
+            && !s.curve_braking()
+            && !(s.enabled && (s.atc_active || s.source == Source::Atc))
+            && !s.lane_change
+            && !(s.enabled && (s.left_blinker != s.right_blinker))
+            && matches!(
+                scene,
+                Scene::GearR
+                    | Scene::Hazard
+                    | Scene::Stop
+                    | Scene::Hold
+                    | Scene::Ready
+                    | Scene::Cruise
+                    | Scene::TrafficLight
+            );
+        if prox_eligible {
+            if prox_level > 0 {
+                timeline = None;
+                scene = Scene::ParkProximity;
+            } else if let Some(sh) = soft_shot.filter(|sh| sh.scene == Scene::ParkClear) {
+                timeline = Some((sh.start, sh.offset));
+                scene = Scene::ParkClear;
+            }
+        }
+        if !matches!(scene, Scene::Cruise | Scene::Ready) || sleeping_now || s.dm_level > 0 {
+            self.cancel_pet();
+        }
+        // Priority 4: 24h startup greeting (never covers DmSearch, warnings, driving cues, or ultrasonic).
+        if let Some(sh) = soft_shot.filter(|sh| sh.scene == Scene::Greeting) {
+            if matches!(
+                scene,
+                Scene::Ready | Scene::Cruise | Scene::Stop | Scene::Hold
+            ) && !sleeping_now
+            {
+                timeline = Some((sh.start, sh.offset));
+                scene = Scene::Greeting;
+            }
+        }
+        // Priority 5: Touch interactions (Tickle > Pet > TapReact) in calm Cruise / awake Ready.
+        if matches!(scene, Scene::Cruise | Scene::Ready) && !sleeping_now && s.dm_level == 0 {
+            if let Some(sh) = soft_shot.filter(|sh| sh.scene == Scene::Tickle) {
+                timeline = Some((sh.start, sh.offset));
+                scene = Scene::Tickle;
+            } else if self.pet_held
+                || self
+                    .pet_release_at
+                    .is_some_and(|at| now - at < PET_RELEASE_TAIL_SECS)
+            {
+                timeline = Some((self.pet_start.unwrap_or(now), 0.0));
+                scene = Scene::Pet;
+            } else {
+                if self.pet_release_at.is_some() {
+                    self.cancel_pet();
+                }
+                if let Some(sh) = soft_shot.filter(|sh| sh.scene == Scene::TapReact) {
+                    timeline = Some((sh.start, sh.offset));
+                    scene = Scene::TapReact;
+                }
+            }
+        }
+        // Priority 6: DM eye-contact gaze matching (driver / passenger / both).
+        let gaze_valid = s.started && s.car_fresh && s.dm_gaze_fresh && s.dm_level == 0;
+        let driver_looking = gaze_valid && s.dm_driver_gaze.looking_at_device();
+        let passenger_looking = gaze_valid && s.dm_passenger_gaze.looking_at_device();
+        let driver_held = self.gaze.driver.update(now, driver_looking);
+        let passenger_held = self.gaze.passenger.update(now, passenger_looking);
+        let gaze_eligible = matches!(scene, Scene::Cruise | Scene::Ready)
+            && gaze_valid
+            && gear != Gear::Reverse
+            && !s.lane_change
+            && !s.left_blinker
+            && !s.right_blinker
+            && s.steering_deg.abs() <= 25.0
+            && !s.curve_braking()
+            && !s.camera_braking()
+            && !s.bump_braking()
+            && !s.school_braking()
+            && !sleeping_now
+            && prox_level == 0
+            && !self.pet_held;
+        if gaze_eligible && !soft_shot.is_some_and(|sh| sh.scene == Scene::GazeMatch) {
+            let triggered = if driver_held
+                && passenger_held
+                && (self.gaze.driver.armed || self.gaze.passenger.armed)
+                && now - self.gaze.last_both_fired >= GAZE_BOTH_COOLDOWN_SECS - 1e-6
+            {
+                let kind = self.pick_both_gaze(now);
+                self.gaze.driver.armed = false;
+                self.gaze.passenger.armed = false;
+                self.gaze.last_both_fired = now;
+                self.gaze.driver.last_fired = now;
+                self.gaze.passenger.last_fired = now;
+                Some(kind)
+            } else if driver_held
+                && self.gaze.driver.armed
+                && now - self.gaze.driver.last_fired >= GAZE_DRIVER_COOLDOWN_SECS - 1e-6
+            {
+                let variant = self.pick_seat_gaze_variant(now, true);
+                self.gaze.driver.armed = false;
+                self.gaze.driver.last_fired = now;
+                Some(GazeReactKind::Driver(variant))
+            } else if passenger_held
+                && self.gaze.passenger.armed
+                && now - self.gaze.passenger.last_fired >= GAZE_PASSENGER_COOLDOWN_SECS - 1e-6
+            {
+                let variant = self.pick_seat_gaze_variant(now, false);
+                self.gaze.passenger.armed = false;
+                self.gaze.passenger.last_fired = now;
+                Some(GazeReactKind::Passenger(variant))
+            } else {
+                None
+            };
+            if let Some(kind) = triggered {
+                self.gaze_react = kind;
+                self.fire_timed(now, Scene::GazeMatch, 0.0, kind.duration(), true);
+                timeline = Some((now, 0.0));
+                scene = Scene::GazeMatch;
+            }
+        } else if gaze_eligible {
+            if let Some(sh) = soft_shot.filter(|sh| sh.scene == Scene::GazeMatch) {
+                timeline = Some((sh.start, sh.offset));
+                scene = Scene::GazeMatch;
+            }
+        }
+        // Priority 7 (lowest): 30-minute continuous driving refresher with "<NN>분 주행 중" caption.
+        let break_eligible = scene == Scene::Cruise
+            && s.started
+            && s.car_fresh
+            && s.enabled
+            && !s.standstill
+            && s.dm_level == 0
+            && !s.lane_change
+            && !s.left_blinker
+            && !s.right_blinker
+            && !self.lead
+            && self.camera == CameraCue::Normal
+            && prox_level == 0
+            && !self.pet_held;
+        if break_eligible {
+            if let Some(sh) = soft_shot.filter(|sh| sh.scene == Scene::DriveBreak) {
+                timeline = Some((sh.start, sh.offset));
+                scene = Scene::DriveBreak;
+            } else if let Some(mins) = self.drive_break.pending_mins.take() {
+                let kind = self.pick_drive_break(now);
+                self.drive_break_kind = kind;
+                self.drive_break_mins = mins;
+                self.fire_timed(now, Scene::DriveBreak, 0.0, kind.duration(), true);
+                timeline = Some((now, 0.0));
+                scene = Scene::DriveBreak;
+            }
+        }
 
         // Consume a preempted number. The camera target stays live, but its
         // animation must not restart when the warning (including its tail) ends.
@@ -1108,6 +1980,17 @@ impl Director {
             ParkMood::Normal
         };
         overlays.tunnel_day = tunnel.is_some_and(|(_, _, is_day)| is_day);
+        overlays.tap_react = self.tap_react;
+        overlays.greeting = self.greeting;
+        overlays.gaze_react = self.gaze_react;
+        overlays.drive_break = self.drive_break_kind;
+        overlays.drive_break_mins = self.drive_break_mins;
+        overlays.park_prox_level = if scene == Scene::ParkProximity {
+            prox_level
+        } else {
+            0
+        };
+        overlays.pet_active = scene == Scene::Pet && self.pet_held;
         self.prev = s;
         Output {
             scene,
@@ -1187,7 +2070,13 @@ impl Director {
     fn edges(&mut self, now: f64, s: &Signals, p: &Signals) {
         if s.started && !p.started {
             self.face_found = false;
-            self.fire(now, Scene::Wake, false);
+            if let Some(hour) = s.local_hour {
+                let kind = GreetingKind::from_hour(hour);
+                self.greeting = kind;
+                self.fire_timed(now, Scene::Greeting, 0.0, kind.duration(), false);
+            } else {
+                self.fire(now, Scene::Wake, false);
+            }
         }
         if !s.started {
             self.shot = None;
@@ -1198,6 +2087,11 @@ impl Director {
             self.park_d_seen = false;
             self.park_question_fired = false;
             self.park_mood = ParkMood::Normal;
+            self.park_prox.reset();
+            self.gaze.reset_holds();
+            self.drive_break.reset();
+            self.cancel_pet();
+            self.tap_count = 0;
         }
         if !s.car_fresh || s.gear == Gear::Other {
             self.park_since = None;

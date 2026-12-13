@@ -52,6 +52,106 @@ pub fn on_tap(face_mode: bool, started: bool) -> Tap {
     }
 }
 
+/// Long-press petting threshold (0.5 s), max hold cap (8.0 s, anti-stuck), and max finger travel (< 18 px).
+pub const PET_HOLD_SECS: f64 = 0.5;
+pub const PET_MAX_HOLD_SECS: f64 = 8.0;
+pub const PET_MAX_MOVE_PX: f32 = 18.0;
+
+/// Tracks press/move/hold/release on the mici face without colliding with `Scroller` horizontal swipes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FaceTouch {
+    down: Option<(Point, f64)>,
+    moved: bool,
+    petting: bool,
+    pet_expired: bool,
+}
+
+impl FaceTouch {
+    pub fn on_press(&mut self, pos: Point, now: f64, face: &mut FaceView) {
+        // Unconditionally clear any stale petting state from a lost pointer-UP before starting fresh.
+        self.petting = false;
+        self.pet_expired = false;
+        face.end_pet(now, true);
+        self.down = Some((pos, now));
+        self.moved = false;
+    }
+
+    pub fn on_move(&mut self, pos: Point, now: f64, face: &mut FaceView) {
+        if let Some((start, _)) = self.down {
+            let dx = pos.x - start.x;
+            let dy = pos.y - start.y;
+            if dx * dx + dy * dy >= PET_MAX_MOVE_PX * PET_MAX_MOVE_PX {
+                self.moved = true;
+                self.down = None;
+                self.petting = false;
+                face.end_pet(now, true);
+            }
+        }
+    }
+
+    pub fn update(&mut self, pressed: bool, interaction_gate: bool, now: f64, face: &mut FaceView) {
+        if !pressed || !interaction_gate {
+            // Preserve the smooth 0.35 s release tail after a normal `on_release` (where `down` and
+            // `petting` are already cleared and `interaction_gate` is still true).
+            if self.petting || self.down.is_some() || !interaction_gate {
+                let immediate = !interaction_gate || !self.petting;
+                self.petting = false;
+                face.end_pet(now, immediate);
+            }
+            self.down = None;
+            self.moved = false;
+            self.pet_expired = false;
+            return;
+        }
+        if let Some((_, start)) = self.down {
+            if !self.moved && now.is_finite() {
+                let held = now - start;
+                if held >= PET_MAX_HOLD_SECS {
+                    if self.petting {
+                        self.petting = false;
+                        face.end_pet(now, false);
+                    }
+                    self.pet_expired = true;
+                } else if !self.pet_expired && held >= PET_HOLD_SECS - 1e-6 && face.hold_pet(now) {
+                    self.petting = true;
+                }
+            }
+        }
+    }
+
+    pub fn on_release(&mut self, now: f64, face: &mut FaceView) -> bool {
+        if self.petting {
+            self.petting = false;
+            self.down = None;
+            self.moved = false;
+            self.pet_expired = false;
+            face.end_pet(now, false);
+            return false;
+        }
+        let expired = self.pet_expired;
+        let short_tap = self.down.is_some() && !self.moved && !expired;
+        self.down = None;
+        self.moved = false;
+        self.pet_expired = false;
+        if !expired {
+            face.end_pet(now, true);
+        }
+        if short_tap {
+            face.on_tap(now)
+        } else {
+            false
+        }
+    }
+
+    pub fn reset(&mut self, now: f64, face: &mut FaceView) {
+        self.petting = false;
+        self.pet_expired = false;
+        face.end_pet(now, true);
+        self.down = None;
+        self.moved = false;
+    }
+}
+
 /// The idle clock wraps here so f32 animation time keeps sub-millisecond precision.
 const CLOCK_WRAP: f64 = 7400.0;
 
@@ -191,9 +291,32 @@ impl FaceView {
         }
     }
 
-    /// Handles an onroad tap on the face (wakes from stop/park doze or sleep only).
+    /// Handles an onroad tap on the face (wakes from stop/park doze/sleep, or triggers tap/tickle).
     pub fn on_tap(&mut self, now: f64) -> bool {
         self.director.on_tap(now)
+    }
+
+    /// Sustains a 0.5 s long-press petting interaction on the face.
+    pub fn hold_pet(&mut self, now: f64) -> bool {
+        self.director.hold_pet(now)
+    }
+
+    /// Ends or cancels the petting interaction (release or horizontal swipe).
+    pub fn end_pet(&mut self, now: f64, immediate: bool) {
+        self.director.end_pet(now, immediate)
+    }
+
+    /// Background sync called every UI tick even when the face is scrolled offscreen (e.g. clock/home).
+    /// Ensures ignition OFF resets greeting/30-min timers and non-Park driving time stays accurate.
+    pub fn sync_background(
+        &mut self,
+        now: f64,
+        started: bool,
+        started_time: f64,
+        non_park_fresh: bool,
+    ) {
+        self.director
+            .sync_background(now, started, started_time, non_park_fresh);
     }
 
     /// The face shares its existing atlas with the dimmed offroad overlay.

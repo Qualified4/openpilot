@@ -5,6 +5,7 @@ use crate::{
     signal_display,
     state::{messages, UiState},
 };
+use chrono::Timelike;
 use openpilot_cereal::{
     car_capnp::car_state::{self, GearShifter},
     log_capnp::{
@@ -124,6 +125,57 @@ pub const NO_ENTRY_REASONS: [&str; 8] = [
     "켤 수 없음",
 ];
 
+/// One seat's driver-monitoring face gaze sample from `driverStateV2`.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct SeatGaze {
+    pub face_prob: f32,
+    pub pitch: f32,
+    pub yaw: f32,
+    pub pitch_std: f32,
+    pub yaw_std: f32,
+}
+
+impl SeatGaze {
+    pub const INACTIVE: Self = Self {
+        face_prob: 0.0,
+        pitch: 9.9,
+        yaw: 9.9,
+        pitch_std: 9.9,
+        yaw_std: 9.9,
+    };
+
+    /// Real-car verified gaze-at-device check (codex rlog 48b):
+    /// `faceProb > 0.8`, `std[0..2] < 0.20`, `|yaw| < 0.14 rad`, `|pitch| < 0.20 rad`.
+    pub fn looking_at_device(self) -> bool {
+        self.face_prob.is_finite()
+            && self.pitch.is_finite()
+            && self.yaw.is_finite()
+            && self.pitch_std.is_finite()
+            && self.yaw_std.is_finite()
+            && self.face_prob > 0.8
+            && self.pitch_std < 0.20
+            && self.yaw_std < 0.20
+            && self.yaw.abs() < 0.14
+            && self.pitch.abs() < 0.20
+    }
+
+    pub fn sanitize(&mut self) {
+        if !self.face_prob.is_finite() {
+            self.face_prob = 0.0;
+        }
+        for v in [
+            &mut self.pitch,
+            &mut self.yaw,
+            &mut self.pitch_std,
+            &mut self.yaw_std,
+        ] {
+            if !v.is_finite() {
+                *v = 9.9;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Signals {
     /// carState has been received at least once (boot screen until then).
@@ -201,6 +253,18 @@ pub struct Signals {
     pub navi_tunnel: bool,
     /// Indirect ambient brightness (`UiState.light_sensor = (100 - wideRoadCameraState.exposureValPercent).max(0)`, or `-1.0` when unavailable).
     pub light_sensor: f32,
+    /// CAN-FD 0x165 parking ultrasonic: `0` off/stale, `1..=3` max proximity level, `5` active clear.
+    pub parking_proximity: u8,
+    /// Current local wall-clock hour `0..=23` for 24h startup greeting (`None` in neutral synthetic signals).
+    pub local_hour: Option<u8>,
+    /// Monotonic timestamp of the current onroad session (`UiState.started_time`, 0.0 in synthetic signals).
+    pub started_time: f64,
+    /// True when `driverStateV2` is fresh and valid for gaze-matching.
+    pub dm_gaze_fresh: bool,
+    /// Driver-side seat gaze (`leftDriverData` on LHD, `rightDriverData` on RHD).
+    pub dm_driver_gaze: SeatGaze,
+    /// Passenger-side seat gaze (`rightDriverData` on LHD, `leftDriverData` on RHD).
+    pub dm_passenger_gaze: SeatGaze,
 }
 
 impl Signals {
@@ -349,18 +413,26 @@ impl Signals {
         }; 8],
         navi_tunnel: false,
         light_sensor: -1.0,
+        parking_proximity: 0,
+        local_hour: None,
+        started_time: 0.0,
+        dm_gaze_fresh: false,
+        dm_driver_gaze: SeatGaze::INACTIVE,
+        dm_passenger_gaze: SeatGaze::INACTIVE,
     };
 
     /// Reads one frame. Each source is read on its own so one bad topic only neutralises its own fields.
     pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Self {
         let mut s = Self::NEUTRAL;
         s.started = ui.started;
+        s.started_time = ui.started_time;
         s.personality = ui.personality;
         s.egpu_present = ui.slow.usbgpu_present;
         s.egpu_loading = ui.slow.usbgpu_loading;
         s.egpu_active = ui.slow.usbgpu_active;
         s.egpu_failed = ui.slow.usbgpu_startup_failed;
         s.light_sensor = ui.light_sensor as f32;
+        s.local_hour = Some((chrono::Local::now().hour() % 24) as u8);
         s.car_seen = sm.topic("carState").is_ok_and(|topic| topic.seen);
         let _ = car(&mut s, sm);
         let _ = selfdrive(&mut s, sm);
@@ -371,6 +443,7 @@ impl Signals {
         let _ = plan(&mut s, sm, lights);
         let _ = model(&mut s, sm);
         let _ = monitoring(&mut s, sm);
+        let _ = driver_gaze(&mut s, sm);
         let _ = calibration(&mut s, sm);
         let _ = carrot(&mut s, sm);
         let _ = device(&mut s, sm);
@@ -400,6 +473,11 @@ impl Signals {
         fix(&mut self.desired_speed, 0.0);
         fix(&mut self.valid_road_limit_kph, 0.0);
         fix(&mut self.light_sensor, -1.0);
+        if !self.started_time.is_finite() || self.started_time < 0.0 {
+            self.started_time = 0.0;
+        }
+        self.dm_driver_gaze.sanitize();
+        self.dm_passenger_gaze.sanitize();
         for obs in &mut self.pass_obs {
             if !obs.valid
                 || !obs.d_rel.is_finite()
@@ -518,6 +596,7 @@ fn car(s: &mut Signals, sm: &State) -> Read {
     s.cluster_ratio = cs.get_v_clu_ratio();
     s.brake_hold = cs.get_brake_hold_active();
     s.navi_tunnel = cs.get_navi_tunnel();
+    s.parking_proximity = cs.get_parking_proximity();
     Ok(())
 }
 
@@ -771,6 +850,49 @@ fn monitoring(s: &mut Signals, sm: &State) -> Read {
     let pose = vision.get_pose()?;
     s.pose_yaw = pose.get_yaw();
     s.pose_pitch = pose.get_pitch();
+    Ok(())
+}
+
+fn read_seat_gaze(
+    data: openpilot_cereal::log_capnp::driver_state_v2::driver_data::Reader<'_>,
+) -> SeatGaze {
+    let ori = data.get_face_orientation().ok();
+    let std = data.get_face_orientation_std().ok();
+    let (pitch, yaw) = match ori {
+        Some(list) if list.len() >= 2 => (list.get(0), list.get(1)),
+        _ => (9.9, 9.9),
+    };
+    let (pitch_std, yaw_std) = match std {
+        Some(list) if list.len() >= 2 => (list.get(0), list.get(1)),
+        _ => (9.9, 9.9),
+    };
+    SeatGaze {
+        face_prob: data.get_face_prob(),
+        pitch,
+        yaw,
+        pitch_std,
+        yaw_std,
+    }
+}
+
+fn driver_gaze(s: &mut Signals, sm: &State) -> Read {
+    if !topic_fresh_against_car(sm, "driverStateV2", 500_000_000) {
+        return Ok(());
+    }
+    let model = messages::driver_state(sm)?;
+    let is_rhd = messages::driver_monitoring_state(sm)
+        .map(|dm| dm.get_is_r_h_d())
+        .unwrap_or(false);
+    let left = read_seat_gaze(model.get_left_driver_data()?);
+    let right = read_seat_gaze(model.get_right_driver_data()?);
+    s.dm_gaze_fresh = true;
+    if is_rhd {
+        s.dm_driver_gaze = right;
+        s.dm_passenger_gaze = left;
+    } else {
+        s.dm_driver_gaze = left;
+        s.dm_passenger_gaze = right;
+    }
     Ok(())
 }
 

@@ -68,8 +68,26 @@ pub enum F {
     Lead,
     BodyX,
     BodyY,
+    /// Folded `> <` eye strength (tickle).
+    Sq,
+    /// Closed-eye line morph (0 open … 1 curved stroke).
+    Ln,
+    /// Closed-eye curve amplitude (+ happy arch, - stretch/yawn arch).
+    Cv,
+    /// Left eye independent lower-lid smile (wink).
+    LbL,
+    /// Right eye independent lower-lid smile (wink).
+    LbR,
+    /// Horizontal micro-tremble / shiver offset (logical px).
+    Jx,
+    /// Subtle ambient halo strength.
+    Halo,
+    /// Left eye independent closed-line morph (wink).
+    LnL,
+    /// Right eye independent closed-line morph (wink).
+    LnR,
 }
-pub const FACE_COUNT: usize = 24;
+pub const FACE_COUNT: usize = 33;
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -96,6 +114,15 @@ const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (0.0, 40.0, 1.0),
     (0.0, 52.0, 0.54),
     (0.0, 52.0, 0.54),
+    (0.0, 190.0, 0.6),
+    (0.0, 260.0, 0.85),
+    (0.0, 150.0, 0.7),
+    (0.0, 170.0, 0.7),
+    (0.0, 170.0, 0.7),
+    (0.0, 900.0, 1.0),
+    (0.0, 140.0, 0.8),
+    (0.0, 170.0, 1.0),
+    (0.0, 170.0, 1.0),
 ];
 
 pub type Rgb = [f32; 3];

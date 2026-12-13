@@ -5788,3 +5788,719 @@ fn tunnel_rlog_replay_transitions_cleanly() {
     assert_eq!(day_entries, 1, "expected daytime classification on entry");
     assert_eq!(day_exits, 1, "expected daytime classification on exit");
 }
+
+#[test]
+fn single_tap_random_reactions_tickle_and_priority_blocks() {
+    use super::director::TapReactKind;
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let cruise = driving();
+    run(&mut d, &mut now, cruise, 4.0);
+    assert_eq!(d.step(now + DT, cruise).scene, Scene::Cruise);
+    now += DT;
+
+    // Consecutive single taps (> 2s apart) pick non-repeating reactions and return to Cruise.
+    let mut prev_kind: Option<TapReactKind> = None;
+    for _ in 0..8 {
+        assert!(d.on_tap(now), "single tap in calm Cruise must fire");
+        let out = d.step(now + DT, cruise);
+        now += DT;
+        assert_eq!(out.scene, Scene::TapReact);
+        assert_ne!(
+            Some(out.overlays.tap_react),
+            prev_kind,
+            "consecutive single taps must not repeat the same reaction"
+        );
+        prev_kind = Some(out.overlays.tap_react);
+        run(&mut d, &mut now, cruise, 2.2);
+        assert_eq!(
+            d.step(now + DT, cruise).scene,
+            Scene::Cruise,
+            "single tap reaction must return to Cruise"
+        );
+        now += DT;
+    }
+
+    // 3 taps within 2.0 s trigger Tickle (> <), ignoring a 4th tap while active.
+    assert!(d.on_tap(now));
+    now += 0.3;
+    d.step(now, cruise);
+    assert!(d.on_tap(now));
+    now += 0.3;
+    d.step(now, cruise);
+    assert!(d.on_tap(now));
+    let tickle = d.step(now + DT, cruise);
+    now += DT;
+    assert_eq!(tickle.scene, Scene::Tickle);
+    let tg_tickle = targets(&tickle, &DAY);
+    assert_eq!(tg_tickle.face[F::Ln as usize], 1.0);
+    assert_eq!(tg_tickle.props[p::BLUSH], 1.0);
+    assert!(
+        !d.on_tap(now + 0.1),
+        "additional taps during Tickle must be ignored"
+    );
+    run(&mut d, &mut now, cruise, 2.7);
+    assert_eq!(d.step(now + DT, cruise).scene, Scene::Cruise);
+    now += DT;
+
+    // Blocked during warning, lane change, and reverse.
+    let warn = Signals {
+        critical: true,
+        ..cruise
+    };
+    d.step(now + DT, warn);
+    now += DT;
+    assert!(!d.on_tap(now), "tap during warning must be blocked");
+
+    let lane = Signals {
+        lane_change: true,
+        left_blinker: true,
+        ..cruise
+    };
+    d.step(now + DT, lane);
+    now += DT;
+    assert!(!d.on_tap(now), "tap during lane change must be blocked");
+
+    let rev = Signals {
+        gear: Gear::Reverse,
+        standstill: true,
+        v_ego: 0.0,
+        enabled: false,
+        ..cruise
+    };
+    run(&mut d, &mut now, rev, 0.8);
+    assert!(!d.on_tap(now), "tap in Reverse must be blocked");
+}
+
+#[test]
+fn long_press_petting_does_not_collide_with_horizontal_swipe() {
+    use super::{FaceTouch, PET_HOLD_SECS, PET_MAX_MOVE_PX};
+    use openpilot_ui_framework::geometry::Point;
+
+    let mut face = FaceView::new();
+    let mut touch = FaceTouch::default();
+    let mut raster = Raster::new(536, 240);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 536.0,
+        height: 240.0,
+    };
+    let cruise = driving();
+    let mut now = 0.0;
+    for _ in 0..80 {
+        now += DT;
+        face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    }
+
+    // 1. Horizontal swipe (>= 18 px) cancels before 0.5 s and fires neither Pet nor Tap.
+    touch.on_press(Point { x: 100.0, y: 120.0 }, now, &mut face);
+    touch.on_move(
+        Point {
+            x: 100.0 + PET_MAX_MOVE_PX + 2.0,
+            y: 120.0,
+        },
+        now + 0.1,
+        &mut face,
+    );
+    touch.update(true, true, now + PET_HOLD_SECS + 0.1, &mut face);
+    assert!(!touch.on_release(now + PET_HOLD_SECS + 0.15, &mut face));
+    now += PET_HOLD_SECS + 0.2;
+    face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    assert_eq!(face.output.unwrap().scene, Scene::Cruise);
+
+    // 2. Stationary hold >= 0.5 s activates Pet; releasing glides back without firing Tap.
+    touch.on_press(Point { x: 200.0, y: 120.0 }, now, &mut face);
+    touch.on_move(Point { x: 205.0, y: 123.0 }, now + 0.2, &mut face);
+    touch.update(true, true, now + PET_HOLD_SECS + 0.05, &mut face);
+    now += PET_HOLD_SECS + 0.05;
+    face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    let pet_out = face.output.unwrap();
+    assert_eq!(pet_out.scene, Scene::Pet);
+    assert!(pet_out.overlays.pet_active);
+    let tg_pet = targets(&pet_out, &DAY);
+    assert_eq!(tg_pet.face[F::Ln as usize], 1.0);
+    assert_eq!(tg_pet.props[p::BLUSH], 1.0);
+
+    // Scroller swipe interruption (interaction_gate = false) cancels petting immediately.
+    touch.update(true, false, now + 0.1, &mut face);
+    now += 0.15;
+    face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    assert_eq!(face.output.unwrap().scene, Scene::Cruise);
+}
+
+#[test]
+fn startup_greeting_covers_all_four_time_periods_and_yields_to_warnings() {
+    use super::director::GreetingKind;
+
+    for (hour, expected) in [
+        (7, GreetingKind::Morning),
+        (13, GreetingKind::Noon),
+        (19, GreetingKind::Evening),
+        (23, GreetingKind::Night),
+        (3, GreetingKind::Night),
+    ] {
+        let mut d = Director::new();
+        let off = Signals {
+            car_seen: true,
+            car_fresh: true,
+            started: false,
+            local_hour: Some(hour),
+            ..Signals::NEUTRAL
+        };
+        d.step(0.0, off);
+        let on = Signals {
+            started: true,
+            gear: Gear::Park,
+            standstill: true,
+            ..off
+        };
+        let out = d.step(0.1, on);
+        assert_eq!(
+            out.scene,
+            Scene::Greeting,
+            "hour {hour} must start Greeting"
+        );
+        assert_eq!(out.overlays.greeting, expected);
+
+        // Warning immediately preempts greeting.
+        let warn = Signals {
+            critical: true,
+            ..on
+        };
+        assert_eq!(d.step(0.2, warn).scene, Scene::Takeover);
+    }
+}
+
+#[test]
+fn drive_break_fires_every_30_minutes_with_hour_minute_captions_and_glyphs() {
+    use super::targets::{format_drive_break_caption, Caption};
+
+    for (mins, expected) in [
+        (30, "30분 주행 중"),
+        (60, "1시간 주행 중"),
+        (90, "1시간 30분 주행 중"),
+        (120, "2시간 주행 중"),
+    ] {
+        let mut cap = Caption::default();
+        format_drive_break_caption(&mut cap, mins);
+        assert_eq!(cap.as_str(), expected);
+        // Verify every character is present in the embedded Jua / Nunito glyph tables.
+        for ch in expected.chars() {
+            let found = super::glyph_data::JUA.iter().any(|g| g.0 == ch)
+                || super::glyph_data::NUNITO.iter().any(|g| g.0 == ch)
+                || super::glyph_data::LABEL.iter().any(|g| g.0 == ch);
+            assert!(found, "missing embedded glyph for '{ch}' in '{expected}'");
+        }
+    }
+
+    // Advance 30 minutes (1800 s) in calm Cruise -> fires DriveBreak with "30분 주행 중".
+    let mut d = Director::new();
+    let cruise = driving();
+    let mut now = 0.0;
+    let mut fired_mins = Vec::new();
+    for _ in 0..3700 {
+        now += 0.5;
+        let out = d.step(now, cruise);
+        if out.scene == Scene::DriveBreak
+            && fired_mins.last() != Some(&out.overlays.drive_break_mins)
+        {
+            fired_mins.push(out.overlays.drive_break_mins);
+        }
+    }
+    assert_eq!(fired_mins, vec![30]);
+}
+
+#[test]
+fn parking_ultrasonic_refined_levels_flicker_hold_relief_and_warning_priority() {
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let rev_base = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        gear: Gear::Reverse,
+        standstill: true,
+        v_ego: 0.0,
+        ..Signals::NEUTRAL
+    };
+    run(&mut d, &mut now, rev_base, 1.0);
+    assert_eq!(d.step(now + DT, rev_base).scene, Scene::GearR);
+    now += DT;
+
+    // Level 1 -> subtle warm-yellow tint, no sweat, no jitter.
+    let lv1 = Signals {
+        parking_proximity: 1,
+        ..rev_base
+    };
+    let o1 = d.step(now + DT, lv1);
+    now += DT;
+    assert_eq!(o1.scene, Scene::ParkProximity);
+    assert_eq!(o1.overlays.park_prox_level, 1);
+    let t1 = targets(&o1, &DAY);
+    assert_eq!(t1.sweat_count, 0);
+    assert_eq!(t1.face[F::Jx as usize], 0.0);
+
+    // Level 2 -> amber, 1 sweat drop, no jitter.
+    let lv2 = Signals {
+        parking_proximity: 2,
+        ..rev_base
+    };
+    let o2 = d.step(now + DT, lv2);
+    now += DT;
+    assert_eq!(o2.scene, Scene::ParkProximity);
+    let t2 = targets(&o2, &DAY);
+    assert_eq!(t2.sweat_count, 1);
+    assert_eq!(t2.face[F::Jx as usize], 0.0);
+
+    // Level 3 -> orange-coral (distinct from DAY.bad), max 2 sweat drops, no flat squash, no halo.
+    let lv3 = Signals {
+        parking_proximity: 3,
+        ..rev_base
+    };
+    let o3 = d.step(now + DT, lv3);
+    now += DT;
+    assert_eq!(o3.scene, Scene::ParkProximity);
+    let t3 = targets(&o3, &DAY);
+    assert_ne!(t3.colors[super::targets::EYE], DAY.bad);
+    assert_eq!(t3.sweat_count, 2);
+    assert!(t3.face[F::Eh as usize] >= 60.0, "no flat squashing in lv3");
+    assert_eq!(t3.face[F::Halo as usize], 0.0, "no pulsing halo in lv3");
+
+    // 3 <-> 5 flicker shorter than 0.65 s holds level 3.
+    let clear = Signals {
+        parking_proximity: 5,
+        ..rev_base
+    };
+    run(&mut d, &mut now, clear, 0.4);
+    assert_eq!(d.step(now + DT, clear).scene, Scene::ParkProximity);
+    now += DT;
+
+    // Sustained 5 >= 0.65 s triggers understated ParkClear relief.
+    run(&mut d, &mut now, clear, 0.35);
+    assert_eq!(d.step(now + DT, clear).scene, Scene::ParkClear);
+    now += DT;
+
+    // Level 3 -> 0 (sensor off / timeout) clears IMMEDIATELY with NO relief.
+    d.step(now + DT, lv3);
+    now += DT;
+    let off = Signals {
+        parking_proximity: 0,
+        ..rev_base
+    };
+    assert_eq!(d.step(now + DT, off).scene, Scene::GearR);
+
+    // Emergency warning always beats ultrasonic.
+    let warn = Signals {
+        critical: true,
+        parking_proximity: 3,
+        ..rev_base
+    };
+    assert_eq!(d.step(now + DT, warn).scene, Scene::Takeover);
+}
+
+#[test]
+fn dm_gaze_matching_thresholds_cooldowns_edge_trigger_and_blocks() {
+    use super::director::GazeReactKind;
+    use super::signals::SeatGaze;
+
+    let looking = SeatGaze {
+        face_prob: 0.95,
+        pitch: 0.02,
+        yaw: 0.05,
+        pitch_std: 0.08,
+        yaw_std: 0.08,
+    };
+    let away = SeatGaze {
+        face_prob: 0.95,
+        pitch: 0.0,
+        yaw: 0.45,
+        pitch_std: 0.08,
+        yaw_std: 0.08,
+    };
+    assert!(looking.looking_at_device());
+    assert!(!away.looking_at_device());
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let base = Signals {
+        dm_gaze_fresh: true,
+        dm_driver_gaze: away,
+        dm_passenger_gaze: away,
+        ..driving()
+    };
+    run(&mut d, &mut now, base, 4.0);
+
+    // Brief 0.4 s glance must NOT trigger.
+    let driver_look = Signals {
+        dm_driver_gaze: looking,
+        ..base
+    };
+    run(&mut d, &mut now, driver_look, 0.4);
+    assert_eq!(d.step(now + DT, driver_look).scene, Scene::Cruise);
+    now += DT;
+
+    // Sustained >= 0.8 s triggers Driver gaze match.
+    run(&mut d, &mut now, driver_look, 0.5);
+    let out = d.step(now + DT, driver_look);
+    now += DT;
+    assert_eq!(out.scene, Scene::GazeMatch);
+    assert!(matches!(out.overlays.gaze_react, GazeReactKind::Driver(_)));
+
+    // dm_level > 0 immediately aborts GazeMatch.
+    let dm_warn = Signals {
+        dm_level: 1,
+        ..driver_look
+    };
+    assert_eq!(d.step(now + DT, dm_warn).scene, Scene::Distracted);
+    now += DT;
+
+    // Passenger gaze triggers independently with 25 s cooldown; requires look-away >= 0.5 s to re-arm.
+    run(&mut d, &mut now, base, 2.5);
+    let pass_look = Signals {
+        dm_passenger_gaze: looking,
+        ..base
+    };
+    run(&mut d, &mut now, pass_look, 0.9);
+    let out_p = d.step(now + DT, pass_look);
+    now += DT;
+    assert_eq!(out_p.scene, Scene::GazeMatch);
+    let first_p = match out_p.overlays.gaze_react {
+        GazeReactKind::Passenger(v) => v,
+        other => panic!("expected Passenger gaze react, got {other:?}"),
+    };
+
+    // Continuing to stare without looking away must NOT re-trigger even after 26 s.
+    for _ in 0..56 {
+        now += 0.5;
+        let o = d.step(now, pass_look);
+        if now > 36.0 {
+            assert_ne!(o.scene, Scene::GazeMatch);
+        }
+    }
+    // Look away >= 0.5 s, then stare >= 0.8 s -> re-triggers with a non-repeating variant!
+    run(&mut d, &mut now, base, 0.7);
+    run(&mut d, &mut now, pass_look, 0.9);
+    let out_p2 = d.step(now + DT, pass_look);
+    assert_eq!(out_p2.scene, Scene::GazeMatch);
+    match out_p2.overlays.gaze_react {
+        GazeReactKind::Passenger(v) => assert_ne!(
+            v, first_p,
+            "consecutive single-seat gaze reactions must not repeat the same variant"
+        ),
+        other => panic!("expected Passenger gaze react, got {other:?}"),
+    }
+
+    // Curve (|steering_deg| > 25) blocks gaze match.
+    run(&mut d, &mut now, base, 2.5);
+    let curve_look = Signals {
+        steering_deg: 35.0,
+        dm_passenger_gaze: looking,
+        ..base
+    };
+    run(&mut d, &mut now, curve_look, 1.0);
+    assert_ne!(d.step(now + DT, curve_look).scene, Scene::GazeMatch);
+}
+
+#[test]
+fn ultrasonic_respects_driving_cues_and_preserves_reverse_r_and_hazard_render() {
+    use super::signals::Source;
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let cruise = driving();
+    run(&mut d, &mut now, cruise, 2.0);
+
+    // Auto-deceleration (Cam), Curve, and LaneChange must NEVER be preempted by ultrasonic or ParkClear.
+    let cam_prox = Signals {
+        source: Source::Hda,
+        set_kph: 80.0,
+        v_cruise: 80.0,
+        desired_speed: 60.0,
+        binding_cruise: Some(60.0),
+        v_ego: 75.0 / 3.6,
+        parking_proximity: 3,
+        ..cruise
+    };
+    assert_eq!(d.step(now + DT, cam_prox).scene, Scene::Cam);
+    now += DT;
+
+    let lane_prox = Signals {
+        lane_change: true,
+        left_blinker: true,
+        parking_proximity: 3,
+        ..cruise
+    };
+    assert_eq!(d.step(now + DT, lane_prox).scene, Scene::Lane);
+
+    // Reverse + ultrasonic lv3 + hazard lights: real Rig + Painter render keeps R chevrons & hazard arrows.
+    let mut face = FaceView::new();
+    let mut raster = Raster::new(536, 240);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 536.0,
+        height: 240.0,
+    };
+    let rev_hz_prox = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        gear: Gear::Reverse,
+        standstill: true,
+        v_ego: 0.0,
+        left_blinker: true,
+        right_blinker: true,
+        parking_proximity: 3,
+        ..Signals::NEUTRAL
+    };
+    // Render to t=1.8 s (1.8 % 0.8 = 0.2 s, inside the ON half of the 0.8 s hazard blink).
+    let mut t = 0.0;
+    for _ in 0..36 {
+        t += DT;
+        face.render_signals(rev_hz_prox, rect, t, &mut raster)
+            .unwrap();
+    }
+    let out = face.output.unwrap();
+    assert_eq!(out.scene, Scene::ParkProximity);
+    let tg = targets(&out, &DAY);
+    assert_eq!(tg.gear, b'R');
+    assert!(tg.r_t.is_some());
+    assert_eq!(tg.props[p::I_GEAR], 1.0);
+    assert_eq!(tg.props[p::HZ], 1.0);
+
+    // Check visible amber pixels in bottom R-chevron band (y: 175..238, x: 245..291)
+    // and left/right edge hazard arrow regions (x: 10..48, y: 90..150).
+    let mut r_amber = 0usize;
+    for y in 175..238 {
+        for x in 245..291 {
+            let [r, g, b, _] = raster.px[y * raster.w + x];
+            if r > 120.0 && g > 70.0 && b < 110.0 {
+                r_amber += 1;
+            }
+        }
+    }
+    assert!(
+        r_amber > 20,
+        "Reverse R chevrons must remain visibly painted during ParkProximity (amber px={r_amber})"
+    );
+    let mut hz_amber = 0usize;
+    for y in 90..150 {
+        for x in 10..48 {
+            let [r, g, b, _] = raster.px[y * raster.w + x];
+            if r > 120.0 && g > 70.0 && b < 110.0 {
+                hz_amber += 1;
+            }
+        }
+    }
+    assert!(
+        hz_amber > 10,
+        "Hazard edge arrows must remain visibly painted during ParkProximity (amber px={hz_amber})"
+    );
+}
+
+#[test]
+fn lost_pointer_up_cannot_stick_pet_held_across_new_press_or_hide() {
+    use super::{FaceTouch, PET_HOLD_SECS};
+    use openpilot_ui_framework::geometry::Point;
+
+    let mut face = FaceView::new();
+    let mut touch = FaceTouch::default();
+    let mut raster = Raster::new(536, 240);
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 536.0,
+        height: 240.0,
+    };
+    let cruise = driving();
+    let mut now = 0.0;
+    for _ in 0..60 {
+        now += DT;
+        face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    }
+
+    // Enter Pet state via 0.5 s hold.
+    touch.on_press(Point { x: 220.0, y: 120.0 }, now, &mut face);
+    touch.update(true, true, now + PET_HOLD_SECS + 0.05, &mut face);
+    now += PET_HOLD_SECS + 0.05;
+    face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    assert_eq!(face.output.unwrap().scene, Scene::Pet);
+
+    // Simulate lost pointer UP followed directly by a fresh pointer DOWN: must clear pet_held immediately.
+    touch.on_press(Point { x: 240.0, y: 120.0 }, now + 0.1, &mut face);
+    now += 0.15;
+    face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    assert_eq!(
+        face.output.unwrap().scene,
+        Scene::Cruise,
+        "fresh pointer DOWN after lost UP must never stay stuck in Pet"
+    );
+
+    // 1. Stuck widget.pressed (lost UP) auto-releases once PET_MAX_HOLD_SECS (8.0 s) elapses.
+    use super::PET_MAX_HOLD_SECS;
+    let hold_start = now;
+    touch.on_press(Point { x: 240.0, y: 120.0 }, hold_start, &mut face);
+    touch.update(true, true, hold_start + PET_HOLD_SECS + 0.1, &mut face);
+    now = hold_start + PET_HOLD_SECS + 0.1;
+    face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    assert_eq!(face.output.unwrap().scene, Scene::Pet);
+    assert!(face.output.unwrap().overlays.pet_active);
+
+    // Still pressed past 8.0 s cap -> auto-releases and returns to Cruise.
+    touch.update(true, true, hold_start + PET_MAX_HOLD_SECS + 0.05, &mut face);
+    now = hold_start + PET_MAX_HOLD_SECS + 0.45;
+    face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    assert_eq!(
+        face.output.unwrap().scene,
+        Scene::Cruise,
+        "petting must auto-release past PET_MAX_HOLD_SECS even if widget.pressed stays true"
+    );
+
+    // 2. Normal pointer UP preserves the 0.35 s smooth release tail on the following update(false, true).
+    touch.on_release(now, &mut face);
+    let t2 = now + 0.1;
+    touch.on_press(Point { x: 220.0, y: 120.0 }, t2, &mut face);
+    touch.update(true, true, t2 + PET_HOLD_SECS + 0.1, &mut face);
+    now = t2 + PET_HOLD_SECS + 0.1;
+    face.render_signals(cruise, rect, now, &mut raster).unwrap();
+    assert_eq!(face.output.unwrap().scene, Scene::Pet);
+    assert!(!touch.on_release(now + 0.05, &mut face));
+    // Next frame update(false, true) must NOT cancel the 0.35 s release tail!
+    touch.update(false, true, now + 0.10, &mut face);
+    face.render_signals(cruise, rect, now + 0.10, &mut raster)
+        .unwrap();
+    let tail = face.output.unwrap();
+    assert_eq!(
+        tail.scene,
+        Scene::Pet,
+        "0.35 s release tail must play after normal UP"
+    );
+    assert!(!tail.overlays.pet_active);
+    face.render_signals(cruise, rect, now + 0.45, &mut raster)
+        .unwrap();
+    assert_eq!(face.output.unwrap().scene, Scene::Cruise);
+}
+
+#[test]
+fn offscreen_ignition_off_and_park_time_excluded_from_30min_timer() {
+    use super::director::GreetingKind;
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+
+    // 1. Park idle for 35 minutes must NOT accumulate toward the 30-min driving refresher.
+    let park = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        gear: Gear::Park,
+        standstill: true,
+        v_ego: 0.0,
+        ..Signals::NEUTRAL
+    };
+    for _ in 0..4200 {
+        now += 0.5;
+        let out = d.step(now, park);
+        assert_ne!(
+            out.scene,
+            Scene::DriveBreak,
+            "Park time must never trigger 30-min driving refresher"
+        );
+    }
+
+    // 2. Offscreen ignition OFF (sync_background) resets state so next ignition ON fires fresh Greeting.
+    now += 1.0;
+    d.sync_background(now, false, 0.0, false);
+    let next_on = Signals {
+        started: true,
+        started_time: now + 1.0,
+        car_seen: true,
+        car_fresh: true,
+        gear: Gear::Park,
+        standstill: true,
+        local_hour: Some(8),
+        face_detected: true,
+        ..Signals::NEUTRAL
+    };
+    let out = d.step(now + 1.0, next_on);
+    assert_eq!(out.scene, Scene::Greeting);
+    assert_eq!(out.overlays.greeting, GreetingKind::Morning);
+}
+
+#[test]
+fn clock_regression_clears_shots_and_greeting_yields_to_dm_search_and_wink_is_natural() {
+    let mut d = Director::new();
+    let mut now = 10.0;
+    let cruise = driving();
+    run(&mut d, &mut now, cruise, 2.0);
+    assert!(d.on_tap(now));
+    assert_eq!(d.step(now + DT, cruise).scene, Scene::TapReact);
+
+    // Backwards clock jump clears active shot cleanly.
+    let regressed = d.step(now - 5.0, cruise);
+    assert_eq!(regressed.scene, Scene::Cruise);
+
+    // Startup Greeting must NOT overwrite DmSearch when driver face has not been detected yet.
+    let mut d2 = Director::new();
+    let off = Signals {
+        car_seen: true,
+        car_fresh: true,
+        started: false,
+        face_detected: false,
+        local_hour: Some(13),
+        ..Signals::NEUTRAL
+    };
+    d2.step(0.0, off);
+    let on_no_face = Signals {
+        started: true,
+        gear: Gear::Park,
+        standstill: true,
+        face_detected: false,
+        ..off
+    };
+    assert_eq!(d2.step(0.1, on_no_face).scene, Scene::DmSearch);
+
+    // Natural Wink (continuous eye_shape morph): right eye closes via LnR=1 (no Cv), open eye Eh=60, Er=29, LbL=0.2.
+    let ov = Overlays {
+        tap_react: super::director::TapReactKind::Wink,
+        ..Overlays::default()
+    };
+    let out_wink = Output {
+        scene: Scene::TapReact,
+        t: 0.5,
+        overlays: ov,
+        speed_dir: 1,
+        pass: None,
+        signals: cruise,
+    };
+    let tg_wink = targets(&out_wink, &DAY);
+    assert_eq!(tg_wink.face[F::LnR as usize], 1.0);
+    assert_eq!(tg_wink.face[F::LnL as usize], 0.0);
+    assert_eq!(tg_wink.face[F::Cv as usize], 0.0);
+    assert_eq!(tg_wink.face[F::Ew as usize], 70.0);
+    assert_eq!(tg_wink.face[F::Eh as usize], 60.0);
+    assert_eq!(tg_wink.face[F::Er as usize], 29.0);
+    assert_eq!(tg_wink.face[F::LbL as usize], 0.2);
+
+    // Head Tilt (approved mockup): zero asym, rot=0.184, gx=0.
+    let ov_tilt = Overlays {
+        tap_react: super::director::TapReactKind::Tilt,
+        ..Overlays::default()
+    };
+    let tg_tilt = targets(
+        &Output {
+            scene: Scene::TapReact,
+            t: 0.5,
+            overlays: ov_tilt,
+            speed_dir: 1,
+            pass: None,
+            signals: cruise,
+        },
+        &DAY,
+    );
+    assert_eq!(tg_tilt.face[F::Asym as usize], 0.0);
+    assert_eq!(tg_tilt.face[F::Rot as usize], 0.184);
+    assert_eq!(tg_tilt.face[F::Gx as usize], 0.0);
+}

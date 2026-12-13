@@ -1,7 +1,10 @@
 //! Scene → rig targets (port of mockup.html `targets()`). Where the mockup cycles demo values (DM level,
 //! curve direction, refusal reason, calibration %, …) the real signal is used instead.
 use super::{
-    director::{Badge, Corner, Output, ParkMood, React, REACT_SECS, REST_AFTER},
+    director::{
+        Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, ParkMood, React,
+        SeatGazeVariant, TapReactKind, REACT_SECS, REST_AFTER,
+    },
     math::{clamp, ease, exp, lerp, rnd, rnd_abs, sin, wrap},
     pass::{sample_pass_pose, PassMode, PassPose, Turn},
     rig::{Rgb, F, FACE_COUNT},
@@ -48,8 +51,10 @@ pub mod p {
     pub const I_TURN: usize = 32;
     /// Corner shows the lateral-only dash instead of the set speed (cross-fades between the two).
     pub const DASH: usize = 33;
+    /// Soft rounded cheek blush under both eyes.
+    pub const BLUSH: usize = 34;
 }
-pub const PROPS: usize = 34;
+pub const PROPS: usize = 35;
 
 /// Colour slots in `Targets::colors` / `Rig::colors`.
 pub const EYE: usize = 0;
@@ -75,6 +80,7 @@ pub struct Palette {
     pub down: Rgb,
     pub mint: Rgb,
     pub sweat: Rgb,
+    pub blush: Rgb,
 }
 const fn hex(v: u32) -> Rgb {
     [
@@ -99,6 +105,7 @@ pub const DAY: Palette = Palette {
     down: hex(0xFFA632),
     mint: hex(0xA6F7D8),
     sweat: hex(0x8FD3FF),
+    blush: hex(0xFF8FA3),
 };
 
 /// Short fixed-capacity caption: no allocation per frame.
@@ -274,6 +281,12 @@ pub struct Targets {
     pub sep_delta: f32,
     /// Suppress natural idle blink during active tunnel transitions.
     pub suppress_blink: bool,
+    /// Explicit blink openness multiplier (`1.0` open, `0.0` closed) for scripted double-blinks.
+    pub blink_scale: f32,
+    /// Ultrasonic sweat drop count (`0` = default single drop, `1..=2` = multi-drop).
+    pub sweat_count: u8,
+    /// Optional subtle ambient halo colour.
+    pub halo_col: Option<Rgb>,
 }
 
 impl Default for Targets {
@@ -348,6 +361,9 @@ impl Default for Targets {
             squint_b: 0.0,
             sep_delta: 0.0,
             suppress_blink: false,
+            blink_scale: 1.0,
+            sweat_count: 0,
+            halo_col: None,
         }
     }
 }
@@ -1406,6 +1422,449 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.o.suppress_blink = env > 0.01;
             }
         }
+        Scene::ParkProximity => {
+            // Preserve Reverse R chevrons and hazard arrows while showing understated ultrasonic eyes.
+            if s.gear == Gear::Reverse {
+                x.o.gear = b'R';
+                x.o.r_t = Some(t);
+                x.on(p::I_GEAR, 1.0);
+            }
+            if s.left_blinker && s.right_blinker {
+                x.on(p::HZ, 1.0);
+            }
+            // Owner-refined understated ultrasonic feedback (2026-12-13):
+            // 1: very subtle warm-yellow tint + slightly sharper focused eyes
+            // 2: soft amber tone + slightly rounder eyes + 1 clean sweat drop (no jitter)
+            // 3: soft orange-coral tone (distinct from emergency red) + slightly furrowed tense eyes
+            //    (no flat squashing) + max 2 sweat drops + very subtle tremble only (no pulsing halo)
+            x.o.suppress_blink = true;
+            let base_eye = x.o.colors[EYE];
+            match ov.park_prox_level {
+                1 => {
+                    x.eye(mix_rgb(base_eye, hex(0xFFE082), 0.35));
+                    x.set(F::Ew, 69.0);
+                    x.set(F::Eh, 81.0);
+                    x.set(F::Er, 33.0);
+                    x.set(F::Gx, sin(t * 1.6) * 6.0);
+                    x.set(F::Gy, -2.0);
+                }
+                2 => {
+                    x.eye(hex(0xFFB057));
+                    x.set(F::Ew, 76.0);
+                    x.set(F::Eh, 84.0);
+                    x.set(F::Er, 38.0);
+                    x.set(F::Gx, sin(t * 1.8) * 3.0);
+                    x.set(F::Gy, -4.0);
+                    x.on(p::SWEAT, 0.9);
+                    x.o.sweat_count = 1;
+                }
+                _ => {
+                    x.eye(hex(0xFF8368));
+                    x.set(F::Ew, 70.0);
+                    x.set(F::Eh, 68.0);
+                    x.set(F::Er, 28.0);
+                    x.set(F::LidT, 0.20);
+                    x.set(F::Tilt, 0.22);
+                    x.set(F::Gy, -6.0);
+                    x.set(F::Jx, sin(t * 22.0) * 2.2);
+                    x.on(p::SWEAT, 1.0);
+                    x.o.sweat_count = 2;
+                }
+            }
+        }
+        Scene::ParkClear => {
+            if s.gear == Gear::Reverse {
+                x.o.gear = b'R';
+                x.o.r_t = Some(t);
+                x.on(p::I_GEAR, 1.0);
+            }
+            if s.left_blinker && s.right_blinker {
+                x.on(p::HZ, 1.0);
+            }
+            // Owner-refined understated relief: smooth return to calm colour + gentle smile.
+            x.o.suppress_blink = true;
+            if t < 0.7 {
+                x.set(F::Ln, 1.0);
+                x.set(F::Cv, 11.0);
+                x.set(F::Ew, 70.0);
+                x.set(F::Gy, 2.0);
+                x.on(p::PUFF, 0.65);
+                x.o.puff_t = clamp(t / 0.7, 0.0, 1.0);
+            } else if t < 2.0 {
+                x.set(F::LidB, 0.72);
+                x.set(F::Ew, 69.0);
+                x.set(F::Gy, -1.0);
+                x.on(p::BLUSH, 0.45);
+            }
+        }
+        Scene::Greeting => {
+            x.o.suppress_blink = true;
+            match ov.greeting {
+                GreetingKind::Morning => {
+                    if t < 0.45 {
+                        x.set(F::Ln, 1.0);
+                        x.set(F::Cv, 11.0);
+                        x.set(F::Gy, 10.0);
+                    } else if t < 1.35 {
+                        let k = ease((t - 0.45) / 0.7);
+                        x.set(F::Ln, 1.0);
+                        x.set(F::Cv, -13.0 * k);
+                        x.set(F::Gy, 10.0 - 28.0 * k);
+                        x.set(F::Ew, 66.0 + 16.0 * k);
+                        x.set(F::Jx, sin(t * 34.0) * 1.6 * k);
+                    } else if t < 1.75 {
+                        x.set(F::Ew, 62.0);
+                        x.set(F::Eh, 96.0);
+                        x.set(F::Er, 30.0);
+                        x.set(F::Gy, -6.0);
+                    } else if t < 2.75 {
+                        x.set(F::LidB, 1.0);
+                        x.set(F::Hop, 0.7);
+                        x.on(p::SPARK, 1.0);
+                        x.on(p::BLUSH, 0.7);
+                    }
+                }
+                GreetingKind::Noon => {
+                    x.o.blink_scale =
+                        1.0 - pulse_window(t, 0.3, 0.2).max(pulse_window(t, 0.6, 0.2));
+                    if t < 1.0 {
+                        x.set(F::Ew, 70.0);
+                        x.set(F::Eh, 88.0);
+                        x.set(F::Er, 35.0);
+                        x.set(F::Gy, -3.0);
+                        if t > 0.75 {
+                            x.on(p::SPARK, 1.0);
+                        }
+                    } else if t < 2.05 {
+                        x.set(F::LidB, 0.88);
+                        x.set(F::Ew, 68.0);
+                        x.set(F::Gy, -2.0);
+                        if t < 1.6 {
+                            x.on(p::SPARK, 1.0);
+                        }
+                        x.on(p::BLUSH, 0.35);
+                    }
+                }
+                GreetingKind::Evening => {
+                    if t < 0.35 {
+                        x.set(F::Eh, 70.0);
+                        x.set(F::Er, 33.0);
+                    } else if t < 2.65 {
+                        x.set(F::LidB, 1.0);
+                        x.set(F::Ew, 76.0);
+                        x.set(F::Eh, 74.0);
+                        x.on(p::BLUSH, 1.0);
+                        x.set(
+                            F::Gy,
+                            2.0 + 17.0
+                                * pulse_window(t, 0.7, 0.6).max(0.75 * pulse_window(t, 1.4, 0.6)),
+                        );
+                    }
+                }
+                GreetingKind::Night => {
+                    if t < 0.55 || (1.05..1.25).contains(&t) || (1.6..1.76).contains(&t) {
+                        x.set(F::Ln, 1.0);
+                        x.set(F::Cv, 9.0);
+                        x.set(F::Gy, if t < 0.55 { 13.0 } else { 10.0 });
+                    } else if t < 1.05 {
+                        x.set(F::Ew, 70.0);
+                        x.set(F::Eh, 28.0);
+                        x.set(F::Er, 14.0);
+                        x.set(F::Gy, 11.0);
+                        x.set(F::Rot, -0.05);
+                    } else if t < 1.6 {
+                        x.set(F::Ew, 70.0);
+                        x.set(F::Eh, 42.0);
+                        x.set(F::Er, 21.0);
+                        x.set(F::Gy, 8.0);
+                        x.set(F::Rot, 0.04);
+                    } else if t < 1.95 {
+                        x.set(F::Eh, 64.0);
+                        x.set(F::Er, 31.0);
+                        x.set(F::Gy, 2.0);
+                    } else if t < 2.4 {
+                        x.set(F::Eh, 82.0);
+                        x.set(F::Er, 33.0);
+                        x.set(F::Gy, -3.0);
+                        x.set(
+                            F::Jx,
+                            sin((t - 1.95) * 28.0) * 13.0 * (1.0 - (t - 1.95) / 0.5),
+                        );
+                    } else if t < 3.25 {
+                        x.set(F::LidB, 0.88);
+                        x.set(F::Ew, 68.0);
+                        x.on(p::BLUSH, 0.6);
+                    }
+                }
+            }
+        }
+        Scene::TapReact => {
+            x.o.suppress_blink = true;
+            match ov.tap_react {
+                TapReactKind::Wink => {
+                    if (0.12..1.15).contains(&t) {
+                        // Approved continuous wink: right eye closes via lnR (k=170, z=1.0) inside
+                        // eye_shape without 80% line switch; open left eye eh=60, er=29, lbL=0.2, gy=3, rot=0.06.
+                        x.set(F::LnR, 1.0);
+                        x.set(F::Ew, 70.0);
+                        x.set(F::Eh, 60.0);
+                        x.set(F::Er, 29.0);
+                        x.set(F::LbL, 0.2);
+                        x.set(F::LbR, 0.0);
+                        x.set(F::LidB, 0.0);
+                        x.set(F::Rot, 0.06);
+                        x.set(F::Gy, 3.0);
+                        x.on(p::BLUSH, 0.55);
+                    }
+                }
+                TapReactKind::Smile => {
+                    if (0.08..1.5).contains(&t) {
+                        x.set(F::LidB, 1.0);
+                        x.set(F::Gy, -2.0);
+                        x.set(F::Hop, if (0.2..1.2).contains(&t) { 0.5 } else { 0.0 });
+                        x.on(p::BLUSH, 0.8);
+                    }
+                }
+                TapReactKind::Wow => {
+                    if (0.05..1.05).contains(&t) {
+                        x.set(F::Ew, 82.0);
+                        x.set(F::Eh, 90.0);
+                        x.set(F::Er, 42.0);
+                        x.set(F::Gy, -5.0);
+                    }
+                }
+                TapReactKind::Tilt => {
+                    if (0.08..1.55).contains(&t) {
+                        // Approved mockup: no asym, rot=0.184 (~10.5 deg), gx=0, gy=-3, eh=82, er=33.
+                        x.set(F::Rot, 0.184);
+                        x.set(F::Gx, 0.0);
+                        x.set(F::Gy, -3.0);
+                        x.set(F::Eh, 82.0);
+                        x.set(F::Er, 33.0);
+                    }
+                }
+                TapReactKind::Blink => {
+                    x.o.blink_scale =
+                        1.0 - pulse_window(t, 0.12, 0.22).max(pulse_window(t, 0.44, 0.22));
+                    if (0.68..1.2).contains(&t) {
+                        x.set(F::Ew, 70.0);
+                        x.set(F::Eh, 84.0);
+                        x.set(F::Er, 34.0);
+                        x.on(p::SPARK, 0.7);
+                    }
+                }
+                TapReactKind::Shy => {
+                    if t < 0.2 {
+                        x.set(F::Eh, 86.0);
+                        x.set(F::Er, 34.0);
+                    } else if t < 1.6 {
+                        let k = ease((t - 0.2) / 0.45);
+                        x.set(F::LidB, 0.9);
+                        x.set(F::Ew, 62.0);
+                        x.set(F::Eh, 68.0);
+                        x.set(F::Gy, 24.0 * k);
+                        x.set(F::Rot, 0.07 * k);
+                        x.set(F::Gx, if (1.0..1.3).contains(&t) { 7.0 } else { -5.0 });
+                        x.on(p::BLUSH, 1.0);
+                    }
+                }
+            }
+        }
+        Scene::Pet => {
+            x.o.suppress_blink = true;
+            if ov.pet_active {
+                let k = sin(t * 2.4);
+                x.set(F::Ln, 1.0);
+                x.set(F::Cv, 17.0);
+                x.set(F::Ew, 74.0);
+                x.set(F::Gy, 4.0);
+                x.set(F::Rot, k * 0.055);
+                x.set(F::Sx, k * 8.0);
+                x.on(p::BLUSH, 1.0);
+            }
+        }
+        Scene::Tickle => {
+            x.o.suppress_blink = true;
+            if t < 1.95 {
+                x.set(F::Ln, 1.0);
+                x.on(p::BLUSH, 1.0);
+                x.set(F::Gy, 2.0);
+                if (0.13..1.7).contains(&t) {
+                    x.set(F::Sq, 1.0);
+                    x.set(F::Jx, sin(t * 27.0) * 5.0 * (1.0 - t / 1.8));
+                }
+                if t > 1.05 {
+                    x.set(F::Rot, -0.08);
+                }
+            } else {
+                x.set(F::Gx, -12.0);
+            }
+        }
+        Scene::GazeMatch => {
+            x.o.suppress_blink = true;
+            match ov.gaze_react {
+                GazeReactKind::Driver(variant) | GazeReactKind::Passenger(variant) => {
+                    let dir = if matches!(ov.gaze_react, GazeReactKind::Driver(_)) {
+                        -1.0_f32
+                    } else {
+                        1.0_f32
+                    };
+                    match variant {
+                        SeatGazeVariant::Smile => {
+                            if t < 1.55 {
+                                x.set(F::Gx, dir * 26.0);
+                            }
+                            if t < 0.42 {
+                                x.set(F::Eh, 86.0);
+                                x.set(F::Er, 34.0);
+                            } else if t < 1.55 {
+                                x.set(F::LidB, 0.88);
+                                x.set(F::Ew, 68.0);
+                                x.on(p::BLUSH, 0.5);
+                            }
+                        }
+                        SeatGazeVariant::Wink => {
+                            if t < 1.55 {
+                                x.set(F::Gx, dir * 26.0);
+                            }
+                            if (0.25..1.45).contains(&t) {
+                                // Approved continuous wink: driver (-1) closes right eye (lnR), passenger (+1) closes left eye (lnL).
+                                x.set(F::Ew, 70.0);
+                                x.set(F::Eh, 60.0);
+                                x.set(F::Er, 29.0);
+                                if dir < 0.0 {
+                                    x.set(F::LnR, 1.0);
+                                    x.set(F::LbL, 0.2);
+                                } else {
+                                    x.set(F::LnL, 1.0);
+                                    x.set(F::LbR, 0.2);
+                                }
+                                x.set(F::Rot, dir * 0.06);
+                                x.set(F::Gy, 3.0);
+                                x.on(p::BLUSH, 0.5);
+                            }
+                        }
+                        SeatGazeVariant::Tilt => {
+                            if (0.12..1.7).contains(&t) {
+                                // Approved mockup: no asym, rot=dir*0.184, sx=dir*44 (parallel shift, gx=0), gy=-3, eh=82, er=33.
+                                x.set(F::Sx, dir * 44.0);
+                                x.set(F::Gx, 0.0);
+                                x.set(F::Rot, dir * 0.184);
+                                x.set(F::Gy, -3.0);
+                                x.set(F::Eh, 82.0);
+                                x.set(F::Er, 33.0);
+                            }
+                        }
+                        SeatGazeVariant::DoubleBlink => {
+                            if t < 1.7 {
+                                x.set(F::Gx, dir * 26.0);
+                            }
+                            x.o.blink_scale =
+                                1.0 - pulse_window(t, 0.25, 0.2).max(pulse_window(t, 0.55, 0.2));
+                            if (0.8..1.7).contains(&t) {
+                                x.set(F::LidB, 0.65);
+                                x.set(F::Ew, 70.0);
+                                x.set(F::Eh, 84.0);
+                                x.set(F::Er, 34.0);
+                                x.on(p::SPARK, 0.8);
+                            }
+                        }
+                    }
+                }
+                GazeReactKind::BothAlternate => {
+                    if t < 0.75 {
+                        x.set(F::Gx, -26.0);
+                    } else if t < 1.55 {
+                        x.set(F::Gx, 26.0);
+                    } else if (1.75..2.8).contains(&t) {
+                        x.set(F::LidB, 1.0);
+                        x.set(F::Hop, 0.6);
+                        x.on(p::BLUSH, 0.8);
+                    }
+                    if t < 1.75 {
+                        x.set(F::Eh, 84.0);
+                        x.set(F::Er, 33.0);
+                    }
+                }
+                GazeReactKind::BothShy => {
+                    if t < 0.5 {
+                        x.set(F::Eh, 88.0);
+                        x.set(F::Er, 34.0);
+                    } else if t < 2.5 {
+                        let k = ease((t - 0.5) / 0.6);
+                        x.set(F::LidB, 0.9);
+                        x.set(F::Ew, 62.0);
+                        x.set(F::Eh, 68.0);
+                        x.set(F::Gy, 24.0 * k);
+                        x.set(F::Rot, 0.07 * k);
+                        x.set(F::Gx, if (1.5..1.9).contains(&t) { 7.0 } else { -5.0 });
+                        x.on(p::BLUSH, 1.0);
+                    }
+                }
+                GazeReactKind::BothBlink => {
+                    if t < 1.6 {
+                        x.set(F::Ew, 70.0);
+                        x.set(F::Eh, 86.0);
+                        x.set(F::Er, 34.0);
+                    }
+                    x.o.blink_scale =
+                        1.0 - pulse_window(t, 0.4, 0.22).max(pulse_window(t, 0.72, 0.22));
+                    if (0.95..1.6).contains(&t) {
+                        x.on(p::SPARK, 1.0);
+                    }
+                }
+            }
+        }
+        Scene::DriveBreak => {
+            x.o.suppress_blink = true;
+            x.on(p::TXT, 1.0);
+            format_drive_break_caption(&mut x.o.caption, ov.drive_break_mins.max(30));
+            match ov.drive_break {
+                DriveBreakKind::Yawn => {
+                    if t < 0.5 {
+                        x.set(F::Ew, 70.0);
+                        x.set(F::Eh, 46.0);
+                        x.set(F::Er, 23.0);
+                        x.set(F::Gy, 5.0);
+                    } else if t < 1.9 {
+                        let k = ease((t - 0.5) / 0.8);
+                        x.set(F::Ln, 1.0);
+                        x.set(F::Cv, -15.0 * k);
+                        x.set(F::Gy, 5.0 - 18.0 * k);
+                        x.set(F::Ew, 66.0 + 12.0 * k);
+                        x.set(F::Rot, -0.06 * k);
+                        if t > 1.2 {
+                            x.on(p::SWEAT, 0.75);
+                        }
+                    } else if t < 2.4 {
+                        x.set(F::Ln, 1.0);
+                        x.set(F::Cv, 12.0);
+                        x.set(F::Gy, 7.0);
+                        x.on(p::PUFF, 1.0);
+                        x.o.puff_t = clamp((t - 1.9) / 0.5, 0.0, 1.0);
+                    } else {
+                        x.o.blink_scale =
+                            1.0 - pulse_window(t, 2.5, 0.2).max(pulse_window(t, 2.78, 0.2));
+                        x.set(F::Eh, 84.0);
+                        x.set(F::Er, 33.0);
+                    }
+                }
+                DriveBreakKind::Cheer => {
+                    if t < 0.6 {
+                        x.set(F::Ew, 86.0);
+                        x.set(F::Eh, 48.0);
+                        x.set(F::Er, 24.0);
+                        x.set(F::Gy, 15.0);
+                    } else if t < 2.3 {
+                        x.set(F::LidB, 1.0);
+                        x.set(F::Hop, 1.0);
+                        x.set(F::Gy, -3.0);
+                        x.on(p::SPARK, 1.0);
+                        x.on(p::BLUSH, 0.8);
+                    }
+                }
+            }
+        }
     }
     if let Some(pt) = ov.park_sleep_secs {
         if matches!(out.scene, Scene::Stop | Scene::Hold | Scene::Ready) {
@@ -1672,6 +2131,14 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
                 | Scene::PassLook
                 | Scene::TunnelEntry
                 | Scene::TunnelExit
+                | Scene::ParkProximity
+                | Scene::ParkClear
+                | Scene::Greeting
+                | Scene::TapReact
+                | Scene::Pet
+                | Scene::Tickle
+                | Scene::GazeMatch
+                | Scene::DriveBreak
         )
         && !yoke
         && !ov.focus
@@ -1781,4 +2248,32 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
 fn smootherstep(x: f32) -> f32 {
     let t = clamp(x, 0.0, 1.0);
     t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+fn pulse_window(p: f32, a: f32, d: f32) -> f32 {
+    if p > a && p < a + d {
+        sin(PI * (p - a) / d)
+    } else {
+        0.0
+    }
+}
+
+fn mix_rgb(a: Rgb, b: Rgb, k: f32) -> Rgb {
+    [
+        lerp(a[0], b[0], k),
+        lerp(a[1], b[1], k),
+        lerp(a[2], b[2], k),
+    ]
+}
+
+pub fn format_drive_break_caption(caption: &mut Caption, mins: u16) {
+    let hours = mins / 60;
+    let rem = mins % 60;
+    if hours == 0 {
+        let _ = write!(caption, "{mins}분 주행 중");
+    } else if rem == 0 {
+        let _ = write!(caption, "{hours}시간 주행 중");
+    } else {
+        let _ = write!(caption, "{hours}시간 {rem}분 주행 중");
+    }
 }

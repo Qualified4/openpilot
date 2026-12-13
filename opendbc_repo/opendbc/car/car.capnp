@@ -326,6 +326,7 @@ struct CarState {
   vehicleNaviCameraPoints @142 :List(VehicleNaviCameraPoint); # section points; during route loss only retained lower limits, never cap evidence
   vehicleNaviExcludeVirtual1m @143 :Bool; # confirmed passed camera for countdown, speed exclusion requires a positive cap
   vehicleNaviSectionCap @144 :Float64; # km/h after safety factor, zero uses legacy limit
+  parkingProximity @145 :UInt8; # CAN-FD 0x165 ultrasonic: 0 off/stale, 1..3 max zone proximity, 5 active clear
 
   struct VehicleNaviCameraPoint {
     speedLimit @0 :Float32; # km/h
