@@ -6,6 +6,7 @@ use super::glyphs::{self, Face};
 use super::{
     director::Badge,
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
+    pass::Turn,
     rig::{Rgb, Rig, F},
     targets::{p, Doze, FaceIcon, Palette, EYE, GPU_COLOR, NUM, SPD, WHEEL},
 };
@@ -1353,6 +1354,8 @@ pub struct Painter {
     blink_origin: f32,
     last_blink: f32,
     eye_breath: f32,
+    /// Passing-car head turn on screen and its clock, so a warning can release it without a jump.
+    turn: (Turn, f32),
     /// Nunito atlases once uploaded; without them text falls back to the renderer's Inter.
     pub glyphs: Option<Glyphs>,
 }
@@ -1371,6 +1374,7 @@ impl Painter {
             blink_origin: 0.0,
             last_blink: 1.0,
             eye_breath: 0.0,
+            turn: (Turn::default(), 0.0),
             glyphs: None,
         }
     }
@@ -1666,6 +1670,20 @@ impl Painter {
         if suppress_blink || t < self.blink_origin {
             self.blink_origin = t;
         }
+        // The look drives the turn directly. When something else takes the face, ease it out.
+        let turn = match tg.pass_pose {
+            Some(pose) => pose.turn,
+            None if self.turn.0.is_zero() => Turn::default(),
+            None => {
+                let left = self.turn.0.scaled(exp(-(t - self.turn.1).max(0.0) * 16.0));
+                if left.shift.abs() < 0.1 && t >= self.turn.1 {
+                    Turn::default()
+                } else {
+                    left
+                }
+            }
+        };
+        self.turn = (turn, t);
         // ---- eyes ----
         if e_a > 0.01 {
             // no blinking while the eyes are warning red (owner 2026-12-11); amber warnings still blink
@@ -1676,7 +1694,11 @@ impl Painter {
             let doze = tg.sleep.unwrap_or_default();
             let openness = if doze.entering {
                 lerp(self.last_blink, 1.0, ease(tg.wake_age.unwrap_or(0.0) / 0.2))
-            } else if quiet && !tg.acquiring && !suppress_blink {
+            } else if quiet
+                && !tg.acquiring
+                && !suppress_blink
+                && !tg.pass_pose.is_some_and(|pose| pose.suppress_blink)
+            {
                 let idle = t - self.blink_origin;
                 blink(if tg.slow { idle / 1.7 } else { idle })
             } else {
@@ -1820,6 +1842,13 @@ impl Painter {
                         EyeTone::Other
                     },
                 );
+                if !turn.is_zero() {
+                    for point in &mut self.mesh.points {
+                        let (x, y) =
+                            turn.apply((point.x - pen.ox) / pen.s, (point.y - pen.oy) / pen.s);
+                        *point = pen.pt(x, y);
+                    }
+                }
                 let mesh = &self.mesh;
                 pen.mesh(&mesh.points, &mesh.colors)?;
                 if lids.swirl > 0.02 {
@@ -2651,16 +2680,7 @@ impl Painter {
                 al,
             )?;
             // Cut the lens with a ring; its centre already has the body colour.
-            pen.arc(
-                fx,
-                30. + 2. * k,
-                4.75 * k,
-                3.5 * k,
-                0.,
-                2. * PI,
-                BLACK,
-                al,
-            )?;
+            pen.arc(fx, 30. + 2. * k, 4.75 * k, 3.5 * k, 0., 2. * PI, BLACK, al)?;
         }
         if a(p::I_BUMP) > 0.01 {
             let k = icon_k(p::I_BUMP);

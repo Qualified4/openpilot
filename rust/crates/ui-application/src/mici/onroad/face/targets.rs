@@ -3,6 +3,7 @@
 use super::{
     director::{Badge, Corner, Output, React, REACT_SECS, REST_AFTER},
     math::{clamp, ease, lerp, rnd, rnd_abs, sin, wrap},
+    pass::{sample_pass_pose, PassMode, PassPose},
     rig::{Rgb, F, FACE_COUNT},
     scene::{Layer, Scene},
     signals::{DriveMode, Events, Gear, DEVICE_REASONS, NO_ENTRY_REASONS},
@@ -212,6 +213,7 @@ pub struct Targets {
     pub sleep: Option<Doze>,
     pub zzz_age: Option<f32>,
     pub wake_age: Option<f32>,
+    pub pass_pose: Option<PassPose>,
     pub slow: bool,
     pub slow_gaze: bool,
     pub scan_gaze: bool,
@@ -279,6 +281,7 @@ impl Default for Targets {
             sleep: None,
             zzz_age: None,
             wake_age: None,
+            pass_pose: None,
             slow: false,
             slow_gaze: false,
             scan_gaze: false,
@@ -838,6 +841,17 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             }
         }
         Scene::Go => {}
+        Scene::PassLook => {
+            if let Some(info) = out.pass {
+                let pose = sample_pass_pose(info.mode, t, f32::from(info.dir));
+                x.set(F::Eh, 78.0 * pose.open_h);
+                x.set(F::Er, lerp(31.0, 34.0, pose.round_k));
+                x.set(F::LidT, pose.lid_t);
+                x.o.resting = info.mode == PassMode::SleepStartle;
+                x.o.slow = s.standstill;
+                x.o.pass_pose = Some(pose);
+            }
+        }
         Scene::BlinkOnly => {
             let d = if s.left_blinker { -1.0 } else { 1.0 };
             x.on(p::CHEV, 1.0);
@@ -1213,12 +1227,23 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
     }
     if ov.stopped_secs >= REST_AFTER
-        && matches!(out.scene, Scene::Stop | Scene::Hold | Scene::TrafficLight)
+        && matches!(
+            out.scene,
+            Scene::Stop | Scene::Hold | Scene::TrafficLight | Scene::PassLook
+        )
     {
         let t = ov.stopped_secs - REST_AFTER;
-        x.o.sleep = Some(Doze::at(t));
+        let mut doze = Doze::at(t);
+        if let Some(pose) = x.o.pass_pose {
+            doze.closure *= pose.doze_lid;
+            doze.pitch *= pose.doze_lean;
+            doze.roll *= pose.doze_lean;
+            doze.breath *= pose.doze_lean;
+        }
+        x.o.sleep = Some(doze);
         // Keep the glyph clock out of the pose carried into the wake animation.
         let age = t - (Doze::CLOSED + Doze::THIRD + Doze::SETTLE);
+        let age = ov.resleep_age.map_or(age, |resleep| age.min(resleep));
         if age >= 0.0 && ov.wake_age.is_none() && s.dm_level == 0 {
             x.o.zzz_age = Some(age);
         }
@@ -1429,7 +1454,10 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         let side = i8::from(ov.bsd_right) - i8::from(ov.bsd_left);
         x.set(F::Gx, 30.0 * f32::from(side));
     } else if s.started
-        && !matches!(scene, Scene::Lane | Scene::Sleep | Scene::Boot)
+        && !matches!(
+            scene,
+            Scene::Lane | Scene::Sleep | Scene::Boot | Scene::PassLook
+        )
         && !yoke
         && !ov.focus
         && x.o.sleep.is_none()

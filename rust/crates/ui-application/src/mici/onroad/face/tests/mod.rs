@@ -3,12 +3,16 @@ mod native;
 mod raster;
 
 use super::{
-    director::{Badge, Corner, Director, Output, Overlays, React},
+    director::{Badge, Corner, Director, Output, Overlays, PassInfo, React},
     on_tap,
     paint::{Painter, Pen, H, W},
+    pass::{
+        interp_spec, lift_curve, pass_curve, pass_duration, sample_pass_pose, PassMode, PassObs,
+        PassObsList, Turn, ANCHORS,
+    },
     rig::{Rig, Spring, F},
     scene::Scene,
-    signals::{DriveMode, Events, Gear, Signals, Source},
+    signals::{resolve_valid_road_limit, DriveMode, Events, Gear, Signals, Source},
     targets::{p, targets, DAY},
     FaceView, Tap,
 };
@@ -422,6 +426,7 @@ fn frame(scene: Scene, signals: Signals, t: f32) -> Output {
         t,
         overlays: Overlays::default(),
         speed_dir: 1,
+        pass: None,
     }
 }
 
@@ -1044,6 +1049,7 @@ fn face_renders_alone_within_budget_in_every_scene() {
                 t,
                 overlays: ov,
                 speed_dir: 1,
+                pass: None,
                 signals: s,
             };
             rig.update(0.05, t, targets(&o, &DAY));
@@ -1103,6 +1109,7 @@ fn nan_inputs_and_huge_gaps_stay_finite() {
         t: 0.0,
         overlays: Overlays::default(),
         speed_dir: 1,
+        pass: None,
         signals: driving(),
     };
     rig.update(0.05, 0.0, targets(&o, &DAY));
@@ -1120,6 +1127,7 @@ fn spring_is_frame_rate_independent() {
             t: 0.0,
             overlays: Overlays::default(),
             speed_dir: 1,
+            pass: None,
             signals: driving(),
         };
         let mut tg = targets(&o, &DAY);
@@ -1329,6 +1337,7 @@ fn visuals() {
                 t,
                 overlays,
                 speed_dir: 1,
+                pass: None,
                 signals: s,
             };
             rig.update(0.05, t, targets(&o, &DAY));
@@ -1522,6 +1531,7 @@ fn attentive_eyes_stay_open_while_following_and_waiting() {
                 scene,
                 t: 3.2,
                 speed_dir: 1,
+                pass: None,
                 overlays: Overlays {
                     focus: true,
                     ..Overlays::default()
@@ -1550,6 +1560,7 @@ fn following_keeps_shorter_glances_and_longer_rests() {
             scene: Scene::Cruise,
             t,
             speed_dir: 1,
+            pass: None,
             signals: Signals {
                 lead: distance.is_some(),
                 lead_d: distance.unwrap_or(0.0),
@@ -1588,6 +1599,7 @@ fn rendered_eye_matches_selected_panel_body_and_glow() {
             scene: Scene::Cruise,
             t: 1.5,
             speed_dir: 1,
+            pass: None,
             signals: driving(),
             overlays: ov(active, Corner::None),
         };
@@ -1845,6 +1857,7 @@ fn cruising_eyes_vary_while_tracking_but_not_on_close_lead() {
                 scene,
                 t,
                 speed_dir: 1,
+                pass: None,
                 signals: driving(),
                 overlays: Overlays {
                     focus: true,
@@ -1953,6 +1966,7 @@ fn blinks_keep_each_visible_eye_centered() {
             scene,
             t: 1.0,
             speed_dir: 1,
+            pass: None,
             signals: driving(),
             overlays: Overlays::default(),
         };
@@ -3063,6 +3077,7 @@ fn rendered_driving_mode_eyes_keep_distinct_bodies_and_glows() {
             scene,
             t: 1.5,
             speed_dir: 1,
+            pass: None,
             signals,
             overlays: ov(signals.lat_active, Corner::None),
         };
@@ -3844,4 +3859,561 @@ fn face_font_falls_back_only_for_the_unknown_character() {
     painter.offroad_label(&mut raster, rect, "기X7%").unwrap();
     assert_eq!(raster.texts, ["X"]);
     assert_eq!(raster.image_trace.as_ref().unwrap().len(), 3);
+}
+
+fn obs_with(
+    track_id: u64,
+    side: i8,
+    d_rel: f32,
+    y_rel: f32,
+    v_rel: f32,
+    v_lat: f32,
+) -> PassObsList {
+    let mut arr = PassObsList::default();
+    arr[0] = PassObs {
+        valid: true,
+        track_id,
+        side,
+        d_rel,
+        y_rel,
+        v_rel,
+        v_lat,
+        from_radar_state: true,
+    };
+    arr
+}
+
+fn feed_pass(
+    d: &mut Director,
+    now: &mut f64,
+    base: Signals,
+    track_id: u64,
+    side: i8,
+    v_rel_kph: f32,
+    v_lat: f32,
+    start_d: f32,
+    frames: usize,
+) -> Vec<Output> {
+    let v_rel = v_rel_kph / 3.6;
+    let y0 = if side < 0 { 3.3 } else { -3.3 };
+    let mut out = Vec::new();
+    for i in 0..frames {
+        *now += DT;
+        let t = i as f32 * DT as f32;
+        let d_rel = start_d + v_rel * t;
+        let y_rel = y0 + v_lat * t;
+        let s = Signals {
+            pass_obs: obs_with(track_id, side, d_rel, y_rel, v_rel, v_lat),
+            ..base
+        };
+        out.push(d.step(*now, s));
+    }
+    out
+}
+
+#[test]
+fn pass_anchors_and_continuous_interpolation() {
+    let expected = [
+        (10.0, 0.58, 0.64, 0.11, -0.0085),
+        (20.0, 0.43, 1.13, 0.24, -0.0335),
+        (30.0, 0.32, 1.58, 0.37, -0.0590),
+        (50.0, 0.21, 2.03, 0.49, -0.0850),
+    ];
+    for (pct, t_turn, hold, yaw, pitch) in expected {
+        let s = interp_spec(pct);
+        assert!((s.t_turn - t_turn).abs() < 1e-5, "pct={pct}");
+        assert!((s.hold - hold).abs() < 1e-5, "pct={pct}");
+        assert!((s.yaw_look - yaw).abs() < 1e-5, "pct={pct}");
+        assert!((s.pitch_look - pitch).abs() < 1e-5, "pct={pct}");
+    }
+    // Midpoint interpolation (+15% halfway between +10% and +20%)
+    let mid = interp_spec(15.0);
+    assert!((mid.t_turn - 0.505).abs() < 1e-4);
+    assert!((mid.hold - 0.885).abs() < 1e-4);
+    // Monotonic unimodal pass_curve (zero mid-stop / zero pullback)
+    let mut prev = -1.0_f32;
+    for i in 0..=100 {
+        let p = i as f32 / 100.0;
+        let u = pass_curve(p);
+        assert!(u >= prev - 1e-6, "non-monotonic at p={p}: {u} < {prev}");
+        prev = u;
+    }
+    assert!((pass_curve(0.0)).abs() < 1e-6);
+    assert!((pass_curve(1.0) - 1.0).abs() < 1e-6);
+    // Lift curve is strictly 0 for p <= 0.38 and rises smoothly to 1 at p = 1.0
+    assert_eq!(lift_curve(0.0), 0.0);
+    assert_eq!(lift_curve(0.38), 0.0);
+    assert!(lift_curve(0.69) > 0.45 && lift_curve(0.69) < 0.55);
+    assert!((lift_curve(1.0) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn pass_normal_gate_calm_10s_and_cooldown_30s() {
+    let base = Signals {
+        v_ego: 100.0 / 3.6,
+        ..driving()
+    };
+    let (mut d, mut now) = settled();
+    // Reset calm timer with a brief steering turn, then run up to 9.95s of calm straight -> must NOT trigger
+    run(
+        &mut d,
+        &mut now,
+        Signals {
+            steering_deg: 25.0,
+            ..base
+        },
+        0.5,
+    );
+    let t0 = now + DT;
+    d.step(t0, base);
+    now = t0;
+    run(&mut d, &mut now, base, 9.35);
+    let early = feed_pass(&mut d, &mut now, base, 101, -1, 30.0, 0.0, 6.0, 12);
+    assert!(
+        (now - t0) < 10.0 - 1e-3,
+        "early boundary probe must finish under 10.0s (elapsed={})",
+        now - t0
+    );
+    assert!(
+        early.iter().all(|o| o.scene != Scene::PassLook),
+        "must not trigger before 10s calm straight"
+    );
+
+    // Cross exact 10.0s calm straight boundary -> LF +30% triggers
+    let trig = feed_pass(&mut d, &mut now, base, 102, -1, 30.0, 0.0, 6.0, 12);
+    assert!(
+        (now - t0) >= 10.0,
+        "trigger probe must reach >= 10.0s (elapsed={})",
+        now - t0
+    );
+    let hit = trig
+        .iter()
+        .find(|o| o.scene == Scene::PassLook)
+        .expect("LF +30% should trigger at >= 10s calm straight");
+    let info = hit.pass.expect("pass info");
+    assert_eq!(info.dir, -1);
+    match info.mode {
+        PassMode::Normal { pct } => assert!((pct - 30.0).abs() < 2.0, "pct={pct}"),
+        other => panic!("expected Normal, got {other:?}"),
+    }
+
+    // Finish lookback, then test 30s cooldown: 10s later must NOT retrigger
+    run(&mut d, &mut now, base, 10.0);
+    let blocked = feed_pass(&mut d, &mut now, base, 103, 1, 50.0, 0.0, 6.0, 12);
+    assert!(
+        blocked.iter().all(|o| o.scene != Scene::PassLook),
+        "must respect 30s cooldown"
+    );
+
+    // After 30s total since first trigger -> RF +50% triggers
+    run(&mut d, &mut now, base, 21.0);
+    let second = feed_pass(&mut d, &mut now, base, 104, 1, 50.0, 0.0, 6.0, 12);
+    let hit2 = second
+        .iter()
+        .find(|o| o.scene == Scene::PassLook)
+        .expect("RF +50% should trigger after 30s cooldown");
+    assert_eq!(hit2.pass.expect("pass info").dir, 1);
+}
+
+#[test]
+fn pass_road_limit_guard_and_low_speed_standstill_exception() {
+    // Initial 30 residual with activeCarrot=0 and no vehicleNavi -> suppressed (0.0)
+    assert_eq!(
+        resolve_valid_road_limit(true, 0, 30, -1, 0, 0, false, 0, "", -1),
+        0.0
+    );
+    // Stale topic -> suppressed
+    assert_eq!(
+        resolve_valid_road_limit(false, 2, 30, -1, 0, 0, true, 30, "naver", 100),
+        0.0
+    );
+    // Camera-mixed road limit -> suppressed
+    assert_eq!(
+        resolve_valid_road_limit(true, 2, 30, 0, 30, 150, false, 0, "naver", 100),
+        0.0
+    );
+    // Stale naviOwnerAgeMs -> suppressed
+    assert_eq!(
+        resolve_valid_road_limit(true, 2, 30, -1, 0, 0, false, 0, "naver", 9000),
+        0.0
+    );
+    // Fresh activeCarrot=2 without camera mixing -> valid 30
+    assert_eq!(
+        resolve_valid_road_limit(true, 2, 30, -1, 0, 0, false, 0, "naver", 500),
+        30.0
+    );
+    // Fresh vehicleNaviActive -> valid, takes conservative max if both present
+    assert_eq!(
+        resolve_valid_road_limit(true, 2, 30, -1, 0, 0, true, 50, "naver", 500),
+        50.0
+    );
+
+    // Standstill with unknown road limit (0.0) -> suppressed
+    let stop_unknown = Signals {
+        standstill: true,
+        v_ego: 0.0,
+        valid_road_limit_kph: 0.0,
+        ..driving()
+    };
+    let (mut d, mut now) = settled();
+    run(&mut d, &mut now, stop_unknown, 2.0);
+    let out = feed_pass(&mut d, &mut now, stop_unknown, 201, -1, 60.0, 0.0, 5.0, 12);
+    assert!(out.iter().all(|o| o.scene != Scene::PassLook));
+
+    // Expire track 201 while road limit is still unknown, then switch to valid limit 30
+    run(&mut d, &mut now, stop_unknown, 0.5);
+    let stop_30 = Signals {
+        valid_road_limit_kph: 30.0,
+        ..stop_unknown
+    };
+    let out44 = feed_pass(&mut d, &mut now, stop_30, 202, -1, 44.0, 0.0, 5.0, 12);
+    assert!(out44.iter().all(|o| o.scene != Scene::PassLook));
+
+    // Standstill with valid limit 30, side car 45 km/h (== 1.5x) -> immediate LowAwake (no 15s wait)
+    let out45 = feed_pass(&mut d, &mut now, stop_30, 203, -1, 45.0, 0.0, 5.0, 12);
+    let hit = out45
+        .iter()
+        .find(|o| o.scene == Scene::PassLook)
+        .expect("standstill 1.5x should trigger immediately");
+    assert_eq!(hit.pass.expect("pass").mode, PassMode::LowAwake);
+}
+
+#[test]
+fn pass_suppresses_bsd_only_crossing_and_preempts_on_warn_dm_go() {
+    let base = Signals {
+        v_ego: 100.0 / 3.6,
+        ..driving()
+    };
+    let (mut d, mut now) = settled();
+    run(&mut d, &mut now, base, 16.0);
+
+    // 0x162 blindspot alone must NEVER trigger PassLook
+    let bsd_only = Signals {
+        left_blindspot: true,
+        ..base
+    };
+    let out_bsd = run(&mut d, &mut now, bsd_only, 1.5);
+    assert!(out_bsd.iter().all(|o| o.scene != Scene::PassLook));
+
+    // Crossing vehicle (high v_lat = 2.5 m/s) must be suppressed
+    let out_cross = feed_pass(&mut d, &mut now, base, 301, -1, 30.0, 2.5, 6.0, 12);
+    assert!(out_cross.iter().all(|o| o.scene != Scene::PassLook));
+
+    // Trigger valid pass, then preempt immediately with FCW
+    let trig = feed_pass(&mut d, &mut now, base, 302, 1, 30.0, 0.0, 6.0, 12);
+    assert!(trig.iter().any(|o| o.scene == Scene::PassLook));
+    let fcw = d.step(now + DT, Signals { fcw: true, ..base });
+    assert_eq!(fcw.scene, Scene::Fcw);
+
+    // Preempt SleepStartle on standstill departure (Scene::Go)
+    let stop_30 = Signals {
+        standstill: true,
+        v_ego: 0.0,
+        valid_road_limit_kph: 30.0,
+        ..driving()
+    };
+    let (mut d2, mut now2) = settled();
+    run(&mut d2, &mut now2, stop_30, 36.0); // asleep since 34.2 s
+    let trig2 = feed_pass(&mut d2, &mut now2, stop_30, 303, -1, 45.0, 0.0, 5.0, 12);
+    let hit2 = trig2
+        .iter()
+        .find(|o| o.scene == Scene::PassLook)
+        .expect("sleep startle should trigger");
+    assert_eq!(hit2.pass.expect("pass").mode, PassMode::SleepStartle);
+
+    // Departure (!standstill) preempts immediately with Scene::Go
+    let dep = d2.step(
+        now2 + DT,
+        Signals {
+            standstill: false,
+            v_ego: 2.0,
+            ..stop_30
+        },
+    );
+    assert_eq!(dep.scene, Scene::Go);
+}
+
+#[test]
+fn pass_sleep_startle_opens_the_eyes_then_dozes_off_again() {
+    let stop_30 = Signals {
+        standstill: true,
+        v_ego: 0.0,
+        valid_road_limit_kph: 30.0,
+        ..driving()
+    };
+    let (mut d, mut now) = settled();
+    let before = targets(&last(&run(&mut d, &mut now, stop_30, 38.0)), &DAY);
+    let asleep = before.sleep.expect("asleep at 38 s");
+    assert!(asleep.closure > 0.99 && before.zzz_age.is_some());
+
+    let trig = feed_pass(&mut d, &mut now, stop_30, 401, 1, 45.0, 0.0, 5.0, 5);
+    let first = last(&trig);
+    assert_eq!(first.pass.expect("pass").mode, PassMode::SleepStartle);
+    let at_start = targets(&first, &DAY).sleep.expect("doze at trigger");
+    assert!(
+        (at_start.roll - asleep.roll).abs() < 1e-3,
+        "no jump into the look"
+    );
+
+    let awake = targets(&last(&run(&mut d, &mut now, stop_30, 1.5)), &DAY);
+    let doze = awake.sleep.expect("doze stays tracked");
+    assert_eq!((doze.closure, doze.roll), (0.0, 0.0));
+    assert!(awake.zzz_age.is_none());
+    assert!(awake.pass_pose.expect("pose").turn.yaw > 0.48);
+
+    // The handoff back to Stop continues the same doze; its glyphs start over.
+    let mut previous: Option<f32> = None;
+    let mut glyphs = 0.0;
+    for o in run(&mut d, &mut now, stop_30, 5.0) {
+        let tg = targets(&o, &DAY);
+        let doze = tg.sleep.expect("doze");
+        if let Some(previous) = previous {
+            assert!((doze.closure - previous).abs() < 0.2, "eyelid jump");
+        }
+        previous = Some(doze.closure);
+        glyphs = tg.zzz_age.unwrap_or(0.0);
+    }
+    assert!(previous.expect("frames") > 0.99);
+    assert!(glyphs > 0.5 && glyphs < 3.0, "zzz age {glyphs}");
+}
+
+#[test]
+fn pass_gate_and_turn_edges() {
+    // +10 km/h is not +10 %: 120 km/h needs 12.
+    for (ego, diff, side, expect) in [
+        (120.0, 11.0, -1, false),
+        (120.0, 12.5, 1, true),
+        (60.0, 9.5, -1, false),
+        (60.0, 10.5, -1, true),
+        (49.0, 40.0, -1, false),
+    ] {
+        let base = Signals {
+            v_ego: ego / 3.6,
+            ..driving()
+        };
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, base, 16.0);
+        let out = feed_pass(&mut d, &mut now, base, 7, side, diff, 0.0, 6.0, 24);
+        assert_eq!(
+            out.iter().any(|o| o.scene == Scene::PassLook),
+            expect,
+            "{ego} +{diff}"
+        );
+    }
+    assert_eq!(Turn::default().apply(123.0, 45.0), (123.0, 45.0));
+    for (pct, reach) in [(10.0, 0.58), (20.0, 0.43), (30.0, 0.32), (50.0, 0.21)] {
+        for dir in [-1.0, 1.0] {
+            let mode = PassMode::Normal { pct };
+            let full = sample_pass_pose(mode, reach, dir).turn;
+            assert!((full.yaw - dir * interp_spec(pct).yaw_look).abs() < 1e-4);
+            assert!(sample_pass_pose(mode, reach - 0.05, dir).turn.yaw.abs() < full.yaw.abs());
+            let end = sample_pass_pose(mode, pass_duration(mode) as f32, dir).turn;
+            assert!(end.yaw.abs() < 1e-4 && end.shift.abs() < 1e-3);
+        }
+    }
+}
+
+#[test]
+fn pass_render_moves_with_direction_speed_and_lift() {
+    let dump = std::env::var("MICI_PASS_DUMP_DIR").ok();
+    let mut raster = Raster::new(W as usize, H as usize);
+    let mut render = |name: &str, mode: PassMode, dir: i8, at: f32, stopped: f32| {
+        let mut rig = Rig::new();
+        let mut painter = Painter::new();
+        let o = Output {
+            scene: Scene::PassLook,
+            t: at,
+            overlays: Overlays {
+                eye_on: true,
+                stopped_secs: stopped,
+                ..Overlays::default()
+            },
+            speed_dir: 1,
+            pass: Some(PassInfo { dir, mode }),
+            signals: driving(),
+        };
+        for _ in 0..80 {
+            rig.update(0.05, at, targets(&o, &DAY));
+        }
+        raster
+            .px
+            .iter_mut()
+            .for_each(|px| *px = [0.0, 0.0, 0.0, 1.0]);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 1.0,
+            calls: 0,
+        };
+        painter
+            .paint(&mut pen, &rig, &DAY, 1.0, None)
+            .expect("paint");
+        if let Some(dir) = &dump {
+            std::fs::create_dir_all(dir).expect("dir");
+            std::fs::write(format!("{dir}/{name}.png"), raster.png()).expect("png");
+        }
+        let (mut x, mut y, mut n) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (i, px) in raster.px.iter().enumerate() {
+            if px[1] > 80.0 {
+                x += (i % raster.w) as f64;
+                y += (i / raster.w) as f64;
+                n += 1.0;
+            }
+        }
+        assert!(n > 500.0, "{name}: {n} px");
+        (x / n, y / n)
+    };
+    let (x0, y0) = render("neutral", PassMode::Normal { pct: 10.0 }, -1, 0.0, 0.0);
+    let (mut reach, mut lift) = (0.0, -0.5);
+    for anchor in ANCHORS {
+        let mode = PassMode::Normal { pct: anchor.pct };
+        let at = anchor.t_turn + 0.5 * anchor.hold;
+        let left = render(&format!("pass_{}_lf", anchor.pct), mode, -1, at, 0.0);
+        let right = render(&format!("pass_{}_rf", anchor.pct), mode, 1, at, 0.0);
+        assert!((left.0 + right.0 - 2.0 * x0).abs() < 2.0, "symmetry");
+        assert!(right.0 - x0 > reach && x0 - left.0 > reach);
+        assert!(y0 - left.1 > lift && (left.1 - right.1).abs() < 1.5);
+        (reach, lift) = (right.0 - x0, y0 - left.1);
+    }
+    assert!((7.0..14.0).contains(&lift), "+50 % lift {lift}");
+    let low = render("low_awake_lf", PassMode::LowAwake, -1, 1.4, 0.0);
+    assert!(x0 - low.0 > 50.0);
+    let startled = render("startle_hold_lf", PassMode::SleepStartle, -1, 1.6, 40.6);
+    assert!(x0 - startled.0 > 50.0);
+    render("startle_resleep", PassMode::SleepStartle, -1, 5.5, 44.5);
+}
+
+#[test]
+fn pass_short_dm_look_grace_and_boundaries() {
+    let base = Signals {
+        v_ego: 100.0 / 3.6,
+        ..driving()
+    };
+    let dm = Signals {
+        dm_pose: true,
+        pose_yaw: 0.35,
+        ..base
+    };
+    let reset_calm = |d: &mut Director, now: &mut f64| {
+        run(
+            d,
+            now,
+            Signals {
+                steering_deg: 25.0,
+                ..base
+            },
+            0.3,
+        );
+    };
+
+    // 1. Repeated short DmLook (< 0.5s each) preserves calm accumulation across 10s
+    let (mut d, mut now) = settled();
+    reset_calm(&mut d, &mut now);
+    run(&mut d, &mut now, base, 6.0);
+    run(&mut d, &mut now, dm, 0.2);
+    run(&mut d, &mut now, base, 2.0);
+    run(&mut d, &mut now, dm, 0.3);
+    run(&mut d, &mut now, base, 2.0);
+    let trig = feed_pass(&mut d, &mut now, base, 501, -1, 30.0, 0.0, 6.0, 12);
+    assert!(
+        trig.iter().any(|o| o.scene == Scene::PassLook),
+        "repeated short DmLook (<0.5s each) must preserve 10s calm"
+    );
+
+    // 2a. Exact 0.499s DmLook ending frame preserves calm
+    let (mut d, mut now) = settled();
+    reset_calm(&mut d, &mut now);
+    run(&mut d, &mut now, base, 6.0);
+    let t_dm = now + 0.05;
+    assert_eq!(d.step(t_dm, dm).scene, Scene::DmLook);
+    assert_eq!(d.step(t_dm + 0.45, dm).scene, Scene::DmLook);
+    now = t_dm + 0.499;
+    d.step(now, base);
+    run(&mut d, &mut now, base, 4.0);
+    let trig499 = feed_pass(&mut d, &mut now, base, 502, -1, 30.0, 0.0, 6.0, 12);
+    assert!(
+        trig499.iter().any(|o| o.scene == Scene::PassLook),
+        "0.499s DmLook must preserve calm"
+    );
+
+    // 2b. Exact 0.500s ending frame boundary resets calm (even if last DmLook frame was 0.48s)
+    let (mut d, mut now) = settled();
+    reset_calm(&mut d, &mut now);
+    run(&mut d, &mut now, base, 6.0);
+    let t_dm = now + 0.05;
+    assert_eq!(d.step(t_dm, dm).scene, Scene::DmLook);
+    assert_eq!(d.step(t_dm + 0.48, dm).scene, Scene::DmLook);
+    now = t_dm + 0.500;
+    d.step(now, base);
+    run(&mut d, &mut now, base, 4.0);
+    let blk500 = feed_pass(&mut d, &mut now, base, 503, -1, 30.0, 0.0, 6.0, 12);
+    assert!(
+        blk500.iter().all(|o| o.scene != Scene::PassLook),
+        "0.500s DmLook ending frame must reset calm"
+    );
+
+    // 2c. > 0.500s continuous DmLook resets calm
+    let (mut d, mut now) = settled();
+    reset_calm(&mut d, &mut now);
+    run(&mut d, &mut now, base, 6.0);
+    run(&mut d, &mut now, dm, 0.6);
+    run(&mut d, &mut now, base, 4.0);
+    let blk600 = feed_pass(&mut d, &mut now, base, 504, -1, 30.0, 0.0, 6.0, 12);
+    assert!(
+        blk600.iter().all(|o| o.scene != Scene::PassLook),
+        ">0.5s DmLook must reset calm"
+    );
+
+    // 3. No PassLook display during short DmLook, then triggers once DmLook ends;
+    //    and active PassLook is still preempted by DmLook.
+    let (mut d, mut now) = settled();
+    run(&mut d, &mut now, base, 11.0);
+    let during_dm = feed_pass(&mut d, &mut now, dm, 505, -1, 30.0, 0.0, 6.0, 7);
+    assert!(
+        during_dm.iter().all(|o| o.scene == Scene::DmLook),
+        "PassLook must not display during DmLook"
+    );
+    let after_dm = feed_pass(&mut d, &mut now, base, 506, 1, 30.0, 0.0, 6.0, 12);
+    assert!(
+        after_dm.iter().any(|o| o.scene == Scene::PassLook),
+        "calm must stay ready after <0.5s DmLook ends"
+    );
+    let preempted = d.step(now + DT, dm);
+    assert_eq!(preempted.scene, Scene::DmLook);
+
+    // 4. Overlap with another reset reason (a_ego >= 1.2) during short DmLook resets calm
+    let (mut d, mut now) = settled();
+    reset_calm(&mut d, &mut now);
+    run(&mut d, &mut now, base, 6.0);
+    run(&mut d, &mut now, dm, 0.1);
+    run(&mut d, &mut now, Signals { a_ego: 1.5, ..dm }, 0.1);
+    run(&mut d, &mut now, base, 4.0);
+    let blk_overlap = feed_pass(&mut d, &mut now, base, 507, -1, 30.0, 0.0, 6.0, 12);
+    assert!(
+        blk_overlap.iter().all(|o| o.scene != Scene::PassLook),
+        "overlap with a_ego >= 1.2 during short DmLook must reset calm"
+    );
+
+    // 5. Warning preemption (Distracted / FCW) during short DmLook resets calm
+    let (mut d, mut now) = settled();
+    reset_calm(&mut d, &mut now);
+    run(&mut d, &mut now, base, 6.0);
+    run(&mut d, &mut now, dm, 0.1);
+    let warn = d.step(
+        now + DT,
+        Signals {
+            dm_vision: true,
+            dm_level: 1,
+            ..dm
+        },
+    );
+    assert_eq!(warn.scene, Scene::Distracted);
+    now += DT;
+    run(&mut d, &mut now, base, 4.0);
+    let blk_warn = feed_pass(&mut d, &mut now, base, 508, -1, 30.0, 0.0, 6.0, 12);
+    assert!(
+        blk_warn.iter().all(|o| o.scene != Scene::PassLook),
+        "DM warning during short DmLook must reset calm"
+    );
 }

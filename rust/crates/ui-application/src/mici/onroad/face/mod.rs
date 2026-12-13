@@ -6,6 +6,7 @@ mod glyph_data;
 mod glyphs;
 pub mod math;
 pub mod paint;
+pub mod pass;
 pub mod rig;
 pub mod scene;
 pub mod signals;

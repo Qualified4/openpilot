@@ -103,6 +103,7 @@ scenes! {
     Fcw => ("fcw", P0),
     Takeover => ("takeover", P0),
     Fault => ("fault", P0),
+    PassLook => ("pass_look", P2),
 }
 
 impl Scene {
@@ -148,6 +149,7 @@ impl Scene {
                 | Scene::Cam
                 | Scene::Bump
                 | Scene::School
+                | Scene::PassLook
         )
     }
 }

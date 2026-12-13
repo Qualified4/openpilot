@@ -1,5 +1,6 @@
 //! One frame of inputs for the face, copied out of the SubMaster and UI state.
 //! A topic that is missing or unreadable falls back to the neutral value: the face never fails a frame.
+use super::pass::{PassObs, PassObsList};
 use crate::{
     signal_display,
     state::{messages, UiState},
@@ -192,6 +193,10 @@ pub struct Signals {
     pub events: Events,
     pub device_reason: u8,
     pub no_entry_reason: u8,
+    /// Fresh, verified road speed limit in km/h (0.0 when unknown, stale, initial-30 default, or camera-mixed).
+    pub valid_road_limit_kph: f32,
+    /// Near-range adjacent-lane passing candidates from fresh `radarState` / `liveTracks` (never 0x162 alone).
+    pub pass_obs: PassObsList,
 }
 
 impl Signals {
@@ -327,6 +332,17 @@ impl Signals {
         events: Events(0),
         device_reason: 0,
         no_entry_reason: 0,
+        valid_road_limit_kph: 0.0,
+        pass_obs: [PassObs {
+            valid: false,
+            track_id: 0,
+            side: 0,
+            d_rel: 0.0,
+            y_rel: 0.0,
+            v_rel: 0.0,
+            v_lat: 0.0,
+            from_radar_state: false,
+        }; 8],
     };
 
     /// Reads one frame. Each source is read on its own so one bad topic only neutralises its own fields.
@@ -343,6 +359,8 @@ impl Signals {
         let _ = selfdrive(&mut s, sm);
         let _ = control(&mut s, sm);
         let _ = radar(&mut s, sm);
+        let _ = passing(&mut s, sm);
+        let _ = live_tracks(&mut s, sm);
         let _ = plan(&mut s, sm, lights);
         let _ = model(&mut s, sm);
         let _ = monitoring(&mut s, sm);
@@ -373,6 +391,90 @@ impl Signals {
         fix(&mut self.lockout_recovery, 100.0);
         fix(&mut self.cal_perc, 100.0);
         fix(&mut self.desired_speed, 0.0);
+        fix(&mut self.valid_road_limit_kph, 0.0);
+        for obs in &mut self.pass_obs {
+            if !obs.valid
+                || !obs.d_rel.is_finite()
+                || !obs.y_rel.is_finite()
+                || !obs.v_rel.is_finite()
+                || !obs.v_lat.is_finite()
+            {
+                *obs = PassObs::default();
+            }
+        }
+    }
+}
+
+/// Resolves a fresh, non-camera-mixed road speed limit in km/h for the low-speed/standstill exception.
+/// Returns 0.0 whenever the limit is unconfirmed, stale, initial-30 residual, or camera-only.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_valid_road_limit(
+    carrot_fresh: bool,
+    active_carrot: i32,
+    road_limit: i32,
+    x_spd_type: i32,
+    x_spd_limit: i32,
+    x_spd_dist: i32,
+    vehicle_navi_active: bool,
+    vehicle_navi_speed: i32,
+    navi_owner: &str,
+    navi_owner_age_ms: i32,
+) -> f32 {
+    if !carrot_fresh {
+        return 0.0;
+    }
+    let veh = if vehicle_navi_active && (20..=140).contains(&vehicle_navi_speed) {
+        Some(vehicle_navi_speed as f32)
+    } else {
+        None
+    };
+    let owner_fresh = navi_owner.is_empty() || (0..=5000).contains(&navi_owner_age_ms);
+    let camera_mixed =
+        x_spd_type >= 0 && x_spd_dist > 0 && x_spd_limit > 0 && x_spd_limit == road_limit;
+    let ext =
+        if active_carrot >= 2 && owner_fresh && (20..=140).contains(&road_limit) && !camera_mixed {
+            Some(road_limit as f32)
+        } else {
+            None
+        };
+    match (veh, ext) {
+        (Some(a), Some(b)) => a.max(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => 0.0,
+    }
+}
+
+fn topic_fresh_against_car(sm: &State, name: &str, max_skew_ns: u64) -> bool {
+    let Ok(topic) = sm.topic(name) else {
+        return false;
+    };
+    if !topic.seen || !topic.alive || !topic.valid {
+        return false;
+    }
+    if let Ok(car) = sm.topic("carState") {
+        if car.seen && car.log_mono_time > 0 && topic.log_mono_time > 0 {
+            if topic.log_mono_time.abs_diff(car.log_mono_time) > max_skew_ns {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn push_pass_obs(s: &mut Signals, obs: PassObs) {
+    if let Some(existing) = s
+        .pass_obs
+        .iter_mut()
+        .find(|slot| slot.valid && slot.track_id == obs.track_id && slot.side == obs.side)
+    {
+        if obs.from_radar_state && !existing.from_radar_state {
+            *existing = obs;
+        }
+        return;
+    }
+    if let Some(slot) = s.pass_obs.iter_mut().find(|slot| !slot.valid) {
+        *slot = obs;
     }
 }
 
@@ -443,6 +545,105 @@ fn radar(s: &mut Signals, sm: &State) -> Read {
     s.lead = lead.get_status();
     s.lead_d = lead.get_d_rel();
     s.lead_v = lead.get_v_rel();
+    Ok(())
+}
+
+fn passing(s: &mut Signals, sm: &State) -> Read {
+    let rs = messages::radar_state(sm)?;
+    if topic_fresh_against_car(sm, "radarState", 500_000_000) {
+        for (side, list) in [(-1_i8, rs.get_leads_left()?), (1_i8, rs.get_leads_right()?)] {
+            for ld in list {
+                let tid = ld.get_radar_track_id();
+                if !ld.get_status() || (!ld.get_radar() && tid < 0) {
+                    continue;
+                }
+                let d_rel = ld.get_d_rel();
+                let y_rel = ld.get_y_rel();
+                let v_rel = ld.get_v_rel();
+                let v_lat = ld.get_v_lat();
+                if (0.5..=28.0).contains(&d_rel)
+                    && (1.6..=4.8).contains(&y_rel.abs())
+                    && v_rel >= 2.5
+                    && v_lat.abs() <= 1.8
+                {
+                    push_pass_obs(
+                        s,
+                        PassObs {
+                            valid: true,
+                            track_id: if tid >= 0 {
+                                tid as u64
+                            } else {
+                                // Stable synthetic bucket when track_id is unavailable
+                                0x8000_0000_0000_0000 | if side < 0 { 1 } else { 2 }
+                            },
+                            side,
+                            d_rel,
+                            y_rel,
+                            v_rel,
+                            v_lat,
+                            from_radar_state: true,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn live_tracks(s: &mut Signals, sm: &State) -> Read {
+    if !topic_fresh_against_car(sm, "liveTracks", 500_000_000) {
+        return Ok(());
+    }
+    let topic = sm.topic("liveTracks")?;
+    let event::Which::LiveTracks(value) = topic.event()?.which()? else {
+        return Ok(());
+    };
+    let rd = value?;
+    if let Ok(err) = rd.get_errors() {
+        if err.get_can_error()
+            || err.get_radar_fault()
+            || err.get_wrong_config()
+            || err.get_radar_unavailable_temporary()
+        {
+            return Ok(());
+        }
+    }
+    let display = rd.get_display_points()?;
+    let pts = if rd.get_has_display_data() && !display.is_empty() {
+        display
+    } else {
+        rd.get_points()?
+    };
+    for p in pts {
+        if !p.get_measured() {
+            continue;
+        }
+        let d_rel = p.get_d_rel();
+        let y_rel = p.get_y_rel();
+        let v_rel = p.get_v_rel();
+        let v_lat = p.get_yv_rel();
+        if (0.5..=28.0).contains(&d_rel)
+            && (1.6..=4.8).contains(&y_rel.abs())
+            && v_rel >= 2.5
+            && v_lat.abs() <= 1.8
+        {
+            let side = if y_rel > 0.0 { -1 } else { 1 };
+            push_pass_obs(
+                s,
+                PassObs {
+                    valid: true,
+                    track_id: p.get_track_id(),
+                    side,
+                    d_rel,
+                    y_rel,
+                    v_rel,
+                    v_lat,
+                    from_radar_state: false,
+                },
+            );
+        }
+    }
     Ok(())
 }
 
@@ -606,6 +807,24 @@ fn carrot(s: &mut Signals, sm: &State) -> Read {
     };
     s.turn_dist = man.get_x_dist_to_turn();
     s.vturn_speed = man.get_v_turn_speed();
+    let carrot_fresh = topic_fresh_against_car(sm, "carrotMan", 5_000_000_000);
+    let navi_owner = man
+        .get_navi_owner()
+        .ok()
+        .and_then(|t| t.to_str().ok())
+        .unwrap_or("");
+    s.valid_road_limit_kph = resolve_valid_road_limit(
+        carrot_fresh,
+        man.get_active_carrot(),
+        s.road_limit,
+        man.get_x_spd_type(),
+        man.get_x_spd_limit(),
+        man.get_x_spd_dist(),
+        man.get_vehicle_navi_active(),
+        man.get_vehicle_navi_speed(),
+        navi_owner,
+        man.get_navi_owner_age_ms(),
+    );
     Ok(())
 }
 

@@ -1,6 +1,10 @@
 //! Pure state machine: (Signals, now) → which scene the face plays, how far into it, and the
 //! always-on overlays. No drawing and no messaging, so every rule here is unit tested on its own.
 use super::{
+    pass::{
+        pass_duration, PassMode, PassTracker, CALM_STRAIGHT_SECS, DM_LOOK_GRACE_SECS,
+        PASS_COOLDOWN_SECS, RESLEEP_GLYPHS,
+    },
     scene::Scene,
     signals::{Calibration, Events, Gear, Signals, Source},
 };
@@ -60,6 +64,8 @@ pub struct Overlays {
     /// Suppress the ordinary Go bounce for the entire launch after a doze.
     pub from_rest: bool,
     pub wake_age: Option<f32>,
+    /// Seconds since the doze settled again after a passing car startled it (negative before that).
+    pub resleep_age: Option<f32>,
 }
 
 /// One control axis switching while the other state (engaged) holds.
@@ -74,6 +80,108 @@ pub enum React {
 pub const REACT_SECS: f32 = 0.8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PassInfo {
+    /// -1 left, 1 right.
+    pub dir: i8,
+    pub mode: PassMode,
+}
+
+/// Passing-car look: the radar tracker plus the calm, cooldown and re-sleep clocks.
+struct PassWatch {
+    tracker: PassTracker,
+    calm_since: Option<f64>,
+    dm_look_since: Option<f64>,
+    active: Option<(PassInfo, f64)>,
+    last_trigger: f64,
+    resleep_at: Option<f64>,
+}
+
+impl PassWatch {
+    fn new() -> Self {
+        Self {
+            tracker: PassTracker::new(),
+            calm_since: None,
+            dm_look_since: None,
+            active: None,
+            last_trigger: f64::NEG_INFINITY,
+            resleep_at: None,
+        }
+    }
+
+    fn reset(&mut self, now: f64) {
+        *self = Self {
+            last_trigger: self.last_trigger.min(now),
+            ..Self::new()
+        };
+    }
+
+    /// `open`: only an ordinary driving or waiting face is showing, so the look may play.
+    /// `dm_look`: `Scene::DmLook` alone (while fresh and camera-clear); brief glances under
+    /// `DM_LOOK_GRACE_SECS` preserve existing calm accumulation without allowing a trigger.
+    fn step(
+        &mut self,
+        now: f64,
+        s: &Signals,
+        open: bool,
+        dm_look: bool,
+        stopped_since: Option<f64>,
+    ) -> Option<(PassInfo, f64)> {
+        let ego_kph = (s.v_ego * 3.6).max(0.0);
+        let calm_motion = s.gear == Gear::Drive
+            && !s.standstill
+            && ego_kph >= 50.0
+            && s.steering_deg.abs() <= 15.0
+            && s.a_ego.abs() < 1.2
+            && s.face_detected;
+        if open && calm_motion {
+            if let Some(since) = self.dm_look_since.take() {
+                if now - since >= DM_LOOK_GRACE_SECS - 1e-6 {
+                    self.calm_since = None;
+                }
+            }
+            self.calm_since.get_or_insert(now);
+        } else if dm_look && calm_motion && self.calm_since.is_some() {
+            let since = *self.dm_look_since.get_or_insert(now);
+            if now - since >= DM_LOOK_GRACE_SECS - 1e-6 {
+                self.calm_since = None;
+                self.dm_look_since = None;
+            }
+        } else {
+            self.calm_since = None;
+            self.dm_look_since = None;
+        }
+        if !s.standstill {
+            self.resleep_at = None;
+        }
+        self.active = self
+            .active
+            .filter(|(info, start)| open && now - start < pass_duration(info.mode));
+        let trigger = self.tracker.step(
+            now,
+            &s.pass_obs,
+            ego_kph,
+            self.calm_since
+                .is_some_and(|since| now - since >= CALM_STRAIGHT_SECS - 1e-6),
+            (s.valid_road_limit_kph >= 20.0).then_some(s.valid_road_limit_kph),
+            s.standstill && stopped_since.is_some_and(|at| (now - at) as f32 >= REST_AFTER),
+            open && self.active.is_none() && now - self.last_trigger >= PASS_COOLDOWN_SECS - 1e-6,
+        );
+        if let Some(trigger) = trigger {
+            self.last_trigger = now;
+            if trigger.mode == PassMode::SleepStartle {
+                self.resleep_at = Some(now + RESLEEP_GLYPHS);
+            }
+            let info = PassInfo {
+                dir: trigger.dir,
+                mode: trigger.mode,
+            };
+            self.active = Some((info, now));
+        }
+        self.active
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Output {
     pub scene: Scene,
     /// Seconds into the scene's mockup timeline (one-shots may start part-way in).
@@ -81,6 +189,8 @@ pub struct Output {
     pub overlays: Overlays,
     /// Direction of the last set-speed change (+1 up, -1 down).
     pub speed_dir: i8,
+    /// The passing car being followed while `scene == Scene::PassLook`.
+    pub pass: Option<PassInfo>,
     pub signals: Signals,
 }
 
@@ -355,6 +465,7 @@ enum CameraCue {
 pub struct Director {
     camera: CameraCue,
     motion: MotionEdges,
+    pass: PassWatch,
     last: Option<f64>,
     scene: Scene,
     scene_start: f64,
@@ -388,6 +499,7 @@ impl Director {
         Self {
             camera: CameraCue::Normal,
             motion: MotionEdges::default(),
+            pass: PassWatch::new(),
             last: None,
             scene: Scene::Boot,
             scene_start: 0.0,
@@ -469,6 +581,7 @@ impl Director {
                 .is_some_and(|last| now < last || now - last > MAX_GAP);
         if reset {
             self.motion = MotionEdges::default();
+            self.pass.reset(now);
             self.highlight = Highlight::None;
             self.gear.since = now;
             self.face_lost_since = None;
@@ -540,6 +653,8 @@ impl Director {
         let gear = self.prev_gear;
 
         let mut timeline: Option<(f64, f64)> = None;
+        let mut ordinary = false;
+        let mut dm_look = false;
         let mut scene = if !s.started && !s.car_seen {
             Scene::Boot
         } else if !s.started {
@@ -587,8 +702,26 @@ impl Director {
         } else if stat_lead {
             Scene::StatLead
         } else {
-            self.state_scene(&s, gear, gas, steer_override)
+            let scene = self.state_scene(&s, gear, gas, steer_override);
+            // Speed numbers, turn signals, driver monitoring and a close lead keep the face.
+            let clear = s.car_fresh && self.camera == CameraCue::Normal;
+            ordinary = clear
+                && match scene {
+                    Scene::Cruise | Scene::Ready | Scene::Bsd | Scene::Stop | Scene::Hold => true,
+                    Scene::TrafficLight => s.traffic != 2,
+                    _ => false,
+                };
+            dm_look = clear && scene == Scene::DmLook;
+            scene
         };
+        let pass = self
+            .pass
+            .step(now, &s, ordinary, dm_look, self.motion.stopped_since)
+            .map(|(info, start)| {
+                timeline = Some((start, 0.0));
+                scene = Scene::PassLook;
+                info
+            });
 
         // Consume a preempted number. The camera target stays live, but its
         // animation must not restart when the warning (including its tail) ends.
@@ -664,12 +797,14 @@ impl Director {
             None => now - self.scene_start,
         };
         self.motion.update(now, scene, &s, &p, &mut overlays);
+        overlays.resleep_age = self.pass.resleep_at.map(|at| (now - at) as f32);
         self.prev = s;
         Output {
             scene,
             t: t.clamp(0.0, 1.0e6) as f32,
             overlays,
             speed_dir: self.speed_dir,
+            pass,
             signals: display,
         }
     }
