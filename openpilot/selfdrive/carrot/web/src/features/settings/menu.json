@@ -293,7 +293,8 @@
         "zh": "亮度与视图",
         "params": [
           "ShowCustomBrightness",
-          "OnroadAutoBrightnessMin"
+          "OnroadAutoBrightnessMin",
+          "ShowMiciFace"
         ]
       },
       {

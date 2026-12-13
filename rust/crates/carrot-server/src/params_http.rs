@@ -285,4 +285,28 @@ mod bvm_reverse_tests {
         let fresh = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
         assert_eq!(fresh.get("CanfdBvmReverse").unwrap().as_deref(), Some(&b"2"[..]));
     }
+
+    #[test]
+    fn show_mici_face_web_0_1_is_stored_and_persists() {
+        let root = tempfile::tempdir().unwrap();
+        for (input, stored) in [("0", "0"), ("1", "1"), ("0", "0")] {
+            let body = Value::object([("name", Value::text("ShowMiciFace")), ("value", Value::parse(input).unwrap())]);
+            let (status, reply) = set_value(&app(root.path()), &body).unwrap();
+            assert_eq!(status, StatusCode::OK, "{reply:?}");
+            let fresh = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
+            assert_eq!(fresh.get("ShowMiciFace").unwrap().as_deref(), Some(stored.as_bytes()));
+        }
+        let params = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
+        for flag in [
+            openpilot_params::CLEAR_ON_MANAGER_START,
+            openpilot_params::CLEAR_ON_ONROAD_TRANSITION,
+            openpilot_params::CLEAR_ON_OFFROAD_TRANSITION,
+            openpilot_params::CLEAR_ON_IGNITION_ON,
+            openpilot_params::DEVELOPMENT_ONLY,
+        ] {
+            params.clear(flag).unwrap();
+        }
+        let fresh = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
+        assert_eq!(fresh.get("ShowMiciFace").unwrap().as_deref(), Some(&b"0"[..]));
+    }
 }

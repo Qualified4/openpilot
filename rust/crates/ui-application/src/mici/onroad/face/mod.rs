@@ -3,7 +3,7 @@
 //! Signals → Director (scene) → targets → spring Rig → vector Painter.
 pub mod director;
 mod glyph_data;
-mod glyphs;
+pub(crate) mod glyphs;
 pub mod math;
 pub mod paint;
 pub mod pass;
@@ -33,18 +33,22 @@ use targets::DAY;
 /// What a tap on the mici road view does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tap {
-    /// Onroad: switch between the face and the camera view (new face mode).
-    Toggle(bool),
+    /// Onroad in face mode: forward tap to the face (sleep/doze wake only).
+    Face,
+    /// Onroad in camera view: no view toggle (moved to Carrot Web `ShowMiciFace`).
+    Ignore,
     /// Offroad: the existing behaviour, scroll back to home.
     Home,
 }
-/// Onroad taps toggle the view; offroad taps keep going home. Swipes never reach here: the scroller
-/// closes the widget's interaction gate while dragging, so a swipe produces no release.
+/// Offroad taps keep going home. Onroad face taps only wake a dozing/sleeping face;
+/// switching between face and camera views is controlled via Carrot Web (`ShowMiciFace`).
 pub fn on_tap(face_mode: bool, started: bool) -> Tap {
-    if started {
-        Tap::Toggle(!face_mode)
-    } else {
+    if !started {
         Tap::Home
+    } else if face_mode {
+        Tap::Face
+    } else {
+        Tap::Ignore
     }
 }
 
@@ -185,6 +189,11 @@ impl FaceView {
             badge: director::Badge::Hidden,
             output: None,
         }
+    }
+
+    /// Handles an onroad tap on the face (wakes from stop/park doze or sleep only).
+    pub fn on_tap(&mut self, now: f64) -> bool {
+        self.director.on_tap(now)
     }
 
     /// The face shares its existing atlas with the dimmed offroad overlay.

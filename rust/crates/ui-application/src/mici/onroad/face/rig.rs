@@ -299,6 +299,20 @@ impl Rig {
                 spring.v = 0.0;
             }
         }
+        if let Some(left) = targets.doze_left {
+            // Straighten up from the pose on screen, not from an assumed full lean.
+            if self.targets.doze_left.is_none() {
+                self.wake_pose = self.targets.sleep.unwrap_or_default();
+            }
+            let pose = self.wake_pose;
+            targets.sleep = (left > 0.0).then(|| Doze {
+                closure: pose.closure * left,
+                pitch: pose.pitch * left,
+                roll: pose.roll * left,
+                breath: pose.breath * left,
+                entering: false,
+            });
+        }
         if targets.wake_age.is_some() || self.targets.wake_age.is_some() {
             let mark = &mut self.props[p::EXCL];
             mark.x = mark.t;

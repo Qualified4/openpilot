@@ -104,6 +104,8 @@ scenes! {
     Takeover => ("takeover", P0),
     Fault => ("fault", P0),
     PassLook => ("pass_look", P2),
+    ParkWake => ("park_wake", P2),
+    TouchWake => ("touch_wake", P2),
 }
 
 impl Scene {

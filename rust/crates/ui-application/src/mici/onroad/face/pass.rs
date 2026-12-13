@@ -190,6 +190,8 @@ pub struct Turn {
     pub shift: f32,
     pub yaw: f32,
     pub pitch: f32,
+    /// Height (px below the head centre) that perspective keeps level between the two eyes.
+    pub level: f32,
 }
 
 impl Turn {
@@ -198,15 +200,16 @@ impl Turn {
             shift: self.shift * k,
             yaw: self.yaw * k,
             pitch: self.pitch * k,
+            level: self.level,
         }
     }
     pub fn is_zero(self) -> bool {
-        self == Self::default()
+        self.shift == 0.0 && self.yaw == 0.0 && self.pitch == 0.0
     }
     /// Moves one face point by the turn. Relative to the straight-ahead projection, so a zero turn
     /// is the identity and the look starts and ends exactly on the ordinary face.
     pub fn apply(self, x: f32, y: f32) -> (f32, f32) {
-        let (fx, fy) = (x - HEAD_CX, y - HEAD_CY);
+        let (fx, fy) = (x - HEAD_CX, y - HEAD_CY - self.level);
         let (x1, y1) = project_head_3d(fx + self.shift, fy, self.yaw, self.pitch);
         let (x0, y0) = project_head_3d(fx, fy, 0.0, 0.0);
         (x + x1 - x0, y + y1 - y0)
@@ -290,6 +293,7 @@ pub fn sample_pass_pose(mode: PassMode, t: f32, dir: f32) -> PassPose {
         turn: Turn {
             shift: dir * spec.eye_look * gaze,
             yaw: dir * spec.yaw_look * gaze,
+            level: 0.0,
             pitch: spec.pitch_look * lift,
         },
         open_h: lerp(1.0, spec.open_h, open),

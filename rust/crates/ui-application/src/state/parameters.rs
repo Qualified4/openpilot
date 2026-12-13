@@ -69,6 +69,7 @@ pub struct SlowParams {
     pub show_model_view: i32,
     pub share_data: bool,
     pub show_camera_with_cluster: bool,
+    pub show_mici_face: bool,
     pub usbgpu_present: bool,
     pub usbgpu_compiled: bool,
     pub usbgpu_compile_pending: bool,
@@ -125,6 +126,7 @@ impl SlowParams {
         self.show_model_view = params.integer("ShowModelView")?;
         self.share_data = params.boolean("ShareData")?;
         self.show_camera_with_cluster = params.integer("ShowCameraWithCluster")? == 1;
+        self.show_mici_face = show_mici_face(params)?;
         self.usbgpu_present = params.boolean("UsbGpuPresent")?;
         self.usbgpu_compiled = models.compiled;
         self.usbgpu_compile_pending = models.compile_pending;
@@ -137,6 +139,52 @@ impl SlowParams {
         self.internal_model_badge =
             internal_model_badge(params.bytes("InternalDrivingModelStatus")?.as_deref());
         Ok(())
+    }
+}
+
+pub fn show_mici_face(params: &dyn Read) -> Result<bool, Error> {
+    Ok(crate::params::typed::integer(params, "ShowMiciFace", true)?.unwrap_or(1) != 0)
+}
+
+#[cfg(test)]
+mod show_mici_face_tests {
+    use super::show_mici_face;
+    use openpilot_params::{
+        Params, CLEAR_ON_IGNITION_ON, CLEAR_ON_MANAGER_START, CLEAR_ON_OFFROAD_TRANSITION,
+        CLEAR_ON_ONROAD_TRANSITION, PERSISTENT,
+    };
+
+    #[test]
+    fn missing_defaults_to_mici_and_explicit_values_persist() {
+        let info = openpilot_params::metadata("ShowMiciFace").expect("ShowMiciFace registered");
+        assert_eq!(info.flags, PERSISTENT);
+        assert_eq!(info.default, Some("1"));
+
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::open(root.path(), "d").unwrap();
+        assert_eq!(params.get("ShowMiciFace").unwrap(), None);
+        assert!(show_mici_face(&params).unwrap(), "missing key defaults to mici");
+
+        params.put("ShowMiciFace", b"0").unwrap();
+        assert!(!show_mici_face(&params).unwrap(), "explicit 0 selects camera");
+
+        for flag in [
+            CLEAR_ON_MANAGER_START,
+            CLEAR_ON_ONROAD_TRANSITION,
+            CLEAR_ON_OFFROAD_TRANSITION,
+            CLEAR_ON_IGNITION_ON,
+        ] {
+            params.clear(flag).unwrap();
+        }
+        let reopened = Params::open(root.path(), "d").unwrap();
+        assert_eq!(reopened.get("ShowMiciFace").unwrap().as_deref(), Some(&b"0"[..]));
+        assert!(!show_mici_face(&reopened).unwrap(), "0 persists across clears");
+
+        reopened.put("ShowMiciFace", b"1").unwrap();
+        reopened.clear(CLEAR_ON_MANAGER_START).unwrap();
+        let reopened2 = Params::open(root.path(), "d").unwrap();
+        assert_eq!(reopened2.get("ShowMiciFace").unwrap().as_deref(), Some(&b"1"[..]));
+        assert!(show_mici_face(&reopened2).unwrap(), "explicit 1 selects mici and persists");
     }
 }
 

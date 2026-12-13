@@ -119,7 +119,7 @@ test("commit rejects a non-object catalog", () => {
 test("presentation uses the full catalog without overwriting API definitions", () => {
   const source = { items_by_group: { original: catalogSource.params } };
   const { catalog } = createSettingsCatalogState(settingsMenu).commit(source);
-  assert.equal(source.items_by_group.original.length, 227);
+  assert.equal(source.items_by_group.original.length, 228);
   const definitions = Object.values(catalog.items_by_group).flat()
     .map(({ __section, ...rest }) => rest);
   const byName = (items) => Object.fromEntries(items.map((item) => [item.name, item]));
@@ -132,7 +132,7 @@ test("presentation uses the full catalog without overwriting API definitions", (
     profiles: [{ id: "saved", values: { AutoBlinkerControl: 1, AlwaysLateral: 1 } }],
   });
   assert.deepEqual(model.getItemEntriesForGroup("GENERAL_DISP_BRIGHT").map(({ item }) => item.name),
-    ["ShowCustomBrightness", "OnroadAutoBrightnessMin"]);
+    ["ShowCustomBrightness", "OnroadAutoBrightnessMin", "ShowMiciFace"]);
   const [favoriteGroup, firstCategory] = model.getGroupsForDisplay();
   assert.equal(favoriteGroup.group, SETTING_DERIVED_IDS.favoritesGroup);
   assert.equal(firstCategory.category, "FOCUS");

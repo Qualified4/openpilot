@@ -8,7 +8,7 @@ use super::{
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
     rig::{Rgb, Rig, F},
-    targets::{p, Doze, FaceIcon, Palette, EYE, GPU_COLOR, NUM, SPD, WHEEL},
+    targets::{p, Doze, FaceIcon, Palette, ParkExpr, EYE, GPU_COLOR, NUM, SPD, WHEEL},
 };
 use crate::paint::color;
 use openpilot_ui_framework::{
@@ -1676,7 +1676,7 @@ impl Painter {
             None if self.turn.0.is_zero() => Turn::default(),
             None => {
                 let left = self.turn.0.scaled(exp(-(t - self.turn.1).max(0.0) * 16.0));
-                if left.shift.abs() < 0.1 && t >= self.turn.1 {
+                if left.shift.abs() < 0.1 && left.yaw.abs() < 0.002 && t >= self.turn.1 {
                     Turn::default()
                 } else {
                     left
@@ -1803,6 +1803,58 @@ impl Painter {
                     pen.cross(ex, ey + 3., l * 0.5, an, eye, e_a)?;
                     continue;
                 }
+                match tg.park_expr {
+                    ParkExpr::Happy(strength) if strength > 0.05 && nm < 0.05 => {
+                        let hw = ww * 0.44 * lerp(0.7, 1.0, strength);
+                        let hh = hh * 0.36 * lerp(0.7, 1.0, strength);
+                        let dir = if d < 0.0 { 1.0 } else { -1.0 };
+                        let tip = (ex + dir * hw * 0.65, ey);
+                        let top = (ex - dir * hw * 0.65, ey - hh);
+                        let bot = (ex - dir * hw * 0.65, ey + hh);
+                        let sw = 10.5 * scale;
+                        let al = e_a * strength;
+                        // Lightweight glow + crisp rounded chevron (`>` on left, `<` on right)
+                        pen.line(top, tip, sw + 8.0 * scale, eye, al * 0.16)?;
+                        pen.line(bot, tip, sw + 8.0 * scale, eye, al * 0.16)?;
+                        pen.line(top, tip, sw, eye, al)?;
+                        pen.line(bot, tip, sw, eye, al)?;
+                        continue;
+                    }
+                    ParkExpr::Question(strength) if strength > 0.05 && nm < 0.05 => {
+                        let sc = scale * lerp(0.72, 1.0, strength);
+                        let r = 16.5 * sc;
+                        let cx = ex;
+                        let cy = ey - 14.0 * sc;
+                        let sw = 9.0 * sc;
+                        let al = e_a * strength;
+                        // Hook arc from ~195 deg to ~35 deg (clockwise top loop of '?')
+                        let hook = |u: f32| {
+                            let a0 = -PI * 0.92;
+                            let a1 = PI * 0.38;
+                            let a = lerp(a0, a1, u);
+                            let px = cx + cos(a) * r;
+                            let py = cy + sin(a) * r;
+                            let tx = -sin(a);
+                            let ty = cos(a);
+                            ((px, py), (tx, ty))
+                        };
+                        pen.round_stroke(18, (sw + 7.0 * sc) * 0.5, None, hook, eye, al * 0.15)?;
+                        pen.round_stroke(18, sw * 0.5, None, hook, eye, al)?;
+                        // Curved drop to stem
+                        let stem_top = (cx + cos(PI * 0.38) * r, cy + sin(PI * 0.38) * r);
+                        let stem_mid = (cx, ey + 6.0 * sc);
+                        let stem_bot = (cx, ey + 15.0 * sc);
+                        pen.line(stem_top, stem_mid, sw + 7.0 * sc, eye, al * 0.15)?;
+                        pen.line(stem_mid, stem_bot, sw + 7.0 * sc, eye, al * 0.15)?;
+                        pen.line(stem_top, stem_mid, sw, eye, al)?;
+                        pen.line(stem_mid, stem_bot, sw, eye, al)?;
+                        // Dot
+                        pen.circle(cx, ey + 31.0 * sc, 6.2 * sc, eye, al * 0.16)?;
+                        pen.circle(cx, ey + 31.0 * sc, 5.2 * sc, eye, al)?;
+                        continue;
+                    }
+                    _ => {}
+                }
                 if ww < 0.5 || hh < 0.5 {
                     continue;
                 }
@@ -1880,6 +1932,51 @@ impl Painter {
                 let y = 101.0 - 68.0 * u;
                 let r = 3.6 + 4.6 * u;
                 pen.sleep_letter(x, y, r, col(EYE), alpha * 0.68, alpha * 0.07)?;
+            }
+        }
+        if let Some((age, is_touch_burst)) = tg.wake_pops {
+            let eye = col(EYE);
+            if is_touch_burst {
+                // Touch wake: radial "팡" pop burst outward around the face.
+                let u = clamp(age / 0.52, 0.0, 1.0);
+                if u < 1.0 {
+                    let fade = (1.0 - ease(u)).max(0.0);
+                    for i in 0..8 {
+                        let ang = i as f32 * (PI * 2.0 / 8.0) + 0.22;
+                        let dist = lerp(58.0, 128.0, ease(u));
+                        let px = fx + cos(ang) * dist;
+                        let py = fy + sin(ang) * (dist * 0.62);
+                        let r = lerp(5.4, 1.8, u);
+                        pen.circle(px, py, r + 3.0, eye, fade * 0.16)?;
+                        pen.circle(px, py, r, eye, fade * 0.88)?;
+                    }
+                }
+            } else {
+                // Park sleep wake: 3 sequential "뽁뽁뽁" bubble pops where zzz floated.
+                const POPS: [(f32, f32, f32); 3] = [
+                    (346.0, 92.0, 0.00),
+                    (368.0, 70.0, 0.16),
+                    (392.0, 48.0, 0.32),
+                ];
+                for &(bx, by, start) in &POPS {
+                    let u = (age - start) / 0.38;
+                    if !(0.0..1.0).contains(&u) {
+                        continue;
+                    }
+                    let fade = (1.0 - ease(u)).max(0.0);
+                    let spread = lerp(3.0, 16.0, ease(u));
+                    for j in 0..4 {
+                        let a = j as f32 * (PI * 0.5) + 0.4;
+                        let r = lerp(3.8, 1.4, u);
+                        pen.circle(
+                            bx + cos(a) * spread,
+                            by + sin(a) * spread,
+                            r,
+                            eye,
+                            fade * 0.85,
+                        )?;
+                    }
+                }
             }
         }
 
@@ -3281,23 +3378,25 @@ fn gear(
             chevrons(pen, mesh, &paths[..count], 8., pal.ok)?;
         }
         b'R' => {
-            let e = tg.r_t.unwrap_or(0.0);
-            let (per, gap) = (1.3, 1.3 / 3.0);
-            let mut n = (e / gap).floor();
-            let mut shown = 0;
-            while n >= 0.0 && shown < 4 {
-                let q = (e - n * gap) / per;
-                if q > 0.0 && q < 1.0 {
-                    let al = clamp(sin(PI * q) * 1.6, 0.0, 1.0) * clamp(k, 0.0, 1.0);
-                    let y = lerp(176.0, 246.0, q);
-                    let pts = [(fx - 18.0, y - 8.0), (fx, y + 7.0), (fx + 18.0, y - 8.0)];
-                    paths[count] = (pts, al);
-                    count += 1;
+            if let Some(t) = tg.r_t {
+                let e = t.max(0.08);
+                let (per, gap) = (1.3, 1.3 / 3.0);
+                let mut n = (e / gap).floor();
+                let mut shown = 0;
+                while n >= 0.0 && shown < 4 {
+                    let q = (e - n * gap) / per;
+                    if q > 0.0 && q < 1.0 {
+                        let al = clamp(sin(PI * q) * 1.6, 0.0, 1.0) * clamp(k, 0.0, 1.0);
+                        let y = lerp(176.0, 246.0, q);
+                        let pts = [(fx - 18.0, y - 8.0), (fx, y + 7.0), (fx + 18.0, y - 8.0)];
+                        paths[count] = (pts, al);
+                        count += 1;
+                    }
+                    n -= 1.0;
+                    shown += 1;
                 }
-                n -= 1.0;
-                shown += 1;
+                chevrons(pen, mesh, &paths[..count], 8., pal.amber)?;
             }
-            chevrons(pen, mesh, &paths[..count], 8., pal.amber)?;
         }
         b'P' => {
             if let Some(e) = tg.p_t.filter(|e| *e > 0.0 && *e < 1.8) {

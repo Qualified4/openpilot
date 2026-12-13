@@ -1,9 +1,9 @@
 //! Scene → rig targets (port of mockup.html `targets()`). Where the mockup cycles demo values (DM level,
 //! curve direction, refusal reason, calibration %, …) the real signal is used instead.
 use super::{
-    director::{Badge, Corner, Output, React, REACT_SECS, REST_AFTER},
-    math::{clamp, ease, lerp, rnd, rnd_abs, sin, wrap},
-    pass::{sample_pass_pose, PassMode, PassPose},
+    director::{Badge, Corner, Output, ParkMood, React, REACT_SECS, REST_AFTER},
+    math::{clamp, ease, exp, lerp, rnd, rnd_abs, sin, wrap},
+    pass::{sample_pass_pose, PassMode, PassPose, Turn},
     rig::{Rgb, F, FACE_COUNT},
     scene::{Layer, Scene},
     signals::{DriveMode, Events, Gear, DEVICE_REASONS, NO_ENTRY_REASONS},
@@ -200,6 +200,16 @@ impl Doze {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum ParkExpr {
+    #[default]
+    None,
+    /// `> <` happy closed eyes on actual P entry (0..1 strength).
+    Happy(f32),
+    /// `? ?` curious eyes on P -> D within 60 s (0..1 strength).
+    Question(f32),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Targets {
     pub face: [f32; FACE_COUNT],
@@ -213,7 +223,12 @@ pub struct Targets {
     pub sleep: Option<Doze>,
     pub zzz_age: Option<f32>,
     pub wake_age: Option<f32>,
+    pub park_expr: ParkExpr,
+    /// `(age, is_touch_burst)`: `false` = 뽁뽁뽁 bubble pops on P-sleep wake, `true` = radial 팡 burst on touch wake.
+    pub wake_pops: Option<(f32, bool)>,
     pub pass_pose: Option<PassPose>,
+    /// Share of the sleeping pose still showing while a Park wake straightens up.
+    pub doze_left: Option<f32>,
     pub slow: bool,
     pub slow_gaze: bool,
     pub scan_gaze: bool,
@@ -281,7 +296,10 @@ impl Default for Targets {
             sleep: None,
             zzz_age: None,
             wake_age: None,
+            park_expr: ParkExpr::None,
+            wake_pops: None,
             pass_pose: None,
+            doze_left: None,
             slow: false,
             slow_gaze: false,
             scan_gaze: false,
@@ -584,7 +602,16 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         Scene::GearD => {
             let p = t;
             x.o.gear = b'D';
-            if p < 1.0 {
+            if ov.park_mood == ParkMood::Question {
+                let q = (p - 1.0).max(0.0);
+                x.on(p::I_GEAR, if q < 2.2 { 1.0 } else { 0.0 });
+                x.o.d_t = Some(q);
+                let strength = ease(q / 0.22) * (1.0 - ease((q - 1.8) / 0.45));
+                x.o.park_expr = ParkExpr::Question(strength);
+                x.set(F::Rot, 0.09 * sin(PI * clamp(q / 1.8, 0.0, 1.0)));
+                x.set(F::Gy, -2.0);
+                x.set(F::Eh, 80.0);
+            } else if p < 1.0 {
                 x.set(F::LidT, 0.4);
                 x.set(F::Gy, 4.0);
                 x.o.slow = true;
@@ -629,16 +656,41 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.on(p::I_GEAR, 1.0);
             x.o.p_t = Some(t);
             let p = t;
-            let lid = if p > 0.4 && p < 0.75 {
-                sin(PI * (p - 0.4) / 0.35)
-            } else if p < 0.4 {
-                0.1
-            } else {
-                0.1 + 0.32 * ease(clamp((p - 0.75) / 1.4, 0.0, 1.0))
-            };
-            x.set(F::LidT, lid);
-            x.o.slow = true;
-            x.set(F::Gy, 3.0);
+            match ov.park_mood {
+                ParkMood::Happy => {
+                    let strength = ease(p / 0.22) * (1.0 - ease((p - 1.55) / 0.55));
+                    x.o.park_expr = ParkExpr::Happy(strength);
+                    x.set(F::Ew, 70.0);
+                    x.set(F::Eh, 72.0);
+                    if p < 1.55 {
+                        x.on(p::SPARK, 1.0);
+                    }
+                    if (0.08..0.65).contains(&p) {
+                        x.set(F::Hop, 0.55);
+                    }
+                }
+                ParkMood::MildSmile => {
+                    // Distinctly gentler than EgpuOn (which uses LidB=1.0, Hop=0.6, SPARK=1.0).
+                    let env = ease(p / 0.3) * (1.0 - ease((p - 1.5) / 0.65));
+                    x.set(F::LidB, 0.52 * env);
+                    x.set(F::LidT, 0.08 * env);
+                    x.set(F::Eh, 74.0);
+                    x.set(F::Gy, 2.0 * env);
+                    x.o.slow = true;
+                }
+                _ => {
+                    let lid = if p > 0.4 && p < 0.75 {
+                        sin(PI * (p - 0.4) / 0.35)
+                    } else if p < 0.4 {
+                        0.1
+                    } else {
+                        0.1 + 0.32 * ease(clamp((p - 0.75) / 1.4, 0.0, 1.0))
+                    };
+                    x.set(F::LidT, lid);
+                    x.o.slow = true;
+                    x.set(F::Gy, 3.0);
+                }
+            }
         }
         Scene::Hazard => {
             x.on(p::HZ, 1.0);
@@ -1225,8 +1277,99 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::Er, 33.0);
             x.set(F::Rot, sin(t * 1.7) * 0.07);
         }
+        Scene::ParkWake => {
+            if s.gear == Gear::Reverse {
+                x.o.gear = b'R';
+                x.o.r_t = Some(t);
+                x.on(p::I_GEAR, 1.0);
+                if s.left_blinker && s.right_blinker {
+                    x.on(p::HZ, 1.0);
+                }
+            }
+            // Pops and bleary eyes, a short gather with the eyes squeezed shut, a quick
+            // 3-cycle shiver head shake, then immediately face front and open clearly.
+            if t < 0.7 {
+                x.o.wake_pops = Some((t, false));
+            }
+            x.o.doze_left = Some(1.0 - ease(t / 0.4));
+            let shut = if t < WAKE_GATHER {
+                lerp(0.85, 0.5, ease(t / 0.4))
+            } else if t < WAKE_OPEN {
+                0.92
+            } else {
+                0.92 * (1.0 - ease((t - WAKE_OPEN) / 0.2))
+            };
+            x.set(F::LidT, shut);
+            if t < WAKE_OPEN {
+                // Dip the head while gathering strength and hold it there through the shake.
+                x.set(F::Gy, 4.0 + 5.0 * ease((t - WAKE_GATHER) / 0.16));
+                x.set(F::Eh, 74.0);
+                x.o.slow = true;
+            } else {
+                let s = t - WAKE_OPEN;
+                x.set(F::Eh, 84.0);
+                x.set(F::Gy, -2.0 * (1.0 - ease(s / 0.7)));
+                if s < 0.4 {
+                    x.set(F::Hop, 0.45);
+                }
+            }
+            // The turn bypasses the springs, which would smear a shake this fast.
+            x.o.pass_pose = Some(PassPose {
+                turn: Turn {
+                    yaw: wake_yaw(t),
+                    level: WAKE_LID_LINE,
+                    ..Turn::default()
+                },
+                open_h: 1.0,
+                round_k: 0.0,
+                lid_t: shut,
+                doze_lid: 1.0,
+                doze_lean: 1.0,
+                suppress_blink: true,
+            });
+        }
+        Scene::TouchWake => {
+            // 0.0..0.45s: radial pop burst (팡) + startled wide-awake flash
+            // 0.45..1.55s: sheepish mild smile (softer than EgpuOn)
+            // 1.55..2.1s: return to alert normal
+            if t < 0.55 {
+                x.o.wake_pops = Some((t, true));
+            }
+            if t < 0.45 {
+                x.set(F::Ew, 72.0);
+                x.set(F::Eh, 90.0);
+                x.set(F::Hop, 0.75 * (1.0 - ease(t / 0.45)));
+                x.set(F::Gy, -4.0);
+            } else if t < 1.55 {
+                let s = t - 0.45;
+                let env = ease(s / 0.22);
+                x.set(F::LidB, 0.48 * env);
+                x.set(F::LidT, 0.06 * env);
+                x.set(F::Tilt, -0.08 * env);
+                x.set(F::Gx, 6.0 * env);
+                x.set(F::Gy, 2.0 * env);
+                x.set(F::Eh, lerp(78.0, 74.0, env));
+            } else {
+                let k = 1.0 - ease((t - 1.55) / 0.55);
+                x.set(F::LidB, 0.48 * k);
+                x.set(F::LidT, 0.06 * k);
+                x.set(F::Tilt, -0.08 * k);
+                x.set(F::Gx, 6.0 * k);
+                x.set(F::Gy, 2.0 * k);
+                x.set(F::Eh, lerp(78.0, 74.0, k));
+            }
+        }
     }
-    if ov.stopped_secs >= REST_AFTER
+    if let Some(pt) = ov.park_sleep_secs {
+        if matches!(out.scene, Scene::Stop | Scene::Hold | Scene::Ready) {
+            let doze = Doze::at(pt);
+            x.o.sleep = Some(doze);
+            let age = pt - Doze::CLOSED;
+            if age >= 0.0 && ov.wake_age.is_none() && s.dm_level == 0 {
+                x.o.zzz_age = Some(age);
+            }
+        }
+    } else if ov.stopped_secs >= REST_AFTER
         && matches!(
             out.scene,
             Scene::Stop | Scene::Hold | Scene::TrafficLight | Scene::PassLook
@@ -1251,6 +1394,24 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     dm_gauge(&mut x, out, pal);
     finish(&mut x, out, pal);
     x.o
+}
+
+/// Park wake timeline (s): eyes squeeze shut, head shiver starts, eyes open immediately after.
+const WAKE_GATHER: f32 = 0.58;
+const WAKE_SHAKE: f32 = 0.84;
+const WAKE_OPEN: f32 = 1.36;
+/// Height of the shut lids below the head centre, so the shake shows no tilt.
+const WAKE_LID_LINE: f32 = 38.0;
+
+/// Head yaw (rad) of the Park wake shiver: three quick fading left-right cycles (6 Hz) in 0.50 s,
+/// no roll.
+pub(super) fn wake_yaw(t: f32) -> f32 {
+    const SECS: f32 = 0.50;
+    let s = t - WAKE_SHAKE;
+    if s <= 0.0 || s >= SECS {
+        return 0.0;
+    }
+    -0.40 * exp(-2.6 * s) * ease((SECS - s) / 0.06) * sin(6.0 * PI * s / SECS)
 }
 
 fn cruise_glance(t: f32, rest_scale: f32) -> (f32, f32) {
@@ -1555,7 +1716,10 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         x.o.val = s.desired_speed.round() as i32;
         x.o.colors[SPD] = pal.down;
     }
-    if s.gear == Gear::Reverse && scene != Scene::GearR && x.o.gear == 0 {
+    if s.gear == Gear::Reverse
+        && !matches!(scene, Scene::GearR | Scene::GearP | Scene::GearD)
+        && matches!(x.o.gear, 0 | b'P' | b'D')
+    {
         x.o.gear = b'R';
     }
 }

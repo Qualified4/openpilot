@@ -1,7 +1,7 @@
 //! ui_state.py state/transition ordering, separate from graphics and hardware effects.
 mod input;
 pub mod messages;
-mod parameters;
+pub(crate) mod parameters;
 use crate::{cache::TimedCache, params::Read, Error};
 pub use input::{ControlState, Input, Panda};
 pub use parameters::{CarConfig, ModelStatus, RealtimeParams, SlowParams};

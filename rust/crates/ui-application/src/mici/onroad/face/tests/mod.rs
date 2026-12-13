@@ -13,7 +13,7 @@ use super::{
     rig::{Rig, Spring, F},
     scene::Scene,
     signals::{resolve_valid_road_limit, DriveMode, Events, Gear, Signals, Source},
-    targets::{p, targets, DAY},
+    targets::{p, targets, wake_yaw, DAY},
     FaceView, Tap,
 };
 use openpilot_ui_framework::geometry::Rect;
@@ -1006,9 +1006,9 @@ fn critical_alert_hides_banner_and_face_shows_no_caption() {
 }
 
 #[test]
-fn tap_toggles_onroad_and_goes_home_offroad() {
-    assert_eq!(on_tap(true, true), Tap::Toggle(false));
-    assert_eq!(on_tap(false, true), Tap::Toggle(true));
+fn tap_routes_to_face_onroad_and_goes_home_offroad() {
+    assert_eq!(on_tap(true, true), Tap::Face);
+    assert_eq!(on_tap(false, true), Tap::Ignore);
     assert_eq!(on_tap(true, false), Tap::Home);
     assert_eq!(on_tap(false, false), Tap::Home);
 }
@@ -4464,4 +4464,883 @@ fn reverse_gear_standstill_departure_keeps_gear_r_without_go_scene() {
         },
     );
     assert_eq!(drive_go.scene, Scene::Go);
+}
+
+#[test]
+fn park_entry_happy_question_mild_smile_and_60s_cooldown() {
+    use super::director::{ParkMood, PARK_COOLDOWN};
+    use super::targets::{p as prop, ParkExpr};
+
+    let park = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        gear: Gear::Park,
+        standstill: true,
+        ..Signals::NEUTRAL
+    };
+    let drive_stop = Signals {
+        gear: Gear::Drive,
+        ..park
+    };
+
+    // 1. Initial Park on startup must NOT fire `> <` (Happy).
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let init_frames = run(&mut d, &mut now, park, 1.0);
+    assert!(
+        init_frames
+            .iter()
+            .all(|o| o.overlays.park_mood != ParkMood::Happy),
+        "initial Park must not fire > <"
+    );
+
+    // 2. Shift to D then back to P -> actual P transition fires `> <` (Happy).
+    run(&mut d, &mut now, drive_stop, 1.0);
+    let p1 = run(&mut d, &mut now, park, 1.5);
+    let happy = p1
+        .iter()
+        .find(|o| o.scene == Scene::GearP && o.overlays.park_mood == ParkMood::Happy)
+        .expect("actual D->P must fire ParkMood::Happy");
+    let tg_happy = targets(happy, &DAY);
+    assert!(matches!(tg_happy.park_expr, ParkExpr::Happy(_)));
+    assert!(tg_happy.props[prop::SPARK] > 0.5);
+
+    // 3. Within 60 s, P -> D fires `? ?` (Question) once.
+    let d1 = run(&mut d, &mut now, drive_stop, 1.5);
+    let question = d1
+        .iter()
+        .find(|o| o.scene == Scene::GearD && o.overlays.park_mood == ParkMood::Question)
+        .expect("P->D within 60 s must fire ParkMood::Question");
+    let tg_q = targets(question, &DAY);
+    assert!(matches!(tg_q.park_expr, ParkExpr::Question(_)));
+
+    // 4. Within 60 s, D -> P re-entry fires MildSmile (gentler than EgpuOn: LidB<=0.55, no SPARK).
+    let p2 = run(&mut d, &mut now, park, 1.5);
+    assert!(
+        p2.iter().all(|o| o.overlays.park_mood != ParkMood::Happy),
+        "> < must not fire twice within 60 s"
+    );
+    let mild = p2
+        .iter()
+        .find(|o| {
+            o.scene == Scene::GearP
+                && o.overlays.park_mood == ParkMood::MildSmile
+                && o.t > 0.35
+                && o.t < 1.3
+        })
+        .expect("re-entering P within 60 s must fire MildSmile");
+    let tg_mild = targets(mild, &DAY);
+    assert!(tg_mild.face[F::LidB as usize] > 0.2 && tg_mild.face[F::LidB as usize] <= 0.55);
+    assert_eq!(tg_mild.face[F::Hop as usize], 0.0);
+    assert_eq!(tg_mild.props[prop::SPARK], 0.0);
+
+    // 5. Second P -> D within same 60 s window must NOT repeat `? ?`.
+    let d2 = run(&mut d, &mut now, drive_stop, 1.5);
+    assert!(
+        d2.iter()
+            .all(|o| o.overlays.park_mood != ParkMood::Question),
+        "? ? must fire at most once per 60 s cycle"
+    );
+
+    // 6. After 60 s cooldown passes, actual D -> P fires `> <` again.
+    run(&mut d, &mut now, drive_stop, PARK_COOLDOWN + 1.0);
+    let p3 = run(&mut d, &mut now, park, 1.5);
+    assert!(
+        p3.iter()
+            .any(|o| o.scene == Scene::GearP && o.overlays.park_mood == ParkMood::Happy),
+        "> < must be allowed again after 60 s"
+    );
+}
+
+#[test]
+fn park_60s_sleep_separates_from_d_stop_and_wakes_with_priority() {
+    let park = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        gear: Gear::Park,
+        standstill: true,
+        ..Signals::NEUTRAL
+    };
+    let drive_stop = Signals {
+        gear: Gear::Drive,
+        ..park
+    };
+    let reverse = Signals {
+        gear: Gear::Reverse,
+        ..park
+    };
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    run(&mut d, &mut now, drive_stop, 0.5);
+    run(&mut d, &mut now, park, 35.0);
+
+    // At 35 s in Park, must NOT enter D-stop sleep.
+    let at_35 = d.step(now + DT, park);
+    now += DT;
+    assert_eq!(at_35.overlays.stopped_secs, 0.0);
+    assert_eq!(at_35.overlays.park_sleep_secs, None);
+    assert!(targets(&at_35, &DAY).sleep.is_none());
+
+    // Gear dropout resets Park timer cleanly.
+    let drop_sig = Signals {
+        gear: Gear::Other,
+        ..park
+    };
+    run(&mut d, &mut now, drop_sig, 0.5);
+    run(&mut d, &mut now, park, 59.0);
+    let at_59 = d.step(now + DT, park);
+    now += DT;
+    assert_eq!(at_59.overlays.park_sleep_secs, None);
+
+    // Crossing 60 s enters Park sleep, and zzz appears after eyes close.
+    run(&mut d, &mut now, park, 6.0);
+    let asleep = d.step(now + DT, park);
+    now += DT;
+    assert!(asleep.overlays.park_sleep_secs.is_some());
+    let tg_asleep = targets(&asleep, &DAY);
+    assert!(tg_asleep.sleep.is_some());
+    assert!(tg_asleep.zzz_age.is_some());
+
+    // Shifting P -> D while asleep triggers ParkWake (pop particles -> groggy -> head shake -> recover).
+    let wake_frames = run(&mut d, &mut now, drive_stop, 2.8);
+    let wake_early = wake_frames
+        .iter()
+        .find(|o| o.scene == Scene::ParkWake && o.t < 0.6)
+        .expect("ParkWake must start on P->D from Park sleep");
+    assert_eq!(
+        targets(wake_early, &DAY).wake_pops.map(|(_, b)| b),
+        Some(false)
+    );
+    let wake_shake = wake_frames
+        .iter()
+        .find(|o| o.scene == Scene::ParkWake && o.t > 0.8 && o.t < 1.5)
+        .expect("ParkWake must include head-shake phase");
+    assert!(targets(wake_shake, &DAY).face[F::LidT as usize] > 0.85);
+
+    // P-sleep -> R at standstill: plays ParkWake AND shows Reverse R/chevrons from frame 0.
+    run(&mut d, &mut now, park, 62.0);
+    let rev_frames = run(&mut d, &mut now, reverse, 3.3);
+    let rev_wake_first = rev_frames
+        .iter()
+        .find(|o| o.scene == Scene::ParkWake)
+        .expect("P-sleep -> R must trigger ParkWake");
+    let tg_rev_first = targets(rev_wake_first, &DAY);
+    assert_eq!(tg_rev_first.gear, b'R');
+    assert!(tg_rev_first.r_t.is_some());
+    assert_eq!(tg_rev_first.props[super::targets::p::I_GEAR], 1.0);
+    assert_eq!(tg_rev_first.wake_pops.map(|(_, b)| b), Some(false));
+    assert!(
+        rev_frames
+            .iter()
+            .any(|o| o.scene == Scene::ParkWake && o.t > 0.8 && o.t < 1.5),
+        "P-sleep -> R ParkWake must include head-shake phase"
+    );
+    assert_eq!(
+        last(&rev_frames).scene,
+        Scene::GearR,
+        "after ParkWake finishes in R, scene settles into GearR"
+    );
+
+    // Priority check: actual movement (!standstill) or P0 warning immediately preempts ParkWake in R.
+    run(&mut d, &mut now, park, 62.0);
+    let rev_move_start = run(&mut d, &mut now, reverse, 0.7);
+    assert_eq!(last(&rev_move_start).scene, Scene::ParkWake);
+    let moving_rev = Signals {
+        standstill: false,
+        v_ego: 1.5,
+        ..reverse
+    };
+    let moved = d.step(now + DT, moving_rev);
+    now += DT;
+    assert_eq!(
+        moved.scene,
+        Scene::GearR,
+        "actual movement in R must immediately preempt ParkWake"
+    );
+
+    // P-sleep -> sustained Neutral (>= GEAR_D_HOLD) wakes and clears Park timer.
+    run(&mut d, &mut now, park, 62.0);
+    let neutral = Signals {
+        gear: Gear::Neutral,
+        ..park
+    };
+    let n_frames = run(&mut d, &mut now, neutral, 0.8);
+    assert!(
+        n_frames.iter().any(|o| o.scene == Scene::ParkWake),
+        "sustained P-sleep -> N must trigger ParkWake"
+    );
+    assert_eq!(last(&n_frames).overlays.park_sleep_secs, None);
+
+    // Signal dropout while in D followed by recovery in P must NOT falsely fire `> <` (Happy).
+    run(&mut d, &mut now, drive_stop, 62.0);
+    let stale_d = Signals {
+        car_fresh: false,
+        ..drive_stop
+    };
+    run(&mut d, &mut now, stale_d, 0.5);
+    let recovered_p = run(&mut d, &mut now, park, 1.5);
+    assert!(
+        recovered_p
+            .iter()
+            .all(|o| o.overlays.park_mood != super::director::ParkMood::Happy),
+        "signal dropout recovery in P must not falsely fire > <"
+    );
+}
+
+#[test]
+fn touch_wake_from_stop_and_park_sleep_restarts_timer_and_prevents_spam() {
+    let drive_stop = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        gear: Gear::Drive,
+        standstill: true,
+        ..Signals::NEUTRAL
+    };
+    let park = Signals {
+        gear: Gear::Park,
+        ..drive_stop
+    };
+
+    // 1. D-stop sleep -> tap wakes with radial pop burst, clears zzz, restarts timer, blocks spam.
+    let mut d = Director::new();
+    let mut now = 0.0;
+    run(&mut d, &mut now, drive_stop, 36.0);
+    let asleep = d.step(now + DT, drive_stop);
+    now += DT;
+    assert!(targets(&asleep, &DAY).zzz_age.is_some());
+
+    assert!(
+        d.on_tap(now),
+        "tap during D-stop sleep must trigger TouchWake"
+    );
+    assert!(!d.on_tap(now + 0.05), "rapid second tap must be ignored");
+
+    let woke = d.step(now + DT, drive_stop);
+    now += DT;
+    assert_eq!(woke.scene, Scene::TouchWake);
+    let tg_woke = targets(&woke, &DAY);
+    assert_eq!(tg_woke.zzz_age, None);
+    assert_eq!(tg_woke.wake_pops.map(|(_, b)| b), Some(true));
+    assert_eq!(woke.signals.dm_level, 0);
+
+    // After TouchWake finishes (2.1 s), sleep timer restarts from 0 at return-to-normal:
+    // still awake at +19 s after return (21.1 s after tap), dozes again at +21 s after return.
+    run(&mut d, &mut now, drive_stop, 2.2);
+    assert_ne!(d.step(now + DT, drive_stop).scene, Scene::TouchWake);
+    now += DT;
+    run(&mut d, &mut now, drive_stop, 18.5);
+    let awake = d.step(now + DT, drive_stop);
+    now += DT;
+    assert!(targets(&awake, &DAY).sleep.is_none());
+    assert!(targets(&awake, &DAY).zzz_age.is_none());
+    assert!(!d.on_tap(now), "tap while awake must be ignored");
+    run(&mut d, &mut now, drive_stop, 2.5);
+    let redoze = d.step(now + DT, drive_stop);
+    now += DT;
+    assert!(
+        targets(&redoze, &DAY).sleep.is_some(),
+        "D-stop must re-enter doze 20 s after returning to normal"
+    );
+
+    // 2. Park 60 s sleep -> tap wakes and restarts 60 s timer from 0 at return-to-normal.
+    run(&mut d, &mut now, park, 66.0);
+    let p_asleep = d.step(now + DT, park);
+    now += DT;
+    assert!(targets(&p_asleep, &DAY).zzz_age.is_some());
+    assert!(
+        d.on_tap(now),
+        "tap during Park sleep must trigger TouchWake"
+    );
+    let p_woke = d.step(now + DT, park);
+    now += DT;
+    assert_eq!(p_woke.scene, Scene::TouchWake);
+    assert_eq!(p_woke.overlays.park_sleep_secs, None);
+    run(&mut d, &mut now, park, 2.2);
+    run(&mut d, &mut now, park, 58.5);
+    let p_still_awake = d.step(now + DT, park);
+    now += DT;
+    assert_eq!(p_still_awake.overlays.park_sleep_secs, None);
+    run(&mut d, &mut now, park, 2.5);
+    let p_resleep = d.step(now + DT, park);
+    assert!(
+        p_resleep.overlays.park_sleep_secs.is_some(),
+        "Park must re-enter sleep 60 s after returning to normal"
+    );
+}
+
+/// Lit column runs of the eyes: `(left, right, centre y, height)`, from the painted pixels.
+fn eye_boxes(raster: &Raster) -> Vec<(f32, f32, f32, f32)> {
+    let mut out: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut open = false;
+    for x in 0..raster.w {
+        let lit = (0..raster.h).filter(|&y| raster.px[y * raster.w + x][0] > 150.0);
+        let (top, bottom) = lit.fold((raster.h, 0), |(a, b), y| (a.min(y), b.max(y)));
+        if top > bottom {
+            open = false;
+            continue;
+        }
+        match out.last_mut() {
+            Some(run) if open => *run = (run.0, x, run.2.min(top), run.3.max(bottom)),
+            _ => out.push((x, x, top, bottom)),
+        }
+        open = true;
+    }
+    out.iter()
+        .map(|&(l, r, a, b)| {
+            let (l, r, a, b) = (l as f32, r as f32, a as f32, b as f32);
+            (l / 2.0, r / 2.0, (a + b) / 4.0, (b - a) / 2.0)
+        })
+        .collect()
+}
+
+/// Park wake shakes the head by yaw alone: painted closed eyes swing left and right, narrow on the
+/// far side, stay level, and face front again before they open. `FACE_VISUALS_DIR` keeps the frames.
+#[test]
+fn park_wake_shakes_by_yaw_and_settles_before_opening() {
+    let dir = std::env::var("FACE_VISUALS_DIR").ok();
+    let mut csv = String::from("t,yaw,lid_t,rot,doze_roll,l_x,l_w,r_x,r_w,dy\n");
+    let park = Signals {
+        gear: Gear::Park,
+        v_ego: 0.0,
+        standstill: true,
+        enabled: false,
+        lat_active: false,
+        long_active: false,
+        ..driving()
+    };
+    let mut rig = Rig::new();
+    let mut painter = Painter::new();
+    let at = |scene, t, secs, signals| {
+        let overlays = Overlays {
+            park_sleep_secs: secs,
+            ..Overlays::default()
+        };
+        targets(
+            &Output {
+                scene,
+                t,
+                overlays,
+                speed_dir: 1,
+                pass: None,
+                signals,
+            },
+            &DAY,
+        )
+    };
+    let drive = Signals {
+        gear: Gear::Drive,
+        ..park
+    };
+    let frame = 1.0 / 30.0;
+    // The breath clock stays away from a hop so the resting height is comparable.
+    for i in 0..60 {
+        let t = i as f32 * frame;
+        rig.update(frame, t, at(Scene::Stop, t, Some(20.0 + t), park));
+    }
+    let asleep = rig.targets.sleep.expect("asleep");
+    assert!(asleep.roll > 0.05);
+    let mut swings: Vec<f32> = Vec::new();
+    for i in 0..78 {
+        let t = i as f32 * frame;
+        rig.update(frame, 2.0 + t, at(Scene::ParkWake, t, None, drive));
+        let roll = rig.targets.sleep.map_or(0.0, |doze| doze.roll);
+        if i == 0 {
+            assert!((roll - asleep.roll).abs() < 0.01, "no snap out of the lean");
+        }
+        let mut raster = Raster::new(2 * W as usize, 2 * H as usize);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 2.0,
+            calls: 0,
+        };
+        painter
+            .paint(&mut pen, &rig, &DAY, 2.0 + t, None)
+            .expect("paint");
+        let yaw = wake_yaw(t);
+        assert_eq!(rig.v(F::Rot), 0.0, "roll spring at {t}");
+        if t > 0.75 {
+            assert_eq!(roll, 0.0, "sleeping lean left at {t}");
+            let eyes = eye_boxes(&raster);
+            let [l, r] = eyes[..] else {
+                panic!("two separate eyes at {t}: {eyes:?}")
+            };
+            let (lw, rw) = (l.1 - l.0, r.1 - r.0);
+            assert!((l.2 - r.2).abs() <= 1.0, "level at {t}: {eyes:?}");
+            csv += &format!(
+                "{t:.3},{yaw:.3},{:.3},{:.3},{roll:.3},{:.1},{lw:.1},{:.1},{rw:.1},{:.1}\n",
+                rig.v(F::LidT),
+                rig.v(F::Rot),
+                (l.0 + l.1) / 2.0,
+                (r.0 + r.1) / 2.0,
+                l.2 - r.2
+            );
+            let centre = (l.0 + l.1 + r.0 + r.1) / 4.0 - 268.0;
+            if yaw.abs() > 0.06 {
+                assert!(rig.v(F::LidT) > 0.8, "eyes stay shut at {t}");
+                assert!(centre * yaw > 0.0 && centre.abs() > 4.0, "{t}: {centre}");
+                // The eye on the side the head turns to is the foreshortened one.
+                assert!((lw - rw) * yaw > 0.0, "{t}: {lw} {rw}");
+                match swings.last_mut() {
+                    Some(peak) if *peak * yaw > 0.0 => {
+                        if yaw.abs() > peak.abs() {
+                            *peak = yaw;
+                        }
+                    }
+                    _ => swings.push(yaw),
+                }
+            }
+            if yaw == 0.0 && t > 1.35 {
+                assert!(centre.abs() < 1.5 && (lw - rw).abs() < 1.5, "front at {t}");
+            }
+            if t > 1.58 {
+                assert!(rig.v(F::LidT) < 0.5, "opens right after shake at {t}");
+            }
+        }
+        if let Some(dir) = &dir {
+            std::fs::create_dir_all(dir).expect("dir");
+            std::fs::write(format!("{dir}/wake_{i:02}.png"), raster.downsample().png())
+                .expect("write");
+        }
+    }
+    if let Some(dir) = &dir {
+        std::fs::write(format!("{dir}/wake.csv"), &csv).expect("write");
+    }
+    assert_eq!(swings.len(), 6, "three left-right cycles: {swings:?}");
+    assert!(
+        (0.28..=0.36).contains(&swings[0].abs()),
+        "first peak near 0.32 rad: {swings:?}"
+    );
+    assert!(swings
+        .windows(2)
+        .all(|w| w[0] * w[1] < 0.0 && w[1].abs() < w[0].abs()));
+    assert!(rig.v(F::LidT) < 0.1, "wide awake at the end");
+}
+
+#[test]
+fn fast_shift_to_reverse_clears_gear_p_and_gear_d_shots_immediately() {
+    let base = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        standstill: true,
+        v_ego: 0.0,
+        ..Signals::NEUTRAL
+    };
+    let park = Signals {
+        gear: Gear::Park,
+        ..base
+    };
+    let drive = Signals {
+        gear: Gear::Drive,
+        ..base
+    };
+    let reverse = Signals {
+        gear: Gear::Reverse,
+        ..base
+    };
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let mut painter = Painter::new();
+    let mut rig = Rig::new();
+    // 1. D -> P (fires GearP Happy shot) -> fast R before GearP finishes.
+    run(&mut d, &mut now, drive, 0.8);
+    let p_frames = run(&mut d, &mut now, park, 0.5);
+    assert_eq!(last(&p_frames).scene, Scene::GearP);
+    let r_from_p = run(&mut d, &mut now, reverse, 0.55);
+    let first_r = last(&r_from_p);
+    let t_r = targets(&first_r, &DAY);
+    assert_eq!(
+        first_r.scene,
+        Scene::GearR,
+        "confirmed R during GearP Happy must immediately switch to GearR"
+    );
+    assert_eq!(t_r.gear, b'R', "no P residual on first confirmed R frame");
+
+    // 2. P -> D (fires GearD Question shot) -> fast R before GearD finishes.
+    run(&mut d, &mut now, park, 0.5);
+    let d_frames = run(&mut d, &mut now, drive, 0.5);
+    assert_eq!(last(&d_frames).scene, Scene::GearD);
+    let r_from_d = run(&mut d, &mut now, reverse, 0.55);
+    let first_r2 = last(&r_from_d);
+    let t_r2 = targets(&first_r2, &DAY);
+    assert_eq!(
+        first_r2.scene,
+        Scene::GearR,
+        "confirmed R during GearD Question must immediately switch to GearR"
+    );
+    assert_eq!(t_r2.gear, b'R', "no D residual on first confirmed R frame");
+
+    // Actual render check on first confirmed R frame: amber reverse chevron visible, no green D / dim P residual.
+    rig.update(0.0, now as f32, t_r2);
+    let mut raster = Raster::new(W as usize, H as usize);
+    let mut pen = Pen {
+        draw: &mut raster,
+        ox: 0.0,
+        oy: 0.0,
+        s: 1.0,
+        calls: 0,
+    };
+    painter
+        .paint(&mut pen, &rig, &DAY, now as f32, None)
+        .unwrap();
+    let amber_chevron = (168..210).any(|y| {
+        let px = raster.px[y * raster.w + raster.w / 2];
+        px[0] > 40.0 && px[0] > px[1] * 0.9 && px[0] > px[2] * 1.5
+    });
+    assert!(
+        amber_chevron,
+        "first confirmed R frame must render amber reverse chevron"
+    );
+
+    // 3. Re-entry P (MildSmile GearP shot within 60s) -> fast R.
+    let p2_frames = run(&mut d, &mut now, park, 0.5);
+    assert_eq!(last(&p2_frames).scene, Scene::GearP);
+    let r_from_p2 = run(&mut d, &mut now, reverse, 0.55);
+    let first_r3 = last(&r_from_p2);
+    let t_r3 = targets(&first_r3, &DAY);
+    assert_eq!(
+        first_r3.scene,
+        Scene::GearR,
+        "confirmed R during re-entry GearP MildSmile must immediately switch to GearR"
+    );
+    assert_eq!(t_r3.gear, b'R', "no P residual on re-entry P->R");
+
+    // 4. TouchWake from Park sleep -> fast R clears TouchWake immediately to GearR.
+    run(&mut d, &mut now, park, 62.0);
+    d.on_tap(now);
+    let tw = d.step(now + DT, park);
+    now += DT;
+    assert_eq!(tw.scene, Scene::TouchWake);
+    let r_from_tw = run(&mut d, &mut now, reverse, 0.55);
+    let first_r4 = last(&r_from_tw);
+    assert_eq!(first_r4.scene, Scene::GearR);
+
+    // 5. Higher-priority FCW warning still preempts GearR while keeping R gear badge.
+    let mut reverse_fcw = reverse;
+    reverse_fcw.events = Events(Events::FCW);
+    let fcw_frame = d.step(now + DT, reverse_fcw);
+    let t_fcw = targets(&fcw_frame, &DAY);
+    assert_eq!(fcw_frame.scene, Scene::Fcw);
+    assert_eq!(t_fcw.gear, b'R');
+}
+
+#[test]
+fn park_wake_reverse_first_frame_renders_chevron_at_t0() {
+    let mut painter = Painter::new();
+    let mut rig = Rig::new();
+    let reverse = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        standstill: true,
+        gear: Gear::Reverse,
+        ..Signals::NEUTRAL
+    };
+    let output = frame(Scene::ParkWake, reverse, 0.0);
+    let tg = targets(&output, &DAY);
+    assert_eq!(tg.gear, b'R');
+    assert_eq!(tg.r_t, Some(0.0));
+    // Snap prop I_GEAR to target so first-frame paint exercises the exact t=0 chevron branch.
+    rig.update(0.0, 0.0, tg);
+    let mut raster = Raster::new(W as usize, H as usize);
+    let mut pen = Pen {
+        draw: &mut raster,
+        ox: 0.0,
+        oy: 0.0,
+        s: 1.0,
+        calls: 0,
+    };
+    painter.paint(&mut pen, &rig, &DAY, 0.0, None).unwrap();
+    let amber_chevron = (168..205).any(|y| {
+        let px = raster.px[y * raster.w + raster.w / 2];
+        px[0] > 40.0 && px[0] > px[2] * 1.5
+    });
+    assert!(
+        amber_chevron,
+        "ParkWake in Reverse at t=0 must render at least one visible amber reverse chevron"
+    );
+}
+
+#[test]
+fn signal_loss_invalidates_park_shots_and_cycle_history_without_blocking_warnings() {
+    use super::director::ParkMood;
+    let base = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        standstill: true,
+        ..Signals::NEUTRAL
+    };
+    let park = Signals {
+        gear: Gear::Park,
+        ..base
+    };
+    let drive = Signals {
+        gear: Gear::Drive,
+        ..base
+    };
+    let stale = Signals {
+        car_fresh: false,
+        gear: Gear::Other,
+        ..base
+    };
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    // Enter P -> fires GearP Happy shot, then immediately lose signal.
+    run(&mut d, &mut now, drive, 0.8);
+    let p1 = run(&mut d, &mut now, park, 0.4);
+    assert_eq!(last(&p1).scene, Scene::GearP);
+
+    let lost = run(&mut d, &mut now, stale, 0.1);
+    assert_ne!(
+        last(&lost).scene,
+        Scene::GearP,
+        "signal loss must invalidate in-progress GearP shot"
+    );
+    assert_eq!(last(&lost).overlays.park_mood, ParkMood::Normal);
+
+    // Recover into D -> must NOT fire Question (previous park cycle history invalidated).
+    let rec_d = run(&mut d, &mut now, drive, 0.6);
+    assert!(
+        rec_d
+            .iter()
+            .all(|o| o.overlays.park_mood != ParkMood::Question),
+        "signal recovery to D must not fire Question from invalidated park cycle"
+    );
+
+    // Then enter P after signal loss + D: cycle was invalidated, must NOT fire MildSmile.
+    // (Either normal Happy or no fake MildSmile from old cycle.)
+    let mut d2 = Director::new();
+    let mut now2 = 0.0;
+    run(&mut d2, &mut now2, drive, 0.8);
+    run(&mut d2, &mut now2, park, 0.5);
+    run(&mut d2, &mut now2, drive, 0.5); // sets park_d_seen = true
+                                         // Lose signal before re-entering P
+    run(&mut d2, &mut now2, stale, 0.5);
+    let rec_p = run(&mut d2, &mut now2, park, 0.5);
+    assert!(
+        rec_p
+            .iter()
+            .all(|o| o.overlays.park_mood != ParkMood::MildSmile),
+        "signal recovery to P must not fire MildSmile from invalidated park cycle"
+    );
+
+    // Unrelated FCW warning still takes priority during signal loss.
+    let mut stale_fcw = stale;
+    stale_fcw.events = Events(Events::FCW);
+    let fcw = d2.step(now2 + DT, stale_fcw);
+    assert_eq!(fcw.scene, Scene::Fcw);
+}
+
+#[test]
+fn unconfirmed_reverse_tick_does_not_paint_reverse_arrow_over_gear_p_or_d() {
+    let base = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        standstill: true,
+        ..Signals::NEUTRAL
+    };
+    let park = Signals {
+        gear: Gear::Park,
+        ..base
+    };
+    let drive = Signals {
+        gear: Gear::Drive,
+        ..base
+    };
+    let reverse = Signals {
+        gear: Gear::Reverse,
+        ..base
+    };
+
+    let has_amber_chevron = |raster: &Raster| {
+        (168..210).any(|y| {
+            let px = raster.px[y * raster.w + raster.w / 2];
+            px[0] > 40.0 && px[0] > px[1] * 0.9 && px[0] > px[2] * 1.5
+        })
+    };
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let mut rig = Rig::new();
+    let mut painter = Painter::new();
+
+    // 1. Confirmed D -> P (GearP active) -> 1-tick unconfirmed R.
+    for out in run(&mut d, &mut now, drive, 0.8) {
+        let tg = targets(&out, &DAY);
+        rig.update(DT as f32, now as f32, tg);
+    }
+    for out in run(&mut d, &mut now, park, 0.5) {
+        let tg = targets(&out, &DAY);
+        rig.update(DT as f32, now as f32, tg);
+    }
+    now += DT;
+    let glitch_p = d.step(now, reverse);
+    assert_eq!(glitch_p.scene, Scene::GearP);
+    assert_eq!(glitch_p.signals.gear, Gear::Park);
+    let tg_p = targets(&glitch_p, &DAY);
+    assert_eq!(
+        tg_p.gear, b'P',
+        "unconfirmed 1-tick R must not overwrite GearP badge"
+    );
+    assert!(tg_p.r_t.is_none());
+    rig.update(DT as f32, now as f32, tg_p);
+    let mut raster = Raster::new(W as usize, H as usize);
+    let mut pen = Pen {
+        draw: &mut raster,
+        ox: 0.0,
+        oy: 0.0,
+        s: 1.0,
+        calls: 0,
+    };
+    painter
+        .paint(&mut pen, &rig, &DAY, now as f32, None)
+        .unwrap();
+    assert!(
+        !has_amber_chevron(&raster),
+        "unconfirmed 1-tick R must not paint amber reverse arrow over GearP"
+    );
+
+    // 2. Confirmed P -> D (GearD active) -> 1-tick unconfirmed R.
+    for out in run(&mut d, &mut now, park, 0.4) {
+        let tg = targets(&out, &DAY);
+        rig.update(DT as f32, now as f32, tg);
+    }
+    for out in run(&mut d, &mut now, drive, 0.5) {
+        let tg = targets(&out, &DAY);
+        rig.update(DT as f32, now as f32, tg);
+    }
+    now += DT;
+    let glitch_d = d.step(now, reverse);
+    assert_eq!(glitch_d.scene, Scene::GearD);
+    assert_eq!(glitch_d.signals.gear, Gear::Drive);
+    let tg_d = targets(&glitch_d, &DAY);
+    assert_eq!(
+        tg_d.gear, b'D',
+        "unconfirmed 1-tick R must not overwrite GearD badge"
+    );
+    assert!(tg_d.r_t.is_none());
+    rig.update(DT as f32, now as f32, tg_d);
+    let mut raster2 = Raster::new(W as usize, H as usize);
+    let mut pen2 = Pen {
+        draw: &mut raster2,
+        ox: 0.0,
+        oy: 0.0,
+        s: 1.0,
+        calls: 0,
+    };
+    painter
+        .paint(&mut pen2, &rig, &DAY, now as f32, None)
+        .unwrap();
+    assert!(
+        !has_amber_chevron(&raster2),
+        "unconfirmed 1-tick R must not paint amber reverse arrow over GearD"
+    );
+
+    // 3. Confirmed R + FCW (gear == b'R', r_t == None): even with I_GEAR fading, no phantom chevron.
+    for out in run(&mut d, &mut now, reverse, 0.6) {
+        let tg = targets(&out, &DAY);
+        rig.update(DT as f32, now as f32, tg);
+    }
+    let mut reverse_fcw = reverse;
+    reverse_fcw.events = Events(Events::FCW);
+    now += DT;
+    let fcw = d.step(now, reverse_fcw);
+    assert_eq!(fcw.scene, Scene::Fcw);
+    let tg_fcw = targets(&fcw, &DAY);
+    assert_eq!(tg_fcw.gear, b'R');
+    assert!(tg_fcw.r_t.is_none());
+    rig.update(DT as f32, now as f32, tg_fcw);
+    let mut raster3 = Raster::new(W as usize, H as usize);
+    let mut pen3 = Pen {
+        draw: &mut raster3,
+        ox: 0.0,
+        oy: 0.0,
+        s: 1.0,
+        calls: 0,
+    };
+    painter
+        .paint(&mut pen3, &rig, &DAY, now as f32, None)
+        .unwrap();
+    assert!(
+        !has_amber_chevron(&raster3),
+        "r_t == None must not paint phantom reverse chevrons while I_GEAR fades"
+    );
+}
+
+#[test]
+fn stale_car_fresh_false_with_residual_drive_does_not_retrigger_gear_d() {
+    let base = Signals {
+        started: true,
+        car_seen: true,
+        car_fresh: true,
+        standstill: true,
+        ..Signals::NEUTRAL
+    };
+    let park = Signals {
+        gear: Gear::Park,
+        ..base
+    };
+    let drive = Signals {
+        gear: Gear::Drive,
+        ..base
+    };
+    let stale_drive = Signals {
+        car_fresh: false,
+        gear: Gear::Drive,
+        ..base
+    };
+
+    // Case A: In Park, D held just short of debounce, then car_fresh drops with residual D.
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let mut rig = Rig::new();
+    for out in run(&mut d, &mut now, park, 0.8) {
+        rig.update(DT as f32, now as f32, targets(&out, &DAY));
+    }
+    for out in run(&mut d, &mut now, drive, 0.25) {
+        rig.update(DT as f32, now as f32, targets(&out, &DAY));
+    }
+    for out in run(&mut d, &mut now, stale_drive, 0.6) {
+        let tg = targets(&out, &DAY);
+        rig.update(DT as f32, now as f32, tg);
+        assert_ne!(
+            out.scene,
+            Scene::GearD,
+            "car_fresh=false with residual D must never trigger GearD"
+        );
+        assert_ne!(tg.gear, b'D', "car_fresh=false must not emit D gear badge");
+    }
+
+    // Case B: Active GearD shot cleared by car_fresh=false with residual D on the same tick.
+    let mut d2 = Director::new();
+    let mut now2 = 0.0;
+    let mut rig2 = Rig::new();
+    for out in run(&mut d2, &mut now2, park, 0.8) {
+        rig2.update(DT as f32, now2 as f32, targets(&out, &DAY));
+    }
+    let d_frames = run(&mut d2, &mut now2, drive, 0.5);
+    assert_eq!(last(&d_frames).scene, Scene::GearD);
+    for out in d_frames {
+        rig2.update(DT as f32, now2 as f32, targets(&out, &DAY));
+    }
+    now2 += DT;
+    let stale_out = d2.step(now2, stale_drive);
+    let tg_stale = targets(&stale_out, &DAY);
+    rig2.update(DT as f32, now2 as f32, tg_stale);
+    assert_ne!(
+        stale_out.scene,
+        Scene::GearD,
+        "car_fresh=false with residual D must clear GearD and not regenerate it in the same tick"
+    );
+    assert_ne!(tg_stale.gear, b'D');
 }

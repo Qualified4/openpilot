@@ -20,6 +20,22 @@ pub const FACE_LOST: f64 = 1.0;
 /// A frame gap longer than this (UI paused, face hidden) restarts the hold timers.
 const MAX_GAP: f64 = 1.0;
 pub const REST_AFTER: f32 = 20.0;
+/// Cooldown for the `> <` happy park expression and window for `? ?` / mild-smile re-entry.
+pub const PARK_COOLDOWN: f64 = 60.0;
+/// Continuous Park duration before entering Park sleep (separate from D-stop 34 s sleep).
+pub const PARK_SLEEP_AFTER: f64 = 60.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ParkMood {
+    #[default]
+    Normal,
+    /// Actual P entry: `> <` happy closed-eye expression (max once per 60 s).
+    Happy,
+    /// P -> D within 60 s of actual P entry: `? ?` curious expression (once per cycle).
+    Question,
+    /// Re-entering P within 60 s after P -> D: mild smile, softer than eGPU.
+    MildSmile,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Corner {
@@ -61,6 +77,10 @@ pub struct Overlays {
     pub depart: f32,
     pub settle: f32,
     pub stopped_secs: f32,
+    /// Seconds spent in Park sleep beyond `PARK_SLEEP_AFTER` (`Some(0.0)` at the 60 s boundary).
+    pub park_sleep_secs: Option<f32>,
+    /// Expression variant for `Scene::GearP` / `Scene::GearD`.
+    pub park_mood: ParkMood,
     /// Suppress the ordinary Go bounce for the entire launch after a doze.
     pub from_rest: bool,
     pub wake_age: Option<f32>,
@@ -262,6 +282,8 @@ const fn shot_timing(scene: Scene) -> (f64, f64) {
         Scene::EgpuFail => (0.0, 4.6),
         Scene::GearP => (0.0, 2.2),
         Scene::GearD => (1.0, 2.4),
+        Scene::ParkWake => (0.0, 2.6),
+        Scene::TouchWake => (0.0, 2.1),
         Scene::Engage => (1.1, 1.3),
         Scene::Disengage => (1.0, 1.9),
         Scene::Speedup => (0.5, 3.3),
@@ -297,6 +319,8 @@ const fn shot_rank(scene: Scene) -> u8 {
         Scene::HoldRefuse | Scene::NoEngage => 2,
         Scene::Cutin | Scene::Ldw | Scene::LaneBlocked => 3,
         Scene::Engage | Scene::Disengage => 5,
+        Scene::ParkWake => 7,
+        Scene::TouchWake => 8,
         _ => 6,
     }
 }
@@ -385,7 +409,13 @@ impl MotionEdges {
         };
         ov.acquire = pulse(self.acquire_at, 0.26);
         // Scene time restarts for Hold, traffic lights and warnings. Physical standstill does not.
-        if s.started && s.car_fresh && s.standstill {
+        // Park uses its own 60 s sleep timer, completely separate from D-standstill doze.
+        if s.started
+            && s.car_fresh
+            && s.standstill
+            && s.gear != Gear::Park
+            && scene != Scene::TouchWake
+        {
             ov.stopped_secs = (now - *self.stopped_since.get_or_insert(now)) as f32;
             self.wake_at = None;
         } else {
@@ -486,6 +516,13 @@ pub struct Director {
     last_speed: i32,
     event_since: [f64; 32],
     react: Option<(React, f64)>,
+    park_since: Option<f64>,
+    park_happy_at: Option<f64>,
+    park_cycle_at: Option<f64>,
+    park_d_seen: bool,
+    park_question_fired: bool,
+    park_mood: ParkMood,
+    park_signal_valid: bool,
 }
 
 impl Default for Director {
@@ -520,7 +557,63 @@ impl Director {
             last_speed: 0,
             event_since: [f64::NEG_INFINITY; 32],
             react: None,
+            park_since: None,
+            park_happy_at: None,
+            park_cycle_at: None,
+            park_d_seen: false,
+            park_question_fired: false,
+            park_mood: ParkMood::Normal,
+            park_signal_valid: false,
         }
+    }
+
+    /// Handles an onroad tap on the mici face.
+    /// Wakes only from D-stop doze/sleep or P-sleep, resets that state's sleep timer from 0,
+    /// prevents duplicate triggers on rapid taps, and never modifies driver-monitoring state.
+    pub fn on_tap(&mut self, now: f64) -> bool {
+        if !now.is_finite() || !self.prev.started || !self.prev.car_fresh {
+            return false;
+        }
+        if self.prev.dm_level > 0
+            || self.prev_gear == Gear::Reverse
+            || self.prev.gear == Gear::Reverse
+        {
+            return false;
+        }
+        if self
+            .shot
+            .is_some_and(|sh| sh.scene == Scene::TouchWake && now - sh.start < sh.duration)
+        {
+            return false;
+        }
+        if !matches!(
+            self.scene,
+            Scene::Stop | Scene::Hold | Scene::TrafficLight | Scene::PassLook | Scene::Ready
+        ) {
+            return false;
+        }
+        let in_park_sleep = self.prev_gear == Gear::Park
+            && self
+                .park_since
+                .is_some_and(|at| now - at >= PARK_SLEEP_AFTER - 1e-6);
+        let in_stop_doze = self.prev_gear != Gear::Park
+            && self.prev.standstill
+            && self
+                .motion
+                .stopped_since
+                .is_some_and(|at| (now - at) as f32 >= REST_AFTER);
+        if !in_park_sleep && !in_stop_doze {
+            return false;
+        }
+        if in_park_sleep {
+            self.park_since = None;
+        } else {
+            self.motion.stopped_since = None;
+        }
+        self.motion.wake_at = None;
+        self.pass.resleep_at = None;
+        self.fire(now, Scene::TouchWake, true);
+        true
     }
 
     fn index(scene: Scene) -> usize {
@@ -585,6 +678,8 @@ impl Director {
             self.highlight = Highlight::None;
             self.gear.since = now;
             self.face_lost_since = None;
+            self.park_since = None;
+            self.park_signal_valid = false;
         }
         self.last = Some(now);
         let p = self.prev;
@@ -649,7 +744,24 @@ impl Director {
         let stat_lead = self.event_live(now, &s, Events::STAT_LEAD, 2.0);
         let gas = s.events.has(Events::GAS_OVERRIDE);
         let steer_override = s.events.has(Events::STEER_OVERRIDE);
-        let shot = self.shot.filter(|shot| now - shot.start < shot.duration);
+        let shot = self.shot.filter(|shot| {
+            if now - shot.start >= shot.duration {
+                return false;
+            }
+            // Driving info, warnings, DM and actual movement take precedence over wake shots.
+            // Reverse also preempts TouchWake, while ParkWake keeps playing in Reverse at standstill
+            // with the Reverse R badge and arrows shown from the first frame.
+            if (matches!(
+                shot.scene,
+                Scene::GearP | Scene::GearD | Scene::TouchWake | Scene::Go | Scene::Wake
+            ) && self.prev_gear == Gear::Reverse)
+                || (shot.scene == Scene::TouchWake && !s.standstill)
+                || (shot.scene == Scene::ParkWake && !s.standstill)
+            {
+                return false;
+            }
+            true
+        });
         let gear = self.prev_gear;
 
         let mut timeline: Option<(f64, f64)> = None;
@@ -755,6 +867,7 @@ impl Director {
         // after another scene or an axis reaction has taken over.
         let mut overlays = self.overlays(now, scene, &s);
         let mut display = s;
+        display.gear = gear;
         if scene == Scene::DmLook {
             self.dm_gaze = Some((s.pose_yaw, s.pose_pitch, s.steering_deg));
         } else if scene == Scene::Cruise
@@ -798,6 +911,19 @@ impl Director {
         };
         self.motion.update(now, scene, &s, &p, &mut overlays);
         overlays.resleep_age = self.pass.resleep_at.map(|at| (now - at) as f32);
+        overlays.park_sleep_secs = if s.started && s.car_fresh && gear == Gear::Park {
+            self.park_since.and_then(|at| {
+                let over = (now - at) - PARK_SLEEP_AFTER;
+                (over >= -1e-6).then_some(over.max(0.0) as f32)
+            })
+        } else {
+            None
+        };
+        overlays.park_mood = if matches!(scene, Scene::GearP | Scene::GearD) {
+            self.park_mood
+        } else {
+            ParkMood::Normal
+        };
         self.prev = s;
         Output {
             scene,
@@ -882,17 +1008,156 @@ impl Director {
         if !s.started {
             self.shot = None;
             self.alarm = None;
+            self.park_since = None;
+            self.park_signal_valid = false;
+            self.park_cycle_at = None;
+            self.park_d_seen = false;
+            self.park_question_fired = false;
+            self.park_mood = ParkMood::Normal;
         }
-        let gear = self.gear.step(now, s.gear);
+        if !s.car_fresh || s.gear == Gear::Other {
+            self.park_since = None;
+            self.park_signal_valid = false;
+            self.park_cycle_at = None;
+            self.park_d_seen = false;
+            self.park_question_fired = false;
+            self.park_mood = ParkMood::Normal;
+            if self.shot.is_some_and(|shot| {
+                matches!(
+                    shot.scene,
+                    Scene::GearP | Scene::GearD | Scene::ParkWake | Scene::TouchWake
+                )
+            }) {
+                self.shot = None;
+            }
+        }
+        let raw_gear = if s.car_fresh { s.gear } else { Gear::Other };
+        let gear = self.gear.step(now, raw_gear);
         if gear != self.prev_gear {
+            let was_park_asleep = self.prev_gear == Gear::Park
+                && self
+                    .park_since
+                    .is_some_and(|at| now - at >= PARK_SLEEP_AFTER - 1e-6);
+            let was_in_park = self.prev_gear == Gear::Park && self.park_since.is_some();
             match gear {
-                Gear::Drive => self.fire(now, Scene::GearD, false),
-                Gear::Park if matches!(self.prev_gear, Gear::Drive | Gear::Reverse) => {
-                    self.fire(now, Scene::GearP, false);
+                Gear::Drive => {
+                    self.park_since = None;
+                    if was_park_asleep && s.started && s.car_fresh {
+                        self.park_mood = ParkMood::Normal;
+                        self.fire(now, Scene::ParkWake, true);
+                    } else if was_in_park
+                        && s.started
+                        && s.car_fresh
+                        && self
+                            .park_cycle_at
+                            .is_some_and(|at| now - at < PARK_COOLDOWN)
+                        && !self.park_question_fired
+                    {
+                        self.park_question_fired = true;
+                        self.park_d_seen = true;
+                        self.park_mood = ParkMood::Question;
+                        self.fire(now, Scene::GearD, true);
+                    } else if s.started && s.car_fresh {
+                        if was_in_park {
+                            self.park_d_seen = true;
+                        }
+                        self.park_mood = ParkMood::Normal;
+                        self.fire(now, Scene::GearD, false);
+                    }
                 }
-                _ => {}
+                Gear::Reverse => {
+                    self.park_since = None;
+                    self.park_mood = ParkMood::Normal;
+                    if was_park_asleep && s.started && s.car_fresh {
+                        self.fire(now, Scene::ParkWake, true);
+                    } else if self.shot.is_some_and(|shot| {
+                        matches!(
+                            shot.scene,
+                            Scene::GearP
+                                | Scene::GearD
+                                | Scene::TouchWake
+                                | Scene::Go
+                                | Scene::Wake
+                        )
+                    }) {
+                        self.shot = None;
+                    }
+                }
+                Gear::Park
+                    if matches!(self.prev_gear, Gear::Drive | Gear::Reverse)
+                        && self.park_signal_valid =>
+                {
+                    if s.started && s.car_fresh {
+                        self.park_since = Some(now);
+                        if self
+                            .park_happy_at
+                            .is_none_or(|at| now - at >= PARK_COOLDOWN - 1e-6)
+                        {
+                            self.park_happy_at = Some(now);
+                            self.park_cycle_at = Some(now);
+                            self.park_d_seen = false;
+                            self.park_question_fired = false;
+                            self.park_mood = ParkMood::Happy;
+                            self.fire(now, Scene::GearP, true);
+                        } else if self
+                            .park_cycle_at
+                            .is_some_and(|at| now - at < PARK_COOLDOWN)
+                            && self.park_d_seen
+                        {
+                            self.park_mood = ParkMood::MildSmile;
+                            self.fire(now, Scene::GearP, true);
+                        } else {
+                            self.park_mood = ParkMood::Normal;
+                            self.fire(now, Scene::GearP, false);
+                        }
+                    } else {
+                        self.park_since = None;
+                    }
+                }
+                Gear::Park => {
+                    // Initial Park or post-dropout recovery: start continuous Park timer, no `> <`.
+                    if s.started && s.car_fresh {
+                        self.park_since = Some(now);
+                    }
+                }
+                _ => {
+                    self.park_since = None;
+                }
             }
             self.prev_gear = gear;
+        }
+        // Sustained Neutral (>= GEAR_D_HOLD) while parked wakes from Park sleep and stops Park timer,
+        // without making Neutral a stable gear (preserving GearFilter's R->N hold behaviour).
+        if gear == Gear::Park
+            && s.gear == Gear::Neutral
+            && now - self.gear.since >= GEAR_D_HOLD - 1e-6
+        {
+            let was_park_asleep = self
+                .park_since
+                .is_some_and(|at| now - at >= PARK_SLEEP_AFTER - 1e-6);
+            self.park_since = None;
+            if was_park_asleep && s.started && s.car_fresh {
+                self.park_mood = ParkMood::Normal;
+                self.fire(now, Scene::ParkWake, true);
+            }
+        }
+        if s.started
+            && s.car_fresh
+            && matches!(gear, Gear::Drive | Gear::Reverse)
+            && matches!(s.gear, Gear::Drive | Gear::Reverse)
+        {
+            self.park_signal_valid = true;
+        }
+        // Maintain continuous Park timer; pause during TouchWake so it restarts at 0s on normal return.
+        let touch_wake_active = self
+            .shot
+            .is_some_and(|sh| sh.scene == Scene::TouchWake && now - sh.start < sh.duration);
+        if touch_wake_active {
+            self.park_since = None;
+        } else if s.started && s.car_fresh && gear == Gear::Park && s.gear == Gear::Park {
+            self.park_since.get_or_insert(now);
+        } else if !s.started || !s.car_fresh || gear != Gear::Park || s.gear == Gear::Other {
+            self.park_since = None;
         }
         if s.enabled && !p.enabled {
             self.fire(now, Scene::Engage, false);
@@ -921,6 +1186,7 @@ impl Director {
         if s.started
             && !s.standstill
             && p.standstill
+            && gear != Gear::Reverse
             && s.gear != Gear::Reverse
             && !(s.enabled && p.enabled && s.long_active && !p.long_active)
         {

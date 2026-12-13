@@ -168,6 +168,8 @@ impl Road {
         label.color = color(255, 255, 255, 229);
         label.horizontal = Horizontal::Center;
         label.vertical = Vertical::Middle;
+        let show_mici_face = !big
+            && crate::state::parameters::show_mici_face(context.params.as_ref()).unwrap_or(true);
         Ok(Self {
             overlay_state,
             state: WidgetState::default(),
@@ -203,7 +205,7 @@ impl Road {
                 None
             },
             face: compact::face::FaceView::new(),
-            face_mode: !big,
+            face_mode: show_mici_face,
         })
     }
     pub fn set_cluster_hud_connected(&mut self, connected: bool, show_camera: bool) {
@@ -562,7 +564,11 @@ impl Widget for Road {
         if !self.context.big {
             let started = self.context.ui.borrow().started;
             match compact::face::on_tap(self.face_mode, started) {
-                compact::face::Tap::Toggle(face_mode) => self.face_mode = face_mode,
+                compact::face::Tap::Face => {
+                    let now = (self.context.now_monotonic)();
+                    self.face.on_tap(now);
+                }
+                compact::face::Tap::Ignore => {}
                 compact::face::Tap::Home => self.state.release(frame.now),
             }
         }
@@ -578,6 +584,13 @@ impl Widget for Road {
                 .integer("ShowPlotMode")
                 .unwrap_or(0)
                 .clamp(0, 255);
+            if !self.context.big {
+                if let Ok(value) =
+                    crate::state::parameters::show_mici_face(self.context.params.as_ref())
+                {
+                    self.face_mode = value;
+                }
+            }
         }
         let big = self.context.big;
         let started = self.context.ui.borrow().started;

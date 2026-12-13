@@ -432,10 +432,22 @@ def test_cluster_camera_preference_is_in_brightness_and_view(settings, params):
     "OnroadAutoBrightnessMin",
     "ShowModelView",
     "ShowCameraWithCluster",
+    "ShowMiciFace",
   ]
 
   params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
   assert '{"ShowCameraWithCluster", {PERSISTENT, INT, "0"}}' in params_keys
+
+
+def test_mici_face_display_mode_is_in_brightness_and_view(settings, params):
+  by_name = {p["name"]: p for p in params}
+  mici = by_name["ShowMiciFace"]
+  assert (mici["min"], mici["max"], mici["default"], mici["unit"]) == (0, 1, 1, 1)
+  assert mici["choices"]["ko"] == ["0 기존 카메라 UI", "1 미치 페이스(기본)"]
+  assert mici["choices"]["en"] == ["0 Camera UI", "1 Mici Face (default)"]
+
+  params_keys = PARAMS_KEYS_PATH.read_text(encoding="utf-8")
+  assert '{"ShowMiciFace", {PERSISTENT, INT, "1"}}' in params_keys
 
 
 def test_carrot_radar_is_fixed_without_mode_or_sensitivity(settings, params):

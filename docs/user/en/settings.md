@@ -403,7 +403,7 @@ With `CarrotVisionEnabled` on, the external HUD and web camera view can be used 
 |---|---|---|
 | Information | `ShowDebugUI`, `ShowTpms`, `ShowDateTime`, `ShowPathEnd`, `ShowDeviceState`, `ShowLaneInfo`, `ShowRadarInfo`, `ShowRouteInfo`, `ShowPlotMode`, `ShowNavMap` | Debug, tire, time, lane, radar, and route information, map |
 | Path | `ShowPathMode`, `ShowPathColor`, `ShowPathColorCruiseOff`, `ShowPathModeLane`, `ShowPathColorLane` | Path shape and color by driving state |
-| Brightness/on-road view | `ShowCustomBrightness`, `OnroadAutoBrightnessMin`, `ShowModelView`, `ShowCameraWithCluster` | Brightness, camera/model composition, and the on-device camera while the external HUD is connected |
+| Brightness/on-road view | `ShowCustomBrightness`, `OnroadAutoBrightnessMin`, `ShowModelView`, `ShowCameraWithCluster`, `ShowMiciFace` | Brightness, camera/model composition, on-device camera with external HUD, and Mici on-road display mode |
 | External HUD | `ClusterHud`, `ClusterHudBrightness`, `ClusterHudOrientation`, and related `ClusterHud*` settings | Supported TURZX HUD layout, live brightness, screen rotation, camera, radar, and encoder options |
 
 For RAV4 2022 with the ARS display stream, `ShowRadarInfo=3` on the standard device
@@ -432,6 +432,8 @@ An APN label remaining in the `ShowRouteInfo` description refers to route-input 
 With `ShowCustomBrightness=0`, the device adjusts screen brightness automatically while driving. `OnroadAutoBrightnessMin` sets the minimum in this mode. It defaults to 10% and is adjustable from 0% to 100% in 1% steps. Set it to 0% to use the 3–100% automatic brightness range.
 
 `ShowCameraWithCluster=0` keeps the existing default: while the external HUD is connected, the on-device camera is hidden. Set it to `1` to show the on-device camera video.
+
+`ShowMiciFace` (Mici On-road Display Mode) selects between `1` Mici robot face (default) and `0` classic camera UI on the Mici on-road screen. Switching is handled in Carrot Web display settings rather than by tapping the on-road screen; changes apply in both directions within about two seconds without rebooting and persist across restarts. In Mici face mode, on-road taps only wake the face from stopped/parked doze or sleep.
 
 `ShowModelView` (Driving Screen Layout) selects the C4 view: `0` camera + lanes/path, `1` camera only, `2` lanes/path on a black background, or `3` hide both. Lane/path graphics include lead-vehicle markers. It applies at every brightness setting, including automatic and 100%, with no additional wait after entering driving mode. Changes while driving appear within about five seconds without rebooting. Speed, alerts, and driver status stay visible; camera capture, driving decisions, and vehicle control are unchanged. This setting does not apply to C3/C3X. While an external HUD is connected, `ShowCameraWithCluster=0` hides both the on-device camera and lane/path graphics regardless of this choice.
 

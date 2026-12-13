@@ -522,7 +522,8 @@
           "params": [
             "ShowCustomBrightness",
             "ShowModelView",
-            "ShowCameraWithCluster"
+            "ShowCameraWithCluster",
+            "ShowMiciFace"
           ]
         },
         {
@@ -4133,6 +4134,36 @@
       "max": 1,
       "default": 0,
       "unit": 1
+    },
+    {
+      "group": "화면",
+      "name": "ShowMiciFace",
+      "title": "미치 주행화면 모드(1)",
+      "descr": "미치 본체 주행화면에서 로봇 페이스와 기존 카메라 UI를 선택합니다.\n0: 기존 카메라 UI\n1: 미치 로봇 페이스(기본)\n변경하면 재부팅 없이 약 2초 안에 반영되며 재시작 후에도 유지됩니다.",
+      "egroup": "DISPLAY",
+      "etitle": "Mici On-road Display Mode(1)",
+      "edescr": "Choose between the Mici robot face and the classic camera UI on the Mici on-road display.\n0: Classic camera UI\n1: Mici robot face (default)\nApplies within about 2 seconds without rebooting and persists across restarts.",
+      "cgroup": "显示",
+      "ctitle": "Mici 行车界面模式(1)",
+      "cdescr": "在 Mici 行车界面中选择机器人表情或传统摄像头画面。\n0: 传统摄像头界面\n1: Mici 机器人表情（默认）\n无需重启约 2 秒生效，重启后保持。",
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": 1,
+      "choices": {
+        "ko": [
+          "0 기존 카메라 UI",
+          "1 미치 페이스(기본)"
+        ],
+        "en": [
+          "0 Camera UI",
+          "1 Mici Face (default)"
+        ],
+        "zh": [
+          "0 摄像头界面",
+          "1 Mici 表情(默认)"
+        ]
+      }
     },
     {
       "group": "외부 HUD",
