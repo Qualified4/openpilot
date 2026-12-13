@@ -902,6 +902,8 @@ fn visible_span(thick: impl Fn(f32) -> f32) -> (f32, f32) {
 /// slender crescent tips of a full smile.
 const SMILE_TIP_MILD: f32 = 0.035;
 const SMILE_TIP_FULL: f32 = 0.005;
+/// Largest radius of the rounded upper corners under a closing lid.
+const SHUT_TIP: f32 = 8.0;
 const EYE_POLY: usize = 2 * (COLS + 1);
 
 /// Where a disc rolled up from a lower outer corner first fits between the eye's outer side and its
@@ -1052,6 +1054,20 @@ fn round_smile_ends(poly: &mut [(f32, f32)], r: f32) {
     poly.copy_from_slice(&out);
 }
 
+/// The same for ends that point up, as a lid leaves them: the outline is turned upside down for the
+/// rounding and back.
+fn round_raised_ends(poly: &mut [(f32, f32)], r: f32) {
+    let flip = |poly: &mut [(f32, f32)]| {
+        poly.reverse();
+        for p in poly {
+            p.1 = -p.1;
+        }
+    };
+    flip(poly);
+    round_smile_ends(poly, r);
+    flip(poly);
+}
+
 /// One eye (glow, body and gradient) as a single vertex-coloured triangle list, following the
 /// mockup `eyeShape`: `COLS + 1` uniform columns give a polygon whose corners are rounded by
 /// quadratic curves through the edge midpoints; the 6 px stroke and the glow rings are offsets of
@@ -1104,6 +1120,26 @@ fn eye_mesh(
     if cap_k > 0.001 {
         let tip_r = lerp(SMILE_TIP_MILD, SMILE_TIP_FULL, ease((o.lid_b - 0.4) / 0.35)) * h * cap_k;
         round_smile_ends(&mut mesh.poly, tip_r);
+    }
+    // The upper lid leaves sharp corners, which on a shut eye climb into horns. Round them off in the
+    // outline itself: the radius grows as the lid comes down, the body between the ends stays.
+    let covered = clamp((o.lid_t - 0.45) / 0.15, 0.0, 1.0)
+        * (1.0 - ease((o.lid_b - 0.35) / 0.10))
+        * (1.0 - o.wink);
+    if covered > 0.0 {
+        let column = |xn: f32| eye_edges(xn, cy, w, h, rad, o, mir);
+        let mid = |(top, bottom): (f32, f32)| (top + bottom) * 0.5;
+        let (top, bottom) = column(0.0);
+        let raised = mid((top, bottom)) - (mid(column(-0.8)) + mid(column(0.8))) * 0.5;
+        // A straight line takes a full half disc. A bent one gets thinner towards its ends.
+        let share = lerp(0.46, 0.28, ease(raised.abs() / 6.0));
+        // Below 2 px the samples of a cap crowd together and the glow folds over them.
+        let tip_r = lerp(2.0, (share * (bottom - top)).min(SHUT_TIP), covered);
+        if raised >= 0.0 {
+            round_raised_ends(&mut mesh.poly, tip_r);
+        } else {
+            round_smile_ends(&mut mesh.poly, tip_r);
+        }
     }
     // Morph corresponding columns into a curved capsule before building the stroke
     // and glow. Three samples per quarter circle keep both tips round at full closure.
@@ -3571,15 +3607,103 @@ mod lid_b_curve_tests {
         }
     }
 
+    fn seg_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = ((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy).max(1e-9);
+        let t = t.clamp(0.0, 1.0);
+        (p.0 - (a.0 + dx * t)).hypot(p.1 - (a.1 + dy * t))
+    }
+
+    /// Sleep, waking up and disengaging shut the eyes with the upper lid: both ends are half discs.
+    #[test]
+    fn shut_eyes_end_in_half_discs() {
+        use super::{atan2, PI, STROKE};
+        for (name, w, h, lid_t, bend, lid_b) in [
+            ("sleep", 66.0, 78.0, 1.0, 1.0, 0.0),
+            ("disengage", 66.0, 78.0, 1.0, 0.0, 0.0),
+            ("park_wake", 66.0, 74.0, 0.92, 0.0, 0.0),
+            ("turned_away", 54.0, 74.0, 0.92, 0.0, 0.0),
+            ("relief", 66.0, 78.0, 0.95, 0.6, 0.0),
+            ("found", 66.0, 78.0, 1.0, 0.0, 0.3),
+        ] {
+            let mut o = lids_with_lid_b(lid_b, lid_t);
+            o.bend = bend;
+            // The body between the ends is the lid line as it was.
+            for (i, &(x, y)) in outline(w, h, &o).iter().enumerate() {
+                let xn = x / (w * 0.5);
+                if xn.abs() > 0.6 {
+                    continue;
+                }
+                let (tp, bt) = eye_edges(xn, 0.0, w, h, 31.0, &o, 1.0);
+                let want = if i <= super::COLS { tp } else { bt };
+                assert!((y - want).abs() < 0.6, "{name}: {x:.1} {y:.2} {want:.2}");
+            }
+            o.grow = STROKE;
+            let edge = outline(w, h, &o);
+            let n = edge.len();
+            for k in 0..n {
+                let (a, b, c) = (edge[(k + n - 1) % n], edge[k], edge[(k + 1) % n]);
+                let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+                let turn = atan2(u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1) * 180.0 / PI;
+                assert!(turn.abs() < 34.0, "{name}: {turn:.1} deg at {b:?}");
+            }
+            for side in [-1.0, 1.0] {
+                let end = edge.iter().map(|p| p.0 * side).fold(f32::MIN, f32::max);
+                // A disc of radius 7.5 is 12.7 px high 3.5 px before its end; a horn is thinner.
+                let near = edge.iter().filter(|p| p.0 * side > end - 3.5);
+                let (lo, hi) = near.fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+                    (lo.min(p.1), hi.max(p.1))
+                });
+                assert!((8.0..18.0).contains(&(hi - lo)), "{name}: {:.1}", hi - lo);
+            }
+        }
+    }
+
+    /// The lid comes down over the whole eye without a horn rising at either end or a jump in shape.
+    #[test]
+    fn closing_lid_never_raises_the_ends() {
+        for (w, h) in [(66.0, 78.0), (66.0, 74.0), (72.0, 74.0), (56.0, 92.0)] {
+            let mut last: Option<Vec<(f32, f32)>> = None;
+            for i in 45..=100 {
+                let edge = outline(w, h, &lids_with_lid_b(0.0, i as f32 / 100.0));
+                let top = |range: std::ops::Range<f32>| {
+                    edge[..=super::COLS]
+                        .iter()
+                        .filter(|p| range.contains(&(p.0.abs() / (w * 0.5))))
+                        .map(|p| p.1)
+                        .fold(f32::MAX, f32::min)
+                };
+                let horn = top(0.0..0.3) - top(0.7..1.1);
+                let bow = if i <= 70 { 1.5 } else { 11.0 };
+                assert!(horn < bow, "{w}x{h} lid {i}%: {horn:.1} px");
+                let n = edge.len();
+                for k in 0..n {
+                    let (a, b, c) = (edge[(k + n - 1) % n], edge[k], edge[(k + 1) % n]);
+                    let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+                    let turn = super::atan2(u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1);
+                    // A dent makes the glow rings cross into a spike. Lid 45 % is not
+                    // rounded yet, and a shut line bows by itself.
+                    assert!(
+                        i == 45 || i > 85 || turn.to_degrees() > -8.0,
+                        "{w}x{h} lid {i}%: {:.1} deg at {b:?}",
+                        turn.to_degrees()
+                    );
+                }
+                if let Some(last) = last.replace(edge.clone()) {
+                    for &b in &edge {
+                        let step = (0..n)
+                            .map(|k| seg_dist(b, last[k], last[(k + 1) % n]))
+                            .fold(f32::MAX, f32::min);
+                        assert!(step < 2.5, "{w}x{h} lid {i}%: {step:.1} px");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn smile_tips_grow_without_a_jump() {
         let shape = |k: f32| outline(66.0, 78.0, &lids_with_lid_b(k, 0.0));
-        let seg_dist = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| {
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-            let t = ((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy).max(1e-9);
-            let t = t.clamp(0.0, 1.0);
-            (p.0 - (a.0 + dx * t)).hypot(p.1 - (a.1 + dy * t))
-        };
         let mut last = shape(0.0);
         for i in 1..=100 {
             let next = shape(i as f32 / 100.0);

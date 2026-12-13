@@ -2,7 +2,7 @@
 use super::{
     super::{
         bump::{JoltPose, JOLT_SECS},
-        cue::{pop, Icon, ICON_EXIT, ICON_IN, SIGN_EXIT, SIGN_IN},
+        cue::{pop, Icon, ICON_EXIT, ICON_FOLD, ICON_IN, SIGN_EXIT, SIGN_IN},
         demo::{DemoTransition, FaceDemo},
         director::{Badge, Corner, GreetingKind, Output, Overlays},
         paint::{Painter, Pen, H, W},
@@ -404,30 +404,54 @@ fn icon_pops_in_and_leaves_in_its_own_direction_unless_a_warning_takes_over() {
     let mut peak = 0.0_f32;
     for _ in 0..(ICON_IN / DT).ceil() as usize + 1 {
         rig.update(DT, 0.0, curve);
-        assert!(pose(&rig).sparks.is_none());
+        assert!(pose(&rig).burst.is_none());
         peak = peak.max(pose(&rig).scale);
     }
     assert!((peak - 1.12).abs() < 0.01, "{peak}");
     let held = pose(&rig);
-    assert_eq!((held.scale, held.opacity, held.sparks), (1.0, 1.0, None));
+    assert_eq!((held.scale, held.opacity, held.burst), (1.0, 1.0, None));
 
-    // The observation ended: the prop is gone at once, the picture bursts with its direction.
+    // The observation ended: the prop is gone at once, the picture folds away with its direction.
     rig.update(DT, 0.0, calm);
     assert_eq!(rig.prop(p::I_CURVE), 0.0);
-    let mut last = pose(&rig);
-    for _ in 0..12 {
+    assert_eq!((pose(&rig).scale, pose(&rig).burst), (1.0, None));
+    let mut leaving = vec![pose(&rig)];
+    for _ in 0..(ICON_EXIT / DT).ceil() as usize + 1 {
         rig.update(DT, 0.0, calm);
+        if rig.cues.icon.key.is_none() {
+            break;
+        }
         assert_eq!(rig.cues.icon.key, Some(Icon::Curve { left: true }));
-        let next = pose(&rig);
-        assert!(next.scale > last.scale && next.opacity <= last.opacity);
-        assert!(next.sparks > last.sparks, "the sparks fly on");
-        last = next;
-    }
-    assert!(last.scale > 1.22 && last.opacity == 0.0, "{last:?}");
-    for _ in 0..(ICON_EXIT / DT) as usize - 11 {
-        rig.update(DT, 0.0, calm);
+        leaving.push(pose(&rig));
     }
     assert_eq!(rig.cues.icon.key, None);
+    // A small swell, then straight down to nothing within `ICON_FOLD`.
+    let gone = (ICON_FOLD / DT).ceil() as usize;
+    let peak = leaving.iter().map(|f| f.scale).fold(0.0, f32::max);
+    assert!((1.02..=1.061).contains(&peak), "{leaving:?}");
+    assert!(leaving[2..=gone]
+        .windows(2)
+        .all(|f| f[1].scale < f[0].scale));
+    assert!(
+        leaving[gone..].iter().all(|f| f.scale < 0.001),
+        "{leaving:?}"
+    );
+    // The burst starts while the icon folds and goes on alone after it.
+    let start = leaving.iter().position(|f| f.burst.is_some());
+    let start = start.expect("burst");
+    assert!((2..gone).contains(&start), "{leaving:?}");
+    assert!(leaving[start..].windows(2).all(|f| f[1].burst > f[0].burst));
+    assert!(leaving.len() - gone >= 9, "{leaving:?}");
+
+    // A warning takes the burst away as well.
+    rig.update(DT, 0.0, curve);
+    for _ in 0..gone + 2 {
+        rig.update(DT, 0.0, calm);
+    }
+    assert!(pose(&rig).burst.is_some());
+    rig.update(DT, 0.0, shown(Scene::Fcw, driving(), 0.0));
+    assert_eq!(rig.cues.icon.key, None);
+    rig.update(DT, 0.0, calm);
 
     rig.update(DT, 0.0, curve);
     rig.update(DT, 0.0, shown(Scene::Fcw, driving(), 0.0));
@@ -782,16 +806,19 @@ fn hud_demos_show_what_their_buttons_say() {
         );
         assert_eq!(tg.props[p::SPD], 1.0);
     }
-    for (secs, limit) in [(1.0, 60), (2.5, 80), (4.5, 50)] {
-        let (_, cues, _) = at("limit_change", secs);
-        assert_eq!(cues.sign.key, Some(limit));
+    // The speed stays with the car until the limit makes it brake; then both numbers show it.
+    for (secs, limit, speed) in [(1.0, 60, 80), (2.5, 80, 80), (4.5, 50, 50)] {
+        let (tg, cues, _) = at("limit_change", secs);
+        assert_eq!((cues.sign.key, tg.val), (Some(limit), speed));
+        assert_eq!(tg.props[p::SPD], 1.0);
+        assert_eq!(tg.face[F::Nm as usize] > 0.0, limit == 50);
         assert_eq!(cues.icon.key, (limit == 50).then_some(Icon::Down));
     }
     for (action, speeds, icon, dir) in [
-        ("speed_up", [80, 90, 100], Icon::Up, 1),
-        ("speed_down", [90, 80, 70], Icon::Down, -1),
+        ("speed_up", [88, 89, 90, 91], Icon::Up, 1),
+        ("speed_down", [91, 90, 89, 88], Icon::Down, -1),
     ] {
-        for (secs, speed) in [0.5, 1.3, 2.8].into_iter().zip(speeds) {
+        for (secs, speed) in [0.45, 1.05, 1.65, 2.8].into_iter().zip(speeds) {
             let (tg, cues, out) = at(action, secs);
             assert_eq!((out.scene, out.speed_dir), (Scene::Speedup, dir));
             assert_eq!(
@@ -804,7 +831,7 @@ fn hud_demos_show_what_their_buttons_say() {
         let (tg, cues, out) = at(action, 4.0);
         assert_eq!(
             (out.scene, tg.val, cues.icon.key),
-            (Scene::Cruise, speeds[2], None)
+            (Scene::Cruise, speeds[3], None)
         );
         assert!(tg.props[p::SPD] == 1.0 && tg.face[F::Nm as usize] == 0.0);
     }
@@ -1120,6 +1147,127 @@ fn hud_native() {
                     .expect("shot");
             }
             canvas.renderer.end();
+        }
+    }
+}
+
+/// The ones turn over at every change of the speed buttons, the tens at 89 <-> 90.
+#[test]
+fn speed_demos_roll_the_ones_and_the_tens() {
+    let mut player = Player::new();
+    let mut null = Null;
+    for (action, ones, tens) in [
+        ("speed_up", [(8, 9), (9, 0), (0, 1)], (8, 9)),
+        ("speed_down", [(1, 0), (0, 9), (9, 8)], (9, 8)),
+    ] {
+        player.press(action);
+        let mut rolls = [Vec::new(), Vec::new()];
+        let mut cells = None;
+        for _ in 0..120 {
+            player.draw(1.0 / 60.0, &mut null);
+            let digits = player.face.rig.digits;
+            if let Some(before) = cells.replace(digits.map(|d| d.current)) {
+                for place in 0..2 {
+                    let digit = digits[place];
+                    if digit.current != before[place] {
+                        assert_eq!(digit.previous, before[place]);
+                        assert!(digit.age < 0.05, "{action}: it rolls from the start");
+                        rolls[place].push((
+                            digit.previous.expect("old digit"),
+                            digit.current.expect("new digit"),
+                        ));
+                    }
+                }
+            }
+        }
+        assert_eq!(rolls, [ones.to_vec(), vec![tens]], "{action}");
+    }
+}
+
+/// `SHUT_EYE_DIR=<dir>` writes frames of closed and opening eyes and of a leaving icon, for a look by eye.
+#[test]
+fn shut_eye_frames() {
+    let Some(dir) = std::env::var_os("SHUT_EYE_DIR") else {
+        return;
+    };
+    let dir = std::path::Path::new(&dir);
+    let save = |name: String, rig: &Rig, t: f32| {
+        const S: f32 = 2.0;
+        let mut raster = Raster::new((W * S) as usize, (H * S) as usize);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: S,
+            calls: 0,
+        };
+        Painter::new()
+            .paint(&mut pen, rig, &DAY, t, None)
+            .expect("paint");
+        std::fs::write(dir.join(format!("{name}.png")), raster.png()).expect("png");
+    };
+    for (scene, times) in [
+        (Scene::Sleep, &[3.0][..]),
+        (Scene::Wake, &[0.5, 1.0, 1.4, 1.8, 2.3, 2.6, 2.7]),
+        (
+            Scene::Disengage,
+            &[
+                1.117, 1.133, 1.15, 1.167, 1.183, 1.2, 1.217, 1.233, 1.25, 1.3, 1.4, 2.5, 2.6, 2.7,
+                2.8, 2.85,
+            ],
+        ),
+        (Scene::Boot, &[1.0, 2.0, 2.6]),
+        (Scene::DmFound, &[1.0, 1.3]),
+    ] {
+        let mut rig = Rig::new();
+        for i in 0..=180 {
+            let t = i as f32 * DT;
+            rig.update(DT, t, shown(scene, driving(), t));
+            if times.iter().any(|at| (at - t).abs() < DT * 0.5) {
+                save(format!("{scene:?}-{t:.2}"), &rig, t);
+            }
+        }
+    }
+    for (name, scene) in [("cam", Scene::Cam), ("bump", Scene::Bump)] {
+        let mut rig = Rig::new();
+        rig.update(0.0, 0.0, shown(scene, driving(), 3.5));
+        for i in 0..=16 {
+            rig.update(DT, 0.0, shown(Scene::Cruise, driving(), 0.0));
+            save(format!("icon-{name}-{i:02}"), &rig, 0.0);
+        }
+    }
+    let mut player = Player::new();
+    player.press("park_sleep_wake");
+    let mut null = Null;
+    let mut last = (Scene::Cruise, 0);
+    for i in 0..400 {
+        player.draw(0.05, &mut null);
+        let scene = player.face.output.map_or(Scene::Cruise, |out| out.scene);
+        last = if scene == last.0 {
+            (scene, last.1 + 1)
+        } else {
+            (scene, 0)
+        };
+        if scene == Scene::ParkWake && last.1 < 36 && last.1 % 2 == 0 {
+            save(format!("park-{i:03}"), &player.face.rig, i as f32 * 0.05);
+        }
+    }
+    for action in [
+        "greet_evening",
+        "greet_night",
+        "tunnel_night_in",
+        "disengage",
+    ] {
+        player.press(action);
+        for i in 0..60 {
+            player.draw(0.05, &mut null);
+            if i % 8 == 4 {
+                save(
+                    format!("{action}-{i:02}"),
+                    &player.face.rig,
+                    i as f32 * 0.05,
+                );
+            }
         }
     }
 }

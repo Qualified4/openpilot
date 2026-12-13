@@ -20,8 +20,8 @@ fn arch(t: f32) -> f32 {
     sin(PI * clamp(t, 0.0, 1.0))
 }
 
-/// Round sparks of a bursting top icon.
-const SPARKS: usize = 8;
+/// Streaks of light a leaving top icon bursts into.
+const STREAKS: usize = 8;
 const CAPTION: f32 = 32.0;
 const CAPTION_Y: f32 = 226.0;
 
@@ -216,31 +216,37 @@ impl Painter {
             scale,
             opacity: al,
             dy,
-            sparks,
+            burst,
         } = cue.icon();
-        if scale < 0.02 {
-            return Ok(());
-        }
         let side = |left: bool| if left { -1.0 } else { 1.0 };
         let cy = 30.0;
-        if let Some(q) = sparks {
+        if let Some(q) = burst {
             let c = match icon {
                 Icon::Up => pal.ok,
                 Icon::Down => pal.down,
                 _ => pal.warn,
             };
-            let fly = 1.0 - (1.0 - q) * (1.0 - q);
-            for i in 0..SPARKS {
-                let an = (i as f32 + 0.5) * 2.0 * PI / SPARKS as f32;
-                let r = lerp(12.0, if i % 2 == 0 { 34.0 } else { 27.0 }, fly);
-                pen.circle(
-                    fx + cos(an) * r * 1.15,
-                    cy + sin(an) * r * 0.8,
-                    lerp(3.4, 0.6, q),
+            // The outer end shoots out, the inner one follows late: a streak stretches, then snaps off.
+            let left = 1.0 - q;
+            let (inner, outer) = (
+                lerp(2.0, 25.0, q * q),
+                lerp(4.0, 26.0, 1.0 - left * left * left),
+            );
+            let (width, fade) = (lerp(3.5, 2.0, q), 1.0 - ease((q - 0.55) / 0.45));
+            for i in 0..STREAKS {
+                let an = (i as f32 + 0.5) * 2.0 * PI / STREAKS as f32;
+                let (u, v) = (cos(an), sin(an));
+                pen.line(
+                    (fx + u * inner, cy + v * inner),
+                    (fx + u * outer, cy + v * outer),
+                    width,
                     c,
-                    1.0 - q * q,
+                    al * fade,
                 )?;
             }
+        }
+        if scale < 0.02 {
+            return Ok(());
         }
         let oy = pen.oy;
         pen.oy += dy * pen.s;

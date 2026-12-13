@@ -46,10 +46,11 @@ const CRUISE_KPH: f32 = 80.0;
 /// The bump comes after a moment of slowing down, and the calm face is seen again behind it.
 const BUMP_JOLT_AT: f64 = 0.7;
 const BUMP_JOLT_TAIL: f64 = 0.6;
-/// Set speeds of the two speed buttons, each change shown before the next.
-const SPEED_UP: [f32; 3] = [80.0, 90.0, 100.0];
-const SPEED_DOWN: [f32; 3] = [90.0, 80.0, 70.0];
-const SPEED_CHANGES: [f64; 2] = [0.7, 1.6];
+/// Set speeds of the two speed buttons, each change shown before the next: the ones roll every time
+/// and the tens roll with them once.
+const SPEED_UP: [f32; 4] = [88.0, 89.0, 90.0, 91.0];
+const SPEED_DOWN: [f32; 4] = [91.0, 90.0, 89.0, 88.0];
+const SPEED_CHANGES: [f64; 3] = [0.55, 1.15, 1.75];
 /// The number flies to its corner and rests there.
 const SPEED_TAIL: f64 = 0.9;
 /// The face before engaging or disengaging, then after it.
@@ -219,6 +220,7 @@ impl DemoAction {
 
     const fn starts_at_kph(self) -> f32 {
         match self {
+            Self::SpeedUp => SPEED_UP[0],
             Self::SpeedDown => SPEED_DOWN[0],
             _ => CRUISE_KPH,
         }
@@ -809,10 +811,11 @@ impl FaceDemo {
                 if step < 2 {
                     // Only the sign changes while the new limit asks for no braking.
                     t += LIMIT_SIGN_ONLY;
+                    signals.desired_speed = CRUISE_KPH;
                 } else {
                     t = (elapsed - 2.0 * LIMIT_STEP_SECS) as f32;
+                    signals.desired_speed = limit as f32;
                 }
-                signals.desired_speed = limit as f32;
                 Scene::Limit
             }
             DemoAction::DriveCalm => {

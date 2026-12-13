@@ -10,9 +10,12 @@ use super::{
 /// Age of a graphic that was already there on the first frame. Every idle period in `paint::hud`
 /// divides it, so a settled graphic is also at rest.
 const SETTLED: f32 = 168.0;
-/// The top icon pops in upright, rests, and bursts into sparks.
+/// The top icon pops in upright, rests, and snaps into its own centre. Streaks of light burst
+/// out of there and outlast it.
 pub const ICON_IN: f32 = 0.24;
-pub const ICON_EXIT: f32 = 0.22;
+pub const ICON_EXIT: f32 = 0.26;
+pub const ICON_FOLD: f32 = 0.1;
+const ICON_BURST: f32 = 0.05;
 /// The limit sign turns into place, rests, and is drawn into its own centre.
 pub const SIGN_IN: f32 = 0.28;
 pub const SIGN_EXIT: f32 = 0.22;
@@ -141,8 +144,8 @@ pub struct IconPose {
     pub opacity: f32,
     /// Offset in pixels: a speed arrow comes in along its own direction.
     pub dy: f32,
-    /// Progress 0..1 of the sparks flying off while it bursts.
-    pub sparks: Option<f32>,
+    /// Progress 0..1 of the streaks bursting out while it leaves.
+    pub burst: Option<f32>,
 }
 
 impl Cue<Icon> {
@@ -156,18 +159,20 @@ impl Cue<Icon> {
             scale: pop(age, 0.0, 1.12, ICON_IN),
             opacity: ease(age / 0.1),
             dy: from * (1.0 - ease(age / ICON_IN)),
-            sparks: None,
+            burst: None,
         };
         if !self.leaving {
             return entering(self.age);
         }
         let shown = entering(self.shown);
-        let q = clamp(self.age / ICON_EXIT, 0.0, 1.0);
+        let q = clamp(self.age / ICON_FOLD, 0.0, 1.0);
+        let fold = ((q - 0.3) / 0.7).max(0.0);
+        let burst = (self.age - ICON_BURST) / (ICON_EXIT - ICON_BURST);
         IconPose {
-            scale: shown.scale * (1.0 + 0.24 * (1.0 - (1.0 - q) * (1.0 - q))),
-            opacity: shown.opacity * (1.0 - ease(q / 0.6)),
+            scale: shown.scale * lerp(1.0, 1.06, ease(q / 0.3)) * (1.0 - fold * fold),
+            opacity: shown.opacity,
             dy: shown.dy,
-            sparks: Some(q),
+            burst: (burst >= 0.0).then_some(burst.min(1.0)),
         }
     }
 }
