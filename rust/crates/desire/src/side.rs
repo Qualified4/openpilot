@@ -201,7 +201,7 @@ impl SideState {
         self.side_object_detected = self.object_detected_count > -5;
         self.bsd_detected_now = blindspot;
         if blindspot && !ignore_bsd {
-            self.bsd_hold_counter = 40;
+            self.bsd_hold_counter = 10; // 0.5 s at 20 Hz
             self.reset_receding();
         } else if !ignore_bsd {
             self.bsd_hold_counter = self.bsd_hold_counter.saturating_sub(1);
@@ -312,4 +312,22 @@ fn interpolate(time: f64, values: &[f64]) -> f64 {
         }
     }
     value
+}
+
+#[test]
+fn bsd_releases_on_tenth_clear_frame_after_last_detection() {
+    let mut side = SideState::new("left");
+    side.lane_available = true;
+    let lead = Lead::default();
+    for _ in 0..2 {
+        side.update_obstacles(20., &lead, true, false, &[]);
+        for _ in 1..10 {
+            side.update_obstacles(20., &lead, false, false, &[]);
+            side.compute_available(true, false);
+            assert!(!side.lane_change_available);
+        }
+    }
+    side.update_obstacles(20., &lead, false, false, &[]);
+    side.compute_available(true, false);
+    assert!(side.lane_change_available);
 }
