@@ -1,6 +1,6 @@
 mod live;
 mod native;
-mod raster;
+pub(super) mod raster;
 
 use super::{
     director::{Badge, Corner, Director, Output, Overlays, PassInfo, React},
@@ -6506,7 +6506,7 @@ fn clock_regression_clears_shots_and_greeting_yields_to_dm_search_and_wink_is_na
 }
 
 #[test]
-fn evening_greeting_sunset_glow_and_pdw_relief_no_final_smile() {
+fn evening_greeting_keeps_base_color_and_pdw_relief_no_final_smile() {
     use super::director::{GreetingKind, Output, Overlays};
     use super::rig::F;
     use super::targets::{p, targets, DAY, EYE};
@@ -6520,7 +6520,7 @@ fn evening_greeting_sunset_glow_and_pdw_relief_no_final_smile() {
         ..Signals::default()
     };
 
-    // Evening greeting: shifts to warm sunset tint, soft relief close -> cozy smile + blush + nod -> fades back.
+    // Evening greeting: keeps default eye colour (no sunset tint), soft relief close -> cozy smile + blush + slow nod.
     let ev_ov = Overlays {
         eye_on: true,
         greeting: GreetingKind::Evening,
@@ -6538,9 +6538,9 @@ fn evening_greeting_sunset_glow_and_pdw_relief_no_final_smile() {
         &DAY,
     );
     assert_eq!(tg_close.face[F::Ln as usize], 1.0);
-    assert!(
-        tg_close.colors[EYE][0] > DAY.eye_on[0] + 60.0,
-        "warm sunset red lift"
+    assert_eq!(
+        tg_close.colors[EYE], DAY.eye_on,
+        "evening greeting must keep default eye colour during close"
     );
 
     let tg_smile = targets(
@@ -6557,7 +6557,10 @@ fn evening_greeting_sunset_glow_and_pdw_relief_no_final_smile() {
     assert!(tg_smile.face[F::LidB as usize] >= 0.9);
     assert_eq!(tg_smile.props[p::BLUSH], 1.0);
     assert!(tg_smile.face[F::Gy as usize] > 10.0, "slow comforting nod");
-    assert!((tg_smile.colors[EYE][0] - 255.0).abs() < 1.0);
+    assert_eq!(
+        tg_smile.colors[EYE], DAY.eye_on,
+        "evening greeting must keep default eye colour during smile"
+    );
 
     let tg_end = targets(
         &Output {
@@ -6570,9 +6573,34 @@ fn evening_greeting_sunset_glow_and_pdw_relief_no_final_smile() {
         },
         &DAY,
     );
-    assert!(
-        (tg_end.colors[EYE][0] - DAY.eye_on[0]).abs() < 10.0,
-        "sunset color must smoothly return to base color"
+    assert_eq!(
+        tg_end.colors[EYE], DAY.eye_on,
+        "evening greeting must keep default eye colour at end"
+    );
+
+    // Offroad / disengaged evening greeting also keeps default idle eye colour.
+    let tg_off = targets(
+        &Output {
+            scene: Scene::Greeting,
+            t: 1.45,
+            overlays: Overlays {
+                eye_on: false,
+                greeting: GreetingKind::Evening,
+                ..Overlays::default()
+            },
+            speed_dir: 1,
+            pass: None,
+            signals: Signals {
+                started: true,
+                gear: Gear::Park,
+                ..Signals::default()
+            },
+        },
+        &DAY,
+    );
+    assert_eq!(
+        tg_off.colors[EYE], DAY.eye,
+        "disengaged evening greeting must keep default idle eye colour"
     );
 
     // PDW relief (ParkClear): calm color + short soft eye close then reopen, NO final smile or blush.

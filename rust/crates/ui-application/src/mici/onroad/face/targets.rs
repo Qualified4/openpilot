@@ -1544,17 +1544,8 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                     }
                 }
                 GreetingKind::Evening => {
-                    // Warm sunset golden-peach tint (~3.0 s): gentle tired-relief eye close ->
-                    // cozy rounded smile with blush and slow comforting nod -> gradual return.
-                    let base_eye = x.o.colors[EYE];
-                    let sunset_k = if t < 0.55 {
-                        ease(t / 0.55)
-                    } else if t < 2.45 {
-                        1.0
-                    } else {
-                        1.0 - ease((t - 2.45) / 0.55)
-                    };
-                    x.eye(mix_rgb(base_eye, hex(0xFFB46A), sunset_k));
+                    // Gentle tired-relief eye close -> cozy rounded smile with blush and slow
+                    // comforting nod, keeping the default eye colour.
                     if t < 0.75 {
                         x.set(F::Ln, 1.0);
                         x.set(F::Cv, 10.0);

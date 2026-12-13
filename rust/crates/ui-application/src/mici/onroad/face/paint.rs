@@ -710,31 +710,12 @@ fn shade(f: f32) -> (f32, f32) {
     (white, black)
 }
 
-/// Normalized `[0, 1]` progress inside the semicircular end-cap of a smiling eye (`lid_b > 0`).
-fn smile_cap_t(xn: f32, w: f32, h: f32) -> f32 {
-    let ax = xn.abs() * w * 0.5;
-    let r_cap = (h * 0.125).min(w * 0.24).max(1.0);
-    let cap_start = (w * 0.5 - r_cap).max(0.0);
-    if ax > cap_start {
-        clamp((ax - cap_start) / r_cap, 0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
 /// Top and bottom edge of the eye at `xn` ∈ [−1, 1] (mockup `eyeShape`: rounded box, upper lid and
 /// tilt, lower-lid smile, minimum thickness), before the outline's outward `grow`.
 fn eye_edges(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f32, f32) {
     let (tp, bt) = eye_raw(xn, cy, w, h, rad, o, mir);
-    let cap_t = if o.lid_b > 0.001 && o.wink <= 0.001 {
-        smile_cap_t(xn, w, h)
-    } else {
-        0.0
-    };
-    let cap_blend = o.lid_b * cap_t * cap_t;
-    let min_t = lerp((MIN_T - 8.0 * o.wink).max(1.0), 1.0, cap_blend);
-    let soft = lerp(4.0, 1.0, cap_blend);
-    let (tp, bt) = eye_floor(xn, tp, bt, o, min_t, soft);
+    let min_t = (MIN_T - 8.0 * o.wink).max(1.0);
+    let (tp, bt) = eye_floor(xn, tp, bt, o, min_t);
     if o.wink > 0.001 {
         let arch = -11.0 * o.wink * (0.5 - xn * xn);
         (tp + arch, bt + arch)
@@ -766,23 +747,15 @@ fn eye_raw(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f
         bt = bt.min(cy + h / 2.0 - lift);
     }
     if o.lid_b > 0.001 {
-        // Finite-slope smiling arch centerline + semicircular end-caps so both mild smiles
-        // (~0.45..0.55) and full smiles (~0.85..1.0) finish with plump, rounded outer tips
-        // instead of an infinite-slope vertical cut that formed sharp downward fangs.
-        let arch = (1.0 - xn * xn).max(0.0);
-        let dome = 0.55 * cos(xn * PI * 0.5) + 0.45 * arch;
-        let ym = cy + h * 0.20 - h * 0.365 * dome;
-        let r_body = h * (0.12 + 0.025 * dome);
-        let cap_u = smile_cap_t(xn, w, h);
-        let rh = r_body * (1.0 - cap_u * cap_u).max(0.0).sqrt();
-        let at_top = ym - rh;
-        let at_bot = ym + rh;
+        let sx = (1.0 - xn * xn).max(0.0).sqrt();
+        let at = cy + h * 0.16 - h * 0.46 * sx;
+        let th = h * 0.27 * (0.6 + 0.4 * sx);
         // Ease-out the lower edge so mild smiles (~0.45..0.55) curve upward into a soft
         // smiling arch instead of cancelling the rounded-box bottom into a flat horizontal line,
-        // while keeping lid_b=0.0 (neutral) and lid_b=1.0 (full rounded arch) clean.
+        // while keeping lid_b=0.0 (neutral) and lid_b=1.0 (full crescent) identical.
         let kb = 1.0 - (1.0 - o.lid_b) * (1.0 - o.lid_b);
-        tp = lerp(tp, at_top, o.lid_b);
-        bt = lerp(bt, at_bot, kb);
+        tp = lerp(tp, at, o.lid_b);
+        bt = lerp(bt, at + th, kb);
     }
     (tp, bt)
 }
@@ -792,9 +765,6 @@ const MIN_T: f32 = 9.0;
 /// Thickness left by the lids where they (not the rounded box's own ends) make a column thin; `None`
 /// where the box itself narrows to its rounded end.
 fn lid_thickness(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> Option<f32> {
-    if o.lid_b > 0.001 && smile_cap_t(xn, w, h) > 0.0 {
-        return None;
-    }
     let ax = xn.abs() * w / 2.0;
     let edge = w / 2.0 - rad;
     let mut cut = 0.0;
@@ -806,10 +776,11 @@ fn lid_thickness(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32)
     (h - 2.0 * cut >= MIN_T * 1.5).then_some(bt - tp)
 }
 
-fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32, soft: f32) -> (f32, f32) {
+fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32) -> (f32, f32) {
     // minimum thickness as a smooth max: the mockup's hard clamp switches column by column while a lid
     // closes or opens, which kinks the outline (canvas blur hid it; the mesh showed it as edge noise)
     let t = bt - tp;
+    let soft = 4.0;
     let ts = 0.5 * (t + min_t + ((t - min_t) * (t - min_t) + soft * soft).sqrt());
     let closed = clamp((ts - t) / min_t, 0.0, 1.0);
     let mid = (tp + bt) / 2.0 + o.bend * 7.0 * (1.0 - xn * xn) * closed;
@@ -898,6 +869,160 @@ fn visible_span(thick: impl Fn(f32) -> f32) -> (f32, f32) {
     (lerp(-1.0, bound(-1.0), open), lerp(1.0, bound(1.0), open))
 }
 
+/// Radius of a smiling eye's rounded outer ends, as a share of the eye height (the outline's stroke
+/// adds `STROKE` on top): gently rounded for mild smiles, tapering to a small round cap on the
+/// slender crescent tips of a full smile.
+const SMILE_TIP_MILD: f32 = 0.035;
+const SMILE_TIP_FULL: f32 = 0.005;
+const EYE_POLY: usize = 2 * (COLS + 1);
+
+/// Where a disc rolled up from a lower outer corner first fits between the eye's outer side and its
+/// lower edge.
+struct SmileTip {
+    centre: (f32, f32),
+    /// Outer-path segment (0 = the vertical end, then the top edge) and the contact on it.
+    outer: (usize, (f32, f32)),
+    /// Lower-edge segment, counted from the same corner, and the contact on it.
+    inner: (usize, (f32, f32)),
+}
+
+fn smile_tip(src: &[(f32, f32); EYE_POLY], left: bool, r: f32) -> Option<SmileTip> {
+    const LAST: usize = EYE_POLY - 1;
+    let outer = |j: usize| match (left, j) {
+        (true, 0) => src[LAST],
+        (true, _) => src[j - 1],
+        (false, _) => src[COLS + 1 - j],
+    };
+    let inner = |j: usize| src[if left { LAST - j } else { COLS + 1 + j }];
+    let inward = if left { 1.0 } else { -1.0 };
+    const SUB: usize = 8;
+    let mut before: Option<(f32, SmileTip)> = None;
+    for j in 0..COLS / 2 {
+        let (a, b) = (outer(j), outer(j + 1));
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-3 {
+            continue;
+        }
+        for i in 0..SUB {
+            let q = i as f32 / SUB as f32;
+            let p = (a.0 + dx * q, a.1 + dy * q);
+            let centre = (p.0 - dy / len * r * inward, p.1 + dx / len * r * inward);
+            let (mut gap, mut seg, mut foot) = (f32::MAX, 0, inner(0));
+            for k in 0..COLS / 2 {
+                let (c, d) = (inner(k), inner(k + 1));
+                let (ex, ey) = (d.0 - c.0, d.1 - c.1);
+                let along =
+                    ((centre.0 - c.0) * ex + (centre.1 - c.1) * ey) / (ex * ex + ey * ey).max(1e-6);
+                let along = clamp(along, 0.0, 1.0);
+                let f = (c.0 + ex * along, c.1 + ey * along);
+                let far = ((centre.0 - f.0).powi(2) + (centre.1 - f.1).powi(2)).sqrt();
+                if far < gap {
+                    (gap, seg, foot) = (far, k, f);
+                }
+            }
+            let tip = SmileTip {
+                centre,
+                outer: (j, p),
+                inner: (seg, foot),
+            };
+            if gap < r {
+                before = Some((gap, tip));
+                continue;
+            }
+            // Settle between the two samples so the tip glides while the smile grows.
+            // If even the very first sample already clears `r`, the corner is gentler than `r`.
+            let (gap0, old) = before?;
+            let m = clamp((r - gap0) / (gap - gap0).max(1e-4), 0.0, 1.0);
+            let between = |a: (f32, f32), b: (f32, f32)| (lerp(a.0, b.0, m), lerp(a.1, b.1, m));
+            return Some(SmileTip {
+                centre: between(old.centre, tip.centre),
+                outer: (tip.outer.0, between(old.outer.1, tip.outer.1)),
+                inner: (tip.inner.0, between(old.inner.1, tip.inner.1)),
+            });
+        }
+    }
+    None
+}
+
+/// Spreads `out.len()` points evenly along `path`, both ends included.
+fn resample(path: &[(f32, f32)], out: &mut [(f32, f32)]) {
+    let dist = |a: (f32, f32), b: (f32, f32)| ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    let total: f32 = path.windows(2).map(|w| dist(w[0], w[1])).sum();
+    let step = total / (out.len() - 1) as f32;
+    let (mut seg, mut start) = (0, 0.0);
+    for (i, slot) in out.iter_mut().enumerate() {
+        let want = step * i as f32;
+        while seg + 2 < path.len() && start + dist(path[seg], path[seg + 1]) < want {
+            start += dist(path[seg], path[seg + 1]);
+            seg += 1;
+        }
+        let (a, b) = (path[seg], path[seg + 1]);
+        let q = clamp((want - start) / dist(a, b).max(1e-4), 0.0, 1.0);
+        *slot = (lerp(a.0, b.0, q), lerp(a.1, b.1, q));
+    }
+}
+
+/// Replaces only the two pointed outer ends of a smiling eye with round caps of radius `r`, like a
+/// round-capped brush. Between the caps the outline still runs along the original arch.
+fn round_smile_ends(poly: &mut [(f32, f32)], r: f32, k: f32) {
+    const CAP: usize = 6;
+    const BODY: usize = COLS + 1 - 2 * CAP;
+    let Ok(src) = <[(f32, f32); EYE_POLY]>::try_from(&*poly) else {
+        return;
+    };
+    let (Some(l), Some(rt)) = (smile_tip(&src, true, r), smile_tip(&src, false, r)) else {
+        return;
+    };
+    for (c, from, to) in [
+        (rt.centre, rt.outer.1, rt.inner.1),
+        (l.centre, l.inner.1, l.outer.1),
+    ] {
+        let a0 = atan2(from.1 - c.1, from.0 - c.0);
+        let span = wrap(atan2(to.1 - c.1, to.0 - c.0) - a0, PI * 2.0);
+        if !(0.05..=PI * 1.15).contains(&span) {
+            return;
+        }
+    }
+    let mut out = src;
+    let mut path = [(0.0, 0.0); COLS + 3];
+    let mut body =
+        |from: (f32, f32), mid: &[(f32, f32)], to: (f32, f32), out: &mut [(f32, f32)]| {
+            let n = mid.len();
+            path[0] = from;
+            path[1..=n].copy_from_slice(mid);
+            path[n + 1] = to;
+            resample(&path[..n + 2], out);
+        };
+    body(
+        l.outer.1,
+        &src[l.outer.0..=COLS - rt.outer.0],
+        rt.outer.1,
+        &mut out[CAP..CAP + BODY],
+    );
+    body(
+        rt.inner.1,
+        &src[COLS + 2 + rt.inner.0..EYE_POLY - 1 - l.inner.0],
+        l.inner.1,
+        &mut out[COLS + 1 + CAP..COLS + 1 + CAP + BODY],
+    );
+    // Both caps run clockwise: right top → right bottom, then left bottom → left top.
+    for (c, from, to, first) in [
+        (rt.centre, rt.outer.1, rt.inner.1, COLS + 1 - CAP),
+        (l.centre, l.inner.1, l.outer.1, EYE_POLY - CAP),
+    ] {
+        let a0 = atan2(from.1 - c.1, from.0 - c.0);
+        let span = wrap(atan2(to.1 - c.1, to.0 - c.0) - a0, PI * 2.0);
+        for i in 0..2 * CAP {
+            let an = a0 + span * (i + 1) as f32 / (2 * CAP + 1) as f32;
+            out[(first + i) % EYE_POLY] = (c.0 + r * cos(an), c.1 + r * sin(an));
+        }
+    }
+    for (p, q) in poly.iter_mut().zip(out) {
+        *p = (lerp(p.0, q.0, k), lerp(p.1, q.1, k));
+    }
+}
+
 /// One eye (glow, body and gradient) as a single vertex-coloured triangle list, following the
 /// mockup `eyeShape`: `COLS + 1` uniform columns give a polygon whose corners are rounded by
 /// quadratic curves through the edge midpoints; the 6 px stroke and the glow rings are offsets of
@@ -926,7 +1051,13 @@ fn eye_mesh(
     // while a lid half covers the eye, the covered end columns would keep a thin floor band that climbs
     // the rounded corner (a spike above each corner); sample only the visible span instead
     let (xl, xr) = visible_span(|xn| lid_thickness(xn, cy, w, h, rad, o, mir).unwrap_or(f32::MAX));
-    let col_x = |i: usize| lerp(xl, xr, i as f32 / COLS as f32);
+    // A smile's arch turns vertical at both ends: crowd the columns there so its curve stays smooth.
+    let round = ease(o.lid_b / 0.4) * (1.0 - o.wink) * (1.0 - o.closure);
+    let col_x = |i: usize| {
+        let u = -1.0 + 2.0 * i as f32 / COLS as f32;
+        let u = lerp(u, sin(u * PI * 0.5), round);
+        lerp(xl, xr, (u + 1.0) * 0.5)
+    };
     for i in 0..=COLS {
         let xn = col_x(i);
         let (tp, _) = eye_edges(xn, cy, w, h, rad, o, mir);
@@ -936,6 +1067,10 @@ fn eye_mesh(
         let xn = col_x(i);
         let (_, bt) = eye_edges(xn, cy, w, h, rad, o, mir);
         mesh.poly.push((cx + xn * w / 2.0, bt));
+    }
+    if round > 0.001 {
+        let tip_r = lerp(SMILE_TIP_MILD, SMILE_TIP_FULL, ease((o.lid_b - 0.4) / 0.35)) * h;
+        round_smile_ends(&mut mesh.poly, tip_r, round);
     }
     // Morph corresponding columns into a curved capsule before building the stroke
     // and glow. Three samples per quarter circle keep both tips round at full closure.
@@ -3648,88 +3783,121 @@ mod lid_b_curve_tests {
         }
     }
 
+    const POSES: [(&str, f32, f32, f32, f32); 5] = [
+        ("mild_0.40", 66.0, 78.0, 0.40, 0.0),
+        ("mild_0.50", 66.0, 74.0, 0.50, 0.08),
+        ("gaze_0.88", 68.0, 78.0, 0.88, 0.0),
+        ("shy_0.90", 62.0, 68.0, 0.90, 0.0),
+        ("full_1.00", 66.0, 78.0, 1.00, 0.0),
+    ];
+
+    /// The painted stroke edge of one eye centred on (0, 0): top left → right, bottom right → left.
+    fn outline(w: f32, h: f32, o: &Lids) -> Vec<(f32, f32)> {
+        use super::{eye_mesh, EyeMesh, EyeTone, Pen};
+        let mut raster = crate::mici::onroad::face::tests::raster::Raster::new(1, 1);
+        let pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 1.0,
+            calls: 0,
+        };
+        let mut mesh = EyeMesh::default();
+        eye_mesh(
+            &mut mesh,
+            &pen,
+            (0.0, 0.0, w, h, 31.0),
+            o,
+            1.0,
+            0.0,
+            (0.0, 0.0, 0.0),
+            [134.0, 242.0, 214.0],
+            1.0,
+            EyeTone::Mint,
+        );
+        mesh.edge
+    }
+
     #[test]
-    fn smile_outer_ends_are_rounded_without_pointy_horns() {
-        use super::{atan2, lid_thickness, visible_span, COLS, PI};
-
-        for (name, w, h, rad, lid_b, lid_t) in [
-            ("mild_0.48", 66.0, 74.0, 31.0, 0.48, 0.06),
-            ("mild_0.52", 66.0, 74.0, 31.0, 0.52, 0.08),
-            ("gaze_0.88", 68.0, 78.0, 31.0, 0.88, 0.0),
-            ("shy_0.90", 62.0, 68.0, 31.0, 0.90, 0.0),
-            ("full_1.00", 66.0, 78.0, 31.0, 1.00, 0.0),
-        ] {
+    fn smile_keeps_the_mockup_arch_and_only_rounds_its_tips() {
+        use super::{atan2, COLS, PI};
+        for (name, w, h, lid_b, lid_t) in POSES {
             let o = lids_with_lid_b(lid_b, lid_t);
-            let (xl, xr) =
-                visible_span(|xn| lid_thickness(xn, 0.0, w, h, rad, &o, 1.0).unwrap_or(f32::MAX));
-            assert!(
-                (xl + 1.0).abs() < 1e-4 && (xr - 1.0).abs() < 1e-4,
-                "{name}: visible_span must preserve full rounded end-caps, got ({xl:.3}, {xr:.3})"
-            );
-
-            // Build the smoothed outline exactly as eye_mesh does and verify no sharp hairpin turn.
-            let mut poly = Vec::with_capacity(2 * (COLS + 1));
-            for i in 0..=COLS {
-                let xn = -1.0 + 2.0 * i as f32 / COLS as f32;
-                let (tp, _) = eye_edges(xn, 0.0, w, h, rad, &o, 1.0);
-                poly.push((xn * w * 0.5, tp));
-            }
-            for i in (0..=COLS).rev() {
-                let xn = -1.0 + 2.0 * i as f32 / COLS as f32;
-                let (_, bt) = eye_edges(xn, 0.0, w, h, rad, &o, 1.0);
-                poly.push((xn * w * 0.5, bt));
-            }
-            let n = poly.len();
-            let mut outline = Vec::with_capacity(n);
-            for k in 0..n {
-                let (p0, p1, p2) = (poly[(k + n - 1) % n], poly[k], poly[(k + 1) % n]);
-                let m0 = ((p0.0 + p1.0) * 0.5, (p0.1 + p1.1) * 0.5);
-                let m1 = ((p1.0 + p2.0) * 0.5, (p1.1 + p2.1) * 0.5);
-                outline.push((
-                    0.25 * m0.0 + 0.5 * p1.0 + 0.25 * m1.0,
-                    0.25 * m0.1 + 0.5 * p1.1 + 0.25 * m1.1,
-                ));
-            }
-            let mut seg = Vec::with_capacity(n);
-            let mut last = (0.0_f32, -1.0_f32);
-            for k in 0..n {
-                let p = outline[k];
-                let q = outline[(k + 1) % n];
-                let (tx, ty) = (q.0 - p.0, q.1 - p.1);
-                let len = (tx * tx + ty * ty).sqrt();
-                if len > 1e-3 {
-                    last = (ty / len, -tx / len);
+            let edge = outline(w, h, &o);
+            // Body: the painted outline (no stroke here) still lies on the arch of the mockup.
+            for (i, &(x, y)) in edge.iter().enumerate() {
+                let xn = x / (w * 0.5);
+                if xn.abs() > 0.72 {
+                    continue;
                 }
-                seg.push(last);
-            }
-            let mut max_turn_deg = 0.0_f32;
-            for k in 0..n {
-                let n_in = seg[(k + n - 1) % n];
-                let n_out = seg[k];
-                let turn = atan2(
-                    n_in.0 * n_out.1 - n_in.1 * n_out.0,
-                    n_in.0 * n_out.0 + n_in.1 * n_out.1,
+                let (tp, bt) = eye_edges(xn, 0.0, w, h, 31.0, &o, 1.0);
+                let want = if i <= COLS { tp } else { bt };
+                assert!(
+                    (y - want).abs() < 0.5,
+                    "{name}: x={x:.1} y={y:.2} {want:.2}"
                 );
-                max_turn_deg = max_turn_deg.max(turn.abs() * 180.0 / PI);
             }
-            assert!(
-                max_turn_deg < 75.0,
-                "{name}: outer corner must be smoothly rounded (got max turn {max_turn_deg:.1} deg)"
-            );
-
-            // Outer cap tip (|xn|=0.99) must round upward from the cap shoulder (|xn|=0.85)
-            // rather than plunging into a downward fang, while maintaining non-inverted thickness.
-            let (tp85, bt85) = eye_edges(0.85, 0.0, w, h, rad, &o, 1.0);
-            let (tp99, bt99) = eye_edges(0.99, 0.0, w, h, rad, &o, 1.0);
-            assert!(
-                bt85 > tp85 && bt99 > tp99,
-                "{name}: thickness must stay positive near outer end"
-            );
-            assert!(
-                bt99 <= bt85 + 2.5,
-                "{name}: outer tip bottom must not plunge into a sharp downward horn \
-                 (bt85={bt85:.2}, bt99={bt99:.2})"
-            );
+            // Tips and crown: the direction turns a little at each sample, never a corner or an
+            // arrow-like apex.
+            let n = edge.len();
+            for k in 0..n {
+                let (a, b, c) = (edge[(k + n - 1) % n], edge[k], edge[(k + 1) % n]);
+                let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+                let turn = atan2(u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1) * 180.0 / PI;
+                // The upper lid meets the rounded box at a shallow angle in the mockup as well.
+                let limit = match (b.0.abs() < w * 0.3, lid_t > 0.0) {
+                    (true, false) => 9.0,
+                    (true, true) => 18.0,
+                    (false, _) => 34.0,
+                };
+                assert!(turn.abs() < limit, "{name}: {turn:.1} deg at {b:?}");
+            }
+            // A round arch still climbs steadily half way out; a bent arrow is already straight.
+            let top = |xn: f32| eye_edges(xn, 0.0, w, h, 31.0, &o, 1.0).0;
+            assert!(top(0.4) - top(0.0) < 0.6 * (top(0.8) - top(0.4)), "{name}");
         }
+    }
+
+    #[test]
+    fn smile_tips_grow_without_a_jump() {
+        let shape = |k: f32| outline(66.0, 78.0, &lids_with_lid_b(k, 0.0));
+        let seg_dist = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let t = ((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy).max(1e-9);
+            let t = t.clamp(0.0, 1.0);
+            (p.0 - (a.0 + dx * t)).hypot(p.1 - (a.1 + dy * t))
+        };
+        let mut last = shape(0.0);
+        for i in 1..=100 {
+            let next = shape(i as f32 / 100.0);
+            let n = last.len();
+            for &b in &next {
+                let d = (0..n)
+                    .map(|k| seg_dist(b, last[k], last[(k + 1) % n]))
+                    .fold(f32::MAX, f32::min);
+                assert!(d < 1.2, "lid_b={i}%: {d:.2} px");
+            }
+            last = next;
+        }
+    }
+
+    /// `SMILE_SVG=<file>` writes every pose as painted, for a look by eye.
+    #[test]
+    fn smile_svg() {
+        let Ok(file) = std::env::var("SMILE_SVG") else {
+            return;
+        };
+        let mut svg = String::from("<svg xmlns='http://www.w3.org/2000/svg' width='1000' height='260' viewBox='0 0 500 130'><rect width='500' height='130'/>");
+        for (i, (name, w, h, lid_b, lid_t)) in POSES.into_iter().enumerate() {
+            let mut o = lids_with_lid_b(lid_b, lid_t);
+            o.grow = super::STROKE;
+            let x = 50.0 + 100.0 * i as f32;
+            svg += "<polygon fill='#86F2D6' points='";
+            for p in outline(w, h, &o) {
+                svg += &format!("{:.2},{:.2} ", x + p.0, 60.0 + p.1);
+            }
+            svg += &format!("'/><text x='{x}' y='122' fill='#fff' font-size='9' text-anchor='middle'>{name}</text>");
+        }
+        std::fs::write(file, svg + "</svg>").expect("svg");
     }
 }
