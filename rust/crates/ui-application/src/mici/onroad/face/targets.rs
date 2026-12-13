@@ -1411,7 +1411,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         if matches!(out.scene, Scene::Stop | Scene::Hold | Scene::Ready) {
             let doze = Doze::at(pt);
             x.o.sleep = Some(doze);
-            let age = pt - Doze::CLOSED;
+            let age = pt - (Doze::CLOSED + Doze::THIRD + Doze::SETTLE);
             if age >= 0.0 && ov.wake_age.is_none() && s.dm_level == 0 {
                 x.o.zzz_age = Some(age);
             }

@@ -4554,7 +4554,7 @@ fn park_entry_happy_question_mild_smile_and_60s_cooldown() {
 }
 
 #[test]
-fn park_60s_sleep_separates_from_d_stop_and_wakes_with_priority() {
+fn park_30s_sleep_separates_from_d_stop_and_wakes_with_priority() {
     let park = Signals {
         started: true,
         car_seen: true,
@@ -4575,14 +4575,14 @@ fn park_60s_sleep_separates_from_d_stop_and_wakes_with_priority() {
     let mut d = Director::new();
     let mut now = 0.0;
     run(&mut d, &mut now, drive_stop, 0.5);
-    run(&mut d, &mut now, park, 35.0);
+    run(&mut d, &mut now, park, 25.0);
 
-    // At 35 s in Park, must NOT enter D-stop sleep.
-    let at_35 = d.step(now + DT, park);
+    // At 25 s in Park, must NOT enter D-stop sleep (20 s) or Park sleep (30 s).
+    let at_25 = d.step(now + DT, park);
     now += DT;
-    assert_eq!(at_35.overlays.stopped_secs, 0.0);
-    assert_eq!(at_35.overlays.park_sleep_secs, None);
-    assert!(targets(&at_35, &DAY).sleep.is_none());
+    assert_eq!(at_25.overlays.stopped_secs, 0.0);
+    assert_eq!(at_25.overlays.park_sleep_secs, None);
+    assert!(targets(&at_25, &DAY).sleep.is_none());
 
     // Gear dropout resets Park timer cleanly.
     let drop_sig = Signals {
@@ -4590,19 +4590,35 @@ fn park_60s_sleep_separates_from_d_stop_and_wakes_with_priority() {
         ..park
     };
     run(&mut d, &mut now, drop_sig, 0.5);
-    run(&mut d, &mut now, park, 59.0);
-    let at_59 = d.step(now + DT, park);
+    run(&mut d, &mut now, park, 29.0);
+    let at_29 = d.step(now + DT, park);
     now += DT;
-    assert_eq!(at_59.overlays.park_sleep_secs, None);
+    assert_eq!(at_29.overlays.park_sleep_secs, None);
 
-    // Crossing 60 s enters Park sleep, and zzz appears after eyes close.
-    run(&mut d, &mut now, park, 6.0);
+    // Crossing 30 s enters Park sleep, but zzz stays hidden until after the two nods settle
+    // (Doze::CLOSED + Doze::THIRD + Doze::SETTLE = 14.2 s, matching D-stop sleep).
+    run(&mut d, &mut now, park, 7.0);
+    let nodding = d.step(now + DT, park);
+    now += DT;
+    assert!(nodding.overlays.park_sleep_secs.is_some());
+    let tg_nodding = targets(&nodding, &DAY);
+    assert!(tg_nodding.sleep.is_some());
+    assert_eq!(
+        tg_nodding.zzz_age, None,
+        "zzz must stay None before Doze::CLOSED + Doze::THIRD + Doze::SETTLE"
+    );
+
+    // Past Doze::CLOSED + Doze::THIRD + Doze::SETTLE (14.2 s after Park sleep entry), zzz appears.
+    run(&mut d, &mut now, park, 9.0);
     let asleep = d.step(now + DT, park);
     now += DT;
     assert!(asleep.overlays.park_sleep_secs.is_some());
     let tg_asleep = targets(&asleep, &DAY);
     assert!(tg_asleep.sleep.is_some());
-    assert!(tg_asleep.zzz_age.is_some());
+    assert!(
+        tg_asleep.zzz_age.is_some(),
+        "zzz must appear after Doze::CLOSED + Doze::THIRD + Doze::SETTLE"
+    );
 
     // Shifting P -> D while asleep triggers ParkWake (pop particles -> groggy -> head shake -> recover).
     let wake_frames = run(&mut d, &mut now, drive_stop, 2.8);
@@ -4746,8 +4762,8 @@ fn touch_wake_from_stop_and_park_sleep_restarts_timer_and_prevents_spam() {
         "D-stop must re-enter doze 20 s after returning to normal"
     );
 
-    // 2. Park 60 s sleep -> tap wakes and restarts 60 s timer from 0 at return-to-normal.
-    run(&mut d, &mut now, park, 66.0);
+    // 2. Park 30 s sleep -> tap wakes and restarts 30 s timer from 0 at return-to-normal.
+    run(&mut d, &mut now, park, 46.0);
     let p_asleep = d.step(now + DT, park);
     now += DT;
     assert!(targets(&p_asleep, &DAY).zzz_age.is_some());
@@ -4760,7 +4776,7 @@ fn touch_wake_from_stop_and_park_sleep_restarts_timer_and_prevents_spam() {
     assert_eq!(p_woke.scene, Scene::TouchWake);
     assert_eq!(p_woke.overlays.park_sleep_secs, None);
     run(&mut d, &mut now, park, 2.2);
-    run(&mut d, &mut now, park, 58.5);
+    run(&mut d, &mut now, park, 28.5);
     let p_still_awake = d.step(now + DT, park);
     now += DT;
     assert_eq!(p_still_awake.overlays.park_sleep_secs, None);
@@ -4768,7 +4784,7 @@ fn touch_wake_from_stop_and_park_sleep_restarts_timer_and_prevents_spam() {
     let p_resleep = d.step(now + DT, park);
     assert!(
         p_resleep.overlays.park_sleep_secs.is_some(),
-        "Park must re-enter sleep 60 s after returning to normal"
+        "Park must re-enter sleep 30 s after returning to normal"
     );
 }
 

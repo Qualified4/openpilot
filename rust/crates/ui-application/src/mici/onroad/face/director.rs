@@ -22,8 +22,8 @@ const MAX_GAP: f64 = 1.0;
 pub const REST_AFTER: f32 = 20.0;
 /// Cooldown for the `> <` happy park expression and window for `? ?` / mild-smile re-entry.
 pub const PARK_COOLDOWN: f64 = 60.0;
-/// Continuous Park duration before entering Park sleep (separate from D-stop 34 s sleep).
-pub const PARK_SLEEP_AFTER: f64 = 60.0;
+/// Continuous Park duration before entering Park sleep (separate from D-stop 20 s doze / 34.2 s zzz).
+pub const PARK_SLEEP_AFTER: f64 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ParkMood {
@@ -77,7 +77,7 @@ pub struct Overlays {
     pub depart: f32,
     pub settle: f32,
     pub stopped_secs: f32,
-    /// Seconds spent in Park sleep beyond `PARK_SLEEP_AFTER` (`Some(0.0)` at the 60 s boundary).
+    /// Seconds spent in Park sleep beyond `PARK_SLEEP_AFTER` (`Some(0.0)` at the 30 s boundary).
     pub park_sleep_secs: Option<f32>,
     /// Expression variant for `Scene::GearP` / `Scene::GearD`.
     pub park_mood: ParkMood,
@@ -411,7 +411,7 @@ impl MotionEdges {
         };
         ov.acquire = pulse(self.acquire_at, 0.26);
         // Scene time restarts for Hold, traffic lights and warnings. Physical standstill does not.
-        // Park uses its own 60 s sleep timer, completely separate from D-standstill doze.
+        // Park uses its own 30 s sleep timer, completely separate from D-standstill doze.
         if s.started
             && s.car_fresh
             && s.standstill
