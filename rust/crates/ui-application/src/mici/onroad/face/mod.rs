@@ -1,6 +1,7 @@
 //! mici robot face: the default onroad view (owner decision D1, 2026-12-11). A tap on the road view
 //! switches between the face and the camera view; only the visible one is rendered.
 //! Signals → Director (scene) → targets → spring Rig → vector Painter.
+mod cue;
 pub mod demo;
 pub mod director;
 mod glyph_data;
@@ -172,7 +173,6 @@ pub struct FaceView {
     stats: Option<FrameStats>,
     last: Option<f64>,
     clock: f64,
-    badge: director::Badge,
     /// Last frame's director output (scene, overlays) for callers and tests.
     pub output: Option<Output>,
 }
@@ -289,7 +289,6 @@ impl FaceView {
                 .then(FrameStats::default),
             last: None,
             clock: 0.0,
-            badge: director::Badge::Hidden,
             output: None,
         }
     }
@@ -323,6 +322,16 @@ impl FaceView {
             .sync_background(now, started, started_time, non_park_fresh);
         let was_demo = self.demo.is_active();
         let transition = self.demo.sync(now, started, demo_blocked);
+        if transition == demo::DemoTransition::Activate {
+            if !was_demo {
+                // Start from the calm face, so even the first demo plays its entrance.
+                self.reset_rig_state();
+                self.rig
+                    .update(0.0, 0.0, targets::targets(&self.demo.calm(), &DAY));
+            }
+            // Pressing the same button again replays its graphics too.
+            self.rig.cues = cue::Cues::new();
+        }
         if was_demo && !self.demo.is_active() {
             self.reset_rig_state();
         }
@@ -343,7 +352,6 @@ impl FaceView {
 
     fn reset_rig_state(&mut self) {
         self.rig = Rig::new();
-        self.badge = director::Badge::Hidden;
         self.last = None;
         self.output = None;
     }
@@ -414,14 +422,6 @@ impl FaceView {
             self.clock -= CLOCK_WRAP;
         }
         let targets = targets::targets(&out, &DAY);
-        if targets.badge != self.badge {
-            if self.badge != director::Badge::Hidden {
-                if let Some(spring) = self.rig.face.get_mut(F::GpuS as usize) {
-                    spring.x = 0.72;
-                }
-            }
-            self.badge = targets.badge;
-        }
         let wheel = targets.face.get(F::Wh as usize).copied().unwrap_or(0.0) > 0.0;
         self.rig.update(dt as f32, out.t, targets);
         if wheel && self.yoke.is_none() && !self.yoke_failed {

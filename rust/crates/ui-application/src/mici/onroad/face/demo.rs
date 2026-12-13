@@ -5,11 +5,12 @@
 //! `/tmp/mici_face_demo.json` is removed on every poll interval if present.
 use super::{
     director::{
-        DriveBreakKind, GazeReactKind, GreetingKind, Output, Overlays, SeatGazeVariant,
-        TapReactKind, PET_RELEASE_TAIL_SECS,
+        Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, Overlays, PassInfo,
+        SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS,
     },
+    pass::{pass_duration, PassMode},
     scene::Scene,
-    signals::{Gear, Signals},
+    signals::{Gear, Signals, Source, Wifi},
 };
 use std::{
     fs,
@@ -37,6 +38,14 @@ const TICKLE_SECS: f64 = 2.5;
 const TUNNEL_DAY_SECS: f64 = 3.0;
 const TUNNEL_NIGHT_IN_SECS: f64 = 2.4;
 const TUNNEL_NIGHT_OUT_SECS: f64 = 2.1;
+/// Driving scenes and HUD graphics: long enough for a full cycle of their motion.
+const HUD_SECS: f64 = 5.0;
+/// Set speed between demos as well, so the corner number never counts from or to 0.
+const CRUISE_KPH: f32 = 80.0;
+const LIMIT_STEP_SECS: f64 = 1.8;
+const EGPU_LOADING_SECS: f64 = 1.8;
+const EGPU_FAIL_SECS: f64 = 5.0;
+const PASS_MODE: PassMode = PassMode::Normal { pct: 30.0 };
 /// Maximum allowed regular file size for `/tmp/mici_face_demo.json`.
 pub const MAX_CMD_BYTES: usize = 2048;
 
@@ -79,6 +88,27 @@ pub enum DemoAction {
     TunnelNightIn,
     TunnelNightOut,
     ParkSleepWake,
+    CamSlow,
+    BumpSlow,
+    SchoolSlow,
+    CurveSlow,
+    LimitChange,
+    DriveCalm,
+    LaneLeft,
+    LaneRight,
+    PassLook,
+    BsdLeft,
+    BsdRight,
+    LeadClose,
+    HandsWarn,
+    EyesWarn,
+    ReverseR,
+    DriveYawn,
+    DriveCheer,
+    WifiOn,
+    WifiSearch,
+    EgpuOn,
+    EgpuOff,
 }
 
 impl DemoAction {
@@ -112,11 +142,49 @@ impl DemoAction {
             "tunnel_night_in" => Some(Self::TunnelNightIn),
             "tunnel_night_out" => Some(Self::TunnelNightOut),
             "park_sleep_wake" => Some(Self::ParkSleepWake),
+            "cam_slow" => Some(Self::CamSlow),
+            "bump_slow" => Some(Self::BumpSlow),
+            "school_slow" => Some(Self::SchoolSlow),
+            "curve_slow" => Some(Self::CurveSlow),
+            "limit_change" => Some(Self::LimitChange),
+            "drive_calm" => Some(Self::DriveCalm),
+            "lane_left" => Some(Self::LaneLeft),
+            "lane_right" => Some(Self::LaneRight),
+            "pass_look" => Some(Self::PassLook),
+            "bsd_left" => Some(Self::BsdLeft),
+            "bsd_right" => Some(Self::BsdRight),
+            "lead_close" => Some(Self::LeadClose),
+            "hands_warn" => Some(Self::HandsWarn),
+            "eyes_warn" => Some(Self::EyesWarn),
+            "reverse_r" => Some(Self::ReverseR),
+            "drive_yawn" => Some(Self::DriveYawn),
+            "drive_cheer" => Some(Self::DriveCheer),
+            "wifi_on" => Some(Self::WifiOn),
+            "wifi_search" => Some(Self::WifiSearch),
+            "egpu_on" => Some(Self::EgpuOn),
+            "egpu_off" => Some(Self::EgpuOff),
             _ => None,
         }
     }
 
-    pub const fn duration(self, gaze_variant: SeatGazeVariant) -> f64 {
+    /// Played with the car parked or reversing, so the face is not steering.
+    const fn parked(self) -> bool {
+        matches!(
+            self,
+            Self::GreetMorning
+                | Self::GreetDay
+                | Self::GreetEvening
+                | Self::GreetNight
+                | Self::Pdw1
+                | Self::Pdw2
+                | Self::Pdw3
+                | Self::PdwRelief
+                | Self::ParkSleepWake
+                | Self::ReverseR
+        )
+    }
+
+    pub fn duration(self, gaze_variant: SeatGazeVariant) -> f64 {
         match self {
             Self::GreetMorning => GreetingKind::Morning.duration(),
             Self::GreetDay => GreetingKind::Noon.duration(),
@@ -142,6 +210,27 @@ impl DemoAction {
             Self::TunnelNightIn => TUNNEL_NIGHT_IN_SECS,
             Self::TunnelNightOut => TUNNEL_NIGHT_OUT_SECS,
             Self::ParkSleepWake => PARK_SLEEP_PHASE_SECS + PARK_WAKE_SECS,
+            Self::DriveYawn => DriveBreakKind::Yawn.duration(),
+            Self::DriveCheer => DriveBreakKind::Cheer.duration(),
+            Self::LimitChange => 3.0 * LIMIT_STEP_SECS,
+            Self::PassLook => 2.0 * pass_duration(PASS_MODE),
+            Self::EgpuOn => EGPU_LOADING_SECS + 3.0,
+            Self::EgpuOff => EGPU_FAIL_SECS,
+            Self::CamSlow
+            | Self::BumpSlow
+            | Self::SchoolSlow
+            | Self::CurveSlow
+            | Self::DriveCalm
+            | Self::LaneLeft
+            | Self::LaneRight
+            | Self::BsdLeft
+            | Self::BsdRight
+            | Self::LeadClose
+            | Self::HandsWarn
+            | Self::EyesWarn
+            | Self::ReverseR
+            | Self::WifiOn
+            | Self::WifiSearch => HUD_SECS,
         }
     }
 }
@@ -163,6 +252,20 @@ fn current_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// `Scene::Limit` time past its number and arrow: the sign alone.
+const LIMIT_SIGN_ONLY: f32 = 4.0;
+
+/// An engaged car holding `kph`, with the set speed in the corner.
+fn cruise_at(signals: &mut Signals, overlays: &mut Overlays, kph: f32) {
+    signals.long_active = true;
+    signals.car_fresh = true;
+    signals.v_cruise = kph;
+    signals.set_kph = kph;
+    signals.cluster_ratio = 1.0;
+    signals.v_ego = kph / 3.6;
+    overlays.corner = Corner::Speed { slowing: false };
 }
 
 pub struct FaceDemo {
@@ -341,6 +444,25 @@ impl FaceDemo {
         transition
     }
 
+    /// The quiet face before the first expression.
+    pub fn calm(&self) -> Output {
+        Output {
+            scene: Scene::Ready,
+            t: 0.0,
+            overlays: Overlays {
+                eye_on: self.current.is_none_or(|cur| !cur.action.parked()),
+                ..Overlays::default()
+            },
+            speed_dir: 0,
+            pass: None,
+            signals: Signals {
+                started: true,
+                v_cruise: CRUISE_KPH,
+                ..Signals::default()
+            },
+        }
+    }
+
     /// Produces a director `Output` for the current offroad demo frame so it renders through
     /// the real `targets::targets` → `Rig` → `Painter` → supersample/bloom pipeline.
     pub fn step(&self, now: f64) -> Output {
@@ -349,6 +471,7 @@ impl FaceDemo {
             enabled: true,
             lat_active: true,
             gear: Gear::Drive,
+            v_cruise: CRUISE_KPH,
             ..Signals::default()
         };
         let mut overlays = Overlays {
@@ -357,14 +480,7 @@ impl FaceDemo {
         };
 
         let Some(cur) = self.current else {
-            return Output {
-                scene: Scene::Ready,
-                t: 0.0,
-                overlays,
-                speed_dir: 0,
-                pass: None,
-                signals,
-            };
+            return self.calm();
         };
 
         let elapsed = if now.is_finite() {
@@ -376,18 +492,7 @@ impl FaceDemo {
         if elapsed >= dur {
             // Calm idle face during the 10-second post-action hold before returning home.
             let idle_t = (elapsed - dur) as f32;
-            overlays.eye_on = !matches!(
-                cur.action,
-                DemoAction::GreetMorning
-                    | DemoAction::GreetDay
-                    | DemoAction::GreetEvening
-                    | DemoAction::GreetNight
-                    | DemoAction::Pdw1
-                    | DemoAction::Pdw2
-                    | DemoAction::Pdw3
-                    | DemoAction::PdwRelief
-                    | DemoAction::ParkSleepWake
-            );
+            overlays.eye_on = !cur.action.parked();
             signals.enabled = overlays.eye_on;
             signals.lat_active = overlays.eye_on;
             return Output {
@@ -404,33 +509,35 @@ impl FaceDemo {
             };
         }
 
-        let t = elapsed as f32;
+        // The scene clock; scenes played in several parts restart it.
+        let mut t = elapsed as f32;
+        let mut pass = None;
+        if cur.action.parked() {
+            overlays.eye_on = false;
+            signals.enabled = false;
+            signals.lat_active = false;
+        }
+        // Slowing from `from` to `to` km/h for `source`, exactly as the planner reports it.
+        let slow = |signals: &mut Signals, overlays: &mut Overlays, source, from: f32, to: f32| {
+            cruise_at(signals, overlays, from);
+            signals.source = source;
+            signals.desired_speed = to;
+            signals.binding_cruise = Some(to);
+        };
         let scene = match cur.action {
             DemoAction::GreetMorning => {
-                overlays.eye_on = false;
-                signals.enabled = false;
-                signals.lat_active = false;
                 overlays.greeting = GreetingKind::Morning;
                 Scene::Greeting
             }
             DemoAction::GreetDay => {
-                overlays.eye_on = false;
-                signals.enabled = false;
-                signals.lat_active = false;
                 overlays.greeting = GreetingKind::Noon;
                 Scene::Greeting
             }
             DemoAction::GreetEvening => {
-                overlays.eye_on = false;
-                signals.enabled = false;
-                signals.lat_active = false;
                 overlays.greeting = GreetingKind::Evening;
                 Scene::Greeting
             }
             DemoAction::GreetNight => {
-                overlays.eye_on = false;
-                signals.enabled = false;
-                signals.lat_active = false;
                 overlays.greeting = GreetingKind::Night;
                 Scene::Greeting
             }
@@ -474,9 +581,6 @@ impl FaceDemo {
                 Scene::DriveBreak
             }
             DemoAction::Pdw1 => {
-                overlays.eye_on = false;
-                signals.enabled = false;
-                signals.lat_active = false;
                 signals.gear = Gear::Reverse;
                 signals.left_blinker = true;
                 signals.right_blinker = true;
@@ -484,9 +588,6 @@ impl FaceDemo {
                 Scene::ParkProximity
             }
             DemoAction::Pdw2 => {
-                overlays.eye_on = false;
-                signals.enabled = false;
-                signals.lat_active = false;
                 signals.gear = Gear::Reverse;
                 signals.left_blinker = true;
                 signals.right_blinker = true;
@@ -494,9 +595,6 @@ impl FaceDemo {
                 Scene::ParkProximity
             }
             DemoAction::Pdw3 => {
-                overlays.eye_on = false;
-                signals.enabled = false;
-                signals.lat_active = false;
                 signals.gear = Gear::Reverse;
                 signals.left_blinker = true;
                 signals.right_blinker = true;
@@ -504,9 +602,6 @@ impl FaceDemo {
                 Scene::ParkProximity
             }
             DemoAction::PdwRelief => {
-                overlays.eye_on = false;
-                signals.enabled = false;
-                signals.lat_active = false;
                 signals.gear = Gear::Reverse;
                 signals.left_blinker = true;
                 signals.right_blinker = true;
@@ -549,9 +644,6 @@ impl FaceDemo {
                 Scene::TunnelExit
             }
             DemoAction::ParkSleepWake => {
-                overlays.eye_on = false;
-                signals.enabled = false;
-                signals.lat_active = false;
                 signals.gear = Gear::Park;
                 if elapsed < PARK_SLEEP_PHASE_SECS {
                     // Deep sleep phase (past 14.2 s Doze settle threshold) so Zzz floats before waking.
@@ -575,14 +667,150 @@ impl FaceDemo {
                     signals,
                 };
             }
+            DemoAction::DriveYawn | DemoAction::DriveCheer => {
+                overlays.drive_break = if cur.action == DemoAction::DriveYawn {
+                    DriveBreakKind::Yawn
+                } else {
+                    DriveBreakKind::Cheer
+                };
+                overlays.drive_break_mins = 60;
+                Scene::DriveBreak
+            }
+            DemoAction::CamSlow => {
+                slow(&mut signals, &mut overlays, Source::Hda, 100.0, 80.0);
+                signals.camera_limit = 80;
+                Scene::Cam
+            }
+            DemoAction::BumpSlow => {
+                slow(&mut signals, &mut overlays, Source::Bump, 60.0, 30.0);
+                Scene::Bump
+            }
+            DemoAction::SchoolSlow => {
+                slow(&mut signals, &mut overlays, Source::School, 50.0, 30.0);
+                Scene::School
+            }
+            DemoAction::CurveSlow => {
+                slow(&mut signals, &mut overlays, Source::Vturn, 80.0, 60.0);
+                signals.vturn_speed = -60;
+                overlays.corner = Corner::Speed { slowing: true };
+                Scene::Curve
+            }
+            DemoAction::LimitChange => {
+                let step = (elapsed / LIMIT_STEP_SECS) as usize;
+                let limit = [60, 80, 50][step.min(2)];
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                signals.road_limit = limit;
+                if step < 2 {
+                    // Only the sign changes while the new limit asks for no braking.
+                    t += LIMIT_SIGN_ONLY;
+                } else {
+                    t = (elapsed - 2.0 * LIMIT_STEP_SECS) as f32;
+                }
+                signals.desired_speed = limit as f32;
+                Scene::Limit
+            }
+            DemoAction::DriveCalm => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                Scene::Cruise
+            }
+            DemoAction::LaneLeft | DemoAction::LaneRight => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                signals.left_blinker = cur.action == DemoAction::LaneLeft;
+                signals.right_blinker = !signals.left_blinker;
+                signals.lane_change = true;
+                Scene::Lane
+            }
+            DemoAction::PassLook => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                // Left first, then right.
+                let one = pass_duration(PASS_MODE);
+                let dir = if elapsed < one { -1 } else { 1 };
+                t = (elapsed % one) as f32;
+                pass = Some(PassInfo {
+                    dir,
+                    mode: PASS_MODE,
+                });
+                Scene::PassLook
+            }
+            DemoAction::BsdLeft | DemoAction::BsdRight => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                signals.left_blindspot = cur.action == DemoAction::BsdLeft;
+                signals.right_blindspot = !signals.left_blindspot;
+                overlays.bsd_left = signals.left_blindspot;
+                overlays.bsd_right = signals.right_blindspot;
+                Scene::Bsd
+            }
+            DemoAction::LeadClose => {
+                cruise_at(&mut signals, &mut overlays, 60.0);
+                signals.lead = true;
+                signals.lead_d = (28.0 - 8.0 * t).max(7.0);
+                signals.lead_v = -6.0;
+                Scene::LeadBrake
+            }
+            DemoAction::HandsWarn => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                signals.dm_level = if t < 2.0 { 1 } else { 2 };
+                Scene::Hands
+            }
+            DemoAction::EyesWarn => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                signals.dm_vision = true;
+                // The gauge fills, turns amber, then the eyes turn red with the caption.
+                signals.awareness = (100.0 - 25.0 * t).max(0.0);
+                signals.dm_level = match t {
+                    t if t < 1.6 => 0,
+                    t if t < 2.8 => 1,
+                    _ => 2,
+                };
+                Scene::Distracted
+            }
+            DemoAction::ReverseR => {
+                signals.gear = Gear::Reverse;
+                signals.left_blinker = true;
+                signals.right_blinker = true;
+                Scene::GearR
+            }
+            DemoAction::WifiOn => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                // A moment of searching, so the link is seen coming up.
+                signals.wifi = if elapsed < 1.2 {
+                    Wifi::Searching
+                } else {
+                    Wifi::Linked
+                };
+                Scene::Cruise
+            }
+            DemoAction::WifiSearch => {
+                cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                signals.wifi = Wifi::Searching;
+                Scene::Cruise
+            }
+            DemoAction::EgpuOn => {
+                signals.egpu_present = true;
+                signals.egpu_active = elapsed >= EGPU_LOADING_SECS;
+                signals.egpu_loading = !signals.egpu_active;
+                if signals.egpu_active {
+                    t = 0.7 + (elapsed - EGPU_LOADING_SECS) as f32;
+                    Scene::EgpuOn
+                } else {
+                    Scene::EgpuLoading
+                }
+            }
+            DemoAction::EgpuOff => {
+                signals.egpu_present = true;
+                signals.egpu_failed = true;
+                Scene::EgpuFail
+            }
         };
+        overlays.wifi = signals.wifi;
+        overlays.badge = Badge::shown(&signals, Some(elapsed));
 
         Output {
             scene,
             t,
             overlays,
             speed_dir: 0,
-            pass: None,
+            pass,
             signals,
         }
     }

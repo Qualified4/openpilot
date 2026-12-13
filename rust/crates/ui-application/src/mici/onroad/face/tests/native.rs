@@ -6,7 +6,7 @@ use super::super::{
     paint::{Painter, Pen},
     rig::Rig,
     scene::Scene,
-    signals::{Gear, Signals, Source},
+    signals::{Gear, Signals, Source, Wifi},
     targets::{targets, DAY},
     yoke,
 };
@@ -23,7 +23,7 @@ pub fn cases() -> Vec<(&'static str, Scene, Signals, Overlays, f32)> {
         ..driving()
     };
     let ov = |eye_on: bool, corner: Corner| Overlays {
-        wifi: true,
+        wifi: Wifi::Linked,
         eye_on,
         corner,
         badge: Badge::Active,

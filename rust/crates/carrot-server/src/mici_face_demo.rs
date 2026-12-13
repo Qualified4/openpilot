@@ -19,7 +19,7 @@ pub const ROUTE: &str = "/api/mici_face_demo";
 pub const DEFAULT_STATE_PATH: &str = "/tmp/mici_face_demo.json";
 
 /// Whitelisted robot face demo actions accepted by `POST /api/mici_face_demo`.
-pub const ALLOWED_ACTIONS: [&str; 29] = [
+pub const ALLOWED_ACTIONS: [&str; 50] = [
     // Stop
     "stop",
     // Greeting (4)
@@ -57,6 +57,31 @@ pub const ALLOWED_ACTIONS: [&str; 29] = [
     "tunnel_night_in",
     "tunnel_night_out",
     "park_sleep_wake",
+    // Speed control and limit sign (5)
+    "cam_slow",
+    "bump_slow",
+    "school_slow",
+    "curve_slow",
+    "limit_change",
+    // Driving and warnings (10)
+    "drive_calm",
+    "lane_left",
+    "lane_right",
+    "pass_look",
+    "bsd_left",
+    "bsd_right",
+    "lead_close",
+    "hands_warn",
+    "eyes_warn",
+    "reverse_r",
+    // Long-drive expressions (2)
+    "drive_yawn",
+    "drive_cheer",
+    // System indicators (4)
+    "wifi_on",
+    "wifi_search",
+    "egpu_on",
+    "egpu_off",
 ];
 
 static DEMO_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -391,40 +416,21 @@ mod tests {
     }
 
     #[test]
-    fn whitelist_contains_all_29_actions() {
-        assert_eq!(ALLOWED_ACTIONS.len(), 29);
-        for action in [
-            "stop",
-            "greet_morning",
-            "greet_day",
-            "greet_evening",
-            "greet_night",
-            "tap_wink",
-            "tap_smile",
-            "tap_surprise",
-            "tap_tilt",
-            "tap_blink2",
-            "tap_shy",
-            "pet_hold",
-            "tickle",
-            "drive_30m",
-            "drive_90m",
-            "pdw_1",
-            "pdw_2",
-            "pdw_3",
-            "pdw_relief",
-            "eye_driver",
-            "eye_passenger",
-            "eye_both_alt",
-            "eye_both_shy",
-            "eye_both_blink2",
-            "tunnel_day_in",
-            "tunnel_day_out",
-            "tunnel_night_in",
-            "tunnel_night_out",
-            "park_sleep_wake",
-        ] {
-            assert!(is_allowed_action(action), "missing {action}");
+    fn every_whitelisted_action_is_accepted_offroad_and_refused_onroad() {
+        let (dir, _, parked) = test_app(Some(false));
+        let (_driving_dir, _, driving) = test_app(Some(true));
+        let state_path = dir.path().join("mici_face_demo.json");
+        for (i, action) in ALLOWED_ACTIONS.into_iter().enumerate() {
+            assert!(!ALLOWED_ACTIONS[..i].contains(&action), "{action} twice");
+            let body = Value::object([("action", Value::text(action))]);
+            let (status, _) = process_command(&driving, &body, &state_path);
+            assert_eq!(status, StatusCode::CONFLICT, "{action}");
+            assert!(!state_path.exists(), "{action} written while driving");
+            let (status, _) = process_command(&parked, &body, &state_path);
+            assert_eq!(status, StatusCode::OK, "{action}");
+            let written = fs::read_to_string(&state_path).expect("state file");
+            assert!(written.contains(&format!(r#""action":"{action}""#)));
+            fs::remove_file(&state_path).expect("clean up");
         }
     }
 }

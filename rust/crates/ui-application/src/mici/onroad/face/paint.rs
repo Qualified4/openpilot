@@ -2,9 +2,10 @@
 //! the widget rect. Eyes only (no mouth), one continuous eye outline morphing between all expressions.
 //! No blur pass (too costly on the device): the mockup's bloom/`shadowBlur` glow is drawn as
 //! vertex-coloured falloff bands (eyes: one mesh each with glow, body and gradient), plus a 1.22× gain.
+mod hud;
+
 use super::glyphs::{self, Face};
 use super::{
-    director::Badge,
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
     rig::{Rgb, Rig, F},
@@ -1380,6 +1381,9 @@ struct Arrows {
     from: ArrowPose,
 }
 
+/// Travel of the lane-change chevrons per sweep.
+const GLIDE: f32 = 4.0;
+
 impl Arrows {
     fn update(previous: Option<Self>, rig: &Rig, clock: f32) -> Option<Self> {
         let tg = &rig.targets;
@@ -1456,8 +1460,14 @@ impl Arrows {
             };
             lerp(self.from.alpha[i], blink, ease(self.age / 0.15))
         });
+        // A lane change also glides a few pixels outwards with each sweep of light.
+        let glide = if self.side == 0 {
+            0.0
+        } else {
+            GLIDE * (ease(q / 0.5) - ease((q - 0.7) / 0.3)) * ease(t)
+        };
         ArrowPose {
-            inset: self.from.inset * (1.0 - ease(t * 1.4)),
+            inset: self.from.inset * (1.0 - ease(t * 1.4)) - glide,
             scale: lerp(self.from.scale, 1.0, back_out(t)),
             alpha,
         }
@@ -2188,14 +2198,12 @@ impl Painter {
                 if lids.swirl > 0.02 {
                     // mockup: one 60-step round-capped stroke; separate segments overlapped at each
                     // joint and the coarse steps showed as a broken, beaded spiral
-                    let pts: Vec<(f32, f32)> = (0..=60)
-                        .map(|i| {
-                            let q = i as f32 / 60.0;
-                            let an = q * PI * 5.0 + t * 5.0 * mir;
-                            let r2 = q * ww.min(hh) * 0.46;
-                            (ex + cos(an) * r2, ey + sin(an) * r2)
-                        })
-                        .collect();
+                    let pts: [(f32, f32); 61] = std::array::from_fn(|i| {
+                        let q = i as f32 / 60.0;
+                        let an = q * PI * 5.0 + t * 5.0 * mir;
+                        let r2 = q * ww.min(hh) * 0.46;
+                        (ex + cos(an) * r2, ey + sin(an) * r2)
+                    });
                     stroke_strip(pen, &pts, 5.0 * lids.swirl.min(1.0), BLACK, e_a, true)?;
                 }
             }
@@ -2585,89 +2593,9 @@ impl Painter {
                 )?;
             }
         }
-        if a(p::TXT) > 0.01 {
-            let k = v_prop(rig, p::TXT);
-            // mockup: 32px KOF (Jua), centred, alphabetic baseline at 226
-            self.font_text(
-                pen,
-                Face::Ko,
-                tg.caption.as_str(),
-                32.0,
-                fx,
-                226.0 + (1.0 - k) * 24.0,
-                Align::Center,
-                false,
-                false,
-                WHITE,
-                a(p::TXT),
-            )?;
-        }
+        self.caption(pen, rig, pal, fx, t)?;
 
-        // ---- eGPU pill, top-left ----
-        if a(p::GPU) > 0.01 {
-            let q = clamp(v_prop(rig, p::GPU) * v(F::GpuS), 0.0, 1.3);
-            let al = a(p::GPU);
-            let c = col(GPU_COLOR);
-            let (main, main_face, main_size) = if tg.badge == Badge::Internal {
-                ("내장", Face::Ko, 26.0)
-            } else {
-                ("eGPU", Face::Num, 22.0)
-            };
-            let label = match tg.badge {
-                Badge::Loading => "준비",
-                Badge::Error => "오류",
-                _ => "",
-            };
-            let w1 = self.text_width(pen, main_face, main, main_size);
-            let w2 = if label.is_empty() {
-                0.0
-            } else {
-                self.text_width(pen, Face::Ko, label, 26.0) + 10.0
-            };
-            let pw = (44.0 + w1 + w2) * q;
-            pen.rrect(16.0, 14.0, pw, 38.0 * q, 19.0 * q, WHITE, al * 0.10)?;
-            pen.rrect_line(16.0, 14.0, pw, 38.0 * q, 19.0 * q, 2.0, c, al * 0.55)?;
-            let (dx, dy) = (16.0 + 20.0 * q, 14.0 + 19.0 * q);
-            if tg.badge == Badge::Loading {
-                pen.arc(dx, dy, 7.0 * q, 4.0, t * 6.0, t * 6.0 + PI * 1.4, c, al)?;
-            } else {
-                let pul = match tg.badge {
-                    Badge::Error => 0.35 + 0.65 * (0.5 + 0.5 * cos(t * PI * 2.0 * 1.6)),
-                    Badge::Active => 0.75 + 0.25 * sin(t * 2.0),
-                    _ => 1.0,
-                };
-                pen.circle(dx, dy, 7.0 * q, c, al * pul)?;
-            }
-            let main_y = if main_face == Face::Ko { 21.0 } else { 20.0 };
-            self.font_text(
-                pen,
-                main_face,
-                main,
-                main_size * q,
-                16.0 + 34.0 * q,
-                14.0 + main_y * q,
-                Align::Left,
-                true,
-                false,
-                WHITE,
-                al,
-            )?;
-            if !label.is_empty() {
-                self.font_text(
-                    pen,
-                    Face::Ko,
-                    label,
-                    26.0 * q,
-                    16.0 + (34.0 + w1 + 10.0) * q,
-                    14.0 + 21.0 * q,
-                    Align::Left,
-                    true,
-                    false,
-                    c,
-                    al,
-                )?;
-            }
-        }
+        self.egpu_pill(pen, rig, t)?;
 
         // ---- top-row and edge props ----
         if a(p::HORIZON) > 0.01 {
@@ -2803,67 +2731,7 @@ impl Painter {
                 Ok(())
             })?;
         }
-        if a(p::WIFI) > 0.01 {
-            // mockup: chubby round-capped arcs with a white-mint top light (#E6FFF5 → mint) and a soft glow
-            let k = a(p::WIFI);
-            let (x, y) = (W - 27.0, H - 13.0);
-            pen.zoom((x, y), grow(rig, p::WIFI), |pen| {
-                // Match the original dot's soft edge. Collapse its three
-                // source-over fills into disjoint bands, including during fades.
-                let dot = |pen: &mut Pen<'_>, r: f32, c, a: f32| {
-                    let center = pen.pt(x, y - 0.5);
-                    let outer = 0.22 * a;
-                    let edge = outer + (1.0 - outer) * 0.45 * a;
-                    for (lo, hi, opacity) in [(0.4, 0.9, outer), (0.0, 0.4, edge)] {
-                        pen.calls += 1;
-                        pen.draw.ring(Ring {
-                            center,
-                            inner: (r + lo) * pen.s,
-                            outer: (r + hi) * pen.s,
-                            start: 0.0,
-                            end: 360.0,
-                            segments: 24,
-                            color: pen.rgba(c, opacity),
-                        })?;
-                    }
-                    pen.calls += 1;
-                    pen.draw
-                        .circle(center, r * pen.s, pen.rgba(c, edge + (1.0 - edge) * a))
-                };
-                let top = [230.0, 255.0, 245.0];
-                for (thick, alpha) in [(11.0, 0.08), (7.5, 0.16)] {
-                    for r in [8.0, 15.0] {
-                        // Only the lit strokes have round caps. The original
-                        // halo stops at the radial edges of the two arcs.
-                        pen.calls += 1;
-                        pen.draw.ring(Ring {
-                            center: pen.pt(x, y),
-                            inner: (r - thick * 0.5) * pen.s,
-                            outer: (r + thick * 0.5) * pen.s,
-                            start: -0.76 * 180.0,
-                            end: -0.24 * 180.0,
-                            segments: 24,
-                            color: pen.rgba(pal.mint, k * alpha),
-                        })?;
-                    }
-                    dot(pen, 3.3 + (thick - 4.6) / 2.0, pal.mint, k * alpha)?;
-                }
-                for (r, lift) in [(8.0, 0.45), (15.0, 0.8)] {
-                    pen.arc(
-                        x,
-                        y,
-                        r,
-                        4.6,
-                        -PI * 0.76,
-                        -PI * 0.24,
-                        mix(pal.mint, top, lift),
-                        k,
-                    )?;
-                }
-                dot(pen, 3.3, mix(pal.mint, top, 0.15), k)?;
-                Ok(())
-            })?;
-        }
+        hud::wifi(pen, rig, pal)?;
         let icon_k = |i: usize| v_prop(rig, i);
         if a(p::I_FACE) > 0.01 {
             let k = icon_k(p::I_FACE) * 1.35;
@@ -2908,110 +2776,7 @@ impl Painter {
                 )?;
             }
         }
-        if a(p::I_TURN) > 0.01 {
-            let k = icon_k(p::I_TURN);
-            let c = pal.warn;
-            let m = if tg.cdir < 0.0 { -1.0 } else { 1.0 };
-            let (x, y) = (fx, 30.0);
-            pen.rrect_line(
-                x - 19.0 * k,
-                y - 19.0 * k,
-                38.0 * k,
-                38.0 * k,
-                10.0 * k,
-                3.5,
-                c,
-                a(p::I_TURN),
-            )?;
-            let q = |u: f32, w: f32| (x + m * u * k, y + w * k);
-            let shaft = [
-                q(-6.0, 12.0),
-                q(-6.0, 0.0),
-                q(-4.0, -4.5),
-                q(0.0, -6.0),
-                q(7.0, -6.0),
-            ];
-            let head = [q(3.0, -12.0), q(9.0, -6.0), q(3.0, 0.0)];
-            let alpha = a(p::I_TURN);
-            arrow_glow(
-                pen,
-                &mut self.mesh,
-                &[(&shaft, alpha), (&head, alpha)],
-                6.0 * k,
-                c,
-            )?;
-            bent_arrow(pen, x, y - 6. * k, m, k, false, c, alpha)?;
-            if tg.atc_dist > 0 {
-                let mut buf = [0u8; 8];
-                let text = format_dist(tg.atc_dist, &mut buf);
-                // mockup: icon scaled by k, distance on the turn side, 900 20px NUMF, middle baseline
-                let (tx, align) = if m < 0.0 {
-                    (x - 28.0 * k, Align::Right)
-                } else {
-                    (x + 28.0 * k, Align::Left)
-                };
-                self.font_text(
-                    pen,
-                    Face::Num,
-                    text,
-                    20.0 * k,
-                    tx,
-                    y + k,
-                    align,
-                    true,
-                    false,
-                    c,
-                    a(p::I_TURN),
-                )?;
-            }
-        }
-        for (icon, f, color) in [(p::I_UP, 1.0, pal.ok), (p::I_DOWN, -1.0, pal.down)] {
-            if a(icon) > 0.01 {
-                let y = 30.0 - f * 3.0 * sin(t * 4.0);
-                let s = 14.0 * icon_k(icon);
-                let path = [
-                    (fx - s, y + f * s * 0.55),
-                    (fx, y - f * s * 0.45),
-                    (fx + s, y + f * s * 0.55),
-                ];
-                arrow_glow(
-                    pen,
-                    &mut self.mesh,
-                    &[(&path, a(icon))],
-                    8.0 * icon_k(icon),
-                    color,
-                )?;
-                chevron_strip(pen, path, 8.0 * icon_k(icon), color, a(icon))?;
-            }
-        }
-        if a(p::I_CURVE) > 0.01 {
-            let k = icon_k(p::I_CURVE);
-            let m = if tg.cdir < 0.0 { -1.0 } else { 1.0 };
-            let s = 15.0 * k;
-            let (x, y) = (fx, 30.0);
-            let mut pts = [(0.0, 0.0); 9];
-            for (i, slot) in pts.iter_mut().enumerate() {
-                let u = i as f32 / 8.0;
-                // quadratic from (-0.6, 1) via (-0.6, -0.2) to (0.5, -0.5)
-                let bx = (1.0 - u) * (1.0 - u) * -0.6 + 2.0 * u * (1.0 - u) * -0.6 + u * u * 0.5;
-                let by = (1.0 - u) * (1.0 - u) * 1.0 + 2.0 * u * (1.0 - u) * -0.2 + u * u * -0.5;
-                *slot = (x + m * bx * s, y + by * s);
-            }
-            let head = [
-                (x + m * 0.15 * s, y - 0.95 * s),
-                (x + m * 0.6 * s, y - 0.5 * s),
-                (x + m * 0.15 * s, y - 0.05 * s),
-            ];
-            let alpha = a(p::I_CURVE);
-            arrow_glow(
-                pen,
-                &mut self.mesh,
-                &[(&pts, alpha), (&head, alpha)],
-                8.0 * k,
-                pal.warn,
-            )?;
-            bent_arrow(pen, x, y - 0.5 * s, m, k, true, pal.warn, alpha)?;
-        }
+        self.top_icon(pen, rig, pal, fx)?;
         if a(p::FCWCAR) > 0.01 {
             let k = a(p::FCWCAR);
             let sh = sin(t * 40.0) * 2.2;
@@ -3057,72 +2822,6 @@ impl Painter {
                 0.35 + 0.65 * app,
                 Some((6.6, 5.5)),
             )?;
-        }
-        if a(p::I_CAM) > 0.01 {
-            let k = icon_k(p::I_CAM);
-            let al = a(p::I_CAM);
-            // The raised shutter and the body form one silhouette.
-            pen.spans::<21>(
-                |i| {
-                    let (dy, half) = match i {
-                        0..=4 => {
-                            let t = i as f32 * PI / 8.;
-                            (-11. - 3. * cos(t), 3. + 3. * sin(t))
-                        }
-                        5 => (-9.5, 6.),
-                        6 => (-9., 6.5),
-                        7..=13 => {
-                            let t = (i - 7) as f32 * PI / 12.;
-                            (-2. - 7. * cos(t), 10. + 7. * sin(t))
-                        }
-                        _ => {
-                            let t = (20 - i) as f32 * PI / 12.;
-                            (6. + 7. * cos(t), 10. + 7. * sin(t))
-                        }
-                    };
-                    (30. + dy * k, fx - half * k, fx + half * k)
-                },
-                pal.warn,
-                al,
-            )?;
-            // Cut the lens with a ring; its centre already has the body colour.
-            pen.arc(fx, 30. + 2. * k, 4.75 * k, 3.5 * k, 0., 2. * PI, BLACK, al)?;
-        }
-        if a(p::I_BUMP) > 0.01 {
-            let k = icon_k(p::I_BUMP);
-            let al = a(p::I_BUMP);
-            // End the arch on the top edge of the base, with a soft shoulder.
-            let y = 30. + 11. * k;
-            let mut arch = [Point::default(); 42];
-            for (i, pair) in arch.chunks_exact_mut(2).enumerate() {
-                let th = i as f32 * PI / 20.;
-                let (u, v) = (cos(th), sin(th));
-                let flare = if i == 0 || i == 20 { 1.5 } else { 0. };
-                pair[0] = pen.pt(fx - u * (18. + flare) * k, y - (2. + 16. * v) * k);
-                pair[1] = pen.pt(fx - u * (10. - flare) * k, y - (2. + 8. * v) * k);
-            }
-            pen.strip(&arch, pal.warn, al)?;
-            pen.line((fx - 26. * k, y), (fx + 26. * k, y), 4. * k, pal.warn, al)?;
-        }
-        if a(p::I_SCHOOL) > 0.01 {
-            let k = icon_k(p::I_SCHOOL);
-            let al = a(p::I_SCHOOL);
-            let w = pen
-                .draw
-                .measure(Font::Pretendard, "어린이", 22.0 * pen.s, 0.0)
-                .x
-                / pen.s
-                + 22.0;
-            pen.rrect(
-                fx - w / 2.0 * k,
-                30.0 - 16.0 * k,
-                w * k,
-                32.0 * k,
-                16.0 * k,
-                pal.warn,
-                al,
-            )?;
-            pen.text("어린이", Font::Pretendard, 22.0 * k, fx, 31.0, BLACK, al)?;
         }
         if a(p::I_PHONE) > 0.01 {
             // mockup: tilted phone (−0.18 rad, shaking ±0.16 rad), scaled 1.2
@@ -3212,7 +2911,8 @@ impl Painter {
             for (i, c) in [pal.bad, pal.amber, pal.ok].into_iter().enumerate() {
                 let x = fx + (i as f32 - 1.0) * 35.0;
                 if i == lit {
-                    pen.circle(x, y, 17.0, c, k * 0.25)?;
+                    let glow = 0.5 + 0.5 * sin(t * 2.6);
+                    pen.circle(x, y, 16.5 + 1.5 * glow, c, k * (0.2 + 0.1 * glow))?;
                     pen.circle(x, y, 12.5, c, k)?;
                 } else {
                     pen.circle(x, y, 12.5, [44.0, 48.0, 56.0], k)?;
@@ -3226,34 +2926,8 @@ impl Painter {
         if a(p::I_GEAR) > 0.01 {
             gear(pen, &mut self.mesh, rig, fx, pal, a(p::I_GEAR))?;
         }
-        if a(p::LIMIT) > 0.01 {
-            let q = v_prop(rig, p::LIMIT);
-            let r = 32.0 * q;
-            pen.circle(492.0, 46.0, r, WHITE, 1.0)?;
-            pen.arc(
-                492.0,
-                46.0,
-                r * 0.86,
-                r * 0.24,
-                0.0,
-                PI * 2.0,
-                [224.0, 36.0, 27.0],
-                1.0,
-            )?;
-            let mut buf = [0u8; 4];
-            let text = format_num(tg.limit.max(0), &mut buf);
-            // The ring starts at 0.74r. Fit the entire digit box inside 0.69r,
-            // leaving at least 0.05r between the ink and the red arc.
-            let font = Font::PretendardRaw;
-            // Pretendard SemiBold digits occupy 123 of 200 atlas pixels in height.
-            let nominal = r * 1.1;
-            let w = pen.draw.measure(font, text, nominal * pen.s, 0.0).x / pen.s;
-            let x = w * 0.5;
-            let y = nominal * 0.32;
-            let radius = (x * x + y * y).sqrt();
-            let size = nominal * (0.69 * r / radius.max(0.01)).min(1.0);
-            pen.text(text, font, size, 492.0, 46.0, BLACK, 1.0)?;
-        }
+        hud::limit_sign(pen, rig)?;
+        hud::greeting(pen, &mut self.mesh, rig, t)?;
         if a(p::MARK) > 0.01 {
             let k = v_prop(rig, p::MARK).max(0.0);
             let pul = 0.6 + 0.4 * cos(t * PI * 2.0 * 1.8);
@@ -3475,39 +3149,37 @@ fn car_rear(
 
 /// Open stroke as one mitred triangle strip (no self-overlap, so it fades evenly), with round end caps
 /// when `caps` is set.
-fn stroke_strip(
+fn stroke_strip<const N: usize>(
     pen: &mut Pen<'_>,
-    pts: &[(f32, f32)],
+    pts: &[(f32, f32); N],
     w: f32,
     c: Rgb,
     a: f32,
     caps: bool,
 ) -> Result<(), Error> {
-    let n = pts.len();
-    if n < 2 {
-        return Ok(());
-    }
+    const { assert!(N >= 2) };
     let normal = |a: (f32, f32), b: (f32, f32)| {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let l = (dx * dx + dy * dy).sqrt().max(1e-3);
         (-dy / l, dx / l)
     };
     let h = w / 2.0;
-    let mut strip = Vec::with_capacity(n * 2);
-    for i in 0..n {
+    let strip: [[Point; 2]; N] = std::array::from_fn(|i| {
         let n_in = normal(pts[i.saturating_sub(1)], pts[i.max(1)]);
-        let n_out = normal(pts[i.min(n - 2)], pts[(i + 1).min(n - 1)]);
+        let n_out = normal(pts[i.min(N - 2)], pts[(i + 1).min(N - 1)]);
         let (mx, my) = (n_in.0 + n_out.0, n_in.1 + n_out.1);
         let ml = (mx * mx + my * my).sqrt().max(1e-3);
         let cosh = (mx / ml * n_in.0 + my / ml * n_in.1).max(0.2);
         let m = (mx / ml * h / cosh, my / ml * h / cosh);
         // same winding as the eye strips (the side opposite the normal first), or raylib culls it
-        strip.push(pen.pt(pts[i].0 - m.0, pts[i].1 - m.1));
-        strip.push(pen.pt(pts[i].0 + m.0, pts[i].1 + m.1));
-    }
-    pen.strip(&strip, c, a)?;
+        [
+            pen.pt(pts[i].0 - m.0, pts[i].1 - m.1),
+            pen.pt(pts[i].0 + m.0, pts[i].1 + m.1),
+        ]
+    });
+    pen.strip(strip.as_flattened(), c, a)?;
     if caps {
-        for p in [pts[0], pts[n - 1]] {
+        for p in [pts[0], pts[N - 1]] {
             pen.circle(p.0, p.1, h, c, a)?;
         }
     }

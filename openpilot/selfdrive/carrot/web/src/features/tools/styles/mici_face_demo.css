@@ -6,6 +6,61 @@
 }
 
 .mici-face-demo__head {
+  margin: 0;
+}
+
+.mici-face-demo__toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--nordic-text, #eceef2);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  outline: none !important;
+  box-shadow: none !important;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mici-face-demo__toggle[aria-expanded="true"] {
+  background: var(--nordic-raised, #202329);
+}
+
+/* Same arrow as the other folding groups of this page. */
+.mici-face-demo__chevron {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid var(--nordic-secondary, #9ca3af);
+  border-bottom: 2px solid var(--nordic-secondary, #9ca3af);
+  transform: rotate(45deg) translateY(-1px);
+  transition: transform 180ms ease;
+}
+
+.mici-face-demo.is-open .mici-face-demo__chevron {
+  transform: rotate(225deg) translateY(-1px);
+}
+
+.mici-face-demo__body {
+  min-width: 0;
+  padding-top: 12px;
+}
+
+.mici-face-demo__body[hidden] {
+  display: none;
+}
+
+.mici-face-demo__intro {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -15,21 +70,10 @@
   border-bottom: 1px solid var(--nordic-line, #2a2e36);
 }
 
-.mici-face-demo__titles {
-  min-width: 0;
-  flex: 1 1 200px;
-}
-
-.mici-face-demo__titles h3 {
-  margin: 0;
-  color: var(--nordic-text, #eceef2);
-  font-size: 16px;
-  font-weight: 700;
-  line-height: 1.3;
-}
-
 .mici-face-demo__subtitle {
-  margin: 4px 0 0;
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0;
   color: var(--nordic-secondary, #9ca3af);
   font-size: 12px;
   line-height: 1.4;
@@ -109,6 +153,7 @@
   align-items: center;
   justify-content: center;
   min-height: 44px;
+  min-width: 44px;
   padding: 8px 14px;
   border: 1px solid var(--nordic-line, #2a2e36);
   border-radius: 8px;
@@ -144,6 +189,8 @@
   cursor: not-allowed;
 }
 
+.mici-face-demo__toggle:focus,
+.mici-face-demo__toggle:focus-visible,
 .mici-face-demo__chip:focus,
 .mici-face-demo__chip:focus-visible,
 .mici-face-demo__stop:focus,
@@ -163,6 +210,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .mici-face-demo__chevron,
   .mici-face-demo__stop,
   .mici-face-demo__chip {
     transition: none;

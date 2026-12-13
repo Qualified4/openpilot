@@ -6,7 +6,7 @@ use super::{
         PASS_COOLDOWN_SECS, RESLEEP_GLYPHS,
     },
     scene::Scene,
-    signals::{Calibration, Events, Gear, Signals, Source},
+    signals::{Calibration, Events, Gear, Signals, Source, Wifi},
 };
 
 /// Gear debounce: P→R→N→D passes R for 0.08–0.09 s and N for 0.05–0.11 s on the real car.
@@ -197,13 +197,32 @@ pub enum Badge {
     Internal,
 }
 
+impl Badge {
+    /// `failed_secs`: time since the eGPU failed. The error gives way to the internal GPU label.
+    pub fn shown(s: &Signals, failed_secs: Option<f64>) -> Self {
+        if s.egpu_failed {
+            if failed_secs.is_some_and(|secs| secs < 2.6) {
+                Self::Error
+            } else {
+                Self::Internal
+            }
+        } else if s.egpu_active {
+            Self::Active
+        } else if s.egpu_present {
+            Self::Loading
+        } else {
+            Self::Hidden
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Overlays {
     pub bsd_left: bool,
     pub bsd_right: bool,
     /// Blinker arrows while an engaged scene plays: -1 left, 1 right.
     pub blinker: i8,
-    pub wifi: bool,
+    pub wifi: Wifi,
     pub corner: Corner,
     /// Eye colour follows latActive (driving mode colour) / off (warm white).
     pub eye_on: bool,
@@ -2375,11 +2394,11 @@ impl Director {
             );
         let corner = if s.camera_braking() || s.bump_braking() || s.school_braking() {
             Corner::Speed { slowing: true }
-        } else if !corner_scene || !s.enabled {
-            Corner::None
-        } else if s.long_active
-            && matches!(s.source, Source::Bump | Source::School)
-            && !(2.0..250.0).contains(&s.v_cruise)
+        } else if !corner_scene
+            || !s.enabled
+            || (s.long_active
+                && matches!(s.source, Source::Bump | Source::School)
+                && !(2.0..250.0).contains(&s.v_cruise))
         {
             Corner::None
         } else if s.long_active {
@@ -2404,19 +2423,7 @@ impl Director {
             (true, false, true) => 1,
             _ => 0,
         };
-        let badge = if s.egpu_failed {
-            if self.egpu_failed_at.is_some_and(|at| now - at < 2.6) {
-                Badge::Error
-            } else {
-                Badge::Internal
-            }
-        } else if s.egpu_active {
-            Badge::Active
-        } else if s.egpu_present {
-            Badge::Loading
-        } else {
-            Badge::Hidden
-        };
+        let badge = Badge::shown(s, self.egpu_failed_at.map(|at| now - at));
         Overlays {
             bsd_left: s.started && s.left_blindspot,
             bsd_right: s.started && s.right_blindspot,

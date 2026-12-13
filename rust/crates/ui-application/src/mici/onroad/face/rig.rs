@@ -2,6 +2,7 @@
 //! spring. Semi-implicit Euler with sub-steps ≤ 1/240 s keeps the mockup's 60 fps stiffness stable at the
 //! device's 20 fps. Fixed arrays only: no allocation per frame.
 use super::{
+    cue::Cues,
     math::{clamp, ease, exp, lerp},
     targets::{p, Doze, Targets, EYE, NUM, PROPS, SPD},
 };
@@ -62,7 +63,6 @@ pub enum F {
     Nm,
     Wh,
     Nlen,
-    GpuS,
     Wrot,
     /// Lead car closeness 0 (far / none) … 1 (at the bumper), smoothed so radar noise does not jitter it.
     Lead,
@@ -87,7 +87,7 @@ pub enum F {
     /// Right eye independent closed-line morph (wink).
     LnR,
 }
-pub const FACE_COUNT: usize = 33;
+pub const FACE_COUNT: usize = 32;
 /// (rest value, stiffness, damping ratio) from mockup `FACE`.
 const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (66.0, 200.0, 0.5),
@@ -109,7 +109,6 @@ const FACE: [(f32, f32, f32); FACE_COUNT] = [
     (0.0, 110.0, 0.58),
     (0.0, 120.0, 0.6),
     (2.0, 160.0, 0.8),
-    (1.0, 260.0, 0.35),
     (0.0, 140.0, 0.45),
     (0.0, 40.0, 1.0),
     (0.0, 52.0, 0.54),
@@ -209,6 +208,7 @@ pub struct Rig {
     pub warning_glide: bool,
     /// Three decimal places, each with independent glyph offsets measured in cell heights.
     pub digits: [Digit; 3],
+    pub cues: Cues,
     inited: bool,
 }
 
@@ -240,6 +240,7 @@ impl Rig {
             confirm_time: 9.0,
             warning_glide: false,
             digits: [Digit::default(); 3],
+            cues: Cues::new(),
             inited: false,
         }
     }
@@ -332,7 +333,7 @@ impl Rig {
                 self.wake_pose = self.targets.sleep.unwrap_or_default();
             }
             let pose = self.wake_pose;
-            targets.sleep = (left > 0.0).then(|| Doze {
+            targets.sleep = (left > 0.0).then_some(Doze {
                 closure: pose.closure * left,
                 pitch: pose.pitch * left,
                 roll: pose.roll * left,
@@ -400,6 +401,7 @@ impl Rig {
             gap.advance(open, dt, reset, within_amber);
         }
         self.update_digits(targets.val, dt);
+        self.cues.step(&targets, dt, !self.inited);
         if new_target {
             for digit in &mut self.digits {
                 digit.previous = None;

@@ -9,7 +9,7 @@ use super::{
     pass::{sample_pass_pose, PassMode, PassPose, Turn},
     rig::{Rgb, F, FACE_COUNT},
     scene::{Layer, Scene},
-    signals::{DriveMode, Events, Gear, DEVICE_REASONS, NO_ENTRY_REASONS},
+    signals::{DriveMode, Events, Gear, Wifi, DEVICE_REASONS, NO_ENTRY_REASONS},
 };
 use std::f32::consts::PI;
 use std::fmt::Write;
@@ -150,6 +150,15 @@ impl Write for Caption {
     }
 }
 
+/// How the bottom caption moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CaptionMotion {
+    /// Warnings and notices: quick in, then perfectly steady.
+    Notice(Scene),
+    /// The driving-time message: seconds shown, seconds left.
+    DriveTime { age: f32, left: f32 },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FaceIcon {
     #[default]
@@ -275,6 +284,12 @@ pub struct Targets {
     pub spd_dash: bool,
     pub badge: Badge,
     pub caption: Caption,
+    pub caption_motion: Option<CaptionMotion>,
+    /// Time-of-day picture of the startup greeting: seconds shown, seconds left.
+    pub greeting: Option<(GreetingKind, f32, f32)>,
+    pub wifi: Wifi,
+    /// A safety or driver-monitoring warning owns the face.
+    pub urgent: bool,
     /// Gentle lower-lid glare squint for daytime tunnel exit (distinct from smile crescent `F::LidB`).
     pub squint_b: f32,
     /// Eye horizontal separation delta in logical pixels (e.g. +2.6 on day tunnel entry, -4.0 on day exit).
@@ -292,13 +307,7 @@ pub struct Targets {
 impl Default for Targets {
     fn default() -> Self {
         let mut face = [0.0; FACE_COUNT];
-        for (key, value) in [
-            (F::Ew, 66.0),
-            (F::Eh, 78.0),
-            (F::Er, 31.0),
-            (F::Nlen, 2.0),
-            (F::GpuS, 1.0),
-        ] {
+        for (key, value) in [(F::Ew, 66.0), (F::Eh, 78.0), (F::Er, 31.0), (F::Nlen, 2.0)] {
             if let Some(slot) = face.get_mut(key as usize) {
                 *slot = value;
             }
@@ -358,6 +367,10 @@ impl Default for Targets {
             spd_dash: false,
             badge: Badge::Hidden,
             caption: Caption::default(),
+            caption_motion: None,
+            greeting: None,
+            wifi: Wifi::Hidden,
+            urgent: false,
             squint_b: 0.0,
             sep_delta: 0.0,
             suppress_blink: false,
@@ -1399,7 +1412,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Eh, 78.0 * (1.0 + 0.022 * env));
                 x.set(F::Er, lerp(31.0, 35.0, 0.18 * env));
                 x.set(F::LidT, lerp(0.12, 0.09, env));
-                x.set(F::Gy, -1.0 * env);
+                x.set(F::Gy, -env);
                 x.o.suppress_blink = env > 0.01;
             }
         }
@@ -1497,6 +1510,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::Greeting => {
             x.o.suppress_blink = true;
+            x.o.greeting = Some((ov.greeting, t, ov.greeting.duration() as f32 - t));
             match ov.greeting {
                 GreetingKind::Morning => {
                     if t < 0.45 {
@@ -2041,7 +2055,9 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
     let s = &out.signals;
     let ov = &out.overlays;
     let scene = out.scene;
-    if !matches!(scene, Scene::Sleep | Scene::Boot) && ov.badge != Badge::Hidden {
+    x.o.urgent = scene.layer() <= Layer::P1;
+    let no_badge = x.o.urgent || matches!(scene, Scene::Sleep | Scene::Boot);
+    if !no_badge && ov.badge != Badge::Hidden {
         x.on(p::GPU, 1.0);
     }
     if let Some(slot) = x.o.colors.get_mut(GPU_COLOR) {
@@ -2191,8 +2207,19 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         }
     }
     x.o.steer = s.steering_deg;
-    if ov.wifi {
+    x.o.wifi = ov.wifi;
+    if ov.wifi != Wifi::Hidden {
         x.on(p::WIFI, 1.0);
+    }
+    if x.o.props[p::TXT] > 0.0 {
+        x.o.caption_motion = Some(if scene == Scene::DriveBreak {
+            CaptionMotion::DriveTime {
+                age: out.t,
+                left: ov.drive_break.duration() as f32 - out.t,
+            }
+        } else {
+            CaptionMotion::Notice(scene)
+        });
     }
     match ov.corner {
         Corner::None => {}

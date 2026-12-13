@@ -9,7 +9,7 @@ use chrono::Timelike;
 use openpilot_cereal::{
     car_capnp::car_state::{self, GearShifter},
     log_capnp::{
-        device_state::NetworkType,
+        device_state::{NetworkStrength, NetworkType},
         driver_monitoring_state::{AlertLevel, MonitoringPolicy},
         event,
         live_calibration_data::Status,
@@ -72,6 +72,34 @@ pub enum Calibration {
     Uncalibrated,
     Recalibrating,
     Invalid,
+}
+
+/// Wi-Fi as the corner indicator shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Wifi {
+    /// Not known yet, or online some other way (cellular, Ethernet).
+    #[default]
+    Hidden,
+    Searching,
+    Weak,
+    Linked,
+}
+impl Wifi {
+    pub const fn linked(self) -> Option<bool> {
+        match self {
+            Self::Hidden => None,
+            Self::Searching => Some(false),
+            Self::Weak | Self::Linked => Some(true),
+        }
+    }
+    pub(super) fn read(kind: Option<NetworkType>, strength: Option<NetworkStrength>) -> Self {
+        match (kind, strength) {
+            (Some(NetworkType::Wifi), Some(NetworkStrength::Poor)) => Self::Weak,
+            (Some(NetworkType::Wifi), _) => Self::Linked,
+            (Some(NetworkType::None), _) => Self::Searching,
+            _ => Self::Hidden,
+        }
+    }
 }
 
 /// `onroadEvents` the face reacts to, one bit each.
@@ -236,7 +264,7 @@ pub struct Signals {
     pub turn_dist: i32,
     pub atc_active: bool,
     pub vturn_speed: i32,
-    pub wifi: bool,
+    pub wifi: Wifi,
     pub egpu_present: bool,
     pub egpu_loading: bool,
     pub egpu_active: bool,
@@ -391,7 +419,7 @@ impl Signals {
         turn_dist: 0,
         atc_active: false,
         vturn_speed: 0,
-        wifi: false,
+        wifi: Wifi::Hidden,
         egpu_present: false,
         egpu_loading: false,
         egpu_active: false,
@@ -539,10 +567,12 @@ fn topic_fresh_against_car(sm: &State, name: &str, max_skew_ns: u64) -> bool {
         return false;
     }
     if let Ok(car) = sm.topic("carState") {
-        if car.seen && car.log_mono_time > 0 && topic.log_mono_time > 0 {
-            if topic.log_mono_time.abs_diff(car.log_mono_time) > max_skew_ns {
-                return false;
-            }
+        if car.seen
+            && car.log_mono_time > 0
+            && topic.log_mono_time > 0
+            && topic.log_mono_time.abs_diff(car.log_mono_time) > max_skew_ns
+        {
+            return false;
         }
     }
     true
@@ -960,7 +990,11 @@ fn carrot(s: &mut Signals, sm: &State) -> Read {
 }
 
 fn device(s: &mut Signals, sm: &State) -> Read {
-    s.wifi = messages::device_state(sm)?.get_network_type() == Ok(NetworkType::Wifi);
+    let device = messages::device_state(sm)?;
+    s.wifi = Wifi::read(
+        device.get_network_type().ok(),
+        device.get_network_strength().ok(),
+    );
     Ok(())
 }
 

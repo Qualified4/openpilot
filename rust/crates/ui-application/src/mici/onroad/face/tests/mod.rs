@@ -1,3 +1,4 @@
+mod hud;
 mod live;
 mod native;
 pub(super) mod raster;
@@ -12,7 +13,7 @@ use super::{
     },
     rig::{Rig, Spring, F},
     scene::Scene,
-    signals::{resolve_valid_road_limit, DriveMode, Events, Gear, Signals, Source},
+    signals::{resolve_valid_road_limit, DriveMode, Events, Gear, Signals, Source, Wifi},
     targets::{p, targets, wake_yaw, DAY},
     FaceView, Tap,
 };
@@ -34,7 +35,7 @@ fn driving() -> Signals {
         v_ego: 20.0,
         v_cruise: 80.0,
         face_detected: true,
-        wifi: true,
+        wifi: Wifi::Linked,
         ..Signals::NEUTRAL
     }
 }
@@ -487,7 +488,8 @@ fn arrow_glow_profiles_follow_the_body_and_clear() {
         (p::I_DOWN, 0, (268, 36, 0, 1)),
         (p::I_CURVE, 0, (259, 45, 0, 1)),
         (p::I_TURN, 0, (262, 30, -1, 0)),
-        (p::CHEV, 0, (25, 120, -1, 0)),
+        // 4 px further out at the height of its glide
+        (p::CHEV, 0, (21, 120, -1, 0)),
         (p::HZ, 0, (22, 120, -1, 0)),
     ] {
         rig.targets.gear = gear;
@@ -496,6 +498,7 @@ fn arrow_glow_profiles_follow_the_body_and_clear() {
         rig.targets.chev_side = -1;
         rig.targets.props[icon] = 1.;
         rig.props[icon].x = 1.;
+        rig.cues.step(&rig.targets, 0., true);
         let signal = icon == p::HZ || icon == p::CHEV;
         if signal {
             render(&rig, 0., probe);
@@ -531,6 +534,7 @@ fn arrow_glow_profiles_follow_the_body_and_clear() {
         }
         rig.props[icon].x = 0.;
         rig.targets.props[icon] = 0.;
+        rig.cues.step(&rig.targets, 0., true);
         assert_eq!(render(&rig, 1.5, probe).0, [0; 4]);
     }
 }
@@ -1036,7 +1040,7 @@ fn face_renders_alone_within_budget_in_every_scene() {
         let ov = Overlays {
             bsd_left: true,
             blinker: -1,
-            wifi: true,
+            wifi: Wifi::Linked,
             corner: Corner::Speed { slowing: false },
             eye_on: true,
             badge: Badge::Active,
@@ -1361,7 +1365,7 @@ fn visuals() {
 
 fn ov(eye_on: bool, corner: Corner) -> Overlays {
     Overlays {
-        wifi: true,
+        wifi: Wifi::Linked,
         eye_on,
         corner,
         badge: Badge::Active,
@@ -2680,13 +2684,13 @@ mod extra_cues {
             let mut columns = [0_f32; 96];
             let mut rows = [0_f32; 61];
             for y in 60..180_usize {
-                for inset in 0..96 {
+                for (inset, column) in columns.iter_mut().enumerate() {
                     let x = if right { r.w - 1 - inset } else { inset };
                     let [red, green, blue, _] = r.px[y * r.w + x];
                     if red > 15. && green > 0.53 * red && green < 0.88 * red && blue < 0.47 * red {
                         pixels += 1;
                         peak = peak.max(red);
-                        columns[inset] = columns[inset].max(red);
+                        *column = column.max(red);
                         let line = y.abs_diff(120);
                         rows[line] = rows[line].max(red);
                     }
@@ -2739,7 +2743,13 @@ mod extra_cues {
                         assert!(height > if sides[0] && sides[1] { 30 } else { 42 });
                     } else if i >= 7 {
                         assert!(pixels > 200);
-                        assert!(edge.abs_diff(if sides[0] && sides[1] { 46 } else { 87 }) <= 1);
+                        // Hazards stand still; a lane change glides up to 4 px outwards per sweep.
+                        let band = if sides[0] && sides[1] {
+                            45..=47
+                        } else {
+                            82..=88
+                        };
+                        assert!(band.contains(&edge), "{edge}");
                         // The round caps extend 4.5 px past the 24 / 26 px centreline.
                         assert!(
                             height.abs_diff(if sides[0] && sides[1] { 28 } else { 30 }) <= 1,
@@ -3883,6 +3893,7 @@ fn obs_with(
     arr
 }
 
+#[allow(clippy::too_many_arguments)]
 fn feed_pass(
     d: &mut Director,
     now: &mut f64,

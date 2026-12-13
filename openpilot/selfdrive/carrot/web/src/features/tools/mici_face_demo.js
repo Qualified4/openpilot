@@ -33,10 +33,12 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
   }),
   Object.freeze({
     id: "drive_break",
-    title: "30분 주기 주행 문구",
+    title: "장시간 주행 문구",
     items: Object.freeze([
       Object.freeze({ action: "drive_30m", label: "30분 주행 중", durationMs: 3600 }),
       Object.freeze({ action: "drive_90m", label: "1시간 30분 주행 중", durationMs: 3000 }),
+      Object.freeze({ action: "drive_yawn", label: "하품", durationMs: 3600 }),
+      Object.freeze({ action: "drive_cheer", label: "파이팅", durationMs: 3000 }),
     ]),
   }),
   Object.freeze({
@@ -69,6 +71,43 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
       Object.freeze({ action: "tunnel_night_in", label: "야간 터널 진입", durationMs: 2600 }),
       Object.freeze({ action: "tunnel_night_out", label: "야간 터널 진출", durationMs: 2300 }),
       Object.freeze({ action: "park_sleep_wake", label: "수면 후 도리도리 기상", durationMs: 4800 }),
+    ]),
+  }),
+  Object.freeze({
+    id: "speed",
+    title: "속도 조절 · 표지판",
+    items: Object.freeze([
+      Object.freeze({ action: "cam_slow", label: "과속카메라 감속", durationMs: 5200 }),
+      Object.freeze({ action: "bump_slow", label: "방지턱 감속", durationMs: 5200 }),
+      Object.freeze({ action: "school_slow", label: "어린이보호구역 감속", durationMs: 5200 }),
+      Object.freeze({ action: "curve_slow", label: "커브 감속", durationMs: 5200 }),
+      Object.freeze({ action: "limit_change", label: "제한속도 60→80→50", durationMs: 5600 }),
+    ]),
+  }),
+  Object.freeze({
+    id: "driving",
+    title: "주행 · 경고",
+    items: Object.freeze([
+      Object.freeze({ action: "drive_calm", label: "평온 주행", durationMs: 5200 }),
+      Object.freeze({ action: "lane_left", label: "차선 변경 ←", durationMs: 5200 }),
+      Object.freeze({ action: "lane_right", label: "차선 변경 →", durationMs: 5200 }),
+      Object.freeze({ action: "pass_look", label: "추월 시선", durationMs: 5000 }),
+      Object.freeze({ action: "bsd_left", label: "측후방 좌", durationMs: 5200 }),
+      Object.freeze({ action: "bsd_right", label: "측후방 우", durationMs: 5200 }),
+      Object.freeze({ action: "lead_close", label: "앞차 근접", durationMs: 5200 }),
+      Object.freeze({ action: "hands_warn", label: "핸들 잡기 경고", durationMs: 5200 }),
+      Object.freeze({ action: "eyes_warn", label: "전방 주시 경고", durationMs: 5200 }),
+      Object.freeze({ action: "reverse_r", label: "후진 R + 비상등", durationMs: 5200 }),
+    ]),
+  }),
+  Object.freeze({
+    id: "hud",
+    title: "시스템 표시",
+    items: Object.freeze([
+      Object.freeze({ action: "wifi_on", label: "와이파이 연결", durationMs: 5200 }),
+      Object.freeze({ action: "wifi_search", label: "와이파이 미연결", durationMs: 5200 }),
+      Object.freeze({ action: "egpu_on", label: "eGPU 활성", durationMs: 5000 }),
+      Object.freeze({ action: "egpu_off", label: "eGPU 비활성", durationMs: 5200 }),
     ]),
   }),
 ]);
@@ -158,18 +197,26 @@ function renderCardMarkup() {
   ).join("");
 
   return `
-    <div class="mici-face-demo__head">
-      <div class="mici-face-demo__titles">
-        <h3 id="miciFaceDemoTitle">로봇 페이스 시연</h3>
-        <p class="mici-face-demo__subtitle">오프로드 상태에서 기기(mici) 화면에 표정을 즉시 재생합니다</p>
-      </div>
+    <h3 class="mici-face-demo__head">
+      <button id="btnMiciFaceDemoToggle" type="button" class="mici-face-demo__toggle" aria-expanded="false" aria-controls="miciFaceDemoBody">
+        <span id="miciFaceDemoTitle">로봇 페이스 시연</span>
+        <span class="mici-face-demo__chevron" aria-hidden="true"></span>
+      </button>
+    </h3>
+    <div id="miciFaceDemoBody" class="mici-face-demo__body" hidden>
+    <div class="mici-face-demo__intro">
+      <p class="mici-face-demo__subtitle">오프로드 상태에서 기기(mici) 화면에 표정을 즉시 재생합니다</p>
       <button id="btnMiciFaceDemoStop" type="button" class="mici-face-demo__stop" data-face-demo-action="stop">시연 종료</button>
     </div>
     <p id="miciFaceDemoOnroadNotice" class="mici-face-demo__notice" role="status" hidden>주행 중(온로드)에는 안전을 위해 시연 모드가 비활성화됩니다.</p>
     <div class="mici-face-demo__groups">${groupsHtml}</div>
     <output id="miciFaceDemoStatus" class="mici-face-demo__status" role="status" aria-live="polite">대기 중</output>
+    </div>
   `;
 }
+
+/** While the card is locked by driving, how often it looks whether the car is offroad again. */
+const ONROAD_RECHECK_MS = 3000;
 
 export function mountFaceDemo(root, options = {}) {
   if (!root) return null;
@@ -184,6 +231,8 @@ export function mountFaceDemo(root, options = {}) {
 
   const noticeEl = root.querySelector("#miciFaceDemoOnroadNotice");
   const statusEl = root.querySelector("#miciFaceDemoStatus");
+  const toggleBtn = root.querySelector("#btnMiciFaceDemoToggle");
+  const bodyEl = root.querySelector("#miciFaceDemoBody");
   const stopBtn = root.querySelector("#btnMiciFaceDemoStop");
   const chips = Array.from(root.querySelectorAll(".mici-face-demo__chip"));
 
@@ -191,6 +240,7 @@ export function mountFaceDemo(root, options = {}) {
   let activeAction = "";
   let inFlight = false;
   let clearPlayingTimer = null;
+  let recheckTimer = null;
 
   function cancelPlayingTimer() {
     if (clearPlayingTimer !== null) {
@@ -212,6 +262,20 @@ export function mountFaceDemo(root, options = {}) {
     }
   }
 
+  /** One pending look at a time, only while the locked card is open in front of the user. */
+  function scheduleRecheck() {
+    if (recheckTimer !== null) {
+      clearTimer(recheckTimer);
+      recheckTimer = null;
+    }
+    if (!onroad || bodyEl.hidden || doc?.hidden || !isToolsPageActive(doc)) return;
+    recheckTimer = setTimer(() => {
+      recheckTimer = null;
+      // An unreadable state unlocks: the server still refuses every command while driving.
+      return refreshOnroad({ unknownUnlocks: true });
+    }, ONROAD_RECHECK_MS);
+  }
+
   function setOnroadState(nextOnroad) {
     onroad = Boolean(nextOnroad);
     root.dataset.onroad = onroad ? "1" : "0";
@@ -227,28 +291,36 @@ export function mountFaceDemo(root, options = {}) {
     } else if (!activeAction) {
       setStatus("오프로드 대기 중");
     }
+    scheduleRecheck();
   }
 
-  async function refreshOnroad() {
+  function setExpanded(expanded) {
+    root.classList.toggle("is-open", expanded);
+    bodyEl.hidden = !expanded;
+    toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+  }
+
+  async function readOnroad() {
     try {
       if (typeof bulkGetImpl === "function") {
         const values = await bulkGetImpl();
         if (values && Object.prototype.hasOwnProperty.call(values, "IsOnroad")) {
           const raw = values.IsOnroad;
-          const isDriving = raw === 1 || raw === "1" || raw === true;
-          setOnroadState(isDriving);
-          return;
+          return raw === 1 || raw === "1" || raw === true;
         }
       }
-      const heroDrive = doc?.getElementById?.("nordicHero")?.dataset?.drive;
-      if (heroDrive === "onroad") {
-        setOnroadState(true);
-      } else if (heroDrive === "offroad" || heroDrive === "offline") {
-        setOnroadState(false);
-      }
     } catch {
-      // Keep current state when offline or previewing without live backend
+      // Offline or previewing without a live backend: fall back to the home card.
     }
+    const heroDrive = doc?.getElementById?.("nordicHero")?.dataset?.drive;
+    if (heroDrive === "onroad") return true;
+    if (heroDrive === "offroad" || heroDrive === "offline") return false;
+    return null;
+  }
+
+  async function refreshOnroad({ unknownUnlocks = false } = {}) {
+    const driving = await readOnroad();
+    setOnroadState(driving ?? (onroad && !unknownUnlocks));
   }
 
   async function trigger(action) {
@@ -298,6 +370,12 @@ export function mountFaceDemo(root, options = {}) {
       inFlight = false;
     }
   }
+
+  toggleBtn.addEventListener("click", () => {
+    setExpanded(bodyEl.hidden);
+    if (bodyEl.hidden) scheduleRecheck();
+    else refreshOnroad();
+  });
 
   root.addEventListener("click", (event) => {
     const button = event.target?.closest?.("[data-face-demo-action]");
