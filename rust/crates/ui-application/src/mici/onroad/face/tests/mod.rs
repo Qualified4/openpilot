@@ -1666,7 +1666,7 @@ fn speed_roll_tracks_previous_target_and_delays_higher_places() {
 }
 
 #[test]
-fn continuous_speed_holds_number_then_morphs_back_and_corner_fades() {
+fn slow_targets_show_one_number_then_morph_back_and_corner_fades() {
     let (mut d, mut now) = settled();
     let mut rig = Rig::new();
     let mut s = Signals {
@@ -1684,22 +1684,19 @@ fn continuous_speed_holds_number_then_morphs_back_and_corner_fades() {
         out
     };
     frame(&mut rig, s);
-    for (k, value) in (60..80).rev().chain(61..=80).enumerate() {
+    let mut returning = false;
+    for (k, value) in (60..80).rev().enumerate() {
         s.desired_speed = value as f32;
         s.binding_cruise = Some(s.desired_speed);
-        let out = frame(&mut rig, s);
-        assert_eq!(out.scene, Scene::Speedup);
-        assert_eq!(rig.targets.val, value);
-        if k == 0 {
-            assert!(rig.v(F::Nm) > 0.0 && rig.v(F::Nm) < 1.0);
-        } else {
-            assert!(rig.v(F::Nm) > 0.9);
-        }
-        for _ in 0..6 {
-            frame(&mut rig, s);
+        for i in 0..7 {
+            let out = frame(&mut rig, s);
+            let shown = k * 7 + i < 66;
+            assert_eq!(out.scene == Scene::Speedup, shown, "{value} {i}");
+            assert_eq!(rig.targets.val, value);
+            assert_eq!(rig.targets.face[F::Nm as usize] > 0.0, shown);
+            returning |= !shown && (0.1..0.9).contains(&rig.v(F::Nm));
         }
     }
-    let mut returning = false;
     for _ in 0..100 {
         frame(&mut rig, s);
         returning |= rig.targets.face[F::Nm as usize] == 0.0 && (0.1..0.9).contains(&rig.v(F::Nm));
@@ -2367,7 +2364,7 @@ fn camera_stays_visible_across_rolling_targets_and_return_to_eyes() {
         assert_eq!(t.limit, 50);
         assert_eq!(t.props[p::I_DOWN] + t.props[p::I_UP], 0.);
         if i == 16 {
-            assert_eq!(o.scene, Scene::Speedup);
+            assert_eq!(o.scene, Scene::Cam);
             assert_eq!(t.val, 58);
         }
         if i == 109 {
@@ -3390,7 +3387,7 @@ fn interrupted_camera_roll_does_not_restart_and_new_camera_gets_its_own_cue() {
     assert_eq!(r.prop(p::I_UP), 0.);
     assert!(r.digits.iter().all(|d| d.previous.is_none()));
     let unbound = Signals {
-        binding_cruise: None,
+        binding_cruise: Some(80.),
         ..c
     };
     assert_eq!(step(unbound, &mut r), Scene::Cruise);
@@ -6777,5 +6774,288 @@ fn normal_driving_eyes_and_smile_transitions_have_no_top_step() {
     for (name, ew, eh, er, lid_t, lid_b) in cases {
         let raster = render_eye(name, ew, eh, er, lid_t, lid_b);
         check_top_monotonic(name, &raster);
+    }
+}
+
+mod slow_deceleration {
+    use super::super::paint::{Painter, Pen};
+    use super::*;
+
+    /// Frames on which the big number starts over, and every value the corner went through.
+    fn watch(frames: &[Output]) -> (usize, Vec<i32>) {
+        let (mut pops, mut up, mut seen) = (0, false, Vec::new());
+        for (i, out) in frames.iter().enumerate() {
+            let t = targets(out, &DAY);
+            let number = t.face[F::Nm as usize] > 0.;
+            pops += usize::from(number && !up);
+            up = number;
+            if seen.last() != Some(&t.val) {
+                seen.push(t.val);
+            }
+            let s = &out.signals;
+            assert_eq!(
+                out.overlays.corner,
+                Corner::Speed { slowing: true },
+                "frame {i}: {:?} {} {:?} {}",
+                s.source,
+                s.desired_speed,
+                s.binding_cruise,
+                s.v_ego
+            );
+            assert_eq!(t.colors[super::super::targets::SPD], DAY.down);
+        }
+        (pops, seen)
+    }
+
+    /// Every source that can slow the car, at `kph` under a set speed of 80.
+    fn slowing(source: Source, kph: f32) -> Signals {
+        Signals {
+            source,
+            desired_speed: kph,
+            binding_cruise: Some(kph),
+            vturn_speed: -60,
+            turn_dir: 1,
+            turn_dist: 120,
+            ..camera()
+        }
+    }
+
+    #[test]
+    fn slow_approach_shows_the_number_once_and_the_corner_steps_down() {
+        for source in [Source::Hda, Source::Bump, Source::School] {
+            let (mut d, mut now) = settled();
+            let mut out = Vec::new();
+            for i in 0..=400 {
+                // 0.25 km/h per second for 20 s, in the whole km/h `desiredSpeed` carries.
+                let ramp = |i: i32| (79.8 - 0.25 * i as f32 * DT as f32).floor();
+                let mut s = slowing(source, ramp(i));
+                // As logged: the plan still holds the last target when it moves, the lead takes
+                // over now and then, and the car settles around the target.
+                if i > 0 {
+                    s.binding_cruise = Some(ramp(i - 1));
+                }
+                if i % 70 > 60 {
+                    s.binding_cruise = None;
+                }
+                s.v_ego = (s.desired_speed + if i % 40 < 20 { 2. } else { -2. }) / 3.6;
+                out.extend(run(&mut d, &mut now, s, DT));
+            }
+            let (pops, seen) = watch(&out);
+            assert_eq!(pops, 1, "{source:?}");
+            assert!(out.iter().all(|o| o.scene != Scene::Speedup));
+            assert_eq!(seen, [79, 78, 77, 76, 75, 74], "{source:?}");
+        }
+    }
+
+    #[test]
+    fn rounding_edges_do_not_flicker_or_replay_the_number() {
+        for (low, high) in [(59.49, 59.51), (59., 60.)] {
+            let (mut d, mut now) = settled();
+            let mut out = run(&mut d, &mut now, slowing(Source::Hda, high), 1.);
+            for i in 0..400 {
+                let kph = if i / 3 % 2 == 0 { low } else { high };
+                out.extend(run(&mut d, &mut now, slowing(Source::Hda, kph), DT));
+            }
+            let (pops, seen) = watch(&out);
+            assert_eq!(pops, 1);
+            assert!(seen.len() <= 2, "{low} {high}: {seen:?}");
+            assert!(out.iter().all(|o| o.scene == Scene::Cam));
+        }
+        // The set speed has the same edge.
+        let (mut d, mut now) = settled();
+        let mut out = Vec::new();
+        for i in 0..200 {
+            let s = Signals {
+                v_cruise: if i % 2 == 0 { 80.49 } else { 80.51 },
+                ..driving()
+            };
+            out.extend(run(&mut d, &mut now, s, DT));
+        }
+        assert!(out
+            .iter()
+            .all(|o| o.scene == Scene::Cruise && targets(o, &DAY).val == 80));
+    }
+
+    /// The owner's video: target 105 under a set speed of 130, the car already at 105.
+    #[test]
+    fn holding_the_camera_speed_never_falls_back_to_the_set_speed() {
+        let at = |kph: f32, binding| Signals {
+            source: Source::Hda,
+            v_cruise: 130.,
+            set_kph: 130.,
+            desired_speed: 105.,
+            binding_cruise: binding,
+            camera_limit: 100,
+            cluster_ratio: 1.,
+            v_ego: kph / 3.6,
+            ..driving()
+        };
+        let (mut d, mut now) = settled();
+        let set = Signals {
+            source: Source::None,
+            ..at(107., None)
+        };
+        run(&mut d, &mut now, set, 5.);
+        let mut out = run(&mut d, &mut now, at(107., Some(105.)), 0.2);
+        for i in 0..200 {
+            let kph = if i / 6 % 2 == 0 { 104.6 } else { 105.4 };
+            let binding = (i / 10 % 3 != 0).then_some(105.);
+            out.extend(run(&mut d, &mut now, at(kph, binding), DT));
+        }
+        let (pops, seen) = watch(&out);
+        assert_eq!((pops, seen), (1, vec![105]));
+        assert!(out
+            .iter()
+            .all(|o| targets(o, &DAY).props[p::LIMIT] == 1. && o.scene == Scene::Cam));
+        // The limit ends: back to the set speed, once.
+        let out = run(&mut d, &mut now, set, 5.);
+        assert!(out.iter().all(|o| targets(o, &DAY).val == 130));
+        assert_eq!(last(&out).overlays.corner, Corner::Speed { slowing: false });
+    }
+
+    #[test]
+    fn every_slowdown_shows_its_target_and_returns_to_the_set_speed() {
+        for (source, scene) in [
+            (Source::Vturn, Scene::Curve),
+            (Source::Atc, Scene::Atc),
+            (Source::Hda, Scene::Cam),
+            (Source::Bump, Scene::Bump),
+            (Source::School, Scene::School),
+        ] {
+            let (mut d, mut now) = settled();
+            let out = run(&mut d, &mut now, slowing(source, 60.), 5.);
+            assert!(out.iter().all(|o| o.scene == scene), "{source:?}");
+            assert_eq!(watch(&out).1, [60], "{source:?}");
+            let out = last(&run(&mut d, &mut now, driving(), 5.));
+            assert_eq!(out.overlays.corner, Corner::Speed { slowing: false });
+            assert_eq!(targets(&out, &DAY).val, 80, "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_target_shows_again_and_a_car_well_below_the_cap_releases_it() {
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, slowing(Source::Hda, 60.), 5.);
+        let out = run(&mut d, &mut now, slowing(Source::Hda, 50.), 5.);
+        assert_eq!(watch(&out).0, 1);
+        let behind_lead = Signals {
+            v_ego: 40. / 3.6,
+            binding_cruise: None,
+            ..slowing(Source::Hda, 50.)
+        };
+        let out = last(&run(&mut d, &mut now, behind_lead, DT));
+        assert_ne!(out.scene, Scene::Cam);
+        assert_eq!(targets(&out, &DAY).val, 80);
+    }
+
+    /// What the painter puts in the bottom-left corner, through every scene that can cover a camera.
+    #[test]
+    fn the_painted_corner_is_the_camera_target_whatever_scene_is_up() {
+        let cam = Signals {
+            v_cruise: 130.,
+            set_kph: 130.,
+            desired_speed: 105.,
+            binding_cruise: Some(105.),
+            camera_limit: 100,
+            v_ego: 107. / 3.6,
+            ..camera()
+        };
+        for (name, scene, s) in [
+            ("camera", Scene::Cam, cam),
+            (
+                "atc",
+                Scene::Atc,
+                Signals {
+                    atc_active: true,
+                    ..cam
+                },
+            ),
+            (
+                "distracted",
+                Scene::Distracted,
+                Signals { dm_level: 1, ..cam },
+            ),
+            ("fcw", Scene::Fcw, Signals { fcw: true, ..cam }),
+            (
+                "lead owns the plan",
+                Scene::Cam,
+                Signals {
+                    lead: true,
+                    lead_d: 40.,
+                    binding_cruise: None,
+                    ..cam
+                },
+            ),
+            (
+                "plan one step behind",
+                Scene::Cam,
+                Signals {
+                    binding_cruise: Some(106.),
+                    ..cam
+                },
+            ),
+            (
+                "just under the target",
+                Scene::Cam,
+                Signals {
+                    v_ego: 103. / 3.6,
+                    ..cam
+                },
+            ),
+        ] {
+            let (mut d, mut now) = settled();
+            let mut rig = Rig::new();
+            let mut shown = None;
+            for (i, s) in std::iter::repeat_n(cam, 80)
+                .chain(std::iter::repeat_n(s, 60))
+                .enumerate()
+            {
+                now += DT;
+                let out = d.step(now, s);
+                rig.update(DT as f32, out.t, targets(&out, &DAY));
+                shown = Some(out.scene);
+                if i < 65 || i % 5 != 0 {
+                    continue;
+                }
+                let mut raster = Raster::new(W as usize, H as usize);
+                let mut pen = Pen {
+                    draw: &mut raster,
+                    ox: 0.,
+                    oy: 0.,
+                    s: 1.,
+                    calls: 0,
+                };
+                // Without the font atlas the painter leaves its text readable.
+                Painter::new()
+                    .paint(&mut pen, &rig, &DAY, out.t, None)
+                    .unwrap();
+                // The corner and the big number are drawn digit by digit, the sign in one piece.
+                let digits: String = raster
+                    .texts
+                    .iter()
+                    .filter(|t| t.len() == 1 && t.as_bytes()[0].is_ascii_digit())
+                    .map(String::as_str)
+                    .collect();
+                assert_eq!(digits, "105", "{name} frame {i}");
+            }
+            assert_eq!(shown, Some(scene), "{name}");
+        }
+    }
+
+    /// Already at or under the limit there is nothing to brake for, yet the limit still holds the car.
+    #[test]
+    fn arriving_under_the_camera_speed_still_shows_it_in_the_corner() {
+        let (mut d, mut now) = settled();
+        let at = |kph: f32, v_ego: f32| Signals {
+            v_ego: v_ego / 3.6,
+            ..slowing(Source::Hda, kph)
+        };
+        let out = run(&mut d, &mut now, at(60., 58.), 2.);
+        assert!(out.iter().all(|o| o.scene != Scene::Cam));
+        assert_eq!(watch(&out), (0, vec![60]));
+        // Far below it the set speed is still what the car is heading for.
+        let out = last(&run(&mut d, &mut now, at(60., 40.), 1.));
+        assert_eq!(out.overlays.corner, Corner::Speed { slowing: false });
+        assert_eq!(targets(&out, &DAY).val, 80);
     }
 }

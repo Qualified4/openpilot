@@ -259,6 +259,8 @@ pub struct Signals {
     pub cal_perc: f32,
     pub source: Source,
     pub desired_speed: f32,
+    /// Set by the director: this slowdown has begun and its limit still caps the car.
+    pub cap_held: bool,
     /// Raw HDA limit, before the planner's safety factor and approach ramp.
     pub camera_limit: i32,
     pub road_limit: i32,
@@ -368,9 +370,48 @@ impl Signals {
             && (0.0..255.0).contains(&self.set_kph)
             && self.desired_speed > 0.
             && self.desired_speed < self.set_kph.min(145.)
-            && self.binding_cruise == Some(self.desired_speed)
             && self.cluster_ratio.is_finite()
-            && self.desired_speed * ratio < self.v_ego * 3.6
+            && (self.cap_held
+                || (self.binding_cruise == Some(self.desired_speed)
+                    && self.desired_speed * ratio < self.v_ego * 3.6))
+    }
+
+    pub(super) fn slowing_for_target(&self) -> bool {
+        self.curve_braking()
+            || self.camera_braking()
+            || self.bump_braking()
+            || self.school_braking()
+    }
+
+    /// Whether a slowdown that has begun still owns the speed. Starting one needs an exact plan
+    /// match, but that match drops out on its own: the plan trails every 1 km/h step of the target
+    /// by a frame or two, hands over to the lead, and the car settles at the target itself.
+    pub(super) fn cap_continues(&self) -> bool {
+        self.near_cap(5.0)
+    }
+
+    /// A camera limit the car is already at or just under: nothing to brake for, but the limit, not
+    /// the set speed, is what the car keeps to. `held` widens the band so it does not chatter.
+    pub(super) fn camera_capped(&self, held: bool) -> bool {
+        self.source == Source::Hda
+            && self.enabled
+            && self.long_active
+            && self.car_fresh
+            && !self.standstill
+            && (2.0..self.set_kph.min(145.)).contains(&self.desired_speed)
+            && self.set_kph < 255.
+            && (held || self.binding_cruise.is_some())
+            && self.near_cap(if held { 5.0 } else { 3.0 })
+    }
+
+    fn near_cap(&self, margin: f32) -> bool {
+        let ratio = if self.cluster_ratio > 0.5 {
+            self.cluster_ratio
+        } else {
+            1.
+        };
+        self.binding_cruise.is_none_or(|kph| kph < self.set_kph)
+            && self.desired_speed * ratio < self.v_ego * 3.6 + margin
     }
 
     /// Everything off: what the face assumes before any message arrives.
@@ -422,6 +463,7 @@ impl Signals {
         cal_perc: 100.0,
         source: Source::None,
         desired_speed: 0.0,
+        cap_held: false,
         camera_limit: 0,
         road_limit: 0,
         turn_dir: 0,
@@ -987,7 +1029,7 @@ fn carrot(s: &mut Signals, sm: &State) -> Read {
         return Ok(());
     }
     s.source = match source {
-        "hda" => Source::Hda,
+        "hda" | "hda_section" => Source::Hda,
         "atc" => Source::Atc,
         "vturn" => Source::Vturn,
         "hda_bump" => Source::Bump,

@@ -542,7 +542,18 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
     };
     x.eye(if ov.eye_on { eye_on } else { pal.eye });
-    x.o.val = s.v_cruise.round().clamp(0.0, 999.0) as i32;
+    let target = ov
+        .target_kph
+        .unwrap_or_else(|| s.desired_speed.round() as i32)
+        .clamp(0, 999);
+    // Whatever is slowing the car, every number on screen is the speed it is heading for.
+    x.o.val = if ov.corner == (Corner::Speed { slowing: true }) && target > 0 {
+        target
+    } else {
+        ov.set_kph
+            .unwrap_or_else(|| s.v_cruise.round() as i32)
+            .clamp(0, 999)
+    };
     x.o.limit = s.road_limit;
     // Warnings and one-shot reactions own the eyes immediately, even mid-glide.
     x.o.camera_braking = s.camera_braking();
@@ -810,7 +821,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.show_num();
                 // Rolling targets occupy the Speedup scene throughout a camera approach.
                 if s.camera_braking() {
-                    x.o.val = s.desired_speed.round() as i32;
+                    x.o.val = target;
                     x.num(pal.down);
                     x.on(p::I_CAM, 1.0);
                 } else if out.speed_dir > 0 {
@@ -826,7 +837,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.on(p::LIMIT, 1.0);
             x.set(F::LidT, 0.24);
             x.set(F::Tilt, -0.2);
-            x.o.val = s.desired_speed.round().clamp(0.0, 999.0) as i32;
+            x.o.val = target;
             if t < 3.3 {
                 x.show_num();
                 x.num(pal.down);
@@ -839,8 +850,8 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 Scene::Bump => p::I_BUMP,
                 _ => p::I_SCHOOL,
             };
-            if s.desired_speed > 0.0 {
-                x.o.val = s.desired_speed.round().clamp(0.0, 999.0) as i32;
+            if target > 0 {
+                x.o.val = target;
             }
             if t < 2.4 {
                 x.show_num();
@@ -2271,7 +2282,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         x.on(p::LIMIT, 1.);
     }
     if s.camera_braking() || s.bump_braking() || s.school_braking() {
-        x.o.val = s.desired_speed.round() as i32;
+        x.o.val = ov.target_kph.unwrap_or(s.desired_speed.round() as i32);
         x.o.colors[SPD] = pal.down;
     }
     if s.gear == Gear::Reverse

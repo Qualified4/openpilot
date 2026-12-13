@@ -232,6 +232,9 @@ pub struct Overlays {
     /// with its age in seconds.
     pub react: Option<(React, f32)>,
     pub rolling_speed: Option<i32>,
+    /// Steadied set and target speeds; without a director the signals are rounded as they are.
+    pub set_kph: Option<i32>,
+    pub target_kph: Option<i32>,
     pub focus: bool,
     pub acquire: f32,
     pub depart: f32,
@@ -1015,8 +1018,60 @@ impl DriveBreakState {
     }
 }
 
+/// A smaller move of the target is the same slowdown going on, so only the corner follows it.
+const NEW_TARGET_KPH: i32 = 5;
+
+/// A whole km/h that does not flip back and forth around a rounding edge.
+#[derive(Clone, Copy, Default)]
+struct Readout {
+    kph: i32,
+    dir: i32,
+    back_since: Option<f64>,
+}
+
+impl Readout {
+    const SLACK: f32 = 0.5 + 0.35;
+    /// `desiredSpeed` arrives in whole km/h, so a 1 km/h step back must also last to count.
+    const BACK_HOLD: f64 = 1.0;
+
+    fn restart(&mut self, kph: f32) {
+        *self = Self {
+            kph: kph.round() as i32,
+            ..Self::default()
+        };
+    }
+
+    fn follow(&mut self, kph: f32) {
+        if (kph - self.kph as f32).abs() > Self::SLACK {
+            self.kph = kph.round() as i32;
+        }
+    }
+
+    fn follow_target(&mut self, now: f64, kph: f32) {
+        let mut next = *self;
+        next.follow(kph);
+        let step = next.kph - self.kph;
+        if step == 0 {
+            self.back_since = None;
+            return;
+        }
+        if step == -self.dir && now - *self.back_since.get_or_insert(now) < Self::BACK_HOLD {
+            return;
+        }
+        *self = Self {
+            kph: next.kph,
+            dir: step.signum(),
+            back_since: None,
+        };
+    }
+}
+
 pub struct Director {
     camera: CameraCue,
+    slowing: bool,
+    capped: bool,
+    set: Readout,
+    target: Readout,
     bump: BumpWatch,
     motion: MotionEdges,
     pass: PassWatch,
@@ -1076,6 +1131,10 @@ impl Director {
     pub fn new() -> Self {
         Self {
             camera: CameraCue::Normal,
+            slowing: false,
+            capped: false,
+            set: Readout::default(),
+            target: Readout::default(),
             bump: BumpWatch::new(),
             motion: MotionEdges::default(),
             pass: PassWatch::new(),
@@ -1503,7 +1562,18 @@ impl Director {
         }
         self.last = Some(now);
         let p = self.prev;
-        self.edges(now, &s, &p);
+        s.cap_held = self.slowing && !reset && s.cap_continues();
+        self.slowing = s.slowing_for_target();
+        let capped = self.slowing || s.camera_capped(self.capped && !reset);
+        let was_capped = std::mem::replace(&mut self.capped, capped);
+        let shown = (self.set.kph, self.target.kph);
+        self.set.follow(s.v_cruise);
+        if was_capped && capped {
+            self.target.follow_target(now, s.desired_speed);
+        } else {
+            self.target.restart(s.desired_speed);
+        }
+        self.edges(now, &s, &p, shown);
         if reset {
             self.camera = CameraCue::Normal;
             self.cancel_speed();
@@ -1933,7 +2003,7 @@ impl Director {
                 )
             {
                 self.camera = CameraCue::Returning;
-                self.last_speed = s.v_cruise.round() as i32;
+                self.last_speed = self.set.kph;
                 self.speed_dir = 1;
                 self.fire(now, Scene::Speedup, true);
                 timeline = Some((now, shot_timing(Scene::Speedup).0));
@@ -2032,11 +2102,12 @@ impl Director {
         self.shot = self.shot.filter(|shot| shot.scene != Scene::Speedup);
     }
 
-    fn speed_edges(&mut self, now: f64, s: &Signals, p: &Signals) {
+    /// `shown` is the set and target speed of the previous frame.
+    fn speed_edges(&mut self, now: f64, s: &Signals, p: &Signals, shown: (i32, i32)) {
         let camera = s.camera_braking();
         let was_camera = p.camera_braking();
-        let set = s.v_cruise.round();
-        let prev_set = p.v_cruise.round();
+        let (set, target) = (self.set.kph, self.target.kph);
+        let (prev_set, prev_target) = shown;
         let valid = |v: f32| v > 1.0 && v < 250.0;
         let can_return = s.started
             && s.enabled
@@ -2053,7 +2124,7 @@ impl Director {
             self.camera = CameraCue::Normal;
         } else if !camera && was_camera {
             self.cancel_speed();
-            self.camera = if can_return && set > p.desired_speed.round() {
+            self.camera = if can_return && set > prev_target {
                 CameraCue::PendingReturn
             } else {
                 CameraCue::Normal
@@ -2076,9 +2147,12 @@ impl Director {
         // A moving HDA candidate alone must not trigger a speed animation.
         let (a, b) = if camera {
             if was_camera {
-                (s.desired_speed.round(), p.desired_speed.round())
+                if (target - prev_target).abs() < NEW_TARGET_KPH {
+                    return;
+                }
+                (target, prev_target)
             } else if p.source == Source::Hda && p.desired_speed == p.set_kph {
-                (s.desired_speed.round(), prev_set)
+                (target, prev_set)
             } else {
                 return;
             }
@@ -2086,14 +2160,14 @@ impl Director {
             (set, prev_set)
         };
         if a != b {
-            self.last_speed = a as i32;
+            self.last_speed = a;
             self.speed_dir = if a > b { 1 } else { -1 };
             self.fire(now, Scene::Speedup, true);
         }
     }
 
     /// Rising and falling edges that start one-shot reactions.
-    fn edges(&mut self, now: f64, s: &Signals, p: &Signals) {
+    fn edges(&mut self, now: f64, s: &Signals, p: &Signals, shown: (i32, i32)) {
         if s.started && !p.started {
             self.face_found = false;
             if let Some(hour) = s.local_hour {
@@ -2296,7 +2370,7 @@ impl Director {
         {
             self.fire(now, Scene::Go, false);
         }
-        self.speed_edges(now, s, p);
+        self.speed_edges(now, s, p, shown);
         if s.started && s.face_detected && !self.face_found {
             if !p.face_detected {
                 self.fire(now, Scene::DmFound, false);
@@ -2399,7 +2473,7 @@ impl Director {
                 scene,
                 Scene::Takeover | Scene::Hands | Scene::SteerSat | Scene::Unresp
             );
-        let corner = if s.camera_braking() || s.bump_braking() || s.school_braking() {
+        let corner = if s.slowing_for_target() {
             Corner::Speed { slowing: true }
         } else if !corner_scene
             || !s.enabled
@@ -2411,8 +2485,9 @@ impl Director {
         } else if s.long_active {
             Corner::Speed {
                 slowing: match s.source {
-                    Source::Hda | Source::Bump | Source::School | Source::None => false,
-                    _ => s.desired_speed > 0.0 && s.desired_speed < s.v_cruise - 0.5,
+                    Source::Hda => self.capped,
+                    Source::Bump | Source::School | Source::Vturn | Source::None => false,
+                    Source::Atc => s.desired_speed > 0.0 && s.desired_speed < s.v_cruise - 0.5,
                 },
             }
         } else if s.lat_active {
@@ -2439,6 +2514,8 @@ impl Director {
             corner,
             eye_on: s.lat_active,
             rolling_speed: (scene == Scene::Speedup).then_some(self.last_speed),
+            set_kph: Some(self.set.kph),
+            target_kph: Some(self.target.kph),
             badge,
             react: self
                 .react
