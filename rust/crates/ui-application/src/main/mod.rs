@@ -7,7 +7,6 @@ use crate::{
     onroad::augmented::Road,
     params::Read,
     settings::resources::Resources,
-    state::messages,
 };
 pub use big::Mode;
 use openpilot_ui_framework::{

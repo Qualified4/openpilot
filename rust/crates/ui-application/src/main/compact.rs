@@ -12,7 +12,6 @@ pub(super) struct Compact {
     pub road: WidgetHandle,
     children: [WidgetHandle; 4],
     previous_onroad: bool,
-    previous_standstill: bool,
     onroad_delay: Option<f64>,
     setup: bool,
     show_plot_mode: i32,
@@ -79,7 +78,6 @@ impl Compact {
             road,
             children,
             previous_onroad: false,
-            previous_standstill: false,
             onroad_delay: None,
             setup: false,
             show_plot_mode: 0,
@@ -137,20 +135,15 @@ impl Compact {
             return Ok(());
         }
         let started = context.ui.borrow().started;
-        if started != self.previous_onroad {
-            self.previous_onroad = started;
-            if started {
-                self.onroad_delay = Some(frame.now);
-            } else {
-                self.scroll(1)?;
-            }
-        }
-        if self
-            .onroad_delay
-            .is_some_and(|time| frame.now - time >= 2.5)
-        {
-            self.pop_to(root, frame, 2, false);
-            self.onroad_delay = None;
+        match step_onroad_transition(
+            &mut self.previous_onroad,
+            &mut self.onroad_delay,
+            started,
+            frame.now,
+        ) {
+            OnroadAction::PopToRoad => self.pop_to(root, frame, 2, false),
+            OnroadAction::ScrollHome => self.scroll(1)?,
+            OnroadAction::None => {}
         }
         if started {
             let plot = context.params.integer("ShowPlotMode")?;
@@ -170,11 +163,6 @@ impl Compact {
                 }
             }
         }
-        let standstill = messages::car_state(&context.messages.borrow().state)?.get_standstill();
-        if !standstill && self.previous_standstill {
-            self.pop_to(root, frame, 2, false);
-        }
-        self.previous_standstill = standstill;
         self.timeout(context, root, onboarding, stack, frame)?;
         Ok(())
     }
@@ -189,11 +177,7 @@ impl Compact {
         if !self.timeout.replace(false) || stack.contains(onboarding) {
             return Ok(());
         }
-        if context.ui.borrow().started {
-            if !messages::car_state(&context.messages.borrow().state)?.get_standstill() {
-                self.pop_to(root, frame, 2, false);
-            }
-        } else {
+        if should_return_home_on_timeout(context.ui.borrow().started) {
             frame.navigation.push(NavigationRequest::PopTo {
                 target: root.clone(),
                 instant: true,
@@ -251,5 +235,96 @@ impl Compact {
             self.scroll(1)?;
         }
         Ok(result)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OnroadAction {
+    None,
+    PopToRoad,
+    ScrollHome,
+}
+
+fn step_onroad_transition(
+    previous_onroad: &mut bool,
+    onroad_delay: &mut Option<f64>,
+    started: bool,
+    now: f64,
+) -> OnroadAction {
+    if started != *previous_onroad {
+        *previous_onroad = started;
+        if started {
+            *onroad_delay = Some(now);
+        } else {
+            *onroad_delay = None;
+            return OnroadAction::ScrollHome;
+        }
+    }
+    if onroad_delay.is_some_and(|time| now - time >= 2.5) {
+        *onroad_delay = None;
+        return OnroadAction::PopToRoad;
+    }
+    OnroadAction::None
+}
+
+fn should_return_home_on_timeout(started: bool) -> bool {
+    !started
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{should_return_home_on_timeout, step_onroad_transition, OnroadAction};
+
+    #[test]
+    fn onroad_start_pops_to_road_once_after_delay_then_stays() {
+        let mut previous_onroad = false;
+        let mut onroad_delay = None;
+
+        assert_eq!(
+            step_onroad_transition(&mut previous_onroad, &mut onroad_delay, true, 10.0),
+            OnroadAction::None
+        );
+        assert_eq!(
+            step_onroad_transition(&mut previous_onroad, &mut onroad_delay, true, 12.4),
+            OnroadAction::None
+        );
+        assert_eq!(
+            step_onroad_transition(&mut previous_onroad, &mut onroad_delay, true, 12.5),
+            OnroadAction::PopToRoad
+        );
+        // Subsequent onroad ticks must not force return to index 2.
+        assert_eq!(
+            step_onroad_transition(&mut previous_onroad, &mut onroad_delay, true, 15.0),
+            OnroadAction::None
+        );
+        assert_eq!(
+            step_onroad_transition(&mut previous_onroad, &mut onroad_delay, true, 60.0),
+            OnroadAction::None
+        );
+    }
+
+    #[test]
+    fn onroad_stop_scrolls_home_and_cancels_pending_delay() {
+        let mut previous_onroad = false;
+        let mut onroad_delay = None;
+
+        assert_eq!(
+            step_onroad_transition(&mut previous_onroad, &mut onroad_delay, true, 10.0),
+            OnroadAction::None
+        );
+        assert_eq!(
+            step_onroad_transition(&mut previous_onroad, &mut onroad_delay, false, 11.0),
+            OnroadAction::ScrollHome
+        );
+        assert_eq!(
+            step_onroad_transition(&mut previous_onroad, &mut onroad_delay, false, 15.0),
+            OnroadAction::None
+        );
+    }
+
+    #[test]
+    fn interactive_timeout_only_returns_home_offroad() {
+        assert!(should_return_home_on_timeout(false));
+        assert!(!should_return_home_on_timeout(true));
     }
 }
