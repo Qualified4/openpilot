@@ -200,6 +200,9 @@ pub(crate) async fn dispatch(
     if let Some(kind) = crate::state_preferences::Preference::from_path(&path) {
         return Ok(crate::state_http::handle(request, app, kind).await);
     }
+    if path == crate::mici_face_demo::ROUTE {
+        return Ok(crate::mici_face_demo::handle(request, app).await);
+    }
     if path == "/api/web_settings" {
         return Ok(crate::web_settings_http::handle(request, app).await);
     }

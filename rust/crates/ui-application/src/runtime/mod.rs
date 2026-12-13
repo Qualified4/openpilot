@@ -4,6 +4,7 @@ mod native;
 use crate::{
     context::Context,
     device,
+    params::Read,
     root_layout::Main,
     scheduling,
     settings::resources::Resources,
@@ -38,6 +39,7 @@ pub struct Runtime {
     network: openpilot_ui_framework::network::WifiSession,
     pub app: Application,
     impact: RefCell<crate::impact_prompt::Prompt>,
+    demo_wake: crate::mici::onroad::face::demo::WakeWatcher,
     ui_ready_file: Option<PathBuf>,
     ui_ready_attempts: u8,
 }
@@ -98,6 +100,7 @@ impl Runtime {
         let mut runtime = Self {
             context: context.clone(),
             impact: RefCell::new(crate::impact_prompt::Prompt::new(context.clone())),
+            demo_wake: crate::mici::onroad::face::demo::WakeWatcher::new(),
             root,
             onboarding,
             recording,
@@ -142,9 +145,27 @@ impl Runtime {
             effects,
             network,
             impact,
+            demo_wake,
             ui_ready_file,
             ui_ready_attempts,
         } = self;
+        if !context.big && !app.should_render {
+            let (started, ignition) = {
+                let ui = context.ui.borrow();
+                (ui.started, ui.ignition)
+            };
+            let offroad_allowed = !started
+                && matches!(context.params.bytes("IsOnroad"), Ok(Some(bytes)) if bytes == b"0");
+            let now = (context.now_monotonic)();
+            if demo_wake.should_wake(now, offroad_allowed) {
+                context
+                    .device
+                    .borrow_mut()
+                    .reset_interactive_timeout(now, ignition);
+                app.awake = true;
+                app.should_render = true;
+            }
+        }
         let rendered = app.render_cycle_with_input(
             |events| impact.borrow_mut().input(events).map_err(Error::from),
             |frame, stack, _| root.get_mut::<Main>()?.tick(root, onboarding, stack, frame),

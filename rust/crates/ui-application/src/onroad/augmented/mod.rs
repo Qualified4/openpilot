@@ -215,9 +215,9 @@ impl Road {
     }
     /// Called every frame by `Compact::tick` even when `Road` is offscreen (e.g. clock / home)
     /// so ignition OFF resets greeting/30-min timers and non-Park driving time stays accurate.
-    pub fn sync_face_background(&mut self, now: f64) {
+    pub fn sync_face_background(&mut self, now: f64) -> compact::face::demo::DemoTransition {
         if self.context.big {
-            return;
+            return compact::face::demo::DemoTransition::None;
         }
         let (started, started_time) = {
             let ui = self.context.ui.borrow();
@@ -240,8 +240,14 @@ impl Road {
         if !started {
             self.face_touch.reset(now, &mut self.face);
         }
+        let is_onroad_zero =
+            matches!(self.context.params.bytes("IsOnroad"), Ok(Some(bytes)) if bytes == b"0");
+        let demo_blocked = started || !is_onroad_zero;
         self.face
-            .sync_background(now, started, started_time, non_park_fresh);
+            .sync_background(now, started, demo_blocked, started_time, non_park_fresh)
+    }
+    pub fn face_demo_active(&self) -> bool {
+        !self.context.big && self.face.demo_active()
     }
     pub fn is_swiping_left(&self) -> bool {
         false
@@ -531,7 +537,7 @@ impl Road {
             None => run()?,
         }
         values[3] = start.elapsed().as_secs_f64() * 1000.0;
-        if !started {
+        if !started && !face.demo_active() {
             draw.rounded(
                 Rect {
                     x: rect.x.trunc(),
@@ -634,7 +640,10 @@ impl Widget for Road {
                     self.face_touch.on_release(now, &mut self.face);
                 }
                 compact::face::Tap::Ignore => {}
-                compact::face::Tap::Home => self.state.release(frame.now),
+                compact::face::Tap::Home => {
+                    self.face.stop_demo();
+                    self.state.release(frame.now);
+                }
             }
         }
         Ok(())
@@ -668,7 +677,8 @@ impl Widget for Road {
             timing.start();
         }
         let rect = self.state.rect;
-        let face_mode = !big && self.face_mode;
+        let demo_active = !started && self.face.demo_active();
+        let face_mode = !big && (self.face_mode || demo_active);
         let values = if face_mode {
             self.context.ui.borrow_mut().fast_frame = true;
             self.paint_face(draw, rect, started, now, &mut timing)?

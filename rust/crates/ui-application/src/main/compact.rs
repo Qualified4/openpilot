@@ -134,10 +134,12 @@ impl Compact {
         if stack.contains(onboarding) {
             return Ok(());
         }
-        let started = context.ui.borrow().started;
-        self.road
-            .get_mut::<Road>()?
-            .sync_face_background((context.now_monotonic)());
+        let (started, ignition) = {
+            let ui = context.ui.borrow();
+            (ui.started, ui.ignition)
+        };
+        let now = (context.now_monotonic)();
+        let demo_transition = self.road.get_mut::<Road>()?.sync_face_background(now);
         match step_onroad_transition(
             &mut self.previous_onroad,
             &mut self.onroad_delay,
@@ -147,6 +149,28 @@ impl Compact {
             OnroadAction::PopToRoad => self.pop_to(root, frame, 2, false),
             OnroadAction::ScrollHome => self.scroll(1)?,
             OnroadAction::None => {}
+        }
+        if !started {
+            match demo_transition {
+                crate::mici::onroad::face::demo::DemoTransition::Activate => {
+                    context
+                        .device
+                        .borrow_mut()
+                        .reset_interactive_timeout(now, ignition);
+                    self.pop_to(root, frame, 2, false);
+                }
+                crate::mici::onroad::face::demo::DemoTransition::ReturnHome => {
+                    self.scroll(1)?;
+                }
+                crate::mici::onroad::face::demo::DemoTransition::None => {
+                    if self.road.get::<Road>().is_ok_and(|r| r.face_demo_active()) {
+                        context
+                            .device
+                            .borrow_mut()
+                            .reset_interactive_timeout(now, ignition);
+                    }
+                }
+            }
         }
         if started {
             let plot = context.params.integer("ShowPlotMode")?;
@@ -180,7 +204,8 @@ impl Compact {
         if !self.timeout.replace(false) || stack.contains(onboarding) {
             return Ok(());
         }
-        if should_return_home_on_timeout(context.ui.borrow().started) {
+        let demo_active = self.road.get::<Road>().is_ok_and(|r| r.face_demo_active());
+        if should_return_home_on_timeout(context.ui.borrow().started || demo_active) {
             frame.navigation.push(NavigationRequest::PopTo {
                 target: root.clone(),
                 instant: true,

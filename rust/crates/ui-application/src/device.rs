@@ -66,7 +66,11 @@ impl Device {
     }
     pub fn timeout(&self, ignition: bool) -> i32 {
         self.override_interactive_timeout.unwrap_or(if ignition {
-            if self.big { 10 } else { 5 }
+            if self.big {
+                10
+            } else {
+                5
+            }
         } else {
             30
         })
@@ -74,6 +78,10 @@ impl Device {
     pub fn set_override_timeout(&mut self, timeout: Option<i32>, now: f64, ignition: bool) {
         self.override_interactive_timeout = timeout;
         self.reset_timeout(now, ignition);
+    }
+    pub fn reset_interactive_timeout(&mut self, now: f64, ignition: bool) {
+        self.reset_timeout(now, ignition);
+        self.brightness_timer = 20;
     }
     fn reset_timeout(&mut self, now: f64, ignition: bool) {
         self.interaction_time = now + f64::from(self.timeout(ignition));
@@ -281,5 +289,52 @@ mod tests {
             assert_eq!(device.last_brightness, 25);
             assert_eq!(device.brightness_timer, 20);
         }
+    }
+
+    #[test]
+    fn reset_interactive_timeout_wakes_sleeping_offroad_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let params = Params::open(dir.path(), "d").unwrap();
+        let state = UiState::new(&params, 0.0, Default::default()).unwrap();
+        let mut device = Device::new(Config {
+            big: false,
+            pc: false,
+            mici: true,
+            target_fps: 20,
+        });
+        let _ = device.update(
+            &state,
+            Input {
+                now: 1.0,
+                left_down: false,
+                brightness_worker_busy: false,
+            },
+        );
+        let sleep_effects = device.update(
+            &state,
+            Input {
+                now: 40.0,
+                left_down: false,
+                brightness_worker_busy: false,
+            },
+        );
+        assert!(!device.awake);
+        assert!(sleep_effects
+            .iter()
+            .any(|e| matches!(e, Effect::DisplayPower(false))));
+
+        device.reset_interactive_timeout(41.0, false);
+        let wake_effects = device.update(
+            &state,
+            Input {
+                now: 41.05,
+                left_down: false,
+                brightness_worker_busy: false,
+            },
+        );
+        assert!(device.awake);
+        assert!(wake_effects
+            .iter()
+            .any(|e| matches!(e, Effect::DisplayPower(true))));
     }
 }

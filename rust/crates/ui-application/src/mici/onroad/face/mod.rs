@@ -1,6 +1,7 @@
 //! mici robot face: the default onroad view (owner decision D1, 2026-12-11). A tap on the road view
 //! switches between the face and the camera view; only the visible one is rendered.
 //! Signals → Director (scene) → targets → spring Rig → vector Painter.
+pub mod demo;
 pub mod director;
 mod glyph_data;
 pub(crate) mod glyphs;
@@ -157,6 +158,7 @@ const CLOCK_WRAP: f64 = 7400.0;
 
 pub struct FaceView {
     director: Director,
+    demo: demo::FaceDemo,
     lights: crate::signal_display::Reader,
     rig: Rig,
     painter: Painter,
@@ -272,6 +274,7 @@ impl FaceView {
     pub fn new() -> Self {
         Self {
             director: Director::new(),
+            demo: demo::FaceDemo::new(),
             lights: Default::default(),
             rig: Rig::new(),
             painter: Painter::new(),
@@ -312,11 +315,37 @@ impl FaceView {
         &mut self,
         now: f64,
         started: bool,
+        demo_blocked: bool,
         started_time: f64,
         non_park_fresh: bool,
-    ) {
+    ) -> demo::DemoTransition {
         self.director
             .sync_background(now, started, started_time, non_park_fresh);
+        let was_demo = self.demo.is_active();
+        let transition = self.demo.sync(now, started, demo_blocked);
+        if was_demo && !self.demo.is_active() {
+            self.reset_rig_state();
+        }
+        transition
+    }
+
+    pub fn demo_active(&self) -> bool {
+        self.demo.is_active()
+    }
+
+    pub fn stop_demo(&mut self) {
+        let was_demo = self.demo.is_active();
+        self.demo.stop();
+        if was_demo {
+            self.reset_rig_state();
+        }
+    }
+
+    fn reset_rig_state(&mut self) {
+        self.rig = Rig::new();
+        self.badge = director::Badge::Hidden;
+        self.last = None;
+        self.output = None;
     }
 
     /// The face shares its existing atlas with the dimmed offroad overlay.
@@ -368,7 +397,11 @@ impl FaceView {
         now: f64,
         draw: &mut dyn Draw,
     ) -> Result<usize, Error> {
-        let out = self.director.step(now, signals);
+        let out = if !signals.started && self.demo.is_active() {
+            self.demo.step(now)
+        } else {
+            self.director.step(now, signals)
+        };
         let dt = match self.last {
             Some(last) if now.is_finite() && now >= last => (now - last).min(0.25),
             _ => 0.0,
