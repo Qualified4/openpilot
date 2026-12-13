@@ -222,6 +222,9 @@ fn run_observed(
     }
     let descriptor: Descriptor = identity::read_json(&descriptor_path)?;
     descriptor.validate(&sha)?;
+    if descriptor.delta_only() && options.offline.is_some() {
+        return Err(invalid("delta-only release requires the online blob store"));
+    }
     let source_growth = descriptor.archive.unpacked_bytes.min(128 * 1024 * 1024);
     let growth = descriptor
         .archive
@@ -275,6 +278,11 @@ fn run_observed(
                     summary.reused_files, summary.downloaded_files, summary.downloaded_bytes
                 );
                 delta_installed = true;
+            }
+            Err(error) if descriptor.delta_only() => {
+                return Err(invalid(format!(
+                    "delta-only release has no full archive fallback: {error}"
+                )));
             }
             Err(error) => {
                 eprintln!("Runtime delta install unavailable; using the full package: {error}");

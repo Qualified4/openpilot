@@ -1,6 +1,6 @@
 //! Delta install: files whose SHA-256 already exists in an installed
 //! generation are hard-linked; only the rest are downloaded as per-file
-//! release assets. Any error here sends the caller to the full archive.
+//! release assets. Only archive-backed releases permit a full fallback.
 //!
 //! Downloaded files stay in `BLOB_STORE` only after they pass SHA-256, so an
 //! interrupted run resumes with the remaining files and ends with the same
@@ -310,7 +310,7 @@ fn local_files(
     needed: &BTreeMap<&str, (&Blob, u32)>,
 ) -> Result<HashMap<String, PathBuf>> {
     let mut candidates: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for (sha, _) in needed {
+    for sha in needed.keys() {
         candidates
             .entry((*sha).to_owned())
             .or_default()

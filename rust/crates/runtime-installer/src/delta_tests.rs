@@ -95,9 +95,7 @@ fn members(version: &str, changed: &[&str]) -> Vec<(String, Vec<u8>, bool)> {
     files
 }
 
-/// Seals a package exactly like the release recipe, then indexes it.
-fn release(sha: &str, files: &[(String, Vec<u8>, bool)], indexed: bool) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn manifest_data(sha: &str, files: &[(String, Vec<u8>, bool)]) -> Vec<u8> {
     let manifest = serde_json::json!({
         "schema": 1,
         "source_commit": sha,
@@ -108,7 +106,13 @@ fn release(sha: &str, files: &[(String, Vec<u8>, bool)], indexed: bool) -> tempf
             "executable": executable,
         })).collect::<Vec<_>>(),
     });
-    let manifest = serde_json::to_vec_pretty(&manifest).unwrap();
+    serde_json::to_vec_pretty(&manifest).unwrap()
+}
+
+/// Seals a package exactly like the release recipe, then indexes it.
+fn release(sha: &str, files: &[(String, Vec<u8>, bool)], indexed: bool) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = manifest_data(sha, files);
     let name = format!("openpilot-rust-{sha}-aarch64.tar.gz");
     let mut builder = tar::Builder::new(GzEncoder::new(
         fs::File::create(dir.path().join(&name)).unwrap(),
@@ -299,6 +303,113 @@ fn assert_installed(root: &Path, files: &[(String, Vec<u8>, bool)]) {
     check.check = true;
     run(&check, &Mirror::new(Path::new("/nonexistent"))).unwrap();
     assert!(!root.join(BLOB_STORE).exists(), "delta store retained");
+}
+
+/// A schema-1 installer sees the usual descriptor and shared index. Neither
+/// the release nor the comparison directory contains a full runtime archive.
+#[test]
+fn sparse_release_repairs_one_file_and_bootstraps_from_store() {
+    let (root, old) = installed();
+    let base = release(&git(root.path(), &["rev-parse", "HEAD"]), &old, true);
+    let store = identity::BlobStore::CURRENT;
+    let index: identity::DeltaIndex =
+        identity::read_json(&base.path().join("runtime-delta.json")).unwrap();
+    let mut sizes: std::collections::BTreeMap<_, _> = index
+        .blobs
+        .into_iter()
+        .map(|b| (b.sha256, b.packed_bytes))
+        .collect();
+    let sha = commit(root.path());
+    let files = members("new", &["openpilot-launch", "openpilot-manager"]);
+    let target = tempfile::tempdir().unwrap();
+    let overlay = tempfile::tempdir().unwrap();
+    for (path, data, _) in files.iter().filter(|entry| !old.contains(entry)) {
+        let dst = overlay.path().join(path);
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(dst, data).unwrap();
+    }
+    let dir = target.path();
+    fs::write(
+        dir.join("runtime-manifest.json"),
+        manifest_data(&sha, &files),
+    )
+    .unwrap();
+    let report = pack::from_dir(dir, dir, overlay.path(), base.path(), store, &sizes).unwrap();
+    assert_eq!(report.files, files.len());
+    assert_eq!(
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|f| f
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("blob-"))
+            .count(),
+        2
+    );
+    let desc: identity::Descriptor =
+        identity::read_json(&dir.join("runtime-release.json")).unwrap();
+    desc.validate(&sha).unwrap();
+    assert!(!dir.join(desc.archive.name).exists());
+    let mirror = Mirror::new(dir);
+    run(&options(root.path()), &mirror).unwrap();
+    assert_eq!(mirror.blobs(), 2);
+    assert!(!mirror.archive());
+    assert_installed(root.path(), &files);
+
+    // Put unchanged store objects within reach of the mirror for a clean
+    // installation, then damage one local file and repair only that object.
+    for h in sizes.keys() {
+        let asset = format!("blob-{h}.gz");
+        fs::copy(base.path().join(&asset), dir.join(asset)).unwrap();
+    }
+    let fresh = checkout();
+    git(
+        fresh.path(),
+        &["fetch", "-q", root.path().to_str().unwrap(), &sha],
+    );
+    git(fresh.path(), &["checkout", "-q", "--detach", &sha]);
+    let clean = Mirror::new(dir);
+    run(&options(fresh.path()), &clean).unwrap();
+    assert_eq!(clean.blobs(), files.len());
+    assert!(!clean.archive());
+    assert_installed(fresh.path(), &files);
+    let generation = activation::active_generation(fresh.path()).unwrap();
+    fs::write(generation.join("rust/bin/openpilot-reboot"), elf("damaged")).unwrap();
+    let repair = Mirror::new(dir);
+    run(&options(fresh.path()), &repair).unwrap();
+    assert_eq!(repair.blobs(), 1);
+    assert!(!repair.archive());
+    assert_installed(fresh.path(), &files);
+
+    // A second sparse release has no changed inputs. Missing store objects
+    // must stop publication; an absent online index must not trigger a 404
+    // for an archive that was never created.
+    let next = tempfile::tempdir().unwrap();
+    let next_sha = commit(root.path());
+    fs::write(
+        next.path().join("runtime-manifest.json"),
+        manifest_data(&next_sha, &files),
+    )
+    .unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let seal = |sizes: &std::collections::BTreeMap<String, u64>| {
+        pack::from_dir(next.path(), next.path(), empty.path(), dir, store, sizes)
+    };
+    assert!(seal(&sizes).is_err());
+    let index: identity::DeltaIndex = identity::read_json(&dir.join("runtime-delta.json")).unwrap();
+    sizes.extend(index.blobs.into_iter().map(|b| (b.sha256, b.packed_bytes)));
+    seal(&sizes).unwrap();
+    let mut broken = Mirror::new(next.path());
+    broken.missing = Some("runtime-delta.json".into());
+    let err = run(&options(root.path()), &broken).unwrap_err();
+    assert!(err.to_string().contains("no full archive fallback"));
+    assert!(!broken.archive());
+    let clean = Mirror::new(next.path());
+    run(&options(root.path()), &clean).unwrap();
+    assert_eq!(clean.blobs(), 0);
+    assert!(!clean.archive());
 }
 
 #[test]
@@ -1526,6 +1637,85 @@ mod checkout_delta {
         f.child("", "boot", 0);
         f.check_old(&index);
     }
+    /// Run the unmodified pre-release host CLI with a local curl stand-in.
+    /// Only the three metadata assets and the changed store blob are served.
+    #[test]
+    #[ignore = "requires DELTA_STORE_INSTALLER built from the previous shared-store release"]
+    fn previous_store_cli_stages_sparse_release() {
+        let installer = std::env::var_os("DELTA_STORE_INSTALLER").expect("previous installer");
+        let f = Fixture::new();
+        let target = &f.commits[0];
+        let base = release(&f.previous, &members("base", &[]), true);
+        let index: identity::DeltaIndex =
+            identity::read_json(&base.path().join("runtime-delta.json")).unwrap();
+        let sizes = index
+            .blobs
+            .into_iter()
+            .map(|b| (b.sha256, b.packed_bytes))
+            .collect();
+        let files = members(target, &["openpilot-launch"]);
+        let overlay = f.data.path().join("overlay");
+        fs::create_dir_all(overlay.join("rust/bin")).unwrap();
+        let (path, data, _) = &files[0];
+        fs::write(overlay.join(path), data).unwrap();
+        let dir = f.data.path().join("release");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("runtime-manifest.json"),
+            manifest_data(target, &files),
+        )
+        .unwrap();
+        pack::from_dir(
+            &dir,
+            &dir,
+            &overlay,
+            base.path(),
+            identity::BlobStore::CURRENT,
+            &sizes,
+        )
+        .unwrap();
+        let curl = dir.join("curl");
+        fs::write(
+            &curl,
+            r#"#!/bin/sh
+set -eu
+for arg do
+    case "$arg" in
+        https://*/releases/download/*)
+            name=${arg##*/}
+            echo "$name" >> "$MIRROR/requests"
+            exec cat "$MIRROR/$name"
+            ;;
+    esac
+done
+exit 1
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+        let paths = std::env::join_paths(
+            std::iter::once(dir.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let output = Command::new(installer)
+            .env("PATH", paths)
+            .env("MIRROR", &dir)
+            .args(["--stage-update", "--root"])
+            .arg(&f.root)
+            .args(["--target", target, "--reserve-bytes", "0"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let requests = fs::read_to_string(dir.join("requests")).unwrap();
+        assert_eq!(requests.lines().count(), 4, "{requests}");
+        assert!(requests.lines().any(|name| name == blob_name(data)));
+        assert!(!requests.contains(".tar.gz"));
+        assert!(f.boot());
+        assert_installed(&f.root, &files);
+        f.confirm();
+    }
+
     #[test]
     #[ignore = "release qualification uses the pinned baseline and new host executables"]
     fn legacy_installer_cli_and_compact_rollback() {
@@ -1987,7 +2177,7 @@ esac
         let original = fs::read(&index).unwrap();
         let inotify = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
         for path in CLOCK_TEST_PATHS {
-            inotify::add_watch(&inotify, &f.root.join(path), WatchFlags::OPEN).unwrap();
+            inotify::add_watch(&inotify, f.root.join(path), WatchFlags::OPEN).unwrap();
         }
         inotify::add_watch(
             &inotify,

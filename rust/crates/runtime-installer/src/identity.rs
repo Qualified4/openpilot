@@ -61,8 +61,8 @@ pub(crate) struct Descriptor {
     pub archive: Archive,
     /// Legacy delta index (0817ebb46, b7966234a): blobs are assets of this
     /// commit's own release. New releases leave it empty and publish
-    /// `runtime-delta.json` instead, so every older installer still parses
-    /// the descriptor and takes the full archive.
+    /// `runtime-delta.json` instead. Delta-only releases require an installer
+    /// that understands the shared store.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blobs: Vec<Blob>,
     /// Installers before this field cannot stage the release: their launchers
@@ -178,6 +178,12 @@ pub(crate) struct Archive {
 pub const TERMINAL_TRANSITION: &str = "scripts/runtime_transition.sh";
 
 impl Descriptor {
+    /// Schema 1 cannot omit the archive. One byte cannot hold a gzip stream,
+    /// and binding the digest to the manifest preserves generation identity.
+    pub(crate) fn delta_only(&self) -> bool {
+        self.archive.bytes == 1 && self.archive.sha256 == self.manifest_sha256
+    }
+
     pub fn validate(&self, sha: &str) -> Result<()> {
         if self.schema != 1
             || self.source_commit != sha
@@ -459,7 +465,11 @@ mod digest_tests {
             let data: Vec<u8> = (0..size).map(|i| (i * 31 % 251) as u8).collect();
             let path = dir.path().join(format!("f{size}"));
             std::fs::write(&path, &data).unwrap();
-            assert_eq!(super::digest(&path).unwrap(), format!("{:x}", Sha256::digest(&data)), "{size}");
+            assert_eq!(
+                super::digest(&path).unwrap(),
+                format!("{:x}", Sha256::digest(&data)),
+                "{size}"
+            );
         }
     }
 }

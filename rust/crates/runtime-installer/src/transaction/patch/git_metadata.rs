@@ -498,7 +498,10 @@ pub(super) fn verify_backup_git(root: &Path, dir: &Path, p: &Plan) -> Result<()>
             return Err(invalid(format!("missing backup Git {}", shared.name)));
         }
         if identity::digest(&path)? != shared.sha256 {
-            return Err(invalid(format!("backup Git {} digest mismatch", shared.name)));
+            return Err(invalid(format!(
+                "backup Git {} digest mismatch",
+                shared.name
+            )));
         }
         validate_git_index_bytes(&path, hash_len)?;
     }
@@ -694,7 +697,10 @@ pub(super) fn backup(root: &Path, dir: &Path, p: &Plan) -> Result<()> {
     copy_file_preserve_mtime(&gd.join("index"), &backup_index)?;
     validate_git_index(root, &backup_index, &p.previous)?;
     let index_sha = identity::digest(&backup_index)?;
-    atomic(&meta.join("index.sha256"), format!("{index_sha}\n").as_bytes())?;
+    atomic(
+        &meta.join("index.sha256"),
+        format!("{index_sha}\n").as_bytes(),
+    )?;
     let reference = refname(root, p)?;
     let oid = reference
         .as_ref()
@@ -875,17 +881,13 @@ pub(super) fn change_git(root: &Path, dir: &Path, p: &Plan, restore: bool) -> Re
         unlink(&dir.join("target-index.lock"))?;
         let backup_index = meta.join("index");
         let run_read_tree = |index_path: &Path| {
-            output(
-                git_command(root)
-                    .env("GIT_INDEX_FILE", index_path)
-                    .args([
-                        "-c",
-                        "core.splitIndex=false",
-                        "read-tree",
-                        "--reset",
-                        &p.target,
-                    ]),
-            )
+            output(git_command(root).env("GIT_INDEX_FILE", index_path).args([
+                "-c",
+                "core.splitIndex=false",
+                "read-tree",
+                "--reset",
+                &p.target,
+            ]))
         };
         let mut seeded = can_seed_index(root, &gd, &backup_index, p)?;
         if seeded {

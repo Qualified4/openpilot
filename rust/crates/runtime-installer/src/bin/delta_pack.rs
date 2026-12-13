@@ -1,6 +1,9 @@
 //! Release tool:
-//! `openpilot-runtime-delta-pack [--store-generation N] [--store-sizes FILE] ARTIFACTS OUT`
+//! `openpilot-runtime-delta-pack [--from-dir ROOT BASE] [--store-generation N] [--store-sizes FILE] ARTIFACTS OUT`
 //! writes the per-file assets, `runtime-delta.json` and `delta-assets.txt` (store tag, asset).
+//! `--from-dir ROOT BASE` seals ARTIFACTS/runtime-manifest.json against
+//! BASE/{runtime-release,runtime-manifest,runtime-delta}.json. ROOT holds
+//! missing files by manifest path. Without a size inventory it must be complete.
 //! `--delta-bytes OLD_MANIFEST INDEX` prints what a device holding the old
 //! package downloads.
 //! `--verify-store-sizes INDEX STORE_SIZES` is the publish gate: it lists every
@@ -27,8 +30,7 @@
 //! before packing with `--verify-usbgpu-models REPO_ROOT` and then writes
 //! nothing when it fails.
 //!
-//! This lives in the binary, not in `pack`, so the library linked into
-//! `openpilot-runtime-install` stays byte-identical.
+//! Model and inventory gates run only in this host tool.
 use openpilot_runtime_installer::{pack, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -42,7 +44,7 @@ use std::{
 const INDEX_ASSET: &str = "runtime-delta.json";
 const REUSED_ASSETS: &str = "delta-store-reused.txt";
 const USAGE: &str =
-    "usage: openpilot-runtime-delta-pack [--store-generation N] [--store-sizes FILE] \
+    "usage: openpilot-runtime-delta-pack [--from-dir ROOT BASE] [--store-generation N] [--store-sizes FILE] \
                      [--verify-usbgpu-models REPO_ROOT] ARTIFACTS OUT \
                      | --delta-bytes OLD_MANIFEST INDEX | --verify-store-sizes INDEX STORE_SIZES \
                      | --verify-usbgpu-models MANIFEST REPO_ROOT | --verify-visiond-models MANIFEST";
@@ -60,6 +62,7 @@ enum Command {
 #[derive(Debug, PartialEq, Eq)]
 struct PackArgs {
     store: pack::BlobStore,
+    from_dir: Option<(PathBuf, PathBuf)>,
     store_sizes: Option<PathBuf>,
     verify_models: Option<PathBuf>,
     artifacts: PathBuf,
@@ -125,9 +128,19 @@ fn parse(args: &[PathBuf]) -> std::result::Result<Command, String> {
     }
     let mut store = pack::BlobStore::CURRENT;
     let (mut generation_set, mut store_sizes, mut verify_models) = (false, None, None);
+    let mut from_dir = None;
     let mut rest = args;
     loop {
         match rest {
+            [f, root, base, tail @ ..]
+                if flag(f, "--from-dir")
+                    && from_dir.is_none()
+                    && !is_flag(root)
+                    && !is_flag(base) =>
+            {
+                from_dir = Some((root.clone(), base.clone()));
+                rest = tail;
+            }
             [f, value, tail @ ..] if flag(f, "--store-generation") && !generation_set => {
                 store.generation = value
                     .to_str()
@@ -153,6 +166,7 @@ fn parse(args: &[PathBuf]) -> std::result::Result<Command, String> {
             [artifacts, out] if !is_flag(artifacts) && !is_flag(out) => {
                 return Ok(Command::Pack(PackArgs {
                     store,
+                    from_dir,
                     store_sizes,
                     verify_models,
                     artifacts: artifacts.clone(),
@@ -167,6 +181,7 @@ fn parse(args: &[PathBuf]) -> std::result::Result<Command, String> {
 fn pack_cli(args: PackArgs) -> Result<()> {
     let PackArgs {
         store,
+        from_dir,
         store_sizes,
         verify_models,
         artifacts,
@@ -177,8 +192,35 @@ fn pack_cli(args: PackArgs) -> Result<()> {
         // Checked before anything is written, so a failing package leaves no output.
         models_cli(&artifacts.join("runtime-manifest.json"), repo)?;
     }
-    let report = pack::run(&artifacts, &out, store)?;
+    let report = if let Some((root, base)) = &from_dir {
+        pack::from_dir(
+            &artifacts,
+            &out,
+            root,
+            base,
+            store,
+            store_sizes.as_ref().unwrap_or(&StoreSizes::new()),
+        )?
+    } else {
+        pack::run(&artifacts, &out, store)?
+    };
     let (reused, packed_bytes) = match &store_sizes {
+        Some(sizes) if from_dir.is_some() => {
+            let index: Index = serde_json::from_slice(&fs::read(out.join(INDEX_ASSET))?)?;
+            let mut reused = fs::File::create(out.join(REUSED_ASSETS))?;
+            let mut count = 0;
+            for blob in index.blobs.iter().filter(|b| sizes.contains_key(&b.sha256)) {
+                writeln!(
+                    reused,
+                    "{}\t{}\t{}",
+                    store.tag(&blob.sha256),
+                    blob.asset(),
+                    blob.packed_bytes
+                )?;
+                count += 1;
+            }
+            (count, report.packed_bytes)
+        }
         Some(sizes) => keep_store_sizes(&out, store, sizes)?,
         None => (0, report.packed_bytes),
     };
@@ -1340,6 +1382,7 @@ mod tests {
         );
         let plain = PackArgs {
             store: pack::BlobStore::CURRENT,
+            from_dir: None,
             store_sizes: None,
             verify_models: None,
             artifacts: p("a"),
@@ -1352,6 +1395,7 @@ mod tests {
                     generation,
                     ..pack::BlobStore::CURRENT
                 },
+                from_dir: None,
                 store_sizes: Some(p("s")),
                 verify_models: Some(p("r")),
                 artifacts: p("a"),
@@ -1424,6 +1468,7 @@ mod tests {
         let target = out.path().join("out");
         let result = pack_cli(PackArgs {
             store: pack::BlobStore::CURRENT,
+            from_dir: None,
             store_sizes: None,
             verify_models: Some(repo.repo.path().to_owned()),
             artifacts: package.path().to_owned(),

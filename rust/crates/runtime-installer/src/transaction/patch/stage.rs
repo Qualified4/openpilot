@@ -26,6 +26,9 @@ fn generation(
     d.validate(target)?;
     let package_bytes;
     if let Some((file, _)) = offline {
+        if d.delta_only() {
+            return Err(invalid("delta-only release requires the online blob store"));
+        }
         package_bytes = d.archive.unpacked_bytes;
         crate::ensure_space(staging, reserve, d.archive.unpacked_bytes)?;
         if fs::metadata(file)?.len() != d.archive.bytes
