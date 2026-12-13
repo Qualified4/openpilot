@@ -268,6 +268,12 @@ pub struct Targets {
     pub spd_dash: bool,
     pub badge: Badge,
     pub caption: Caption,
+    /// Gentle lower-lid glare squint for daytime tunnel exit (distinct from smile crescent `F::LidB`).
+    pub squint_b: f32,
+    /// Eye horizontal separation delta in logical pixels (e.g. +2.6 on day tunnel entry, -4.0 on day exit).
+    pub sep_delta: f32,
+    /// Suppress natural idle blink during active tunnel transitions.
+    pub suppress_blink: bool,
 }
 
 impl Default for Targets {
@@ -339,6 +345,9 @@ impl Default for Targets {
             spd_dash: false,
             badge: Badge::Hidden,
             caption: Caption::default(),
+            squint_b: 0.0,
+            sep_delta: 0.0,
+            suppress_blink: false,
         }
     }
 }
@@ -1359,6 +1368,44 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Eh, lerp(78.0, 74.0, k));
             }
         }
+        Scene::TunnelEntry => {
+            if ov.tunnel_day {
+                let env = smootherstep(t / 0.65) * (1.0 - smootherstep((t - 0.70) / 2.30));
+                x.set(F::Ew, 66.0 * (1.0 + 0.075 * env));
+                x.set(F::Eh, 78.0 * (1.0 + 0.135 * env));
+                x.set(F::Er, lerp(31.0, 35.0, env));
+                x.set(F::LidT, 0.0);
+                x.set(F::Gy, -4.0 * env);
+                x.o.sep_delta = 2.6 * env;
+                x.o.suppress_blink = env > 0.01;
+            } else {
+                let env = smootherstep(t / 0.60) * (1.0 - smootherstep((t - 0.80) / 1.60));
+                x.set(F::Eh, 78.0 * (1.0 + 0.022 * env));
+                x.set(F::Er, lerp(31.0, 35.0, 0.18 * env));
+                x.set(F::LidT, lerp(0.12, 0.09, env));
+                x.set(F::Gy, -1.0 * env);
+                x.o.suppress_blink = env > 0.01;
+            }
+        }
+        Scene::TunnelExit => {
+            if ov.tunnel_day {
+                let env = smootherstep(t / 0.78) * (1.0 - smootherstep((t - 1.35) / 1.65));
+                x.set(F::Ew, 66.0 * (1.0 + 0.04 * env));
+                x.set(F::Eh, 78.0 * (1.0 - 0.11 * env));
+                x.set(F::Er, 31.0);
+                x.set(F::LidT, 0.35 * env);
+                x.set(F::Tilt, 0.14 * env);
+                x.set(F::Gy, 4.5 * env);
+                x.set(F::Rot, 0.018 * env);
+                x.o.squint_b = 0.21 * env;
+                x.o.sep_delta = -4.0 * env;
+                x.o.suppress_blink = env > 0.01;
+            } else {
+                let env = smootherstep(t / 0.65) * (1.0 - smootherstep((t - 0.80) / 1.25));
+                x.set(F::LidT, 0.01 * env);
+                x.o.suppress_blink = env > 0.01;
+            }
+        }
     }
     if let Some(pt) = ov.park_sleep_secs {
         if matches!(out.scene, Scene::Stop | Scene::Hold | Scene::Ready) {
@@ -1579,6 +1626,8 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
                 | Scene::Lane
                 | Scene::Atc
                 | Scene::Curve
+                | Scene::TunnelEntry
+                | Scene::TunnelExit
         );
     x.o.body_active = s.started && (ordinary || yoke);
     if x.o.body_active && s.car_fresh {
@@ -1617,7 +1666,12 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
     } else if s.started
         && !matches!(
             scene,
-            Scene::Lane | Scene::Sleep | Scene::Boot | Scene::PassLook
+            Scene::Lane
+                | Scene::Sleep
+                | Scene::Boot
+                | Scene::PassLook
+                | Scene::TunnelEntry
+                | Scene::TunnelExit
         )
         && !yoke
         && !ov.focus
@@ -1722,4 +1776,9 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
     {
         x.o.gear = b'R';
     }
+}
+
+fn smootherstep(x: f32) -> f32 {
+    let t = clamp(x, 0.0, 1.0);
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }

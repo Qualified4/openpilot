@@ -197,6 +197,10 @@ pub struct Signals {
     pub valid_road_limit_kph: f32,
     /// Near-range adjacent-lane passing candidates from fresh `radarState` / `liveTracks` (never 0x162 alone).
     pub pass_obs: PassObsList,
+    /// OEM navigation tunnel flag (`carState.naviTunnel`, populated from `0x4A3 HDA_INFO_4A3.TunnelExist`).
+    pub navi_tunnel: bool,
+    /// Indirect ambient brightness (`UiState.light_sensor = (100 - wideRoadCameraState.exposureValPercent).max(0)`, or `-1.0` when unavailable).
+    pub light_sensor: f32,
 }
 
 impl Signals {
@@ -343,6 +347,8 @@ impl Signals {
             v_lat: 0.0,
             from_radar_state: false,
         }; 8],
+        navi_tunnel: false,
+        light_sensor: -1.0,
     };
 
     /// Reads one frame. Each source is read on its own so one bad topic only neutralises its own fields.
@@ -354,6 +360,7 @@ impl Signals {
         s.egpu_loading = ui.slow.usbgpu_loading;
         s.egpu_active = ui.slow.usbgpu_active;
         s.egpu_failed = ui.slow.usbgpu_startup_failed;
+        s.light_sensor = ui.light_sensor as f32;
         s.car_seen = sm.topic("carState").is_ok_and(|topic| topic.seen);
         let _ = car(&mut s, sm);
         let _ = selfdrive(&mut s, sm);
@@ -392,6 +399,7 @@ impl Signals {
         fix(&mut self.cal_perc, 100.0);
         fix(&mut self.desired_speed, 0.0);
         fix(&mut self.valid_road_limit_kph, 0.0);
+        fix(&mut self.light_sensor, -1.0);
         for obs in &mut self.pass_obs {
             if !obs.valid
                 || !obs.d_rel.is_finite()
@@ -509,6 +517,7 @@ fn car(s: &mut Signals, sm: &State) -> Read {
     s.set_kph = cs.get_v_cruise();
     s.cluster_ratio = cs.get_v_clu_ratio();
     s.brake_hold = cs.get_brake_hold_active();
+    s.navi_tunnel = cs.get_navi_tunnel();
     Ok(())
 }
 

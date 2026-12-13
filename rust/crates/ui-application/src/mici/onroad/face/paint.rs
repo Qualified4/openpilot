@@ -126,6 +126,7 @@ struct Lids {
     lid_t: f32,
     tilt: f32,
     lid_b: f32,
+    squint_b: f32,
     bend: f32,
     star: f32,
     swirl: f32,
@@ -725,8 +726,17 @@ fn eye_raw(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f
     }
     let mut tp = cy - h / 2.0 + cut;
     let mut bt = cy + h / 2.0 - cut;
-    let lid = cy - h / 2.0 + h * o.lid_t + o.tilt * xn * mir * h * 0.32;
+    let top_arch = if o.squint_b > 0.001 && o.lid_t > 0.14 {
+        (o.lid_t - 0.14) * h * 0.12 * (1.0 - xn * xn)
+    } else {
+        0.0
+    };
+    let lid = cy - h / 2.0 + h * o.lid_t + o.tilt * xn * mir * h * 0.32 + top_arch;
     tp = tp.max(lid);
+    if o.squint_b > 0.001 {
+        let lift = h * o.squint_b * (0.68 + 0.32 * (1.0 - xn * xn));
+        bt = bt.min(cy + h / 2.0 - lift);
+    }
     if o.lid_b > 0.001 {
         let sx = (1.0 - xn * xn).max(0.0).sqrt();
         let at = cy + h * 0.16 - h * 0.46 * sx;
@@ -1574,7 +1584,7 @@ impl Painter {
         let hop_y = -(sin(t * 6.5)).abs() * 9.0 * hop;
         let fx = 268.0;
         let fy = 112.0 + hop_y + br * 1.2;
-        let sep = 128.0;
+        let sep = 128.0 + tg.sep_delta;
         let (gx, gy) = (v(F::Gx), v(F::Gy));
         let gv = rig.spring(F::Gx).v.abs() + rig.spring(F::Gy).v.abs();
         // no squash & stretch during the 도리도리 head shake: at its speed the eyes pulse ±15 %
@@ -1665,8 +1675,8 @@ impl Painter {
             pen.mesh(&self.mesh.points, &self.mesh.colors)?;
         }
 
-        // Suppress idle blinks while asleep and restart their clock after waking.
-        let suppress_blink = tg.sleep.is_some();
+        // Suppress idle blinks while asleep or during active tunnel transitions and restart their clock after.
+        let suppress_blink = tg.sleep.is_some() || tg.suppress_blink;
         if suppress_blink || t < self.blink_origin {
             self.blink_origin = t;
         }
@@ -1751,6 +1761,7 @@ impl Painter {
                 lid_t: clamp(v(F::LidT), 0.0, 1.0) * (1.0 - e1),
                 tilt: v(F::Tilt) * (1.0 - e1),
                 lid_b: clamp(v(F::LidB), 0.0, 1.0) * (1.0 - e1),
+                squint_b: clamp(tg.squint_b, 0.0, 0.5) * (1.0 - e1),
                 bend: v(F::Bend),
                 star: clamp(v(F::Star), 0.0, 1.0) * (1.0 - e1),
                 swirl: v(F::Swirl) * (1.0 - e1),

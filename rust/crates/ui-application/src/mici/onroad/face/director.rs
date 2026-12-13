@@ -86,6 +86,8 @@ pub struct Overlays {
     pub wake_age: Option<f32>,
     /// Seconds since the doze settled again after a passing car startled it (negative before that).
     pub resleep_age: Option<f32>,
+    /// True when `Scene::TunnelEntry` / `Scene::TunnelExit` represents a bright daytime contrast.
+    pub tunnel_day: bool,
 }
 
 /// One control axis switching while the other state (engaged) holds.
@@ -492,10 +494,175 @@ enum CameraCue {
     Returning,
 }
 
+const TUNNEL_DEBOUNCE: f64 = 0.25;
+const TUNNEL_DAY_ENTRY_DUR: f64 = 3.0;
+const TUNNEL_DAY_EXIT_DUR: f64 = 3.0;
+const TUNNEL_NIGHT_ENTRY_DUR: f64 = 2.4;
+const TUNNEL_NIGHT_EXIT_DUR: f64 = 2.05;
+/// Real-car `UiState.light_sensor = 100 - wideRoadCameraState.exposureValPercent`:
+/// daytime outdoor median ~99.5% (0.5% exp), nighttime outdoor median ~95.1–95.2% (4.8–4.9% exp).
+const TUNNEL_DAY_LIGHT_MIN: f32 = 97.0;
+/// Expire stale outdoor brightness baseline if `light_sensor` is missing/invalid for this long.
+const TUNNEL_LIGHT_EXPIRE: f64 = 30.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TunnelKind {
+    Entry,
+    Exit,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TunnelCue {
+    kind: TunnelKind,
+    is_day: bool,
+    start: f64,
+    duration: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct TunnelState {
+    armed: bool,
+    raw: bool,
+    since: f64,
+    in_tunnel: bool,
+    entered_day: bool,
+    outdoor_light: Option<f32>,
+    last_light_t: Option<f64>,
+    active: Option<TunnelCue>,
+}
+
+impl TunnelState {
+    fn reset(&mut self, now: f64) {
+        *self = Self {
+            since: now,
+            ..Self::default()
+        };
+    }
+
+    fn step(
+        &mut self,
+        now: f64,
+        s: &Signals,
+        gear: Gear,
+        eligible: bool,
+    ) -> Option<(Scene, f64, bool)> {
+        if !s.started || !s.car_fresh {
+            self.reset(now);
+            return None;
+        }
+        // Track slow outdoor ambient baseline while outside a tunnel so portal shadowing
+        // right before `naviTunnel: 0->1` does not misclassify daytime entry as night.
+        // Ignore NaN/non-finite samples and expire stale daytime baselines after sustained loss.
+        let light_valid = s.light_sensor.is_finite() && s.light_sensor >= 0.0;
+        if !self.in_tunnel && !s.navi_tunnel {
+            if light_valid {
+                let dt = self
+                    .last_light_t
+                    .map_or(0.0, |last| (now - last).clamp(0.0, 1.0))
+                    as f32;
+                self.last_light_t = Some(now);
+                self.outdoor_light = Some(match self.outdoor_light {
+                    Some(prev) if dt > 0.0 => {
+                        let alpha = (dt / 5.0).clamp(0.0, 0.25);
+                        prev + (s.light_sensor - prev) * alpha
+                    }
+                    Some(prev) => prev,
+                    None => s.light_sensor,
+                });
+            } else if self
+                .last_light_t
+                .is_some_and(|last| now - last >= TUNNEL_LIGHT_EXPIRE)
+            {
+                self.outdoor_light = None;
+                self.last_light_t = None;
+            }
+        }
+        if !self.armed {
+            self.armed = true;
+            self.raw = s.navi_tunnel;
+            self.since = now;
+            self.in_tunnel = s.navi_tunnel;
+            self.entered_day = false;
+            return None;
+        }
+        if s.navi_tunnel != self.raw {
+            self.raw = s.navi_tunnel;
+            self.since = now;
+        }
+        let moving_drive = gear == Gear::Drive && !s.standstill && s.v_ego >= 1.0;
+        if self.raw != self.in_tunnel && now - self.since >= TUNNEL_DEBOUNCE - 1e-6 {
+            self.in_tunnel = self.raw;
+            if moving_drive {
+                if self.in_tunnel {
+                    let fresh_outdoor = self
+                        .last_light_t
+                        .is_some_and(|last| now - last < TUNNEL_LIGHT_EXPIRE)
+                        .then_some(self.outdoor_light)
+                        .flatten();
+                    let baseline = fresh_outdoor.or_else(|| light_valid.then_some(s.light_sensor));
+                    let is_day = baseline.is_some_and(|l| l >= TUNNEL_DAY_LIGHT_MIN);
+                    self.entered_day = is_day;
+                    self.active = Some(TunnelCue {
+                        kind: TunnelKind::Entry,
+                        is_day,
+                        start: now,
+                        duration: if is_day {
+                            TUNNEL_DAY_ENTRY_DUR
+                        } else {
+                            TUNNEL_NIGHT_ENTRY_DUR
+                        },
+                    });
+                } else {
+                    let is_day = if light_valid && s.light_sensor >= TUNNEL_DAY_LIGHT_MIN {
+                        true
+                    } else if self.entered_day {
+                        if light_valid {
+                            s.light_sensor >= 80.0
+                        } else {
+                            self.last_light_t
+                                .is_some_and(|last| now - last < TUNNEL_LIGHT_EXPIRE)
+                        }
+                    } else {
+                        false
+                    };
+                    self.entered_day = false;
+                    self.active = Some(TunnelCue {
+                        kind: TunnelKind::Exit,
+                        is_day,
+                        start: now,
+                        duration: if is_day {
+                            TUNNEL_DAY_EXIT_DUR
+                        } else {
+                            TUNNEL_NIGHT_EXIT_DUR
+                        },
+                    });
+                }
+            } else {
+                self.entered_day = false;
+                self.active = None;
+            }
+        }
+        self.active = self
+            .active
+            .filter(|cue| now - cue.start < cue.duration && gear == Gear::Drive && !s.standstill);
+        if !eligible {
+            return None;
+        }
+        self.active.map(|cue| {
+            let scene = match cue.kind {
+                TunnelKind::Entry => Scene::TunnelEntry,
+                TunnelKind::Exit => Scene::TunnelExit,
+            };
+            (scene, cue.start, cue.is_day)
+        })
+    }
+}
+
 pub struct Director {
     camera: CameraCue,
     motion: MotionEdges,
     pass: PassWatch,
+    tunnel: TunnelState,
     last: Option<f64>,
     scene: Scene,
     scene_start: f64,
@@ -537,6 +704,7 @@ impl Director {
             camera: CameraCue::Normal,
             motion: MotionEdges::default(),
             pass: PassWatch::new(),
+            tunnel: TunnelState::default(),
             last: None,
             scene: Scene::Boot,
             scene_start: 0.0,
@@ -675,6 +843,7 @@ impl Director {
         if reset {
             self.motion = MotionEdges::default();
             self.pass.reset(now);
+            self.tunnel.reset(now);
             self.highlight = Highlight::None;
             self.gear.since = now;
             self.face_lost_since = None;
@@ -826,6 +995,20 @@ impl Director {
             dm_look = clear && scene == Scene::DmLook;
             scene
         };
+        let tunnel_eligible = s.car_fresh
+            && self.camera == CameraCue::Normal
+            && !self.lead
+            && !s.lane_change
+            && !s.left_blinker
+            && !s.right_blinker
+            && matches!(scene, Scene::Cruise | Scene::Ready);
+        let tunnel = self.tunnel.step(now, &s, gear, tunnel_eligible);
+        if let Some((t_scene, start, _)) = tunnel {
+            timeline = Some((start, 0.0));
+            scene = t_scene;
+            ordinary = false;
+            dm_look = false;
+        }
         let pass = self
             .pass
             .step(now, &s, ordinary, dm_look, self.motion.stopped_since)
@@ -924,6 +1107,7 @@ impl Director {
         } else {
             ParkMood::Normal
         };
+        overlays.tunnel_day = tunnel.is_some_and(|(_, _, is_day)| is_day);
         self.prev = s;
         Output {
             scene,

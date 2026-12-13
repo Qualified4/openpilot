@@ -5344,3 +5344,431 @@ fn stale_car_fresh_false_with_residual_drive_does_not_retrigger_gear_d() {
     );
     assert_ne!(tg_stale.gear, b'D');
 }
+
+#[test]
+fn tunnel_day_entry_and_exit_follow_approved_motion_and_glare_squint() {
+    let outdoor_day = Signals {
+        light_sensor: 99.5, // real-car daytime outdoor (0.5% exposureValPercent)
+        navi_tunnel: false,
+        ..driving()
+    };
+    let portal_entry = Signals {
+        light_sensor: 96.3, // portal darkening right at 0->1 edge (00000487--18)
+        navi_tunnel: true,
+        ..driving()
+    };
+    let inside_tunnel = Signals {
+        light_sensor: 81.5, // real-car daytime inside tunnel (18.5% exposureValPercent)
+        navi_tunnel: true,
+        ..driving()
+    };
+    let exit_day = Signals {
+        light_sensor: 98.0, // real-car daytime exit (2.0% exposureValPercent)
+        navi_tunnel: false,
+        ..driving()
+    };
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    let mut rig = Rig::new();
+    let mut painter = Painter::new();
+
+    // Establish outdoor daytime baseline.
+    for out in run(&mut d, &mut now, outdoor_day, 2.0) {
+        rig.update(DT as f32, now as f32, targets(&out, &DAY));
+    }
+
+    // Enter tunnel: debounces 0.25s, then plays 3.0s daytime TunnelEntry.
+    let entry_frames = run(&mut d, &mut now, portal_entry, 1.0);
+    let peak_entry = entry_frames
+        .iter()
+        .find(|o| o.scene == Scene::TunnelEntry && o.t >= 0.65)
+        .expect("daytime TunnelEntry must trigger and reach peak");
+    assert!(peak_entry.overlays.tunnel_day);
+    let tg_entry = targets(peak_entry, &DAY);
+    assert!(tg_entry.face[F::Ew as usize] > 70.0);
+    assert!(tg_entry.face[F::Eh as usize] > 87.0);
+    assert!(tg_entry.face[F::Er as usize] > 34.5);
+    assert!(tg_entry.sep_delta > 2.0);
+    assert!(tg_entry.face[F::Gy as usize] < -3.0);
+    assert_eq!(tg_entry.squint_b, 0.0);
+    assert!(tg_entry.suppress_blink);
+
+    // Settle inside tunnel after 3.0s entry animation completes.
+    let inside_frames = run(&mut d, &mut now, inside_tunnel, 3.0);
+    assert_eq!(
+        last(&inside_frames).scene,
+        Scene::Cruise,
+        "inside tunnel must settle back to calm Cruise"
+    );
+
+    // Exit tunnel into bright daytime sun: debounces 0.25s, then plays 3.0s daytime TunnelExit.
+    let exit_frames = run(&mut d, &mut now, exit_day, 1.4);
+    let peak_exit = exit_frames
+        .iter()
+        .find(|o| o.scene == Scene::TunnelExit && o.t >= 0.85)
+        .expect("daytime TunnelExit must trigger and reach glare peak");
+    assert!(peak_exit.overlays.tunnel_day);
+    let tg_exit = targets(peak_exit, &DAY);
+    assert!(tg_exit.face[F::LidT as usize] > 0.30);
+    assert!(tg_exit.squint_b > 0.18);
+    assert!(tg_exit.face[F::Tilt as usize] > 0.12);
+    assert!(tg_exit.sep_delta < -3.5);
+    assert!(tg_exit.face[F::Eh as usize] < 71.0);
+    assert!(tg_exit.face[F::Gy as usize] > 3.5);
+    assert!(tg_exit.face[F::Rot as usize] > 0.015);
+    assert!(tg_exit.suppress_blink);
+
+    // Render through Rig + Painter to confirm clean emerald glare-squint rendering.
+    rig.update(DT as f32, now as f32, tg_exit);
+    let mut raster = Raster::new(W as usize, H as usize);
+    let mut pen = Pen {
+        draw: &mut raster,
+        ox: 0.0,
+        oy: 0.0,
+        s: 1.0,
+        calls: 0,
+    };
+    painter
+        .paint(&mut pen, &rig, &DAY, now as f32, None)
+        .unwrap();
+    let emerald_px = raster
+        .px
+        .iter()
+        .filter(|px| px[1] > 100.0 && px[1] > px[0])
+        .count();
+    assert!(
+        emerald_px > 500,
+        "TunnelExit must paint visible emerald eyes"
+    );
+
+    // Settle back to Cruise after 3.0s exit animation completes.
+    let after_exit = run(&mut d, &mut now, exit_day, 3.0);
+    assert_eq!(last(&after_exit).scene, Scene::Cruise);
+}
+
+#[test]
+fn tunnel_night_entry_is_minimal_and_exit_has_zero_glare_squint() {
+    // Real-car nighttime outdoor light_sensor (~95.1%, 4.9% exposureValPercent from 0000044a/0000044b).
+    let outdoor_night = Signals {
+        light_sensor: 95.1,
+        navi_tunnel: false,
+        ..driving()
+    };
+    let inside_night = Signals {
+        light_sensor: 90.0,
+        navi_tunnel: true,
+        ..driving()
+    };
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    run(&mut d, &mut now, outdoor_night, 2.0);
+
+    let entry = run(&mut d, &mut now, inside_night, 1.0);
+    let peak_entry = entry
+        .iter()
+        .find(|o| o.scene == Scene::TunnelEntry && o.t >= 0.55)
+        .expect("nighttime TunnelEntry must trigger");
+    assert!(!peak_entry.overlays.tunnel_day);
+    let tg_entry = targets(peak_entry, &DAY);
+    assert!(tg_entry.face[F::Eh as usize] > 78.5 && tg_entry.face[F::Eh as usize] < 80.5);
+    assert!(tg_entry.face[F::Er as usize] < 32.0);
+    assert!(
+        (0.089..=0.095).contains(&tg_entry.face[F::LidT as usize]),
+        "night entry upper lid must follow approved 0.12->0.09 curve, got {}",
+        tg_entry.face[F::LidT as usize]
+    );
+    assert_eq!(tg_entry.sep_delta, 0.0);
+    assert_eq!(tg_entry.squint_b, 0.0);
+
+    run(&mut d, &mut now, inside_night, 2.5);
+    let exit = run(&mut d, &mut now, outdoor_night, 1.2);
+    let peak_exit = exit
+        .iter()
+        .find(|o| o.scene == Scene::TunnelExit && o.t >= 0.60)
+        .expect("nighttime TunnelExit must trigger");
+    assert!(!peak_exit.overlays.tunnel_day);
+    let tg_exit = targets(peak_exit, &DAY);
+    assert_eq!(
+        tg_exit.squint_b, 0.0,
+        "nighttime exit must have zero lower-lid squint"
+    );
+    assert_eq!(
+        tg_exit.face[F::Tilt as usize],
+        0.0,
+        "nighttime exit must have zero tilt"
+    );
+    assert_eq!(
+        tg_exit.sep_delta, 0.0,
+        "nighttime exit must not narrow eye spacing"
+    );
+    assert_eq!(tg_exit.face[F::Rot as usize], 0.0);
+    assert!(tg_exit.face[F::LidT as usize] <= 0.011);
+}
+
+#[test]
+fn tunnel_false_trigger_prevention_and_high_priority_non_interference() {
+    let day_out = Signals {
+        light_sensor: 99.5,
+        navi_tunnel: false,
+        ..driving()
+    };
+    let day_dark_no_tunnel = Signals {
+        light_sensor: 81.5,
+        navi_tunnel: false,
+        ..driving()
+    };
+    let day_in = Signals {
+        light_sensor: 81.5,
+        navi_tunnel: true,
+        ..driving()
+    };
+
+    // 1. Brightness drop alone (underpass/shadow/night rain) without navi_tunnel never triggers.
+    let mut d = Director::new();
+    let mut now = 0.0;
+    run(&mut d, &mut now, day_out, 1.5);
+    let shadow = run(&mut d, &mut now, day_dark_no_tunnel, 2.0);
+    let bright_again = run(&mut d, &mut now, day_out, 2.0);
+    assert!(shadow
+        .iter()
+        .chain(bright_again.iter())
+        .all(|o| !matches!(o.scene, Scene::TunnelEntry | Scene::TunnelExit)));
+
+    // 2. Short CAN glitch (< 0.25s debounce) never triggers.
+    let glitch = run(&mut d, &mut now, day_in, 0.15);
+    let recover = run(&mut d, &mut now, day_out, 0.5);
+    assert!(glitch
+        .iter()
+        .chain(recover.iter())
+        .all(|o| !matches!(o.scene, Scene::TunnelEntry | Scene::TunnelExit)));
+
+    // 3. Starting already inside a tunnel never fires a spurious entry.
+    let mut d_in = Director::new();
+    let mut now_in = 0.0;
+    let booted_in = run(&mut d_in, &mut now_in, day_in, 1.0);
+    assert!(booted_in.iter().all(|o| o.scene != Scene::TunnelEntry));
+
+    // 4. Standstill / Park / Reverse / stale car_fresh never triggers.
+    let mut d_stop = Director::new();
+    let mut now_stop = 0.0;
+    let stopped = Signals {
+        v_ego: 0.0,
+        standstill: true,
+        light_sensor: 99.5,
+        ..driving()
+    };
+    run(&mut d_stop, &mut now_stop, stopped, 1.0);
+    let stop_in = run(
+        &mut d_stop,
+        &mut now_stop,
+        Signals {
+            navi_tunnel: true,
+            ..stopped
+        },
+        0.8,
+    );
+    assert!(stop_in.iter().all(|o| o.scene != Scene::TunnelEntry));
+
+    // 5. High-priority scenes (FCW, Lane change, Reverse, Speedup) always preempt TunnelEntry.
+    let mut d_hi = Director::new();
+    let mut now_hi = 0.0;
+    run(&mut d_hi, &mut now_hi, day_out, 1.5);
+    let entered = run(&mut d_hi, &mut now_hi, day_in, 0.5);
+    assert_eq!(last(&entered).scene, Scene::TunnelEntry);
+
+    // Lane change preempts TunnelEntry.
+    let mut lane = day_in;
+    lane.left_blinker = true;
+    lane.lane_change = true;
+    now_hi += DT;
+    assert_eq!(d_hi.step(now_hi, lane).scene, Scene::Lane);
+
+    // Confirmed Reverse preempts TunnelEntry.
+    let mut d_rev = Director::new();
+    let mut now_rev = 0.0;
+    run(&mut d_rev, &mut now_rev, day_out, 1.5);
+    assert_eq!(
+        last(&run(&mut d_rev, &mut now_rev, day_in, 0.5)).scene,
+        Scene::TunnelEntry
+    );
+    let rev = Signals {
+        gear: Gear::Reverse,
+        v_ego: 0.0,
+        standstill: true,
+        ..day_in
+    };
+    let rev_frames = run(&mut d_rev, &mut now_rev, rev, 0.6);
+    assert_eq!(last(&rev_frames).scene, Scene::GearR);
+
+    // FCW preempts TunnelEntry.
+    let mut fcw = day_in;
+    fcw.events = Events(Events::FCW);
+    now_hi += DT;
+    assert_eq!(d_hi.step(now_hi, fcw).scene, Scene::Fcw);
+}
+
+#[test]
+fn tunnel_does_not_cover_close_lead_or_combined_lead_and_lane_change() {
+    let day_out = Signals {
+        light_sensor: 99.5,
+        navi_tunnel: false,
+        ..driving()
+    };
+    let close_lead_in = Signals {
+        light_sensor: 81.5,
+        navi_tunnel: true,
+        lead: true,
+        lead_d: 12.0,
+        lead_v: 15.0,
+        ..driving()
+    };
+    let close_lead_and_lane_in = Signals {
+        left_blinker: true,
+        lane_change: true,
+        ..close_lead_in
+    };
+
+    let mut d = Director::new();
+    let mut now = 0.0;
+    run(&mut d, &mut now, day_out, 1.5);
+
+    // Close lead alone must never be covered by TunnelEntry.
+    let lead_frames = run(&mut d, &mut now, close_lead_in, 1.0);
+    assert!(
+        lead_frames.iter().all(|o| o.scene == Scene::Lead),
+        "close lead must not be covered by TunnelEntry"
+    );
+
+    // Combined close lead + lane change must also never be covered by TunnelEntry.
+    let combo_frames = run(&mut d, &mut now, close_lead_and_lane_in, 1.0);
+    assert!(
+        combo_frames
+            .iter()
+            .all(|o| !matches!(o.scene, Scene::TunnelEntry | Scene::TunnelExit)),
+        "combined close lead + lane change must never be covered by tunnel scenes"
+    );
+}
+
+#[test]
+fn tunnel_light_sensor_nan_is_ignored_and_missing_baseline_expires() {
+    let day_out = Signals {
+        light_sensor: 99.5,
+        navi_tunnel: false,
+        ..driving()
+    };
+    let nan_out = Signals {
+        light_sensor: f32::NAN,
+        navi_tunnel: false,
+        ..driving()
+    };
+    let missing_out = Signals {
+        light_sensor: -1.0,
+        navi_tunnel: false,
+        ..driving()
+    };
+    let missing_in = Signals {
+        light_sensor: -1.0,
+        navi_tunnel: true,
+        ..driving()
+    };
+
+    // 1. Brief NaN/Inf spike does not corrupt a fresh daytime baseline.
+    let mut d1 = Director::new();
+    let mut now1 = 0.0;
+    run(&mut d1, &mut now1, day_out, 2.0);
+    run(&mut d1, &mut now1, nan_out, 0.5);
+    let entry1 = run(&mut d1, &mut now1, missing_in, 0.8);
+    let seen1 = entry1
+        .iter()
+        .find(|o| o.scene == Scene::TunnelEntry)
+        .expect("TunnelEntry after brief NaN");
+    assert!(
+        seen1.overlays.tunnel_day,
+        "brief NaN must be ignored without corrupting fresh daytime baseline"
+    );
+
+    // 2. Sustained missing light_sensor (>= 30s) expires the old daytime baseline -> night/calm.
+    let mut d2 = Director::new();
+    let mut now2 = 0.0;
+    run(&mut d2, &mut now2, day_out, 2.0);
+    run(&mut d2, &mut now2, missing_out, 31.0);
+    let entry2 = run(&mut d2, &mut now2, missing_in, 0.8);
+    let seen2 = entry2
+        .iter()
+        .find(|o| o.scene == Scene::TunnelEntry)
+        .expect("TunnelEntry after expired light_sensor");
+    assert!(
+        !seen2.overlays.tunnel_day,
+        "expired light_sensor (>=30s) must not reuse stale daytime baseline"
+    );
+}
+
+#[test]
+fn tunnel_rlog_replay_transitions_cleanly() {
+    // Default synthetic profile matching 00000487--261543f518--18--rlog.zst (60s daytime tunnel),
+    // or full 1200-frame real rlog TSV when `MICI_TUNNEL_RLOG_TSV` is provided.
+    let mut d = Director::new();
+    let mut entries = 0usize;
+    let mut exits = 0usize;
+    let mut day_entries = 0usize;
+    let mut day_exits = 0usize;
+    let mut prev = Scene::Boot;
+    let mut feed = |t: f64, tun: bool, ls: f32, v_ego: f32, standstill: bool| {
+        let s = Signals {
+            navi_tunnel: tun,
+            light_sensor: ls,
+            v_ego,
+            standstill,
+            ..driving()
+        };
+        let out = d.step(t, s);
+        if out.scene == Scene::TunnelEntry && prev != Scene::TunnelEntry {
+            entries += 1;
+            if out.overlays.tunnel_day {
+                day_entries += 1;
+            }
+        }
+        if out.scene == Scene::TunnelExit && prev != Scene::TunnelExit {
+            exits += 1;
+            if out.overlays.tunnel_day {
+                day_exits += 1;
+            }
+        }
+        prev = out.scene;
+    };
+    if let Ok(path) = std::env::var("MICI_TUNNEL_RLOG_TSV") {
+        let text = std::fs::read_to_string(&path).expect("read MICI_TUNNEL_RLOG_TSV");
+        for line in text.lines() {
+            let mut cols = line.split('\t');
+            let t: f64 = cols.next().unwrap().parse().unwrap();
+            let tun = cols.next().unwrap() == "1";
+            let ls: f32 = cols.next().unwrap().parse().unwrap();
+            let v_ego: f32 = cols.next().unwrap().parse().unwrap();
+            let standstill = cols.next().unwrap() == "1";
+            feed(t, tun, ls, v_ego, standstill);
+        }
+    } else {
+        for i in 0..1200 {
+            let t = i as f64 * DT;
+            let tun = (9.9..19.5).contains(&t);
+            let ls = if tun {
+                if t < 10.2 {
+                    96.3
+                } else {
+                    81.5
+                }
+            } else if (19.5..19.8).contains(&t) {
+                98.0
+            } else {
+                99.5
+            };
+            feed(t, tun, ls, 22.0, false);
+        }
+    }
+    assert_eq!(entries, 1, "expected exactly 1 TunnelEntry across segment");
+    assert_eq!(exits, 1, "expected exactly 1 TunnelExit across segment");
+    assert_eq!(day_entries, 1, "expected daytime classification on entry");
+    assert_eq!(day_exits, 1, "expected daytime classification on exit");
+}

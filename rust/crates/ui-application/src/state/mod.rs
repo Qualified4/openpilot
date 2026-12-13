@@ -91,7 +91,9 @@ impl UiState {
             self.panda_type = 0;
         }
         if input.wide_updated {
-            self.light_sensor = (100.0 - input.exposure_percent).max(0.0);
+            if input.exposure_percent.is_finite() {
+                self.light_sensor = (100.0 - input.exposure_percent).max(0.0);
+            }
         } else if !input.wide_alive || !input.wide_valid {
             self.light_sensor = -1.0;
         }
@@ -132,5 +134,47 @@ impl UiState {
             self.param_update_time = input.now;
         }
         Ok(transitions)
+    }
+}
+
+#[cfg(test)]
+mod light_sensor_tests {
+    use super::*;
+    use openpilot_params::Params;
+
+    #[test]
+    fn non_finite_exposure_percent_is_ignored_without_becoming_zero() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let params = Params::open(root.path(), "d").expect("params");
+        let mut ui = UiState::new(&params, 0.0, ModelStatus::default()).expect("ui");
+        let base = Input {
+            wide_updated: true,
+            wide_alive: true,
+            wide_valid: true,
+            exposure_percent: 0.5,
+            ..Input::default()
+        };
+        ui.update(&base, &params, ModelStatus::default())
+            .expect("valid update");
+        assert!((ui.light_sensor - 99.5).abs() < 1e-6);
+
+        let nan_in = Input {
+            exposure_percent: f64::NAN,
+            ..base.clone()
+        };
+        ui.update(&nan_in, &params, ModelStatus::default())
+            .expect("nan update");
+        assert!(
+            (ui.light_sensor - 99.5).abs() < 1e-6,
+            "NaN exposure must be ignored instead of turning into 0.0"
+        );
+
+        let inf_in = Input {
+            exposure_percent: f64::INFINITY,
+            ..base
+        };
+        ui.update(&inf_in, &params, ModelStatus::default())
+            .expect("inf update");
+        assert!((ui.light_sensor - 99.5).abs() < 1e-6);
     }
 }

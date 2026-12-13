@@ -106,6 +106,8 @@ scenes! {
     PassLook => ("pass_look", P2),
     ParkWake => ("park_wake", P2),
     TouchWake => ("touch_wake", P2),
+    TunnelEntry => ("tunnel_entry", P3),
+    TunnelExit => ("tunnel_exit", P3),
 }
 
 impl Scene {
@@ -152,6 +154,8 @@ impl Scene {
                 | Scene::Bump
                 | Scene::School
                 | Scene::PassLook
+                | Scene::TunnelEntry
+                | Scene::TunnelExit
         )
     }
 }

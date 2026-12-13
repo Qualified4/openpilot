@@ -278,6 +278,7 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         let data = super::state_navigation::data(state)?;
         camera = state.navigation.pv5_camera_warning(&data.input())?;
     }
+    ret.set_navi_tunnel(fresh_hda_4a3_tunnel(&state.inputs, now)?);
     let step = if state.capabilities.gear {
         pt(state, ("GEAR", "GEAR_STEP"), now)?
     } else {
@@ -351,4 +352,100 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         .navigation_policy
         .filter_buttons(events, state.navigation_long_press);
     state_fields::button_list(ret, &events)
+}
+
+/// Maximum age for `0x4A3 HDA_INFO_4A3` (5 Hz) before `naviTunnel` clears on reception loss.
+const HDA_INFO_4A3_MAX_AGE_NS: u64 = 1_000_000_000;
+
+fn fresh_hda_4a3_tunnel(inputs: &super::parser_inputs::Inputs, now: u64) -> Result<bool, Error> {
+    if !inputs.message_fresh(Channel::Pt, "HDA_INFO_4A3", 8, now, HDA_INFO_4A3_MAX_AGE_NS) {
+        return Ok(false);
+    }
+    let data = inputs.values(Channel::Pt, "HDA_INFO_4A3")?;
+    Ok(data.get("TunnelExist").is_some_and(|value| *value == 1.))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brands::hyundai::{diagnostics::Diagnostics, parser_inputs::Inputs};
+    use openpilot_can::{dbc::Dbc, parser::Parser, Frame, Packet};
+    use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+    fn test_inputs() -> Inputs {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
+        let dbc = Arc::new(Dbc::load(&path).expect("load canfd dbc"));
+        let mut pt = Parser::new(Arc::clone(&dbc), 0, 1_000_000_000);
+        pt.controls_ready = true;
+        Inputs {
+            diagnostics: Diagnostics::default(),
+            pt,
+            cam: Parser::new(dbc, 2, 1_000_000_000),
+            alt: None,
+            pedal: None,
+            captures: BTreeMap::new(),
+            values_cache: Default::default(),
+        }
+    }
+
+    fn receive_pt(inputs: &mut Inputs, now: u64, address: u32, data: Vec<u8>) {
+        inputs
+            .pt
+            .update(&[Packet {
+                mono_time: now,
+                frames: vec![Frame {
+                    address,
+                    data,
+                    bus: 0,
+                }],
+            }])
+            .expect("pt update");
+    }
+
+    #[test]
+    fn hda_4a3_tunnel_clears_on_timeout_and_ignores_0x364_capture_key() {
+        let mut inputs = test_inputs();
+        let t0 = 1_000_000_000_u64;
+        // TunnelExist = 1 at bit 38 (2 bits, little-endian) -> byte 4 bit 6 = 0x40.
+        let tunnel_on = (1_u64 << 38).to_le_bytes().to_vec();
+        let tunnel_off = 0_u64.to_le_bytes().to_vec();
+
+        // 1. Fresh 0x4A3 (1187) with TunnelExist=1 -> true.
+        receive_pt(&mut inputs, t0, 0x4A3, tunnel_on.clone());
+        inputs
+            .capture((Channel::Pt, "HDA_INFO_4A3", "hda_info_4a3"), false, t0)
+            .expect("capture 0x4A3");
+        receive_pt(&mut inputs, t0 + 200_000_000, 0x4A3, tunnel_on);
+        assert!(
+            fresh_hda_4a3_tunnel(&inputs, t0 + 200_000_000).expect("fresh true"),
+            "fresh 0x4A3 with TunnelExist=1 must report naviTunnel=true"
+        );
+
+        // 2. Reception stops past 1.0s timeout -> immediately false (no latch).
+        assert!(
+            !fresh_hda_4a3_tunnel(&inputs, t0 + 1_300_000_000).expect("stale false"),
+            "stale 0x4A3 after reception loss must immediately clear naviTunnel"
+        );
+
+        // 3. Fresh 0x4A3 with TunnelExist=0 -> false.
+        let t_off = t0 + 1_400_000_000;
+        receive_pt(&mut inputs, t_off, 0x4A3, tunnel_off);
+        assert!(!fresh_hda_4a3_tunnel(&inputs, t_off).expect("tunnel_off false"));
+
+        // 4. PV5/EV4 0x364 mapped under the same "hda_info_4a3" capture key must never trigger.
+        let mut ev4_inputs = test_inputs();
+        receive_pt(&mut ev4_inputs, t0, 0x364, vec![0xFF; 8]);
+        ev4_inputs
+            .capture(
+                (Channel::Pt, "CANFD_HDA_INFO_364", "hda_info_4a3"),
+                false,
+                t0,
+            )
+            .expect("capture 0x364");
+        assert!(
+            !fresh_hda_4a3_tunnel(&ev4_inputs, t0).expect("ev4 0x364 ignored"),
+            "0x364 capture key must never set 0x4A3 naviTunnel"
+        );
+    }
 }
