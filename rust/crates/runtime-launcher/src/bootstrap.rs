@@ -126,17 +126,49 @@ fn is_confirmed_offroad_with_prefix(paths: &Paths, prefix: Result<String, env::V
         .is_some_and(|value| value.trim() == "0")
 }
 
+fn process_state_and_ppid(pid: u32) -> Option<(char, u32)> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let ppid = fields.next()?.parse::<u32>().ok()?;
+    Some((state, ppid))
+}
+
 fn process_alive_not_zombie(pid: u32) -> bool {
-    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+    process_state_and_ppid(pid).is_some_and(|(state, _)| !matches!(state, 'Z' | 'X' | 'x'))
+}
+
+fn pid_matches_or_descends_from(pid: u32, ancestor_pid: u32) -> bool {
+    const MAX_PPID_DEPTH: usize = 4;
+    if pid == 0 || ancestor_pid == 0 {
+        return false;
+    }
+    let Some((state, mut current)) = process_state_and_ppid(pid) else {
         return false;
     };
-    let Some((_, rest)) = stat.rsplit_once(')') else {
+    if matches!(state, 'Z' | 'X' | 'x') {
         return false;
-    };
-    let Some(state) = rest.split_whitespace().next() else {
-        return false;
-    };
-    !matches!(state, "Z" | "X" | "x")
+    }
+    if pid == ancestor_pid {
+        return true;
+    }
+    for _ in 0..MAX_PPID_DEPTH {
+        if current == ancestor_pid {
+            return process_alive_not_zombie(ancestor_pid);
+        }
+        if current <= 1 {
+            return false;
+        }
+        let Some((state, ppid)) = process_state_and_ppid(current) else {
+            return false;
+        };
+        if matches!(state, 'Z' | 'X' | 'x') || ppid == current {
+            return false;
+        }
+        current = ppid;
+    }
+    false
 }
 
 fn trial_ready_live(path: &std::path::Path, child_pid: u32) -> bool {
@@ -168,7 +200,10 @@ fn trial_ready_live(path: &std::path::Path, child_pid: u32) -> bool {
             return false;
         }
     }
-    if pid != Some(child_pid) {
+    let Some(pid) = pid.filter(|&p| p > 0) else {
+        return false;
+    };
+    if !pid_matches_or_descends_from(pid, child_pid) {
         return false;
     }
     let Some(ui_pid) = ui_pid.filter(|&p| p > 0) else {
@@ -869,25 +904,45 @@ mod manager_trial_tests {
             UnixStream::connect(env::var_os("CARROT_BOOT_LOCK_SOCKET").unwrap()).unwrap();
         let fd = openpilot_process_supervision::receive_boot_lock(&mut stream).unwrap();
         fd.unlock().unwrap();
+        let mut grandchild = None;
         if let Some(delay_ms) = env::var_os("DELTA_TEST_READY_DELAY_MS") {
             let delay = delay_ms.to_string_lossy().parse::<u64>().unwrap();
             thread::sleep(Duration::from_millis(delay));
             let ready_path = env::var_os(handoff::TRIAL_READY_ENV).unwrap();
             let ui_path = env::var_os(handoff::UI_READY_ENV).unwrap();
             assert_ne!(ready_path, ui_path);
-            let pid = env::var("DELTA_TEST_READY_PID")
-                .ok()
-                .unwrap_or_else(|| std::process::id().to_string());
-            let ui_pid = env::var("DELTA_TEST_READY_UI_PID")
-                .ok()
-                .unwrap_or_else(|| std::process::id().to_string());
-            fs::write(&ready_path, format!("pid={pid}\nui_pid={ui_pid}\n")).unwrap();
+            if env::var_os("DELTA_TEST_SPAWN_GRANDCHILD").is_some() {
+                let child = Command::new("/bin/sh")
+                    .args([
+                        "-c",
+                        "printf 'pid=%s\\nui_pid=%s\\n' \"$$\" \"$$\" > \"$1\"; exec sleep 30",
+                        "sh",
+                    ])
+                    .arg(&ready_path)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                grandchild = Some(child);
+            } else {
+                let pid = env::var("DELTA_TEST_READY_PID")
+                    .ok()
+                    .unwrap_or_else(|| std::process::id().to_string());
+                let ui_pid = env::var("DELTA_TEST_READY_UI_PID")
+                    .ok()
+                    .unwrap_or_else(|| std::process::id().to_string());
+                fs::write(&ready_path, format!("pid={pid}\nui_pid={ui_pid}\n")).unwrap();
+            }
         }
         let sleep_ms = env::var("DELTA_TEST_MANAGER_MS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(500);
         thread::sleep(Duration::from_millis(sleep_ms));
+        if let Some(mut child) = grandchild {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     #[test]
@@ -1001,6 +1056,108 @@ mod manager_trial_tests {
             watch(child, tp)
         })
         .unwrap_err();
+        assert!(err.to_string().contains("did not become healthy"));
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn trial_confirms_when_ready_written_by_grandchild_descendant() {
+        let (temp, paths, marker) = setup_trial_fixture();
+        let file = File::create(temp.path().join("lock")).unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut manager = Command::new(env::current_exe().unwrap());
+        manager
+            .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+            .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+            .env("DELTA_TEST_READY_DELAY_MS", "100")
+            .env("DELTA_TEST_SPAWN_GRANDCHILD", "1")
+            .env("DELTA_TEST_MANAGER_MS", "800")
+            .stdout(Stdio::null());
+        file.lock().unwrap();
+        let started = Instant::now();
+        let mut confirmed_at = None;
+        let mut watch = trial_watcher_with_timeout(&paths, Duration::from_secs(5));
+        let status = handoff::run_with_trial(
+            manager,
+            &file,
+            &stopped,
+            None,
+            true,
+            |child, trial_paths| {
+                let action = watch(child, trial_paths);
+                if confirmed_at.is_none() && !marker.exists() {
+                    confirmed_at = Some(started.elapsed());
+                }
+                action
+            },
+        )
+        .unwrap();
+        assert!(status.success());
+        assert!(
+            !marker.exists(),
+            "trial marker should be retired when grandchild writes trial-ready"
+        );
+        let confirmed_at = confirmed_at.expect("trial should confirm before manager exits");
+        assert!(
+            confirmed_at < Duration::from_secs(3),
+            "expected early confirmation, took {confirmed_at:?}"
+        );
+    }
+
+    #[test]
+    fn trial_rejects_unrelated_live_pid() {
+        let (temp, paths, marker) = setup_trial_fixture();
+        let mut unrelated = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let unrelated_pid = unrelated.id();
+
+        let ready_file = temp.path().join("unrelated-trial-ready");
+        fs::write(
+            &ready_file,
+            format!("pid={unrelated_pid}\nui_pid={unrelated_pid}\n"),
+        )
+        .unwrap();
+        assert!(
+            trial_ready_live(&ready_file, std::process::id()),
+            "direct child PID must be accepted"
+        );
+        // Spawn a second independent sibling to serve as an unrelated child_pid.
+        let mut other_sibling = Command::new("sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(
+            !trial_ready_live(&ready_file, other_sibling.id()),
+            "unrelated live sibling PID must be rejected"
+        );
+        let _ = other_sibling.kill();
+        let _ = other_sibling.wait();
+
+        let file = File::create(temp.path().join("lock")).unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut manager = Command::new(env::current_exe().unwrap());
+        manager
+            .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+            .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+            .env("DELTA_TEST_READY_DELAY_MS", "50")
+            .env("DELTA_TEST_READY_PID", unrelated_pid.to_string())
+            .env("DELTA_TEST_READY_UI_PID", unrelated_pid.to_string())
+            .env("DELTA_TEST_MANAGER_MS", "3000")
+            .stdout(Stdio::null());
+        file.lock().unwrap();
+        let mut watch = trial_watcher_with_timeout(&paths, Duration::from_millis(300));
+        let err = handoff::run_with_trial(manager, &file, &stopped, None, true, |child, tp| {
+            watch(child, tp)
+        })
+        .unwrap_err();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
         assert!(err.to_string().contains("did not become healthy"));
         assert!(marker.exists());
     }
@@ -1378,7 +1535,11 @@ mod p0_4_launcher_tests {
             "entries": [],
             "need_bytes": 0,
         });
-        fs::write(delta_dir.join("plan.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+        fs::write(
+            delta_dir.join("plan.json"),
+            serde_json::to_vec(&plan).unwrap(),
+        )
+        .unwrap();
         let journal = serde_json::json!({
             "state": state,
             "nonce": nonce,
@@ -1469,10 +1630,7 @@ mod p0_4_launcher_tests {
             );
             write_script(
                 &dir.join("openpilot-carrot-recovery"),
-                &format!(
-                    "#!/bin/sh\necho \"RECOVERY\" >> \"{}\"\n",
-                    events.display()
-                ),
+                &format!("#!/bin/sh\necho \"RECOVERY\" >> \"{}\"\n", events.display()),
             );
             write_script(&dir.join("openpilot-cweb-push"), "#!/bin/sh\nexit 0\n");
         }
@@ -1502,20 +1660,33 @@ mod p0_4_launcher_tests {
             log.contains(&format!("NEW_LAUNCH:PID={pid}:DELTA=UNSET")),
             "{log}"
         );
-        assert!(!log.contains("SPINNER:"), "spinner ran before fast exec: {log}");
-        assert!(!log.contains("RECOVERY"), "recovery ran before fast exec: {log}");
+        assert!(
+            !log.contains("SPINNER:"),
+            "spinner ran before fast exec: {log}"
+        );
+        assert!(
+            !log.contains("RECOVERY"),
+            "recovery ran before fast exec: {log}"
+        );
 
         // Case B: TRIAL already on new_gen (2nd boot) with finalized still present ->
         // early=Unchanged, spinner starts, recovery starts, NO "checking the downloaded update"!
         fs::remove_file(&events).unwrap();
         fs::create_dir_all(staging.join("finalized")).unwrap();
-        fs::write(paths.repository.join("rust/.device-built"), target.as_bytes()).unwrap();
+        fs::write(
+            paths.repository.join("rust/.device-built"),
+            target.as_bytes(),
+        )
+        .unwrap();
         let exe = env::current_exe().unwrap();
         write_script(
             &new_bin.join("openpilot-usbgpu-model"),
             "#!/bin/sh\nif [ \"$1\" = \"--present\" ]; then exit 1; fi\nexit 0\n",
         );
-        write_script(&new_bin.join("openpilot-carrot-web-watchdog"), "#!/bin/sh\nexit 0\n");
+        write_script(
+            &new_bin.join("openpilot-carrot-web-watchdog"),
+            "#!/bin/sh\nexit 0\n",
+        );
         write_script(
             &new_bin.join("openpilot-manager"),
             &format!(
@@ -1623,9 +1794,15 @@ mod p0_4_launcher_tests {
         let rb_log = wrap.path().join("rollback.log");
         write_script(
             &wrap_root.join("scripts/runtime_rollback.sh"),
-            &format!("#!/bin/sh\necho \"ROLLBACK:$*\" > \"{}\"\n", rb_log.display()),
+            &format!(
+                "#!/bin/sh\necho \"ROLLBACK:$*\" > \"{}\"\n",
+                rb_log.display()
+            ),
         );
-        write_script(&wrap_root.join("rust/bin/openpilot-launch"), "#!/bin/sh\nexit 42\n");
+        write_script(
+            &wrap_root.join("rust/bin/openpilot-launch"),
+            "#!/bin/sh\nexit 42\n",
+        );
         fs::write(wrap_staging.join(".update-trial"), "mode=delta\n").unwrap();
         let out = Command::new("bash")
             .arg(wrap_root.join("launch_openpilot.sh"))
@@ -1790,8 +1967,7 @@ mod p0_4_launcher_tests {
             .unwrap();
             let log = fs::read_to_string(&events).unwrap();
             assert!(
-                log.contains("--prepare-for-startup")
-                    && log.contains("--defer-companion-verify"),
+                log.contains("--prepare-for-startup") && log.contains("--defer-companion-verify"),
                 "launcher must pass --defer-companion-verify to --prepare-for-startup: {log}"
             );
             assert!(
