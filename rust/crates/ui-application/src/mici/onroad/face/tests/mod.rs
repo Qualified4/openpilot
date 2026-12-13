@@ -1,3 +1,4 @@
+mod bump;
 mod hud;
 mod live;
 mod native;
@@ -3440,7 +3441,7 @@ fn camera_sign_uses_only_the_current_stock_camera_limit() {
 }
 
 #[test]
-fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
+fn camera_sign_renders_beside_the_camera_and_clears_after_its_exit() {
     let (director, start) = settled();
     let mut face = FaceView::new();
     face.director = director;
@@ -3451,7 +3452,7 @@ fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
         width: W,
         height: H,
     };
-    for i in 0..=125 {
+    for i in 0..=132 {
         let s = match i {
             70..=71 => Signals {
                 fcw: true,
@@ -3494,9 +3495,15 @@ fn camera_sign_renders_beside_the_camera_and_clears_without_a_tail() {
         let label = font.is_some();
         assert_eq!(
             font,
-            (sign > 0.01).then_some(openpilot_ui_framework::text::Font::PretendardRaw),
+            (r.cues.sign.key.is_some() && r.cues.sign.sign().scale > 0.02)
+                .then_some(openpilot_ui_framework::text::Font::PretendardRaw),
             "frame {i}"
         );
+        match i {
+            70..=71 | 129.. => assert!(!label, "frame {i}"),
+            20..=69 | 110..=122 => assert!(label, "frame {i}"),
+            _ => {}
+        }
         assert!(labels.next().is_none(), "duplicate sign at frame {i}");
         assert!(!raster.texts.iter().any(|text| text == "70"));
         if matches!(i, 20 | 53 | 70 | 105 | 119..=124) {

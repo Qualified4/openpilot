@@ -1,12 +1,13 @@
-//! Typed cereal extraction from the final-source 30-service SubMaster boundary.
+//! Typed cereal extraction from the 31-service SubMaster boundary.
 use super::{ControlState, Input, Panda};
 use crate::Error;
 use openpilot_messaging::state::State;
-pub const SERVICES: [&str; 30] = [
+pub const SERVICES: [&str; 31] = [
     "modelV2",
     "controlsState",
     "onroadEvents",
     "liveCalibration",
+    "livePose",
     "radarState",
     "liveTracks",
     "deviceState",
@@ -171,6 +172,12 @@ reader!(
     "carOutput",
     CarOutput,
     openpilot_cereal::car_capnp::car_output::Reader<'_>
+);
+reader!(
+    live_pose,
+    "livePose",
+    LivePose,
+    openpilot_cereal::log_capnp::live_pose::Reader<'_>
 );
 reader!(
     live_parameters,

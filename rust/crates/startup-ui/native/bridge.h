@@ -68,6 +68,7 @@ public:
   void triangle(Point a, Point b, Point c, uint32_t color);
   void push_matrix();
   void pop_matrix();
+  void rotate(float degrees);
   void scale(float x, float y, float z);
   void translate(float x, float y, float z);
   void begin_capture();

@@ -2,7 +2,7 @@
 //! screen, so a graphic that leaves keeps its own direction and number while it shrinks away.
 use super::{
     director::Badge,
-    math::{ease, lerp},
+    math::{clamp, ease, lerp},
     scene::Scene,
     targets::{p, CaptionMotion, Targets},
 };
@@ -10,8 +10,15 @@ use super::{
 /// Age of a graphic that was already there on the first frame. Every idle period in `paint::hud`
 /// divides it, so a settled graphic is also at rest.
 const SETTLED: f32 = 168.0;
-pub const ICON_EXIT: f32 = 0.16;
+/// The top icon pops in upright, rests, and bursts into sparks.
+pub const ICON_IN: f32 = 0.24;
+pub const ICON_EXIT: f32 = 0.22;
+/// The limit sign turns into place, rests, and is drawn into its own centre.
+pub const SIGN_IN: f32 = 0.28;
+pub const SIGN_EXIT: f32 = 0.22;
 pub const CORNER_EXIT: f32 = 0.22;
+/// A graphic back within this time was never really gone: one missed message must not blink it.
+const DROPOUT: f32 = 0.1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cue<K> {
@@ -40,6 +47,12 @@ impl<K: Copy + PartialEq> Cue<K> {
         if want.is_some() {
             if self.key == want && !self.leaving {
                 self.age += dt;
+                return;
+            }
+            if self.key == want && self.age < DROPOUT {
+                self.leaving = false;
+                self.age = self.shown + dt;
+                self.shown = 0.0;
                 return;
             }
             *self = Self {
@@ -73,6 +86,88 @@ impl<K: Copy + PartialEq> Cue<K> {
             (lerp(1.0, 0.78, q), 1.0 - q)
         } else {
             (pop(self.age, 0.7, 1.08, 0.28), ease(self.age / 0.12))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SignPose {
+    pub scale: f32,
+    pub opacity: f32,
+    /// Radians, clockwise.
+    pub turn: f32,
+}
+
+impl SignPose {
+    fn entering(age: f32, changed: bool) -> Self {
+        let left = 1.0 - ease(age / SIGN_IN);
+        if changed {
+            // Only the number is new: a nudge, not a second entrance.
+            return Self {
+                scale: pop(age, 1.0, 1.08, SIGN_IN),
+                opacity: 1.0,
+                turn: -0.07 * left,
+            };
+        }
+        Self {
+            scale: pop(age, 0.0, 1.12, SIGN_IN),
+            opacity: ease(age / 0.12),
+            turn: -0.2 * left,
+        }
+    }
+}
+
+impl Cue<i32> {
+    pub fn sign(&self) -> SignPose {
+        let changed = self.previous.is_some();
+        if !self.leaving {
+            return SignPose::entering(self.age, changed);
+        }
+        // Leaves from wherever the entrance had got to.
+        let from = SignPose::entering(self.shown, changed);
+        let q = clamp(self.age / SIGN_EXIT, 0.0, 1.0);
+        let pull = ((q - 0.25) / 0.75).max(0.0);
+        SignPose {
+            scale: from.scale * lerp(1.0, 1.06, ease(q / 0.25)) * (1.0 - pull * pull),
+            opacity: from.opacity * (1.0 - ease((q - 0.4) / 0.6)),
+            turn: from.turn + 0.22 * q * q,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IconPose {
+    pub scale: f32,
+    pub opacity: f32,
+    /// Offset in pixels: a speed arrow comes in along its own direction.
+    pub dy: f32,
+    /// Progress 0..1 of the sparks flying off while it bursts.
+    pub sparks: Option<f32>,
+}
+
+impl Cue<Icon> {
+    pub fn icon(&self) -> IconPose {
+        let from = match self.key {
+            Some(Icon::Up) => 10.0,
+            Some(Icon::Down) => -10.0,
+            _ => 0.0,
+        };
+        let entering = |age: f32| IconPose {
+            scale: pop(age, 0.0, 1.12, ICON_IN),
+            opacity: ease(age / 0.1),
+            dy: from * (1.0 - ease(age / ICON_IN)),
+            sparks: None,
+        };
+        if !self.leaving {
+            return entering(self.age);
+        }
+        let shown = entering(self.shown);
+        let q = clamp(self.age / ICON_EXIT, 0.0, 1.0);
+        IconPose {
+            scale: shown.scale * (1.0 + 0.24 * (1.0 - (1.0 - q) * (1.0 - q))),
+            opacity: shown.opacity * (1.0 - ease(q / 0.6)),
+            dy: shown.dy,
+            sparks: Some(q),
         }
     }
 }
@@ -141,13 +236,12 @@ impl Cues {
     }
 
     pub fn step(&mut self, tg: &Targets, dt: f32, settled: bool) {
-        // A warning owns the screen at once: nothing lingers under it. The sign never lingers either,
-        // because a limit that no longer applies must not stay readable.
+        // A warning owns the screen at once: nothing lingers under it.
         let exit = |secs: f32| if tg.urgent { 0.0 } else { secs };
         self.icon
             .step(Icon::wanted(tg), dt, settled, exit(ICON_EXIT));
         let sign = (tg.props[p::LIMIT] > 0.0).then_some(tg.limit.max(0));
-        self.sign.step(sign, dt, settled, 0.0);
+        self.sign.step(sign, dt, settled, exit(SIGN_EXIT));
         let notice = match tg.caption_motion {
             Some(CaptionMotion::Notice(scene)) => Some(scene),
             _ => None,

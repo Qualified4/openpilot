@@ -1,14 +1,15 @@
 //! Motion of the HUD graphics, and every offroad demo through the real face pipeline.
 use super::{
     super::{
-        cue::{pop, Icon, ICON_EXIT},
+        bump::{JoltPose, JOLT_SECS},
+        cue::{pop, Icon, ICON_EXIT, ICON_IN, SIGN_EXIT, SIGN_IN},
         demo::{DemoTransition, FaceDemo},
-        director::{Badge, GreetingKind, Output, Overlays},
+        director::{Badge, Corner, GreetingKind, Output, Overlays},
         paint::{Painter, Pen, H, W},
         rig::{Rig, F},
         scene::{Layer, Scene},
-        signals::{Signals, Wifi},
-        targets::{p, targets, CaptionMotion, Targets, DAY},
+        signals::{Signals, Source, Wifi},
+        targets::{p, targets, CaptionMotion, Targets, DAY, EYE},
         FaceView,
     },
     driving, frame,
@@ -30,8 +31,8 @@ const RECT: Rect = Rect {
     width: W,
     height: H,
 };
-/// Every demo button (the Carrot Web test checks this list against the server and the page).
-const DEMOS: [&str; 49] = [
+/// Every demo button (the Carrot Web test checks `DemoAction::parse` against the page).
+const DEMOS: [&str; 54] = [
     "greet_morning",
     "greet_day",
     "greet_evening",
@@ -62,9 +63,14 @@ const DEMOS: [&str; 49] = [
     "park_sleep_wake",
     "cam_slow",
     "bump_slow",
+    "bump_jolt",
     "school_slow",
     "curve_slow",
     "limit_change",
+    "speed_up",
+    "speed_down",
+    "engage",
+    "disengage",
     "drive_calm",
     "lane_left",
     "lane_right",
@@ -148,6 +154,239 @@ fn pop_overshoots_once_and_settles_at_full_size() {
     }
 }
 
+/// A new number nudges the sign, a new picture enters anew.
+#[test]
+fn bursts_overshoot_turn_back_and_tell_a_new_number_from_a_new_picture() {
+    let mut rig = Rig::new();
+    rig.update(0.0, 0.0, shown(Scene::Cruise, driving(), 0.0));
+    let limit = |road_limit| {
+        let signals = Signals {
+            road_limit,
+            ..driving()
+        };
+        shown(Scene::Limit, signals, 1.0)
+    };
+    let mut play = |tg: Targets| {
+        let frames = (SIGN_IN / DT).ceil() as usize + 1;
+        let mut bursts = Vec::new();
+        for _ in 0..frames {
+            rig.update(DT, 0.0, tg);
+            bursts.push(rig.cues.sign.sign());
+        }
+        let peak = bursts.iter().map(|b| b.scale).fold(0.0, f32::max);
+        let end = bursts[frames - 1];
+        assert_eq!((end.scale, end.opacity, end.turn), (1.0, 1.0, 0.0));
+        (bursts[0], peak)
+    };
+    let (first, peak) = play(limit(60));
+    assert_eq!((first.scale, first.turn), (0.0, -0.2));
+    assert!((peak - 1.12).abs() < 0.01, "{peak}");
+    let (first, peak) = play(limit(80));
+    assert_eq!((first.scale, first.opacity, first.turn), (1.0, 1.0, -0.07));
+    assert!((peak - 1.08).abs() < 0.01, "{peak}");
+
+    let mut rig = Rig::new();
+    rig.update(0.0, 0.0, shown(Scene::Cam, driving(), 1.0));
+    rig.update(DT, 0.0, shown(Scene::Bump, driving(), 1.0));
+    assert!(rig.cues.icon.previous.is_some());
+    assert_eq!(rig.cues.icon.icon().scale, 0.0);
+}
+
+/// Arrows come in along their own direction, upright like every other icon.
+#[test]
+fn speed_arrows_slide_in_the_way_they_point() {
+    for (speed_dir, icon, from) in [(1, Icon::Up, 10.0), (-1, Icon::Down, -10.0)] {
+        let mut rig = Rig::new();
+        rig.update(0.0, 0.0, shown(Scene::Cruise, driving(), 0.0));
+        let out = Output {
+            speed_dir,
+            ..frame(Scene::Speedup, driving(), 1.0)
+        };
+        let tg = targets(&out, &DAY);
+        rig.update(DT, 0.0, tg);
+        assert_eq!(rig.cues.icon.key, Some(icon));
+        let mut last = rig.cues.icon.icon().dy;
+        assert_eq!(last, from);
+        for _ in 0..(ICON_IN / DT).ceil() as usize {
+            rig.update(DT, 0.0, tg);
+            let dy = rig.cues.icon.icon().dy;
+            assert!(dy.abs() < last.abs() && dy * from >= 0.0, "{icon:?} {dy}");
+            last = dy;
+            if dy == 0.0 {
+                break;
+            }
+        }
+        assert_eq!(last, 0.0);
+    }
+}
+
+/// Once it has arrived nothing glows, spreads or pulses: every later frame is the same.
+#[test]
+fn held_top_icons_and_the_sign_stand_still() {
+    for (scene, source) in [
+        (Scene::Cam, Source::Hda),
+        (Scene::Bump, Source::Bump),
+        (Scene::School, Source::School),
+        (Scene::Curve, Source::Vturn),
+        (Scene::Atc, Source::Atc),
+        (Scene::Speedup, Source::None),
+        (Scene::Limit, Source::None),
+    ] {
+        let signals = Signals {
+            source,
+            road_limit: 60,
+            camera_limit: 60,
+            vturn_speed: -40,
+            turn_dir: 1,
+            turn_dist: 120,
+            desired_speed: 40.0,
+            set_kph: 80.0,
+            binding_cruise: Some(40.0),
+            ..driving()
+        };
+        let tg = shown(
+            scene,
+            signals,
+            if scene == Scene::Speedup { 1.0 } else { 3.5 },
+        );
+        let mut rig = Rig::new();
+        rig.update(0.0, 0.0, shown(Scene::Cruise, driving(), 0.0));
+        let mut frame = |frames: usize| {
+            for _ in 0..frames {
+                rig.update(DT, 0.0, tg);
+            }
+            let mut raster = Raster::new(W as usize, H as usize);
+            let mut pen = Pen {
+                draw: &mut raster,
+                ox: 0.0,
+                oy: 0.0,
+                s: 1.0,
+                calls: 0,
+            };
+            Painter::new()
+                .paint(&mut pen, &rig, &DAY, 0.0, None)
+                .expect("paint");
+            let hud = |x: usize, y: usize| y < 52 && (200..336).contains(&x) || x > 450 && y < 90;
+            (0..raster.px.len())
+                .filter(|i| hud(i % raster.w, i / raster.w))
+                .map(|i| raster.px[i])
+                .collect::<Vec<_>>()
+        };
+        let held = frame(120);
+        assert!(held.iter().any(|px| px[1] > 150.0), "{scene:?} is drawn");
+        for _ in 0..8 {
+            assert!(frame(13) == held, "{scene:?} moves while it is held");
+        }
+    }
+}
+
+/// The big number takes its time to arrive, from any scene and on every press, and still flies to the
+/// corner when a set speed rests there.
+#[test]
+fn big_number_pops_in_and_flies_to_the_corner_or_fades_without_one() {
+    let mut player = Player::new();
+    let mut null = Null;
+    for action in [
+        "speed_up",
+        "cam_slow",
+        "cam_slow",
+        "bump_slow",
+        "speed_down",
+    ] {
+        player.press(action);
+        let mut ages = Vec::new();
+        for _ in 0..10 {
+            player.draw(0.05, &mut null);
+            ages.push(player.face.rig.number_age);
+        }
+        let entering = ages.iter().filter(|a| (0.01..0.24).contains(*a)).count();
+        assert!(ages[0] <= 0.02, "{action} starts from the eyes: {ages:?}");
+        assert!(entering >= 4, "{action}: {ages:?}");
+    }
+
+    // Lit box of the number: (left, right, top, bottom, brightest).
+    let lit = |rig: &Rig| {
+        let mut raster = Raster::new(W as usize, H as usize);
+        let mut pen = Pen {
+            draw: &mut raster,
+            ox: 0.0,
+            oy: 0.0,
+            s: 1.0,
+            calls: 0,
+        };
+        Painter::new()
+            .paint(&mut pen, rig, &DAY, 0.0, None)
+            .expect("paint");
+        let mut found = (W as usize, 0, H as usize, 0, 0.0_f32);
+        for (i, px) in raster.px.iter().enumerate() {
+            let (x, y) = (i % raster.w, i / raster.w);
+            // below the top icon
+            if y > 52 && px[1] > 20.0 {
+                found = (
+                    found.0.min(x),
+                    found.1.max(x),
+                    found.2.min(y),
+                    found.3.max(y),
+                    found.4.max(px[1]),
+                );
+            }
+        }
+        found
+    };
+    let number = |corner| {
+        let signals = Signals {
+            v_cruise: 80.0,
+            ..driving()
+        };
+        Output {
+            overlays: Overlays {
+                corner,
+                ..Overlays::default()
+            },
+            speed_dir: 1,
+            ..frame(Scene::Speedup, signals, 1.0)
+        }
+    };
+    for (corner, lands) in [
+        (Corner::Speed { slowing: false }, true),
+        (Corner::None, false),
+    ] {
+        let mut rig = Rig::new();
+        rig.update(0.0, 0.0, shown(Scene::Cruise, driving(), 0.0));
+        let up = targets(&number(corner), &DAY);
+        for _ in 0..60 {
+            rig.update(DT, 0.0, up);
+        }
+        let held = lit(&rig);
+        let mut calm = number(corner);
+        calm.scene = Scene::Cruise;
+        let calm = targets(&calm, &DAY);
+        let mut far = held;
+        while rig.v(F::Nm) > 0.3 {
+            rig.update(DT, 0.0, calm);
+            assert_eq!(rig.number_age, 0.0);
+            if rig.v(F::Nm) > 0.45 {
+                // measure the number without the sparkle around it
+                rig.confirm_time = 9.0;
+                far = lit(&rig);
+            }
+        }
+        if lands {
+            assert!(far.0 + 60 < held.0, "{far:?} flies left from {held:?}");
+        } else {
+            assert!(
+                far.0 >= held.0 && far.1 <= held.1,
+                "{far:?} stays in {held:?}"
+            );
+            assert!(far.1 - far.0 < held.1 - held.0 && far.4 < held.4);
+        }
+        // A warning takes the face from the number on its first frame.
+        rig.update(DT, 0.0, up);
+        rig.update(DT, 0.0, shown(Scene::Fcw, driving(), 0.0));
+        assert_eq!((rig.number_age, rig.v(F::Nm)), (0.0, 0.0));
+    }
+}
+
 #[test]
 fn icon_pops_in_and_leaves_in_its_own_direction_unless_a_warning_takes_over() {
     let left = Signals {
@@ -160,24 +399,32 @@ fn icon_pops_in_and_leaves_in_its_own_direction_unless_a_warning_takes_over() {
     let curve = shown(Scene::Curve, left, 0.0);
     rig.update(DT, 0.0, curve);
     assert_eq!(rig.cues.icon.key, Some(Icon::Curve { left: true }));
-    assert_eq!(rig.cues.icon.pose(ICON_EXIT), (0.7, 0.0));
-    for _ in 0..30 {
+    let pose = |rig: &Rig| rig.cues.icon.icon();
+    assert_eq!((pose(&rig).scale, pose(&rig).opacity), (0.0, 0.0));
+    let mut peak = 0.0_f32;
+    for _ in 0..(ICON_IN / DT).ceil() as usize + 1 {
         rig.update(DT, 0.0, curve);
+        assert!(pose(&rig).sparks.is_none());
+        peak = peak.max(pose(&rig).scale);
     }
-    assert_eq!(rig.cues.icon.pose(ICON_EXIT), (1.0, 1.0));
+    assert!((peak - 1.12).abs() < 0.01, "{peak}");
+    let held = pose(&rig);
+    assert_eq!((held.scale, held.opacity, held.sparks), (1.0, 1.0, None));
 
-    // The observation ended: the prop is gone at once, the picture fades with its direction.
+    // The observation ended: the prop is gone at once, the picture bursts with its direction.
     rig.update(DT, 0.0, calm);
     assert_eq!(rig.prop(p::I_CURVE), 0.0);
-    let mut last = rig.cues.icon.pose(ICON_EXIT);
-    for _ in 0..5 {
+    let mut last = pose(&rig);
+    for _ in 0..12 {
         rig.update(DT, 0.0, calm);
         assert_eq!(rig.cues.icon.key, Some(Icon::Curve { left: true }));
-        let next = rig.cues.icon.pose(ICON_EXIT);
-        assert!(next.0 < last.0 && next.1 < last.1);
+        let next = pose(&rig);
+        assert!(next.scale > last.scale && next.opacity <= last.opacity);
+        assert!(next.sparks > last.sparks, "the sparks fly on");
         last = next;
     }
-    for _ in 0..6 {
+    assert!(last.scale > 1.22 && last.opacity == 0.0, "{last:?}");
+    for _ in 0..(ICON_EXIT / DT) as usize - 11 {
         rig.update(DT, 0.0, calm);
     }
     assert_eq!(rig.cues.icon.key, None);
@@ -251,7 +498,7 @@ fn warning_captions_are_steady_after_a_quick_pop_and_the_driving_time_fades_both
 }
 
 #[test]
-fn limit_sign_rolls_between_speeds_and_never_lingers() {
+fn limit_sign_rolls_between_speeds_and_is_gone_after_its_exit_or_at_once_under_a_warning() {
     let sign = |limit| {
         shown(
             Scene::Limit,
@@ -298,8 +545,24 @@ fn limit_sign_rolls_between_speeds_and_never_lingers() {
         rig.update(DT, 0.0, sign(80));
     }
     assert_eq!(texts(&rig), ["80"]);
-    rig.update(DT, 0.0, shown(Scene::Cruise, driving(), 0.0));
+    let calm = shown(Scene::Cruise, driving(), 0.0);
+    rig.update(DT, 0.0, calm);
+    assert_eq!(texts(&rig), ["80"], "it leaves with its own number");
+    for _ in 0..(SIGN_EXIT / DT).ceil() as usize {
+        rig.update(DT, 0.0, calm);
+    }
+    assert_eq!(rig.cues.sign.key, None);
     assert!(texts(&rig).is_empty());
+
+    rig.update(DT, 0.0, sign(80));
+    for leaving in [false, true] {
+        if leaving {
+            rig.update(DT, 0.0, calm);
+        }
+        let mut warned = rig.cues;
+        warned.step(&shown(Scene::Fcw, driving(), 0.0), DT, false);
+        assert_eq!(warned.sign.key, None, "nothing lingers under a warning");
+    }
 }
 
 fn greeting(kind: GreetingKind, t: f32) -> Output {
@@ -524,6 +787,50 @@ fn hud_demos_show_what_their_buttons_say() {
         assert_eq!(cues.sign.key, Some(limit));
         assert_eq!(cues.icon.key, (limit == 50).then_some(Icon::Down));
     }
+    for (action, speeds, icon, dir) in [
+        ("speed_up", [80, 90, 100], Icon::Up, 1),
+        ("speed_down", [90, 80, 70], Icon::Down, -1),
+    ] {
+        for (secs, speed) in [0.5, 1.3, 2.8].into_iter().zip(speeds) {
+            let (tg, cues, out) = at(action, secs);
+            assert_eq!((out.scene, out.speed_dir), (Scene::Speedup, dir));
+            assert_eq!(
+                (tg.val, cues.icon.key),
+                (speed, Some(icon)),
+                "{action} {secs}"
+            );
+            assert_eq!(tg.face[F::Nm as usize], 1.0, "the number has the face");
+        }
+        let (tg, cues, out) = at(action, 4.0);
+        assert_eq!(
+            (out.scene, tg.val, cues.icon.key),
+            (Scene::Cruise, speeds[2], None)
+        );
+        assert!(tg.props[p::SPD] == 1.0 && tg.face[F::Nm as usize] == 0.0);
+    }
+    for (action, switch, before, after) in [
+        ("engage", Scene::Engage, Scene::Ready, Scene::Cruise),
+        ("disengage", Scene::Disengage, Scene::Cruise, Scene::Ready),
+    ] {
+        for (secs, scene) in [(0.4, before), (1.2, switch), (2.9, after), (6.0, after)] {
+            let (tg, _, out) = at(action, secs);
+            let lit = if scene == switch { after } else { scene } == Scene::Cruise;
+            assert_eq!(out.scene, scene, "{action} {secs}");
+            let eye = if lit { DAY.eye_on } else { DAY.eye };
+            assert_eq!(tg.colors[EYE], eye, "{action} {secs}");
+        }
+    }
+    assert!(at("bump_jolt", 0.5).0.jolt == JoltPose::default());
+    assert!(at("bump_jolt", 0.85).0.jolt.y < -5.0, "the front wheels");
+    assert!(at("bump_jolt", 1.2).0.jolt.tilt < -0.01, "the rear wheels");
+    let (tg, cues, out) = at("bump_jolt", 1.0);
+    assert_eq!((out.scene, cues.icon.key), (Scene::Bump, Some(Icon::Bump)));
+    assert_eq!(
+        tg.face[F::Nm as usize],
+        0.0,
+        "the eyes bounce, not a number"
+    );
+    assert!(at("bump_jolt", 1.9).0.jolt == JoltPose::default());
     for (action, side) in [("lane_left", -1), ("lane_right", 1)] {
         assert_eq!(at(action, 1.0).0.chev_side, side);
     }
@@ -680,12 +987,13 @@ fn no_scene_allocates_per_frame() {
     let mut null = Null;
     let mut swirls = Vec::with_capacity(Scene::ALL.len());
     for measured in [false, true] {
-        for scene in Scene::ALL {
+        for (scene, jolting) in Scene::ALL.into_iter().flat_map(|s| [(s, false), (s, true)]) {
             let mut rig = Rig::new();
             let mut swirled = false;
             for i in 0..150 {
                 let t = i as f32 * DT;
-                let out = frame(scene, driving(), t);
+                let mut out = frame(scene, driving(), t);
+                out.overlays.bump_jolt = jolting.then_some(t % JOLT_SECS);
                 let before = ALLOCATIONS.get();
                 rig.update(DT, t, targets(&out, &DAY));
                 let mut pen = Pen {
@@ -697,7 +1005,10 @@ fn no_scene_allocates_per_frame() {
                 };
                 painter.paint(&mut pen, &rig, &DAY, t, None).expect("paint");
                 let made = ALLOCATIONS.get() - before;
-                assert!(!measured || made == 0, "{scene:?} frame {i}: {made}");
+                assert!(
+                    !measured || made == 0,
+                    "{scene:?} jolt {jolting} frame {i}: {made}"
+                );
                 swirled |= rig.v(F::Swirl) > 0.5;
             }
             if measured && swirled {

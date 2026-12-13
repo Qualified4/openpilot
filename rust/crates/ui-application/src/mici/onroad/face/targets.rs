@@ -1,6 +1,7 @@
 //! Scene → rig targets (port of mockup.html `targets()`). Where the mockup cycles demo values (DM level,
 //! curve direction, refusal reason, calibration %, …) the real signal is used instead.
 use super::{
+    bump::JoltPose,
     director::{
         Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, ParkMood, React,
         SeatGazeVariant, TapReactKind, REACT_SECS, REST_AFTER,
@@ -243,6 +244,8 @@ pub struct Targets {
     /// `(age, is_touch_burst)`: `false` = 뽁뽁뽁 bubble pops on P-sleep wake, `true` = radial 팡 burst on touch wake.
     pub wake_pops: Option<(f32, bool)>,
     pub pass_pose: Option<PassPose>,
+    /// The bounce over a speed bump, on top of every other motion.
+    pub jolt: JoltPose,
     /// Share of the sleeping pose still showing while a Park wake straightens up.
     pub doze_left: Option<f32>,
     pub slow: bool,
@@ -327,6 +330,7 @@ impl Default for Targets {
             park_expr: ParkExpr::None,
             wake_pops: None,
             pass_pose: None,
+            jolt: JoltPose::default(),
             doze_left: None,
             slow: false,
             slow_gaze: false,
@@ -2205,6 +2209,11 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
                 }
             }
         }
+    }
+    if let Some(age) = ov.bump_jolt.filter(|_| !x.o.urgent) {
+        x.o.jolt = JoltPose::at(age);
+        // The slow-down scene's own hop would blur the two bounces.
+        x.set(F::Hop, 0.0);
     }
     x.o.steer = s.steering_deg;
     x.o.wifi = ov.wifi;

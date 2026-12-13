@@ -168,6 +168,10 @@ impl Renderer {
     pub fn pop_matrix(&mut self) {
         self.surface.pin_mut().pop_matrix();
     }
+    /// Turns what follows clockwise on screen.
+    pub fn rotate(&mut self, degrees: f32) {
+        self.surface.pin_mut().rotate(degrees);
+    }
     pub fn scale(&mut self, values: [f32; 3]) {
         self.surface
             .pin_mut()

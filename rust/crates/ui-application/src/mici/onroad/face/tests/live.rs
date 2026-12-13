@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const NAME: &str = "mici::onroad::face::tests::live::planner_driving_mode_reaches_the_eyes";
+const MODULE: &str = "mici::onroad::face::tests::live";
 const CHILD: &str = "FACE_LIVE_CHILD";
 
 struct NoParams;
@@ -35,9 +35,14 @@ impl Read for NoParams {
 }
 
 fn message(valid: bool, fill: impl FnOnce(event::Builder<'_>)) -> Vec<u8> {
+    message_at(0, valid, fill)
+}
+
+fn message_at(mono_ns: u64, valid: bool, fill: impl FnOnce(event::Builder<'_>)) -> Vec<u8> {
     let mut message = Builder::new_default();
     let mut root: event::Builder<'_> = message.init_root();
     root.set_valid(valid);
+    root.set_log_mono_time(mono_ns);
     fill(root);
     capnp::serialize::write_message_to_words(&message)
 }
@@ -159,17 +164,95 @@ fn receive_modes() {
     assert_eq!(frame(None).1, DAY.eye_on);
 }
 
-/// msgq takes its namespace from the environment, so the exchange runs in a child test process.
+/// `carState`, `carrotMan` and `livePose` over msgq until the face bounces.
+fn receive_bump() {
+    let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
+    let mut base = engaged();
+    base.retain(|(name, _)| *name != "carState");
+    let mut names: Vec<_> = base.iter().map(|(name, _)| *name).collect();
+    names.extend(["carState", "carrotMan", "livePose"]);
+    let mut publisher = PubMaster::isolated(&names).expect("publish");
+    let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui state");
+    let mut lights = Default::default();
+    let mut director = Director::new();
+    let (mut now, mut mono) = (0.0, 1_000_000_000_u64);
+    let mut frame = |acc_z: f32, gyro_y: f32, event_valid: bool, fields_valid: bool| {
+        mono += 50_000_000;
+        for (name, bytes) in &base {
+            publisher.send(name, bytes).expect("send");
+        }
+        let car = message_at(mono, true, |e| {
+            let mut car = e.init_car_state();
+            car.set_gear_shifter(GearShifter::Drive);
+            car.set_can_valid(true);
+            car.set_v_ego(8.0);
+            car.set_speed_bump_distance(12.0);
+        });
+        publisher.send("carState", &car).expect("send");
+        let man = message_at(mono, true, |e| {
+            e.init_carrot_man().set_desired_source("hda_bump");
+        });
+        publisher.send("carrotMan", &man).expect("send");
+        let pose = message_at(mono, event_valid, |e| {
+            let mut pose = e.init_live_pose();
+            let mut acceleration = pose.reborrow().init_acceleration_device();
+            acceleration.set_z(acc_z);
+            acceleration.set_valid(fields_valid);
+            let mut angular_velocity = pose.init_angular_velocity_device();
+            angular_velocity.set_y(gyro_y);
+            angular_velocity.set_valid(fields_valid);
+        });
+        publisher.send("livePose", &pose).expect("send");
+        sub.update(Duration::from_millis(100)).expect("receive");
+        now += super::DT;
+        let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).expect("input");
+        ui.update(&input, &NoParams, Default::default())
+            .expect("ui update");
+        let signals = Signals::read(&ui, &sub.state, &mut lights);
+        let jolt = director.step(now, signals).overlays.bump_jolt;
+        (signals, jolt)
+    };
+    for _ in 0..40 {
+        assert_eq!(frame(0.1, 0.01, true, true).1, None);
+    }
+    let (signals, _) = frame(0.1, 0.01, true, true);
+    assert!(signals.bump_guided && signals.bump_distance == 12.0);
+    let pose = signals.live_pose.expect("pose");
+    assert_eq!((pose.acc_z, pose.gyro_y), (0.1, 0.01));
+    for (acc_z, event_valid, fields_valid) in [
+        (-2.0, false, true),
+        (-2.0, true, false),
+        (f32::NAN, true, true),
+    ] {
+        for _ in 0..3 {
+            let (signals, jolt) = frame(acc_z, 0.2, event_valid, fields_valid);
+            assert_eq!((signals.live_pose, jolt), (None, None));
+        }
+    }
+    assert_eq!(frame(-1.4, 0.09, true, true).1, None);
+    assert_eq!(frame(1.6, -0.12, true, true).1, Some(0.0));
+}
+
 #[test]
 fn planner_driving_mode_reaches_the_eyes() {
+    isolated("planner_driving_mode_reaches_the_eyes", receive_modes);
+}
+
+#[test]
+fn a_bump_crossing_reaches_the_face() {
+    isolated("a_bump_crossing_reaches_the_face", receive_bump);
+}
+
+/// msgq takes its namespace from the environment, so the exchange runs in a child test process.
+fn isolated(test: &str, exchange: fn()) {
     if std::env::var_os(CHILD).is_some() {
-        return receive_modes();
+        return exchange();
     }
-    let prefix = format!("rust-probe-face-{}", std::process::id());
+    let prefix = format!("rust-probe-face-{}-{}", std::process::id(), test.len());
     let ipc = std::path::PathBuf::from(format!("/dev/shm/msgq_{prefix}"));
     std::fs::create_dir(&ipc).expect("ipc directory");
     let mut child = Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", NAME, "--nocapture"])
+        .args(["--exact", &format!("{MODULE}::{test}"), "--nocapture"])
         .env("OPENPILOT_PREFIX", &prefix)
         .env(CHILD, "1")
         .spawn()

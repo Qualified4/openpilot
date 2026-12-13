@@ -197,6 +197,11 @@ void Surface::triangle(Point a, Point b, Point c, uint32_t tint) {
 void Surface::push_matrix() { rlPushMatrix(); }
 void Surface::pop_matrix() { rlPopMatrix(); }
 void Surface::scale(float x,float y,float z) { rlScalef(x,y,z); }
+// Optional symbol: a raylib build without it draws upright instead of failing to start.
+void Surface::rotate(float degrees) {
+  static const bool available = openpilot_raylib_symbol_available("rlRotatef");
+  if (available) rlRotatef(degrees, 0, 0, 1);
+}
 void Surface::translate(float x,float y,float z) { rlTranslatef(x,y,z); }
 void Surface::begin_capture() {
   if (!target.id) throw std::runtime_error("capture render target missing");

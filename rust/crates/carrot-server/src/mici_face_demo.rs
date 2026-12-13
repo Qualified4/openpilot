@@ -18,77 +18,19 @@ use std::{
 pub const ROUTE: &str = "/api/mici_face_demo";
 pub const DEFAULT_STATE_PATH: &str = "/tmp/mici_face_demo.json";
 
-/// Whitelisted robot face demo actions accepted by `POST /api/mici_face_demo`.
-pub const ALLOWED_ACTIONS: [&str; 50] = [
-    // Stop
-    "stop",
-    // Greeting (4)
-    "greet_morning",
-    "greet_day",
-    "greet_evening",
-    "greet_night",
-    // Single tap (6)
-    "tap_wink",
-    "tap_smile",
-    "tap_surprise",
-    "tap_tilt",
-    "tap_blink2",
-    "tap_shy",
-    // Pet & tickle (2)
-    "pet_hold",
-    "tickle",
-    // 30-min drive break (2)
-    "drive_30m",
-    "drive_90m",
-    // Parking ultrasonic proximity (4)
-    "pdw_1",
-    "pdw_2",
-    "pdw_3",
-    "pdw_relief",
-    // Gaze eye-contact (5)
-    "eye_driver",
-    "eye_passenger",
-    "eye_both_alt",
-    "eye_both_shy",
-    "eye_both_blink2",
-    // Tunnel & park sleep/wake (5)
-    "tunnel_day_in",
-    "tunnel_day_out",
-    "tunnel_night_in",
-    "tunnel_night_out",
-    "park_sleep_wake",
-    // Speed control and limit sign (5)
-    "cam_slow",
-    "bump_slow",
-    "school_slow",
-    "curve_slow",
-    "limit_change",
-    // Driving and warnings (10)
-    "drive_calm",
-    "lane_left",
-    "lane_right",
-    "pass_look",
-    "bsd_left",
-    "bsd_right",
-    "lead_close",
-    "hands_warn",
-    "eyes_warn",
-    "reverse_r",
-    // Long-drive expressions (2)
-    "drive_yawn",
-    "drive_cheer",
-    // System indicators (4)
-    "wifi_on",
-    "wifi_search",
-    "egpu_on",
-    "egpu_off",
-];
+const MAX_ACTION_LEN: usize = 32;
 
 static DEMO_SEQ: AtomicU64 = AtomicU64::new(0);
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-pub fn is_allowed_action(action: &str) -> bool {
-    ALLOWED_ACTIONS.contains(&action)
+/// Accepts any identifier of `a-z`, `0-9` and `_`, which is also safe inside the JSON file as it is.
+/// Which ones play is decided by the device alone (`DemoAction::parse` in `ui-application`); it
+/// ignores the rest, so a new demo needs no new server.
+fn is_action_id(action: &str) -> bool {
+    (1..=MAX_ACTION_LEN).contains(&action.len())
+        && action
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
 fn now_unix_ms() -> u64 {
@@ -170,7 +112,7 @@ fn process_command(app: &Application, body: &Value, state_path: &Path) -> (Statu
     let Ok(action) = action_value.string() else {
         return (StatusCode::BAD_REQUEST, error_payload("invalid action"));
     };
-    if !is_allowed_action(&action) {
+    if !is_action_id(&action) {
         return (StatusCode::BAD_REQUEST, error_payload("unsupported action"));
     }
 
@@ -304,15 +246,32 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_action_returns_400_without_writing_file() {
+    fn malformed_action_ids_return_400_without_writing_file() {
         let (dir, _, app) = test_app(Some(false));
         let state_path = dir.path().join("mici_face_demo.json");
-        let body = Value::parse(r#"{"action":"invalid_expr"}"#).expect("json");
-
-        let (status, payload) = process_command(&app, &body, &state_path);
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(payload.get("ok"), &Value::Bool(false));
-        assert!(!state_path.exists());
+        let too_long = "a".repeat(MAX_ACTION_LEN + 1);
+        for action in [
+            "",
+            "Tap_wink",
+            "TAP",
+            "tap wink",
+            " tap_wink",
+            "tap_wink\n",
+            "tap-wink",
+            "../etc/passwd",
+            "a.b",
+            "a\"b",
+            "a\\b",
+            "a\0",
+            "윙크",
+            &too_long,
+        ] {
+            let body = Value::object([("action", Value::text(action))]);
+            let (status, payload) = process_command(&app, &body, &state_path);
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{action:?}");
+            assert_eq!(payload.get("ok"), &Value::Bool(false));
+            assert!(!state_path.exists(), "{action:?}");
+        }
     }
 
     #[test]
@@ -416,12 +375,22 @@ mod tests {
     }
 
     #[test]
-    fn every_whitelisted_action_is_accepted_offroad_and_refused_onroad() {
+    fn well_formed_action_ids_are_accepted_offroad_and_refused_onroad() {
         let (dir, _, parked) = test_app(Some(false));
         let (_driving_dir, _, driving) = test_app(Some(true));
         let state_path = dir.path().join("mici_face_demo.json");
-        for (i, action) in ALLOWED_ACTIONS.into_iter().enumerate() {
-            assert!(!ALLOWED_ACTIONS[..i].contains(&action), "{action} twice");
+        let longest = "z".repeat(MAX_ACTION_LEN);
+        for action in [
+            "stop",
+            "bump_jolt",
+            "speed_up",
+            "tap_blink2",
+            "demo_from_the_future",
+            "a",
+            "7",
+            "_",
+            &longest,
+        ] {
             let body = Value::object([("action", Value::text(action))]);
             let (status, _) = process_command(&driving, &body, &state_path);
             assert_eq!(status, StatusCode::CONFLICT, "{action}");

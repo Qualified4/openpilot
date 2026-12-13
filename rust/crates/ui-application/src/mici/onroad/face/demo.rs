@@ -4,9 +4,10 @@
 //! demo commands are 100% ignored, any active demo is immediately terminated, and
 //! `/tmp/mici_face_demo.json` is removed on every poll interval if present.
 use super::{
+    bump::JOLT_SECS,
     director::{
-        Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, Overlays, PassInfo,
-        SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS,
+        shot_timing, Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, Overlays,
+        PassInfo, SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS,
     },
     pass::{pass_duration, PassMode},
     scene::Scene,
@@ -42,6 +43,18 @@ const TUNNEL_NIGHT_OUT_SECS: f64 = 2.1;
 const HUD_SECS: f64 = 5.0;
 /// Set speed between demos as well, so the corner number never counts from or to 0.
 const CRUISE_KPH: f32 = 80.0;
+/// The bump comes after a moment of slowing down, and the calm face is seen again behind it.
+const BUMP_JOLT_AT: f64 = 0.7;
+const BUMP_JOLT_TAIL: f64 = 0.6;
+/// Set speeds of the two speed buttons, each change shown before the next.
+const SPEED_UP: [f32; 3] = [80.0, 90.0, 100.0];
+const SPEED_DOWN: [f32; 3] = [90.0, 80.0, 70.0];
+const SPEED_CHANGES: [f64; 2] = [0.7, 1.6];
+/// The number flies to its corner and rests there.
+const SPEED_TAIL: f64 = 0.9;
+/// The face before engaging or disengaging, then after it.
+const SWITCH_AT: f64 = 0.6;
+const SWITCH_TAIL: f64 = 1.0;
 const LIMIT_STEP_SECS: f64 = 1.8;
 const EGPU_LOADING_SECS: f64 = 1.8;
 const EGPU_FAIL_SECS: f64 = 5.0;
@@ -90,9 +103,14 @@ pub enum DemoAction {
     ParkSleepWake,
     CamSlow,
     BumpSlow,
+    BumpJolt,
     SchoolSlow,
     CurveSlow,
     LimitChange,
+    SpeedUp,
+    SpeedDown,
+    Engage,
+    Disengage,
     DriveCalm,
     LaneLeft,
     LaneRight,
@@ -144,9 +162,14 @@ impl DemoAction {
             "park_sleep_wake" => Some(Self::ParkSleepWake),
             "cam_slow" => Some(Self::CamSlow),
             "bump_slow" => Some(Self::BumpSlow),
+            "bump_jolt" => Some(Self::BumpJolt),
             "school_slow" => Some(Self::SchoolSlow),
             "curve_slow" => Some(Self::CurveSlow),
             "limit_change" => Some(Self::LimitChange),
+            "speed_up" => Some(Self::SpeedUp),
+            "speed_down" => Some(Self::SpeedDown),
+            "engage" => Some(Self::Engage),
+            "disengage" => Some(Self::Disengage),
             "drive_calm" => Some(Self::DriveCalm),
             "lane_left" => Some(Self::LaneLeft),
             "lane_right" => Some(Self::LaneRight),
@@ -184,6 +207,23 @@ impl DemoAction {
         )
     }
 
+    /// The face is not steering yet when the demo begins.
+    const fn starts_off(self) -> bool {
+        self.parked() || matches!(self, Self::Engage)
+    }
+
+    /// The face no longer steers when the demo is over.
+    const fn ends_off(self) -> bool {
+        self.parked() || matches!(self, Self::Disengage)
+    }
+
+    const fn starts_at_kph(self) -> f32 {
+        match self {
+            Self::SpeedDown => SPEED_DOWN[0],
+            _ => CRUISE_KPH,
+        }
+    }
+
     pub fn duration(self, gaze_variant: SeatGazeVariant) -> f64 {
         match self {
             Self::GreetMorning => GreetingKind::Morning.duration(),
@@ -212,6 +252,10 @@ impl DemoAction {
             Self::ParkSleepWake => PARK_SLEEP_PHASE_SECS + PARK_WAKE_SECS,
             Self::DriveYawn => DriveBreakKind::Yawn.duration(),
             Self::DriveCheer => DriveBreakKind::Cheer.duration(),
+            Self::BumpJolt => BUMP_JOLT_AT + f64::from(JOLT_SECS) + BUMP_JOLT_TAIL,
+            Self::SpeedUp | Self::SpeedDown => shot_timing(Scene::Speedup).1 + SPEED_TAIL,
+            Self::Engage => SWITCH_AT + shot_timing(Scene::Engage).1 + SWITCH_TAIL,
+            Self::Disengage => SWITCH_AT + shot_timing(Scene::Disengage).1 + SWITCH_TAIL,
             Self::LimitChange => 3.0 * LIMIT_STEP_SECS,
             Self::PassLook => 2.0 * pass_duration(PASS_MODE),
             Self::EgpuOn => EGPU_LOADING_SECS + 3.0,
@@ -256,6 +300,9 @@ fn current_unix_ms() -> u64 {
 
 /// `Scene::Limit` time past its number and arrow: the sign alone.
 const LIMIT_SIGN_ONLY: f32 = 4.0;
+
+/// `Scene::Bump` time past its number: the icon and the eyes.
+const BUMP_EYES_ONLY: f32 = 3.0;
 
 /// An engaged car holding `kph`, with the set speed in the corner.
 fn cruise_at(signals: &mut Signals, overlays: &mut Overlays, kph: f32) {
@@ -450,14 +497,16 @@ impl FaceDemo {
             scene: Scene::Ready,
             t: 0.0,
             overlays: Overlays {
-                eye_on: self.current.is_none_or(|cur| !cur.action.parked()),
+                eye_on: self.current.is_none_or(|cur| !cur.action.starts_off()),
                 ..Overlays::default()
             },
             speed_dir: 0,
             pass: None,
             signals: Signals {
                 started: true,
-                v_cruise: CRUISE_KPH,
+                v_cruise: self
+                    .current
+                    .map_or(CRUISE_KPH, |cur| cur.action.starts_at_kph()),
                 ..Signals::default()
             },
         }
@@ -492,7 +541,7 @@ impl FaceDemo {
         if elapsed >= dur {
             // Calm idle face during the 10-second post-action hold before returning home.
             let idle_t = (elapsed - dur) as f32;
-            overlays.eye_on = !cur.action.parked();
+            overlays.eye_on = !cur.action.ends_off();
             signals.enabled = overlays.eye_on;
             signals.lat_active = overlays.eye_on;
             return Output {
@@ -512,6 +561,7 @@ impl FaceDemo {
         // The scene clock; scenes played in several parts restart it.
         let mut t = elapsed as f32;
         let mut pass = None;
+        let mut speed_dir = 0;
         if cur.action.parked() {
             overlays.eye_on = false;
             signals.enabled = false;
@@ -685,6 +735,14 @@ impl FaceDemo {
                 slow(&mut signals, &mut overlays, Source::Bump, 60.0, 30.0);
                 Scene::Bump
             }
+            DemoAction::BumpJolt => {
+                slow(&mut signals, &mut overlays, Source::Bump, 60.0, 30.0);
+                let age = (elapsed - BUMP_JOLT_AT) as f32;
+                overlays.bump_jolt = (0.0..JOLT_SECS).contains(&age).then_some(age);
+                // Past the number, so the eyes do the bouncing under the bump icon.
+                t += BUMP_EYES_ONLY;
+                Scene::Bump
+            }
             DemoAction::SchoolSlow => {
                 slow(&mut signals, &mut overlays, Source::School, 50.0, 30.0);
                 Scene::School
@@ -694,6 +752,54 @@ impl FaceDemo {
                 signals.vturn_speed = -60;
                 overlays.corner = Corner::Speed { slowing: true };
                 Scene::Curve
+            }
+            DemoAction::SpeedUp | DemoAction::SpeedDown => {
+                let (speeds, dir) = if cur.action == DemoAction::SpeedUp {
+                    (SPEED_UP, 1)
+                } else {
+                    (SPEED_DOWN, -1)
+                };
+                let change = SPEED_CHANGES.iter().filter(|&&at| elapsed >= at).count();
+                cruise_at(&mut signals, &mut overlays, speeds[change]);
+                speed_dir = dir;
+                let (offset, secs) = shot_timing(Scene::Speedup);
+                if elapsed < secs {
+                    t += offset as f32;
+                    Scene::Speedup
+                } else {
+                    t -= secs as f32;
+                    Scene::Cruise
+                }
+            }
+            DemoAction::Engage | DemoAction::Disengage => {
+                let engaging = cur.action == DemoAction::Engage;
+                let switch = if engaging {
+                    Scene::Engage
+                } else {
+                    Scene::Disengage
+                };
+                let (offset, secs) = shot_timing(switch);
+                let at = elapsed - SWITCH_AT;
+                let engaged = engaging == (at >= 0.0);
+                if engaged {
+                    cruise_at(&mut signals, &mut overlays, CRUISE_KPH);
+                }
+                overlays.eye_on = engaged;
+                signals.enabled = engaged;
+                signals.lat_active = engaged;
+                if (0.0..secs).contains(&at) {
+                    t = (at + offset) as f32;
+                    switch
+                } else {
+                    if at >= 0.0 {
+                        t = (at - secs) as f32;
+                    }
+                    if engaged {
+                        Scene::Cruise
+                    } else {
+                        Scene::Ready
+                    }
+                }
             }
             DemoAction::LimitChange => {
                 let step = (elapsed / LIMIT_STEP_SECS) as usize;
@@ -809,7 +915,7 @@ impl FaceDemo {
             scene,
             t,
             overlays,
-            speed_dir: 0,
+            speed_dir,
             pass,
             signals,
         }
@@ -1125,6 +1231,34 @@ mod tests {
         // Stale command (>= 15s) does not wake
         write_cmd(&path, "greet_night", 3, NOW_MS - MAX_CMD_AGE_MS);
         assert!(!watcher.should_wake_at(2.0, NOW_MS + 800, true));
+    }
+
+    /// The server passes on any well-formed id, so this parser alone decides what plays.
+    #[test]
+    fn unknown_actions_neither_wake_nor_play_nor_interrupt() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("mici_face_demo.json");
+        let mut watcher = WakeWatcher::with_path(path.clone());
+        let mut demo = FaceDemo::with_path(path.clone());
+        write_cmd(&path, "demo_from_the_future", 1, NOW_MS);
+        assert!(!watcher.should_wake_at(1.0, NOW_MS, true));
+        assert_eq!(
+            demo.sync_at(1.0, NOW_MS, false, false),
+            DemoTransition::None
+        );
+        assert!(!demo.is_active());
+
+        write_cmd(&path, "cam_slow", 2, NOW_MS + 200);
+        assert_eq!(
+            demo.sync_at(1.2, NOW_MS + 200, false, false),
+            DemoTransition::Activate
+        );
+        write_cmd(&path, "another_unknown", 3, NOW_MS + 400);
+        assert_eq!(
+            demo.sync_at(1.4, NOW_MS + 400, false, false),
+            DemoTransition::None
+        );
+        assert_eq!(demo.step(1.5).scene, Scene::Cam);
     }
 
     #[cfg(unix)]

@@ -1,6 +1,9 @@
 //! One frame of inputs for the face, copied out of the SubMaster and UI state.
 //! A topic that is missing or unreadable falls back to the neutral value: the face never fails a frame.
-use super::pass::{PassObs, PassObsList};
+use super::{
+    bump::PoseSample,
+    pass::{PassObs, PassObsList},
+};
 use crate::{
     signal_display,
     state::{messages, UiState},
@@ -279,6 +282,12 @@ pub struct Signals {
     pub pass_obs: PassObsList,
     /// OEM navigation tunnel flag (`carState.naviTunnel`, populated from `0x4A3 HDA_INFO_4A3.TunnelExist`).
     pub navi_tunnel: bool,
+    /// Fresh `carrotMan` is slowing for the car navigation's speed bump (`hda_bump`).
+    pub bump_guided: bool,
+    /// `carState.speedBumpDistance` in metres, 0 when none is ahead.
+    pub bump_distance: f32,
+    /// Newest valid `livePose` sample.
+    pub live_pose: Option<PoseSample>,
     /// Indirect ambient brightness (`UiState.light_sensor = (100 - wideRoadCameraState.exposureValPercent).max(0)`, or `-1.0` when unavailable).
     pub light_sensor: f32,
     /// CAN-FD 0x165 parking ultrasonic: `0` off/stale, `1..=3` max proximity level, `5` active clear.
@@ -440,6 +449,9 @@ impl Signals {
             from_radar_state: false,
         }; 8],
         navi_tunnel: false,
+        bump_guided: false,
+        bump_distance: 0.0,
+        live_pose: None,
         light_sensor: -1.0,
         parking_proximity: 0,
         local_hour: None,
@@ -473,6 +485,7 @@ impl Signals {
         let _ = monitoring(&mut s, sm);
         let _ = driver_gaze(&mut s, sm);
         let _ = calibration(&mut s, sm);
+        let _ = pose(&mut s, sm);
         let _ = carrot(&mut s, sm);
         let _ = device(&mut s, sm);
         let _ = events(&mut s, sm);
@@ -500,10 +513,12 @@ impl Signals {
         fix(&mut self.cal_perc, 100.0);
         fix(&mut self.desired_speed, 0.0);
         fix(&mut self.valid_road_limit_kph, 0.0);
+        fix(&mut self.bump_distance, 0.0);
         fix(&mut self.light_sensor, -1.0);
         if !self.started_time.is_finite() || self.started_time < 0.0 {
             self.started_time = 0.0;
         }
+        self.live_pose = self.live_pose.filter(|pose| pose.is_finite());
         self.dm_driver_gaze.sanitize();
         self.dm_passenger_gaze.sanitize();
         for obs in &mut self.pass_obs {
@@ -626,6 +641,7 @@ fn car(s: &mut Signals, sm: &State) -> Read {
     s.cluster_ratio = cs.get_v_clu_ratio();
     s.brake_hold = cs.get_brake_hold_active();
     s.navi_tunnel = cs.get_navi_tunnel();
+    s.bump_distance = cs.get_speed_bump_distance();
     s.parking_proximity = cs.get_parking_proximity();
     Ok(())
 }
@@ -944,6 +960,23 @@ fn calibration(s: &mut Signals, sm: &State) -> Read {
     Ok(())
 }
 
+fn pose(s: &mut Signals, sm: &State) -> Read {
+    if !topic_fresh_against_car(sm, "livePose", 500_000_000) {
+        return Ok(());
+    }
+    let pose = messages::live_pose(sm)?;
+    let acceleration = pose.get_acceleration_device()?;
+    let angular_velocity = pose.get_angular_velocity_device()?;
+    if acceleration.get_valid() && angular_velocity.get_valid() {
+        s.live_pose = Some(PoseSample {
+            mono_ns: sm.topic("livePose")?.log_mono_time,
+            acc_z: acceleration.get_z(),
+            gyro_y: angular_velocity.get_y(),
+        });
+    }
+    Ok(())
+}
+
 fn carrot(s: &mut Signals, sm: &State) -> Read {
     let man = messages::carrot_man(sm)?;
     let source = man.get_desired_source()?.to_str()?;
@@ -969,6 +1002,7 @@ fn carrot(s: &mut Signals, sm: &State) -> Read {
     s.turn_dist = man.get_x_dist_to_turn();
     s.vturn_speed = man.get_v_turn_speed();
     let carrot_fresh = topic_fresh_against_car(sm, "carrotMan", 5_000_000_000);
+    s.bump_guided = carrot_fresh && s.source == Source::Bump;
     let navi_owner = man
         .get_navi_owner()
         .ok()

@@ -17,7 +17,7 @@ test("face demo catalog has unique labelled actions with durations in every cate
     FACE_DEMO_CATEGORIES.map((category) => category.id),
     ["greeting", "tap", "touch", "drive_break", "pdw", "gaze", "env", "speed", "driving", "hud"]
   );
-  assert.equal(FACE_DEMO_ACTIONS.length, 49);
+  assert.equal(FACE_DEMO_ACTIONS.length, 54);
   assert.equal(new Set(FACE_DEMO_ACTIONS).size, FACE_DEMO_ACTIONS.length);
   for (const { items } of FACE_DEMO_CATEGORIES) {
     for (const item of items) {
@@ -27,15 +27,12 @@ test("face demo catalog has unique labelled actions with durations in every cate
   }
 });
 
-test("buttons, server whitelist and device player know the same actions", () => {
-  const server = repoFile("rust/crates/carrot-server/src/mici_face_demo.rs");
-  const whitelist = server.match(/ALLOWED_ACTIONS: \[&str; \d+\] = \[([\s\S]*?)\];/)[1];
-  const allowed = [...whitelist.matchAll(/"(\w+)"/g)].map((match) => match[1]);
+test("the device plays exactly the actions that have buttons, and the server lets their ids through", () => {
   const player = repoFile("rust/crates/ui-application/src/mici/onroad/face/demo.rs");
   const played = [...player.matchAll(/"(\w+)" => Some\(Self::/g)].map((match) => match[1]);
   const sorted = (list) => [...list].sort();
-  assert.deepEqual(sorted(allowed), sorted(["stop", ...FACE_DEMO_ACTIONS]));
   assert.deepEqual(sorted(played), sorted(FACE_DEMO_ACTIONS));
+  for (const action of ["stop", ...FACE_DEMO_ACTIONS]) assert.match(action, /^[a-z0-9_]{1,32}$/);
 });
 
 /** Just enough DOM for the card: ids, attributes, classes and click handlers. */

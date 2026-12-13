@@ -1,6 +1,7 @@
 //! mici robot face: the default onroad view (owner decision D1, 2026-12-11). A tap on the road view
 //! switches between the face and the camera view; only the visible one is rendered.
 //! Signals → Director (scene) → targets → spring Rig → vector Painter.
+mod bump;
 mod cue;
 pub mod demo;
 pub mod director;
@@ -331,6 +332,7 @@ impl FaceView {
             }
             // Pressing the same button again replays its graphics too.
             self.rig.cues = cue::Cues::new();
+            self.rig.restart_number();
         }
         if was_demo && !self.demo.is_active() {
             self.reset_rig_state();

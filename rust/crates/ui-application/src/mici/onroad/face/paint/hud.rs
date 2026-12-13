@@ -3,7 +3,7 @@
 //! every shape is built on the stack or in the eye mesh's reused buffers.
 use super::{
     super::{
-        cue::{pop, Cue, Icon, CORNER_EXIT, ICON_EXIT},
+        cue::{pop, Cue, Icon, IconPose, SignPose, CORNER_EXIT},
         director::{Badge, GreetingKind},
         signals::Wifi,
         targets::CaptionMotion,
@@ -20,6 +20,8 @@ fn arch(t: f32) -> f32 {
     sin(PI * clamp(t, 0.0, 1.0))
 }
 
+/// Round sparks of a bursting top icon.
+const SPARKS: usize = 8;
 const CAPTION: f32 = 32.0;
 const CAPTION_Y: f32 = 226.0;
 
@@ -210,44 +212,45 @@ impl Painter {
         let Some(icon) = cue.key else {
             return Ok(());
         };
-        let (scale, al) = cue.pose(ICON_EXIT);
-        let age = cue.idle();
+        let IconPose {
+            scale,
+            opacity: al,
+            dy,
+            sparks,
+        } = cue.icon();
+        if scale < 0.02 {
+            return Ok(());
+        }
         let side = |left: bool| if left { -1.0 } else { 1.0 };
         let cy = 30.0;
-        let breathe = if icon == Icon::School {
-            1.0 + 0.05 * swell(age, 1.6)
-        } else {
-            1.0
-        };
-        let (dx, dy) = match icon {
-            Icon::Up | Icon::Down => {
-                let beat = wrap(age, 1.0);
-                let glide = 5.0 * (ease(beat / 0.45) - ease((beat - 0.55) / 0.45));
-                (0.0, if icon == Icon::Up { -glide } else { glide })
+        if let Some(q) = sparks {
+            let c = match icon {
+                Icon::Up => pal.ok,
+                Icon::Down => pal.down,
+                _ => pal.warn,
+            };
+            let fly = 1.0 - (1.0 - q) * (1.0 - q);
+            for i in 0..SPARKS {
+                let an = (i as f32 + 0.5) * 2.0 * PI / SPARKS as f32;
+                let r = lerp(12.0, if i % 2 == 0 { 34.0 } else { 27.0 }, fly);
+                pen.circle(
+                    fx + cos(an) * r * 1.15,
+                    cy + sin(an) * r * 0.8,
+                    lerp(3.4, 0.6, q),
+                    c,
+                    1.0 - q * q,
+                )?;
             }
-            Icon::Curve { left } => {
-                let k = swell(age, 1.4);
-                (side(left) * 3.0 * k, -1.5 * k)
-            }
-            Icon::Turn { left } => (side(left) * 3.0 * swell(age, 1.4), 0.0),
-            Icon::Bump => {
-                let beat = wrap(age, 1.5);
-                (
-                    0.0,
-                    -6.0 * arch(beat / 0.36) - 2.5 * arch((beat - 0.36) / 0.24),
-                )
-            }
-            Icon::Camera | Icon::School => (0.0, 0.0),
-        };
-        pen.zoom((fx, cy), scale * breathe, |pen| {
-            pen.ox += dx * pen.s;
-            pen.oy += dy * pen.s;
+        }
+        let oy = pen.oy;
+        pen.oy += dy * pen.s;
+        let drawn = pen.zoom((fx, cy), scale, |pen| {
             match icon {
-                Icon::Up => self.speed_arrow(pen, fx, 1.0, pal.ok, al, age),
-                Icon::Down => self.speed_arrow(pen, fx, -1.0, pal.down, al, age),
-                Icon::Camera => camera(pen, fx, pal, al, age),
+                Icon::Up => self.speed_arrow(pen, fx, 1.0, pal.ok, al),
+                Icon::Down => self.speed_arrow(pen, fx, -1.0, pal.down, al),
+                Icon::Camera => camera(pen, fx, pal, al),
                 Icon::Bump => bump(pen, fx, pal, al),
-                Icon::School => school(pen, fx, pal, al, age),
+                Icon::School => school(pen, fx, pal, al),
                 Icon::Curve { left } => {
                     let m = side(left);
                     let s = 15.0;
@@ -311,10 +314,12 @@ impl Painter {
                     Ok(())
                 }
             }
-        })
+        });
+        pen.oy = oy;
+        drawn
     }
 
-    /// One chevron gliding along `f` (1 up, -1 down) with a thin echo fading out behind it.
+    /// One chevron pointing along `f` (1 up, -1 down).
     fn speed_arrow(
         &mut self,
         pen: &mut Pen<'_>,
@@ -322,24 +327,18 @@ impl Painter {
         f: f32,
         c: Rgb,
         al: f32,
-        age: f32,
     ) -> Result<(), Error> {
-        let path = |y: f32, s: f32| {
-            [
-                (fx - s, y + f * s * 0.55),
-                (fx, y - f * s * 0.45),
-                (fx + s, y + f * s * 0.55),
-            ]
-        };
-        let main = path(30.0, 14.0);
+        let main = [
+            (fx - 14.0, 30.0 + f * 7.7),
+            (fx, 30.0 - f * 6.3),
+            (fx + 14.0, 30.0 + f * 7.7),
+        ];
         arrow_glow(pen, &mut self.mesh, &[(&main, al)], 8.0, c)?;
-        let trail = arch(wrap(age, 1.0) / 0.8);
-        chevron_strip(pen, path(30.0 + f * 12.0, 11.0), 4.0, c, al * 0.5 * trail)?;
         chevron_strip(pen, main, 8.0, c, al)
     }
 }
 
-fn camera(pen: &mut Pen<'_>, fx: f32, pal: &Palette, al: f32, age: f32) -> Result<(), Error> {
+fn camera(pen: &mut Pen<'_>, fx: f32, pal: &Palette, al: f32) -> Result<(), Error> {
     // The raised shutter and the body form one silhouette.
     pen.spans::<21>(
         |i| {
@@ -365,15 +364,8 @@ fn camera(pen: &mut Pen<'_>, fx: f32, pal: &Palette, al: f32, age: f32) -> Resul
         al,
     )?;
     // Cut the lens with a ring; its centre already has the body colour.
-    pen.arc(fx, 32., 4.75, 3.5, 0., 2. * PI, BLACK, al)?;
-    // Lens glint, then a ring of light spreading from it.
-    let q = (wrap(age, 2.4) - 0.35) / 0.55;
-    if q > 0.0 && q < 1.0 {
-        pen.circle(fx, 32.0, 3.2 * arch(q * 1.6), WHITE, al * 0.95)?;
-        let r = lerp(4.75, 14.0, ease(q));
-        pen.arc(fx, 32.0, r, 2.2, 0.0, 2.0 * PI, WHITE, al * 0.7 * (1.0 - q))?;
-    }
-    Ok(())
+    // Fully black even while the body fades, or the body would show through.
+    pen.arc(fx, 32., 4.75, 3.5, 0., 2. * PI, BLACK, 1.0)
 }
 
 fn bump(pen: &mut Pen<'_>, fx: f32, pal: &Palette, al: f32) -> Result<(), Error> {
@@ -391,24 +383,11 @@ fn bump(pen: &mut Pen<'_>, fx: f32, pal: &Palette, al: f32) -> Result<(), Error>
     pen.line((fx - 26., y), (fx + 26., y), 4., pal.warn, al)
 }
 
-fn school(pen: &mut Pen<'_>, fx: f32, pal: &Palette, al: f32, age: f32) -> Result<(), Error> {
+fn school(pen: &mut Pen<'_>, fx: f32, pal: &Palette, al: f32) -> Result<(), Error> {
     let size = 22.0 * pen.s;
     let w = pen.draw.measure(Font::Pretendard, "어린이", size, 0.0).x / pen.s + 22.0;
-    // Caution ring spreading from the plate.
-    let q = wrap(age, 1.6) / 1.6;
-    let g = 7.0 * ease(q);
-    pen.rrect_line(
-        fx - w / 2.0 - g,
-        14.0 - g,
-        w + 2.0 * g,
-        32.0 + 2.0 * g,
-        16.0 + g,
-        2.0,
-        pal.warn,
-        al * 0.5 * arch(q),
-    )?;
     pen.rrect(fx - w / 2.0, 14.0, w, 32.0, 16.0, pal.warn, al)?;
-    pen.text("어린이", Font::Pretendard, 22.0, fx, 31.0, BLACK, al)
+    pen.text("어린이", Font::Pretendard, 22.0, fx, 31.0, BLACK, 1.0)
 }
 
 const SIGN: (f32, f32) = (492.0, 46.0);
@@ -419,20 +398,23 @@ pub(super) fn limit_sign(pen: &mut Pen<'_>, rig: &Rig) -> Result<(), Error> {
     let Some(limit) = cue.key else {
         return Ok(());
     };
-    let props = &rig.targets.props;
-    let slowing = [p::I_DOWN, p::I_CAM, p::I_SCHOOL]
-        .into_iter()
-        .any(|i| props[i] > 0.0);
-    pen.zoom(SIGN, pop(cue.age, 0.85, 1.06, 0.32), |pen| {
+    let SignPose {
+        scale,
+        opacity,
+        turn,
+    } = cue.sign();
+    if scale < 0.02 {
+        return Ok(());
+    }
+    // The panel behind is black, so darker colours fade the sign as one piece. Transparent layers
+    // would show each other.
+    let faded = |c: Rgb| mix(BLACK, c, opacity);
+    let draw = |pen: &mut Pen<'_>| {
         let ((x, y), r) = (SIGN, 32.0);
-        if slowing {
-            let k = swell(cue.age, 1.4);
-            pen.arc(x, y, r + 2.0 + k, 3.0, 0.0, PI * 2.0, RED, 0.2 + 0.4 * k)?;
-        }
-        pen.circle(x, y, r, WHITE, 1.0)?;
-        pen.arc(x, y, r * 0.86, r * 0.24, 0.0, PI * 2.0, RED, 1.0)?;
+        pen.circle(x, y, r, faded(WHITE), 1.0)?;
+        pen.arc(x, y, r * 0.86, r * 0.24, 0.0, PI * 2.0, faded(RED), 1.0)?;
         // The new speed rolls in over the old one, upwards when the limit rises.
-        let roll = ease(cue.age / 0.28);
+        let roll = ease(cue.idle() / 0.28);
         match cue.previous {
             Some(old) if roll < 1.0 => {
                 let way = if limit > old { 13.0 } else { -13.0 };
@@ -441,7 +423,8 @@ pub(super) fn limit_sign(pen: &mut Pen<'_>, rig: &Rig) -> Result<(), Error> {
             }
             _ => sign_number(pen, limit, 0.0, 1.0),
         }
-    })
+    };
+    pen.turned(SIGN, turn, |pen| pen.zoom(SIGN, scale, draw))
 }
 
 fn sign_number(pen: &mut Pen<'_>, value: i32, dy: f32, a: f32) -> Result<(), Error> {
@@ -477,8 +460,22 @@ pub(super) fn greeting(
     }
     let al = ease(age / 0.3) * ease(left / 0.4);
     let scale = pop(age, 0.7, 1.06, 0.4) * lerp(0.9, 1.0, ease(left / 0.4));
+    pen.zoom(SIGN, scale, |pen| {
+        greeting_picture(pen, mesh, kind, age, t, al)
+    })
+}
+
+/// The shapes of one picture never overlap, so it stays one picture while it is half transparent.
+fn greeting_picture(
+    pen: &mut Pen<'_>,
+    mesh: &mut EyeMesh,
+    kind: GreetingKind,
+    age: f32,
+    t: f32,
+    al: f32,
+) -> Result<(), Error> {
     let (x, y) = SIGN;
-    pen.zoom(SIGN, scale, |pen| match kind {
+    match kind {
         GreetingKind::Morning => coffee(pen, mesh, age, al),
         GreetingKind::Noon => {
             const SUN: Rgb = [240.0, 170.0, 44.0];
@@ -491,7 +488,8 @@ pub(super) fn greeting(
                 let (a, b) = ((x + c * r0, y + s * r0), (x + c * r1, y + s * r1));
                 pen.line(a, b, 4.0, SUN, al * (0.6 + 0.4 * shine))?;
             }
-            pen.circle(x, y, 13.0, SUN, al)
+            // one flat disc: `Pen::circle` stacks a feather under its fill
+            pen.rrect(x - 13.4, y - 13.4, 26.8, 26.8, 13.4, SUN, al)
         }
         GreetingKind::Evening => {
             const GOLD: Rgb = [226.0, 166.0, 82.0];
@@ -526,7 +524,7 @@ pub(super) fn greeting(
             }
             Ok(())
         }
-    })
+    }
 }
 
 fn star(
@@ -572,16 +570,21 @@ fn moon(pen: &mut Pen<'_>, (x, y): ArrowPoint, tilt: f32, c: Rgb, a: f32) -> Res
         (o, i)
     };
     const INSET: f32 = 0.09;
-    let mut strip = [Point::default(); 2 * (N + 1)];
+    const CAP: usize = 6;
+    let mut strip = [Point::default(); 2 * (N + 1 + 2 * CAP)];
     for (i, pair) in strip.chunks_exact_mut(2).enumerate() {
-        let (o, n) = edge(lerp(INSET, 1.0 - INSET, i as f32 / N as f32));
-        pair[0] = pen.pt(o.0, o.1);
-        pair[1] = pen.pt(n.0, n.1);
-    }
-    for u in [INSET, 1.0 - INSET] {
-        let (o, n) = edge(u);
-        let half = ((o.0 - n.0).powi(2) + (o.1 - n.1).powi(2)).sqrt() * 0.5;
-        pen.circle((o.0 + n.0) * 0.5, (o.1 + n.1) * 0.5, half, c, a)?;
+        let j = i.saturating_sub(CAP).min(N);
+        let (o, n) = edge(lerp(INSET, 1.0 - INSET, j as f32 / N as f32));
+        // Past either end the same strip goes on as a half disc.
+        let turn = (i as f32 - (j + CAP) as f32) * (0.5 * PI / CAP as f32);
+        let (mid, half) = (
+            ((o.0 + n.0) * 0.5, (o.1 + n.1) * 0.5),
+            ((o.0 - n.0) * 0.5, (o.1 - n.1) * 0.5),
+        );
+        let (across, along) = (cos(turn).max(0.0), sin(turn));
+        let tip = (mid.0 - half.1 * along, mid.1 + half.0 * along);
+        pair[0] = pen.pt(tip.0 + half.0 * across, tip.1 + half.1 * across);
+        pair[1] = pen.pt(tip.0 - half.0 * across, tip.1 - half.1 * across);
     }
     pen.strip(&strip, c, a)
 }
@@ -591,6 +594,62 @@ fn atan_horn(c: f32) -> f32 {
     atan2((1.0 - c * c).max(0.0).sqrt(), c)
 }
 
+/// The mug around its coffee, and the handle from the outline of the mug out and back.
+fn mug(
+    pen: &mut Pen<'_>,
+    (x, top): ArrowPoint,
+    [mug, brew]: [Rgb; 2],
+    a: f32,
+) -> Result<(), Error> {
+    const HALF: f32 = 16.0;
+    const HEIGHT: f32 = 24.0;
+    const CORNER: f32 = 5.0;
+    /// Half width, middle and half height of the coffee's surface.
+    const SURFACE: (f32, f32, f32) = (12.0, 5.5, 2.5);
+    /// Distances from the side, denser where an outline turns. Mirrored for the other side.
+    const COLUMNS: [f32; 13] = [
+        0.0, 0.125, 0.495, 1.09, 1.88, 2.83, 3.89, 4.0, 4.19, 4.73, 5.0, 5.54, 6.5,
+    ];
+    let inset = |from_end: f32| {
+        let d = (CORNER - from_end).max(0.0);
+        CORNER - (CORNER * CORNER - d * d).max(0.0).sqrt()
+    };
+    let mut bands = [[Point::default(); 4 * COLUMNS.len()]; 3];
+    for i in 0..2 * COLUMNS.len() {
+        let (side, at) = if i < COLUMNS.len() {
+            (-1.0, COLUMNS[i])
+        } else {
+            (1.0, COLUMNS[2 * COLUMNS.len() - 1 - i])
+        };
+        let cx = x + side * (HALF - at);
+        let (wide, mid, r) = SURFACE;
+        let d = (r - (at - (HALF - wide))).clamp(0.0, r);
+        let open = (r * r - d * d).max(0.0).sqrt();
+        let rows = [inset(at), mid - open, mid + open, HEIGHT - inset(at)];
+        for (band, row) in bands.iter_mut().zip(rows.windows(2)) {
+            band[2 * i] = pen.pt(cx, top + row[0]);
+            band[2 * i + 1] = pen.pt(cx, top + row[1]);
+        }
+    }
+    for (band, c) in bands.iter().zip([mug, brew, mug]) {
+        pen.strip(band, c, a)?;
+    }
+    const N: usize = 14;
+    /// Inner and outer radius. Both ends sit on the straight side, between the corners.
+    const RING: (f32, f32) = (3.2, 7.0);
+    let mut handle = [Point::default(); 2 * (N + 1)];
+    for (i, pair) in handle.chunks_exact_mut(2).enumerate() {
+        let th = PI * (i as f32 / N as f32 - 0.5);
+        for (point, r) in pair.iter_mut().zip([RING.1, RING.0]) {
+            *point = pen.pt(
+                x + HALF + r * cos(th).max(0.0),
+                top + 0.5 * HEIGHT + r * sin(th),
+            );
+        }
+    }
+    pen.strip(&handle, mug, a)
+}
+
 /// A warm mug with two strands of steam swaying upwards.
 fn coffee(pen: &mut Pen<'_>, mesh: &mut EyeMesh, age: f32, a: f32) -> Result<(), Error> {
     const MUG: Rgb = [214.0, 186.0, 152.0];
@@ -598,9 +657,7 @@ fn coffee(pen: &mut Pen<'_>, mesh: &mut EyeMesh, age: f32, a: f32) -> Result<(),
     const STEAM: Rgb = [255.0, 246.0, 236.0];
     let (x, y) = SIGN;
     let (x, top) = (x - 3.0, y + 1.0);
-    pen.arc(x + 15.0, top + 11.0, 7.0, 4.5, -PI * 0.5, PI * 0.5, MUG, a)?;
-    pen.rrect(x - 16.0, top, 32.0, 24.0, 8.0, MUG, a)?;
-    pen.rrect(x - 12.0, top + 3.0, 24.0, 5.0, 2.5, BREW, a)?;
+    mug(pen, (x, top), [MUG, BREW], a)?;
     const N: usize = 14;
     mesh.points.clear();
     mesh.colors.clear();
@@ -718,4 +775,55 @@ pub(super) fn wifi(pen: &mut Pen<'_>, rig: &Rig, pal: &Palette) -> Result<(), Er
         let (a, flash) = level[0];
         dot(pen, 3.3, tint(0.15, flash), a)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::super::tests::raster::Raster, *};
+
+    /// Over black, twice the opacity must give every pixel twice the light. Where one shape lies on
+    /// another, the lower one shows through and breaks that. `GREETING_FADE_DIR` keeps the frames.
+    #[test]
+    fn greeting_pictures_fade_as_one_shape() {
+        let picture = |kind, age: f32, al: f32| {
+            const S: f32 = 6.0;
+            let mut raster = Raster::new(80 * 6, 80 * 6);
+            let mut pen = Pen {
+                draw: &mut raster,
+                ox: 40.137 * S - SIGN.0 * S,
+                oy: 40.071 * S - SIGN.1 * S,
+                s: S,
+                calls: 0,
+            };
+            greeting_picture(&mut pen, &mut EyeMesh::default(), kind, age, age, al).expect("paint");
+            raster
+        };
+        for kind in [
+            GreetingKind::Morning,
+            GreetingKind::Noon,
+            GreetingKind::Evening,
+            GreetingKind::Night,
+        ] {
+            for age in [0.2, 0.9, 1.6, 2.3] {
+                let (half, faint) = (picture(kind, age, 0.4), picture(kind, age, 0.2));
+                if let Some(dir) = std::env::var_os("GREETING_FADE_DIR") {
+                    for (name, raster) in [("40", &half), ("20", &faint)] {
+                        let file = format!("{kind:?}-{age}-{name}.png");
+                        std::fs::write(std::path::Path::new(&dir).join(file), raster.png())
+                            .expect("png");
+                    }
+                }
+                let lit = half.px.iter().filter(|px| px[0] > 1.0).count();
+                assert!(lit > 8_000, "{kind:?} {lit}");
+                let uneven = half
+                    .px
+                    .iter()
+                    .zip(&faint.px)
+                    .filter(|(half, faint)| (0..3).any(|i| (half[i] - 2.0 * faint[i]).abs() > 4.0))
+                    .count();
+                println!("{kind:?} {age}: {uneven} of {lit} pixels");
+                assert!(uneven * 1000 <= lit, "{kind:?} at {age}: {uneven} of {lit}");
+            }
+        }
+    }
 }

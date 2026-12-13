@@ -1,11 +1,12 @@
 //! Pure state machine: (Signals, now) → which scene the face plays, how far into it, and the
 //! always-on overlays. No drawing and no messaging, so every rule here is unit tested on its own.
 use super::{
+    bump::BumpWatch,
     pass::{
         pass_duration, PassMode, PassTracker, CALM_STRAIGHT_SECS, DM_LOOK_GRACE_SECS,
         PASS_COOLDOWN_SECS, RESLEEP_GLYPHS,
     },
-    scene::Scene,
+    scene::{Layer, Scene},
     signals::{Calibration, Events, Gear, Signals, Source, Wifi},
 };
 
@@ -261,6 +262,8 @@ pub struct Overlays {
     pub park_prox_level: u8,
     /// True while the petting long-press is actively held (`Scene::Pet`).
     pub pet_active: bool,
+    /// Seconds since the car went over a speed bump, while the face still bounces from it.
+    pub bump_jolt: Option<f32>,
 }
 
 /// One control axis switching while the other state (engaged) holds.
@@ -450,7 +453,7 @@ impl GearFilter {
 }
 
 /// Timeline of each one-shot: (start offset into the mockup timeline, duration).
-const fn shot_timing(scene: Scene) -> (f64, f64) {
+pub(super) const fn shot_timing(scene: Scene) -> (f64, f64) {
     match scene {
         Scene::Wake => (0.0, 3.4),
         Scene::EgpuOn => (0.7, 1.9),
@@ -1014,6 +1017,7 @@ impl DriveBreakState {
 
 pub struct Director {
     camera: CameraCue,
+    bump: BumpWatch,
     motion: MotionEdges,
     pass: PassWatch,
     tunnel: TunnelState,
@@ -1072,6 +1076,7 @@ impl Director {
     pub fn new() -> Self {
         Self {
             camera: CameraCue::Normal,
+            bump: BumpWatch::new(),
             motion: MotionEdges::default(),
             pass: PassWatch::new(),
             tunnel: TunnelState::default(),
@@ -1473,6 +1478,7 @@ impl Director {
         if reset || session_changed {
             self.motion = MotionEdges::default();
             self.pass.reset(now);
+            self.bump.reset(now);
             self.tunnel.reset(now);
             self.park_prox.reset();
             self.gaze.reset_holds();
@@ -2009,6 +2015,7 @@ impl Director {
         } else {
             0
         };
+        overlays.bump_jolt = self.bump.step(now, &s, scene.layer() <= Layer::P1);
         overlays.pet_active = scene == Scene::Pet && self.pet_held;
         self.prev = s;
         Output {

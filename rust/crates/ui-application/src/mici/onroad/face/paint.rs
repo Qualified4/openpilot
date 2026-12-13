@@ -4,6 +4,7 @@
 //! vertex-coloured falloff bands (eyes: one mesh each with glow, body and gradient), plus a 1.22× gain.
 mod hud;
 
+use super::cue;
 use super::glyphs::{self, Face};
 use super::{
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
@@ -96,6 +97,8 @@ const POP_OUT: f32 = 0.16;
 const POP_IN: f32 = 0.34;
 /// Slot travel of a changed digit, in cap heights (the mockup rolls 1.5; the owner found that too far).
 const SLOT: f32 = 0.6;
+/// Entrance of the big number.
+const NUMBER_IN: f32 = 0.24;
 /// Length of the confirm sparkle when the number hands back to the eyes.
 const CONFIRM: f32 = 0.5;
 
@@ -169,6 +172,30 @@ impl Pen<'_> {
         self.s = s * f;
         let drawn = draw(self);
         (self.ox, self.oy, self.s) = (ox, oy, s);
+        drawn
+    }
+    /// Draws with everything, text included, turned by `angle` radians about mockup point (`x`, `y`).
+    /// Upright without a native renderer (tests).
+    fn turned(
+        &mut self,
+        (x, y): (f32, f32),
+        angle: f32,
+        draw: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if angle.abs() < 1e-3 {
+            return draw(self);
+        }
+        let at = self.pt(x, y);
+        if let Some(r) = self.draw.native_renderer() {
+            r.push_matrix();
+            r.translate([at.x, at.y, 0.0]);
+            r.rotate(angle.to_degrees());
+            r.translate([-at.x, -at.y, 0.0]);
+        }
+        let drawn = draw(self);
+        if let Some(r) = self.draw.native_renderer() {
+            r.pop_matrix();
+        }
         drawn
     }
     fn pt(&self, x: f32, y: f32) -> Point {
@@ -1773,7 +1800,8 @@ impl Painter {
         let br = sin(t * PI * 2.0 / 3.4);
         let nm = clamp(v(F::Nm), 0.0, 1.2);
         let hop = clamp(v(F::Hop), 0.0, 1.0);
-        let hop_y = -(sin(t * 6.5)).abs() * 9.0 * hop;
+        let jolt = tg.jolt;
+        let hop_y = -(sin(t * 6.5)).abs() * 9.0 * hop + jolt.y;
         let fx = 268.0;
         let fy = 112.0 + hop_y + br * 1.2;
         let sep = 128.0 + tg.sep_delta;
@@ -1787,7 +1815,7 @@ impl Painter {
             clamp(gv / 700.0, 0.0, 0.28)
         };
         let land = hop * (1.0 - sin(t * 6.5).abs()).powi(6) * 0.14;
-        let rot = v(F::Rot);
+        let rot = v(F::Rot) + jolt.tilt;
         let bx = v(F::BodyX);
         let by = v(F::BodyY);
         let scale = 1.0 + 0.026 * by;
@@ -1939,9 +1967,13 @@ impl Painter {
                 * (1.0 + 0.012 * breath)
                 * (1.0 + stretch)
                 * (1.0 + rot.abs() * 0.35)
-                * (1.0 + land);
-            let mut h =
-                v(F::Eh).max(6.0) * (1.0 + 0.015 * breath) * (1.0 - stretch * 0.55) * (1.0 - land);
+                * (1.0 + land)
+                * (1.0 + 0.4 * jolt.open.abs());
+            let mut h = v(F::Eh).max(6.0)
+                * (1.0 + 0.015 * breath)
+                * (1.0 - stretch * 0.55)
+                * (1.0 - land)
+                * (1.0 + jolt.open);
             if let Some(psc) = tg.psc {
                 w *= psc * (1.0 - 0.12 * tg.pst);
                 h *= psc * (1.0 + 0.2 * tg.pst);
@@ -1973,7 +2005,7 @@ impl Painter {
                 lerp(er.min(w / 2.0), w / 2.0, e1)
             };
             let lids = Lids {
-                lid_t: clamp(v(F::LidT), 0.0, 1.0) * (1.0 - e1),
+                lid_t: clamp(v(F::LidT), 0.0, 1.0) * (1.0 - e1) * (1.0 - 4.0 * jolt.open.max(0.0)),
                 tilt: v(F::Tilt) * (1.0 - e1),
                 lid_b: clamp(v(F::LidB), 0.0, 1.0) * (1.0 - e1),
                 squint_b: clamp(tg.squint_b, 0.0, 0.5) * (1.0 - e1),
@@ -2276,19 +2308,20 @@ impl Painter {
         }
 
         // ---- digits grow out of the eye blobs ----
-        let rev = ease((nm - 0.38) / 0.4);
         let mut num = [0u8; 4];
         let digits = format_num(tg.val, &mut num);
         let base = fy_n + CAP / 2.0 + 4.0;
         let n_dig = digits.len();
-        if rev > 0.01 && !back {
-            // mockup: each digit in its own cell, scaled about (cell x, fyN)
-            let sc = lerp(0.55, 1.0, back_out(rev));
+        if rig.number_age > 0.0 && !back {
+            // The whole number pops about its middle while it rises into place.
+            let sc = cue::pop(rig.number_age, 0.78, 1.05, NUMBER_IN);
+            let rise = 7.0 * (1.0 - ease(rig.number_age / NUMBER_IN));
+            let rev = ease(rig.number_age / 0.1);
             for (place, digit) in rig.digits.iter().enumerate() {
                 if digit.current.is_none() && digit.previous.is_none() {
                     continue;
                 }
-                let x = cell_x(place as f32);
+                let x = fx + (cell_x(place as f32) - fx) * sc;
                 // owner: keep the slot roll (up when rising, down when falling) but short, and let the old digit
                 // shrink away while the new one grows in quickly with a small overshoot
                 let swapping = digit.age < POP_IN && (digit.previous.is_some() || place > 0);
@@ -2303,7 +2336,7 @@ impl Painter {
                                 "0123456789".get(n..n + 1).unwrap_or(""),
                                 DSIZE * sc * size,
                                 x,
-                                fy_n + (glyph_mid + dy - fy_n) * sc + CAP / 2.0 * sc * size,
+                                fy_n + rise + (glyph_mid + dy - fy_n) * sc + CAP / 2.0 * sc * size,
                                 Align::Center,
                                 false,
                                 true,
@@ -2512,21 +2545,24 @@ impl Painter {
         let corner = |i: f32| 20.0 + (len.round() - i - 0.5) * CW * SC;
         let digit_at = |j: usize| digits.get(j..j + 1).unwrap_or("");
         if back && nm > 0.02 {
-            let ek = glide;
+            // With no speed waiting in the corner there is nowhere to fly to: it fades where it is.
+            let lands = rig.warning_glide || tg.props[p::SPD] > 0.0;
+            let (ek, gone) = if lands { (glide, 0.0) } else { (0.0, glide) };
+            let sc = lerp(1.0, 0.82, gone);
             for j in 0..n_dig {
                 let i = (n_dig - 1 - j) as f32;
                 self.font_text(
                     pen,
                     Face::Num,
                     digit_at(j),
-                    DSIZE * lerp(1.0, SC, ek),
-                    lerp(cell_x(i), corner(i), ek),
-                    lerp(base, CY0, ek) - sin(PI * ek) * 28.0,
+                    DSIZE * lerp(1.0, SC, ek) * sc,
+                    lerp(fx + (cell_x(i) - fx) * sc, corner(i), ek),
+                    lerp(base - CAP * 0.5 * (1.0 - sc), CY0, ek) - sin(PI * ek) * 28.0,
                     Align::Center,
                     false,
                     true,
                     mix(col(NUM), col(SPD), ek),
-                    1.0,
+                    1.0 - gone,
                 )?;
             }
         } else if nm <= 0.02 && a(p::SPD) > 0.01 {

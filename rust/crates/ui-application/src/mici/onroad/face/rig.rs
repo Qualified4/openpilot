@@ -206,6 +206,9 @@ pub struct Rig {
     /// Seconds since the number started handing back to the eyes (drives the small confirm sparkle).
     pub confirm_time: f32,
     pub warning_glide: bool,
+    /// Seconds since the big number started to show, 0 while it is hidden or leaves. Its spring alone
+    /// crosses the visible part in about one frame.
+    pub number_age: f32,
     /// Three decimal places, each with independent glyph offsets measured in cell heights.
     pub digits: [Digit; 3],
     pub cues: Cues,
@@ -239,10 +242,18 @@ impl Rig {
             grip_time: 0.0,
             confirm_time: 9.0,
             warning_glide: false,
+            number_age: 0.0,
             digits: [Digit::default(); 3],
             cues: Cues::new(),
             inited: false,
         }
+    }
+
+    /// Plays the big number's entrance again, out of the eyes.
+    pub fn restart_number(&mut self) {
+        let nm = &mut self.face[F::Nm as usize];
+        (nm.x, nm.v) = (0.0, 0.0);
+        self.number_age = 0.0;
     }
 
     pub fn v(&self, key: F) -> f32 {
@@ -430,6 +441,7 @@ impl Rig {
             } else {
                 nm.x = 0.;
                 nm.v = 0.;
+                self.number_age = 0.0;
             }
             9.
         } else if leaving {
@@ -523,7 +535,19 @@ impl Rig {
                 spring.v = 0.0;
             }
             self.inited = true;
+            self.number_age = 9.0;
         }
+        let nm = self.spring(F::Nm);
+        self.number_age = if nm.t < 0.5 {
+            0.0
+        } else if self.number_age > 0.0 {
+            (self.number_age + dt).min(9.0)
+        } else if nm.x >= 0.38 {
+            // A long first frame must not swallow the entrance.
+            dt.min(0.02)
+        } else {
+            0.0
+        };
         let wheel = &mut self.face[F::Wrot as usize];
         let bounded = wheel.x.clamp(-40_f32.to_radians(), 40_f32.to_radians());
         if wheel.x != bounded {

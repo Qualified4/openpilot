@@ -79,15 +79,20 @@ export const FACE_DEMO_CATEGORIES = Object.freeze([
     items: Object.freeze([
       Object.freeze({ action: "cam_slow", label: "과속카메라 감속", durationMs: 5200 }),
       Object.freeze({ action: "bump_slow", label: "방지턱 감속", durationMs: 5200 }),
+      Object.freeze({ action: "bump_jolt", label: "방지턱 통과 흔들림", durationMs: 2400 }),
       Object.freeze({ action: "school_slow", label: "어린이보호구역 감속", durationMs: 5200 }),
       Object.freeze({ action: "curve_slow", label: "커브 감속", durationMs: 5200 }),
       Object.freeze({ action: "limit_change", label: "제한속도 60→80→50", durationMs: 5600 }),
+      Object.freeze({ action: "speed_up", label: "속도 올림", durationMs: 4400 }),
+      Object.freeze({ action: "speed_down", label: "속도 내림", durationMs: 4400 }),
     ]),
   }),
   Object.freeze({
     id: "driving",
     title: "주행 · 경고",
     items: Object.freeze([
+      Object.freeze({ action: "engage", label: "주행 활성화", durationMs: 3100 }),
+      Object.freeze({ action: "disengage", label: "주행 비활성화", durationMs: 3700 }),
       Object.freeze({ action: "drive_calm", label: "평온 주행", durationMs: 5200 }),
       Object.freeze({ action: "lane_left", label: "차선 변경 ←", durationMs: 5200 }),
       Object.freeze({ action: "lane_right", label: "차선 변경 →", durationMs: 5200 }),

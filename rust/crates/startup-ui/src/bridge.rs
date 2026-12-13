@@ -179,6 +179,7 @@ pub mod ffi {
         fn triangle(self: Pin<&mut Surface>, a: Point, b: Point, c: Point, color: u32);
         fn push_matrix(self: Pin<&mut Surface>);
         fn pop_matrix(self: Pin<&mut Surface>);
+        fn rotate(self: Pin<&mut Surface>, degrees: f32);
         fn scale(self: Pin<&mut Surface>, x: f32, y: f32, z: f32);
         fn translate(self: Pin<&mut Surface>, x: f32, y: f32, z: f32);
         fn begin_capture(self: Pin<&mut Surface>) -> Result<()>;
