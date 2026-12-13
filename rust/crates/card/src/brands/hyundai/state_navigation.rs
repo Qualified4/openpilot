@@ -375,15 +375,16 @@ mod tests {
                 assert_eq!(
                     r.get_vehicle_navi_section_cap(),
                     match (k, entry) {
-                        (2, 427) => 114.,
-                        (3, _) => 70.,
+                        (2, 427) => 73.5 * 1.10,
+                        (4, 427) => 77.,
+                        (3, _) => 73.,
                         _ => 0.,
                     }
                 );
             }
         }
         // Re-enable section control and clear 0x4A3 warning (MapSource=0):
-        // forward registered 4BE camera restores section cap 84.0 without 1 m exclusion.
+        // forward registered 4BE camera restores section cap 77.0 without 1 m exclusion.
         s.settings
             .put_bool("VehicleNaviSectionAvgControl", true)
             .unwrap();
@@ -416,6 +417,6 @@ mod tests {
         let r = car.into_reader();
         assert!(r.get_speed_limit_distance() > 1.);
         assert!(!r.get_vehicle_navi_exclude_virtual1m());
-        assert_eq!(r.get_vehicle_navi_section_cap(), 84.);
+        assert_eq!(r.get_vehicle_navi_section_cap(), 77.);
     }
 }

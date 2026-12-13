@@ -132,8 +132,8 @@ impl CarrotServ {
         {
             return None;
         }
-        // card may tighten the ceiling to the posted limit for a high average.
-        if cap == car.vehicle_navi_speed && cap < base {
+        // A high average tightens the cap even without a forward camera.
+        if cap < base {
             return Some(cap);
         }
         let floor = car.speed_limit_distance == 1.

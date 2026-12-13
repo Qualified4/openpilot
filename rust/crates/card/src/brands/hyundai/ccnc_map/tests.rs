@@ -545,7 +545,6 @@ fn cluster_input() -> ClusterInput<'static> {
             blindspot: [false; 2],
             blinker: [false; 2],
             desire: 0,
-            atc_turn: false,
             standstill: true,
             accel: 0.,
             drive_mode: None,
@@ -849,10 +848,10 @@ fn stopped_front_lead_background_is_packed_into_0x161() {
     }
 }
 
-/// An ATC turn loses only the flashing background: alerts, sounds, the stop colour, the paddle
-/// flash and every other field stay as in a driver's turn.
+/// Neither manual nor ATC turns flash BACKGROUND=6. Stop, paddle, alert and sound
+/// indications retain their normal priorities.
 #[test]
-fn atc_turn_changes_only_the_flashing_background() {
+fn turns_preserve_normal_background_stop_and_paddle_alerts() {
     let mut writer = CanWriter::new(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
@@ -863,7 +862,7 @@ fn atc_turn_changes_only_the_flashing_background() {
     camera.insert("SOUNDS_2".into(), 1.);
     let vehicles = signals(&writer, "CCNC_0x162");
     let dbc = std::sync::Arc::clone(&writer.packer.dbc);
-    let mut render = |atc_turn, desire, enabled, alert: &str, stop: bool, paddle: bool| {
+    let mut render = |desire, enabled, alert: &str, stop: bool, paddle: bool| {
         let mut state = ClusterState::default();
         let mut input = cluster_input();
         input.hud.ccnc.display = true;
@@ -874,7 +873,6 @@ fn atc_turn_changes_only_the_flashing_background() {
         input.hud.lat_enabled = true;
         input.hud.dm_alert = if alert.is_empty() { 0 } else { 3 };
         input.hud.desire = desire;
-        input.hud.atc_turn = atc_turn;
         input.hud.paddle = paddle;
         input.hud.paddle_mode = 1;
         input.hud.standstill = stop;
@@ -906,16 +904,14 @@ fn atc_turn_changes_only_the_flashing_background() {
     let key = (0x161, "BACKGROUND".to_owned());
     for desire in [1, 2] {
         for alert in ["", "steerSaturated/warning"] {
-            for (enabled, stop, paddle, driver, atc) in [
-                (true, false, false, 6., 1.),
-                (false, false, false, 6., 3.),
-                (true, true, false, 5., 5.),
-                (true, false, true, 6., 6.),
+            for (enabled, stop, paddle, expected) in [
+                (true, false, false, 1.),
+                (false, false, false, 3.),
+                (true, true, false, 5.),
+                (true, false, true, 6.),
             ] {
-                let mut before = render(false, desire, enabled, alert, stop, paddle);
-                let mut after = render(true, desire, enabled, alert, stop, paddle);
-                assert_eq!(before.remove(&key), Some(driver));
-                assert_eq!(after.remove(&key), Some(atc));
+                let fields = render(desire, enabled, alert, stop, paddle);
+                assert_eq!(fields.get(&key), Some(&expected));
                 // The camera's own DM alert passes only during a DM warning.
                 let oem = if alert.is_empty() {
                     [0., 0.]
@@ -923,14 +919,17 @@ fn atc_turn_changes_only_the_flashing_background() {
                     [10., 1.]
                 };
                 for (name, value) in ["ALERTS_2", "SOUNDS_2"].into_iter().zip(oem) {
-                    assert_eq!(after.get(&(0x161, name.to_owned())), Some(&value), "{name}");
+                    assert_eq!(
+                        fields.get(&(0x161, name.to_owned())),
+                        Some(&value),
+                        "{name}"
+                    );
                 }
-                assert_eq!(before, after);
             }
         }
     }
     for desire in [0, 3, 4] {
-        let fields = render(false, desire, true, "", false, false);
+        let fields = render(desire, true, "", false, false);
         assert_eq!(fields.get(&key), Some(&1.));
     }
 }
@@ -1002,7 +1001,7 @@ fn ccnc_extended_hud_priorities_and_capture_reset() {
         ("LCA_LEFT_ARROW", 2.),
         ("LFA_ICON", 3.),
         ("ALERTS_5", 19.),
-        ("BACKGROUND", 6.),
+        ("BACKGROUND", 3.),
     ] {
         assert_eq!(field(&first, key), value, "{key}");
     }
@@ -1047,7 +1046,7 @@ fn ccnc_extended_hud_priorities_and_capture_reset() {
             &render(&mut writer, &mut state, &mut input, 470, &camera),
             "BACKGROUND"
         ),
-        6.
+        3.
     );
     // Consume the 100-send startup window, then rearm on a complete model.
     for frame in (475..=1000).step_by(5) {
@@ -1079,7 +1078,7 @@ fn ccnc_extended_hud_priorities_and_capture_reset() {
     assert_eq!(field(&restored, "ALERTS_5"), 9.);
     assert_eq!(field(&restored, "LFA_ICON"), 0.);
     assert_eq!(field(&restored, "LCA_LEFT_ICON"), 3.);
-    assert_eq!(field(&restored, "BACKGROUND"), 6.);
+    assert_eq!(field(&restored, "BACKGROUND"), 3.);
 }
 
 /// ccnc-hda1 `update_lanes` (cda210086, 24b97bd49) run by
@@ -1295,6 +1294,9 @@ fn motorcycle_detect_codes_match_dbc_across_all_five_slots() {
     let mut values = Values::default();
     apply(&mut values, &map, &mut MapLink::default());
     for [_, _, field] in SLOT_FIELDS {
-        assert_eq!(values[field], 4.0, "{field} unconfirmed must emit 4 (WHITE CAR)");
+        assert_eq!(
+            values[field], 4.0,
+            "{field} unconfirmed must emit 4 (WHITE CAR)"
+        );
     }
 }

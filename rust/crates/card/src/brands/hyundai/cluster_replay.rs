@@ -72,7 +72,6 @@ fn cluster_replay() {
         nesting_limit: 128,
     };
     let mut cluster = ClusterState::default();
-    let mut atc_turn = super::controller_hud::AtcTurn::default();
     let mut lateral = LeadLateralFilter::default();
     let mut params = BTreeMap::new();
     let mut candidate = String::new();
@@ -82,8 +81,7 @@ fn cluster_replay() {
     let mut frame: u32 = 0;
     let mut configured = false;
     // (address, signal) -> [equal, total, (logged, ours) -> count]
-    let mut stats: BTreeMap<(u32, String), (u64, u64, BTreeMap<(i64, i64), u64>)> =
-        BTreeMap::new();
+    let mut stats: BTreeMap<(u32, String), (u64, u64, BTreeMap<(i64, i64), u64>)> = BTreeMap::new();
     for path in files.split_whitespace() {
         let raw = zstd::decode_all(std::fs::File::open(path).unwrap()).unwrap();
         let mut rest = &raw[..];
@@ -124,15 +122,13 @@ fn cluster_replay() {
                 Ok(event::Which::RadarState(_)) => drop(latest.insert("radarState", bytes)),
                 Ok(event::Which::LiveTracks(_)) => drop(latest.insert("liveTracks", bytes)),
                 Ok(event::Which::CustomReserved3(_)) => drop(latest.insert("map", bytes)),
-                Ok(event::Which::CarrotMan(_)) => drop(latest.insert("carrotMan", bytes)),
                 Ok(event::Which::LongitudinalPlan(_)) => drop(latest.insert("plan", bytes)),
                 Ok(event::Which::CustomReservedRawData2(_)) => {
                     lane_marking = crate::lane_marking::LaneMarking::read(&bytes);
                 }
                 Ok(event::Which::Can(Ok(frames))) => {
                     for f in frames.iter() {
-                        if f.get_src() == 2
-                            && ADDRESSES.iter().any(|(a, _)| *a == f.get_address())
+                        if f.get_src() == 2 && ADDRESSES.iter().any(|(a, _)| *a == f.get_address())
                         {
                             if let Ok(d) = f.get_dat() {
                                 stock.insert(f.get_address(), d.to_vec());
@@ -163,7 +159,8 @@ fn cluster_replay() {
                         configured = true;
                     }
                     frame += 5;
-                    let (cs_msg, cc_msg) = (read_event(cs_bytes, options), read_event(cc_bytes, options));
+                    let (cs_msg, cc_msg) =
+                        (read_event(cs_bytes, options), read_event(cc_bytes, options));
                     let Ok(event::Which::CarState(Ok(cs))) =
                         cs_msg.get_root::<event::Reader<'_>>().unwrap().which()
                     else {
@@ -202,19 +199,6 @@ fn cluster_replay() {
                             Ok(event::Which::LongitudinalPlan(Ok(p))) if matches!(p.get_x_state(), 3 | 5)
                         )
                     });
-                    let man_msg = latest.get("carrotMan").map(|b| read_event(b, options));
-                    let atc_type = man_msg
-                        .as_ref()
-                        .and_then(|m| {
-                            let event = m.get_root::<event::Reader<'_>>().ok()?;
-                            match event.which().ok()? {
-                                event::Which::CarrotMan(Ok(man)) if event.get_valid() => {
-                                    man.get_atc_type().ok()?.to_str().ok()
-                                }
-                                _ => None,
-                            }
-                        })
-                        .unwrap_or_default();
                     let hud = cc.get_hud_control().unwrap();
                     let values: BTreeMap<u32, Values> = ADDRESSES
                         .iter()
@@ -235,7 +219,9 @@ fn cluster_replay() {
                         hdp_use: param(&params, "HDPuse"),
                         set_speed: f64::from(hud.get_set_speed()) * 3.6,
                         cruise_cluster: f64::from(cs.get_v_cruise_cluster()),
-                        stock_speed_limit: values.get(&0x162).and_then(|v| v.get("SPEEDLIMIT").copied()),
+                        stock_speed_limit: values
+                            .get(&0x162)
+                            .and_then(|v| v.get("SPEEDLIMIT").copied()),
                         gap: f64::from(hud.get_lead_distance_bars()),
                         lead_visible: display.is_some(),
                         lead_distance: display.map_or(0., |l| l.d_rel.clamp(0.1, 204.5)),
@@ -248,7 +234,8 @@ fn cluster_replay() {
                         steering_angle: f64::from(cs.get_steering_angle_deg()),
                         soft_hold: 0,
                         trailer: false,
-                        reverse: cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Reverse),
+                        reverse: cs.get_gear_shifter().ok()
+                            == Some(car_state::GearShifter::Reverse),
                         lane_check: param(&params, "LaneLineCheck"),
                         lane_lines: [cs.get_left_lane_line(), cs.get_right_lane_line()],
                         lane_visible: [hud.get_left_lane_visible(), hud.get_right_lane_visible()],
@@ -257,11 +244,11 @@ fn cluster_replay() {
                         blindspot: [cs.get_left_blindspot(), cs.get_right_blindspot()],
                         blinker: [cs.get_left_blinker(), cs.get_right_blinker()],
                         desire: model.desire,
-                        atc_turn: atc_turn.update(model.desire, atc_type),
                         standstill: cs.get_standstill(),
                         accel: f64::from(cs.get_a_ego()),
-                        drive_mode: (cs.get_gear_shifter().ok() == Some(car_state::GearShifter::Drive))
-                            .then_some(param(&params, "MyDrivingMode")),
+                        drive_mode: (cs.get_gear_shifter().ok()
+                            == Some(car_state::GearShifter::Drive))
+                        .then_some(param(&params, "MyDrivingMode")),
                         stop_intent: traffic_background && stop_plan,
                         lane_marking: None,
                         lane_marking_now: 0,
@@ -282,8 +269,14 @@ fn cluster_replay() {
                             lane_wip_car: super::ccnc_display::lane_wip_car(&candidate),
                         },
                     };
-                    let template = values.get(&0x162).filter(|_| cluster.extended && values.contains_key(&0x161));
-                    let map = cluster.select_map(mono, template.is_some(), latest.get("map").map(|b| &b[..]));
+                    let template = values
+                        .get(&0x162)
+                        .filter(|_| cluster.extended && values.contains_key(&0x161));
+                    let map = cluster.select_map(
+                        mono,
+                        template.is_some(),
+                        latest.get("map").map(|b| &b[..]),
+                    );
                     let (mut lanes, mut local_slots) = (None, None);
                     hud_input.lane_marking = lane_marking;
                     hud_input.lane_marking_now = mono;
@@ -350,7 +343,8 @@ fn cluster_replay() {
                     };
                     let ours = messages(&mut writer, &mut cluster, &input, &source).unwrap();
                     for f in &ours {
-                        let Some((_, name)) = ADDRESSES.iter().find(|(a, _)| *a == f.address) else {
+                        let Some((_, name)) = ADDRESSES.iter().find(|(a, _)| *a == f.address)
+                        else {
                             continue;
                         };
                         let Some(sent) = logged.get(&f.address) else {
@@ -378,7 +372,11 @@ fn cluster_replay() {
         }
     }
     let mut out = std::io::BufWriter::new(std::fs::File::create(out_path).unwrap());
-    writeln!(out, "address\tsignal\tequal\ttotal\ttop_mismatch(logged>ours:n)").unwrap();
+    writeln!(
+        out,
+        "address\tsignal\tequal\ttotal\ttop_mismatch(logged>ours:n)"
+    )
+    .unwrap();
     for ((address, signal), (equal, total, mismatch)) in &stats {
         let mut top: Vec<_> = mismatch.iter().collect();
         top.sort_by(|a, b| b.1.cmp(a.1));
@@ -387,6 +385,11 @@ fn cluster_replay() {
             .take(5)
             .map(|((a, b), n)| format!("{a}>{b}:{n}"))
             .collect();
-        writeln!(out, "{address:#x}\t{signal}\t{equal}\t{total}\t{}", top.join(" ")).unwrap();
+        writeln!(
+            out,
+            "{address:#x}\t{signal}\t{equal}\t{total}\t{}",
+            top.join(" ")
+        )
+        .unwrap();
     }
 }

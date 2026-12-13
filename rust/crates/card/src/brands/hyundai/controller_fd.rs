@@ -151,7 +151,8 @@ pub fn messages(
             } else {
                 0
             };
-            c.cluster.configure_position(position_mode, c.cluster.extended);
+            c.cluster
+                .configure_position(position_mode, c.cluster.extended);
         }
         let cs = state.out.get_root_as_reader::<car_state::Reader<'_>>()?;
         let blink_hold = if c.frame.is_multiple_of(5) {
@@ -237,10 +238,6 @@ pub fn messages(
             (cc, state, model),
             (&c.settings, command, c.frame, c.lane_check, c.ccnc_keys),
         )?;
-        hud.atc_turn = c.atc_turn.update(
-            hud.desire,
-            controller_hud::atc_type(display_input.subscribers).unwrap_or_default(),
-        );
         let template = captures.get("ccnc_0x162").filter(|_| {
             c.cluster.extended
                 && captures.contains_key("adrv_0x161")

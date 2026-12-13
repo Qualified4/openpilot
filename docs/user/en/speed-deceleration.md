@@ -136,11 +136,11 @@ Per-kind toggles (in the setting's detail screen, on by default so turning on th
 
 The default is off. Turning this off keeps the existing camera and section limits. On supported CAN-FD vehicles, enabling it adjusts the cap automatically using the stock navigation average and speed limit. EV4 and PV5 retain their existing behavior.
 
-The base is the posted section limit multiplied by `AutoNaviSpeedSafetyFactor`. When the reported average is lower, the controller adds three times the difference to the base. If the average exceeds the posted limit, the cap stays at or below that limit. Lower limits from cruise, curves, roads and cameras still apply. **Monitor your speed. The calculated cap can exceed the posted limit.**
+The base speed is the posted section limit multiplied by `AutoNaviSpeedSafetyFactor`. Add the difference to the base when the average is lower, or subtract it when the average is higher. The calculated cap stays within 90–110% of the base. Lower limits from cruise, curves, roads, cameras and school zones still apply. **Monitor your speed. The calculated cap can exceed the posted limit.**
 
 On supported CAN-FD vehicles the section no longer requires a button or accelerator tap to unlock or relock it. The +/RES and − buttons work as usual. Even in eco mode, the automatic increase stops at the cruise set speed. Camera control mode 2 still allows the accelerator to raise the target speed.
 
-After passing the entry point, a persistent 1 m warning with no forward points can allow an increase if the route is confirmed and the average received within the last second is below the posted limit. For example, with a 110 km/h limit, a 105% factor and a 96 km/h average, the calculated cap is 174 km/h. A cruise setting of 130 km/h limits the target to 130 km/h.
+After entry, a persistent 1 m warning with no forward points can allow an increase if the route is confirmed and the average received within the last second is below the base. With a 100 km/h limit and a 105% factor, the base is 105 km/h and the range is 94.5–115.5 km/h. An average of 98 km/h gives a cap of 112 km/h, while 107 km/h gives 103 km/h. With the same factor and a 110 km/h limit, the range is 103.95–127.05 km/h.
 
 Rerouting or conflicting limits prevent increases. During rerouting, a previously confirmed lower camera limit may still apply for the remaining distance. A separate overlapping warning at the same speed may be missed.
 

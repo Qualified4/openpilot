@@ -348,10 +348,13 @@ impl Navigation {
             && input.position_timestamp > self.stock_section.disabled_at
             && input.hda_timestamp > self.stock_section.disabled_at
             && self.segment_timestamp > self.stock_section.disabled_at
-            && self.profile_timestamp > self.stock_section.disabled_at
+            && ((self.profile_timestamp > self.stock_section.disabled_at
+                && self.profile_timestamp > self.route_reset_timestamp)
+                || (output.speed_limit_distance <= 1.
+                    && input.profile_timestamp == 0
+                    && self.profile_timestamp == 0))
             && self.route_state == 1
             && self.segment_timestamp > self.route_reset_timestamp
-            && self.profile_timestamp > self.route_reset_timestamp
             && self.segment_timestamp <= input.last_update
             && !route_expired;
         let mut points = if live {
@@ -426,7 +429,7 @@ impl Navigation {
         // Require both the estimated warning and any tracked camera to be
         // behind us. A real approaching point still owns its deceleration.
         if output.speed_limit_distance == 1. {
-            if average >= output.speed
+            if average >= base
                 || output.speed_limit != output.speed
                 || self.camera_speed != output.speed
                 || input.hda.and_then(|h| h.get("MapSource")) != Some(&2.)

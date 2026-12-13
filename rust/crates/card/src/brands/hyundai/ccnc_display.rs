@@ -104,6 +104,7 @@ pub(super) struct StopGoBackground {
     clear_since: Option<u32>,
     move_since: Option<u32>,
     stopped: bool,
+    lead_only: bool,
 }
 
 impl StopGoBackground {
@@ -220,18 +221,28 @@ impl CcncDisplay {
 
     pub(super) fn stop_go(
         &mut self,
-        enabled: bool,
-        frame: u32,
-        stop_intent: bool,
-        standstill: bool,
+        hud: &super::cluster_hud::HudInput,
+        stopped_ff: bool,
         speed: f64,
     ) -> i16 {
-        if enabled {
-            self.traffic.update(frame, stop_intent, standstill, speed)
-        } else {
+        if !hud.ccnc.traffic_background {
             self.traffic = StopGoBackground::default();
-            0
+            return 0;
         }
+        let turning = hud.steering_angle.abs() >= 30. || matches!(hud.desire, 1 | 2);
+        let lead = stopped_ff && !turning;
+        // An adjacent stopped vehicle can enter the lead slot in a bend.
+        // Bypass the red dwell only if no actual stop has backed that red.
+        let actual_stop = hud.stop_intent || hud.standstill;
+        if turning && self.traffic.lead_only && !actual_stop {
+            self.traffic = StopGoBackground::default();
+        }
+        let was_red = self.traffic.shown == 1;
+        let shown = self
+            .traffic
+            .update(hud.frame, hud.stop_intent || lead, hud.standstill, speed);
+        self.traffic.lead_only = shown == 1 && !actual_stop && (!was_red || self.traffic.lead_only);
+        shown
     }
 
     /// Engage/disengage popups and stock texts for openpilot alerts
@@ -394,21 +405,58 @@ mod tests {
     #[test]
     fn ccnc_stop_go_dwell_rejects_flicker_and_resets_when_disabled() {
         let mut d = CcncDisplay::default();
-        assert_eq!(d.stop_go(true, 0, true, false, 1.), 0);
-        assert_eq!(d.stop_go(true, 20, false, false, 1.), 0);
-        assert_eq!(d.stop_go(true, 30, true, false, 1.), 0);
-        assert_eq!(d.stop_go(true, 79, true, false, 0.4), 0);
-        assert_eq!(d.stop_go(true, 80, true, false, 0.4), 1);
-        assert_eq!(d.stop_go(true, 90, false, true, 0.), 1);
-        assert_eq!(d.stop_go(true, 190, false, false, 0.5), 1);
-        assert_eq!(d.stop_go(true, 220, false, false, 0.6), 1);
-        assert_eq!(d.stop_go(true, 230, false, false, 0.7), 2);
-        assert_eq!(d.stop_go(true, 479, false, false, 1.), 2);
-        assert_eq!(d.stop_go(true, 480, false, false, 1.), 0);
-        assert_eq!(d.stop_go(true, 600, true, false, 1.), 0);
-        assert_eq!(d.stop_go(true, 650, true, false, 1.), 1);
-        assert_eq!(d.stop_go(false, 655, true, false, 1.), 0);
-        assert_eq!(d.stop_go(true, 700, true, false, 1.), 0);
+        let mut update = |enabled, frame, stop_intent, standstill, speed| {
+            let hud = super::super::cluster_hud::HudInput {
+                frame,
+                stop_intent,
+                standstill,
+                ccnc: CcncInput {
+                    traffic_background: enabled,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            d.stop_go(&hud, false, speed)
+        };
+        assert_eq!(update(true, 0, true, false, 1.), 0);
+        assert_eq!(update(true, 20, false, false, 1.), 0);
+        assert_eq!(update(true, 30, true, false, 1.), 0);
+        assert_eq!(update(true, 79, true, false, 0.4), 0);
+        assert_eq!(update(true, 80, true, false, 0.4), 1);
+        assert_eq!(update(true, 90, false, true, 0.), 1);
+        assert_eq!(update(true, 190, false, false, 0.5), 1);
+        assert_eq!(update(true, 220, false, false, 0.6), 1);
+        assert_eq!(update(true, 230, false, false, 0.7), 2);
+        assert_eq!(update(true, 479, false, false, 1.), 2);
+        assert_eq!(update(true, 480, false, false, 1.), 0);
+        assert_eq!(update(true, 600, true, false, 1.), 0);
+        assert_eq!(update(true, 650, true, false, 1.), 1);
+        assert_eq!(update(false, 655, true, false, 1.), 0);
+        assert_eq!(update(true, 700, true, false, 1.), 0);
+    }
+
+    #[test]
+    fn turning_immediately_clears_only_lead_red() {
+        for (angle, desire) in [(30., 0), (-30., 0), (0., 1), (0., 2)] {
+            let mut d = CcncDisplay::default();
+            let mut hud = super::super::cluster_hud::HudInput::default();
+            hud.ccnc.traffic_background = true;
+            hud.steering_angle = 29.9;
+            assert_eq!(d.stop_go(&hud, true, 3.), 0);
+            hud.frame = 50;
+            assert_eq!(d.stop_go(&hud, true, 3.), 1);
+            hud.steering_angle = angle;
+            hud.desire = desire;
+            for frame in [55, 105, 155] {
+                hud.frame = frame;
+                assert_eq!(d.stop_go(&hud, true, 3.), 0);
+            }
+            hud.standstill = true;
+            for (frame, expected) in [(160, 0), (209, 0), (210, 1)] {
+                hud.frame = frame;
+                assert_eq!(d.stop_go(&hud, true, 0.), expected);
+            }
+        }
     }
 
     fn values(pairs: &[(&str, f64)]) -> Values {

@@ -603,7 +603,7 @@ mod tests {
             vehicle_navi_active: true,
             vehicle_navi_section_active: true,
             vehicle_navi_speed: 70.,
-            vehicle_navi_section_cap: 84.,
+            vehicle_navi_section_cap: 80.85,
             vehicle_navi_exclude_virtual_1m: false,
             vehicle_navi_camera_points: vec![crate::serv::VehicleCameraPoint {
                 speed_limit: 70.,
@@ -633,7 +633,7 @@ mod tests {
         let mut car = section_car(1995.);
         for (cruise, expected) in [
             (80., 80.),
-            (90., 84.),
+            (90., 80.85),
             (65., 73.5),
             (255., 73.5),
             (f64::NAN, 73.5),
@@ -738,9 +738,17 @@ mod tests {
         c.vehicle_navi_speed = 110.;
         c.speed_limit = 110.;
         c.v_cruise = 130.;
-        c.vehicle_navi_section_cap = 174.;
+        c.vehicle_navi_section_cap = 127.05;
         let d = section_tick(&mut serv(), c.clone(), 250.);
-        assert_eq!((d.desired_speed, d.source.as_str()), (130., "hda_section"));
+        assert_eq!(
+            (d.desired_speed, d.source.as_str()),
+            (127.05, "hda_section")
+        );
+        c.v_cruise = 120.;
+        assert_eq!(
+            section_tick(&mut serv(), c.clone(), 250.).desired_speed,
+            120.
+        );
         assert_eq!(section_tick(&mut serv(), c.clone(), 92.).desired_speed, 92.);
         c.speed_limit = 80.;
         assert_eq!(
@@ -749,6 +757,11 @@ mod tests {
         );
         c.speed_limit = 100.;
         c.vehicle_navi_speed = 100.;
+        c.vehicle_navi_section_cap = 103.;
+        assert_eq!(
+            section_tick(&mut serv(), c.clone(), 250.).desired_speed,
+            103.
+        );
         c.vehicle_navi_section_cap = 100.;
         assert_eq!(section_tick(&mut serv(), c, 250.).desired_speed, 100.);
     }
@@ -1024,7 +1037,7 @@ mod tests {
     fn r3_average_crossings_keep_countdown_continuous() {
         let mut s = serv();
         s.settings.countdown_mode = 1;
-        for (distance, cap, seconds) in [(100., 84., 9), (90., 0., 8), (80., 84., 7)] {
+        for (distance, cap, seconds) in [(100., 80.85, 9), (90., 0., 8), (80., 80.85, 7)] {
             let mut c = section_car(distance);
             c.vehicle_navi_section_cap = cap;
             let d = section_tick(&mut s, c, 250.);
@@ -1069,7 +1082,7 @@ mod tests {
     fn b1_1m_warning_preserves_decel_display_countdown_and_recovers_on_clear() {
         let mut s = serv();
         s.settings.countdown_mode = 1;
-        // Continuous 1 m warning: even if legacy flag/cap were set, 70/84 must stay <= 73.5.
+        // Continuous 1 m warning: even if legacy flag/cap were set, 70/80.85 must stay <= 73.5.
         let mut c = section_car(1995.);
         c.v_cruise = 90.;
         c.speed_limit_distance = 1.;
@@ -1089,12 +1102,12 @@ mod tests {
         assert_eq!((d.desired_speed, d.source.as_str()), (63., "hda"));
         assert_eq!(d.vehicle_display, (true, 70, true));
 
-        // Warning clears to forward registered camera (> 1 m): normal cap 84.0 resumes.
+        // Warning clears to forward registered camera (> 1 m): normal cap 80.85 resumes.
         c.vehicle_navi_camera_points.pop();
         c.speed_limit_distance = 1995.;
         c.vehicle_navi_exclude_virtual_1m = false;
         let d = section_tick(&mut s, c.clone(), 250.);
-        assert_eq!((d.desired_speed, d.source.as_str()), (84., "hda_section"));
+        assert_eq!((d.desired_speed, d.source.as_str()), (80.85, "hda_section"));
         c.v_cruise = 80.;
         let d = section_tick(&mut s, c.clone(), 250.);
         assert_eq!((d.desired_speed, d.source.as_str()), (80., "hda_section"));

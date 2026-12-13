@@ -775,7 +775,7 @@ mod tests {
         let (h, p) = signals(70., 0.);
         let inp = input(&h, &p);
 
-        // 1. Section active (cap=84): + short, long, repeat adjust set speed directly.
+        // 1. Section active (cap=77): + short, long, repeat adjust set speed directly.
         {
             let mut cruise = make_cruise();
             let (mut nav, mut o) = scene(false, false);
@@ -794,7 +794,7 @@ mod tests {
                 Number::int(90.),
                 1.01,
             );
-            assert_eq!((s.value, out), (90., (84., false, 1)));
+            assert_eq!((s.value, out), (90., (77., false, 1)));
             let (s, out, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -809,7 +809,7 @@ mod tests {
                 s,
                 1.02,
             );
-            assert_eq!((s.value, out), (91., (84., false, 1)));
+            assert_eq!((s.value, out), (91., (77., false, 1)));
             let (mut s, _, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -840,7 +840,7 @@ mod tests {
                     1.03 + 0.01 * f64::from(k),
                 );
                 s = ns;
-                assert_eq!(out, (84., false, 1));
+                assert_eq!(out, (77., false, 1));
             }
             assert_eq!(s.value, 110.);
             let (s, _, _) = step(
@@ -860,7 +860,7 @@ mod tests {
             assert_eq!(s.value, 110.);
         }
 
-        // 2. Section active (cap=84): - short, long, repeat adjust set speed directly without locking.
+        // 2. Section active (cap=77): - short, long, repeat adjust set speed directly without locking.
         {
             let mut cruise = make_cruise();
             let (mut nav, mut o) = scene(false, false);
@@ -879,7 +879,7 @@ mod tests {
                 Number::int(90.),
                 1.01,
             );
-            assert_eq!((s.value, out), (90., (84., false, 1)));
+            assert_eq!((s.value, out), (90., (77., false, 1)));
             let (s, out, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -894,7 +894,7 @@ mod tests {
                 s,
                 1.02,
             );
-            assert_eq!((s.value, out), (89., (84., false, 1)));
+            assert_eq!((s.value, out), (89., (77., false, 1)));
             let (mut s, _, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -925,7 +925,7 @@ mod tests {
                     1.03 + 0.01 * f64::from(k),
                 );
                 s = ns;
-                assert_eq!(out, (84., false, 1));
+                assert_eq!(out, (77., false, 1));
             }
             assert_eq!(s.value, 70.);
             let (s, out, _) = step(
@@ -942,7 +942,7 @@ mod tests {
                 s,
                 1.08,
             );
-            assert_eq!((s.value, out), (70., (84., false, 1)));
+            assert_eq!((s.value, out), (70., (77., false, 1)));
         }
 
         // 3. Section active, cap tightened (avg=74): + and - still adjust set speed normally.
@@ -966,7 +966,7 @@ mod tests {
                 Number::int(90.),
                 1.01,
             );
-            assert_eq!((s.value, out.0), (91., 70.));
+            assert_eq!((s.value, out.0), (91., 73.));
             let (s, out, _) = step(
                 &mut cruise,
                 &mut nav,
@@ -981,7 +981,7 @@ mod tests {
                 s,
                 1.02,
             );
-            assert_eq!((s.value, out.0), (90., 70.));
+            assert_eq!((s.value, out.0), (90., 73.));
         }
 
         // 4. Overlap: section + box/mobile camera -> + is not consumed, camera stays active, set speed rises.
@@ -1101,7 +1101,7 @@ mod tests {
                 Number::int(90.),
                 1.02,
             );
-            assert_eq!(out, (84., false, 1));
+            assert_eq!(out, (77., false, 1));
             assert!(!pol.gas_consumed && cruise.s._gas_tok);
         }
 

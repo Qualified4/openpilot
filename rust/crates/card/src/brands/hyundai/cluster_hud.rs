@@ -43,8 +43,6 @@ pub struct HudInput {
     pub blindspot: [bool; 2],
     pub blinker: [bool; 2],
     pub desire: u16,
-    /// The turn desire belongs to an ATC turn (`controller_hud::AtcTurn`).
-    pub atc_turn: bool,
     pub standstill: bool,
     /// CarState.aEgo (m/s^2).
     pub accel: f64,
@@ -90,7 +88,10 @@ impl ExtendedHud {
         set(
             data,
             &[
-                ("LANE_HIGHLIGHT_DISTANCE", (3. + 57. * scaled.powf(1.5)).trunc()),
+                (
+                    "LANE_HIGHLIGHT_DISTANCE",
+                    (3. + 57. * scaled.powf(1.5)).trunc(),
+                ),
                 ("LANE_HIGHLIGHT", self.drive_lane_color as f64),
             ],
         );
@@ -164,13 +165,7 @@ pub(super) fn hud(
     // Steering pauses at standstill; keep the steering/lane-change icons as if
     // it were active.
     let lat_icon = i.active || (i.enabled && i.lat_enabled && i.standstill);
-    let traffic_state = display.stop_go(
-        ccnc.traffic_background,
-        i.frame,
-        i.stop_intent || stopped_ff,
-        i.standstill,
-        speed,
-    );
+    let traffic_state = display.stop_go(i, stopped_ff, speed);
     set(
         data,
         &[
@@ -246,15 +241,8 @@ pub(super) fn hud(
             ),
             (
                 "BACKGROUND",
-                ccnc_display::traffic_background(traffic_state).unwrap_or_else(|| {
-                    background(
-                        i.enabled,
-                        i.active,
-                        i.paddle,
-                        i.paddle_mode,
-                        [1, 2].contains(&i.desire) && !i.atc_turn,
-                    )
-                }),
+                ccnc_display::traffic_background(traffic_state)
+                    .unwrap_or_else(|| background(i.enabled, i.active, i.paddle, i.paddle_mode)),
             ),
             ("CENTERLINE", if i.hda_mode > 0. { 1. } else { 0. }),
             (
@@ -546,14 +534,8 @@ pub(super) fn hud(
     Ok(())
 }
 
-pub fn background(
-    enabled: bool,
-    active: bool,
-    paddle: bool,
-    paddle_mode: i32,
-    turning: bool,
-) -> f64 {
-    if (active && turning) || (paddle_mode > 0 && paddle) {
+pub fn background(enabled: bool, active: bool, paddle: bool, paddle_mode: i32) -> f64 {
+    if paddle_mode > 0 && paddle {
         6.
     } else if enabled {
         1.
