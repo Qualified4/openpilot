@@ -710,12 +710,31 @@ fn shade(f: f32) -> (f32, f32) {
     (white, black)
 }
 
+/// Normalized `[0, 1]` progress inside the semicircular end-cap of a smiling eye (`lid_b > 0`).
+fn smile_cap_t(xn: f32, w: f32, h: f32) -> f32 {
+    let ax = xn.abs() * w * 0.5;
+    let r_cap = (h * 0.125).min(w * 0.24).max(1.0);
+    let cap_start = (w * 0.5 - r_cap).max(0.0);
+    if ax > cap_start {
+        clamp((ax - cap_start) / r_cap, 0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Top and bottom edge of the eye at `xn` ∈ [−1, 1] (mockup `eyeShape`: rounded box, upper lid and
 /// tilt, lower-lid smile, minimum thickness), before the outline's outward `grow`.
 fn eye_edges(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f32, f32) {
     let (tp, bt) = eye_raw(xn, cy, w, h, rad, o, mir);
-    let min_t = (MIN_T - 8.0 * o.wink).max(1.0);
-    let (tp, bt) = eye_floor(xn, tp, bt, o, min_t);
+    let cap_t = if o.lid_b > 0.001 && o.wink <= 0.001 {
+        smile_cap_t(xn, w, h)
+    } else {
+        0.0
+    };
+    let cap_blend = o.lid_b * cap_t * cap_t;
+    let min_t = lerp((MIN_T - 8.0 * o.wink).max(1.0), 1.0, cap_blend);
+    let soft = lerp(4.0, 1.0, cap_blend);
+    let (tp, bt) = eye_floor(xn, tp, bt, o, min_t, soft);
     if o.wink > 0.001 {
         let arch = -11.0 * o.wink * (0.5 - xn * xn);
         (tp + arch, bt + arch)
@@ -747,15 +766,23 @@ fn eye_raw(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> (f
         bt = bt.min(cy + h / 2.0 - lift);
     }
     if o.lid_b > 0.001 {
-        let sx = (1.0 - xn * xn).max(0.0).sqrt();
-        let at = cy + h * 0.16 - h * 0.46 * sx;
-        let th = h * 0.27 * (0.6 + 0.4 * sx);
+        // Finite-slope smiling arch centerline + semicircular end-caps so both mild smiles
+        // (~0.45..0.55) and full smiles (~0.85..1.0) finish with plump, rounded outer tips
+        // instead of an infinite-slope vertical cut that formed sharp downward fangs.
+        let arch = (1.0 - xn * xn).max(0.0);
+        let dome = 0.55 * cos(xn * PI * 0.5) + 0.45 * arch;
+        let ym = cy + h * 0.20 - h * 0.365 * dome;
+        let r_body = h * (0.12 + 0.025 * dome);
+        let cap_u = smile_cap_t(xn, w, h);
+        let rh = r_body * (1.0 - cap_u * cap_u).max(0.0).sqrt();
+        let at_top = ym - rh;
+        let at_bot = ym + rh;
         // Ease-out the lower edge so mild smiles (~0.45..0.55) curve upward into a soft
         // smiling arch instead of cancelling the rounded-box bottom into a flat horizontal line,
-        // while keeping lid_b=0.0 (neutral) and lid_b=1.0 (full crescent) identical.
+        // while keeping lid_b=0.0 (neutral) and lid_b=1.0 (full rounded arch) clean.
         let kb = 1.0 - (1.0 - o.lid_b) * (1.0 - o.lid_b);
-        tp = lerp(tp, at, o.lid_b);
-        bt = lerp(bt, at + th, kb);
+        tp = lerp(tp, at_top, o.lid_b);
+        bt = lerp(bt, at_bot, kb);
     }
     (tp, bt)
 }
@@ -765,6 +792,9 @@ const MIN_T: f32 = 9.0;
 /// Thickness left by the lids where they (not the rounded box's own ends) make a column thin; `None`
 /// where the box itself narrows to its rounded end.
 fn lid_thickness(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32) -> Option<f32> {
+    if o.lid_b > 0.001 && smile_cap_t(xn, w, h) > 0.0 {
+        return None;
+    }
     let ax = xn.abs() * w / 2.0;
     let edge = w / 2.0 - rad;
     let mut cut = 0.0;
@@ -776,11 +806,10 @@ fn lid_thickness(xn: f32, cy: f32, w: f32, h: f32, rad: f32, o: &Lids, mir: f32)
     (h - 2.0 * cut >= MIN_T * 1.5).then_some(bt - tp)
 }
 
-fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32) -> (f32, f32) {
+fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32, soft: f32) -> (f32, f32) {
     // minimum thickness as a smooth max: the mockup's hard clamp switches column by column while a lid
     // closes or opens, which kinks the outline (canvas blur hid it; the mesh showed it as edge noise)
     let t = bt - tp;
-    let soft = 4.0;
     let ts = 0.5 * (t + min_t + ((t - min_t) * (t - min_t) + soft * soft).sqrt());
     let closed = clamp((ts - t) / min_t, 0.0, 1.0);
     let mid = (tp + bt) / 2.0 + o.bend * 7.0 * (1.0 - xn * xn) * closed;
@@ -3615,6 +3644,91 @@ mod lid_b_curve_tests {
             assert!(
                 (bt0 - tp0) > (full_bt0 - full_tp0) + 8.0,
                 "lid_b={lid_b}: mild smile must stay distinctly more open than full smile"
+            );
+        }
+    }
+
+    #[test]
+    fn smile_outer_ends_are_rounded_without_pointy_horns() {
+        use super::{atan2, lid_thickness, visible_span, COLS, PI};
+
+        for (name, w, h, rad, lid_b, lid_t) in [
+            ("mild_0.48", 66.0, 74.0, 31.0, 0.48, 0.06),
+            ("mild_0.52", 66.0, 74.0, 31.0, 0.52, 0.08),
+            ("gaze_0.88", 68.0, 78.0, 31.0, 0.88, 0.0),
+            ("shy_0.90", 62.0, 68.0, 31.0, 0.90, 0.0),
+            ("full_1.00", 66.0, 78.0, 31.0, 1.00, 0.0),
+        ] {
+            let o = lids_with_lid_b(lid_b, lid_t);
+            let (xl, xr) =
+                visible_span(|xn| lid_thickness(xn, 0.0, w, h, rad, &o, 1.0).unwrap_or(f32::MAX));
+            assert!(
+                (xl + 1.0).abs() < 1e-4 && (xr - 1.0).abs() < 1e-4,
+                "{name}: visible_span must preserve full rounded end-caps, got ({xl:.3}, {xr:.3})"
+            );
+
+            // Build the smoothed outline exactly as eye_mesh does and verify no sharp hairpin turn.
+            let mut poly = Vec::with_capacity(2 * (COLS + 1));
+            for i in 0..=COLS {
+                let xn = -1.0 + 2.0 * i as f32 / COLS as f32;
+                let (tp, _) = eye_edges(xn, 0.0, w, h, rad, &o, 1.0);
+                poly.push((xn * w * 0.5, tp));
+            }
+            for i in (0..=COLS).rev() {
+                let xn = -1.0 + 2.0 * i as f32 / COLS as f32;
+                let (_, bt) = eye_edges(xn, 0.0, w, h, rad, &o, 1.0);
+                poly.push((xn * w * 0.5, bt));
+            }
+            let n = poly.len();
+            let mut outline = Vec::with_capacity(n);
+            for k in 0..n {
+                let (p0, p1, p2) = (poly[(k + n - 1) % n], poly[k], poly[(k + 1) % n]);
+                let m0 = ((p0.0 + p1.0) * 0.5, (p0.1 + p1.1) * 0.5);
+                let m1 = ((p1.0 + p2.0) * 0.5, (p1.1 + p2.1) * 0.5);
+                outline.push((
+                    0.25 * m0.0 + 0.5 * p1.0 + 0.25 * m1.0,
+                    0.25 * m0.1 + 0.5 * p1.1 + 0.25 * m1.1,
+                ));
+            }
+            let mut seg = Vec::with_capacity(n);
+            let mut last = (0.0_f32, -1.0_f32);
+            for k in 0..n {
+                let p = outline[k];
+                let q = outline[(k + 1) % n];
+                let (tx, ty) = (q.0 - p.0, q.1 - p.1);
+                let len = (tx * tx + ty * ty).sqrt();
+                if len > 1e-3 {
+                    last = (ty / len, -tx / len);
+                }
+                seg.push(last);
+            }
+            let mut max_turn_deg = 0.0_f32;
+            for k in 0..n {
+                let n_in = seg[(k + n - 1) % n];
+                let n_out = seg[k];
+                let turn = atan2(
+                    n_in.0 * n_out.1 - n_in.1 * n_out.0,
+                    n_in.0 * n_out.0 + n_in.1 * n_out.1,
+                );
+                max_turn_deg = max_turn_deg.max(turn.abs() * 180.0 / PI);
+            }
+            assert!(
+                max_turn_deg < 75.0,
+                "{name}: outer corner must be smoothly rounded (got max turn {max_turn_deg:.1} deg)"
+            );
+
+            // Outer cap tip (|xn|=0.99) must round upward from the cap shoulder (|xn|=0.85)
+            // rather than plunging into a downward fang, while maintaining non-inverted thickness.
+            let (tp85, bt85) = eye_edges(0.85, 0.0, w, h, rad, &o, 1.0);
+            let (tp99, bt99) = eye_edges(0.99, 0.0, w, h, rad, &o, 1.0);
+            assert!(
+                bt85 > tp85 && bt99 > tp99,
+                "{name}: thickness must stay positive near outer end"
+            );
+            assert!(
+                bt99 <= bt85 + 2.5,
+                "{name}: outer tip bottom must not plunge into a sharp downward horn \
+                 (bt85={bt85:.2}, bt99={bt99:.2})"
             );
         }
     }

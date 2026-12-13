@@ -1481,20 +1481,18 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             if s.left_blinker && s.right_blinker {
                 x.on(p::HZ, 1.0);
             }
-            // Owner-refined understated relief: smooth return to calm colour + gentle smile.
+            // Owner-refined understated relief (2026-12-13): smooth return to calm colour +
+            // one short, soft eye-close and reopen (no final smile or blush).
             x.o.suppress_blink = true;
-            if t < 0.7 {
+            if t < 0.75 {
                 x.set(F::Ln, 1.0);
-                x.set(F::Cv, 11.0);
+                x.set(F::Cv, 8.0);
                 x.set(F::Ew, 70.0);
-                x.set(F::Gy, 2.0);
-                x.on(p::PUFF, 0.65);
-                x.o.puff_t = clamp(t / 0.7, 0.0, 1.0);
-            } else if t < 2.0 {
-                x.set(F::LidB, 0.72);
-                x.set(F::Ew, 69.0);
-                x.set(F::Gy, -1.0);
-                x.on(p::BLUSH, 0.45);
+                x.set(F::Gy, 3.0);
+            } else if t < 1.35 {
+                x.set(F::Ew, 67.0);
+                x.set(F::Eh, 76.0);
+                x.set(F::Gy, 0.0);
             }
         }
         Scene::Greeting => {
@@ -1546,19 +1544,31 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                     }
                 }
                 GreetingKind::Evening => {
-                    if t < 0.35 {
-                        x.set(F::Eh, 70.0);
-                        x.set(F::Er, 33.0);
-                    } else if t < 2.65 {
-                        x.set(F::LidB, 1.0);
-                        x.set(F::Ew, 76.0);
+                    // Warm sunset golden-peach tint (~3.0 s): gentle tired-relief eye close ->
+                    // cozy rounded smile with blush and slow comforting nod -> gradual return.
+                    let base_eye = x.o.colors[EYE];
+                    let sunset_k = if t < 0.55 {
+                        ease(t / 0.55)
+                    } else if t < 2.45 {
+                        1.0
+                    } else {
+                        1.0 - ease((t - 2.45) / 0.55)
+                    };
+                    x.eye(mix_rgb(base_eye, hex(0xFFB46A), sunset_k));
+                    if t < 0.75 {
+                        x.set(F::Ln, 1.0);
+                        x.set(F::Cv, 10.0);
+                        x.set(F::Ew, 72.0);
+                        x.set(F::Gy, 5.0);
+                        x.on(p::BLUSH, 0.35 * ease(t / 0.75));
+                    } else if t < 2.55 {
+                        let nod = pulse_window(t, 1.05, 0.85);
+                        x.set(F::LidB, 0.92);
+                        x.set(F::Ew, 74.0);
                         x.set(F::Eh, 74.0);
                         x.on(p::BLUSH, 1.0);
-                        x.set(
-                            F::Gy,
-                            2.0 + 17.0
-                                * pulse_window(t, 0.7, 0.6).max(0.75 * pulse_window(t, 1.4, 0.6)),
-                        );
+                        x.set(F::Gy, 2.0 + 14.0 * nod);
+                        x.set(F::Rot, 0.035 * nod);
                     }
                 }
                 GreetingKind::Night => {

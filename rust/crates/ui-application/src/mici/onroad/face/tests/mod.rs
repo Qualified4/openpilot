@@ -6504,3 +6504,117 @@ fn clock_regression_clears_shots_and_greeting_yields_to_dm_search_and_wink_is_na
     assert_eq!(tg_tilt.face[F::Rot as usize], 0.184);
     assert_eq!(tg_tilt.face[F::Gx as usize], 0.0);
 }
+
+#[test]
+fn evening_greeting_sunset_glow_and_pdw_relief_no_final_smile() {
+    use super::director::{GreetingKind, Output, Overlays};
+    use super::rig::F;
+    use super::targets::{p, targets, DAY, EYE};
+
+    let cruise = Signals {
+        started: true,
+        enabled: true,
+        lat_active: true,
+        long_active: true,
+        gear: Gear::Drive,
+        ..Signals::default()
+    };
+
+    // Evening greeting: shifts to warm sunset tint, soft relief close -> cozy smile + blush + nod -> fades back.
+    let ev_ov = Overlays {
+        eye_on: true,
+        greeting: GreetingKind::Evening,
+        ..Overlays::default()
+    };
+    let tg_close = targets(
+        &Output {
+            scene: Scene::Greeting,
+            t: 0.4,
+            overlays: ev_ov,
+            speed_dir: 1,
+            pass: None,
+            signals: cruise,
+        },
+        &DAY,
+    );
+    assert_eq!(tg_close.face[F::Ln as usize], 1.0);
+    assert!(
+        tg_close.colors[EYE][0] > DAY.eye_on[0] + 60.0,
+        "warm sunset red lift"
+    );
+
+    let tg_smile = targets(
+        &Output {
+            scene: Scene::Greeting,
+            t: 1.45,
+            overlays: ev_ov,
+            speed_dir: 1,
+            pass: None,
+            signals: cruise,
+        },
+        &DAY,
+    );
+    assert!(tg_smile.face[F::LidB as usize] >= 0.9);
+    assert_eq!(tg_smile.props[p::BLUSH], 1.0);
+    assert!(tg_smile.face[F::Gy as usize] > 10.0, "slow comforting nod");
+    assert!((tg_smile.colors[EYE][0] - 255.0).abs() < 1.0);
+
+    let tg_end = targets(
+        &Output {
+            scene: Scene::Greeting,
+            t: 2.99,
+            overlays: ev_ov,
+            speed_dir: 1,
+            pass: None,
+            signals: cruise,
+        },
+        &DAY,
+    );
+    assert!(
+        (tg_end.colors[EYE][0] - DAY.eye_on[0]).abs() < 10.0,
+        "sunset color must smoothly return to base color"
+    );
+
+    // PDW relief (ParkClear): calm color + short soft eye close then reopen, NO final smile or blush.
+    let rev = Signals {
+        started: true,
+        gear: Gear::Reverse,
+        parking_proximity: 5,
+        ..Signals::default()
+    };
+    let relief_close = targets(
+        &Output {
+            scene: Scene::ParkClear,
+            t: 0.35,
+            overlays: Overlays::default(),
+            speed_dir: 1,
+            pass: None,
+            signals: rev,
+        },
+        &DAY,
+    );
+    assert_eq!(relief_close.face[F::Ln as usize], 1.0);
+    assert_eq!(relief_close.face[F::LidB as usize], 0.0);
+    assert_eq!(relief_close.props[p::BLUSH], 0.0);
+
+    for t in [0.9, 1.3, 1.8] {
+        let relief_open = targets(
+            &Output {
+                scene: Scene::ParkClear,
+                t,
+                overlays: Overlays::default(),
+                speed_dir: 1,
+                pass: None,
+                signals: rev,
+            },
+            &DAY,
+        );
+        assert_eq!(
+            relief_open.face[F::LidB as usize],
+            0.0,
+            "no final smile at t={t}"
+        );
+        assert_eq!(relief_open.props[p::BLUSH], 0.0, "no final blush at t={t}");
+        assert_eq!(relief_open.colors[EYE], DAY.eye, "calm base color at t={t}");
+    }
+}
