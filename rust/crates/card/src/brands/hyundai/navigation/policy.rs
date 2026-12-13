@@ -112,11 +112,12 @@ impl Policy {
         if !warning.1.is_finite() {
             return Err(Error::Numeric);
         }
+        let allow_cancel = !stock_section_active(nav, output, config);
         let (suppress, consume) = nav.camera_policy.update(
             warning.0,
             warning.1.round_ties_even(),
             nav.total_distance,
-            c.engaged && c.v_ego > 5. && (c.accel_rising || c.gas_tap),
+            allow_cancel && c.engaged && c.v_ego > 5. && (c.accel_rising || c.gas_tap),
             config.mobile_decel,
             config.skip_box,
             config.skip_mobile,
@@ -156,6 +157,7 @@ impl Policy {
         if live.is_empty()
             || !config.cancel_bump
             || !config.bump_decel
+            || stock_section_active(nav, output, config)
             || self.input_consumed
             || !(c.accel_rising || c.gas_tap)
             || !c.engaged
@@ -182,6 +184,10 @@ impl Policy {
         config: &Config,
     ) {
         self.time += 0.01;
+        if !nav.ev4 {
+            self.section.reset();
+            return;
+        }
         let active = !nav.wrapped
             && config.section_control
             && nav.mode != 0
@@ -269,5 +275,164 @@ impl Policy {
             }
         }
         kept
+    }
+}
+
+fn stock_section_active(nav: &Navigation, output: &Output, config: &Config) -> bool {
+    !nav.wrapped && !nav.ev4 && config.section_control && nav.mode != 0 && output.section_active
+}
+
+impl Navigation {
+    // The status distance is an estimate, not a camera ID. Reject a still
+    // forward status or an offset outside the existing camera match window.
+    pub(super) fn passed_status_matches(&self) -> bool {
+        self.camera_status_target
+            .zip(self.camera_target)
+            .is_some_and(|(status, target)| {
+                status < self.total_distance
+                    && (target - status).abs() <= super::STATUS_MATCH_METERS
+            })
+    }
+
+    fn unmatched_preview(&self, points: &[super::Event], controlled: bool) -> bool {
+        self.camera_policy.previews.iter().any(|preview| {
+            // Mirror update_events' controlled-access filter only for
+            // ordinary 30 km/h camera events. Preserve ambiguous warnings.
+            if controlled && preview.speed == 30 && !preview.flagged && preview.kind <= 2 {
+                return false;
+            }
+            let ahead = preview.target - self.total_distance;
+            ahead >= 0.
+                && (preview.flagged
+                    || preview.kind == 3
+                    || !points.iter().any(|point| {
+                        point.speed == f64::from(preview.speed)
+                            && (point.target - preview.target).abs() < 20.
+                    }))
+        })
+    }
+
+    /// Keep the original speed and warning distance intact for old readers.
+    pub fn publish_section(
+        &mut self,
+        input: &super::Input<'_>,
+        output: &Output,
+        config: &Config,
+        camera: bool,
+        mut car: openpilot_cereal::car_capnp::car_state::Builder<'_>,
+    ) -> Result<(), Error> {
+        if self.ev4 || self.wrapped {
+            return Ok(());
+        }
+        if !config.section_control {
+            self.stock_section.clear_history(input);
+            self.stock_section.disabled_at = input.last_update;
+            return Ok(());
+        }
+        let controlled = self.controlled_access(input);
+        let enabled = self.mode != 0
+            && output.active
+            && output.section_active
+            && !output.school_zone
+            && camera
+            && !(controlled && output.speed_limit == 30.);
+        let mut stock = std::mem::take(&mut self.stock_section);
+        let valid = stock.observe(self, input, output, enabled);
+        self.stock_section = stock;
+        let route_expired = self.mode >= 2
+            && input
+                .last_update
+                .checked_sub(self.segment_timestamp)
+                .is_none_or(|age| age > super::profile::ROUTE_TIMEOUT_NS);
+        let live = enabled
+            && input.position_timestamp > self.stock_section.disabled_at
+            && input.hda_timestamp > self.stock_section.disabled_at
+            && self.segment_timestamp > self.stock_section.disabled_at
+            && self.profile_timestamp > self.stock_section.disabled_at
+            && self.route_state == 1
+            && self.segment_timestamp > self.route_reset_timestamp
+            && self.profile_timestamp > self.route_reset_timestamp
+            && self.segment_timestamp <= input.last_update
+            && !route_expired;
+        let mut points = if live {
+            self.forward_cameras(controlled).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        if self.mode == 0 || route_expired {
+            self.stock_section.clear_protection();
+            return Ok(());
+        }
+        let retained = !output.school_zone
+            && self.stock_section.protect(
+                self.total_distance,
+                output.speed,
+                controlled,
+                &mut points,
+            );
+        if points.is_empty() {
+            return Ok(());
+        }
+        let mut list = car.reborrow().init_vehicle_navi_camera_points(
+            u32::try_from(points.len()).map_err(|_| Error::Numeric)?,
+        );
+        for (idx, point) in points.iter().enumerate() {
+            let (speed, distance) = (point.speed, point.target - self.total_distance);
+            let mut item = list
+                .reborrow()
+                .get(u32::try_from(idx).map_err(|_| Error::Numeric)?);
+            item.set_speed_limit(super::super::state_fields::float32(speed)?);
+            item.set_distance(super::super::state_fields::float32(distance)?);
+        }
+        if retained || !live || (self.virtual_1m_floor && !self.passed_status_matches()) {
+            return Ok(());
+        }
+        let recovered_passed_1m = output.speed_limit_distance <= 1.
+            && self.camera_event.is_none()
+            && self.camera_target.is_none()
+            && self
+                .stock_section
+                .is_recovered_passed_entry(self, input, output);
+        let exclude_virtual_1m = self.virtual_1m_floor || recovered_passed_1m;
+        if !valid
+            || self.unmatched_preview(&points, controlled)
+            || self.events.iter().any(|e| {
+                e.kind == EventType::Camera && e.path == u8::MAX && e.target >= self.total_distance
+            })
+            || points.iter().any(|e| e.target - self.total_distance <= 1.)
+            || !output.speed_limit_distance.is_finite()
+            || (output.speed_limit_distance <= 1. && !exclude_virtual_1m)
+            || !(recovered_passed_1m
+                || self.camera_target.is_some_and(|target| {
+                    target.is_finite()
+                        && (self.virtual_1m_floor
+                            || self.events.iter().any(|e| {
+                                e.kind == EventType::Camera
+                                    && !e.cancelled
+                                    && Some(e.path) == self.route_path
+                                    && e.target == target
+                            }))
+                }))
+            || self
+                .camera_event
+                .as_ref()
+                .is_some_and(|event| Some(event.path) != self.route_path)
+        {
+            return Ok(());
+        }
+        let Some(average) = input.stock_average(output.speed, self.route_reset_timestamp) else {
+            return Ok(());
+        };
+        if let Some(cap) =
+            super::section_average::stock_cap(output.speed, average, config.safety_factor)
+        {
+            // Trust the passed point for countdown independently of whether
+            // the average permits a higher speed this tick.
+            car.set_vehicle_navi_exclude_virtual1m(exclude_virtual_1m);
+            if cap > output.speed * config.safety_factor {
+                car.set_vehicle_navi_section_cap(cap);
+            }
+        }
+        Ok(())
     }
 }

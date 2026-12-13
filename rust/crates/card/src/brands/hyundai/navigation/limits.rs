@@ -12,12 +12,23 @@ impl Navigation {
         if self.controlled_access(input) && output.speed_limit == 30. {
             camera = false;
         }
+        let previous = self.total_distance;
         self.total_distance += speed * 0.01;
+        self.virtual_1m_floor = false;
         if output.speed_limit > 0. && camera && self.mode != 0 && self.camera_target.is_some() {
             if let Some(target) = self.camera_target {
                 self.speed_limit_distance = target;
+                let remaining = target - self.total_distance;
+                if self.camera_status_target.is_some()
+                    && target < previous
+                    && self.camera_event.as_ref().is_some_and(|e| {
+                        Some(e.path) == self.route_path && !e.cancelled && e.target == target
+                    })
+                {
+                    self.virtual_1m_floor = true;
+                }
                 output.speed_limit_distance =
-                    (target - self.total_distance).max(if self.camera_status_target.is_some() {
+                    remaining.max(if self.camera_status_target.is_some() {
                         1.
                     } else {
                         0.
@@ -26,7 +37,8 @@ impl Navigation {
         } else if output.speed_limit > 0. && camera && self.camera_status_target.is_some() {
             if let Some(target) = self.camera_status_target {
                 self.speed_limit_distance = target;
-                output.speed_limit_distance = (target - self.total_distance).max(1.);
+                let remaining = target - self.total_distance;
+                output.speed_limit_distance = remaining.max(1.);
             }
         } else if output.speed_limit > 0. && camera {
             if distance_time_changed || self.speed_limit_distance <= self.total_distance {

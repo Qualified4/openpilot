@@ -323,6 +323,15 @@ struct CarState {
   vehicleNaviExitPoints @140 :List(VehicleNaviExitPoint); # raw stock-navi exit stubs (branch points) and exit tapers ahead
   vehicleNaviTurnSource @141 :UInt8; # 0 unavailable/older producer, 1 explicit TBT, 2 ADASIS receiver (including inactive)
 
+  vehicleNaviCameraPoints @142 :List(VehicleNaviCameraPoint); # section points; during route loss only retained lower limits, never cap evidence
+  vehicleNaviExcludeVirtual1m @143 :Bool; # confirmed passed camera for countdown, speed exclusion requires a positive cap
+  vehicleNaviSectionCap @144 :Float64; # km/h after safety factor, zero uses legacy limit
+
+  struct VehicleNaviCameraPoint {
+    speedLimit @0 :Float32; # km/h
+    distance @1 :Float32; # meters ahead (> 0)
+  }
+
   struct VehicleNaviExitPoint {
     source @0 :UInt8; # 1 stub (0x09A/0x4B5 branch point), 2 taper (0x094 ptype 16 lane zone start)
     side @1 :UInt8; # stubs: 0 unknown, 1 left, 2 right; tapers: 0

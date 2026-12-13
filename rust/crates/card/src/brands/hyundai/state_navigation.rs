@@ -82,7 +82,16 @@ pub fn data(state: &State) -> Result<NavigationData, Error> {
             },
             None,
         ),
-        hda_timestamp: timestamp(state, Channel::Pt, "CANFD_HDA_INFO_364", None),
+        hda_timestamp: timestamp(
+            state,
+            Channel::Pt,
+            if state.navigation.wrapped || state.navigation.ev4 {
+                "CANFD_HDA_INFO_364"
+            } else {
+                "HDA_INFO_4A3"
+            },
+            None,
+        ),
         status_timestamp: timestamp(state, Channel::Alt, "CANFD_NAVI_STATUS_380", None),
         last_update: state.inputs.pt.last_update,
         pt_timeout: state.inputs.pt.bus_timeout(),
@@ -122,6 +131,19 @@ pub fn update(
             &state.settings,
             &mut state.navigation.camera_policy,
         )?;
+    }
+    if canfd
+        && !state.navigation.wrapped
+        && !state.navigation.ev4
+        && state.navigation_config.section_control
+    {
+        // The PT parser can have received a frame before monitor registers
+        // its capture. Check raw DLC independently of position availability.
+        let dlc = |address| state.inputs.pt.raw.get(&address).map_or(0, Vec::len);
+        state
+            .navigation
+            .stock_section
+            .guard_input(&input, dlc(0x4a3), dlc(0x4b4), dlc(0x4be));
     }
     let mut output = Output {
         speed_limit: f64::from(ret.reborrow_as_reader().get_speed_limit()),
@@ -190,6 +212,13 @@ pub fn update(
             state.navigation_long_press,
             &state.navigation_config,
         );
+        state.navigation.publish_section(
+            &input,
+            &output,
+            &state.navigation_config,
+            camera,
+            ret.reborrow(),
+        )?;
         state.speedcam_gas_tok_consumed = state.navigation_policy.gas_consumed;
     }
     ret.set_speed_limit(float32(output.speed_limit)?);
@@ -209,4 +238,150 @@ pub fn update(
         super::navigation::navi_turn::publish(&mut ret, turn);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brands::hyundai::{bus::CanBus, config::CarConfig, flags, state::CanSetup};
+    use openpilot_can::{Frame, Packet};
+    use openpilot_params::Params;
+    use std::path::Path;
+
+    #[test]
+    fn r3_state_navigation_reads_dbc_timestamps_lengths_and_section_toggle() {
+        // At 70 * 6.1 the status target is 427 m. Keep the original 10 m
+        // profile as a negative control and also drive through a real match.
+        for entry in [10, 427] {
+            section_dbc_entry(entry);
+        }
+    }
+
+    fn section_dbc_entry(entry: u64) {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Params::open(dir.path(), "d").unwrap();
+        for (key, value) in [
+            ("VehicleNaviCanControl", "1"),
+            ("VehicleNaviSectionAvgControl", "1"),
+            ("AutoNaviSpeedSafetyFactor", "105"),
+            ("VehicleSpeedCameraDistanceTime", "61"),
+            ("AutoNaviSpeedCtrlEnd", "9"),
+            ("AutoNaviSpeedDecelRate", "50"),
+            ("VehicleSpeedCameraControlMode", "1"),
+        ] {
+            settings.put(key, value.as_bytes()).unwrap();
+        }
+        let dbc = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
+        let config = CarConfig {
+            candidate: "HYUNDAI_SONATA".into(),
+            flags: flags::CAMERA_SCC | flags::CANFD,
+            ext_flags: 0,
+            bsm: true,
+            longitudinal: true,
+            pcm: false,
+            wheel_speed_factor: 1.,
+            wheelbase: 2.84,
+            steer_ratio: 13.27,
+            bus: CanBus::with_offset(0, false, 1),
+        };
+        let mut s = State::new(
+            config,
+            settings,
+            CanSetup {
+                path: &dbc,
+                fingerprints: &[],
+                now_ns: 0,
+            },
+        )
+        .unwrap();
+        s.metric = true;
+        s.speedcam_engaged = true;
+        s.speedcam_v_cruise = 90.;
+        let bus = s.inputs.pt.bus;
+        for (name, key) in [
+            ("HDA_INFO_4A3", "hda_info_4a3"),
+            ("NEW_MSG_4B4", "navi_position_4b4"),
+            ("NEW_MSG_4B9", "navi_segment_4b9"),
+            ("NEW_MSG_4BE", "navi_profile_4be"),
+        ] {
+            if !s
+                .inputs
+                .pt
+                .states
+                .contains_key(&s.inputs.pt.dbc.names[name])
+            {
+                s.inputs.pt.add(name, Some(f64::NAN), false, 0).unwrap();
+            }
+            assert!(s
+                .inputs
+                .capture((Channel::Pt, name, key), false, 0)
+                .unwrap());
+        }
+        for (k, dist, avg) in [
+            (1u64, entry, 70u64),
+            (2, 1995, 70),
+            (3, 1995, 74),
+            (4, 1995, 70),
+            (5, 1995, 70),
+        ] {
+            let stamp = k * 10_000_000;
+            let frame = |address, x: u64| Frame {
+                address,
+                bus,
+                data: x.to_le_bytes().to_vec(),
+            };
+            s.inputs
+                .pt
+                .update(&[Packet {
+                    mono_time: stamp,
+                    frames: vec![
+                        frame(1187, (70 << 8) | (2 << 27)),
+                        frame(1204, avg << 21),
+                        frame(1209, (1 << 22) | (8 << 13)),
+                        frame(1214, (16 << 54) | (8 << 48) | (dist << 32) | (15 << 4)),
+                    ],
+                }])
+                .unwrap();
+            if k == 2 {
+                s.navigation.total_distance = f64::from(u32::try_from(entry).unwrap()) + 1.;
+            }
+            if k == 5 {
+                s.settings
+                    .put_bool("VehicleNaviSectionAvgControl", false)
+                    .unwrap();
+                s.navigation.params_counter = 99;
+            }
+            let mut msg = capnp::message::Builder::new_default();
+            let mut car = msg.init_root::<car_state::Builder<'_>>();
+            car.set_speed_limit(70.);
+            car.set_gear_shifter(car_state::GearShifter::Drive);
+            car.set_v_ego(20.);
+            car.set_v_clu_ratio(1.);
+            update(&mut s, car.reborrow(), true, true, false).unwrap();
+            let r = car.into_reader();
+            assert_eq!(data(&s).unwrap().hda_timestamp, stamp);
+            assert_eq!(r.get_vehicle_navi_speed(), 70.);
+            assert!(r.get_vehicle_navi_section_active());
+            if k > 1 {
+                assert_eq!(r.get_speed_limit_distance(), 1.);
+                assert_eq!(
+                    r.get_vehicle_navi_camera_points().unwrap().len(),
+                    u32::from(k != 5)
+                );
+                assert_eq!(
+                    r.get_vehicle_navi_exclude_virtual1m(),
+                    entry == 427 && k != 5
+                );
+                assert_eq!(
+                    r.get_vehicle_navi_section_cap(),
+                    if entry == 427 && (k == 2 || k == 4) {
+                        84.
+                    } else {
+                        0.
+                    }
+                );
+            }
+        }
+    }
 }

@@ -184,7 +184,7 @@ impl CarrotServ {
         let mut school = 250.;
         let mut section = 250.;
         if let Some(car) = car {
-            if self.vehicle_camera(car) {
+            if self.vehicle_camera(car) && !self.exclude_virtual(car) {
                 vehicle_camera = current_speed(
                     car.speed_limit_distance,
                     (
@@ -194,6 +194,8 @@ impl CarrotServ {
                     self.settings.deceleration,
                 );
             }
+            let vehicle_camera_points = self.vehicle_camera_points_speed(car);
+            vehicle_camera = vehicle_camera.min(vehicle_camera_points);
             if self.vehicle_bump(car) {
                 vehicle_bump = current_speed(
                     car.speed_bump_distance,
@@ -207,7 +209,9 @@ impl CarrotServ {
                 self.nav.active_carrot = 6;
             }
             if self.vehicle_section(car) {
-                section = car.vehicle_navi_speed * self.settings.safety_factor;
+                section = self
+                    .section_cap(car)
+                    .unwrap_or(car.vehicle_navi_speed * self.settings.safety_factor);
                 self.nav.active_carrot = 4;
             }
         }
@@ -288,6 +292,18 @@ impl CarrotServ {
         {
             release_curve_limits(&mut candidates, ego, turning, aligned);
         }
+        // Keep the pedal override scoped to its own source. A newly
+        // introduced point must not lift another, independent limit.
+        let independent_cap = car
+            .filter(|c| !c.vehicle_navi_camera_points.is_empty() && self.point_control(c))
+            .map(|_| {
+                candidates
+                    .iter()
+                    .filter(|(_, source)| !matches!(*source, "hda" | "hda_section"))
+                    .copied()
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .unwrap_or((250., "none"))
+            });
         let (desired, source) = candidates
             .into_iter()
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -297,17 +313,37 @@ impl CarrotServ {
         } else {
             (desired, source.into())
         };
+        let (desired_speed, source) = match independent_cap {
+            Some((limit, name))
+                if source == "gas"
+                    && matches!(self.speed.last_source.as_str(), "hda" | "hda_section")
+                    && desired_speed > limit =>
+            {
+                (limit, name.into())
+            }
+            _ => (desired_speed, source),
+        };
         if car.is_some() {
             debug_text.push_str(&format!("route={route_speed:.1}"));
         }
         let (left_speed, speed_distance, speed_rearmed, left_turn, turn_distance, turn_rearmed) =
             if self.settings.countdown_mode > 0 {
+                let distance = self.countdown_distance(car);
+                let previous = (
+                    self.speed.speed_countdown_distance,
+                    self.speed.left_speed_seconds,
+                );
+                // A nearby point may be inside the regular rearm threshold.
+                // Do not inherit zero seconds from a passed virtual warning.
+                let close_handoff = previous == (1., 0)
+                    && distance > 1.
+                    && distance - 1. <= 20_f64.max(v_ego * 2.)
+                    && car.is_some_and(|c| {
+                        c.vehicle_navi_exclude_virtual_1m && self.trusted_distance(c).is_some()
+                    });
                 let (speed, sd, sr) = countdown(
-                    self.countdown_distance(car),
-                    (
-                        self.speed.speed_countdown_distance,
-                        self.speed.left_speed_seconds,
-                    ),
+                    distance,
+                    if close_handoff { (0., 100) } else { previous },
                     v_ego,
                 );
                 let (turn, td, tr) = countdown(
@@ -523,6 +559,178 @@ mod tests {
             steering_angle_deg: angle,
             ..CarState::default()
         }
+    }
+
+    fn section_car(distance: f64) -> CarState {
+        CarState {
+            speed_limit: 70.,
+            speed_limit_distance: 1.,
+            vehicle_navi_active: true,
+            vehicle_navi_section_active: true,
+            vehicle_navi_speed: 70.,
+            vehicle_navi_section_cap: 84.,
+            vehicle_navi_exclude_virtual_1m: true,
+            vehicle_navi_camera_points: vec![crate::serv::VehicleCameraPoint {
+                speed_limit: 70.,
+                distance,
+            }],
+            v_clu_ratio: 1.,
+            v_cruise: 80.,
+            ..car(0.)
+        }
+    }
+    fn section_tick(service: &mut CarrotServ, car: CarState, vision: f64) -> Decision {
+        service.settings.safety_factor = 1.05;
+        service.tick(TickInput {
+            now: 1.,
+            selfdrive_alive: true,
+            distance_traveled: 0.,
+            vision_speed: vision,
+            route_speed: 250.,
+            gps: Default::default(),
+            nav_instruction: None,
+            car: Some(car),
+        })
+    }
+    #[test]
+    fn nav779_eco_and_cruise_bounds() {
+        let mut car = section_car(1995.);
+        for (cruise, expected) in [
+            (80., 80.),
+            (90., 84.),
+            (65., 73.5),
+            (255., 73.5),
+            (f64::NAN, 73.5),
+        ] {
+            car.v_cruise = cruise;
+            let d = section_tick(&mut serv(), car.clone(), 250.);
+            assert_eq!(d.desired_speed, expected);
+            if cruise == 80. {
+                for eco in [0., 2.] {
+                    assert_eq!((cruise + eco).min(d.desired_speed), 80.);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nav779_protection_survives_section_dropout_and_respects_pedal_mode() {
+        let mut car = section_car(30.);
+        car.vehicle_navi_camera_points[0].speed_limit = 60.;
+        car.v_ego = 25.;
+        car.vehicle_navi_section_cap = 0.;
+        car.vehicle_navi_exclude_virtual_1m = false;
+        for mode in [1, 2] {
+            let mut s = serv();
+            s.settings.camera_control_mode = mode;
+            let mut c = car.clone();
+            assert_eq!(section_tick(&mut s, c.clone(), 250.).desired_speed, 63.);
+            c.vehicle_navi_active = false;
+            c.vehicle_navi_section_active = false;
+            c.speed_limit_distance = 0.;
+            assert_eq!(section_tick(&mut s, c.clone(), 250.).desired_speed, 63.);
+            c.gas_pressed = true;
+            assert_eq!(
+                section_tick(&mut s, c, 250.).desired_speed,
+                if mode == 1 { 63. } else { 90. }
+            );
+        }
+    }
+
+    #[test]
+    fn nav779_r2_preserve_warning_and_countdown() {
+        let mut s = serv();
+        s.settings.countdown_mode = 1;
+        let mut car = section_car(29.8);
+        car.vehicle_navi_camera_points[0].speed_limit = 60.;
+        let matched = section_tick(&mut s, car.clone(), 250.);
+        assert_eq!(
+            (matched.desired_speed, matched.vehicle_display),
+            (63., (true, 70, true))
+        );
+        assert_eq!(s.speed.speed_countdown_distance, 29.8);
+        car.vehicle_navi_section_cap = 0.;
+        car.vehicle_navi_exclude_virtual_1m = false;
+        let unmatched = section_tick(&mut s, car.clone(), 250.);
+        assert_eq!(
+            (unmatched.desired_speed, unmatched.vehicle_display),
+            (63., (true, 70, true))
+        );
+        assert_eq!(s.speed.speed_countdown_distance, 1.);
+        car.vehicle_navi_active = false;
+        car.vehicle_navi_section_active = false;
+        car.speed_limit_distance = 0.;
+        let reset = section_tick(&mut s, car, 250.);
+        assert_eq!(
+            (reset.desired_speed, reset.vehicle_display),
+            (63., (false, 0, false))
+        );
+        assert_eq!(s.speed.speed_countdown_distance, 0.);
+    }
+
+    #[test]
+    fn section_point_preserves_warning_and_other_caps() {
+        let mut c = section_car(1995.);
+        let mut s = serv();
+        let d = section_tick(&mut s, c.clone(), 250.);
+        assert_eq!(d.vehicle_display, (true, 70, true));
+        assert_eq!((d.desired_speed, d.source.as_str()), (80., "hda_section"));
+        let d = section_tick(&mut s, c.clone(), 76.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (76., "vturn"));
+        c.vehicle_navi_camera_points
+            .push(crate::serv::VehicleCameraPoint {
+                speed_limit: 60.,
+                distance: 30.,
+            });
+        let d = section_tick(&mut s, c.clone(), 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (63., "hda"));
+        assert_eq!(c.speed_limit_distance, 1.);
+        c.speed_bump_distance = 5.;
+        let d = section_tick(&mut s, c.clone(), 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (25., "hda_bump"));
+        c.school_zone_active = true;
+        s.settings.school_control = true;
+        c.speed_bump_distance = 0.;
+        let d = section_tick(&mut s, c, 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (30., "school"));
+    }
+    #[test]
+    fn section_bad_points_and_inactive_section_never_hide_warning() {
+        for distance in [0., -1., f64::NAN, f64::INFINITY, 0.5, 1.] {
+            let c = section_car(distance);
+            let d = section_tick(&mut serv(), c, 250.);
+            assert_eq!((d.desired_speed, d.source.as_str()), (73.5, "hda"));
+        }
+        let mut c = section_car(1995.);
+        c.vehicle_navi_camera_points.clear();
+        assert_eq!(section_tick(&mut serv(), c, 250.).desired_speed, 73.5);
+        let mut c = section_car(30.);
+        c.vehicle_navi_section_active = false;
+        c.vehicle_navi_camera_points[0].speed_limit = 40.;
+        assert_eq!(section_tick(&mut serv(), c, 250.).desired_speed, 73.5);
+    }
+    #[test]
+    fn section_countdown_rearms_and_independent_curve_survives_gas() {
+        let mut s = serv();
+        s.settings.countdown_mode = 1;
+        let mut c = section_car(60.);
+        s.speed.left_speed_seconds = 0;
+        s.speed.speed_countdown_distance = 1.;
+        section_tick(&mut s, c.clone(), 250.);
+        // A new target clears the previous voice cue for one cycle.
+        assert_eq!(s.speed.left_speed_seconds, 100);
+        section_tick(&mut s, c.clone(), 250.);
+        assert_eq!(s.speed.left_speed_seconds, 5);
+        c.vehicle_navi_camera_points[0].distance = 50.;
+        section_tick(&mut s, c.clone(), 250.);
+        assert_eq!(s.speed.carrot_left_seconds, 4);
+        c.vehicle_navi_exclude_virtual_1m = false;
+        assert_eq!(s.countdown_distance(Some(&c)), 1.);
+        s.settings.camera_control_mode = 2;
+        c.gas_pressed = true;
+        c.v_ego = 25.;
+        let d = section_tick(&mut s, c, 76.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (76., "vturn"));
     }
 
     #[test]
@@ -745,5 +953,48 @@ mod tests {
                 serde_json::to_string(&b).unwrap()
             );
         }
+    }
+    #[test]
+    fn r3_average_crossings_keep_countdown_continuous() {
+        let mut s = serv();
+        s.settings.countdown_mode = 1;
+        for (distance, cap, seconds) in [(100., 84., 9), (90., 0., 8), (80., 84., 7)] {
+            let mut c = section_car(distance);
+            c.vehicle_navi_section_cap = cap;
+            let d = section_tick(&mut s, c, 250.);
+            assert_eq!(d.vehicle_display, (true, 70, true));
+            assert_eq!(s.speed.left_speed_seconds, seconds);
+            assert_eq!(s.speed.speed_countdown_distance, distance);
+            assert_eq!(d.desired_speed, 73.5);
+        }
+    }
+    #[test]
+    fn r3_mixed_invalid_point_preserves_single_warning() {
+        let mut c = section_car(1995.);
+        c.vehicle_navi_camera_points
+            .push(crate::serv::VehicleCameraPoint {
+                distance: f64::NAN,
+                speed_limit: 60.,
+            });
+        let mut s = serv();
+        assert_eq!(s.countdown_distance(Some(&c)), 1.);
+        let d = section_tick(&mut s, c, 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (73.5, "hda"));
+    }
+    #[test]
+    fn r4_close_handoff_does_not_inherit_zero_seconds() {
+        let mut s = serv();
+        s.settings.countdown_mode = 1;
+        s.speed.speed_countdown_distance = 1.;
+        s.speed.left_speed_seconds = 0;
+        let mut c = section_car(20.);
+        section_tick(&mut s, c.clone(), 250.);
+        assert_eq!(
+            (s.speed.speed_countdown_distance, s.speed.left_speed_seconds),
+            (20., 1)
+        );
+        c.vehicle_navi_camera_points[0].distance = 10.;
+        section_tick(&mut s, c, 250.);
+        assert_eq!(s.speed.carrot_left_seconds, 0);
     }
 }

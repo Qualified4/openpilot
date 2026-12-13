@@ -57,6 +57,10 @@ impl Navigation {
             if timestamp > self.profile_timestamp {
                 self.profile_timestamp = timestamp;
                 let profile = Profile::decode(data)?;
+                if !self.wrapped && timestamp <= self.route_reset_timestamp {
+                    self.stock_section
+                        .note_discarded_profile(profile, controlled_access);
+                }
                 if profile.profile_type == 16
                     && !self.wrapped
                     && timestamp > self.route_reset_timestamp
@@ -99,7 +103,13 @@ impl Navigation {
                                         || (kind != EventType::Bump
                                             && !(kind == EventType::Camera && speed == 30.)))
                                 {
-                                    self.add_event(kind, speed, subtype, profile.offset);
+                                    self.add_event_on_path(
+                                        kind,
+                                        speed,
+                                        subtype,
+                                        profile.offset,
+                                        profile.path,
+                                    );
                                 }
                             }
                         }
@@ -146,7 +156,8 @@ impl Navigation {
                             && event.speed == camera_speed
                             && event.target > self.total_distance
                             && event.target
-                                <= self.camera_status_target.unwrap_or(self.total_distance) + 40.
+                                <= self.camera_status_target.unwrap_or(self.total_distance)
+                                    + super::STATUS_MATCH_METERS
                     })
                     .cloned();
             }
@@ -167,7 +178,8 @@ impl Navigation {
                             && event.speed == camera_speed
                             && event.target >= self.total_distance - 30.
                             && event.target
-                                <= self.camera_status_target.unwrap_or(self.total_distance) + 40.
+                                <= self.camera_status_target.unwrap_or(self.total_distance)
+                                    + super::STATUS_MATCH_METERS
                     })
                     .cloned();
             }
@@ -234,5 +246,32 @@ impl Navigation {
             output.active = true;
         }
         Ok(has_camera)
+    }
+}
+
+// Use the same position timeout as update_events.
+// Require a fresh HDA limit as well: a cached speed zone is not a new limit.
+impl Input<'_> {
+    pub(super) fn fresh_stock_signal(&self, stamp: u64, reset_ns: u64) -> bool {
+        !self.pt_timeout
+            && stamp > reset_ns
+            && self
+                .last_update
+                .checked_sub(stamp)
+                .is_some_and(|age| age <= POSITION_TIMEOUT_NS)
+    }
+
+    pub(super) fn stock_average(&self, limit: f64, reset_ns: u64) -> Option<f64> {
+        if !self.metric
+            || !self.forward_motion
+            || !self.fresh_stock_signal(self.position_timestamp, reset_ns)
+            || !self.fresh_stock_signal(self.hda_timestamp, reset_ns)
+            || !(limit > 30. && limit < 255.)
+            || self.hda?.get("SPEED_LIMIT")? != &limit
+        {
+            return None;
+        }
+        let average = *self.position?.get("POS_RANGE_AVG_SPEED")?;
+        (average > 0. && average < 511. && average.fract() == 0.).then_some(average)
     }
 }

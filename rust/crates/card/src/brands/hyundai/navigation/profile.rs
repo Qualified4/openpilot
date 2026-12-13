@@ -2,7 +2,7 @@ use super::{Event, Input, Navigation, POSITION_TIMEOUT_NS};
 use crate::brands::hyundai::{wire::Values, Error};
 use num_traits::ToPrimitive;
 
-const ROUTE_TIMEOUT_NS: u64 = 2_000_000_000;
+pub(super) const ROUTE_TIMEOUT_NS: u64 = 2_000_000_000;
 const MAX_ROAD_SEGMENTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +120,17 @@ impl Navigation {
     }
 
     pub fn add_event(&mut self, kind: EventType, speed: f64, subtype: u8, offset: u32) {
+        self.add_event_on_path(kind, speed, subtype, offset, self.route_path.unwrap_or(0));
+    }
+
+    pub fn add_event_on_path(
+        &mut self,
+        kind: EventType,
+        speed: f64,
+        subtype: u8,
+        offset: u32,
+        path: u8,
+    ) {
         let target = self.total_distance + f64::from(offset);
         if let Some(event) = self.events.iter_mut().find(|event| {
             event.kind == kind
@@ -127,6 +138,11 @@ impl Navigation {
                 && event.subtype == subtype
                 && (event.target - target).abs() < 20.
         }) {
+            // Keep the original deduplication and cancellation policy. An
+            // ambiguous path cannot provide evidence for section relaxation.
+            if event.path != path {
+                event.path = u8::MAX;
+            }
             event.target = target;
             return;
         }
@@ -137,6 +153,7 @@ impl Navigation {
             speed,
             subtype,
             target,
+            path,
         });
         self.next_event += 1;
         self.events.sort_by(|a, b| a.target.total_cmp(&b.target));
@@ -164,7 +181,8 @@ impl Navigation {
             };
             if segment.route == 2 {
                 self.route_reset_timestamp = input.segment_timestamp;
-                self.clear_events();
+                let controlled = self.controlled_access(input);
+                self.clear_events_with_controlled(controlled);
                 self.clear_speed_zone();
                 self.clear_school();
             } else if self.mode >= 2

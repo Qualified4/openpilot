@@ -1,8 +1,8 @@
 use crate::{
-    Error,
     curve::ModelPath,
     navigation::v2,
     serv::{CarState, GpsInput, InstructionInput},
+    Error,
 };
 use openpilot_cereal::{
     car_capnp::car_state,
@@ -63,6 +63,16 @@ pub fn car(reader: car_state::Reader<'_>) -> Result<CarState, Error> {
         vehicle_navi_active: reader.get_vehicle_navi_active(),
         vehicle_navi_speed: f64::from(reader.get_vehicle_navi_speed()),
         vehicle_navi_section_active: reader.get_vehicle_navi_section_active(),
+        vehicle_navi_section_cap: reader.get_vehicle_navi_section_cap(),
+        vehicle_navi_camera_points: reader
+            .get_vehicle_navi_camera_points()?
+            .iter()
+            .map(|p| crate::serv::VehicleCameraPoint {
+                speed_limit: f64::from(p.get_speed_limit()),
+                distance: f64::from(p.get_distance()),
+            })
+            .collect(),
+        vehicle_navi_exclude_virtual_1m: reader.get_vehicle_navi_exclude_virtual1m(),
         vehicle_navi_available: reader.get_vehicle_navi_available(),
         gas_pressed: reader.get_gas_pressed(),
         brake_pressed: reader.get_brake_pressed(),
@@ -230,7 +240,34 @@ fn model_time_usable(reference: u64, model: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::model_time_usable;
+    use super::*;
+
+    #[test]
+    fn section_car_state_round_trip() {
+        let mut message = capnp::message::Builder::new_default();
+        let mut cs = message.init_root::<car_state::Builder<'_>>();
+        let old = car(cs.reborrow_as_reader()).unwrap();
+        assert!(old.vehicle_navi_camera_points.is_empty() && !old.vehicle_navi_exclude_virtual_1m);
+        assert_eq!(old.vehicle_navi_section_cap, 0.);
+        cs.set_vehicle_navi_section_cap(84.);
+        cs.set_vehicle_navi_exclude_virtual1m(true);
+        let mut p = cs.reborrow().init_vehicle_navi_camera_points(1).get(0);
+        p.set_speed_limit(60.);
+        p.set_distance(30.);
+        let bytes = capnp::serialize::write_message_to_words(&message);
+        let msg =
+            capnp::serialize::read_message(&mut bytes.as_slice(), Default::default()).unwrap();
+        let c = car(msg.get_root().unwrap()).unwrap();
+        assert_eq!(c.vehicle_navi_section_cap, 84.);
+        assert!(c.vehicle_navi_exclude_virtual_1m);
+        assert_eq!(
+            c.vehicle_navi_camera_points,
+            vec![crate::serv::VehicleCameraPoint {
+                speed_limit: 60.,
+                distance: 30.
+            }]
+        );
+    }
 
     #[test]
     fn recorded_time_allows_a_bounded_future_jitter_and_checks_stale_data() {

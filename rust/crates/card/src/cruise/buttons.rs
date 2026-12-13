@@ -609,4 +609,767 @@ mod tests {
             assert_eq!(speed.value, expected, "{arg:?}");
         }
     }
+
+    #[test]
+    fn r5_section_buttons_and_pedals_reach_cruise_speed_across_12_conditions() {
+        use crate::brands::hyundai::{
+            navigation::{
+                policy::{Config, Context, Policy},
+                EventType, Input, Navigation, Output,
+            },
+            wire::Values,
+        };
+        use openpilot_cereal::car_capnp::car_state;
+
+        fn cfg() -> Config {
+            Config {
+                mobile_decel: true,
+                skip_box: true,
+                skip_mobile: true,
+                skip_unknown: true,
+                cancel_bump: true,
+                bump_decel: true,
+                bump_speed: 25.,
+                bump_time: 1.,
+                bump_end: 2.,
+                decel_rate: 0.5,
+                section_control: true,
+                safety_factor: 1.05,
+                long_press: 2,
+            }
+        }
+        fn scene(wrapped: bool, ev4: bool) -> (Navigation, Output) {
+            let dir = tempfile::tempdir().unwrap();
+            let params = openpilot_params::Params::open(dir.path(), "d").unwrap();
+            params.put("VehicleSpeedCameraDistanceTime", b"61").unwrap();
+            params.put("VehicleNaviCanControl", b"1").unwrap();
+            params.put("VehicleNaviSchoolZoneControl", b"0").unwrap();
+            let mut nav = Navigation::new(wrapped, ev4, &params).unwrap();
+            nav.route_path = Some(8);
+            nav.route_state = 1;
+            nav.segment_timestamp = 100;
+            nav.profile_timestamp = 100;
+            nav.add_event(EventType::Camera, 70., 0, 10);
+            nav.add_event(EventType::Camera, 70., 0, 2006);
+            nav.camera_event = Some(nav.events[0].clone());
+            nav.camera_target = Some(10.);
+            // Both estimates must have passed for the positive button fixture.
+            nav.camera_status_target = Some(9.);
+            nav.total_distance = 11.;
+            nav.virtual_1m_floor = true;
+            let o = Output {
+                active: true,
+                section_active: true,
+                speed: 70.,
+                speed_limit: 70.,
+                speed_limit_distance: 1.,
+                ..Default::default()
+            };
+            (nav, o)
+        }
+        fn signals(avg: f64, link: f64) -> (Values, Values) {
+            (
+                Values::from([
+                    ("SPEED_LIMIT".into(), 70.),
+                    ("MapSource".into(), 2.),
+                    ("LinkClass".into(), link),
+                ]),
+                Values::from([("POS_RANGE_AVG_SPEED".into(), avg)]),
+            )
+        }
+        fn input<'a>(hda: &'a Values, pos: &'a Values) -> Input<'a> {
+            Input {
+                hda: Some(hda),
+                position: Some(pos),
+                segment: None,
+                profile: None,
+                status: None,
+                segment_size: 8,
+                profile_timestamp: 100,
+                position_timestamp: 100,
+                segment_timestamp: 100,
+                hda_timestamp: 100,
+                status_timestamp: 0,
+                last_update: 100,
+                pt_timeout: false,
+                forward_motion: true,
+                alt_timeout: false,
+                hda_size: 0,
+                status_size: 0,
+                metric: true,
+            }
+        }
+        fn make_cruise() -> super::CruiseCarrot {
+            let mut c = super::super::pedals::tests::cruise();
+            c.s.is_metric = true;
+            c.s._cruise_button_mode = 0;
+            c.s._cruise_speed_unit_basic = 1;
+            c.s._cruise_speed_unit = 1;
+            c.s._cruise_button_long_delay = 2;
+            c.s._cruise_speed_initialized = true;
+            c.s._gas_tok_timer = 40;
+            c.s.v_ego_kph_set = 72.;
+            c
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn step(
+            cruise: &mut super::CruiseCarrot,
+            nav: &mut Navigation,
+            pol: &mut Policy,
+            o: &mut Output,
+            inp: &Input<'_>,
+            config: &Config,
+            raw_events: Vec<(bool, Button)>,
+            held_button: u8,
+            gas_pressed: bool,
+            engaged: bool,
+            speed: Number,
+            now: f64,
+        ) -> (Number, (f64, bool, u32), bool) {
+            let accel_rising = raw_events
+                .iter()
+                .any(|(pressed, kind)| *pressed && *kind == Button::AccelCruise);
+            let gas_tap = pol.gas_tap(gas_pressed);
+            let ctx = Context {
+                accel_rising,
+                gas_tap,
+                engaged,
+                cruise_kph: speed.value,
+                v_ego: 20.,
+                cluster_ratio: 1.,
+            };
+            let camera = pol
+                .camera(nav, o, true, (true, o.speed_limit), ctx, config)
+                .unwrap();
+            pol.bump(nav, o, ctx, config);
+            let long_press = pol.decel_long_press(held_button, config);
+            pol.section(nav, o, ctx, long_press, config);
+            let mut msg = capnp::message::Builder::new_default();
+            let mut cs = msg.init_root::<car_state::Builder<'_>>();
+            cs.set_can_valid(true);
+            cs.set_gear_shifter(car_state::GearShifter::Drive);
+            cs.set_v_ego(20.);
+            cs.set_gas_pressed(gas_pressed);
+            cs.reborrow().init_cruise_state().set_available(true);
+            nav.publish_section(inp, o, config, camera, cs.reborrow())
+                .unwrap();
+            let filtered = pol.filter_buttons(raw_events, long_press);
+            let mut list = cs.reborrow().init_button_events(filtered.len() as u32);
+            for (idx, &(pressed, kind)) in filtered.iter().enumerate() {
+                let mut item = list.reborrow().get(idx as u32);
+                item.set_pressed(pressed);
+                item.set_type(kind);
+            }
+            cruise.set_speedcam_gas_tok_consumed(pol.gas_consumed);
+            let reader = cs.into_reader();
+            let pub_out = (
+                reader.get_vehicle_navi_section_cap(),
+                reader.get_vehicle_navi_exclude_virtual1m(),
+                reader.get_vehicle_navi_camera_points().unwrap().len(),
+            );
+            cruise.prepare_brake_gas(reader).unwrap();
+            let next_speed = cruise.update_buttons(reader, engaged, speed, now).unwrap();
+            (next_speed, pub_out, camera)
+        }
+
+        let config = cfg();
+        let (h, p) = signals(70., 0.);
+        let inp = input(&h, &p);
+
+        // 1. Section active (cap=84): + short, long, repeat adjust set speed directly.
+        {
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            let mut pol = Policy::default();
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::AccelCruise)],
+                1,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert_eq!((s.value, out), (90., (84., true, 1)));
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                s,
+                1.02,
+            );
+            assert_eq!((s.value, out), (91., (84., true, 1)));
+            let (mut s, _, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::AccelCruise)],
+                1,
+                false,
+                true,
+                s,
+                1.03,
+            );
+            for k in 1..=4 {
+                let (ns, out, _) = step(
+                    &mut cruise,
+                    &mut nav,
+                    &mut pol,
+                    &mut o,
+                    &inp,
+                    &config,
+                    vec![],
+                    1,
+                    false,
+                    true,
+                    s,
+                    1.03 + 0.01 * f64::from(k),
+                );
+                s = ns;
+                assert_eq!(out, (84., true, 1));
+            }
+            assert_eq!(s.value, 110.);
+            let (s, _, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                s,
+                1.08,
+            );
+            assert_eq!(s.value, 110.);
+        }
+
+        // 2. Section active (cap=84): - short, long, repeat adjust set speed directly without locking.
+        {
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            let mut pol = Policy::default();
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::DecelCruise)],
+                2,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert_eq!((s.value, out), (90., (84., true, 1)));
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(false, Button::DecelCruise)],
+                0,
+                false,
+                true,
+                s,
+                1.02,
+            );
+            assert_eq!((s.value, out), (89., (84., true, 1)));
+            let (mut s, _, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::DecelCruise)],
+                2,
+                false,
+                true,
+                s,
+                1.03,
+            );
+            for k in 1..=4 {
+                let (ns, out, _) = step(
+                    &mut cruise,
+                    &mut nav,
+                    &mut pol,
+                    &mut o,
+                    &inp,
+                    &config,
+                    vec![],
+                    2,
+                    false,
+                    true,
+                    s,
+                    1.03 + 0.01 * f64::from(k),
+                );
+                s = ns;
+                assert_eq!(out, (84., true, 1));
+            }
+            assert_eq!(s.value, 70.);
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(false, Button::DecelCruise)],
+                0,
+                false,
+                true,
+                s,
+                1.08,
+            );
+            assert_eq!((s.value, out), (70., (84., true, 1)));
+        }
+
+        // 3. Section active, cap not triggered (avg=74): + and - still adjust set speed normally.
+        {
+            let (h74, p74) = signals(74., 0.);
+            let inp74 = input(&h74, &p74);
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            let mut pol = Policy::default();
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp74,
+                &config,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert_eq!((s.value, out.0), (91., 0.));
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp74,
+                &config,
+                vec![(true, Button::DecelCruise), (false, Button::DecelCruise)],
+                0,
+                false,
+                true,
+                s,
+                1.02,
+            );
+            assert_eq!((s.value, out.0), (90., 0.));
+        }
+
+        // 4. Overlap: section + box/mobile camera -> + is not consumed, camera stays active, set speed rises.
+        for kind in [2u32, 3u32] {
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            nav.camera_policy
+                .add_preview((15 << 4) | kind, 427., nav.total_distance);
+            let mut pol = Policy::default();
+            let (s, _, camera) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert!(camera && !pol.input_consumed && !pol.accel_swallow);
+            assert_eq!(s.value, 91.);
+        }
+
+        // 5. Overlap: section + speed bump -> + and gas tap not consumed, bump stays active, set speed rises.
+        {
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            nav.add_event(EventType::Bump, 0., 0, 50);
+            let mut pol = Policy::default();
+            let (s, _, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert_eq!((s.value, o.bump_distance), (91., 50.));
+            assert!(
+                !pol.input_consumed
+                    && nav
+                        .events
+                        .iter()
+                        .any(|e| e.kind == EventType::Bump && !e.cancelled)
+            );
+            let _ = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![],
+                0,
+                true,
+                true,
+                s,
+                1.02,
+            );
+            let _ = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![],
+                0,
+                false,
+                true,
+                s,
+                1.03,
+            );
+            assert!(!pol.gas_consumed && o.bump_distance == 50.);
+        }
+
+        // 6. Pedal tap during active section reaches CruiseCarrot (_gas_tok == true).
+        {
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            let mut pol = Policy::default();
+            let _ = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![],
+                0,
+                true,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            let (_, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.02,
+            );
+            assert_eq!(out, (84., true, 1));
+            assert!(!pol.gas_consumed && cruise.s._gas_tok);
+        }
+
+        // 7. Pause (engaged=false) / Cancel / Resume during section pass through unchanged.
+        {
+            let mut cruise = make_cruise();
+            cruise.s._v_cruise_kph_at_brake = Number::int(95.);
+            let (mut nav, mut o) = scene(false, false);
+            let mut pol = Policy::default();
+            let (s, _, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::Cancel), (false, Button::Cancel)],
+                0,
+                false,
+                false,
+                Number::int(80.),
+                1.01,
+            );
+            assert_eq!((s.value, cruise.s._cruise_cancel_state), (72., true));
+            let (s, _, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                false,
+                s,
+                1.02,
+            );
+            assert_eq!(s.value, 95.);
+            let (s, _, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::DecelCruise), (false, Button::DecelCruise)],
+                0,
+                false,
+                false,
+                s,
+                1.03,
+            );
+            assert_eq!(s.value, 72.);
+        }
+
+        // 8. Setting OFF (section_control=false): I1 & legacy box camera cancel preserved.
+        {
+            let mut off = cfg();
+            off.section_control = false;
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            nav.camera_policy
+                .add_preview((15 << 4) | 2, 427., nav.total_distance);
+            let mut pol = Policy::default();
+            let (s, out, camera) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &off,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert!(!camera && pol.input_consumed);
+            assert_eq!((s.value, out), (90., (0., false, 0)));
+        }
+
+        // 9. Outside section (section_active=false): box camera & bump cancel preserved.
+        {
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            o.section_active = false;
+            nav.camera_policy
+                .add_preview((15 << 4) | 2, 427., nav.total_distance);
+            let mut pol = Policy::default();
+            let (s, out, camera) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert!(!camera && pol.input_consumed);
+            assert_eq!((s.value, out), (90., (0., false, 0)));
+        }
+
+        // 10. Existing exception: mobile_decel=false suppresses mobile without consuming +.
+        {
+            let mut moff = cfg();
+            moff.mobile_decel = false;
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            nav.camera_policy
+                .add_preview((15 << 4) | 3, 427., nav.total_distance);
+            let mut pol = Policy::default();
+            let (s, out, camera) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &moff,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert!(!camera && !pol.input_consumed);
+            assert_eq!((s.value, out), (91., (0., false, 0)));
+        }
+
+        // 11. Existing exception: school zone / controlled-access 30 suppresses cap while +/- pass through.
+        {
+            let (hc, pc) = signals(70., 1.);
+            let inpc = input(&hc, &pc);
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, false);
+            o.school_zone = true;
+            let mut pol = Policy::default();
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inpc,
+                &config,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert_eq!((s.value, out), (91., (0., false, 0)));
+            o.school_zone = false;
+            o.speed_limit = 30.;
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inpc,
+                &config,
+                vec![(true, Button::DecelCruise), (false, Button::DecelCruise)],
+                0,
+                false,
+                true,
+                s,
+                1.02,
+            );
+            assert_eq!((s.value, out), (90., (0., false, 0)));
+        }
+
+        // 12. Existing exception: EV4 keeps legacy unlock/lock; PV5 (wrapped) stays unchanged.
+        {
+            let mut cruise = make_cruise();
+            let (mut nav, mut o) = scene(false, true);
+            let mut pol = Policy::default();
+            let (s, out, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert!(pol.section.unlocked && pol.input_consumed);
+            assert_eq!(
+                (s.value, o.speed_limit_distance, out),
+                (90., 1995., (0., false, 0))
+            );
+            let (mut s, _, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(true, Button::DecelCruise)],
+                2,
+                false,
+                true,
+                s,
+                1.02,
+            );
+            for k in 1..=2 {
+                let (ns, _, _) = step(
+                    &mut cruise,
+                    &mut nav,
+                    &mut pol,
+                    &mut o,
+                    &inp,
+                    &config,
+                    vec![],
+                    2,
+                    false,
+                    true,
+                    s,
+                    1.02 + 0.01 * f64::from(k),
+                );
+                s = ns;
+            }
+            let (s, _, _) = step(
+                &mut cruise,
+                &mut nav,
+                &mut pol,
+                &mut o,
+                &inp,
+                &config,
+                vec![(false, Button::DecelCruise)],
+                0,
+                false,
+                true,
+                s,
+                1.05,
+            );
+            assert!(!pol.section.unlocked && s.value == 90.);
+
+            let mut pv5_cruise = make_cruise();
+            let (mut pv5, mut pv5_o) = scene(true, false);
+            let mut pv5_pol = Policy::default();
+            let (s, out, _) = step(
+                &mut pv5_cruise,
+                &mut pv5,
+                &mut pv5_pol,
+                &mut pv5_o,
+                &inp,
+                &config,
+                vec![(true, Button::AccelCruise), (false, Button::AccelCruise)],
+                0,
+                false,
+                true,
+                Number::int(90.),
+                1.01,
+            );
+            assert_eq!((s.value, out), (91., (0., false, 0)));
+        }
+    }
 }

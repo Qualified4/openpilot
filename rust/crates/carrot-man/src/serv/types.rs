@@ -1,5 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VehicleCameraPoint {
+    pub speed_limit: f64,
+    pub distance: f64,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CarState {
@@ -17,6 +24,9 @@ pub struct CarState {
     pub vehicle_navi_active: bool,
     pub vehicle_navi_speed: f64,
     pub vehicle_navi_section_active: bool,
+    pub vehicle_navi_section_cap: f64,
+    pub vehicle_navi_camera_points: Vec<VehicleCameraPoint>,
+    pub vehicle_navi_exclude_virtual_1m: bool,
     pub vehicle_navi_available: bool,
     pub gas_pressed: bool,
     pub brake_pressed: bool,

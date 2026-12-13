@@ -60,6 +60,87 @@ impl CarrotServ {
             && !(car.school_zone_active && self.speed.school_suppressed)
             && !(self.settings.camera_control_mode == 3 && car.gas_pressed)
     }
+    pub(super) fn point_control(&self, car: &CarState) -> bool {
+        // A reset can drop section_active before a confirmed lower point.
+        // card publishes only retained restrictions in that case.
+        let retained = !car.vehicle_navi_section_active
+            && car.vehicle_navi_section_cap == 0.
+            && !car.vehicle_navi_exclude_virtual_1m
+            && !self.external_safety()
+            && self.settings.vehicle_can_control != 0
+            && self.settings.camera_control_mode > 0
+            && !(self.settings.camera_control_mode == 3 && car.gas_pressed);
+        !car.school_zone_active
+            && (retained || (self.vehicle_section(car) && car.vehicle_navi_active))
+    }
+    fn section_points<'a>(
+        &self,
+        car: &'a CarState,
+    ) -> impl Iterator<Item = &'a super::VehicleCameraPoint> {
+        let active = self.point_control(car);
+        car.vehicle_navi_camera_points.iter().filter(move |p| {
+            active
+                && p.speed_limit > 0.
+                && p.speed_limit < 255.
+                && p.distance.is_finite()
+                && p.distance > 0.
+        })
+    }
+    pub fn vehicle_camera_points_speed(&self, car: &CarState) -> f64 {
+        self.section_points(car).fold(250., |speed, point| {
+            speed.min(current_speed(
+                point.distance,
+                (
+                    point.speed_limit * self.settings.safety_factor,
+                    self.settings.control_end,
+                ),
+                self.settings.deceleration,
+            ))
+        })
+    }
+    pub(super) fn trusted_distance(&self, car: &CarState) -> Option<f64> {
+        if car.vehicle_navi_camera_points.is_empty()
+            || !self.vehicle_section(car)
+            || !car.vehicle_navi_active
+            || car.school_zone_active
+        {
+            return None;
+        }
+        // An invalid member can be the nearest camera. Keep the single
+        // warning if even one point is unusable, and still apply valid minima.
+        let mut nearest = f64::INFINITY;
+        for p in &car.vehicle_navi_camera_points {
+            if !(p.speed_limit > 0.
+                && p.speed_limit < 255.
+                && p.distance.is_finite()
+                && p.distance > 1.)
+            {
+                return None;
+            }
+            nearest = nearest.min(p.distance);
+        }
+        Some(nearest)
+    }
+    pub(super) fn section_cap(&self, car: &CarState) -> Option<f64> {
+        let cap = car.vehicle_navi_section_cap;
+        let base = car.vehicle_navi_speed * self.settings.safety_factor;
+        // Match plannerd's vCruise input before its eco increment. A lower
+        // cruise setting must not change the legacy section ceiling itself.
+        (cap.is_finite()
+            && cap > base
+            && car.v_cruise.is_finite()
+            && car.v_cruise > base
+            && car.v_cruise < 255.
+            && (car.speed_limit_distance > 1.
+                || (car.speed_limit_distance == 1. && car.vehicle_navi_exclude_virtual_1m))
+            && self.trusted_distance(car).is_some())
+        .then_some(cap.min(car.v_cruise))
+    }
+    pub(super) fn exclude_virtual(&self, car: &CarState) -> bool {
+        car.speed_limit_distance == 1.
+            && car.vehicle_navi_exclude_virtual_1m
+            && self.section_cap(car).is_some()
+    }
     pub fn vehicle_bump(&self, car: &CarState) -> bool {
         !self.external_safety()
             && self.settings.vehicle_can_control != 0
@@ -98,6 +179,8 @@ impl CarrotServ {
         }
         let speed = if car.school_zone_active {
             30.
+        } else if car.vehicle_navi_section_active && !car.vehicle_navi_camera_points.is_empty() {
+            car.vehicle_navi_speed
         } else if car.vehicle_navi_speed > 0. {
             car.vehicle_navi_speed * self.settings.safety_factor
         } else if self.bump_active(car.speed_bump_distance) {
@@ -186,7 +269,14 @@ impl CarrotServ {
                 && c.vehicle_navi_active
         }) {
             if car.speed_limit_distance > 0. {
-                distance = distance.min(car.speed_limit_distance);
+                let target =
+                    if car.speed_limit_distance == 1. && car.vehicle_navi_exclude_virtual_1m {
+                        self.trusted_distance(car)
+                            .unwrap_or(car.speed_limit_distance)
+                    } else {
+                        car.speed_limit_distance
+                    };
+                distance = distance.min(target);
             }
             if self.settings.countdown_mode >= 2 && car.speed_bump_distance > 0. {
                 distance = distance.min(car.speed_bump_distance);

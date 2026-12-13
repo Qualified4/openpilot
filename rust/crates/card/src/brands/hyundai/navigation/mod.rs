@@ -10,6 +10,7 @@ use super::{parameters::setting_int, wire::Values, Error};
 use openpilot_params::Params;
 pub use profile::{EventType, Profile};
 
+const STATUS_MATCH_METERS: f64 = 40.;
 const POSITION_TIMEOUT_NS: u64 = 1_000_000_000;
 
 #[derive(Clone, Debug)]
@@ -19,6 +20,7 @@ pub struct Event {
     pub speed: f64,
     pub subtype: u8,
     pub target: f64,
+    pub path: u8,
     pub cancelled: bool,
 }
 
@@ -57,6 +59,7 @@ pub struct Input<'a> {
 }
 
 pub struct Navigation {
+    pub stock_section: section_average::StockSection,
     pub camera_policy: speedcam::SpeedcamPolicy,
     /// KIA_PV5: wrapped 0x364/0x093 with the 0x380 section status.
     pub wrapped: bool,
@@ -65,6 +68,7 @@ pub struct Navigation {
     pub ev4: bool,
     pub total_distance: f64,
     pub speed_limit_distance: f64,
+    pub virtual_1m_floor: bool,
     pub distance_time: f64,
     pub mode: i32,
     pub school_control: bool,
@@ -108,11 +112,13 @@ impl Navigation {
 
     fn with(wrapped: bool, ev4: bool, distance_time: f64, mode: i32, school_control: bool) -> Self {
         Self {
+            stock_section: Default::default(),
             camera_policy: speedcam::SpeedcamPolicy::default(),
             wrapped,
             ev4,
             total_distance: 0.,
             speed_limit_distance: 0.,
+            virtual_1m_floor: false,
             distance_time,
             mode,
             school_control,
@@ -152,7 +158,39 @@ impl Navigation {
         [1., 2., 3.].contains(&link) || [1, 2].contains(&self.road_class)
     }
 
+    /// Valid forward camera points on the confirmed current driving path: `(speed_limit_kph, distance_m)`.
+    pub fn forward_camera_points(&self, controlled: bool) -> Vec<(f64, f64)> {
+        self.forward_cameras(controlled)
+            .map(|e| (e.speed, e.target - self.total_distance))
+            .collect()
+    }
+
+    fn forward_cameras(&self, controlled: bool) -> impl Iterator<Item = &Event> {
+        self.events.iter().filter(move |e| {
+            !self.wrapped
+                && !self.ev4
+                && self.mode != 0
+                && self.route_state == 1
+                && e.kind == EventType::Camera
+                && !e.cancelled
+                && Some(e.path) == self.route_path
+                && !(controlled && e.speed == 30.)
+                && e.speed > 0.
+                && e.speed < 255.
+                && e.target.is_finite()
+                && e.target > self.total_distance
+        })
+    }
+
     pub fn clear_events(&mut self) {
+        let controlled = [1, 2].contains(&self.road_class);
+        self.clear_events_with_controlled(controlled);
+    }
+
+    pub(super) fn clear_events_with_controlled(&mut self, controlled: bool) {
+        let mut stock = std::mem::take(&mut self.stock_section);
+        stock.note_pre_clear_hazards(self, controlled);
+        self.stock_section = stock;
         self.camera_policy.clear();
         self.events.clear();
         self.camera_target = None;
