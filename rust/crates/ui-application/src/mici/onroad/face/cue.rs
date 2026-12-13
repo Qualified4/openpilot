@@ -10,12 +10,10 @@ use super::{
 /// Age of a graphic that was already there on the first frame. Every idle period in `paint::hud`
 /// divides it, so a settled graphic is also at rest.
 const SETTLED: f32 = 168.0;
-/// The top icon pops in upright, rests, and snaps into its own centre. Streaks of light burst
-/// out of there and outlast it.
+/// The top icon pops in upright, rests, then squashes horizontally and tucks into its centre.
 pub const ICON_IN: f32 = 0.24;
-pub const ICON_EXIT: f32 = 0.20;
-pub const ICON_FOLD: f32 = 0.1;
-const ICON_BURST: f32 = 0.05;
+pub const ICON_SQUASH: f32 = 0.06;
+pub const ICON_EXIT: f32 = 0.16;
 /// The limit sign turns into place, rests, and is drawn into its own centre.
 pub const SIGN_IN: f32 = 0.28;
 pub const SIGN_EXIT: f32 = 0.22;
@@ -140,12 +138,11 @@ impl Cue<i32> {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IconPose {
-    pub scale: f32,
+    pub sx: f32,
+    pub sy: f32,
     pub opacity: f32,
     /// Offset in pixels: a speed arrow comes in along its own direction.
     pub dy: f32,
-    /// Progress 0..1 of the streaks bursting out while it leaves.
-    pub burst: Option<f32>,
 }
 
 impl Cue<Icon> {
@@ -155,24 +152,34 @@ impl Cue<Icon> {
             Some(Icon::Down) => -10.0,
             _ => 0.0,
         };
-        let entering = |age: f32| IconPose {
-            scale: pop(age, 0.0, 1.12, ICON_IN),
-            opacity: ease(age / 0.1),
-            dy: from * (1.0 - ease(age / ICON_IN)),
-            burst: None,
+        let entering = |age: f32| {
+            let s = pop(age, 0.0, 1.12, ICON_IN);
+            IconPose {
+                sx: s,
+                sy: s,
+                opacity: ease(age / 0.1),
+                dy: from * (1.0 - ease(age / ICON_IN)),
+            }
         };
         if !self.leaving {
             return entering(self.age);
         }
         let shown = entering(self.shown);
-        let q = clamp(self.age / ICON_FOLD, 0.0, 1.0);
-        let fold = ((q - 0.3) / 0.7).max(0.0);
-        let burst = (self.age - ICON_BURST) / (ICON_EXIT - ICON_BURST);
+        let seg_a = clamp(self.age / ICON_SQUASH, 0.0, 1.0);
+        let a = 1.0 - (1.0 - seg_a).powi(3);
+        let u = clamp(
+            (self.age - ICON_SQUASH) / (ICON_EXIT - ICON_SQUASH),
+            0.0,
+            1.0,
+        );
+        let w = ease(u * 1.8);
+        // Go through f64 `pow` (already imported by openpilot-ui) to avoid adding `powf` to dynsyms.
+        let s = 1.0 - f64::from(u).powf(2.4) as f32;
         IconPose {
-            scale: shown.scale * lerp(1.0, 1.06, ease(q / 0.3)) * (1.0 - fold * fold),
+            sx: shown.sx * lerp(lerp(1.0, 1.2, a), 0.78, w) * s,
+            sy: shown.sy * lerp(lerp(1.0, 0.82, a), 1.22, w) * s,
             opacity: shown.opacity,
             dy: shown.dy,
-            burst: (burst >= 0.0).then_some(burst.min(1.0)),
         }
     }
 }

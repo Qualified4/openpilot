@@ -20,9 +20,176 @@ fn arch(t: f32) -> f32 {
     sin(PI * clamp(t, 0.0, 1.0))
 }
 
-/// Streaks of light a leaving top icon bursts into.
-const STREAKS: usize = 8;
+use openpilot_ui_framework::{
+    draw::{PixelBuffer, TextDraw, TextureResource},
+    text::Measure,
+};
+
 const CAPTION: f32 = 32.0;
+
+/// Zero-allocation `Draw` adapter that applies non-uniform `(rx, ry)` scaling about `(cx, cy)`
+/// without pulling in extra native raylib symbols.
+struct StretchDraw<'a> {
+    inner: &'a mut dyn Draw,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+}
+
+impl StretchDraw<'_> {
+    fn pt(&self, p: Point) -> Point {
+        Point {
+            x: self.cx + (p.x - self.cx) * self.rx,
+            y: self.cy + (p.y - self.cy) * self.ry,
+        }
+    }
+
+    fn rect(&self, r: Rect) -> Rect {
+        Rect {
+            x: self.cx + (r.x - self.cx) * self.rx,
+            y: self.cy + (r.y - self.cy) * self.ry,
+            width: r.width * self.rx,
+            height: r.height * self.ry,
+        }
+    }
+}
+
+impl Measure for StretchDraw<'_> {
+    fn measure(&self, font: Font, text: &str, size: f32, spacing: f32) -> Point {
+        self.inner.measure(font, text, size, spacing)
+    }
+}
+
+impl Draw for StretchDraw<'_> {
+    fn text(&mut self, mut draw: TextDraw<'_>) -> Result<(), Error> {
+        draw.position = self.pt(draw.position);
+        self.inner.text(draw)
+    }
+
+    fn rounded(&mut self, rect: Rect, roundness: f32, color: u32) -> Result<(), Error> {
+        self.inner.rounded(self.rect(rect), roundness, color)
+    }
+
+    fn border(&mut self, rect: Rect, thickness: f32, color: u32) -> Result<(), Error> {
+        self.inner.border(self.rect(rect), thickness, color)
+    }
+
+    fn rounded_outline(&mut self, rect: Rect, outline: RoundedOutline) -> Result<(), Error> {
+        self.inner.rounded_outline(self.rect(rect), outline)
+    }
+
+    fn texture(
+        &mut self,
+        tint: bool,
+        rect: Rect,
+        origin: Point,
+        rotation: f32,
+    ) -> Result<(), Error> {
+        self.inner.texture(tint, self.rect(rect), origin, rotation)
+    }
+
+    fn scissor(&mut self, clip: Option<Rect>) -> Result<(), Error> {
+        self.inner.scissor(clip.map(|r| self.rect(r)))
+    }
+
+    fn circle(&mut self, center: Point, radius: f32, color: u32) -> Result<(), Error> {
+        self.inner.circle(self.pt(center), radius, color)
+    }
+
+    fn line(&mut self, start: Point, end: Point, thickness: f32, color: u32) -> Result<(), Error> {
+        self.inner
+            .line(self.pt(start), self.pt(end), thickness, color)
+    }
+
+    fn ring(&mut self, mut ring: Ring) -> Result<(), Error> {
+        ring.center = self.pt(ring.center);
+        self.inner.ring(ring)
+    }
+
+    fn triangle_strip(&mut self, points: &[Point], color: u32) -> Result<(), Error> {
+        const CAP: usize = 256;
+        let mut buf = [Point::default(); CAP];
+        let mut offset = 0;
+        while offset < points.len() {
+            let end = (offset + CAP).min(points.len());
+            let len = end - offset;
+            for (dst, &src) in buf[..len].iter_mut().zip(&points[offset..end]) {
+                *dst = self.pt(src);
+            }
+            self.inner.triangle_strip(&buf[..len], color)?;
+            if end == points.len() {
+                break;
+            }
+            // Step by an even count (CAP - 2) so strip winding stays consistent across chunks.
+            offset += CAP - 2;
+        }
+        Ok(())
+    }
+
+    fn colored_triangles(&mut self, points: &[Point], colors: &[u32]) -> Result<(), Error> {
+        const CAP: usize = 255; // 85 * 3
+        let mut buf = [Point::default(); CAP];
+        let mut offset = 0;
+        while offset < points.len() {
+            let end = (offset + CAP).min(points.len());
+            let len = end - offset;
+            for (dst, &src) in buf[..len].iter_mut().zip(&points[offset..end]) {
+                *dst = self.pt(src);
+            }
+            self.inner
+                .colored_triangles(&buf[..len], &colors[offset..end])?;
+            offset = end;
+        }
+        Ok(())
+    }
+
+    fn upload_pixels(
+        &mut self,
+        buffer: PixelBuffer<'_>,
+    ) -> Result<Box<dyn TextureResource>, Error> {
+        self.inner.upload_pixels(buffer)
+    }
+
+    fn image(&mut self, mut image: ImageDraw) -> Result<(), Error> {
+        image.destination = self.rect(image.destination);
+        self.inner.image(image)
+    }
+}
+
+/// Scales `draw` by `(sx, sy)` about mockup point `(x, y)` with zero heap allocations.
+fn scaled_xy(
+    pen: &mut Pen<'_>,
+    (x, y): (f32, f32),
+    (sx, sy): (f32, f32),
+    draw: impl FnOnce(&mut Pen<'_>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    if (sx - sy).abs() < 1e-4 {
+        return pen.zoom((x, y), sx, draw);
+    }
+    let base = (sx * sy).sqrt();
+    let (rx, ry) = (sx / base, sy / base);
+    pen.zoom((x, y), base, |pen| {
+        let at = pen.pt(x, y);
+        let mut stretch = StretchDraw {
+            inner: pen.draw,
+            cx: at.x,
+            cy: at.y,
+            rx,
+            ry,
+        };
+        let mut sub = Pen {
+            draw: &mut stretch,
+            ox: pen.ox,
+            oy: pen.oy,
+            s: pen.s,
+            calls: pen.calls,
+        };
+        let drawn = draw(&mut sub);
+        pen.calls = sub.calls;
+        drawn
+    })
+}
 const CAPTION_Y: f32 = 226.0;
 
 impl Painter {
@@ -213,42 +380,19 @@ impl Painter {
             return Ok(());
         };
         let IconPose {
-            scale,
+            sx,
+            sy,
             opacity: al,
             dy,
-            burst,
         } = cue.icon();
-        let side = |left: bool| if left { -1.0 } else { 1.0 };
-        let cy = 30.0;
-        if let Some(q) = burst {
-            let c = match icon {
-                Icon::Up => pal.ok,
-                Icon::Down => pal.down,
-                _ => pal.warn,
-            };
-            // Short, crisp minimal spark: outer end pops out to ~13.5 px while inner follows closely
-            // (max streak length ~5.5 px, thin stroke), fading cleanly by 0.20 s.
-            let left = 1.0 - q;
-            let (inner, outer) = (lerp(4.0, 12.5, q * q), lerp(6.0, 13.5, 1.0 - left * left));
-            let (width, fade) = (lerp(2.2, 1.6, q), 1.0 - ease((q - 0.5) / 0.5));
-            for i in 0..STREAKS {
-                let an = (i as f32 + 0.5) * 2.0 * PI / STREAKS as f32;
-                let (u, v) = (cos(an), sin(an));
-                pen.line(
-                    (fx + u * inner, cy + v * inner),
-                    (fx + u * outer, cy + v * outer),
-                    width,
-                    c,
-                    al * fade,
-                )?;
-            }
-        }
-        if scale < 0.02 {
+        if al <= 0.004 || sx < 0.015 || sy < 0.015 {
             return Ok(());
         }
+        let side = |left: bool| if left { -1.0 } else { 1.0 };
+        let cy = 30.0;
         let oy = pen.oy;
         pen.oy += dy * pen.s;
-        let drawn = pen.zoom((fx, cy), scale, |pen| {
+        let drawn = scaled_xy(pen, (fx, cy), (sx, sy), |pen| {
             match icon {
                 Icon::Up => self.speed_arrow(pen, fx, 1.0, pal.ok, al),
                 Icon::Down => self.speed_arrow(pen, fx, -1.0, pal.down, al),

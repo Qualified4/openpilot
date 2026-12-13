@@ -2,7 +2,7 @@
 use super::{
     super::{
         bump::{JoltPose, JOLT_SECS},
-        cue::{pop, Icon, ICON_EXIT, ICON_FOLD, ICON_IN, SIGN_EXIT, SIGN_IN},
+        cue::{pop, Icon, ICON_EXIT, ICON_IN, ICON_SQUASH, SIGN_EXIT, SIGN_IN},
         demo::{DemoTransition, FaceDemo},
         director::{Badge, Corner, GreetingKind, Output, Overlays},
         paint::{Painter, Pen, H, W},
@@ -189,7 +189,8 @@ fn bursts_overshoot_turn_back_and_tell_a_new_number_from_a_new_picture() {
     rig.update(0.0, 0.0, shown(Scene::Cam, driving(), 1.0));
     rig.update(DT, 0.0, shown(Scene::Bump, driving(), 1.0));
     assert!(rig.cues.icon.previous.is_some());
-    assert_eq!(rig.cues.icon.icon().scale, 0.0);
+    let pose = rig.cues.icon.icon();
+    assert_eq!((pose.sx, pose.sy), (0.0, 0.0));
 }
 
 /// Arrows come in along their own direction, upright like every other icon.
@@ -400,21 +401,25 @@ fn icon_pops_in_and_leaves_in_its_own_direction_unless_a_warning_takes_over() {
     rig.update(DT, 0.0, curve);
     assert_eq!(rig.cues.icon.key, Some(Icon::Curve { left: true }));
     let pose = |rig: &Rig| rig.cues.icon.icon();
-    assert_eq!((pose(&rig).scale, pose(&rig).opacity), (0.0, 0.0));
+    assert_eq!(
+        (pose(&rig).sx, pose(&rig).sy, pose(&rig).opacity),
+        (0.0, 0.0, 0.0)
+    );
     let mut peak = 0.0_f32;
     for _ in 0..(ICON_IN / DT).ceil() as usize + 1 {
         rig.update(DT, 0.0, curve);
-        assert!(pose(&rig).burst.is_none());
-        peak = peak.max(pose(&rig).scale);
+        let p = pose(&rig);
+        assert_eq!(p.sx, p.sy);
+        peak = peak.max(p.sx);
     }
     assert!((peak - 1.12).abs() < 0.01, "{peak}");
     let held = pose(&rig);
-    assert_eq!((held.scale, held.opacity, held.burst), (1.0, 1.0, None));
+    assert_eq!((held.sx, held.sy, held.opacity), (1.0, 1.0, 1.0));
 
-    // The observation ended: the prop is gone at once, the picture folds away with its direction.
+    // The observation ended: the prop is gone at once, the picture squashes wide and tucks in.
     rig.update(DT, 0.0, calm);
     assert_eq!(rig.prop(p::I_CURVE), 0.0);
-    assert_eq!((pose(&rig).scale, pose(&rig).burst), (1.0, None));
+    assert_eq!((pose(&rig).sx, pose(&rig).sy), (1.0, 1.0));
     let mut leaving = vec![pose(&rig)];
     for _ in 0..(ICON_EXIT / DT).ceil() as usize + 1 {
         rig.update(DT, 0.0, calm);
@@ -425,30 +430,34 @@ fn icon_pops_in_and_leaves_in_its_own_direction_unless_a_warning_takes_over() {
         leaving.push(pose(&rig));
     }
     assert_eq!(rig.cues.icon.key, None);
-    // A small swell, then straight down to nothing within `ICON_FOLD`.
-    let gone = (ICON_FOLD / DT).ceil() as usize;
-    let peak = leaving.iter().map(|f| f.scale).fold(0.0, f32::max);
-    assert!((1.02..=1.061).contains(&peak), "{leaving:?}");
-    assert!(leaving[2..=gone]
-        .windows(2)
-        .all(|f| f[1].scale < f[0].scale));
+    // Phase 1 (0..ICON_SQUASH): horizontal squash (sx -> 1.20, sy -> 0.82).
+    let squash_idx = (ICON_SQUASH / DT).round() as usize;
+    let peak_sx = leaving[..=squash_idx]
+        .iter()
+        .map(|f| f.sx)
+        .fold(0.0, f32::max);
+    let min_sy = leaving[..=squash_idx]
+        .iter()
+        .map(|f| f.sy)
+        .fold(f32::MAX, f32::min);
+    assert!((1.15..=1.201).contains(&peak_sx), "{leaving:?}");
+    assert!((0.819..=0.86).contains(&min_sy), "{leaving:?}");
+    // Phase 2 (ICON_SQUASH..ICON_EXIT): vertical stretch rebound (sy > sx) while tucking to 0.
+    let tail = &leaving[squash_idx + 1..];
+    assert!(tail.iter().any(|f| f.sy > f.sx * 1.2), "{leaving:?}");
     assert!(
-        leaving[gone..].iter().all(|f| f.scale < 0.001),
-        "{leaving:?}"
+        tail.windows(2).all(|f| f[1].sx < f[0].sx),
+        "sx shrinks monotonically after squash: {leaving:?}"
     );
-    // The burst starts while the icon folds and goes on alone after it.
-    let start = leaving.iter().position(|f| f.burst.is_some());
-    let start = start.expect("burst");
-    assert!((2..gone).contains(&start), "{leaving:?}");
-    assert!(leaving[start..].windows(2).all(|f| f[1].burst > f[0].burst));
-    assert!(leaving.len() - gone >= 5, "{leaving:?}");
+    let last = tail.last().expect("tail");
+    assert!(last.sx < 0.2 && last.sy < 0.3, "{leaving:?}");
 
-    // A warning takes the burst away as well.
+    // A warning clears a leaving icon immediately.
     rig.update(DT, 0.0, curve);
-    for _ in 0..gone + 2 {
+    for _ in 0..squash_idx {
         rig.update(DT, 0.0, calm);
     }
-    assert!(pose(&rig).burst.is_some());
+    assert!(rig.cues.icon.leaving);
     rig.update(DT, 0.0, shown(Scene::Fcw, driving(), 0.0));
     assert_eq!(rig.cues.icon.key, None);
     rig.update(DT, 0.0, calm);
