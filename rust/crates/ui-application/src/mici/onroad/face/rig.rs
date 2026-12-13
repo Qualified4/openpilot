@@ -150,12 +150,26 @@ fn roll(cells: &mut [Digit; 3], from: i32, value: i32, dt: f32, settled: bool) {
     }
 }
 
+/// Duration in seconds for a rolled-out digit to shrink away (shared with `paint::slot`).
+pub(super) const POP_OUT: f32 = 0.16;
+
 fn places(value: i32) -> f32 {
     match value {
         100.. => 3.0,
         10.. => 2.0,
         _ => 1.0,
     }
+}
+
+/// Width in digit places required until any disappearing higher place finishes rolling out.
+fn occupied_places(cells: &[Digit; 3], value: i32) -> f32 {
+    let mut len = places(value);
+    for (place, cell) in cells.iter().enumerate() {
+        if cell.previous.is_some() && cell.age < POP_OUT {
+            len = len.max((place + 1) as f32);
+        }
+    }
+    len
 }
 
 /// The two numbers of the bottom-left corner. One spring places both, so every change between
@@ -225,7 +239,7 @@ impl CornerPair {
         if let Some(kph) = tg.corner_set {
             roll(&mut self.set, self.set_kph, kph, dt, fresh);
             self.set_kph = kph;
-            let len = places(kph);
+            let len = occupied_places(&self.set, kph);
             self.set_len = if fresh {
                 len
             } else {

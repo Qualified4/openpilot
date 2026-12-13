@@ -415,6 +415,118 @@ fn the_painted_pair_is_ordered_and_apart() {
 }
 
 #[test]
+fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
+    use openpilot_ui_framework::{
+        draw::{Draw, ImageDraw, PixelBuffer, Ring, RoundedOutline, TextDraw, TextureResource},
+        geometry::{Point, Rect},
+        text::{Font, Measure},
+        Error,
+    };
+    struct DigitBoxes(Vec<(u8, f32, f32)>);
+    impl Measure for DigitBoxes {
+        fn measure(&self, font: Font, text: &str, size: f32, spacing: f32) -> Point {
+            super::hud::Null.measure(font, text, size, spacing)
+        }
+    }
+    impl Draw for DigitBoxes {
+        fn text(&mut self, text: TextDraw<'_>) -> Result<(), Error> {
+            let b = text.text.as_bytes();
+            if b.len() == 1 && b[0].is_ascii_digit() {
+                let w = self
+                    .measure(text.font, text.text, text.size, text.spacing)
+                    .x;
+                self.0.push((b[0], text.position.x, text.position.x + w));
+            }
+            Ok(())
+        }
+        fn rounded(&mut self, _: Rect, _: f32, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn border(&mut self, _: Rect, _: f32, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn rounded_outline(&mut self, _: Rect, _: RoundedOutline) -> Result<(), Error> {
+            Ok(())
+        }
+        fn texture(&mut self, _: bool, _: Rect, _: Point, _: f32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn scissor(&mut self, _: Option<Rect>) -> Result<(), Error> {
+            Ok(())
+        }
+        fn circle(&mut self, _: Point, _: f32, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn line(&mut self, _: Point, _: Point, _: f32, _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn ring(&mut self, _: Ring) -> Result<(), Error> {
+            Ok(())
+        }
+        fn triangle_strip(&mut self, _: &[Point], _: u32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn colored_triangles(&mut self, _: &[Point], _: &[u32]) -> Result<(), Error> {
+            Ok(())
+        }
+        fn upload_pixels(&mut self, p: PixelBuffer<'_>) -> Result<Box<dyn TextureResource>, Error> {
+            super::hud::Null.upload_pixels(p)
+        }
+        fn image(&mut self, _: ImageDraw) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    let mut st = paired();
+    let mut overlap_checked = 0;
+    for frame in 0..60 {
+        st.step(limited(95.));
+        let mut boxes = DigitBoxes(Vec::new());
+        let mut pen = Pen {
+            draw: &mut boxes,
+            ox: 0.,
+            oy: 0.,
+            s: 1.,
+            calls: 0,
+        };
+        st.painter
+            .paint(&mut pen, &st.rig, &DAY, st.now as f32, None)
+            .unwrap();
+        if st.split() > 0.02 {
+            assert_eq!(
+                &boxes.0[..3].iter().map(|d| d.0).collect::<Vec<_>>(),
+                b"105",
+                "frame {frame}: limit 105 must be drawn first"
+            );
+            let limit_right = boxes.0[2].2;
+            let set_digits = &boxes.0[3..];
+            assert!(!set_digits.is_empty(), "frame {frame}: set speed missing");
+            for &(digit, left, _right) in set_digits {
+                assert!(
+                    left > limit_right,
+                    "frame {frame}: set digit '{}' left ({left:.2}) overlaps limit '5' right ({limit_right:.2}) (q={:.3}, set_len={:.3})",
+                    digit as char,
+                    st.split(),
+                    st.rig.pair.set_len,
+                );
+            }
+            if set_digits.last().is_some_and(|d| d.0 == b'1') {
+                overlap_checked += 1;
+            }
+        }
+    }
+    assert!(
+        overlap_checked >= 3,
+        "expected exiting hundreds digit '1' alongside limit 105, got {overlap_checked} frames"
+    );
+    assert!(
+        (st.rig.pair.set_len - 2.0).abs() < 0.05,
+        "set_len should ease to 2.0 after exit, got {:.3}",
+        st.rig.pair.set_len
+    );
+}
+
+#[test]
 fn the_six_moves_allocate_nothing() {
     use super::hud::counting::ALLOCATIONS;
     let mut st = paired();

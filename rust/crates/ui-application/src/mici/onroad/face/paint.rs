@@ -9,7 +9,7 @@ use super::glyphs::{self, Face};
 use super::{
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
-    rig::{Digit, Rgb, Rig, F},
+    rig::{Digit, Rgb, Rig, F, POP_OUT},
     targets::{p, Doze, FaceIcon, Palette, ParkExpr, EYE, GPU_COLOR, NUM, SPD, WHEEL},
 };
 use crate::paint::color;
@@ -98,8 +98,7 @@ enum Align {
 /// colour ends up about 1.22× brighter than its palette token (#86F2D6 → #A6FFFF on screen). The painter
 /// has no blur pass (too costly on the device), so this gain stands in.
 pub const BLOOM: f32 = 1.22;
-/// A changed digit: the old one shrinks away in POP_OUT s, the new one grows in by POP_IN s.
-const POP_OUT: f32 = 0.16;
+/// A changed digit: the old one shrinks away in `POP_OUT` s, the new one grows in by `POP_IN` s.
 const POP_IN: f32 = 0.34;
 /// Slot travel of a changed digit, in cap heights (the mockup rolls 1.5; the owner found that too far).
 const SLOT: f32 = 0.6;
