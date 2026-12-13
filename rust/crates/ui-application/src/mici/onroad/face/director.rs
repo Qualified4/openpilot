@@ -921,6 +921,7 @@ impl Director {
         if s.started
             && !s.standstill
             && p.standstill
+            && s.gear != Gear::Reverse
             && !(s.enabled && p.enabled && s.long_active && !p.long_active)
         {
             self.fire(now, Scene::Go, false);

@@ -4417,3 +4417,51 @@ fn pass_short_dm_look_grace_and_boundaries() {
         "DM warning during short DmLook must reset calm"
     );
 }
+
+#[test]
+fn reverse_gear_standstill_departure_keeps_gear_r_without_go_scene() {
+    let (mut d, mut now) = settled();
+    let reverse_stopped = Signals {
+        gear: Gear::Reverse,
+        standstill: true,
+        v_ego: 0.0,
+        enabled: false,
+        long_active: false,
+        left_blinker: true,
+        right_blinker: true,
+        ..driving()
+    };
+    let settled_r = run(&mut d, &mut now, reverse_stopped, 3.5);
+    assert_eq!(last(&settled_r).scene, Scene::GearR);
+
+    let reverse_moving = Signals {
+        standstill: false,
+        v_ego: 2.0,
+        ..reverse_stopped
+    };
+    let frames = run(&mut d, &mut now, reverse_moving, 1.5);
+    assert!(
+        frames.iter().all(|o| o.scene == Scene::GearR),
+        "reverse standstill 1->0 must stay on GearR and never fire Scene::Go"
+    );
+
+    // Non-reverse (Drive) standstill 1->0 still fires Scene::Go as before.
+    let drive_stopped = Signals {
+        gear: Gear::Drive,
+        standstill: true,
+        v_ego: 0.0,
+        enabled: false,
+        long_active: false,
+        ..driving()
+    };
+    run(&mut d, &mut now, drive_stopped, 3.0);
+    let drive_go = d.step(
+        now + DT,
+        Signals {
+            standstill: false,
+            v_ego: 2.0,
+            ..drive_stopped
+        },
+    );
+    assert_eq!(drive_go.scene, Scene::Go);
+}
