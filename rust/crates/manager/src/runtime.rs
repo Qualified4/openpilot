@@ -33,6 +33,7 @@ pub struct NativeRuntime<B> {
     pub signals: crate::signals::Signals,
     pub loop_time: Duration,
     pub xiaoge_startup: crate::xiaoge_startup::Gate,
+    pub trial_health: crate::trial_health::TrialHealth,
 }
 
 pub fn subscriptions(isolated: bool) -> Result<(SubMaster, PubMaster), Error> {
@@ -205,11 +206,18 @@ impl<B: ExitBoundary> Runtime for NativeRuntime<B> {
             }
             _ => return Err(Error::Contract("pandaStates has wrong event union")),
         }
+        let device_checks = self.subscriber.state.all_checks(&["deviceState"])?;
+        let device_topic = self.subscriber.state.topic("deviceState")?;
+        let device_state_recent = device_checks
+            || (device_topic.seen
+                && device_topic.valid
+                && (self.loop_time.as_secs_f64() - device_topic.receive_time).max(0.0) <= 5.0);
         Ok(Input {
             started,
             ignition,
             not_car: self.not_car()?,
-            device_checks: self.subscriber.state.all_checks(&["deviceState"])?,
+            device_checks,
+            device_state_recent,
         })
     }
     fn initial_not_car(&self) -> Result<bool, Error> {
@@ -267,6 +275,21 @@ impl<B: ExitBoundary> Runtime for NativeRuntime<B> {
         temporary
             .persist(&self.watchdog_path)
             .map_err(|error| error.error)?;
+        Ok(())
+    }
+    fn update_trial_health(
+        &mut self,
+        input: &Input,
+        states: &[ProcessState],
+        ignore: &[String],
+    ) -> Result<(), Error> {
+        let required = self.processes.required_trial_processes(ignore);
+        let _ = self.trial_health.observe(
+            std::time::Instant::now(),
+            input.device_state_recent,
+            &required,
+            states,
+        )?;
         Ok(())
     }
     fn timestamp(&mut self) -> String {

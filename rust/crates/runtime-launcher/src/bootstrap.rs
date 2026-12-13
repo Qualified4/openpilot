@@ -94,45 +94,162 @@ fn status(paths: &Paths, text: &str) -> openpilot_runtime_installer::progress::S
     spinner
 }
 
-const TRIAL_MANAGER_RUN: Duration = Duration::from_secs(120);
+/// Upper bound to wait for manager's health-verified trial-ready signal
+/// before aborting the trial boot so launch_openpilot.sh triggers rollback.
+const TRIAL_HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn on_trial(paths: &Paths) -> bool {
     openpilot_runtime_installer::transaction::trial_marker(&paths.repository).is_file()
 }
 
-fn trial_watcher(paths: &Paths) -> impl FnMut(&mut std::process::Child) + '_ {
+fn is_confirmed_offroad(paths: &Paths) -> bool {
+    is_confirmed_offroad_with_prefix(paths, env::var("OPENPILOT_PREFIX"))
+}
+
+fn is_confirmed_offroad_with_prefix(paths: &Paths, prefix: Result<String, env::VarError>) -> bool {
+    let path = match prefix {
+        Err(env::VarError::NotPresent) => paths.data.join("params/d/IsOnroad"),
+        Err(env::VarError::NotUnicode(_)) => return false,
+        Ok(prefix) if prefix.is_empty() => paths.data.join("params/IsOnroad"),
+        Ok(prefix)
+            if prefix.len() <= 100
+                && prefix
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) =>
+        {
+            paths.data.join("params").join(prefix).join("IsOnroad")
+        }
+        Ok(_) => return false,
+    };
+    fs::read_to_string(&path)
+        .ok()
+        .is_some_and(|value| value.trim() == "0")
+}
+
+fn process_alive_not_zombie(pid: u32) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let Some(state) = rest.split_whitespace().next() else {
+        return false;
+    };
+    !matches!(state, "Z" | "X" | "x")
+}
+
+fn trial_ready_live(path: &std::path::Path, child_pid: u32) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let mut pid: Option<u32> = None;
+    let mut ui_pid: Option<u32> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(value) = line.strip_prefix("pid=") {
+            let Ok(parsed) = value.parse::<u32>() else {
+                return false;
+            };
+            if pid.replace(parsed).is_some() {
+                return false;
+            }
+        } else if let Some(value) = line.strip_prefix("ui_pid=") {
+            let Ok(parsed) = value.parse::<u32>() else {
+                return false;
+            };
+            if ui_pid.replace(parsed).is_some() {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    if pid != Some(child_pid) {
+        return false;
+    }
+    let Some(ui_pid) = ui_pid.filter(|&p| p > 0) else {
+        return false;
+    };
+    process_alive_not_zombie(ui_pid)
+}
+
+fn trial_watcher(
+    paths: &Paths,
+) -> impl FnMut(&mut std::process::Child, &handoff::TrialPaths) -> handoff::TickAction + '_ {
+    trial_watcher_with_timeout(paths, TRIAL_HEALTH_TIMEOUT)
+}
+
+fn trial_watcher_with_timeout(
+    paths: &Paths,
+    timeout: Duration,
+) -> impl FnMut(&mut std::process::Child, &handoff::TrialPaths) -> handoff::TickAction + '_ {
     let mut trial = fs::read_to_string(openpilot_runtime_installer::transaction::trial_marker(
         &paths.repository,
     ))
     .ok();
     let mut deadline = None;
+    let mut retry_at: Option<Instant> = None;
     let cleanup = paths.data.join("safe_staging/.legacy-cleanup-pending");
     let mut cleanup_at = cleanup.is_file().then(Instant::now);
-    move |child| {
+    move |child, trial_paths| {
         if cleanup_at.is_some_and(|t| Instant::now() >= t) {
             cleanup_at =
                 openpilot_runtime_installer::transaction::retry_legacy_cleanup(&paths.repository)
                     .unwrap_or(true)
                     .then(|| Instant::now() + Duration::from_secs(10));
         }
-        if let Some(marker) = trial.as_deref().filter(|_| {
-            Instant::now() >= *deadline.get_or_insert_with(|| Instant::now() + TRIAL_MANAGER_RUN)
-        }) {
-            match openpilot_runtime_installer::transaction::confirm_trial(
-                &paths.repository,
-                marker,
-                || matches!(child.try_wait(), Ok(None)),
-            ) {
-                Ok(_) => {
-                    trial = None;
-                    cleanup_at = cleanup.is_file().then(Instant::now);
-                }
-                Err(e) => {
-                    eprintln!("update trial: {e}");
-                    deadline = Some(Instant::now() + Duration::from_secs(1));
+        if let Some(marker) = trial.as_deref() {
+            let now = Instant::now();
+            // Never run heavy trial confirmation I/O or abort/rollback unless
+            // offroad is positively confirmed (fail-closed on onroad or I/O error).
+            if !is_confirmed_offroad(paths) {
+                deadline = Some(now + timeout);
+                return handoff::TickAction::Continue;
+            }
+            let limit = *deadline.get_or_insert_with(|| now + timeout);
+            // Enforce expiration strictly before accepting a late ready signal.
+            if now >= limit {
+                return handoff::TickAction::Abort(format!(
+                    "update trial did not become healthy within {} seconds",
+                    timeout.as_secs()
+                ));
+            }
+            if trial_ready_live(&trial_paths.trial_ready, child.id())
+                && retry_at.is_none_or(|t| now >= t)
+            {
+                let child_pid = child.id();
+                match openpilot_runtime_installer::transaction::confirm_trial_until(
+                    &paths.repository,
+                    marker,
+                    limit,
+                    || {
+                        Instant::now() < limit
+                            && matches!(child.try_wait(), Ok(None))
+                            && is_confirmed_offroad(paths)
+                            && trial_ready_live(&trial_paths.trial_ready, child_pid)
+                    },
+                ) {
+                    Ok(true) => {
+                        trial = None;
+                        retry_at = None;
+                        cleanup_at = cleanup.is_file().then(Instant::now);
+                    }
+                    Ok(false) => {
+                        // Ready marker disappeared, UI died, vehicle went onroad, or manager exited.
+                        retry_at = Some(now + Duration::from_millis(250));
+                    }
+                    Err(e) => {
+                        eprintln!("update trial: {e}");
+                        retry_at = Some(now + Duration::from_secs(1));
+                    }
                 }
             }
         }
+        handoff::TickAction::Continue
     }
 }
 
@@ -319,9 +436,17 @@ fn ready(
         &mut manager,
         &paths.temporary.join("carrot_startup_failure.log"),
     )?;
-    // An update on trial passes once its manager has run for two minutes; a
-    // manager that stops before then is a failed start (see launch_openpilot.sh).
-    let result = handoff::run(manager, lock, stopped, Some(signals), trial_watcher(paths));
+    // An update on trial passes once the manager signals that initialization,
+    // core offroad daemons, and the UI first frame are healthy; timing out or
+    // stopping abnormally before then triggers rollback (see launch_openpilot.sh).
+    let result = handoff::run_with_trial(
+        manager,
+        lock,
+        stopped,
+        Some(signals),
+        on_trial(paths),
+        trial_watcher(paths),
+    );
     capture.finish()?;
     let status = result?;
     if !status.success() && !stopped.load(Ordering::Relaxed) {
@@ -348,6 +473,8 @@ fn exec_delta_relaunch(
         .args(forwarded_args)
         .env_remove("CARROT_DELTA_BOOT")
         .env_remove("CARROT_BOOT_LOCK_SOCKET")
+        .env_remove(handoff::TRIAL_READY_ENV)
+        .env_remove(handoff::UI_READY_ENV)
         .env_remove("AGNOS_VERSION")
         .current_dir(&paths.repository)
         .exec()
@@ -539,6 +666,8 @@ fn run_with_args(raw_args: Vec<std::ffi::OsString>) -> Result<(), Error> {
             .arg("--paths")
             .arg(temporary.path())
             .env_remove("CARROT_DELTA_BOOT")
+            .env_remove(handoff::TRIAL_READY_ENV)
+            .env_remove(handoff::UI_READY_ENV)
             .env_remove("AGNOS_VERSION")
             .current_dir(&paths.repository);
         if require_agnos_package {
@@ -686,27 +815,7 @@ mod manager_trial_tests {
     use super::*;
     use std::os::unix::net::UnixStream;
 
-    #[test]
-    fn manager_stub() {
-        let Some(socket) = env::var_os("DELTA_TEST_MANAGER_SOCKET") else {
-            return;
-        };
-        assert_eq!(socket, "handshake");
-        let mut stream =
-            UnixStream::connect(env::var_os("CARROT_BOOT_LOCK_SOCKET").unwrap()).unwrap();
-        let fd = openpilot_process_supervision::receive_boot_lock(&mut stream).unwrap();
-        fd.unlock().unwrap();
-        thread::sleep(Duration::from_secs(
-            env::var("DELTA_TEST_MANAGER_SECONDS")
-                .unwrap()
-                .parse()
-                .unwrap(),
-        ));
-    }
-
-    #[test]
-    #[ignore = "release qualification measures the actual 120-second window"]
-    fn trial_requires_two_minutes_of_live_manager() {
+    fn setup_trial_fixture() -> (tempfile::TempDir, Paths, std::path::PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let paths = Paths {
             repository: temp.path().join("openpilot"),
@@ -715,6 +824,8 @@ mod manager_trial_tests {
             system: temp.path().join("system"),
         };
         fs::create_dir_all(paths.repository.join("rust")).unwrap();
+        fs::create_dir_all(paths.data.join("params/d")).unwrap();
+        fs::write(paths.data.join("params/d/IsOnroad"), "0").unwrap();
         let git = |args: &[&str]| {
             let out = Command::new("git")
                 .current_dir(&paths.repository)
@@ -745,38 +856,297 @@ mod manager_trial_tests {
             ),
         )
         .unwrap();
+        (temp, paths, marker)
+    }
+
+    #[test]
+    fn manager_stub() {
+        let Some(socket) = env::var_os("DELTA_TEST_MANAGER_SOCKET") else {
+            return;
+        };
+        assert_eq!(socket, "handshake");
+        let mut stream =
+            UnixStream::connect(env::var_os("CARROT_BOOT_LOCK_SOCKET").unwrap()).unwrap();
+        let fd = openpilot_process_supervision::receive_boot_lock(&mut stream).unwrap();
+        fd.unlock().unwrap();
+        if let Some(delay_ms) = env::var_os("DELTA_TEST_READY_DELAY_MS") {
+            let delay = delay_ms.to_string_lossy().parse::<u64>().unwrap();
+            thread::sleep(Duration::from_millis(delay));
+            let ready_path = env::var_os(handoff::TRIAL_READY_ENV).unwrap();
+            let ui_path = env::var_os(handoff::UI_READY_ENV).unwrap();
+            assert_ne!(ready_path, ui_path);
+            let pid = env::var("DELTA_TEST_READY_PID")
+                .ok()
+                .unwrap_or_else(|| std::process::id().to_string());
+            let ui_pid = env::var("DELTA_TEST_READY_UI_PID")
+                .ok()
+                .unwrap_or_else(|| std::process::id().to_string());
+            fs::write(&ready_path, format!("pid={pid}\nui_pid={ui_pid}\n")).unwrap();
+        }
+        let sleep_ms = env::var("DELTA_TEST_MANAGER_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(500);
+        thread::sleep(Duration::from_millis(sleep_ms));
+    }
+
+    #[test]
+    fn trial_confirms_immediately_on_matching_ready_signal() {
+        let (temp, paths, marker) = setup_trial_fixture();
         let file = File::create(temp.path().join("lock")).unwrap();
         let stopped = AtomicBool::new(false);
-        for seconds in [1, 122] {
-            let mut manager = Command::new(env::current_exe().unwrap());
-            manager
-                .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
-                .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
-                .env("DELTA_TEST_MANAGER_SECONDS", seconds.to_string())
-                .stdout(Stdio::null());
-            file.lock().unwrap();
-            let started = Instant::now();
-            let mut elapsed = None;
-            let mut watch = trial_watcher(&paths);
-            let status = handoff::run(manager, &file, &stopped, None, |child| {
-                watch(child);
-                if elapsed.is_none() && !marker.exists() {
-                    elapsed = Some(started.elapsed());
+        let mut manager = Command::new(env::current_exe().unwrap());
+        manager
+            .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+            .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+            .env("DELTA_TEST_READY_DELAY_MS", "100")
+            .env("DELTA_TEST_MANAGER_MS", "600")
+            .stdout(Stdio::null());
+        file.lock().unwrap();
+        let started = Instant::now();
+        let mut confirmed_at = None;
+        let mut watch = trial_watcher_with_timeout(&paths, Duration::from_secs(5));
+        let status = handoff::run_with_trial(
+            manager,
+            &file,
+            &stopped,
+            None,
+            true,
+            |child, trial_paths| {
+                let action = watch(child, trial_paths);
+                if confirmed_at.is_none() && !marker.exists() {
+                    confirmed_at = Some(started.elapsed());
                 }
-            })
-            .unwrap();
-            assert!(status.success());
-            if seconds == 1 {
-                assert!(marker.exists());
-            } else {
-                let elapsed = elapsed.unwrap();
-                assert!(elapsed >= TRIAL_MANAGER_RUN);
-                eprintln!(
-                    "Stable after {:.3}s with a live manager",
-                    elapsed.as_secs_f64()
-                );
+                action
+            },
+        )
+        .unwrap();
+        assert!(status.success());
+        assert!(!marker.exists(), "trial marker should be retired");
+        let confirmed_at = confirmed_at.expect("trial should confirm before manager exits");
+        assert!(
+            confirmed_at < Duration::from_secs(3),
+            "expected early confirmation, took {confirmed_at:?}"
+        );
+    }
+
+    #[test]
+    fn trial_aborts_when_health_timeout_expires_without_signal() {
+        let (temp, paths, marker) = setup_trial_fixture();
+        let file = File::create(temp.path().join("lock")).unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut manager = Command::new(env::current_exe().unwrap());
+        manager
+            .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+            .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+            .env("DELTA_TEST_MANAGER_MS", "5000")
+            .stdout(Stdio::null());
+        file.lock().unwrap();
+        let mut watch = trial_watcher_with_timeout(&paths, Duration::from_millis(300));
+        let err = handoff::run_with_trial(manager, &file, &stopped, None, true, |child, tp| {
+            watch(child, tp)
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("did not become healthy"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            marker.exists(),
+            "trial marker must remain so launch_openpilot.sh triggers rollback"
+        );
+    }
+
+    #[test]
+    fn trial_ignores_mismatched_pid_dead_ui_pid_and_stale_files() {
+        let (temp, paths, marker) = setup_trial_fixture();
+        let stale = temp.path().join("stale-trial-ready");
+        fs::write(
+            &stale,
+            format!(
+                "pid={}\nui_pid={}\n",
+                std::process::id(),
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        assert!(trial_ready_live(&stale, std::process::id()));
+        assert!(!trial_ready_live(&stale, std::process::id() + 1));
+
+        // Dead UI PID, missing ui_pid, or ui_pid=0 must all be rejected.
+        fs::write(
+            &stale,
+            format!("pid={}\nui_pid=999999999\n", std::process::id()),
+        )
+        .unwrap();
+        assert!(!trial_ready_live(&stale, std::process::id()));
+        fs::write(&stale, format!("pid={}\n", std::process::id())).unwrap();
+        assert!(!trial_ready_live(&stale, std::process::id()));
+        fs::write(&stale, format!("pid={}\nui_pid=0\n", std::process::id())).unwrap();
+        assert!(!trial_ready_live(&stale, std::process::id()));
+
+        let file = File::create(temp.path().join("lock")).unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut manager = Command::new(env::current_exe().unwrap());
+        manager
+            .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+            .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+            .env("DELTA_TEST_READY_DELAY_MS", "50")
+            .env("DELTA_TEST_READY_UI_PID", "999999999")
+            .env("DELTA_TEST_MANAGER_MS", "3000")
+            .stdout(Stdio::null());
+        file.lock().unwrap();
+        let mut watch = trial_watcher_with_timeout(&paths, Duration::from_millis(300));
+        let err = handoff::run_with_trial(manager, &file, &stopped, None, true, |child, tp| {
+            watch(child, tp)
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("did not become healthy"));
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn trial_defers_on_clean_early_manager_exit() {
+        let (temp, paths, marker) = setup_trial_fixture();
+        let file = File::create(temp.path().join("lock")).unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut manager = Command::new(env::current_exe().unwrap());
+        manager
+            .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+            .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+            .env("DELTA_TEST_MANAGER_MS", "150")
+            .stdout(Stdio::null());
+        file.lock().unwrap();
+        let mut watch = trial_watcher_with_timeout(&paths, Duration::from_secs(5));
+        let status = handoff::run_with_trial(manager, &file, &stopped, None, true, |child, tp| {
+            watch(child, tp)
+        })
+        .unwrap();
+        assert!(status.success());
+        assert!(
+            marker.exists(),
+            "clean early exit should leave trial marker for the next boot"
+        );
+    }
+
+    #[test]
+    fn trial_onroad_defers_both_timeout_and_confirm_io_until_offroad() {
+        let (temp, paths, marker) = setup_trial_fixture();
+        fs::create_dir_all(paths.data.join("params/d")).unwrap();
+        let onroad = paths.data.join("params/d/IsOnroad");
+        fs::write(&onroad, "1").unwrap();
+
+        // Fail-closed on non-NotFound read error (IsOnroad is a directory).
+        let err_temp = tempfile::tempdir().unwrap();
+        let err_paths = Paths {
+            data: err_temp.path().into(),
+            ..paths.clone()
+        };
+        fs::create_dir_all(err_paths.data.join("params/d/IsOnroad")).unwrap();
+        assert!(!is_confirmed_offroad(&err_paths));
+
+        // Missing IsOnroad (NotFound) must fail closed (false).
+        let missing_temp = tempfile::tempdir().unwrap();
+        let missing_paths = Paths {
+            data: missing_temp.path().into(),
+            ..paths.clone()
+        };
+        assert!(!is_confirmed_offroad_with_prefix(
+            &missing_paths,
+            Err(env::VarError::NotPresent)
+        ));
+
+        // OPENPILOT_PREFIX uses <data>/params/<prefix>/IsOnroad (matching params/src/lib.rs:92,119)
+        // and fails closed on NotFound, "1", wrong layout (<prefix>/d/IsOnroad), or invalid prefix.
+        let pfx_temp = tempfile::tempdir().unwrap();
+        let pfx_paths = Paths {
+            data: pfx_temp.path().into(),
+            ..paths.clone()
+        };
+        fs::create_dir_all(pfx_paths.data.join("params/car1/d")).unwrap();
+        assert!(!is_confirmed_offroad_with_prefix(
+            &pfx_paths,
+            Ok("car1".into())
+        ));
+        fs::write(pfx_paths.data.join("params/car1/d/IsOnroad"), "0").unwrap();
+        assert!(!is_confirmed_offroad_with_prefix(
+            &pfx_paths,
+            Ok("car1".into())
+        ));
+        fs::write(pfx_paths.data.join("params/car1/IsOnroad"), "1").unwrap();
+        assert!(!is_confirmed_offroad_with_prefix(
+            &pfx_paths,
+            Ok("car1".into())
+        ));
+        fs::write(pfx_paths.data.join("params/car1/IsOnroad"), "0").unwrap();
+        assert!(is_confirmed_offroad_with_prefix(
+            &pfx_paths,
+            Ok("car1".into())
+        ));
+        assert!(!is_confirmed_offroad_with_prefix(
+            &pfx_paths,
+            Ok("../escape".into())
+        ));
+
+        let file = File::create(temp.path().join("lock")).unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut manager = Command::new(env::current_exe().unwrap());
+        manager
+            .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+            .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+            // Writes ready at 100ms while onroad, stays alive past 250ms timeout.
+            .env("DELTA_TEST_READY_DELAY_MS", "100")
+            .env("DELTA_TEST_MANAGER_MS", "600")
+            .stdout(Stdio::null());
+        file.lock().unwrap();
+        let started = Instant::now();
+        let mut watch = trial_watcher_with_timeout(&paths, Duration::from_millis(250));
+        let status = handoff::run_with_trial(manager, &file, &stopped, None, true, |child, tp| {
+            let action = watch(child, tp);
+            // While onroad (first 350ms), marker must NOT be confirmed (no heavy I/O).
+            if started.elapsed() < Duration::from_millis(350) {
+                assert!(marker.exists(), "confirm_trial must not run while onroad");
             }
-        }
+            action
+        })
+        .unwrap();
+        assert!(status.success(), "manager must not be aborted while onroad");
+        assert!(
+            marker.exists(),
+            "trial marker must remain deferred while vehicle stays onroad"
+        );
+    }
+
+    #[test]
+    fn trial_confirm_does_not_block_past_deadline_when_package_lock_is_held() {
+        let (temp, paths, marker) = setup_trial_fixture();
+        let pkg_lock = File::create(paths.repository.join("rust/.runtime-install.lock")).unwrap();
+        pkg_lock.lock().unwrap();
+
+        let file = File::create(temp.path().join("lock")).unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut manager = Command::new(env::current_exe().unwrap());
+        manager
+            .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+            .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+            .env("DELTA_TEST_READY_DELAY_MS", "50")
+            .env("DELTA_TEST_MANAGER_MS", "5000")
+            .stdout(Stdio::null());
+        file.lock().unwrap();
+        let started = Instant::now();
+        let mut watch = trial_watcher_with_timeout(&paths, Duration::from_millis(300));
+        let err = handoff::run_with_trial(manager, &file, &stopped, None, true, |child, tp| {
+            watch(child, tp)
+        })
+        .unwrap_err();
+        drop(pkg_lock);
+        assert!(err.to_string().contains("did not become healthy"));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "confirm_trial_until must not block past deadline: {:?}",
+            started.elapsed()
+        );
+        assert!(marker.exists());
     }
 }
 

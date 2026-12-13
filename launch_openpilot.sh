@@ -45,11 +45,12 @@ if [[ $(uname -m) == aarch64 && $_delta_boot -eq 0 ]]; then
 fi
 if [[ $(uname -m) == aarch64 ]]; then set -- --require-agnos-package "$@"; fi
 export LD_LIBRARY_PATH="$RUST_LAUNCH_ROOT/rust/bin/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-# An exchanged checkout is on trial until its manager has run for two minutes
-# (the installer writes the marker, the launcher retires it). A launcher that
-# fails during the trial, or a third boot still on trial, returns to the
-# previous checkout. The marker can also appear while the launcher runs (an
-# exchange during this boot), so the launcher is not exec'd.
+# An exchanged checkout is on trial until the manager signals health-verified
+# readiness (core offroad daemons + UI first frame; the installer writes the
+# marker, the launcher retires it). A launcher that fails or times out during
+# the trial, or a third boot still on trial, returns to the previous checkout.
+# The marker can also appear while the launcher runs (an exchange during this
+# boot), so the launcher is not exec'd.
 _trial="$(dirname -- "$RUST_LAUNCH_ROOT")/safe_staging/.update-trial"
 _rollback_notice() {
   "$RUST_LAUNCH_ROOT/rust/bin/openpilot-cweb-push" --update-notify-signal \

@@ -989,7 +989,36 @@ pub fn confirm_trial(root: &Path, expected: &str, alive: impl FnOnce() -> bool) 
     let staging = marker.parent().unwrap();
     let _lock = acquire(staging)?;
     let _package = crate::package_lock(root)?;
-    if fs::read_to_string(&marker).ok().as_deref() != Some(expected) || !alive() {
+    confirm_trial_locked(root, staging, &marker, expected, None, alive)
+}
+
+pub fn confirm_trial_until(
+    root: &Path,
+    expected: &str,
+    deadline: std::time::Instant,
+    alive: impl FnOnce() -> bool,
+) -> Result<bool> {
+    let marker = trial_marker(root);
+    let staging = marker.parent().unwrap();
+    let _lock = acquire(staging)?;
+    let Some(_package) = crate::try_package_lock(root, deadline)? else {
+        return Ok(false);
+    };
+    confirm_trial_locked(root, staging, &marker, expected, Some(deadline), alive)
+}
+
+fn confirm_trial_locked(
+    root: &Path,
+    staging: &Path,
+    marker: &Path,
+    expected: &str,
+    deadline: Option<std::time::Instant>,
+    alive: impl FnOnce() -> bool,
+) -> Result<bool> {
+    if deadline.is_some_and(|limit| std::time::Instant::now() >= limit) {
+        return Ok(false);
+    }
+    if fs::read_to_string(marker).ok().as_deref() != Some(expected) || !alive() {
         return Ok(false);
     }
     if let Some(dir) = pending(staging)? {
@@ -1027,7 +1056,7 @@ pub fn confirm_trial(root: &Path, expected: &str, alive: impl FnOnce() -> bool) 
             return Err(invalid("legacy trial mismatch"));
         }
         atomic(&staging.join(".legacy-cleanup-pending"), b"1")?;
-        unlink(&marker)?;
+        unlink(marker)?;
         unlink(&staging.join(".update-trial.attempts"))?;
         legacy_cleanup(root, staging)?;
         Observation::new(Kind::Stable, Trigger::Boot)

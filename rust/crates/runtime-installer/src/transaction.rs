@@ -4,7 +4,7 @@ use crate::{activation::sync_directory, checkout_sha, identity, invalid, Options
 use openpilot_update_notify::{
     self as notify, Component, Identity, Kind, Observation, Producer, Trigger,
 };
-pub use patch::{confirm_trial, retry_legacy_cleanup, rollback_delta};
+pub use patch::{confirm_trial, confirm_trial_until, retry_legacy_cleanup, rollback_delta};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,

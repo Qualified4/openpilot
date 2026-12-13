@@ -79,6 +79,7 @@ pub fn run(installation: &Installation) -> Result<(), Error> {
         None => None,
     };
     std::env::remove_var("CARROT_BOOT_LOCK_SOCKET");
+    let mut trial_health = openpilot_manager::trial_health::TrialHealth::from_env();
     let boot = NativeBoot {
         params_directory: params.directory().to_owned(),
         loggerd_directory: installation.binaries.clone(),
@@ -140,6 +141,7 @@ pub fn run(installation: &Installation) -> Result<(), Error> {
             .map_err(|error| Error::Io(std::io::Error::other(error)))?;
         return Err(error);
     }
+    trial_health.mark_boot_lock_released();
     let environment = Environment::capture();
     if environment.prepare_only {
         return Ok(());
@@ -172,6 +174,7 @@ pub fn run(installation: &Installation) -> Result<(), Error> {
         signals: openpilot_manager::signals::Signals::install()?,
         loop_time: Duration::ZERO,
         xiaoge_startup: Default::default(),
+        trial_health,
     };
     lifecycle::run(&params, &mut runtime, &environment)
 }

@@ -1,0 +1,397 @@
+//! Health-verified update trial readiness gate for the native manager.
+//!
+//! Signals the launcher once initialization has completed, `hardwared` is
+//! publishing valid recent `deviceState` (even at ~1.33 Hz when disconnected
+//! from a vehicle harness / NOBOARD), every required core offroad process has
+//! stayed alive with an unchanged PID for the continuous hold window, and
+//! `openpilot-ui` has rendered its first frame with a matching PID.
+use crate::Error;
+use openpilot_process_supervision::ProcessState;
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+pub const TRIAL_READY_ENV: &str = "CARROT_TRIAL_READY_FILE";
+pub const UI_READY_ENV: &str = "CARROT_UI_READY_FILE";
+pub const DEFAULT_HOLD_DURATION: Duration = Duration::from_secs(10);
+
+pub const CORE_TRIAL_PROCESSES: &[&str] =
+    &["ui", "hardwared", "pandad", "cweb_push", "carrot_server"];
+
+#[derive(Debug)]
+pub struct TrialHealth {
+    ready_file: Option<PathBuf>,
+    ui_ready_file: Option<PathBuf>,
+    hold_duration: Duration,
+    boot_lock_released: bool,
+    stable_since: Option<Instant>,
+    observed_pids: BTreeMap<String, i32>,
+    ready_written: bool,
+}
+
+impl Default for TrialHealth {
+    fn default() -> Self {
+        Self::new(None, None, DEFAULT_HOLD_DURATION)
+    }
+}
+
+impl TrialHealth {
+    pub fn new(
+        ready_file: Option<PathBuf>,
+        ui_ready_file: Option<PathBuf>,
+        hold_duration: Duration,
+    ) -> Self {
+        Self {
+            ready_file,
+            ui_ready_file,
+            hold_duration,
+            boot_lock_released: false,
+            stable_since: None,
+            observed_pids: BTreeMap::new(),
+            ready_written: false,
+        }
+    }
+
+    pub fn from_env() -> Self {
+        let ready_file = std::env::var_os(TRIAL_READY_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        // Remove the manager-only trial file env so child processes cannot write it.
+        // Keep CARROT_UI_READY_FILE in the environment so openpilot-ui inherits it.
+        std::env::remove_var(TRIAL_READY_ENV);
+        let ui_ready_file = std::env::var_os(UI_READY_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        Self::new(ready_file, ui_ready_file, DEFAULT_HOLD_DURATION)
+    }
+
+    pub fn mark_boot_lock_released(&mut self) {
+        self.boot_lock_released = true;
+    }
+
+    pub fn is_committed(&self) -> bool {
+        self.ready_written
+    }
+
+    fn revoke_and_reset(&mut self, ready_path: &Path) {
+        if self.ready_written {
+            let _ = fs::remove_file(ready_path);
+            self.ready_written = false;
+        }
+        self.stable_since = None;
+        self.observed_pids.clear();
+    }
+
+    pub fn observe(
+        &mut self,
+        now: Instant,
+        device_state_recent: bool,
+        required: &[String],
+        states: &[ProcessState],
+    ) -> Result<bool, Error> {
+        let Some(ready_path) = self.ready_file.clone() else {
+            return Ok(false);
+        };
+        if !self.boot_lock_released || !device_state_recent || required.is_empty() {
+            self.revoke_and_reset(&ready_path);
+            return Ok(false);
+        }
+
+        let mut current_pids = BTreeMap::new();
+        for name in required {
+            let Some(state) = states.iter().find(|state| state.name == *name) else {
+                self.revoke_and_reset(&ready_path);
+                return Ok(false);
+            };
+            if !state.running || !state.should_be_running || state.pid <= 0 {
+                self.revoke_and_reset(&ready_path);
+                return Ok(false);
+            }
+            current_pids.insert(name.clone(), state.pid);
+        }
+
+        if let Some(ui_path) = self.ui_ready_file.as_deref() {
+            let ui_pid = current_pids.get("ui").copied();
+            if !ui_ready_valid(ui_path, ui_pid) {
+                self.revoke_and_reset(&ready_path);
+                return Ok(false);
+            }
+        }
+
+        if self.observed_pids != current_pids {
+            // A process started or restarted with a new PID: revoke any prior
+            // readiness marker and restart the continuous hold window.
+            self.revoke_and_reset(&ready_path);
+            self.observed_pids = current_pids;
+            self.stable_since = Some(now);
+            return Ok(false);
+        }
+
+        if self.ready_written {
+            return Ok(false);
+        }
+
+        let since = *self.stable_since.get_or_insert(now);
+        if now.saturating_duration_since(since) < self.hold_duration {
+            return Ok(false);
+        }
+
+        write_ready_atomic(
+            &ready_path,
+            std::process::id(),
+            current_pids.get("ui").copied(),
+        )?;
+        self.ready_written = true;
+        Ok(true)
+    }
+}
+
+fn ui_ready_valid(path: &Path, expected_pid: Option<i32>) -> bool {
+    let Some(expected_pid) = expected_pid.filter(|&pid| pid > 0) else {
+        return false;
+    };
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Some(value) = text.trim().strip_prefix("pid=") else {
+        return false;
+    };
+    let Ok(parsed_pid) = value.parse::<u32>() else {
+        return false;
+    };
+    i32::try_from(parsed_pid).ok() == Some(expected_pid)
+}
+
+fn write_ready_atomic(path: &Path, pid: u32, ui_pid: Option<i32>) -> Result<(), Error> {
+    let parent = path
+        .parent()
+        .ok_or(Error::Contract("trial ready path has no parent"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    writeln!(temp, "pid={pid}")?;
+    if let Some(ui_pid) = ui_pid.filter(|&p| p > 0) {
+        writeln!(temp, "ui_pid={ui_pid}")?;
+    }
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc_state(name: &str, pid: i32, running: bool) -> ProcessState {
+        ProcessState {
+            name: name.into(),
+            pid,
+            running,
+            should_be_running: true,
+            exit_code: 0,
+        }
+    }
+
+    fn core_required() -> Vec<String> {
+        CORE_TRIAL_PROCESSES.iter().map(|s| (*s).into()).collect()
+    }
+
+    fn healthy_states(ui_pid: i32) -> Vec<ProcessState> {
+        vec![
+            proc_state("ui", ui_pid, true),
+            proc_state("hardwared", 102, true),
+            proc_state("pandad", 103, true),
+            proc_state("cweb_push", 104, true),
+            proc_state("carrot_server", 105, true),
+        ]
+    }
+
+    #[test]
+    fn writes_trial_ready_after_all_four_conditions_hold_for_10s() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("trial-ready");
+        let ui_ready = dir.path().join("ui-first-frame");
+        fs::write(&ui_ready, "pid=101\n").unwrap();
+
+        let mut health =
+            TrialHealth::new(Some(ready.clone()), Some(ui_ready), Duration::from_secs(10));
+        let required = core_required();
+        let states = healthy_states(101);
+        let t0 = Instant::now();
+
+        // Condition (a): before initialize_main / boot lock release, never writes.
+        assert!(!health.observe(t0, true, &required, &states).unwrap());
+        assert!(!health
+            .observe(t0 + Duration::from_secs(15), true, &required, &states)
+            .unwrap());
+        assert!(!ready.exists());
+
+        health.mark_boot_lock_released();
+
+        // Condition (b): missing recent deviceState blocks readiness.
+        assert!(!health
+            .observe(t0 + Duration::from_secs(16), false, &required, &states)
+            .unwrap());
+        assert!(!ready.exists());
+
+        // Start stable hold at t = 20s (low-frequency recent deviceState passes).
+        let hold_start = t0 + Duration::from_secs(20);
+        assert!(!health
+            .observe(hold_start, true, &required, &states)
+            .unwrap());
+        assert!(!health
+            .observe(
+                hold_start + Duration::from_secs(9),
+                true,
+                &required,
+                &states
+            )
+            .unwrap());
+        assert!(!ready.exists());
+
+        // At 10s continuous hold, writes once atomically.
+        assert!(health
+            .observe(
+                hold_start + Duration::from_secs(10),
+                true,
+                &required,
+                &states
+            )
+            .unwrap());
+        assert!(ready.is_file());
+        assert_eq!(
+            fs::read_to_string(&ready).unwrap(),
+            format!("pid={}\nui_pid=101\n", std::process::id())
+        );
+
+        // Subsequent healthy observations keep the file without rewriting.
+        assert!(!health
+            .observe(
+                hold_start + Duration::from_secs(12),
+                true,
+                &required,
+                &states
+            )
+            .unwrap());
+        assert!(ready.is_file());
+    }
+
+    #[test]
+    fn revokes_trial_ready_if_ui_crashes_after_ready_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("trial-ready");
+        let ui_ready = dir.path().join("ui-first-frame");
+        fs::write(&ui_ready, "pid=101\n").unwrap();
+
+        let mut health = TrialHealth::new(
+            Some(ready.clone()),
+            Some(ui_ready.clone()),
+            Duration::from_secs(10),
+        );
+        health.mark_boot_lock_released();
+        let required = core_required();
+        let t0 = Instant::now();
+
+        assert!(!health
+            .observe(t0, true, &required, &healthy_states(101))
+            .unwrap());
+        assert!(health
+            .observe(
+                t0 + Duration::from_secs(10),
+                true,
+                &required,
+                &healthy_states(101)
+            )
+            .unwrap());
+        assert!(ready.is_file());
+
+        // UI dies and restarts with new PID 202 before confirm_trial finishes.
+        fs::write(&ui_ready, "pid=202\n").unwrap();
+        assert!(!health
+            .observe(
+                t0 + Duration::from_secs(11),
+                true,
+                &required,
+                &healthy_states(202)
+            )
+            .unwrap());
+        assert!(
+            !ready.exists(),
+            "trial-ready must be unlinked immediately when UI restarts"
+        );
+        assert!(!health.is_committed());
+
+        // Must earn a fresh 10s hold with the new PID.
+        assert!(!health
+            .observe(
+                t0 + Duration::from_secs(20),
+                true,
+                &required,
+                &healthy_states(202)
+            )
+            .unwrap());
+        assert!(!ready.exists());
+        assert!(health
+            .observe(
+                t0 + Duration::from_secs(21),
+                true,
+                &required,
+                &healthy_states(202)
+            )
+            .unwrap());
+        assert!(ready.is_file());
+    }
+
+    #[test]
+    fn rejects_missing_malformed_or_mismatched_ui_pid_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("trial-ready");
+        let ui_ready = dir.path().join("ui-first-frame");
+
+        let mut health = TrialHealth::new(
+            Some(ready.clone()),
+            Some(ui_ready.clone()),
+            Duration::from_secs(10),
+        );
+        health.mark_boot_lock_released();
+        let required = core_required();
+        let states = healthy_states(101);
+        let t0 = Instant::now();
+
+        // Missing file, empty file, missing pid=, unparseable pid=, multi-line junk, wrong pid: all must fail.
+        for (idx, content) in [
+            None,
+            Some(""),
+            Some("ready=1\n"),
+            Some("pid=notanumber\n"),
+            Some("pid=bad\npid=101\n"),
+            Some("junk\npid=101\n"),
+            Some("pid=101\nextra\n"),
+            Some("pid=99\n"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if let Some(body) = content {
+                fs::write(&ui_ready, body).unwrap();
+            }
+            let ts = t0 + Duration::from_secs((idx as u64) * 15);
+            assert!(!health.observe(ts, true, &required, &states).unwrap());
+            assert!(!ready.exists(), "case {idx} must not pass");
+        }
+
+        // Valid matching PID starts the 10s hold window.
+        fs::write(&ui_ready, "pid=101\n").unwrap();
+        let start = t0 + Duration::from_secs(100);
+        assert!(!health.observe(start, true, &required, &states).unwrap());
+        assert!(health
+            .observe(start + Duration::from_secs(10), true, &required, &states)
+            .unwrap());
+        assert!(ready.is_file());
+    }
+}

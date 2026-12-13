@@ -115,6 +115,19 @@ impl Processes {
         }
         Ok(())
     }
+    pub fn required_trial_processes(&self, ignore: &[String]) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|entry| {
+                entry.descriptor.enabled
+                    && crate::trial_health::CORE_TRIAL_PROCESSES.contains(&entry.descriptor.name)
+                    && !ignore
+                        .iter()
+                        .any(|ignored| ignored == entry.descriptor.name)
+            })
+            .map(|entry| entry.descriptor.name.to_owned())
+            .collect()
+    }
     pub fn states(&mut self) -> Result<Vec<ProcessState>, Error> {
         self.entries
             .iter_mut()

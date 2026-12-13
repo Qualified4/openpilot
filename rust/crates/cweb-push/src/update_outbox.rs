@@ -168,7 +168,7 @@ impl Event {
                 "업데이트 교환 실패",
                 Some("exchange_failed"),
             ),
-            Kind::Stabilize => ("stabilize", "running", "2분 안정화 확인 중", None),
+            Kind::Stabilize => ("stabilize", "running", "안정화 확인 중", None),
             Kind::Stable => ("stabilize", "succeeded", "업데이트 완료", None),
             Kind::Failed => (
                 "prepare",
@@ -840,5 +840,27 @@ mod tests {
         assert!(!dir.path().join("event-2-1.json").exists());
         queue.acknowledge().unwrap();
         assert!(queue.next_body().unwrap().is_none());
+    }
+
+    #[test]
+    fn stabilize_event_uses_duration_agnostic_message() {
+        let (_dir, mut queue, _) = queue();
+        let id = openpilot_update_notify::Identity {
+            previous: "1".repeat(40),
+            target: "2".repeat(40),
+            nonce: "abcdef01".into(),
+        };
+        queue
+            .add(
+                Observation::new(Kind::Stabilize, Trigger::Boot).identity(&id),
+                true,
+                Some(10),
+            )
+            .unwrap();
+        let body = queue.next_body().unwrap().unwrap();
+        let event: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(event["phase"], "stabilize");
+        assert_eq!(event["status"], "running");
+        assert_eq!(event["message"], "안정화 확인 중");
     }
 }

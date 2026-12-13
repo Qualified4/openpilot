@@ -17,9 +17,12 @@ use openpilot_ui_framework::{
 };
 /// Frame rate while the mici robot face is on screen.
 const FACE_FPS: i32 = 30;
+const UI_READY_ENV: &str = "CARROT_UI_READY_FILE";
+const UI_READY_MAX_ATTEMPTS: u8 = 10;
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
+    io::Write,
+    path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
@@ -35,6 +38,8 @@ pub struct Runtime {
     network: openpilot_ui_framework::network::WifiSession,
     pub app: Application,
     impact: RefCell<crate::impact_prompt::Prompt>,
+    ui_ready_file: Option<PathBuf>,
+    ui_ready_attempts: u8,
 }
 impl Runtime {
     pub fn new(
@@ -108,6 +113,10 @@ impl Runtime {
             )?,
             network: resources.network.session,
             app,
+            ui_ready_file: std::env::var_os(UI_READY_ENV)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from),
+            ui_ready_attempts: 0,
         };
         runtime.scheduler.update(
             scheduling::Request {
@@ -133,6 +142,8 @@ impl Runtime {
             effects,
             network,
             impact,
+            ui_ready_file,
+            ui_ready_attempts,
         } = self;
         let rendered = app.render_cycle_with_input(
             |events| impact.borrow_mut().input(events).map_err(Error::from),
@@ -225,6 +236,13 @@ impl Runtime {
         app.boost_fps(fast.then_some(FACE_FPS));
         app.set_show_touches(effects.show_touches);
         app.set_show_fps(effects.show_fps);
+        if rendered {
+            if let Some(path) = ui_ready_file.as_deref() {
+                if try_mark_ui_ready(path, ui_ready_attempts) {
+                    *ui_ready_file = None;
+                }
+            }
+        }
         Ok(rendered)
     }
     pub fn run(&mut self) -> Result<(), Error> {
@@ -255,5 +273,92 @@ impl Drop for Runtime {
                 format!("UI close failed: {error}"),
             );
         }
+    }
+}
+
+fn try_mark_ui_ready(path: &Path, attempts: &mut u8) -> bool {
+    match write_ui_ready_atomic(path, std::process::id()) {
+        Ok(()) => true,
+        Err(error) => {
+            *attempts = attempts.saturating_add(1);
+            if *attempts == 1 || *attempts >= UI_READY_MAX_ATTEMPTS {
+                eprintln!(
+                    "ui ready marker write failed (attempt {}/{}, {}): {error}",
+                    *attempts,
+                    UI_READY_MAX_ATTEMPTS,
+                    path.display()
+                );
+            }
+            *attempts >= UI_READY_MAX_ATTEMPTS
+        }
+    }
+}
+
+fn write_ui_ready_atomic(path: &Path, pid: u32) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent directory")
+    })?;
+    let temp = parent.join(format!(".ui-first-frame.{pid}.tmp"));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temp)?;
+        writeln!(file, "pid={pid}")?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    write_result
+}
+
+#[cfg(test)]
+mod ui_ready_tests {
+    use super::*;
+
+    #[test]
+    fn retries_transient_failure_then_stops_permanently_on_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("delayed-dir");
+        let marker = nested.join("ui-first-frame");
+        let mut slot = Some(marker.clone());
+        let mut attempts = 0;
+
+        // First attempt fails because parent directory does not exist yet -> keeps slot for retry.
+        if let Some(path) = slot.as_deref() {
+            if try_mark_ui_ready(path, &mut attempts) {
+                slot = None;
+            }
+        }
+        assert!(slot.is_some());
+        assert_eq!(attempts, 1);
+        assert!(!marker.exists());
+
+        // Parent directory appears -> next rendered frame succeeds and clears slot permanently.
+        std::fs::create_dir(&nested).unwrap();
+        if let Some(path) = slot.as_deref() {
+            if try_mark_ui_ready(path, &mut attempts) {
+                slot = None;
+            }
+        }
+        assert!(slot.is_none());
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            format!("pid={}\n", std::process::id())
+        );
+
+        // Persistent failure stops after UI_READY_MAX_ATTEMPTS without panicking.
+        let missing = dir.path().join("never-exists").join("ui-first-frame");
+        let mut persist_slot = Some(missing);
+        let mut persist_attempts = 0;
+        for _ in 0..UI_READY_MAX_ATTEMPTS {
+            if let Some(path) = persist_slot.as_deref() {
+                if try_mark_ui_ready(path, &mut persist_attempts) {
+                    persist_slot = None;
+                }
+            }
+        }
+        assert!(persist_slot.is_none());
+        assert_eq!(persist_attempts, UI_READY_MAX_ATTEMPTS);
     }
 }

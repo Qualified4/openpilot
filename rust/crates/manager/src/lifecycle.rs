@@ -10,6 +10,7 @@ pub struct Input {
     pub ignition: bool,
     pub not_car: bool,
     pub device_checks: bool,
+    pub device_state_recent: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExitAction {
@@ -34,6 +35,14 @@ pub trait Runtime {
     fn states(&mut self) -> Result<Vec<ProcessState>, Error>;
     fn publish(&mut self, states: &[ProcessState]) -> Result<(), Error>;
     fn watchdog(&mut self) -> Result<(), Error>;
+    fn update_trial_health(
+        &mut self,
+        _input: &Input,
+        _states: &[ProcessState],
+        _ignore: &[String],
+    ) -> Result<(), Error> {
+        Ok(())
+    }
     fn timestamp(&mut self) -> String;
     fn log_running(&mut self, states: &[ProcessState], print: bool) -> Result<(), Error>;
     fn warning(&mut self, message: &str) -> Result<(), Error>;
@@ -135,6 +144,9 @@ pub fn manager_thread(
             match runtime.watchdog() {
                 Ok(()) | Err(_) => {}
             }
+        }
+        if let Err(error) = runtime.update_trial_health(&input, &states, &ignore) {
+            runtime.warning(&format!("trial health update failed: {error}"))?;
         }
         let mut shutdown = false;
         for key in ["DoUninstall", "DoShutdown", "DoReboot"] {

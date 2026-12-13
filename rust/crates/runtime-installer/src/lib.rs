@@ -129,7 +129,7 @@ fn notify_failure(error: &Error) -> openpilot_update_notify::Kind {
     }
 }
 
-fn package_lock(root: &Path) -> Result<File> {
+fn open_package_lock_file(root: &Path) -> Result<File> {
     archive::real_directory(root, Path::new("rust"))?;
     use std::os::unix::fs::OpenOptionsExt;
     let flags = i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits())
@@ -140,9 +140,37 @@ fn package_lock(root: &Path) -> Result<File> {
         .truncate(false)
         .custom_flags(flags)
         .open(root.join("rust/.runtime-install.lock"))?;
+    Ok(lock)
+}
+
+fn package_lock(root: &Path) -> Result<File> {
+    let lock = open_package_lock_file(root)?;
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)
         .map_err(std::io::Error::from)?;
     Ok(lock)
+}
+
+pub(crate) fn try_package_lock(root: &Path, deadline: std::time::Instant) -> Result<Option<File>> {
+    let lock = open_package_lock_file(root)?;
+    loop {
+        match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(Some(lock)),
+            Err(error)
+                if error == rustix::io::Errno::WOULDBLOCK || error == rustix::io::Errno::AGAIN =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Ok(None);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(rustix::io::Errno::INTR) => {
+                if std::time::Instant::now() >= deadline {
+                    return Ok(None);
+                }
+            }
+            Err(error) => return Err(std::io::Error::from(error).into()),
+        }
+    }
 }
 
 fn run_observed(
