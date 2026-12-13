@@ -149,6 +149,21 @@ impl LongitudinalPlanner {
         );
         self.set_speed_filter(anchored_speed);
         self.desired_acceleration = anchored_accel;
+        let vision_radar = vision_lead::mpc_radar(
+            carrot.config.vision_lead_decel,
+            input.carrot.radar,
+            input.carrot.model,
+        );
+        self.release_bump_brake(
+            input,
+            carrot,
+            super::bump_release::Now {
+                radar: vision_radar.as_ref().unwrap_or(input.carrot.radar),
+                cruise,
+                blocked: reset || turn_blocked,
+            },
+            mono_clock,
+        )?;
         let reference = Self::parse_model(input.carrot.model)?;
         if input.force_deceleration {
             cruise = 0.;
@@ -199,11 +214,6 @@ impl LongitudinalPlanner {
         let change_cost_starting = carrot.config.change_cost_starting;
         let gap_enabled =
             !reset && !car.gas_pressed && !input.force_deceleration && !carrot.lane_change_active;
-        let vision_radar = vision_lead::mpc_radar(
-            carrot.config.vision_lead_decel,
-            input.carrot.radar,
-            input.carrot.model,
-        );
         let warning = self.mpc.update(
             longitudinal_mpc::Input {
                 carrot,

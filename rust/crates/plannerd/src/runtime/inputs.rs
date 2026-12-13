@@ -33,6 +33,11 @@ impl Decoded {
                     active_carrot: navigation.get_active_carrot(),
                     x_dist_to_turn: f64::from(navigation.get_x_dist_to_turn()),
                     desired_speed: f64::from(navigation.get_desired_speed()),
+                    bump_released: navigation
+                        .get_decel_reason()?
+                        .to_str()
+                        .ok()
+                        .and_then(carrot::bump_released),
                 })
             } else {
                 None
@@ -44,6 +49,7 @@ impl Decoded {
         &'a self,
         views: &Views<'_>,
         radar: &'a Radar,
+        reported: [Radar; 2],
         now_ns: u64,
     ) -> Result<longitudinal_planner::Input<'a>, Error> {
         use openpilot_cereal::car_capnp::car_state::{button_event::Type, GearShifter};
@@ -109,6 +115,7 @@ impl Decoded {
             experimental: selfdrive.get_experimental_mode(),
             control_state: control.get_long_control_state()?,
             force_deceleration: control.get_force_decel(),
+            emergency: emergency(car, command, views.model()?)?,
             actuator_accel: f64::from(command.get_actuators()?.get_accel()),
             pitch_rad,
             desired_curvature: f64::from(control.get_desired_curvature()),
@@ -131,10 +138,24 @@ impl Decoded {
                     "modelV2",
                 ])?,
             lead_tuning_checks,
+            reported,
             safety_sample_ns: views.0.topic("radarState")?.log_mono_time,
             boot_ns: boot_ns(),
         })
     }
+}
+
+/// The car's own AEB or FCW, openpilot's FCW alert, or the model expecting a hard brake.
+fn emergency(
+    car: openpilot_cereal::car_capnp::car_state::Reader<'_>,
+    command: openpilot_cereal::car_capnp::car_control::Reader<'_>,
+    model: openpilot_cereal::log_capnp::model_data_v2::Reader<'_>,
+) -> Result<bool, Error> {
+    use openpilot_cereal::car_capnp::car_control::h_u_d_control::VisualAlert;
+    Ok(car.get_stock_aeb()
+        || car.get_stock_fcw()
+        || command.get_hud_control()?.get_visual_alert() == Ok(VisualAlert::Fcw)
+        || model.get_meta()?.get_hard_brake_predicted())
 }
 
 /// carrot `CLOCK_BOOTTIME` ns, the domain of CAN sample times.
@@ -175,4 +196,47 @@ fn tesla_car(
         },
         status: traffic.get_status()?.to_str()?.to_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use capnp::message::Builder;
+    use openpilot_cereal::{
+        car_capnp::{
+            car_control::{self, h_u_d_control::VisualAlert},
+            car_state,
+        },
+        log_capnp::model_data_v2,
+    };
+
+    #[test]
+    fn each_active_collision_warning_is_an_emergency() {
+        for active in 0..5 {
+            let (mut car, mut command, mut model) = (
+                Builder::new_default(),
+                Builder::new_default(),
+                Builder::new_default(),
+            );
+            let mut car = car.init_root::<car_state::Builder<'_>>();
+            let mut command = command.init_root::<car_control::Builder<'_>>();
+            let mut model = model.init_root::<model_data_v2::Builder<'_>>();
+            match active {
+                1 => car.set_stock_aeb(true),
+                2 => car.set_stock_fcw(true),
+                3 => command
+                    .reborrow()
+                    .init_hud_control()
+                    .set_visual_alert(VisualAlert::Fcw),
+                4 => model.reborrow().init_meta().set_hard_brake_predicted(true),
+                _ => {}
+            }
+            let seen = emergency(
+                car.into_reader(),
+                command.into_reader(),
+                model.into_reader(),
+            );
+            assert_eq!(seen.unwrap(), active != 0, "{active}");
+        }
+    }
 }

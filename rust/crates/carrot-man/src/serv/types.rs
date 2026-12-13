@@ -291,6 +291,9 @@ pub struct TickInput {
     pub gps: GpsInput,
     #[serde(default)]
     pub nav_instruction: Option<InstructionInput>,
+    /// Newest valid `livePose` sample.
+    #[serde(default)]
+    pub pose: Option<super::PoseSample>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

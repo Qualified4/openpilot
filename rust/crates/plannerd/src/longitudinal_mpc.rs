@@ -9,6 +9,7 @@ use crate::{
 };
 use std::path::Path;
 
+mod clearance;
 mod cost;
 mod gaps;
 mod obstacles;
@@ -16,6 +17,7 @@ mod safety_gap;
 mod stop_gap;
 mod trajectory;
 mod update;
+pub use clearance::{Clearance, Frame};
 pub use cost::Weights;
 pub use trajectory::{desired_distance, safe_distance, stopped_equivalence, TIMES};
 

@@ -53,12 +53,9 @@ impl Planner {
         };
         let fast_seconds = fast_started.map_or(0., |start| clock.monotonic() - start);
         let mut selected = *fast.as_ref().map_or(radar, |fast| &fast.radar_state);
+        let reported = [*radar, selected];
         if self.config.longitudinal.safety_distance {
-            for lead in [&mut selected.lead_one, &mut selected.lead_two] {
-                if lead.status && !lead.valid_for_tuning() {
-                    *lead = Default::default();
-                }
-            }
+            selected = selected.without_unusable_leads();
         }
         let use_live_time = fast.as_ref().is_some_and(|fast| fast.lead_mask != 0);
         let stopping = self.stopping.update(
@@ -81,7 +78,7 @@ impl Planner {
         )?;
         let decoded = Decoded::read(views)?;
         let now_ns = clock.message_time()?;
-        let mut input = decoded.longitudinal(views, &stopping, now_ns)?;
+        let mut input = decoded.longitudinal(views, &stopping, reported, now_ns)?;
         if use_live_time {
             input.safety_sample_ns = if live.valid
                 && live.alive

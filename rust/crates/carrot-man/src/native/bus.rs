@@ -1,7 +1,7 @@
 use crate::{
     curve::ModelPath,
     navigation::v2,
-    serv::{CarState, GpsInput, InstructionInput},
+    serv::{CarState, GpsInput, InstructionInput, PoseSample},
     Error,
 };
 use openpilot_cereal::{
@@ -30,6 +30,7 @@ pub struct Inputs {
     pub x_state: i64,
     pub traffic_state: i64,
     pub network_connected: bool,
+    pub pose: Option<PoseSample>,
 }
 
 macro_rules! topic {
@@ -107,6 +108,25 @@ pub fn fallback(state: &State) -> Result<Option<nav_instruction::Reader<'_>>, Er
         return Ok(None);
     }
     Ok(Some(topic!(state, "navInstruction", NavInstruction)))
+}
+
+/// `livePose` only refines the end of a bump: whatever is wrong with it reads as no sample.
+fn pose(state: &State) -> Option<PoseSample> {
+    let topic = state.topic("livePose").ok()?;
+    if !topic.alive || !topic.valid {
+        return None;
+    }
+    let event::LivePose(pose) = topic.event().ok()?.which().ok()? else {
+        return None;
+    };
+    let pose = pose.ok()?;
+    let acceleration = pose.get_acceleration_device().ok()?;
+    let rate = pose.get_angular_velocity_device().ok()?;
+    (acceleration.get_valid() && rate.get_valid()).then(|| PoseSample {
+        mono_ns: topic.log_mono_time,
+        acc_z: f64::from(acceleration.get_z()),
+        gyro_y: f64::from(rate.get_y()),
+    })
 }
 
 pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
@@ -228,6 +248,7 @@ pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
         },
         network_connected: device.get_network_type()?
             != openpilot_cereal::log_capnp::device_state::NetworkType::None,
+        pose: pose(state),
     })
 }
 
@@ -267,6 +288,44 @@ mod tests {
                 distance: 30.
             }]
         );
+    }
+
+    #[test]
+    fn only_a_fully_valid_pose_is_read() {
+        let message = |ns, event_valid, fields_valid| {
+            let mut message = capnp::message::Builder::new_default();
+            let mut event = message.init_root::<event::Builder<'_>>();
+            event.set_log_mono_time(ns);
+            event.set_valid(event_valid);
+            let mut pose = event.init_live_pose();
+            let mut acceleration = pose.reborrow().init_acceleration_device();
+            acceleration.set_valid(true);
+            acceleration.set_z(-2.5);
+            let mut rate = pose.init_angular_velocity_device();
+            rate.set_valid(fields_valid);
+            rate.set_y(0.25);
+            capnp::serialize::write_message_to_words(&message)
+        };
+        let mut state = State::new(&["livePose"], Default::default()).unwrap();
+        assert_eq!(pose(&state), None);
+        let good = message(1_000_000_000, true, true);
+        state.update(1., std::slice::from_ref(&good)).unwrap();
+        let sample = PoseSample {
+            mono_ns: 1_000_000_000,
+            acc_z: -2.5,
+            gyro_y: 0.25,
+        };
+        assert_eq!(pose(&state), Some(sample));
+        for bad in [(false, true), (true, false)] {
+            let bad = message(1_050_000_000, bad.0, bad.1);
+            state.update(1.05, &[bad]).unwrap();
+            assert_eq!(pose(&state), None);
+        }
+        state.update(1.1, &[good]).unwrap();
+        state.update(3., &[]).unwrap();
+        assert_eq!(pose(&state), None, "a silent service is not alive");
+        let other = State::new(&["carState"], Default::default()).unwrap();
+        assert_eq!(pose(&other), None);
     }
 
     #[test]

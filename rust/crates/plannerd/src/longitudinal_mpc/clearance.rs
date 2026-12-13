@@ -1,0 +1,165 @@
+use super::{safety_gap::SafetyGap, trajectory, TIMES};
+use crate::{carrot::CarrotPlanner, lead::Lead, types::Personality, Error};
+
+/// How far ahead a lead must stay clear.
+const HORIZON: f64 = 5.;
+/// A lead nearer than this many seconds is close, however small the gap setting is.
+const CLOSE_TIME: f64 = 1.5;
+
+/// The gap this frame's MPC wants to a lead, known before it runs.
+pub struct Clearance {
+    speed: f64,
+    following: f64,
+    brake: f64,
+    stop: f64,
+    safe: Option<SafetyGap>,
+}
+
+/// The state this frame's MPC starts from.
+pub struct Frame {
+    pub personality: Personality,
+    pub speed: f64,
+    pub acceleration: f64,
+    /// The following time of the frame before.
+    pub previous_following: f64,
+    pub safety_distance: bool,
+}
+
+impl Clearance {
+    pub fn new(carrot: &CarrotPlanner, frame: &Frame) -> Result<Self, Error> {
+        let Frame {
+            personality,
+            speed,
+            acceleration,
+            ..
+        } = *frame;
+        let brake = carrot.comfort_brake;
+        let following = carrot
+            .next_following_time(personality, speed, acceleration)?
+            .max(frame.previous_following);
+        let safe = if frame.safety_distance {
+            // Without the slow ramp from an earlier setting, which can only make the gap smaller.
+            Some(SafetyGap::update(
+                carrot.config.lead_decel[personality.index()],
+                0.,
+                brake,
+                acceleration,
+                &mut None,
+            )?)
+        } else {
+            None
+        };
+        Ok(Self {
+            speed,
+            following,
+            brake,
+            stop: carrot.config.stop_distance,
+            safe,
+        })
+    }
+
+    /// No lead there, or one that stays farther than the wanted gap while this car holds its speed.
+    pub fn of(&self, lead: &Lead) -> bool {
+        if !lead.status {
+            return true;
+        }
+        let (path, _, _) = trajectory::lead(lead, self.speed, self.stop);
+        lead.valid_for_tuning()
+            && lead.v_rel >= 0.
+            && lead.d_rel > CLOSE_TIME * self.speed
+            && TIMES
+                .iter()
+                .zip(path)
+                .filter(|(time, _)| **time < HORIZON)
+                .all(|(time, [position, speed])| {
+                    // `lead` may move a close lead away for the solver. Measure from where it is.
+                    let gap = lead.d_rel + (position - path[0][0]) - self.speed * time;
+                    gap > self.wanted(speed)
+                })
+    }
+
+    fn wanted(&self, lead_speed: f64) -> f64 {
+        let following = trajectory::desired_distance(
+            self.speed,
+            lead_speed,
+            self.following,
+            self.brake,
+            self.stop,
+        );
+        match self.safe {
+            Some(safe) => following.max(safe.desired(self.speed, lead_speed, self.stop)),
+            None => following,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn for_test(speed: f64, following: f64) -> Self {
+        Self {
+            speed,
+            following,
+            brake: 2.5,
+            stop: 6.,
+            safe: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parameters::Parameters;
+
+    struct Settings;
+    impl Parameters for Settings {
+        fn integer(&mut self, _: &'static str) -> Result<i32, Error> {
+            Ok(0)
+        }
+        fn float(&mut self, _: &'static str) -> Result<f64, Error> {
+            Ok(0.)
+        }
+    }
+
+    fn frame(previous_following: f64, safety_distance: bool) -> Frame {
+        Frame {
+            personality: Personality::Standard,
+            speed: 8.5,
+            acceleration: -0.5,
+            previous_following,
+            safety_distance,
+        }
+    }
+
+    #[test]
+    fn the_gap_uses_this_frames_following_time() {
+        let mut carrot = CarrotPlanner::new(&mut Settings).unwrap();
+        // The previous plan ended with a short gap. This frame asks for more.
+        carrot.config.gaps.gaps = [1.8; 4];
+        carrot.following.value = 1.7;
+        let clearance = Clearance::new(&carrot, &frame(0.8, false)).unwrap();
+        assert_eq!(carrot.following.value, 1.7, "only the MPC advances it");
+        let mpc = carrot
+            .following_time(Personality::Standard, 8.5, -0.5)
+            .unwrap();
+        assert!(mpc > 1.7);
+        assert_eq!(clearance.following, mpc);
+        // The other way round the longer one of the frame before still counts.
+        let clearance = Clearance::new(&carrot, &frame(2.5, false)).unwrap();
+        assert_eq!(clearance.following, 2.5);
+    }
+
+    #[test]
+    fn the_safety_gap_uses_this_frames_setting() {
+        let mut carrot = CarrotPlanner::new(&mut Settings).unwrap();
+        let mut wanted = |decel| {
+            carrot.config.lead_decel = [decel; 4];
+            let clearance = Clearance::new(&carrot, &frame(0., true)).unwrap();
+            clearance.safe.unwrap().desired(8.5, 8.5, 6.)
+        };
+        let (before, now) = (wanted(4.25), wanted(8.));
+        assert!(now > before);
+        // What the MPC uses while it still ramps from the old setting is never more.
+        let mut ramp = Some(1. / 4.25);
+        let ramped = SafetyGap::update(8., 0.05, carrot.comfort_brake, -0.5, &mut ramp).unwrap();
+        assert!(ramped.desired(8.5, 8.5, 6.) <= now);
+    }
+}

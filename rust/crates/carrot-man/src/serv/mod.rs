@@ -1,3 +1,4 @@
+mod bump_crossing;
 mod detection;
 mod gas;
 mod gps;
@@ -8,6 +9,7 @@ mod tick;
 mod turn;
 pub mod types;
 mod vehicle_turn;
+pub use bump_crossing::PoseSample;
 pub use projection::TrafficAction;
 pub use tick::Decision;
 pub use turn::turn_mapping;
@@ -51,6 +53,8 @@ pub struct CarrotServ {
     pub main_text_python_json: Option<String>,
     #[serde(skip)]
     vehicle_turn: vehicle_turn::VehicleTurn,
+    #[serde(skip)]
+    bump_crossing: bump_crossing::BumpCrossing,
 }
 
 impl CarrotServ {
@@ -81,6 +85,7 @@ impl CarrotServ {
             corner_last_tick: None,
             main_text_python_json: None,
             vehicle_turn: vehicle_turn::VehicleTurn::default(),
+            bump_crossing: bump_crossing::BumpCrossing::default(),
         }
     }
 

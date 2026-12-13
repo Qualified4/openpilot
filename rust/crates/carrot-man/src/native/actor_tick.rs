@@ -68,7 +68,7 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         broadcast,
         gps,
     } = context;
-    sub.update(Duration::ZERO)?;
+    sub.update_with_optional(Duration::ZERO, &["livePose"])?;
     let inputs = bus::read(&sub.state, gps)?;
     let mono = clock::monotonic();
     let refresh = tick_params.needs_refresh(mono);
@@ -181,6 +181,7 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         route_speed: preview.speed,
         gps: inputs.gps.clone(),
         nav_instruction: inputs.instruction.clone(),
+        pose: inputs.pose,
     });
     let remote = owner
         .peers

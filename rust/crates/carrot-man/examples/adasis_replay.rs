@@ -48,6 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             gps: Default::default(),
             // Recorded navInstruction is `valid=false`, which `bus::fallback` drops.
             nav_instruction: None,
+            pose: None,
         });
         writeln!(
             out,

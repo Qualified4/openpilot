@@ -49,7 +49,7 @@ pub fn ramp(target: f64, current: f64, decel_extra: f64) -> f64 {
     minimum(target, current + rate * 0.05)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FollowingTime {
     pub value: f64,
     pub jerk_factor: f64,

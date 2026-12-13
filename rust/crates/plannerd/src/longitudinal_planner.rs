@@ -12,6 +12,7 @@ use openpilot_control_policy::{drive::TIMES, math::interp};
 use openpilot_runtime_core::filters::FirstOrderFilter;
 use std::path::Path;
 
+mod bump_release;
 mod coasting;
 mod target;
 mod update;
@@ -33,6 +34,8 @@ pub struct Input<'a> {
     pub experimental: bool,
     pub control_state: LongControlState,
     pub force_deceleration: bool,
+    /// A collision warning or emergency braking is active in this frame.
+    pub emergency: bool,
     pub actuator_accel: f64,
     pub pitch_rad: f64,
     pub desired_curvature: f64,
@@ -46,6 +49,9 @@ pub struct Input<'a> {
     pub long_active_checks: bool,
     /// Current lead and ego measurements, drive gear, and no driver cancel.
     pub lead_tuning_checks: bool,
+    /// The leads as radarState and the fast radar overlay report them, before any with broken
+    /// values is dropped.
+    pub reported: [Radar; 2],
     pub safety_sample_ns: u64,
     /// carState `logMonoTime`-domain now (boot time ns).
     pub boot_ns: u64,
@@ -83,6 +89,8 @@ pub struct LongitudinalPlanner {
     tesla_stop: Option<crate::tesla_traffic_stop::TeslaTrafficStop>,
     pub tesla_decision: Option<crate::tesla_traffic_stop::Decision>,
     tesla_blended: bool,
+    /// The last speed bump crossing that was handled.
+    bump_released: Option<u32>,
 }
 
 impl LongitudinalPlanner {
@@ -100,6 +108,7 @@ impl LongitudinalPlanner {
             tesla_stop,
             tesla_decision: None,
             tesla_blended: false,
+            bump_released: None,
             vehicle,
             mpc: LongitudinalMpc::load(directory, crate::types::PlannerMode::Acc, dt)?,
             fcw: false,

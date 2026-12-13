@@ -51,6 +51,13 @@ pub struct Navigation {
     pub active_carrot: i32,
     pub x_dist_to_turn: f64,
     pub desired_speed: f64,
+    /// Number of the speed bump crossing that set `desired_speed`, once the front wheels are over.
+    pub bump_released: Option<u32>,
+}
+
+/// carrot-man `decelReason`.
+pub fn bump_released(reason: &str) -> Option<u32> {
+    reason.strip_prefix("bump_front_over:")?.parse().ok()
 }
 
 pub struct Input<'a> {

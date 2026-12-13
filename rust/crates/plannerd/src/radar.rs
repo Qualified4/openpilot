@@ -9,6 +9,18 @@ pub struct Radar {
     pub lead_cut_in_risk: Lead,
 }
 
+impl Radar {
+    /// The MPC cannot follow a lead with broken values, so it drives without that lead.
+    pub fn without_unusable_leads(mut self) -> Self {
+        for lead in [&mut self.lead_one, &mut self.lead_two] {
+            if lead.status && !lead.valid_for_tuning() {
+                *lead = Lead::default();
+            }
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(transparent)]
 pub struct RadarSource(pub u16);

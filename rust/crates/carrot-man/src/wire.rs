@@ -135,7 +135,11 @@ pub fn carrot(
     carrot.set_navi_control_allowed(owner.is_some() && state.has_control);
     carrot.set_navi_safety_rejection(decision.safety_rejection.as_str());
     carrot.set_decel_provider(decision.decel_provider.as_str());
-    carrot.set_decel_reason(decision.source.as_str());
+    // plannerd drops what is left of the bump braking once per crossing number.
+    match decision.bump_released {
+        Some(crossing) => carrot.set_decel_reason(format!("bump_front_over:{crossing}")),
+        None => carrot.set_decel_reason(decision.source.as_str()),
+    }
     Ok(capnp::serialize::write_message_to_words(&output))
 }
 
@@ -163,9 +167,7 @@ fn lifecycle(
         Some(crate::sources::Lifecycle::Guiding) => "guiding",
         Some(crate::sources::Lifecycle::Stopped) => "stopped",
         Some(crate::sources::Lifecycle::Arrived) => "arrived",
-        None if decision.external_navigation || external_navigation_connected(state) => {
-            "connected"
-        }
+        None if decision.external_navigation || external_navigation_connected(state) => "connected",
         None => "idle",
     }
 }
@@ -244,6 +246,30 @@ mod tests {
         CarrotServ::new(settings)
     }
 
+    #[test]
+    fn plannerd_learns_when_the_front_wheels_are_over_a_bump() {
+        let mut state = serv();
+        let mut decision = state.tick(tick(1., 0, None));
+        decision.source = "hda_bump".into();
+        for (released, reason) in [(None, "hda_bump"), (Some(7), "bump_front_over:7")] {
+            decision.bump_released = released;
+            let bytes = carrot(&state, &decision, "", 1, "").unwrap();
+            let message =
+                capnp::serialize::read_message(&mut bytes.as_slice(), Default::default()).unwrap();
+            let event::CarrotMan(man) = message
+                .get_root::<event::Reader<'_>>()
+                .unwrap()
+                .which()
+                .unwrap()
+            else {
+                panic!("carrotMan");
+            };
+            let man = man.unwrap();
+            assert_eq!(man.get_decel_reason().unwrap(), reason);
+            assert_eq!(man.get_desired_source().unwrap(), "hda_bump");
+        }
+    }
+
     /// navd's instruction stands in only while no external navigation is
     /// connected, as carrot_serv's `elif not _external_navigation_connected()`.
     #[test]
@@ -281,7 +307,10 @@ mod tests {
         state.nav.active_carrot = 6;
         assert_eq!(lifecycle(&state, &idle, None), "idle");
         state.nav.active_kisa_count = 100;
-        assert_eq!(lifecycle(&state, &idle, Some(Lifecycle::Guiding)), "guiding");
+        assert_eq!(
+            lifecycle(&state, &idle, Some(Lifecycle::Guiding)),
+            "guiding"
+        );
         assert_eq!(lifecycle(&state, &idle, Some(Lifecycle::Idle)), "idle");
     }
 
@@ -290,6 +319,7 @@ mod tests {
     fn tick(now: f64, stock: i64, navd_modifier: Option<&str>) -> crate::serv::TickInput {
         let info = if navd_modifier == Some("right") { 2 } else { 1 };
         crate::serv::TickInput {
+            pose: None,
             now,
             car: Some(crate::serv::CarState {
                 v_ego: 10.,

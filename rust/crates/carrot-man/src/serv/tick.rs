@@ -1,4 +1,5 @@
 use super::{
+    bump_crossing::{self, Limit},
     speed::{countdown, current_speed},
     turn::turn_mapping,
     CarState, CarrotServ, TickInput,
@@ -28,6 +29,10 @@ pub struct Decision {
     /// `naviLifecycle` stays off "idle" (`wire.rs` `lifecycle`).
     #[serde(skip)]
     pub external_navigation: bool,
+    /// Number of the bump crossing that sets this speed, once the front wheels are over: its
+    /// braking is over.
+    #[serde(skip)]
+    pub bump_released: Option<u32>,
 }
 
 impl CarrotServ {
@@ -183,6 +188,28 @@ impl CarrotServ {
         let mut vehicle_bump = 250.;
         let mut school = 250.;
         let mut section = 250.;
+        let bump_limit = match car {
+            Some(car) => self.bump_crossing.update(&bump_crossing::Sample {
+                now: input.now,
+                pose: input.pose,
+                odometer: input.distance_traveled,
+                bump: self.vehicle_bump(car).then_some(car.speed_bump_distance),
+                v_ego: car.v_ego,
+                ego_kph: cluster_kph(car),
+            }),
+            None => {
+                self.bump_crossing.pause();
+                Limit::Full
+            }
+        };
+        // Past the rear wheels' impact the bump is gone for everything below, the display included.
+        let crossed = car
+            .filter(|_| bump_limit == Limit::Ended)
+            .map(|car| CarState {
+                speed_bump_distance: 0.,
+                ..car.clone()
+            });
+        let car = crossed.as_ref().or(car);
         if let Some(car) = car {
             if self.vehicle_camera(car) {
                 vehicle_camera = current_speed(
@@ -202,6 +229,9 @@ impl CarrotServ {
                     (self.settings.bump_speed, self.settings.bump_time),
                     self.settings.deceleration,
                 );
+                if let Limit::AtLeast(kph) = bump_limit {
+                    vehicle_bump = vehicle_bump.max(kph);
+                }
                 self.nav.active_carrot = 5;
             }
             if self.vehicle_school(car) {
@@ -415,6 +445,7 @@ impl CarrotServ {
             "none"
         };
         Decision {
+            bump_released: self.bump_crossing.announced(source == "hda_bump"),
             desired_speed,
             source,
             atc_type: atc.kind,
@@ -433,6 +464,15 @@ impl CarrotServ {
             external_navigation: external,
         }
     }
+}
+
+fn cluster_kph(car: &CarState) -> f64 {
+    let ratio = if car.v_clu_ratio > 0.5 && car.v_clu_ratio <= 1.2 {
+        car.v_clu_ratio
+    } else {
+        1.
+    };
+    car.v_ego * 3.6 / ratio
 }
 
 const PEAK_DEG: f64 = 45.;
@@ -484,12 +524,7 @@ impl CarrotServ {
             return None;
         }
 
-        let ratio = if car.v_clu_ratio > 0.5 && car.v_clu_ratio <= 1.2 {
-            car.v_clu_ratio
-        } else {
-            1.
-        };
-        let ego = car.v_ego * 3.6 / ratio;
+        let ego = cluster_kph(car);
         if !ego.is_finite() {
             self.corner_peak = 0.;
             self.corner_exit_direction = None;
@@ -587,6 +622,7 @@ mod tests {
             route_speed: 250.,
             gps: Default::default(),
             nav_instruction: None,
+            pose: None,
             car: Some(car),
         })
     }
@@ -854,6 +890,7 @@ mod tests {
             route_speed: 300.,
             gps: Default::default(),
             nav_instruction: None,
+            pose: None,
         };
         let before = serv.tick(tick(0., 50.));
         let after = serv.tick(tick(0.05, 35.));
@@ -878,6 +915,7 @@ mod tests {
             route_speed: 0.,
             gps: Default::default(),
             nav_instruction: None,
+            pose: None,
         }
     }
 

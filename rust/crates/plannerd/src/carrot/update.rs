@@ -240,6 +240,24 @@ impl CarrotPlanner {
         )
     }
 
+    /// What `following_time` is about to return, without advancing its ramps.
+    pub fn next_following_time(
+        &self,
+        personality: crate::types::Personality,
+        speed: f64,
+        acceleration: f64,
+    ) -> Result<f64, Error> {
+        self.following.clone().update(
+            FollowingInput {
+                personality,
+                speed,
+                acceleration,
+                mode_factor: self.follow_factor,
+            },
+            &self.config.gaps,
+        )
+    }
+
     pub fn stopping(&self) -> bool {
         matches!(self.x_state, XState::E2eStop | XState::E2eStopped)
     }
