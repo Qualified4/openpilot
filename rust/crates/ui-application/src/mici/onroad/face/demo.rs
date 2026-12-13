@@ -312,7 +312,6 @@ fn cruise_at(signals: &mut Signals, overlays: &mut Overlays, kph: f32) {
     signals.car_fresh = true;
     signals.v_cruise = kph;
     signals.set_kph = kph;
-    signals.cluster_ratio = 1.0;
     signals.v_ego = kph / 3.6;
     overlays.corner = Corner::Speed { slowing: false };
 }
@@ -574,7 +573,7 @@ impl FaceDemo {
             cruise_at(signals, overlays, from);
             signals.source = source;
             signals.desired_speed = to;
-            signals.binding_cruise = Some(to);
+            overlays.corner = Corner::Speed { slowing: true };
         };
         let scene = match cur.action {
             DemoAction::GreetMorning => {
@@ -752,7 +751,6 @@ impl FaceDemo {
             DemoAction::CurveSlow => {
                 slow(&mut signals, &mut overlays, Source::Vturn, 80.0, 60.0);
                 signals.vturn_speed = -60;
-                overlays.corner = Corner::Speed { slowing: true };
                 Scene::Curve
             }
             DemoAction::SpeedUp | DemoAction::SpeedDown => {
@@ -815,6 +813,7 @@ impl FaceDemo {
                 } else {
                     t = (elapsed - 2.0 * LIMIT_STEP_SECS) as f32;
                     signals.desired_speed = limit as f32;
+                    overlays.corner = Corner::Speed { slowing: true };
                 }
                 Scene::Limit
             }

@@ -283,6 +283,10 @@ pub struct Targets {
     pub cut_speed: bool,
     pub camera_braking: bool,
     pub val: i32,
+    /// Corner numbers: the limit that slows the car, and the set speed (beside the limit while there
+    /// is one, alone in the corner otherwise).
+    pub corner_target: Option<i32>,
+    pub corner_set: Option<i32>,
     pub limit: i32,
     pub spd_dash: bool,
     pub badge: Badge,
@@ -367,6 +371,8 @@ impl Default for Targets {
             cut_speed: false,
             camera_braking: false,
             val: 0,
+            corner_target: None,
+            corner_set: None,
             limit: 0,
             spd_dash: false,
             badge: Badge::Hidden,
@@ -2250,6 +2256,19 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         }
         Corner::Speed { slowing } => {
             x.on(p::SPD, 1.0);
+            let set = ov
+                .set_kph
+                .unwrap_or_else(|| s.v_cruise.round() as i32)
+                .clamp(0, 999);
+            let target = ov
+                .target_kph
+                .unwrap_or_else(|| s.desired_speed.round() as i32);
+            if slowing && target > 0 {
+                x.o.corner_target = Some(target);
+                x.o.corner_set = (target + 1..250).contains(&set).then_some(set);
+            } else {
+                x.o.corner_set = Some(set);
+            }
             if let Some(slot) = x.o.colors.get_mut(SPD) {
                 *slot = if slowing { pal.down } else { pal.mint };
             }

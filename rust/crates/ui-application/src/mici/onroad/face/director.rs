@@ -1069,7 +1069,11 @@ impl Readout {
 pub struct Director {
     camera: CameraCue,
     slowing: bool,
-    capped: bool,
+    /// The driver set a speed at or under a limit that is still ahead: the corner keeps both
+    /// numbers to itself until that limit is gone.
+    absorbed: bool,
+    /// Since when the limit has been back at the set speed by a rounding step.
+    edge_since: Option<f64>,
     set: Readout,
     target: Readout,
     bump: BumpWatch,
@@ -1132,7 +1136,8 @@ impl Director {
         Self {
             camera: CameraCue::Normal,
             slowing: false,
-            capped: false,
+            absorbed: false,
+            edge_since: None,
             set: Readout::default(),
             target: Readout::default(),
             bump: BumpWatch::new(),
@@ -1562,13 +1567,13 @@ impl Director {
         }
         self.last = Some(now);
         let p = self.prev;
-        s.cap_held = self.slowing && !reset && s.cap_continues();
-        self.slowing = s.slowing_for_target();
-        let capped = self.slowing || s.camera_capped(self.capped && !reset);
-        let was_capped = std::mem::replace(&mut self.capped, capped);
+        if !reset {
+            self.hold_limit_edge(now, &mut s, &p);
+        }
+        let was_slowing = std::mem::replace(&mut self.slowing, s.slowing_for_target());
         let shown = (self.set.kph, self.target.kph);
         self.set.follow(s.v_cruise);
-        if was_capped && capped {
+        if was_slowing && self.slowing {
             self.target.follow_target(now, s.desired_speed);
         } else {
             self.target.restart(s.desired_speed);
@@ -1576,6 +1581,7 @@ impl Director {
         self.edges(now, &s, &p, shown);
         if reset {
             self.camera = CameraCue::Normal;
+            self.absorbed = false;
             self.cancel_speed();
         }
         if !s.started {
@@ -2037,14 +2043,15 @@ impl Director {
         }
 
         if scene != self.scene || (reset && scene == Scene::DmLook) {
-            self.scene_start = if scene == Scene::Cam
-                && ((self.scene == Scene::Speedup && p.camera_braking())
-                    || self.camera == CameraCue::Corner)
-            {
-                now - 3.3
-            } else {
-                now
-            };
+            self.scene_start =
+                if (scene == Scene::Cam && self.scene == Scene::Speedup && p.camera_braking())
+                    || (matches!(scene, Scene::Cam | Scene::Bump | Scene::School)
+                        && self.camera == CameraCue::Corner)
+                {
+                    now - 3.3
+                } else {
+                    now
+                };
             self.scene = scene;
         }
         let t = match timeline {
@@ -2102,13 +2109,31 @@ impl Director {
         self.shot = self.shot.filter(|shot| shot.scene != Scene::Speedup);
     }
 
+    /// A limit that dithers by 1 km/h across the set speed is still the same slowdown.
+    fn hold_limit_edge(&mut self, now: f64, s: &mut Signals, p: &Signals) {
+        let dithering = self.slowing
+            && s.source == p.source
+            && s.set_kph == p.set_kph
+            && p.desired_speed >= s.set_kph - 1.0
+            && (s.set_kph..=s.set_kph + 1.0).contains(&s.desired_speed);
+        if !dithering {
+            self.edge_since = None;
+        } else if now - *self.edge_since.get_or_insert(now) < Readout::BACK_HOLD {
+            s.desired_speed = p.desired_speed;
+        }
+    }
+
     /// `shown` is the set and target speed of the previous frame.
     fn speed_edges(&mut self, now: f64, s: &Signals, p: &Signals, shown: (i32, i32)) {
         let camera = s.camera_braking();
         let was_camera = p.camera_braking();
+        let slowing = s.slowing_for_target();
+        let was_slowing = p.slowing_for_target();
         let (set, target) = (self.set.kph, self.target.kph);
         let (prev_set, prev_target) = shown;
         let valid = |v: f32| v > 1.0 && v < 250.0;
+        // The limit stays announced after the car has passed it, only no longer below the set speed.
+        let unlimited = s.source == Source::None || s.desired_speed >= s.set_kph;
         let can_return = s.started
             && s.enabled
             && s.long_active
@@ -2116,15 +2141,26 @@ impl Director {
             && !s.standstill
             && s.gear == Gear::Drive
             && valid(s.v_cruise)
-            && (s.source == Source::None
-                || (s.source == Source::Hda && s.desired_speed == s.set_kph));
+            && unlimited;
+        let same_limit = s.source == p.source && s.source != Source::None;
 
-        if camera && !was_camera {
+        if slowing && !was_slowing {
+            // Raised past a limit that was there already: the corner splits again by itself.
+            let split = self.absorbed || (same_limit && set > prev_set);
+            self.absorbed = false;
+            self.cancel_speed();
+            self.camera = if split {
+                CameraCue::Corner
+            } else {
+                CameraCue::Normal
+            };
+        } else if slowing && s.source != p.source {
             self.cancel_speed();
             self.camera = CameraCue::Normal;
-        } else if !camera && was_camera {
+        } else if !slowing && was_slowing {
             self.cancel_speed();
-            self.camera = if can_return && set > prev_target {
+            self.absorbed = same_limit && can_return && set < prev_set;
+            self.camera = if !self.absorbed && can_return && set - prev_target >= NEW_TARGET_KPH {
                 CameraCue::PendingReturn
             } else {
                 CameraCue::Normal
@@ -2136,7 +2172,9 @@ impl Director {
             self.cancel_speed();
             self.camera = CameraCue::Normal;
         }
-        if s.bump_braking() || s.school_braking() || self.camera == CameraCue::Corner {
+        self.absorbed &= same_limit && can_return && target - prev_target < NEW_TARGET_KPH;
+        // While a limit holds the car a new set speed only rolls in the corner.
+        if self.absorbed || (slowing && !camera) || self.camera == CameraCue::Corner {
             self.cancel_speed();
             return;
         }
@@ -2483,13 +2521,7 @@ impl Director {
         {
             Corner::None
         } else if s.long_active {
-            Corner::Speed {
-                slowing: match s.source {
-                    Source::Hda => self.capped,
-                    Source::Bump | Source::School | Source::Vturn | Source::None => false,
-                    Source::Atc => s.desired_speed > 0.0 && s.desired_speed < s.v_cruise - 0.5,
-                },
-            }
+            Corner::Speed { slowing: false }
         } else if s.lat_active {
             Corner::Dash
         } else {

@@ -9,7 +9,7 @@ use super::glyphs::{self, Face};
 use super::{
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
-    rig::{Rgb, Rig, F},
+    rig::{Digit, Rgb, Rig, F},
     targets::{p, Doze, FaceIcon, Palette, ParkExpr, EYE, GPU_COLOR, NUM, SPD, WHEEL},
 };
 use crate::paint::color;
@@ -54,6 +54,12 @@ const CW: f32 = DSIZE * 0.600 * 1.04;
 /// Mockup corner number scale and baseline (`SC`, `cy0`).
 const SC: f32 = 0.3;
 const CY0: f32 = 228.0;
+/// Left edge of the corner numbers.
+const CX0: f32 = 20.0;
+/// The set speed beside a limit: smaller, fainter, and this far from it.
+const SIDE: f32 = 0.2;
+const SIDE_ALPHA: f32 = 0.62;
+const SIDE_GAP: f32 = 11.0;
 /// Canvas `textBaseline = 'middle'`: the middle of the em box normalised to ascent + descent = 1 em,
 /// above the alphabetic baseline (Nunito 1.011 / 0.353 → 0.241, Jua 0.8 / 0.2 → 0.3; checked against
 /// Chromium renders of the mockup).
@@ -1859,6 +1865,86 @@ impl Painter {
         Ok(width)
     }
 
+    /// The set speed at rest in the corner, or the limit that slows the car with the set speed beside
+    /// it. A limit still in `flight` from the centre (0 to 1) is drawn there.
+    fn corner_speeds(
+        &self,
+        pen: &mut Pen<'_>,
+        rig: &Rig,
+        pal: &Palette,
+        flight: Option<f32>,
+        y: f32,
+        k: f32,
+    ) -> Result<(), Error> {
+        let pair = &rig.pair;
+        let k = k * pair.opacity;
+        if k <= 0.01 {
+            return Ok(());
+        }
+        let q = pair.split.x;
+        let mut buf = [0u8; 4];
+        let limit = format_num(pair.limit, &mut buf);
+        let limit_width = limit.len() as f32 * CW * SC;
+        let flight = flight.filter(|_| rig.targets.corner_target.is_some());
+        if q > 0.02 && flight.is_none() {
+            // The set speed coming home pushes it off the edge while it folds up.
+            let sc = SC * lerp(0.2, 1.0, q);
+            let left = CX0 - 14.0 * (1.0 - q.min(1.0));
+            for j in 0..limit.len() {
+                self.font_text(
+                    pen,
+                    Face::Num,
+                    limit.get(j..j + 1).unwrap_or(""),
+                    DSIZE * sc,
+                    left + (j as f32 + 0.5) * CW * sc,
+                    y,
+                    Align::Center,
+                    false,
+                    true,
+                    pal.down,
+                    k * clamp(q * 1.6, 0.0, 1.0),
+                )?;
+            }
+        }
+        if !pair.has_set {
+            return Ok(());
+        }
+        let sc = lerp(SC, SIDE, q);
+        // A limit coming in is still larger than its place: leave it more room.
+        let room = flight.map_or(0.0, |at| 22.0 * sin(PI * clamp(at, 0.0, 1.0)));
+        let left = CX0 + (limit_width + SIDE_GAP + room) * q;
+        let alone = rig.targets.corner_target.is_none() && q <= 0.02;
+        let color = if alone {
+            rig.colors.get(SPD).copied().unwrap_or(pal.mint)
+        } else {
+            pal.mint
+        };
+        let alpha = k * lerp(1.0, SIDE_ALPHA, clamp(q, 0.0, 1.0));
+        for (place, digit) in pair.set.iter().enumerate() {
+            for (ch, size, shown, dy) in slot(digit, place) {
+                let Some(n) = ch.map(usize::from).filter(|_| size > 0.01) else {
+                    continue;
+                };
+                // The old digit shrinks about its own middle, as in the big number.
+                let rise = CAP * sc * (dy - (1.0 - size) / 2.0);
+                self.font_text(
+                    pen,
+                    Face::Num,
+                    "0123456789".get(n..n + 1).unwrap_or(""),
+                    DSIZE * sc * size,
+                    left + (pair.set_len - place as f32 - 0.5) * CW * sc,
+                    y + rise,
+                    Align::Center,
+                    false,
+                    true,
+                    color,
+                    alpha * shown,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Draws the whole face. `clock` is a free-running time for idle motion (breathing, blinking,
     /// pulses); scene timing comes from the rig's targets. `yoke` is the uploaded 01F texture, if any.
     #[allow(clippy::too_many_lines)]
@@ -2402,9 +2488,6 @@ impl Painter {
                     continue;
                 }
                 let x = fx + (cell_x(place as f32) - fx) * sc;
-                // owner: keep the slot roll (up when rising, down when falling) but short, and let the old digit
-                // shrink away while the new one grows in quickly with a small overshoot
-                let swapping = digit.age < POP_IN && (digit.previous.is_some() || place > 0);
                 let glyph_mid = base - CAP / 2.0;
                 let mut draw_digit =
                     |ch: Option<u8>, size: f32, alpha: f32, dy: f32| -> Result<(), Error> {
@@ -2426,33 +2509,9 @@ impl Painter {
                         }
                         Ok(())
                     };
-                let result = if swapping {
-                    let out = clamp(digit.age / POP_OUT, 0.0, 1.0);
-                    let grow = clamp(
-                        (digit.age - POP_OUT * 0.5) / (POP_IN - POP_OUT * 0.5),
-                        0.0,
-                        1.0,
-                    );
-                    let slot = CAP * SLOT * digit.direction;
-                    draw_digit(
-                        digit.previous,
-                        1.0 - ease_in(out),
-                        1.0 - out,
-                        -slot * ease(out),
-                    )
-                    .and_then(|_| {
-                        // owner: the new digit arrives as before (full size, rolling in); only the old one shrinks
-                        draw_digit(
-                            digit.current,
-                            1.0,
-                            clamp(grow * 3.0, 0.0, 1.0),
-                            slot * (1.0 - back_out(grow)),
-                        )
-                    })
-                } else {
-                    draw_digit(digit.current, 1.0, 1.0, 0.0)
-                };
-                result?;
+                for (ch, size, alpha, dy) in slot(digit, place) {
+                    draw_digit(ch, size, alpha, CAP * dy)?;
+                }
             }
         }
         // owner: when the number settles and starts shrinking back, a small sparkle pops around it ("confirmed")
@@ -2622,7 +2681,7 @@ impl Painter {
         }
 
         // ---- the set speed in the bottom-left corner ----
-        let corner = |i: f32| 20.0 + (len.round() - i - 0.5) * CW * SC;
+        let corner = |i: f32| CX0 + (len.round() - i - 0.5) * CW * SC;
         let digit_at = |j: usize| digits.get(j..j + 1).unwrap_or("");
         if back && nm > 0.02 {
             // With no speed waiting in the corner there is nowhere to fly to: it fades where it is.
@@ -2645,14 +2704,16 @@ impl Painter {
                     1.0 - gone,
                 )?;
             }
-        } else if nm <= 0.02 && a(p::SPD) > 0.01 {
+        }
+        if a(p::SPD) > 0.01 {
             let k = a(p::SPD);
             let y = CY0 + (1.0 - clamp(k, 0.0, 1.0)) * 20.0;
+            let flight = (nm > 0.02).then_some(glide);
             // set speed ⇄ lateral-only dash cross-fade, each sliding a little as it goes
             let dash = a(p::DASH);
-            if dash > 0.01 {
+            if dash > 0.01 && flight.is_none() {
                 for i in 0..2 {
-                    let x = 20.0 + (1.5 - i as f32) * CW * SC;
+                    let x = CX0 + (1.5 - i as f32) * CW * SC;
                     self.font_text(
                         pen,
                         Face::Num,
@@ -2669,22 +2730,7 @@ impl Painter {
                 }
             }
             if dash < 0.99 {
-                for j in 0..n_dig {
-                    let i = (n_dig - 1 - j) as f32;
-                    self.font_text(
-                        pen,
-                        Face::Num,
-                        digit_at(j),
-                        DSIZE * SC,
-                        corner(i),
-                        y + dash * 10.0,
-                        Align::Center,
-                        false,
-                        true,
-                        col(SPD),
-                        k * (1.0 - dash),
-                    )?;
-                }
+                self.corner_speeds(pen, rig, pal, flight, y + dash * 10.0, k * (1.0 - dash))?;
             }
         }
         if a(p::ZZ) > 0.01 {
@@ -3090,6 +3136,36 @@ impl Painter {
         }
         Ok(())
     }
+}
+
+/// The old and the new glyph of a rolling digit as (digit, size, opacity, offset in cap heights).
+/// owner: keep the slot roll (up when rising, down when falling) but short; only the old digit
+/// shrinks, the new one arrives at full size with a small overshoot.
+fn slot(digit: &Digit, place: usize) -> [(Option<u8>, f32, f32, f32); 2] {
+    if digit.age >= POP_IN || (digit.previous.is_none() && place == 0) {
+        return [(None, 0.0, 0.0, 0.0), (digit.current, 1.0, 1.0, 0.0)];
+    }
+    let out = clamp(digit.age / POP_OUT, 0.0, 1.0);
+    let grow = clamp(
+        (digit.age - POP_OUT * 0.5) / (POP_IN - POP_OUT * 0.5),
+        0.0,
+        1.0,
+    );
+    let travel = SLOT * digit.direction;
+    [
+        (
+            digit.previous,
+            1.0 - ease_in(out),
+            1.0 - out,
+            -travel * ease(out),
+        ),
+        (
+            digit.current,
+            1.0,
+            clamp(grow * 3.0, 0.0, 1.0),
+            travel * (1.0 - back_out(grow)),
+        ),
+    ]
 }
 
 /// Grow-in scale for an overlay from its visibility spring (0.4 → 1, overshooting slightly).

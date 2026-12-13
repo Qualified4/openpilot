@@ -549,7 +549,6 @@ fn decel_native() {
     let bump = Signals {
         source: Source::Bump,
         desired_speed: 25.,
-        binding_cruise: Some(25.),
         ..super::camera()
     };
     let slow = Signals {

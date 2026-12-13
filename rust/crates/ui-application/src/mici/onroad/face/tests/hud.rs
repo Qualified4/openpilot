@@ -242,7 +242,6 @@ fn held_top_icons_and_the_sign_stand_still() {
             turn_dist: 120,
             desired_speed: 40.0,
             set_kph: 80.0,
-            binding_cruise: Some(40.0),
             ..driving()
         };
         let tg = shown(
@@ -898,7 +897,7 @@ fn hud_demos_show_what_their_buttons_say() {
 }
 
 #[allow(unsafe_code)]
-mod counting {
+pub(super) mod counting {
     use std::{
         alloc::{GlobalAlloc, Layout, System},
         cell::Cell,
@@ -924,7 +923,7 @@ mod counting {
 /// Accepts every draw call and keeps nothing, but insists on the winding the device draws: its
 /// renderer drops strips that face away, which the software raster does not notice. (It draws
 /// vertex-coloured meshes from either side.)
-struct Null;
+pub(super) struct Null;
 fn area(t: &[Point]) -> f32 {
     (t[1].x - t[0].x) * (t[2].y - t[0].y) - (t[2].x - t[0].x) * (t[1].y - t[0].y)
 }

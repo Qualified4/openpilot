@@ -134,6 +134,117 @@ pub struct Digit {
     pub direction: f32,
 }
 
+/// Rolls the cells to `value`, up when it rises over `from`. Higher places follow a beat later.
+fn roll(cells: &mut [Digit; 3], from: i32, value: i32, dt: f32, settled: bool) {
+    let direction = if value >= from { 1.0 } else { -1.0 };
+    for (place, cell) in cells.iter_mut().enumerate() {
+        let div = 10_i32.pow(place as u32);
+        let next = (place == 0 || value >= div).then_some((value / div % 10) as u8);
+        if cell.current != next {
+            cell.previous = cell.current;
+            cell.current = next;
+            cell.age = if settled { 9.0 } else { -(place as f32) * 0.08 };
+            cell.direction = direction;
+        }
+        cell.age = (cell.age + dt).min(9.0);
+    }
+}
+
+fn places(value: i32) -> f32 {
+    match value {
+        100.. => 3.0,
+        10.. => 2.0,
+        _ => 1.0,
+    }
+}
+
+/// The two numbers of the bottom-left corner. One spring places both, so every change between
+/// "set speed alone" and "limit with the set speed beside it" can turn round halfway.
+#[derive(Clone, Copy)]
+pub struct CornerPair {
+    /// 0: the set speed alone at the edge. 1: the limit at the edge, the set speed beside it.
+    pub split: Spring,
+    /// 0 while the set speed itself is the big number.
+    pub opacity: f32,
+    pub limit: i32,
+    pub has_set: bool,
+    pub set: [Digit; 3],
+    /// Places of the set speed, easing to a new count so the rest of it does not jump.
+    pub set_len: f32,
+    set_kph: i32,
+}
+
+impl CornerPair {
+    const FADE: f32 = 0.16;
+
+    fn new() -> Self {
+        Self {
+            split: Spring::new(0.0, 80.0, 0.62),
+            opacity: 0.0,
+            limit: 0,
+            has_set: false,
+            set: [Digit::default(); 3],
+            set_len: 1.0,
+            set_kph: 0,
+        }
+    }
+
+    fn rest(&mut self, at: f32) {
+        (self.split.x, self.split.v, self.split.t) = (at, 0.0, at);
+    }
+
+    /// `big`: a number is up in the centre. `flying`: it is still on its way to the corner.
+    /// `painted`: the corner shows numbers at all.
+    fn update(&mut self, tg: &Targets, big: bool, flying: bool, painted: bool, dt: f32) {
+        if tg.corner_target.is_none() && (big || flying) {
+            // The set speed has the centre: the pair clears out as it stood.
+            self.opacity = if self.split.x > 0.02 {
+                (self.opacity - dt / Self::FADE).max(0.0)
+            } else {
+                0.0
+            };
+            if self.opacity == 0.0 {
+                self.rest(0.0);
+            }
+            return;
+        }
+        if tg.corner_target.is_none() && tg.corner_set.is_none() {
+            if !painted {
+                self.opacity = 0.0;
+                self.rest(0.0);
+            }
+            return;
+        }
+        let fresh = self.opacity == 0.0;
+        self.opacity = if tg.corner_target.is_none() || (fresh && !big) {
+            1.0
+        } else {
+            (self.opacity + dt / Self::FADE).min(1.0)
+        };
+        self.has_set = tg.corner_set.is_some();
+        if let Some(kph) = tg.corner_set {
+            roll(&mut self.set, self.set_kph, kph, dt, fresh);
+            self.set_kph = kph;
+            let len = places(kph);
+            self.set_len = if fresh {
+                len
+            } else {
+                len + (self.set_len - len) * exp(-dt * 12.0)
+            };
+        }
+        match tg.corner_target {
+            Some(limit) => {
+                self.limit = limit;
+                // The set speed makes room when the big limit takes off, not while it is up.
+                if !big {
+                    self.split.t = 1.0;
+                }
+            }
+            None => self.split.t = 0.0,
+        }
+    }
+}
+
 /// One timed impulse per change of state. Negative travel drives the joining rebound;
 /// travel past one compresses the separated tips. Sample in seconds, not frames.
 #[derive(Clone, Copy)]
@@ -211,6 +322,7 @@ pub struct Rig {
     pub number_age: f32,
     /// Three decimal places, each with independent glyph offsets measured in cell heights.
     pub digits: [Digit; 3],
+    pub pair: CornerPair,
     pub cues: Cues,
     inited: bool,
 }
@@ -244,6 +356,7 @@ impl Rig {
             warning_glide: false,
             number_age: 0.0,
             digits: [Digit::default(); 3],
+            pair: CornerPair::new(),
             cues: Cues::new(),
             inited: false,
         }
@@ -267,25 +380,6 @@ impl Rig {
     }
     pub fn prop(&self, index: usize) -> f32 {
         self.props.get(index).map_or(0.0, |s| s.x)
-    }
-
-    fn update_digits(&mut self, value: i32, dt: f32) {
-        let direction = if value >= self.targets.val { 1.0 } else { -1.0 };
-        for (place, cell) in self.digits.iter_mut().enumerate() {
-            let div = 10_i32.pow(place as u32);
-            let next = (place == 0 || value >= div).then_some((value / div % 10) as u8);
-            if cell.current != next {
-                cell.previous = cell.current;
-                cell.current = next;
-                cell.age = if self.inited {
-                    -(place as f32) * 0.08
-                } else {
-                    9.0
-                };
-                cell.direction = direction;
-            }
-            cell.age = (cell.age + dt).min(9.0);
-        }
     }
 
     /// Advances the rig by `dt` seconds towards `targets` (dt is clamped: NaN, negative or huge gaps are safe).
@@ -411,7 +505,13 @@ impl Rig {
             let open = targets.dm_m == 0.0 || orange - i as f32 >= threshold;
             gap.advance(open, dt, reset, within_amber);
         }
-        self.update_digits(targets.val, dt);
+        roll(
+            &mut self.digits,
+            self.targets.val,
+            targets.val,
+            dt,
+            !self.inited,
+        );
         self.cues.step(&targets, dt, !self.inited);
         if new_target {
             for digit in &mut self.digits {
@@ -422,9 +522,16 @@ impl Rig {
         let leaving = self.inited
             && self.targets.face[F::Nm as usize] >= 0.5
             && targets.face[F::Nm as usize] < 0.5;
+        // A number on its last stretch to the corner has landed once the corner regroups.
+        let nm = &mut self.face[F::Nm as usize];
+        if nm.t < 0.5
+            && self.targets.face[F::Nm as usize] < 0.5
+            && self.targets.corner_target.is_some() != targets.corner_target.is_some()
+        {
+            (nm.x, nm.v) = (0.0, 0.0);
+        }
         // A warning consumes the cue, but a visible camera number still has
         // a live corner destination. Don't launch digits that haven't appeared.
-        let nm = &mut self.face[F::Nm as usize];
         self.warning_glide = targets.camera_braking
             && self.targets.camera_braking
             && nm.t < 0.5
@@ -449,13 +556,7 @@ impl Rig {
         } else {
             (self.confirm_time + dt).min(9.0)
         };
-        self.face[F::Nlen as usize].t = if targets.val >= 100 {
-            3.0
-        } else if targets.val >= 10 {
-            2.0
-        } else {
-            1.0
-        };
+        self.face[F::Nlen as usize].t = places(targets.val);
         if targets.face[F::Wh as usize] > 0.0 {
             self.grip_time = if self.targets.face[F::Wh as usize] > 0.0 {
                 (self.grip_time + dt).min(0.9)
@@ -521,6 +622,7 @@ impl Rig {
                 }
             }
         }
+        let first = !self.inited;
         if self.inited {
             let n = ((dt * 240.0).ceil() as usize).clamp(1, 60);
             let h = dt / n as f32;
@@ -528,6 +630,7 @@ impl Rig {
                 for spring in self.face.iter_mut().chain(self.props.iter_mut()) {
                     spring.step(h);
                 }
+                self.pair.split.step(h);
             }
         } else {
             for spring in self.face.iter_mut().chain(self.props.iter_mut()) {
@@ -538,6 +641,18 @@ impl Rig {
             self.number_age = 9.0;
         }
         let nm = self.spring(F::Nm);
+        self.pair.update(
+            &targets,
+            nm.t >= 0.5,
+            nm.x > 0.02,
+            self.prop(p::SPD) > 0.01 && self.prop(p::DASH) < 0.99,
+            dt,
+        );
+        if first {
+            let at = self.pair.split.t;
+            self.pair.rest(at);
+            self.pair.opacity = self.pair.opacity.ceil();
+        }
         self.number_age = if nm.t < 0.5 {
             0.0
         } else if self.number_age > 0.0 {

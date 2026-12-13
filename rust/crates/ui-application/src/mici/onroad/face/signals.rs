@@ -16,7 +16,6 @@ use openpilot_cereal::{
         driver_monitoring_state::{AlertLevel, MonitoringPolicy},
         event,
         live_calibration_data::Status,
-        longitudinal_plan::LongitudinalPlanSource,
         onroad_event::EventName,
         selfdrive_state::AlertStatus,
         LaneChangeState,
@@ -241,9 +240,6 @@ pub struct Signals {
     /// Confirmed front light only (1 red, 2 green), never predicted trafficState.
     pub traffic: u8,
     pub set_kph: f32,
-    pub cluster_ratio: f32,
-    /// Cruise target in cluster km/h only while MPC binds on cruise.
-    pub binding_cruise: Option<f32>,
     pub lane_change: bool,
     pub face_detected: bool,
     pub dm_level: u8,
@@ -259,8 +255,6 @@ pub struct Signals {
     pub cal_perc: f32,
     pub source: Source,
     pub desired_speed: f32,
-    /// Set by the director: this slowdown has begun and its limit still caps the car.
-    pub cap_held: bool,
     /// Raw HDA limit, before the planner's safety factor and approach ramp.
     pub camera_limit: i32,
     pub road_limit: i32,
@@ -307,18 +301,21 @@ pub struct Signals {
 }
 
 impl Signals {
+    /// Curve scene: the curve must also say which way it bends.
     pub(super) fn curve_braking(&self) -> bool {
-        self.source == Source::Vturn
-            && (1..200).contains(&self.vturn_speed.unsigned_abs())
-            && self.navigation_braking()
+        self.slowing_for(Source::Vturn) && (1..200).contains(&self.vturn_speed.unsigned_abs())
     }
 
     pub(super) fn camera_braking(&self) -> bool {
-        self.source == Source::Hda && self.safety_braking()
+        self.slowing_for(Source::Hda)
     }
 
     pub(super) fn school_braking(&self) -> bool {
-        self.source == Source::School && self.below_cruise()
+        self.slowing_for(Source::School)
+    }
+
+    pub(super) fn bump_braking(&self) -> bool {
+        self.slowing_for(Source::Bump)
     }
 
     // Match carrot-man's vehicle_camera input. The same speed field can be
@@ -338,80 +335,21 @@ impl Signals {
         };
     }
 
-    pub(super) fn bump_braking(&self) -> bool {
-        self.source == Source::Bump && self.below_cruise()
+    fn slowing_for(&self, source: Source) -> bool {
+        self.source == source && self.slowing_for_target()
     }
 
-    fn below_cruise(&self) -> bool {
-        (2.0..250.0).contains(&self.v_cruise)
-            && self.desired_speed < self.v_cruise
-            && self.safety_braking()
-    }
-
-    fn safety_braking(&self) -> bool {
-        self.started
-            && self.desired_speed >= 2.0
-            && self.v_ego.is_finite()
-            && self.navigation_braking()
-    }
-
-    fn navigation_braking(&self) -> bool {
-        // navigation() takes min(set, desired); the planner then applies vCluRatio.
-        // A candidate or a rising target above ego is not a request to slow down.
-        let ratio = if self.cluster_ratio > 0.5 {
-            self.cluster_ratio
-        } else {
-            1.
-        };
-        self.enabled
-            && self.long_active
-            && self.car_fresh
-            && !self.standstill
-            && (0.0..255.0).contains(&self.set_kph)
-            && self.desired_speed > 0.
-            && self.desired_speed < self.set_kph.min(145.)
-            && self.cluster_ratio.is_finite()
-            && (self.cap_held
-                || (self.binding_cruise == Some(self.desired_speed)
-                    && self.desired_speed * ratio < self.v_ego * 3.6))
-    }
-
+    /// Something ahead holds the car below the set speed. Deliberately blind to the car's own speed
+    /// and to the plan: a car at its target, or one held lower by a lead, is still under that limit.
     pub(super) fn slowing_for_target(&self) -> bool {
-        self.curve_braking()
-            || self.camera_braking()
-            || self.bump_braking()
-            || self.school_braking()
-    }
-
-    /// Whether a slowdown that has begun still owns the speed. Starting one needs an exact plan
-    /// match, but that match drops out on its own: the plan trails every 1 km/h step of the target
-    /// by a frame or two, hands over to the lead, and the car settles at the target itself.
-    pub(super) fn cap_continues(&self) -> bool {
-        self.near_cap(5.0)
-    }
-
-    /// A camera limit the car is already at or just under: nothing to brake for, but the limit, not
-    /// the set speed, is what the car keeps to. `held` widens the band so it does not chatter.
-    pub(super) fn camera_capped(&self, held: bool) -> bool {
-        self.source == Source::Hda
+        self.started
             && self.enabled
             && self.long_active
             && self.car_fresh
             && !self.standstill
-            && (2.0..self.set_kph.min(145.)).contains(&self.desired_speed)
+            && self.source != Source::None
             && self.set_kph < 255.
-            && (held || self.binding_cruise.is_some())
-            && self.near_cap(if held { 5.0 } else { 3.0 })
-    }
-
-    fn near_cap(&self, margin: f32) -> bool {
-        let ratio = if self.cluster_ratio > 0.5 {
-            self.cluster_ratio
-        } else {
-            1.
-        };
-        self.binding_cruise.is_none_or(|kph| kph < self.set_kph)
-            && self.desired_speed * ratio < self.v_ego * 3.6 + margin
+            && (2.0..self.set_kph).contains(&self.desired_speed)
     }
 
     /// Everything off: what the face assumes before any message arrives.
@@ -446,8 +384,6 @@ impl Signals {
         fcw: false,
         traffic: 0,
         set_kph: 0.,
-        cluster_ratio: 1.,
-        binding_cruise: None,
         lane_change: false,
         face_detected: true,
         dm_level: 0,
@@ -463,7 +399,6 @@ impl Signals {
         cal_perc: 100.0,
         source: Source::None,
         desired_speed: 0.0,
-        cap_held: false,
         camera_limit: 0,
         road_limit: 0,
         turn_dir: 0,
@@ -680,7 +615,6 @@ fn car(s: &mut Signals, sm: &State) -> Read {
     s.steering_deg = cs.get_steering_angle_deg();
     s.v_cruise = cs.get_v_cruise_cluster();
     s.set_kph = cs.get_v_cruise();
-    s.cluster_ratio = cs.get_v_clu_ratio();
     s.brake_hold = cs.get_brake_hold_active();
     s.navi_tunnel = cs.get_navi_tunnel();
     s.bump_distance = cs.get_speed_bump_distance();
@@ -868,14 +802,6 @@ fn plan(s: &mut Signals, sm: &State, lights: &mut signal_display::Reader) -> Rea
     }
     if !fresh(sm, "longitudinalPlan") || !s.car_fresh {
         return Ok(());
-    }
-    if fresh(sm, "carrotMan")
-        && fresh(sm, "carControl")
-        && fresh(sm, "selfdriveState")
-        && !plan.get_should_stop()
-        && plan.get_longitudinal_plan_source() == Ok(LongitudinalPlanSource::Cruise)
-    {
-        s.binding_cruise = Some(plan.get_cruise_target());
     }
     let color = plan.get_signal_observation_color();
     if s.standstill

@@ -1,4 +1,5 @@
 mod bump;
+mod corner;
 mod hud;
 mod live;
 mod native;
@@ -110,7 +111,6 @@ fn corner_speed_turns_amber_while_slowing_for_a_target() {
         desired_speed: 60.0,
         road_limit: 60,
         set_kph: 80.,
-        binding_cruise: Some(60.),
         ..driving()
     };
     let o = last(&run(&mut d, &mut now, s, 1.0));
@@ -287,32 +287,18 @@ fn curve() -> Signals {
         vturn_speed: -65,
         desired_speed: 65.,
         set_kph: 80.,
-        binding_cruise: Some(65.),
         ..driving()
     }
 }
 
 #[test]
-fn curve_requires_a_binding_lower_target_and_can_precede_deceleration() {
+fn curve_needs_a_lower_target_and_a_direction_whatever_the_car_does() {
     let c = curve();
     assert!(c.curve_braking());
     for s in [
         Signals { set_kph: 65., ..c },
         Signals { set_kph: 64., ..c },
         Signals { set_kph: 255., ..c },
-        Signals {
-            binding_cruise: None,
-            ..c
-        },
-        Signals {
-            binding_cruise: Some(55.),
-            ..c
-        },
-        Signals {
-            binding_cruise: Some(80.),
-            ..c
-        },
-        Signals { v_ego: 17., ..c },
         Signals {
             standstill: true,
             ..c
@@ -340,12 +326,7 @@ fn curve_requires_a_binding_lower_target_and_can_precede_deceleration() {
     ] {
         assert!(!s.curve_braking(), "{s:?}");
     }
-    assert!(Signals {
-        cluster_ratio: 0.92,
-        v_ego: 17.,
-        ..c
-    }
-    .curve_braking());
+    assert!(Signals { v_ego: 17., ..c }.curve_braking());
 }
 
 #[test]
@@ -1674,7 +1655,6 @@ fn slow_targets_show_one_number_then_morph_back_and_corner_fades() {
         desired_speed: 80.0,
         set_kph: 80.0,
         v_ego: 25.0,
-        binding_cruise: Some(80.0),
         ..driving()
     };
     let mut frame = |rig: &mut Rig, s| {
@@ -1687,7 +1667,6 @@ fn slow_targets_show_one_number_then_morph_back_and_corner_fades() {
     let mut returning = false;
     for (k, value) in (60..80).rev().enumerate() {
         s.desired_speed = value as f32;
-        s.binding_cruise = Some(s.desired_speed);
         for i in 0..7 {
             let out = frame(&mut rig, s);
             let shown = k * 7 + i < 66;
@@ -2273,17 +2252,15 @@ fn camera() -> Signals {
     Signals {
         source: Source::Hda,
         desired_speed: 60.,
-        binding_cruise: Some(60.),
         set_kph: 80.,
         camera_limit: 50,
         road_limit: 70,
-        cluster_ratio: 1.,
         ..driving()
     }
 }
 
 #[test]
-fn camera_requires_effective_cruise_deceleration() {
+fn camera_needs_a_limit_under_the_set_speed_and_control_of_the_car() {
     let c = camera();
     for s in [
         Signals {
@@ -2298,24 +2275,7 @@ fn camera_requires_effective_cruise_deceleration() {
             source: Source::School,
             ..c
         },
-        Signals {
-            binding_cruise: None,
-            ..c
-        },
-        Signals {
-            binding_cruise: Some(59.),
-            ..c
-        },
         Signals { set_kph: 60., ..c },
-        Signals { v_ego: 16., ..c },
-        Signals {
-            cluster_ratio: 1.25,
-            ..c
-        },
-        Signals {
-            cluster_ratio: f32::NAN,
-            ..c
-        },
         Signals {
             car_fresh: false,
             ..c
@@ -2354,7 +2314,6 @@ fn camera_stays_visible_across_rolling_targets_and_return_to_eyes() {
     for i in 0..110 {
         if i == 6 || i == 16 {
             c.desired_speed -= 1.;
-            c.binding_cruise = Some(c.desired_speed);
         }
         now += DT;
         let o = d.step(now, c);
@@ -2471,29 +2430,6 @@ fn blind_spot_overrides_ordinary_lead_gaze_but_yields_to_dm_and_fcw() {
     }
 }
 
-#[test]
-fn unbound_camera_cannot_roll_numbers_or_keep_a_previous_speed_cue() {
-    let (mut d, mut now) = settled();
-    let mut c = camera();
-    for speed in [68., 67., 66., 65.] {
-        c.desired_speed = speed;
-        c.binding_cruise = Some(if speed == 67. || speed == 66. {
-            speed
-        } else {
-            80.
-        });
-        now += DT;
-        let o = d.step(now, c);
-        if speed == 68. || speed == 65. {
-            assert_eq!(o.scene, Scene::Cruise);
-            assert_eq!(o.overlays.corner, Corner::Speed { slowing: false });
-            assert_eq!(targets(&o, &DAY).face[F::Nm as usize], 0.);
-        } else {
-            assert_eq!(targets(&o, &DAY).props[p::I_CAM], 1.);
-        }
-    }
-}
-
 mod extra_cues {
     use super::*;
 
@@ -2505,7 +2441,6 @@ mod extra_cues {
             set_kph: 50.,
             road_limit: 70,
             v_ego: 16.,
-            binding_cruise: Some(speed.min(50.)),
             ..driving()
         }
     }
@@ -2529,8 +2464,10 @@ mod extra_cues {
     fn bump_candidates_never_raise_display_and_do_not_change_road_limit_or_ego() {
         let (mut d, mut now) = settled_at_fifty();
         let mut rig = Rig::new();
+        let mut slowed = 50.;
         for speed in [70., 50., 49., 25., 70., 25., 50.] {
             let s = bump(speed);
+            let returning = std::mem::replace(&mut slowed, speed) < 50. && speed >= 50.;
             for o in run(&mut d, &mut now, s, 0.4) {
                 let active = speed < 50.;
                 assert_eq!(o.scene == Scene::Bump, active);
@@ -2540,7 +2477,7 @@ mod extra_cues {
                 assert_eq!(t.limit, 70);
                 assert_eq!(t.val, speed.min(50.) as i32);
                 assert_eq!(t.props[p::I_BUMP] > 0., active);
-                assert_eq!(t.face[F::Nm as usize] > 0., active);
+                assert_eq!(t.face[F::Nm as usize] > 0., active || returning);
                 rig.update(DT as f32, o.t, t);
                 if !active {
                     assert_eq!(rig.prop(p::I_BUMP), 0.);
@@ -2550,28 +2487,13 @@ mod extra_cues {
     }
 
     #[test]
-    fn bump_needs_a_valid_set_speed_and_an_effective_plan() {
+    fn bump_needs_a_valid_set_speed_and_control_of_the_car() {
         let b = bump(25.);
         for s in [
             Signals { set_kph: 0., ..b },
             Signals { set_kph: 255., ..b },
             Signals {
                 set_kph: f32::NAN,
-                ..b
-            },
-            Signals { v_cruise: 0., ..b },
-            Signals {
-                v_cruise: 255.,
-                ..b
-            },
-            Signals { v_cruise: 25., ..b },
-            Signals { v_ego: 6., ..b },
-            Signals {
-                binding_cruise: None,
-                ..b
-            },
-            Signals {
-                binding_cruise: Some(30.),
                 ..b
             },
             Signals {
@@ -2593,9 +2515,6 @@ mod extra_cues {
             let o = d.step(now + DT, s);
             assert_ne!(o.scene, Scene::Bump);
             assert_ne!(o.overlays.corner, Corner::Speed { slowing: true });
-            if !(2.0..250.0).contains(&s.v_cruise) {
-                assert_eq!(o.overlays.corner, Corner::None);
-            }
         }
     }
 
@@ -3171,7 +3090,6 @@ fn camera_warning_render_trace() {
         let s = if (20..170).contains(&i) {
             Signals {
                 desired_speed: target,
-                binding_cruise: Some(target),
                 fcw: (44..64).contains(&i),
                 ..camera()
             }
@@ -3269,15 +3187,6 @@ fn camera_return_waits_for_warning_tail_and_drops_invalid_requests() {
             car_fresh: false,
             ..driving()
         }),
-        Some(Signals {
-            source: Source::Bump,
-            ..camera()
-        }),
-        Some(Signals {
-            source: Source::Hda,
-            binding_cruise: None,
-            ..camera()
-        }),
     ] {
         let (mut d, mut now) = settled();
         run(&mut d, &mut now, camera(), 0.8);
@@ -3332,7 +3241,6 @@ fn interrupted_camera_roll_does_not_restart_and_new_camera_gets_its_own_cue() {
     step(camera(), &mut r);
     let c = Signals {
         desired_speed: 55.,
-        binding_cruise: Some(55.),
         ..camera()
     };
     assert_eq!(step(c, &mut r), Scene::Speedup);
@@ -3386,11 +3294,11 @@ fn interrupted_camera_roll_does_not_restart_and_new_camera_gets_its_own_cue() {
     assert_eq!(r.targets.face[F::Nm as usize], 1.);
     assert_eq!(r.prop(p::I_UP), 0.);
     assert!(r.digits.iter().all(|d| d.previous.is_none()));
-    let unbound = Signals {
-        binding_cruise: Some(80.),
+    let released = Signals {
+        long_active: false,
         ..c
     };
-    assert_eq!(step(unbound, &mut r), Scene::Cruise);
+    assert_eq!(step(released, &mut r), Scene::Cruise);
     assert_eq!(r.v(F::Nm), 0.);
     assert_eq!(r.targets.val, 80);
     assert!(r.confirm_time > 0.5);
@@ -3687,27 +3595,16 @@ fn school() -> Signals {
     Signals {
         source: Source::School,
         desired_speed: 30.,
-        binding_cruise: Some(30.),
         camera_limit: 0,
         ..camera()
     }
 }
 
 #[test]
-fn school_needs_actual_deceleration() {
+fn school_needs_a_lower_target_and_control_of_the_car() {
     let s = school();
     for candidate in [
-        Signals { v_ego: 8., ..s },
-        Signals { v_cruise: 30., ..s },
         Signals { set_kph: 30., ..s },
-        Signals {
-            binding_cruise: None,
-            ..s
-        },
-        Signals {
-            binding_cruise: Some(25.),
-            ..s
-        },
         Signals {
             car_fresh: false,
             ..s
@@ -3745,7 +3642,6 @@ fn school_sign_tracks_the_braking_source_and_clears_immediately() {
     let bump = Signals {
         source: Source::Bump,
         desired_speed: 25.,
-        binding_cruise: Some(25.),
         ..camera()
     };
     for (mut s, distance, scene, sign, frames) in [
@@ -3755,7 +3651,7 @@ fn school_sign_tracks_the_braking_source_and_clears_immediately() {
         (school(), 100., Scene::School, 30, 10),
         (camera(), 0., Scene::Cam, 0, 10),
         (school(), 0., Scene::School, 30, 10),
-        (driving(), 0., Scene::Cruise, 0, 1),
+        (driving(), 0., Scene::Speedup, 0, 1),
         (school(), 0., Scene::School, 30, 10),
         (
             Signals {
@@ -6233,7 +6129,6 @@ fn ultrasonic_respects_driving_cues_and_preserves_reverse_r_and_hazard_render() 
         set_kph: 80.0,
         v_cruise: 80.0,
         desired_speed: 60.0,
-        binding_cruise: Some(60.0),
         v_ego: 75.0 / 3.6,
         parking_proximity: 3,
         ..cruise
@@ -6796,10 +6691,9 @@ mod slow_deceleration {
             assert_eq!(
                 out.overlays.corner,
                 Corner::Speed { slowing: true },
-                "frame {i}: {:?} {} {:?} {}",
+                "frame {i}: {:?} {} {}",
                 s.source,
                 s.desired_speed,
-                s.binding_cruise,
                 s.v_ego
             );
             assert_eq!(t.colors[super::super::targets::SPD], DAY.down);
@@ -6812,7 +6706,6 @@ mod slow_deceleration {
         Signals {
             source,
             desired_speed: kph,
-            binding_cruise: Some(kph),
             vturn_speed: -60,
             turn_dir: 1,
             turn_dist: 120,
@@ -6829,14 +6722,7 @@ mod slow_deceleration {
                 // 0.25 km/h per second for 20 s, in the whole km/h `desiredSpeed` carries.
                 let ramp = |i: i32| (79.8 - 0.25 * i as f32 * DT as f32).floor();
                 let mut s = slowing(source, ramp(i));
-                // As logged: the plan still holds the last target when it moves, the lead takes
-                // over now and then, and the car settles around the target.
-                if i > 0 {
-                    s.binding_cruise = Some(ramp(i - 1));
-                }
-                if i % 70 > 60 {
-                    s.binding_cruise = None;
-                }
+                // As logged: the car settles around the target.
                 s.v_ego = (s.desired_speed + if i % 40 < 20 { 2. } else { -2. }) / 3.6;
                 out.extend(run(&mut d, &mut now, s, DT));
             }
@@ -6879,28 +6765,25 @@ mod slow_deceleration {
     /// The owner's video: target 105 under a set speed of 130, the car already at 105.
     #[test]
     fn holding_the_camera_speed_never_falls_back_to_the_set_speed() {
-        let at = |kph: f32, binding| Signals {
+        let at = |kph: f32| Signals {
             source: Source::Hda,
             v_cruise: 130.,
             set_kph: 130.,
             desired_speed: 105.,
-            binding_cruise: binding,
             camera_limit: 100,
-            cluster_ratio: 1.,
             v_ego: kph / 3.6,
             ..driving()
         };
         let (mut d, mut now) = settled();
         let set = Signals {
             source: Source::None,
-            ..at(107., None)
+            ..at(107.)
         };
         run(&mut d, &mut now, set, 5.);
-        let mut out = run(&mut d, &mut now, at(107., Some(105.)), 0.2);
+        let mut out = run(&mut d, &mut now, at(107.), 0.2);
         for i in 0..200 {
             let kph = if i / 6 % 2 == 0 { 104.6 } else { 105.4 };
-            let binding = (i / 10 % 3 != 0).then_some(105.);
-            out.extend(run(&mut d, &mut now, at(kph, binding), DT));
+            out.extend(run(&mut d, &mut now, at(kph), DT));
         }
         let (pops, seen) = watch(&out);
         assert_eq!((pops, seen), (1, vec![105]));
@@ -6933,19 +6816,19 @@ mod slow_deceleration {
     }
 
     #[test]
-    fn a_new_target_shows_again_and_a_car_well_below_the_cap_releases_it() {
+    fn a_new_target_shows_again_and_a_car_held_lower_by_a_lead_keeps_it() {
         let (mut d, mut now) = settled();
         run(&mut d, &mut now, slowing(Source::Hda, 60.), 5.);
         let out = run(&mut d, &mut now, slowing(Source::Hda, 50.), 5.);
         assert_eq!(watch(&out).0, 1);
         let behind_lead = Signals {
             v_ego: 40. / 3.6,
-            binding_cruise: None,
+            lead: true,
+            lead_d: 15.,
             ..slowing(Source::Hda, 50.)
         };
-        let out = last(&run(&mut d, &mut now, behind_lead, DT));
-        assert_ne!(out.scene, Scene::Cam);
-        assert_eq!(targets(&out, &DAY).val, 80);
+        let out = run(&mut d, &mut now, behind_lead, 5.);
+        assert_eq!(watch(&out), (0, vec![50]));
     }
 
     /// What the painter puts in the bottom-left corner, through every scene that can cover a camera.
@@ -6955,7 +6838,6 @@ mod slow_deceleration {
             v_cruise: 130.,
             set_kph: 130.,
             desired_speed: 105.,
-            binding_cruise: Some(105.),
             camera_limit: 100,
             v_ego: 107. / 3.6,
             ..camera()
@@ -6977,20 +6859,11 @@ mod slow_deceleration {
             ),
             ("fcw", Scene::Fcw, Signals { fcw: true, ..cam }),
             (
-                "lead owns the plan",
+                "behind a lead",
                 Scene::Cam,
                 Signals {
                     lead: true,
                     lead_d: 40.,
-                    binding_cruise: None,
-                    ..cam
-                },
-            ),
-            (
-                "plan one step behind",
-                Scene::Cam,
-                Signals {
-                    binding_cruise: Some(106.),
                     ..cam
                 },
             ),
@@ -7036,26 +6909,9 @@ mod slow_deceleration {
                     .filter(|t| t.len() == 1 && t.as_bytes()[0].is_ascii_digit())
                     .map(String::as_str)
                     .collect();
-                assert_eq!(digits, "105", "{name} frame {i}");
+                assert_eq!(digits, "105031", "{name} frame {i}");
             }
             assert_eq!(shown, Some(scene), "{name}");
         }
-    }
-
-    /// Already at or under the limit there is nothing to brake for, yet the limit still holds the car.
-    #[test]
-    fn arriving_under_the_camera_speed_still_shows_it_in_the_corner() {
-        let (mut d, mut now) = settled();
-        let at = |kph: f32, v_ego: f32| Signals {
-            v_ego: v_ego / 3.6,
-            ..slowing(Source::Hda, kph)
-        };
-        let out = run(&mut d, &mut now, at(60., 58.), 2.);
-        assert!(out.iter().all(|o| o.scene != Scene::Cam));
-        assert_eq!(watch(&out), (0, vec![60]));
-        // Far below it the set speed is still what the car is heading for.
-        let out = last(&run(&mut d, &mut now, at(60., 40.), 1.));
-        assert_eq!(out.overlays.corner, Corner::Speed { slowing: false });
-        assert_eq!(targets(&out, &DAY).val, 80);
     }
 }
