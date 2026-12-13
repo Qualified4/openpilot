@@ -26,6 +26,14 @@ marker="$staging/.update-trial"
 [[ -f $marker ]] || { say "성공 확정된 업데이트는 로컬 롤백 기록이 없습니다"; exit 1; }
 field() { sed -n "s/^$1=//p" "$marker" | head -n 1; }
 if [[ $(field mode) == delta ]]; then
+  # Healthy while driving: only the cleanup is left, so a later failure is not
+  # the update's. An older launch script still running this boot asks anyway.
+  nonce=$(field nonce)
+  if [[ ${1:-} == --auto && $nonce =~ ^[a-zA-Z0-9]+$ ]] &&
+     grep -qE '"state"[[:space:]]*:[[:space:]]*"(HEALTHY|COMMITTED)"' "$staging/delta/$nonce/journal.json" 2>/dev/null; then
+    say "정상 동작이 확인된 업데이트라 자동으로 되돌리지 않습니다"
+    exit 0
+  fi
   CARROT_ROLLBACK_REASON="$reason" "$root/rust/bin/openpilot-runtime-install" --rollback-delta --root "$root" --staging "$staging" || fail "델타 복구를 완료하지 못했습니다"
   sync
   sudo reboot

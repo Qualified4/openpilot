@@ -8,6 +8,24 @@ pub const COOLDOWN: f64 = 300.;
 const SAMPLE_GAP: f64 = 2.5;
 const ERROR_DETAIL_LIMIT: usize = 2000;
 
+/// `error_code` while the running update still awaits its confirmation.
+pub const TRIAL_PENDING: &str = "trial_pending";
+
+/// Whether the recorded failure or wait is already over: the running checkout
+/// is its target, the checkout is up to date, or the awaited trial has ended.
+/// A state that could not be saved is a fault of the device, which being up to
+/// date does not disprove: only the update it interrupted ends it.
+pub fn settled(state: &Value, head: &str, latest: bool, on_trial: bool) -> bool {
+    let status = |name| state.get("status").text_eq(name);
+    let trial = status("waiting") && state.get("error_code").text_eq(TRIAL_PENDING);
+    if trial && !on_trial {
+        return true;
+    }
+    let current = latest && !state.get("error_code").text_eq("state_write_failed");
+    (trial || status("error") || status("reboot_blocked"))
+        && (current || (!head.is_empty() && state.get("target_head").text_eq(head)))
+}
+
 pub struct ManagerReady {
     delay: f64,
     last_sample: Option<f64>,
@@ -159,4 +177,53 @@ pub fn short_error(output: &Value, fallback: &[u32]) -> Result<Value, Error> {
     Ok(Value::Text(
         detail[detail.len().saturating_sub(ERROR_DETAIL_LIMIT)..].to_vec(),
     ))
+}
+
+#[cfg(test)]
+mod settled_tests {
+    use super::{settled, Value, TRIAL_PENDING};
+
+    fn state(status: &str, code: &str, target: &str) -> Value {
+        Value::object([
+            ("status", Value::text(status)),
+            ("error_code", Value::text(code)),
+            ("target_head", Value::text(target)),
+        ])
+    }
+
+    #[test]
+    fn a_failure_ends_once_its_target_runs_or_the_checkout_is_current() {
+        let failed = state("error", "runtime_package_failed", "new");
+        assert!(settled(&failed, "new", false, false));
+        assert!(settled(&failed, "newer", true, false));
+        assert!(!settled(&failed, "old", false, false));
+        assert!(!settled(
+            &state("error", "pull_failed", ""),
+            "",
+            false,
+            false
+        ));
+        assert!(!settled(&state("updated", "", "new"), "new", true, false));
+    }
+
+    #[test]
+    fn an_unwritable_state_stays_reported_until_its_own_update_runs() {
+        let failed = state("error", "state_write_failed", "next");
+        assert!(!settled(&failed, "running", false, false));
+        assert!(!settled(&failed, "running", true, false));
+        assert!(settled(&failed, "next", false, false));
+    }
+
+    #[test]
+    fn a_trial_wait_ends_with_the_trial() {
+        let waiting = state("waiting", TRIAL_PENDING, "next");
+        assert!(!settled(&waiting, "running", false, true));
+        assert!(settled(&waiting, "running", false, false));
+        assert!(!settled(
+            &state("waiting", "git_busy", "next"),
+            "running",
+            false,
+            false
+        ));
+    }
 }

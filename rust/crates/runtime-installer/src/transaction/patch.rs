@@ -18,6 +18,13 @@ fn cut(point: &str) {
         std::process::exit(86);
     }
 }
+/// Starts a drive right after `tree` was removed.
+#[cfg(test)]
+fn drive_after(root: &Path, tree: &Path) {
+    if std::env::var_os("DELTA_TEST_DRIVE_AFTER").as_deref() == tree.file_name() {
+        fs::write(root.parent().unwrap().join("params/d/IsOnroad"), "1").unwrap();
+    }
+}
 const STORE: &str = "rust/.runtime-packages";
 const PROTECTED: [&str; 3] = [
     "launch_openpilot.sh",
@@ -62,6 +69,15 @@ struct Journal {
     lock_paths: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+}
+impl Journal {
+    fn matches(&self, p: &Plan) -> bool {
+        self.nonce == p.nonce
+            && self.previous == p.previous
+            && self.target == p.target
+            && self.old_gen == p.old_gen
+            && self.new_gen == p.new_gen
+    }
 }
 impl Plan {
     fn ready(&self) -> Ready {
@@ -768,15 +784,14 @@ pub fn rollback_delta(root: &Path, staging: &Path, reason: &str) -> Result<()> {
     let p: Plan = identity::read_json(&dir.join("plan.json"))?;
     p.validate(&dir)?;
     let mut j: Journal = identity::read_json(&dir.join("journal.json"))?;
-    if j.nonce != p.nonce
-        || j.previous != p.previous
-        || j.target != p.target
-        || j.old_gen != p.old_gen
-        || j.new_gen != p.new_gen
-    {
+    if !j.matches(&p) {
         return Err(invalid("journal does not match rollback plan"));
     }
-    if !matches!(j.state.as_str(), "TRIAL" | "ROLLING_BACK" | "APPLYING") {
+    // HEALTHY keeps the whole backup, so a return by hand stays possible.
+    if !matches!(
+        j.state.as_str(),
+        "TRIAL" | "HEALTHY" | "ROLLING_BACK" | "APPLYING"
+    ) {
         return Err(invalid("update already committed"));
     }
     rollback(root, staging, &dir, &p, &mut j, reason, false)
@@ -847,13 +862,15 @@ pub(super) fn disposable_checkout(path: &Path) -> Result<bool> {
     }
     Ok(true)
 }
+fn parked(root: &Path) -> bool {
+    root.parent()
+        .is_some_and(|data| confirmed_offroad(data, std::env::var("OPENPILOT_PREFIX")))
+}
 fn legacy_cleanup(root: &Path, staging: &Path) -> Result<()> {
     let marker = staging.join(".legacy-cleanup-pending");
     if !marker.try_exists()? {
         return Ok(());
     }
-    let parked = fs::read_to_string(root.parent().unwrap().join("params/d/IsOnroad"))
-        .is_ok_and(|v| v.trim() == "0");
     let mut deferred = false;
     for base in [staging.to_owned(), staging.join("transition")] {
         if !exists(&base)? {
@@ -882,9 +899,11 @@ fn legacy_cleanup(root: &Path, staging: &Path) -> Result<()> {
             if !item.file_type()?.is_dir() || (!retired && !item.path().join(".git").is_dir()) {
                 continue;
             }
-            if !parked
+            // Inspecting a checkout takes a while: read the state again after it.
+            if !parked(root)
                 || mounted_below(&item.path())?
                 || (!retired && !disposable_checkout(&item.path())?)
+                || !parked(root)
             {
                 deferred = true;
                 continue;
@@ -898,7 +917,7 @@ fn legacy_cleanup(root: &Path, staging: &Path) -> Result<()> {
         }
     }
     if staging.join(".update-last").try_exists()? {
-        if parked {
+        if parked(root) {
             unlink(&staging.join(".update-last"))?;
         } else {
             deferred = true;
@@ -922,7 +941,82 @@ pub fn retry_legacy_cleanup(root: &Path) -> Result<bool> {
     }
     Ok(pending.try_exists()?)
 }
-fn committed(root: &Path, staging: &Path, dir: &Path, j: &Journal) -> Result<()> {
+/// When a committed update may remove the old generation and its backup.
+#[derive(Clone, Copy)]
+enum Cleanup {
+    /// The launcher's start, after `require_fresh_start`: nothing drives yet.
+    Boot,
+    /// Beside a running manager, only while the vehicle is confirmed offroad.
+    Parked,
+}
+impl Cleanup {
+    fn allowed(self, root: &Path) -> bool {
+        matches!(self, Self::Boot) || parked(root)
+    }
+}
+/// The journal, its plan, the trial marker and the running generation must all
+/// name one update before anything that could undo it is given up.
+fn verify_trial(root: &Path, staging: &Path, dir: &Path, j: &Journal) -> Result<()> {
+    let p: Plan = identity::read_json(&dir.join("plan.json"))?;
+    p.validate(dir)?;
+    if !j.matches(&p) {
+        return Err(invalid("journal does not match plan"));
+    }
+    if activation::active_generation(root)?.file_name() != Some(j.new_gen.as_ref()) {
+        return Err(invalid("another generation is active"));
+    }
+    let marker = staging.join(".update-trial");
+    if exists(&marker)? && !names_trial(&fs::read_to_string(marker)?, j) {
+        return Err(invalid("trial marker names another update"));
+    }
+    Ok(())
+}
+/// Returns false when cleanup has to wait; calling again resumes it.
+fn commit(
+    root: &Path,
+    staging: &Path,
+    dir: &Path,
+    j: &mut Journal,
+    cleanup: Cleanup,
+) -> Result<bool> {
+    if j.state != "COMMITTED" {
+        verify_trial(root, staging, dir, j)?;
+        if !cleanup.allowed(root) {
+            return Ok(false);
+        }
+        j.state = "COMMITTED".into();
+        json(&dir.join("journal.json"), j)?;
+    }
+    committed(root, staging, dir, j, cleanup)
+}
+/// Makes room for a new update: a trial that already proved healthy only has
+/// its cleanup left, which runs here while parked. Anything else refuses.
+pub(super) fn settle(root: &Path, staging: &Path) -> Result<()> {
+    if let Some(dir) = pending(staging)? {
+        let mut j: Journal = identity::read_json(&dir.join("journal.json"))?;
+        match j.state.as_str() {
+            "HEALTHY" | "COMMITTED" if parked(root) => {
+                let _package = crate::package_lock(root)?;
+                if !commit(root, staging, &dir, &mut j, Cleanup::Parked)? {
+                    return Err(invalid(TRIAL_PENDING));
+                }
+            }
+            "HEALTHY" | "COMMITTED" | "TRIAL" => return Err(invalid(TRIAL_PENDING)),
+            _ => return Err(invalid("an interrupted update requires recovery")),
+        }
+    }
+    if staging.join(".update-trial").exists() {
+        return Err(invalid(TRIAL_PENDING));
+    }
+    Ok(())
+}
+fn committed(
+    root: &Path,
+    staging: &Path,
+    dir: &Path,
+    j: &Journal,
+    cleanup: Cleanup,
+) -> Result<bool> {
     let r = Ready {
         schema: 1,
         previous_commit: j.previous.clone(),
@@ -936,17 +1030,26 @@ fn committed(root: &Path, staging: &Path, dir: &Path, j: &Journal) -> Result<()>
     {
         return Err(invalid("committed generation mismatch"));
     }
-    unlink(&staging.join(".update-trial"))?;
-    unlink(&staging.join(".update-trial.attempts"))?;
-    remove_tree(&staging.join("finalized"))?;
-    for d in ["new", "backup"] {
-        remove_tree(&dir.join(d))?;
+    for tree in [
+        staging.join("finalized"),
+        dir.join("new"),
+        dir.join("backup"),
+    ] {
+        if !cleanup.allowed(root) {
+            return Ok(false);
+        }
+        remove_tree(&tree)?;
+        #[cfg(test)]
+        drive_after(root, &tree);
     }
     for f in ["plan.json", "target-head", "target-index"] {
         unlink(&dir.join(f))?;
     }
     #[cfg(test)]
     cut("committed-cleanup");
+    if !cleanup.allowed(root) {
+        return Ok(false);
+    }
     drop_gen(root, &j.old_gen)?;
     unlink(&root.join(STORE).join(".pins").join(&j.new_gen))?;
     // COMMITTED owns L2 and the package lock. No other plan can be published
@@ -960,6 +1063,9 @@ fn committed(root: &Path, staging: &Path, dir: &Path, j: &Journal) -> Result<()>
             .filter(|n| activation::valid_name(n) && *n != j.new_gen)
         {
             if item.file_type()?.is_dir() {
+                if !cleanup.allowed(root) {
+                    return Ok(false);
+                }
                 drop_gen(root, name)?;
             }
         }
@@ -973,17 +1079,89 @@ fn committed(root: &Path, staging: &Path, dir: &Path, j: &Journal) -> Result<()>
             unlink(&pin.path())?;
         }
     }
+    if !cleanup.allowed(root) {
+        return Ok(false);
+    }
     remove_tree(&root.join(delta::BLOB_STORE))?;
     atomic(&staging.join(".legacy-cleanup-pending"), b"1")?;
     if let Err(error) = legacy_cleanup(root, staging) {
         eprintln!("legacy checkout cleanup deferred: {error}");
     }
+    // The marker stays until here so that an interrupted cleanup is resumed.
+    let marker = staging.join(".update-trial");
+    if exists(&marker)? && names_trial(&fs::read_to_string(&marker)?, j) {
+        unlink(&marker)?;
+        unlink(&staging.join(".update-trial.attempts"))?;
+    }
     Observation::new(Kind::Stable, Trigger::Boot)
         .identity(&identity(&r))
         .send(staging);
     unlink(&dir.join("journal.json"))?;
-    retire(dir)
+    retire(dir)?;
+    Ok(true)
 }
+fn names_trial(expected: &str, j: &Journal) -> bool {
+    expected
+        .lines()
+        .any(|l| l.strip_prefix("nonce=") == Some(&j.nonce))
+}
+
+/// Whether the running update already proved healthy and only awaits cleanup.
+pub fn trial_healthy(root: &Path) -> Result<bool> {
+    let marker = trial_marker(root);
+    let Some(dir) = pending(marker.parent().unwrap())? else {
+        return Ok(false);
+    };
+    let j: Journal = identity::read_json(&dir.join("journal.json"))?;
+    Ok(matches!(j.state.as_str(), "HEALTHY" | "COMMITTED"))
+}
+
+/// Records a healthy trial without its cleanup, so this is safe while driving:
+/// one small atomic write, and the next parked moment or boot commits it.
+pub fn mark_trial_healthy(
+    root: &Path,
+    expected: &str,
+    deadline: std::time::Instant,
+    alive: impl FnOnce() -> bool,
+) -> Result<bool> {
+    let marker = trial_marker(root);
+    let staging = marker.parent().unwrap();
+    let _lock = acquire(staging)?;
+    let Some(_package) = crate::try_package_lock(root, deadline)? else {
+        return Ok(false);
+    };
+    if fs::read_to_string(&marker).ok().as_deref() != Some(expected) || !alive() {
+        return Ok(false);
+    }
+    let Some(dir) = pending(staging)? else {
+        // A legacy trial has no journal; launch_openpilot.sh counts its boots.
+        unlink(&staging.join(".update-trial.attempts"))?;
+        return Ok(true);
+    };
+    let mut j: Journal = identity::read_json(&dir.join("journal.json"))?;
+    if !names_trial(expected, &j) {
+        return Err(invalid("trial nonce mismatch"));
+    }
+    match j.state.as_str() {
+        "HEALTHY" | "COMMITTED" => return Ok(true),
+        "TRIAL" => verify_trial(root, staging, &dir, &j)?,
+        _ => return Err(invalid("update is not on trial")),
+    }
+    j.state = "HEALTHY".into();
+    json(&dir.join("journal.json"), &j)?;
+    // The cleanup reports Stable again; receivers keep the first per update.
+    Observation::new(Kind::Stable, Trigger::Boot)
+        .identity(&Identity {
+            previous: j.previous,
+            target: j.target,
+            nonce: j.nonce,
+        })
+        .send(staging);
+    Ok(true)
+}
+
+/// Commits a healthy trial and removes what it replaced, only while parked.
+/// Returns false when that has to wait; calling again resumes it.
 pub fn confirm_trial(root: &Path, expected: &str, alive: impl FnOnce() -> bool) -> Result<bool> {
     let marker = trial_marker(root);
     let staging = marker.parent().unwrap();
@@ -1018,21 +1196,18 @@ fn confirm_trial_locked(
     if deadline.is_some_and(|limit| std::time::Instant::now() >= limit) {
         return Ok(false);
     }
-    if fs::read_to_string(marker).ok().as_deref() != Some(expected) || !alive() {
+    // The caller's own reading of the vehicle can predate the wait for the locks.
+    if fs::read_to_string(marker).ok().as_deref() != Some(expected) || !alive() || !parked(root) {
         return Ok(false);
     }
     if let Some(dir) = pending(staging)? {
         let mut j: Journal = identity::read_json(&dir.join("journal.json"))?;
-        if j.state != "TRIAL"
-            || !expected
-                .lines()
-                .any(|l| l.strip_prefix("nonce=") == Some(&j.nonce))
+        if !matches!(j.state.as_str(), "TRIAL" | "HEALTHY" | "COMMITTED")
+            || !names_trial(expected, &j)
         {
             return Err(invalid("trial nonce mismatch"));
         }
-        j.state = "COMMITTED".into();
-        json(&dir.join("journal.json"), &j)?;
-        committed(root, staging, &dir, &j)?;
+        return commit(root, staging, &dir, &mut j, Cleanup::Parked);
     } else {
         let fields: BTreeMap<_, _> = expected.lines().filter_map(|s| s.split_once('=')).collect();
         let backup = Path::new(
@@ -1097,8 +1272,15 @@ pub(super) fn boot(root: &Path, staging: &Path) -> Result<Option<bool>> {
     let journal = dir.join("journal.json");
     if journal.exists() {
         let mut j: Journal = identity::read_json(&journal)?;
-        if j.state == "COMMITTED" {
-            committed(root, staging, &dir, &j)?;
+        if matches!(j.state.as_str(), "HEALTHY" | "COMMITTED") {
+            // Proved on an earlier boot; IsOnroad can be stale here. A launcher
+            // restarted beside a live manager leaves the cleanup for later, and
+            // no cleanup problem keeps the running version from starting.
+            if let Err(error) = require_fresh_start(root)
+                .and_then(|()| commit(root, staging, &dir, &mut j, Cleanup::Boot))
+            {
+                eprintln!("update cleanup deferred: {error}");
+            }
             return Ok(Some(false));
         }
         let p: Plan = identity::read_json(&dir.join("plan.json"))?;

@@ -391,6 +391,40 @@ function renderGitPullStatus(status = {}, restart = null) {
   }
 }
 
+// One short line for a card; the toast and the log keep the full text.
+function updateFailureReason(text) {
+  const line = String(text || "").split("\n").map(part => part.trim()).filter(Boolean).pop() || "";
+  const reason = line.replace(/^(fatal|error):\s*/i, "").replace(/^unable to access '[^']*':\s*/i, "");
+  return reason.length > 60 ? `${reason.slice(0, 59)}…` : reason;
+}
+
+function updateFailureMessage(status, auto) {
+  const join = (message, ...details) => [message, ...details.filter(Boolean)].join(" · ");
+  if (status.request_error) {
+    return join(getUIText("nordic_update_request_failed", "Device did not answer"), updateFailureReason(status.request_error));
+  }
+  if (status.state === "fetch_error") {
+    return join(getUIText("nordic_update_fetch_failed", "Cannot reach the update server"),
+      updateFailureReason(status.fetch_error || status.error));
+  }
+  if (status.state === "no_upstream") return getUIText("nordic_update_no_upstream", "No update branch is set");
+  if (status.state === "error") {
+    return join(getUIText("nordic_update_git_failed", "Cannot read the installed version"), updateFailureReason(status.error));
+  }
+  if (auto.status === "reboot_blocked") {
+    return join(getUIText("nordic_update_reboot_blocked", "Automatic reboot blocked"), auto.error_code);
+  }
+  if (auto.error_code === "reboot_monitor_failed") {
+    return join(getUIText("nordic_update_reboot_failed", "Automatic reboot failed"),
+      updateFailureReason(auto.error), auto.error_code);
+  }
+  if (auto.status === "error") {
+    return join(getUIText("nordic_update_auto_failed", "Automatic update failed"),
+      updateFailureReason(auto.error), auto.error_code);
+  }
+  return getUIText("nordic_update_unknown", "Update status unavailable");
+}
+
 function gitUpdateView(status = {}, restart = null) {
   const rebooting = restart?.phase === "requested";
   const auto = status.auto_update || {};
@@ -399,6 +433,7 @@ function gitUpdateView(status = {}, restart = null) {
   const jobs = typeof toolsNotificationJobs === "undefined" ? [] : toolsNotificationJobs;
   const waiting = jobs.some(job => job?.status === "running" && /^(git_|rebuild_all$)/.test(job.action)) ||
     (!failed && (status.state === "busy" || auto.status === "waiting"));
+  const trialPending = auto.status === "waiting" && auto.error_code === "trial_pending";
   const differentTarget = target => Boolean(status.head && target && target !== status.head);
   const ready = status.staged_update?.ready === true || (status.available === true && (
     (auto.status === "reboot_pending" && differentTarget(auto.target_head)) ||
@@ -408,12 +443,18 @@ function gitUpdateView(status = {}, restart = null) {
     (status.state && status.state !== "ok" && status.state !== "busy") ||
     !Number.isSafeInteger(behind) || behind < 0);
   const hasUpdates = behind > 0 && !hasError && !waiting && !ready && status.available === true;
+  // A staged update stays ready to apply by hand when its automatic reboot failed.
+  const rebootFailed = auto.status === "reboot_blocked" ||
+    (auto.status === "error" && auto.error_code === "reboot_monitor_failed");
+  const readyMessage = getUIText("nordic_update_ready", "Update ready · Awaiting reboot");
   const message = rebooting ? getUIText("nordic_update_rebooting", "Restart requested · Waiting for the device")
-    : ready ? getUIText("nordic_update_ready", "Update ready · Awaiting reboot")
-    : waiting ? getUIText("nordic_update_busy", "Update in progress")
+    : ready ? (rebootFailed ? `${readyMessage} · ${updateFailureMessage({}, auto)}` : readyMessage)
+    : waiting ? (trialPending
+      ? getUIText("nordic_update_trial_pending", "Confirming the installed update")
+      : getUIText("nordic_update_busy", "Update in progress"))
     : hasUpdates ? getUIText("nordic_update_count", "{count} updates available", { count: behind })
     : !hasError && !waiting && status.available === true && behind === 0 ? getUIText("nordic_latest", "Software up to date")
-    : getUIText("nordic_update_unknown", "Update status unavailable");
+    : updateFailureMessage(status, auto);
   return { ready, behind, waiting, hasError, hasUpdates, rebooting, message };
 }
 
@@ -474,9 +515,9 @@ async function refreshGitPullStatus(options = {}) {
       if (handleWebAutoUpdateStatus(gitPullStatus)) options.onAutoUpdateError?.();
       return gitPullStatus;
     })
-    .catch(() => {
+    .catch((error) => {
       if (revision === gitPullStatusRevision) {
-        gitPullStatus = { available: false };
+        gitPullStatus = { available: false, request_error: error?.message || "request failed" };
         gitPullStatusLoadedAt = 0;
         renderGitPullStatus(gitPullStatus, updateRestart);
       }

@@ -7,7 +7,11 @@ use std::{path::PathBuf, sync::Arc};
 pub struct Notify;
 
 impl Notify {
-    pub fn new(_service: Arc<git_status::Service>, _params: Option<Params>, _state: PathBuf) -> Self {
+    pub fn new(
+        _service: Arc<git_status::Service>,
+        _params: Option<Params>,
+        _state: PathBuf,
+    ) -> Self {
         Self
     }
 

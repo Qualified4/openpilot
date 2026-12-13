@@ -25,6 +25,24 @@ fn force<T>(request: &Request<T>) -> bool {
     })
 }
 
+/// The recorded automatic update, without a failure this checkout already outlived.
+fn auto_update(status: &Status, store: &Store, staging: &std::path::Path) -> Value {
+    let mut state = store.auto_update();
+    if crate::auto_update::settled(
+        &state,
+        status.head.as_deref().unwrap_or(""),
+        status.latest(),
+        staging.join(".update-trial").exists(),
+    ) {
+        for (name, value) in [("status", "idle"), ("error_code", ""), ("error", "")] {
+            if let Err(error) = crate::json_fields::set(&mut state, name, Value::text(value)) {
+                eprintln!("Git status automatic update: {error}");
+            }
+        }
+    }
+    state
+}
+
 fn payload(status: Status, store: &Store, repository: &std::path::Path) -> Value {
     let state = match status.state {
         State::Error => "error",
@@ -36,6 +54,7 @@ fn payload(status: Status, store: &Store, repository: &std::path::Path) -> Value
     let staging = std::env::var_os("STAGING_ROOT")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| openpilot_update_notify::staging(repository));
+    let auto_update = auto_update(&status, store, &staging);
     let mut fields = vec![
         ("ok", Value::Bool(true)),
         ("staged_update", staged::status(repository, &staging)),
@@ -63,7 +82,7 @@ fn payload(status: Status, store: &Store, repository: &std::path::Path) -> Value
     if let Some(error) = status.fetch_error {
         fields.push(("fetch_error", Value::text(&error)));
     }
-    fields.push(("auto_update", store.auto_update()));
+    fields.push(("auto_update", auto_update));
     Value::Object(
         fields
             .into_iter()

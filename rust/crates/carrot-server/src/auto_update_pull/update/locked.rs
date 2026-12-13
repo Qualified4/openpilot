@@ -73,7 +73,10 @@ impl Update {
                 ErrorEvent {
                     detail: output,
                     blocked: false,
-                    fields: Value::object([]),
+                    fields: Value::object([(
+                        "target_head",
+                        Value::text(status.target_head.as_deref().unwrap_or("")),
+                    )]),
                 },
             )?;
             return Ok(unchanged());

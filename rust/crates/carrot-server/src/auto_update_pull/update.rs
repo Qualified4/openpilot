@@ -40,8 +40,10 @@ pub(crate) fn rejected_reason(repository: &std::path::Path, head: &str) -> Optio
         return None;
     }
     Some(
-        std::fs::read_to_string(rejected.join("reason.txt"))
-            .map_or_else(|_| "startup could not install it".into(), |r| r.trim().to_owned()),
+        std::fs::read_to_string(rejected.join("reason.txt")).map_or_else(
+            |_| "startup could not install it".into(),
+            |r| r.trim().to_owned(),
+        ),
     )
 }
 
@@ -87,6 +89,7 @@ impl Update {
                 return Err(git_status::Failure::Cancelled.into());
             }
         };
+        self.clear_settled(&status)?;
         let value = Value::object([
             ("available", Value::Bool(status.available)),
             (
@@ -138,6 +141,23 @@ impl Update {
         result
     }
 
+    /// Drops a recorded failure, and its device alert, once it no longer applies.
+    fn clear_settled(&self, status: &git_status::Status) -> Result<(), UpdateFailure> {
+        let staging = staging(&self.pull.service.repository().directory);
+        if auto_update::settled(
+            &self.pull.store.auto_update(),
+            status.head.as_deref().unwrap_or(""),
+            status.latest(),
+            staging.join(".update-trial").exists(),
+        ) && self.pull.event(
+            "idle",
+            &Value::object([("error_code", Value::text("")), ("error", Value::text(""))]),
+        )? {
+            self.pull.alert(false, &Value::Null);
+        }
+        Ok(())
+    }
+
     fn waiting(&self, message: &str) -> Result<(), UpdateFailure> {
         if self
             .pull
@@ -167,7 +187,10 @@ mod tests {
         let repository = temp.path().join("openpilot");
         let (rejected, other) = ("c".repeat(40), "d".repeat(40));
         assert_eq!(super::rejected_reason(&repository, &rejected), None);
-        let directory = temp.path().join("safe_staging").join(format!("rejected-{rejected}"));
+        let directory = temp
+            .path()
+            .join("safe_staging")
+            .join(format!("rejected-{rejected}"));
         std::fs::create_dir_all(&directory).unwrap();
         assert_eq!(
             super::rejected_reason(&repository, &rejected).as_deref(),
@@ -179,5 +202,196 @@ mod tests {
             Some("Update not installed: x")
         );
         assert_eq!(super::rejected_reason(&repository, &other), None);
+    }
+
+    use super::{super::Effects, *};
+    use crate::git_state::{Store, Time};
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Mutex};
+
+    fn git(root: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn script(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn process_child() {
+        if let Some(request) = std::env::var_os("TEST_UPDATE_CHILD_REQUEST") {
+            // The script parked the real stdout on 9, away from libtest's own lines.
+            let stdout = fs::OpenOptions::new()
+                .write(true)
+                .open("/proc/self/fd/9")
+                .unwrap();
+            rustix::stdio::dup2_stdout(stdout).unwrap();
+            let request = fs::File::open(request).unwrap();
+            openpilot_process_supervision::run_child(request).unwrap();
+        }
+    }
+
+    struct Fixture {
+        temp: tempfile::TempDir,
+        root: std::path::PathBuf,
+        store: Arc<Store>,
+        alerts: Arc<Mutex<Vec<bool>>>,
+        update: Update,
+    }
+
+    fn clock() -> Time {
+        Time {
+            seconds: Value::integer(100),
+            nanoseconds: Value::integer(100_000_000_000_i64),
+        }
+    }
+
+    fn fixture() -> Fixture {
+        fixture_with_clock(Arc::new(|_: &Path| clock()))
+    }
+
+    fn fixture_with_clock(tick: Arc<dyn Fn(&Path) -> Time + Send + Sync>) -> Fixture {
+        let temp = tempfile::tempdir().unwrap();
+        let (origin, root) = (temp.path().join("origin"), temp.path().join("openpilot"));
+        fs::create_dir(&origin).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(temp.path(), &["clone", "-q", "origin", "openpilot"]);
+        let launcher = temp.path().join("process-child");
+        script(
+            &launcher,
+            &format!(
+                "exec 9>&1 >/dev/null\nTEST_UPDATE_CHILD_REQUEST=\"$1\" exec '{}' --exact auto_update_pull::update::tests::process_child --nocapture",
+                std::env::current_exe().unwrap().display()
+            ),
+        );
+        let repository = || git_status::Repository {
+            directory: root.clone(),
+            lock: temp.path().join("git.lock"),
+            launcher: launcher.clone(),
+        };
+        let state = temp.path().join("state");
+        let store = Arc::new(Store::new(state.clone()));
+        let alerts = Arc::new(Mutex::new(Vec::new()));
+        let shown = Arc::clone(&alerts);
+        let pull = Pull::new(
+            repository(),
+            Arc::clone(&store),
+            Effects {
+                clock: Arc::new(move || tick(&state)),
+                alert: Arc::new(move |show, _| {
+                    shown.lock().unwrap().push(show);
+                    Ok(())
+                }),
+                notify: Arc::new(|_| Box::pin(async { Ok(()) })),
+            },
+        );
+        let update = Update::new(
+            pull,
+            repo_update::Recovery::new(repository()),
+            Policy {
+                ready: Box::new(|| true),
+                monotonic: Arc::new(|| 1000.),
+            },
+        );
+        Fixture {
+            temp,
+            root,
+            store,
+            alerts,
+            update,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_outlived_failure_and_its_alert_are_cleared_without_a_new_update() {
+        let mut f = fixture();
+        f.store
+            .write_event(
+                &Value::text("error"),
+                &Value::object([
+                    ("error_code", Value::text("runtime_package_failed")),
+                    ("error", Value::text("another update is on trial")),
+                    (
+                        "target_head",
+                        Value::text(&git(&f.root, &["rev-parse", "HEAD"])),
+                    ),
+                ]),
+                &clock(),
+            )
+            .unwrap();
+        let (_keep, stopped) = watch::channel(false);
+        f.update.run(stopped).await.unwrap();
+        let state = f.store.auto_update();
+        assert!(state.get("status").text_eq("idle"));
+        assert!(state.get("error_code").text_eq("") && state.get("error").text_eq(""));
+        assert_eq!(*f.alerts.lock().unwrap(), [false]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_names_its_own_target_and_stays_reported() {
+        // The pull reads the clock for the attempt, then once per saved event.
+        // Only the second save, "pulling", finds its temporary file blocked.
+        let calls = Mutex::new(0);
+        let mut f = fixture_with_clock(Arc::new(move |state: &Path| {
+            let mut calls = calls.lock().unwrap();
+            *calls += 1;
+            match *calls {
+                2 => fs::create_dir(state.join("git.json.tmp")).unwrap(),
+                3 => fs::remove_dir(state.join("git.json.tmp")).unwrap(),
+                _ => {}
+            }
+            clock()
+        }));
+        let head = git(&f.root, &["rev-parse", "HEAD"]);
+        f.store
+            .write_event(
+                &Value::text("reboot_pending"),
+                &Value::object([("target_head", Value::text(&head))]),
+                &clock(),
+            )
+            .unwrap();
+        let origin = f.temp.path().join("origin");
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let target = git(&origin, &["rev-parse", "HEAD"]);
+        let (_keep, stopped) = watch::channel(false);
+        // The second run would clear a failure that looked settled.
+        for _ in 0..2 {
+            f.update.run(stopped.clone()).await.unwrap();
+            let state = f.store.auto_update();
+            assert!(state.get("status").text_eq("error"), "{state:?}");
+            assert!(state.get("error_code").text_eq("state_write_failed"));
+            assert!(state.get("target_head").text_eq(&target));
+            assert!(!auto_update::settled(&state, &head, false, false));
+        }
+        assert_eq!(*f.alerts.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test]
+    async fn an_update_found_during_the_trial_waits_instead_of_failing() {
+        let mut f = fixture();
+        git(
+            &f.temp.path().join("origin"),
+            &["commit", "-q", "--allow-empty", "-m", "two"],
+        );
+        script(
+            &f.root.join("rust/bin/openpilot-runtime-install"),
+            "echo 'Error: another update is on trial; waiting for it to be confirmed' >&2; exit 1",
+        );
+        let (_keep, stopped) = watch::channel(false);
+        let (_, updated, _) = f.update.run(stopped).await.unwrap();
+        assert!(!updated);
+        let state = f.store.auto_update();
+        assert!(state.get("status").text_eq("waiting"), "{state:?}");
+        assert!(state.get("error_code").text_eq(auto_update::TRIAL_PENDING));
+        assert_eq!(*f.alerts.lock().unwrap(), [false]);
     }
 }

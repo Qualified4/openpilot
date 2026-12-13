@@ -107,23 +107,7 @@ fn is_confirmed_offroad(paths: &Paths) -> bool {
 }
 
 fn is_confirmed_offroad_with_prefix(paths: &Paths, prefix: Result<String, env::VarError>) -> bool {
-    let path = match prefix {
-        Err(env::VarError::NotPresent) => paths.data.join("params/d/IsOnroad"),
-        Err(env::VarError::NotUnicode(_)) => return false,
-        Ok(prefix) if prefix.is_empty() => paths.data.join("params/IsOnroad"),
-        Ok(prefix)
-            if prefix.len() <= 100
-                && prefix
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) =>
-        {
-            paths.data.join("params").join(prefix).join("IsOnroad")
-        }
-        Ok(_) => return false,
-    };
-    fs::read_to_string(&path)
-        .ok()
-        .is_some_and(|value| value.trim() == "0")
+    openpilot_runtime_installer::transaction::confirmed_offroad(&paths.data, prefix)
 }
 
 fn process_state_and_ppid(pid: u32) -> Option<(char, u32)> {
@@ -226,6 +210,8 @@ fn trial_watcher_with_timeout(
         &paths.repository,
     ))
     .ok();
+    let mut healthy =
+        openpilot_runtime_installer::transaction::trial_healthy(&paths.repository).unwrap_or(false);
     let mut deadline = None;
     let mut retry_at: Option<Instant> = None;
     let cleanup = paths.data.join("safe_staging/.legacy-cleanup-pending");
@@ -239,49 +225,78 @@ fn trial_watcher_with_timeout(
         }
         if let Some(marker) = trial.as_deref() {
             let now = Instant::now();
-            // Never run heavy trial confirmation I/O or abort/rollback unless
-            // offroad is positively confirmed (fail-closed on onroad or I/O error).
-            if !is_confirmed_offroad(paths) {
+            let offroad = is_confirmed_offroad(paths);
+            if !offroad {
                 deadline = Some(now + timeout);
-                return handoff::TickAction::Continue;
             }
             let limit = *deadline.get_or_insert_with(|| now + timeout);
             // Enforce expiration strictly before accepting a late ready signal.
-            if now >= limit {
+            if !healthy && now >= limit {
                 return handoff::TickAction::Abort(format!(
                     "update trial did not become healthy within {} seconds",
                     timeout.as_secs()
                 ));
             }
-            if trial_ready_live(&trial_paths.trial_ready, child.id())
-                && retry_at.is_none_or(|t| now >= t)
+            let child_pid = child.id();
+            if (healthy && !offroad)
+                || retry_at.is_some_and(|t| now < t)
+                || !(healthy || trial_ready_live(&trial_paths.trial_ready, child_pid))
             {
-                let child_pid = child.id();
-                match openpilot_runtime_installer::transaction::confirm_trial_until(
+                return handoff::TickAction::Continue;
+            }
+            let proven = healthy;
+            let mut alive = || {
+                matches!(child.try_wait(), Ok(None))
+                    && (proven || trial_ready_live(&trial_paths.trial_ready, child_pid))
+            };
+            // Without a positive offroad reading only the small HEALTHY record
+            // is written; removing the old generation waits until parked.
+            let result = if !offroad {
+                openpilot_runtime_installer::transaction::mark_trial_healthy(
+                    &paths.repository,
+                    marker,
+                    now + Duration::from_millis(250),
+                    alive,
+                )
+            } else {
+                let limit = if proven {
+                    now + Duration::from_secs(1)
+                } else {
+                    limit
+                };
+                openpilot_runtime_installer::transaction::confirm_trial_until(
                     &paths.repository,
                     marker,
                     limit,
-                    || {
-                        Instant::now() < limit
-                            && matches!(child.try_wait(), Ok(None))
-                            && is_confirmed_offroad(paths)
-                            && trial_ready_live(&trial_paths.trial_ready, child_pid)
-                    },
-                ) {
-                    Ok(true) => {
-                        trial = None;
-                        retry_at = None;
-                        cleanup_at = cleanup.is_file().then(Instant::now);
-                    }
-                    Ok(false) => {
-                        // Ready marker disappeared, UI died, vehicle went onroad, or manager exited.
-                        retry_at = Some(now + Duration::from_millis(250));
-                    }
-                    Err(e) => {
-                        eprintln!("update trial: {e}");
-                        retry_at = Some(now + Duration::from_secs(1));
-                    }
+                    || Instant::now() < limit && is_confirmed_offroad(paths) && alive(),
+                )
+            };
+            retry_at = match result {
+                Ok(true) if offroad => {
+                    trial = None;
+                    cleanup_at = cleanup.is_file().then(Instant::now);
+                    None
                 }
+                Ok(true) => {
+                    healthy = true;
+                    None
+                }
+                // Ready marker disappeared, UI died, vehicle changed state, or manager exited.
+                Ok(false) => {
+                    // A drive can interrupt the cleanup of a committed update.
+                    healthy |=
+                        openpilot_runtime_installer::transaction::trial_healthy(&paths.repository)
+                            .unwrap_or(false);
+                    Some(now + Duration::from_millis(250))
+                }
+                Err(e) => {
+                    eprintln!("update trial: {e}");
+                    Some(now + Duration::from_secs(1))
+                }
+            };
+            // Staging the next update also finishes a healthy trial.
+            if healthy && !on_trial(paths) {
+                trial = None;
             }
         }
         handoff::TickAction::Continue
@@ -1272,6 +1287,90 @@ mod manager_trial_tests {
             marker.exists(),
             "trial marker must remain deferred while vehicle stays onroad"
         );
+    }
+
+    #[test]
+    fn driving_records_a_healthy_delta_trial_and_parking_finishes_it() {
+        let (temp, paths, marker) = setup_trial_fixture();
+        let onroad = paths.data.join("params/d/IsOnroad");
+        fs::write(&onroad, "1").unwrap();
+        let nonce = "abc123def456";
+        let (previous, target) = ("a".repeat(40), "b".repeat(40));
+        let store = paths.repository.join("rust/.runtime-packages");
+        let generation = |sha: &str, suffix: &str| format!("gen-{sha}-{}-{suffix}", "c".repeat(64));
+        let (old, new) = (generation(&previous, "old"), generation(&target, nonce));
+        for name in [old.as_str(), new.as_str(), ".pins"] {
+            fs::create_dir_all(store.join(name)).unwrap();
+        }
+        std::os::unix::fs::symlink(
+            std::path::Path::new(".runtime-packages").join(&new),
+            paths.repository.join("rust/.runtime-active"),
+        )
+        .unwrap();
+        let delta = marker.with_file_name("delta").join(nonce);
+        fs::create_dir_all(delta.join("backup")).unwrap();
+        let journal = delta.join("journal.json");
+        fs::write(
+            &journal,
+            serde_json::json!({
+                "state": "TRIAL", "nonce": nonce, "previous": previous, "target": target,
+                "old_gen": old, "new_gen": new, "attempt": 1,
+                "git_tx_active": false, "lock_paths": [],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            delta.join("plan.json"),
+            serde_json::json!({
+                "schema": 1, "nonce": nonce, "previous": previous, "target": target,
+                "branch": null, "tracking": null, "old_gen": old, "new_gen": new,
+                "entries": [], "need_bytes": 0,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            &marker,
+            format!(
+                "mode=delta\nnonce={nonce}\nbackup=delta/{nonce}\nprevious={previous}\ntarget={target}\n"
+            ),
+        )
+        .unwrap();
+
+        let file = File::create(temp.path().join("lock")).unwrap();
+        let stopped = AtomicBool::new(false);
+        let mut manager = Command::new(env::current_exe().unwrap());
+        manager
+            .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
+            .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
+            .env("DELTA_TEST_READY_DELAY_MS", "50")
+            .env("DELTA_TEST_MANAGER_MS", "2000")
+            .stdout(Stdio::null());
+        file.lock().unwrap();
+        let mut watch = trial_watcher_with_timeout(&paths, Duration::from_millis(250));
+        let mut healthy_at: Option<Instant> = None;
+        let status = handoff::run_with_trial(manager, &file, &stopped, None, true, |child, tp| {
+            let action = watch(child, tp);
+            match healthy_at {
+                None if fs::read_to_string(&journal).is_ok_and(|j| j.contains("HEALTHY")) => {
+                    healthy_at = Some(Instant::now());
+                }
+                // Longer than the trial timeout: a proven update is not aborted.
+                Some(at) if at.elapsed() < Duration::from_millis(400) => {
+                    assert!(delta.join("backup").is_dir() && store.join(&old).is_dir());
+                    assert!(marker.exists());
+                }
+                Some(_) => fs::write(&onroad, "0").unwrap(),
+                None => {}
+            }
+            action
+        })
+        .unwrap();
+        assert!(status.success());
+        assert!(healthy_at.is_some(), "driving must record HEALTHY");
+        assert!(!marker.exists() && !delta.exists() && !store.join(&old).exists());
+        assert!(store.join(&new).is_dir());
     }
 
     #[test]

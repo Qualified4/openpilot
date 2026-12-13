@@ -61,6 +61,12 @@ impl Pull {
                 fields.push((key.clone(), value.clone()));
             }
         }
+        // Saved fields are merged: without a target of its own this failure would
+        // inherit the last update's, which may already be running.
+        let target: Vec<u32> = "target_head".chars().map(u32::from).collect();
+        if !fields.iter().any(|(key, _)| *key == target) {
+            fields.push((target, Value::text("")));
+        }
         let status = if event.blocked {
             "reboot_blocked"
         } else {

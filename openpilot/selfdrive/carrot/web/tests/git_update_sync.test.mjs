@@ -74,7 +74,7 @@ test("poll, TTL hit, manual completion, reboot and disconnect keep both cards an
   assert.equal(ctx.showManualStagedUpdate({ reboot_required: true, staged_commit: "next" }), false);
   ctx.getJson = async () => { throw new Error("offline"); };
   await ctx.refreshGitPullStatus({ force: true });
-  expectUi("nordic_update_unknown");
+  expectUi("nordic_update_request_failed · offline");
 });
 
 test("marker, automatic pending and legacy readiness are qualified by their source", async () => {
@@ -86,12 +86,50 @@ test("marker, automatic pending and legacy readiness are qualified by their sour
     [{ available: true, behind: 0, head: "old" }, "nordic_update_ready"],
     [latest, "nordic_latest"],
     [{ available: false, state: "fetch_error", staged_update: { ready: true } }, "nordic_update_ready"],
-    [{ available: false, state: "fetch_error", staged_update: { ready: false } }, "nordic_update_unknown"],
+    [{ available: false, state: "fetch_error", staged_update: { ready: false } }, "nordic_update_fetch_failed"],
   ]) {
     ctx.getJson = async () => status;
     await ctx.refreshGitPullStatus({ force: true });
     expectUi(message, message === "nordic_update_ready" ? "nordic_reboot_apply" : undefined);
   }
+});
+
+test("a staged update keeps its reboot button and names why the automatic reboot failed", async () => {
+  const { ctx, expectUi } = fixture();
+  for (const [auto_update, reason] of [
+    [{ status: "error", error_code: "reboot_monitor_failed", error: "Params unavailable" },
+      " · nordic_update_reboot_failed · Params unavailable · reboot_monitor_failed"],
+    [{ status: "reboot_blocked", error_code: "duplicate_reboot_blocked" },
+      " · nordic_update_reboot_blocked · duplicate_reboot_blocked"],
+    [{ status: "reboot_pending" }, ""],
+  ]) {
+    ctx.getJson = async () => ({ ...latest, behind: 1, staged_update: { ready: true }, auto_update });
+    await ctx.refreshGitPullStatus({ force: true });
+    expectUi(`nordic_update_ready${reason}`, "nordic_reboot_apply");
+  }
+});
+
+test("each kind of failure names its own cause", async () => {
+  const { ctx, expectUi } = fixture();
+  const auto = fields => ({ ...latest, behind: 1, auto_update: { status: "error", ...fields } });
+  for (const [status, message] of [
+    [{ available: false, state: "fetch_error",
+      error: "fatal: unable to access 'https://example.com/a.git/': Could not resolve host: example.com" },
+    "nordic_update_fetch_failed · Could not resolve host: example.com"],
+    [{ available: false, state: "no_upstream", error: "no upstream branch" }, "nordic_update_no_upstream"],
+    [{ available: false, state: "error", error: "not a git repository" }, "nordic_update_git_failed · not a git repository"],
+    [auto({ error: "checksum mismatch", error_code: "runtime_package_failed" }),
+      "nordic_update_auto_failed · checksum mismatch · runtime_package_failed"],
+    [auto({ status: "reboot_blocked", error_code: "duplicate_reboot_blocked" }),
+      "nordic_update_reboot_blocked · duplicate_reboot_blocked"],
+    [auto({ status: "waiting", error_code: "trial_pending" }), "nordic_update_trial_pending"],
+    [{}, "nordic_update_unknown"],
+  ]) {
+    ctx.getJson = async () => status;
+    await ctx.refreshGitPullStatus({ force: true });
+    expectUi(message);
+  }
+  assert.ok(ctx.updateFailureReason("x".repeat(500)).length <= 60);
 });
 
 test("busy and automatic waiting show progress on both cards", async () => {

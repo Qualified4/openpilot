@@ -279,6 +279,56 @@ mod tests {
     use std::fs;
 
     #[tokio::test]
+    async fn a_failure_for_the_running_head_is_not_reported() {
+        use crate::{git_state, Value};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("active");
+        fs::create_dir_all(&root).unwrap();
+        let service = Service::with_clock(
+            Repository {
+                directory: root,
+                lock: tmp.path().join("lock"),
+                launcher: "unused".into(),
+            },
+            || 100.,
+        );
+        let target = "b".repeat(40);
+        let store = git_state::Store::new(tmp.path().join("state"));
+        store
+            .write_event(
+                &Value::text("error"),
+                &Value::object([
+                    ("error_code", Value::text("runtime_package_failed")),
+                    ("error", Value::text("old")),
+                    ("target_head", Value::text(&target)),
+                ]),
+                &git_state::Time {
+                    seconds: Value::integer(100),
+                    nanoseconds: Value::integer(1),
+                },
+            )
+            .unwrap();
+        let request = hyper::Request::get("/api/tools/git_status")
+            .body(())
+            .unwrap();
+        for (head, status, code) in [
+            ("a".repeat(40), "error", "runtime_package_failed"),
+            (target, "idle", ""),
+        ] {
+            // The remote cannot be read, so only the running head decides.
+            let mut cached = Status::error("offline", 100.).unwrap();
+            cached.state = State::FetchError;
+            cached.head = Some(head);
+            *service.cache.lock().unwrap() = Some(cached);
+            let response = crate::tools_git_status::handle(&request, &service, &store).await;
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["auto_update"]["status"], status);
+            assert_eq!(value["auto_update"]["error_code"], code);
+        }
+    }
+
+    #[tokio::test]
     async fn warm_status_reads_finalized_marker_on_every_request() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("active");

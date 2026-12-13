@@ -4,7 +4,10 @@ use crate::{activation::sync_directory, checkout_sha, identity, invalid, Options
 use openpilot_update_notify::{
     self as notify, Component, Identity, Kind, Observation, Producer, Trigger,
 };
-pub use patch::{confirm_trial, confirm_trial_until, retry_legacy_cleanup, rollback_delta};
+pub use patch::{
+    confirm_trial, confirm_trial_until, mark_trial_healthy, retry_legacy_cleanup, rollback_delta,
+    trial_healthy,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -17,6 +20,8 @@ use std::{
 
 const READY: &str = ".runtime-update-ready.json";
 const JOURNAL: &str = ".runtime-update-journal.json";
+/// Carrot Web recognizes this text and waits instead of reporting a failure.
+const TRIAL_PENDING: &str = "another update is on trial; waiting for it to be confirmed";
 const PENDING_PREFIX: &str = ".pending-update-";
 const PENDING_NONCE_LENGTH: usize = 6;
 
@@ -762,9 +767,7 @@ pub fn prepare(options: StageOptions, download: &impl super::Download) -> Result
             "pending activation journal requires startup recovery",
         ));
     }
-    if patch::pending(&staging)?.is_some() || staging.join(".update-trial").exists() {
-        return Err(invalid("another update is on trial or requires recovery"));
-    }
+    patch::settle(&root, &staging)?;
     let capable = git(
         &source,
         &["show", &format!("{target}:rust/tools/ensure_runtime.sh")],
@@ -1313,6 +1316,30 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
     notice(Kind::Exchanged, Some(ready.target_commit.clone()));
     notice(Kind::Stabilize, Some(ready.target_commit.clone()));
     Ok(true)
+}
+
+/// Whether the vehicle is positively offroad. An onroad, missing or unreadable
+/// `IsOnroad`, or an invalid `OPENPILOT_PREFIX`, all count as driving.
+pub fn confirmed_offroad(
+    data: &Path,
+    prefix: std::result::Result<String, std::env::VarError>,
+) -> bool {
+    use std::env::VarError;
+    let path = match prefix {
+        Err(VarError::NotPresent) => data.join("params/d/IsOnroad"),
+        Err(VarError::NotUnicode(_)) => return false,
+        Ok(prefix) if prefix.is_empty() => data.join("params/IsOnroad"),
+        Ok(prefix)
+            if prefix.len() <= 100
+                && prefix
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) =>
+        {
+            data.join("params").join(prefix).join("IsOnroad")
+        }
+        Ok(_) => return false,
+    };
+    fs::read_to_string(path).is_ok_and(|value| value.trim() == "0")
 }
 
 /// `<data>/safe_staging/.update-trial`: the first boots of an exchanged

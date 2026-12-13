@@ -52,6 +52,13 @@ export LD_LIBRARY_PATH="$RUST_LAUNCH_ROOT/rust/bin/lib${LD_LIBRARY_PATH:+:$LD_LI
 # The marker can also appear while the launcher runs (an exchange during this
 # boot), so the launcher is not exec'd.
 _trial="$(dirname -- "$RUST_LAUNCH_ROOT")/safe_staging/.update-trial"
+# A trial recorded as healthy while driving only awaits its cleanup.
+_trial_confirmed() {
+  local nonce
+  nonce=$(sed -n 's/^nonce=//p' "$_trial" | head -n 1)
+  [[ $nonce =~ ^[a-zA-Z0-9]+$ ]] &&
+    grep -qE '"state"[[:space:]]*:[[:space:]]*"(HEALTHY|COMMITTED)"' "${_trial%/*}/delta/$nonce/journal.json" 2>/dev/null
+}
 _rollback_notice() {
   "$RUST_LAUNCH_ROOT/rust/bin/openpilot-cweb-push" --update-notify-signal \
     "$RUST_LAUNCH_ROOT" automatic_rollback: "$1" '' '' </dev/null >/dev/null 2>&1 &
@@ -69,7 +76,7 @@ _launcher=$!
 trap 'kill -TERM "$_launcher" 2>/dev/null' TERM INT HUP
 # wait returns early for a trapped signal; keep waiting until the launcher exits.
 while :; do wait "$_launcher"; _status=$?; kill -0 "$_launcher" 2>/dev/null || break; done
-if [[ -f $_trial ]] && (( _status != 0 )); then
+if [[ -f $_trial ]] && (( _status != 0 )) && ! _trial_confirmed; then
   _rollback_notice rollback
   bash "$RUST_LAUNCH_ROOT/scripts/runtime_rollback.sh" --auto "the updated version stopped while starting (exit $_status)" || _rollback_notice rollback_failed
 fi

@@ -34,6 +34,10 @@ pub struct Status {
 }
 
 impl Status {
+    /// The remote was read and the checkout has nothing left to install.
+    pub(crate) fn latest(&self) -> bool {
+        matches!(self.state, State::Ok) && self.behind == 0
+    }
     pub(super) fn error(message: impl Into<String>, now: f64) -> Result<Self, super::Failure> {
         Ok(Self {
             available: false,

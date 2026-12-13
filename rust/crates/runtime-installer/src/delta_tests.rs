@@ -1298,6 +1298,9 @@ mod checkout_delta {
         if action == "confirm" {
             let marker = fs::read_to_string(staging.join(".update-trial")).unwrap();
             assert!(transaction::confirm_trial(&root, &marker, || true).unwrap());
+        } else if action == "confirm-interrupted" {
+            let marker = fs::read_to_string(staging.join(".update-trial")).unwrap();
+            assert!(!transaction::confirm_trial(&root, &marker, || true).unwrap());
         } else if action == "rollback" {
             transaction::rollback_delta(&root, &staging, "returned by hand").unwrap();
         } else {
@@ -1830,6 +1833,220 @@ exit 1
                 .starts_with("old_openpilot.")));
         }
     }
+    fn onroad(f: &Fixture, value: &str) {
+        fs::write(f.data.path().join("params/d/IsOnroad"), value).unwrap();
+    }
+    fn mark_healthy(f: &Fixture) {
+        let marker = fs::read_to_string(f.staging.join(".update-trial")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert!(transaction::mark_trial_healthy(&f.root, &marker, deadline, || true).unwrap());
+        assert!(transaction::trial_healthy(&f.root).unwrap());
+    }
+    #[test]
+    fn boots_that_only_ever_drive_keep_the_update_and_accept_the_next() {
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        f.child("", "boot", 0);
+        onroad(&f, "1");
+        for drive in 0..3 {
+            f.child("", "boot", 0);
+            assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.commits[0]);
+            if drive == 0 {
+                let dir = f.delta();
+                mark_healthy(&f);
+                // Nothing is removed while driving, not even on a repeat.
+                mark_healthy(&f);
+                assert!(dir.join("backup/COMPLETE").is_file());
+                assert!(dir.join("new").is_dir());
+                let store = f.root.join("rust/.runtime-packages");
+                assert_eq!(fs::read_dir(store.join(".pins")).unwrap().count(), 2);
+            } else {
+                assert!(!f.staging.join(".update-trial").exists());
+                assert_eq!(fs::read_dir(f.staging.join("delta")).unwrap().count(), 0);
+            }
+        }
+        assert!(!f
+            .staging
+            .join(format!("rejected-{}", f.commits[0]))
+            .exists());
+        onroad(&f, "0");
+        f.stage(&f.commits[1], 0).unwrap();
+        assert!(f.boot());
+        assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.commits[1]);
+    }
+    #[test]
+    fn staging_finishes_a_healthy_trial_only_while_parked() {
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        assert!(f.boot());
+        let refused = |f: &Fixture| {
+            let error = f.stage(&f.commits[1], 0).unwrap_err().to_string();
+            assert!(error.contains("another update is on trial"), "{error}");
+            assert!(f.delta().join("backup/COMPLETE").is_file());
+        };
+        refused(&f);
+        onroad(&f, "1");
+        mark_healthy(&f);
+        refused(&f);
+        onroad(&f, "0");
+        f.stage(&f.commits[1], 0).unwrap();
+        assert!(!f.staging.join(".update-trial").exists());
+        assert!(f.boot());
+        assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.commits[1]);
+        f.confirm();
+    }
+    fn journal_state(f: &Fixture) -> String {
+        let journal: serde_json::Value =
+            identity::read_json(&f.delta().join("journal.json")).unwrap();
+        journal["state"].as_str().unwrap().to_owned()
+    }
+    #[test]
+    fn a_drive_that_starts_while_waiting_for_the_locks_stops_the_cleanup() {
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        assert!(f.boot());
+        let marker = fs::read_to_string(f.staging.join(".update-trial")).unwrap();
+        // `alive` runs with both locks held, after the caller read "parked".
+        let confirmed = transaction::confirm_trial(&f.root, &marker, || {
+            onroad(&f, "1");
+            true
+        });
+        assert!(!confirmed.unwrap());
+        assert_eq!(journal_state(&f), "TRIAL");
+        assert!(f.delta().join("backup/COMPLETE").is_file());
+
+        mark_healthy(&f);
+        onroad(&f, "0");
+        let lock = fs::File::options()
+            .write(true)
+            .open(f.root.join("rust/.runtime-install.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        thread::scope(|scope| {
+            let staged = scope.spawn(|| f.stage(&f.commits[1], 0));
+            thread::sleep(Duration::from_millis(1500));
+            onroad(&f, "1");
+            lock.unlock().unwrap();
+            let error = staged.join().unwrap().unwrap_err().to_string();
+            assert!(error.contains("another update is on trial"), "{error}");
+        });
+        assert_eq!(journal_state(&f), "HEALTHY");
+        assert!(f.delta().join("backup/COMPLETE").is_file());
+    }
+    #[test]
+    fn a_drive_that_starts_during_the_cleanup_pauses_it_until_parked() {
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        assert!(f.boot());
+        let out = f
+            .child_command("", "confirm-interrupted")
+            .env("DELTA_TEST_DRIVE_AFTER", "new")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(journal_state(&f), "COMMITTED");
+        assert!(!f.delta().join("new").exists());
+        assert!(f.delta().join("backup/COMPLETE").is_file());
+        let generations = || {
+            fs::read_dir(f.root.join("rust/.runtime-packages"))
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("gen-"))
+                .count()
+        };
+        assert_eq!(generations(), 2);
+        assert!(transaction::trial_healthy(&f.root).unwrap());
+        assert!(f.stage(&f.commits[1], 0).is_err());
+        assert!(f.delta().join("backup/COMPLETE").is_file());
+
+        onroad(&f, "0");
+        f.confirm();
+        assert_eq!(generations(), 1);
+        assert!(!f.staging.join(".update-trial").exists());
+        f.stage(&f.commits[1], 0).unwrap();
+    }
+    #[test]
+    fn a_healthy_journal_that_disagrees_changes_nothing_and_still_boots() {
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        assert!(f.boot());
+        mark_healthy(&f);
+        let untouched = || {
+            assert!(f.stage(&f.commits[1], 0).is_err());
+            for _ in 0..3 {
+                f.child("", "boot", 0);
+            }
+            assert_eq!(journal_state(&f), "HEALTHY");
+            assert!(f.delta().join("backup/COMPLETE").is_file());
+            assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.commits[0]);
+        };
+
+        let marker = f.staging.join(".update-trial");
+        let ours = fs::read_to_string(&marker).unwrap();
+        let other = ours.replace("nonce=", "nonce=other");
+        fs::write(&marker, &other).unwrap();
+        untouched();
+        assert!(transaction::confirm_trial(&f.root, &other, || true).is_err());
+        assert_eq!(fs::read_to_string(&marker).unwrap(), other);
+        fs::write(&marker, &ours).unwrap();
+
+        let plan_path = f.delta().join("plan.json");
+        let plan = fs::read(&plan_path).unwrap();
+        let mut changed: serde_json::Value = serde_json::from_slice(&plan).unwrap();
+        changed["branch"] = "main".into();
+        changed["previous"] = "d".repeat(40).into();
+        fs::write(&plan_path, changed.to_string()).unwrap();
+        untouched();
+        fs::write(&plan_path, plan).unwrap();
+
+        let active = f.root.join("rust/.runtime-active");
+        let new = fs::read_link(&active).unwrap();
+        let old = fs::read_dir(f.root.join("rust/.runtime-packages"))
+            .unwrap()
+            .flatten()
+            .map(|e| Path::new(".runtime-packages").join(e.file_name()))
+            .find(|p| p.to_string_lossy().contains("/gen-") && *p != new)
+            .unwrap();
+        fs::remove_file(&active).unwrap();
+        symlink(&old, &active).unwrap();
+        untouched();
+        fs::remove_file(&active).unwrap();
+        symlink(&new, &active).unwrap();
+
+        f.child("", "boot", 0);
+        assert!(!marker.exists());
+        f.stage(&f.commits[1], 0).unwrap();
+    }
+    #[test]
+    fn a_healthy_trial_returns_by_hand_but_not_automatically() {
+        let f = Fixture::new();
+        f.stage(&f.commits[0], 0).unwrap();
+        assert!(f.boot());
+        onroad(&f, "1");
+        mark_healthy(&f);
+        // The script ends a real return with `sudo reboot`: never reach the host's.
+        let bin = f.data.path().join("stub-bin");
+        let called = f.data.path().join("sudo-called");
+        fs::create_dir(&bin).unwrap();
+        fs::write(
+            bin.join("sudo"),
+            format!("#!/bin/sh\ntouch '{}'\n", called.display()),
+        )
+        .unwrap();
+        fs::set_permissions(bin.join("sudo"), fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new("bash")
+            .arg(f.root.join("scripts/runtime_rollback.sh"))
+            .args(["--auto", "the updated version stopped"])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(!called.exists());
+        assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.commits[0]);
+        assert!(transaction::trial_healthy(&f.root).unwrap());
+        transaction::rollback_delta(&f.root, &f.staging, "returned by hand").unwrap();
+        assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.previous);
+    }
     #[test]
     fn stable_notice_and_deferred_parked_cleanup() {
         use openpilot_update_notify::{Kind, Observation, DIRECTORY, SOCKET};
@@ -1848,15 +2065,24 @@ exit 1
         socket
             .set_read_timeout(Some(std::time::Duration::from_secs(1)))
             .unwrap();
-        f.confirm();
+        mark_healthy(&f);
         let mut buf = [0; 8192];
         let n = socket.recv(&mut buf).unwrap();
         let event: Observation = serde_json::from_slice(&buf[..n]).unwrap();
         assert_eq!(event.kind, Kind::Stable);
         assert_eq!(event.to.as_ref(), Some(&f.commits[0]));
+        assert!(backup.is_dir());
+        fs::write(&onroad, "0").unwrap();
+        // An edited checkout is not disposable yet, so its cleanup stays pending.
+        fs::write(backup.join("edited"), "").unwrap();
+        f.confirm();
         assert!(!f.staging.join(".update-last").exists());
         assert!(backup.is_dir());
         assert!(f.staging.join(".legacy-cleanup-pending").is_file());
+        fs::remove_file(backup.join("edited")).unwrap();
+        fs::write(&onroad, "1").unwrap();
+        assert!(transaction::retry_legacy_cleanup(&f.root).unwrap());
+        assert!(backup.is_dir());
         fs::write(onroad, "0").unwrap();
         assert!(!transaction::retry_legacy_cleanup(&f.root).unwrap());
         assert!(!backup.exists());

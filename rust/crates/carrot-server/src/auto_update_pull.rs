@@ -133,7 +133,7 @@ impl Pull {
         if !self.event("pulling", &fields)? {
             self.error(
                 "state_write_failed",
-                fail("Unable to save automatic-update attempt", Value::object([])),
+                fail("Unable to save automatic-update attempt", fields),
             )?;
             return Ok(unchanged());
         }
@@ -149,6 +149,22 @@ impl Pull {
         if stage_rc != 0 {
             if stage_out.contains("index.lock") && stage_out.contains("File exists") {
                 return Err(Failure::Busy(stage_out));
+            }
+            // The installer refuses a new update until the running one is confirmed.
+            if stage_out.contains("another update is on trial") {
+                crate::json_fields::set(
+                    &mut fields,
+                    "error_code",
+                    Value::text(crate::auto_update::TRIAL_PENDING),
+                )?;
+                crate::json_fields::set(
+                    &mut fields,
+                    "error",
+                    Value::text("the running update is still being confirmed"),
+                )?;
+                self.event("waiting", &fields)?;
+                self.alert(false, &Value::Null);
+                return Ok(unchanged());
             }
             self.error("runtime_package_failed", fail(&stage_out, fields))?;
             return Ok(unchanged());
