@@ -441,7 +441,7 @@ fn icon_pops_in_and_leaves_in_its_own_direction_unless_a_warning_takes_over() {
     let start = start.expect("burst");
     assert!((2..gone).contains(&start), "{leaving:?}");
     assert!(leaving[start..].windows(2).all(|f| f[1].burst > f[0].burst));
-    assert!(leaving.len() - gone >= 9, "{leaving:?}");
+    assert!(leaving.len() - gone >= 5, "{leaving:?}");
 
     // A warning takes the burst away as well.
     rig.update(DT, 0.0, curve);

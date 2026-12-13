@@ -13,7 +13,7 @@ const SETTLED: f32 = 168.0;
 /// The top icon pops in upright, rests, and snaps into its own centre. Streaks of light burst
 /// out of there and outlast it.
 pub const ICON_IN: f32 = 0.24;
-pub const ICON_EXIT: f32 = 0.26;
+pub const ICON_EXIT: f32 = 0.20;
 pub const ICON_FOLD: f32 = 0.1;
 const ICON_BURST: f32 = 0.05;
 /// The limit sign turns into place, rests, and is drawn into its own centre.

@@ -226,13 +226,11 @@ impl Painter {
                 Icon::Down => pal.down,
                 _ => pal.warn,
             };
-            // The outer end shoots out, the inner one follows late: a streak stretches, then snaps off.
+            // Short, crisp minimal spark: outer end pops out to ~13.5 px while inner follows closely
+            // (max streak length ~5.5 px, thin stroke), fading cleanly by 0.20 s.
             let left = 1.0 - q;
-            let (inner, outer) = (
-                lerp(2.0, 25.0, q * q),
-                lerp(4.0, 26.0, 1.0 - left * left * left),
-            );
-            let (width, fade) = (lerp(3.5, 2.0, q), 1.0 - ease((q - 0.55) / 0.45));
+            let (inner, outer) = (lerp(4.0, 12.5, q * q), lerp(6.0, 13.5, 1.0 - left * left));
+            let (width, fade) = (lerp(2.2, 1.6, q), 1.0 - ease((q - 0.5) / 0.5));
             for i in 0..STREAKS {
                 let an = (i as f32 + 0.5) * 2.0 * PI / STREAKS as f32;
                 let (u, v) = (cos(an), sin(an));

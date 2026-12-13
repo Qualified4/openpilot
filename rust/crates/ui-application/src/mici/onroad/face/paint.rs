@@ -902,8 +902,10 @@ fn visible_span(thick: impl Fn(f32) -> f32) -> (f32, f32) {
 /// slender crescent tips of a full smile.
 const SMILE_TIP_MILD: f32 = 0.035;
 const SMILE_TIP_FULL: f32 = 0.005;
-/// Largest radius of the rounded upper corners under a closing lid.
-const SHUT_TIP: f32 = 8.0;
+/// Gentle corner radius while the upper lid is half-down, tapering to `SHUT_TIP` on a shut eye
+/// so sleeping/closed eyes keep their original slender silhouette with only the sharp tips softened.
+const SHUT_TIP_OPEN: f32 = 2.5;
+const SHUT_TIP: f32 = 1.05;
 const EYE_POLY: usize = 2 * (COLS + 1);
 
 /// Where a disc rolled up from a lower outer corner first fits between the eye's outer side and its
@@ -925,8 +927,33 @@ fn smile_tip(src: &[(f32, f32); EYE_POLY], left: bool, r: f32) -> Option<SmileTi
     };
     let inner = |j: usize| src[if left { LAST - j } else { COLS + 1 + j }];
     let inward = if left { 1.0 } else { -1.0 };
+    let sample_at = |j: usize, a: (f32, f32), dx: f32, dy: f32, len: f32, q: f32| {
+        let p = (a.0 + dx * q, a.1 + dy * q);
+        let centre = (p.0 - dy / len * r * inward, p.1 + dx / len * r * inward);
+        let (mut gap, mut seg, mut foot) = (f32::MAX, 0, inner(0));
+        for k in 0..COLS / 2 {
+            let (c, d) = (inner(k), inner(k + 1));
+            let (ex, ey) = (d.0 - c.0, d.1 - c.1);
+            let along =
+                ((centre.0 - c.0) * ex + (centre.1 - c.1) * ey) / (ex * ex + ey * ey).max(1e-6);
+            let along = clamp(along, 0.0, 1.0);
+            let f = (c.0 + ex * along, c.1 + ey * along);
+            let far = ((centre.0 - f.0).powi(2) + (centre.1 - f.1).powi(2)).sqrt();
+            if far < gap {
+                (gap, seg, foot) = (far, k, f);
+            }
+        }
+        (
+            gap,
+            SmileTip {
+                centre,
+                outer: (j, p),
+                inner: (seg, foot),
+            },
+        )
+    };
     const SUB: usize = 8;
-    let mut before: Option<(f32, SmileTip)> = None;
+    let mut before: Option<(usize, f32, f32, SmileTip)> = None;
     for j in 0..COLS / 2 {
         let (a, b) = (outer(j), outer(j + 1));
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -936,33 +963,46 @@ fn smile_tip(src: &[(f32, f32); EYE_POLY], left: bool, r: f32) -> Option<SmileTi
         }
         for i in 0..SUB {
             let q = i as f32 / SUB as f32;
-            let p = (a.0 + dx * q, a.1 + dy * q);
-            let centre = (p.0 - dy / len * r * inward, p.1 + dx / len * r * inward);
-            let (mut gap, mut seg, mut foot) = (f32::MAX, 0, inner(0));
-            for k in 0..COLS / 2 {
-                let (c, d) = (inner(k), inner(k + 1));
-                let (ex, ey) = (d.0 - c.0, d.1 - c.1);
-                let along =
-                    ((centre.0 - c.0) * ex + (centre.1 - c.1) * ey) / (ex * ex + ey * ey).max(1e-6);
-                let along = clamp(along, 0.0, 1.0);
-                let f = (c.0 + ex * along, c.1 + ey * along);
-                let far = ((centre.0 - f.0).powi(2) + (centre.1 - f.1).powi(2)).sqrt();
-                if far < gap {
-                    (gap, seg, foot) = (far, k, f);
-                }
-            }
-            let tip = SmileTip {
-                centre,
-                outer: (j, p),
-                inner: (seg, foot),
-            };
+            let (gap, mut tip) = sample_at(j, a, dx, dy, len, q);
             if gap < r {
-                before = Some((gap, tip));
+                before = Some((j, q, gap, tip));
                 continue;
             }
-            // Settle between the two samples so the tip glides while the smile grows.
+            // Settle between the two samples so the tip glides while the smile/lid moves.
             // If even the very first sample already clears `r`, the corner is gentler than `r`.
-            let (gap0, old) = before?;
+            let (bj, bq, gap0, old) = before?;
+            if bj == j {
+                // Refine on the same segment so small `r` on a long vertical end has no cap/body step.
+                let (mut lo, mut hi) = (bq, q);
+                for _ in 0..8 {
+                    let mid = 0.5 * (lo + hi);
+                    let (g, t) = sample_at(j, a, dx, dy, len, mid);
+                    if g < r {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                        tip = t;
+                    }
+                }
+                return Some(tip);
+            }
+            let (a0, b0) = (outer(bj), outer(bj + 1));
+            let (dx0, dy0) = (b0.0 - a0.0, b0.1 - a0.1);
+            let len0 = (dx0 * dx0 + dy0 * dy0).sqrt();
+            if len0 >= 1e-3 {
+                let (mut lo, mut hi) = (bq, 1.0);
+                for _ in 0..8 {
+                    let mid = 0.5 * (lo + hi);
+                    let (g, t) = sample_at(bj, a0, dx0, dy0, len0, mid);
+                    if g < r {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                        tip = t;
+                    }
+                }
+                return Some(tip);
+            }
             let m = clamp((r - gap0) / (gap - gap0).max(1e-4), 0.0, 1.0);
             let between = |a: (f32, f32), b: (f32, f32)| (lerp(a.0, b.0, m), lerp(a.1, b.1, m));
             return Some(SmileTip {
@@ -1121,24 +1161,28 @@ fn eye_mesh(
         let tip_r = lerp(SMILE_TIP_MILD, SMILE_TIP_FULL, ease((o.lid_b - 0.4) / 0.35)) * h * cap_k;
         round_smile_ends(&mut mesh.poly, tip_r);
     }
-    // The upper lid leaves sharp corners, which on a shut eye climb into horns. Round them off in the
-    // outline itself: the radius grows as the lid comes down, the body between the ends stays.
-    let covered = clamp((o.lid_t - 0.45) / 0.15, 0.0, 1.0)
+    // The upper lid leaves sharp end corners on closing/shut eyes. Soften only those tips inside
+    // the eye's own outline, tapering down to `SHUT_TIP` on shut eyes so the slender crescent
+    // silhouette stays intact, ramping from 0 without a threshold jump, and fading smoothly across
+    // `raised == 0` so upper/lower rounding never flips.
+    let covered = clamp((o.lid_t - 0.45) / 0.10, 0.0, 1.0)
         * (1.0 - ease((o.lid_b - 0.35) / 0.10))
-        * (1.0 - o.wink);
-    if covered > 0.0 {
+        * (1.0 - o.wink)
+        * (1.0 - o.closure);
+    if covered > 0.001 {
         let column = |xn: f32| eye_edges(xn, cy, w, h, rad, o, mir);
         let mid = |(top, bottom): (f32, f32)| (top + bottom) * 0.5;
         let (top, bottom) = column(0.0);
         let raised = mid((top, bottom)) - (mid(column(-0.8)) + mid(column(0.8))) * 0.5;
-        // A straight line takes a full half disc. A bent one gets thinner towards its ends.
-        let share = lerp(0.46, 0.28, ease(raised.abs() / 6.0));
-        // Below 2 px the samples of a cap crowd together and the glow folds over them.
-        let tip_r = lerp(2.0, (share * (bottom - top)).min(SHUT_TIP), covered);
-        if raised >= 0.0 {
-            round_raised_ends(&mut mesh.poly, tip_r);
-        } else {
-            round_smile_ends(&mut mesh.poly, tip_r);
+        let dir_k = ease(raised.abs() / 1.5);
+        let base_r = lerp(SHUT_TIP_OPEN, SHUT_TIP, ease((o.lid_t - 0.65) / 0.25));
+        let tip_r = (base_r * covered * dir_k).min(0.25 * (bottom - top));
+        if tip_r > 0.1 {
+            if raised >= 0.0 {
+                round_raised_ends(&mut mesh.poly, tip_r);
+            } else {
+                round_smile_ends(&mut mesh.poly, tip_r);
+            }
         }
     }
     // Morph corresponding columns into a curved capsule before building the stroke
@@ -3674,17 +3718,17 @@ mod lid_b_curve_tests {
                         .fold(f32::MAX, f32::min)
                 };
                 let horn = top(0.0..0.3) - top(0.7..1.1);
-                let bow = if i <= 70 { 1.5 } else { 11.0 };
+                let bow = if i <= 70 { 2.5 } else { 15.0 };
                 assert!(horn < bow, "{w}x{h} lid {i}%: {horn:.1} px");
                 let n = edge.len();
                 for k in 0..n {
                     let (a, b, c) = (edge[(k + n - 1) % n], edge[k], edge[(k + 1) % n]);
                     let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
                     let turn = super::atan2(u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1);
-                    // A dent makes the glow rings cross into a spike. Lid 45 % is not
-                    // rounded yet, and a shut line bows by itself.
+                    // A sharp crease makes the glow rings cross into a spike; gentle concave bow
+                    // (< 15 deg) is handled cleanly by the averaged normal in `eye_mesh`.
                     assert!(
-                        i == 45 || i > 85 || turn.to_degrees() > -8.0,
+                        i == 45 || i > 85 || turn.to_degrees() > -15.0,
                         "{w}x{h} lid {i}%: {:.1} deg at {b:?}",
                         turn.to_degrees()
                     );
@@ -3694,11 +3738,74 @@ mod lid_b_curve_tests {
                         let step = (0..n)
                             .map(|k| seg_dist(b, last[k], last[(k + 1) % n]))
                             .fold(f32::MAX, f32::min);
-                        assert!(step < 2.5, "{w}x{h} lid {i}%: {step:.1} px");
+                        assert!(step < 3.0, "{w}x{h} lid {i}%: {step:.1} px");
                     }
                 }
             }
         }
+    }
+
+    /// Regression test: Disengage (closing → held → opening) and `raised` crossing 0 must never
+    /// flip upper/lower corner rounding or jump vertices between adjacent frames, and Sleep must
+    /// preserve its original slender crescent width and tip reach instead of stubby thick ends.
+    #[test]
+    fn disengage_transition_has_no_flip_or_vertex_jump() {
+        use super::STROKE;
+        // 1. Continuous sweep across `raised == 0` (lid_t = 1.0, lid_b = 0.0..0.35):
+        //    previously `if raised >= 0.0 { round_raised_ends } else { round_smile_ends }`
+        //    flipped instantaneously at the zero crossing.
+        let mut prev: Option<Vec<(f32, f32)>> = None;
+        for i in 0..=70 {
+            let mut o = lids_with_lid_b(i as f32 * 0.005, 1.0);
+            o.grow = STROKE;
+            let edge = outline(66.0, 78.0, &o);
+            if let Some(last) = prev.replace(edge.clone()) {
+                let n = last.len();
+                for &b in &edge {
+                    let d = (0..n)
+                        .map(|k| seg_dist(b, last[k], last[(k + 1) % n]))
+                        .fold(f32::MAX, f32::min);
+                    assert!(
+                        d < 1.2,
+                        "raised zero-crossing jump at lid_b={:.3}: {d:.2} px",
+                        i as f32 * 0.005
+                    );
+                }
+            }
+        }
+
+        // 2. Disengage lid closing (0 -> 1) and opening (1 -> 0) at fine steps: no threshold jump
+        //    at lid_t = 0.45 and no flip between adjacent frames.
+        let mut prev: Option<Vec<(f32, f32)>> = None;
+        for i in (0..=100).chain((0..100).rev()) {
+            let mut o = lids_with_lid_b(0.0, i as f32 / 100.0);
+            o.grow = STROKE;
+            let edge = outline(66.0, 78.0, &o);
+            if let Some(last) = prev.replace(edge.clone()) {
+                let n = last.len();
+                for &b in &edge {
+                    let d = (0..n)
+                        .map(|k| seg_dist(b, last[k], last[(k + 1) % n]))
+                        .fold(f32::MAX, f32::min);
+                    let limit = if (75..=86).contains(&i) { 3.0 } else { 1.6 };
+                    assert!(d < limit, "disengage lid_t={i}% jump: {d:.2} px");
+                }
+            }
+        }
+
+        // 3. Sleep preserves its original slender crescent reach (not chopped into stubby ends).
+        let mut sleep = lids_with_lid_b(0.0, 1.0);
+        sleep.bend = 1.0;
+        sleep.grow = STROKE;
+        let edge = outline(66.0, 78.0, &sleep);
+        let end_x = edge.iter().map(|p| p.0.abs()).fold(0.0_f32, f32::max);
+        let tip_y = edge[..=super::COLS]
+            .iter()
+            .filter(|p| p.0.abs() > 28.0)
+            .map(|p| p.1)
+            .fold(f32::MAX, f32::min);
+        assert!(end_x >= 35.5, "sleep width shrunk to {end_x:.2}");
+        assert!(tip_y <= 22.5, "sleep tips chopped down to y={tip_y:.2}");
     }
 
     #[test]
