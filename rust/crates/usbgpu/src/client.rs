@@ -1,5 +1,6 @@
 use crate::{
     worker::{Info, Input, Metadata},
+    worker_progress::{self, LoadProgress},
     Error,
 };
 mod frame;
@@ -133,6 +134,8 @@ pub struct Launch<'a> {
     pub camera: [u32; 2],
     pub timeout: Duration,
     pub cancelled: Arc<AtomicBool>,
+    /// Raised while the worker loads; the ready worker never touches it.
+    pub progress: Option<&'a LoadProgress>,
 }
 
 fn validate(info: &Info, camera: [u32; 2]) -> Result<(), Error> {
@@ -185,6 +188,7 @@ impl Client {
             camera,
             timeout: LOAD_INACTIVITY,
             cancelled: Arc::new(AtomicBool::new(false)),
+            progress: None,
         })
     }
     pub fn launch(launch: Launch<'_>) -> Result<Self, Error> {
@@ -267,6 +271,7 @@ impl Client {
                 camera,
                 timeout: LOAD_INACTIVITY,
                 cancelled: Arc::new(AtomicBool::new(false)),
+                progress: None,
             },
             false,
             false,
@@ -283,6 +288,7 @@ impl Client {
             camera,
             timeout,
             cancelled,
+            progress: load,
             ..
         } = launch;
         if RETIRING.load(Ordering::Acquire) != 0 {
@@ -337,10 +343,9 @@ impl Client {
         if python {
             eprintln!("eGPU worker: carrot precompiled_worker.py (pinned tinygrad runtime)");
         }
-        let stdout = client
-            .child
-            .as_mut()
-            .expect("worker just started")
+        let child = client.child.as_mut().expect("worker just started");
+        let pid = child.id();
+        let stdout = child
             .stdout
             .as_mut()
             .ok_or(Error::Contract("missing worker output"))?;
@@ -356,10 +361,15 @@ impl Client {
             &client.cancelled,
             &mut Vec::new(),
             || {
-                client
-                    .progress
-                    .as_ref()
-                    .and_then(|file| crate::worker_progress::upload_generation(file.path()))
+                let record = client.progress.as_ref()?.path();
+                if let Some(load) = load {
+                    if let Some(percent) =
+                        worker_progress::percent(record, pid, model, Path::new("/proc"))
+                    {
+                        load.advance(percent);
+                    }
+                }
+                worker_progress::upload_generation(record)
             },
         )
         .map_err(|error| client.capture_failure(error))?;
@@ -379,6 +389,9 @@ impl Client {
         client.output = vec![0; info.output_count * 4];
         client.values = vec![0.0; info.output_count];
         client.info = info;
+        if let Some(load) = load {
+            load.advance(worker_progress::WORKER_READY);
+        }
         Ok(client)
     }
     pub fn run(&mut self, frame: Frame<'_>) -> Result<&[f32], Error> {

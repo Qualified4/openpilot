@@ -4,7 +4,10 @@
 //! late and missing replies, return to the internal model, and a re-handover.
 use super::Recovery;
 use crate::{recovery_policy::State, recovery_prepare::Preparation, usb_model::UsbModel};
-use openpilot_usbgpu::client::{Client, Frame};
+use openpilot_usbgpu::{
+    client::{Client, Frame},
+    worker_progress::{LoadProgress, PREPARED},
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
@@ -93,11 +96,15 @@ impl Bench {
                 .map(|(load, d)| (*load, (*d).to_owned()))
                 .collect(),
         ));
-        let prepare = Arc::new(move |_cancel, _startup| {
+        let prepare = Arc::new(move |_cancel, _startup, progress: &LoadProgress| {
             let (load, delays) = plan.lock().unwrap().pop_front().expect("planned worker");
-            Client::load_python_command(worker(load, &delays), Path::new("model"), CAMERA)
-                .map_err(|error| error.to_string())
-                .and_then(|client| UsbModel::from_client(client).map_err(|e| e.to_string()))
+            progress.advance(42);
+            let model =
+                Client::load_python_command(worker(load, &delays), Path::new("model"), CAMERA)
+                    .map_err(|error| error.to_string())
+                    .and_then(|client| UsbModel::from_client(client).map_err(|e| e.to_string()))?;
+            progress.advance(PREPARED);
+            Ok(model)
         });
         let mut recovery = Recovery::with_prepare(
             preparation,
@@ -112,6 +119,11 @@ impl Bench {
             origin: Instant::now(),
             _directory: directory,
         }
+    }
+    /// The published report, as the screens read it.
+    fn status(&self) -> serde_json::Value {
+        let path = self._directory.path().join("status.json");
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     }
     fn now(&self) -> f64 {
         self.origin.elapsed().as_secs_f64()
@@ -270,4 +282,39 @@ fn a_retry_still_yields_to_a_late_internal_model_as_in_carrot() {
     assert_eq!(bench.recovery.policy.state, State::Stopped);
     assert_eq!(bench.recovery.policy.reason, "internal_delayed");
     assert!(bench.recovery.policy.budget.stopped);
+}
+
+#[test]
+fn the_report_carries_each_attempts_own_progress_and_none_in_between() {
+    let mut bench = Bench::new(&[(2.5, "0"), (2.5, "0")]);
+    let start = |bench: &mut Bench| {
+        let mut seen = Vec::new();
+        while bench.recovery.policy.state != State::Ready {
+            assert!(bench.internal(0.03, false, false).is_none());
+            if bench.recovery.policy.state == State::Recovering {
+                seen.extend(bench.status()["progress"].as_u64());
+            }
+            assert!(bench.now() < 40.);
+        }
+        assert!(seen.is_sorted() && seen.contains(&42), "{seen:?}");
+        assert!(seen[0] <= 42, "a new attempt starts over: {seen:?}");
+        let ready = bench.now();
+        while bench.now() - ready < 1.2 {
+            assert!(bench.internal(0.03, false, false).is_none());
+        }
+        assert_eq!(bench.status()["progress"], 99);
+        let model = bench.internal(0.03, false, true).expect("handover");
+        assert_eq!(bench.status()["progress"], 100);
+        assert_eq!(bench.status()["state"], "idle");
+        model
+    };
+    drop(start(&mut bench));
+    let now = bench.now();
+    bench
+        .recovery
+        .failed(now, "precompiled eGPU worker timed out")
+        .unwrap();
+    assert_eq!(bench.status()["state"], "waiting");
+    assert!(bench.status()["progress"].is_null());
+    drop(start(&mut bench));
 }

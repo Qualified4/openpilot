@@ -897,6 +897,9 @@ impl FaceDemo {
                 signals.egpu_present = true;
                 signals.egpu_active = elapsed >= EGPU_LOADING_SECS;
                 signals.egpu_loading = !signals.egpu_active;
+                signals.egpu_progress = signals
+                    .egpu_loading
+                    .then(|| (elapsed / EGPU_LOADING_SECS * 100.0) as u8);
                 if signals.egpu_active {
                     t = 0.7 + (elapsed - EGPU_LOADING_SECS) as f32;
                     Scene::EgpuOn

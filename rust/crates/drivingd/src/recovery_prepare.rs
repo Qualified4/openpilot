@@ -3,7 +3,11 @@ use crate::{
     usb_model::{Controls, UsbModel},
     Error,
 };
-use openpilot_usbgpu::{client::Launch, worker_artifact};
+use openpilot_usbgpu::{
+    client::Launch,
+    worker_artifact,
+    worker_progress::{LoadProgress, PREPARED, WORKER_READY},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -72,11 +76,21 @@ impl Preparation {
     /// with no memory floor; the floor below is carrot's rule for background
     /// recovery only (egpu_recovery.py). Applying it at startup refused Light
     /// Speed 2 on the IONIQ 9 (comma four) on every drive.
-    pub fn prepare(self, cancelled: Arc<AtomicBool>, startup: bool) -> Result<UsbModel, String> {
-        self.prepare_inner(cancelled, startup)
+    pub fn prepare(
+        self,
+        cancelled: Arc<AtomicBool>,
+        startup: bool,
+        progress: &LoadProgress,
+    ) -> Result<UsbModel, String> {
+        self.prepare_inner(cancelled, startup, progress)
             .map_err(|error| error.to_string())
     }
-    fn prepare_inner(self, cancelled: Arc<AtomicBool>, startup: bool) -> Result<UsbModel, Error> {
+    fn prepare_inner(
+        self,
+        cancelled: Arc<AtomicBool>,
+        startup: bool,
+        progress: &LoadProgress,
+    ) -> Result<UsbModel, Error> {
         let identity: serde_json::Value = serde_json::from_slice(&fs::read(&self.identity_file)?)
             .map_err(openpilot_usbgpu::Error::from)?;
         if identity != self.identity
@@ -110,6 +124,7 @@ impl Preparation {
                 camera: self.camera,
                 timeout: openpilot_usbgpu::client::LOAD_INACTIVITY,
                 cancelled: Arc::clone(&cancelled),
+                progress: Some(progress),
             },
             &binding,
         )?;
@@ -121,7 +136,7 @@ impl Preparation {
             .map(Box::from);
         let frames = vec![0; model.client.info.frame_size];
         let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
-        for index in 0..PROBE_FRAMES {
+        for (index, done) in (0..PROBE_FRAMES).zip(WORKER_READY + 1..) {
             if cancelled.load(Ordering::Acquire) {
                 return Err(openpilot_usbgpu::Error::Cancelled.into());
             }
@@ -136,6 +151,7 @@ impl Preparation {
             if started.elapsed() > probe_frame_limit(index) {
                 return Err(Error::Contract("eGPU recovery probe was missing or late"));
             }
+            progress.advance(done);
             let delay = Instant::now();
             while delay.elapsed() < Duration::from_millis(50) {
                 if cancelled.load(Ordering::Acquire) {
@@ -145,6 +161,7 @@ impl Preparation {
             }
         }
         model.reset_after_probe()?;
+        progress.advance(PREPARED);
         Ok(model)
     }
 }

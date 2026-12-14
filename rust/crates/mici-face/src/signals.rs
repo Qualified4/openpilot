@@ -261,6 +261,8 @@ pub struct Signals {
     pub egpu_loading: bool,
     pub egpu_active: bool,
     pub egpu_failed: bool,
+    /// Percent of the eGPU start, `None` while unknown.
+    pub egpu_progress: Option<u8>,
     pub personality: i32,
     pub events: Events,
     pub device_reason: u8,
@@ -391,6 +393,7 @@ impl Signals {
         egpu_loading: false,
         egpu_active: false,
         egpu_failed: false,
+        egpu_progress: None,
         personality: 1,
         events: Events(0),
         device_reason: 0,

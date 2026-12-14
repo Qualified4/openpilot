@@ -3727,7 +3727,7 @@ fn face_font_covers_mixed_labels_and_preserves_atlas_size() {
         "기기 점검",
         "어린이",
         "내장",
-        "eGPU 준비",
+        "eGPU 준비 100%",
         "eGPU 오류",
         "?",
         "0123456789",

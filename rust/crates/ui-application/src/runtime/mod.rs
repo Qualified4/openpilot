@@ -209,6 +209,16 @@ impl Runtime {
                         .ui
                         .borrow_mut()
                         .update(&input, context.params.as_ref(), models)?;
+                context
+                    .ui
+                    .borrow_mut()
+                    .refresh_egpu_progress(input.now, || {
+                        use openpilot_jetlink::status;
+                        status::read_startup_progress(
+                            std::path::Path::new(status::RECOVERY_STATUS),
+                            input.now,
+                        )
+                    });
                 for transition in transitions {
                     context.transition(transition);
                 }

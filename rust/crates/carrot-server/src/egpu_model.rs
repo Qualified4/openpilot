@@ -485,6 +485,8 @@ impl ModelFiles {
             error_code = Value::Null;
             detail = Value::Null;
         }
+        // Percent of the start in progress; `progress` above is the model download.
+        let egpu_progress = recovery.get("progress").clone();
         // A worker that could not start is retried by a reboot even with the model compiled.
         let environment = error_code.text_eq("environment");
         let can_restart = !blocked
@@ -522,6 +524,7 @@ impl ModelFiles {
                 },
             ),
             ("active", Value::Bool(active)),
+            ("egpu_progress", egpu_progress),
             ("recovery", recovery),
             ("started_at", status.get("started_at").clone()),
             ("updated_at", status.get("updated_at").clone()),
@@ -1096,5 +1099,76 @@ mod tests {
             get(&value, "delivery_from_current_boot"),
             Value::Bool(false)
         );
+    }
+
+    #[test]
+    fn the_start_percent_is_reported_only_while_fresh_and_not_active() {
+        let f = fixture(true);
+        let at = |report: serde_json::Value| {
+            fs::write(
+                f.files.telemetry.root.join("carrot-egpu-recovery.json"),
+                report.to_string(),
+            )
+            .unwrap();
+            let status = f.files.status(&f.params).unwrap();
+            (
+                status.get("state").clone(),
+                status.get("egpu_progress").clone(),
+            )
+        };
+        let report = |state: &str, updated: f64, progress: serde_json::Value| serde_json::json!({"state": state, "updated": updated, "progress": progress});
+        let (state, percent) = at(report("recovering", 0.5, 64.into()));
+        assert!(state.text_eq("recovering"));
+        assert_eq!(percent, Value::integer(64));
+        assert_eq!(
+            at(report("waiting", 0.5, serde_json::Value::Null)).1,
+            Value::Null
+        );
+        // Older drivingd, and a report left by one that stopped.
+        assert_eq!(
+            at(serde_json::json!({"state": "recovering", "updated": 0.5})).1,
+            Value::Null
+        );
+        assert_eq!(at(report("recovering", -9.0, 64.into())).1, Value::Null);
+        f.params
+            .native_params()
+            .unwrap()
+            .put_bool("UsbGpuActive", true)
+            .unwrap();
+        assert_eq!(at(report("recovering", 0.5, 64.into())).1, Value::Null);
+    }
+
+    #[test]
+    fn a_percent_outside_the_range_or_an_oversized_report_never_reaches_the_api() {
+        let f = fixture(true);
+        let at = |text: String| {
+            fs::write(
+                f.files.telemetry.root.join("carrot-egpu-recovery.json"),
+                text,
+            )
+            .unwrap();
+            let status = f.files.status(&f.params).unwrap();
+            let nested = status.get("recovery");
+            (
+                status.get("egpu_progress").clone(),
+                nested
+                    .has("progress")
+                    .then(|| nested.get("progress").clone()),
+            )
+        };
+        let report = |progress: &str| {
+            format!(r#"{{"state":"recovering","updated":0.5,"progress":{progress}}}"#)
+        };
+        for percent in [0, 100] {
+            let value = Value::integer(percent);
+            assert_eq!(
+                at(report(&percent.to_string())),
+                (value.clone(), Some(value))
+            );
+        }
+        for odd in ["-1", "101", "99999999999999999999", "6.5", "true", "\"64\""] {
+            assert_eq!(at(report(odd)), (Value::Null, Some(Value::Null)), "{odd}");
+        }
+        assert_eq!(at(format!("{:<8193}", report("64"))), (Value::Null, None));
     }
 }

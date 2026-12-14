@@ -253,3 +253,33 @@ test("host reasons use Korean translations while preserving unknown diagnostics"
     assert.ok(elements.get("jetlinkHealth").textContent.endsWith(expected));
   }
 });
+
+for (const [language, label] of [["ko", "eGPU 준비 중"], ["en", "Preparing eGPU"], ["zh", "eGPU 准备中"]]) {
+  test(`eGPU start shows its percent and falls back without one (${language})`, (t) => {
+    const savedDocument = globalThis.document;
+    const savedTranslator = globalThis.getUIText;
+    t.after(() => { globalThis.document = savedDocument; globalThis.getUIText = savedTranslator; });
+    let strings;
+    vm.runInNewContext(readFileSync(new URL(`../js/translations/${language}.js`, import.meta.url), "utf8"), {
+      window: { CarrotTranslations: { register(_language, translation) { strings = translation.strings; } } },
+    });
+    const elements = new Map();
+    globalThis.document = { getElementById(id) {
+      if (!elements.has(id)) elements.set(id, { dataset: {}, style: {}, classList: { toggle() {} } });
+      return elements.get(id);
+    } };
+    globalThis.getUIText = (key, fallback) => strings[key] || fallback;
+    const show = (status) => {
+      CarrotEgpuModel.render({ available: true, state: "recovering", compiled: true, active: false, ...status });
+      return [elements.get("egpuModelState").textContent, elements.get("egpuModelProgress").hidden,
+        elements.get("egpuModelProgressBar").style.width];
+    };
+    assert.deepEqual(show({ egpu_progress: 64 }), [`${label} · 64%`, false, "64%"]);
+    assert.deepEqual(show({ egpu_progress: 0 }), [`${label} · 0%`, false, "0%"]);
+    const old = strings.egpu_model_recovering || "eGPU reconnecting";
+    assert.deepEqual(show({ egpu_progress: null }).slice(0, 2), [old, true]);
+    assert.deepEqual(show({}).slice(0, 2), [old, true]);
+    const [running, hidden] = show({ state: "compiled", active: true, egpu_progress: 64 });
+    assert.ok(!running.includes("64") && hidden);
+  });
+}

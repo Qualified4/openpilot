@@ -306,6 +306,7 @@ window.CarrotTranslations.register("ko", {
     model_library_unknown: "Jetson 용량: 오프로드 확인 대기",
     model_library_protected: "사용 중·선택됨",
     model_library_confirm: "이 미사용 모델의 캐시를 삭제하고 목록에서 숨길까요? 다시 선택하면 재다운로드합니다.",
+    egpu_model_preparing: "eGPU 준비 중",
     egpu_model_recovering: "eGPU 재연결 시도 중",
     egpu_model_recovering_detail: "내부 모델을 계속 사용하면서 eGPU 복구를 최대 3회 시도합니다.",
     egpu_model_recovery_ready: "eGPU READY · 전환 대기",

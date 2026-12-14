@@ -73,6 +73,7 @@ fn run_inner(
             camera,
             timeout: crate::client::LOAD_INACTIVITY,
             cancelled: Arc::clone(cancelled),
+            progress: None,
         };
         let client = match binding {
             Some(binding) => Client::launch_with_assets(launch, binding),

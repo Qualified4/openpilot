@@ -624,6 +624,16 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::Eh, 82.0);
             x.set(F::Tilt, -0.12);
             x.o.slow_gaze = true;
+            // The calibration bar, level: same track, cap and caption.
+            if let Some(pct) = s.egpu_progress {
+                let pct = pct.min(100);
+                x.on(p::HORIZON, 1.0);
+                x.o.hz_pct = f32::from(pct);
+                x.o.hz_tilt = 0.0;
+                x.o.hz_col = pal.fg;
+                x.on(p::TXT, 1.0);
+                let _ = write!(x.o.caption, "eGPU 준비 {pct}%");
+            }
         }
         Scene::EgpuOn => {
             if t < 0.7 {

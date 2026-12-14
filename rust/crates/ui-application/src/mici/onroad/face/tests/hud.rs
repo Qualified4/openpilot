@@ -1274,3 +1274,62 @@ fn shut_eye_frames() {
         }
     }
 }
+
+#[test]
+fn egpu_loading_shows_its_percent_and_keeps_the_old_face_without_one() {
+    let at = |scene, pct| {
+        let signals = Signals {
+            egpu_progress: pct,
+            ..driving()
+        };
+        targets(&frame(scene, signals, 1.0), &DAY)
+    };
+    for scene in [Scene::EgpuLoading, Scene::PEgpu] {
+        for pct in [0, 64, 100] {
+            let tg = at(scene, Some(pct));
+            assert_eq!(tg.caption.as_str(), format!("eGPU 준비 {pct}%"));
+            assert_eq!(
+                (tg.props[p::HORIZON], tg.hz_pct),
+                (1.0, f32::from(pct)),
+                "{scene:?}"
+            );
+            assert_eq!((tg.hz_tilt, tg.hz_col), (0.0, DAY.fg));
+        }
+        assert_eq!(at(scene, Some(250)).hz_pct, 100.0);
+        let old = at(scene, None);
+        assert_eq!((old.props[p::HORIZON], old.props[p::TXT]), (0.0, 0.0));
+        assert_eq!(old.caption.as_str(), "");
+    }
+    assert_eq!(at(Scene::Cruise, Some(64)).props[p::HORIZON], 0.0);
+}
+
+#[test]
+fn a_rising_egpu_percent_allocates_nothing_per_frame() {
+    let mut painter = Painter::new();
+    let mut null = Null;
+    for measured in [false, true] {
+        for scene in [Scene::EgpuLoading, Scene::PEgpu] {
+            let mut rig = Rig::new();
+            for i in 0..=200u8 {
+                let t = f32::from(i) * DT;
+                let signals = Signals {
+                    egpu_progress: Some(i / 2),
+                    ..driving()
+                };
+                let out = frame(scene, signals, t);
+                let before = ALLOCATIONS.get();
+                rig.update(DT, t, targets(&out, &DAY));
+                let mut pen = Pen {
+                    draw: &mut null,
+                    ox: 0.0,
+                    oy: 0.0,
+                    s: 1.0,
+                    calls: 0,
+                };
+                painter.paint(&mut pen, &rig, &DAY, t, None).expect("paint");
+                let made = ALLOCATIONS.get() - before;
+                assert!(!measured || made == 0, "{scene:?} frame {i}: {made}");
+            }
+        }
+    }
+}

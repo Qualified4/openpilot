@@ -26,10 +26,11 @@ impl Telemetry {
             .unwrap_or_else(crate::web_sound::clock::now)
     }
     pub fn recovery(&self) -> Result<Value, Error> {
-        let value = fs::read_to_string(self.root.join("carrot-egpu-recovery.json"))
-            .ok()
+        let path = self.root.join("carrot-egpu-recovery.json");
+        let value = openpilot_jetlink::status::read_recovery_bytes(&path)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| Value::parse(&text).ok());
-        let Some(value) = value else {
+        let Some(mut value) = value else {
             return Ok(Value::Object(Vec::new()));
         };
         let updated = value.get("updated");
@@ -43,6 +44,16 @@ impl Telemetry {
         let known = ["waiting", "recovering", "ready", "stopped"]
             .iter()
             .any(|state| value.get("state").text_eq(state));
+        // Only a whole percent leaves here, in this object and in egpu_progress.
+        if let Value::Object(fields) = &mut value {
+            for (key, percent) in fields {
+                if key.iter().copied().eq("progress".chars().map(u32::from))
+                    && !matches!(percent, Value::Integer(n) if (0.into()..=100.into()).contains(n))
+                {
+                    *percent = Value::Null;
+                }
+            }
+        }
         Ok(if fresh && known {
             value
         } else {

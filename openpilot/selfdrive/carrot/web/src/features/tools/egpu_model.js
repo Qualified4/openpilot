@@ -7,6 +7,7 @@ let lastStatus = null;
 let restartPending = false;
 
 const FALLBACK_STRINGS = {
+  preparing: "Preparing eGPU",
   recovering: "eGPU reconnecting",
   recovering_detail: "The internal model remains in use while eGPU recovery is attempted, up to three times.",
   recovery_ready: "eGPU READY",
@@ -172,6 +173,9 @@ function renderStatus(status) {
 
   const state = String(status.state || "checking");
   const percent = Number(status.progress);
+  // Start progress; null while waiting to retry and from older servers.
+  const starting = state === "recovering" && Number.isInteger(status.egpu_progress)
+    ? Math.min(100, Math.max(0, status.egpu_progress)) : null;
   const running = ["checking", "downloading", "verifying", "compiling", "waiting_for_network", "installing"].includes(state);
   const stateEl = document.getElementById("egpuModelState");
   const detailEl = document.getElementById("egpuModelDetail");
@@ -237,7 +241,8 @@ function renderStatus(status) {
   document.getElementById("egpuModelTitle").textContent = modelDisplayTitle(status);
   const active = status.active && ["compiled", "installed"].includes(state);
   const runtimeFailure = state === "error" && ["runtime", "pcie", "timeout", "usb", "environment"].includes(status.error_code);
-  stateEl.textContent = t(active ? "active" : runtimeFailure ? "runtime_error" : state);
+  stateEl.textContent = starting === null ? t(active ? "active" : runtimeFailure ? "runtime_error" : state)
+    : `${t("preparing")} · ${starting}%`;
   const failureKey = `failure_${status.error_code}`;
   // Raw worker stages and exception messages remain in the API and saved logs.
   // The card explains the next user action, including a safe fallback for new error codes.
@@ -258,8 +263,8 @@ function renderStatus(status) {
   }
 
   const showProgress = state === "downloading" && Number.isFinite(percent);
-  progressEl.hidden = !showProgress;
-  progressBar.style.width = `${Math.min(100, Math.max(0, percent || 0))}%`;
+  progressEl.hidden = !showProgress && starting === null;
+  progressBar.style.width = `${starting ?? Math.min(100, Math.max(0, percent || 0))}%`;
   amountEl.textContent = showProgress
     ? `${formatBytes(status.downloaded_bytes)} / ${formatBytes(status.total_bytes)} · ${percent.toFixed(1)}%`
     : (state === "compiling" ? elapsedText(status.started_at) : "");

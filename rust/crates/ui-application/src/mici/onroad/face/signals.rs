@@ -31,6 +31,7 @@ pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Si
     s.egpu_loading = ui.slow.usbgpu_loading;
     s.egpu_active = ui.slow.usbgpu_active;
     s.egpu_failed = ui.slow.usbgpu_startup_failed;
+    s.egpu_progress = ui.egpu_progress;
     s.light_sensor = ui.light_sensor as f32;
     s.local_hour = Some((chrono::Local::now().hour() % 24) as u8);
     s.car_seen = sm.topic("carState").is_ok_and(|topic| topic.seen);

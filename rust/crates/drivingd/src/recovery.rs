@@ -6,7 +6,10 @@ use crate::{
     usb_model::UsbModel,
     Error,
 };
-use openpilot_usbgpu::model_delivery::failure;
+use openpilot_usbgpu::{
+    model_delivery::failure,
+    worker_progress::{LoadProgress, HANDED_OVER},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -18,7 +21,8 @@ use std::{
 pub const STATUS: &str = "/dev/shm/carrot-egpu-recovery.json";
 pub const BUDGET: &str = "/dev/shm/carrot-egpu-recovery-budget.json";
 
-type Prepare = Arc<dyn Fn(Arc<AtomicBool>, bool) -> Result<UsbModel, String> + Send + Sync>;
+type Prepare =
+    Arc<dyn Fn(Arc<AtomicBool>, bool, &LoadProgress) -> Result<UsbModel, String> + Send + Sync>;
 
 pub struct Recovery {
     pub policy: Policy,
@@ -28,6 +32,8 @@ pub struct Recovery {
     generic: bool,
     task: Option<Task<UsbModel>>,
     task_started: f64,
+    /// Owned by the current attempt: an abandoned one cannot raise its successor.
+    progress: Arc<LoadProgress>,
     health: Arc<Health>,
     status: PathBuf,
     budget: PathBuf,
@@ -83,8 +89,9 @@ impl Recovery {
     }
     pub fn at(preparation: Preparation, status: &Path, budget: &Path) -> Result<Self, Error> {
         let source = preparation.clone();
-        let prepare: Prepare =
-            Arc::new(move |cancel, startup| source.clone().prepare(cancel, startup));
+        let prepare: Prepare = Arc::new(move |cancel, startup, progress| {
+            source.clone().prepare(cancel, startup, progress)
+        });
         Self::with_prepare(preparation, status, budget, prepare)
     }
     /// `prepare` loads and probes a candidate; production uses `Preparation::prepare`.
@@ -118,6 +125,7 @@ impl Recovery {
             generic,
             task: None,
             task_started: 0.,
+            progress: Arc::default(),
             health: Arc::new(Health::default()),
             status: status.to_owned(),
             budget: budget.to_owned(),
@@ -247,6 +255,7 @@ impl Recovery {
                     fields["ready_wait_s"] =
                         serde_json::json!(self.trace.ready_at.map(|ready| round3(now - ready)));
                     self.task = None;
+                    self.progress.advance(HANDED_OVER);
                     self.policy.state = State::Idle;
                     self.event_with("retry_selected", "prepared worker handed to modeld", fields);
                     self.publish(now, true)?;
@@ -272,7 +281,9 @@ impl Recovery {
             // Persist consumption before any preparer thread or child can start.
             self.save()?;
             let source = Arc::clone(&self.prepare);
-            let prepare = move |cancel| source(cancel, startup);
+            let progress = Arc::new(LoadProgress::default());
+            self.progress = Arc::clone(&progress);
+            let prepare = move |cancel| source(cancel, startup, &progress);
             self.task = Some(if startup {
                 Task::start_held(Arc::clone(&self.health), prepare)
             } else {
@@ -303,12 +314,21 @@ impl Recovery {
         self.publish(now, false)?;
         Ok(None)
     }
+    /// Percent of the running attempt, then 100 at its handover; otherwise none.
+    fn shown_progress(&self) -> Option<u8> {
+        let percent = self.progress.percent();
+        match &self.task {
+            Some(task) => (!task.cancelled.load(Ordering::Acquire)).then_some(percent),
+            None => (percent == HANDED_OVER && self.policy.state == State::Idle).then_some(percent),
+        }
+    }
     fn publish(&mut self, now: f64, force: bool) -> Result<(), Error> {
         if force || now >= self.next_status {
             write(
                 &self.status,
                 &serde_json::json!({"state":self.policy.state,"reason":self.policy.reason,"attempts":self.policy.budget.attempts,
-                "limit":3,"updated":now,"retry_in_seconds":(self.policy.next_attempt-now).max(0.).round()}),
+                "limit":3,"updated":now,"retry_in_seconds":(self.policy.next_attempt-now).max(0.).round(),
+                "progress":self.shown_progress()}),
             )?;
             self.next_status = now + 1.;
         }

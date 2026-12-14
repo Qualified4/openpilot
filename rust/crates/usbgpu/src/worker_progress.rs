@@ -9,7 +9,10 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+mod load;
 mod watchdog;
+pub(crate) use load::percent;
+pub use load::{LoadProgress, HANDED_OVER, PREPARED, WORKER_READY};
 pub(crate) use watchdog::Watchdog;
 
 pub const STAGES: [&str; 16] = [

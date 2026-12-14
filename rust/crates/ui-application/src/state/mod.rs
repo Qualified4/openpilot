@@ -4,6 +4,7 @@ pub mod messages;
 pub(crate) mod parameters;
 use crate::{cache::TimedCache, params::Read, Error};
 pub use input::{ControlState, Input, Panda};
+use openpilot_jetlink::status::StartupProgress;
 pub use parameters::{CarConfig, ModelStatus, RealtimeParams, SlowParams};
 use serde::Serialize;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -36,6 +37,13 @@ pub struct UiState {
     pub realtime: TimedCache<RealtimeParams>,
     pub slow: SlowParams,
     pub param_update_time: f64,
+    /// Percent of the eGPU start in progress; none when drivingd reports none.
+    #[serde(skip)]
+    pub egpu_progress: Option<u8>,
+    #[serde(skip)]
+    egpu_report: Option<StartupProgress>,
+    #[serde(skip)]
+    egpu_progress_time: f64,
     pub engaged: bool,
     engaged_previous: bool,
     started_previous: bool,
@@ -65,6 +73,9 @@ impl UiState {
             realtime,
             slow,
             param_update_time: now,
+            egpu_progress: None,
+            egpu_report: None,
+            egpu_progress_time: f64::NEG_INFINITY,
             engaged: false,
             engaged_previous: false,
             started_previous: false,
@@ -135,6 +146,29 @@ impl UiState {
         }
         Ok(transitions)
     }
+    /// Reads the eGPU start's report once a second, and only while it loads. A
+    /// report expires by its own time, also between two reads.
+    pub fn refresh_egpu_progress(
+        &mut self,
+        now: f64,
+        read: impl FnOnce() -> Option<StartupProgress>,
+    ) {
+        if !self.slow.usbgpu_loading {
+            self.egpu_report = None;
+            self.egpu_progress_time = f64::NEG_INFINITY;
+        } else if now - self.egpu_progress_time >= 1.0 {
+            self.egpu_report = read();
+            self.egpu_progress_time = now;
+            if self.egpu_report.is_some_and(|report| report.percent == 100) {
+                // Handed over: the loading flag clears with the first eGPU frame.
+                self.param_update_time = 0.0;
+            }
+        }
+        self.egpu_progress = self
+            .egpu_report
+            .filter(|report| report.fresh(now))
+            .map(|report| report.percent);
+    }
 }
 
 #[cfg(test)]
@@ -176,5 +210,54 @@ mod light_sensor_tests {
         ui.update(&inf_in, &params, ModelStatus::default())
             .expect("inf update");
         assert!((ui.light_sensor - 99.5).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod egpu_progress_tests {
+    use super::*;
+    use openpilot_params::Params;
+
+    #[test]
+    fn progress_is_read_once_a_second_only_while_the_egpu_loads() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let params = Params::open(root.path(), "d").expect("params");
+        let mut ui = UiState::new(&params, 100.0, ModelStatus::default()).expect("ui");
+        ui.refresh_egpu_progress(100.0, || panic!("read while not loading"));
+        assert_eq!(ui.egpu_progress, None);
+        ui.slow.usbgpu_loading = true;
+        let report = |percent, updated| Some(StartupProgress { percent, updated });
+        ui.refresh_egpu_progress(100.1, || report(20, 100.0));
+        ui.refresh_egpu_progress(101.0, || panic!("read twice within a second"));
+        assert_eq!(ui.egpu_progress, Some(20));
+        // A report that stopped (drivingd gone) does not keep its last number.
+        ui.refresh_egpu_progress(101.2, || None);
+        assert_eq!(ui.egpu_progress, None);
+        // Handed over: the flags are read again on the next update.
+        ui.refresh_egpu_progress(102.3, || report(100, 102.2));
+        assert!(102.3 - ui.param_update_time > 5.0);
+        ui.slow.usbgpu_loading = false;
+        ui.refresh_egpu_progress(102.4, || panic!("read while not loading"));
+        assert_eq!(ui.egpu_progress, None);
+    }
+    #[test]
+    fn a_report_expires_three_seconds_after_drivingd_wrote_it_not_after_the_read() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let params = Params::open(root.path(), "d").expect("params");
+        let mut ui = UiState::new(&params, 100.0, ModelStatus::default()).expect("ui");
+        ui.slow.usbgpu_loading = true;
+        let report = StartupProgress {
+            percent: 64,
+            updated: 100.0,
+        };
+        // Last read at 2.9 s of age; the next one is not due before 103.9.
+        ui.refresh_egpu_progress(102.9, || Some(report));
+        assert_eq!(ui.egpu_progress, Some(64));
+        ui.refresh_egpu_progress(102.99, || panic!("read twice within a second"));
+        assert_eq!(ui.egpu_progress, Some(64));
+        for now in [103.0, 103.5, 103.8] {
+            ui.refresh_egpu_progress(now, || panic!("read twice within a second"));
+            assert_eq!(ui.egpu_progress, None, "{now}");
+        }
     }
 }

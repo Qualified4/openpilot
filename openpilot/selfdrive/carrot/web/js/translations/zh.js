@@ -261,6 +261,7 @@ window.CarrotTranslations.register("zh", {
     model_library_remove: "删除未用缓存并隐藏",
     model_library_restore: "重新显示",
     egpu_model_title: "eGPU 大模型",
+    egpu_model_preparing: "eGPU 准备中",
     egpu_model_checking: "正在检查模型",
     egpu_model_downloading: "正在下载",
     egpu_model_verifying: "正在验证下载",

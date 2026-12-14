@@ -163,10 +163,16 @@ mod show_mici_face_tests {
         let root = tempfile::tempdir().unwrap();
         let params = Params::open(root.path(), "d").unwrap();
         assert_eq!(params.get("ShowMiciFace").unwrap(), None);
-        assert!(show_mici_face(&params).unwrap(), "missing key defaults to mici");
+        assert!(
+            show_mici_face(&params).unwrap(),
+            "missing key defaults to mici"
+        );
 
         params.put("ShowMiciFace", b"0").unwrap();
-        assert!(!show_mici_face(&params).unwrap(), "explicit 0 selects camera");
+        assert!(
+            !show_mici_face(&params).unwrap(),
+            "explicit 0 selects camera"
+        );
 
         for flag in [
             CLEAR_ON_MANAGER_START,
@@ -177,14 +183,26 @@ mod show_mici_face_tests {
             params.clear(flag).unwrap();
         }
         let reopened = Params::open(root.path(), "d").unwrap();
-        assert_eq!(reopened.get("ShowMiciFace").unwrap().as_deref(), Some(&b"0"[..]));
-        assert!(!show_mici_face(&reopened).unwrap(), "0 persists across clears");
+        assert_eq!(
+            reopened.get("ShowMiciFace").unwrap().as_deref(),
+            Some(&b"0"[..])
+        );
+        assert!(
+            !show_mici_face(&reopened).unwrap(),
+            "0 persists across clears"
+        );
 
         reopened.put("ShowMiciFace", b"1").unwrap();
         reopened.clear(CLEAR_ON_MANAGER_START).unwrap();
         let reopened2 = Params::open(root.path(), "d").unwrap();
-        assert_eq!(reopened2.get("ShowMiciFace").unwrap().as_deref(), Some(&b"1"[..]));
-        assert!(show_mici_face(&reopened2).unwrap(), "explicit 1 selects mici and persists");
+        assert_eq!(
+            reopened2.get("ShowMiciFace").unwrap().as_deref(),
+            Some(&b"1"[..])
+        );
+        assert!(
+            show_mici_face(&reopened2).unwrap(),
+            "explicit 1 selects mici and persists"
+        );
     }
 }
 
