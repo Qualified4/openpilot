@@ -1698,6 +1698,12 @@ fn slow_targets_show_one_number_then_morph_back_and_corner_fades() {
     assert!((0.01..0.99).contains(&corner.prop(p::SPD)));
 }
 
+/// The first frame of a look that has lasted long enough to count.
+fn look_at(d: &mut Director, at: f64, look: Signals) -> Output {
+    d.step(at - 0.3, look);
+    d.step(at, look)
+}
+
 #[test]
 fn dm_look_holds_visible_pose_from_first_selection_only() {
     let (mut d, _) = settled();
@@ -1708,7 +1714,7 @@ fn dm_look_holds_visible_pose_from_first_selection_only() {
         steering_deg: 7.,
         ..driving()
     };
-    let first = d.step(7., look);
+    let first = look_at(&mut d, 7., look);
     assert_eq!(first.scene, Scene::DmLook);
     let eyes = targets(&first, &DAY);
     for (at, input) in [(7.03, driving()), (7.7, look), (7.999, driving())] {
@@ -1720,10 +1726,14 @@ fn dm_look_holds_visible_pose_from_first_selection_only() {
         }
     }
     assert_eq!(d.step(8., driving()).scene, Scene::Cruise);
-    for at in [9., 9.9, 10.2] {
+    assert_eq!(look_at(&mut d, 9., look).scene, Scene::DmLook);
+    for at in [9.9, 10.2] {
         assert_eq!(d.step(at, look).scene, Scene::DmLook);
     }
-    assert_eq!(d.step(10.21, driving()).scene, Scene::Cruise);
+    // It leaves once the driver has looked ahead for 0.7 s.
+    assert_eq!(d.step(10.21, driving()).scene, Scene::DmLook);
+    assert_eq!(d.step(10.89, driving()).scene, Scene::DmLook);
+    assert_eq!(d.step(10.9, driving()).scene, Scene::Cruise);
 }
 
 #[test]
@@ -1749,13 +1759,6 @@ fn dm_extension_yields_and_never_reappears() {
         ),
         (
             Signals {
-                left_blindspot: true,
-                ..driving()
-            },
-            Scene::Bsd,
-        ),
-        (
-            Signals {
                 critical: true,
                 ..driving()
             },
@@ -1770,7 +1773,7 @@ fn dm_extension_yields_and_never_reappears() {
         ),
     ] {
         let (mut d, _) = settled();
-        assert_eq!(d.step(7., look).scene, Scene::DmLook);
+        assert_eq!(look_at(&mut d, 7., look).scene, Scene::DmLook);
         assert_eq!(d.step(7.1, driving()).scene, Scene::DmLook);
         assert_eq!(d.step(7.2, event).scene, scene);
         assert_eq!(d.step(7.3, driving()).scene, Scene::Cruise);
@@ -1787,16 +1790,168 @@ fn dm_extension_yields_and_never_reappears() {
         .scene,
         Scene::Takeover
     );
-    assert_eq!(d.step(7.5, look).scene, Scene::DmLook);
+    assert_eq!(look_at(&mut d, 7.5, look).scene, Scene::DmLook);
     assert_eq!(d.step(8.4, driving()).scene, Scene::DmLook);
     assert_eq!(d.step(8.5, driving()).scene, Scene::Cruise);
+}
+
+/// 4c0 06:50:08: the look and a car in the blind spot took turns 21 times in 3.2 s.
+#[test]
+fn a_flickering_look_neither_shows_nor_leaves_for_the_blind_spot() {
+    let bsd = Signals {
+        left_blindspot: true,
+        ..driving()
+    };
+    let look = Signals {
+        dm_pose: true,
+        ..bsd
+    };
+    let (mut d, mut now) = settled();
+    for _ in 0..20 {
+        for (s, secs) in [(look, 0.2), (bsd, 0.1)] {
+            let out = run(&mut d, &mut now, s, secs);
+            assert!(out.iter().all(|o| o.scene == Scene::Bsd));
+        }
+    }
+    run(&mut d, &mut now, look, 1.5);
+    for _ in 0..10 {
+        for (s, secs) in [(bsd, 0.1), (look, 0.5)] {
+            let out = run(&mut d, &mut now, s, secs);
+            assert!(out.iter().all(|o| o.scene == Scene::DmLook));
+        }
+    }
+    let out = run(&mut d, &mut now, bsd, 2.);
+    let left = out.iter().position(|o| o.scene == Scene::Bsd);
+    assert!(left.is_some_and(|i| (12..=14).contains(&i)), "{left:?}");
+    assert!(out[14..].iter().all(|o| o.scene == Scene::Bsd));
+    // A warning does not wait for the filter.
+    let warn = Signals {
+        dm_level: 1,
+        ..look
+    };
+    assert_eq!(d.step(now + DT, warn).scene, Scene::Distracted);
+}
+
+/// 4bd 05:40: the phone flag came and went 29 times in 15 s.
+#[test]
+fn a_flickering_phone_shows_steadily_and_a_warning_at_once() {
+    let phone = Signals {
+        dm_phone: true,
+        ..driving()
+    };
+    let (mut d, mut now) = settled();
+    assert!(run(&mut d, &mut now, phone, 0.25)
+        .iter()
+        .all(|o| o.scene == Scene::Cruise));
+    assert!(run(&mut d, &mut now, driving(), 1.)
+        .iter()
+        .all(|o| o.scene == Scene::Cruise));
+    run(&mut d, &mut now, phone, 0.5);
+    for _ in 0..10 {
+        for (s, secs) in [(driving(), 0.5), (phone, 0.1)] {
+            let out = run(&mut d, &mut now, s, secs);
+            assert!(out.iter().all(|o| o.scene == Scene::Phone));
+        }
+    }
+    assert_eq!(
+        last(&run(&mut d, &mut now, driving(), 1.)).scene,
+        Scene::Cruise
+    );
+    let warn = Signals {
+        dm_level: 1,
+        ..phone
+    };
+    assert_eq!(d.step(now + DT, warn).scene, Scene::Phone);
+    let eyes_back = Signals {
+        dm_phone: false,
+        ..warn
+    };
+    assert_eq!(d.step(now + 2. * DT, eyes_back).scene, Scene::Distracted);
+}
+
+/// The phone that is no longer seen covers nothing that matters, and does not come back after it.
+#[test]
+fn a_lingering_phone_gives_way_to_every_warning() {
+    let phone = Signals {
+        dm_phone: true,
+        ..driving()
+    };
+    let event = |bit| Signals {
+        events: Events(bit),
+        ..driving()
+    };
+    for (s, scene) in [
+        (event(Events::LDW), Scene::Ldw),
+        (event(Events::CUTIN), Scene::Cutin),
+        (event(Events::LANE_BLOCKED), Scene::LaneBlocked),
+        (event(Events::RESUME), Scene::Resume),
+        (
+            Signals {
+                a_ego: -3.,
+                ..driving()
+            },
+            Scene::HardBrake,
+        ),
+        (
+            Signals {
+                left_blinker: true,
+                right_blinker: true,
+                ..driving()
+            },
+            Scene::Hazard,
+        ),
+    ] {
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, phone, 1.);
+        now += DT;
+        assert_eq!(d.step(now, driving()).scene, Scene::Phone);
+        now += DT;
+        assert_eq!(d.step(now, s).scene, scene);
+        let after = run(&mut d, &mut now, driving(), 4.);
+        assert!(after.iter().all(|o| o.scene != Scene::Phone), "{scene:?}");
+    }
+}
+
+/// The brake hold lets go 0.05 to 0.25 s before the car rolls, and the radar jumps between two cars.
+#[test]
+fn the_hold_leads_straight_into_go_and_the_lead_survives_a_radar_jump() {
+    let (mut d, mut now) = settled();
+    run(&mut d, &mut now, stopped(true), 5.);
+    let out = run(&mut d, &mut now, stopped(false), 0.25);
+    assert!(out.iter().all(|o| o.scene == Scene::Hold));
+    assert_eq!(d.step(now + DT, driving()).scene, Scene::Go);
+    let (mut d, mut now) = settled();
+    run(&mut d, &mut now, stopped(true), 5.);
+    let out = run(&mut d, &mut now, stopped(false), 0.5);
+    assert_eq!(last(&out).scene, Scene::Stop);
+
+    let near = Signals {
+        lead: true,
+        lead_d: 14.,
+        ..driving()
+    };
+    let far = Signals {
+        lead_d: 30.,
+        ..near
+    };
+    let (mut d, mut now) = settled();
+    assert_eq!(d.step(now + DT, near).scene, Scene::Lead);
+    now += DT;
+    for _ in 0..5 {
+        for s in [far, near] {
+            let out = run(&mut d, &mut now, s, 0.2);
+            assert!(out.iter().all(|o| o.scene == Scene::Lead));
+        }
+    }
+    assert_eq!(last(&run(&mut d, &mut now, far, 0.5)).scene, Scene::Cruise);
 }
 
 #[test]
 fn dm_extension_resets_with_clock_or_mode() {
     for time in [6.9, 8.1, f64::NAN] {
         let (mut d, _) = settled();
-        d.step(
+        look_at(
+            &mut d,
             7.,
             Signals {
                 dm_pose: true,
@@ -1816,7 +1971,8 @@ fn dm_extension_resets_with_clock_or_mode() {
         },
     ] {
         let (mut d, _) = settled();
-        d.step(
+        look_at(
+            &mut d,
             7.,
             Signals {
                 dm_pose: true,
@@ -2471,6 +2627,11 @@ mod extra_cues {
         for speed in [70., 50., 49., 25., 70., 25., 50.] {
             let s = bump(speed);
             let returning = std::mem::replace(&mut slowed, speed) < 50. && speed >= 50.;
+            if returning {
+                // The bump still stands in for a gap this short.
+                let held = run(&mut d, &mut now, s, 0.3);
+                assert!(held.iter().all(|o| o.scene == Scene::Bump));
+            }
             for o in run(&mut d, &mut now, s, 0.4) {
                 let active = speed < 50.;
                 assert_eq!(o.scene == Scene::Bump, active);
@@ -2751,7 +2912,13 @@ fn steering_override_turns_the_eyes_warm_at_once_and_release_follows_the_lateral
             axes(lat, long, Events::STEER_OVERRIDE),
             6.0,
         ) {
-            assert_eq!(o.scene, Scene::SteerOverride);
+            // Driving by hand has no control to override.
+            let want = if lat || long {
+                Scene::SteerOverride
+            } else {
+                Scene::Ready
+            };
+            assert_eq!(o.scene, want);
             assert_eq!(
                 targets(&o, &DAY).colors[0],
                 DAY.eye,
@@ -2817,10 +2984,7 @@ fn overrides_together_and_under_higher_priority_scenes() {
         settle(axes(true, false, both)),
         (Scene::GasOverride, DAY.eye)
     );
-    assert_eq!(
-        settle(axes(false, false, both)),
-        (Scene::SteerOverride, DAY.eye)
-    );
+    assert_eq!(settle(axes(false, false, both)), (Scene::Ready, DAY.eye));
 
     let base = axes(true, true, 0);
     for (scene, s) in [
@@ -4245,7 +4409,8 @@ fn pass_short_dm_look_grace_and_boundaries() {
     let (mut d, mut now) = settled();
     reset_calm(&mut d, &mut now);
     run(&mut d, &mut now, base, 6.0);
-    let t_dm = now + 0.05;
+    let t_dm = now + 0.35;
+    d.step(t_dm - 0.3, dm);
     assert_eq!(d.step(t_dm, dm).scene, Scene::DmLook);
     assert_eq!(d.step(t_dm + 0.45, dm).scene, Scene::DmLook);
     now = t_dm + 0.499;
@@ -4261,7 +4426,8 @@ fn pass_short_dm_look_grace_and_boundaries() {
     let (mut d, mut now) = settled();
     reset_calm(&mut d, &mut now);
     run(&mut d, &mut now, base, 6.0);
-    let t_dm = now + 0.05;
+    let t_dm = now + 0.35;
+    d.step(t_dm - 0.3, dm);
     assert_eq!(d.step(t_dm, dm).scene, Scene::DmLook);
     assert_eq!(d.step(t_dm + 0.48, dm).scene, Scene::DmLook);
     now = t_dm + 0.500;
@@ -4277,7 +4443,7 @@ fn pass_short_dm_look_grace_and_boundaries() {
     let (mut d, mut now) = settled();
     reset_calm(&mut d, &mut now);
     run(&mut d, &mut now, base, 6.0);
-    run(&mut d, &mut now, dm, 0.6);
+    run(&mut d, &mut now, dm, 0.9);
     run(&mut d, &mut now, base, 4.0);
     let blk600 = feed_pass(&mut d, &mut now, base, 504, -1, 30.0, 0.0, 6.0, 12);
     assert!(
@@ -4289,6 +4455,7 @@ fn pass_short_dm_look_grace_and_boundaries() {
     //    and active PassLook is still preempted by DmLook.
     let (mut d, mut now) = settled();
     run(&mut d, &mut now, base, 11.0);
+    run(&mut d, &mut now, dm, 0.3);
     let during_dm = feed_pass(&mut d, &mut now, dm, 505, -1, 30.0, 0.0, 6.0, 7);
     assert!(
         during_dm.iter().all(|o| o.scene == Scene::DmLook),
@@ -4299,6 +4466,7 @@ fn pass_short_dm_look_grace_and_boundaries() {
         after_dm.iter().any(|o| o.scene == Scene::PassLook),
         "calm must stay ready after <0.5s DmLook ends"
     );
+    run(&mut d, &mut now, dm, 0.3);
     let preempted = d.step(now + DT, dm);
     assert_eq!(preempted.scene, Scene::DmLook);
 
@@ -6962,6 +7130,7 @@ mod slow_deceleration {
             .iter()
             .all(|o| targets(o, &DAY).props[p::LIMIT] == 1. && o.scene == Scene::Cam));
         // The limit ends: back to the set speed, once.
+        run(&mut d, &mut now, set, 0.3);
         let out = run(&mut d, &mut now, set, 5.);
         assert!(out.iter().all(|o| targets(o, &DAY).val == 130));
         assert_eq!(last(&out).overlays.corner, Corner::Speed { slowing: false });

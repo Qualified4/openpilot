@@ -455,6 +455,43 @@ impl GearFilter {
     }
 }
 
+/// A raw flag that has to last before it counts, and has to be gone as long before it stops.
+#[derive(Clone, Copy, Debug, Default)]
+struct Debounce {
+    on: bool,
+    since: Option<f64>,
+}
+
+impl Debounce {
+    fn step(&mut self, now: f64, raw: bool, rise: f64, fall: f64) -> bool {
+        if raw == self.on {
+            self.since = None;
+        } else if now - *self.since.get_or_insert(now) >= if raw { rise } else { fall } - 1e-6 {
+            self.set(raw);
+        }
+        self.on
+    }
+
+    fn set(&mut self, on: bool) {
+        *self = Self { on, since: None };
+    }
+}
+
+/// How long a driver-monitoring flag must last before it shows, and be gone before it leaves.
+/// Warnings (`dm_level` 1 and up) never wait.
+const DM_RISE: f64 = 0.3;
+const DM_FALL: f64 = 0.7;
+/// The brake hold lets go before the car rolls.
+const HOLD_FALL: f64 = 0.3;
+/// The radar jumps between two cars at the edge of "close".
+const LEAD_FALL: f64 = 0.3;
+/// A target missing for less than this is the same slowdown.
+const RELEASE_HOLD: f64 = 0.3;
+/// How long another limit must stand before it counts in the middle of a slowdown.
+const LIMIT_SETTLE: f64 = 0.1;
+/// How long the way back to the set speed waits for a lower camera that is already in sight.
+const RETURN_WAIT: f64 = 2.0;
+
 /// Timeline of each one-shot: (start offset into the mockup timeline, duration).
 pub const fn shot_timing(scene: Scene) -> (f64, f64) {
     match scene {
@@ -558,6 +595,11 @@ pub fn lead_close(s: &Signals, was: bool) -> bool {
 /// Running up to the lead: under 4 s to contact.
 fn lead_closing(s: &Signals) -> bool {
     s.lead && s.lead_v < -0.5 && s.lead_d / -s.lead_v < 4.0
+}
+
+/// The next camera, already in sight, asks for less than the set speed.
+fn lower_camera_ahead(s: &Signals) -> bool {
+    s.camera_limit > 0 && (s.camera_limit as f32) < s.set_kph
 }
 
 #[derive(Default)]
@@ -1058,7 +1100,7 @@ struct Readout {
 
 impl Readout {
     const SLACK: f32 = 0.5 + 0.35;
-    /// `desiredSpeed` arrives in whole km/h, so a 1 km/h step back must also last to count.
+    /// `desiredSpeed` wavers by a few whole km/h, so a small step back must also last to count.
     const BACK_HOLD: f64 = 1.0;
 
     fn restart(&mut self, kph: f32) {
@@ -1082,7 +1124,10 @@ impl Readout {
             self.back_since = None;
             return;
         }
-        if step == -self.dir && now - *self.back_since.get_or_insert(now) < Self::BACK_HOLD {
+        if step * self.dir < 0
+            && step.abs() < NEW_TARGET_KPH
+            && now - *self.back_since.get_or_insert(now) < Self::BACK_HOLD
+        {
             return;
         }
         *self = Self {
@@ -1178,6 +1223,17 @@ pub struct Director {
     absorbed: bool,
     /// Since when the limit has been back at the set speed by a rounding step.
     edge_since: Option<f64>,
+    /// Since when nothing slows the car any more, while the last limit still stands in.
+    release_since: Option<f64>,
+    /// Another limit named in the middle of a slowdown, and since when.
+    next_limit: Option<(i32, f64)>,
+    /// When the last slowdown ended, or the driver's foot last held it off.
+    released_at: f64,
+    /// The big number is one the driver is turning: it finishes whatever the limit does.
+    turning: bool,
+    dm_pose: Debounce,
+    dm_phone: Debounce,
+    hold: Debounce,
     set: Readout,
     target: Readout,
     bump: BumpWatch,
@@ -1204,11 +1260,14 @@ pub struct Director {
     scene: Scene,
     scene_start: f64,
     dm_gaze: Option<(f32, f32, f32)>,
+    /// When the driver was last seen looking away.
+    looked_at: f64,
     shot: Option<Shot>,
     fired: [f64; Scene::ALL.len()],
     gear: GearFilter,
     highlight: Highlight,
     lead: bool,
+    lead_hold: Debounce,
     prev: Signals,
     prev_gear: Gear,
     face_lost_since: Option<f64>,
@@ -1244,6 +1303,13 @@ impl Director {
             slowing: false,
             absorbed: false,
             edge_since: None,
+            release_since: None,
+            next_limit: None,
+            released_at: f64::NEG_INFINITY,
+            turning: false,
+            dm_pose: Debounce::default(),
+            dm_phone: Debounce::default(),
+            hold: Debounce::default(),
             set: Readout::default(),
             target: Readout::default(),
             bump: BumpWatch::new(),
@@ -1270,11 +1336,13 @@ impl Director {
             scene: Scene::Boot,
             scene_start: 0.0,
             dm_gaze: None,
+            looked_at: f64::NEG_INFINITY,
             shot: None,
             fired: [f64::NEG_INFINITY; Scene::ALL.len()],
             gear: GearFilter::default(),
             highlight: Highlight::None,
             lead: false,
+            lead_hold: Debounce::default(),
             prev: Signals::NEUTRAL,
             prev_gear: Gear::Other,
             face_lost_since: None,
@@ -1658,6 +1726,12 @@ impl Director {
             self.alarm = None;
             self.highlight = Highlight::None;
             self.gear.since = now;
+            self.dm_pose.set(false);
+            self.dm_phone.set(false);
+            self.hold.set(false);
+            self.lead_hold.set(false);
+            self.release_since = None;
+            self.next_limit = None;
             self.face_lost_since = None;
             self.park_since = None;
             self.park_signal_valid = false;
@@ -1675,6 +1749,24 @@ impl Director {
         let p = self.prev;
         if !reset {
             self.hold_limit_edge(now, &mut s, &p);
+            self.settle_limit(now, &mut s, &p);
+            self.hold_release(now, &mut s, &p);
+        }
+        if s.dm_level > 0 || !s.started {
+            self.dm_pose.set(s.dm_pose);
+            self.dm_phone.set(s.dm_phone);
+        } else {
+            // The look itself lingers as a scene, so that whatever interrupts it also ends it.
+            s.dm_pose = self.dm_pose.step(now, s.dm_pose, DM_RISE, 0.0);
+            s.dm_phone &= self.dm_phone.step(now, s.dm_phone, DM_RISE, DM_FALL);
+        }
+        // Between two sightings the phone only outlasts calm scenes.
+        let phone_lingers = s.dm_vision && s.enabled && self.dm_phone.on && !s.dm_phone;
+        if s.standstill {
+            let held = s.brake_hold || s.events.has(Events::BRAKE_HOLD);
+            self.hold.step(now, held, 0.0, HOLD_FALL);
+        } else {
+            self.hold.set(false);
         }
         let was_slowing = std::mem::replace(&mut self.slowing, s.slowing_for_target());
         let shown = (self.set.kph, self.target.kph);
@@ -1730,14 +1822,15 @@ impl Director {
             Highlight::None
         };
         let brake = self.highlight == Highlight::Brake;
-        self.lead = lead_close(&s, self.lead);
+        let close = lead_close(&s, self.lead);
+        self.lead = self.lead_hold.step(now, close, 0.0, LEAD_FALL);
         let alarm = if !s.started {
             None
         } else if s.events.has(Events::AEB) {
             Some(Scene::Aeb)
         } else if s.fcw || s.events.has(Events::FCW) {
             Some(Scene::Fcw)
-        } else if brake && self.lead {
+        } else if brake && close {
             Some(Scene::LeadBrake)
         } else if brake {
             Some(Scene::HardBrake)
@@ -1926,7 +2019,15 @@ impl Director {
         } else if stat_lead {
             Scene::StatLead
         } else {
-            let scene = self.state_scene(&s, gear, gas, steer_override);
+            let mut scene = self.state_scene(&s, gear, gas, steer_override);
+            if phone_lingers
+                && matches!(
+                    scene,
+                    Scene::Cruise | Scene::Bsd | Scene::DmLook | Scene::Lead | Scene::SteerOverride
+                )
+            {
+                scene = Scene::Phone;
+            }
             // Speed numbers, turn signals, driver monitoring and a close lead keep the face.
             let clear = s.car_fresh && self.camera == CameraCue::Normal;
             ordinary = clear
@@ -1938,6 +2039,10 @@ impl Director {
             dm_look = clear && scene == Scene::DmLook;
             scene
         };
+        // Whatever interrupts the lingering phone also ends it.
+        if phone_lingers && scene != Scene::Phone {
+            self.dm_phone.set(false);
+        }
         let tunnel_eligible = s.car_fresh
             && self.camera == CameraCue::Normal
             && !self.lead
@@ -2137,6 +2242,7 @@ impl Director {
             if s.camera_braking() && scene != Scene::Cam {
                 self.camera = CameraCue::Corner;
             } else if self.camera == CameraCue::PendingReturn
+                && !lower_camera_ahead(&s)
                 && scene.layer() == Layer::P3
                 && !matches!(scene, Scene::GearR | Scene::Hazard)
             {
@@ -2158,10 +2264,11 @@ impl Director {
         display.gear = gear;
         if scene == Scene::DmLook {
             self.dm_gaze = Some((s.pose_yaw, s.pose_pitch, s.steering_deg));
-        } else if scene == Scene::Cruise
+            self.looked_at = now;
+        } else if matches!(scene, Scene::Cruise | Scene::Bsd)
             && !reset
             && overlays.react.is_none()
-            && now - self.scene_start < 1.0
+            && (now - self.scene_start < 1.0 || now - self.looked_at < DM_FALL - 1e-6)
         {
             if let Some((yaw, pitch, steer)) = self.dm_gaze {
                 scene = Scene::DmLook;
@@ -2238,6 +2345,7 @@ impl Director {
     }
 
     fn cancel_speed(&mut self) {
+        self.turning = false;
         self.shot = self.shot.filter(|shot| shot.scene != Scene::Speedup);
     }
 
@@ -2252,6 +2360,53 @@ impl Director {
             self.edge_since = None;
         } else if now - *self.edge_since.get_or_insert(now) < Readout::BACK_HOLD {
             s.desired_speed = p.desired_speed;
+        }
+    }
+
+    /// The next camera's limit comes a frame before the target leaves the one just passed, and may
+    /// flip back. Another limit counts once it has stood unchanged.
+    fn settle_limit(&mut self, now: f64, s: &mut Signals, p: &Signals) {
+        let changed = self.slowing
+            && s.slowing_for_target()
+            && s.camera_limit > 0
+            && p.camera_limit > 0
+            && s.camera_limit != p.camera_limit;
+        if !changed {
+            self.next_limit = None;
+            return;
+        }
+        let since = match self.next_limit {
+            Some((limit, since)) if limit == s.camera_limit => since,
+            _ => now,
+        };
+        self.next_limit = Some((s.camera_limit, since));
+        if now - since < LIMIT_SETTLE - 1e-6 {
+            s.camera_limit = p.camera_limit;
+        }
+    }
+
+    /// A limit that drops out for a moment goes on: at the end of a section the source is gone for a
+    /// few frames before the same camera is back.
+    fn hold_release(&mut self, now: f64, s: &mut Signals, p: &Signals) {
+        let mut held = *s;
+        held.source = p.source;
+        held.desired_speed = p.desired_speed;
+        held.camera_limit = p.camera_limit;
+        held.section_hold = p.section_hold;
+        held.vturn_speed = p.vturn_speed;
+        held.navi_posted = p.navi_posted;
+        held.navi_target = p.navi_target;
+        held.navi_bare = p.navi_bare;
+        // A limit at the rounding edge has already been waited for.
+        let dropped = self.slowing
+            && self.edge_since.is_none()
+            && !s.slowing_for_target()
+            && s.set_kph == p.set_kph
+            && held.slowing_for_target();
+        if !dropped {
+            self.release_since = None;
+        } else if now - *self.release_since.get_or_insert(now) < RELEASE_HOLD - 1e-6 {
+            *s = held;
         }
     }
 
@@ -2270,6 +2425,32 @@ impl Director {
 
     /// `shown` is the set and target speed of the previous frame.
     fn speed_edges(&mut self, now: f64, s: &Signals, p: &Signals, shown: (i32, i32)) {
+        let up = match self.scene {
+            Scene::Speedup => self
+                .shot
+                .is_some_and(|sh| sh.scene == Scene::Speedup && now - sh.start < sh.duration),
+            Scene::Cam => now - self.scene_start < SPEED_LANDED,
+            _ => false,
+        };
+        self.limit_edges(now, s, p, shown);
+        // A number that is already up follows the driver's hand instead of vanishing. Under a camera
+        // it stays the speed to pass that camera at.
+        let set = self.set.kph;
+        if up
+            && set != shown.0
+            && s.enabled
+            && p.enabled
+            && (2..250).contains(&set)
+            && !(s.camera_braking() && p.camera_braking())
+        {
+            self.last_speed = set;
+            self.speed_dir = if set > shown.0 { 1 } else { -1 };
+            self.fire(now, Scene::Speedup, true);
+            self.turning = true;
+        }
+    }
+
+    fn limit_edges(&mut self, now: f64, s: &Signals, p: &Signals, shown: (i32, i32)) {
         let camera = s.camera_braking();
         let was_camera = p.camera_braking();
         let slowing = s.slowing_for_target();
@@ -2292,8 +2473,24 @@ impl Director {
         let posted = self.approach(s).map(|(posted, _)| posted);
         // Each camera is announced once: only a lower one brings the big number back.
         let lower = posted.is_some_and(|limit| announced == 0 || limit < announced);
+        // It stays announced while the driver's foot overrides it and while its end is uncertain.
+        // The target may drop out under the pedal and come back late: the posted limit tells.
+        let same_camera = s.camera_limit > 0 && s.camera_limit == p.camera_limit;
+        let overridden = s.enabled && !s.long_active && (same_limit || same_camera);
+        if overridden && announced > 0 {
+            self.released_at = now;
+        }
+        let uncertain = s.enabled
+            && (same_camera || self.camera == CameraCue::PendingReturn)
+            && now - self.released_at < RETURN_WAIT;
         self.announced = if slowing {
-            posted.unwrap_or(announced)
+            // A higher limit in the same slowdown does not make the lowest one new again.
+            match posted {
+                Some(limit) if lower => limit,
+                _ => announced,
+            }
+        } else if was_slowing || overridden || uncertain {
+            announced
         } else {
             0
         };
@@ -2303,7 +2500,7 @@ impl Director {
             let split = self.absorbed || (same_limit && set > prev_set);
             self.absorbed = false;
             self.cancel_speed();
-            self.camera = if split {
+            self.camera = if split || (posted.is_some() && !lower) {
                 CameraCue::Corner
             } else {
                 CameraCue::Normal
@@ -2319,6 +2516,7 @@ impl Director {
             self.camera = CameraCue::Normal;
         } else if !slowing && was_slowing {
             self.cancel_speed();
+            self.released_at = now;
             self.absorbed = same_limit && can_return && set < prev_set;
             self.camera = if !self.absorbed && can_return && set - prev_target >= NEW_TARGET_KPH {
                 CameraCue::PendingReturn
@@ -2327,7 +2525,11 @@ impl Director {
             };
             return;
         } else if matches!(self.camera, CameraCue::PendingReturn | CameraCue::Returning)
-            && (!can_return || set != prev_set)
+            && (!can_return
+                || set != prev_set
+                || (self.camera == CameraCue::PendingReturn
+                    && lower_camera_ahead(s)
+                    && now - self.released_at >= RETURN_WAIT))
         {
             self.cancel_speed();
             self.camera = CameraCue::Normal;
@@ -2335,7 +2537,9 @@ impl Director {
         self.absorbed &= same_limit && can_return && target - prev_target < NEW_TARGET_KPH;
         // While a limit holds the car a new set speed only rolls in the corner.
         if self.absorbed || (slowing && !camera) || self.camera == CameraCue::Corner {
-            self.cancel_speed();
+            if !self.turning {
+                self.cancel_speed();
+            }
             return;
         }
         if !s.enabled || !p.enabled || !valid(s.v_cruise) || !valid(p.v_cruise) {
@@ -2353,7 +2557,9 @@ impl Director {
                     return;
                 }
                 (target, prev_target)
-            } else if p.source == Source::Hda && p.desired_speed == p.set_kph {
+            } else if (p.source == Source::Hda && p.desired_speed == p.set_kph)
+                || (!was_slowing && lower && p.enabled && p.long_active)
+            {
                 (target, prev_set)
             } else {
                 return;
@@ -2639,6 +2845,8 @@ impl Director {
             Scene::Hold
         } else if s.standstill && matches!(s.traffic, 1 | 2) {
             Scene::TrafficLight
+        } else if s.standstill && self.hold.on {
+            Scene::Hold
         } else if s.standstill {
             Scene::Stop
         } else if s.lane_change {
@@ -2651,7 +2859,7 @@ impl Director {
             // The pedal event also fires while disengaged. Engagement, not longActive, is the gate:
             // the pedal itself drops longActive until it is released.
             Scene::GasOverride
-        } else if steer_override {
+        } else if s.enabled && steer_override {
             Scene::SteerOverride
         } else if s.enabled && s.dm_pose {
             Scene::DmLook

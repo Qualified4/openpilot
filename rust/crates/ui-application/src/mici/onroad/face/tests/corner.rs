@@ -36,7 +36,12 @@ fn drive(name: &str) -> Vec<Signals> {
             desired_speed: key[1].parse().expect("desired speed"),
             source,
             vturn_speed: 120,
-            camera_limit: 100,
+            // Past the first camera of 4c0a the next one, a lower one, is already in sight.
+            camera_limit: if name == "4c0a" && key[1] >= "163" {
+                80
+            } else {
+                100
+            },
             enabled: key[3].starts_with('1'),
             long_active: key[3].ends_with('1'),
             v_ego: v.parse::<f32>().expect("speed") / 3.6,
@@ -104,7 +109,7 @@ fn a_car_slower_than_the_limit_still_shows_it() {
                 due += 1;
                 shown += usize::from(
                     t.corner_target
-                        .is_some_and(|v| (v as f32 - s.desired_speed).abs() <= 1.)
+                        .is_some_and(|v| (v as f32 - s.desired_speed).abs() < 5.)
                         && t.corner_set == Some(130),
                 );
             }
@@ -117,8 +122,16 @@ fn a_car_slower_than_the_limit_still_shows_it() {
             .count();
         assert_eq!(edges, 2, "{name}: on once, off once");
     }
-    // Past the camera the source stays `hda` with a limit above the set speed.
-    let out = replay(&drive("4c0a"));
+    // Past the camera the source stays `hda` with a limit above the set speed. With a lower camera
+    // in sight the number stays away, without one it comes back.
+    let mut samples = drive("4c0a");
+    let out = replay(&samples);
+    let end = out.iter().rposition(slowing).expect("slowed") + 1;
+    assert!(out[end..].iter().all(|o| o.scene != Scene::Speedup));
+    for s in samples.iter_mut().filter(|s| s.camera_limit == 80) {
+        s.camera_limit = 0;
+    }
+    let out = replay(&samples);
     let end = out.iter().rposition(slowing).expect("slowed") + 1;
     let back = &out[end + 1];
     assert_eq!(back.scene, Scene::Speedup);
@@ -351,6 +364,7 @@ fn the_set_speed_absorbs_the_limit_and_gives_it_back() {
 fn the_set_speed_returns_through_the_centre_when_the_limit_ends() {
     let passed = Signals {
         desired_speed: 169.,
+        camera_limit: 0,
         ..limited(130.)
     };
     let bump = Signals {
@@ -371,13 +385,12 @@ fn the_set_speed_returns_through_the_centre_when_the_limit_ends() {
         for i in 0..120 {
             st.step(after);
             big += usize::from(st.big());
-            if i == 0 {
-                assert!(st.big());
-            }
+            // A gap this short could still be the same limit.
+            assert_eq!(st.big(), (6..72).contains(&i), "{i}");
             if st.big() {
                 assert_eq!(st.rig.targets.val, 130);
                 faded |= st.rig.pair.limit == 105 && (0.01..0.99).contains(&st.rig.pair.opacity);
-                assert!(i < 5 || st.rig.pair.opacity == 0.);
+                assert!(i < 11 || st.rig.pair.opacity == 0.);
             }
         }
         assert!(faded && (50..=70).contains(&big), "{big}");
@@ -738,7 +751,7 @@ fn a_section_holds_only_while_no_camera_is_ahead() {
     assert!(s.navi_bare);
 }
 
-/// `desiredSpeed` may skip the set speed on its way down, so the camera scene starts by itself.
+/// `desiredSpeed` may skip the set speed on its way down.
 #[test]
 fn a_camera_number_stays_as_long_whichever_way_it_starts() {
     for last in [131., 130.] {
@@ -750,12 +763,8 @@ fn a_camera_number_stays_as_long_whichever_way_it_starts() {
         for i in 0..160 {
             st.step(camera_at(100, 129. - (i / 13) as f32));
             let scene = st.out.unwrap().scene;
-            let first = if last == 130. {
-                Scene::Speedup
-            } else {
-                Scene::Cam
-            };
-            assert_eq!(scene, if i < 66 { first } else { Scene::Cam }, "{last} {i}");
+            let want = if i < 66 { Scene::Speedup } else { Scene::Cam };
+            assert_eq!(scene, want, "{last} {i}");
             if st.big() {
                 assert!(!left, "{last}: back at {i}");
                 assert_eq!(st.rig.targets.val, 105);
@@ -851,9 +860,17 @@ fn a_new_limit_never_borrows_the_old_target() {
         navi_target: 105,
         ..camera_at(90, 104.)
     };
-    for s in std::iter::repeat_n(late, 2).chain(std::iter::repeat_n(camera_at(90, 104.), 40)) {
+    for (i, s) in std::iter::repeat_n(late, 2)
+        .chain(std::iter::repeat_n(camera_at(90, 104.), 40))
+        .enumerate()
+    {
         st.step(s);
-        assert_eq!((st.big(), st.rig.targets.val), (true, 94));
+        // The lower limit counts once it has stood for 0.1 s.
+        if i < 2 {
+            assert!(!st.big());
+        } else {
+            assert_eq!((st.big(), st.rig.targets.val), (true, 94), "{i}");
+        }
     }
 }
 
@@ -968,4 +985,177 @@ fn corner_frames() {
         }
     }
     assert!(st.rig.prop(p::SPD) > 0.);
+}
+
+/// The frames on which the big number is up and what it says, over `(signals, seconds)`.
+fn numbers(st: &mut Stage, play: &[(Signals, f64)]) -> Vec<(i32, usize)> {
+    let mut out: Vec<(i32, usize)> = Vec::new();
+    let mut up = false;
+    for &(s, secs) in play {
+        for _ in 0..(secs / DT).round() as usize {
+            st.step(s);
+            let val = st.rig.targets.val;
+            match out.last_mut().filter(|last| up && last.0 == val) {
+                Some(last) if st.big() => last.1 += 1,
+                _ if st.big() => out.push((val, 1)),
+                _ => {}
+            }
+            up = st.big();
+        }
+    }
+    out
+}
+
+/// 4bd 05:51:32: the target appears at 125, without ever passing the set speed.
+#[test]
+fn a_camera_appearing_below_the_set_speed_is_announced_once() {
+    let jump = camera_at(100, 125.);
+    let mut st = Stage::new(130.);
+    assert_eq!(numbers(&mut st, &[(jump, 5.)]), [(105, 66)]);
+    // The driver's foot overrides the same camera and lets go again.
+    let pedal = Signals {
+        long_active: false,
+        events: Events(Events::GAS_OVERRIDE),
+        ..jump
+    };
+    assert_eq!(numbers(&mut st, &[(pedal, 5.), (jump, 5.)]), []);
+    assert_eq!(st.out.unwrap().scene, Scene::Cam);
+    // So it stays when the target is gone for a while under the pedal, and late after it.
+    let gone = |s| Signals {
+        source: Source::None,
+        desired_speed: 200.,
+        ..s
+    };
+    let play = [
+        (pedal, 1.),
+        (gone(pedal), 4.),
+        (gone(jump), 0.5),
+        (jump, 5.),
+    ];
+    assert_eq!(numbers(&mut st, &play), []);
+    // A lower one met under the pedal is news.
+    let lower = camera_at(80, 120.);
+    assert_eq!(numbers(&mut st, &[(pedal, 1.), (lower, 5.)]), [(84, 66)]);
+}
+
+/// The posted limit flips between two cameras: the lower one is announced once.
+#[test]
+fn a_limit_flipping_back_never_restarts_the_number() {
+    let (high, low) = (camera_at(100, 88.), camera_at(80, 88.));
+    for back in [0.05, 0.1, 0.2, 0.5] {
+        let mut st = Stage::new(130.);
+        numbers(&mut st, &[(camera_at(100, 120.), 5.)]);
+        let mut ups = 0;
+        let mut up = false;
+        for _ in 0..40 {
+            for (s, secs) in [(low, 0.15), (high, back)] {
+                for _ in 0..(secs / DT).round() as usize {
+                    st.step(s);
+                    ups += usize::from(st.big() && !up);
+                    up = st.big();
+                }
+            }
+        }
+        assert_eq!((ups, up), (1, false), "{back}");
+    }
+    // Two limits taking turns never stand long enough to count.
+    let mut st = Stage::new(130.);
+    numbers(&mut st, &[(camera_at(100, 120.), 5.)]);
+    let turns = [(camera_at(80, 88.), DT), (camera_at(90, 88.), DT)].repeat(40);
+    assert_eq!(numbers(&mut st, &turns), []);
+}
+
+/// 4c3 07:30:20: 115, nothing for 0.2 s, 134 and 133 with the same camera in sight, 115 again.
+#[test]
+fn a_gap_at_the_end_of_a_section_is_not_a_return() {
+    let gone = Signals {
+        desired_speed: 200.,
+        ..open(120.)
+    };
+    let cam = |kph| Signals {
+        v_cruise: 120.,
+        set_kph: 120.,
+        ..camera_at(110, kph)
+    };
+    let mut st = Stage::new(120.);
+    assert_eq!(numbers(&mut st, &[(cam(115.), 5.)]), [(115, 66)]);
+    let gap = [
+        (gone, 0.2),
+        (cam(134.), 0.6),
+        (cam(133.), 0.2),
+        (cam(115.), 5.),
+    ];
+    assert_eq!(numbers(&mut st, &gap), []);
+    assert_eq!(st.out.unwrap().scene, Scene::Cam);
+    // The real end brings the set speed back, once.
+    assert_eq!(numbers(&mut st, &[(gone, 6.)]), [(120, 66)]);
+    // A camera met much later is a new one.
+    assert_eq!(numbers(&mut st, &[(cam(119.), 5.)]), [(115, 66)]);
+}
+
+/// 4c0 07:06:43 and 4c3 07:30:14: the driver turns the set speed while a number is up.
+#[test]
+fn a_number_that_is_up_rolls_with_the_set_speed_and_lands() {
+    let mut st = Stage::new(130.);
+    let down = |set: f32| Signals {
+        v_cruise: set,
+        set_kph: set,
+        ..camera_at(110, 128.)
+    };
+    let seen = numbers(
+        &mut st,
+        &[(down(130.), 1.), (down(125.), 0.2), (down(120.), 5.)],
+    );
+    assert_eq!(seen, [(115, 20), (125, 4), (120, 66)]);
+    assert!(!st.big() && digits(&st.rig.pair.set) == 120);
+
+    let hold = |set: f32| Signals {
+        section_hold: true,
+        camera_limit: 110,
+        desired_speed: 115.,
+        navi_posted: 110,
+        navi_target: 115,
+        v_cruise: set,
+        set_kph: set,
+        ..camera_at(110, 115.)
+    };
+    let mut st = Stage::new(110.);
+    let seen = numbers(&mut st, &[(hold(115.), 0.5), (hold(120.), 5.)]);
+    assert_eq!(seen, [(115, 10), (120, 66)]);
+    assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (115, 120));
+    // With no number up the same turn stays in the corner.
+    assert_eq!(numbers(&mut st, &[(hold(125.), 5.)]), []);
+}
+
+/// 4bd 05:47:12: 73, 71, 73, 71 within a second each.
+#[test]
+fn a_curve_target_wavering_by_a_few_kph_holds_still() {
+    let curve = |kph| Signals {
+        source: Source::Vturn,
+        vturn_speed: 71,
+        desired_speed: kph,
+        ..open(130.)
+    };
+    let mut st = Stage::new(130.);
+    let mut shown = Vec::new();
+    for (kph, secs) in [
+        (75., 1.),
+        (71., 0.6),
+        (73., 0.6),
+        (71., 0.6),
+        (75., 0.6),
+        (71., 0.6),
+        (76., 0.6),
+        (74., 1.5),
+    ] {
+        for _ in 0..(secs / DT).round() as usize {
+            st.step(curve(kph));
+            let at = st.rig.targets.corner_target.unwrap();
+            if shown.last() != Some(&at) {
+                shown.push(at);
+            }
+        }
+    }
+    // 5 km/h is a real change and passes at once, a small one that stays passes after a second.
+    assert_eq!(shown, [75, 71, 76, 74]);
 }
