@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mici face WASM 점검</title>
+<style>
+  body { margin: 0; background: #223; color: #eee; font: 14px sans-serif }
+  main { display: grid; grid-template-columns: repeat(2, 536px); gap: 12px; padding: 12px }
+  /* a bright checkerboard, so anything opaque around the face shows */
+  canvas { width: 536px; height: 240px; background: repeating-conic-gradient(#567 0 25%, #89a 0 50%) 0/32px 32px }
+</style>
+<main></main>
+<pre id="out"></pre>
+<script type="module">
+import { loadMiciFace, MiciFace } from './mici-face.js';
+const out = document.querySelector('#out');
+const base = {
+  car_seen: true, car_fresh: true, started: true, enabled: true, engageable: true, lat_active: true,
+  long_active: true, gear: 'Drive', v_ego: 20, v_cruise: 80, set_kph: 80, wifi: 'Linked',
+};
+const cases = {
+  '정속': {},
+  '카메라 감속': { source: 'Hda', desired_speed: 60, camera_limit: 60 },
+  '좌회전 깜빡이': { left_blinker: true },
+  '전방 충돌 경고': { fcw: true, events: 1 },
+  '앞차 정지': { v_ego: 0, standstill: true, lead: true, lead_d: 5 },
+  '해제': { enabled: false, lat_active: false, long_active: false },
+};
+try {
+  const module = await loadMiciFace();
+  const lines = [];
+  let ok = true;
+  for (const [name, change] of Object.entries(cases)) {
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = [1072, 480];
+    document.querySelector('main').append(canvas);
+    const face = new MiciFace(module, canvas);
+    let now = 1000, scene;
+    for (let i = 0; i < 160; i++) face.step(now += 0.05, base);
+    for (let i = 0; i < 24; i++) scene = face.step(now += 0.05, { ...base, ...change });
+    const ctx = canvas.getContext('2d');
+    const rect = { x: 0, y: 0, width: 1072, height: 480 };
+    let calls = face.render(rect);                // the first frame uploads the textures
+    const t0 = performance.now();
+    for (let i = 0; i < 20; i++) {
+      face.step(now += 0.05, { ...base, ...change });
+      ctx.clearRect(0, 0, 1072, 480);
+      calls = face.render(rect);
+      ctx.getImageData(0, 0, 1, 1);
+    }
+    const ms = (performance.now() - t0) / 20;
+    const px = ctx.getImageData(0, 0, 1072, 480).data;
+    let clear = 0, solid = 0;
+    for (let i = 3; i < px.length; i += 4) { clear += px[i] === 0; solid += px[i] > 242; }
+    const share = clear / (px.length / 4);
+    const good = share > 0.4 && solid > 2000 && calls > 0;
+    ok &&= good;
+    lines.push(`${good ? 'OK' : 'NG'} ${name}: scene ${scene}, ${calls} calls, alpha=0 ${(share * 100).toFixed(1)}%, opaque ${solid}px, ${ms.toFixed(1)}ms/frame`);
+  }
+  out.textContent = `${ok ? 'PASS' : 'FAIL'}\n${lines.join('\n')}`;
+} catch (e) {
+  out.textContent = `FAIL ${e.stack}`;
+}
+document.title = out.textContent.split('\n')[0];
+</script>
+</html>

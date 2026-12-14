@@ -2,7 +2,7 @@
 //! the widget rect. Eyes only (no mouth), one continuous eye outline morphing between all expressions.
 //! No blur pass (too costly on the device): the mockup's bloom/`shadowBlur` glow is drawn as
 //! vertex-coloured falloff bands (eyes: one mesh each with glow, body and gradient), plus a 1.22× gain.
-pub(super) mod hud;
+pub mod hud;
 
 use super::cue;
 use super::glyphs::{self, Face};
@@ -12,16 +12,12 @@ use super::{
     rig::{Digit, Rgb, Rig, F, POP_OUT},
     targets::{p, Doze, FaceIcon, Palette, ParkExpr, EYE, GPU_COLOR, NUM, SPD, WHEEL},
 };
-use crate::paint::color;
-use openpilot_ui_framework::{
-    draw::{Draw, ImageDraw, Ring, RoundedOutline},
-    geometry::{Point, Rect},
-    text::Font,
-    Error,
+use crate::canvas::{
+    color, Draw, Error, Font, ImageDraw, Point, Rect, Ring, RoundedOutline, TextDraw,
 };
 use std::f32::consts::PI;
 
-pub(super) fn gauge_kick(gaps: impl Iterator<Item = f32>) -> f32 {
+pub fn gauge_kick(gaps: impl Iterator<Item = f32>) -> f32 {
     // Never add simultaneous impacts: a five-way join has the same 4 px limit.
     let impulse = gaps.fold(0.0_f32, |kick, phase| {
         (-phase).max(kick * (1.0 - ease(phase)))
@@ -29,7 +25,7 @@ pub(super) fn gauge_kick(gaps: impl Iterator<Item = f32>) -> f32 {
     4.0 * clamp(impulse / 0.175, 0.0, 1.0)
 }
 
-pub(super) fn gauge_end_kicks(rig: &Rig, mut gaps: [f32; 5]) -> (f32, f32) {
+pub fn gauge_end_kicks(rig: &Rig, mut gaps: [f32; 5]) -> (f32, f32) {
     for (phase, gap) in gaps.iter_mut().zip(rig.dm_gaps) {
         if gap.local_join {
             *phase = phase.max(0.0);
@@ -180,7 +176,7 @@ impl Pen<'_> {
         drawn
     }
     /// Draws with everything, text included, turned by `angle` radians about mockup point (`x`, `y`).
-    /// Upright without a native renderer (tests).
+    /// Upright where the renderer cannot turn (tests).
     fn turned(
         &mut self,
         (x, y): (f32, f32),
@@ -191,16 +187,9 @@ impl Pen<'_> {
             return draw(self);
         }
         let at = self.pt(x, y);
-        if let Some(r) = self.draw.native_renderer() {
-            r.push_matrix();
-            r.translate([at.x, at.y, 0.0]);
-            r.rotate(angle.to_degrees());
-            r.translate([-at.x, -at.y, 0.0]);
-        }
+        self.draw.turn(at, angle.to_degrees());
         let drawn = draw(self);
-        if let Some(r) = self.draw.native_renderer() {
-            r.pop_matrix();
-        }
+        self.draw.unturn();
         drawn
     }
     fn pt(&self, x: f32, y: f32) -> Point {
@@ -620,7 +609,7 @@ impl Pen<'_> {
         let size = size * self.s;
         let w = self.draw.measure(font, text, size, 0.0).x;
         let at = self.pt(x, y);
-        self.draw.text(openpilot_ui_framework::draw::TextDraw {
+        self.draw.text(TextDraw {
             font,
             text,
             position: Point {
@@ -1536,7 +1525,7 @@ impl Arrows {
             a.exiting = active.is_none();
             a.age = 0.0;
         }
-        let dt = wrap(clock - a.clock, super::CLOCK_WRAP as f32);
+        let dt = wrap(clock - a.clock, super::player::CLOCK_WRAP as f32);
         // The face clock wraps at 7400 s, partway through a 1.2 s sweep.
         a.phase = wrap(a.phase + dt, 1.2);
         a.age = (a.age + dt).min(1.0);
@@ -1672,6 +1661,8 @@ pub struct Painter {
     turn: (Turn, f32),
     /// Nunito atlases once uploaded; without them text falls back to the renderer's Inter.
     pub glyphs: Option<Glyphs>,
+    /// Leaves out the black background, to lay the face over a picture. Off on the device.
+    pub transparent_bg: bool,
 }
 
 impl Default for Painter {
@@ -1690,6 +1681,7 @@ impl Painter {
             eye_breath: 0.0,
             turn: (Turn::default(), 0.0),
             glyphs: None,
+            transparent_bg: false,
         }
     }
 
@@ -1707,12 +1699,7 @@ impl Painter {
     }
 
     /// Keep both lines at one size and preserve the line breaks from the road view.
-    pub(super) fn offroad_label(
-        &self,
-        draw: &mut dyn Draw,
-        rect: Rect,
-        text: &str,
-    ) -> Result<(), Error> {
+    pub fn offroad_label(&self, draw: &mut dyn Draw, rect: Rect, text: &str) -> Result<(), Error> {
         let scale = (rect.width / W).min(rect.height / H);
         if !scale.is_finite() || scale <= 0.0 {
             return Ok(());
@@ -1961,7 +1948,9 @@ impl Painter {
         let v = |k: F| rig.v(k);
         let a = |i: usize| clamp(rig.prop(i), 0.0, 1.0);
         let col = |i: usize| rig.colors.get(i).copied().unwrap_or(WHITE);
-        pen.rrect(0.0, 0.0, W, H, 0.0, BLACK, 1.0)?;
+        if !self.transparent_bg {
+            pen.rrect(0.0, 0.0, W, H, 0.0, BLACK, 1.0)?;
+        }
         let br = sin(t * PI * 2.0 / 3.4);
         let nm = clamp(v(F::Nm), 0.0, 1.2);
         let hop = clamp(v(F::Hop), 0.0, 1.0);
@@ -3662,7 +3651,7 @@ mod lid_b_curve_tests {
     /// The painted stroke edge of one eye centred on (0, 0): top left → right, bottom right → left.
     fn outline(w: f32, h: f32, o: &Lids) -> Vec<(f32, f32)> {
         use super::{eye_mesh, EyeMesh, EyeTone, Pen};
-        let mut raster = crate::mici::onroad::face::tests::raster::Raster::new(1, 1);
+        let mut raster = crate::raster::Raster::new(1, 1);
         let pen = Pen {
             draw: &mut raster,
             ox: 0.0,

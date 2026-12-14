@@ -2,11 +2,12 @@
 //! per scene at the same scene time as the mockup reference (`mockup.html?s=<id>&at=<t>`).
 //! Runs only when `FACE_NATIVE_DIR` and an X display (e.g. `xvfb-run`) are set.
 use super::super::{
+    device::{Device, Scratch},
     director::{Badge, Corner, Output, Overlays},
     paint::{Painter, Pen},
     rig::Rig,
     scene::Scene,
-    signals::{Gear, Signals, Source, Wifi},
+    signals::{read_camera_limit, Gear, Signals, Source, Wifi},
     targets::{targets, DAY},
     yoke,
 };
@@ -365,8 +366,9 @@ fn native_visuals() {
         // draw twice so the second frame is the one read back (first frame primes the batch)
         for _ in 0..2 {
             r.renderer.begin();
+            let mut scratch = Scratch::default();
             let mut pen = Pen {
-                draw: &mut r,
+                draw: &mut Device::new(&mut r, &mut scratch),
                 ox: 0.0,
                 oy: 0.0,
                 s: 1.0,
@@ -410,7 +412,7 @@ fn raster_visuals() {
             };
             rig.update(if i == 0 { 0.0 } else { 0.025 }, t, targets(&o, &DAY));
         }
-        let mut raster = super::raster::Raster::new(1072, 480);
+        let mut raster = super::host::Raster::new(1072, 480);
         raster.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
         upload_glyphs(&mut painter, &mut raster);
         let yoke_tex = if rig.v(super::super::rig::F::Wh) > 0.01 {
@@ -425,7 +427,7 @@ fn raster_visuals() {
             None
         };
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 2.0,
@@ -438,7 +440,7 @@ fn raster_visuals() {
     }
 }
 
-fn upload_glyphs(painter: &mut Painter, raster: &mut super::raster::Raster) {
+fn upload_glyphs(painter: &mut Painter, raster: &mut super::host::Raster) {
     let (gw, gh, mask, over) = super::super::glyphs::rasterize();
     let mut upload = |rgba: &[u8]| {
         raster
@@ -464,7 +466,7 @@ fn speed_frames() {
     for (name, base) in [("40_45", 40), ("45_50", 45), ("camera", 80)] {
         let mut rig = Rig::new();
         let mut painter = Painter::new();
-        let mut raster = super::raster::Raster::new(1072, 480);
+        let mut raster = super::host::Raster::new(1072, 480);
         upload_glyphs(&mut painter, &mut raster);
         for frame in 0..=192 {
             let t = frame as f32 / 120.0;
@@ -493,7 +495,7 @@ fn speed_frames() {
             );
             if frame >= 60 && (frame - 60) % 12 == 0 {
                 let mut pen = Pen {
-                    draw: &mut raster,
+                    draw: &mut *raster,
                     ox: 0.0,
                     oy: 0.0,
                     s: 2.0,
@@ -541,7 +543,7 @@ fn decel_native() {
     };
     let (director, mut now) = super::settled();
     let mut face = FaceView::new();
-    face.director = director;
+    face.player.director = director;
     let mut msg = capnp::message::Builder::new_default();
     let mut car = msg.init_root::<openpilot_cereal::car_capnp::car_state::Builder>();
     car.set_school_zone_active(true);
@@ -573,7 +575,7 @@ fn decel_native() {
         ),
     ] {
         car.set_speed_limit_distance(distance);
-        s.read_camera_limit(car.reborrow_as_reader());
+        read_camera_limit(&mut s, car.reborrow_as_reader());
         for i in 0..count {
             now += super::DT;
             canvas.renderer.begin();

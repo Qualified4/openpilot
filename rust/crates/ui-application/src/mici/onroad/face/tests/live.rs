@@ -2,7 +2,7 @@
 //! `Signals::read`, then the eye colour. Nothing here sets a `Signals` field.
 use super::super::{
     director::Director,
-    signals::{Signals, Source},
+    signals::{read, Source},
     targets::{targets, DAY},
 };
 use crate::{
@@ -130,7 +130,7 @@ fn receive_modes() {
         let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).expect("input");
         ui.update(&input, &NoParams, Default::default())
             .expect("ui update");
-        let signals = Signals::read(&ui, &sub.state, &mut lights);
+        let signals = read(&ui, &sub.state, &mut lights);
         // a reader joins each queue at its newest position, so the very first messages may be missed
         assert!(now < 1.0 || (signals.started && signals.enabled && signals.lat_active));
         let out = director.step(now, signals);
@@ -208,7 +208,7 @@ fn receive_bump() {
         let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).expect("input");
         ui.update(&input, &NoParams, Default::default())
             .expect("ui update");
-        let signals = Signals::read(&ui, &sub.state, &mut lights);
+        let signals = read(&ui, &sub.state, &mut lights);
         let jolt = director.step(now, signals).overlays.bump_jolt;
         (signals, jolt)
     };
@@ -271,7 +271,7 @@ fn corrupt_live_pose_does_not_drop_the_ui_frame() {
                 },
             )
             .expect("input");
-            let signals = Signals::read(&ui, &sub.state, &mut lights);
+            let signals = read(&ui, &sub.state, &mut lights);
             assert_eq!(signals.v_ego, i as f32);
             assert_eq!(signals.source == Source::Bump, i != 2);
             assert_eq!(signals.bump_guided_ns, (i != 2).then_some(ns));

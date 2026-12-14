@@ -307,6 +307,7 @@ pub fn sample_pass_pose(mode: PassMode, t: f32, dir: f32) -> PassPose {
 
 /// One adjacent-lane radar observation extracted from `radarState.leadsLeft/Right` or `liveTracks`.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PassObs {
     pub valid: bool,
     pub track_id: u64,

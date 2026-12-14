@@ -1,9 +1,9 @@
 mod bump;
 mod corner;
+mod host;
 mod hud;
 mod live;
 mod native;
-pub(super) mod raster;
 
 use super::{
     director::{Badge, Corner, Director, Output, Overlays, PassInfo, React},
@@ -15,12 +15,14 @@ use super::{
     },
     rig::{Rig, Spring, F},
     scene::Scene,
-    signals::{resolve_valid_road_limit, DriveMode, Events, Gear, Signals, Source, Wifi},
+    signals::{
+        read_camera_limit, resolve_valid_road_limit, DriveMode, Events, Gear, Signals, Source, Wifi,
+    },
     targets::{p, targets, wake_yaw, DAY},
     FaceView, Tap,
 };
+use host::Raster;
 use openpilot_ui_framework::geometry::Rect;
-use raster::Raster;
 
 const DT: f64 = 0.05;
 
@@ -449,7 +451,7 @@ fn arrow_glow_profiles_follow_the_body_and_clear() {
     let mut render = |rig: &Rig, clock: f32, (x, y, dx, dy): (i32, i32, i32, i32)| {
         raster.calls = 0;
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.,
             oy: 0.,
             s: 1.,
@@ -535,7 +537,7 @@ fn reverse_chevrons_pass_through_the_bottom_edge() {
         rig.update(0.0, t, targets(&output, &DAY));
         let mut raster = Raster::new(W as usize, H as usize);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 1.0,
@@ -1040,7 +1042,7 @@ fn face_renders_alone_within_budget_in_every_scene() {
             };
             rig.update(0.05, t, targets(&o, &DAY));
             let mut pen = Pen {
-                draw: &mut raster,
+                draw: &mut *raster,
                 ox: rect.x,
                 oy: rect.y,
                 s: 1.0,
@@ -1080,7 +1082,8 @@ fn nan_inputs_and_huge_gaps_stay_finite() {
         face.render_signals(bad, rect, t, &mut raster)
             .expect("frame");
         assert!(
-            face.rig
+            face.player
+                .rig
                 .face
                 .iter()
                 .all(|s| s.x.is_finite() && s.v.is_finite()),
@@ -1330,7 +1333,7 @@ fn visuals() {
         }
         raster.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 2.0,
@@ -1595,7 +1598,7 @@ fn rendered_eye_matches_selected_panel_body_and_glow() {
         Painter::new()
             .paint(
                 &mut Pen {
-                    draw: &mut raster,
+                    draw: &mut *raster,
                     ox: 0.0,
                     oy: 0.0,
                     s: 2.0,
@@ -1913,7 +1916,7 @@ fn eye_bounds(painter: &mut Painter, rig: &Rig, clock: f32) -> [(f32, usize); 2]
     painter
         .paint(
             &mut Pen {
-                draw: &mut image,
+                draw: &mut *image,
                 ox: 0.0,
                 oy: 0.0,
                 s: 1.0,
@@ -2585,7 +2588,7 @@ mod extra_cues {
     fn hazards_render_both_sides_and_clear_without_a_ghost() {
         let (director, _) = settled();
         let mut face = FaceView::new();
-        face.director = director;
+        face.player.director = director;
         let mut raster = Raster::new(W as usize, H as usize);
         let rect = Rect {
             x: 0.,
@@ -2621,7 +2624,7 @@ mod extra_cues {
             (pixels, peak, edge, height)
         };
         let mut frame = 0;
-        face.clock = 11.6;
+        face.player.clock = 11.6;
         let mut draw = |left, right, fcw| {
             let s = Signals {
                 left_blinker: left,
@@ -3012,7 +3015,7 @@ fn rendered_driving_mode_eyes_keep_distinct_bodies_and_glows() {
         rig.update(0.0, 1.5, targets(&out, &DAY));
         let mut raster = Raster::new(1072, 480);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 2.0,
@@ -3074,7 +3077,7 @@ fn camera_warning_render_trace() {
     use super::targets::{EYE, SPD};
     let (director, _) = settled();
     let mut face = FaceView::new();
-    face.director = director;
+    face.player.director = director;
     let mut raster = Raster::new(W as usize, H as usize);
     let rect = Rect {
         x: 0.,
@@ -3100,7 +3103,7 @@ fn camera_warning_render_trace() {
         raster.texts.clear();
         face.render_signals(s, rect, 6. + i as f64 * DT, &mut raster)
             .unwrap();
-        let r = &face.rig;
+        let r = &face.player.rig;
         let t = &r.targets;
         let nm = r.v(F::Nm);
         let cam = r.prop(p::I_CAM);
@@ -3323,7 +3326,7 @@ fn camera_sign_uses_only_the_current_stock_camera_limit() {
         car.set_speed_limit(limit);
         car.set_speed_limit_distance(distance);
         s.car_fresh = fresh;
-        s.read_camera_limit(car.reborrow_as_reader());
+        read_camera_limit(&mut s, car.reborrow_as_reader());
         assert_eq!(s.camera_limit, expected);
         let t = targets(&frame(Scene::Speedup, s, 1.), &DAY);
         assert_eq!(t.props[p::LIMIT] > 0., expected > 0);
@@ -3349,7 +3352,7 @@ fn camera_sign_uses_only_the_current_stock_camera_limit() {
 fn camera_sign_renders_beside_the_camera_and_clears_after_its_exit() {
     let (director, start) = settled();
     let mut face = FaceView::new();
-    face.director = director;
+    face.player.director = director;
     let mut raster = Raster::new(W as usize, H as usize);
     let rect = Rect {
         x: 0.,
@@ -3381,7 +3384,7 @@ fn camera_sign_renders_beside_the_camera_and_clears_after_its_exit() {
         raster.calls = 0;
         face.render_signals(s, rect, start + i as f64 * DT, &mut raster)
             .unwrap();
-        let r = &face.rig;
+        let r = &face.player.rig;
         let cam = r.prop(p::I_CAM);
         let sign = r.prop(p::LIMIT);
         // The sign is one text draw, never a second copy from the digit atlas.
@@ -3402,7 +3405,7 @@ fn camera_sign_renders_beside_the_camera_and_clears_after_its_exit() {
         assert_eq!(
             font,
             (r.cues.sign.key.is_some() && r.cues.sign.sign().scale > 0.02)
-                .then_some(openpilot_ui_framework::text::Font::PretendardRaw),
+                .then_some(openpilot_mici_face::canvas::Font::PretendardRaw),
             "frame {i}"
         );
         match i {
@@ -3461,7 +3464,7 @@ fn green_one_frame_before_rest_keeps_eyes_visible() {
     for hz in [20, 30] {
         let (director, start) = settled();
         let mut face = FaceView::new();
-        face.director = director;
+        face.player.director = director;
         let mut raster = Raster::new(W as usize, H as usize);
         let rect = Rect {
             x: 0.,
@@ -3485,7 +3488,7 @@ fn green_one_frame_before_rest_keeps_eyes_visible() {
             if i < 20 * hz - hz / 10 {
                 continue;
             }
-            let t = &face.rig.targets;
+            let t = &face.player.rig.targets;
             assert_eq!(t.light_green, light);
             assert_eq!(t.resting, !light);
             assert_eq!(t.sleep.is_some(), i >= 20 * hz);
@@ -3537,7 +3540,7 @@ fn sleep_letters_round_caps_and_bends_fade_evenly() {
     Painter::new()
         .paint(
             &mut Pen {
-                draw: &mut image,
+                draw: &mut *image,
                 ox: -376.0 * 8.0,
                 oy: -26.0 * 8.0,
                 s: 8.0,
@@ -3668,7 +3671,7 @@ fn school_sign_tracks_the_braking_source_and_clears_immediately() {
         ),
     ] {
         car.set_speed_limit_distance(distance);
-        s.read_camera_limit(car.reborrow_as_reader());
+        read_camera_limit(&mut s, car.reborrow_as_reader());
         for _ in 0..frames {
             now += DT;
             let out = d.step(now, s);
@@ -3770,7 +3773,9 @@ fn face_font_falls_back_only_for_the_unknown_character() {
         height: H,
     };
     raster.image_trace = Some(Vec::new());
-    painter.offroad_label(&mut raster, rect, "기X7%").unwrap();
+    painter
+        .offroad_label(&mut *raster, super::face_rect(rect), "기X7%")
+        .unwrap();
     assert_eq!(raster.texts, ["X"]);
     assert_eq!(raster.image_trace.as_ref().unwrap().len(), 3);
 }
@@ -4155,7 +4160,7 @@ fn pass_render_moves_with_direction_speed_and_lift() {
             .iter_mut()
             .for_each(|px| *px = [0.0, 0.0, 0.0, 1.0]);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 1.0,
@@ -4784,7 +4789,7 @@ fn park_wake_shakes_by_yaw_and_settles_before_opening() {
         }
         let mut raster = Raster::new(2 * W as usize, 2 * H as usize);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 2.0,
@@ -4912,7 +4917,7 @@ fn fast_shift_to_reverse_clears_gear_p_and_gear_d_shots_immediately() {
     rig.update(0.0, now as f32, t_r2);
     let mut raster = Raster::new(W as usize, H as usize);
     let mut pen = Pen {
-        draw: &mut raster,
+        draw: &mut *raster,
         ox: 0.0,
         oy: 0.0,
         s: 1.0,
@@ -4982,7 +4987,7 @@ fn park_wake_reverse_first_frame_renders_chevron_at_t0() {
     rig.update(0.0, 0.0, tg);
     let mut raster = Raster::new(W as usize, H as usize);
     let mut pen = Pen {
-        draw: &mut raster,
+        draw: &mut *raster,
         ox: 0.0,
         oy: 0.0,
         s: 1.0,
@@ -5127,7 +5132,7 @@ fn unconfirmed_reverse_tick_does_not_paint_reverse_arrow_over_gear_p_or_d() {
     rig.update(DT as f32, now as f32, tg_p);
     let mut raster = Raster::new(W as usize, H as usize);
     let mut pen = Pen {
-        draw: &mut raster,
+        draw: &mut *raster,
         ox: 0.0,
         oy: 0.0,
         s: 1.0,
@@ -5163,7 +5168,7 @@ fn unconfirmed_reverse_tick_does_not_paint_reverse_arrow_over_gear_p_or_d() {
     rig.update(DT as f32, now as f32, tg_d);
     let mut raster2 = Raster::new(W as usize, H as usize);
     let mut pen2 = Pen {
-        draw: &mut raster2,
+        draw: &mut *raster2,
         ox: 0.0,
         oy: 0.0,
         s: 1.0,
@@ -5193,7 +5198,7 @@ fn unconfirmed_reverse_tick_does_not_paint_reverse_arrow_over_gear_p_or_d() {
     rig.update(DT as f32, now as f32, tg_fcw);
     let mut raster3 = Raster::new(W as usize, H as usize);
     let mut pen3 = Pen {
-        draw: &mut raster3,
+        draw: &mut *raster3,
         ox: 0.0,
         oy: 0.0,
         s: 1.0,
@@ -5354,7 +5359,7 @@ fn tunnel_day_entry_and_exit_follow_approved_motion_and_glare_squint() {
     rig.update(DT as f32, now as f32, tg_exit);
     let mut raster = Raster::new(W as usize, H as usize);
     let mut pen = Pen {
-        draw: &mut raster,
+        draw: &mut *raster,
         ox: 0.0,
         oy: 0.0,
         s: 1.0,
@@ -6015,6 +6020,165 @@ fn parking_ultrasonic_refined_levels_flicker_hold_relief_and_warning_priority() 
     assert_eq!(d.step(now + DT, warn).scene, Scene::Takeover);
 }
 
+/// Owner 2026-12-14: meeting the eyes also works while stopped, as long as the face is not dozing.
+#[test]
+fn gaze_matches_while_stopped_until_the_face_dozes() {
+    use super::{
+        director::{PARK_SLEEP_AFTER, REST_AFTER},
+        signals::SeatGaze,
+    };
+    let looking = SeatGaze {
+        face_prob: 0.95,
+        pitch: 0.02,
+        yaw: 0.05,
+        pitch_std: 0.08,
+        yaw_std: 0.08,
+    };
+    let stopped = |gear, brake_hold| Signals {
+        v_ego: 0.0,
+        standstill: true,
+        gear,
+        brake_hold,
+        dm_gaze_fresh: true,
+        ..driving()
+    };
+    let look = |s| Signals {
+        dm_driver_gaze: looking,
+        ..s
+    };
+    let matched = |out: &[Output]| out.iter().any(|o| o.scene == Scene::GazeMatch);
+    let rest = f64::from(REST_AFTER);
+
+    for (hold, calm) in [(false, Scene::Stop), (true, Scene::Hold)] {
+        let s = stopped(Gear::Drive, hold);
+        // awake: the eyes answer, then the stop goes on and touch stays as blocked as before
+        let (mut d, mut now) = settled();
+        assert_eq!(last(&run(&mut d, &mut now, s, 3.0)).scene, calm);
+        let out = run(&mut d, &mut now, look(s), 1.0);
+        assert_eq!(last(&out).scene, Scene::GazeMatch, "{calm:?}");
+        assert!(!d.on_tap(now) && !d.hold_pet(now), "{calm:?}");
+        assert_eq!(last(&run(&mut d, &mut now, look(s), 4.0)).scene, calm);
+
+        // dozing: no answer
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, s, rest + 1.0);
+        let out = run(&mut d, &mut now, look(s), 3.0);
+        assert!(!matched(&out), "{calm:?}");
+        assert!(targets(&last(&out), &DAY).sleep.is_some(), "{calm:?}");
+
+        // dozing off in the middle of it ends it
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, s, rest - 1.5);
+        assert!(matched(&run(&mut d, &mut now, look(s), 1.2)), "{calm:?}");
+        assert_eq!(last(&run(&mut d, &mut now, look(s), 0.5)).scene, calm);
+    }
+
+    // Park: awake, then asleep
+    let s = stopped(Gear::Park, false);
+    let (mut d, mut now) = settled();
+    run(&mut d, &mut now, s, 6.0);
+    assert!(matched(&run(&mut d, &mut now, look(s), 1.2)));
+    let (mut d, mut now) = settled();
+    run(&mut d, &mut now, s, PARK_SLEEP_AFTER + 2.0);
+    assert!(!matched(&run(&mut d, &mut now, look(s), 3.0)));
+
+    // the other blocks still hold in a stop
+    let s = stopped(Gear::Drive, false);
+    for blocked in [
+        Signals {
+            left_blinker: true,
+            ..look(s)
+        },
+        Signals {
+            steering_deg: 35.0,
+            ..look(s)
+        },
+        Signals {
+            dm_gaze_fresh: false,
+            ..look(s)
+        },
+    ] {
+        let (mut d, mut now) = settled();
+        run(&mut d, &mut now, s, 3.0);
+        assert!(!matched(&run(&mut d, &mut now, blocked, 2.0)));
+    }
+}
+
+/// Owner 2026-12-14: following a lead calmly does not stop the eyes from answering.
+#[test]
+fn gaze_matches_behind_a_steady_lead_but_not_while_closing_in() {
+    use super::signals::SeatGaze;
+    let follow = Signals {
+        lead: true,
+        lead_d: 14.0,
+        lead_v: 0.0,
+        dm_gaze_fresh: true,
+        ..driving()
+    };
+    let look = |s| Signals {
+        dm_driver_gaze: SeatGaze {
+            face_prob: 0.95,
+            pitch: 0.02,
+            yaw: 0.05,
+            pitch_std: 0.08,
+            yaw_std: 0.08,
+        },
+        ..s
+    };
+    let matched = |out: &[Output]| out.iter().filter(|o| o.scene == Scene::GazeMatch).count();
+    let following = || {
+        let (mut d, mut now) = settled();
+        assert_eq!(last(&run(&mut d, &mut now, follow, 2.0)).scene, Scene::Lead);
+        (d, now)
+    };
+
+    // the whole reaction plays, not one frame of it, and the lead comes back
+    let (mut d, mut now) = following();
+    let out = run(&mut d, &mut now, look(follow), 5.0);
+    assert!(matched(&out) as f64 * DT > 1.5, "{}", matched(&out));
+    assert_eq!(last(&out).scene, Scene::Lead);
+
+    let closing = Signals {
+        lead_v: -6.0,
+        ..follow
+    };
+    let braking = Signals {
+        a_ego: -4.0,
+        ..follow
+    };
+    for s in [
+        closing,
+        braking,
+        Signals {
+            lane_change: true,
+            ..follow
+        },
+        Signals {
+            steering_deg: 35.0,
+            ..follow
+        },
+        Signals {
+            source: Source::Hda,
+            desired_speed: 60.0,
+            set_kph: 80.0,
+            ..follow
+        },
+        Signals {
+            dm_level: 1,
+            ..follow
+        },
+    ] {
+        let (mut d, mut now) = following();
+        assert_eq!(matched(&run(&mut d, &mut now, look(s), 1.5)), 0, "{s:?}");
+    }
+    // running up to the lead ends a reaction at once
+    for s in [closing, braking] {
+        let (mut d, mut now) = following();
+        assert!(matched(&run(&mut d, &mut now, look(follow), 1.2)) > 0);
+        assert_eq!(matched(&run(&mut d, &mut now, look(s), 0.5)[1..]), 0);
+    }
+}
+
 #[test]
 fn dm_gaze_matching_thresholds_cooldowns_edge_trigger_and_blocks() {
     use super::director::GazeReactKind;
@@ -6596,7 +6760,7 @@ fn normal_driving_eyes_and_smile_transitions_have_no_top_step() {
         let mut painter = Painter::new();
         let mut raster = Raster::new(536, 240);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 1.0,
@@ -7173,7 +7337,7 @@ mod slow_deceleration {
                 }
                 let mut raster = Raster::new(W as usize, H as usize);
                 let mut pen = Pen {
-                    draw: &mut raster,
+                    draw: &mut *raster,
                     ox: 0.,
                     oy: 0.,
                     s: 1.,

@@ -220,7 +220,7 @@ impl Stage {
     }
     fn frame(&mut self, raster: &mut Raster, s: f32) {
         let mut pen = Pen {
-            draw: raster,
+            draw: &mut **raster,
             ox: 0.,
             oy: 0.,
             s,
@@ -416,11 +416,9 @@ fn the_painted_pair_is_ordered_and_apart() {
 
 #[test]
 fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
-    use openpilot_ui_framework::{
-        draw::{Draw, ImageDraw, PixelBuffer, Ring, RoundedOutline, TextDraw, TextureResource},
-        geometry::{Point, Rect},
-        text::{Font, Measure},
-        Error,
+    use openpilot_mici_face::canvas::{
+        Draw, Error, Font, ImageDraw, Measure, PixelBuffer, Point, Rect, Ring, RoundedOutline,
+        TextDraw, TextureResource,
     };
     struct DigitBoxes(Vec<(u8, f32, f32)>);
     impl Measure for DigitBoxes {
@@ -442,16 +440,7 @@ fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
         fn rounded(&mut self, _: Rect, _: f32, _: u32) -> Result<(), Error> {
             Ok(())
         }
-        fn border(&mut self, _: Rect, _: f32, _: u32) -> Result<(), Error> {
-            Ok(())
-        }
         fn rounded_outline(&mut self, _: Rect, _: RoundedOutline) -> Result<(), Error> {
-            Ok(())
-        }
-        fn texture(&mut self, _: bool, _: Rect, _: Point, _: f32) -> Result<(), Error> {
-            Ok(())
-        }
-        fn scissor(&mut self, _: Option<Rect>) -> Result<(), Error> {
             Ok(())
         }
         fn circle(&mut self, _: Point, _: f32, _: u32) -> Result<(), Error> {
@@ -731,7 +720,7 @@ fn a_section_holds_only_while_no_camera_is_ahead() {
         car.set_vehicle_navi_section_active(section);
         car.set_speed_limit_distance(distance);
         s.car_fresh = fresh;
-        s.read_camera_limit(car.reborrow_as_reader());
+        read_camera_limit(&mut s, car.reborrow_as_reader());
         assert_eq!((s.section_hold, s.navi_posted), (hold, 100));
         assert_eq!(s.camera_braking(), fresh && !hold);
         assert_eq!(s.slowing_for_target(), fresh);
@@ -739,13 +728,13 @@ fn a_section_holds_only_while_no_camera_is_ahead() {
     // carrot-man leaves the factor out for a listed camera inside a section and in a school zone.
     assert!(!s.navi_bare);
     car.reborrow().init_vehicle_navi_camera_points(1);
-    s.read_camera_limit(car.reborrow_as_reader());
+    read_camera_limit(&mut s, car.reborrow_as_reader());
     assert!(s.navi_bare);
     car.set_vehicle_navi_section_active(false);
-    s.read_camera_limit(car.reborrow_as_reader());
+    read_camera_limit(&mut s, car.reborrow_as_reader());
     assert!(!s.navi_bare);
     car.set_school_zone_active(true);
-    s.read_camera_limit(car.reborrow_as_reader());
+    read_camera_limit(&mut s, car.reborrow_as_reader());
     assert!(s.navi_bare);
 }
 

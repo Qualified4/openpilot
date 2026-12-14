@@ -3565,6 +3565,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "openpilot-mici-face"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "openpilot-model-runtime"
 version = "0.1.0"
 dependencies = [
@@ -4358,6 +4367,7 @@ dependencies = [
  "openpilot-managed-entry",
  "openpilot-mapsd",
  "openpilot-messaging",
+ "openpilot-mici-face",
  "openpilot-msgq",
  "openpilot-params",
  "openpilot-process-supervision",

@@ -406,7 +406,7 @@ struct Shot {
 /// Acceleration-only branch of Hyundai cluster_hud::drive_highlight.
 /// Mode and lateral-control colours are not acceleration measurements.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Highlight {
+pub enum Highlight {
     #[default]
     None,
     Accel,
@@ -414,7 +414,7 @@ pub(super) enum Highlight {
 }
 
 impl Highlight {
-    pub(super) fn next(self, accel_kph_s: f64, speed_kph: f64) -> Self {
+    pub fn next(self, accel_kph_s: f64, speed_kph: f64) -> Self {
         if (self == Self::Brake && accel_kph_s < -1. && speed_kph > 1.)
             || (self == Self::Accel && accel_kph_s > 5.)
         {
@@ -456,7 +456,7 @@ impl GearFilter {
 }
 
 /// Timeline of each one-shot: (start offset into the mockup timeline, duration).
-pub(super) const fn shot_timing(scene: Scene) -> (f64, f64) {
+pub const fn shot_timing(scene: Scene) -> (f64, f64) {
     match scene {
         Scene::Wake => (0.0, 3.4),
         Scene::EgpuOn => (0.7, 1.9),
@@ -531,7 +531,7 @@ const fn is_notice(scene: Scene) -> bool {
 }
 
 /// How long a new speed stays in the centre before it leaves for the corner.
-pub(super) const SPEED_LANDED: f64 = 3.3;
+pub const SPEED_LANDED: f64 = 3.3;
 
 const fn is_p0_shot(scene: Scene) -> bool {
     matches!(scene, Scene::Fcw | Scene::Aeb | Scene::Impact)
@@ -553,6 +553,11 @@ pub fn lead_close(s: &Signals, was: bool) -> bool {
     }
     let (headway, ttc) = if was { (1.0, 4.0) } else { (0.8, 3.0) };
     s.lead_d / s.v_ego < headway || (s.lead_v < -0.5 && s.lead_d / -s.lead_v < ttc)
+}
+
+/// Running up to the lead: under 4 s to contact.
+fn lead_closing(s: &Signals) -> bool {
+    s.lead && s.lead_v < -0.5 && s.lead_d / -s.lead_v < 4.0
 }
 
 #[derive(Default)]
@@ -965,6 +970,8 @@ struct GazeState {
     last_both_kind: Option<GazeReactKind>,
     last_driver_variant: Option<SeatGazeVariant>,
     last_passenger_variant: Option<SeatGazeVariant>,
+    /// The scene the reaction was laid over.
+    over: Scene,
 }
 
 impl Default for GazeState {
@@ -976,6 +983,7 @@ impl Default for GazeState {
             last_both_kind: None,
             last_driver_variant: None,
             last_passenger_variant: None,
+            over: Scene::Cruise,
         }
     }
 }
@@ -1382,14 +1390,14 @@ impl Director {
         {
             return false;
         }
+        let scene = if self.scene == Scene::GazeMatch {
+            self.gaze.over
+        } else {
+            self.scene
+        };
         matches!(
-            self.scene,
-            Scene::Cruise
-                | Scene::Ready
-                | Scene::TapReact
-                | Scene::Pet
-                | Scene::GazeMatch
-                | Scene::DriveBreak
+            scene,
+            Scene::Cruise | Scene::Ready | Scene::TapReact | Scene::Pet | Scene::DriveBreak
         )
     }
 
@@ -1821,7 +1829,7 @@ impl Director {
                 || s.school_braking()
                 || s.curve_braking()
                 || s.lane_change
-                || self.lead)
+                || (self.lead && (shot.scene != Scene::GazeMatch || lead_closing(&s))))
             {
                 return false;
             }
@@ -2027,7 +2035,12 @@ impl Director {
         let passenger_looking = gaze_valid && s.dm_passenger_gaze.looking_at_device();
         let driver_held = self.gaze.driver.update(now, driver_looking);
         let passenger_held = self.gaze.passenger.update(now, passenger_looking);
-        let gaze_eligible = matches!(scene, Scene::Cruise | Scene::Ready)
+        // Waiting in a stop is as calm as cruising until the face dozes off, and so is following
+        // closely at a steady gap.
+        let gaze_eligible = matches!(
+            scene,
+            Scene::Cruise | Scene::Ready | Scene::Lead | Scene::Stop | Scene::Hold
+        ) && !(scene == Scene::Lead && lead_closing(&s))
             && gaze_valid
             && gear != Gear::Reverse
             && !s.lane_change
@@ -2041,6 +2054,7 @@ impl Director {
             && !sleeping_now
             && prox_level == 0
             && !self.pet_held;
+        let under_gaze = scene;
         if gaze_eligible && !soft_shot.is_some_and(|sh| sh.scene == Scene::GazeMatch) {
             let triggered = if driver_held
                 && passenger_held
@@ -2084,6 +2098,9 @@ impl Director {
                 timeline = Some((sh.start, sh.offset));
                 scene = Scene::GazeMatch;
             }
+        }
+        if scene == Scene::GazeMatch {
+            self.gaze.over = under_gaze;
         }
         // Priority 7 (lowest): 30-minute continuous driving refresher with "<NN>분 주행 중" caption.
         let break_eligible = scene == Scene::Cruise

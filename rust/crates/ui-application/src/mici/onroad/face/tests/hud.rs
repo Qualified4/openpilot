@@ -4,24 +4,24 @@ use super::{
         bump::{JoltPose, JOLT_SECS},
         cue::{pop, Icon, ICON_EXIT, ICON_IN, ICON_SQUASH, SIGN_EXIT, SIGN_IN},
         demo::{DemoTransition, FaceDemo},
+        device::{Device, Scratch},
         director::{Badge, Corner, GreetingKind, Output, Overlays},
         paint::{Painter, Pen, H, W},
         rig::{Rig, F},
         scene::{Layer, Scene},
-        signals::{Signals, Source, Wifi},
+        signals::{read_wifi, Signals, Source, Wifi},
         targets::{p, targets, CaptionMotion, Targets, DAY, EYE},
         FaceView,
     },
     driving, frame,
-    raster::Raster,
+    host::{Host, Raster},
 };
 use counting::ALLOCATIONS;
-use openpilot_ui_framework::{
-    draw::{Draw, ImageDraw, PixelBuffer, Ring, RoundedOutline, TextDraw, TextureResource},
-    geometry::{Point, Rect},
-    text::{Font, Measure},
-    Error,
+use openpilot_mici_face::canvas::{
+    self, Draw, Error, Font, ImageDraw, Measure, PixelBuffer, Point, Ring, RoundedOutline,
+    TextDraw, TextureResource,
 };
+use openpilot_ui_framework::{draw::Draw as DeviceDraw, geometry::Rect};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const DT: f32 = 1.0 / 60.0;
@@ -128,12 +128,12 @@ impl Player {
         assert_eq!(transition, DemoTransition::Activate, "{action}");
     }
 
-    fn draw(&mut self, dt: f64, draw: &mut dyn Draw) -> Targets {
+    fn draw(&mut self, dt: f64, draw: &mut dyn DeviceDraw) -> Targets {
         self.now += dt;
         self.face
             .render_signals(Signals::default(), RECT, self.now, draw)
             .expect("frame");
-        self.face.rig.targets
+        self.face.player.rig.targets
     }
 }
 
@@ -257,7 +257,7 @@ fn held_top_icons_and_the_sign_stand_still() {
             }
             let mut raster = Raster::new(W as usize, H as usize);
             let mut pen = Pen {
-                draw: &mut raster,
+                draw: &mut *raster,
                 ox: 0.0,
                 oy: 0.0,
                 s: 1.0,
@@ -285,7 +285,7 @@ fn held_top_icons_and_the_sign_stand_still() {
 #[test]
 fn big_number_pops_in_and_flies_to_the_corner_or_fades_without_one() {
     let mut player = Player::new();
-    let mut null = Null;
+    let mut null = Host::over(Null);
     for action in [
         "speed_up",
         "cam_slow",
@@ -297,7 +297,7 @@ fn big_number_pops_in_and_flies_to_the_corner_or_fades_without_one() {
         let mut ages = Vec::new();
         for _ in 0..10 {
             player.draw(0.05, &mut null);
-            ages.push(player.face.rig.number_age);
+            ages.push(player.face.player.rig.number_age);
         }
         let entering = ages.iter().filter(|a| (0.01..0.24).contains(*a)).count();
         assert!(ages[0] <= 0.02, "{action} starts from the eyes: {ages:?}");
@@ -308,7 +308,7 @@ fn big_number_pops_in_and_flies_to_the_corner_or_fades_without_one() {
     let lit = |rig: &Rig| {
         let mut raster = Raster::new(W as usize, H as usize);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 1.0,
@@ -477,7 +477,7 @@ fn warning_captions_are_steady_after_a_quick_pop_and_the_driving_time_fades_both
     let caption = |rig: &Rig, t: f32| {
         let mut raster = Raster::new(W as usize, H as usize);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 1.0,
@@ -552,7 +552,7 @@ fn limit_sign_rolls_between_speeds_and_is_gone_after_its_exit_or_at_once_under_a
         let mut raster = Raster::new(W as usize, H as usize);
         raster.font_trace = Some(Vec::new());
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 1.0,
@@ -613,7 +613,7 @@ fn corner(tg: Targets, t: f32) -> [f32; 3] {
     rig.update(0.0, t, tg);
     let mut raster = Raster::new(W as usize, H as usize);
     let mut pen = Pen {
-        draw: &mut raster,
+        draw: &mut *raster,
         ox: 0.0,
         oy: 0.0,
         s: 1.0,
@@ -688,7 +688,7 @@ fn wifi_searches_only_when_the_device_is_offline() {
         (Some(N::Ethernet), Some(S::Great), Wifi::Hidden),
         (None, None, Wifi::Hidden),
     ] {
-        assert_eq!(Wifi::read(kind, strength), want);
+        assert_eq!(read_wifi(kind, strength), want);
     }
 }
 
@@ -708,7 +708,7 @@ fn wifi_lights_up_outwards_and_searches_in_soft_red() {
     let pixels = |rig: &Rig| {
         let mut raster = Raster::new(W as usize, H as usize);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 1.0,
@@ -775,11 +775,11 @@ fn every_demo_plays_moves_and_returns_to_the_calm_face() {
         }
         assert!(moved, "{action}");
         for _ in 0..70 {
-            player.draw(0.1, &mut Null);
+            player.draw(0.1, &mut Host::over(Null));
         }
         let scene = player.face.output.expect("output").scene;
         assert!(matches!(scene, Scene::Cruise | Scene::Ready), "{action}");
-        let cues = player.face.rig.cues;
+        let cues = player.face.player.rig.cues;
         assert!(
             cues.icon.key.is_none() && cues.sign.key.is_none(),
             "{action}"
@@ -790,7 +790,7 @@ fn every_demo_plays_moves_and_returns_to_the_calm_face() {
 #[test]
 fn hud_demos_show_what_their_buttons_say() {
     let mut player = Player::new();
-    let mut null = Null;
+    let mut null = Host::over(Null);
     let mut at = |action: &str, secs: f64| {
         player.press(action);
         let mut last = Targets::default();
@@ -798,7 +798,7 @@ fn hud_demos_show_what_their_buttons_say() {
             last = player.draw(0.05, &mut null);
         }
         let face = &player.face;
-        (last, face.rig.cues, face.output.expect("output"))
+        (last, face.player.rig.cues, face.output.expect("output"))
     };
     for (action, icon, limit) in [
         ("cam_slow", Icon::Camera, Some(80)),
@@ -948,19 +948,10 @@ impl Draw for Null {
     fn text(&mut self, _: TextDraw<'_>) -> Result<(), Error> {
         Ok(())
     }
-    fn rounded(&mut self, _: Rect, _: f32, _: u32) -> Result<(), Error> {
+    fn rounded(&mut self, _: canvas::Rect, _: f32, _: u32) -> Result<(), Error> {
         Ok(())
     }
-    fn border(&mut self, _: Rect, _: f32, _: u32) -> Result<(), Error> {
-        Ok(())
-    }
-    fn rounded_outline(&mut self, _: Rect, _: RoundedOutline) -> Result<(), Error> {
-        Ok(())
-    }
-    fn texture(&mut self, _: bool, _: Rect, _: Point, _: f32) -> Result<(), Error> {
-        Ok(())
-    }
-    fn scissor(&mut self, _: Option<Rect>) -> Result<(), Error> {
+    fn rounded_outline(&mut self, _: canvas::Rect, _: RoundedOutline) -> Result<(), Error> {
         Ok(())
     }
     fn circle(&mut self, _: Point, _: f32, _: u32) -> Result<(), Error> {
@@ -1019,7 +1010,7 @@ fn check_morning_allocations(draw: &mut dyn Draw) {
 #[test]
 fn a_frame_allocates_nothing_and_stays_within_the_draw_budget() {
     let mut player = Player::new();
-    let mut null = Null;
+    let mut null = Host::over(Null);
     // One pass uploads the textures and grows the reused mesh buffers.
     for measured in [false, true] {
         for action in DEMOS {
@@ -1128,7 +1119,7 @@ fn hud_native() {
     let renderer = Renderer::new(config, &assets, false, "ko").expect("renderer");
     let mut canvas = Canvas::new(renderer, &assets);
     canvas.renderer.begin();
-    check_morning_allocations(&mut canvas);
+    check_morning_allocations(&mut Device::new(&mut canvas, &mut Scratch::default()));
     canvas.renderer.end();
     let only = std::env::var("HUD_NATIVE_ONLY").unwrap_or_default();
     for action in DEMOS
@@ -1163,7 +1154,7 @@ fn hud_native() {
 #[test]
 fn speed_demos_roll_the_ones_and_the_tens() {
     let mut player = Player::new();
-    let mut null = Null;
+    let mut null = Host::over(Null);
     for (action, ones, tens) in [
         ("speed_up", [(8, 9), (9, 0), (0, 1)], (8, 9)),
         ("speed_down", [(1, 0), (0, 9), (9, 8)], (9, 8)),
@@ -1173,7 +1164,7 @@ fn speed_demos_roll_the_ones_and_the_tens() {
         let mut cells = None;
         for _ in 0..120 {
             player.draw(1.0 / 60.0, &mut null);
-            let digits = player.face.rig.digits;
+            let digits = player.face.player.rig.digits;
             if let Some(before) = cells.replace(digits.map(|d| d.current)) {
                 for place in 0..2 {
                     let digit = digits[place];
@@ -1203,7 +1194,7 @@ fn shut_eye_frames() {
         const S: f32 = 2.0;
         let mut raster = Raster::new((W * S) as usize, (H * S) as usize);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: S,
@@ -1246,7 +1237,7 @@ fn shut_eye_frames() {
     }
     let mut player = Player::new();
     player.press("park_sleep_wake");
-    let mut null = Null;
+    let mut null = Host::over(Null);
     let mut last = (Scene::Cruise, 0);
     for i in 0..400 {
         player.draw(0.05, &mut null);
@@ -1257,7 +1248,11 @@ fn shut_eye_frames() {
             (scene, 0)
         };
         if scene == Scene::ParkWake && last.1 < 36 && last.1 % 2 == 0 {
-            save(format!("park-{i:03}"), &player.face.rig, i as f32 * 0.05);
+            save(
+                format!("park-{i:03}"),
+                &player.face.player.rig,
+                i as f32 * 0.05,
+            );
         }
     }
     for action in [
@@ -1272,7 +1267,7 @@ fn shut_eye_frames() {
             if i % 8 == 4 {
                 save(
                     format!("{action}-{i:02}"),
-                    &player.face.rig,
+                    &player.face.player.rig,
                     i as f32 * 0.05,
                 );
             }

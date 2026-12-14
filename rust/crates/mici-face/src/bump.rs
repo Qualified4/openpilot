@@ -25,6 +25,7 @@ const REAR_END: f32 = 0.68;
 
 /// One valid `livePose` sample.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PoseSample {
     pub mono_ns: u64,
     /// Vertical acceleration in the device frame, m/s².
@@ -43,13 +44,19 @@ impl PoseSample {
     }
 }
 
-pub(super) struct BumpWatch {
+pub struct BumpWatch {
     guided_ns: Option<u64>,
     near_at: f64,
     /// Time of the newest sample, and whether it was a hit while listening.
     last: Option<(u64, bool)>,
     fired_at: f64,
     playing: bool,
+}
+
+impl Default for BumpWatch {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BumpWatch {

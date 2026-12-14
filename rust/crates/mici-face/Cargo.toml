@@ -1,0 +1,24 @@
+[package]
+name = "openpilot-mici-face"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# JSON (or any serde format) for `Signals`; the device build leaves it off.
+serde = ["dep:serde"]
+# Software rasteriser with an alpha channel, for tests and headless renders.
+raster = ["dep:flate2"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+flate2 = { version = "1", optional = true }
+
+[dev-dependencies]
+flate2 = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

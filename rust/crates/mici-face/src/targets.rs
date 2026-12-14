@@ -1957,7 +1957,7 @@ const WAKE_LID_LINE: f32 = 38.0;
 
 /// Head yaw (rad) of the Park wake shiver: three quick fading left-right cycles (6 Hz) in 0.50 s,
 /// no roll.
-pub(super) fn wake_yaw(t: f32) -> f32 {
+pub fn wake_yaw(t: f32) -> f32 {
     const SECS: f32 = 0.50;
     let s = t - WAKE_SHAKE;
     if s <= 0.0 || s >= SECS {

@@ -151,7 +151,7 @@ fn roll(cells: &mut [Digit; 3], from: i32, value: i32, dt: f32, settled: bool) {
 }
 
 /// Duration in seconds for a rolled-out digit to shrink away (shared with `paint::slot`).
-pub(super) const POP_OUT: f32 = 0.16;
+pub const POP_OUT: f32 = 0.16;
 
 fn places(value: i32) -> f32 {
     match value {

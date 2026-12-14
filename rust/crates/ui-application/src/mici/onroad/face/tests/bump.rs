@@ -334,7 +334,7 @@ fn the_drawn_eyes_hop_and_come_back() {
         rig.update(0.05, out.t, targets(&out, &DAY));
         let mut raster = Raster::new(W as usize, H as usize);
         let mut pen = Pen {
-            draw: &mut raster,
+            draw: &mut *raster,
             ox: 0.0,
             oy: 0.0,
             s: 1.0,

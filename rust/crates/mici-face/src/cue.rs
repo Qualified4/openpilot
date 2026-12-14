@@ -236,6 +236,12 @@ pub struct Cues {
     pub wifi: Cue<bool>,
 }
 
+impl Default for Cues {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Cues {
     pub const fn new() -> Self {
         Self {

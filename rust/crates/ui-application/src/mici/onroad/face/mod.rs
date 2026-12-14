@@ -1,35 +1,28 @@
 //! mici robot face: the default onroad view (owner decision D1, 2026-12-11). A tap on the road view
 //! switches between the face and the camera view; only the visible one is rendered.
-//! Signals → Director (scene) → targets → spring Rig → vector Painter.
-mod bump;
-mod cue;
+//! The face itself is the `openpilot-mici-face` crate, shared with Road Viewer; here are its inputs,
+//! touch, demos and the device's renderer.
 pub mod demo;
-pub mod director;
-mod glyph_data;
-pub(crate) mod glyphs;
-pub mod math;
-pub mod paint;
-pub mod pass;
-pub mod rig;
-pub mod scene;
+mod device;
 pub mod signals;
-pub mod targets;
 #[cfg(test)]
 mod tests;
-mod yoke;
-mod yoke_data;
 
 use crate::context::Context;
 use crate::paint::color;
-use director::{Director, Output};
+use device::{Device, Scratch};
+use director::Output;
+pub use openpilot_mici_face::{
+    bump, cue, director, glyph_data, glyphs, math, paint, pass, rig, scene, targets, yoke,
+};
+use openpilot_mici_face::{player::fit, FacePlayer};
 use openpilot_startup_ui::renderer::{RenderTarget, Renderer, TargetPaint, TextureFilter};
 use openpilot_ui_framework::{
-    draw::{Draw, PixelBuffer, TextureResource},
+    draw::Draw,
     geometry::{Point, Rect},
     Error,
 };
-use paint::{Painter, Pen, H, W};
-use rig::{Rig, F};
+use paint::Pen;
 use signals::Signals;
 use targets::DAY;
 
@@ -155,25 +148,14 @@ impl FaceTouch {
     }
 }
 
-/// The idle clock wraps here so f32 animation time keeps sub-millisecond precision.
-const CLOCK_WRAP: f64 = 7400.0;
-
 pub struct FaceView {
-    director: Director,
+    player: FacePlayer,
     demo: demo::FaceDemo,
     lights: crate::signal_display::Reader,
-    rig: Rig,
-    painter: Painter,
-    yoke: Option<Box<dyn TextureResource>>,
-    yoke_failed: bool,
-    /// Nunito atlases (mask, gradient overlay), kept alive while the painter uses their ids.
-    glyph_tex: Option<[Box<dyn TextureResource>; 2]>,
-    glyph_failed: bool,
+    scratch: Scratch,
     supersample: Option<Supersample>,
     supersample_failed: bool,
     stats: Option<FrameStats>,
-    last: Option<f64>,
-    clock: f64,
     /// Last frame's director output (scene, overlays) for callers and tests.
     pub output: Option<Output>,
 }
@@ -265,6 +247,15 @@ impl Supersample {
     }
 }
 
+fn face_rect(rect: Rect) -> openpilot_mici_face::canvas::Rect {
+    openpilot_mici_face::canvas::Rect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
 impl Default for FaceView {
     fn default() -> Self {
         Self::new()
@@ -274,39 +265,32 @@ impl Default for FaceView {
 impl FaceView {
     pub fn new() -> Self {
         Self {
-            director: Director::new(),
+            player: FacePlayer::new(),
             demo: demo::FaceDemo::new(),
             lights: Default::default(),
-            rig: Rig::new(),
-            painter: Painter::new(),
-            yoke: None,
-            yoke_failed: false,
-            glyph_tex: None,
-            glyph_failed: false,
+            scratch: Scratch::default(),
             supersample: None,
             supersample_failed: false,
             // diagnostics only: `MICI_FACE_STATS=1` logs frame pacing every 5 s
             stats: (std::env::var("MICI_FACE_STATS").as_deref() == Ok("1"))
                 .then(FrameStats::default),
-            last: None,
-            clock: 0.0,
             output: None,
         }
     }
 
     /// Handles an onroad tap on the face (wakes from stop/park doze/sleep, or triggers tap/tickle).
     pub fn on_tap(&mut self, now: f64) -> bool {
-        self.director.on_tap(now)
+        self.player.director.on_tap(now)
     }
 
     /// Sustains a 0.5 s long-press petting interaction on the face.
     pub fn hold_pet(&mut self, now: f64) -> bool {
-        self.director.hold_pet(now)
+        self.player.director.hold_pet(now)
     }
 
     /// Ends or cancels the petting interaction (release or horizontal swipe).
     pub fn end_pet(&mut self, now: f64, immediate: bool) {
-        self.director.end_pet(now, immediate)
+        self.player.director.end_pet(now, immediate)
     }
 
     /// Background sync called every UI tick even when the face is scrolled offscreen (e.g. clock/home).
@@ -319,7 +303,8 @@ impl FaceView {
         started_time: f64,
         non_park_fresh: bool,
     ) -> demo::DemoTransition {
-        self.director
+        self.player
+            .director
             .sync_background(now, started, started_time, non_park_fresh);
         let was_demo = self.demo.is_active();
         let transition = self.demo.sync(now, started, demo_blocked);
@@ -327,12 +312,13 @@ impl FaceView {
             if !was_demo {
                 // Start from the calm face, so even the first demo plays its entrance.
                 self.reset_rig_state();
-                self.rig
+                self.player
+                    .rig
                     .update(0.0, 0.0, targets::targets(&self.demo.calm(), &DAY));
             }
             // Pressing the same button again replays its graphics too.
-            self.rig.cues = cue::Cues::new();
-            self.rig.restart_number();
+            self.player.rig.cues = cue::Cues::new();
+            self.player.rig.restart_number();
         }
         if was_demo && !self.demo.is_active() {
             self.reset_rig_state();
@@ -353,8 +339,7 @@ impl FaceView {
     }
 
     fn reset_rig_state(&mut self) {
-        self.rig = Rig::new();
-        self.last = None;
+        self.player.reset_pose();
         self.output = None;
     }
 
@@ -365,7 +350,13 @@ impl FaceView {
         rect: Rect,
         text: &str,
     ) -> Result<(), Error> {
-        self.painter.offroad_label(draw, rect, text)
+        let mut scratch = Scratch::default();
+        let drawn = self.player.painter.offroad_label(
+            &mut Device::new(draw, &mut scratch),
+            face_rect(rect),
+            text,
+        );
+        drawn.map_err(|e| scratch.error(e))
     }
 
     /// Reads the live state and draws one frame into `rect`.
@@ -379,7 +370,7 @@ impl FaceView {
         let signals = {
             let ui = context.ui.borrow();
             let messages = context.messages.borrow();
-            Signals::read(&ui, &messages.state, &mut self.lights)
+            signals::read(&ui, &messages.state, &mut self.lights)
         };
         self.render_signals(signals, rect, now, draw).map(|_| ())
     }
@@ -408,64 +399,15 @@ impl FaceView {
         draw: &mut dyn Draw,
     ) -> Result<usize, Error> {
         let out = if !signals.started && self.demo.is_active() {
-            self.demo.step(now)
+            let out = self.demo.step(now);
+            self.player.show(now, &out);
+            out
         } else {
-            self.director.step(now, signals)
+            self.player.step_at(now, &signals)
         };
-        let dt = match self.last {
-            Some(last) if now.is_finite() && now >= last => (now - last).min(0.25),
-            _ => 0.0,
-        };
-        if now.is_finite() {
-            self.last = Some(now);
-        }
-        self.clock += dt;
-        if self.clock >= CLOCK_WRAP {
-            self.clock -= CLOCK_WRAP;
-        }
-        let targets = targets::targets(&out, &DAY);
-        let wheel = targets.face.get(F::Wh as usize).copied().unwrap_or(0.0) > 0.0;
-        self.rig.update(dt as f32, out.t, targets);
-        if wheel && self.yoke.is_none() && !self.yoke_failed {
-            let rgba = yoke::rasterize();
-            match draw.upload_pixels(PixelBuffer {
-                dimensions: (yoke::WIDTH as i32, yoke::HEIGHT as i32),
-                rgba: &rgba,
-            }) {
-                Ok(texture) => self.yoke = Some(texture),
-                Err(_) => self.yoke_failed = true,
-            }
-        }
-        if self.glyph_tex.is_none() && !self.glyph_failed {
-            let (w, h, mask, over) = glyphs::rasterize();
-            let dims = (w as i32, h as i32);
-            let up = |draw: &mut dyn Draw, rgba: &[u8]| {
-                draw.upload_pixels(PixelBuffer {
-                    dimensions: dims,
-                    rgba,
-                })
-            };
-            match (up(draw, &mask), up(draw, &over)) {
-                (Ok(m), Ok(o)) => {
-                    self.painter.glyphs = Some(paint::Glyphs {
-                        mask: m.id(),
-                        over: o.id(),
-                    });
-                    self.glyph_tex = Some([m, o]);
-                }
-                _ => self.glyph_failed = true,
-            }
-        }
-        let yoke = self.yoke.as_ref().map(|texture| {
-            let (w, h) = texture.dimensions();
-            (texture.id(), w as f32, h as f32)
-        });
-        let s = (rect.width / W).min(rect.height / H);
-        let s = if s.is_finite() && s > 0.0 { s } else { 1.0 };
-        let (ox, oy) = (
-            rect.x + (rect.width - W * s) / 2.0,
-            rect.y + (rect.height - H * s) / 2.0,
-        );
+        self.player
+            .prepare(&mut Device::new(&mut *draw, &mut self.scratch));
+        let (ox, oy, s) = fit(face_rect(rect));
         // The device rasterises without anti-aliasing: paint into a 2× target and draw it back with
         // bilinear filtering (a 2×2 box filter per screen pixel). Plain painting where there is no
         // native renderer (tests) or the target cannot be made.
@@ -498,16 +440,15 @@ impl FaceView {
             }
         }
         let calls = {
+            let mut device = Device::new(&mut *draw, &mut self.scratch);
             let mut pen = Pen {
-                draw: &mut *draw,
+                draw: &mut device,
                 ox: if ss { (ox - rect.x) * 2.0 } else { ox },
                 oy: if ss { (oy - rect.y) * 2.0 } else { oy },
                 s: if ss { s * 2.0 } else { s },
                 calls: 0,
             };
-            let painted = self
-                .painter
-                .paint(&mut pen, &self.rig, &DAY, self.clock as f32, yoke);
+            let painted = self.player.paint(&mut pen, false);
             (painted, pen.calls)
         };
         if ss {
@@ -519,7 +460,7 @@ impl FaceView {
                 }
             }
         }
-        calls.0?;
+        calls.0.map_err(|e| self.scratch.error(e))?;
         let calls = calls.1;
         self.output = Some(out);
         Ok(calls)

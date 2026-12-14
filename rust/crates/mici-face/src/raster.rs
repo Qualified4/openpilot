@@ -1,10 +1,8 @@
-//! Test-only software rasteriser implementing `Draw`, plus a minimal PNG writer (flate2 + CRC32).
+//! Software rasteriser implementing `Draw`, plus a minimal PNG writer (flate2 + CRC32).
 //! Text has no font here: each glyph is drawn as a tinted cell so layout and overlap stay visible.
-use openpilot_ui_framework::{
-    draw::{Draw, ImageDraw, PixelBuffer, Ring, RoundedOutline, TextDraw, TextureResource},
-    geometry::{Point, Rect},
-    text::{Font, Measure},
-    Error,
+use crate::canvas::{
+    Draw, Error, Font, ImageDraw, Measure, PixelBuffer, Point, Rect, Ring, RoundedOutline,
+    TextDraw, TextureResource,
 };
 
 pub struct Texture {
@@ -24,8 +22,8 @@ impl TextureResource for Texture {
 pub struct Raster {
     pub w: usize,
     pub h: usize,
+    /// Colour 0..=255 premultiplied by the alpha 0..=1 in the last place.
     pub px: Vec<[f32; 4]>,
-    clip: Option<Rect>,
     textures: Vec<(usize, usize, Vec<u8>)>,
     pub calls: usize,
     pub texts: Vec<String>,
@@ -57,7 +55,6 @@ impl Raster {
             w,
             h,
             px: vec![[0.0, 0.0, 0.0, 1.0]; w * h],
-            clip: None,
             textures: Vec::new(),
             calls: 0,
             texts: Vec::new(),
@@ -65,14 +62,15 @@ impl Raster {
             image_trace: None,
         }
     }
+    /// Nothing drawn yet: every pixel has alpha 0.
+    pub fn transparent(w: usize, h: usize) -> Self {
+        Self {
+            px: vec![[0.0; 4]; w * h],
+            ..Self::new(w, h)
+        }
+    }
     fn blend(&mut self, x: i64, y: i64, c: [f32; 4]) {
         if x < 0 || y < 0 || x >= self.w as i64 || y >= self.h as i64 || c[3] <= 0.0 {
-            return;
-        }
-        if self.clip.is_some_and(|r| {
-            let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
-            x < r.x || x >= r.x + r.width || y < r.y || y >= r.y + r.height
-        }) {
             return;
         }
         let p = &mut self.px[y as usize * self.w + x as usize];
@@ -80,6 +78,7 @@ impl Raster {
         for i in 0..3 {
             p[i] = p[i] * (1.0 - a) + c[i] * a;
         }
+        p[3] += a * (1.0 - p[3]);
     }
     fn fill<F: Fn(f32, f32) -> bool>(
         &mut self,
@@ -234,17 +233,6 @@ impl Draw for Raster {
         );
         Ok(())
     }
-    fn border(&mut self, rect: Rect, roundness: f32, color: u32) -> Result<(), Error> {
-        self.rounded_outline(
-            rect,
-            RoundedOutline {
-                roundness,
-                segments: 8,
-                thickness: 1.0,
-                color,
-            },
-        )
-    }
     fn rounded_outline(&mut self, rect: Rect, style: RoundedOutline) -> Result<(), Error> {
         self.calls += 1;
         let t = style.thickness / 2.0;
@@ -274,13 +262,6 @@ impl Draw for Raster {
                     && !Self::in_rrect(inner, (rad - t).max(0.0), x, y)
             },
         );
-        Ok(())
-    }
-    fn texture(&mut self, _: bool, _: Rect, _: Point, _: f32) -> Result<(), Error> {
-        Err(Error::Contract("camera texture is not part of the face"))
-    }
-    fn scissor(&mut self, rect: Option<Rect>) -> Result<(), Error> {
-        self.clip = rect;
         Ok(())
     }
     fn circle(&mut self, center: Point, radius: f32, color: u32) -> Result<(), Error> {

@@ -20,10 +20,7 @@ fn arch(t: f32) -> f32 {
     sin(PI * clamp(t, 0.0, 1.0))
 }
 
-use openpilot_ui_framework::{
-    draw::{PixelBuffer, TextDraw, TextureResource},
-    text::Measure,
-};
+use crate::canvas::{Measure, PixelBuffer, TextureResource};
 
 const CAPTION: f32 = 32.0;
 
@@ -71,26 +68,8 @@ impl Draw for StretchDraw<'_> {
         self.inner.rounded(self.rect(rect), roundness, color)
     }
 
-    fn border(&mut self, rect: Rect, thickness: f32, color: u32) -> Result<(), Error> {
-        self.inner.border(self.rect(rect), thickness, color)
-    }
-
     fn rounded_outline(&mut self, rect: Rect, outline: RoundedOutline) -> Result<(), Error> {
         self.inner.rounded_outline(self.rect(rect), outline)
-    }
-
-    fn texture(
-        &mut self,
-        tint: bool,
-        rect: Rect,
-        origin: Point,
-        rotation: f32,
-    ) -> Result<(), Error> {
-        self.inner.texture(tint, self.rect(rect), origin, rotation)
-    }
-
-    fn scissor(&mut self, clip: Option<Rect>) -> Result<(), Error> {
-        self.inner.scissor(clip.map(|r| self.rect(r)))
     }
 
     fn circle(&mut self, center: Point, radius: f32, color: u32) -> Result<(), Error> {
@@ -594,7 +573,7 @@ fn sign_number(pen: &mut Pen<'_>, value: i32, dy: f32, a: f32) -> Result<(), Err
 
 /// Time-of-day picture of the startup greeting in the limit sign's corner; a sign always wins. It runs
 /// on the greeting's own clock, so anything that cuts the greeting short takes it away at once.
-pub(in super::super) fn greeting(pen: &mut Pen<'_>, rig: &Rig, t: f32) -> Result<(), Error> {
+pub fn greeting(pen: &mut Pen<'_>, rig: &Rig, t: f32) -> Result<(), Error> {
     let Some((kind, age, left)) = rig.targets.greeting else {
         return Ok(());
     };
@@ -923,7 +902,8 @@ pub(super) fn wifi(pen: &mut Pen<'_>, rig: &Rig, pal: &Palette) -> Result<(), Er
 
 #[cfg(test)]
 mod tests {
-    use super::{super::super::tests::raster::Raster, *};
+    use super::*;
+    use crate::raster::Raster;
 
     /// Over black, twice the opacity must give every pixel twice the light. Where one shape lies on
     /// another, the lower one shows through and breaks that. `GREETING_FADE_DIR` keeps the frames.
