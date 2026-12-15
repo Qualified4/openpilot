@@ -2,7 +2,7 @@
 
 use super::wire::Values;
 use ccnc_map::{
-    cmap::{self, MapOut, STATUS_BSD_LEFT, STATUS_BSD_RIGHT, STATUS_REAR_ANIMATED},
+    cmap::{self, MapOut, STATUS_REAR_ANIMATED},
     input::map_events::Event,
     mode0,
     pipeline::STALE_NS,
@@ -30,21 +30,22 @@ enum RearSlot {
         distance: f64,
         vid: u32,
     },
-    ClearNextTick,
 }
+
+type StampedMap = (u64, MapOut);
 
 #[derive(Default)]
 pub(super) struct MapLink {
-    decoded: Option<(Vec<u8>, Option<(u64, MapOut)>)>,
+    decoded: Option<(Vec<u8>, Option<StampedMap>)>,
     last: Option<(u64, u32)>,
     healthy_since: Option<u64>,
     recovering: bool,
-    held: Option<(u64, MapOut)>,
+    held: Option<StampedMap>,
     rear_slots: [RearSlot; 2],
 }
 
 impl MapLink {
-    fn read(&mut self, bytes: &[u8]) -> Option<(u64, MapOut)> {
+    fn read(&mut self, bytes: &[u8]) -> Option<StampedMap> {
         if self.decoded.as_ref().is_none_or(|(last, _)| last != bytes) {
             let decoded = Event::read(bytes)
                 .zip(cmap::decode(bytes))
@@ -107,7 +108,7 @@ impl MapLink {
 
     fn rear_display(&mut self, map: &MapOut, side: usize, target: f64, code: u8) -> (f64, u8) {
         let state = &mut self.rear_slots[side];
-        if code == 0 || matches!(state, RearSlot::ClearNextTick) {
+        if code == 0 {
             *state = RearSlot::Empty;
             return (0., 0);
         }
@@ -118,11 +119,8 @@ impl MapLink {
                 let delta = (target - distance) * if animated { 1. } else { 0.2 };
                 distance + delta.clamp(-0.8, 0.8)
             }
-            RearSlot::Visible { distance, .. } if distance - target > 3. => {
-                // 0x162 carries no rear VID. Clear two frames before showing the current owner.
-                *state = RearSlot::ClearNextTick;
-                return (0., 0);
-            }
+            // A different owner starts at its own range on this frame: no slide from the old
+            // icon (no ghost) and no blank frames in between.
             _ => target,
         };
         *state = RearSlot::Visible {
@@ -150,12 +148,9 @@ pub(super) fn apply(values: &mut Values, map: &MapOut, link: &mut MapLink) {
     for (index, ([distance, lateral, detect], slot)) in
         SLOT_FIELDS.into_iter().zip(map.slots).enumerate()
     {
-        let warning = match index {
-            3 => map.status & STATUS_BSD_LEFT != 0,
-            4 => map.status & STATUS_BSD_RIGHT != 0,
-            _ => false,
-        };
-        let empty = if warning { (8., 2.8, 4) } else { (0., 0., 0) };
+        // The BSD warning travels in 0x161. The rear icon is whatever the map drew: a slot the
+        // map left empty stays empty, and a pure warning already has its own 9 m slot.
+        let empty = (0., 0., 0);
         let (x, y, code) = slot.map_or(empty, |slot| {
             let signed_y = f64::from(slot.lateral);
             let y = match index {

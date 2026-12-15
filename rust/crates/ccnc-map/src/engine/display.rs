@@ -231,6 +231,17 @@ impl LateralDisplay {
         self.d
     }
 
+    /// Drop a lane-center anchor that drew the vehicle past a trusted road edge and settle on
+    /// the measured lateral position instead.
+    pub(super) fn release_to(&mut self, d: f64) {
+        self.motion = Motion::Settled {
+            anchor: d,
+            reference: d,
+            centered: false,
+        };
+        self.d = d;
+    }
+
     pub(super) fn diagnostic(&self) -> (bool, f64) {
         match self.motion {
             Motion::Settled { anchor, .. } => (false, anchor),

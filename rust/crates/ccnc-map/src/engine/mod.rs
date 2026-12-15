@@ -132,8 +132,13 @@ pub struct MapEngine {
     previous: Option<RoadFrame>,
     road_memory: RoadFrameMemory,
     barrier: BarrierMap,
+    /// The selector's choice on the previous tick (selection hysteresis and lifecycle).
     displayed: [Option<EngineSlot>; 5],
+    /// What the previous tick actually published after the rear display and edge check.
+    published: [Option<EngineSlot>; 5],
     rear_display: [rear_display::SideDisplay; 2],
+    /// Consecutive independent model frames with a trusted edge on each side, and the last frame.
+    edge_trust: ([u8; 2], Option<f64>),
     lateral: HashMap<u64, LateralDisplay>,
     road_disagreement: Option<f64>,
     last_lane_change: Option<f64>,
@@ -182,7 +187,13 @@ impl LaneEvidence {
         let since = *self.since.get_or_insert(now);
         if !pending {
             self.since = None;
-        } else if now - since >= if self.lost { LANE_BACK_HOLD_S } else { LANE_LOST_HOLD_S } {
+        } else if now - since
+            >= if self.lost {
+                LANE_BACK_HOLD_S
+            } else {
+                LANE_LOST_HOLD_S
+            }
+        {
             self.lost = !self.lost;
             self.since = None;
         }
@@ -225,13 +236,19 @@ impl MapEngine {
     }
 
     /// A road camera frame reached the map with the detector's truck and bus boxes.
-    pub(crate) fn kind_frame(&mut self, time_ns: u64, camera: &FrontCam, boxes: &[crate::vision::FrontBox]) {
+    pub(crate) fn kind_frame(
+        &mut self,
+        time_ns: u64,
+        camera: &FrontCam,
+        boxes: &[crate::vision::FrontBox],
+    ) {
         self.tracker.kinds.front_frame(time_ns);
         let capture_pose = self
             .time
             .is_some()
             .then(|| self.pose.at(time_ns as f64 * 1e-9));
-        self.tracker.heavy_boxes(time_ns, camera, boxes, capture_pose);
+        self.tracker
+            .heavy_boxes(time_ns, camera, boxes, capture_pose);
         self.tracker.motorcycle_boxes(time_ns, camera, boxes);
     }
 
@@ -248,9 +265,8 @@ impl MapEngine {
     ) {
         let has_pose = self.time.is_some();
         let pose = &self.pose;
-        self.tracker.front_kinds(published, camera, results, |t| {
-            has_pose.then(|| pose.at(t))
-        });
+        self.tracker
+            .front_kinds(published, camera, results, |t| has_pose.then(|| pose.at(t)));
     }
 
     /// Associate both front and side-view classifier answers with capture-time radar objects.
@@ -295,6 +311,8 @@ impl MapEngine {
             self.road_memory = RoadFrameMemory::default();
             self.barrier.reset();
             self.displayed = [None; 5];
+            self.published = [None; 5];
+            self.edge_trust = Default::default();
             self.rear_display = Default::default();
             self.lateral.clear();
             self.road_disagreement = None;
@@ -354,8 +372,16 @@ impl MapEngine {
             } else {
                 self.road_disagreement = None;
             }
-            self.tracker
-                .predict(now, dt, speed, previous_speed, &previous, &frame, previous_pose, ego);
+            self.tracker.predict(
+                now,
+                dt,
+                speed,
+                previous_speed,
+                &previous,
+                &frame,
+                previous_pose,
+                ego,
+            );
         }
         self.barrier
             .shift_longitudinal((ego.s - previous_pose.s).max(0.0));
@@ -398,7 +424,15 @@ impl MapEngine {
         );
         let primary = self.tracker.lead(now, speed, input.lead, &frame);
         let displayed_ids = self.displayed.map(|slot| slot.map(|s| s.obj_id));
-        self.tracker.stationary_front_overlap(now, speed, &frame, ego, primary, displayed_ids, input.blind);
+        self.tracker.stationary_front_overlap(
+            now,
+            speed,
+            &frame,
+            ego,
+            primary,
+            displayed_ids,
+            input.blind,
+        );
         for &observation in input.vision {
             let age = now - observation.time;
             if !(0. ..=1.5).contains(&age)
@@ -526,8 +560,13 @@ impl MapEngine {
             })
         });
         let camera_only = self.lane_evidence.update(now, speed, inner_prob);
-        let mut slots =
-            selector::select(&frame, &self.tracker.objects, self.displayed, primary, camera_only);
+        let mut slots = selector::select(
+            &frame,
+            &self.tracker.objects,
+            self.displayed,
+            primary,
+            camera_only,
+        );
         if let Some(ff) = &mut slots[0] {
             if primary == Some(ff.obj_id) {
                 if let Some(o) = self.tracker.objects.iter().find(|o| o.obj_id == ff.obj_id) {
@@ -613,9 +652,16 @@ impl MapEngine {
         }
         let selected = slots;
         for (side, display) in self.rear_display.iter_mut().enumerate() {
-            display.update(now, side, input.blind[side], self.displayed, &mut slots);
+            display.update(now, side, input.blind[side], self.published, &mut slots);
+        }
+        if let Some(road) = road {
+            self.edge_check(now, road, model_pose, ego, &frame, changing, &mut slots);
+        } else {
+            // No model this tick: the run of consecutive trusted edge frames is broken.
+            self.edge_trust.0 = [0; 2];
         }
         self.displayed = selected;
+        self.published = slots;
         self.previous = Some(frame);
         self.time = Some(now);
         EngineOutput {
@@ -625,6 +671,86 @@ impl MapEngine {
         }
     }
 }
+
+impl MapEngine {
+    /// Project the measured and the drawn position of each side vehicle against the same road
+    /// edge. A measured position outside a trusted edge is not drawn, except during a lane change;
+    /// a measured position inside that is drawn outside only by the lane-center anchor returns to
+    /// the measured offset.
+    #[allow(clippy::too_many_arguments)]
+    fn edge_check(
+        &mut self,
+        now: f64,
+        road: RoadObservation<'_>,
+        model_pose: PoseAt,
+        ego: PoseAt,
+        frame: &RoadFrame,
+        changing: bool,
+        slots: &mut [Option<EngineSlot>; 5],
+    ) {
+        let (counts, last) = &mut self.edge_trust;
+        if *last != Some(road.time) {
+            *last = Some(road.time);
+            // Only consecutive fresh, trusted, conflict-free frames count; a stale one restarts.
+            for (side, count) in counts.iter_mut().enumerate() {
+                *count = if road_frame::trusted_edge_sample(road, now, side) {
+                    count.saturating_add(1).min(EDGE_TRUST_FRAMES)
+                } else {
+                    0
+                };
+            }
+        } else {
+            // The same frame aged past 150 ms: that side's run of trusted frames is over.
+            for (side, count) in counts.iter_mut().enumerate() {
+                if !road_frame::trusted_edge_sample(road, now, side) {
+                    *count = 0;
+                }
+            }
+        }
+        // During a lane change the edge may still be the old lane's: never hide a car then.
+        let lane_change = changing || road.changing_lanes || road.meta.lane_change_state != 0;
+        for (index, entry) in slots.iter_mut().enumerate().skip(1) {
+            let side = 1 - index % 2;
+            let Some(slot) = entry else { continue };
+            if counts[side] < EDGE_TRUST_FRAMES
+                || slot.obj_id == 0
+                || slot.rear_animated
+                || slot.x < 0.
+            {
+                continue;
+            }
+            let Some(object) = self
+                .tracker
+                .objects
+                .iter()
+                .find(|o| o.obj_id == slot.obj_id)
+            else {
+                continue;
+            };
+            let overshoot = |x, y| {
+                road_frame::trusted_edge_overshoot(road, now, model_pose, ego, side, x, y)
+                    .is_some_and(|e| e > 0.)
+            };
+            let (ax, ay) = object.cartesian(frame);
+            if overshoot(ax, ay) {
+                if !lane_change {
+                    *entry = None;
+                }
+                continue;
+            }
+            // Project the drawn point as one road position: drawn range and drawn offset.
+            let (shown_x, shown_y) = frame.cartesian(slot.s + (slot.x - ax), slot.display_d);
+            if overshoot(shown_x, shown_y) {
+                slot.display_d = object.d;
+                if let Some(display) = self.lateral.get_mut(&slot.obj_id) {
+                    display.release_to(object.d);
+                }
+            }
+        }
+    }
+}
+
+const EDGE_TRUST_FRAMES: u8 = 3;
 
 #[cfg(test)]
 mod moto_tests;

@@ -89,11 +89,14 @@ pub struct TrackedObject {
     pub(super) rear: bool,
     pub(super) in_rear_zone: bool,
     pub(super) just_crossed_origin: bool,
+    pub(super) crossed_origin_at: f64,
     pub(super) virtual_rear_until: f64,
     pub(super) side_reflection: Option<(f64, [f64; 3])>,
     pub(super) side_front_misses: u8,
     pub(super) front_overlap: Option<FrontOverlap>,
     pub(super) bsd_touched: bool,
+    /// Rear exit range once BSD touched this track: the BSD range or where the track already was.
+    pub(super) bsd_exit_limit: f64,
     pub(super) split_until: f64,
     pub(super) detector_kind: VehicleKind,
     pub(super) kind_vote: f64,
@@ -124,14 +127,15 @@ pub(super) struct FrontOverlap {
 
 impl TrackedObject {
     pub(super) fn side_suppressed(&self) -> bool {
-        self.front_overlap.is_some_and(|pair| pair.suppressed_at.is_some())
+        self.front_overlap
+            .is_some_and(|pair| pair.suppressed_at.is_some())
     }
 
     pub(super) fn vulnerable(&self) -> bool {
         self.moto_hits > 0
-            || [self.kind, self.detector_kind].iter().any(|kind| {
-                matches!(kind, VehicleKind::Pedestrian | VehicleKind::Motorcycle)
-            })
+            || [self.kind, self.detector_kind]
+                .iter()
+                .any(|kind| matches!(kind, VehicleKind::Pedestrian | VehicleKind::Motorcycle))
     }
 
     pub fn is_confirmed(&self) -> bool {
@@ -140,7 +144,7 @@ impl TrackedObject {
 
     pub(super) fn rear_exit_limit(&self) -> f64 {
         if self.bsd_touched {
-            REAR_BSD_EXIT_LIMIT
+            self.bsd_exit_limit
         } else {
             REAR_NO_BSD_EXIT_LIMIT
         }

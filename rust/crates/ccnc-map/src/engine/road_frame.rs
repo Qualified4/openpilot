@@ -1606,3 +1606,52 @@ pub(super) fn outside_road_edge(
     let margin = 0.50 + 0.65 * f64::from((edge_std - 0.50).max(0.0));
     sign * (-my - edge_eff) > margin
 }
+
+/// How far a forward point lies past the road-edge margin plus one lateral quantum, in metres
+/// (positive outside), when the edge is trustworthy enough to decide what is drawn: a model at
+/// most 150 ms old, edge std below 0.9, no trusted outer lane line beyond the inner line, and a
+/// point ahead of the model origin. Behind it there is no pose-corrected past edge.
+pub(super) fn trusted_edge_overshoot(
+    road: RoadObservation<'_>,
+    now: f64,
+    model_pose: PoseAt,
+    ego: PoseAt,
+    side: usize,
+    x: f64,
+    y: f64,
+) -> Option<f64> {
+    if !trusted_edge_sample(road, now, side) {
+        return None;
+    }
+    let edge_std = f64::from(road.road_edge_stds[side]);
+    let model = road.lines?;
+    let (wx, wy) = ego.to_world(x, -y);
+    let (mx, my) = model_pose.to_ego(wx, wy);
+    if mx < 0. {
+        return None;
+    }
+    let edge = line_y(model.road_edges.get(side)?, mx)?;
+    let sign = if side == 0 { -1. } else { 1. };
+    let margin = 0.50 + 0.65 * (edge_std - 0.50).max(0.0);
+    Some(sign * (-my - edge) - margin - EDGE_QUANTUM)
+}
+
+/// One model frame whose edge on `side` may decide what is drawn: at most 150 ms old, an edge
+/// std below 0.9 (compared in the model's own f32), and no trusted outer lane line beyond it.
+pub(super) fn trusted_edge_sample(road: RoadObservation<'_>, now: f64, side: usize) -> bool {
+    let Some(model) = road.lines else {
+        return false;
+    };
+    let outer_idx = if side == 0 { 0 } else { 3 };
+    now - road.time <= TRUSTED_EDGE_MAX_AGE
+        && road
+            .road_edge_stds
+            .get(side)
+            .is_some_and(|std| std.is_finite() && *std < TRUSTED_EDGE_MAX_STD)
+        && model.road_edges.get(side).is_some()
+        && model.lane_line_probs.get(outer_idx).copied().unwrap_or(0.) < 0.45
+}
+
+const TRUSTED_EDGE_MAX_AGE: f64 = 0.15;
+const TRUSTED_EDGE_MAX_STD: f32 = 0.9;
+const EDGE_QUANTUM: f64 = 0.05;

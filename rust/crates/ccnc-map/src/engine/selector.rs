@@ -5,6 +5,8 @@ use super::EngineSlot;
 pub(super) const SIDE_FRONT_LIMIT: f64 = 70.0;
 pub(super) const SIDE_FRONT_GRACE_TICKS: u8 = 2;
 const STICKY_HYST_M: f64 = 0.8;
+/// A rear takeover this close behind the origin has just crossed it.
+const REAR_TAKEOVER_ORIGIN_M: f64 = 1.0;
 /// A camera-classified pedestrian or motorcycle beyond the adjacent lane (sidewalk, shoulder,
 /// parking row) may take an empty LF/RF slot: up to one more lane out, short of the far band.
 const VULNERABLE_OUTSIDE_MAX_U: f64 = 2.5;
@@ -13,7 +15,9 @@ const VULNERABLE_OUTSIDE_MAX_S: f64 = 50.0;
 /// The camera has matched this object: a wide or road camera box (the same evidence that marks a
 /// published slot as camera-seen), a stopped-view confirmation, or a camera kind vote.
 fn camera_confirmed(o: &TrackedObject) -> bool {
-    o.evidence.last_vision_t.is_some() || o.stationary_vision_confirmed || o.kind != VehicleKind::Unknown
+    o.evidence.last_vision_t.is_some()
+        || o.stationary_vision_confirmed
+        || o.kind != VehicleKind::Unknown
 }
 
 fn is_vulnerable(o: &TrackedObject) -> bool {
@@ -113,22 +117,23 @@ pub(super) fn select(
                 )
             });
 
-        let crossing_origin =
-            slots[side + 3].is_some_and(|r| r.x == 0.0 && prev_id[side + 1] == Some(r.obj_id));
-        if !crossing_origin {
-            slots[side + 1] = objects
-                .iter()
-                .filter(in_lane)
-                .filter(|o| !o.side_suppressed() && !o.in_rear_zone && (0.0..=side_limit).contains(&o.s))
-                .filter(|o| !is_lane_splitting_moto_challenger(o, prev_id[side + 1], objects, lane))
-                .min_by(|a, b| {
-                    nearest_cost(a, prev_id[side + 1])
-                        .total_cmp(&nearest_cost(b, prev_id[side + 1]))
-                })
-                .map(|o| to_slot(frame, o, false))
-                .or_else(|| {
-                    // Normal candidates take precedence over a briefly ineligible incumbent.
-                    objects.iter().find(|o| {
+        // Rear objects are already excluded below. Fill the vacated front slot on this tick.
+        slots[side + 1] = objects
+            .iter()
+            .filter(in_lane)
+            .filter(|o| {
+                !o.side_suppressed() && !o.in_rear_zone && (0.0..=side_limit).contains(&o.s)
+            })
+            .filter(|o| !is_lane_splitting_moto_challenger(o, prev_id[side + 1], objects, lane))
+            .min_by(|a, b| {
+                nearest_cost(a, prev_id[side + 1]).total_cmp(&nearest_cost(b, prev_id[side + 1]))
+            })
+            .map(|o| to_slot(frame, o, false))
+            .or_else(|| {
+                // Normal candidates take precedence over a briefly ineligible incumbent.
+                objects
+                    .iter()
+                    .find(|o| {
                         prev_id[side + 1] == Some(o.obj_id)
                             && o.is_confirmed()
                             && !o.side_suppressed()
@@ -136,29 +141,29 @@ pub(super) fn select(
                             && Some(o.obj_id) != ff_id
                             && (!camera_only || camera_confirmed(o))
                             && (1..=SIDE_FRONT_GRACE_TICKS).contains(&o.side_front_misses)
-                    }).map(|o| to_slot(frame, o, false))
-                })
-                .or_else(|| {
-                    // No vehicle in the adjacent lane: show a pedestrian or motorcycle that the
-                    // lane and road-edge bounds placed outside (effective_lane == 2 * lane).
-                    objects
-                        .iter()
-                        .filter(|o| {
-                            o.is_confirmed()
-                                && !o.in_rear_zone
-                                && Some(o.obj_id) != ff_id
-                                && o.effective_lane == 2 * lane
-                                && is_vulnerable(o)
-                                && o.lane_u.abs() <= VULNERABLE_OUTSIDE_MAX_U
-                                && (0.0..=side_limit.min(VULNERABLE_OUTSIDE_MAX_S)).contains(&o.s)
-                        })
-                        .min_by(|a, b| {
-                            nearest_cost(a, prev_id[side + 1])
-                                .total_cmp(&nearest_cost(b, prev_id[side + 1]))
-                        })
-                        .map(|o| to_slot(frame, o, false))
-                });
-        }
+                    })
+                    .map(|o| to_slot(frame, o, false))
+            })
+            .or_else(|| {
+                // No vehicle in the adjacent lane: show a pedestrian or motorcycle that the
+                // lane and road-edge bounds placed outside (effective_lane == 2 * lane).
+                objects
+                    .iter()
+                    .filter(|o| {
+                        o.is_confirmed()
+                            && !o.in_rear_zone
+                            && Some(o.obj_id) != ff_id
+                            && o.effective_lane == 2 * lane
+                            && is_vulnerable(o)
+                            && o.lane_u.abs() <= VULNERABLE_OUTSIDE_MAX_U
+                            && (0.0..=side_limit.min(VULNERABLE_OUTSIDE_MAX_S)).contains(&o.s)
+                    })
+                    .min_by(|a, b| {
+                        nearest_cost(a, prev_id[side + 1])
+                            .total_cmp(&nearest_cost(b, prev_id[side + 1]))
+                    })
+                    .map(|o| to_slot(frame, o, false))
+            });
     }
     slots
 }
@@ -167,7 +172,9 @@ fn to_slot(frame: &RoadFrame, o: &TrackedObject, rear_takeover: bool) -> EngineS
     let (cart_x, y) = o.cartesian(frame);
     let (x, rear_animated) = if o.in_rear_zone {
         (
-            if o.just_crossed_origin || rear_takeover {
+            // Only a car at the origin starts there. A follower already behind takes over the rear
+            // slot at its own range.
+            if o.just_crossed_origin || rear_takeover && o.s >= -REAR_TAKEOVER_ORIGIN_M {
                 0.0
             } else {
                 o.s

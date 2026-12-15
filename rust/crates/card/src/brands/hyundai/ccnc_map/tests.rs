@@ -6,6 +6,7 @@ use crate::brands::hyundai::{
     flags,
     wire::CanWriter,
 };
+use ccnc_map::cmap::{STATUS_BSD_LEFT, STATUS_BSD_RIGHT};
 use std::path::Path;
 
 const TICK: u64 = 50_000_000;
@@ -41,7 +42,7 @@ fn sample(stamp: u64, generation: u32) -> MapOut {
 }
 
 #[test]
-fn rear_slot_resets_for_new_owners_and_uses_the_latest_target_after_a_gap() {
+fn rear_slot_shows_new_owners_at_their_own_range_without_blank_frames() {
     let mut map = sample(0, 1);
     let mut link = MapLink::default();
     let mut tick = |vid, target, code| {
@@ -49,13 +50,13 @@ fn rear_slot_resets_for_new_owners_and_uses_the_latest_target_after_a_gap() {
         link.rear_display(&map, 0, target, code)
     };
     assert_eq!(tick(0, 8., 4), (8., 4));
-    assert_eq!(tick(1, 0., 4), (0., 0));
-    assert_eq!(tick(2, 2., 4), (0., 0));
-    assert_eq!(tick(2, 3., 4), (3., 4));
-    assert_eq!(tick(3, 0., 4), (0., 4)); // Exactly 3 m: snap without clearing.
+    // A new owner, near or far, is drawn at its own range on its first frame.
+    assert_eq!(tick(1, 0., 4), (0., 4));
+    assert_eq!(tick(2, 2., 4), (2., 4));
     assert_eq!(tick(4, 12., 4), (12., 4));
+    // The same owner is still smoothed.
     assert_eq!(tick(4, 2., 4), (11.2, 4));
-    assert_eq!(tick(5, 1.6, 4), (0., 0));
+    assert_eq!(tick(5, 1.6, 4), (1.6, 4));
     assert_eq!(tick(0, 0., 0), (0., 0));
     assert_eq!(tick(6, 0., 4), (0., 4));
 }
@@ -289,7 +290,7 @@ fn all_map_slots_are_packed_inside_only_the_ccnc_display_allowlist() {
 }
 
 #[test]
-fn rear_handover_clears_only_the_replaced_slot_for_two_packed_frames() {
+fn rear_handover_shows_every_new_owner_without_blank_frames() {
     let mut writer = CanWriter::new(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
@@ -310,6 +311,7 @@ fn rear_handover_clears_only_the_replaced_slot_for_two_packed_frames() {
             for (old_vid, old_x, old_dm, new_vid, new_x, new_dm) in [
                 (0, -19.875, 159, 2329, 0., 0),
                 (100, -15., 120, 200, -2., 16),
+                (100, -10., 80, 200, 0., 0),
             ] {
                 let mut state = ClusterState::default();
                 let mut map = sample(1, 1);
@@ -357,8 +359,9 @@ fn rear_handover_clears_only_the_replaced_slot_for_two_packed_frames() {
                         let (dm, code) = if i == index {
                             match frame {
                                 0 => (old_dm, 4),
-                                5 | 10 | 20 => (0, 0),
-                                15 => (new_dm, 4),
+                                // A new owner replaces the old icon on the next frame: no gap.
+                                5 | 10 | 15 => (new_dm, 4),
+                                20 => (0, 0),
                                 25 => (0, 4), // Empty slot: show the new owner immediately.
                                 30 => (8, 4), // Same owner: limit the change to 0.8 m.
                                 _ => unreachable!(),
@@ -383,7 +386,7 @@ fn rear_handover_clears_only_the_replaced_slot_for_two_packed_frames() {
 }
 
 #[test]
-fn map_saturates_ff_on_the_wire_and_uses_bsd_only_in_an_empty_rear_slot() {
+fn map_saturates_ff_on_the_wire_and_keeps_an_empty_rear_slot_empty_under_bsd() {
     let mut writer = CanWriter::new(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc"),
@@ -413,9 +416,10 @@ fn map_saturates_ff_on_the_wire_and_uses_bsd_only_in_an_empty_rear_slot() {
         let raw = |name| field(name).raw(&frame.data).unwrap();
         assert_eq!(raw("FF_LATERAL"), raw_ff.into());
         let physical = |name| field(name).physical(&raw(name)).unwrap();
-        assert_eq!(physical("LR_DETECT_DISTANCE"), 8.);
-        assert!((physical("LR_DETECT_LATERAL") - 2.8).abs() < 1e-9);
-        assert_eq!(physical("LR_DETECT"), 4.);
+        // The map draws a pure warning itself; a rear slot it left empty stays empty.
+        assert_eq!(physical("LR_DETECT_DISTANCE"), 0.);
+        assert_eq!(physical("LR_DETECT_LATERAL"), 0.);
+        assert_eq!(physical("LR_DETECT"), 0.);
         assert_eq!(physical("RR_DETECT_DISTANCE"), 16.);
         assert_eq!(physical("RR_DETECT_LATERAL"), 3.5);
         assert_eq!(physical("RR_DETECT"), 4.);

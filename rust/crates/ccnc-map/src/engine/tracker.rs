@@ -1,7 +1,7 @@
 use super::barrier::{BarrierMap, FAR_RADAR_ONLY_M};
 use super::object::{
-    Evidence, FrontOverlap, LastRadarMeasurement, RadarSample, StationaryVisionCandidate, TrackState,
-    TrackedObject, REAR_NO_BSD_MAX_S, STATIONARY_VISION_WINDOW,
+    Evidence, FrontOverlap, LastRadarMeasurement, RadarSample, StationaryVisionCandidate,
+    TrackState, TrackedObject, REAR_BSD_EXIT_LIMIT, REAR_NO_BSD_MAX_S, STATIONARY_VISION_WINDOW,
 };
 use super::road_frame::{
     trusted_inner_line_d, RoadFrame, LANE_WIDTH, STATIONARY_INNER_LANE_MIN_PROB,
@@ -19,6 +19,10 @@ use det_rules::{Track, CAM2B};
 use std::collections::VecDeque;
 
 pub(super) const CONFIRM: f64 = 0.85;
+/// Relaxation of a rear track's relative speed while the BSD warning stays on.
+const BSD_COMOVING_TAU: f64 = 1.0;
+/// A rear track at its exit range survives this long after the BSD warning goes out.
+const BSD_OFF_GRACE: f64 = 1.0;
 const SIDE_CONFIRM: f64 = 1.35;
 const NEAR_SIDE_VISION_WINDOW_S: f64 = 0.80;
 const NEAR_SIDE_APPROACH_SPEED_MPS: f64 = 0.8;
@@ -169,11 +173,13 @@ impl Tracker {
             rear: s < 0.,
             in_rear_zone: s < 0.,
             just_crossed_origin: false,
+            crossed_origin_at: f64::NEG_INFINITY,
             virtual_rear_until: f64::NEG_INFINITY,
             side_reflection: None,
             side_front_misses: 0,
             front_overlap: None,
             bsd_touched: false,
+            bsd_exit_limit: REAR_BSD_EXIT_LIMIT,
             split_until: f64::NEG_INFINITY,
             detector_kind: VehicleKind::Unknown,
             kind_vote: 0.,
@@ -274,11 +280,15 @@ impl Tracker {
                 if expired.iter().any(|&(_, id)| id == track.id as u64) {
                     return false;
                 }
-                if let Some((object, pair)) = objects.iter().find(|o| o.obj_id == track.id as u64)
+                if let Some((object, pair)) = objects
+                    .iter()
+                    .find(|o| o.obj_id == track.id as u64)
                     .and_then(|object| object.front_overlap.map(|pair| (object, pair)))
                 {
                     let evidence = match result.view {
-                        KindView::Front => front_overlap_camera(pair, cap_pose, camera, &result.xyxy),
+                        KindView::Front => {
+                            front_overlap_camera(pair, cap_pose, camera, &result.xyxy)
+                        }
                         KindView::Side(_) => opt_cand.map_or(OverlapCamera::None, |cand| {
                             ground_overlap_camera(pair, cap_pose, cand.x, cand.yc)
                         }),
@@ -386,7 +396,14 @@ impl Tracker {
                 .filter_map(|entry| {
                     let stationary = entry.v_ground.abs() <= 0.8 + 1e-9;
                     if stationary
-                        && front_box_oncoming_masked(&self.oncoming_rays, t, pose, camera, entry, bbox)
+                        && front_box_oncoming_masked(
+                            &self.oncoming_rays,
+                            t,
+                            pose,
+                            camera,
+                            entry,
+                            bbox,
+                        )
                     {
                         if n_masked < masked_ids.len() {
                             masked_ids[n_masked] = entry.track.id as u64;
@@ -397,15 +414,23 @@ impl Tracker {
                     if self.overlap_camera_expired(entry.track.id) {
                         return None;
                     }
-                    let obj = self.objects.iter().find(|o| o.obj_id == entry.track.id as u64);
-                    if obj.is_some_and(|o| o.front_overlap.is_some_and(|pair| {
-                        let evidence = front_overlap_camera(pair, pose, camera, bbox);
-                        overlap_blocks_camera(o, pair, self.last_raw_radar_t, evidence)
-                    })) {
+                    let obj = self
+                        .objects
+                        .iter()
+                        .find(|o| o.obj_id == entry.track.id as u64);
+                    if obj.is_some_and(|o| {
+                        o.front_overlap.is_some_and(|pair| {
+                            let evidence = front_overlap_camera(pair, pose, camera, bbox);
+                            overlap_blocks_camera(o, pair, self.last_raw_radar_t, evidence)
+                        })
+                    }) {
                         return None;
                     }
                     let cost = if stationary {
-                        if !obj.is_some_and(TrackedObject::is_confirmed) || entry.outside_boundary || !is_front_bottom_cut(bbox) {
+                        if !obj.is_some_and(TrackedObject::is_confirmed)
+                            || entry.outside_boundary
+                            || !is_front_bottom_cut(bbox)
+                        {
                             front_stationary_gate(camera, &entry.track, bbox)?
                         } else {
                             front_gate(camera, &entry.track, bbox)?
@@ -445,10 +470,10 @@ impl Tracker {
                     } else if stationary || (!o.moved && o.v_s.abs() <= 0.8 + 1e-9) {
                         let (wx, wy) = pose.to_world(track.d_rel, track.y_rel);
                         let max_gap = stationary_capture_gap(o, || !outside_boundary);
-                        if record_stationary_vision_evidence(o, t, wx, wy, max_gap) {
-                            if o.front_box_t.is_none_or(|last| t > last) {
-                                o.front_box_t = Some(t);
-                            }
+                        if record_stationary_vision_evidence(o, t, wx, wy, max_gap)
+                            && o.front_box_t.is_none_or(|last| t > last)
+                        {
+                            o.front_box_t = Some(t);
                         }
                     } else if o.front_box_t.is_none_or(|last| t > last) {
                         o.front_box_t = Some(t);
@@ -466,19 +491,33 @@ impl Tracker {
         tracks: &[CameraTrackEntry],
         boxes: impl Iterator<Item = &'a [f64; 4]> + Clone,
     ) {
-        let Some(now) = self.last_raw_radar_t else { return };
+        let Some(now) = self.last_raw_radar_t else {
+            return;
+        };
         for o in &mut self.objects {
-            let Some(pair) = o.front_overlap else { continue };
+            let Some(pair) = o.front_overlap else {
+                continue;
+            };
             let (front, side) = overlap_tracks(pair, pose);
-            let entry = tracks.iter().find(|entry| entry.track.id == o.obj_id as i64);
+            let entry = tracks
+                .iter()
+                .find(|entry| entry.track.id == o.obj_id as i64);
             let evidence = boxes.clone().fold(OverlapCamera::None, |evidence, bbox| {
                 let obs = front_overlap_camera(pair, pose, camera, bbox);
-                let track = if obs == OverlapCamera::Shared { front } else { side };
+                let track = if obs == OverlapCamera::Shared {
+                    front
+                } else {
+                    side
+                };
                 let masked = entry.is_some_and(|entry| {
                     let entry = CameraTrackEntry { track, ..*entry };
                     front_box_oncoming_masked(&self.oncoming_rays, t, pose, camera, &entry, bbox)
                 });
-                if masked { evidence } else { evidence.max(obs) }
+                if masked {
+                    evidence
+                } else {
+                    evidence.max(obs)
+                }
             });
             record_overlap_camera(o, now, t, evidence);
         }
@@ -498,12 +537,18 @@ impl Tracker {
         };
         let t = capture as f64 * 1e-9;
         let pose = capture_pose.unwrap_or(snapshot.ego);
-        for b in boxes.iter().filter(|b| matches!(b.detection.class_id, COCO_BUS | COCO_TRUCK)) {
+        for b in boxes
+            .iter()
+            .filter(|b| matches!(b.detection.class_id, COCO_BUS | COCO_TRUCK))
+        {
             let detection = &b.detection;
             let Some(track) = snapshot
                 .tracks
                 .iter()
-                .filter(|entry| !(front_height(&entry.track, &detection.xyxy) > MAX_TALL_M))
+                .filter(|entry| {
+                    front_height(&entry.track, &detection.xyxy).partial_cmp(&MAX_TALL_M)
+                        != Some(std::cmp::Ordering::Greater)
+                })
                 .filter(|entry| {
                     !(entry.has_radar_history
                         && entry.v_ground.abs() <= 0.8 + 1e-9
@@ -519,11 +564,17 @@ impl Tracker {
                 })
                 .filter(|entry| {
                     !self.overlap_camera_expired(entry.track.id)
-                        && self.objects.iter().find(|o| o.obj_id == entry.track.id as u64)
-                        .is_none_or(|o| o.front_overlap.is_none_or(|pair| {
-                            let evidence = front_overlap_camera(pair, pose, camera, &detection.xyxy);
-                            !overlap_blocks_camera(o, pair, self.last_raw_radar_t, evidence)
-                        }))
+                        && self
+                            .objects
+                            .iter()
+                            .find(|o| o.obj_id == entry.track.id as u64)
+                            .is_none_or(|o| {
+                                o.front_overlap.is_none_or(|pair| {
+                                    let evidence =
+                                        front_overlap_camera(pair, pose, camera, &detection.xyxy);
+                                    !overlap_blocks_camera(o, pair, self.last_raw_radar_t, evidence)
+                                })
+                            })
                 })
                 .filter_map(|entry| {
                     front_gate(camera, &entry.track, &detection.xyxy)
@@ -687,8 +738,7 @@ impl Tracker {
             && previous_speed > speed;
         for o in &mut self.objects {
             if o.in_rear_zone {
-                // Virtual rear physics advancement is executed in lifecycle() with BSD awareness
-                // so blind-spot holding at -10.0 m never overshoots or pulls forward.
+                // Virtual rear physics advancement is executed in lifecycle() with BSD awareness.
                 o.stationary_clamped = false;
                 o.projection_remainder = (0., 0.);
                 o.v_d *= (-dt / 0.45).exp();
@@ -699,18 +749,15 @@ impl Tracker {
             // Clamp stale radar-based forward stationary/low-speed tracks before prediction so
             // residual negative v_s never drifts stationary clutter across s = 0 into LR/RR.
             // Preserve genuine independently moving vehicles (verified travel + positive ground speed).
-            let recent_independent_motion = o.moved
-                && o.verified_travel >= 1.5
-                && (o.v_s + speed) > 0.8 + 1e-9;
+            let recent_independent_motion =
+                o.moved && o.verified_travel >= 1.5 && (o.v_s + speed) > 0.8 + 1e-9;
             let clamp_stationary = o.s >= 0.0
                 && o.radar_hits > 0
                 && o.radar_age(now) > 0.25 + 1e-9
                 && o.v_s.abs() <= 0.8 + 1e-9
                 && !recent_independent_motion
                 && (speed < 0.5 - 1e-9
-                    || (speed <= 1.5 + 1e-9
-                        && o.is_confirmed()
-                        && (0.0..=18.5).contains(&o.s)));
+                    || (speed <= 1.5 + 1e-9 && o.is_confirmed() && (0.0..=18.5).contains(&o.s)));
             if clamp_stationary {
                 o.v_s = 0.0;
                 o.stationary_clamped = true;
@@ -859,7 +906,13 @@ impl Tracker {
                     if gap < REUSE_GAP_S - 1e-9 {
                         continue;
                     }
-                    let speed_jump = last.v_abs > 1.0 && m.v_ground.abs() <= 0.6 + 1e-6;
+                    // As a side reflection passes the bumper, the radial projection can
+                    // briefly report zero ground speed. Only an already continuous echo
+                    // of a recent crossing can override this reuse signal.
+                    let speed_jump = last.v_abs > 1.0
+                        && m.v_ground.abs() <= 0.6 + 1e-6
+                        && !(recent_crossing_reflection(o, *m, now)
+                            && follows_side_reflection(o, *m, now));
                     let mut crossed_inner = false;
                     if !speed_jump && allow_lateral_reuse {
                         if let Some(r) = road {
@@ -869,7 +922,9 @@ impl Tracker {
                                 for side in 0..2 {
                                     let sigma = if side == 0 { -1.0 } else { 1.0 };
                                     if let (Some(d_in_old), Some(d_in_new)) = (
-                                        trusted_inner_line_d(r, model_pose, ego, frame, side, old_s),
+                                        trusted_inner_line_d(
+                                            r, model_pose, ego, frame, side, old_s,
+                                        ),
                                         trusted_inner_line_d(r, model_pose, ego, frame, side, m.s),
                                     ) {
                                         let e_old = sigma * (old_d - d_in_old);
@@ -908,7 +963,9 @@ impl Tracker {
                 continue;
             }
             if (0.0..=9.0).contains(&m.s)
-                && self.objects.iter().any(|o| follows_side_reflection(o, *m, now))
+                && self.objects.iter().any(|o| {
+                    follows_side_reflection(o, *m, now) || recent_crossing_reflection(o, *m, now)
+                })
             {
                 continue;
             }
@@ -976,7 +1033,9 @@ impl Tracker {
             if !seen_point[i] {
                 if !(i < reused_id.len() && reused_id[i]) {
                     if let Some(owner) = self.objects.iter_mut().find(|o| {
-                        follows_side_reflection(o, m, now) || starts_side_reflection(o, m, now)
+                        follows_side_reflection(o, m, now)
+                            || recent_crossing_reflection(o, m, now)
+                            || starts_side_reflection(o, m, now)
                     }) {
                         // Keep the origin trajectory and remember only the radar reflection motion.
                         owner.side_reflection = Some((now, [m.x, m.y, m.speed]));
@@ -984,13 +1043,13 @@ impl Tracker {
                     }
                     // A continuous body return outside the normal association gate still belongs
                     // to its original front object, independent of the display slot or lane.
-                    if let Some((owner, seen)) = self
-                        .objects
-                        .iter_mut()
-                        .zip(&mut seen_object)
-                        .find(|(o, seen)| {
-                            !**seen && !o.in_rear_zone && is_recent_body_reflection(o, m, now)
-                        })
+                    if let Some((owner, seen)) =
+                        self.objects
+                            .iter_mut()
+                            .zip(&mut seen_object)
+                            .find(|(o, seen)| {
+                                !**seen && !o.in_rear_zone && is_recent_body_reflection(o, m, now)
+                            })
                     {
                         *seen = true;
                         update_radar(owner, m, now, ego, speed);
@@ -1057,9 +1116,11 @@ impl Tracker {
         let stamp = (now * 1e9).round() as u64;
         self.camera_history
             .retain(|snap| stamp.saturating_sub(snap.stamp_ns) <= CAMERA_HISTORY_NS);
-        while self.expired_overlaps.front().is_some_and(|&(time, _)| {
-            stamp.saturating_sub(time) > CAMERA_HISTORY_NS
-        }) {
+        while self
+            .expired_overlaps
+            .front()
+            .is_some_and(|&(time, _)| stamp.saturating_sub(time) > CAMERA_HISTORY_NS)
+        {
             self.expired_overlaps.pop_front();
         }
         self.camera_history.push_back(CameraSnapshot {
@@ -1205,15 +1266,22 @@ impl Tracker {
         // A measured, confirmed primary takes FF before geometric candidates. Its current
         // radar measurement also prevents the lifecycle decay used for unobserved objects.
         let front = primary.filter(|_| speed <= 1.5).and_then(|id| {
-            self.objects.iter().find(|o| {
-                o.obj_id == id && o.is_confirmed() && !o.in_rear_zone
-                    && o.radar_streak >= 3 && o.evidence.last_radar_t == Some(now)
-                    && o.var_d <= (LANE_WIDTH * 0.5).powi(2) && o.d.abs() <= 10.
-                    && o.v_s.abs() <= 0.8
-            }).and_then(|o| {
-                let [x, y, _] = o.last_radar_motion;
-                (1. ..=10.).contains(&x).then_some((id, x, y, o.v_s))
-            })
+            self.objects
+                .iter()
+                .find(|o| {
+                    o.obj_id == id
+                        && o.is_confirmed()
+                        && !o.in_rear_zone
+                        && o.radar_streak >= 3
+                        && o.evidence.last_radar_t == Some(now)
+                        && o.var_d <= (LANE_WIDTH * 0.5).powi(2)
+                        && o.d.abs() <= 10.
+                        && o.v_s.abs() <= 0.8
+                })
+                .and_then(|o| {
+                    let [x, y, _] = o.last_radar_motion;
+                    (1. ..=10.).contains(&x).then_some((id, x, y, o.v_s))
+                })
         });
         for o in &mut self.objects {
             if o.in_rear_zone || o.vulnerable() || blind[usize::from(o.lane_u > 0.)] {
@@ -1228,9 +1296,12 @@ impl Tracker {
                 }
             }
             let pair = front.and_then(|(id, fx, fy, fv)| {
-                if o.obj_id == id || !o.is_confirmed() || o.radar_hits == 0
+                if o.obj_id == id
+                    || !o.is_confirmed()
+                    || o.radar_hits == 0
                     || (o.effective_lane.abs() != 1 && !previous[1..3].contains(&Some(o.obj_id)))
-                    || o.v_s.abs() > 0.8 || (o.v_s - fv).abs() > 0.4
+                    || o.v_s.abs() > 0.8
+                    || (o.v_s - fv).abs() > 0.4
                 {
                     return None;
                 }
@@ -1255,7 +1326,11 @@ impl Tracker {
             if let Some(pair) = pair {
                 o.front_overlap = Some(pair);
                 suppress_side_overlap(o, now);
-            } else if let Some(pair) = o.front_overlap.as_mut().filter(|pair| pair.suppressed_at.is_some()) {
+            } else if let Some(pair) = o
+                .front_overlap
+                .as_mut()
+                .filter(|pair| pair.suppressed_at.is_some())
+            {
                 pair.active = false;
             } else {
                 o.front_overlap = None;
@@ -1264,7 +1339,9 @@ impl Tracker {
     }
 
     fn overlap_camera_expired(&self, id: i64) -> bool {
-        self.expired_overlaps.iter().any(|&(_, expired)| expired == id as u64)
+        self.expired_overlaps
+            .iter()
+            .any(|&(_, expired)| expired == id as u64)
     }
 
     pub fn filter_overlap_snapshot(&mut self, now: f64) {
@@ -1280,10 +1357,16 @@ impl Tracker {
             return;
         }
         // IDs are monotonic in the tracker, and the current snapshot is still private to this tick.
-        if let Some(snap) = self.camera_history.back_mut()
+        if let Some(snap) = self
+            .camera_history
+            .back_mut()
             .filter(|snap| snap.stamp_ns == (now * 1e9).round() as u64)
         {
-            snap.tracks.retain(|entry| hidden[..count].binary_search(&(entry.track.id as u64)).is_err());
+            snap.tracks.retain(|entry| {
+                hidden[..count]
+                    .binary_search(&(entry.track.id as u64))
+                    .is_err()
+            });
         }
     }
 
@@ -1334,7 +1417,9 @@ impl Tracker {
         let mut shared = [false; MAX_OBJECTS];
         if obs.position && obs.confidence >= 0.48 && obs.time >= capture.t - 1e-6 {
             for (idx, o) in self.objects.iter_mut().enumerate() {
-                let Some(pair) = o.front_overlap else { continue };
+                let Some(pair) = o.front_overlap else {
+                    continue;
+                };
                 let evidence = if obs.kind == VehicleKind::Motorcycle {
                     let (_, side) = overlap_tracks(pair, capture);
                     if ground_overlap_gate((obs.x, obs.y), &side, 0.7..=1.4, 0.55) {
@@ -1368,7 +1453,10 @@ impl Tracker {
             for (idx, o) in self.objects.iter_mut().enumerate() {
                 let (rx, ry) = o.cartesian(frame);
                 let (wx, wy) = ego.to_world(rx, -ry);
-                if shared[idx] || o.side_suppressed() || !o.supports_stationary_vision(now, speed, wx, wy) {
+                if shared[idx]
+                    || o.side_suppressed()
+                    || !o.supports_stationary_vision(now, speed, wx, wy)
+                {
                     continue;
                 }
                 let radar_range = rx + CAM2B;
@@ -1385,7 +1473,8 @@ impl Tracker {
                     }
                     continue;
                 }
-                if (!o.is_confirmed() || !o.moved) && !(0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio) {
+                if (!o.is_confirmed() || !o.moved) && !(0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio)
+                {
                     continue;
                 }
                 let cost = lateral_error + ratio.ln().abs();
@@ -1401,19 +1490,30 @@ impl Tracker {
                     o.vote(obs.kind, obs.confidence);
                     o.evidence.last_kind_t = Some(obs.time);
                 }
-                if o.is_confirmed() && speed <= 1.5 && o.v_s.abs() <= 0.8 && o.s <= 18. {
-                    if o.evidence.last_vision_t.is_none_or(|last| obs.time > last) {
-                        o.evidence.last_vision_t = Some(obs.time);
-                        o.last_vision_conf = obs.confidence;
-                        o.support(1.25 * obs.confidence);
-                    }
+                if o.is_confirmed()
+                    && speed <= 1.5
+                    && o.v_s.abs() <= 0.8
+                    && o.s <= 18.
+                    && o.evidence.last_vision_t.is_none_or(|last| obs.time > last)
+                {
+                    o.evidence.last_vision_t = Some(obs.time);
+                    o.last_vision_conf = obs.confidence;
+                    o.support(1.25 * obs.confidence);
                 }
                 if (0.70 - 1e-9..=1.40 + 1e-9).contains(&ratio) {
                     let (ox, oy) = o.cartesian(frame);
                     let max_gap = stationary_capture_gap(o, || {
                         !outside_stationary_boundary(o.lane_u, ox, oy)
                     });
-                    update_stationary_vision(o, obs, wx, wy, true, false, max_gap, &inside_outer_line);
+                    update_stationary_vision(
+                        o,
+                        obs,
+                        (wx, wy),
+                        true,
+                        false,
+                        max_gap,
+                        &inside_outer_line,
+                    );
                 }
             }
             return;
@@ -1574,8 +1674,7 @@ impl Tracker {
                         update_stationary_vision(
                             o,
                             obs,
-                            wx,
-                            wy,
+                            (wx, wy),
                             speed <= 3.,
                             strong_first_frame,
                             max_gap,
@@ -1637,10 +1736,7 @@ impl Tracker {
         let previous_rear = [previous_displayed[3], previous_displayed[4]];
         let n_objs = self.objects.len();
         for idx in 0..n_objs {
-            let (
-                obj_id,
-                check_raw_id_active,
-            ) = {
+            let (obj_id, check_raw_id_active) = {
                 let o = &self.objects[idx];
                 (
                     o.obj_id,
@@ -1735,7 +1831,9 @@ impl Tracker {
                     && ((o.v_s + speed * cos_theta).abs() < 1.8 || (o.v_s + speed).abs() < 1.2)
                     && (speed > 8.0
                         || (!o.stationary_vision_confirmed
-                            && (stationary_ground || o.vision_hits == 0 || o.last_vision_conf < 0.48)
+                            && (stationary_ground
+                                || o.vision_hits == 0
+                                || o.last_vision_conf < 0.48)
                             && o.front_box_t.is_none_or(|t| now - t > 1.5)));
                 let vision_confirmed_queue = (3.0..=8.0).contains(&speed)
                     && !outside_edge
@@ -1782,9 +1880,10 @@ impl Tracker {
             // Compute effective_lane in Layer 1 (including Cut-in latch, outward FF departure,
             // lateral bounds, far-band > 50 m motion check, road-edge boundary, and curve same-lane).
             let ff_incumbent = previous_displayed[0] == Some(o.obj_id);
-            let eff = if primary == Some(o.obj_id) || o.cut_in_latch {
-                0
-            } else if has_lead || (ff_incumbent && changing_lanes && o.lane_filtered.abs() <= 0.95)
+            let eff = if primary == Some(o.obj_id)
+                || o.cut_in_latch
+                || has_lead
+                || (ff_incumbent && changing_lanes && o.lane_filtered.abs() <= 0.95)
             {
                 0
             } else {
@@ -1829,6 +1928,7 @@ impl Tracker {
                     o.in_rear_zone = true;
                     o.rear = true;
                     o.just_crossed_origin = true;
+                    o.crossed_origin_at = now;
                     o.s = 0.0;
                     o.projection_remainder = (0.0, 0.0);
                     o.virtual_rear_until = now + REAR_NO_BSD_MAX_S;
@@ -1842,7 +1942,16 @@ impl Tracker {
                 o.bsd_touched = false;
             } else {
                 let bsd_side = usize::from(o.lane_u > 0.0);
-                let limit = o.rear_exit_limit();
+                if blind[bsd_side] && !o.bsd_touched {
+                    // The tighter BSD exit range never pulls a farther track forward. It holds
+                    // from this first lit frame, so the track cannot step past it once.
+                    o.bsd_exit_limit = o.s.min(REAR_BSD_EXIT_LIMIT);
+                }
+                let limit = if blind[bsd_side] {
+                    o.bsd_exit_limit
+                } else {
+                    o.rear_exit_limit()
+                };
                 if !o.bsd_touched && !o.moved && outside_road_edge(bsd_side, o) {
                     o.existence_log_odds = DROP - 1.0;
                     continue;
@@ -1851,15 +1960,18 @@ impl Tracker {
                     o.bsd_touched = true;
                     o.evidence.last_bsd_t = Some(now);
                     o.virtual_rear_until = now + 3.0;
-                    let error = -10.0 - o.s;
-                    let step = error * (1.0 - (-dt / 0.6).exp());
-                    o.s = if error.abs() <= 0.05 {
-                        -10.0
-                    } else {
-                        o.s + step.clamp(-6.0 * dt, 6.0 * dt)
-                    };
+                    // BSD says a car is alongside but carries no range. Keep the ordinary rear
+                    // prediction; a lasting warning means the car keeps pace, so only its
+                    // relative speed relaxes toward co-moving.
+                    o.v_s *= (-dt / BSD_COMOVING_TAU).exp();
+                    o.s = (o.s + o.v_s * dt).max(limit);
                     o.support(-0.30 * dt);
-                } else if now > o.virtual_rear_until || o.s <= limit {
+                } else if now > o.virtual_rear_until
+                    || o.s <= limit
+                        && o.evidence
+                            .last_bsd_t
+                            .is_none_or(|t| now - t > BSD_OFF_GRACE)
+                {
                     o.existence_log_odds = DROP - 1.0;
                     continue;
                 } else {
@@ -1878,9 +1990,16 @@ impl Tracker {
                         o.existence_log_odds = DROP - 1.0;
                         // A delayed result can still refer to the old snapshot. Ignore
                         // its retired ID until every such snapshot has aged out.
-                        self.expired_overlaps.push_back(((now * 1e9).round() as u64, o.obj_id));
+                        self.expired_overlaps
+                            .push_back(((now * 1e9).round() as u64, o.obj_id));
                     } else {
-                        let decay = if pair.active { 0.35 } else if o.s >= 6. { 22. } else { 12. };
+                        let decay = if pair.active {
+                            0.35
+                        } else if o.s >= 6. {
+                            22.
+                        } else {
+                            12.
+                        };
                         // Remain eligible for a genuinely independent return until the timeout.
                         o.existence_log_odds = (o.existence_log_odds - decay * dt).max(0.);
                     }
@@ -1913,7 +2032,9 @@ impl Tracker {
             }
             let observed = o.evidence.last_radar_t == Some(now)
                 || o.evidence.last_lead_t == Some(now)
-                || o.evidence.last_vision_t.is_some_and(|t| now - t <= vision_window);
+                || o.evidence
+                    .last_vision_t
+                    .is_some_and(|t| now - t <= vision_window);
             if observed {
                 continue;
             }
@@ -2143,26 +2264,50 @@ fn follows_side_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool 
         })
 }
 
+// The return can move from the nose to the body after the origin tick. Reserve it
+// before greedy assignment so it cannot pull the rear object forward or seed a twin.
+// BSD can extend rear visibility, but must never extend this association window.
+fn recent_crossing_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool {
+    let length = if o.kind == VehicleKind::Heavy {
+        SAME_TRUCK_LON_M
+    } else {
+        SAME_CAR_LON_M
+    };
+    // Compare with the last measured speed: BSD relaxes the predicted rear speed.
+    let [_, y, v] = o.last_radar_motion;
+    o.in_rear_zone
+        && (0.0..=1.0).contains(&(now - o.crossed_origin_at))
+        && o.evidence.last_track_id == Some(m.id)
+        && o.is_confirmed()
+        && o.lane.abs() == 1
+        && v < -1.5
+        && m.speed < 0.
+        && (0.0..=4.0).contains(&m.s)
+        && (1.5..=length).contains(&(m.s - o.s))
+        && (m.y - y).abs() <= 1.15
+        && (m.speed - v).abs() <= 2.5
+}
+
 fn starts_side_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool {
-    let [_, y, _] = o.last_radar_motion;
+    let [_, y, v] = o.last_radar_motion;
     let heavy = o.kind == VehicleKind::Heavy;
     let separation = m.s - o.s;
     let crossing = o.just_crossed_origin
-        && (heavy || o.v_s < -1.5 && o.radar_age(now) <= 0.5 && separation <= SAME_CAR_LON_M);
-    let approaching = heavy && !o.in_rear_zone
-        && (0.0..=3.5).contains(&o.s) && o.radar_age(now) <= 0.35;
-    let continuous_near_origin = (-2.0..=3.5).contains(&o.s)
-        && o.v_s < -1.5 && is_recent_body_reflection(o, m, now);
+        && (heavy || v < -1.5 && o.radar_age(now) <= 0.5 && separation <= SAME_CAR_LON_M);
+    let approaching =
+        heavy && !o.in_rear_zone && (0.0..=3.5).contains(&o.s) && o.radar_age(now) <= 0.35;
+    let continuous_near_origin =
+        (-2.0..=3.5).contains(&o.s) && v < -1.5 && is_recent_body_reflection(o, m, now);
     o.is_confirmed()
         && o.evidence.last_track_id == Some(m.id)
         && o.lane.abs() == 1
         && o.radar_age(now) <= SIDE_REFLECTION_MAX_RADAR_AGE_S
         && (crossing || approaching || continuous_near_origin)
-        && o.v_s < -0.25
+        && v < -0.25
         && (0.0..=9.0).contains(&m.s)
         && (1.5..=SAME_TRUCK_LON_M).contains(&separation)
         && (m.y - y).abs() <= 1.15
-        && (m.speed - o.v_s).abs() <= 2.5
+        && (m.speed - v).abs() <= 2.5
 }
 
 fn is_recent_body_reflection(o: &TrackedObject, m: Measurement, now: f64) -> bool {
@@ -2177,7 +2322,8 @@ fn is_recent_body_reflection(o: &TrackedObject, m: Measurement, now: f64) -> boo
     o.is_confirmed()
         && o.evidence.last_track_id == Some(m.id)
         && o.same_track_streak >= 3
-        && age > 0.0 && age <= 0.15
+        && age > 0.0
+        && age <= 0.15
         && (2.8..=length).contains(&jump)
         && (m.y - y).abs() <= 1.15
         && (m.speed - v).abs() <= 2.5
@@ -2191,10 +2337,7 @@ fn front_box_oncoming_masked(
     entry: &CameraTrackEntry,
     bbox: &[f64; 4],
 ) -> bool {
-    if !(entry.has_radar_history
-        && entry.v_ground.abs() <= 0.8 + 1e-9
-        && entry.outside_boundary)
-    {
+    if !(entry.has_radar_history && entry.v_ground.abs() <= 0.8 + 1e-9 && entry.outside_boundary) {
         return false;
     }
     let [x1, y1, x2, y2] = *bbox;
@@ -2290,7 +2433,8 @@ fn wide_obs_oncoming_masked(
 
 fn stationary_capture_gap(o: &TrackedObject, inside_boundary: impl FnOnce() -> bool) -> f64 {
     let sparse_front = o.s >= STATIONARY_FRONT_RANGE_M
-        || o.stationary_vision_cand.is_some_and(|c| c.sparse_front_origin);
+        || o.stationary_vision_cand
+            .is_some_and(|c| c.sparse_front_origin);
     if sparse_front && in_adjacent_lane_center(o.lane_u) && inside_boundary() {
         STATIONARY_CAND_MAX_GAP_S
     } else {
@@ -2342,8 +2486,7 @@ fn record_stationary_vision_evidence(
 fn update_stationary_vision(
     o: &mut TrackedObject,
     obs: VisionObservation,
-    world_x: f64,
-    world_y: f64,
+    (world_x, world_y): (f64, f64),
     promote_now: bool,
     strong_first_frame: bool,
     max_gap: f64,
@@ -2359,7 +2502,7 @@ fn update_stationary_vision(
         let gap = o
             .stationary_vision_t
             .map_or(f64::INFINITY, |t| obs.time - t);
-        if gap >= STATIONARY_CAND_MIN_GAP_S - 1e-9 && gap <= STATIONARY_VISION_WINDOW {
+        if (STATIONARY_CAND_MIN_GAP_S - 1e-9..=STATIONARY_VISION_WINDOW).contains(&gap) {
             o.stationary_vision_t = Some(obs.time);
             o.stationary_radar_continuous = true;
             if promote_now {
@@ -2426,9 +2569,17 @@ fn overlap_geometry((fx, fy): (f64, f64), (sx, sy): (f64, f64)) -> bool {
 fn overlap_tracks(pair: FrontOverlap, capture: PoseAt) -> (Track, Track) {
     let track = |id, (wx, wy)| {
         let (d_rel, y_rel) = capture.to_ego(wx, wy);
-        Track { id, d_rel, y_rel, v_rel: 0. }
+        Track {
+            id,
+            d_rel,
+            y_rel,
+            v_rel: 0.,
+        }
     };
-    (track(pair.front_id as i64, pair.front_world), track(0, pair.side_world))
+    (
+        track(pair.front_id as i64, pair.front_world),
+        track(0, pair.side_world),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2516,7 +2667,9 @@ fn record_overlap_camera(o: &mut TrackedObject, now: f64, t: f64, evidence: Over
     if !(-0.10..=FRONT_OVERLAP_VISION_S).contains(&(now - t)) {
         return;
     }
-    let Some(pair) = &mut o.front_overlap else { return };
+    let Some(pair) = &mut o.front_overlap else {
+        return;
+    };
     match evidence {
         OverlapCamera::Shared if pair.active => {
             pair.shared_at = Some(pair.shared_at.map_or(t, |last| last.max(t)));
@@ -2532,10 +2685,15 @@ fn record_overlap_camera(o: &mut TrackedObject, now: f64, t: f64, evidence: Over
 
 fn suppress_side_overlap(o: &mut TrackedObject, now: f64) {
     let radar_age = o.radar_age(now);
-    let Some(pair) = &mut o.front_overlap else { return };
+    let Some(pair) = &mut o.front_overlap else {
+        return;
+    };
     let recent = |t: f64| (-0.10..=FRONT_OVERLAP_VISION_S).contains(&(now - t));
-    if pair.active && pair.suppressed_at.is_none() && radar_age >= REUSE_GAP_S - 1e-9
-        && pair.shared_at.is_some_and(recent) && !pair.separate_at.is_some_and(recent)
+    if pair.active
+        && pair.suppressed_at.is_none()
+        && radar_age >= REUSE_GAP_S - 1e-9
+        && pair.shared_at.is_some_and(recent)
+        && !pair.separate_at.is_some_and(recent)
     {
         pair.suppressed_at = Some(now);
         o.stationary_vision_cand = None;
@@ -2709,7 +2867,16 @@ mod tests {
         o.evidence.last_track_id = Some(11);
         o.evidence.last_radar_t = Some(1.0);
         o.side_reflection = Some((4.45, [4., 3.5, -3.]));
-        let m = Measurement { id: 11, x: 3.8, y: 3.5, s: 3.8, d: 3.5, speed: -3., v_ground: -3., moving: true };
+        let m = Measurement {
+            id: 11,
+            x: 3.8,
+            y: 3.5,
+            s: 3.8,
+            d: 3.5,
+            speed: -3.,
+            v_ground: -3.,
+            moving: true,
+        };
 
         assert!(follows_side_reflection(o, m, 4.49));
         assert!(!follows_side_reflection(o, m, 4.51));
@@ -2725,12 +2892,115 @@ mod tests {
             o.evidence.last_track_id = Some(11);
             o.evidence.last_radar_t = Some(0.95);
             o.last_radar_motion = [3., y, -3.];
-            let m = Measurement { id: 11, x: 7., y, s: 7., d: y, speed: -3., v_ground: -3., moving: true };
+            let m = Measurement {
+                id: 11,
+                x: 7.,
+                y,
+                s: 7.,
+                d: y,
+                speed: -3.,
+                v_ground: -3.,
+                moving: true,
+            };
 
             assert!(is_recent_body_reflection(o, m, 1.0));
-            assert!(!is_recent_body_reflection(o, Measurement { id: 12, ..m }, 1.0));
-            assert!(!is_recent_body_reflection(o, Measurement { speed: 2., ..m }, 1.0));
+            assert!(!is_recent_body_reflection(
+                o,
+                Measurement { id: 12, ..m },
+                1.0
+            ));
+            assert!(!is_recent_body_reflection(
+                o,
+                Measurement { speed: 2., ..m },
+                1.0
+            ));
             assert!(!is_recent_body_reflection(o, m, 1.5));
+        }
+    }
+
+    #[test]
+    fn crossing_reflection_uses_the_last_measured_speed_not_the_bsd_relaxed_one() {
+        // A heavy car crossed at -8 m/s; 0.5 s of BSD relaxed its predicted speed to -4.85 m/s.
+        // Its first +2 m body return still reads -8 m/s and must not seed a new track.
+        let mut tracker = Tracker::default();
+        let o = tracker.create(-1.0, 3.5, -8., 1.).unwrap();
+        o.state = TrackState::Confirmed;
+        o.kind = VehicleKind::Heavy;
+        o.in_rear_zone = true;
+        o.crossed_origin_at = 1.;
+        o.evidence.last_track_id = Some(32);
+        o.last_radar_motion = [0.5, 3.5, -8.];
+        o.v_s = -4.85;
+        let m = Measurement {
+            id: 32,
+            x: 2.,
+            y: 3.5,
+            s: 2.,
+            d: 3.5,
+            speed: -8.,
+            v_ground: 4.,
+            moving: true,
+        };
+        assert!(recent_crossing_reflection(o, m, 1.5));
+    }
+
+    #[test]
+    fn near_origin_body_return_uses_the_last_measured_speed() {
+        // R3 audit: the +4.5 m return protection must not read the BSD-relaxed speed either.
+        let mut tracker = Tracker::default();
+        let o = tracker.create(1.0, 3.5, -1.0, 1.).unwrap();
+        o.state = TrackState::Confirmed;
+        o.kind = VehicleKind::Car;
+        o.evidence.last_track_id = Some(21);
+        o.evidence.last_radar_t = Some(0.95);
+        o.same_track_streak = 3;
+        o.last_radar_motion = [1.0, 3.5, -5.];
+        o.v_s = -1.0;
+        let m = Measurement {
+            id: 21,
+            x: 4.5,
+            y: 3.5,
+            s: 4.5,
+            d: 3.5,
+            speed: -5.,
+            v_ground: 7.,
+            moving: true,
+        };
+        assert!(starts_side_reflection(o, m, 1.0));
+    }
+
+    #[test]
+    fn delayed_body_return_is_bounded_by_crossing_time_and_motion() {
+        for y in [-3.5, 3.5] {
+            let mut tracker = Tracker::default();
+            let o = tracker.create(-1.05, y, -6.62, y / 3.5).unwrap();
+            o.state = TrackState::Confirmed;
+            o.kind = VehicleKind::Heavy;
+            o.crossed_origin_at = 1.;
+            o.evidence.last_track_id = Some(32);
+            o.last_radar_motion = [0.77, y, -6.58];
+            let m = Measurement {
+                id: 32,
+                x: 3.35,
+                y,
+                s: 3.35,
+                d: y,
+                speed: -6.88,
+                v_ground: 5.,
+                moving: true,
+            };
+            for t in [1.09, 1.26, 2.] {
+                assert!(recent_crossing_reflection(o, m, t));
+            }
+            assert!(!recent_crossing_reflection(o, m, 2.01));
+            for other in [
+                Measurement { id: 33, ..m },
+                Measurement { y: -y, ..m },
+                Measurement { speed: 1., ..m },
+                Measurement { s: 4.1, ..m },
+            ] {
+                assert!(!recent_crossing_reflection(o, other, 1.26));
+            }
         }
     }
 
@@ -2745,7 +3015,16 @@ mod tests {
         o.evidence.last_track_id = Some(11);
         o.evidence.last_radar_t = Some(0.9);
         o.last_radar_motion = [0.2, 3.5, -0.8];
-        let m = Measurement { id: 11, x: 4., y: 3.5, s: 4., d: 3.5, speed: -0.8, v_ground: -0.8, moving: true };
+        let m = Measurement {
+            id: 11,
+            x: 4.,
+            y: 3.5,
+            s: 4.,
+            d: 3.5,
+            speed: -0.8,
+            v_ground: -0.8,
+            moving: true,
+        };
 
         assert!(!starts_side_reflection(o, m, 1.0));
         o.kind = VehicleKind::Heavy;
@@ -2753,6 +3032,7 @@ mod tests {
 
         o.kind = VehicleKind::Unknown;
         o.v_s = -3.;
+        o.last_radar_motion[2] = -3.;
         let m = Measurement { speed: -3., ..m };
         assert!(starts_side_reflection(o, m, 1.0));
         assert!(!starts_side_reflection(o, m, 1.5));
