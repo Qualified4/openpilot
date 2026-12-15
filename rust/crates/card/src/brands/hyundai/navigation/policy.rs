@@ -350,6 +350,9 @@ impl Navigation {
             && self.segment_timestamp > self.stock_section.disabled_at
             && ((self.profile_timestamp > self.stock_section.disabled_at
                 && self.profile_timestamp > self.route_reset_timestamp)
+                // A passed final point may have no successor profile for minutes.
+                || (output.speed_limit_distance == 1.
+                    && self.stock_section.recovered_after_points())
                 || (output.speed_limit_distance <= 1.
                     && input.profile_timestamp == 0
                     && self.profile_timestamp == 0))

@@ -158,6 +158,8 @@ pub struct StockSection {
     protection: Vec<super::Event>,
     recovering_protection: bool,
     passed_entry: Option<PassedEntry>,
+    // Last tracked point actually crossed, with the average before a route search.
+    passed_points: Option<(PassedEntry, f64)>,
     last_position: u64,
     last_segment: u64,
     last_update: u64,
@@ -242,6 +244,7 @@ impl StockSection {
             self.recovered = false;
             self.normal = None;
             self.passed_entry = None;
+            self.passed_points = None;
         }
         self.last_update = self.last_update.max(input.last_update);
         self.last_segment = self.last_segment.max(input.segment_timestamp);
@@ -276,6 +279,7 @@ impl StockSection {
     pub(super) fn note_pre_clear_hazards(&mut self, nav: &super::Navigation, controlled: bool) {
         if has_forward_hazard(nav, controlled) {
             self.passed_entry = None;
+            self.passed_points = None;
         }
     }
 
@@ -296,7 +300,12 @@ impl StockSection {
         );
         if preview_hazard || camera_hazard {
             self.passed_entry = None;
+            self.passed_points = None;
         }
+    }
+
+    pub(super) fn recovered_after_points(&self) -> bool {
+        self.recovered && self.blocked.is_none() && self.passed_points.is_some()
     }
 
     fn has_valid_passed_entry(
@@ -410,6 +419,7 @@ impl StockSection {
         }
         if self.blocked == Some("frame") {
             self.passed_entry = None;
+            self.passed_points = None;
             self.last_profile = self.last_profile.max(input.profile_timestamp);
             self.last_position = self.last_position.max(input.position_timestamp);
             return false;
@@ -458,17 +468,40 @@ impl StockSection {
             && nav.route_path == self.path
             && nav.segment_timestamp > self.reset
             && nav.segment_timestamp <= input.last_update;
+        let average = input.stock_average(self.limit, 0);
         let valid_section = status
             && output.section_active
             && output.speed == self.limit
             && input.position_timestamp >= self.last_position
-            && input.stock_average(self.limit, self.reset).is_some();
-        if self.reset != 0 && !self.recovered {
+            && input.position_timestamp > self.reset
+            && average.is_some();
+        // Freeze the last normal average throughout the search, including repeated
+        // 0x4B9 announcements. A sequence of small changes cannot bridge a jump.
+        let searching = self.reset != 0 && !self.recovered;
+        if let Some((point, before)) = self.passed_points {
+            if !enabled
+                || !passed_entry_matches(point, nav, input, output, self.path, self.limit)
+                || !matches!(nav.route_state, 1 | 2)
+                || !average.is_some_and(|v| (v - before).abs() <= 3.)
+                || has_forward_hazard(nav, nav.controlled_access(input))
+            {
+                self.passed_points = None;
+            } else if !searching {
+                self.passed_points = average.map(|v| (point, v));
+            }
+        }
+        if searching {
             if !normal_path {
                 self.normal = None;
             } else {
                 self.normal.get_or_insert(nav.segment_timestamp);
-                if enabled && valid_section && self.matching_camera(nav, input, output) {
+                let passed = self.blocked == Some("route")
+                    && self.points.is_empty()
+                    && self.passed_points.is_some()
+                    && self.protection.is_empty()
+                    && output.speed_limit_distance == 1.;
+                if enabled && valid_section && (passed || self.matching_camera(nav, input, output))
+                {
                     self.recovered = true;
                     self.blocked = None;
                 }
@@ -498,6 +531,37 @@ impl StockSection {
                 self.passed_entry = None;
             }
             return false;
+        }
+        // Disappearance or cancellation alone is never a pass. The odometer
+        // must have crossed every previously tracked target on the same path.
+        if !self.points.is_empty()
+            && enabled
+            && valid_section
+            && normal_path
+            && !nav.events.iter().any(|e| upcoming(&e))
+            && self
+                .points
+                .iter()
+                .all(|p| p.target < nav.total_distance && p.speed == self.limit)
+            && !has_forward_hazard(nav, nav.controlled_access(input))
+        {
+            if let (Some(last), Some(status_target), Some(avg)) = (
+                self.points
+                    .iter()
+                    .max_by(|a, b| a.target.total_cmp(&b.target)),
+                nav.camera_status_target,
+                average,
+            ) {
+                let point = PassedEntry {
+                    path: last.path,
+                    limit: self.limit,
+                    status_target,
+                    event_target: last.target,
+                };
+                if passed_entry_matches(point, nav, input, output, self.path, self.limit) {
+                    self.passed_points = Some((point, avg));
+                }
+            }
         }
         self.points.clear();
         self.points
@@ -1690,17 +1754,128 @@ mod tests {
         );
     }
 
+    fn segment_values(route: u8, path: u8) -> Values {
+        let raw: u64 = (u64::from(route) << 22) | (u64::from(path) << 13);
+        let bytes = raw.to_le_bytes();
+        (1..=8)
+            .map(|idx| (format!("BYTE_{idx}").into(), f64::from(bytes[idx - 1])))
+            .collect()
+    }
+
+    fn after_middle_point_reset() -> (Navigation, Output) {
+        let (h, p) = signals();
+        let (mut nav, mut o) = scene();
+        // The entry warning stays at one metre while a separate camera passes.
+        nav.camera_speed = 70.;
+        nav.camera_status_target = Some(9.);
+        nav.camera_target = Some(10.);
+        nav.camera_event = Some(nav.events[0].clone());
+        nav.virtual_1m_floor = true;
+        o.speed_limit_distance = 1.;
+        let mut i = input(&h, &p);
+        assert_eq!(read(&mut nav, &i, &o, &config(), true).2, 1);
+        nav.total_distance = 2007.;
+        assert_eq!(read(&mut nav, &i, &o, &config(), true), (77., false, 0));
+        assert!(nav.stock_section.passed_points.is_some());
+
+        let search = segment_values(2, 8);
+        i.segment = Some(&search);
+        i.last_update = 101;
+        i.segment_timestamp = 101;
+        nav.update_route(&i).unwrap();
+        nav.virtual_1m_floor = false;
+        assert_eq!(read(&mut nav, &i, &o, &config(), true).0, 0.);
+        assert_eq!(nav.stock_section.blocked(), Some("route"));
+        (nav, o)
+    }
+
+    fn return_to_section(
+        nav: &mut Navigation,
+        o: &Output,
+        path: u8,
+        limit: f64,
+        average: f64,
+        source: f64,
+    ) -> f64 {
+        let h = Values::from([("SPEED_LIMIT".into(), limit), ("MapSource".into(), source)]);
+        let p = Values::from([("POS_RANGE_AVG_SPEED".into(), average)]);
+        let segment = segment_values(1, path);
+        let mut i = input(&h, &p);
+        i.segment = Some(&segment);
+        i.last_update = 102;
+        i.segment_timestamp = 102;
+        i.position_timestamp = 102;
+        i.hda_timestamp = 102;
+        nav.update_route(&i).unwrap();
+        nav.camera_speed = limit;
+        let mut output = o.clone();
+        output.speed = limit;
+        output.speed_limit = limit;
+        read(nav, &i, &output, &config(), true).0
+    }
+
+    #[test]
+    fn passed_middle_point_recovers_on_same_route_without_new_profile() {
+        for average in [67., 70., 73.] {
+            let (mut nav, o) = after_middle_point_reset();
+            assert_eq!(
+                return_to_section(&mut nav, &o, 8, 70., average, 2.),
+                147. - average
+            );
+            assert_eq!(nav.stock_section.blocked(), None);
+        }
+    }
+
+    #[test]
+    fn passed_middle_point_rejects_changed_route_limit_source_or_average() {
+        for (path, limit, avg, source) in [
+            (9, 70., 70., 2.),
+            (8, 80., 70., 2.),
+            (8, 70., 70., 1.),
+            (8, 70., 66., 2.),
+        ] {
+            let (mut nav, o) = after_middle_point_reset();
+            assert_eq!(
+                return_to_section(&mut nav, &o, path, limit, avg, source),
+                0.
+            );
+            assert_eq!(nav.stock_section.blocked(), Some("route"));
+            assert!(nav.stock_section.passed_points.is_none());
+        }
+        let (mut nav, o) = after_middle_point_reset();
+        // A high average still enforces the lower cap while recovery is blocked.
+        assert_eq!(return_to_section(&mut nav, &o, 8, 70., 75., 2.), 72.);
+        assert_eq!(nav.stock_section.blocked(), Some("route"));
+    }
+
+    #[test]
+    fn passed_middle_point_cannot_override_hazards_or_section_end() {
+        let (mut nav, o) = after_middle_point_reset();
+        nav.add_event_on_path(EventType::Camera, 60., 0, 100, 8);
+        assert_eq!(return_to_section(&mut nav, &o, 8, 70., 70., 2.), 0.);
+        assert_eq!(nav.stock_section.blocked(), Some("route"));
+
+        let (mut nav, o) = after_middle_point_reset();
+        nav.camera_policy
+            .add_preview(0x173, 1995., nav.total_distance);
+        assert_eq!(return_to_section(&mut nav, &o, 8, 70., 70., 2.), 0.);
+        assert_eq!(nav.stock_section.blocked(), Some("route"));
+
+        let (mut nav, mut o) = after_middle_point_reset();
+        o.school_zone = true;
+        assert_eq!(return_to_section(&mut nav, &o, 8, 70., 70., 2.), 0.);
+        assert!(nav.stock_section.passed_points.is_none());
+
+        let (mut nav, o) = after_middle_point_reset();
+        assert_eq!(return_to_section(&mut nav, &o, 8, 70., 0., 2.), 0.);
+        assert!(nav.stock_section.passed_points.is_none());
+        assert!(nav.stock_section.started.is_none());
+    }
+
     #[test]
     fn r7_revised_p1_p2_mode1_protections() {
         let (h, p) = signals();
         let cfg = config();
-        let seg_val = |route: u8, path: u8| -> Values {
-            let raw: u64 = (u64::from(route) << 22) | (u64::from(path) << 13);
-            let bytes = raw.to_le_bytes();
-            (1..=8)
-                .map(|idx| (format!("BYTE_{idx}").into(), f64::from(bytes[idx - 1])))
-                .collect()
-        };
         let cam_profile = |path: u8, speed: u32, dist: u32| {
             Values::from([
                 ("PROLONG_PATH_INDEX".into(), f64::from(path)),
@@ -1735,7 +1910,7 @@ mod tests {
             (nav, o)
         };
         let real_reroute = |nav: &mut Navigation, o: &Output, t: u64| {
-            let seg = seg_val(2, 0);
+            let seg = segment_values(2, 0);
             let mut i = input(&h, &p);
             i.segment = Some(&seg);
             i.segment_timestamp = t;
@@ -1748,7 +1923,7 @@ mod tests {
             assert_eq!(nav.stock_section.blocked(), Some("route"));
         };
         let real_normal = |nav: &mut Navigation, o: &Output, t: u64, path: u8| {
-            let seg = seg_val(1, path);
+            let seg = segment_values(1, path);
             let mut i = input(&h, &p);
             i.segment = Some(&seg);
             i.segment_timestamp = t;
@@ -1837,13 +2012,6 @@ mod tests {
     fn r7_final_same_cycle_update_events_discarded_profile_vs_cached() {
         let (h, p) = signals();
         let cfg = config();
-        let seg_val = |route: u8, path: u8| -> Values {
-            let raw: u64 = (u64::from(route) << 22) | (u64::from(path) << 13);
-            let bytes = raw.to_le_bytes();
-            (1..=8)
-                .map(|idx| (format!("BYTE_{idx}").into(), f64::from(bytes[idx - 1])))
-                .collect()
-        };
         let cam_profile = |path: u8, val: u32, dist: u32| {
             Values::from([
                 ("PROLONG_PATH_INDEX".into(), f64::from(path)),
@@ -1888,7 +2056,7 @@ mod tests {
             );
 
             // Same processing cycle: 0x4B9 route=2 at ts=200 + 0x4BE at prof_ts via real update_events
-            let seg2 = seg_val(2, 0);
+            let seg2 = segment_values(2, 0);
             let prof_reset = cam_profile(8, prof_val, 300);
             let mut i = input(&h, &p);
             i.segment = Some(&seg2);
@@ -1909,7 +2077,7 @@ mod tests {
             assert_eq!(nav.stock_section.blocked(), Some("route"));
 
             // Return to normal path 8 at ts=210, then new 0x4BE camera at ts=220 via real update_events
-            let seg1 = seg_val(1, 8);
+            let seg1 = segment_values(1, 8);
             let mut i1 = input(&h, &p);
             i1.segment = Some(&seg1);
             i1.segment_timestamp = 210;
@@ -1958,13 +2126,6 @@ mod tests {
     fn r7_final_post_reroute_normal_path_8_9_8_blocks_reuse() {
         let (h, p) = signals();
         let cfg = config();
-        let seg_val = |route: u8, path: u8| -> Values {
-            let raw: u64 = (u64::from(route) << 22) | (u64::from(path) << 13);
-            let bytes = raw.to_le_bytes();
-            (1..=8)
-                .map(|idx| (format!("BYTE_{idx}").into(), f64::from(bytes[idx - 1])))
-                .collect()
-        };
         let cam_profile = |path: u8, dist: u32| {
             Values::from([
                 ("PROLONG_PATH_INDEX".into(), f64::from(path)),
@@ -1999,7 +2160,7 @@ mod tests {
         );
 
         // 1. Reroute route=2 (temporary None) at t=200
-        let seg2 = seg_val(2, 0);
+        let seg2 = segment_values(2, 0);
         let mut i = input(&h, &p);
         i.segment = Some(&seg2);
         i.segment_timestamp = 200;
@@ -2011,7 +2172,7 @@ mod tests {
         assert_eq!(read(&mut nav, &i, &o, &cfg, true), (0., false, 0));
 
         // 2. Post-reroute normal path switches to 9 at t=210 -> invalidates passed_entry
-        let seg9 = seg_val(1, 9);
+        let seg9 = segment_values(1, 9);
         let mut i9 = input(&h, &p);
         i9.segment = Some(&seg9);
         i9.segment_timestamp = 210;
@@ -2022,7 +2183,7 @@ mod tests {
         assert_eq!(read(&mut nav, &i9, &o, &cfg, true), (0., false, 0));
 
         // 3. Returns to normal path 8 at t=220 and receives new 0x4BE at t=230 -> must stay blocked
-        let seg8 = seg_val(1, 8);
+        let seg8 = segment_values(1, 8);
         let mut i8 = input(&h, &p);
         i8.segment = Some(&seg8);
         i8.segment_timestamp = 220;
