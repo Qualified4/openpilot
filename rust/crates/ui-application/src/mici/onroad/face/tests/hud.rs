@@ -1361,3 +1361,25 @@ fn a_rising_egpu_percent_allocates_nothing_per_frame() {
         }
     }
 }
+
+/// Blind-spot lines on both edges, the right one opening and closing on its own clock, allocate
+/// nothing.
+#[test]
+fn blind_spot_lines_allocate_nothing() {
+    let mut face = FaceView::new();
+    let mut null = Host::over(Null);
+    let mut now = 100.0;
+    for i in 0..400 {
+        let s = Signals {
+            left_blindspot: true,
+            right_blindspot: (100..250).contains(&i),
+            left_blinker: (150..300).contains(&i),
+            ..driving()
+        };
+        now += 0.05;
+        let before = ALLOCATIONS.get();
+        face.render_signals(s, RECT, now, &mut null).expect("frame");
+        let made = ALLOCATIONS.get() - before;
+        assert!(i < 200 || made == 0, "frame {i}: {made}");
+    }
+}

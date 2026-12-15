@@ -2,6 +2,7 @@
 //! the widget rect. Eyes only (no mouth), one continuous eye outline morphing between all expressions.
 //! No blur pass (too costly on the device): the mockup's bloom/`shadowBlur` glow is drawn as
 //! vertex-coloured falloff bands (eyes: one mesh each with glow, body and gradient), plus a 1.22× gain.
+pub mod bsd;
 pub mod hud;
 
 use super::cue;
@@ -1671,6 +1672,8 @@ fn sweep_across_clock_wrap_and_release() {
 
 pub struct Painter {
     arrows: Option<Arrows>,
+    /// Blind-spot lines, one clock per side.
+    bsd: bsd::Lines,
     mesh: EyeMesh,
     last_blink: f32,
     eye_breath: f32,
@@ -1694,6 +1697,7 @@ impl Painter {
     pub fn new() -> Self {
         Self {
             arrows: None,
+            bsd: bsd::Lines::default(),
             mesh: EyeMesh::default(),
             last_blink: 1.0,
             eye_breath: 0.0,
@@ -1702,6 +1706,14 @@ impl Painter {
             glyphs: None,
             transparent_bg: false,
         }
+    }
+
+    /// Forgets the blind-spot lines' motion (a reset or a seek), so nothing carries over.
+    pub fn forget_motion(&mut self) {
+        self.bsd = bsd::Lines::default();
+    }
+    pub fn bsd_lines(&self) -> &bsd::Lines {
+        &self.bsd
     }
 
     fn text_width(&self, pen: &Pen<'_>, face: Face, text: &str, size: f32) -> f32 {
@@ -3141,20 +3153,9 @@ impl Painter {
         if let Some(arrows) = self.arrows.filter(|a| a.side != 0) {
             arrows.draw(pen, &mut self.mesh, pal.amber)?;
         }
-        if a(p::BSD) > 0.01 {
-            let k = a(p::BSD);
-            let pul = 0.85 + 0.15 * sin(t * 2.0);
-            let half = (H / 2.0 - 24.0) * k;
-            for (on, left) in [(tg.bsd.0, true), (tg.bsd.1, false)] {
-                if !on {
-                    continue;
-                }
-                let bx = if left { 7.0 } else { W - 7.0 };
-                let y0 = (H / 2.0 - half).max(if left { 64.0 } else { 24.0 });
-                pen.line((bx, y0), (bx, H / 2.0 + half), 16.0, pal.bad, pul * 0.25)?;
-                pen.line((bx, y0), (bx, H / 2.0 + half), 10.0, pal.bad, pul)?;
-            }
-        }
+        let shown = a(p::BSD) > 0.01;
+        self.bsd.update([shown && tg.bsd.0, shown && tg.bsd.1], t);
+        self.bsd.draw(pen, pal.bad, t)?;
         Ok(())
     }
 }

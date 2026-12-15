@@ -72,6 +72,7 @@ impl FacePlayer {
             !now.is_finite() || now < last || now - last > crate::director::MAX_GAP
         }) {
             self.rig.restart_life();
+            self.painter.forget_motion();
         }
         let dt = match self.last {
             Some(last) if now.is_finite() && now >= last => (now - last).min(0.25),
@@ -94,6 +95,7 @@ impl FacePlayer {
     pub fn reset_pose(&mut self) {
         self.rig = Rig::new();
         self.last = None;
+        self.painter.forget_motion();
     }
 
     /// Starts over for another drive or after a seek; the uploaded textures stay.
@@ -532,6 +534,32 @@ mod tests {
 
     fn render(face: &mut FacePlayer, raster: &mut Raster) {
         face.render(raster, RECT, true).expect("frame");
+    }
+
+    /// A reset or a seek starts the blind-spot lines over instead of carrying their glow along.
+    #[test]
+    fn blind_spot_lines_start_over_after_a_reset_or_a_seek() {
+        let bsd = Signals {
+            left_blindspot: true,
+            ..driving()
+        };
+        let mut raster = Raster::transparent(W as usize, H as usize);
+        let (mut face, _) = player(&bsd, 1.0);
+        let warm = |face: &mut FacePlayer, raster: &mut Raster| {
+            for _ in 0..30 {
+                face.step(DT, &bsd);
+                render(face, raster);
+            }
+            assert!(face.painter.bsd_lines().span(0).is_some());
+        };
+        warm(&mut face, &mut raster);
+        face.reset_pose();
+        assert_eq!(face.painter.bsd_lines().level, [0.0; 2]);
+        warm(&mut face, &mut raster);
+        face.step_at(0.0, &bsd);
+        assert_eq!(face.painter.bsd_lines().level, [0.0; 2]);
+        render(&mut face, &mut raster);
+        assert!(face.painter.bsd_lines().level[0] < 0.2);
     }
 
     /// Audit Major 1: a refusal shake cut by a warning, or ending on its own, leaves no turn behind.
