@@ -101,7 +101,9 @@ fn set_value(app: &Application, body: &Value) -> Result<(StatusCode, Value), Err
                 ("ok", Value::Bool(false)),
                 (
                     "error",
-                    Value::text(if crate::params::ccnc_internal_setting(&name) {
+                    Value::text(if name == "TailscaleEnabled" {
+                        "Use /api/tailscale to change TailscaleEnabled"
+                    } else if crate::params::ccnc_internal_setting(&name) {
                         "CCNC setting is internal or retired"
                     } else {
                         "driver monitoring is controlled by the vehicle CANCEL gesture"
@@ -266,11 +268,18 @@ mod bvm_reverse_tests {
     fn web_choice_is_stored_and_kept_across_restart_and_clears() {
         let root = tempfile::tempdir().unwrap();
         for (input, stored) in [("0", "0"), ("1", "1"), ("2", "2"), ("7", "2")] {
-            let body = Value::object([("name", Value::text("CanfdBvmReverse")), ("value", Value::parse(input).unwrap())]);
+            let body = Value::object([
+                ("name", Value::text("CanfdBvmReverse")),
+                ("value", Value::parse(input).unwrap()),
+            ]);
             let (status, reply) = set_value(&app(root.path()), &body).unwrap();
             assert_eq!(status, StatusCode::OK, "{reply:?}");
-            let fresh = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
-            assert_eq!(fresh.get("CanfdBvmReverse").unwrap().as_deref(), Some(stored.as_bytes()));
+            let fresh =
+                openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
+            assert_eq!(
+                fresh.get("CanfdBvmReverse").unwrap().as_deref(),
+                Some(stored.as_bytes())
+            );
         }
         let params = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
         for flag in [
@@ -283,18 +292,28 @@ mod bvm_reverse_tests {
             params.clear(flag).unwrap();
         }
         let fresh = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
-        assert_eq!(fresh.get("CanfdBvmReverse").unwrap().as_deref(), Some(&b"2"[..]));
+        assert_eq!(
+            fresh.get("CanfdBvmReverse").unwrap().as_deref(),
+            Some(&b"2"[..])
+        );
     }
 
     #[test]
     fn show_mici_face_web_0_1_is_stored_and_persists() {
         let root = tempfile::tempdir().unwrap();
         for (input, stored) in [("0", "0"), ("1", "1"), ("0", "0")] {
-            let body = Value::object([("name", Value::text("ShowMiciFace")), ("value", Value::parse(input).unwrap())]);
+            let body = Value::object([
+                ("name", Value::text("ShowMiciFace")),
+                ("value", Value::parse(input).unwrap()),
+            ]);
             let (status, reply) = set_value(&app(root.path()), &body).unwrap();
             assert_eq!(status, StatusCode::OK, "{reply:?}");
-            let fresh = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
-            assert_eq!(fresh.get("ShowMiciFace").unwrap().as_deref(), Some(stored.as_bytes()));
+            let fresh =
+                openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
+            assert_eq!(
+                fresh.get("ShowMiciFace").unwrap().as_deref(),
+                Some(stored.as_bytes())
+            );
         }
         let params = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
         for flag in [
@@ -307,6 +326,9 @@ mod bvm_reverse_tests {
             params.clear(flag).unwrap();
         }
         let fresh = openpilot_params::Params::for_runtime_at(&root.path().join("params")).unwrap();
-        assert_eq!(fresh.get("ShowMiciFace").unwrap().as_deref(), Some(&b"0"[..]));
+        assert_eq!(
+            fresh.get("ShowMiciFace").unwrap().as_deref(),
+            Some(&b"0"[..])
+        );
     }
 }

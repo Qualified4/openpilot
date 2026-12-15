@@ -27,6 +27,7 @@ pub struct Application {
     pub mapbox_online: Arc<crate::mapbox_tokens::Online>,
     pub ssh_online: Option<Arc<crate::ssh_keys::Online>>,
     pub ssh_timestamp: Option<i64>,
+    pub(crate) tailscale: crate::tailscale::Supervisor,
     pub egpu_model: Arc<crate::egpu_model::ModelFiles>,
     pub popular_values: Arc<crate::popular_values::Service>,
     pub xiaoge_online: Arc<crate::xiaoge::Online>,
@@ -89,7 +90,9 @@ impl Application {
         application.tools = Some(crate::tools::service::Service::new(
             crate::tools::config::Config::original(&application),
         ));
-        Arc::new(application)
+        let app = Arc::new(application);
+        crate::tailscale::boot(Arc::clone(&app));
+        app
     }
 
     fn initialize(
@@ -140,6 +143,7 @@ impl Application {
             mapbox_online: Arc::new(crate::mapbox_tokens::Online::default()),
             ssh_online: Some(Arc::new(crate::ssh_keys::Online::default())),
             ssh_timestamp: None,
+            tailscale: crate::tailscale::Supervisor::new(params.native_params().cloned()),
             egpu_model: Arc::new(crate::egpu_model::ModelFiles::original(&config.repository)),
             // ccnc-hda1 #280: cpv.jominki354.live snapshot upload and query are blocked.
             popular_values: crate::popular_values::Service::new(false),

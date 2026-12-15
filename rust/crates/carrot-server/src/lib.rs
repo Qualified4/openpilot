@@ -69,6 +69,7 @@ pub mod static_web;
 pub mod stream_proxy;
 pub mod support_terminal;
 pub mod system;
+mod tailscale;
 pub mod terminal;
 pub mod terminal_commands;
 pub mod tools;

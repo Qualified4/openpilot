@@ -112,6 +112,8 @@ See [Understanding Settings](settings.md) for ranges, units, and a safe tuning o
 
 ## Tools page
 
+Under **Device → Vehicle, language, maps and connections → Device settings → Developer**, turn on **Tailscale** next to SSH to see the connection status and assigned IP. It defaults to off and remembers the last selection across restarts. Install both executables on the device and sign in once on your home network. Switching it off disconnects and stops the daemon while preserving the login. SSH access and keys are managed separately.
+
 The **Device** tab contains management actions that can immediately change device or repository state.
 `ONNX Lane and BSD Detection` and its detail controls are hidden from the default Carrot Web menu and search.
 

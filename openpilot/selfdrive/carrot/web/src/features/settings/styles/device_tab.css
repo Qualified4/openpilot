@@ -223,6 +223,20 @@
   flex: 1 1 auto;
 }
 
+[data-param="TailscaleEnabled"] {
+  min-height: 44px;
+}
+
+.device-tailscale-status {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .device-toggle--readonly {
   width: auto;
   cursor: default;

@@ -494,6 +494,10 @@ Check storage use for recording and network use, heat, and privacy before enabli
 Experimental DM switches to standard monitoring for 20 seconds only when moving traffic first appears after an absence. Additional vehicles do not extend it; experimental monitoring then resumes, with no empty-road bonus while traffic remains.
 
 <a id="always-on-changes"></a>
+### Developer connectivity
+
+Use the **Developer** screen in [Carrot Web](carrot-web.md) to change `TailscaleEnabled`. It defaults to off (`0`). Turning it on (`1`) starts a connection and requests reconnection at startup. Settings backups and restores exclude this value. Turning it off remotely also disconnects the current Tailscale session.
+
 ## Always-on changes (no setting)
 
 These fixes apply without any setting.

@@ -388,6 +388,7 @@ async function refreshDeviceSshPanel() {
   deviceSshRefreshInFlight = true;
   try {
     const previous = JSON.stringify(deviceSshStatus || {});
+    void refreshTailscale();
     await loadDeviceSshStatus(false);
     const next = JSON.stringify(deviceSshStatus || {});
     if (previous !== next) {
@@ -478,6 +479,7 @@ async function renderDeviceItems(groupId, showItemsScreen = true, options = {}) 
     applyDeviceItemsStagger(itemsContainer);
   }
   bindDeviceTabEvents(itemsContainer);
+  if (groupId === "Developer") void refreshTailscale();
   syncDeviceGroupActiveState(groupId);
   syncDeviceGroupChrome(groupId);
   syncDeviceNetworkRefresh();
@@ -561,6 +563,9 @@ function renderDeviceDeveloperItems(values) {
       Boolean(values[toggle.param]),
       { disabled: toggle.disabled === true, confirmKey: toggle.confirmKey || "" },
     );
+    if (toggle.param === "SshEnabled") {
+      html += renderDeviceToggleRow("TailscaleEnabled", "Tailscale", false, { status: getUIText("loading", "Loading...") });
+    }
   });
   return html;
 }

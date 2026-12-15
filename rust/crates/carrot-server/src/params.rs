@@ -26,7 +26,7 @@ pub(crate) fn ccnc_internal_setting(name: &str) -> bool {
 pub fn internal_session(name: &str) -> bool {
     matches!(
         name,
-        "DriverMonitoringSessionDisabled" | "JetsonLegacyUpdatePending"
+        "DriverMonitoringSessionDisabled" | "JetsonLegacyUpdatePending" | "TailscaleEnabled"
     ) || ccnc_internal_setting(name)
 }
 

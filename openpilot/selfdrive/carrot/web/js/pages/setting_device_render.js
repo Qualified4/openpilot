@@ -199,10 +199,11 @@ function renderDeviceToggleRow(param, title, checked, options = {}) {
         <label class="device-toggle" data-param="${escapeHtml(param)}" data-confirm-key="${escapeHtml(confirmKey)}" data-confirmed-param="${escapeHtml(confirmedParam)}" data-confirmed="${confirmed}">
           <span class="device-toggle__text">
             <span class="title">${escapeHtml(title)}</span>
+            ${options.status ? `<span class="device-tailscale-status" role="status">${escapeHtml(options.status)}</span>` : ""}
           </span>
           <span class="ctrl">
             <span class="c-switch">
-              <input type="checkbox" class="c-switch__input" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} />
+              <input type="checkbox" class="c-switch__input" ${checked ? "checked" : ""} ${disabled || options.status ? "disabled" : ""} />
               <span class="c-switch__track" aria-hidden="true"></span>
             </span>
           </span>

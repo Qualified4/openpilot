@@ -40,12 +40,50 @@ function bindDeviceTabEvents(container) {
   });
 }
 
+let tailscaleSaving = false;
+let tailscaleRequest = 0;
+
+function tailscaleDescription(status) {
+  if (!status.installed) return getUIText("tailscale_install", "Install in /data/tailscale");
+  if (!status.enabled) return getUIText("tailscale_off", "Off");
+  if (status.needs_login) return getUIText("tailscale_login", "Sign in from the device");
+  if (!status.running || status.backend_state === "Unknown") return getUIText("tailscale_offline", "Offline");
+  return [status.backend_state, status.ip].filter(Boolean).join(" · ");
+}
+
+async function refreshTailscale(enabled) {
+  const selector = '[data-param="TailscaleEnabled"]';
+  if (tailscaleSaving || !document.querySelector(selector)) return;
+  const request = ++tailscaleRequest;
+  const saving = typeof enabled === "boolean";
+  tailscaleSaving = saving;
+  if (saving) document.querySelector(selector + " input").disabled = true;
+  let status;
+  try {
+    const options = { signal: AbortSignal.timeout(10000) };
+    status = saving ? await postJson("/api/tailscale", { enabled }, options) : await getJson("/api/tailscale", options);
+  } catch {
+    if (saving) showAppToast(getUIText("tailscale_failed", "Could not update Tailscale"), { tone: "error" });
+  } finally {
+    if (saving) tailscaleSaving = false;
+  }
+  const row = document.querySelector(selector);
+  if (request !== tailscaleRequest || !row) return;
+  const input = row.querySelector("input");
+  input.checked = status ? status.enabled : saving ? !enabled : input.checked;
+  input.disabled = !status || (!status.installed && !status.enabled);
+  const label = row.querySelector(".device-tailscale-status");
+  const message = status ? tailscaleDescription(status) : getUIText("tailscale_retry", "Unavailable · retrying");
+  if (label.textContent !== message) label.textContent = message;
+}
+
 function bindDeviceToggleRows(container) {
   container.querySelectorAll(".device-toggle .c-switch__input").forEach((input) => {
     input.addEventListener("change", async (event) => {
       const toggle = event.target.closest(".device-toggle");
       const param = toggle?.dataset.param;
       if (!param) return;
+      if (param === "TailscaleEnabled") return refreshTailscale(event.target.checked);
       const confirmKey = toggle?.dataset.confirmKey || "";
       const confirmedParam = toggle?.dataset.confirmedParam || "";
       const alreadyConfirmed = toggle?.dataset.confirmed === "1";
