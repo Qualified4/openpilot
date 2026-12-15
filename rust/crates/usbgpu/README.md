@@ -1,5 +1,8 @@
 # Native USB GPU runtime (in progress)
 
+For the standalone x86-64 ONNX worker, see [Windows and Linux loopback tests](WINDOWS_TEST.md).
+The desktop workspace is separate from the device build and has its own lockfile.
+
 This crate ports project USB GPU policy and tinygrad's USB/AMD host runtime to
 Rust. It is an intermediate foundation, not a complete runtime or device-test
 candidate. See `docs/naver/rust-usbgpu-154.md` for responsibilities and evidence.
@@ -13,9 +16,10 @@ Cinque v3 artifact's newer HCQ2 runtime have different graph representations.
 The preserved implementation includes bridge, allocation, discovery, firmware,
 AMD queues, HCQ2 loading/dispatch and worker/client code. Full pinned-model
 numerical acceptance is unresolved: the current emulator run produced NaNs and
-its source replay timed out. Production does not execute Python. Python files
-under `rust/tools/` are developer-only source oracles and metadata generators,
-not runtime helpers.
+its source replay timed out. The native executable runs without Python, but
+`client.rs` selects the original Python worker for eligible installed catalog
+models unless native execution is forced. Python files under `rust/tools/`
+are developer-only source oracles and metadata generators.
 
 The tinygrad-derived code and generated register/C-layout data retain the MIT
 notice in `LICENSE.tinygrad`. `assets/amd-metadata.json` records each original

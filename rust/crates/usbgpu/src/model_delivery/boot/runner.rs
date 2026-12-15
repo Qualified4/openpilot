@@ -202,7 +202,7 @@ pub(super) fn validate(
             failed.worker = worker.or(failed.worker);
             if !detail.is_empty() {
                 if matches!(failed.kind, Kind::Timeout) {
-                    failed.detail.push_str("\n");
+                    failed.detail.push('\n');
                     failed.detail.push_str(&detail);
                 } else {
                     failed.detail = detail;

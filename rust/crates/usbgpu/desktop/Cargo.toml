@@ -1,0 +1,15 @@
+# Independent host-only lockfile. Never pull ORT into the device workspace.
+[workspace]
+
+[package]
+name = "usbgpu-desktop-worker"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+half = "2"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22", "cuda", "half"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
