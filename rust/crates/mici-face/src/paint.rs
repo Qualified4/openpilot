@@ -263,6 +263,40 @@ impl Pen<'_> {
         self.strip(&strip[..2 * (steps + 2 * CAP + 1)], c, a)
     }
 
+    /// Two straight arms `a`→`tip`→`b`, `half` wide on each side, meeting in a round join (a point
+    /// rounded by the stroke itself, between a needle tip and a soft arc). With `ends`, round open
+    /// ends and the joint dot too. Fixed-size strips: no allocation.
+    fn chevron(
+        &mut self,
+        a: ArrowPoint,
+        tip: ArrowPoint,
+        b: ArrowPoint,
+        half: f32,
+        ends: bool,
+        c: Rgb,
+        al: f32,
+    ) -> Result<(), Error> {
+        for (from, to) in [(a, tip), (tip, b)] {
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let len = (dx * dx + dy * dy).sqrt().max(1e-4);
+            let n = (-dy / len * half, dx / len * half);
+            // The device culls back faces: the strip starts on the right of the path (screen y down).
+            let pts = [
+                self.pt(from.0 - n.0, from.1 - n.1),
+                self.pt(from.0 + n.0, from.1 + n.1),
+                self.pt(to.0 - n.0, to.1 - n.1),
+                self.pt(to.0 + n.0, to.1 + n.1),
+            ];
+            self.strip(&pts, c, al)?;
+        }
+        if ends {
+            for (x, y) in [a, tip, b] {
+                self.circle(x, y, half, c, al)?;
+            }
+        }
+        Ok(())
+    }
+
     fn line(&mut self, a: ArrowPoint, b: ArrowPoint, w: f32, c: Rgb, al: f32) -> Result<(), Error> {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len = (dx * dx + dy * dy).sqrt();
@@ -1659,6 +1693,8 @@ pub struct Painter {
     eye_breath: f32,
     /// Passing-car head turn on screen and its clock, so a warning can release it without a jump.
     turn: (Turn, f32),
+    /// The head turn drawn in the last frame, refusal shake included.
+    shown_turn: Turn,
     /// Nunito atlases once uploaded; without them text falls back to the renderer's Inter.
     pub glyphs: Option<Glyphs>,
     /// Leaves out the black background, to lay the face over a picture. Off on the device.
@@ -1680,6 +1716,7 @@ impl Painter {
             last_blink: 1.0,
             eye_breath: 0.0,
             turn: (Turn::default(), 0.0),
+            shown_turn: Turn::default(),
             glyphs: None,
             transparent_bg: false,
         }
@@ -1699,6 +1736,11 @@ impl Painter {
     }
 
     /// Keep both lines at one size and preserve the line breaks from the road view.
+    /// The head turn drawn in the last frame.
+    pub fn shown_turn(&self) -> Turn {
+        self.shown_turn
+    }
+
     pub fn offroad_label(&self, draw: &mut dyn Draw, rect: Rect, text: &str) -> Result<(), Error> {
         let scale = (rect.width / W).min(rect.height / H);
         if !scale.is_finite() || scale <= 0.0 {
@@ -2069,6 +2111,12 @@ impl Painter {
             }
         };
         self.turn = (turn, t);
+        // The refusal shake rides on top and is never cached: it ends the frame its scene does.
+        let turn = Turn {
+            yaw: turn.yaw + tg.head_shake,
+            ..turn
+        };
+        self.shown_turn = turn;
         // ---- cheek blush (soft rounded ellipses under both eyes) ----
         let blush = a(p::BLUSH);
         if blush > 0.01 && e_a > 0.01 {
@@ -2215,7 +2263,7 @@ impl Painter {
                 let ln = clamp(v(F::Ln), 0.0, 1.0);
                 let wk = clamp(v(if d < 0.0 { F::LnL } else { F::LnR }), 0.0, 1.0);
                 // Closed-eye curved stroke (petting, morning stretch, night sleep, yawn) or
-                // rounded folded `> <` stroke (tickle). Uses stack-allocated round_stroke (0 alloc).
+                // wide `> <` chevrons with a round join (tickle). Fixed-size strips and stack-allocated round_stroke (0 alloc).
                 if ln > 0.8 && nm < 0.05 {
                     let z = clamp((ln - 0.8) / 0.2, 0.0, 1.0);
                     let u = (ww * 0.5 - 7.0 * scale).max(4.0);
@@ -2230,22 +2278,16 @@ impl Painter {
                         (pivot.0 + dx * rc - dy * rs, pivot.1 + dx * rs + dy * rc)
                     };
                     if sq > 0.02 {
-                        let hy = 24.0 * sq * scale;
-                        let hx2 = u * (1.0 - 0.2 * sq);
-                        let p0 = xform(hx2, -hy);
-                        let pc = xform(-hx2 * 0.95, 0.0);
-                        let p2 = xform(hx2, hy);
-                        let sample = |q: f32| {
-                            let inv = 1.0 - q;
-                            let px = inv * inv * p0.0 + 2.0 * inv * q * pc.0 + q * q * p2.0;
-                            let py = inv * inv * p0.1 + 2.0 * inv * q * pc.1 + q * q * p2.1;
-                            let tx = 2.0 * inv * (pc.0 - p0.0) + 2.0 * q * (p2.0 - pc.0);
-                            let ty = 2.0 * inv * (pc.1 - p0.1) + 2.0 * q * (p2.1 - pc.1);
-                            let len = (tx * tx + ty * ty).sqrt().max(1e-4);
-                            ((px, py), (tx / len, ty / len))
-                        };
-                        pen.round_stroke(18, glow_half, None, sample, eye, e_a * 0.16)?;
-                        pen.round_stroke(18, half, None, sample, eye, e_a)?;
+                        // Two straight arms meeting in a round join: a wide `>` / `<`, pointed but not a needle.
+                        // Grows with the squeeze at a fixed angle, so it never folds into a hairpin.
+                        let grow = lerp(0.5, 1.0, clamp(sq, 0.0, 1.0));
+                        let hy = 23.0 * scale * grow;
+                        let hx = u * grow;
+                        let p0 = xform(hx, -hy);
+                        let pc = xform(-hx, 0.0);
+                        let p2 = xform(hx, hy);
+                        pen.chevron(p0, pc, p2, glow_half, false, eye, e_a * 0.16)?;
+                        pen.chevron(p0, pc, p2, half, true, eye, e_a)?;
                     } else {
                         let cq = v(F::Cv) * z * scale;
                         let p0 = xform(-u, -cq * 0.5);

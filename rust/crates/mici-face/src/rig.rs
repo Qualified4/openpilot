@@ -490,6 +490,14 @@ impl Rig {
                 spring.v = 0.;
             }
         }
+        // A cheer cut short by a warning or a new slowdown leaves no blush or sparkles behind.
+        if targets.cheer_cut {
+            for index in [p::BLUSH, p::SPARK] {
+                let spring = &mut self.props[index];
+                spring.x = 0.;
+                spring.v = 0.;
+            }
+        }
         // A cancelled cue has no destination for a glide (a real return
         // has its own number). Never roll an old set speed into a new target.
         // Entering a section ends the camera cue but keeps the limit in the corner to land on.

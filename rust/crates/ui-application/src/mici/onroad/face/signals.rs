@@ -59,7 +59,8 @@ pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Si
 pub(super) fn read_camera_limit(s: &mut Signals, cs: car_state::Reader<'_>) {
     let distance = cs.get_speed_limit_distance();
     let limit = cs.get_speed_limit();
-    s.section_hold = s.car_fresh && cs.get_vehicle_navi_section_active() && distance <= 1.0;
+    s.section_active = s.car_fresh && cs.get_vehicle_navi_section_active();
+    s.section_hold = s.section_active && distance <= 1.0;
     s.navi_posted = cs.get_vehicle_navi_speed() as i32;
     // As carrot-man's `vehicle_display` decides it.
     s.navi_bare = cs.get_school_zone_active()

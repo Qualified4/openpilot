@@ -10,6 +10,9 @@ use super::{
     yoke,
 };
 
+/// Below this the number has landed in the corner and the eyes are fully back.
+pub const NUMBER_REST: f32 = 0.05;
+
 /// The idle clock wraps here so f32 animation time keeps sub-millisecond precision.
 pub const CLOCK_WRAP: f64 = 7400.0;
 
@@ -75,6 +78,9 @@ impl FacePlayer {
             self.clock -= CLOCK_WRAP;
         }
         self.rig.update(dt as f32, out.t, targets(out, &DAY));
+        // The section cheer waits until the number has really landed, however slow the frames.
+        self.director
+            .set_number_rest(self.rig.v(F::Nm) < NUMBER_REST);
     }
 
     /// Forgets the pose, not the scene timers or the textures.
@@ -317,5 +323,611 @@ mod tests {
             ..Signals::NEUTRAL
         };
         assert_eq!(few, want);
+    }
+
+    fn stopped_off() -> Signals {
+        Signals {
+            enabled: false,
+            engageable: false,
+            lat_active: false,
+            long_active: false,
+            standstill: true,
+            v_ego: 0.0,
+            face_detected: true,
+            ..driving()
+        }
+    }
+
+    /// Head yaw of every frame after `edge` flips `refuse_sound` on at standstill.
+    fn refusal_yaws(base: Signals) -> (Vec<Scene>, Vec<f32>) {
+        let (mut face, _) = player(&base, 3.0);
+        let refused = Signals {
+            refuse_sound: true,
+            ..base
+        };
+        let (mut scenes, mut yaws) = (Vec::new(), Vec::new());
+        for _ in 0..40 {
+            let out = face.step(DT, &refused);
+            let tg = targets(&out, &DAY);
+            scenes.push(out.scene);
+            yaws.push(tg.head_shake);
+        }
+        (scenes, yaws)
+    }
+
+    /// 도리도리 on a refused engage at standstill turns the whole head left and right; the old gaze
+    /// wiggle went through a spring and moved the eyes by under 2 px.
+    #[test]
+    fn a_refused_engage_at_standstill_shakes_the_head() {
+        for (base, scene) in [
+            (stopped_off(), Scene::NoEngage),
+            (
+                Signals {
+                    brake_hold: true,
+                    ..stopped_off()
+                },
+                Scene::HoldRefuse,
+            ),
+        ] {
+            let (scenes, yaws) = refusal_yaws(base);
+            assert_eq!(scenes[0], scene);
+            let peak = yaws.iter().fold(0.0_f32, |m, y| m.max(y.abs()));
+            assert!(peak > 0.18, "{scene:?}: peak yaw {peak}");
+            let flips = yaws.windows(2).filter(|w| w[0] * w[1] < 0.0).count();
+            assert!(
+                flips >= 3,
+                "{scene:?}: {flips} direction changes in {yaws:?}"
+            );
+            // it settles back to the front before the scene ends
+            assert!(yaws[30..].iter().all(|y| *y == 0.0), "{yaws:?}");
+        }
+    }
+
+    #[test]
+    fn refuse_yaw_is_three_fading_cycles() {
+        use crate::targets::{refuse_yaw, REFUSE_SHAKE};
+        assert_eq!(refuse_yaw(-0.01), 0.0);
+        assert_eq!(refuse_yaw(REFUSE_SHAKE), 0.0);
+        let samples: Vec<f32> = (0..=90).map(|i| refuse_yaw(i as f32 * 0.01)).collect();
+        let flips = samples.windows(2).filter(|w| w[0] * w[1] < 0.0).count();
+        assert_eq!(flips, 5, "{samples:?}");
+        let early = samples[..30].iter().fold(0.0_f32, |m, y| m.max(y.abs()));
+        let late = samples[60..].iter().fold(0.0_f32, |m, y| m.max(y.abs()));
+        assert!(early > 0.25 && late < early, "{early} {late}");
+    }
+
+    fn section() -> Signals {
+        Signals {
+            section_hold: true,
+            section_active: true,
+            face_detected: true,
+            ..camera()
+        }
+    }
+
+    #[test]
+    fn a_section_looks_bored_and_now_and_then_glances_aside() {
+        let (mut face, out) = player(&section(), 2.0);
+        assert_eq!(out.scene, Scene::Cruise);
+        let tg = targets(&out, &DAY);
+        let plain = targets(
+            &player(
+                &Signals {
+                    face_detected: true,
+                    ..driving()
+                },
+                2.0,
+            )
+            .1,
+            &DAY,
+        );
+        assert!(tg.face[F::Eh as usize] < plain.face[F::Eh as usize]);
+        assert!(tg.section_hold);
+        assert!(tg.face[F::LidT as usize] >= 0.5 && tg.face[F::Tilt as usize].abs() < 1e-6);
+        let (mut glance, mut calm) = (0.0_f32, 1.0_f32);
+        for _ in 0..(12.0 / DT) as usize {
+            let tg = targets(&face.step(DT, &section()), &DAY);
+            glance = glance.max(tg.face[F::Gx as usize].abs());
+            calm = calm.min(tg.face[F::LidT as usize]);
+        }
+        assert!(glance > 12.0, "glance {glance}");
+        // the calm cruising square eyes come back for a while
+        assert!(calm <= 0.12 + 1e-6, "calm lid {calm}");
+    }
+
+    /// Cheer ages seen while `after` plays for `secs` once a section has ended.
+    fn cheers(after: Signals, secs: f64) -> Vec<f32> {
+        let (mut face, _) = player(&section(), 5.0);
+        (0..(secs / DT) as usize)
+            .filter_map(|_| face.step(DT, &after).overlays.section_cheer)
+            .collect()
+    }
+
+    #[test]
+    fn a_section_end_cheers_once_after_the_number_is_back() {
+        let plain = Signals {
+            face_detected: true,
+            ..driving()
+        };
+        let ages = cheers(plain, 12.0);
+        assert!(!ages.is_empty(), "no cheer");
+        assert!(ages.windows(2).all(|w| w[1] > w[0]), "one run: {ages:?}");
+        assert!(ages.len() as f32 * DT as f32 <= crate::director::SECTION_CHEER_SECS + 0.06);
+        let (mut face, _) = player(&section(), 5.0);
+        let mut first = None;
+        for i in 0..240 {
+            let out = face.step(DT, &plain);
+            if out.overlays.section_cheer.is_some() {
+                assert_eq!(out.scene, Scene::Cruise);
+                first.get_or_insert(i);
+            }
+        }
+        assert!(first.is_some());
+        // A new camera slowdown or a warning takes the face: no cheer.
+        assert!(cheers(camera(), 12.0).is_empty());
+        let warned = Signals {
+            critical: true,
+            ..plain
+        };
+        assert!(cheers(warned, 12.0).is_empty());
+    }
+
+    #[test]
+    fn point_camera_is_focused_then_fed_up_and_bump_and_school_differ() {
+        use crate::targets::{CAMERA_FOCUS_SECS, CAMERA_MOOD_CYCLE};
+        let cam = Signals {
+            face_detected: true,
+            ..camera()
+        };
+        let (mut face, out) = player(&cam, 4.0);
+        assert_eq!(out.scene, Scene::Cam);
+        let (mut focus, mut fed_up) = (false, false);
+        for _ in 0..((CAMERA_MOOD_CYCLE * 2.0) as f64 / DT) as usize {
+            let tg = targets(&face.step(DT, &cam), &DAY);
+            let lid = tg.face[F::LidT as usize];
+            focus |= (lid - 0.3).abs() < 1e-3 && tg.face[F::LidB as usize] > 0.1;
+            fed_up |= (lid - 0.5).abs() < 1e-3 && tg.face[F::Gx as usize].abs() > 10.0;
+        }
+        assert!(
+            focus && fed_up,
+            "focus {focus} fed up {fed_up} ({CAMERA_FOCUS_SECS})"
+        );
+        let sign = |source: Source| {
+            let s = Signals {
+                source,
+                face_detected: true,
+                ..camera()
+            };
+            let (_, out) = player(&s, 4.0);
+            (out.scene, targets(&out, &DAY))
+        };
+        let (scene, school) = sign(Source::School);
+        assert_eq!(scene, Scene::School);
+        assert!((school.face[F::LidT as usize] - 0.22).abs() < 1e-6);
+        assert!((school.face[F::Tilt as usize] + 0.15).abs() < 1e-6);
+        let (scene, bump) = sign(Source::Bump);
+        assert_eq!(scene, Scene::Bump);
+        // A symmetric frown: nothing like the flat section lids.
+        assert!(bump.face[F::Tilt as usize] > 0.3 && bump.face[F::Asym as usize] == 0.0);
+        assert_eq!(bump.face[F::Gy as usize], 4.0);
+        let section = targets(&player(&section(), 3.0).1, &DAY);
+        assert!(section.face[F::Tilt as usize].abs() < 1e-6);
+        assert!(section.face[F::LidT as usize] >= 0.5);
+    }
+
+    fn render(face: &mut FacePlayer, raster: &mut Raster) {
+        face.render(raster, RECT, true).expect("frame");
+    }
+
+    /// Audit Major 1: a refusal shake cut by a warning, or ending on its own, leaves no turn behind.
+    #[test]
+    fn the_refusal_shake_stops_at_once_when_cut_or_done() {
+        let base = stopped_off();
+        let refused = Signals {
+            refuse_sound: true,
+            ..base
+        };
+        let mut raster = Raster::transparent(W as usize, H as usize);
+        let (mut face, _) = player(&base, 3.0);
+        let mut peak = 0.0_f32;
+        for _ in 0..4 {
+            face.step(DT, &refused);
+            render(&mut face, &mut raster);
+            peak = peak.max(face.painter.shown_turn().yaw.abs());
+        }
+        assert!(peak > 0.15, "{peak}");
+        let warned = Signals {
+            critical: true,
+            ..refused
+        };
+        let out = face.step(DT, &warned);
+        assert_eq!(out.scene, Scene::Takeover);
+        render(&mut face, &mut raster);
+        assert_eq!(face.painter.shown_turn().yaw, 0.0);
+        // and on its own: the frame after the shake the head faces front
+        let mut raster = Raster::transparent(W as usize, H as usize);
+        let (mut face, _) = player(&base, 3.0);
+        for i in 0..30 {
+            let out = face.step(DT, &refused);
+            render(&mut face, &mut raster);
+            if targets(&out, &DAY).head_shake == 0.0 && i > 2 {
+                assert_eq!(face.painter.shown_turn().yaw, 0.0, "frame {i}");
+            }
+        }
+    }
+
+    fn plain() -> Signals {
+        Signals {
+            face_detected: true,
+            ..driving()
+        }
+    }
+
+    /// Audit Major 2: the cheer starts once the number has landed in the corner, not as it leaves.
+    #[test]
+    fn the_section_cheer_waits_for_the_number_to_land() {
+        let (mut face, _) = player(&section(), 5.0);
+        // the set speed changes as the section ends, so a number rolls through the centre
+        let after = Signals {
+            set_kph: 90.0,
+            v_cruise: 90.0,
+            ..plain()
+        };
+        let mut rose = 0.0_f32;
+        for _ in 0..240 {
+            let out = face.step(DT, &after);
+            rose = rose.max(face.rig.v(F::Nm));
+            if out.overlays.section_cheer.is_some() {
+                assert!(rose > 0.5, "the number never came up: {rose}");
+                assert!(face.rig.v(F::Nm) < 0.05, "Nm {}", face.rig.v(F::Nm));
+                return;
+            }
+        }
+        panic!("no cheer");
+    }
+
+    /// Audit Major 3: lost signals or a camera inside the section are not its end.
+    #[test]
+    fn only_a_real_section_end_cheers() {
+        let lost = Signals {
+            car_fresh: false,
+            section_hold: false,
+            section_active: false,
+            ..section()
+        };
+        let (mut face, _) = player(&section(), 5.0);
+        for _ in 0..5 {
+            face.step(DT, &lost);
+        }
+        let mut cheered = false;
+        for _ in 0..200 {
+            cheered |= face.step(DT, &plain()).overlays.section_cheer.is_some();
+        }
+        assert!(!cheered, "a signal drop-out is not a section end");
+        let camera_ahead = Signals {
+            section_hold: false,
+            section_active: true,
+            face_detected: true,
+            ..camera()
+        };
+        let (mut face, _) = player(&section(), 5.0);
+        for _ in 0..60 {
+            assert!(face
+                .step(DT, &camera_ahead)
+                .overlays
+                .section_cheer
+                .is_none());
+        }
+    }
+
+    /// Audit Major 4: a far lead in focus does not take the section's glances.
+    #[test]
+    fn a_far_lead_keeps_the_section_glance() {
+        let (mut face, _) = player(&section(), 3.0);
+        let mut glance = 0.0_f32;
+        for i in 0..(12.0 / DT) as i64 {
+            let s = Signals {
+                radar_frame: Some(i),
+                lead: true,
+                lead_d: 60.0,
+                lead_v: 20.0,
+                ..section()
+            };
+            let out = face.step(DT, &s);
+            assert_eq!(out.scene, Scene::Cruise);
+            if i > 4 {
+                assert!(out.overlays.focus, "lead focus at {i}");
+            }
+            glance = glance.max(targets(&out, &DAY).face[F::Gx as usize].abs());
+        }
+        assert!(glance > 25.0, "glance {glance}");
+    }
+
+    /// Audit Major 5: a warning that cuts the cheer drops its blush and sparkles at once.
+    #[test]
+    fn a_cut_cheer_leaves_no_blush_or_sparkles() {
+        use crate::targets::p;
+        let (mut face, _) = player(&section(), 5.0);
+        let mut age = None;
+        for _ in 0..240 {
+            age = face.step(DT, &plain()).overlays.section_cheer;
+            if age.is_some_and(|a| a > 0.6) {
+                break;
+            }
+        }
+        assert!(age.is_some());
+        assert!(face.rig.prop(p::BLUSH) > 0.3 && face.rig.prop(p::SPARK) > 0.3);
+        let warned = Signals {
+            critical: true,
+            ..plain()
+        };
+        let out = face.step(DT, &warned);
+        assert_eq!(out.scene, Scene::Takeover);
+        assert!(out.overlays.section_cheer_cut);
+        assert_eq!(face.rig.prop(p::BLUSH), 0.0);
+        assert_eq!(face.rig.prop(p::SPARK), 0.0);
+    }
+
+    /// Audit Minor 1: the section mood keeps its own clock through a number rolling in and out.
+    #[test]
+    fn the_section_clock_runs_through_other_scenes() {
+        let (mut face, _) = player(&section(), 3.0);
+        let before = face.step(DT, &section()).overlays.section_age.expect("age");
+        let faster = Signals {
+            set_kph: 90.0,
+            v_cruise: 90.0,
+            ..section()
+        };
+        let mut left_cruise = false;
+        let mut last = before;
+        for _ in 0..120 {
+            let out = face.step(DT, &faster);
+            left_cruise |= out.scene != Scene::Cruise;
+            let age = out.overlays.section_age.expect("still in the section");
+            assert!(age > last, "{age} after {last}");
+            last = age;
+        }
+        assert!(left_cruise, "the set speed change showed no number");
+        assert!(last > before + 5.0);
+    }
+
+    #[test]
+    fn hold_refusal_matches_the_owner_mockup() {
+        let base = Signals {
+            brake_hold: true,
+            ..stopped_off()
+        };
+        let (mut face, _) = player(&base, 3.0);
+        let out = face.step(
+            DT,
+            &Signals {
+                refuse_sound: true,
+                ..base
+            },
+        );
+        assert_eq!(out.scene, Scene::HoldRefuse);
+        let tg = targets(&out, &DAY);
+        assert_eq!(tg.face[F::Tilt as usize], 0.0);
+        assert_eq!(tg.face[F::LidT as usize], 0.15);
+        assert_eq!(tg.face[F::Gy as usize], 16.0);
+        // the shake waits for the look down, then runs for a second like the mockup's
+        use crate::targets::{hold_refuse_yaw, HOLD_SHAKE_SECS, HOLD_SHAKE_START};
+        assert_eq!(hold_refuse_yaw(HOLD_SHAKE_START - 0.01), 0.0);
+        assert_eq!(hold_refuse_yaw(HOLD_SHAKE_START + HOLD_SHAKE_SECS), 0.0);
+        assert!(hold_refuse_yaw(HOLD_SHAKE_START + 0.11) > 0.2);
+        assert_eq!(tg.caption.as_str(), "오토홀드 중 · 켤 수 없음");
+    }
+
+    /// R3 Major: inside a section the limit can let go while the camera distance is over 1 m; only
+    /// the navigation's own section flag falling ends it.
+    #[test]
+    fn a_released_limit_inside_the_section_is_not_its_end() {
+        let let_go = Signals {
+            section_hold: false,
+            section_active: true,
+            ..plain()
+        };
+        let (mut face, _) = player(&section(), 5.0);
+        for _ in 0..240 {
+            assert!(face.step(DT, &let_go).overlays.section_cheer.is_none());
+        }
+        let mut cheered = false;
+        for _ in 0..240 {
+            cheered |= face.step(DT, &plain()).overlays.section_cheer.is_some();
+        }
+        assert!(cheered, "the real end still cheers");
+    }
+
+    /// R3 Minor 1: at a low frame rate (steps longer than the rig's 0.25 s cap) the cheer still waits
+    /// for the number to be at rest.
+    #[test]
+    fn the_cheer_waits_for_the_number_at_a_low_frame_rate() {
+        let (mut face, _) = player(&section(), 5.0);
+        let after = Signals {
+            set_kph: 90.0,
+            v_cruise: 90.0,
+            ..plain()
+        };
+        let mut rose = 0.0_f32;
+        for _ in 0..60 {
+            let out = face.step(0.4, &after);
+            rose = rose.max(face.rig.v(F::Nm));
+            if out.overlays.section_cheer.is_some() {
+                assert!(face.rig.v(F::Nm) < NUMBER_REST, "Nm {}", face.rig.v(F::Nm));
+                return;
+            }
+        }
+        panic!("no cheer (number rose to {rose})");
+    }
+
+    /// R3 Minor 2: a clock jump or a new drive forgets the section and its end.
+    #[test]
+    fn a_clock_reset_forgets_the_section() {
+        let (mut face, _) = player(&section(), 5.0);
+        // the clock jumps back: nothing from before may end a section or age it
+        let back = face.step_at(1.0, &plain());
+        assert!(back.overlays.section_cheer.is_none());
+        let mut cheered = false;
+        let mut now = 1.0;
+        for _ in 0..240 {
+            now += DT;
+            cheered |= face.step_at(now, &plain()).overlays.section_cheer.is_some();
+        }
+        assert!(!cheered);
+        let (mut face, _) = player(&section(), 5.0);
+        let again = face.step_at(1.0, &section());
+        let age = again.overlays.section_age.expect("age");
+        assert!(age < 0.06, "the section clock restarts: {age}");
+    }
+
+    /// R3 Minor 3: the auto-hold refusal keeps its cream eyes while lateral control is on.
+    #[test]
+    fn hold_refusal_eyes_stay_cream_with_lateral_on() {
+        let base = Signals {
+            brake_hold: true,
+            lat_active: true,
+            ..stopped_off()
+        };
+        let (mut face, _) = player(&base, 3.0);
+        let out = face.step(
+            DT,
+            &Signals {
+                refuse_sound: true,
+                ..base
+            },
+        );
+        assert_eq!(out.scene, Scene::HoldRefuse);
+        assert_eq!(targets(&out, &DAY).colors[crate::targets::EYE], DAY.eye);
+    }
+
+    /// Owner: a section is long but never smiles, and its looks keep changing.
+    #[test]
+    fn a_section_never_smiles_and_changes_its_look() {
+        use crate::targets::{p, SECTION_BORED_CYCLE};
+        let (mut face, _) = player(&section(), 3.0);
+        let mut looks = Vec::<(i32, i32, i32)>::new();
+        for _ in 0..((SECTION_BORED_CYCLE * 2.0) as f64 / DT) as usize {
+            let out = face.step(DT, &section());
+            assert_eq!(out.scene, Scene::Cruise);
+            let tg = targets(&out, &DAY);
+            assert_eq!(tg.face[F::LidB as usize], 0.0, "a smile in a section");
+            assert_eq!(tg.props[p::BLUSH], 0.0);
+            let key = (
+                (tg.face[F::LidT as usize] * 10.0).round() as i32,
+                (tg.face[F::Gx as usize] / 10.0).round() as i32,
+                (tg.face[F::Gy as usize] / 4.0).round() as i32,
+            );
+            if !looks.contains(&key) {
+                looks.push(key);
+            }
+        }
+        assert!(looks.len() >= 6, "{looks:?}");
+    }
+
+    /// Owner: plain cruising smiles faintly now and then.
+    #[test]
+    fn plain_cruising_smiles_faintly_now_and_then() {
+        use crate::targets::CRUISE_SMILE_CYCLE;
+        let (mut face, _) = player(&plain(), 1.0);
+        let mut smile = 0.0_f32;
+        let mut frames = 0;
+        for _ in 0..(f64::from(CRUISE_SMILE_CYCLE) * 1.5 / DT) as usize {
+            let out = face.step(DT, &plain());
+            if out.scene == Scene::Cruise {
+                let lid_b = targets(&out, &DAY).face[F::LidB as usize];
+                smile = smile.max(lid_b);
+                frames += usize::from(lid_b > 0.2);
+            }
+        }
+        assert!(smile > 0.28, "smile {smile}");
+        // faint and brief: a couple of seconds, not the whole drive
+        assert!((20..=60).contains(&frames), "{frames} frames");
+    }
+
+    /// R4 Major 1: the navigation still says section while its target lets go: the section looks,
+    /// their clock and the no-smile rule hold on.
+    #[test]
+    fn a_section_whose_target_lets_go_keeps_its_looks_and_never_smiles() {
+        use crate::targets::CRUISE_SMILE_CYCLE;
+        let let_go = Signals {
+            section_hold: false,
+            section_active: true,
+            ..plain()
+        };
+        let (mut face, _) = player(&section(), 3.0);
+        let mut last = 0.0_f32;
+        for i in 0..(f64::from(CRUISE_SMILE_CYCLE) * 1.5 / DT) as i64 {
+            let s = Signals {
+                radar_frame: Some(i),
+                lead: true,
+                lead_d: 60.0,
+                lead_v: 20.0,
+                ..let_go
+            };
+            let out = face.step(DT, &s);
+            let age = out.overlays.section_age.expect("still in the section");
+            assert!(age > last, "the section clock runs on: {age} after {last}");
+            last = age;
+            // The released target rolls the set speed in once; the rest is the section's face.
+            if out.scene != Scene::Cruise {
+                assert_eq!(out.scene, Scene::Speedup);
+                continue;
+            }
+            let tg = targets(&out, &DAY);
+            assert_eq!(
+                tg.face[F::LidB as usize],
+                0.0,
+                "a smile in a section at {i}"
+            );
+            // the section's looks, not the far lead's upward stare
+            assert!(tg.face[F::Gy as usize] > -10.0 || age % 30.0 > 19.0, "{i}");
+        }
+    }
+
+    /// R4 Major 2: carrot-man drops the section's HDA target a frame after the car's flag falls;
+    /// the end still counts. A target that stays is a camera: no cheer.
+    #[test]
+    fn a_section_end_survives_a_lagging_hda_target() {
+        let lagging = Signals {
+            section_hold: false,
+            section_active: false,
+            face_detected: true,
+            ..camera()
+        };
+        let (mut face, _) = player(&section(), 5.0);
+        face.step(DT, &lagging);
+        let mut cheered = false;
+        for _ in 0..240 {
+            cheered |= face.step(DT, &plain()).overlays.section_cheer.is_some();
+        }
+        assert!(cheered, "the end was dropped");
+        let (mut face, _) = player(&section(), 5.0);
+        let mut cheered = false;
+        for _ in 0..40 {
+            cheered |= face.step(DT, &lagging).overlays.section_cheer.is_some();
+        }
+        for _ in 0..240 {
+            cheered |= face.step(DT, &plain()).overlays.section_cheer.is_some();
+        }
+        assert!(
+            !cheered,
+            "a camera ahead after the section is a new slowdown"
+        );
+    }
+
+    /// Owner: the faint smile keeps the eyes compact.
+    #[test]
+    fn the_faint_smile_keeps_the_eyes_compact() {
+        let (mut face, _) = player(&plain(), 1.0);
+        let mut seen = false;
+        for _ in 0..(30.0 / DT) as usize {
+            let out = face.step(DT, &plain());
+            let tg = targets(&out, &DAY);
+            if out.scene == Scene::Cruise && tg.face[F::LidB as usize] > 0.29 {
+                seen = true;
+                assert!(tg.face[F::Eh as usize] <= 71.0 && tg.face[F::Ew as usize] <= 66.0);
+            }
+        }
+        assert!(seen);
     }
 }

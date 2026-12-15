@@ -250,6 +250,9 @@ pub struct Signals {
     /// Inside a section with no camera ahead. `desiredSource` cannot tell: it alternates between
     /// `hda` and `hda_section` as the average is corrected.
     pub section_hold: bool,
+    /// The navigation's own section flag (`carState.vehicleNaviSectionActive`, fresh), with or without
+    /// a camera ahead in it: only its fall is the end of a section.
+    pub section_active: bool,
     pub road_limit: i32,
     /// -1 left, 1 right, 0 none (`carrotMan.xTurnInfo` 1 = left, 2 = right).
     pub turn_dir: i8,
@@ -383,6 +386,7 @@ impl Signals {
         navi_target: 0,
         navi_bare: false,
         section_hold: false,
+        section_active: false,
         road_limit: 0,
         turn_dir: 0,
         turn_dist: 0,

@@ -271,7 +271,23 @@ pub struct Overlays {
     pub pet_active: bool,
     /// Seconds since the car went over a speed bump, while the face still bounces from it.
     pub bump_jolt: Option<f32>,
+    /// Seconds into the one cheer after a section ends, once its number is back in the corner.
+    pub section_cheer: Option<f32>,
+    /// The frame a running cheer was cut short: its blush and sparkles go at once.
+    pub section_cheer_cut: bool,
+    /// Seconds inside the current section, on its own clock (other scenes do not restart it).
+    pub section_age: Option<f32>,
 }
+
+/// How long the cheer after a section plays.
+pub const SECTION_CHEER_SECS: f32 = 1.6;
+/// How long a section end waits for carrot-man to drop the section's HDA target.
+const SECTION_END_GRACE: f64 = 0.5;
+/// A section end that cannot cheer within this long (a warning, a new slowdown) is forgotten.
+const SECTION_CHEER_WAIT: f64 = 10.0;
+/// How long the number takes to glide from the centre back into the corner (`F::Nm` spring
+/// 18 / 0.95 from 1 to under 0.05 takes about 1.1 s), so the cheer starts after it has landed.
+pub const NUMBER_LAND_SECS: f64 = 1.4;
 
 /// One control axis switching while the other state (engaged) holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1310,6 +1326,19 @@ pub struct Director {
     park_question_fired: bool,
     park_mood: ParkMood,
     park_signal_valid: bool,
+    /// When the last section ended, until its cheer can start.
+    section_end_at: Option<f64>,
+    /// Since when the number has been out of the centre while a cheer waits.
+    section_number_down: Option<f64>,
+    /// When the current valid section began.
+    section_since: Option<f64>,
+    /// The car was held in a section during the navigation's current section flag.
+    section_seen: bool,
+    /// The number spring was at rest after the last drawn frame (the player reports it); a director
+    /// on its own assumes so.
+    number_rest: bool,
+    /// When the cheer after a section started.
+    section_cheer_at: Option<f64>,
 }
 
 impl Default for Director {
@@ -1387,6 +1416,12 @@ impl Director {
             park_question_fired: false,
             park_mood: ParkMood::Normal,
             park_signal_valid: false,
+            section_end_at: None,
+            section_number_down: None,
+            section_since: None,
+            section_seen: false,
+            number_rest: true,
+            section_cheer_at: None,
         }
     }
 
@@ -1740,6 +1775,7 @@ impl Director {
             && self.last_started_time > 0.0
             && (s.started_time - self.last_started_time).abs() > 1e-3;
         if reset || session_changed {
+            self.reset_section();
             self.motion = MotionEdges::default();
             self.pass.reset(now);
             self.bump.reset(now);
@@ -2288,6 +2324,8 @@ impl Director {
 
         // Only extend a visible look into plain cruising. Never replay the remainder
         // after another scene or an axis reaction has taken over.
+        let (section_cheer, section_cheer_cut) = self.section_cheer(now, scene, &s);
+        let section_age = self.section_age(now, &s);
         let mut overlays = self.overlays(now, scene, &s);
         let mut display = s;
         display.gear = gear;
@@ -2365,6 +2403,9 @@ impl Director {
         };
         overlays.bump_jolt = self.bump.step(now, &s, scene.layer() <= Layer::P1);
         overlays.pet_active = scene == Scene::Pet && self.pet_held;
+        overlays.section_cheer = section_cheer;
+        overlays.section_cheer_cut = section_cheer_cut;
+        overlays.section_age = section_age;
         self.prev = s;
         Output {
             scene,
@@ -2374,6 +2415,107 @@ impl Director {
             pass,
             signals: display,
         }
+    }
+
+    /// A section the car is actually being held in: the navigation says so and the limit holds.
+    fn in_section(s: &Signals) -> bool {
+        s.section_hold && s.slowing_for_target()
+    }
+
+    /// Seconds into the current section, counted from its own start.
+    fn section_age(&mut self, now: f64, s: &Signals) -> Option<f32> {
+        if !(s.started && s.section_active) {
+            self.section_since = None;
+            return None;
+        }
+        Some((now - *self.section_since.get_or_insert(now)) as f32)
+    }
+
+    /// Forgets every section timer and the last section edge (a clock jump or a new drive).
+    fn reset_section(&mut self) {
+        self.section_end_at = None;
+        self.section_number_down = None;
+        self.section_since = None;
+        self.section_cheer_at = None;
+        self.section_seen = false;
+        self.prev.section_hold = false;
+        self.prev.section_active = false;
+    }
+
+    /// Whether the number spring was at rest after the last drawn frame.
+    pub fn set_number_rest(&mut self, rest: bool) {
+        self.number_rest = rest;
+    }
+
+    /// The cheer after a section: only the fall of the navigation's own section flag ends a section
+    /// the car was held in (a camera ahead in it, or a target that lets go, does not), with signals
+    /// fresh, engaged and nothing new holding the speed. It waits until the number has landed in the
+    /// corner and the face is plain cruising, plays once, and gives way at once to anything else.
+    /// Returns the cheer age and whether a running cheer was cut short this frame.
+    fn section_cheer(&mut self, now: f64, scene: Scene, s: &Signals) -> (Option<f32>, bool) {
+        let healthy = s.started && s.enabled && s.long_active && s.car_fresh;
+        let running = self
+            .section_cheer_at
+            .is_some_and(|at| ((now - at) as f32) < SECTION_CHEER_SECS);
+        let ended = self.prev.section_active && !s.section_active && self.section_seen;
+        if !s.section_active {
+            self.section_seen = false;
+        } else if Self::in_section(s) {
+            self.section_seen = true;
+        }
+        // Still in the section, or lost signals: not an end, and no cheer.
+        if !healthy || s.section_active {
+            self.section_end_at = None;
+            self.section_number_down = None;
+            self.section_cheer_at = None;
+            return (None, running);
+        }
+        if ended {
+            self.section_end_at = Some(now);
+            self.section_number_down = None;
+            self.section_cheer_at = None;
+        }
+        if s.slowing_for_target() {
+            // carrot-man lets go of the section's HDA target a frame or two after the car's flag:
+            // keep a fresh end through that. Anything else, or a target that stays, is a new slowdown.
+            let lingering = s.source == Source::Hda
+                && self
+                    .section_end_at
+                    .is_some_and(|end| now - end < SECTION_END_GRACE);
+            if !lingering {
+                self.section_end_at = None;
+                self.section_cheer_at = None;
+            }
+            self.section_number_down = None;
+            return (None, running && !lingering);
+        }
+        if let Some(end) = self.section_end_at {
+            if self.number_up(now) || scene != Scene::Cruise {
+                self.section_number_down = None;
+            } else {
+                self.section_number_down.get_or_insert(now);
+            }
+            if now - end > SECTION_CHEER_WAIT {
+                self.section_end_at = None;
+                self.section_number_down = None;
+            } else if self.number_rest
+                && self
+                    .section_number_down
+                    .is_some_and(|down| now - down >= NUMBER_LAND_SECS - 1e-6)
+            {
+                self.section_end_at = None;
+                self.section_number_down = None;
+                self.section_cheer_at = Some(now);
+            }
+        }
+        let Some(age) = self.section_cheer_at.map(|at| (now - at) as f32) else {
+            return (None, false);
+        };
+        if scene != Scene::Cruise || age >= SECTION_CHEER_SECS {
+            self.section_cheer_at = None;
+            return (None, scene != Scene::Cruise && age < SECTION_CHEER_SECS);
+        }
+        (Some(age), false)
     }
 
     fn cancel_speed(&mut self) {
@@ -2425,6 +2567,7 @@ impl Director {
         held.desired_speed = p.desired_speed;
         held.camera_limit = p.camera_limit;
         held.section_hold = p.section_hold;
+        held.section_active = p.section_active;
         held.vturn_speed = p.vturn_speed;
         held.navi_posted = p.navi_posted;
         held.navi_target = p.navi_target;

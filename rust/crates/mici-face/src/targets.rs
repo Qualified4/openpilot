@@ -300,6 +300,10 @@ pub struct Targets {
     pub urgent: bool,
     /// Gentle lower-lid glare squint for daytime tunnel exit (distinct from smile crescent `F::LidB`).
     pub squint_b: f32,
+    /// Refusal 도리도리 head yaw (rad) for this frame only; 0 when the scene is not shaking.
+    pub head_shake: f32,
+    /// The section-end cheer was cut short this frame: drop its blush and sparkles at once.
+    pub cheer_cut: bool,
     /// Eye horizontal separation delta in logical pixels (e.g. +2.6 on day tunnel entry, -4.0 on day exit).
     pub sep_delta: f32,
     /// Suppress natural idle blink during active tunnel transitions.
@@ -391,6 +395,8 @@ impl Default for Targets {
             wifi: Wifi::Hidden,
             urgent: false,
             squint_b: 0.0,
+            head_shake: 0.0,
+            cheer_cut: false,
             sep_delta: 0.0,
             suppress_blink: false,
             blink_scale: 1.0,
@@ -574,6 +580,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     // Warnings and one-shot reactions own the eyes immediately, even mid-glide.
     x.o.camera_braking = s.camera_braking();
     x.o.section_hold = s.section_hold && s.slowing_for_target();
+    x.o.cheer_cut = ov.section_cheer_cut;
     x.o.cut_speed = out.scene != Scene::Speedup
         && (out.scene.layer() <= Layer::P2
             || !s.started
@@ -822,7 +829,17 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.set(F::Xx, 1.0);
             }
         }
-        Scene::Cruise if !ov.focus => cruise(&mut x, t),
+        Scene::Cruise if ov.section_cheer.is_some() => {
+            section_cheer(&mut x, ov.section_cheer.unwrap_or_default());
+        }
+        // The whole section, by the navigation's own flag: also while its target lets go for a while.
+        Scene::Cruise if s.section_active => {
+            section_bored(&mut x, ov.section_age.unwrap_or(t));
+        }
+        Scene::Cruise if !ov.focus => {
+            cruise(&mut x, t);
+            faint_smile(&mut x, t);
+        }
         Scene::Cruise => {
             x.o.slow = true;
         }
@@ -901,10 +918,20 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             }
             x.num(pal.down);
             x.on(icon, 1.0);
-            x.set(F::LidT, 0.22);
-            x.set(F::Tilt, -0.15);
-            if out.scene == Scene::Bump && wrap(t, 3.0) > 2.2 && wrap(t, 3.0) < 2.8 {
-                x.set(F::Hop, 0.9);
+            let after = (t - shown).max(0.0);
+            match out.scene {
+                Scene::Cam => camera_mood(&mut x, after),
+                Scene::Bump => {
+                    bump_mood(&mut x, after);
+                    if wrap(t, 3.0) > 2.2 && wrap(t, 3.0) < 2.8 {
+                        x.set(F::Hop, 0.9);
+                    }
+                }
+                // A school zone keeps its worried look.
+                _ => {
+                    x.set(F::LidT, 0.22);
+                    x.set(F::Tilt, -0.15);
+                }
             }
         }
         Scene::Curve | Scene::Atc => {
@@ -1258,17 +1285,31 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                     .unwrap_or("켤 수 없음")
             };
             x.text(reason);
-            x.set(F::Tilt, -0.28);
-            x.set(F::LidT, 0.3);
-            x.set(F::Gy, 6.0);
+            if out.scene == Scene::HoldRefuse {
+                // Owner mockup `hold_refuse`: warm round eyes, flat lids, one look down at the brake.
+                // Cream even when lateral control is on, which would otherwise tint the eyes.
+                x.eye(pal.eye);
+                x.set(F::Tilt, 0.0);
+                x.set(F::LidT, 0.15);
+                x.set(F::Gy, 16.0);
+            } else {
+                x.set(F::Tilt, -0.28);
+                x.set(F::LidT, 0.3);
+                x.set(F::Gy, 6.0);
+            }
             let q = t - if out.scene == Scene::HoldRefuse {
                 1.5
             } else {
                 0.0
             };
-            if (0.0..0.6).contains(&q) {
-                x.set(F::Gx, sin(q * 20.0) * 8.0 * (1.0 - q / 0.6));
-            }
+            // 도리도리: the whole head turns. A gaze wiggle this fast was smeared away by the springs.
+            // It is drawn on top of the eased look and never cached, so it stops the frame the scene does.
+            x.o.head_shake = if out.scene == Scene::HoldRefuse {
+                hold_refuse_yaw(q)
+            } else {
+                refuse_yaw(q)
+            };
+            x.o.suppress_blink |= x.o.head_shake != 0.0;
         }
         Scene::RebootReq => {
             let p = wrap(t, 3.0);
@@ -1998,6 +2039,163 @@ pub fn wake_yaw(t: f32) -> f32 {
     -0.40 * exp(-2.6 * s) * ease((SECS - s) / 0.06) * sin(6.0 * PI * s / SECS)
 }
 
+/// Point camera: a focused stare at the road, then a fed-up glance aside, over and over.
+pub const CAMERA_MOOD_CYCLE: f32 = 7.0;
+pub const CAMERA_FOCUS_SECS: f32 = 4.0;
+
+fn camera_mood(x: &mut T, t: f32) {
+    x.o.slow_gaze = true;
+    if wrap(t, CAMERA_MOOD_CYCLE) < CAMERA_FOCUS_SECS {
+        // focused: narrowed, level eyes fixed a little up the road
+        x.set(F::LidT, 0.3);
+        x.set(F::LidB, 0.14);
+        x.set(F::Tilt, 0.06);
+        x.set(F::Eh, 74.0);
+        x.set(F::Gy, -4.0);
+    } else {
+        // fed up: heavy flat lids, eyes rolled aside
+        let side = if (t / CAMERA_MOOD_CYCLE).floor() as i32 % 2 == 0 {
+            1.0
+        } else {
+            -1.0
+        };
+        x.set(F::LidT, 0.5);
+        x.set(F::Tilt, 0.16);
+        x.set(F::Eh, 70.0);
+        x.set(F::Gx, side * 14.0);
+        x.set(F::Gy, -6.0);
+    }
+}
+
+/// Speed bump: a bothered, droopy look down at the road.
+fn bump_mood(x: &mut T, t: f32) {
+    // Unlike the flat section lids: both lids slanted into a frown (`\ /`), eyes symmetric.
+    x.o.slow_gaze = true;
+    x.set(F::Tilt, 0.38);
+    x.set(F::LidT, 0.3);
+    x.set(F::LidB, 0.18);
+    x.set(F::Gy, 4.0);
+    x.set(F::Gx, 4.0 * sin(t * 0.9));
+}
+
+/// Section: a long, plain wait. Six looks, none of them a smile, take turns on the section's own
+/// clock: bored flat half-lids, a hard glance one way, the calm cruising square eyes, a narrowed
+/// stare, a hard glance the other way, a slow look up and down, and an unimpressed droop.
+pub const SECTION_BORED_CYCLE: f32 = 30.0;
+
+fn section_bored(x: &mut T, t: f32) {
+    x.o.slow = true;
+    x.o.slow_gaze = true;
+    // bored: flat half-lids
+    x.set(F::Ew, 68.0);
+    x.set(F::Eh, 70.0);
+    x.set(F::LidT, 0.5);
+    x.set(F::Tilt, 0.0);
+    x.set(F::Gy, 2.0);
+    let p = wrap(t, SECTION_BORED_CYCLE);
+    // A hard glance: the eyes themselves slide over.
+    let glance = |x: &mut T, side: f32, from: f32, to: f32| {
+        let k = ease((p - from) / 0.6) * ease((to - p) / 0.6);
+        x.set(F::Gx, side * 34.0 * k);
+        x.set(F::Sx, side * 16.0 * k);
+    };
+    if (5.0..8.5).contains(&p) {
+        glance(x, -1.0, 5.0, 8.5);
+    } else if (8.5..12.0).contains(&p) {
+        // the ordinary calm cruising square eyes (rig rest shape, cruise lid)
+        x.set(F::Ew, 66.0);
+        x.set(F::Eh, 78.0);
+        x.set(F::Er, 31.0);
+        x.set(F::LidT, 0.12);
+        x.set(F::Gy, 0.0);
+    } else if (12.0..16.0).contains(&p) {
+        // a narrowed stare down the road
+        x.set(F::Ew, 74.0);
+        x.set(F::Eh, 54.0);
+        x.set(F::LidT, 0.3);
+        x.set(F::Gy, -4.0);
+    } else if (16.0..19.5).contains(&p) {
+        glance(x, 1.0, 16.0, 19.5);
+    } else if (19.5..23.5).contains(&p) {
+        // a slow look up, then down
+        x.set(F::LidT, 0.36);
+        x.set(F::Gy, -12.0 * sin(PI * 2.0 * (p - 19.5) / 4.0));
+        x.set(F::Gx, 6.0 * sin(PI * (p - 19.5) / 4.0));
+    } else if (23.5..27.5).contains(&p) {
+        // unimpressed: heavy lids sagging at the outside, eyes a little aside and down
+        x.set(F::LidT, 0.44);
+        x.set(F::Tilt, -0.14);
+        x.set(F::Eh, 66.0);
+        x.set(F::Gx, 8.0);
+        x.set(F::Gy, 5.0);
+    }
+}
+
+/// Plain cruising now and then smiles faintly: the lower lids rise a little for a couple of seconds.
+pub const CRUISE_SMILE_CYCLE: f32 = 21.0;
+pub const CRUISE_SMILE_AT: f32 = 15.0;
+pub const CRUISE_SMILE_SECS: f32 = 2.5;
+
+fn faint_smile(x: &mut T, t: f32) {
+    let p = wrap(t, CRUISE_SMILE_CYCLE) - CRUISE_SMILE_AT;
+    if (0.0..CRUISE_SMILE_SECS).contains(&p) {
+        let k = ease(p / 0.5) * ease((CRUISE_SMILE_SECS - p) / 0.5);
+        // Compact, a little lower than the calm eyes (never the tall idle style), only the lower
+        // lids rising softly.
+        for (key, to) in [(F::Ew, 64.0), (F::Eh, 70.0), (F::Er, 31.0), (F::LidT, 0.12)] {
+            x.set(key, lerp(x.get(key), to, k));
+        }
+        x.set(F::Gy, lerp(x.get(F::Gy), 3.0, k));
+        x.set(F::LidB, x.get(F::LidB).max(0.3 * k));
+    }
+}
+
+/// One cheer when a section ends: a pop, a smile and two little hops.
+fn section_cheer(x: &mut T, q: f32) {
+    x.o.suppress_blink = true;
+    if q < 0.25 {
+        x.pop(q / 0.25, 0.85);
+    } else {
+        x.set(F::LidB, 0.85);
+        x.set(F::Ew, 72.0);
+        x.on(p::BLUSH, 1.0);
+        x.set(F::Rot, sin((q - 0.25) * 14.0) * 0.06);
+    }
+    if (0.3..0.7).contains(&q) || (0.85..1.2).contains(&q) {
+        x.set(F::Hop, 0.7);
+    }
+    if (0.2..1.3).contains(&q) {
+        x.on(p::SPARK, 1.0);
+    }
+}
+
+/// Length of the refusal head shake (s).
+pub const REFUSE_SHAKE: f32 = 0.9;
+
+/// Owner mockup `hold_refuse`: the shake runs 1.9..2.9 s of its 5 s loop, 1.5 s after the refusal
+/// look starts, at 14 rad/s.
+pub const HOLD_SHAKE_START: f32 = 0.4;
+pub const HOLD_SHAKE_SECS: f32 = 1.0;
+
+/// Head yaw (rad) of the auto-hold refusal 도리도리, timed as the owner mockup's (`sin(14 s)`), turning
+/// the head rather than the gaze so the springs cannot smear it away.
+pub fn hold_refuse_yaw(q: f32) -> f32 {
+    let s = q - HOLD_SHAKE_START;
+    if !(0.0..HOLD_SHAKE_SECS).contains(&s) {
+        return 0.0;
+    }
+    0.22 * ease(s / 0.06) * ease((HOLD_SHAKE_SECS - s) / 0.1) * sin(14.0 * s)
+}
+
+/// Head yaw (rad) of the refusal 도리도리: three left-right cycles that fade out over `REFUSE_SHAKE`.
+pub fn refuse_yaw(q: f32) -> f32 {
+    if !(0.0..REFUSE_SHAKE).contains(&q) {
+        return 0.0;
+    }
+    let fade = ease(q / 0.08) * (1.0 - 0.55 * q / REFUSE_SHAKE) * ease((REFUSE_SHAKE - q) / 0.12);
+    0.34 * fade * sin(6.0 * PI * q / REFUSE_SHAKE)
+}
+
 fn cruise_glance(t: f32, rest_scale: f32) -> (f32, f32) {
     // long rests at the front (5–11 s), then one glance to a random side, sometimes a glance back
     let (mut acc, mut k) = (0.0, 0.0);
@@ -2141,12 +2339,16 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
         x.o.bsd = (ov.bsd_left || x.o.bsd.0, ov.bsd_right || x.o.bsd.1);
     }
     let calm = matches!(scene, Scene::Lead | Scene::Cruise);
-    if calm && ov.focus {
+    // The section moods keep their own gaze even with a far lead in focus.
+    let section_mood =
+        scene == Scene::Cruise && (out.signals.section_active || ov.section_cheer.is_some());
+    if calm && ov.focus && !section_mood {
         x.lead_look(out.t);
         // Keep the upward gaze and shorter scans, but let ordinary cruise
         // vary the eye shape. Close lead and acquisition keep their own pose.
         if scene == Scene::Cruise && ov.acquire == 0.0 {
             cruise_eyes(x, out.t, true);
+            faint_smile(x, out.t);
         }
         if ov.acquire > 0.0 {
             x.o.acquiring = true;
