@@ -1,8 +1,14 @@
 //! The optional CCNC display stream and the per-side hold policy from ccnc-hda1.
+#[cfg(any(feature = "native", test))]
 use openpilot_cereal::log_capnp::event;
+#[cfg(any(feature = "native", test))]
 use serde::Deserialize;
 
+#[cfg(feature = "native")]
 pub(crate) const SERVICE: &str = "customReservedRawData2";
+const HIGH_SPEED_MPS: f64 = 60. / 3.6;
+const SOLID_CONFIRM_M: f64 = 12.;
+#[cfg(any(feature = "native", test))]
 const MAX_AGE_NS: u64 = 500_000_000;
 /// ccnc_lane_marking.HOLD_S: a confirmed head fills a missing one this long.
 const HOLD_S: f64 = 5.;
@@ -22,6 +28,7 @@ struct Marking {
     reset_ns: u64,
 }
 
+#[cfg(any(feature = "native", test))]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WirePacket<'a> {
@@ -35,6 +42,7 @@ struct WirePacket<'a> {
     right: Option<WireSide<'a>>,
 }
 
+#[cfg(any(feature = "native", test))]
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireSide<'a> {
@@ -57,6 +65,7 @@ impl LaneMarking {
             .is_some_and(|(yellow, expires)| yellow && now_ns <= expires)
     }
 
+    #[cfg(any(feature = "native", test))]
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
         if bytes.len() > 16 * 1024 {
             return None;
@@ -149,8 +158,55 @@ impl Head {
 }
 
 #[derive(Clone, Copy, Default)]
+enum DashDisplay {
+    #[default]
+    Off,
+    Dashed,
+    Confirming {
+        frame: u32,
+        meters: f64,
+    },
+}
+
+impl DashDisplay {
+    // Count only intervals between consecutive solid observations. A held
+    // head can preserve the dash, but cannot confirm new paint.
+    fn update(self, i: &Conditions, dashed: bool, confirmed: bool) -> Self {
+        if dashed {
+            return Self::Dashed;
+        }
+        if matches!(self, Self::Off)
+            || i.changing
+            || !i.speed.is_finite()
+            || i.speed < HIGH_SPEED_MPS
+        {
+            return Self::Off;
+        }
+        if !confirmed {
+            return Self::Dashed;
+        }
+        // Match the existing 0.2 s display time limit, restarting on a gap.
+        let meters = match self {
+            Self::Confirming { frame, meters } if i.frame.wrapping_sub(frame) <= 20 => {
+                meters + i.speed * (f64::from(i.frame.wrapping_sub(frame)) * 0.01)
+            }
+            _ => 0.,
+        };
+        if meters >= SOLID_CONFIRM_M {
+            Self::Off
+        } else {
+            Self::Confirming {
+                frame: i.frame,
+                meters,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 struct Side {
     heads: [Head; 2],
+    dash_display: DashDisplay,
     reset_ns: u64,
     green: Option<bool>,
     green_s: f64,
@@ -173,6 +229,7 @@ impl Side {
         if marking.reset_ns > self.reset_ns {
             self.reset_ns = marking.reset_ns;
             self.heads = [Head::default(); 2];
+            self.dash_display = DashDisplay::Off;
         }
         let now = f64::from(i.frame) * 0.01;
         let dt = self
@@ -201,8 +258,11 @@ impl Side {
                 .map(|(value, _)| value)
         };
         let slow = i.speed < 2.;
-        let dash = self.heads[0].update(fresh(marking.kind), now, slow, i.changing);
-        let yellow = self.heads[1].update(fresh(marking.color), now, slow, i.changing);
+        let kind = fresh(marking.kind);
+        let color = fresh(marking.color);
+        let dash = self.heads[0].update(kind, now, slow, i.changing);
+        let yellow = self.heads[1].update(color, now, slow, i.changing);
+        let previous = std::mem::take(&mut self.dash_display);
         if self.heads[1].last.is_none() {
             14
         } else if self.low
@@ -214,7 +274,12 @@ impl Side {
             4
         } else {
             let green = self.green == Some(true) && i.lat_active;
-            match (green, yellow == Some(false) && dash == Some(true)) {
+            let confirmed = kind == Some(false)
+                && color == Some(false)
+                && i.probs.is_some_and(|p| p[side] >= 0.5);
+            self.dash_display =
+                previous.update(i, yellow == Some(false) && dash == Some(true), confirmed);
+            match (green, !matches!(self.dash_display, DashDisplay::Off)) {
                 (false, false) => 2,
                 (true, false) => 6,
                 (false, true) => 8,
@@ -273,6 +338,98 @@ mod tests {
         }
     }
 
+    const SOLID: Marking = Marking {
+        kind: Some((false, u64::MAX)),
+        color: Some((false, u64::MAX)),
+        reset_ns: 0,
+    };
+    const DASH: Marking = Marking {
+        kind: Some((true, u64::MAX)),
+        ..SOLID
+    };
+
+    #[test]
+    fn highway_short_solid_pulse_and_immediate_dash_return() {
+        let mut side = Side::default();
+        let mut i = Conditions {
+            speed: 105. / 3.6,
+            ..cond()
+        };
+        assert_eq!(side.code(&i, 1, DASH, 0), 10);
+        // 28 ticks at 105 km/h cover just over 8 m.
+        for frame in 1..=28 {
+            i.frame = frame;
+            assert_eq!(side.code(&i, 1, SOLID, 0), 10);
+        }
+        i.frame = 29;
+        assert_eq!(side.code(&i, 1, DASH, 0), 10);
+        for frame in 30..=72 {
+            i.frame = frame;
+            assert_eq!(side.code(&i, 1, SOLID, 0), if frame < 72 { 10 } else { 6 });
+        }
+        i.frame = 73;
+        assert_eq!(side.code(&i, 1, DASH, 0), 10);
+    }
+
+    #[test]
+    fn solid_requires_twelve_continuous_meters() {
+        let mut i = Conditions {
+            speed: 20.,
+            lat_active: false,
+            ..cond()
+        };
+        let mut side = Side::default();
+        assert_eq!(side.code(&i, 0, DASH, 0), 8);
+        for frame in (5..=55).step_by(5) {
+            i.frame = frame;
+            assert_eq!(side.code(&i, 0, SOLID, 0), 8);
+        }
+        for (mark, probs) in [
+            (Marking::default(), i.probs),
+            (SOLID, None),
+            (SOLID, Some([0.49; 2])),
+        ] {
+            let mut s = side;
+            let mut input = Conditions {
+                frame: 60,
+                probs,
+                ..i
+            };
+            assert_eq!(s.code(&input, 0, mark, 0), 8);
+            input.probs = i.probs;
+            for frame in (65..=125).step_by(5) {
+                input.frame = frame;
+                assert_eq!(s.code(&input, 0, SOLID, 0), if frame < 125 { 8 } else { 2 });
+            }
+        }
+        let yellow = Marking {
+            color: Some((true, u64::MAX)),
+            ..SOLID
+        };
+        let reset = Marking {
+            reset_ns: 1,
+            ..SOLID
+        };
+        let changing = Conditions {
+            changing: true,
+            ..i
+        };
+        let slow = Conditions {
+            speed: 59. / 3.6,
+            ..i
+        };
+        for (input, mark, expected) in [
+            (&i, yellow, 4),
+            (&i, reset, 2),
+            (&changing, SOLID, 2),
+            (&slow, SOLID, 2),
+        ] {
+            let mut s = side;
+            assert_eq!(s.code(input, 0, mark, 1), expected);
+            assert!(matches!(s.dash_display, DashDisplay::Off));
+        }
+    }
+
     #[test]
     fn ccnc_lane_packet_head_age_and_invalid_envelope() {
         let t = 1_000_000_000;
@@ -311,9 +468,16 @@ mod tests {
             i.frame = step * 5;
             assert_eq!(display.update(mark, now, &i), Some([4, 14]), "{step}");
         }
-        let unknown = LaneMarking::read(&event(t + 1_100_000_000, json!({"type": "unknown", "color": "unknown"}), true));
+        let unknown = LaneMarking::read(&event(
+            t + 1_100_000_000,
+            json!({"type": "unknown", "color": "unknown"}),
+            true,
+        ));
         i.frame = 110;
-        assert_eq!(display.update(unknown, t + 1_100_000_000, &i), Some([4, 14]));
+        assert_eq!(
+            display.update(unknown, t + 1_100_000_000, &i),
+            Some([4, 14])
+        );
         i.frame = 700;
         assert_eq!(display.update(unknown, t + 7_000_000_000, &i), None);
     }
