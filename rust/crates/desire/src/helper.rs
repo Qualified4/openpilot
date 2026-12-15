@@ -5,8 +5,8 @@ use crate::{
         observer::{ModelIndicator, ObserverInput},
     },
     lever::{
-        LEVER_REQUEST_WAIT_S, LaneCrossing, LaneSettled, LeverChoice, LeverForcedTurn,
-        LeverRequestWait, STALK_QUEUE_GUARD_S, lever_maneuver,
+        lever_maneuver, LaneCrossing, LaneSettled, LeverChoice, LeverForcedTurn, LeverRequestWait,
+        LEVER_REQUEST_WAIT_S, STALK_QUEUE_GUARD_S,
     },
     side::SideState,
     types::{
@@ -109,6 +109,8 @@ pub struct DesireHelper {
     pub auto_turn_signal: u8,
     #[serde(skip)]
     pub auto_turn_signal_lane_change: bool,
+    #[serde(skip)]
+    pub atc_lane_change: bool,
     /// Tesla automatic turn signals (carrot `tesla_auto_signals`).
     #[serde(skip)]
     pub tesla: Tesla,
@@ -196,6 +198,7 @@ impl Default for DesireHelper {
             indicator_journal_time: 0.,
             auto_turn_signal: 0,
             auto_turn_signal_lane_change: false,
+            atc_lane_change: false,
             tesla: Tesla::default(),
             assistant: crate::indicator::assistant::AssistantLane::default(),
         }
@@ -431,6 +434,12 @@ impl DesireHelper {
             self.tesla.lane_direction = if atc == 1 { 1 } else { 2 };
         }
         if permitted && direction == 0 && !self.tesla.journey.consumed {
+            // Preserve the old max(40).min(250) fallback for NaN as well.
+            let signal_horizon = if car.v_ego.is_nan() {
+                40.
+            } else {
+                (car.v_ego * 8. + 20.).clamp(40., 250.)
+            };
             if self.tesla.lane_direction != 0 {
                 direction = self.tesla.lane_direction;
             } else if !self.tesla.lane_completed
@@ -439,7 +448,7 @@ impl DesireHelper {
                 && matches!(self.atc_type.as_str(), "atc left" | "atc right")
                 && matches!(nav.x_turn_info, 1 | 2)
                 && 0. < nav.x_dist_to_turn
-                && nav.x_dist_to_turn <= (car.v_ego * 8. + 20.).max(40.).min(250.)
+                && nav.x_dist_to_turn <= signal_horizon
             {
                 direction = if nav.x_turn_info == 1 { 1 } else { 2 };
             }
@@ -704,7 +713,8 @@ impl DesireHelper {
             };
             // ccnc-hda1: a StripNet yellow solid on that side waits like the
             // camera's yellow line (LaneChangeYellowSolid, gated in drivingd).
-            let line_allowed = line_allowed && !(self.config.yellow_solid && input.yellow_solid[index]);
+            let line_allowed =
+                line_allowed && !(self.config.yellow_solid && input.yellow_solid[index]);
             side.compute_available(line_allowed, self.config.bsd < 0);
             side.update_triggers();
         }
@@ -1337,6 +1347,17 @@ impl DesireHelper {
         // preLaneChange is excluded: indicate only actual lane changes.
         let turning = matches!(self.desire, 1 | 2);
         let changing = matches!(self.lane_change_state, State::Starting | State::Finishing);
+        // Capture provenance only at admission. A released stalk or subsequent
+        // navigation request cannot reclassify a manual maneuver.
+        if !changing {
+            self.atc_lane_change = false;
+        } else if matches!(previous_state, State::Off | State::PreLaneChange) {
+            self.atc_lane_change = self.lane_change_state == State::Starting
+                && pure_atc
+                && assistant_direction.is_none()
+                && self.atc_active == 1
+                && self.lane_change_direction == atc;
+        }
         let continuing = if self.auto_turn_signal_lane_change {
             changing
         } else {
@@ -1517,6 +1538,7 @@ mod pocket_tests {
             request.car.steering_torque = 1.;
             run(&mut helper, &request, 12);
             assert_eq!(helper.lane_change_state, State::Starting);
+            assert!(!helper.atc_lane_change);
             assert_eq!(helper.blinker_hold_direction, 1);
 
             request.car.left_blindspot = true;
@@ -1649,6 +1671,7 @@ mod pocket_tests {
         nudge.car.steering_torque = 1.;
         step(&mut helper, &nudge);
         assert_eq!(helper.lane_change_state, State::Starting);
+        assert!(helper.atc_lane_change);
         assert_eq!(helper.desire, 3, "laneChangeLeft");
     }
 

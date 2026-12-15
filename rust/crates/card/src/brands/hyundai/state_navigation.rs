@@ -236,6 +236,7 @@ pub fn update(
             .navi_turn
             .update(state.inputs.pt.last_update, turn_distance);
         super::navigation::navi_turn::publish(&mut ret, turn);
+        state.navi_turn.publish_junction(&mut ret);
     }
     Ok(())
 }

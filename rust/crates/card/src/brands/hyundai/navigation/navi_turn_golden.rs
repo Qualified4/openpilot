@@ -127,6 +127,7 @@ fn serialized(turn: Option<super::Turn>) -> (u8, i8, f32) {
 }
 
 struct Replay {
+    preview_ticks: [usize; 2],
     outputs: Vec<Option<(i8, f64)>>,
     elapsed: Duration,
     capacities: [(usize, usize); 2],
@@ -135,6 +136,7 @@ struct Replay {
 fn replay(fixture: &Fixture) -> Replay {
     let mut nt = NaviTurn::default();
     let (mut distance, mut last) = (0f64, None::<u64>);
+    let mut preview_ticks = [0; 2];
     let mut outputs = Vec::with_capacity(fixture.ticks.len());
     let mut elapsed = Duration::ZERO;
     let mut capacities = [(0, 0); 2];
@@ -156,6 +158,12 @@ fn replay(fixture: &Fixture) -> Replay {
         nt.ingest(std::slice::from_ref(&packet), 0);
         let turn = nt.update(tick.time, distance);
         elapsed += start.elapsed();
+        if let Some(&(kind, target)) = nt.junctions.targets.first() {
+            let remaining = target - nt.last_distance.unwrap();
+            if remaining > 0. && remaining <= 600. {
+                preview_ticks[usize::from(kind) - 1] += 1;
+            }
+        }
         outputs.push(turn.map(|t| (t.side, t.distance)));
         if i == 1000 {
             capacities[0] = (nt.pending.capacity(), nt.points.capacity());
@@ -163,6 +171,7 @@ fn replay(fixture: &Fixture) -> Replay {
     }
     capacities[1] = (nt.pending.capacity(), nt.points.capacity());
     Replay {
+        preview_ticks,
         outputs,
         elapsed,
         capacities,
@@ -174,6 +183,10 @@ fn check(name: &str, compressed: &[u8], ticks: usize, active: usize) -> Vec<Opti
     let fixture = load(compressed);
     assert_eq!(fixture.ticks.len(), ticks, "{name} ticks");
     let run = replay(&fixture);
+    eprintln!("{name}: fork/merge preview ticks {:?}", run.preview_ticks);
+    if name == "4a6" {
+        assert!(run.preview_ticks.iter().all(|&ticks| ticks > 0));
+    }
     let mut mismatches = 0;
     for (i, (got, want)) in run.outputs.iter().zip(&fixture.expected).enumerate() {
         let same = match (got, want) {

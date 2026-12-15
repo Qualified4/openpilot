@@ -113,6 +113,8 @@ pub struct Controller {
     pub(crate) big_model_active: bool,
     pub(crate) big_model_ready_time: f64,
     pub(crate) state_machine: StateMachine,
+    #[serde(skip)]
+    pub(crate) atc_lane_previous: Option<openpilot_cereal::log_capnp::LaneChangeState>,
     pub(crate) atc_type_previous: String,
     pub(crate) atc_turn_start: u64,
     #[serde(skip)]

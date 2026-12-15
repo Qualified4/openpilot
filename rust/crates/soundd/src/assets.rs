@@ -21,7 +21,7 @@ const SOUNDS: &[(u16, &str, Option<usize>)] = &[
     (13, "traffic_sign_changed.wav", None),
     (19, "audio_traffic_error.wav", None),
     (20, "audio_car_watchout.wav", None),
-    (14, "audio_lane_change.wav", None),
+    (14, "prompt.wav", Some(1)), // ATC lane start: one non-verbal cue
     (22, "audio_stopstop.wav", None),
     (15, "audio_stopping.wav", None),
     (16, "audio_auto_hold.wav", None),
@@ -97,4 +97,35 @@ pub fn resolve(folder: &Path, fallback: &Path, filename: &str) -> Result<PathBuf
         }
     }
     Err(Error::MissingAsset(filename.into()))
+}
+
+#[test]
+fn lane_change_selects_one_prompt_chime() {
+    let &(alert, name, loops) = SOUNDS.iter().find(|entry| entry.0 == 14).unwrap();
+    assert_eq!((name, loops), ("prompt.wav", Some(1)));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../openpilot/selfdrive/assets/sounds")
+        .join(name);
+    let samples = wave::load(&path, 1.).unwrap();
+    let mut policy = crate::Policy::new(
+        vec![Sound {
+            alert,
+            samples,
+            loops,
+        }],
+        false,
+    );
+    policy.step(&crate::Input {
+        updated_selfdrive: true,
+        alert: 14,
+        alert_type: "audioLaneChange/warning".into(),
+        ..Default::default()
+    });
+    let mut playback = policy.playback;
+    assert_eq!(playback.alert, 14);
+    let mut out = vec![0.; playback.sounds[0].samples.len()];
+    playback.render(&mut out).unwrap();
+    assert!(out.iter().any(|x| *x != 0.));
+    playback.render(&mut out).unwrap();
+    assert!(out.iter().all(|x| *x == 0.));
 }

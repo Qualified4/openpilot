@@ -165,6 +165,7 @@ pub fn apply_desire(
     let direction = |value: u8| log_capnp::LaneChangeDirection::try_from(u16::from(value));
     let nanos = |seconds: f64| (seconds * 1e9) as u64;
     meta.set_auto_turn_signal(direction(helper.auto_turn_signal)?);
+    meta.set_atc_lane_change(helper.atc_lane_change);
     meta.set_auto_turn_signal_lane_change(helper.auto_turn_signal_lane_change);
     meta.set_auto_turn_signal_direction(direction(helper.tesla.signal_direction)?);
     meta.set_auto_turn_signal_request_id(helper.tesla.signal_request_id);
@@ -183,4 +184,27 @@ pub fn apply_desire(
     meta.set_indicator_prepare_direction(direction(prepare)?);
     meta.set_indicator_prepare_source(source);
     Ok(())
+}
+
+#[test]
+fn atc_origin_round_trips_alongside_lane_state() {
+    let mut message = capnp::message::Builder::new_default();
+    let mut model = message.init_root::<model_data_v2::Builder>();
+    let mut helper = DesireHelper::new(false, None);
+    helper.lane_change_state = State::Starting;
+    helper.lane_change_direction = 2;
+    for origin in [true, false] {
+        helper.atc_lane_change = origin;
+        apply_desire(model.reborrow(), &helper).unwrap();
+        let meta = model.reborrow_as_reader().get_meta().unwrap();
+        assert_eq!(meta.get_atc_lane_change(), origin);
+        assert_eq!(
+            meta.get_lane_change_state().unwrap(),
+            log_capnp::LaneChangeState::LaneChangeStarting
+        );
+        assert_eq!(
+            meta.get_lane_change_direction().unwrap(),
+            log_capnp::LaneChangeDirection::Right
+        );
+    }
 }

@@ -10,6 +10,7 @@ use openpilot_cereal::car_capnp::car_state;
 
 pub const SEGMENT: u32 = 0x4B9;
 pub const STUB: u32 = 0x4BF;
+const PROSHORT: u32 = 0x4BA;
 pub const POSITION: u32 = 0x4B4;
 pub const HDA: u32 = 0x4A3;
 /// Explicit stock TBT. Once seen, geometry must never stand in for it (upstream latch).
@@ -31,6 +32,7 @@ const BURST_MAX: usize = 500;
 enum Kind {
     Segment = 0,
     Stub = 1,
+    Proshort = 2,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,14 +60,76 @@ pub struct Turn {
     pub distance: f64,
 }
 
+/// Display-only horizon. Keep separate from the selected-route city turns:
+/// the stock navigator also supplies junctions on the unguided path (route 0).
+#[derive(Default)]
+struct Junctions {
+    route: Option<(u8, u8)>,
+    targets: Vec<(u8, f64)>,
+}
+
+impl Junctions {
+    fn segment(&mut self, raw: u64) {
+        if raw == u64::MAX {
+            return;
+        }
+        let path = ((raw >> 13) & 63) as u8;
+        let mode = ((raw >> 22) & 3) as u8;
+        let route = (mode <= 1 && !matches!(path, 0 | 63) && raw & 0x1fff != 0x1fff)
+            .then_some((path, mode));
+        if route != self.route || route.is_none() {
+            self.targets.clear();
+        }
+        self.route = route;
+    }
+
+    fn record(&mut self, frame: Kind, raw: u64, distance: f64) {
+        let path = ((raw >> 13) & 63) as u8;
+        let offset = raw & 0x1fff;
+        if self.route.map(|r| r.0) != Some(path) || !(1..=2000).contains(&offset) {
+            return;
+        }
+        let kind = match frame {
+            Kind::Stub => match (raw >> 24) & 255 {
+                0x49 => 1,
+                0x01 => 2,
+                _ => return,
+            },
+            Kind::Proshort if (raw >> 53) & 31 == 16 => match (raw >> 33) & 1023 {
+                1 => 1,
+                2 => 2,
+                _ => return,
+            },
+            _ => return,
+        };
+        let target = distance + offset as f64;
+        // Repeated horizons and a nearby taper must not push the preview forward.
+        if self
+            .targets
+            .iter()
+            .any(|&(k, t)| k == kind && (target - t).abs() <= 35.)
+        {
+            return;
+        }
+        let index = self.targets.partition_point(|&(_, t)| t < target);
+        if index < MAX_POINTS {
+            if self.targets.len() == MAX_POINTS {
+                self.targets.pop();
+            }
+            self.targets.insert(index, (kind, target));
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct NaviTurn {
     pending: Vec<Receipt>,
-    counts: [usize; 2],
+    junctions: Junctions,
+    counts: [usize; 3],
     position: Option<(u64, u64)>,
     hda: Option<(u64, u8)>,
     explicit_tbt_seen: bool,
-    seen: [u64; 2],
+    seen: [u64; 3],
     path: Option<u8>,
     route_time: u64,
     reset_time: u64,
@@ -87,7 +151,7 @@ impl NaviTurn {
     /// `update` (an error return) is dropped first, so storage is bounded per cycle.
     pub fn ingest(&mut self, packets: &[Packet], ecan: u8) {
         self.pending.clear();
-        self.counts = [0; 2];
+        self.counts = [0; 3];
         for packet in packets {
             for frame in packet.frames.iter().filter(|frame| frame.bus == ecan) {
                 if frame.address == EXPLICIT_TBT {
@@ -102,6 +166,7 @@ impl NaviTurn {
                 match frame.address {
                     SEGMENT => self.receive(Kind::Segment, time, raw),
                     STUB => self.receive(Kind::Stub, time, raw),
+                    PROSHORT if (raw >> 53) & 31 == 16 => self.receive(Kind::Proshort, time, raw),
                     POSITION => self.position = Some((time, raw)),
                     HDA => self.hda = Some((time, (raw & 7) as u8)),
                     _ => {}
@@ -128,7 +193,9 @@ impl NaviTurn {
         self.path = None;
         self.points.clear();
         self.reset_time = now;
-        self.seen = [now; 2];
+        self.junctions.route = None;
+        self.junctions.targets.clear();
+        self.seen = [now; 3];
     }
 
     /// `now` is the parser's last packet time and `distance` the odometer before this
@@ -138,6 +205,8 @@ impl NaviTurn {
         if !distance.is_finite() {
             self.path = None;
             self.points.clear();
+            self.junctions.route = None;
+            self.junctions.targets.clear();
             self.pending.clear();
             return None;
         }
@@ -165,7 +234,14 @@ impl NaviTurn {
         if !live || tbt {
             self.points.clear();
         }
-        if self.counts.iter().any(|&count| count > BURST_MAX) {
+        if age(now, self.route_time).is_none_or(|a| a > ROUTE_MAX_AGE_NS) {
+            self.junctions.route = None;
+        }
+        if !live || self.junctions.route.is_none() {
+            self.junctions.targets.clear();
+        }
+        self.junctions.targets.retain(|&(_, t)| t > distance);
+        if self.counts[..2].iter().any(|&count| count > BURST_MAX) {
             // A lost reset in an unalignable burst must not leave old turns armed.
             self.pending.clear();
             self.reset(now);
@@ -182,9 +258,20 @@ impl NaviTurn {
             let slot = &mut self.seen[receipt.kind as usize];
             *slot = (*slot).max(receipt.time);
             match receipt.kind {
-                Kind::Segment => self.segment(receipt.time, receipt.raw),
-                Kind::Stub => {
-                    if live && !tbt && receipt.time > self.reset_time && self.path.is_some() {
+                Kind::Segment => {
+                    self.junctions.segment(receipt.raw);
+                    self.segment(receipt.time, receipt.raw);
+                }
+                Kind::Stub | Kind::Proshort => {
+                    if live {
+                        self.junctions.record(receipt.kind, receipt.raw, distance);
+                    }
+                    if receipt.kind == Kind::Stub
+                        && live
+                        && !tbt
+                        && receipt.time > self.reset_time
+                        && self.path.is_some()
+                    {
                         self.stub(receipt.time, receipt.raw, distance);
                     }
                 }
@@ -225,6 +312,18 @@ impl NaviTurn {
         })
     }
 
+    pub fn publish_junction(&self, ret: &mut car_state::Builder<'_>) {
+        let Some(&(kind, target)) = self.junctions.targets.first() else {
+            return;
+        };
+        let remaining = target - self.last_distance.unwrap_or_default();
+        if remaining > 0. && remaining <= 600. {
+            ret.set_vehicle_navi_junction_type(kind);
+            ret.set_vehicle_navi_junction_distance(remaining as f32);
+            ret.set_vehicle_navi_junction_side(0);
+        }
+    }
+
     fn segment(&mut self, time: u64, raw: u64) {
         if raw == u64::MAX {
             return; // Padding neither cancels nor renews the selected route.
@@ -253,6 +352,8 @@ impl NaviTurn {
             return;
         }
         if attr & 8 == 0 {
+            self.junctions.targets.clear();
+            self.junctions.route = None;
             // Most probable path: never an instruction, and it ends the selected route.
             self.points.clear();
             self.path = None;
@@ -445,6 +546,45 @@ mod tests {
     }
 
     #[test]
+    fn stock_junction_preview_uses_odometer_and_never_frw_info_alone() {
+        for (branch, kind) in [(0x49, 1), (0x01, 2)] {
+            let mut rig = Rig::new();
+            let read = |rig: &Rig| {
+                let mut message = Builder::new_default();
+                let mut cs = message.init_root::<car_state::Builder>();
+                rig.nt.publish_junction(&mut cs);
+                let cs = cs.into_reader();
+                (
+                    cs.get_vehicle_navi_junction_type(),
+                    cs.get_vehicle_navi_junction_distance(),
+                    cs.get_vehicle_navi_junction_side(),
+                )
+            };
+            rig.tick(1.1, &[frame(HDA, u64::MAX)]);
+            assert_eq!(read(&rig), (0, 0., 0));
+            let stub = frame(STUB, stub_raw(1500, 8, 0, 0, branch, 0, 0, 0));
+            let zone = frame(PROSHORT, 1500 | 8 << 13 | u64::from(kind) << 33 | 16 << 53);
+            rig.tick(1.2, std::slice::from_ref(&stub));
+            assert_eq!(rig.nt.junctions.targets.len(), 1);
+            rig.tick(1.3, &[stub, zone.clone()]);
+            assert_eq!(rig.nt.junctions.targets.len(), 1);
+            rig.distance = 899.;
+            rig.tick(30., &heartbeat(0));
+            assert_eq!(read(&rig), (0, 0., 0));
+            rig.distance = 900.;
+            rig.tick(31., &heartbeat(0));
+            assert_eq!(read(&rig), (kind, 600., 0));
+            rig.distance = 1501.;
+            rig.tick(52., &heartbeat(0));
+            assert_eq!(read(&rig), (0, 0., 0));
+            rig.tick(52.1, &[zone]);
+            assert_eq!(rig.nt.junctions.targets.len(), 1);
+            rig.tick(52.2, &[route(2, 8)]);
+            assert!(rig.nt.junctions.targets.is_empty());
+        }
+    }
+
+    #[test]
     fn unsupported_cars_keep_schema_defaults_and_supported_inactive_is_minus_one() {
         let mut message = Builder::new_default();
         message.init_root::<car_state::Builder>();
@@ -610,7 +750,7 @@ mod tests {
                 0,
             );
             assert!(n.nt.pending.is_empty());
-            assert_eq!(n.nt.counts, [0, 0]);
+            assert_eq!(n.nt.counts, [0, 0, 0]);
             assert_eq!((n.nt.position, n.nt.hda), before);
         }
     }
@@ -704,7 +844,7 @@ mod tests {
             assert_eq!(n.tick(2.04, &burst), OFF);
             assert_eq!(
                 (n.nt.path, n.nt.reset_time, n.nt.seen),
-                (None, ns(2.04), [ns(2.04); 2])
+                (None, ns(2.04), [ns(2.04); 3])
             );
             assert!(n.nt.points.is_empty());
             // Stubs at the reset are refused; the next valid SEGMENT reopens the route.

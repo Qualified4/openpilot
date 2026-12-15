@@ -1147,6 +1147,7 @@ struct ModelDataV2 {
     assistantLaneSignalId @38 :Text; # Set only after ordinary lane-change admission; direction is laneChangeDirection.
     assistantLaneSignalRoute @39 :Text; # Empty outside voice maneuvers, otherwise ordinary, native or the selected adapter instance.
     laneChangeDouble @40 :Bool; # carrot-wip @37 (ours: cameraYawTrim/calibrationYaw* @35..37, assistantLaneSignal* @38/39) moved to @40. joongyu01: a double one-touch queued a second lane change (until it starts); cluster message
+    atcLaneChange @41 :Bool; # Latched ATC origin for the current lane change, audio only.
 
 
     deprecated :group {

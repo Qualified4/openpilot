@@ -15,6 +15,27 @@ use openpilot_ui_framework::{
     text::Font,
     text_layout,
 };
+fn junction_label(kind: u8, metres: f32) -> Option<String> {
+    if !(metres > 0. && metres <= 600.) {
+        return None;
+    }
+    let label = match kind {
+        1 => "FORK",
+        2 => "MERGE",
+        _ => return None,
+    };
+    Some(format!("{label} {:.0}m", metres.ceil()))
+}
+
+#[test]
+fn stock_preview_has_no_inferred_direction() {
+    assert_eq!(junction_label(1, 600.).as_deref(), Some("FORK 600m"));
+    assert_eq!(junction_label(2, 0.4).as_deref(), Some("MERGE 1m"));
+    assert_eq!(junction_label(1, 601.), None);
+    assert_eq!(junction_label(1, 0.), None);
+    assert_eq!(junction_label(0, 500.), None);
+}
+
 fn styled_flat(
     draw: &mut dyn Draw,
     value: &str,
@@ -173,6 +194,31 @@ impl Hud {
                     ],
                     size,
                     tint,
+                    Anchor::LeftTop,
+                )?;
+            }
+        }
+        let topic = messages
+            .state
+            .topic("carState")
+            .map_err(crate::Error::from)?;
+        if topic.alive && topic.valid {
+            let car = messages::car_state(&messages.state)?;
+            if let Some(label) = junction_label(
+                car.get_vehicle_navi_junction_type(),
+                car.get_vehicle_navi_junction_distance(),
+            ) {
+                let size = 22.;
+                let measured = text_layout::measure(draw, Font::Display, &label, size, 0.);
+                styled_flat(
+                    draw,
+                    &label,
+                    [
+                        (x + width * 0.90 + 50. - f64::from(measured.x) * 0.5).trunc(),
+                        y - 52.,
+                    ],
+                    size,
+                    WHITE,
                     Anchor::LeftTop,
                 )?;
             }
