@@ -80,6 +80,7 @@ pub fn front_lead(data: &mut Values, input: LeadDisplayInput<'_>) -> Result<(), 
         );
         return Ok(());
     };
+    second_front_lead(data, leads, path, lead.d_rel)?;
     let stock = get(data, "FF_LATERAL")?;
     let stock = if stock >= 6.4 { stock - 12.8 } else { stock };
     let lateral = lead::lateral(lead, path)?;
@@ -96,6 +97,45 @@ pub fn front_lead(data: &mut Values, input: LeadDisplayInput<'_>) -> Result<(), 
             ("FF_LATERAL", clip(hud.unwrap_or(lateral), -6.4, 6.3)),
         ],
     );
+    Ok(())
+}
+
+// Each 0x162 starts from a fresh camera snapshot. Leaving an empty OEM slot
+// untouched clears the previous overlay and preserves any stock cone or box.
+fn second_front_lead(
+    data: &mut Values,
+    leads: &[Lead],
+    path: (&[f64], &[f64]),
+    nearest_distance: f64,
+) -> Result<(), Error> {
+    if data.get("FF_DETECT_ALT") != Some(&0.) {
+        return Ok(());
+    }
+    // Only leadOne and leadTwo are supplied, so at most one can be farther.
+    let Some(second) = leads.iter().find(|candidate| {
+        candidate.d_rel - nearest_distance >= 5.
+            && lead::nearest(std::slice::from_ref(candidate)).is_some()
+    }) else {
+        return Ok(());
+    };
+    let lateral = lead::lateral(second, path)?;
+    if !lateral.is_finite() || lateral.abs() > 1.8 {
+        return Ok(());
+    }
+
+    // Reuse decoded keys. The packer wraps negative offsets into seven bits
+    // for both FF_LATERAL fields.
+    for (name, value) in [
+        ("FF_DISTANCE_ALT", clip(second.d_rel, 0.1, 204.5)),
+        ("FF_LATERAL_ALT", clip(lateral, -6.4, 6.3)),
+        ("FF_DETECT_ALT", 2.),
+    ] {
+        if let Some(field) = data.get_mut(name) {
+            *field = value;
+        } else {
+            return Ok(());
+        }
+    }
     Ok(())
 }
 
@@ -184,4 +224,114 @@ pub fn driver_monitoring_alert(
         }
     }
     Ok(MonitoringSound::None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::wire::{values, CanWriter};
+    use super::*;
+    use std::path::Path;
+
+    fn camera() -> Values {
+        values(&[
+            ("FF_DETECT", 0.),
+            ("FF_DISTANCE", 0.),
+            ("FF_LATERAL", 0.),
+            ("FF_DETECT_ALT", 0.),
+            ("FF_DISTANCE_ALT", 204.6),
+            ("FF_LATERAL_ALT", 0.),
+        ])
+    }
+
+    fn car(d_rel: f64, y_rel: f64) -> Lead {
+        Lead {
+            status: true,
+            d_rel,
+            y_rel,
+            ..Lead::default()
+        }
+    }
+
+    fn display(stock: &Values, leads: &[Lead]) -> Values {
+        let mut frame = stock.clone();
+        front_lead(&mut frame, (leads, (&[0., 40.], &[0., 2.]), true, None)).unwrap();
+        frame
+    }
+
+    #[test]
+    fn second_car_uses_path_and_inclusive_thresholds_in_either_order() {
+        let near = car(15., 0.);
+        let far = car(20., 0.8);
+        for leads in [[far, near], [near, far]] {
+            let data = display(&camera(), &leads);
+            assert_eq!(data["FF_DISTANCE"], 15.);
+            assert_eq!(data["FF_DETECT_ALT"], 2.);
+            assert_eq!(data["FF_DISTANCE_ALT"], 20.);
+            assert_eq!(data["FF_LATERAL_ALT"], -1.8);
+        }
+        let data = display(&camera(), &[near, car(210., -2.)]);
+        assert_eq!(data["FF_DISTANCE_ALT"], 204.5);
+        assert_eq!(data["FF_LATERAL_ALT"], 0.);
+    }
+
+    #[test]
+    fn empty_camera_clears_overlay_when_second_car_is_missing_or_invalid() {
+        let stock = camera();
+        let near = car(15., 0.);
+        assert_eq!(display(&stock, &[near, car(20., 0.)])["FF_DETECT_ALT"], 2.);
+        for second in [
+            car(19.99, 0.),
+            car(20., 0.81),
+            car(20., -2.81),
+            car(f64::NAN, 0.),
+            car(f64::INFINITY, 0.),
+            car(20., f64::NAN),
+            Lead {
+                v_rel: f64::INFINITY,
+                ..car(20., 0.)
+            },
+            Lead {
+                status: false,
+                ..car(20., 0.)
+            },
+        ] {
+            assert_eq!(display(&stock, &[near, second])["FF_DETECT_ALT"], 0.);
+        }
+        assert_eq!(display(&stock, &[near])["FF_DETECT_ALT"], 0.);
+        assert_eq!(display(&stock, &[])["FF_DETECT_ALT"], 0.);
+    }
+
+    #[test]
+    fn stock_cone_keeps_all_three_fields() {
+        let mut stock = camera();
+        set(
+            &mut stock,
+            &[
+                ("FF_DETECT_ALT", 4.),
+                ("FF_DISTANCE_ALT", 12.),
+                ("FF_LATERAL_ALT", 12.7),
+            ],
+        );
+        let data = display(&stock, &[car(15., 0.), car(20., 0.)]);
+        for field in ["FF_DETECT_ALT", "FF_DISTANCE_ALT", "FF_LATERAL_ALT"] {
+            assert_eq!(data[field], stock[field]);
+        }
+    }
+
+    #[test]
+    fn negative_offsets_wrap_identically_in_ccnc_frame() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
+        let mut writer = CanWriter::new(&path).unwrap();
+        let data = display(&camera(), &[car(10., 0.7), car(20., 0.2)]);
+        let frame = writer.frame("CCNC_0x162", 0, &data, None).unwrap();
+        assert_eq!(frame.address, 0x162);
+        assert_eq!(frame.data[10] & 0x7f, 128 - 12);
+        assert_eq!(frame.data[13] & 0x7f, frame.data[10] & 0x7f);
+        assert_eq!(frame.data[11] & 0x1f, 2);
+        assert_eq!(
+            u16::from_le_bytes([frame.data[11], frame.data[12]]) >> 5,
+            200
+        );
+    }
 }
