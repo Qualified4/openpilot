@@ -329,18 +329,27 @@ impl Signals {
         self.slowing_for(Source::Bump)
     }
 
+    pub fn atc_braking(&self) -> bool {
+        self.slowing_for(Source::Atc)
+    }
+
     fn slowing_for(&self, source: Source) -> bool {
         self.source == source && self.slowing_for_target()
     }
 
-    /// Something ahead holds the car below the set speed. Deliberately blind to the car's own speed
-    /// and to the plan: a car at its target, or one held lower by a lead, is still under that limit.
+    /// Something ahead slows the moving car below the set speed.
     pub fn slowing_for_target(&self) -> bool {
+        self.limited_by_target() && !self.standstill
+    }
+
+    /// Something ahead holds the target below the set speed, moving or stopped. Deliberately blind
+    /// to the car's own speed and to the plan: a car at its target, or one held lower by a lead, is
+    /// still under that limit.
+    pub fn limited_by_target(&self) -> bool {
         self.started
             && self.enabled
             && self.long_active
             && self.car_fresh
-            && !self.standstill
             && self.source != Source::None
             && self.set_kph < 255.
             && (2.0..self.set_kph).contains(&self.desired_speed)

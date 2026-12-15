@@ -359,3 +359,126 @@ fn the_drawn_eyes_hop_and_come_back() {
     );
     assert_eq!(height(Some(JOLT_SECS)), rest);
 }
+
+/// A bump the navigation never announced, as hard as the six of 4ce.
+const STRONG: (f32, f32) = (2.0, -0.2);
+
+fn unguided() -> Car {
+    let mut car = Car::new();
+    car.s.bump_guided_ns = None;
+    car.s.bump_distance = 0.0;
+    car
+}
+
+#[test]
+fn an_unannounced_bump_needs_two_hard_hits_in_a_row() {
+    let mut car = unguided();
+    car.calm(0.5);
+    assert_eq!(car.step(STRONG, 50), None, "one hit is not a bump");
+    assert_eq!(car.step(STRONG, 50), Some(0.0));
+
+    for weak in [
+        HIT,
+        (1.59, 0.3),
+        (3.0, 0.179),
+        (f32::NAN, 0.3),
+        (3.0, f32::NAN),
+    ] {
+        let mut car = unguided();
+        for sample in [STRONG, weak, STRONG, weak, weak, weak] {
+            assert_eq!(car.step(sample, 50), None, "{weak:?}");
+        }
+    }
+    let mut car = unguided();
+    assert!(car.step((1.6, 0.18), 50).is_none());
+    assert!(
+        car.step((-1.6, -0.18), 50).is_some(),
+        "exactly at the limits"
+    );
+
+    for (gap, bounce) in [(79, true), (80, false)] {
+        let mut car = unguided();
+        car.step(STRONG, 50);
+        assert_eq!(car.step(STRONG, gap).is_some(), bounce, "{gap} ms apart");
+    }
+    for speed in [0.0, 2.0] {
+        let mut car = unguided();
+        car.s.v_ego = speed;
+        car.step(STRONG, 50);
+        assert_eq!(car.step(STRONG, 50), None, "{speed} m/s");
+    }
+}
+
+#[test]
+fn a_guided_hit_and_an_unguided_hit_are_no_pair() {
+    let pose = |ms: u64, (acc_z, gyro_y): (f32, f32)| PoseSample {
+        mono_ns: ms * 1_000_000,
+        acc_z,
+        gyro_y,
+    };
+    let mut watch = super::super::bump::BumpWatch::new();
+    let mut s = Car::new().s;
+    s.bump_guided_ns = Some(1_000_000_000);
+    s.live_pose = Some(pose(1_000, STRONG));
+    assert_eq!(watch.step(1.0, &s, false), None, "a guided hit");
+    // The guidance runs out between two samples 50 ms apart.
+    s.live_pose = Some(pose(1_050, STRONG));
+    assert_eq!(
+        watch.step(11.1, &s, false),
+        None,
+        "an unguided hit, not its pair"
+    );
+    s.live_pose = Some(pose(1_100, STRONG));
+    assert_eq!(watch.step(11.15, &s, false), Some(0.0));
+}
+
+#[test]
+fn an_unannounced_bump_keeps_every_guard() {
+    // warnings
+    let mut watch = super::super::bump::BumpWatch::new();
+    let mut s = unguided().s;
+    for (i, ms) in [1_000u64, 1_050, 1_100].into_iter().enumerate() {
+        s.live_pose = Some(PoseSample {
+            mono_ns: ms * 1_000_000,
+            acc_z: STRONG.0,
+            gyro_y: STRONG.1,
+        });
+        assert_eq!(watch.step(1.0 + i as f64 * 0.05, &s, true), None);
+    }
+    // the cooldown
+    let mut car = unguided();
+    car.step(STRONG, 50);
+    assert_eq!(car.step(STRONG, 50), Some(0.0));
+    for _ in 0..39 {
+        assert_ne!(car.step(STRONG, 50), Some(0.0));
+    }
+    assert_eq!(car.step(STRONG, 50), Some(0.0));
+    // the pose clock going back
+    let mut car = unguided();
+    car.step(STRONG, 50);
+    car.mono_ms -= 500;
+    assert_eq!(car.step(STRONG, 50), None);
+    assert_eq!(
+        car.step(STRONG, 50),
+        None,
+        "the sample that went back is no first hit"
+    );
+    assert_eq!(car.step(STRONG, 50), Some(0.0));
+    // losing the car
+    let mut car = unguided();
+    car.step(STRONG, 50);
+    car.s.car_fresh = false;
+    assert_eq!(car.step(STRONG, 50), None);
+}
+
+/// The announced path keeps its softer limits next to the new one.
+#[test]
+fn an_announced_bump_still_bounces_on_soft_hits() {
+    let mut car = Car::new();
+    assert!(car.bounces());
+    let mut car = unguided();
+    assert!(
+        !car.bounces(),
+        "HIT alone is too soft without the announcement"
+    );
+}

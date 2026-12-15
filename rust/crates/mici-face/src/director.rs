@@ -3095,7 +3095,6 @@ impl Director {
 
     /// P3/P4: what the car is doing when nothing more urgent is up.
     fn state_scene(&self, s: &Signals, gear: Gear, gas: bool, steer_override: bool) -> Scene {
-        let navigating = |source: Source| s.enabled && s.source == source;
         if gear == Gear::Reverse {
             Scene::GearR
         } else if s.left_blinker && s.right_blinker {
@@ -3113,7 +3112,8 @@ impl Director {
             Scene::EgpuLoading
         } else if !self.face_found && !s.face_detected {
             Scene::DmSearch
-        } else if navigating(Source::Atc) || (s.enabled && s.atc_active) {
+        } else if s.atc_braking() || (s.enabled && s.atc_active && !s.standstill) {
+            // Stopped, the turn ahead waits for the light, the hold or the stop.
             Scene::Atc
         } else if s.curve_braking() {
             Scene::Curve
@@ -3162,7 +3162,8 @@ impl Director {
                 scene,
                 Scene::Takeover | Scene::Hands | Scene::SteerSat | Scene::Unresp
             );
-        let corner = if s.slowing_for_target() {
+        let corner = if s.limited_by_target() {
+            // Stopped under a target, the target and the set speed both stay.
             Corner::Speed { slowing: true }
         } else if !corner_scene
             || !s.enabled

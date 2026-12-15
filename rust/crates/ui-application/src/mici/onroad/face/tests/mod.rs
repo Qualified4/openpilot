@@ -954,6 +954,7 @@ fn curve_and_atc_direction() {
         &mut now,
         Signals {
             source: Source::Atc,
+            atc_active: true,
             turn_dir: 1,
             turn_dist: 120,
             ..driving()
@@ -2697,7 +2698,9 @@ mod extra_cues {
             let (mut d, now) = settled_at_fifty();
             let o = d.step(now + DT, s);
             assert_ne!(o.scene, Scene::Bump);
-            assert_ne!(o.overlays.corner, Corner::Speed { slowing: true });
+            // Stopped under the bump's target, the target and set speed stay in the corner.
+            let pair = Corner::Speed { slowing: true };
+            assert_eq!(o.overlays.corner == pair, s.standstill, "{s:?}");
         }
     }
 
@@ -3823,7 +3826,9 @@ fn school_needs_a_lower_target_and_control_of_the_car() {
         let (mut d, now) = settled();
         let out = d.step(now + DT, candidate);
         assert_ne!(out.scene, Scene::School);
-        assert_ne!(out.overlays.corner, Corner::Speed { slowing: true });
+        // Stopped under the school's target, the target and set speed stay in the corner.
+        let pair = Corner::Speed { slowing: true };
+        assert_eq!(out.overlays.corner == pair, candidate.standstill);
         let t = targets(&out, &DAY);
         assert_eq!(t.props[p::I_SCHOOL] + t.props[p::LIMIT], 0.);
     }
@@ -7673,5 +7678,41 @@ mod slow_deceleration {
             }
             assert_eq!(shown, Some(scene), "{name}");
         }
+    }
+}
+
+/// 4ce: stopped at a light with a turn 757 m ahead, the face waits with the light, not the turn.
+#[test]
+fn a_turn_ahead_waits_while_the_car_is_stopped() {
+    let turn = |standstill: bool, atc_active: bool, traffic: u8| Signals {
+        source: Source::Atc,
+        desired_speed: 41.,
+        set_kph: 80.,
+        atc_active,
+        turn_dir: 1,
+        turn_dist: 757,
+        v_ego: if standstill { 0. } else { 12. },
+        standstill,
+        traffic,
+        ..driving()
+    };
+    for (s, want) in [
+        (turn(true, false, 1), Scene::TrafficLight),
+        (turn(true, true, 1), Scene::TrafficLight),
+        (turn(true, true, 2), Scene::TrafficLight),
+        (turn(true, true, 0), Scene::Stop),
+        (turn(false, false, 0), Scene::Atc),
+        (turn(false, true, 0), Scene::Atc),
+        (
+            Signals {
+                source: Source::None,
+                ..turn(false, true, 0)
+            },
+            Scene::Atc,
+        ),
+    ] {
+        let (mut d, mut now) = settled();
+        let scene = last(&run(&mut d, &mut now, s, 0.5)).scene;
+        assert_eq!(scene, want, "stopped {} atc {}", s.standstill, s.atc_active);
     }
 }

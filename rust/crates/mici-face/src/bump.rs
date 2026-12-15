@@ -1,5 +1,7 @@
 //! Crossing a speed bump: when the car really goes over one, and the two small bounces of the face.
-//! Thresholds come from the owner's routes 4b6 and 4bb (`livePose`, 20 Hz).
+//! Thresholds come from the owner's routes 4b6 and 4bb (`livePose`, 20 Hz); the unannounced ones
+//! from 4ce, where six bumps the navigation missed peaked at 2.6-5.5 m/s² and 0.27-0.48 rad/s over
+//! 9-15 samples while the road's own jolts stayed single samples under 2.2 m/s² and 0.22 rad/s.
 use super::{
     math::{clamp, sin},
     signals::Signals,
@@ -15,6 +17,9 @@ const ARM_SECS: f64 = 1.5;
 const MIN_SPEED: f32 = 2.0;
 const ACC_Z: f32 = 1.3;
 const GYRO_Y: f32 = 0.08;
+/// Without an announcement only a harder jolt counts.
+const UNGUIDED_ACC_Z: f32 = 1.6;
+const UNGUIDED_GYRO_Y: f32 = 0.18;
 /// Two hits in a row must be this close, or they are not the same impact.
 const MAX_PAIR_NS: u64 = 80_000_000;
 const COOLDOWN_SECS: f64 = 2.0;
@@ -39,16 +44,27 @@ impl PoseSample {
         self.acc_z.is_finite() && self.gyro_y.is_finite()
     }
 
-    fn hits(self) -> bool {
-        self.acc_z.abs() >= ACC_Z && self.gyro_y.abs() >= GYRO_Y
+    fn hits(self, listen: Listen) -> bool {
+        let (acc_z, gyro_y) = match listen {
+            Listen::Guided => (ACC_Z, GYRO_Y),
+            Listen::Unguided => (UNGUIDED_ACC_Z, UNGUIDED_GYRO_Y),
+        };
+        self.acc_z.abs() >= acc_z && self.gyro_y.abs() >= gyro_y
     }
+}
+
+/// How hard a jolt must be: softer for a bump the navigation announced close ahead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Listen {
+    Guided,
+    Unguided,
 }
 
 pub struct BumpWatch {
     guided_ns: Option<u64>,
     near_at: f64,
-    /// Time of the newest sample, and whether it was a hit while listening.
-    last: Option<(u64, bool)>,
+    /// Time of the newest sample, and how it was a hit, if it was one.
+    last: Option<(u64, Option<Listen>)>,
     fired_at: f64,
     playing: bool,
 }
@@ -87,7 +103,7 @@ impl BumpWatch {
         if let (Some(pose), Some((newest, _))) = (s.live_pose, self.last) {
             if pose.mono_ns < newest {
                 self.reset(now);
-                self.last = Some((pose.mono_ns, false));
+                self.last = Some((pose.mono_ns, None));
                 return None;
             }
         }
@@ -104,9 +120,13 @@ impl BumpWatch {
         if guided && s.bump_distance > 0.0 && s.bump_distance <= NEAR_M {
             self.near_at = now;
         }
-        let listening =
-            guided && !warning && now - self.near_at <= ARM_SECS + 1e-6 && s.v_ego > MIN_SPEED;
-        let crossed = self.sample(s.live_pose, listening);
+        let near = guided && now - self.near_at <= ARM_SECS + 1e-6;
+        let listen = (!warning && s.v_ego > MIN_SPEED).then_some(if near {
+            Listen::Guided
+        } else {
+            Listen::Unguided
+        });
+        let crossed = self.sample(s.live_pose, listen);
         if crossed && now - self.fired_at >= COOLDOWN_SECS - 1e-6 {
             self.fired_at = now;
             self.playing = true;
@@ -116,19 +136,20 @@ impl BumpWatch {
         self.playing.then_some(age)
     }
 
-    /// True on the second of two consecutive hits.
-    fn sample(&mut self, pose: Option<PoseSample>, listening: bool) -> bool {
-        let Some(pose) = pose.filter(|_| listening) else {
-            self.last = self.last.map(|(at, _)| (at, false));
+    /// True on the second of two consecutive hits heard the same way.
+    fn sample(&mut self, pose: Option<PoseSample>, listen: Option<Listen>) -> bool {
+        let (Some(pose), Some(listen)) = (pose.filter(|p| p.is_finite()), listen) else {
+            self.last = self.last.map(|(at, _)| (at, None));
             return false;
         };
-        let hit = pose.hits();
+        let hit = pose.hits(listen).then_some(listen);
         match self.last {
             // The UI frame came round before the next sample.
             Some((at, _)) if pose.mono_ns == at => false,
             last => {
                 self.last = Some((pose.mono_ns, hit));
-                hit && last.is_some_and(|(at, was)| was && pose.mono_ns - at < MAX_PAIR_NS)
+                hit.is_some()
+                    && last.is_some_and(|(at, was)| was == hit && pose.mono_ns - at < MAX_PAIR_NS)
             }
         }
     }

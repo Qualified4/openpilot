@@ -1513,3 +1513,29 @@ fn a_target_arriving_with_a_turn_on_the_same_source_has_the_centre() {
         (Some(80), 125)
     );
 }
+
+/// Stopped under a turn's 41 with the set speed at 80: both numbers stay in the corner.
+#[test]
+fn a_target_stays_in_the_corner_while_stopped() {
+    let mut st = Stage::new(80.);
+    let moving = turn_ahead(Source::Atc, 80., 41.);
+    for _ in 0..100 {
+        st.step(moving);
+    }
+    let stopped = Signals {
+        v_ego: 0.,
+        standstill: true,
+        traffic: 1,
+        ..moving
+    };
+    for i in 0..100 {
+        st.step(stopped);
+        let t = &st.rig.targets;
+        assert_eq!(
+            (t.corner_target, t.corner_set),
+            (Some(41), Some(80)),
+            "frame {i}"
+        );
+    }
+    assert_eq!(st.out.unwrap().scene, Scene::TrafficLight);
+}

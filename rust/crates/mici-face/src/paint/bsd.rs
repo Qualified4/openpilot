@@ -42,8 +42,7 @@ impl Lines {
             return None;
         }
         let half = (H / 2.0 - 24.0) * k;
-        let top = if side == 0 { 64.0 } else { 24.0 };
-        Some(((H / 2.0 - half).max(top), H / 2.0 + half, k))
+        Some((H / 2.0 - half, H / 2.0 + half, k))
     }
 
     pub fn draw(&self, pen: &mut Pen<'_>, c: Rgb, t: f32) -> Result<(), Error> {
@@ -75,11 +74,11 @@ mod tests {
     }
 
     #[test]
-    fn full_lines_keep_the_original_place_and_length() {
+    fn full_lines_are_equally_long_on_both_sides() {
         let mut lines = Lines::default();
         let mut t = 0.0;
         run(&mut lines, &mut t, [true, true], 1.0);
-        assert_eq!(lines.span(0), Some((64.0, 216.0, 1.0)));
+        assert_eq!(lines.span(0), Some((24.0, 216.0, 1.0)));
         assert_eq!(lines.span(1), Some((24.0, 216.0, 1.0)));
     }
 
