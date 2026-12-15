@@ -697,7 +697,11 @@ fn the_section_drive_counts_down_once_then_lands_and_frees_the_face() {
         println!("4c3 lead={lead}: pops {pops}, big {big} frames, corner {corner:?}, held {held}");
         assert_eq!((pops, previous, landed), (1, 105, true));
         assert!((347..=348).contains(&big), "{big}");
-        assert_eq!(corner, [105, 126, 123, 105, 100, 105, 100, 105, 100]);
+        let expected: Vec<_> = (105..=129)
+            .rev()
+            .chain([126, 123, 105, 100, 105, 100, 105, 100])
+            .collect();
+        assert_eq!(corner, expected);
         assert!(held > 1500);
         assert!((st.split() - 1.).abs() < 0.01);
     }
@@ -721,7 +725,7 @@ fn only_a_lower_camera_is_announced_again() {
     assert!(count(camera_at(100, 129.), 160).0 > 40);
     assert_eq!(count(hold(126.), 60), (0, 126, Scene::Cruise));
     // The camera at the end of the section: the braking face, the number stays in the corner.
-    assert_eq!(count(camera_at(100, 120.), 60), (0, 105, Scene::Cam));
+    assert_eq!(count(camera_at(100, 120.), 60), (0, 120, Scene::Cam));
     assert_eq!(count(hold(100.), 60), (0, 100, Scene::Cruise));
     // A lower one ahead, from the section and while already slowing for a camera. Inside a section
     // the navigation keeps naming the section's own limit.
@@ -733,9 +737,9 @@ fn only_a_lower_camera_is_announced_again() {
     };
     let (big, val, scene) = count(inside, 160);
     assert!((66..=67).contains(&big), "{big}");
-    assert_eq!((val, scene), (84, Scene::Cam));
+    assert_eq!((val, scene), (99, Scene::Cam));
     let (big, val, _) = count(camera_at(60, 83.), 160);
-    assert_eq!((big, val), (66, 63));
+    assert_eq!((big, val), (66, 83));
     // The braking curve running down to it changes nothing.
     for kph in 63..=82 {
         assert_eq!(count(camera_at(60, (145 - kph) as f32), 8).0, 0);
@@ -815,7 +819,7 @@ fn countdown_ignores_short_rebounds_and_yields_to_the_driver() {
         ..camera_at(100, 124.)
     };
     assert_eq!(numbers(&mut st, &[(turn, 5.)]), [(135, 66)]);
-    assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (105, 135));
+    assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (124, 135));
 }
 
 #[test]
@@ -840,7 +844,7 @@ fn a_low_limit_does_not_blur_the_target_of_a_higher_one() {
         for i in 0..60 {
             st.step(s);
             assert_eq!(
-                st.rig.targets.corner_target,
+                st.out.unwrap().overlays.target_kph,
                 Some(s.camera_limit * 105 / 100),
                 "frame {i}"
             );
@@ -882,7 +886,8 @@ fn the_target_follows_the_drivers_own_factor() {
         for _ in 0..80 {
             st.step(at(100, 149.));
         }
-        assert_eq!(st.rig.targets.val, percent);
+        assert_eq!(st.out.unwrap().overlays.target_kph, Some(percent));
+        assert_eq!(st.rig.targets.corner_target, Some(149));
         for _ in 0..80 {
             st.step(Signals {
                 navi_target: 100,
@@ -891,7 +896,11 @@ fn the_target_follows_the_drivers_own_factor() {
                 ..at(80, 140.)
             });
         }
-        assert_eq!(st.rig.targets.val, 80 * percent / 100);
+        assert_eq!(
+            st.out.unwrap().overlays.target_kph,
+            Some(80 * percent / 100)
+        );
+        assert_eq!(st.rig.targets.corner_target, Some(140));
     }
 }
 
@@ -916,7 +925,8 @@ fn a_new_limit_never_borrows_the_old_target() {
             assert!(!st.big());
         } else {
             assert_eq!((st.big(), st.rig.targets.val), (true, 104), "{i}");
-            assert_eq!(st.rig.targets.corner_target, Some(94));
+            assert_eq!(st.out.unwrap().overlays.target_kph, Some(94));
+            assert_eq!(st.rig.targets.corner_target, Some(104));
         }
     }
 }
@@ -1205,4 +1215,60 @@ fn a_curve_target_wavering_by_a_few_kph_holds_still() {
     }
     // 5 km/h is a real change and passes at once, a small one that stays passes after a second.
     assert_eq!(shown, [75, 71, 76, 74]);
+}
+
+/// 4cc--1, 16:46:25.10 onwards. The driver raises the setting through a falling target.
+#[test]
+fn camera_setting_returns_before_the_countdown_takes_over() {
+    let mut st = Stage::new(110.);
+    for kph in [85., 90., 95., 100., 105., 110.] {
+        for _ in 0..8 {
+            st.step(open(kph));
+        }
+    }
+    let mut flying = 0;
+    let mut after = Vec::new();
+    for i in 0..160 {
+        let set = match i {
+            0..=3 => 115.,
+            4..=12 => 120.,
+            13..=16 => 125.,
+            _ => 130.,
+        };
+        let desired = 113
+            - [14, 31, 47, 63, 91, 107, 124, 139]
+                .into_iter()
+                .filter(|&at| i >= at)
+                .count() as i32;
+        st.step(Signals {
+            v_cruise: set,
+            set_kph: set,
+            ..camera_at(100, desired as f32)
+        });
+        let t = st.rig.targets;
+        assert_eq!(t.corner_target, Some(desired));
+        if st.big() {
+            assert_eq!(t.val, set as i32);
+        } else if st.rig.v(F::Nm) > 0.02 {
+            flying += 1;
+            assert_eq!(t.val, 130);
+            assert_eq!(digits(&st.rig.digits), 130);
+        }
+        if !st.big() && after.last() != Some(&st.rig.pair.limit) {
+            after.push(st.rig.pair.limit);
+        }
+        if i == 0 || i == 83 {
+            let mut raster = Raster::new(W as usize, H as usize);
+            st.frame(&mut raster, 1.);
+            let shown: String = raster
+                .texts
+                .iter()
+                .filter(|t| t.len() == 1 && t.as_bytes()[0].is_ascii_digit())
+                .map(String::as_str)
+                .collect();
+            assert!(shown.contains(&desired.to_string()), "{i} {shown}");
+        }
+    }
+    assert!(flying > 0);
+    assert_eq!(after, [109, 108, 107, 106, 105]);
 }

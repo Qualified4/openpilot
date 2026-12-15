@@ -5808,6 +5808,109 @@ fn tunnel_light_sensor_nan_is_ignored_and_missing_baseline_expires() {
 }
 
 #[test]
+fn tunnel_exit_needs_a_recent_rise_and_accepts_late_sunlight() {
+    for (inside, outside, delay, expected) in [
+        (94., 96., 0, true),
+        (94.1, 96., 0, false),
+        (90., 72., 0, false),
+        (97., 97., 0, false),
+        (90., 95.9, 0, false),
+        (90., 96., 16, true),
+        (90., 96., 17, false),
+    ] {
+        let mut d = Director::new();
+        let mut now = 0.;
+        run(
+            &mut d,
+            &mut now,
+            Signals {
+                navi_tunnel: true,
+                light_sensor: inside,
+                ..driving()
+            },
+            4.,
+        );
+        for i in 0..=25 {
+            now += DT;
+            let light_sensor = if i < 5 + delay { inside } else { outside };
+            let o = d.step(
+                now,
+                Signals {
+                    light_sensor,
+                    ..driving()
+                },
+            );
+            if i >= 5 {
+                assert_eq!(o.scene, Scene::TunnelExit);
+                assert_eq!(
+                    o.overlays.tunnel_day,
+                    expected && i >= 5 + delay,
+                    "{inside} {outside} {delay} {i}"
+                );
+                assert!((o.t - (i - 5) as f32 * DT as f32).abs() < 0.001);
+            }
+        }
+    }
+}
+
+#[test]
+fn delayed_tunnel_sunlight_eases_in_without_restarting_the_exit() {
+    for delay in [8, 12, 16] {
+        let mut d = Director::new();
+        let mut now = 0.;
+        let mut s = Signals {
+            navi_tunnel: true,
+            light_sensor: 90.,
+            ..driving()
+        };
+        run(&mut d, &mut now, s, 4.);
+        s.navi_tunnel = false;
+        let dim = run(&mut d, &mut now, s, (5 + delay) as f64 * DT);
+        let mut prev = targets(&last(&dim), &DAY);
+        assert_eq!((prev.squint_b, prev.sep_delta), (0., 0.));
+        s.light_sensor = 96.;
+        for i in 0..=8 {
+            now += DT;
+            let o = d.step(now, s);
+            assert_eq!(o.scene, Scene::TunnelExit);
+            assert!(o.overlays.tunnel_day);
+            assert!((o.t - (delay + i) as f32 * DT as f32).abs() < 0.001);
+            let tg = targets(&o, &DAY);
+            if i == 0 {
+                assert_eq!((tg.squint_b, tg.sep_delta), (0., 0.));
+            } else if i <= 5 {
+                assert!(tg.squint_b > prev.squint_b && tg.sep_delta < prev.sep_delta);
+            }
+            assert!((tg.squint_b - prev.squint_b).abs() < 0.08);
+            assert!((tg.sep_delta - prev.sep_delta).abs() < 1.5);
+            prev = tg;
+        }
+        assert_eq!((prev.squint_b, prev.sep_delta), (0.21, -4.));
+    }
+}
+
+#[test]
+fn tunnel_exit_uses_only_the_last_two_seconds_of_rises() {
+    for (frames, day) in [(45, true), (46, false)] {
+        let mut d = Director::new();
+        let mut now = 0.;
+        let mut s = Signals {
+            navi_tunnel: true,
+            light_sensor: 90.,
+            ..driving()
+        };
+        run(&mut d, &mut now, s, 4.);
+        s.light_sensor = 96.;
+        // A step at frame 0 qualifies through frame 9. Confirmation is five frames after exit.
+        run(&mut d, &mut now, s, (frames - 1) as f64 * DT);
+        s.navi_tunnel = false;
+        let exit = run(&mut d, &mut now, s, 6. * DT);
+        assert_eq!(last(&exit).scene, Scene::TunnelExit);
+        assert_eq!(last(&exit).overlays.tunnel_day, day);
+    }
+}
+
+#[test]
 fn tunnel_rlog_replay_transitions_cleanly() {
     // Default synthetic profile matching 00000487--261543f518--18--rlog.zst (60s daytime tunnel),
     // or full 1200-frame real rlog TSV when `MICI_TUNNEL_RLOG_TSV` is provided.

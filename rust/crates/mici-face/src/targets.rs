@@ -312,6 +312,13 @@ pub struct Targets {
     pub halo_col: Option<Rgb>,
 }
 
+impl Targets {
+    /// During a camera slowdown the driver can temporarily take over the big digits.
+    pub(crate) fn camera_setting(&self) -> bool {
+        self.camera_braking && self.corner_set == Some(self.val)
+    }
+}
+
 impl Default for Targets {
     fn default() -> Self {
         let mut face = [0.0; FACE_COUNT];
@@ -551,7 +558,8 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     };
     x.eye(if ov.eye_on { eye_on } else { pal.eye });
     let target = ov
-        .target_kph
+        .camera_countdown
+        .or(ov.target_kph)
         .unwrap_or_else(|| s.desired_speed.round() as i32)
         .clamp(0, 999);
     // Default to the corner speed. A live camera countdown can override the centre below.
@@ -1458,7 +1466,12 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
         Scene::TunnelExit => {
             if ov.tunnel_day {
-                let env = smootherstep(t / 0.78) * (1.0 - smootherstep((t - 1.35) / 1.65));
+                // The lower lid and eye spacing have no springs. Ease in late sunlight
+                // without restarting the exit clock or extending its original fade.
+                let ramp = ov
+                    .tunnel_upgrade_age
+                    .map_or(1.0, |age| smootherstep(age / 0.28));
+                let env = ramp * smootherstep(t / 0.78) * (1.0 - smootherstep((t - 1.35) / 1.65));
                 x.set(F::Ew, 66.0 * (1.0 + 0.04 * env));
                 x.set(F::Eh, 78.0 * (1.0 - 0.11 * env));
                 x.set(F::Er, 31.0);
@@ -1953,7 +1966,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         }
     }
     dm_gauge(&mut x, out, pal);
-    finish(&mut x, out, pal);
+    finish(&mut x, out, pal, target);
     x.o
 }
 
@@ -2091,7 +2104,7 @@ fn dm_gauge(x: &mut T, out: &Output, pal: &Palette) {
 }
 
 /// Shared tail of mockup `targets()`: eGPU badge, blinker arrows, steering lean, Wi-Fi and the corner speed.
-fn finish(x: &mut T, out: &Output, pal: &Palette) {
+fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
     let s = &out.signals;
     let ov = &out.overlays;
     let scene = out.scene;
@@ -2279,9 +2292,6 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
                 .set_kph
                 .unwrap_or_else(|| s.v_cruise.round() as i32)
                 .clamp(0, 999);
-            let target = ov
-                .target_kph
-                .unwrap_or_else(|| s.desired_speed.round() as i32);
             if slowing && target > 0 {
                 x.o.corner_target = Some(target);
                 x.o.corner_set = (target + 1..250).contains(&set).then_some(set);
@@ -2320,7 +2330,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
         x.on(p::LIMIT, 1.);
     }
     if s.camera_braking() || s.bump_braking() || s.school_braking() {
-        x.o.val = ov.target_kph.unwrap_or(s.desired_speed.round() as i32);
+        x.o.val = target;
         if s.camera_braking() && x.o.face[F::Nm as usize] > 0. {
             x.o.val = ov.rolling_speed.unwrap_or(x.o.val);
         }

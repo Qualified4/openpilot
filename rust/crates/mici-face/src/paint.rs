@@ -1872,7 +1872,8 @@ impl Painter {
         let limit = format_num(pair.limit, &mut buf);
         let limit_width = limit.len() as f32 * CW * SC;
         let flight = flight.filter(|_| rig.targets.corner_target.is_some());
-        if q > 0.02 && flight.is_none() {
+        let setting_in_flight = flight.is_some() && rig.targets.camera_setting();
+        if q > 0.02 && (flight.is_none() || setting_in_flight) {
             // The set speed coming home pushes it off the edge while it folds up.
             let sc = SC * lerp(0.2, 1.0, q);
             let left = CX0 - 14.0 * (1.0 - q.min(1.0));
@@ -1892,7 +1893,7 @@ impl Painter {
                 )?;
             }
         }
-        if !pair.has_set {
+        if !pair.has_set || setting_in_flight {
             return Ok(());
         }
         let sc = lerp(SC, SIDE, q);
@@ -2669,7 +2670,13 @@ impl Painter {
         }
 
         // ---- the set speed in the bottom-left corner ----
-        let corner = |i: f32| CX0 + (len.round() - i - 0.5) * CW * SC;
+        let (left, scale) = if back && nm > 0.02 && tg.camera_setting() {
+            let width = format_num(rig.pair.limit, &mut [0; 4]).len() as f32 * CW * SC;
+            (CX0 + width + SIDE_GAP, SIDE)
+        } else {
+            (CX0, SC)
+        };
+        let corner = |i: f32| left + (len.round() - i - 0.5) * CW * scale;
         let digit_at = |j: usize| digits.get(j..j + 1).unwrap_or("");
         if back && nm > 0.02 {
             // With no speed waiting in the corner there is nowhere to fly to: it fades where it is.
@@ -2682,7 +2689,7 @@ impl Painter {
                     pen,
                     Face::Num,
                     digit_at(j),
-                    DSIZE * lerp(1.0, SC, ek) * sc,
+                    DSIZE * lerp(1.0, scale, ek) * sc,
                     lerp(fx + (cell_x(i) - fx) * sc, corner(i), ek),
                     lerp(base - CAP * 0.5 * (1.0 - sc), CY0, ek) - sin(PI * ek) * 28.0,
                     Align::Center,

@@ -235,6 +235,8 @@ pub struct Overlays {
     /// Steadied set and target speeds; without a director the signals are rounded as they are.
     pub set_kph: Option<i32>,
     pub target_kph: Option<i32>,
+    /// Current braking curve, independent of both the pass speed and the driver's hand.
+    pub camera_countdown: Option<i32>,
     pub focus: bool,
     pub acquire: f32,
     pub depart: f32,
@@ -251,6 +253,8 @@ pub struct Overlays {
     pub resleep_age: Option<f32>,
     /// True when `Scene::TunnelEntry` / `Scene::TunnelExit` represents a bright daytime contrast.
     pub tunnel_day: bool,
+    /// Seconds since a dim exit brightened. Immediate daytime exits use the normal envelope.
+    pub tunnel_upgrade_age: Option<f32>,
     /// Active single-tap random reaction variant (`Scene::TapReact`).
     pub tap_react: TapReactKind,
     /// Active 24h startup greeting period (`Scene::Greeting`).
@@ -770,6 +774,7 @@ enum TunnelKind {
 struct TunnelCue {
     kind: TunnelKind,
     is_day: bool,
+    upgraded_at: Option<f64>,
     start: f64,
     duration: f64,
 }
@@ -780,13 +785,36 @@ struct TunnelState {
     raw: bool,
     since: f64,
     in_tunnel: bool,
-    entered_day: bool,
+    // Time-stamped samples cover half a second even if the renderer runs faster than 20 Hz.
+    light_history: [Option<(f64, f32)>; 16],
+    next_light: usize,
+    last_rise: Option<f64>,
     outdoor_light: Option<f32>,
     last_light_t: Option<f64>,
     active: Option<TunnelCue>,
 }
 
 impl TunnelState {
+    fn bright_exit(&mut self, now: f64, light: f32) -> bool {
+        if !(0.0..=100.0).contains(&light) {
+            return false;
+        }
+        // Pick the most recent sample at least 0.5 s old. Never bridge a sensor outage.
+        let len = self.light_history.len();
+        let last = self.light_history[(self.next_light + len - 1) % len];
+        if last.is_none_or(|(at, _)| now - at >= 0.04) {
+            self.light_history[self.next_light] = Some((now, light));
+            self.next_light = (self.next_light + 1) % len;
+        }
+        let baseline = (0..len)
+            .filter_map(|i| self.light_history[(self.next_light + len - 1 - i) % len])
+            .find(|(at, _)| now - at >= 0.5 - 1e-6);
+        if baseline.is_some_and(|(at, old)| now - at <= 0.6 && light - old >= 2.0) {
+            self.last_rise = Some(now);
+        }
+        light >= 96.0 && self.last_rise.is_some_and(|at| now - at <= 2.0 + 1e-6)
+    }
+
     fn reset(&mut self, now: f64) {
         *self = Self {
             since: now,
@@ -794,17 +822,12 @@ impl TunnelState {
         };
     }
 
-    fn step(
-        &mut self,
-        now: f64,
-        s: &Signals,
-        gear: Gear,
-        eligible: bool,
-    ) -> Option<(Scene, f64, bool)> {
+    fn step(&mut self, now: f64, s: &Signals, gear: Gear, eligible: bool) -> Option<TunnelCue> {
         if !s.started || !s.car_fresh {
             self.reset(now);
             return None;
         }
+        let bright_exit = self.bright_exit(now, s.light_sensor);
         // Track slow outdoor ambient baseline while outside a tunnel so portal shadowing
         // right before `naviTunnel: 0->1` does not misclassify daytime entry as night.
         // Ignore NaN/non-finite samples and expire stale daytime baselines after sustained loss.
@@ -837,7 +860,6 @@ impl TunnelState {
             self.raw = s.navi_tunnel;
             self.since = now;
             self.in_tunnel = s.navi_tunnel;
-            self.entered_day = false;
             return None;
         }
         if s.navi_tunnel != self.raw {
@@ -856,10 +878,10 @@ impl TunnelState {
                         .flatten();
                     let baseline = fresh_outdoor.or_else(|| light_valid.then_some(s.light_sensor));
                     let is_day = baseline.is_some_and(|l| l >= TUNNEL_DAY_LIGHT_MIN);
-                    self.entered_day = is_day;
                     self.active = Some(TunnelCue {
                         kind: TunnelKind::Entry,
                         is_day,
+                        upgraded_at: None,
                         start: now,
                         duration: if is_day {
                             TUNNEL_DAY_ENTRY_DUR
@@ -868,22 +890,11 @@ impl TunnelState {
                         },
                     });
                 } else {
-                    let is_day = if light_valid && s.light_sensor >= TUNNEL_DAY_LIGHT_MIN {
-                        true
-                    } else if self.entered_day {
-                        if light_valid {
-                            s.light_sensor >= 80.0
-                        } else {
-                            self.last_light_t
-                                .is_some_and(|last| now - last < TUNNEL_LIGHT_EXPIRE)
-                        }
-                    } else {
-                        false
-                    };
-                    self.entered_day = false;
+                    let is_day = bright_exit;
                     self.active = Some(TunnelCue {
                         kind: TunnelKind::Exit,
                         is_day,
+                        upgraded_at: None,
                         start: now,
                         duration: if is_day {
                             TUNNEL_DAY_EXIT_DUR
@@ -893,8 +904,20 @@ impl TunnelState {
                     });
                 }
             } else {
-                self.entered_day = false;
                 self.active = None;
+            }
+        }
+        // Upgrade in place so the exit animation keeps its original phase.
+        if let Some(cue) = self.active.as_mut() {
+            if cue.kind == TunnelKind::Exit
+                && !cue.is_day
+                && !self.raw
+                && now - cue.start <= 0.8 + 1e-6
+                && bright_exit
+            {
+                cue.is_day = true;
+                cue.upgraded_at = Some(now);
+                cue.duration = TUNNEL_DAY_EXIT_DUR;
             }
         }
         self.active = self
@@ -903,13 +926,7 @@ impl TunnelState {
         if !eligible {
             return None;
         }
-        self.active.map(|cue| {
-            let scene = match cue.kind {
-                TunnelKind::Entry => Scene::TunnelEntry,
-                TunnelKind::Exit => Scene::TunnelExit,
-            };
-            (scene, cue.start, cue.is_day)
-        })
+        self.active
     }
 }
 
@@ -1776,7 +1793,7 @@ impl Director {
         let shown = (self.set.kph, self.target.kph);
         self.set.follow(s.v_cruise);
         self.factor.learn(now, &s);
-        // The corner retains the pass speed. The centre follows the braking curve separately.
+        // Keep the pass speed for announcement edges only. Both readouts follow countdown.
         let goal = self
             .approach(&s)
             .map_or(s.desired_speed, |(_, kph)| s.desired_speed.min(kph as f32));
@@ -2055,9 +2072,12 @@ impl Director {
             && !s.right_blinker
             && matches!(scene, Scene::Cruise | Scene::Ready);
         let tunnel = self.tunnel.step(now, &s, gear, tunnel_eligible);
-        if let Some((t_scene, start, _)) = tunnel {
-            timeline = Some((start, 0.0));
-            scene = t_scene;
+        if let Some(cue) = tunnel {
+            timeline = Some((cue.start, 0.0));
+            scene = match cue.kind {
+                TunnelKind::Entry => Scene::TunnelEntry,
+                TunnelKind::Exit => Scene::TunnelExit,
+            };
             ordinary = false;
             dm_look = false;
         }
@@ -2324,7 +2344,10 @@ impl Director {
         } else {
             ParkMood::Normal
         };
-        overlays.tunnel_day = tunnel.is_some_and(|(_, _, is_day)| is_day);
+        if let Some(cue) = tunnel {
+            overlays.tunnel_day = cue.is_day;
+            overlays.tunnel_upgrade_age = cue.upgraded_at.map(|at| (now - at) as f32);
+        }
         overlays.tap_react = self.tap_react;
         overlays.greeting = self.greeting;
         overlays.gaze_react = self.gaze_react;
@@ -2945,6 +2968,7 @@ impl Director {
             },
             set_kph: Some(self.set.kph),
             target_kph: Some(self.target.kph),
+            camera_countdown: s.camera_braking().then_some(self.countdown.kph),
             badge,
             react: self
                 .react

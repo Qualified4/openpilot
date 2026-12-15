@@ -229,6 +229,11 @@ impl CornerPair {
             }
             return;
         }
+        if tg.camera_setting() && (big || flying) {
+            // The setting occupies the centre, so the left slot is already free.
+            self.rest(1.0);
+            self.opacity = 1.0;
+        }
         let fresh = self.opacity == 0.0;
         self.opacity = if tg.corner_target.is_none() || (fresh && !big) {
             1.0
@@ -520,6 +525,16 @@ impl Rig {
             let threshold = if gap.open && !reset { 0.18 } else { 0.25 };
             let open = targets.dm_m == 0.0 || orange - i as f32 >= threshold;
             gap.advance(open, dt, reset, within_amber);
+        }
+        // The set speed is still visible on the way back, even with Nm commanded off.
+        // Keep its digits until the painter hands over to the live corner pair.
+        if targets.camera_braking
+            && self.targets.camera_setting()
+            && targets.face[F::Nm as usize] < 0.5
+            && self.v(F::Nm) > 0.02
+            && targets.corner_set == self.targets.corner_set
+        {
+            targets.val = self.targets.val;
         }
         roll(
             &mut self.digits,
