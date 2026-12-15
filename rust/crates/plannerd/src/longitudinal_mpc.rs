@@ -12,6 +12,7 @@ use std::path::Path;
 mod clearance;
 mod cost;
 mod gaps;
+mod lead_jerk;
 mod obstacles;
 mod safety_gap;
 mod stop_gap;
@@ -82,6 +83,8 @@ pub struct LongitudinalMpc {
     safety_inverse_decel: Option<f64>,
     cutin_credit: safety_gap::CutinCredit,
     approach: safety_gap::Approach,
+    lead_jerk: lead_jerk::LeadJerk,
+    solve_failed: bool,
     gap_states: [LeadGapState; 2],
     gap_predicted_speed: [f64; 13],
     pub gap_margins: [[f64; 2]; 13],
@@ -128,6 +131,8 @@ impl LongitudinalMpc {
             safety_inverse_decel: None,
             cutin_credit: safety_gap::CutinCredit::default(),
             approach: safety_gap::Approach::default(),
+            lead_jerk: lead_jerk::LeadJerk::default(),
+            solve_failed: false,
             gap_states: std::array::from_fn(|_| LeadGapState::default()),
             gap_predicted_speed: [0.; 13],
             gap_margins: [[0.; 2]; 13],
@@ -177,6 +182,7 @@ impl LongitudinalMpc {
         self.safety_inverse_decel = None;
         self.cutin_credit = safety_gap::CutinCredit::default();
         self.approach = safety_gap::Approach::default();
+        self.lead_jerk.clear();
         self.gap_states = std::array::from_fn(|_| LeadGapState::default());
         self.gap_margins = [[0.; 2]; 13];
         self.times = [0.; 4];

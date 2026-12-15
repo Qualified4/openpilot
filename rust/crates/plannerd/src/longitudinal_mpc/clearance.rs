@@ -162,4 +162,31 @@ mod tests {
         let ramped = SafetyGap::update(8., 0.05, carrot.comfort_brake, -0.5, &mut ramp).unwrap();
         assert!(ramped.desired(8.5, 8.5, 6.) <= now);
     }
+
+    #[test]
+    fn the_early_closing_boost_only_widens_the_bump_release_clearance() {
+        let carrot = CarrotPlanner::new(&mut Settings).unwrap();
+        for (speed, lead_speed) in [(20., 14.), (20., 16.), (16.7, 15.), (12., 10.), (12., 6.)] {
+            let clearance = Clearance::new(
+                &carrot,
+                &Frame {
+                    speed,
+                    ..frame(0., true)
+                },
+            )
+            .unwrap();
+            let safe = clearance.safe.unwrap();
+            let raw = safe.distance(speed, clearance.stop) - safe.equivalence(lead_speed)
+                + safe.comfort_time * speed
+                + safe.raw_closing(speed, lead_speed);
+            let wanted = clearance.wanted(lead_speed);
+            assert!(
+                wanted >= raw - 1e-9,
+                "{speed} {lead_speed}: {wanted} < {raw}"
+            );
+            if lead_speed < 8. {
+                assert!((safe.desired(speed, lead_speed, clearance.stop) - raw).abs() < 1e-9);
+            }
+        }
+    }
 }

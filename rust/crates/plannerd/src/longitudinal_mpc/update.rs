@@ -1,4 +1,5 @@
 use super::{
+    lead_jerk::CurrentLead,
     safety_gap::{Geometry, SafetyGap},
     stop_gap::StopGapSample,
     trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, Weights, TIMES,
@@ -229,9 +230,35 @@ impl LongitudinalMpc {
             dt: self.dt,
             a_lamp,
         });
+        let lead_jerk_scale = self.lead_jerk.scale(
+            mode == PlannerMode::Acc && !input.reset && geometry.safe[0].is_some(),
+            &input.radar.lead_one,
+            std::array::from_fn(|index| {
+                leads[index].status.then(|| CurrentLead {
+                    // This frame's lead path (its aLeadK included) against the plan so far, from
+                    // now to 3 s, the same span as the predicted danger margin plus node zero.
+                    margin: TIMES
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, time)| **time < 3.)
+                        .map(|(i, _)| {
+                            let (position, ego) = if i == 0 {
+                                (0., speed)
+                            } else {
+                                (self.x[i][0], self.x[i][1])
+                            };
+                            physical[i][index]
+                                - position
+                                - geometry.danger(index, ego, self.danger_factor)
+                        })
+                        .fold(f64::INFINITY, f64::min),
+                    a_lead: leads[index].a_lead_k,
+                })
+            }),
+        );
         self.set_weights(Weights {
             previous_accel_constraint: input.previous_accel_constraint,
-            jerk_factor: input.carrot.following.jerk_factor,
+            jerk_factor: input.carrot.following.jerk_factor * lead_jerk_scale,
             change_cost_starting: input.change_cost_starting,
             change_cost_factor: request.a_change_cost_factor,
             jerk_cost_factor: request.jerk_cost_factor,
@@ -273,6 +300,7 @@ impl LongitudinalMpc {
             row[7] = stop;
         }
         self.following_time = lead_following;
+        self.solve_failed = false;
         let mut warning = self.run(clock)?;
         if comfort_reliefs.iter().flatten().any(|v| *v != 0.)
             && self.solution_status == 0
@@ -332,6 +360,15 @@ impl LongitudinalMpc {
                 self.predicted_danger_margin = trajectory::numpy_min(&margins);
             }
         }
+        if mode == PlannerMode::Acc
+            && !input.reset
+            && !self.solve_failed
+            && input.radar.lead_one.status
+            && geometry.safe[0].is_some()
+        {
+            self.lead_jerk
+                .record(self.predicted_danger_margin, &input.radar.lead_one);
+        }
         let crashed = TIMES
             .iter()
             .enumerate()
@@ -389,6 +426,7 @@ impl LongitudinalMpc {
         let now = clock();
         let mut warning = None;
         if self.solution_status != 0 {
+            self.solve_failed = true;
             if now > self.last_warning + 5. {
                 self.last_warning = now;
                 warning = Some(self.solution_status);

@@ -73,13 +73,29 @@ impl SafetyGap {
     pub fn comfort_with_closing(self, ego: f64, lead: f64, closing_share: f64) -> f64 {
         // Same share for a stopped and a moving lead. A smaller moving-lead share (0.45 s, cross term
         // 0.45) shortened the target by 4-7 m and made 488 replay troughs stronger (-1.17 -> -1.46).
-        const CLOSING_TIME: f64 = 1.0;
         let (ego, lead) = (ego.max(0.), lead.max(0.));
-        let closing_factor = (1. / (2. * self.brake) - 1. / (2. * EGO_DECEL)).max(0.);
-        let closing = closing_factor * (ego.powi(2) - lead.powi(2)).max(0.)
-            + CLOSING_TIME * (ego - lead).max(0.);
+        let closing = self.closing(ego, lead);
         let fade = 1. - self.fade_weight * (1. - smoothstep((ego - 0.8) / (5.2 - 0.8)));
         (self.comfort_time * ego + closing_share * closing) * fade
+    }
+
+    /// Closing margin for an ego at `ego` closing in on a lead at `lead` (both non-negative).
+    pub(super) fn raw_closing(self, ego: f64, lead: f64) -> f64 {
+        const CLOSING_TIME: f64 = 1.0;
+        let closing_factor = (1. / (2. * self.brake) - 1. / (2. * EGO_DECEL)).max(0.);
+        closing_factor * (ego.powi(2) - lead.powi(2)).max(0.) + CLOSING_TIME * (ego - lead).max(0.)
+    }
+
+    /// The raw closing margin, raised early for a fast lead (8 -> 14 m/s blend) so the gap opens
+    /// before the late part of the approach instead of peaking the decel there. `x * tanh(...)`
+    /// lifts small and mid margins toward 2x and saturates at 34 m; `max` keeps it boost-only, and
+    /// below 8 m/s (slow and stopped leads) the raw margin is used unchanged.
+    fn closing(self, ego: f64, lead: f64) -> f64 {
+        const EARLY_SATURATION: f64 = 34.;
+        let raw = self.raw_closing(ego, lead);
+        let weight = smoothstep((lead - 8.) / (14. - 8.));
+        let early = EARLY_SATURATION * (2. * raw / EARLY_SATURATION).tanh();
+        raw + weight * (raw.max(early) - raw)
     }
 
     pub fn desired(self, ego: f64, lead: f64, stop: f64) -> f64 {
@@ -265,6 +281,9 @@ mod tests {
 
     /// Python prototype values (d3-follow-307b scripts/golden_comfort.py, longitudinal_gap_safe.py with
     /// the 488 closing margin): (lead decel, brake, accel, ego, lead, comfort, desired at 3.5 m).
+    /// The first two rows (lead 15 and 12 m/s) carry the early closing boost for a fast lead
+    /// (comfort and desired +5.671 m and +6.682 m over the prototype). The 10 m/s row's raw margin
+    /// (35 m) is already above the 34 m saturation, so it and the slower rows stay the prototype's.
     const PYTHON_GOLDEN: [(f64, f64, f64, f64, f64, f64, f64); 7] = [
         (
             4.25,
@@ -272,8 +291,8 @@ mod tests {
             -0.5,
             16.7,
             15.0,
-            7.025833333333332,
-            28.93649509803921,
+            12.696881073613344,
+            34.60754283831922,
         ),
         (
             4.25,
@@ -281,8 +300,8 @@ mod tests {
             -1.0,
             16.7,
             12.0,
-            16.77583333333333,
-            48.215906862745086,
+            23.457812704274453,
+            54.89788623368621,
         ),
         (4.25, 2.4, -2.6, 20.0, 10.0, 36.0, 89.73529411764706),
         (
@@ -329,6 +348,55 @@ mod tests {
                 "desired {ego} {lead}: {} vs {desired}",
                 gap.desired(ego, lead, 3.5)
             );
+        }
+    }
+
+    fn gap() -> SafetyGap {
+        SafetyGap::update(4.25, 0.05, 2.4, -1.0, &mut None).unwrap()
+    }
+
+    #[test]
+    fn a_slow_or_stopped_lead_keeps_the_raw_closing_margin() {
+        let gap = gap();
+        for lead in [0., 0.5, 2., 5., 7.5, 7.999] {
+            for ego in [0., 1., 5., 8., 12., 20., 30.] {
+                assert_eq!(
+                    gap.closing(ego, lead),
+                    gap.raw_closing(ego, lead),
+                    "{ego} {lead}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_fast_lead_only_raises_the_closing_margin_and_keeps_it_monotonic() {
+        let gap = gap();
+        for lead in [14., 16., 20., 25.] {
+            let mut previous = 0.;
+            for step in 0..=400 {
+                let ego = lead + f64::from(step) * 0.05;
+                let (closing, raw) = (gap.closing(ego, lead), gap.raw_closing(ego, lead));
+                assert!(closing >= raw, "boost-only {ego} {lead}: {closing} < {raw}");
+                assert!(closing >= previous, "monotonic {ego} {lead}");
+                assert!(closing <= raw.max(34.) + 1e-9, "saturates at 34 m");
+                previous = closing;
+            }
+        }
+        // Small closing gaps get close to twice the raw margin.
+        let raw = gap.raw_closing(15.5, 15.);
+        assert!(gap.closing(15.5, 15.) > 1.9 * raw);
+    }
+
+    #[test]
+    fn the_desired_gap_is_never_shorter_than_with_the_raw_margin() {
+        let gap = gap();
+        // Above 5.2 m/s the fade is 1, so comfort is comfort time plus closing margin exactly.
+        for lead in [0., 6., 8., 10., 12., 14., 20.] {
+            for ego in [8., 14., 20., 28.] {
+                let raw = gap.comfort_time * ego + gap.raw_closing(ego, lead);
+                assert!(gap.comfort(ego, lead) >= raw - 1e-12, "{ego} {lead}");
+            }
         }
     }
 }
