@@ -140,9 +140,11 @@ fn a_car_slower_than_the_limit_still_shows_it() {
     assert!(t.face[F::Nm as usize] > 0.);
 }
 
-/// 05:55:20: the set speed is raised from 109 to 130 with a camera target of 116 already there.
+/// 05:55:20: the driver resumes at 130 (from 109) with a camera target of 116 already there. The
+/// engagement has the face and the pair splits; after that every step of the camera's countdown
+/// takes the centre.
 #[test]
-fn raising_the_set_speed_over_a_waiting_limit_splits_without_the_big_number() {
+fn resuming_over_a_waiting_limit_splits_and_shows_the_countdown() {
     let samples = drive("4bd-resume");
     let raise = samples
         .windows(2)
@@ -150,11 +152,16 @@ fn raising_the_set_speed_over_a_waiting_limit_splits_without_the_big_number() {
         .expect("raised")
         + 1;
     let out = replay(&samples);
+    let mut big = 0;
     for o in &out[raise + 1..] {
         let t = targets(o, &DAY);
         assert!(t.corner_target.is_some() && t.corner_set == Some(130));
-        assert_eq!(t.face[F::Nm as usize], 0.);
+        if t.face[F::Nm as usize] > 0. {
+            big += 1;
+            assert_eq!(Some(t.val), t.corner_target);
+        }
     }
+    assert!(big > 0);
 }
 
 #[test]
@@ -304,56 +311,62 @@ fn paired() -> Stage {
     st
 }
 
-/// 3: only the set speed rolls; the limit and the layout stay.
+/// 3: a new set speed takes the centre and lands back in its own place; the limit and the layout stay.
 #[test]
-fn changing_the_set_speed_under_a_limit_rolls_only_its_own_digits() {
+fn changing_the_set_speed_under_a_limit_shows_it_and_keeps_the_limit() {
     for set in [135., 120., 110.] {
         let mut st = paired();
-        let mut rolled = false;
-        for _ in 0..60 {
+        let mut big = 0;
+        for i in 0..120 {
             st.step(limited(set));
-            rolled |= st.rolling();
-            assert!(!st.big() && st.rig.v(F::Nm) <= 0.02);
-            assert!((st.split() - 1.).abs() < 0.01);
+            if st.big() {
+                big += 1;
+                assert_eq!(st.rig.targets.val, set as i32, "{set} {i}");
+            }
             assert_eq!(st.rig.pair.limit, 105);
         }
-        assert!(rolled);
+        assert!((60..=67).contains(&big), "{set}: {big}");
+        assert!(!st.big() && st.rig.v(F::Nm) <= 0.02);
+        assert!((st.split() - 1.).abs() < 0.01);
         assert_eq!(digits(&st.rig.pair.set), set as i32);
     }
 }
 
-/// 4 and 5: at or under the limit the set speed takes its place, over it they part again.
+/// 4 and 5: at or under the limit the set speed takes its place, over it they part again. Every
+/// turn of the set speed shows in the centre first.
 #[test]
 fn the_set_speed_absorbs_the_limit_and_gives_it_back() {
+    fn turn(st: &mut Stage, set: f32, frames: usize) {
+        for i in 0..frames {
+            st.step(limited(set));
+            if st.big() {
+                assert_eq!(st.rig.targets.val, set as i32, "{set} {i}");
+            }
+        }
+        assert!(!st.big() && st.rig.v(F::Nm) <= 0.02, "{set} landed");
+    }
     for low in [105., 100., 95.] {
         let mut st = paired();
-        let mut seen = Vec::new();
-        for _ in 0..60 {
+        let mut faded = false;
+        for _ in 0..10 {
             st.step(limited(low));
-            assert!(!st.big(), "{low}");
-            seen.push(st.split());
+            // The pair clears out as it stood while the set speed has the centre.
+            assert!(st.big() && (st.rig.pair.opacity == 0. || (st.split() - 1.).abs() < 0.01));
+            faded |= (0.01..0.99).contains(&st.rig.pair.opacity);
         }
-        assert!(seen[2] < 1. && seen.iter().any(|q| (0.2..0.8).contains(q)));
+        assert!(faded);
+        turn(&mut st, low, 110);
         assert!(st.split().abs() < 0.01);
         assert_eq!(digits(&st.rig.pair.set), low as i32);
         assert!(st.rig.colors[SPD]
             .iter()
             .zip(DAY.mint)
             .all(|(a, b)| (a - b).abs() < 0.02));
-        // Still under the limit: another step also stays in the corner.
-        for _ in 0..30 {
-            st.step(limited(low - 5.));
-            assert!(!st.big() && st.split().abs() < 0.01);
-        }
-        let mut peak = 0_f32;
-        let mut rolled = false;
-        for _ in 0..100 {
-            st.step(limited(115.));
-            assert!(!st.big() && st.rig.v(F::Nm) <= 0.02);
-            peak = peak.max(st.split());
-            rolled |= st.rolling();
-        }
-        assert!(rolled && peak > 1.03, "springs into place: {peak}");
+        // Still under the limit: another step stays absorbed.
+        turn(&mut st, low - 5., 120);
+        assert!(st.split().abs() < 0.01);
+        // Over the limit again: the set speed lands back beside it.
+        turn(&mut st, 115., 120);
         assert!((st.split() - 1.).abs() < 0.01);
         assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (105, 115));
     }
@@ -404,9 +417,15 @@ fn turning_back_halfway_never_jumps() {
     let mut st = paired();
     let mut before = st.split();
     for i in 0..200 {
+        let shown = st.rig.pair.opacity > 0.;
         st.step(limited(if i / 4 % 2 == 0 { 100. } else { 130. }));
-        assert!((st.split() - before).abs() < 0.45, "frame {i}");
-        assert!((-0.4..1.4).contains(&st.split()) && !st.big());
+        // The pair may settle while it is cleared out for the number in the centre.
+        if shown && st.rig.pair.opacity > 0. {
+            assert!((st.split() - before).abs() < 0.45, "frame {i}");
+        }
+        assert!((-0.4..1.4).contains(&st.split()));
+        // Each turn is shown, as the set speed it turned to.
+        assert!(!st.big() || [100, 130].contains(&st.rig.targets.val));
         before = st.split();
     }
 }
@@ -433,6 +452,8 @@ fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
         Draw, Error, Font, ImageDraw, Measure, PixelBuffer, Point, Rect, Ring, RoundedOutline,
         TextDraw, TextureResource,
     };
+    /// The limit is drawn at 37.2 and the set speed at 24.8; the big number is far larger.
+    const CORNER_DIGIT_MAX: f32 = 40.;
     struct DigitBoxes(Vec<(u8, f32, f32)>);
     impl Measure for DigitBoxes {
         fn measure(&self, font: Font, text: &str, size: f32, spacing: f32) -> Point {
@@ -446,7 +467,10 @@ fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
                 let w = self
                     .measure(text.font, text.text, text.size, text.spacing)
                     .x;
-                self.0.push((b[0], text.position.x, text.position.x + w));
+                // The big number above draws its own, larger digits.
+                if text.size <= CORNER_DIGIT_MAX {
+                    self.0.push((b[0], text.position.x, text.position.x + w));
+                }
             }
             Ok(())
         }
@@ -481,7 +505,7 @@ fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
 
     let mut st = paired();
     let mut overlap_checked = 0;
-    for frame in 0..60 {
+    for frame in 0..120 {
         st.step(limited(95.));
         let mut boxes = DigitBoxes(Vec::new());
         let mut pen = Pen {
@@ -571,6 +595,8 @@ const SECTION_DRIVE: [(f64, f32, i32, f32, bool); 37] = [
     (89.92, 100., 105, 1., true),
 ];
 const SECTION_DRIVE_SECS: f64 = 105.5;
+/// When the section's own target moves (the average speed correction).
+const SECTION_MOVES: [f64; 8] = [26.97, 31.47, 35.02, 38.57, 59.18, 60.72, 85.87, 89.92];
 
 fn section_drive(at: f64) -> Signals {
     let &(_, desired_speed, navi_target, distance, section) = SECTION_DRIVE
@@ -604,12 +630,13 @@ fn camera_at(posted: i32, desired: f32) -> Signals {
 }
 
 #[test]
-fn the_section_drive_counts_down_once_then_lands_and_frees_the_face() {
+fn the_section_drive_counts_down_then_shows_every_section_target_and_frees_the_face() {
     use super::hud::counting::ALLOCATIONS;
     for lead in [false, true] {
         let mut st = Stage::new(130.);
         let (mut pops, mut up, mut big) = (0, false, 0);
-        let (mut corner, mut held) = (Vec::new(), 0);
+        let (mut corner, mut held, mut section_pops) = (Vec::new(), 0, 0);
+        let mut moves_seen = [false; SECTION_MOVES.len()];
         let mut previous = 130;
         let mut landed = false;
         for i in 0..(SECTION_DRIVE_SECS / DT) as usize {
@@ -640,13 +667,16 @@ fn the_section_drive_counts_down_once_then_lands_and_frees_the_face() {
 
             let t = st.rig.targets;
             let scene = st.out.unwrap().scene;
-            pops += usize::from(st.big() && !up);
+            let popped = st.big() && !up;
+            pops += usize::from(popped);
+            section_pops += usize::from(popped && s.section_hold);
             up = st.big();
             if up {
                 big += 1;
                 assert_eq!(t.val, s.desired_speed as i32, "{at}");
                 assert_eq!(digits(&st.rig.digits), t.val);
-                if t.val != previous {
+                // The approach counts down one km/h at a time.
+                if at < 20. && t.val != previous {
                     assert_eq!(t.val, previous - 1);
                     if previous < 130 {
                         for (place, div) in [1, 10].into_iter().enumerate() {
@@ -666,6 +696,10 @@ fn the_section_drive_counts_down_once_then_lands_and_frees_the_face() {
                     assert!(st.rig.v(F::Nm) > 0.98, "re-entered at {at}");
                 }
             }
+            // Each section target is up soon after it moves; a small step back waits its 1 s.
+            for (m, seen) in SECTION_MOVES.iter().zip(&mut moves_seen) {
+                *seen |= up && (m + 0.04..m + 1.2).contains(&at);
+            }
             if (20.0..26.0).contains(&at) {
                 assert!(!up && st.rig.v(F::Nm) < 0.02 && st.split() > 0.98);
                 assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (105, 130));
@@ -680,13 +714,15 @@ fn the_section_drive_counts_down_once_then_lands_and_frees_the_face() {
             }
             if s.section_hold {
                 held += 1;
+                // A new section target takes the centre, lands, and the calm face comes back.
                 let calm = if lead { Scene::Lead } else { Scene::Cruise };
-                assert_eq!(scene, calm, "{at}");
+                if up || scene == Scene::Speedup {
+                    assert_eq!(scene, Scene::Speedup, "{at}");
+                } else {
+                    assert_eq!(scene, calm, "{at}");
+                    assert!((t.face[F::Tilt as usize] + 0.15).abs() > 0.01, "{at}");
+                }
                 assert_eq!(t.props[p::I_CAM] + t.props[p::LIMIT], 0., "{at}");
-                assert!(
-                    !up && (t.face[F::Tilt as usize] + 0.15).abs() > 0.01,
-                    "{at}"
-                );
             } else {
                 assert!(
                     matches!(scene, Scene::Speedup | Scene::Cam),
@@ -695,8 +731,10 @@ fn the_section_drive_counts_down_once_then_lands_and_frees_the_face() {
             }
         }
         println!("4c3 lead={lead}: pops {pops}, big {big} frames, corner {corner:?}, held {held}");
-        assert_eq!((pops, previous, landed), (1, 105, true));
-        assert!((347..=348).contains(&big), "{big}");
+        // Eight section targets, two of them while the one before is still up.
+        assert_eq!((pops, section_pops, previous, landed), (7, 6, 105, true));
+        assert!((760..=790).contains(&big), "{big}");
+        assert!(moves_seen.iter().all(|&seen| seen), "{moves_seen:?}");
         let expected: Vec<_> = (105..=129)
             .rev()
             .chain([126, 123, 105, 100, 105, 100, 105, 100])
@@ -707,8 +745,10 @@ fn the_section_drive_counts_down_once_then_lands_and_frees_the_face() {
     }
 }
 
+/// Every move of a camera or section target is shown and lands; a braking curve to a camera keeps
+/// one number up all the way down.
 #[test]
-fn only_a_lower_camera_is_announced_again() {
+fn every_target_move_is_announced_and_lands() {
     let hold = |kph| Signals {
         section_hold: true,
         ..camera_at(100, kph)
@@ -723,10 +763,16 @@ fn only_a_lower_camera_is_announced_again() {
         (big, st.rig.targets.val, st.out.unwrap().scene)
     };
     assert!(count(camera_at(100, 129.), 160).0 > 40);
-    assert_eq!(count(hold(126.), 60), (0, 126, Scene::Cruise));
-    // The camera at the end of the section: the braking face, the number stays in the corner.
-    assert_eq!(count(camera_at(100, 120.), 60), (0, 120, Scene::Cam));
-    assert_eq!(count(hold(100.), 60), (0, 100, Scene::Cruise));
+    for (s, val, scene) in [
+        (hold(126.), 126, Scene::Cruise),
+        // The camera at the end of the section.
+        (camera_at(100, 120.), 120, Scene::Cam),
+        (hold(100.), 100, Scene::Cruise),
+    ] {
+        let (big, shown, last) = count(s, 120);
+        assert!((60..=70).contains(&big), "{val}: {big}");
+        assert_eq!((shown, last), (val, scene));
+    }
     // A lower one ahead, from the section and while already slowing for a camera. Inside a section
     // the navigation keeps naming the section's own limit.
     let inside = Signals {
@@ -736,13 +782,13 @@ fn only_a_lower_camera_is_announced_again() {
         ..camera_at(80, 99.)
     };
     let (big, val, scene) = count(inside, 160);
-    assert!((66..=67).contains(&big), "{big}");
+    assert!((66..=70).contains(&big), "{big}");
     assert_eq!((val, scene), (99, Scene::Cam));
     let (big, val, _) = count(camera_at(60, 83.), 160);
-    assert_eq!((big, val), (66, 83));
-    // The braking curve running down to it changes nothing.
+    assert!((66..=70).contains(&big) && val == 83, "{big} {val}");
+    // The braking curve running down to it keeps the number up.
     for kph in 63..=82 {
-        assert_eq!(count(camera_at(60, (145 - kph) as f32), 8).0, 0);
+        assert_eq!(count(camera_at(60, (145 - kph) as f32), 8).0, 8);
     }
     // A camera after an open road is a new slowdown.
     count(open(130.), 160);
@@ -803,7 +849,7 @@ fn a_camera_number_stays_as_long_whichever_way_it_starts() {
 }
 
 #[test]
-fn countdown_ignores_short_rebounds_and_yields_to_the_driver() {
+fn countdown_ignores_short_rebounds_and_keeps_the_centre_from_a_turn_at_the_same_time() {
     let mut st = Stage::new(130.);
     for kph in (125..=129).rev() {
         for i in 0..30 {
@@ -813,13 +859,22 @@ fn countdown_ignores_short_rebounds_and_yields_to_the_driver() {
             assert_eq!(st.rig.targets.val, kph);
         }
     }
+    // Turned in the same frame as the target moves on: the target keeps the centre.
     let turn = Signals {
         set_kph: 135.,
         v_cruise: 135.,
         ..camera_at(100, 124.)
     };
-    assert_eq!(numbers(&mut st, &[(turn, 5.)]), [(135, 66)]);
+    assert_eq!(numbers(&mut st, &[(turn, 5.)]), [(124, 40)]);
     assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (124, 135));
+    // Turned alone, the set speed takes it.
+    let alone = Signals {
+        set_kph: 140.,
+        v_cruise: 140.,
+        ..turn
+    };
+    assert_eq!(numbers(&mut st, &[(alone, 5.)]), [(140, 66)]);
+    assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (124, 140));
 }
 
 #[test]
@@ -920,11 +975,10 @@ fn a_new_limit_never_borrows_the_old_target() {
         .enumerate()
     {
         st.step(s);
+        // The number is the countdown moving to 104, never the old limit's target.
+        assert_eq!((st.big(), st.rig.targets.val), (true, 104), "{i}");
         // The lower limit counts once it has stood for 0.1 s.
-        if i < 2 {
-            assert!(!st.big());
-        } else {
-            assert_eq!((st.big(), st.rig.targets.val), (true, 104), "{i}");
+        if i >= 2 {
             assert_eq!(st.out.unwrap().overlays.target_kph, Some(94));
             assert_eq!(st.rig.targets.corner_target, Some(104));
         }
@@ -1115,11 +1169,12 @@ fn a_limit_flipping_back_never_restarts_the_number() {
         }
         assert_eq!((ups, up), (1, false), "{back}");
     }
-    // Two limits taking turns never stand long enough to count.
+    // Two limits taking turns never stand long enough to count: only the target moving from 120
+    // to 88 is shown, once.
     let mut st = Stage::new(130.);
     numbers(&mut st, &[(camera_at(100, 120.), 5.)]);
     let turns = [(camera_at(80, 88.), DT), (camera_at(90, 88.), DT)].repeat(40);
-    assert_eq!(numbers(&mut st, &turns), []);
+    assert_eq!(numbers(&mut st, &turns), [(88, 66)]);
 }
 
 /// 4c3 07:30:20: 115, nothing for 0.2 s, 134 and 133 with the same camera in sight, 115 again.
@@ -1180,8 +1235,8 @@ fn a_number_that_is_up_rolls_with_the_set_speed_and_lands() {
     let seen = numbers(&mut st, &[(hold(115.), 0.5), (hold(120.), 5.)]);
     assert_eq!(seen, [(115, 10), (120, 66)]);
     assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (115, 120));
-    // With no number up the same turn stays in the corner.
-    assert_eq!(numbers(&mut st, &[(hold(125.), 5.)]), []);
+    // With no number up the same turn is shown as well.
+    assert_eq!(numbers(&mut st, &[(hold(125.), 5.)]), [(125, 66)]);
 }
 
 /// 4bd 05:47:12: 73, 71, 73, 71 within a second each.
@@ -1217,9 +1272,10 @@ fn a_curve_target_wavering_by_a_few_kph_holds_still() {
     assert_eq!(shown, [75, 71, 76, 74]);
 }
 
-/// 4cc--1, 16:46:25.10 onwards. The driver raises the setting through a falling target.
+/// 4cc--1, 16:46:25.10 onwards. The driver raises the setting through a falling target. Both move,
+/// so the target has the centre; it lands in the corner afterwards and does not vanish.
 #[test]
-fn camera_setting_returns_before_the_countdown_takes_over() {
+fn a_falling_target_keeps_the_centre_from_a_rising_setting_and_lands() {
     let mut st = Stage::new(110.);
     for kph in [85., 90., 95., 100., 105., 110.] {
         for _ in 0..8 {
@@ -1228,7 +1284,7 @@ fn camera_setting_returns_before_the_countdown_takes_over() {
     }
     let mut flying = 0;
     let mut after = Vec::new();
-    for i in 0..160 {
+    for i in 0..260 {
         let set = match i {
             0..=3 => 115.,
             4..=12 => 120.,
@@ -1248,16 +1304,16 @@ fn camera_setting_returns_before_the_countdown_takes_over() {
         let t = st.rig.targets;
         assert_eq!(t.corner_target, Some(desired));
         if st.big() {
-            assert_eq!(t.val, set as i32);
+            // The camera arrives with the first turn and keeps the centre while it counts down.
+            assert_eq!(t.val, desired, "{i}");
         } else if st.rig.v(F::Nm) > 0.02 {
             flying += 1;
-            assert_eq!(t.val, 130);
-            assert_eq!(digits(&st.rig.digits), 130);
+            assert_eq!(digits(&st.rig.digits), t.val);
         }
         if !st.big() && after.last() != Some(&st.rig.pair.limit) {
             after.push(st.rig.pair.limit);
         }
-        if i == 0 || i == 83 {
+        if i == 4 || i == 83 {
             let mut raster = Raster::new(W as usize, H as usize);
             st.frame(&mut raster, 1.);
             let shown: String = raster
@@ -1266,9 +1322,194 @@ fn camera_setting_returns_before_the_countdown_takes_over() {
                 .filter(|t| t.len() == 1 && t.as_bytes()[0].is_ascii_digit())
                 .map(String::as_str)
                 .collect();
-            assert!(shown.contains(&desired.to_string()), "{i} {shown}");
+            // The big number draws its digits ones first.
+            let ones_first: String = desired.to_string().chars().rev().collect();
+            assert!(
+                shown.contains(&desired.to_string()) || shown.contains(&ones_first),
+                "{i} {shown}"
+            );
         }
     }
     assert!(flying > 0);
-    assert_eq!(after, [109, 108, 107, 106, 105]);
+    assert_eq!(after, [105]);
+}
+
+/// A section's average speed correction steps 112, 111, 110: each step takes the centre, lands in
+/// the corner and leaves the calm face, behind a lead as well.
+#[test]
+fn a_section_target_step_is_shown_lands_and_frees_the_face() {
+    for (lead, calm) in [(false, Scene::Cruise), (true, Scene::Lead)] {
+        let hold = |kph: f32| Signals {
+            section_hold: true,
+            lead,
+            lead_d: 18.,
+            ..camera_at(100, kph)
+        };
+        let mut st = Stage::new(130.);
+        assert_eq!(numbers(&mut st, &[(hold(112.), 10.)]), []);
+        assert_eq!(st.out.unwrap().scene, calm);
+        for kph in [111, 110] {
+            assert_eq!(numbers(&mut st, &[(hold(kph as f32), 5.)]), [(kph, 66)]);
+            assert_eq!(st.out.unwrap().scene, calm);
+            assert_eq!(st.rig.targets.corner_target, Some(kph));
+            assert!(st.rig.v(F::Nm) <= 0.02 && (st.split() - 1.).abs() < 0.01);
+            assert_eq!(digits(&st.rig.pair.set), 130);
+        }
+    }
+}
+
+fn turn_ahead(source: Source, set: f32, kph: f32) -> Signals {
+    Signals {
+        source,
+        vturn_speed: 70,
+        atc_active: source == Source::Atc,
+        turn_dir: 1,
+        turn_dist: 120,
+        desired_speed: kph,
+        v_cruise: set,
+        set_kph: set,
+        ..open(set)
+    }
+}
+
+/// A curve or a turn lowers its target from 80 to 70: the new target takes the centre and lands.
+#[test]
+fn a_curve_or_turn_target_change_is_shown() {
+    for source in [Source::Vturn, Source::Atc] {
+        let mut st = Stage::new(130.);
+        // Its first target belongs to the curve's own face.
+        assert_eq!(numbers(&mut st, &[(turn_ahead(source, 130., 80.), 5.)]), []);
+        let seen = numbers(&mut st, &[(turn_ahead(source, 130., 70.), 5.)]);
+        assert_eq!(seen, [(70, 66)], "{source:?}");
+        assert_eq!(st.rig.targets.corner_target, Some(70));
+        assert_eq!(st.out.unwrap().signals.source, source);
+    }
+}
+
+/// The set speed and the target move in the same frame: the target has the centre. A later turn
+/// of the set speed alone is shown as the set speed.
+#[test]
+fn a_target_moving_with_the_set_speed_has_the_centre() {
+    let mut st = Stage::new(130.);
+    numbers(&mut st, &[(turn_ahead(Source::Vturn, 130., 80.), 5.)]);
+    let both = turn_ahead(Source::Vturn, 120., 70.);
+    assert_eq!(numbers(&mut st, &[(both, 5.)]), [(70, 66)]);
+    assert_eq!(
+        (st.rig.targets.corner_target, digits(&st.rig.pair.set)),
+        (Some(70), 120)
+    );
+    let alone = turn_ahead(Source::Vturn, 110., 70.);
+    assert_eq!(numbers(&mut st, &[(alone, 5.)]), [(110, 66)]);
+    assert_eq!(
+        (st.rig.targets.corner_target, digits(&st.rig.pair.set)),
+        (Some(70), 110)
+    );
+}
+
+/// Under a limit that stays, a turn of the set speed alone takes the centre, for every source.
+#[test]
+fn a_set_speed_turned_under_a_steady_target_is_shown() {
+    for source in [Source::Vturn, Source::Atc, Source::Hda] {
+        let mut st = Stage::new(130.);
+        numbers(&mut st, &[(turn_ahead(source, 130., 80.), 5.)]);
+        let seen = numbers(&mut st, &[(turn_ahead(source, 125., 80.), 5.)]);
+        assert_eq!(seen, [(125, 66)], "{source:?}");
+        assert_eq!(
+            (st.rig.targets.corner_target, digits(&st.rig.pair.set)),
+            (Some(80), 125),
+            "{source:?}"
+        );
+    }
+}
+
+/// A bump or school zone holds 30 under a set speed of 90, turned to 95 once the 30 has landed: the
+/// centre says 95 on every frame, and the sign does not bring its 30 back afterwards.
+#[test]
+fn a_set_speed_turned_over_a_bump_or_school_sign_keeps_its_value() {
+    for (source, scene) in [(Source::Bump, Scene::Bump), (Source::School, Scene::School)] {
+        let sign = |set: f32| Signals {
+            source,
+            desired_speed: 30.,
+            v_cruise: set,
+            set_kph: set,
+            ..open(set)
+        };
+        let mut st = Stage::new(90.);
+        assert_eq!(
+            numbers(&mut st, &[(sign(90.), 5.)]),
+            [(30, 48)],
+            "{source:?}"
+        );
+        let (mut big, mut flying) = (0, 0);
+        for i in 0..200 {
+            st.step(sign(95.));
+            if st.big() {
+                big += 1;
+                assert!(i < 70, "{source:?} {i}: the sign came back");
+                assert_eq!(st.rig.targets.val, 95, "{source:?} {i}");
+            } else if st.rig.v(F::Nm) > 0.02 {
+                // The 95 flies back to its corner instead of vanishing when the sign returns.
+                flying += 1;
+                assert_eq!(digits(&st.rig.digits), 95, "{source:?} {i}");
+            }
+        }
+        assert_eq!(big, 66, "{source:?}");
+        assert!(flying > 0, "{source:?}");
+        assert_eq!(st.out.unwrap().scene, scene);
+        assert_eq!(digits(&st.rig.pair.set), 95);
+    }
+}
+
+/// A curve, a turn or a section holds 80 under 130 and the set speed is turned to 125: the 125
+/// keeps its digits all the way back and lands in the set speed's own place, right of the limit.
+#[test]
+fn a_set_speed_turned_over_any_steady_target_lands_as_itself() {
+    let section = |set: f32| Signals {
+        section_hold: true,
+        v_cruise: set,
+        set_kph: set,
+        ..camera_at(100, 80.)
+    };
+    let slowdowns: [(&str, &dyn Fn(f32) -> Signals); 3] = [
+        ("vturn", &|set| turn_ahead(Source::Vturn, set, 80.)),
+        ("atc", &|set| turn_ahead(Source::Atc, set, 80.)),
+        ("section", &section),
+    ];
+    for (name, at) in slowdowns {
+        let mut st = Stage::new(130.);
+        numbers(&mut st, &[(at(130.), 5.)]);
+        let mut flying = 0;
+        for i in 0..160 {
+            st.step(at(125.));
+            if st.rig.v(F::Nm) > 0.02 {
+                flying += usize::from(!st.big());
+                assert_eq!(st.rig.targets.val, 125, "{name} {i}");
+                assert_eq!(digits(&st.rig.digits), 125, "{name} {i}");
+                // The limit keeps its place on the left; the set speed flies to the right of it.
+                assert!((st.split() - 1.).abs() < 0.01, "{name} {i}");
+            }
+        }
+        assert!(flying > 0, "{name}");
+        assert!(st.rig.v(F::Nm) <= 0.02);
+        assert_eq!(st.rig.targets.corner_target, Some(80), "{name}");
+        assert_eq!(digits(&st.rig.pair.set), 125, "{name}");
+        assert!((st.split() - 1.).abs() < 0.01, "{name}");
+    }
+}
+
+/// On the same curve the set speed and the target move together, (130, 130) -> (125, 80): the
+/// target has the centre on every frame.
+#[test]
+fn a_target_arriving_with_a_turn_on_the_same_source_has_the_centre() {
+    let mut st = Stage::new(130.);
+    assert_eq!(
+        numbers(&mut st, &[(turn_ahead(Source::Vturn, 130., 130.), 2.)]),
+        []
+    );
+    let both = turn_ahead(Source::Vturn, 125., 80.);
+    assert_eq!(numbers(&mut st, &[(both, 5.)]), [(80, 66)]);
+    assert_eq!(
+        (st.rig.targets.corner_target, digits(&st.rig.pair.set)),
+        (Some(80), 125)
+    );
 }

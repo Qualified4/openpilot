@@ -3437,6 +3437,11 @@ fn interrupted_camera_roll_does_not_restart_and_new_camera_gets_its_own_cue() {
         };
         step(s, &mut r);
         assert_eq!(r.targets.val, s.desired_speed as i32);
+        if frame >= 85 {
+            // The warning is over: a target that moves now is shown again.
+            assert_eq!(r.targets.face[F::Nm as usize], 1.);
+            continue;
+        }
         assert_eq!(r.targets.face[F::Nm as usize], 0.);
         assert!(r.confirm_time > 0.5);
         let nm = r.v(F::Nm);
@@ -3452,7 +3457,10 @@ fn interrupted_camera_roll_does_not_restart_and_new_camera_gets_its_own_cue() {
         }
         previous = nm;
     }
-    assert_eq!(r.v(F::Nm), 0.);
+    for _ in 0..200 {
+        step(camera(), &mut r);
+    }
+    assert!(r.v(F::Nm).abs() < 1e-6);
     assert_eq!(step(driving(), &mut r), Scene::Speedup);
     assert_eq!(step(c, &mut r), Scene::Cam);
     assert_eq!(r.targets.val, 55);
@@ -7154,7 +7162,7 @@ mod slow_deceleration {
     }
 
     #[test]
-    fn slow_approach_shows_the_number_once_and_the_corner_steps_down() {
+    fn slow_approach_shows_every_step_and_the_corner_steps_down() {
         for source in [Source::Hda, Source::Bump, Source::School] {
             let (mut d, mut now) = settled();
             let mut out = Vec::new();
@@ -7167,7 +7175,12 @@ mod slow_deceleration {
                 out.extend(run(&mut d, &mut now, s, DT));
             }
             let (pops, seen) = watch(&out);
-            assert_eq!(pops, 1, "{source:?}");
+            assert!((2..=seen.len()).contains(&pops), "{source:?}: {pops}");
+            // Each step is shown in the centre, in the slowdown's own scene.
+            for w in out.windows(2) {
+                let (a, b) = (targets(&w[0], &DAY), targets(&w[1], &DAY));
+                assert!(a.val == b.val || b.face[F::Nm as usize] > 0., "{source:?}");
+            }
             assert!(out.iter().all(|o| o.scene != Scene::Speedup));
             assert_eq!(seen, [79, 78, 77, 76, 75, 74], "{source:?}");
         }

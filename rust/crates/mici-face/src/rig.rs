@@ -229,7 +229,7 @@ impl CornerPair {
             }
             return;
         }
-        if tg.camera_setting() && (big || flying) {
+        if tg.setting_up() && (big || flying) {
             // The setting occupies the centre, so the left slot is already free.
             self.rest(1.0);
             self.opacity = 1.0;
@@ -528,8 +528,8 @@ impl Rig {
         }
         // The set speed is still visible on the way back, even with Nm commanded off.
         // Keep its digits until the painter hands over to the live corner pair.
-        if targets.camera_braking
-            && self.targets.camera_setting()
+        if targets.corner_target.is_some()
+            && self.targets.setting_up()
             && targets.face[F::Nm as usize] < 0.5
             && self.v(F::Nm) > 0.02
             && targets.corner_set == self.targets.corner_set

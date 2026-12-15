@@ -4,7 +4,7 @@ use super::{
     bump::JoltPose,
     director::{
         Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, ParkMood, React,
-        SeatGazeVariant, TapReactKind, REACT_SECS, REST_AFTER, SPEED_LANDED,
+        SeatGazeVariant, TapReactKind, REACT_SECS, REST_AFTER, SIGN_LANDED, SPEED_LANDED,
     },
     math::{clamp, ease, exp, lerp, rnd, rnd_abs, sin, wrap},
     pass::{sample_pass_pose, PassMode, PassPose, Turn},
@@ -313,9 +313,9 @@ pub struct Targets {
 }
 
 impl Targets {
-    /// During a camera slowdown the driver can temporarily take over the big digits.
-    pub(crate) fn camera_setting(&self) -> bool {
-        self.camera_braking && self.corner_set == Some(self.val)
+    /// During any slowdown the driver can temporarily take over the big digits with the set speed.
+    pub(crate) fn setting_up(&self) -> bool {
+        self.corner_target.is_some() && self.corner_set == Some(self.val)
     }
 }
 
@@ -847,10 +847,20 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::LidT, 0.12);
             if (0.5..3.8).contains(&t) {
                 x.show_num();
-                // Rolling targets occupy the Speedup scene throughout a camera approach.
-                if s.camera_braking() {
+                // A number rolled in over a sign keeps the sign's icon, so the sign scene that
+                // follows continues it instead of starting a new target.
+                let sign = if s.camera_braking() {
+                    Some(p::I_CAM)
+                } else if s.bump_braking() {
+                    Some(p::I_BUMP)
+                } else if s.school_braking() {
+                    Some(p::I_SCHOOL)
+                } else {
+                    None
+                };
+                if let Some(icon) = sign {
                     x.num(pal.down);
-                    x.on(p::I_CAM, 1.0);
+                    x.on(icon, 1.0);
                 } else if out.speed_dir > 0 {
                     x.num(pal.ok);
                     x.on(p::I_UP, 1.0);
@@ -882,10 +892,10 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             }
             // A camera shows its number as long as the rolling Speedup scene does.
             let shown = if out.scene == Scene::Cam {
-                SPEED_LANDED as f32
+                SPEED_LANDED
             } else {
-                2.4
-            };
+                SIGN_LANDED
+            } as f32;
             if t < shown {
                 x.show_num();
             }
@@ -2331,7 +2341,8 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
     }
     if s.camera_braking() || s.bump_braking() || s.school_braking() {
         x.o.val = target;
-        if s.camera_braking() && x.o.face[F::Nm as usize] > 0. {
+        // A number rolled in over the sign (the countdown or a turned set speed) keeps its value.
+        if x.o.face[F::Nm as usize] > 0. {
             x.o.val = ov.rolling_speed.unwrap_or(x.o.val);
         }
         x.o.colors[SPD] = pal.down;

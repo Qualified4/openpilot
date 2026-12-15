@@ -1872,7 +1872,7 @@ impl Painter {
         let limit = format_num(pair.limit, &mut buf);
         let limit_width = limit.len() as f32 * CW * SC;
         let flight = flight.filter(|_| rig.targets.corner_target.is_some());
-        let setting_in_flight = flight.is_some() && rig.targets.camera_setting();
+        let setting_in_flight = flight.is_some() && rig.targets.setting_up();
         if q > 0.02 && (flight.is_none() || setting_in_flight) {
             // The set speed coming home pushes it off the edge while it folds up.
             let sc = SC * lerp(0.2, 1.0, q);
@@ -2670,7 +2670,7 @@ impl Painter {
         }
 
         // ---- the set speed in the bottom-left corner ----
-        let (left, scale) = if back && nm > 0.02 && tg.camera_setting() {
+        let (left, scale) = if back && nm > 0.02 && tg.setting_up() {
             let width = format_num(rig.pair.limit, &mut [0; 4]).len() as f32 * CW * SC;
             (CX0 + width + SIDE_GAP, SIDE)
         } else {

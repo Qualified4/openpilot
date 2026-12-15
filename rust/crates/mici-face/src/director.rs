@@ -573,6 +573,8 @@ const fn is_notice(scene: Scene) -> bool {
 
 /// How long a new speed stays in the centre before it leaves for the corner.
 pub const SPEED_LANDED: f64 = 3.3;
+/// How long a bump or school zone shows its number when its scene starts.
+pub const SIGN_LANDED: f64 = 2.4;
 /// Keep the number fully raised between steps without replaying its entrance.
 const COUNTDOWN_HOLD: f64 = 2.0;
 
@@ -1250,6 +1252,8 @@ pub struct Director {
     released_at: f64,
     /// The big number is one the driver is turning: it finishes whatever the limit does.
     turning: bool,
+    /// The target the corner showed on the previous frame, 0 without one.
+    shown_goal: i32,
     dm_pose: Debounce,
     dm_phone: Debounce,
     hold: Debounce,
@@ -1327,6 +1331,7 @@ impl Director {
             next_limit: None,
             released_at: f64::NEG_INFINITY,
             turning: false,
+            shown_goal: 0,
             dm_pose: Debounce::default(),
             dm_phone: Debounce::default(),
             hold: Debounce::default(),
@@ -2306,15 +2311,15 @@ impl Director {
         }
 
         if scene != self.scene || (reset && scene == Scene::DmLook) {
-            self.scene_start =
-                if (scene == Scene::Cam && self.scene == Scene::Speedup && p.camera_braking())
-                    || (matches!(scene, Scene::Cam | Scene::Bump | Scene::School)
-                        && self.camera == CameraCue::Corner)
-                {
-                    now - SPEED_LANDED
-                } else {
-                    now
-                };
+            self.scene_start = if (self.scene == Scene::Speedup
+                && Self::sign_scene(&p) == Some(scene))
+                || (matches!(scene, Scene::Cam | Scene::Bump | Scene::School)
+                    && self.camera == CameraCue::Corner)
+            {
+                now - SPEED_LANDED
+            } else {
+                now
+            };
             self.scene = scene;
         }
         let t = match timeline {
@@ -2451,42 +2456,109 @@ impl Director {
     }
 
     /// `shown` is the set and target speed of the previous frame.
+    ///
+    /// A set speed or a shown target that moves by a whole km/h always brings the big number up;
+    /// when both move, the target is the one shown.
     fn speed_edges(&mut self, now: f64, s: &Signals, p: &Signals, shown: (i32, i32)) {
-        let up = match self.scene {
-            Scene::Speedup => self
-                .shot
-                .is_some_and(|sh| sh.scene == Scene::Speedup && now - sh.start < sh.duration),
-            Scene::Cam => now - self.scene_start < SPEED_LANDED,
-            _ => false,
-        };
         self.limit_edges(now, s, p, shown);
-        // A number that is already up follows the driver's hand instead of vanishing.
-        let set = self.set.kph;
-        if up && set != shown.0 && s.enabled && p.enabled && (2..250).contains(&set) {
-            self.last_speed = set;
-            self.speed_dir = if set > shown.0 { 1 } else { -1 };
-            self.fire(now, Scene::Speedup, true);
-            self.turning = true;
+        let camera = s.camera_braking();
+        if camera && p.camera_braking() {
+            self.countdown.follow_target(now, s.desired_speed);
+        } else if camera {
+            self.countdown.restart(s.desired_speed);
+            self.countdown.dir = -1;
         }
+        let goal = match (s.slowing_for_target(), camera) {
+            (false, _) => 0,
+            (true, true) => self.countdown.kph,
+            (true, false) => self.target.kph,
+        };
+        let prev_goal = std::mem::replace(&mut self.shown_goal, goal);
+        let (set, prev_set) = (self.set.kph, shown.0);
+        let valid = |kph: i32| (2..250).contains(&kph);
+        let set_moved = set != prev_set && s.enabled && p.enabled && valid(set) && valid(prev_set);
+        // A target that is there and moves is shown. One that appears has its slowdown's own cue,
+        // and one that appears at a new speed together with a turn of the set speed is the target
+        // moving. Raising the set speed over a target that was already there moves only the set.
+        let arrived = goal > 0
+            && prev_goal == 0
+            && (s.source != p.source || goal != p.desired_speed.round() as i32);
+        let goal_moved =
+            goal > 0 && ((prev_goal > 0 && goal != prev_goal) || (arrived && set_moved));
+        let up = self.number_up(now);
+        if goal_moved {
+            self.turning = false;
+            self.last_speed = goal;
+            self.speed_dir = if goal > prev_goal { 1 } else { -1 };
+            self.show_target(now, s, p, up);
+        } else if set_moved && !(up && !self.turning && goal > 0) {
+            self.turning = true;
+            self.last_speed = set;
+            self.speed_dir = if set > prev_set { 1 } else { -1 };
+            self.fire(now, Scene::Speedup, true);
+        }
+    }
+
+    /// The scene of a sign that shows its own number: a camera, bump or school zone.
+    fn sign_scene(s: &Signals) -> Option<Scene> {
         if s.camera_braking() {
-            if !p.camera_braking() {
-                self.countdown.restart(s.desired_speed);
-                self.countdown.dir = -1;
-            } else {
-                let before = self.countdown.kph;
-                self.countdown.follow_target(now, s.desired_speed);
-                if up && !self.turning && self.countdown.kph < before {
-                    // Both entry paths share the same hold. Never revive an expired or cut cue.
-                    let earliest = now + COUNTDOWN_HOLD - SPEED_LANDED;
-                    if self.scene == Scene::Cam {
-                        self.scene_start = self.scene_start.max(earliest);
-                    } else if let Some(sh) =
-                        self.shot.as_mut().filter(|sh| sh.scene == Scene::Speedup)
-                    {
-                        sh.start = sh.start.max(earliest);
-                    }
-                }
+            Some(Scene::Cam)
+        } else if s.bump_braking() {
+            Some(Scene::Bump)
+        } else if s.school_braking() {
+            Some(Scene::School)
+        } else {
+            None
+        }
+    }
+
+    /// How long `scene` keeps a number it starts with in the centre.
+    const fn number_window(scene: Scene) -> Option<f64> {
+        match scene {
+            Scene::Cam => Some(SPEED_LANDED),
+            Scene::Bump | Scene::School => Some(SIGN_LANDED),
+            _ => None,
+        }
+    }
+
+    /// A rolled-in number counts from the frame it is fired, before its scene is drawn.
+    fn number_up(&self, now: f64) -> bool {
+        let rolled = self
+            .shot
+            .is_some_and(|sh| sh.scene == Scene::Speedup && now - sh.start < sh.duration);
+        rolled
+            || Self::number_window(self.scene).is_some_and(|window| now - self.scene_start < window)
+    }
+
+    /// Puts a moved target in the centre. A camera, bump or school zone shows it in its own scene;
+    /// anything else rolls it in. A number that is already up keeps going for a while instead of
+    /// starting over, so a target counting down rolls in one piece.
+    fn show_target(&mut self, now: f64, s: &Signals, p: &Signals, up: bool) {
+        // Both entry paths share the same hold. Never revive an expired or cut cue.
+        let hold = now + COUNTDOWN_HOLD;
+        if let Some(own) = Self::sign_scene(s) {
+            if self.camera == CameraCue::Corner {
+                self.camera = CameraCue::Normal;
             }
+            if self.scene == own {
+                let window = Self::number_window(own).unwrap_or(SPEED_LANDED);
+                self.scene_start = if up {
+                    self.scene_start.max(hold - window)
+                } else {
+                    now
+                };
+                return;
+            }
+            // The sign scene about to start opens with its number, unless it takes over a rolling
+            // number over the same sign that has just landed.
+            let landed = self.scene == Scene::Speedup && Self::sign_scene(p) == Some(own);
+            if Self::number_window(self.scene).is_some() || (!up && !landed) {
+                return;
+            }
+        }
+        match self.shot.as_mut().filter(|sh| sh.scene == Scene::Speedup) {
+            Some(sh) if up => sh.start = sh.start.max(hold - SPEED_LANDED),
+            _ => self.fire(now, Scene::Speedup, true),
         }
     }
 
@@ -2575,37 +2647,33 @@ impl Director {
             self.camera = CameraCue::Normal;
         }
         self.absorbed &= same_limit && can_return && target - prev_target < NEW_TARGET_KPH;
-        // While a limit holds the car a new set speed only rolls in the corner.
+        // Only a camera announces itself here; speed_edges shows every number that moves.
         if self.absorbed || (slowing && !camera) || self.camera == CameraCue::Corner {
-            if !self.turning {
-                self.cancel_speed();
-            }
             return;
         }
         if !s.enabled || !p.enabled || !valid(s.v_cruise) || !valid(p.v_cruise) {
             self.cancel_speed();
             return;
         }
+        if !camera {
+            return;
+        }
         // A moving HDA candidate alone must not trigger a speed animation.
-        let (a, b) = if camera {
-            if was_camera {
-                let new = match posted {
-                    Some(_) => lower,
-                    None => (target - prev_target).abs() >= NEW_TARGET_KPH,
-                };
-                if !new {
-                    return;
-                }
-                (target, prev_target)
-            } else if (p.source == Source::Hda && p.desired_speed == p.set_kph)
-                || (!was_slowing && lower && p.enabled && p.long_active)
-            {
-                (target, prev_set)
-            } else {
+        let (a, b) = if was_camera {
+            let new = match posted {
+                Some(_) => lower,
+                None => (target - prev_target).abs() >= NEW_TARGET_KPH,
+            };
+            if !new {
                 return;
             }
+            (target, prev_target)
+        } else if (p.source == Source::Hda && p.desired_speed == p.set_kph)
+            || (!was_slowing && lower && p.enabled && p.long_active)
+        {
+            (target, prev_set)
         } else {
-            (set, prev_set)
+            return;
         };
         if a != b || lower {
             self.last_speed = a;
