@@ -657,9 +657,9 @@ impl Life {
         }
         let p = self.phase;
         let wave = if p < 0.4 {
-            -(PI * p / 0.4).cos()
+            -crate::math::cos(PI * p / 0.4)
         } else {
-            (PI * (p - 0.4) / 0.6).cos()
+            crate::math::cos(PI * (p - 0.4) / 0.6)
         };
         self.breath = wave * self.amp;
 
