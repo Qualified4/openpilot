@@ -94,7 +94,10 @@ impl SafetyGap {
         const EARLY_SATURATION: f64 = 34.;
         let raw = self.raw_closing(ego, lead);
         let weight = smoothstep((lead - 8.) / (14. - 8.));
-        let early = EARLY_SATURATION * (2. * raw / EARLY_SATURATION).tanh();
+        // tanh(x) for nonnegative x, using the existing runtime exp symbol.
+        let x = 2. * raw / EARLY_SATURATION;
+        let e = (-2. * x).exp();
+        let early = EARLY_SATURATION * ((1. - e) / (1. + e));
         raw + weight * (raw.max(early) - raw)
     }
 

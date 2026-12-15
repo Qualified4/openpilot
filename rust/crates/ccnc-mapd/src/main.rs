@@ -144,10 +144,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> std::process::ExitCode {
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--version")
-    {
+    let arg = std::env::args_os().nth(1);
+    if arg.as_deref().is_some_and(|a| a == "--help" || a == "-h") {
+        println!("Usage: openpilot-ccnc-mapd [--help | -h | --version]");
+        return std::process::ExitCode::SUCCESS;
+    }
+    if arg.is_some_and(|a| a == "--version") {
         println!(
             "ccnc_mapd {} {}",
             env!("CARGO_PKG_VERSION"),
