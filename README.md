@@ -56,15 +56,19 @@
 
 ### 종방향 제어
 
-- **리무진 드라이브**는 통합 종방향 제어로, 선행차를 따라 감속하는 구간부터 최종 정지와 재출발까지 가속도와 저크를 이어서 조정합니다. [unified_long.rs](rust/crates/controlsd/src/unified_long.rs)
-- **후반 감속 피크 완화**: 빠르게 접근하는 앞차에 대해 안전 거리 여유를 미리 늘리고, 여유가 클 때만 앞차 저크 비용을 키워 감속이 끝에 몰리지 않게 합니다. [plannerd](rust/crates/plannerd)
-- **구간단속 평균속도 보정**: 순정 내비 구간단속 정보와 주행 거리로 구간 평균속도를 관리해 목표 속도를 보정합니다. 보정 폭은 조정된 속도 주변으로 제한합니다. [section_average.rs](rust/crates/card/src/brands/hyundai/navigation/section_average.rs)
+| 기능 | 내용 | 안내 |
+|---|---|---|
+| 리무진 드라이브 | 통합 종방향 제어로, 선행차를 따라 감속하는 구간부터 최종 정지와 재출발까지 가속도와 저크를 이어서 조정합니다. | [unified_long.rs](rust/crates/controlsd/src/unified_long.rs) |
+| 후반 감속 피크 완화 | 빠르게 접근하는 앞차에 대해 안전 거리 여유를 미리 늘리고, 여유가 클 때만 앞차 저크 비용을 키워 감속이 끝에 몰리지 않게 합니다. | [plannerd](rust/crates/plannerd) |
+| 구간단속 평균속도 보정 | 순정 내비 구간단속 정보와 주행 거리로 구간 평균속도를 관리해 목표 속도를 보정합니다. 보정 폭은 조정된 속도 주변으로 제한합니다. | [section_average.rs](rust/crates/card/src/brands/hyundai/navigation/section_average.rs) |
 
 ### 주행 모델과 eGPU
 
-- 내장 모델 외에 USB 연결 eGPU 모델을 사용할 수 있습니다. `drivingd`가 eGPU 워커를 준비해 넘겨받고, 실패하면 내장 경로를 유지한 채 제한된 횟수로 재시도합니다. 모델은 Carrot Web에서 선택합니다. [복구 정책](rust/crates/drivingd/src/recovery_policy.rs)
-- `usbgpu`는 USB GPU 런타임을 Rust로 옮기는 중인 크레이트입니다. 현황과 검증 범위는 [usbgpu README](rust/crates/usbgpu/README.md)를 참고하세요.
-- `jetlink`는 Android 태블릿에서 모델을 실행하는 실험 경로이며 차량 사용 승인 단계가 아닙니다. [Jetlink 안내](docs/user/ko/jetlink.md)
+| 기능 | 내용 | 안내 |
+|---|---|---|
+| USB 연결 eGPU | 내장 모델 외에 USB 연결 eGPU 모델을 사용할 수 있습니다. `drivingd`가 eGPU 워커를 준비해 넘겨받고, 실패하면 내장 경로를 유지한 채 제한된 횟수로 재시도합니다. 모델은 Carrot Web에서 선택합니다. | [복구 정책](rust/crates/drivingd/src/recovery_policy.rs) |
+| `usbgpu` | USB GPU 런타임을 Rust로 옮기는 중인 크레이트입니다. 현황과 검증 범위는 안내의 README를 참고하세요. | [usbgpu README](rust/crates/usbgpu/README.md) |
+| `jetlink` | Android 태블릿에서 모델을 실행하는 실험 경로이며 차량 사용 승인 단계가 아닙니다. | [Jetlink 안내](docs/user/ko/jetlink.md) |
 
 ### 차로 변경·깜빡이
 
@@ -76,10 +80,12 @@
 
 ### Carrot Web·로그·업데이트
 
-- **Carrot Web**은 기기와 같은 네트워크에서 포트 7000으로 접속합니다. 모바일·태블릿 화면을 지원하며 설정, 업데이트 상태와 실패 원인, eGPU 진행률을 보여 줍니다. [Carrot Web 안내](docs/user/ko/carrot-web.md)
-- **Tailscale(선택)**: 기기 설정에서 사용자 공간 Tailscale 연결을 켜고 끌 수 있습니다. 실행 파일은 주차 상태에서 [설치 스크립트](tools/tailscale/install_device_tailscale.sh)로 한 번 설치합니다. [관리 구현](rust/crates/carrot-server/src/tailscale.rs)
-- **Road Viewer 전송**: 여러 주행에서 고른 구간을 한 번에 보내고, 중단되면 이어 올립니다. 로그는 기기에 기록하며 comma 서버로 자동 업로드하지 않습니다. [전송 구현](rust/crates/carrot-server/src/dashcam/road_viewer/transfer.rs) · [Road Viewer](https://github.com/Qualified4/roadviewer-ha)
-- **런타임 업데이트**: 커밋에 맞는 ARM64 패키지를 검증하고, 지원되면 바뀐 파일만 델타로 받습니다. 주행 중에는 업데이트 프로세스를 시작하지 않습니다. 새 버전은 시험 부팅(`.update-trial`) 상태로 시작하고, 매니저가 정상 준비되면 확정합니다. 시험 부팅이 시작에 실패하면 이전 버전으로 자동 복구합니다. [런타임 설치기](rust/crates/runtime-installer) · [런처](rust/crates/runtime-launcher/src/bootstrap.rs) · [롤백](scripts/runtime_rollback.sh)
+| 기능 | 내용 | 안내 |
+|---|---|---|
+| Carrot Web | 기기와 같은 네트워크에서 포트 7000으로 접속합니다. 모바일·태블릿 화면을 지원하며 설정, 업데이트 상태와 실패 원인, eGPU 진행률을 보여 줍니다. | [Carrot Web 안내](docs/user/ko/carrot-web.md) |
+| Tailscale(선택) | 기기 설정에서 사용자 공간 Tailscale 연결을 켜고 끌 수 있습니다. 실행 파일은 주차 상태에서 [설치 스크립트](tools/tailscale/install_device_tailscale.sh)로 한 번 설치합니다. | [관리 구현](rust/crates/carrot-server/src/tailscale.rs) |
+| Road Viewer 전송 | 여러 주행에서 고른 구간을 한 번에 보내고, 중단되면 이어 올립니다. 로그는 기기에 기록하며 comma 서버로 자동 업로드하지 않습니다. | [전송 구현](rust/crates/carrot-server/src/dashcam/road_viewer/transfer.rs) · [Road Viewer](https://github.com/Qualified4/roadviewer-ha) |
+| 런타임 업데이트 | 커밋에 맞는 ARM64 패키지를 검증하고, 지원되면 바뀐 파일만 델타로 받습니다. 주행 중에는 업데이트 프로세스를 시작하지 않습니다. 새 버전은 시험 부팅(`.update-trial`) 상태로 시작하고, 매니저가 정상 준비되면 확정합니다. 시험 부팅이 시작에 실패하면 이전 버전으로 자동 복구합니다. | [런타임 설치기](rust/crates/runtime-installer) · [런처](rust/crates/runtime-launcher/src/bootstrap.rs) · [롤백](scripts/runtime_rollback.sh) |
 
 ## 지원 조건과 적용 방법
 
