@@ -19,7 +19,7 @@ pub const RETRIGGER: f64 = 2.0;
 /// Driver not visible for this long while engaged → "운전자 안 보임".
 pub const FACE_LOST: f64 = 1.0;
 /// A frame gap longer than this (UI paused, face hidden) restarts the hold timers.
-const MAX_GAP: f64 = 1.0;
+pub(crate) const MAX_GAP: f64 = 1.0;
 pub const REST_AFTER: f32 = 20.0;
 /// Cooldown for the `> <` happy park expression and window for `? ?` / mild-smile re-entry.
 pub const PARK_COOLDOWN: f64 = 60.0;
@@ -412,6 +412,9 @@ pub struct Output {
     pub speed_dir: i8,
     /// The passing car being followed while `scene == Scene::PassLook`.
     pub pass: Option<PassInfo>,
+    /// Drawn on every scene entry from the log-seeded generator: the idle loops (glances, eye styles,
+    /// section looks) start in a different order each time, yet replay identically from the same log.
+    pub variety: u32,
     pub signals: Signals,
 }
 
@@ -617,7 +620,7 @@ pub fn lead_close(s: &Signals, was: bool) -> bool {
 }
 
 /// Running up to the lead: under 4 s to contact.
-fn lead_closing(s: &Signals) -> bool {
+pub(crate) fn lead_closing(s: &Signals) -> bool {
     s.lead && s.lead_v < -0.5 && s.lead_d / -s.lead_v < 4.0
 }
 
@@ -1284,6 +1287,11 @@ pub struct Director {
     gaze: GazeState,
     drive_break: DriveBreakState,
     rng_state: u64,
+    /// Seed of the current scene's idle loops, the scene it was drawn for, and its own generator
+    /// (time-free, so the same samples give the same face whatever the log clock reads).
+    variety: (Scene, u32, u64),
+    /// The drive (`started_time`) the variety belongs to: a new one draws afresh, even after a stop.
+    variety_drive: f64,
     tap_times: [f64; 3],
     tap_count: usize,
     last_tap_react: Option<TapReactKind>,
@@ -1375,6 +1383,8 @@ impl Director {
             gaze: GazeState::default(),
             drive_break: DriveBreakState::default(),
             rng_state: 0x9E37_79B9_7F4A_7C15,
+            variety: (Scene::Boot, 0, 0),
+            variety_drive: 0.0,
             tap_times: [f64::NEG_INFINITY; 3],
             tap_count: 0,
             last_tap_react: None,
@@ -1775,6 +1785,8 @@ impl Director {
             && self.last_started_time > 0.0
             && (s.started_time - self.last_started_time).abs() > 1e-3;
         if reset || session_changed {
+            // a restarted drive draws its idle loops afresh, from the same log-seeded state
+            self.variety = (Scene::Boot, 0, 0);
             self.reset_section();
             self.motion = MotionEdges::default();
             self.pass.reset(now);
@@ -2407,8 +2419,23 @@ impl Director {
         overlays.section_cheer_cut = section_cheer_cut;
         overlays.section_age = section_age;
         self.prev = s;
+        if s.started_time > 0.0 && s.started_time != self.variety_drive {
+            self.variety_drive = s.started_time;
+            self.variety = (Scene::Boot, 0, 0);
+        }
+        if self.variety.0 != scene {
+            let mut x = self.variety.2
+                ^ s.started_time.to_bits()
+                ^ (scene as u64).wrapping_mul(0x9E37_79B9);
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x = x.wrapping_add(0x2545_F491_4F6C_DD1D);
+            self.variety = (scene, (x >> 32) as u32, x);
+        }
         Output {
             scene,
+            variety: self.variety.1,
             t: t.clamp(0.0, 1.0e6) as f32,
             overlays,
             speed_dir: self.speed_dir,

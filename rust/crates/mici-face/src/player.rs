@@ -66,6 +66,13 @@ impl FacePlayer {
 
     /// Moves the rig towards an output made elsewhere (the offroad demos).
     pub fn show(&mut self, now: f64, out: &Output) {
+        // The director restarts its scenes on a clock that goes back or jumps (a seek); life's
+        // gestures, delay line and seed restart with them.
+        if self.last.is_some_and(|last| {
+            !now.is_finite() || now < last || now - last > crate::director::MAX_GAP
+        }) {
+            self.rig.restart_life();
+        }
         let dt = match self.last {
             Some(last) if now.is_finite() && now >= last => (now - last).min(0.25),
             _ => 0.0,
@@ -244,8 +251,14 @@ mod tests {
         for i in 0..=60 {
             by_clock.step_at(1000.0 + f64::from(i) * DT, &driving());
         }
-        for (a, b) in by_dt.rig.face.iter().zip(&by_clock.rig.face) {
-            assert!((a.x - b.x).abs() < 1e-3, "{} {}", a.x, b.x);
+        for (i, (a, b)) in by_dt.rig.face.iter().zip(&by_clock.rig.face).enumerate() {
+            // life's fixation drift is sub-pixel; a frame's phase moves it by hundredths of a pixel
+            let tol = if i == F::Gx as usize || i == F::Gy as usize {
+                0.05
+            } else {
+                1e-3
+            };
+            assert!((a.x - b.x).abs() < tol, "{i}: {} {}", a.x, b.x);
         }
     }
 
@@ -425,7 +438,8 @@ mod tests {
         assert!(tg.section_hold);
         assert!(tg.face[F::LidT as usize] >= 0.5 && tg.face[F::Tilt as usize].abs() < 1e-6);
         let (mut glance, mut calm) = (0.0_f32, 1.0_f32);
-        for _ in 0..(12.0 / DT) as usize {
+        // every run of seven looks (about 30 s) shows each look once
+        for _ in 0..(40.0 / DT) as usize {
             let tg = targets(&face.step(DT, &section()), &DAY);
             glance = glance.max(tg.face[F::Gx as usize].abs());
             calm = calm.min(tg.face[F::LidT as usize]);
@@ -507,9 +521,10 @@ mod tests {
         assert!((school.face[F::Tilt as usize] + 0.15).abs() < 1e-6);
         let (scene, bump) = sign(Source::Bump);
         assert_eq!(scene, Scene::Bump);
-        // A symmetric frown: nothing like the flat section lids.
-        assert!(bump.face[F::Tilt as usize] > 0.3 && bump.face[F::Asym as usize] == 0.0);
-        assert_eq!(bump.face[F::Gy as usize], 4.0);
+        // A sigh, not a frown: lids sag at the outside, both eyes alike, looking down at the road.
+        assert!(bump.face[F::Tilt as usize] < -0.1 && bump.face[F::Asym as usize] == 0.0);
+        assert!((bump.face[F::LidT as usize] - 0.46).abs() < 1e-6);
+        assert!(bump.face[F::Gy as usize] >= 7.0);
         let section = targets(&player(&section(), 3.0).1, &DAY);
         assert!(section.face[F::Tilt as usize].abs() < 1e-6);
         assert!(section.face[F::LidT as usize] >= 0.5);
@@ -824,31 +839,33 @@ mod tests {
         assert!(looks.len() >= 6, "{looks:?}");
     }
 
-    /// Owner: plain cruising smiles faintly now and then.
+    /// Owner: plain cruising smiles faintly now and then, as one of life's rare gestures.
     #[test]
     fn plain_cruising_smiles_faintly_now_and_then() {
-        use crate::targets::CRUISE_SMILE_CYCLE;
         let (mut face, _) = player(&plain(), 1.0);
-        let mut smile = 0.0_f32;
-        let mut frames = 0;
-        for _ in 0..(f64::from(CRUISE_SMILE_CYCLE) * 1.5 / DT) as usize {
+        let (mut smile, mut frames, mut total) = (0.0_f32, 0, 0);
+        for _ in 0..(600.0 / DT) as usize {
             let out = face.step(DT, &plain());
             if out.scene == Scene::Cruise {
-                let lid_b = targets(&out, &DAY).face[F::LidB as usize];
+                total += 1;
+                let lid_b = face.rig.face[F::LidB as usize].t;
                 smile = smile.max(lid_b);
                 frames += usize::from(lid_b > 0.2);
             }
         }
         assert!(smile > 0.28, "smile {smile}");
-        // faint and brief: a couple of seconds, not the whole drive
-        assert!((20..=60).contains(&frames), "{frames} frames");
+        // faint and rare: a few seconds now and then, never most of the drive
+        assert!(
+            frames >= 20 && frames * 10 < total,
+            "{frames} of {total} frames"
+        );
     }
 
     /// R4 Major 1: the navigation still says section while its target lets go: the section looks,
     /// their clock and the no-smile rule hold on.
     #[test]
     fn a_section_whose_target_lets_go_keeps_its_looks_and_never_smiles() {
-        use crate::targets::CRUISE_SMILE_CYCLE;
+        const CRUISE_SMILE_CYCLE: f32 = 21.0;
         let let_go = Signals {
             section_hold: false,
             section_active: true,
@@ -879,8 +896,8 @@ mod tests {
                 0.0,
                 "a smile in a section at {i}"
             );
-            // the section's looks, not the far lead's upward stare
-            assert!(tg.face[F::Gy as usize] > -10.0 || age % 30.0 > 19.0, "{i}");
+            // the section's looks, not the far lead's wide-open stare (its lid is 0.08)
+            assert!(tg.face[F::LidT as usize] >= 0.12 - 1e-6, "{i}");
         }
     }
 
@@ -920,12 +937,13 @@ mod tests {
     fn the_faint_smile_keeps_the_eyes_compact() {
         let (mut face, _) = player(&plain(), 1.0);
         let mut seen = false;
-        for _ in 0..(30.0 / DT) as usize {
+        for _ in 0..(600.0 / DT) as usize {
             let out = face.step(DT, &plain());
-            let tg = targets(&out, &DAY);
-            if out.scene == Scene::Cruise && tg.face[F::LidB as usize] > 0.29 {
+            let tg = &face.rig.face;
+            if out.scene == Scene::Cruise && tg[F::LidB as usize].t > 0.29 {
                 seen = true;
-                assert!(tg.face[F::Eh as usize] <= 71.0 && tg.face[F::Ew as usize] <= 66.0);
+                let (eh, ew) = (tg[F::Eh as usize].t, tg[F::Ew as usize].t);
+                assert!(eh <= 74.0 && ew <= 67.0, "eh {eh} ew {ew}");
             }
         }
         assert!(seen);

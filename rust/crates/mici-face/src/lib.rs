@@ -7,6 +7,7 @@ pub mod cue;
 pub mod director;
 pub mod glyph_data;
 pub mod glyphs;
+pub mod life;
 pub mod math;
 pub mod paint;
 pub mod pass;

@@ -146,6 +146,18 @@ pub struct SeatGaze {
     pub yaw_std: f32,
 }
 
+/// Screen direction of a seat for the eyes (gaze match and seat glance alike): -1 left, +1 right.
+/// The seat gazes arrive already mapped to driver / passenger; the driver sits on the left on the
+/// left-hand-drive cars the signals describe (no right-hand-drive flag reaches the face), so the
+/// driver is `-1` and the passenger `+1`.
+pub const fn seat_dir(driver: bool) -> f32 {
+    if driver {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 impl SeatGaze {
     pub const INACTIVE: Self = Self {
         face_prob: 0.0,

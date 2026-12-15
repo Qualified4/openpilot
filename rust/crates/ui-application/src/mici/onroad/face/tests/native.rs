@@ -355,6 +355,7 @@ fn native_visuals() {
                 t,
                 overlays,
                 speed_dir: 1,
+                variety: 0,
                 pass: None,
                 signals: Signals {
                     steering_deg: mockup_steer(name, t),
@@ -404,6 +405,7 @@ fn raster_visuals() {
                 t,
                 overlays,
                 speed_dir: 1,
+                variety: 0,
                 pass: None,
                 signals: Signals {
                     steering_deg: mockup_steer(name, t),
@@ -483,6 +485,7 @@ fn speed_frames() {
                 overlays: super::ov(true, Corner::Speed { slowing: false }),
                 pass: None,
                 speed_dir: if name == "camera" { -1 } else { 1 },
+                variety: 0,
                 signals: Signals {
                     v_cruise: value as f32,
                     ..driving()

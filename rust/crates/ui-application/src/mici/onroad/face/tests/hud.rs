@@ -253,6 +253,9 @@ fn held_top_icons_and_the_sign_stand_still() {
         rig.update(0.0, 0.0, shown(Scene::Cruise, driving(), 0.0));
         let mut frame = |frames: usize| {
             for _ in 0..frames {
+                // the painter's clock is held still; hold life still with it (the checked strip
+                // reaches the top of the eye glow, which life's drift and blinks would move)
+                rig.life = openpilot_mici_face::life::Life::new();
                 rig.update(DT, 0.0, tg);
             }
             let mut raster = Raster::new(W as usize, H as usize);
@@ -344,6 +347,7 @@ fn big_number_pops_in_and_flies_to_the_corner_or_fades_without_one() {
                 ..Overlays::default()
             },
             speed_dir: 1,
+            variety: 0,
             ..frame(Scene::Speedup, signals, 1.0)
         }
     };
@@ -1004,6 +1008,30 @@ fn check_morning_allocations(draw: &mut dyn Draw) {
         super::super::paint::hud::greeting(&mut pen, &rig, t).expect("coffee");
         assert_eq!(ALLOCATIONS.get() - before, 0);
         assert_eq!(pen.calls, 5);
+    }
+}
+
+/// Item #823: the face's own life (aperiodic blinks, breath, mood, gestures, squash, follow-through)
+/// runs on fixed state. Two minutes of calm driving with a stop and a start, past the first gestures,
+/// allocate nothing once the meshes have grown.
+#[test]
+fn a_long_calm_drive_with_life_allocates_nothing() {
+    let mut face = FaceView::new();
+    let mut null = Host::over(Null);
+    let mut now = 100.0;
+    for i in 0..(150.0 / 0.05) as usize {
+        let stopped = (1400..1700).contains(&i);
+        let s = Signals {
+            standstill: stopped,
+            v_ego: if stopped { 0.0 } else { 20.0 },
+            a_ego: if (1700..1760).contains(&i) { 1.2 } else { 0.0 },
+            ..driving()
+        };
+        now += 0.05;
+        let before = ALLOCATIONS.get();
+        face.render_signals(s, RECT, now, &mut null).expect("frame");
+        let made = ALLOCATIONS.get() - before;
+        assert!(i < 200 || made == 0, "frame {i}: {made}");
     }
 }
 

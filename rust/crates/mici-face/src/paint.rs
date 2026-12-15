@@ -7,6 +7,7 @@ pub mod hud;
 use super::cue;
 use super::glyphs::{self, Face};
 use super::{
+    life::squash_scale,
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
     rig::{Digit, Rgb, Rig, F, POP_OUT},
@@ -677,23 +678,6 @@ impl Pen<'_> {
         };
         self.rrect_line(4.0, 4.0, W - 8.0, H - 8.0, 12.0, 7.0, c, a)
     }
-}
-
-/// Eye blink envelope (mockup `blinkF`): a blink every 3.7 s, a double blink every third cycle.
-pub fn blink(t: f32) -> f32 {
-    let k = (t / 3.7).floor();
-    let p = t - k * 3.7;
-    let mut f: f32 = 1.0;
-    let mut dip = |a: f32, d: f32| {
-        if p > a && p < a + d {
-            f = f.min(1.0 - sin((p - a) / d * PI));
-        }
-    };
-    dip(3.38, 0.2);
-    if (k as i64).rem_euclid(3) == 1 {
-        dip(3.08, 0.18);
-    }
-    f
 }
 
 fn star_radius(th: f32, r: f32) -> f32 {
@@ -1688,7 +1672,6 @@ fn sweep_across_clock_wrap_and_release() {
 pub struct Painter {
     arrows: Option<Arrows>,
     mesh: EyeMesh,
-    blink_origin: f32,
     last_blink: f32,
     eye_breath: f32,
     /// Passing-car head turn on screen and its clock, so a warning can release it without a jump.
@@ -1712,7 +1695,6 @@ impl Painter {
         Self {
             arrows: None,
             mesh: EyeMesh::default(),
-            blink_origin: 0.0,
             last_blink: 1.0,
             eye_breath: 0.0,
             turn: (Turn::default(), 0.0),
@@ -1994,7 +1976,8 @@ impl Painter {
         if !self.transparent_bg {
             pen.rrect(0.0, 0.0, W, H, 0.0, BLACK, 1.0)?;
         }
-        let br = sin(t * PI * 2.0 / 3.4);
+        // breath from life: its period and depth follow the drive, inhale shorter than exhale
+        let br = rig.life.breath;
         let nm = clamp(v(F::Nm), 0.0, 1.2);
         let hop = clamp(v(F::Hop), 0.0, 1.0);
         let jolt = tg.jolt;
@@ -2009,7 +1992,8 @@ impl Painter {
         let stretch = if tg.scan_gaze || tg.phone_shake {
             0.0
         } else {
-            clamp(gv / 700.0, 0.0, 0.28)
+            // restrained (owner 2026-12-15: refined, never jelly)
+            clamp(gv / 700.0, 0.0, 0.08)
         };
         let land = hop * (1.0 - sin(t * 6.5).abs()).powi(6) * 0.14;
         let rot = v(F::Rot) + jolt.tilt;
@@ -2092,11 +2076,8 @@ impl Painter {
             pen.mesh(&self.mesh.points, &self.mesh.colors)?;
         }
 
-        // Suppress idle blinks while asleep or during active tunnel transitions and restart their clock after.
+        // Suppress idle blinks while asleep or during active tunnel transitions (life restarts its gap).
         let suppress_blink = tg.sleep.is_some() || tg.suppress_blink;
-        if suppress_blink || t < self.blink_origin {
-            self.blink_origin = t;
-        }
         // The look drives the turn directly. When something else takes the face, ease it out.
         let turn = match tg.pass_pose {
             Some(pose) => pose.turn,
@@ -2155,8 +2136,8 @@ impl Painter {
                 && !suppress_blink
                 && !tg.pass_pose.is_some_and(|pose| pose.suppress_blink)
             {
-                let idle = t - self.blink_origin;
-                blink(if tg.slow { idle / 1.7 } else { idle })
+                // aperiodic blinks: varied gaps, doubles, half blinks (life.rs)
+                rig.life.openness
             } else {
                 1.0
             } * clamp(tg.blink_scale, 0.0, 1.0);
@@ -2166,13 +2147,16 @@ impl Painter {
             }
             let breath = lerp(self.eye_breath, br, ease(tg.wake_age.unwrap_or(0.0) / 0.6));
             let eye_y = 112.0 + hop_y + breath * 1.2 + doze.breath;
+            let (sq_w, sq_h) = squash_scale(rig.life.squash());
             let mut w = v(F::Ew).max(8.0)
+                * sq_w
                 * (1.0 + 0.012 * breath)
                 * (1.0 + stretch)
                 * (1.0 + rot.abs() * 0.35)
                 * (1.0 + land)
                 * (1.0 + 0.4 * jolt.open.abs());
             let mut h = v(F::Eh).max(6.0)
+                * sq_h
                 * (1.0 + 0.015 * breath)
                 * (1.0 - stretch * 0.55)
                 * (1.0 - land)

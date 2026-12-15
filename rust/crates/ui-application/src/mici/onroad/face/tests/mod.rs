@@ -411,6 +411,7 @@ fn frame(scene: Scene, signals: Signals, t: f32) -> Output {
         t,
         overlays: Overlays::default(),
         speed_dir: 1,
+        variety: 0,
         pass: None,
     }
 }
@@ -1037,6 +1038,7 @@ fn face_renders_alone_within_budget_in_every_scene() {
                 t,
                 overlays: ov,
                 speed_dir: 1,
+                variety: 0,
                 pass: None,
                 signals: s,
             };
@@ -1098,6 +1100,7 @@ fn nan_inputs_and_huge_gaps_stay_finite() {
         t: 0.0,
         overlays: Overlays::default(),
         speed_dir: 1,
+        variety: 0,
         pass: None,
         signals: driving(),
     };
@@ -1116,6 +1119,7 @@ fn spring_is_frame_rate_independent() {
             t: 0.0,
             overlays: Overlays::default(),
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: driving(),
         };
@@ -1326,6 +1330,7 @@ fn visuals() {
                 t,
                 overlays,
                 speed_dir: 1,
+                variety: 0,
                 pass: None,
                 signals: s,
             };
@@ -1520,6 +1525,7 @@ fn attentive_eyes_stay_open_while_following_and_waiting() {
                 scene,
                 t: 3.2,
                 speed_dir: 1,
+                variety: 0,
                 pass: None,
                 overlays: Overlays {
                     focus: true,
@@ -1549,6 +1555,7 @@ fn following_keeps_shorter_glances_and_longer_rests() {
             scene: Scene::Cruise,
             t,
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: Signals {
                 lead: distance.is_some(),
@@ -1588,12 +1595,15 @@ fn rendered_eye_matches_selected_panel_body_and_glow() {
             scene: Scene::Cruise,
             t: 1.5,
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: driving(),
             overlays: ov(active, Corner::None),
         };
         let mut rig = Rig::new();
         rig.update(0.0, 1.5, targets(&out, &DAY));
+        // the reference pixels were taken at the old fixed 3.4 s breath, 1.5 s in
+        rig.life.breath = (1.5 * std::f32::consts::TAU / 3.4).sin();
         let mut raster = Raster::new(1072, 480);
         Painter::new()
             .paint(
@@ -1984,17 +1994,17 @@ fn dm_extension_resets_with_clock_or_mode() {
 
 #[test]
 fn cruising_eyes_vary_while_tracking_but_not_on_close_lead() {
-    for (t, width, lower) in [
-        (1., 66. * 0.96, 0.10),
-        (5., 66. * 0.96, 0.),
-        (13., 60., 0.),
-        (20., 78., 0.),
-    ] {
+    // the styles run in a seeded order (item #823); over a minute the tracked cruise shows several,
+    // the close lead always the same open look
+    let (mut widths, mut lowers) = (Vec::new(), Vec::new());
+    for i in 0..1200 {
+        let t = i as f32 * 0.05;
         for scene in [Scene::Cruise, Scene::Lead] {
             let out = Output {
                 scene,
                 t,
                 speed_dir: 1,
+                variety: 0,
                 pass: None,
                 signals: driving(),
                 overlays: Overlays {
@@ -2004,20 +2014,22 @@ fn cruising_eyes_vary_while_tracking_but_not_on_close_lead() {
             };
             let eyes = targets(&out, &DAY);
             assert!(eyes.face[F::Gy as usize] < 0.);
-            assert_eq!(
-                eyes.face[F::Ew as usize],
-                if scene == Scene::Cruise {
-                    width
-                } else {
-                    66. * 0.96
+            let (width, lower) = (eyes.face[F::Ew as usize], eyes.face[F::LidB as usize]);
+            if scene == Scene::Cruise {
+                if !widths.contains(&width) {
+                    widths.push(width);
                 }
-            );
-            assert_eq!(
-                eyes.face[F::LidB as usize],
-                if scene == Scene::Cruise { lower } else { 0. }
-            );
+                if !lowers.contains(&lower) {
+                    lowers.push(lower);
+                }
+            } else {
+                assert_eq!(width, 66. * 0.96);
+                assert_eq!(lower, 0.);
+            }
         }
     }
+    assert!(widths.len() >= 3, "{widths:?}");
+    assert!(lowers.contains(&0.10), "{lowers:?}");
 }
 
 fn stopped(hold: bool) -> Signals {
@@ -2104,6 +2116,7 @@ fn blinks_keep_each_visible_eye_centered() {
             scene,
             t: 1.0,
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: driving(),
             overlays: Overlays::default(),
@@ -2119,10 +2132,12 @@ fn blinks_keep_each_visible_eye_centered() {
             pose.face[F::Tilt as usize] = -0.3;
         }
         rig.update(0.0, out.t, pose);
-        for phase in [3.43, 3.48, 3.53, 6.87, 7.18] {
+        // life's blink scheduler drives the lids: sample a closing, a deep and a shut frame
+        for phase in [0.45, 0.2, 0.0] {
             let mut bounds = |inhibit| {
                 rig.targets.acquiring = inhibit;
-                eye_bounds(&mut Painter::new(), &rig, phase * 1.7)
+                rig.life.openness = phase;
+                eye_bounds(&mut Painter::new(), &rig, 1.0)
             };
             for ((mid, h), (open_mid, open_h)) in bounds(false).into_iter().zip(bounds(true)) {
                 assert!(
@@ -2147,6 +2162,10 @@ fn stop_sleep_continues_an_interrupted_double_blink() {
         let dt = i as f32 / 20.0;
         out.overlays.stopped_secs = 20.0 + dt;
         rig.update(0.05, out.t, targets(&out, &DAY));
+        if i == -1 {
+            // the second dip of a double blink, as life draws it
+            rig.life.openness = 0.45;
+        }
         let [left, right] = eye_bounds(&mut painter, &rig, 6.87 * 1.7 + dt);
         let mid = (left.0 + right.0) * 0.5;
         let height = left.1;
@@ -2549,7 +2568,9 @@ fn sustained_blind_spot_owns_gaze_through_turns_side_changes_and_release() {
                 assert!((rig.v(F::Gx) - prev).abs() < 15.);
             }
         }
-        assert!((rig.v(F::Gx) - want).abs() < 0.1);
+        // released, plain cruising adds life's sub-pixel fixation drift (item #823)
+        let tolerance = if left || right { 0.1 } else { 0.7 };
+        assert!((rig.v(F::Gx) - want).abs() < tolerance, "{}", rig.v(F::Gx));
     }
 }
 
@@ -3169,6 +3190,7 @@ fn rendered_driving_mode_eyes_keep_distinct_bodies_and_glows() {
             scene,
             t: 1.5,
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals,
             overlays: ov(signals.lat_active, Corner::None),
@@ -4319,6 +4341,7 @@ fn pass_render_moves_with_direction_speed_and_lift() {
                 ..Overlays::default()
             },
             speed_dir: 1,
+            variety: 0,
             pass: Some(PassInfo { dir, mode }),
             signals: driving(),
         };
@@ -4935,6 +4958,7 @@ fn park_wake_shakes_by_yaw_and_settles_before_opening() {
                 t,
                 overlays,
                 speed_dir: 1,
+                variety: 0,
                 pass: None,
                 signals,
             },
@@ -6830,6 +6854,7 @@ fn clock_regression_clears_shots_and_greeting_yields_to_dm_search_and_wink_is_na
         t: 0.5,
         overlays: ov,
         speed_dir: 1,
+        variety: 0,
         pass: None,
         signals: cruise,
     };
@@ -6853,6 +6878,7 @@ fn clock_regression_clears_shots_and_greeting_yields_to_dm_search_and_wink_is_na
             t: 0.5,
             overlays: ov_tilt,
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: cruise,
         },
@@ -6890,6 +6916,7 @@ fn evening_greeting_keeps_base_color_and_pdw_relief_no_final_smile() {
             t: 0.4,
             overlays: ev_ov,
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: cruise,
         },
@@ -6907,6 +6934,7 @@ fn evening_greeting_keeps_base_color_and_pdw_relief_no_final_smile() {
             t: 1.45,
             overlays: ev_ov,
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: cruise,
         },
@@ -6926,6 +6954,7 @@ fn evening_greeting_keeps_base_color_and_pdw_relief_no_final_smile() {
             t: 2.99,
             overlays: ev_ov,
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: cruise,
         },
@@ -6947,6 +6976,7 @@ fn evening_greeting_keeps_base_color_and_pdw_relief_no_final_smile() {
                 ..Overlays::default()
             },
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: Signals {
                 started: true,
@@ -6974,6 +7004,7 @@ fn evening_greeting_keeps_base_color_and_pdw_relief_no_final_smile() {
             t: 0.35,
             overlays: Overlays::default(),
             speed_dir: 1,
+            variety: 0,
             pass: None,
             signals: rev,
         },
@@ -6990,6 +7021,7 @@ fn evening_greeting_keeps_base_color_and_pdw_relief_no_final_smile() {
                 t,
                 overlays: Overlays::default(),
                 speed_dir: 1,
+                variety: 0,
                 pass: None,
                 signals: rev,
             },

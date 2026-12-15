@@ -3,6 +3,7 @@
 //! device's 20 fps. Fixed arrays only: no allocation per frame.
 use super::{
     cue::Cues,
+    life::{Lag, Life, LAG_AXES, LID_LAG, SIZE_LAG, SMILE_SHAPE},
     math::{clamp, ease, exp, lerp},
     targets::{p, Doze, Targets, EYE, NUM, PROPS, SPD},
 };
@@ -306,6 +307,12 @@ impl GaugeGap {
     }
 }
 
+/// Axes that follow the gaze a beat late (`life::Lag`).
+const LAGGED: [F; LAG_AXES] = [F::Ew, F::Eh, F::Er, F::LidT, F::LidB, F::Tilt, F::Bend];
+const LAG_DELAYS: [f32; LAG_AXES] = [
+    SIZE_LAG, SIZE_LAG, SIZE_LAG, LID_LAG, LID_LAG, LID_LAG, LID_LAG,
+];
+
 const WAKE_AXES: [F; 11] = [
     F::Eh,
     F::Ew,
@@ -343,6 +350,14 @@ pub struct Rig {
     pub digits: [Digit; 3],
     pub pair: CornerPair,
     pub cues: Cues,
+    /// The face's own aperiodic life (blink, breath, mood, gestures, squash).
+    pub life: Life,
+    lag: Lag,
+    in_section: bool,
+    /// Seconds left in which life's offsets may still sit on the lid springs.
+    life_recent: f32,
+    /// Set by a restart: a warning on the next frame snaps its lids.
+    snap_warning: bool,
     inited: bool,
 }
 
@@ -377,8 +392,22 @@ impl Rig {
             digits: [Digit::default(); 3],
             pair: CornerPair::new(),
             cues: Cues::new(),
+            life: Life::new(),
+            lag: Lag::default(),
+            in_section: false,
+            life_recent: 0.0,
+            snap_warning: false,
             inited: false,
         }
+    }
+
+    /// Starts life over (a seek or a new drive): no gesture, delay line or mood carries across.
+    pub fn restart_life(&mut self) {
+        self.life = Life::new();
+        self.lag.reset();
+        self.life_recent = 0.0;
+        // whatever life left on the lid springs, a warning on the next frame shows its own eyes
+        self.snap_warning = true;
     }
 
     /// Plays the big number's entrance again, out of the eyes.
@@ -401,6 +430,119 @@ impl Rig {
         self.props.get(index).map_or(0.0, |s| s.x)
     }
 
+    /// Life on top of the scene: offsets, blink-cut, saccades and the lids' follow-through. Safety
+    /// scenes, numbers, sleep and wake get none of it and drop every transient this very frame.
+    fn live(&mut self, dt: f32, targets: &Targets) {
+        let cue = &targets.life;
+        let on = self.inited
+            && cue.calm
+            && !targets.urgent
+            && !targets.cut_speed
+            && targets.wake_age.is_none()
+            && targets.doze_left.is_none()
+            // the painter hands the eyes back below 0.02 (`paint`: `nm > 0.02`)
+            && self.v(F::Nm) < 0.02;
+        if cue.section && !self.in_section {
+            // Section control starts: no smile may linger, neither in the delay line nor on the
+            // lower-lid spring itself.
+            self.lag.reset();
+            for key in [F::LidB, F::LbL, F::LbR] {
+                let spring = &mut self.face[key as usize];
+                (spring.x, spring.v, spring.t) = (0.0, 0.0, 0.0);
+            }
+            let blush = &mut self.props[p::BLUSH];
+            (blush.x, blush.v, blush.t) = (0.0, 0.0, 0.0);
+        }
+        // A P0/P1 warning arriving while life still shapes the lids (a squeeze, a yawn) shows its
+        // own eyes on its first frame: the lids snap to the warning's pose.
+        if targets.urgent && (self.snap_warning || (!self.targets.urgent && self.life_recent > 0.0))
+        {
+            for key in [F::LidT, F::LidB, F::Tilt, F::Bend] {
+                let spring = &mut self.face[key as usize];
+                spring.x = spring.t;
+                spring.v = 0.0;
+            }
+        }
+        self.snap_warning = false;
+        if self.life.seeded_for(cue.seed) == Some(false) {
+            // another drive: life, its delay line and its seed start over together
+            self.restart_life();
+            self.snap_warning = false;
+        }
+        self.life_recent = if self.life.gate() > 0.0 {
+            1.0
+        } else {
+            (self.life_recent - dt).max(0.0)
+        };
+        self.in_section = cue.section;
+        if on && self.life.gate() > 0.5 {
+            let old = &self.targets.face;
+            let new = &targets.face;
+            let d = |k: F| (new[k as usize] - old[k as usize]).abs();
+            // a big change of shape hides behind one quick blink
+            if d(F::Ew) + d(F::Eh) + d(F::Er) > 16.0 || d(F::Tilt) > 0.2 {
+                self.life.request_cut();
+            }
+            if d(F::Gx).max(d(F::Gy)) > 12.0 {
+                self.life.gaze_jump();
+            }
+        }
+        // a seat glance starts only from a neutral face: no smile or blush still showing
+        self.life.neutral = self.face[F::LidB as usize].x < 0.05
+            && self.face[F::LbL as usize].x < 0.05
+            && self.face[F::LbR as usize].x < 0.05
+            && self.props[p::BLUSH].x < 0.02;
+        self.life.step(dt, cue, on);
+        if !on {
+            self.lag.reset();
+            return;
+        }
+        let o = self.life.offsets(cue);
+        let add = |face: &mut [Spring; FACE_COUNT], key: F, value: f32, lo: f32, hi: f32| {
+            let spring = &mut face[key as usize];
+            spring.t = clamp(spring.t + value, lo, hi);
+        };
+        if o.smile > 0.0 {
+            for (key, to) in [F::Ew, F::Eh, F::Er, F::LidT].into_iter().zip(SMILE_SHAPE) {
+                let spring = &mut self.face[key as usize];
+                spring.t = lerp(spring.t, to, o.smile);
+            }
+        }
+        add(&mut self.face, F::Gx, o.gx, -80.0, 80.0);
+        add(&mut self.face, F::Gy, o.gy, -40.0, 40.0);
+        add(&mut self.face, F::Ew, o.ew, 8.0, 140.0);
+        let eh = self.face[F::Eh as usize].t * o.eh;
+        add(&mut self.face, F::Eh, eh, 6.0, 140.0);
+        add(&mut self.face, F::LidT, o.lid_t, 0.0, 1.0);
+        if !cue.section {
+            add(&mut self.face, F::LidB, o.lid_b, 0.0, 1.0);
+        }
+        add(&mut self.face, F::Rot, o.rot, -0.5, 0.5);
+        if let Some((gx, gy, k)) = o.seat {
+            // a seat glance replaces the scan and the lead look: exactly toward the seat
+            for (key, to) in [(F::Gx, gx), (F::Gy, gy)] {
+                let spring = &mut self.face[key as usize];
+                spring.t = lerp(spring.t, to, k);
+            }
+        }
+        // follow-through: the gaze leads, the eye size trails it, the lids trail a little more
+        let now = LAGGED.map(|key| self.face[key as usize].t);
+        let late = self.lag.push(dt, now, LAG_DELAYS);
+        if self.life.take_snap() {
+            // the lids are shut: the new shape is simply there when they open
+            self.lag.reset();
+            for key in LAGGED {
+                let spring = &mut self.face[key as usize];
+                spring.x = spring.t;
+                spring.v = 0.0;
+            }
+        } else {
+            for (key, value) in LAGGED.into_iter().zip(late) {
+                self.face[key as usize].t = value;
+            }
+        }
+    }
+
     /// Advances the rig by `dt` seconds towards `targets` (dt is clamped: NaN, negative or huge gaps are safe).
     pub fn update(&mut self, dt: f32, t: f32, mut targets: Targets) {
         let dt = if dt.is_finite() {
@@ -411,6 +553,7 @@ impl Rig {
         for (spring, target) in self.face.iter_mut().zip(targets.face) {
             spring.t = if target.is_finite() { target } else { spring.t };
         }
+        self.live(dt, &targets);
         for (spring, target) in self.props.iter_mut().zip(targets.props) {
             spring.t = if target.is_finite() { target } else { 0.0 };
         }
@@ -617,7 +760,10 @@ impl Rig {
         if let Some(s) = self.face.get_mut(F::Wrot as usize) {
             s.t = wrot;
         }
-        let (gk, gz) = if targets.slow_gaze {
+        let (gk, gz) = if self.life.saccade > 0.0 {
+            // a saccade: a quick jump that lands with a few percent of overshoot
+            (160.0, 0.74)
+        } else if targets.slow_gaze {
             (22.0, 0.92)
         } else if targets.scan_gaze {
             (14.0, 0.88)

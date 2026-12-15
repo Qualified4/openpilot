@@ -6,6 +6,7 @@ use super::{
         Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, ParkMood, React,
         SeatGazeVariant, TapReactKind, REACT_SECS, REST_AFTER, SIGN_LANDED, SPEED_LANDED,
     },
+    life::LifeCue,
     math::{clamp, ease, exp, lerp, rnd, rnd_abs, sin, wrap},
     pass::{sample_pass_pose, PassMode, PassPose, Turn},
     rig::{Rgb, F, FACE_COUNT},
@@ -314,6 +315,8 @@ pub struct Targets {
     pub sweat_count: u8,
     /// Optional subtle ambient halo colour.
     pub halo_col: Option<Rgb>,
+    /// What the face's own life (`life.rs`) may add this frame.
+    pub life: LifeCue,
 }
 
 impl Targets {
@@ -402,12 +405,15 @@ impl Default for Targets {
             blink_scale: 1.0,
             sweat_count: 0,
             halo_col: None,
+            life: LifeCue::default(),
         }
     }
 }
 
 struct T {
     o: Targets,
+    /// Seeded per scene entry (`Output::variety`): the idle loops never replay the same order.
+    salt: f32,
 }
 impl T {
     fn set(&mut self, key: F, value: f32) {
@@ -443,10 +449,11 @@ impl T {
         }
     }
     fn wander(&mut self, t: f32, a: f32) {
-        let k = (t / 2.2).floor();
-        let f = rnd_abs(k, 12.9898, 3.1);
+        // fixations about 2.2 s apart, each boundary moved by up to ±0.7 s, seeded per entry
+        let k = jittered_slot(t, 2.2, 0.7, self.salt);
+        let f = rnd_abs(k + self.salt, 12.9898, 3.1);
         self.set(F::Gx, (f - 0.5) * a);
-        self.set(F::Gy, sin(k * 7.31) * a * 0.18);
+        self.set(F::Gy, sin((k + self.salt) * 7.31) * a * 0.18);
     }
     fn yawn(&mut self, p: f32, a: f32, d: f32) {
         if p > a && p < a + d {
@@ -529,7 +536,7 @@ impl T {
         self.set(F::Tilt, 0.0);
         self.set(F::Ew, 66.0 * 0.96);
         self.o.scan_gaze = true;
-        let (glance, _) = cruise_glance(t, 1.5);
+        let (glance, _) = cruise_glance(t, 1.5, self.salt);
         self.set(F::Gx, glance * lerp(0.5, 0.3, near));
         self.set(F::Gy, -10.0 - 5.0 * near);
         self.set(F::Eh, 76.0);
@@ -550,6 +557,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     let t = out.t;
     let mut x = T {
         o: Targets::default(),
+        salt: (out.variety % 7919) as f32 * 0.618_034,
     };
     // While the driver steers, no scene may show the automatic-steering colour. Warnings keep theirs.
     let eye_on = if s.events.has(Events::STEER_OVERRIDE) {
@@ -836,10 +844,8 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         Scene::Cruise if s.section_active => {
             section_bored(&mut x, ov.section_age.unwrap_or(t));
         }
-        Scene::Cruise if !ov.focus => {
-            cruise(&mut x, t);
-            faint_smile(&mut x, t);
-        }
+        // The faint calm smile is one of life's rare gestures now (`life::Gesture::Smile`).
+        Scene::Cruise if !ov.focus => cruise(&mut x, t),
         Scene::Cruise => {
             x.o.slow = true;
         }
@@ -921,12 +927,8 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             let after = (t - shown).max(0.0);
             match out.scene {
                 Scene::Cam => camera_mood(&mut x, after),
-                Scene::Bump => {
-                    bump_mood(&mut x, after);
-                    if wrap(t, 3.0) > 2.2 && wrap(t, 3.0) < 2.8 {
-                        x.set(F::Hop, 0.9);
-                    }
-                }
+                // The real bump's jolt (`JoltPose`) is the only bounce: no hop on a fixed beat.
+                Scene::Bump => bump_mood(&mut x, after),
                 // A school zone keeps its worried look.
                 _ => {
                     x.set(F::LidT, 0.22);
@@ -1823,10 +1825,13 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.o.suppress_blink = true;
             match ov.gaze_react {
                 GazeReactKind::Driver(variant) | GazeReactKind::Passenger(variant) => {
-                    let dir = if matches!(ov.gaze_react, GazeReactKind::Driver(_)) {
-                        -1.0_f32
+                    let dir =
+                        crate::signals::seat_dir(matches!(ov.gaze_react, GazeReactKind::Driver(_)));
+                    // Section control never smiles, not even back at the driver: tilt instead.
+                    let variant = if s.section_active && variant == SeatGazeVariant::Smile {
+                        SeatGazeVariant::Tilt
                     } else {
-                        1.0_f32
+                        variant
                     };
                     match variant {
                         SeatGazeVariant::Smile => {
@@ -2018,7 +2023,113 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     }
     dm_gauge(&mut x, out, pal);
     finish(&mut x, out, pal, target);
+    life_cue(&mut x, out);
+    no_smile_in_section(&mut x, out);
     x.o
+}
+
+/// Owner rule: section control never smiles. Whatever scene plays during it (a gaze match, a
+/// reaction, a tap), the lower lids and the blush stay down; only the cheer after it may smile.
+fn no_smile_in_section(x: &mut T, out: &Output) {
+    if out.signals.section_active && out.overlays.section_cheer.is_none() {
+        for key in [F::LidB, F::LbL, F::LbR] {
+            x.set(key, 0.0);
+        }
+        x.on(p::BLUSH, 0.0);
+    }
+}
+
+/// What life may add: only calm driving states, never a warning, a big number, sleep or a gaze match.
+fn life_cue(x: &mut T, out: &Output) {
+    let s = &out.signals;
+    let ov = &out.overlays;
+    let scene = out.scene;
+    let section = s.section_active || ov.section_age.is_some();
+    let calm = scene.layer() >= Layer::P3
+        && !x.o.urgent
+        && !x.o.cut_speed
+        && x.o.face[F::Nm as usize] == 0.0
+        && x.o.sleep.is_none()
+        && x.o.wake_age.is_none()
+        && x.o.pass_pose.is_none()
+        && x.o.face[F::Wh as usize] == 0.0
+        // a live blind spot owns the gaze
+        && !(ov.bsd_left || ov.bsd_right)
+        && matches!(
+            scene,
+            Scene::Cruise
+                | Scene::Lead
+                | Scene::Stop
+                | Scene::Hold
+                | Scene::Ready
+                | Scene::TrafficLight
+                | Scene::Bump
+                | Scene::Cam
+                | Scene::Curve
+                | Scene::BlinkOnly
+                | Scene::Lane
+        );
+    let idle =
+        calm && matches!(
+            scene,
+            Scene::Cruise | Scene::Lead | Scene::Stop | Scene::Hold | Scene::TrafficLight
+        ) && ov.section_cheer.is_none()
+            && ov.acquire == 0.0
+            && ov.react.is_none();
+    x.o.life = LifeCue {
+        scene,
+        calm,
+        idle,
+        section,
+        stopped: s.standstill,
+        focused: ov.focus && x.get(F::Lead) > 0.5,
+        slow: x.o.slow,
+        started: s.started,
+        blink_hold: x.o.sleep.is_some() || x.o.suppress_blink || x.o.acquiring,
+        urgent: x.o.urgent,
+        seats: if s.dm_gaze_fresh
+            && idle
+            // never while really slowing or running up to the lead
+            && !(s.car_fresh && s.a_ego < -0.4)
+            && !crate::director::lead_closing(s)
+            && matches!(
+                scene,
+                Scene::Cruise | Scene::Lead | Scene::Stop | Scene::Hold
+            )
+            && !s.lane_change
+            && !s.left_blinker
+            && !s.right_blinker
+            && !s.curve_braking()
+            && !s.camera_braking()
+            && !s.bump_braking()
+            && !s.school_braking()
+            && !s.slowing_for_target()
+            && !s.atc_active
+        {
+            let seen = |g: crate::signals::SeatGaze| g.face_prob.is_finite() && g.face_prob > 0.8;
+            (seen(s.dm_driver_gaze), seen(s.dm_passenger_gaze))
+        } else {
+            (false, false)
+        },
+        a_ego: if s.car_fresh && s.a_ego.is_finite() {
+            s.a_ego
+        } else {
+            0.0
+        },
+        lateral: match s.yaw_rate {
+            Some(yaw) if s.car_fresh && !s.standstill && (s.v_ego * yaw).is_finite() => {
+                s.v_ego * yaw
+            }
+            _ => 0.0,
+        },
+        lead: s.lead && s.lead_d > 0.0,
+        lead_v: s.lead_v,
+        hour: s.local_hour,
+        light: s.light_sensor,
+        seed: s.started_time.to_bits(),
+        cheer: ov.section_cheer.is_some(),
+        jolt: ov.bump_jolt.is_some(),
+    };
 }
 
 /// Park wake timeline (s): eyes squeeze shut, head shiver starts, eyes open immediately after.
@@ -2039,13 +2150,23 @@ pub fn wake_yaw(t: f32) -> f32 {
     -0.40 * exp(-2.6 * s) * ease((SECS - s) / 0.06) * sin(6.0 * PI * s / SECS)
 }
 
-/// Point camera: a focused stare at the road, then a fed-up glance aside, over and over.
+/// Point camera: a focused stare at the road, then a fed-up glance aside. Lengths and the side vary
+/// (seeded per entry) so it never plays as a fixed left-right-left beat.
 pub const CAMERA_MOOD_CYCLE: f32 = 7.0;
 pub const CAMERA_FOCUS_SECS: f32 = 4.0;
 
 fn camera_mood(x: &mut T, t: f32) {
     x.o.slow_gaze = true;
-    if wrap(t, CAMERA_MOOD_CYCLE) < CAMERA_FOCUS_SECS {
+    let salt = x.salt;
+    // the first stare always runs its full length; later cycles stretch about ±15 %
+    let k = jittered_slot(t, CAMERA_MOOD_CYCLE, 1.0, salt);
+    let (from, to) = slot_bounds(k, CAMERA_MOOD_CYCLE, 1.0, salt);
+    let focus = if k <= 0.0 {
+        CAMERA_FOCUS_SECS
+    } else {
+        (to - from) * (0.5 + 0.15 * rnd(k + salt, 3.17, 0.41))
+    };
+    if t - from.max(0.0) < focus {
         // focused: narrowed, level eyes fixed a little up the road
         x.set(F::LidT, 0.3);
         x.set(F::LidB, 0.14);
@@ -2054,7 +2175,7 @@ fn camera_mood(x: &mut T, t: f32) {
         x.set(F::Gy, -4.0);
     } else {
         // fed up: heavy flat lids, eyes rolled aside
-        let side = if (t / CAMERA_MOOD_CYCLE).floor() as i32 % 2 == 0 {
+        let side = if rnd(k + salt, 7.77, 1.3) < 0.5 {
             1.0
         } else {
             -1.0
@@ -2067,21 +2188,30 @@ fn camera_mood(x: &mut T, t: f32) {
     }
 }
 
-/// Speed bump: a bothered, droopy look down at the road.
+/// Speed bump: "에휴, 또 턱이네". Not a frown (a `\ /` slant reads as anger, like the blind-spot
+/// warning): heavy lids sagging at the outside, both eyes alike (owner: no uneven eyes), a look down
+/// at the road, one sigh, and one sideways glance.
 fn bump_mood(x: &mut T, t: f32) {
-    // Unlike the flat section lids: both lids slanted into a frown (`\ /`), eyes symmetric.
     x.o.slow_gaze = true;
-    x.set(F::Tilt, 0.38);
-    x.set(F::LidT, 0.3);
-    x.set(F::LidB, 0.18);
-    x.set(F::Gy, 4.0);
-    x.set(F::Gx, 4.0 * sin(t * 0.9));
+    x.set(F::Tilt, -0.16);
+    x.set(F::LidT, 0.46);
+    x.set(F::LidB, 0.06);
+    x.set(F::Asym, 0.0);
+    // the sigh: the eyes sink a little for half a second, then settle back
+    let sigh = ease((t - 0.3) / 0.2) * ease((1.15 - t) / 0.35);
+    x.set(F::Eh, 78.0 * (1.0 - 0.08 * sigh));
+    x.set(F::Gy, 7.0 + 3.0 * sigh);
+    // one sideways look, 0.6 s after the sigh starts, for 0.8 s
+    let glance = ease((t - 0.9) / 0.25) * ease((1.7 - t) / 0.3);
+    x.set(F::Gx, 10.0 * glance);
 }
 
-/// Section: a long, plain wait. Six looks, none of them a smile, take turns on the section's own
-/// clock: bored flat half-lids, a hard glance one way, the calm cruising square eyes, a narrowed
-/// stare, a hard glance the other way, a slow look up and down, and an unimpressed droop.
+/// Section: a long, plain wait. Seven looks, none of them a smile, take turns on the section's own
+/// clock in a seeded order with varied lengths: bored flat half-lids, a hard glance one way, the calm
+/// cruising square eyes, a narrowed stare, a hard glance the other way, a slow look up and down, and
+/// an unimpressed droop. The same look never comes twice in a row.
 pub const SECTION_BORED_CYCLE: f32 = 30.0;
+const SECTION_LOOK_SECS: f32 = 4.3;
 
 fn section_bored(x: &mut T, t: f32) {
     x.o.slow = true;
@@ -2092,62 +2222,115 @@ fn section_bored(x: &mut T, t: f32) {
     x.set(F::LidT, 0.5);
     x.set(F::Tilt, 0.0);
     x.set(F::Gy, 2.0);
-    let p = wrap(t, SECTION_BORED_CYCLE);
+    // the section opens on the bored look for its first five seconds
+    if t < 5.0 {
+        return;
+    }
+    let salt = x.salt;
+    let u = t - 5.0;
+    let k = jittered_slot(u, SECTION_LOOK_SECS, 1.3, salt);
+    let (from, to) = slot_bounds(k, SECTION_LOOK_SECS, 1.3, salt);
+    let from = from.max(0.0);
+    let q = u - from;
+    let len = (to - from).max(0.1);
+    let look = section_look(k, salt);
     // A hard glance: the eyes themselves slide over.
-    let glance = |x: &mut T, side: f32, from: f32, to: f32| {
-        let k = ease((p - from) / 0.6) * ease((to - p) / 0.6);
-        x.set(F::Gx, side * 34.0 * k);
-        x.set(F::Sx, side * 16.0 * k);
+    let glance = |x: &mut T, side: f32| {
+        let g = ease(q / 0.6) * ease((len - q) / 0.6);
+        x.set(F::Gx, side * 34.0 * g);
+        x.set(F::Sx, side * 16.0 * g);
     };
-    if (5.0..8.5).contains(&p) {
-        glance(x, -1.0, 5.0, 8.5);
-    } else if (8.5..12.0).contains(&p) {
-        // the ordinary calm cruising square eyes (rig rest shape, cruise lid)
-        x.set(F::Ew, 66.0);
-        x.set(F::Eh, 78.0);
-        x.set(F::Er, 31.0);
-        x.set(F::LidT, 0.12);
-        x.set(F::Gy, 0.0);
-    } else if (12.0..16.0).contains(&p) {
-        // a narrowed stare down the road
-        x.set(F::Ew, 74.0);
-        x.set(F::Eh, 54.0);
-        x.set(F::LidT, 0.3);
-        x.set(F::Gy, -4.0);
-    } else if (16.0..19.5).contains(&p) {
-        glance(x, 1.0, 16.0, 19.5);
-    } else if (19.5..23.5).contains(&p) {
-        // a slow look up, then down
-        x.set(F::LidT, 0.36);
-        x.set(F::Gy, -12.0 * sin(PI * 2.0 * (p - 19.5) / 4.0));
-        x.set(F::Gx, 6.0 * sin(PI * (p - 19.5) / 4.0));
-    } else if (23.5..27.5).contains(&p) {
-        // unimpressed: heavy lids sagging at the outside, eyes a little aside and down
-        x.set(F::LidT, 0.44);
-        x.set(F::Tilt, -0.14);
-        x.set(F::Eh, 66.0);
-        x.set(F::Gx, 8.0);
-        x.set(F::Gy, 5.0);
+    match look {
+        1 => glance(x, -1.0),
+        2 => {
+            // the ordinary calm cruising square eyes (rig rest shape, cruise lid)
+            x.set(F::Ew, 66.0);
+            x.set(F::Eh, 78.0);
+            x.set(F::Er, 31.0);
+            x.set(F::LidT, 0.12);
+            x.set(F::Gy, 0.0);
+        }
+        3 => {
+            // a narrowed stare down the road
+            x.set(F::Ew, 74.0);
+            x.set(F::Eh, 54.0);
+            x.set(F::LidT, 0.3);
+            x.set(F::Gy, -4.0);
+        }
+        4 => glance(x, 1.0),
+        5 => {
+            // a slow look up, then down
+            x.set(F::LidT, 0.36);
+            x.set(F::Gy, -12.0 * sin(PI * 2.0 * q / len));
+            x.set(F::Gx, 6.0 * sin(PI * q / len));
+        }
+        6 => {
+            // unimpressed: heavy lids sagging at the outside, eyes a little aside and down
+            x.set(F::LidT, 0.44);
+            x.set(F::Tilt, -0.14);
+            x.set(F::Eh, 66.0);
+            x.set(F::Gx, 8.0);
+            x.set(F::Gy, 5.0);
+        }
+        _ => {}
     }
 }
 
-/// Plain cruising now and then smiles faintly: the lower lids rise a little for a couple of seconds.
-pub const CRUISE_SMILE_CYCLE: f32 = 21.0;
-pub const CRUISE_SMILE_AT: f32 = 15.0;
-pub const CRUISE_SMILE_SECS: f32 = 2.5;
-
-fn faint_smile(x: &mut T, t: f32) {
-    let p = wrap(t, CRUISE_SMILE_CYCLE) - CRUISE_SMILE_AT;
-    if (0.0..CRUISE_SMILE_SECS).contains(&p) {
-        let k = ease(p / 0.5) * ease((CRUISE_SMILE_SECS - p) / 0.5);
-        // Compact, a little lower than the calm eyes (never the tall idle style), only the lower
-        // lids rising softly.
-        for (key, to) in [(F::Ew, 64.0), (F::Eh, 70.0), (F::Er, 31.0), (F::LidT, 0.12)] {
-            x.set(key, lerp(x.get(key), to, k));
+/// Look of section slot `k`: every run of seven slots shows all seven looks once, in a seeded order
+/// (a stride through them), and no look follows itself, not even across runs.
+fn section_look(k: f32, salt: f32) -> i32 {
+    let order = |c: f32| {
+        let stride = 1.0 + (rnd(c + salt, 2.71, 0.33) * 6.0).floor();
+        let offset = (rnd(c + salt, 9.13, 1.7) * 7.0).floor();
+        (stride, offset)
+    };
+    let at = |k: f32| {
+        let c = (k / 7.0).floor();
+        let i = k - 7.0 * c;
+        let (stride, offset) = order(c);
+        (i, (i * stride + offset).rem_euclid(7.0))
+    };
+    let (i, look) = at(k);
+    // When a run would open on the look the run before ended with, its first two slots trade
+    // places: still all seven looks once, and never the same look twice in a row.
+    let run = k - i;
+    let look = if at(run).1 == at(run - 1.0).1 {
+        match i as i32 {
+            0 => at(run + 1.0).1,
+            1 => at(run).1,
+            _ => look,
         }
-        x.set(F::Gy, lerp(x.get(F::Gy), 3.0, k));
-        x.set(F::LidB, x.get(F::LidB).max(0.3 * k));
+    } else {
+        look
+    };
+    look as i32
+}
+
+/// Slot holding `t` when slot boundaries sit at `k·len` moved by up to ±`jitter` (seeded by `salt`;
+/// the first boundary stays at 0). O(1): only the neighbouring boundaries are looked at.
+fn jittered_slot(t: f32, len: f32, jitter: f32, salt: f32) -> f32 {
+    let k = (t / len).floor();
+    let (from, to) = slot_bounds(k, len, jitter, salt);
+    if t < from {
+        k - 1.0
+    } else if t >= to {
+        k + 1.0
+    } else {
+        k
     }
+}
+
+fn slot_bounds(k: f32, len: f32, jitter: f32, salt: f32) -> (f32, f32) {
+    // under half a slot, so boundaries never cross
+    let j = jitter.min(len * 0.45);
+    let edge = |k: f32| {
+        if k <= 0.0 {
+            k * len
+        } else {
+            k * len + (2.0 * rnd(k + salt, 17.13, 5.71) - 1.0) * j
+        }
+    };
+    (edge(k), edge(k + 1.0))
 }
 
 /// One cheer when a section ends: a pop, a smile and two little hops.
@@ -2196,38 +2379,36 @@ pub fn refuse_yaw(q: f32) -> f32 {
     0.34 * fade * sin(6.0 * PI * q / REFUSE_SHAKE)
 }
 
-fn cruise_glance(t: f32, rest_scale: f32) -> (f32, f32) {
-    // long rests at the front (5–11 s), then one glance to a random side, sometimes a glance back
-    let (mut acc, mut k) = (0.0, 0.0);
-    for _ in 0..512 {
-        let rest = (5.0 + 6.0 * rnd(k, 91.731, 12.17)) * rest_scale;
-        let side = if rnd(k + 50.0, 91.731, 12.17) < 0.5 {
-            -1.0
-        } else {
-            1.0
-        };
-        let amp = 14.0 + 8.0 * rnd(k + 70.0, 91.731, 12.17);
-        let two = rnd(k + 90.0, 91.731, 12.17) < 0.4;
-        let total = rest + 1.5 + if two { 1.3 } else { 0.0 };
-        if t < acc + total {
-            let q = t - acc;
-            if q >= rest && q < rest + 1.5 {
-                return (side * amp, -1.0);
-            } else if two && q >= rest + 1.5 {
-                return (-side * amp * 0.8, -2.0);
-            }
-            break;
-        }
-        acc += total;
-        k += 1.0;
+fn cruise_glance(t: f32, rest_scale: f32, salt: f32) -> (f32, f32) {
+    // long rests at the front, then one glance to a random side, sometimes a glance back. O(1): each
+    // slot holds one glance at a seeded offset, so rests run about 3–13 s and never repeat in order.
+    let slot = 8.5 * rest_scale + 3.0;
+    let k = (t / slot).floor();
+    let q = t - k * slot;
+    let r = |n: f32| rnd(k + salt + n, 91.731, 12.17);
+    let rest = (2.5 + 5.5 * r(0.0)) * rest_scale;
+    let side = if r(50.0) < 0.5 { -1.0 } else { 1.0 };
+    let amp = 14.0 + 8.0 * r(70.0);
+    let two = r(90.0) < 0.4;
+    // a fresh scene first settles on the road ahead
+    let rest = if k == 0.0 {
+        rest.max(5.0 * rest_scale)
+    } else {
+        rest
+    };
+    if q >= rest && q < rest + 1.5 {
+        (side * amp, -1.0)
+    } else if two && q >= rest + 1.5 && q < rest + 2.8 {
+        (-side * amp * 0.8, -2.0)
+    } else {
+        (0.0, 0.0)
     }
-    (0.0, 0.0)
 }
 
 fn cruise(x: &mut T, t: f32) {
     x.set(F::LidT, 0.12);
     x.o.slow = true;
-    let (gx, gy) = cruise_glance(t, 1.0);
+    let (gx, gy) = cruise_glance(t, 1.0, x.salt);
     x.set(F::Gx, gx);
     x.set(F::Gy, gy);
     x.o.scan_gaze = true;
@@ -2235,22 +2416,16 @@ fn cruise(x: &mut T, t: f32) {
 }
 
 fn cruise_eyes(x: &mut T, t: f32, focused: bool) {
-    // idle eye styles change every 4–9 s, never twice the same in a row
-    let (mut acc, mut k, mut prev, mut style) = (0.0, 0.0, -1, 0);
-    for _ in 0..512 {
-        let len = 4.0 + 5.0 * rnd(k, 12.9898, 78.233);
-        let mut id = (rnd(k + 100.0, 12.9898, 78.233) * 4.0).floor() as i32;
-        if id == prev {
-            id = (id + 1) % 4;
-        }
-        if t < acc + len {
-            style = id;
-            break;
-        }
-        acc += len;
-        prev = id;
-        k += 1.0;
-    }
+    // idle eye styles change every 4–9 s (slots of 6.5 s ± 2.5 s), never twice the same in a row:
+    // style = (2k + d + offset) mod 4 with d ∈ {0, 1} steps 1..3 between neighbours. O(1).
+    let salt = x.salt;
+    let k = jittered_slot(t, 6.5, 2.5, salt);
+    let d = (rnd(k + salt + 100.0, 12.9898, 78.233) * 2.0).floor();
+    let style = if k <= 0.0 {
+        0
+    } else {
+        (2.0 * k + d + (salt * 4.0).floor()).rem_euclid(4.0) as i32
+    };
     match style {
         1 => {
             x.set(F::Ew, 60.0);
@@ -2348,7 +2523,6 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
         // vary the eye shape. Close lead and acquisition keep their own pose.
         if scene == Scene::Cruise && ov.acquire == 0.0 {
             cruise_eyes(x, out.t, true);
-            faint_smile(x, out.t);
         }
         if ov.acquire > 0.0 {
             x.o.acquiring = true;
@@ -2587,5 +2761,87 @@ pub fn format_drive_break_caption(caption: &mut Caption, mins: u16) {
         let _ = write!(caption, "{hours}시간 주행 중");
     } else {
         let _ = write!(caption, "{hours}시간 {rem}분 주행 중");
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+    use crate::{
+        director::Overlays,
+        signals::{Gear, Signals},
+    };
+
+    /// Audit R2 Minor 2: every run of seven section slots shows all seven looks once, and no look
+    /// follows itself, across run boundaries too.
+    #[test]
+    fn section_runs_hold_all_seven_looks_and_never_repeat() {
+        for seed in 0..40 {
+            let salt = seed as f32 * 0.618_034 * 13.0;
+            let looks: Vec<i32> = (0..700).map(|k| section_look(k as f32, salt)).collect();
+            for run in looks.chunks(7) {
+                let mut seen = [false; 7];
+                for &l in run {
+                    seen[l as usize] = true;
+                }
+                assert!(seen.iter().all(|s| *s), "salt {salt}: {run:?}");
+            }
+            assert!(looks.windows(2).all(|w| w[0] != w[1]), "salt {salt}");
+        }
+    }
+
+    /// Audit R2 Major 4: a gaze match during section control answers without a smile or blush.
+    #[test]
+    fn a_gaze_match_in_a_section_never_smiles() {
+        let signals = Signals {
+            car_seen: true,
+            car_fresh: true,
+            started: true,
+            enabled: true,
+            gear: Gear::Drive,
+            v_ego: 20.0,
+            section_active: true,
+            ..Signals::NEUTRAL
+        };
+        for variant in SeatGazeVariant::ALL {
+            for react in [
+                GazeReactKind::Driver(variant),
+                GazeReactKind::Passenger(variant),
+            ] {
+                for i in 0..40 {
+                    let out = Output {
+                        scene: Scene::GazeMatch,
+                        t: i as f32 * 0.05,
+                        overlays: Overlays {
+                            gaze_react: react,
+                            ..Overlays::default()
+                        },
+                        speed_dir: 1,
+                        pass: None,
+                        signals,
+                        variety: 0,
+                    };
+                    let tg = targets(&out, &DAY);
+                    for key in [F::LidB, F::LbL, F::LbR] {
+                        assert_eq!(tg.face[key as usize], 0.0, "{react:?} {key:?}");
+                    }
+                    assert_eq!(tg.props[p::BLUSH], 0.0, "{react:?}");
+                }
+            }
+        }
+        // outside a section the smile is still there
+        let out = Output {
+            scene: Scene::GazeMatch,
+            t: 1.0,
+            overlays: Overlays::default(),
+            speed_dir: 1,
+            pass: None,
+            signals: Signals {
+                section_active: false,
+                ..signals
+            },
+            variety: 0,
+        };
+        assert!(targets(&out, &DAY).face[F::LidB as usize] > 0.8);
     }
 }

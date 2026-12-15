@@ -502,6 +502,7 @@ impl FaceDemo {
                 ..Overlays::default()
             },
             speed_dir: 0,
+            variety: 0,
             pass: None,
             signals: Signals {
                 started: true,
@@ -554,6 +555,7 @@ impl FaceDemo {
                 t: idle_t,
                 overlays,
                 speed_dir: 0,
+                variety: 0,
                 pass: None,
                 signals,
             };
@@ -704,6 +706,7 @@ impl FaceDemo {
                         t,
                         overlays,
                         speed_dir: 0,
+                        variety: 0,
                         pass: None,
                         signals,
                     };
@@ -714,6 +717,7 @@ impl FaceDemo {
                     t: wake_t,
                     overlays,
                     speed_dir: 0,
+                    variety: 0,
                     pass: None,
                     signals,
                 };
@@ -923,6 +927,8 @@ impl FaceDemo {
             speed_dir,
             pass,
             signals,
+            // scripted demos play their loops in one fixed order
+            variety: 0,
         }
     }
 
