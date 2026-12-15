@@ -604,12 +604,14 @@ fn camera_at(posted: i32, desired: f32) -> Signals {
 }
 
 #[test]
-fn the_section_drive_announces_105_once_and_frees_the_face() {
+fn the_section_drive_counts_down_once_then_lands_and_frees_the_face() {
     use super::hud::counting::ALLOCATIONS;
     for lead in [false, true] {
         let mut st = Stage::new(130.);
         let (mut pops, mut up, mut big) = (0, false, 0);
         let (mut corner, mut held) = (Vec::new(), 0);
+        let mut previous = 130;
+        let mut landed = false;
         for i in 0..(SECTION_DRIVE_SECS / DT) as usize {
             let at = i as f64 * DT;
             let s = Signals {
@@ -630,8 +632,11 @@ fn the_section_drive_announces_105_once_and_frees_the_face() {
             st.painter
                 .paint(&mut pen, &st.rig, &DAY, st.now as f32, None)
                 .unwrap();
-            // The first frames grow the painter's reused buffers.
-            assert!(i < 120 || ALLOCATIONS.get() == before, "allocated at {at}");
+            // Warm up the painter before the first camera step.
+            assert!(
+                at < 1.42 || ALLOCATIONS.get() == before,
+                "allocated at {at}"
+            );
 
             let t = st.rig.targets;
             let scene = st.out.unwrap().scene;
@@ -639,7 +644,32 @@ fn the_section_drive_announces_105_once_and_frees_the_face() {
             up = st.big();
             if up {
                 big += 1;
-                assert_eq!(t.val, 105, "{at}");
+                assert_eq!(t.val, s.desired_speed as i32, "{at}");
+                assert_eq!(digits(&st.rig.digits), t.val);
+                if t.val != previous {
+                    assert_eq!(t.val, previous - 1);
+                    if previous < 130 {
+                        for (place, div) in [1, 10].into_iter().enumerate() {
+                            if previous / div != t.val / div {
+                                let slot = st.rig.digits[place];
+                                assert_eq!(slot.previous, Some((previous / div % 10) as u8));
+                                assert!(slot.direction < 0. && slot.age < 0.1);
+                            }
+                        }
+                    }
+                    previous = t.val;
+                }
+            }
+            if (1.45..18.77).contains(&at) {
+                assert!(up, "interrupted at {at}");
+                if at >= 2.1 {
+                    assert!(st.rig.v(F::Nm) > 0.98, "re-entered at {at}");
+                }
+            }
+            if (20.0..26.0).contains(&at) {
+                assert!(!up && st.rig.v(F::Nm) < 0.02 && st.split() > 0.98);
+                assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (105, 130));
+                landed = true;
             }
             if !s.slowing_for_target() {
                 continue;
@@ -665,8 +695,8 @@ fn the_section_drive_announces_105_once_and_frees_the_face() {
             }
         }
         println!("4c3 lead={lead}: pops {pops}, big {big} frames, corner {corner:?}, held {held}");
-        // 3.3 s without a break, then only the corner rolls.
-        assert_eq!((pops, big), (1, 66));
+        assert_eq!((pops, previous, landed), (1, 105, true));
+        assert!((347..=348).contains(&big), "{big}");
         assert_eq!(corner, [105, 126, 123, 105, 100, 105, 100, 105, 100]);
         assert!(held > 1500);
         assert!((st.split() - 1.).abs() < 0.01);
@@ -759,22 +789,33 @@ fn a_camera_number_stays_as_long_whichever_way_it_starts() {
         for _ in 0..40 {
             st.step(camera_at(100, last));
         }
-        let (mut big, mut left) = (0, false);
         for i in 0..160 {
             st.step(camera_at(100, 129. - (i / 13) as f32));
-            let scene = st.out.unwrap().scene;
-            let want = if i < 66 { Scene::Speedup } else { Scene::Cam };
-            assert_eq!(scene, want, "{last} {i}");
-            if st.big() {
-                assert!(!left, "{last}: back at {i}");
-                assert_eq!(st.rig.targets.val, 105);
-                big += 1;
-            } else {
-                left = true;
-            }
+            assert_eq!(st.out.unwrap().scene, Scene::Speedup, "{last} {i}");
+            assert!(st.big());
+            assert_eq!(st.rig.targets.val, 129 - i / 13);
         }
-        assert!((66..=67).contains(&big), "{last}: {big}");
     }
+}
+
+#[test]
+fn countdown_ignores_short_rebounds_and_yields_to_the_driver() {
+    let mut st = Stage::new(130.);
+    for kph in (125..=129).rev() {
+        for i in 0..30 {
+            let noise = if (10..18).contains(&i) { 1. } else { 0. };
+            st.step(camera_at(100, kph as f32 + noise));
+            assert!(st.big());
+            assert_eq!(st.rig.targets.val, kph);
+        }
+    }
+    let turn = Signals {
+        set_kph: 135.,
+        v_cruise: 135.,
+        ..camera_at(100, 124.)
+    };
+    assert_eq!(numbers(&mut st, &[(turn, 5.)]), [(135, 66)]);
+    assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (105, 135));
 }
 
 #[test]
@@ -798,7 +839,12 @@ fn a_low_limit_does_not_blur_the_target_of_a_higher_one() {
         }
         for i in 0..60 {
             st.step(s);
-            assert_eq!(st.rig.targets.val, s.camera_limit * 105 / 100, "frame {i}");
+            assert_eq!(
+                st.rig.targets.corner_target,
+                Some(s.camera_limit * 105 / 100),
+                "frame {i}"
+            );
+            assert_eq!(st.rig.targets.val, 129);
             assert!(st.big());
         }
     };
@@ -869,7 +915,8 @@ fn a_new_limit_never_borrows_the_old_target() {
         if i < 2 {
             assert!(!st.big());
         } else {
-            assert_eq!((st.big(), st.rig.targets.val), (true, 94), "{i}");
+            assert_eq!((st.big(), st.rig.targets.val), (true, 104), "{i}");
+            assert_eq!(st.rig.targets.corner_target, Some(94));
         }
     }
 }
@@ -1011,7 +1058,7 @@ fn numbers(st: &mut Stage, play: &[(Signals, f64)]) -> Vec<(i32, usize)> {
 fn a_camera_appearing_below_the_set_speed_is_announced_once() {
     let jump = camera_at(100, 125.);
     let mut st = Stage::new(130.);
-    assert_eq!(numbers(&mut st, &[(jump, 5.)]), [(105, 66)]);
+    assert_eq!(numbers(&mut st, &[(jump, 5.)]), [(125, 66)]);
     // The driver's foot overrides the same camera and lets go again.
     let pedal = Signals {
         long_active: false,
@@ -1035,7 +1082,7 @@ fn a_camera_appearing_below_the_set_speed_is_announced_once() {
     assert_eq!(numbers(&mut st, &play), []);
     // A lower one met under the pedal is news.
     let lower = camera_at(80, 120.);
-    assert_eq!(numbers(&mut st, &[(pedal, 1.), (lower, 5.)]), [(84, 66)]);
+    assert_eq!(numbers(&mut st, &[(pedal, 1.), (lower, 5.)]), [(120, 66)]);
 }
 
 /// The posted limit flips between two cameras: the lower one is announced once.
@@ -1090,7 +1137,7 @@ fn a_gap_at_the_end_of_a_section_is_not_a_return() {
     // The real end brings the set speed back, once.
     assert_eq!(numbers(&mut st, &[(gone, 6.)]), [(120, 66)]);
     // A camera met much later is a new one.
-    assert_eq!(numbers(&mut st, &[(cam(119.), 5.)]), [(115, 66)]);
+    assert_eq!(numbers(&mut st, &[(cam(119.), 5.)]), [(119, 66)]);
 }
 
 /// 4c0 07:06:43 and 4c3 07:30:14: the driver turns the set speed while a number is up.
@@ -1106,7 +1153,7 @@ fn a_number_that_is_up_rolls_with_the_set_speed_and_lands() {
         &mut st,
         &[(down(130.), 1.), (down(125.), 0.2), (down(120.), 5.)],
     );
-    assert_eq!(seen, [(115, 20), (125, 4), (120, 66)]);
+    assert_eq!(seen, [(128, 20), (125, 4), (120, 66)]);
     assert!(!st.big() && digits(&st.rig.pair.set) == 120);
 
     let hold = |set: f32| Signals {

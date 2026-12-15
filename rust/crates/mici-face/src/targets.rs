@@ -554,7 +554,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         .target_kph
         .unwrap_or_else(|| s.desired_speed.round() as i32)
         .clamp(0, 999);
-    // Whatever is slowing the car, every number on screen is the speed it is heading for.
+    // Default to the corner speed. A live camera countdown can override the centre below.
     x.o.val = if ov.corner == (Corner::Speed { slowing: true }) && target > 0 {
         target
     } else {
@@ -841,7 +841,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
                 x.show_num();
                 // Rolling targets occupy the Speedup scene throughout a camera approach.
                 if s.camera_braking() {
-                    x.o.val = target;
                     x.num(pal.down);
                     x.on(p::I_CAM, 1.0);
                 } else if out.speed_dir > 0 {
@@ -2322,6 +2321,9 @@ fn finish(x: &mut T, out: &Output, pal: &Palette) {
     }
     if s.camera_braking() || s.bump_braking() || s.school_braking() {
         x.o.val = ov.target_kph.unwrap_or(s.desired_speed.round() as i32);
+        if s.camera_braking() && x.o.face[F::Nm as usize] > 0. {
+            x.o.val = ov.rolling_speed.unwrap_or(x.o.val);
+        }
         x.o.colors[SPD] = pal.down;
     }
     if s.gear == Gear::Reverse

@@ -569,6 +569,8 @@ const fn is_notice(scene: Scene) -> bool {
 
 /// How long a new speed stays in the centre before it leaves for the corner.
 pub const SPEED_LANDED: f64 = 3.3;
+/// Keep the number fully raised between steps without replaying its entrance.
+const COUNTDOWN_HOLD: f64 = 2.0;
 
 const fn is_p0_shot(scene: Scene) -> bool {
     matches!(scene, Scene::Fcw | Scene::Aeb | Scene::Impact)
@@ -1236,6 +1238,7 @@ pub struct Director {
     hold: Debounce,
     set: Readout,
     target: Readout,
+    countdown: Readout,
     bump: BumpWatch,
     motion: MotionEdges,
     pass: PassWatch,
@@ -1312,6 +1315,7 @@ impl Director {
             hold: Debounce::default(),
             set: Readout::default(),
             target: Readout::default(),
+            countdown: Readout::default(),
             bump: BumpWatch::new(),
             motion: MotionEdges::default(),
             pass: PassWatch::new(),
@@ -1772,7 +1776,7 @@ impl Director {
         let shown = (self.set.kph, self.target.kph);
         self.set.follow(s.v_cruise);
         self.factor.learn(now, &s);
-        // On the way to a camera `desiredSpeed` is the braking curve. Show where it ends.
+        // The corner retains the pass speed. The centre follows the braking curve separately.
         let goal = self
             .approach(&s)
             .map_or(s.desired_speed, |(_, kph)| s.desired_speed.min(kph as f32));
@@ -2433,20 +2437,33 @@ impl Director {
             _ => false,
         };
         self.limit_edges(now, s, p, shown);
-        // A number that is already up follows the driver's hand instead of vanishing. Under a camera
-        // it stays the speed to pass that camera at.
+        // A number that is already up follows the driver's hand instead of vanishing.
         let set = self.set.kph;
-        if up
-            && set != shown.0
-            && s.enabled
-            && p.enabled
-            && (2..250).contains(&set)
-            && !(s.camera_braking() && p.camera_braking())
-        {
+        if up && set != shown.0 && s.enabled && p.enabled && (2..250).contains(&set) {
             self.last_speed = set;
             self.speed_dir = if set > shown.0 { 1 } else { -1 };
             self.fire(now, Scene::Speedup, true);
             self.turning = true;
+        }
+        if s.camera_braking() {
+            if !p.camera_braking() {
+                self.countdown.restart(s.desired_speed);
+                self.countdown.dir = -1;
+            } else {
+                let before = self.countdown.kph;
+                self.countdown.follow_target(now, s.desired_speed);
+                if up && !self.turning && self.countdown.kph < before {
+                    // Both entry paths share the same hold. Never revive an expired or cut cue.
+                    let earliest = now + COUNTDOWN_HOLD - SPEED_LANDED;
+                    if self.scene == Scene::Cam {
+                        self.scene_start = self.scene_start.max(earliest);
+                    } else if let Some(sh) =
+                        self.shot.as_mut().filter(|sh| sh.scene == Scene::Speedup)
+                    {
+                        sh.start = sh.start.max(earliest);
+                    }
+                }
+            }
         }
     }
 
@@ -2918,7 +2935,14 @@ impl Director {
             wifi: s.wifi,
             corner,
             eye_on: s.lat_active,
-            rolling_speed: (scene == Scene::Speedup).then_some(self.last_speed),
+            rolling_speed: if s.camera_braking()
+                && !self.turning
+                && matches!(scene, Scene::Speedup | Scene::Cam)
+            {
+                Some(self.countdown.kph)
+            } else {
+                (scene == Scene::Speedup).then_some(self.last_speed)
+            },
             set_kph: Some(self.set.kph),
             target_kph: Some(self.target.kph),
             badge,

@@ -1668,15 +1668,13 @@ fn slow_targets_show_one_number_then_morph_back_and_corner_fades() {
     };
     frame(&mut rig, s);
     let mut returning = false;
-    for (k, value) in (60..80).rev().enumerate() {
+    for value in (60..80).rev() {
         s.desired_speed = value as f32;
         for i in 0..7 {
             let out = frame(&mut rig, s);
-            let shown = k * 7 + i < 66;
-            assert_eq!(out.scene == Scene::Speedup, shown, "{value} {i}");
+            assert_eq!(out.scene, Scene::Speedup, "{value} {i}");
             assert_eq!(rig.targets.val, value);
-            assert_eq!(rig.targets.face[F::Nm as usize] > 0.0, shown);
-            returning |= !shown && (0.1..0.9).contains(&rig.v(F::Nm));
+            assert!(rig.targets.face[F::Nm as usize] > 0.0);
         }
     }
     for _ in 0..100 {
