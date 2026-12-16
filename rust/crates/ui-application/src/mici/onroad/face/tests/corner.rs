@@ -446,18 +446,47 @@ fn the_painted_pair_is_ordered_and_apart() {
     assert_eq!(shown, "105031");
 }
 
-#[test]
-fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
+/// One digit the painter drew: which, where, how large and in what colour.
+#[derive(Clone, Copy, Debug)]
+struct DrawnDigit {
+    digit: u8,
+    left: f32,
+    right: f32,
+    size: f32,
+    rgba: [u8; 4],
+}
+
+/// Records every single-digit text the painter draws, in order.
+struct DigitBoxes(Vec<DrawnDigit>);
+
+impl DigitBoxes {
+    fn paint(st: &mut Stage) -> Self {
+        let mut boxes = Self(Vec::new());
+        let mut pen = Pen {
+            draw: &mut boxes,
+            ox: 0.,
+            oy: 0.,
+            s: 1.,
+            calls: 0,
+        };
+        st.painter
+            .paint(&mut pen, &st.rig, &DAY, st.now as f32, None)
+            .unwrap();
+        boxes
+    }
+}
+
+mod digit_boxes {
+    use super::super::hud::Null;
+    use super::{DigitBoxes, DrawnDigit};
     use openpilot_mici_face::canvas::{
         Draw, Error, Font, ImageDraw, Measure, PixelBuffer, Point, Rect, Ring, RoundedOutline,
         TextDraw, TextureResource,
     };
-    /// The limit is drawn at 37.2 and the set speed at 24.8; the big number is far larger.
-    const CORNER_DIGIT_MAX: f32 = 40.;
-    struct DigitBoxes(Vec<(u8, f32, f32)>);
+
     impl Measure for DigitBoxes {
         fn measure(&self, font: Font, text: &str, size: f32, spacing: f32) -> Point {
-            super::hud::Null.measure(font, text, size, spacing)
+            Null.measure(font, text, size, spacing)
         }
     }
     impl Draw for DigitBoxes {
@@ -467,10 +496,13 @@ fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
                 let w = self
                     .measure(text.font, text.text, text.size, text.spacing)
                     .x;
-                // The big number above draws its own, larger digits.
-                if text.size <= CORNER_DIGIT_MAX {
-                    self.0.push((b[0], text.position.x, text.position.x + w));
-                }
+                self.0.push(DrawnDigit {
+                    digit: b[0],
+                    left: text.position.x,
+                    right: text.position.x + w,
+                    size: text.size,
+                    rgba: text.color.to_le_bytes(),
+                });
             }
             Ok(())
         }
@@ -496,38 +528,35 @@ fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
             Ok(())
         }
         fn upload_pixels(&mut self, p: PixelBuffer<'_>) -> Result<Box<dyn TextureResource>, Error> {
-            super::hud::Null.upload_pixels(p)
+            Null.upload_pixels(p)
         }
         fn image(&mut self, _: ImageDraw) -> Result<(), Error> {
             Ok(())
         }
     }
+}
 
+#[test]
+fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
+    /// The limit is drawn at 37.2 and the set speed at 24.8; the big number is far larger.
+    const CORNER_DIGIT_MAX: f32 = 40.;
     let mut st = paired();
     let mut overlap_checked = 0;
     for frame in 0..120 {
         st.step(limited(95.));
-        let mut boxes = DigitBoxes(Vec::new());
-        let mut pen = Pen {
-            draw: &mut boxes,
-            ox: 0.,
-            oy: 0.,
-            s: 1.,
-            calls: 0,
-        };
-        st.painter
-            .paint(&mut pen, &st.rig, &DAY, st.now as f32, None)
-            .unwrap();
+        let mut boxes = DigitBoxes::paint(&mut st);
+        // The big number above draws its own, larger digits.
+        boxes.0.retain(|d| d.size <= CORNER_DIGIT_MAX);
         if st.split() > 0.02 {
             assert_eq!(
-                &boxes.0[..3].iter().map(|d| d.0).collect::<Vec<_>>(),
+                &boxes.0[..3].iter().map(|d| d.digit).collect::<Vec<_>>(),
                 b"105",
                 "frame {frame}: limit 105 must be drawn first"
             );
-            let limit_right = boxes.0[2].2;
+            let limit_right = boxes.0[2].right;
             let set_digits = &boxes.0[3..];
             assert!(!set_digits.is_empty(), "frame {frame}: set speed missing");
-            for &(digit, left, _right) in set_digits {
+            for &DrawnDigit { digit, left, .. } in set_digits {
                 assert!(
                     left > limit_right,
                     "frame {frame}: set digit '{}' left ({left:.2}) overlaps limit '5' right ({limit_right:.2}) (q={:.3}, set_len={:.3})",
@@ -536,7 +565,7 @@ fn dropping_from_three_to_two_digits_never_overlaps_the_limit() {
                     st.rig.pair.set_len,
                 );
             }
-            if set_digits.last().is_some_and(|d| d.0 == b'1') {
+            if set_digits.last().is_some_and(|d| d.digit == b'1') {
                 overlap_checked += 1;
             }
         }
@@ -1538,4 +1567,87 @@ fn a_target_stays_in_the_corner_while_stopped() {
         );
     }
     assert_eq!(st.out.unwrap().scene, Scene::TrafficLight);
+}
+
+/// A set speed turned under a limit flies home and lands exactly as the corner then draws it: no
+/// orange arrival that turns mint, no step in size or strength on the landing frame.
+#[test]
+fn a_set_speed_turned_under_a_limit_lands_as_the_corner_draws_it() {
+    let mut st = paired();
+    let mut last_flight = None;
+    let mut flew = 0;
+    for _ in 0..120 {
+        st.step(limited(135.));
+        let flying = !st.big() && st.rig.v(F::Nm) > 0.02;
+        let drawn = DigitBoxes::paint(&mut st).0;
+        if flying {
+            flew += 1;
+            // The flying number is drawn first, the limit after it.
+            last_flight = Some(drawn[..drawn.len() - 3].to_vec());
+        } else if let Some(flight) = last_flight.take() {
+            // Landed: the limit first, then the set speed beside it.
+            let landed = &drawn[3..];
+            assert_eq!(flight.len(), landed.len());
+            for (f, l) in flight.iter().zip(landed) {
+                assert!((f.size - l.size).abs() < 0.5, "size {f:?} → {l:?}");
+                for ch in 0..4 {
+                    let step = i16::from(f.rgba[ch]) - i16::from(l.rgba[ch]);
+                    assert!(step.abs() <= 3, "colour {f:?} → {l:?}");
+                }
+            }
+            break;
+        }
+    }
+    assert!(flew > 10 && last_flight.is_none(), "{flew}");
+}
+
+/// While the driver turns the set speed beside a limit it grows a little to the right, away from the
+/// limit, then settles back to its own size once they let go.
+#[test]
+fn a_set_speed_turned_beside_a_limit_grows_then_settles() {
+    let mut st = paired();
+    let set_digits = |st: &mut Stage| {
+        let drawn = DigitBoxes::paint(st).0;
+        let limit_right = drawn[2].right;
+        (limit_right, drawn[3..].to_vec())
+    };
+    let (_, rest) = set_digits(&mut st);
+    let side = rest[0].size;
+    assert!((side - 24.8).abs() < 0.1, "{side}");
+    let turn = |st: &mut Stage, set: i32| {
+        st.now += DT;
+        let out = st.d.step(st.now, limited(130.));
+        let mut tg = targets(&out, &DAY);
+        assert_eq!(tg.corner_target, Some(105));
+        // Turned in place: the corner itself shows the new value.
+        tg.corner_set = Some(set);
+        st.rig.update(DT as f32, st.now as f32, tg);
+        set_digits(st)
+    };
+    let (mut peak, mut last) = (side, side);
+    for i in 0..40 {
+        let (limit_right, set) = turn(&mut st, 130 + i / 8);
+        let size = set.iter().map(|d| d.size).fold(0., f32::max);
+        assert!((size - last).abs() < 2.5, "frame {i}: {last} → {size}");
+        for d in &set {
+            assert!(
+                d.left > limit_right,
+                "frame {i}: {d:?} over the limit at {limit_right}"
+            );
+            // Its cap height stays inside the bottom edge.
+            assert!(228. + d.size * 0.36 <= H, "frame {i}: {d:?}");
+        }
+        (peak, last) = (peak.max(size), size);
+    }
+    assert!((side * 1.25..=side * 1.31).contains(&peak), "{peak}");
+    for i in 0..40 {
+        let (_, set) = turn(&mut st, 134);
+        let size = set.iter().map(|d| d.size).fold(0., f32::max);
+        assert!(
+            size <= last + 0.01 && (size - last).abs() < 2.5,
+            "frame {i}: {last} → {size}"
+        );
+        last = size;
+    }
+    assert!((last - side).abs() < 0.2, "{last}");
 }

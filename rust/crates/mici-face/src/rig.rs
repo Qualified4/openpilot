@@ -186,13 +186,20 @@ pub struct CornerPair {
     pub set: [Digit; 3],
     /// Places of the set speed, easing to a new count so the rest of it does not jump.
     pub set_len: f32,
+    /// 0 at rest, easing to 1 while the driver turns the set speed beside a limit and back after.
+    pub lift: f32,
+    lift_hold: f32,
     set_kph: i32,
 }
 
 impl CornerPair {
     const FADE: f32 = 0.16;
+    /// How long the set speed stays lifted after its last change.
+    const LIFT_HOLD: f32 = 0.7;
+    /// Rate of the exponential ease into and out of the lift, per second.
+    const LIFT_RATE: f32 = 6.0;
 
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             split: Spring::new(0.0, 80.0, 0.62),
             opacity: 0.0,
@@ -200,8 +207,16 @@ impl CornerPair {
             has_set: false,
             set: [Digit::default(); 3],
             set_len: 1.0,
+            lift: 0.0,
+            lift_hold: 0.0,
             set_kph: 0,
         }
+    }
+
+    fn settle_lift(&mut self, dt: f32) {
+        self.lift_hold = (self.lift_hold - dt).max(0.0);
+        let goal = if self.lift_hold > 0.0 { 1.0 } else { 0.0 };
+        self.lift += (goal - self.lift) * (1.0 - exp(-dt * Self::LIFT_RATE));
     }
 
     fn rest(&mut self, at: f32) {
@@ -210,7 +225,11 @@ impl CornerPair {
 
     /// `big`: a number is up in the centre. `flying`: it is still on its way to the corner.
     /// `painted`: the corner shows numbers at all.
-    fn update(&mut self, tg: &Targets, big: bool, flying: bool, painted: bool, dt: f32) {
+    pub(crate) fn update(&mut self, tg: &Targets, big: bool, flying: bool, painted: bool, dt: f32) {
+        if tg.corner_target.is_none() {
+            self.lift_hold = 0.0;
+        }
+        self.settle_lift(dt);
         if tg.corner_target.is_none() && (big || flying) {
             // The set speed has the centre: the pair clears out as it stood.
             self.opacity = if self.split.x > 0.02 {
@@ -243,6 +262,10 @@ impl CornerPair {
         };
         self.has_set = tg.corner_set.is_some();
         if let Some(kph) = tg.corner_set {
+            // Turned beside a limit: it grows a little until the driver lets go.
+            if !fresh && kph != self.set_kph && tg.corner_target.is_some() {
+                self.lift_hold = Self::LIFT_HOLD;
+            }
             roll(&mut self.set, self.set_kph, kph, dt, fresh);
             self.set_kph = kph;
             let len = occupied_places(&self.set, kph);

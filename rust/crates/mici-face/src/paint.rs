@@ -3,6 +3,7 @@
 //! No blur pass (too costly on the device): the mockup's bloom/`shadowBlur` glow is drawn as
 //! vertex-coloured falloff bands (eyes: one mesh each with glow, body and gradient), plus a 1.22× gain.
 pub mod bsd;
+pub mod corner;
 pub mod hud;
 
 use super::cue;
@@ -1932,7 +1933,7 @@ impl Painter {
         if !pair.has_set || setting_in_flight {
             return Ok(());
         }
-        let sc = lerp(SC, SIDE, q);
+        let sc = lerp(SC, corner::side_scale(pair.lift), q);
         // A limit coming in is still larger than its place: leave it more room.
         let room = flight.map_or(0.0, |at| 22.0 * sin(PI * clamp(at, 0.0, 1.0)));
         let left = CX0 + (limit_width + SIDE_GAP + room) * q;
@@ -2708,9 +2709,10 @@ impl Painter {
         }
 
         // ---- the set speed in the bottom-left corner ----
-        let (left, scale) = if back && nm > 0.02 && tg.setting_up() {
+        let beside = back && nm > 0.02 && tg.setting_up();
+        let (left, scale) = if beside {
             let width = format_num(rig.pair.limit, &mut [0; 4]).len() as f32 * CW * SC;
-            (CX0 + width + SIDE_GAP, SIDE)
+            (CX0 + width + SIDE_GAP, corner::side_scale(rig.pair.lift))
         } else {
             (CX0, SC)
         };
@@ -2721,6 +2723,8 @@ impl Painter {
             let lands = rig.warning_glide || tg.props[p::SPD] > 0.0;
             let (ek, gone) = if lands { (glide, 0.0) } else { (0.0, glide) };
             let sc = lerp(1.0, 0.82, gone);
+            // Beside a limit it lands as the corner pair draws it there, so nothing flips on landing.
+            let (ink, fade) = corner::landing(beside, col(NUM), col(SPD), pal.mint, ek);
             for j in 0..n_dig {
                 let i = (n_dig - 1 - j) as f32;
                 self.font_text(
@@ -2733,8 +2737,8 @@ impl Painter {
                     Align::Center,
                     false,
                     true,
-                    mix(col(NUM), col(SPD), ek),
-                    1.0 - gone,
+                    ink,
+                    fade * (1.0 - gone),
                 )?;
             }
         }

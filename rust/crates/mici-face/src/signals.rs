@@ -123,8 +123,9 @@ pub const DEVICE_REASONS: [&str; 6] = [
     "eGPU 연결 끊김",
     "카메라 오류",
 ];
-/// Engage refusal reasons (mockup `noengage`).
-pub const NO_ENTRY_REASONS: [&str; 8] = [
+/// Engage refusal reasons (mockup `noengage`), short enough for the caption and drawn only with
+/// glyphs the face font has. `NO_ENTRY_GENERIC` is the fallback for an event without its own reason.
+pub const NO_ENTRY_REASONS: [&str; 26] = [
     "문 열림",
     "안전벨트",
     "기어 확인",
@@ -133,7 +134,26 @@ pub const NO_ENTRY_REASONS: [&str; 8] = [
     "크루즈 꺼짐",
     "속도 낮음",
     "켤 수 없음",
+    "보정 중",
+    "보정 실패",
+    "모델 지연",
+    "eGPU 연결 끊김",
+    "카메라 오류",
+    "주행 정보 오류",
+    "차량 연결 오류",
+    "기기 점검",
+    "레이다 오류",
+    "차선 유지 오류",
+    "크루즈 오류",
+    "크루즈 확인",
+    "감속 필요",
+    "전방 주시",
+    "기기 장착 확인",
+    "준비 중",
+    "과열",
+    "저장공간 부족",
 ];
+pub const NO_ENTRY_GENERIC: u8 = 7;
 
 /// One seat's driver-monitoring face gaze sample from `driverStateV2`.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]

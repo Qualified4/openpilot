@@ -525,12 +525,70 @@ fn device(s: &mut Signals, sm: &State) -> Read {
     Ok(())
 }
 
+/// The caption index in `NO_ENTRY_REASONS` for an event that can refuse engagement.
+fn no_entry_reason(name: EventName) -> u8 {
+    use EventName as E;
+    match name {
+        E::DoorOpen => 0,
+        E::SeatbeltNotLatched => 1,
+        E::WrongGear | E::ReverseGear => 2,
+        E::ParkBrake => 3,
+        E::EspDisabled | E::EspActive => 4,
+        E::CruiseDisabled => 5,
+        E::BelowEngageSpeed => 6,
+        E::CalibrationIncomplete | E::CalibrationRecalibrating | E::VehicleSensorsInvalid => 8,
+        E::CalibrationInvalid => 9,
+        E::ModeldLagging => 10,
+        E::JetlinkLost => 11,
+        E::CameraMalfunction | E::CameraFrameRate => 12,
+        E::LocationdTemporaryError
+        | E::LocationdPermanentError
+        | E::ParamsdTemporaryError
+        | E::ParamsdPermanentError
+        | E::PosenetInvalid
+        | E::SensorDataInvalid => 13,
+        E::CanError | E::CanBusMissing | E::PandaCanFault | E::RelayMalfunction => 14,
+        E::CommIssue
+        | E::CommIssueAvgFreq
+        | E::ProcessNotRunning
+        | E::SelfdrivedLagging
+        | E::ControlsMismatch
+        | E::UsbError
+        | E::LowMemory => 15,
+        E::RadarFault | E::RadarTempUnavailable => 16,
+        E::SteerTempUnavailable | E::SteerUnavailable | E::SteerTimeLimit => 17,
+        E::AccFaulted => 18,
+        E::WrongCruiseMode => 19,
+        E::SpeedTooHigh => 20,
+        E::TooDistracted => 21,
+        E::DeviceFalling => 22,
+        E::SelfdriveInitializing => 23,
+        E::Overheat => 24,
+        E::OutOfSpace => 25,
+        _ => NO_ENTRY_GENERIC,
+    }
+}
+
+/// The reason kept after `name` also refuses: the first one with a reason of its own.
+fn prefer_reason(kept: Option<u8>, name: EventName) -> u8 {
+    match kept {
+        Some(reason) if reason != NO_ENTRY_GENERIC => reason,
+        _ => no_entry_reason(name),
+    }
+}
+
 fn events(s: &mut Signals, sm: &State) -> Read {
     let mut bits = 0;
+    let mut refusal = None;
     for event in messages::onroad_events(sm)? {
         let Ok(name) = event.get_name() else {
             continue;
         };
+        // Any event that can refuse engagement names its reason, also those shown as a device
+        // state or fault below; the first one with a reason of its own wins over the generic one.
+        if event.get_no_entry() && name != EventName::BrakeHold {
+            refusal = Some(prefer_reason(refusal, name));
+        }
         let device = |reason: u8, s: &mut Signals| {
             s.device_reason = reason;
             Events::DEVICE
@@ -569,22 +627,79 @@ fn events(s: &mut Signals, sm: &State) -> Read {
             | EventName::DriverUnresponsive3 => Events::UNRESP,
             EventName::Ldw => Events::LDW,
             EventName::UpdateRebootRequired => Events::REBOOT,
-            _ if event.get_no_entry() => {
-                s.no_entry_reason = match name {
-                    EventName::DoorOpen => 0,
-                    EventName::SeatbeltNotLatched => 1,
-                    EventName::WrongGear => 2,
-                    EventName::ParkBrake => 3,
-                    EventName::EspDisabled => 4,
-                    EventName::CruiseDisabled => 5,
-                    EventName::BelowEngageSpeed => 6,
-                    _ => 7,
-                };
-                Events::NO_ENTRY
-            }
+            _ if event.get_no_entry() => Events::NO_ENTRY,
             _ => 0,
         };
     }
+    // With nothing that refuses in sight, a refusal says only that it cannot engage.
+    s.no_entry_reason = refusal.unwrap_or(NO_ENTRY_GENERIC);
     s.events = Events(bits);
     Ok(())
+}
+
+#[cfg(test)]
+mod no_entry_tests {
+    use super::{
+        no_entry_reason, prefer_reason, EventName as E, NO_ENTRY_GENERIC, NO_ENTRY_REASONS,
+    };
+
+    /// Every refusal the owner met on the road names its cause instead of only "켤 수 없음".
+    #[test]
+    fn common_refusals_name_their_cause() {
+        for (event, caption) in [
+            (E::LocationdTemporaryError, "주행 정보 오류"),
+            (E::ParamsdTemporaryError, "주행 정보 오류"),
+            (E::ModeldLagging, "모델 지연"),
+            (E::CalibrationIncomplete, "보정 중"),
+            (E::CalibrationInvalid, "보정 실패"),
+            (E::CanError, "차량 연결 오류"),
+            (E::CommIssue, "기기 점검"),
+            (E::ControlsMismatch, "기기 점검"),
+            (E::UsbError, "기기 점검"),
+            (E::JetlinkLost, "eGPU 연결 끊김"),
+            (E::RadarFault, "레이다 오류"),
+            (E::SteerTempUnavailable, "차선 유지 오류"),
+            (E::DoorOpen, "문 열림"),
+            (E::BelowEngageSpeed, "속도 낮음"),
+        ] {
+            assert_eq!(
+                NO_ENTRY_REASONS[usize::from(no_entry_reason(event))],
+                caption,
+                "{event:?}"
+            );
+        }
+        assert_eq!(
+            NO_ENTRY_REASONS[usize::from(NO_ENTRY_GENERIC)],
+            "켤 수 없음"
+        );
+        assert_eq!(no_entry_reason(E::ButtonCancel), NO_ENTRY_GENERIC);
+    }
+
+    /// Every caption in the table is reachable, so none is dead text.
+    #[test]
+    fn every_reason_is_used() {
+        let used: std::collections::BTreeSet<u8> = (0..200u16)
+            .filter_map(|n| E::try_from(n).ok())
+            .map(no_entry_reason)
+            .collect();
+        assert_eq!(used.len(), NO_ENTRY_REASONS.len());
+        assert!(used
+            .iter()
+            .all(|&r| usize::from(r) < NO_ENTRY_REASONS.len()));
+    }
+
+    /// A specific cause is not hidden by a generic one, whichever comes first.
+    #[test]
+    fn a_specific_cause_wins_over_the_generic_one() {
+        let pick = |events: &[E]| events.iter().fold(None, |k, &e| Some(prefer_reason(k, e)));
+        let modeld = no_entry_reason(E::ModeldLagging);
+        assert_eq!(pick(&[E::ButtonCancel, E::ModeldLagging]), Some(modeld));
+        assert_eq!(pick(&[E::ModeldLagging, E::ButtonCancel]), Some(modeld));
+        assert_eq!(
+            pick(&[E::ModeldLagging, E::DoorOpen]),
+            Some(modeld),
+            "the first cause stays"
+        );
+        assert_eq!(pick(&[E::ButtonCancel]), Some(NO_ENTRY_GENERIC));
+    }
 }
