@@ -71,13 +71,32 @@ if [[ -f $_trial && $_delta_boot -eq 0 ]]; then
     bash "$RUST_LAUNCH_ROOT/scripts/runtime_rollback.sh" --auto "the updated version did not start in two boots" || _rollback_notice rollback_failed
   fi
 fi
-"$RUST_LAUNCH_ROOT/rust/bin/openpilot-launch" --root "$RUST_LAUNCH_ROOT" "$@" &
+# The launcher writes its error or panic message (at most 2 KiB) to a
+# private per-run file; without one it records nothing.
+_exit_record=$(mktemp "${TMPDIR:-/tmp}/carrot-launch-exit.XXXXXX" 2>/dev/null) || _exit_record=
+trap '[[ -n $_exit_record ]] && rm -f -- "$_exit_record"' EXIT
+CARROT_LAUNCH_EXIT_FILE=$_exit_record "$RUST_LAUNCH_ROOT/rust/bin/openpilot-launch" --root "$RUST_LAUNCH_ROOT" "$@" &
 _launcher=$!
-trap 'kill -TERM "$_launcher" 2>/dev/null' TERM INT HUP
+_stopping=0
+trap '_stopping=1; kill -TERM "$_launcher" 2>/dev/null' TERM INT HUP
 # wait returns early for a trapped signal; keep waiting until the launcher exits.
 while :; do wait "$_launcher"; _status=$?; kill -0 "$_launcher" 2>/dev/null || break; done
+# A launcher stopped for a shutdown or reboot (an AGNOS update reboots the
+# device mid-trial) did not fail to start: the trial continues next boot, and
+# its boot count still returns a checkout that never becomes healthy.
+_shutting_down() {
+  (( _stopping )) || [[ $(systemctl is-system-running 2>/dev/null) == stopping ]]
+}
 if [[ -f $_trial ]] && (( _status != 0 )) && ! _trial_confirmed; then
-  _rollback_notice rollback
-  bash "$RUST_LAUNCH_ROOT/scripts/runtime_rollback.sh" --auto "the updated version stopped while starting (exit $_status)" || _rollback_notice rollback_failed
+  if _shutting_down; then
+    echo "launcher stopped for shutdown (exit $_status); update trial continues next boot" >&2
+  else
+    _reason="the updated version stopped while starting (exit $_status)"
+    # Last 10 lines, printable ASCII, bounded so reason.txt (500 chars) keeps it.
+    _detail=$([[ -n $_exit_record ]] && tail -n 10 -- "$_exit_record" 2>/dev/null | LC_ALL=C tr -c '[:print:]' ' ' | tr -s ' ' | tail -c 400)
+    [[ -n ${_detail// } ]] && _reason="$_reason: $_detail"
+    _rollback_notice rollback
+    bash "$RUST_LAUNCH_ROOT/scripts/runtime_rollback.sh" --auto "$_reason" || _rollback_notice rollback_failed
+  fi
 fi
 exit "$_status"
