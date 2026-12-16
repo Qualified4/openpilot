@@ -4,7 +4,22 @@ use crate::{
     usb3::Usb3,
     Error,
 };
-use std::{collections::HashMap, time::Duration};
+use std::{borrow::Cow, collections::HashMap, time::Duration};
+
+pub(crate) fn f2_payload(data: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
+    let length = data
+        .len()
+        .checked_next_multiple_of(512)
+        .ok_or(Error::Contract("SRAM data length overflow"))?;
+    if length == data.len() {
+        return Ok(Cow::Borrowed(data));
+    }
+    let mut padded = Vec::with_capacity(length);
+    padded.extend_from_slice(data);
+    padded.resize(length, 0);
+    Ok(Cow::Owned(padded))
+}
+
 pub struct CustomAsm<T, C> {
     pub usb: Usb3<T, C>,
     cacheable: Vec<(u64, u64)>,
@@ -237,12 +252,8 @@ impl<T: Transport, C: Clock> CustomAsm<T, C> {
         self.usb.bulk_in(0x81, length, 30000)
     }
     pub fn scsi_write(&mut self, data: &[u8]) -> Result<(), Error> {
-        let length = data
-            .len()
-            .checked_next_multiple_of(512)
-            .ok_or(Error::Contract("SRAM data length overflow"))?;
-        let mut padded = data.to_vec();
-        padded.resize(length, 0);
+        let payload = f2_payload(data)?;
+        let length = payload.len();
         let lock = self.usb.lock.clone();
         let _guard = lock.enter()?;
         let code = self.control(
@@ -254,7 +265,7 @@ impl<T: Transport, C: Clock> CustomAsm<T, C> {
             1000,
         )?;
         self.usb.transport.checked(code, "F2 setup failed")?;
-        self.usb.bulk_out(2, &padded, 1000)
+        self.usb.bulk_out(2, &payload, 1000)
     }
     pub fn scsi_read_arm(&mut self, length: usize) -> Result<(), Error> {
         let code = self.control(

@@ -53,6 +53,8 @@ fn timeout_reaps_runner_and_terminates_noncooperative_worker() -> std::io::Resul
     let result = wait(
         &mut child,
         &AtomicBool::new(false),
+        &tempfile::tempfile()?,
+        Duration::from_secs(1),
         Duration::from_millis(50),
     );
 
@@ -121,4 +123,51 @@ fn normal_exit_keeps_group_leader_unreaped_until_final_signal() -> std::io::Resu
             "runner_reaped_after_stop":true,"observer":"waitid WNOWAIT"})
     );
     Ok(())
+}
+
+fn run_logged(script: &str, limit: Duration) -> Result<bool, Error> {
+    let log = tempfile::tempfile()?;
+    let mut child = OwnedChild {
+        child: Command::new("/bin/sh")
+            .process_group(0)
+            .args(["-c", script])
+            .stderr(log.try_clone()?)
+            .spawn()?,
+        stopped: false,
+    };
+    let result = wait(
+        &mut child,
+        &AtomicBool::new(false),
+        &log,
+        Duration::from_millis(400),
+        limit,
+    );
+    assert!(child.child.try_wait()?.is_some());
+    result
+}
+
+#[test]
+fn stderr_progress_keeps_runner_alive_past_stall_interval() {
+    let script = "for i in 1 2 3 4 5 6; do echo upload >&2; sleep 0.1; done";
+    assert!(run_logged(script, Duration::from_secs(4)).unwrap());
+}
+
+#[test]
+fn silent_runner_stalls_before_total_limit() {
+    let error = run_logged("echo started >&2; exec sleep 5", Duration::from_secs(3)).unwrap_err();
+    assert!(
+        matches!(error, Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut && e.to_string().contains("no progress"))
+    );
+}
+
+#[test]
+fn continuous_progress_cannot_extend_total_limit() {
+    let error = run_logged(
+        "while true; do echo upload >&2; sleep 0.05; done",
+        Duration::from_millis(700),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut && e.to_string().contains("total limit"))
+    );
 }

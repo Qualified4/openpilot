@@ -279,12 +279,27 @@ pub struct Gpu<B: RuntimeBus> {
     registers: BTreeMap<String, crate::amd_metadata::Register>,
     error: Option<String>,
 }
+// The F2 bridge selects the SRAM base implicitly. Only this first slot is
+// mapped, so its previous SDMA consumer must finish before every reuse.
+const STAGING_BYTES: usize = 256 << 10;
+
+fn upload_chunks(address: u64, bytes: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
+    bytes
+        .chunks(STAGING_BYTES)
+        .enumerate()
+        .map(move |(index, chunk)| (address + (index * STAGING_BYTES) as u64, chunk))
+}
+
 impl<B: RuntimeBus> Gpu<B> {
+    pub(crate) fn has_copy_queue(&self) -> bool {
+        self.copy.is_some()
+    }
+
     pub fn new(asic: Asic<B>, options: Options) -> Result<Self, Error> {
         let properties = Properties::from_asic(&asic)?;
         let mut heap = Heap::new(asic);
         heap.asic.hw.bus.cache_doorbells()?;
-        let staging = heap.map_system(0xf000, 0x200000, 256 << 10)?;
+        let staging = heap.map_system(0xf000, 0x200000, STAGING_BYTES as u64)?;
         let mut system = SystemPool {
             buffer: heap.map_system(0xa000, 0x820000, 4096)?,
             next: 0x800,
@@ -491,8 +506,8 @@ impl<B: RuntimeBus> Gpu<B> {
             std::mem::swap(&mut self.timeline, &mut self.shadow_timeline);
             self.next_timeline = 1;
             self.heap.write_scalar(self.timeline, 8, 0)?;
-            self.staging_timeline = 0;
         }
+        self.staging_timeline = 0;
         Ok(())
     }
     fn submit_copy_words(&mut self, words: &[u32], sizes: &[usize]) -> Result<(), Error> {
@@ -514,10 +529,14 @@ impl<B: RuntimeBus> Gpu<B> {
             self.synchronize()?;
             return self.heap.write(destination, bytes);
         }
-        for (index, chunk) in bytes.chunks(self.staging.size() as usize).enumerate() {
-            self.wait_signal(self.timeline, self.staging_timeline, self.options.wait)?;
-            self.heap.write(self.staging, chunk)?;
-            let value = self.next_signal()?;
+        if let Some(error) = &self.error {
+            return Err(Error::Protocol(error.clone()));
+        }
+        for (address, chunk) in upload_chunks(destination.address(), bytes) {
+            if self.staging_timeline != 0 {
+                self.wait_signal(self.timeline, self.staging_timeline, self.options.wait)?;
+            }
+            let value = self.next_timeline;
             let mut queue = CopyPackets::new(
                 &self.heap.asic.hw.catalog,
                 self.properties.sdma_version[0],
@@ -529,13 +548,13 @@ impl<B: RuntimeBus> Gpu<B> {
                 0x400000
             };
             queue.wait(self.timeline.address(), value - 1)?;
-            queue.copy(
-                destination.address() + index as u64 * self.staging.size(),
-                self.staging.address(),
-                chunk.len() as u64,
-            )?;
+            // USB sector padding is local to SRAM, never part of the VRAM copy.
+            queue.copy(address, self.staging.address(), chunk.len() as u64)?;
             queue.signal(self.timeline.address(), value, true)?;
             let (words, sizes) = (queue.words, queue.command_sizes);
+            // A failed packet build or USB write must not reserve an unsignalled value.
+            self.heap.write(self.staging, chunk)?;
+            self.next_signal()?;
             self.submit_copy_words(&words, &sizes)?;
             self.staging_timeline = value;
         }
@@ -788,5 +807,45 @@ impl<B: RuntimeBus> Gpu<B> {
             self.error = Some(error.to_string());
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::{upload_chunks, STAGING_BYTES};
+
+    #[test]
+    fn exact_byte_counts_across_staging_boundaries() {
+        let catalog = crate::amd_metadata::Catalog::bundled().unwrap();
+        let src: Vec<_> = (0..2 * STAGING_BYTES + 513)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        for len in [
+            0,
+            1,
+            511,
+            512,
+            STAGING_BYTES - 1,
+            STAGING_BYTES,
+            STAGING_BYTES + 3,
+            src.len(),
+        ] {
+            let mut dst = vec![0xff; len + 2];
+            for (address, chunk) in upload_chunks(1, &src[..len]) {
+                let payload = crate::custom_asm::f2_payload(chunk).unwrap();
+                assert_eq!(payload.len(), chunk.len().next_multiple_of(512));
+                assert!(payload.len() <= STAGING_BYTES);
+                assert!(payload[chunk.len()..].iter().all(|&byte| byte == 0));
+                let mut queue = super::CopyPackets::new(&catalog, 7, 12).unwrap();
+                queue.copy(address, 0x200000, chunk.len() as u64).unwrap();
+                assert_eq!(queue.command_sizes, [7]);
+                assert_eq!(queue.words[3..5], [0x200000, 0]);
+                let count = queue.words[1] as usize + 1;
+                let offset = queue.words[5] as usize;
+                dst[offset..offset + count].copy_from_slice(&payload[..count]);
+            }
+            assert_eq!(&dst[1..1 + len], &src[..len]);
+            assert_eq!((dst[0], dst[len + 1]), (0xff, 0xff));
+        }
     }
 }

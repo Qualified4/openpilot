@@ -7,18 +7,31 @@ use crate::{
     hcq_vm::{Memory, Program},
     Error,
 };
-use std::{fs::File, path::Path};
+use std::{
+    fs::File,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 impl<D: Device> Model<D> {
     pub fn load(descriptor: &[u8], path: &Path, mut device: D) -> Result<Self, Error> {
+        let started = Instant::now();
         let lock = device.bus_lock();
         let scratch_waves = device.scratch_waves();
         let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
         let manifest = Manifest::parse(descriptor)?;
         let program = Program::parse(&serde_json::to_vec(&manifest.dispatcher)?)?;
         let mut file = File::open(path)?;
+        let parsed = Instant::now();
         storage::verify(&mut file, manifest.model_bytes, &manifest.model_sha256)?;
+        let verified = Instant::now();
+        eprintln!(
+            "eGPU worker parsed HCQ in {:?}, verified model in {:?}",
+            parsed - started,
+            verified - parsed
+        );
         crate::worker_progress::load_stage("load_model");
+        let mut write_time = Duration::ZERO;
         let mut uploaded = 0u64;
         let mut next_report = 128 << 20;
         let mut memory = Memory::default();
@@ -104,7 +117,9 @@ impl<D: Device> Model<D> {
             };
             if let Some(blob) = initial {
                 storage::load_blob(&mut file, blob, |offset, data| {
+                    let before = Instant::now();
                     bound.write(offset, data, &mut memory, &mut device)?;
+                    write_time += before.elapsed();
                     uploaded += data.len() as u64;
                     crate::worker_progress::mark("upload_weights");
                     if uploaded >= next_report {
@@ -116,6 +131,14 @@ impl<D: Device> Model<D> {
             }
             buffers.push(bound);
         }
+        let loaded = Instant::now();
+        let mib = uploaded as f64 / (1 << 20) as f64;
+        let speed = if write_time.is_zero() {
+            0.0
+        } else {
+            mib / write_time.as_secs_f64()
+        };
+        eprintln!("eGPU worker loaded buffers in {:?}, uploaded {uploaded} bytes ({mib:.2} MiB) in {write_time:?} ({speed:.2} MiB/s)", loaded - verified);
         crate::worker_progress::load_stage("bind_model");
         let mut bindings = Vec::with_capacity(manifest.bindings.len());
         for binding in &manifest.bindings {
@@ -221,6 +244,11 @@ impl<D: Device> Model<D> {
             )?;
         }
         let execution = program.bind(&mut memory, &arguments)?;
+        eprintln!(
+            "eGPU worker bound model in {:?}, total load {:?}",
+            loaded.elapsed(),
+            started.elapsed()
+        );
         Ok(Self {
             manifest,
             device,

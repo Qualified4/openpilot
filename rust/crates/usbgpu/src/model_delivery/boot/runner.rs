@@ -13,9 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Keep the boot-only budget below the live worker load cap. The existing
-// load inactivity limit is also the maximum wait for this optional startup check.
-const BOOT_SMOKE_BUDGET: Duration = crate::client::LOAD_INACTIVITY;
+const BOOT_STALL: Duration = Duration::from_secs(90);
+const BOOT_SMOKE_BUDGET: Duration = crate::client::MAX_LOAD;
 
 #[cfg(test)]
 #[path = "runner_tests.rs"]
@@ -117,8 +116,16 @@ impl Drop for OwnedChild {
     }
 }
 
-fn wait(child: &mut OwnedChild, cancelled: &AtomicBool, limit: Duration) -> Result<bool, Error> {
+fn wait(
+    child: &mut OwnedChild,
+    cancelled: &AtomicBool,
+    log: &std::fs::File,
+    stall: Duration,
+    limit: Duration,
+) -> Result<bool, Error> {
     let started = Instant::now();
+    let mut last_progress = started;
+    let mut log_bytes = 0;
     loop {
         if cancelled.load(Ordering::Relaxed) {
             child.stop()?;
@@ -128,11 +135,25 @@ fn wait(child: &mut OwnedChild, cancelled: &AtomicBool, limit: Duration) -> Resu
             child.stop()?;
             return Ok(exit.exit_status() == Some(0));
         }
-        if started.elapsed() >= limit {
+        // Worker stderr is inherited from the runner. Inspect growth without
+        // seeking the shared file description while either process writes.
+        let bytes = log.metadata()?.len();
+        let now = Instant::now();
+        if bytes > log_bytes {
+            log_bytes = bytes;
+            last_progress = now;
+        }
+        let hard_cap = now.duration_since(started) >= limit;
+        if hard_cap || now.duration_since(last_progress) >= stall {
             child.stop()?;
+            let reason = if hard_cap {
+                "total limit"
+            } else {
+                "no progress"
+            };
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                "precompiled boot validation timed out",
+                format!("precompiled boot validation timed out ({reason})"),
             )
             .into());
         }
@@ -175,7 +196,7 @@ pub(super) fn validate(
             .spawn()?,
         stopped: false,
     };
-    let result = wait(&mut child, cancelled, BOOT_SMOKE_BUDGET);
+    let result = wait(&mut child, cancelled, &log, BOOT_STALL, BOOT_SMOKE_BUDGET);
     if matches!(result, Err(Error::Native(crate::Error::Cancelled))) {
         return result.map(|_| None);
     }

@@ -17,6 +17,14 @@ use std::{
     time::Duration,
 };
 
+// F0 bulk writes always emit whole dwords on the custom bridge. Use
+// byte-enabled scalar requests at both edges to preserve neighbouring bytes.
+fn mapped_parts(address: u64, len: usize, copy: bool) -> (usize, usize, bool) {
+    let head = (address.wrapping_neg() as usize & 3).min(len);
+    let body = (len - head) & !3;
+    (head, body, copy && head == 0 && body >= 64 << 10)
+}
+
 pub struct HcqGpu<B: HcqBus> {
     gpu: Gpu<B>,
     buffers: Vec<Option<Buffer>>,
@@ -161,7 +169,8 @@ impl<B: HcqBus> Device for HcqGpu<B> {
         let options = BufferOptions {
             host: false,
             uncached: request.uncached,
-            cpu_access: request.cpu_access
+            cpu_access: !self.gpu.has_copy_queue()
+                || request.cpu_access
                 || request.host
                 || (request.bytes <= 65536 && request.bytes.is_multiple_of(4)),
         };
@@ -250,11 +259,30 @@ impl<B: HcqBus> Device for HcqGpu<B> {
             u64::try_from(data.len())
                 .map_err(|_| Error::Contract("HCQ GPU write size overflow"))?,
         )?;
-        if self.gpu.heap.cpu(view).is_ok() {
-            self.gpu.heap.write(view, data)
-        } else {
-            self.gpu.upload(view, data)
+        let Ok(cpu) = self.gpu.heap.cpu(view) else {
+            self.gpu.upload(view, data)?;
+            return self.gpu.synchronize();
+        };
+        let (head, body, sdma) =
+            mapped_parts(view.address(), data.len(), self.gpu.has_copy_queue());
+        if body != 0 {
+            let aligned = view.view(head as u64, body as u64)?;
+            let bytes = &data[head..head + body];
+            if sdma {
+                self.gpu.upload(aligned, bytes)?;
+                self.gpu.synchronize()?;
+            } else {
+                self.gpu.heap.write(aligned, bytes)?;
+            }
         }
+        for i in (0..head).chain(head + body..data.len()) {
+            cpu.offset(i as u64)?.write_scalar(
+                &mut self.gpu.heap.asic.hw.bus,
+                1,
+                u64::from(data[i]),
+            )?;
+        }
+        Ok(())
     }
     fn read(&mut self, allocation: Allocation, data: &mut [u8]) -> Result<(), Error> {
         let buffer = self.owned(allocation)?;
@@ -278,5 +306,23 @@ impl<B: HcqBus> Device for HcqGpu<B> {
         }
         self.deadline = self.gpu.heap.asic.hw.bus.now() + self.timeout;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::mapped_parts;
+
+    #[test]
+    fn mapped_vram_routes_only_aligned_large_bodies_to_sdma() {
+        let large = 64 << 10;
+        assert_eq!(mapped_parts(0, large, true), (0, large, true));
+        assert_eq!(mapped_parts(0, large, false), (0, large, false));
+        assert_eq!(mapped_parts(0, large - 4, true), (0, large - 4, false));
+        assert_eq!(mapped_parts(1, large + 3, true), (3, large, false));
+        for tail in 0..4 {
+            assert_eq!(mapped_parts(4, large + tail, true), (0, large, true));
+            assert_eq!(mapped_parts(1, tail, true), (tail, 0, false));
+        }
     }
 }
