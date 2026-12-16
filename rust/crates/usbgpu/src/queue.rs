@@ -90,7 +90,7 @@ impl Ring {
         let bound_sizes;
         let (commands, sizes) = if bound {
             let add = (8 - ((self.put as usize % 32) / 4 + commands.len() % 8) % 8) % 8;
-            let add = if (commands.len() + add) * 4 >= self.bytes - initial {
+            let add = if (commands.len() + add) * 4 > self.bytes - initial {
                 2
             } else {
                 add
@@ -106,43 +106,26 @@ impl Ring {
         if sizes.iter().try_fold(0usize, |a, &b| a.checked_add(b)) != Some(commands.len()) {
             return Err(Error::Contract("SDMA command sizes do not match words"));
         }
-        let mut tail = 0;
-        for &size in sizes {
-            if (tail + size) * 4 >= self.bytes - initial {
-                break;
-            }
-            tail += size;
-        }
-        let remaining = commands.len() - tail;
-        if remaining > 0 {
-            tail = 0;
-        }
-        let total = if remaining == 0 {
-            tail * 4
-        } else {
-            (self.bytes - initial) % self.bytes
-        } + remaining * 4;
-        if total >= self.bytes {
+        // USB submits the entire batch contiguously. Only pad if it cannot fit.
+        let len = std::mem::size_of_val(commands);
+        let available = self.bytes - initial;
+        let padding = if len <= available { 0 } else { available };
+        if len >= self.bytes - padding {
             return Err(Error::Contract("SDMA queue overrun"));
         }
-        let bytes = commands[..tail]
+        let next = self
+            .put
+            .checked_add((padding + len) as u64)
+            .ok_or(Error::Contract("SDMA ring pointer overflow"))?;
+        if padding > 0 {
+            io.write_bytes(initial, &vec![0; padding])?;
+        }
+        let bytes = commands
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect::<Vec<_>>();
-        io.write_bytes(initial, &bytes)?;
-        self.put += (tail * 4) as u64;
-        if commands.len() > tail {
-            let offset = self.put as usize % self.bytes;
-            let padding = self.bytes - offset;
-            io.write_bytes(offset, &vec![0; padding])?;
-            self.put += padding as u64;
-            let bytes = commands[tail..]
-                .iter()
-                .flat_map(|word| word.to_le_bytes())
-                .collect::<Vec<_>>();
-            io.write_bytes(0, &bytes)?;
-            self.put += bytes.len() as u64;
-        }
+        io.write_bytes(if padding == 0 { initial } else { 0 }, &bytes)?;
+        self.put = next;
         self.signal(io, self.put)
     }
     pub fn submit_aql(&mut self, io: &mut impl RingIo, packets: &[u8]) -> Result<(), Error> {

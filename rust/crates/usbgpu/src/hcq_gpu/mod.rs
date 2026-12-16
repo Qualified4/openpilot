@@ -294,12 +294,21 @@ impl<B: HcqBus> Device for HcqGpu<B> {
         if let Some(buffer) = self.timeline {
             let value = self.gpu.heap.read_scalar(buffer.view(8, 8)?, 8)?;
             let started = self.gpu.heap.asic.hw.bus.now();
-            while self.gpu.heap.read_scalar(buffer.view(0, 8)?, 8)? < value {
+            let signal = buffer.view(0, 8)?;
+            loop {
+                let observed = self.gpu.heap.read_scalar(signal, 8)?;
+                if observed >= value {
+                    break;
+                }
                 if self.cancelled.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
                 if self.gpu.heap.asic.hw.bus.now().saturating_sub(started) >= self.timeout {
-                    return Err(Error::Protocol("HCQ model signal wait timed out".into()));
+                    return Err(self.gpu.signal_timeout(
+                        "HCQ model signal wait timed out",
+                        value,
+                        observed,
+                    ));
                 }
                 self.gpu.heap.asic.hw.bus.sleep(Duration::from_micros(100));
             }

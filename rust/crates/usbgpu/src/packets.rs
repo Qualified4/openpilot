@@ -411,7 +411,9 @@ impl<'a> ComputePackets<'a> {
         let done = self
             .register(&format!("regBIF_BX_PF{pf}_GPU_HDP_FLUSH_DONE"))?
             .address(0)?;
-        self.wait_register_memory(None, request as u32, done as u32, u32::MAX, u32::MAX, 5)?;
+        // Only CP2 acknowledges this flush. Compare its bit for equality.
+        const CP2: u32 = 1 << 2;
+        self.wait_register_memory(None, request as u32, done as u32, CP2, CP2, 3)?;
         self.acquire(0, u64::MAX, CachePolicy::default())
     }
     pub fn indirect(&self, address: u64) -> Result<Vec<u32>, Error> {

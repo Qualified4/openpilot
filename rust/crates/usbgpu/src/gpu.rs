@@ -104,6 +104,16 @@ struct QueueBinding {
     doorbell: u32,
     compute: Option<ComputeRing>,
 }
+const GART_BYTES: usize = 256;
+
+fn initialize_gart(
+    descriptor: Option<&[u8]>,
+    write: impl FnOnce(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    // Reused VRAM can contain a stale WPTR before the first warp reads it.
+    write(descriptor.unwrap_or(&[0; GART_BYTES]))
+}
+
 impl QueueBinding {
     fn create<B: RuntimeBus>(
         heap: &mut Heap<B>,
@@ -119,7 +129,7 @@ impl QueueBinding {
             cpu_access: true,
         };
         let buffer = heap.allocate(ring_bytes, options, pool)?;
-        let gart = heap.allocate(256, options, pool)?;
+        let gart = heap.allocate(GART_BYTES as u64, options, pool)?;
         let catalog = &heap.asic.hw.catalog;
         let (_, read_offset) = catalog.field("struct_amd_queue_s", &["read_dispatch_id"])?;
         let (_, write_offset) = catalog.field("struct_amd_queue_s", &["write_dispatch_id"])?;
@@ -150,9 +160,9 @@ impl QueueBinding {
                 &mut bytes,
                 u64::from(properties.waves_per_cu) - 1,
             )?;
-            heap.write(gart, &bytes)?;
             aql_descriptor = Some(bytes);
         }
+        initialize_gart(aql_descriptor.as_deref(), |bytes| heap.write(gart, bytes))?;
         let (doorbell, compute) = if copy {
             (
                 heap.asic.setup_copy_ring(CopyRing {
@@ -446,6 +456,27 @@ impl<B: RuntimeBus> Gpu<B> {
             .ok_or(Error::Contract("GPU timeline exhausted"))?;
         Ok(value)
     }
+    pub(crate) fn signal_timeout(&mut self, reason: &str, target: u64, observed: u64) -> Error {
+        let mut pointers = |queue: &QueueBinding| {
+            let mut read = |buffer| {
+                self.heap
+                    .read_scalar(buffer, 8)
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|_| "unavailable".into())
+            };
+            format!("RPTR={} WPTR={}", read(queue.read), read(queue.write))
+        };
+        let sdma = self
+            .copy
+            .as_ref()
+            .map(&mut pointers)
+            .unwrap_or_else(|| "disabled".into());
+        let cp = pointers(&self.compute);
+        let detail = format!("{reason} target={target} observed={observed} SDMA {sdma} CP {cp}");
+        // synchronize() may replace this error during device recovery.
+        eprintln!("{detail}");
+        Error::Protocol(detail)
+    }
     pub fn wait_signal(
         &mut self,
         signal: Buffer,
@@ -461,12 +492,13 @@ impl<B: RuntimeBus> Gpu<B> {
             let now = self.heap.asic.hw.bus.now().as_millis();
             let elapsed = now.saturating_sub(start);
             if elapsed >= policy.timeout.as_millis() {
-                if self.heap.read_scalar(signal, 8)? < u64::from(value) {
-                    let last = self.heap.read_scalar(signal, 8)?;
-                    return Err(Error::Protocol(format!(
-                        "Wait timeout: {} ms! (the signal is not set to {value}, but {last})",
-                        policy.timeout.as_millis()
-                    )));
+                let last = self.heap.read_scalar(signal, 8)?;
+                if last < u64::from(value) {
+                    return Err(self.signal_timeout(
+                        &format!("Wait timeout: {} ms", policy.timeout.as_millis()),
+                        u64::from(value),
+                        last,
+                    ));
                 }
                 return Ok(());
             }
@@ -813,6 +845,125 @@ impl<B: RuntimeBus> Gpu<B> {
 #[cfg(test)]
 mod upload_tests {
     use super::{upload_chunks, STAGING_BYTES};
+    use crate::{queue::RingIo, Error};
+
+    struct Sdma {
+        bytes: [u8; 512],
+        wptr: u64,
+    }
+    impl RingIo for Sdma {
+        fn write_word(&mut self, _: usize, _: u32) -> Result<(), Error> {
+            unreachable!()
+        }
+        fn write_bytes(&mut self, offset: usize, data: &[u8]) -> Result<(), Error> {
+            self.bytes[offset..offset + data.len()].copy_from_slice(data);
+            Ok(())
+        }
+        fn write_pointer(&mut self, value: u64) -> Result<(), Error> {
+            self.wptr = value;
+            Ok(())
+        }
+        fn memory_barrier(&mut self) -> Result<(), Error> {
+            Ok(())
+        }
+        fn doorbell(&mut self, value: u64) -> Result<(), Error> {
+            assert_eq!(self.wptr, value);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn sdma_exact_end_and_wrap() {
+        let mut io = Sdma {
+            bytes: [0xff; 512],
+            wptr: 0,
+        };
+        let mut ring = super::Ring {
+            virtual_address: 0,
+            bytes: 512,
+            put: 436,
+        };
+        ring.submit_copy(&mut io, &[1; 19], &[6, 7, 4, 2], false)
+            .unwrap();
+        assert_eq!(io.wptr, 512);
+        assert_eq!(io.bytes[508], 1);
+        assert_eq!(io.bytes[0], 0xff);
+        ring.put = 512 + 488;
+        ring.submit_copy(&mut io, &[2; 6], &[6], true).unwrap();
+        assert_eq!(io.wptr, 1024);
+        assert_eq!(io.bytes[488], 2);
+        ring.put = 1024 + 256;
+        assert!(ring
+            .submit_copy(&mut io, &[1; 80], &[32, 48], false)
+            .is_err());
+        assert_eq!(io.wptr, 1024);
+    }
+
+    #[test]
+    fn sdma_model_chunks_then_warp_frames_and_transforms() {
+        let catalog = crate::amd_metadata::Catalog::bundled().unwrap();
+        let frames = vec![0; 2 * 2048 * (1216 + 608)];
+        for chunks in [53, 54, 2920] {
+            let mut io = Sdma {
+                bytes: [0xff; 512],
+                wptr: 0,
+            };
+            let mut ring = super::Ring {
+                virtual_address: 0,
+                bytes: 512,
+                put: 0,
+            };
+            let uploads = std::iter::repeat_n(STAGING_BYTES, chunks)
+                .chain(upload_chunks(0, &frames).map(|(_, bytes)| bytes.len()))
+                .chain([72]);
+            for (i, len) in uploads.enumerate() {
+                let mut q = super::CopyPackets::new(&catalog, 7, 12).unwrap();
+                q.wait(0x1000, i as u32).unwrap();
+                q.copy(0x200000, 0xf000, len as u64).unwrap();
+                q.signal(0x1000, i as u32 + 1, true).unwrap();
+                let old = io.wptr as usize % 512;
+                ring.submit_copy(&mut io, &q.words, &q.command_sizes, false)
+                    .unwrap();
+                // Six 76-byte submissions per ring, then 56 bytes of NOPs.
+                let start = (i % 6) * 76;
+                if start == 0 && old != 0 {
+                    assert_eq!(&io.bytes[old..], &[0; 56]);
+                }
+                assert_eq!(io.wptr as usize, (i / 6) * 512 + start + 76);
+                let expected: Vec<_> = q.words.iter().flat_map(|v| v.to_le_bytes()).collect();
+                assert_eq!(&io.bytes[start..start + 76], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn non_aql_gart_clears_dirty_vram_before_first_put() {
+        let mut vram = [0xa5; 256];
+        super::initialize_gart(None, |bytes| {
+            vram.copy_from_slice(bytes);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(vram, [0; 256]);
+    }
+
+    #[test]
+    fn gfx1200_timeline_geq_then_cp2_hdp_eq() {
+        let catalog = crate::amd_metadata::Catalog::bundled().unwrap();
+        let nbio = [6, 3, 1];
+        let registers = catalog.queue_registers([12, 0, 0], nbio).unwrap();
+        let mut queue = super::ComputePackets::new(&catalog, &registers, 12, 1);
+        queue.wait(0x1000, 7, u32::MAX, 5).unwrap();
+        queue.memory_barrier(nbio).unwrap();
+        assert_eq!(
+            &queue.words[..7],
+            &[0xc0053c00, 0x15, 0x1000, 0, 7, u32::MAX, 4]
+        );
+        assert_eq!(
+            &queue.words[7..14],
+            &[0xc0053c00, 0x43, 0xe26, 0xe27, 4, 4, 4]
+        );
+    }
 
     #[test]
     fn exact_byte_counts_across_staging_boundaries() {

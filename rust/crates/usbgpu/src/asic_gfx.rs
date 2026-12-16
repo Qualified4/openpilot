@@ -15,6 +15,46 @@ pub struct ComputeRing {
     pub index: u8,
     pub aql: bool,
 }
+fn pq_control(
+    reg: &crate::amd_metadata::Register,
+    size: u64,
+    aql: bool,
+    instance: u8,
+    xccs: u8,
+) -> Result<u32, Error> {
+    let mut pq = vec![
+        ("rptr_block_size", 5),
+        ("unord_dispatch", 0),
+        ("queue_size", 62 - (size / 4).leading_zeros()),
+    ];
+    if aql {
+        pq.extend([
+            ("queue_full_en", 1),
+            ("slot_based_wptr", 2),
+            ("no_update_rptr", u32::from(instance != 0 || xccs == 1)),
+        ]);
+    }
+    reg.encode(&pq)
+}
+
+#[test]
+fn gfx1200_mqd_encodes_one_and_sixteen_mib_rings() {
+    let catalog = crate::amd_metadata::Catalog::bundled().unwrap();
+    let registers = catalog.queue_registers([12, 0, 0], [6, 3, 1]).unwrap();
+    let reg = &registers["regCP_HQD_PQ_CONTROL"];
+    let layout = "struct_v12_compute_mqd";
+    let field = ["cp_hqd_pq_control"];
+    let (_, offset) = catalog.field(layout, &field).unwrap();
+    for (size, expected) in [(1 << 20, 0x511u32), (16 << 20, 0x515)] {
+        let mut mqd = vec![0; catalog.layout(layout).unwrap().size];
+        let control = pq_control(reg, size, false, 0, 1).unwrap();
+        catalog
+            .write(layout, &field, &mut mqd, control.into())
+            .unwrap();
+        assert_eq!(&mqd[offset..offset + 4], &expected.to_le_bytes());
+    }
+}
+
 impl<B: Bus> Asic<B> {
     pub(crate) fn init_gfx_software(&mut self) -> Result<(), Error> {
         let xccs = self.hw.gmc()?.xccs;
@@ -426,21 +466,15 @@ impl<B: Bus> Asic<B> {
                         .encode(&[("eop_size", 62 - (ring.eop_size / 4).leading_zeros())])?,
                 ),
             ];
-            let mut pq = vec![
-                ("rptr_block_size", 5),
-                ("unord_dispatch", 0),
-                ("queue_size", 62 - (ring.size / 4).leading_zeros()),
-            ];
-            if ring.aql {
-                pq.extend([
-                    ("queue_full_en", 1),
-                    ("slot_based_wptr", 2),
-                    ("no_update_rptr", u32::from(instance != 0 || xccs == 1)),
-                ]);
-            }
             fields.push((
                 "cp_hqd_pq_control",
-                self.hw.reg("regCP_HQD_PQ_CONTROL")?.encode(&pq)?,
+                pq_control(
+                    self.hw.reg("regCP_HQD_PQ_CONTROL")?,
+                    ring.size,
+                    ring.aql,
+                    instance,
+                    xccs,
+                )?,
             ));
             if ring.aql && xccs > 1 {
                 fields.extend([
