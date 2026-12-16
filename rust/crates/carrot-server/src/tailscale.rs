@@ -39,16 +39,20 @@ const UP: &[&str] = &[
 ];
 
 /// A first `up` registers with the control server; offline or slow links need time.
-const UP_TIMEOUT: Duration = Duration::from_secs(15);
+const UP_TIMEOUT: Duration = Duration::from_secs(10);
 const CLI_TIMEOUT: Duration = Duration::from_secs(2);
-/// Retry delays after consecutive failures; the last one repeats.
-const BACKOFF: [Duration; 5] = [
-    Duration::from_secs(2),
-    Duration::from_secs(5),
-    Duration::from_secs(10),
-    Duration::from_secs(30),
-    Duration::from_secs(60),
-];
+
+/// Retry promptly while LTE comes up, then ease off during long outages.
+fn retry_delay(failures: usize) -> Duration {
+    Duration::from_secs(match failures {
+        1 => 2,
+        2 => 3,
+        3..=6 => 5,
+        7..=30 => 10,
+        _ => 30,
+    })
+}
+
 /// How often a healthy daemon is checked for exit.
 const POLL: Duration = Duration::from_secs(10);
 /// The same failure is logged at most this often.
@@ -89,7 +93,7 @@ pub(crate) struct Supervisor {
     daemon: Mutex<Daemon>,
     generation: AtomicU64,
     up_timeout: Duration,
-    backoff: Vec<Duration>,
+    backoff: fn(usize) -> Duration,
     poll: Duration,
     /// Wakes the watcher's sleep and in-flight waits when the setting changes.
     wake: Notify,
@@ -104,7 +108,7 @@ impl Default for Supervisor {
             generation: AtomicU64::new(0),
             params: None,
             up_timeout: UP_TIMEOUT,
-            backoff: BACKOFF.to_vec(),
+            backoff: retry_delay,
             poll: POLL,
             wake: Notify::new(),
             watching: AtomicBool::new(false),
@@ -416,10 +420,11 @@ impl Supervisor {
             self.wake.notify_waiters();
             self.wake.notify_one();
         }
+        let mut daemon = self.daemon.lock().await;
+        // A newer ON may have been recorded while this OFF waited for the lock.
         let enabled = self
             .enabled()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let mut daemon = self.daemon.lock().await;
         daemon
             .reap()
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -542,8 +547,8 @@ impl Supervisor {
                     self.poll
                 }
                 Err(cause) => {
-                    let delay = self.backoff[failures.min(self.backoff.len() - 1)];
-                    failures += 1;
+                    failures = failures.saturating_add(1);
+                    let delay = (self.backoff)(failures);
                     if log.allow(&cause, Instant::now()) {
                         eprintln!(
                             "Tailscale recovery attempt {failures} failed: {cause}; retrying in {}s",
@@ -778,7 +783,7 @@ mod tests {
         let service = Supervisor {
             params: Some(Params::open(tmp.path(), "d").unwrap()),
             root: tmp.path().into(),
-            backoff: vec![Duration::from_millis(30), Duration::from_millis(60)],
+            backoff: |n| Duration::from_millis(if n == 1 { 30 } else { 60 }),
             poll: Duration::from_millis(20),
             up_timeout: Duration::from_millis(300),
             ..Default::default()
@@ -819,6 +824,9 @@ if sys.platform == 'linux' and '--tun=userspace-networking' in sys.argv:
     assert sig.value == signal.SIGTERM
 sock = socket.socket(socket.AF_UNIX)
 sock.bind(path)
+if os.path.exists('delay-listen'):
+    log('bound')
+    time.sleep(30)
 if os.path.exists('fail-once'):
     os.unlink('fail-once')
     log('failed')
@@ -983,6 +991,62 @@ while True:
     }
 
     #[tokio::test]
+    async fn queued_off_preserves_daemon_after_newer_on() {
+        let (tmp, service) = fixture();
+        install_daemon(&tmp, &service);
+        assert!(matches!(service.heal().await, Ok(Heal::Restored)));
+        let guard = service.daemon.lock().await;
+        let pid = guard.child.as_ref().unwrap().id().unwrap();
+        // Poll both writes in order while neither can acquire the lock.
+        let (off, on, ()) = tokio::join!(
+            biased;
+            service.update(Some(false), false),
+            service.update(Some(true), false),
+            async { drop(guard) },
+        );
+        assert_eq!(off.unwrap()["enabled"], true);
+        assert_eq!(on.unwrap()["running"], true);
+        {
+            let daemon = service.daemon.lock().await;
+            assert!(daemon.up);
+            assert_eq!(daemon.child.as_ref().unwrap().id(), Some(pid));
+        }
+        service.update(Some(false), false).await.unwrap();
+    }
+
+    #[test]
+    fn recovery_schedule_covers_boot_and_long_outages() {
+        let service = Supervisor::default();
+        assert_eq!(service.up_timeout, Duration::from_secs(10));
+        let mut expected = [10; 35];
+        expected[..6].copy_from_slice(&[2, 3, 5, 5, 5, 5]);
+        expected[30..].fill(30);
+        for (index, seconds) in expected.into_iter().enumerate() {
+            assert_eq!((service.backoff)(index + 1), Duration::from_secs(seconds));
+        }
+    }
+
+    #[tokio::test]
+    async fn off_cancels_pending_socket_wait() {
+        let (tmp, service) = fixture();
+        install_daemon(&tmp, &service);
+        fs::write(tmp.path().join("delay-listen"), "").unwrap();
+        let (attempt, ()) = tokio::join!(
+            async {
+                timeout(Duration::from_secs(3), service.heal())
+                    .await
+                    .unwrap()
+            },
+            async {
+                wait_for_calls(&tmp, "bound\n").await;
+                service.update(Some(false), false).await.unwrap();
+            },
+        );
+        assert!(matches!(attempt, Ok(Heal::Superseded)));
+        assert!(service.daemon.lock().await.child.is_none());
+    }
+
+    #[tokio::test]
     async fn off_is_not_blocked_by_a_pending_up() {
         let (tmp, mut service) = fixture();
         service.up_timeout = Duration::from_secs(30);
@@ -1022,7 +1086,7 @@ while True:
         let service = Arc::new(Supervisor {
             params: Some(params.clone()),
             root: tmp.path().join("missing"),
-            backoff: vec![Duration::from_secs(600)],
+            backoff: |_| Duration::from_secs(600),
             ..Default::default()
         });
         params.put_bool(KEY, true).unwrap();
