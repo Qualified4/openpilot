@@ -39,7 +39,14 @@ fn marker(root: &Path, model: &Manifest) -> Result<Option<Catalog>, Error> {
 /// The worker binding of an installed catalog: the verified native companion
 /// package, or none for a repository-catalog `python_only` model, which only
 /// carrot's precompiled_worker.py runs (the pickle and runtime stay verified).
-fn package(catalog: &Catalog, assets: &Path) -> Result<Binding, Error> {
+/// The repository pin and bundled companions win over the installed catalog,
+/// which then stays only for carrot's Python worker fallback.
+fn package(catalog: &Catalog, assets: &Path, pickle: &Path) -> Result<Binding, Error> {
+    if let Some(binding) =
+        crate::worker_artifact::pinned_native(pickle, assets, &catalog.pickle.sha256)?
+    {
+        return Ok(binding);
+    }
     if !catalog.generic {
         return Err(Error::Invalid(
             "native comma-run-model companions/runtime adapter unavailable".into(),
@@ -96,7 +103,7 @@ pub(super) fn inspect_boot_generic(
     let Some(path) = present(&root, &catalog)? else {
         return Ok(None);
     };
-    let pkg = match package(&catalog, assets) {
+    let pkg = match package(&catalog, assets, &path) {
         Ok(pkg) => pkg,
         Err(error) => {
             let _ = super::validation::invalidate(&root);
@@ -121,50 +128,159 @@ pub fn root(model: &Manifest, cache: &Path) -> PathBuf {
     cache.join("precompiled").join(&model.sha256)
 }
 
-fn bundled_candidate(model: &Manifest, dir: &Path, assets: &Path) -> Result<bool, Error> {
+/// Why a catalog-pinned pickle cannot run on bundled native companions, or
+/// `None` when it is a candidate. Cheap: no checksums.
+fn bundled_skip(model: &Manifest, dir: &Path, assets: &Path) -> Result<Option<String>, Error> {
+    if !model.precompiled_only() {
+        return Ok(Some("not_precompiled".into()));
+    }
+    if crate::library::python_only_model(&model.sha256) {
+        return Ok(Some("python_only".into()));
+    }
+    if dir.join("rejected").exists() {
+        return Ok(Some("rejected".into()));
+    }
+    if std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|v| v == "0") {
+        return Ok(Some("native_disabled".into()));
+    }
     let companions = assets.join("models").join(&model.sha256);
-    Ok(model.precompiled_only()
-        && !dir.join("rejected").exists()
-        && !std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|v| v == "0")
-        && ["manifest.json", "model.hcq.json", "model.hcq-meta.json"]
-            .iter()
-            .all(|file| companions.join(file).is_file())
-        && packaged::catalog_model(&dir.join("model.pkl"))?
-            .is_some_and(|pin| pin.size == model.size))
+    for file in ["manifest.json", "model.hcq.json", "model.hcq-meta.json"] {
+        if !companions.join(file).is_file() {
+            return Ok(Some(format!("missing_asset:{file}")));
+        }
+    }
+    if dir.join("native-provider.json").exists() {
+        return Ok(Some("native_provider_install".into()));
+    }
+    Ok(match packaged::catalog_model(&dir.join("model.pkl"))? {
+        None => Some("not_in_catalog".into()),
+        Some(pin) if pin.size != model.size => {
+            Some(format!("size_mismatch:{}!={}", model.size, pin.size))
+        }
+        Some(_) => None,
+    })
 }
 
 /// A fully installed Python fallback is optional for catalog-pinned native
 /// models. Keep rejection, pickle integrity, and worker admission mandatory.
+/// Silent: the reason is logged only when delivery goes to the network.
 pub(super) fn bundled(
     model: &Manifest,
     cache: &Path,
     assets: &Path,
     publish: bool,
 ) -> Result<Option<PathBuf>, Error> {
+    Ok(bundled_check(model, cache, assets, publish)?.ok())
+}
+
+/// `parent` as a real directory (never through a symlink), created only when
+/// `publish` and absent. Boot and background may race to create it.
+fn real_directory(parent: &Path, publish: bool) -> Result<bool, Error> {
+    match parent.symlink_metadata() {
+        Ok(meta) => return Ok(meta.is_dir()),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        Err(_) if !publish => return Ok(false),
+        Err(_) => {}
+    }
+    match fs::create_dir(parent) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(parent.symlink_metadata()?.is_dir())
+}
+
+/// The bundled pickle, or why it is not usable.
+fn bundled_check(
+    model: &Manifest,
+    cache: &Path,
+    assets: &Path,
+    publish: bool,
+) -> Result<Result<PathBuf, String>, Error> {
     let dir = root(model, cache);
     let path = dir.join("model.pkl");
-    if !bundled_candidate(model, &dir, assets)? {
-        return Ok(None);
+    if let Some(reason) = bundled_skip(model, &dir, assets)? {
+        return Ok(Err(reason));
     }
     for parent in [cache.join("precompiled"), dir] {
-        if publish && !parent.try_exists()? {
-            fs::create_dir(&parent)?;
-        }
-        if !parent.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-            return Ok(None);
+        if !real_directory(&parent, publish)? {
+            return Ok(Err(format!("not_directory:{}", parent.display())));
         }
     }
     if !packaged::digest_cache::verified(&path, model)? {
         if !publish {
-            return Ok(None);
+            return Ok(Err(format!("unverified_weights:{}", path.display())));
         }
         let source = cache.join(model.cache_filename());
-        if !super::state::link_verified(&source, &path, model, &mut |_| Ok(()))? {
-            return Ok(None);
+        let reason = match super::state::link_reuse(&source, &path, model, &mut |_| Ok(()))? {
+            super::state::Reuse::Linked => None,
+            super::state::Reuse::Missing => Some("missing_weights"),
+            super::state::Reuse::Mismatch => Some("corrupt_weights"),
+            super::state::Reuse::LinkFailed => Some("link_failed"),
+        };
+        if let Some(reason) = reason {
+            let target = if path.symlink_metadata().is_ok() {
+                format!("corrupt_target:{};", path.display())
+            } else {
+                String::new()
+            };
+            return Ok(Err(format!("{target}{reason}:{}", source.display())));
         }
     }
     let binding = crate::worker_artifact::bind(&path, assets, &model.sha256)?;
-    Ok(binding.native().then_some(path))
+    if !binding.native() {
+        return Ok(Err("bind_not_native".into()));
+    }
+    Ok(Ok(path))
+}
+
+thread_local! {
+    /// Why the bundled pickle was last skipped on this thread, by model
+    /// SHA-256; logged by [`ensure_original`] right before it goes to the
+    /// network, so a skip that never leads there stays quiet.
+    static SKIPPED: std::cell::RefCell<Option<(String, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The bundled pickle for boot and background delivery, or why not (an I/O
+/// or catalog error is a reason too). The reason is kept for [`take_skip`].
+pub(super) fn bundled_or_reason(
+    model: &Manifest,
+    cache: &Path,
+    assets: &Path,
+) -> Result<PathBuf, String> {
+    let result = bundled_check(model, cache, assets, true)
+        .unwrap_or_else(|error| Err(format!("error:{error}")));
+    SKIPPED.with(|skipped| {
+        *skipped.borrow_mut() = result
+            .as_ref()
+            .err()
+            .map(|reason| (model.sha256.clone(), reason.clone()));
+    });
+    result
+}
+
+/// The pending skip reason for `model`, cleared once taken.
+pub(super) fn take_skip(model: &Manifest) -> Option<String> {
+    SKIPPED.with(|skipped| {
+        let mut skipped = skipped.borrow_mut();
+        match skipped.take() {
+            Some((sha, reason)) if sha == model.sha256 => Some(reason),
+            other => {
+                *skipped = other;
+                None
+            }
+        }
+    })
+}
+
+/// The installed model.pkl is present but does not verify (truncated,
+/// overwritten, or left by an older install) — as opposed to merely missing.
+/// Hashes only on this failure path; a verified pickle is cached by stamp.
+pub(super) fn damaged(model: &Manifest, cache: &Path) -> bool {
+    let path = root(model, cache).join("model.pkl");
+    path.symlink_metadata().is_ok()
+        && !packaged::digest_cache::verified(&path, model).unwrap_or(false)
 }
 
 /// Check native readiness without treating a Python import as an execution provider.
@@ -191,7 +307,7 @@ pub(super) fn installed_runtime(
     let Some(path) = present(&root, &catalog)? else {
         return Ok(None);
     };
-    package(&catalog, assets)?;
+    package(&catalog, assets, &path)?;
     Ok(Some(path))
 }
 
@@ -199,7 +315,7 @@ pub(super) fn installed_runtime(
 /// precompiled_model.installed() looks at. For status shown every few seconds; loading still uses `installed`.
 pub fn listed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option<PathBuf>, Error> {
     let root = root(model, cache);
-    if bundled_candidate(model, &root, assets)?
+    if bundled_skip(model, &root, assets)?.is_none()
         && root
             .join("model.pkl")
             .symlink_metadata()
@@ -341,6 +457,13 @@ fn ensure_original(
     progress: &mut impl FnMut(u64, u64) -> Result<(), Error>,
 ) -> Result<Option<BootVerified>, Error> {
     let url = catalog_url(model)?;
+    if let Some(reason) = take_skip(model) {
+        eprintln!(
+            "eGPU bundled HCQ skipped, fetching from the network: model={} sha={} reason={reason}",
+            model.model_id,
+            &model.sha256[..model.sha256.len().min(16)]
+        );
+    }
     let catalog = Catalog::fetch(catalog_agent, &model.sha256, url.as_str())?;
     let root = root(model, cache);
     let rejected = root.join("rejected");
@@ -390,7 +513,7 @@ fn ensure_original(
     }
     let directory = format!("runtime-{}", &catalog.runtime.sha256[..16]);
     archive::install(&root.join("runtime.tar.gz"), &root.join(&directory))?;
-    let pkg = match package(&catalog, assets) {
+    let pkg = match package(&catalog, assets, &path) {
         Ok(pkg) => pkg,
         Err(error) => {
             let _ = super::validation::invalidate(&root);
@@ -662,5 +785,240 @@ mod tests {
             !root.exists(),
             "no archive download and no runtime-* extraction"
         );
+    }
+
+    mod bundled {
+        use super::*;
+        use std::os::unix::fs::MetadataExt;
+
+        const DATA: &[u8] = b"bundled-hcq-pickle";
+
+        struct Fixture {
+            _temp: tempfile::TempDir,
+            repo: PathBuf,
+            cache: PathBuf,
+            assets: PathBuf,
+            model: Manifest,
+        }
+
+        /// A catalog-pinned pickle with (empty) bundled companions and its
+        /// verified weights in `cache/<cache_filename>` only.
+        fn fixture() -> Fixture {
+            let temp = tempfile::tempdir().unwrap();
+            let model = Manifest {
+                model_id: "bcm".into(),
+                filename: "big_driving_tinygrad.pkl".into(),
+                size: DATA.len() as u64,
+                sha256: super::super::super::sha256_bytes(DATA),
+                url: "https://models.example/m/big_driving_tinygrad.pkl".into(),
+            };
+            let (repo, cache, assets) = (
+                temp.path().join("repo"),
+                temp.path().join("cache"),
+                temp.path().join("assets"),
+            );
+            let companions = assets.join("models").join(&model.sha256);
+            fs::create_dir_all(&companions).unwrap();
+            for file in ["manifest.json", "model.hcq.json", "model.hcq-meta.json"] {
+                fs::write(companions.join(file), b"{}").unwrap();
+            }
+            fs::create_dir_all(&cache).unwrap();
+            fs::write(cache.join(model.cache_filename()), DATA).unwrap();
+            let fixture = Fixture {
+                _temp: temp,
+                repo,
+                cache,
+                assets,
+                model,
+            };
+            fixture.catalog(json!({ "egpu": fixture.model }));
+            fixture
+        }
+
+        impl Fixture {
+            fn catalog(&self, entry: serde_json::Value) {
+                let dir = self.repo.join("openpilot/selfdrive/modeld/model_catalog");
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(
+                    dir.join("catalog.json"),
+                    json!({ "bcm": entry }).to_string(),
+                )
+                .unwrap();
+                crate::library::set_repository_for_test(Some(self.repo.clone()));
+            }
+            fn check(&self, publish: bool) -> Result<Result<PathBuf, String>, Error> {
+                bundled_check(&self.model, &self.cache, &self.assets, publish)
+            }
+            fn reason(&self, publish: bool) -> String {
+                self.check(publish).unwrap().unwrap_err()
+            }
+        }
+
+        #[test]
+        fn every_skip_has_a_named_reason() {
+            let f = fixture();
+            let dir = root(&f.model, &f.cache);
+            assert_eq!(
+                f.reason(false),
+                format!("not_directory:{}", f.cache.join("precompiled").display())
+            );
+            fs::create_dir_all(&dir).unwrap();
+            assert_eq!(
+                f.reason(false),
+                format!("unverified_weights:{}", dir.join("model.pkl").display())
+            );
+
+            let mut pin = f.model.clone();
+            pin.size += 1;
+            f.catalog(json!({ "egpu": pin }));
+            assert_eq!(
+                f.reason(false),
+                format!("size_mismatch:{}!={}", f.model.size, pin.size)
+            );
+            f.catalog(json!({ "egpu": { "sha256": "0".repeat(64) } }));
+            assert_eq!(f.reason(false), "not_in_catalog");
+            f.catalog(json!({ "egpu": f.model }));
+
+            fs::remove_file(
+                f.assets
+                    .join("models")
+                    .join(&f.model.sha256)
+                    .join("model.hcq.json"),
+            )
+            .unwrap();
+            assert_eq!(f.reason(false), "missing_asset:model.hcq.json");
+            fs::write(
+                f.assets
+                    .join("models")
+                    .join(&f.model.sha256)
+                    .join("model.hcq.json"),
+                b"{}",
+            )
+            .unwrap();
+
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("rejected"), &f.model.sha256).unwrap();
+            assert_eq!(f.reason(true), "rejected");
+            fs::remove_file(dir.join("rejected")).unwrap();
+
+            let mut onnx = f.model.clone();
+            onnx.filename = "model.onnx".into();
+            assert_eq!(
+                bundled_check(&onnx, &f.cache, &f.assets, true)
+                    .unwrap()
+                    .unwrap_err(),
+                "not_precompiled"
+            );
+
+            fs::write(dir.join("native-provider.json"), b"{}").unwrap();
+            assert_eq!(f.reason(true), "native_provider_install");
+            fs::remove_file(dir.join("native-provider.json")).unwrap();
+
+            crate::library::mark_python_only_for_test(&f.model.sha256, None);
+            assert_eq!(f.reason(true), "python_only");
+        }
+
+        #[test]
+        fn publish_hard_links_the_cached_weights_before_admission() {
+            let f = fixture();
+            let source = f.cache.join(f.model.cache_filename());
+            fs::remove_file(&source).unwrap();
+            assert_eq!(
+                f.reason(true),
+                format!("missing_weights:{}", source.display())
+            );
+            fs::write(&source, DATA).unwrap();
+            // The fake companions fail worker admission, after the link is in place.
+            assert!(f.check(true).is_err());
+            let pickle = root(&f.model, &f.cache).join("model.pkl");
+            assert_eq!(
+                fs::metadata(&pickle).unwrap().ino(),
+                fs::metadata(&source).unwrap().ino()
+            );
+            assert_eq!(fs::read(&source).unwrap(), DATA);
+            // Both copies stay readable for the next boot, which reuses model.pkl.
+            assert!(packaged::digest_cache::verified(&pickle, &f.model).unwrap());
+        }
+
+        #[test]
+        fn concurrent_boot_and_background_both_create_the_directory() {
+            for _ in 0..16 {
+                let f = std::sync::Arc::new(fixture());
+                fs::remove_file(f.cache.join(f.model.cache_filename())).unwrap();
+                let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+                let threads = (0..4)
+                    .map(|_| {
+                        let (f, barrier) = (f.clone(), barrier.clone());
+                        std::thread::spawn(move || {
+                            crate::library::set_repository_for_test(Some(f.repo.clone()));
+                            barrier.wait();
+                            f.check(true).map_err(|error| error.to_string())
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                for thread in threads {
+                    let reason = thread.join().unwrap().unwrap().unwrap_err();
+                    assert!(reason.starts_with("missing_weights:"), "{reason}");
+                }
+                assert!(root(&f.model, &f.cache).is_dir());
+            }
+        }
+
+        #[test]
+        fn a_bundled_error_keeps_the_network_path_open() {
+            let f = fixture();
+            // An unreadable repository catalog is an error, not a skip.
+            fs::write(
+                f.repo
+                    .join("openpilot/selfdrive/modeld/model_catalog/catalog.json"),
+                b"{not json",
+            )
+            .unwrap();
+            assert!(bundled(&f.model, &f.cache, &f.assets, true).is_err());
+            assert!(bundled_or_reason(&f.model, &f.cache, &f.assets)
+                .unwrap_err()
+                .starts_with("error:"));
+            crate::library::set_repository_for_test(None);
+        }
+
+        #[test]
+        fn python_only_is_decided_before_the_bundled_assets() {
+            let f = fixture();
+            fs::remove_dir_all(f.assets.join("models")).unwrap();
+            crate::library::mark_python_only_for_test(&f.model.sha256, None);
+            assert_eq!(f.reason(true), "python_only");
+        }
+
+        #[test]
+        fn corrupt_cached_weights_are_named_and_never_linked() {
+            let f = fixture();
+            let source = f.cache.join(f.model.cache_filename());
+            let mut bad = DATA.to_vec();
+            bad[0] ^= 1;
+            fs::write(&source, &bad).unwrap();
+            assert_eq!(
+                f.reason(true),
+                format!("corrupt_weights:{}", source.display())
+            );
+            fs::write(&source, b"short").unwrap();
+            assert_eq!(
+                f.reason(true),
+                format!("corrupt_weights:{}", source.display())
+            );
+            assert!(!root(&f.model, &f.cache).join("model.pkl").exists());
+        }
+
+        #[test]
+        fn a_symlinked_cache_directory_is_refused_and_not_created_through() {
+            let f = fixture();
+            let elsewhere = f.cache.parent().unwrap().join("elsewhere");
+            fs::create_dir_all(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, f.cache.join("precompiled")).unwrap();
+            assert_eq!(
+                f.reason(true),
+                format!("not_directory:{}", f.cache.join("precompiled").display())
+            );
+            assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
+        }
     }
 }

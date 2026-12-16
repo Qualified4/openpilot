@@ -232,6 +232,21 @@ pub enum Preparation {
 
 pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, Error> {
     let Some(model) = model::selected_manifest(&config.paths) else {
+        // A selected pickle that is present but damaged is an integrity
+        // failure (exit 76), not a model that was never delivered.
+        if let Some(model) = model::selected_damaged(&config.paths) {
+            eprintln!(
+                "Selected eGPU model {} is damaged (cached pickle size differs)",
+                model.model_id
+            );
+            write(
+                config,
+                &model,
+                Phase::Error,
+                "selected eGPU model is damaged; using internal model",
+            )?;
+            return Ok(Preparation::IntegrityFailed);
+        }
         return Ok(Preparation::Unavailable);
     };
     match failure::reconsider(&precompiled::root(&model, &config.paths.cache)) {
@@ -267,20 +282,38 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
                     return record_failed_attempt(config, &model, &ready.path, failed);
                 }
                 Ok(GenericAttempt::NeedsRedownload(error)) => {
-                    integrity_failed = true;
-                    eprintln!("Precompiled eGPU artifact verification failed; refreshing: {error}");
-                    match precompiled::ensure_original_for_boot(
-                        &super::agent(8),
-                        &super::agent(30),
-                        &model,
-                        &config.paths.cache,
-                        &config.paths.assets,
-                        &mut progress,
-                    ) {
-                        Ok(Some(fresh)) => verified_generic = Some(fresh),
-                        Ok(None) => {}
-                        Err(error) => {
-                            eprintln!("Precompiled eGPU model unavailable: {error}");
+                    eprintln!("Precompiled eGPU artifact verification failed: {error}");
+                    // A damaged Python runtime (runtime.tar.gz) says nothing
+                    // about the native path: when model.pkl itself still
+                    // verifies by SHA-256, bundled() runs it on the hashed
+                    // companions. A damaged pickle is refreshed as before.
+                    if ready.binding.native()
+                        && super::packaged::digest_cache::verified(&ready.path, &model)
+                            .unwrap_or(false)
+                    {
+                        installed = precompiled::bundled_or_reason(
+                            &model,
+                            &config.paths.cache,
+                            &config.paths.assets,
+                        )
+                        .ok();
+                    }
+                    if installed.is_none() {
+                        integrity_failed = true;
+                        eprintln!("Refreshing the precompiled eGPU model");
+                        match precompiled::ensure_original_for_boot(
+                            &super::agent(8),
+                            &super::agent(30),
+                            &model,
+                            &config.paths.cache,
+                            &config.paths.assets,
+                            &mut progress,
+                        ) {
+                            Ok(Some(fresh)) => verified_generic = Some(fresh),
+                            Ok(None) => {}
+                            Err(error) => {
+                                eprintln!("Precompiled eGPU model unavailable: {error}");
+                            }
                         }
                     }
                 }
@@ -292,8 +325,8 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
         }
         Ok(None) => {
             let native = std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|v| v == "1");
-            if let Some(path) =
-                precompiled::bundled(&model, &config.paths.cache, &config.paths.assets, true)?
+            if let Ok(path) =
+                precompiled::bundled_or_reason(&model, &config.paths.cache, &config.paths.assets)
             {
                 installed = Some(path);
             } else if native {
@@ -328,8 +361,18 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
             }
         }
         Err(error) => {
-            integrity_failed = true;
-            eprintln!("Precompiled eGPU model unavailable: {error}");
+            // The installed catalog failed companion admission; that says
+            // nothing about model.pkl, which bundled() re-verifies by SHA-256.
+            eprintln!("Installed precompiled eGPU catalog unusable; trying bundled HCQ: {error}");
+            match precompiled::bundled_or_reason(&model, &config.paths.cache, &config.paths.assets)
+            {
+                Ok(path) => installed = Some(path),
+                Err(_) => {
+                    let reason = precompiled::take_skip(&model).unwrap_or_default();
+                    eprintln!("Bundled eGPU HCQ unavailable; no network refresh: {reason}");
+                    integrity_failed = true;
+                }
+            }
         }
     }
     if let Some(fresh) = verified_generic {
@@ -373,6 +416,10 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
         "converted native local run_policy package unavailable; using internal model"
     };
     write(config, &model, Phase::Error, detail)?;
+    // A present pickle that does not verify and could not be recovered is an
+    // integrity failure (exit 76), not a merely unavailable model.
+    let integrity_failed = integrity_failed
+        || (model.precompiled_only() && precompiled::damaged(&model, &config.paths.cache));
     Ok(if integrity_failed {
         Preparation::IntegrityFailed
     } else {
@@ -794,6 +841,195 @@ mod p03_p13_tests {
         assert!(precompiled::bundled(&model, cache, &cfg.paths.assets, true)
             .unwrap()
             .is_none());
+        crate::library::set_repository_for_test(None);
+    }
+
+    /// The owner's car: carrot's Python worker already installed BCM
+    /// (installed.json in an older format or naming another checkpoint, plus
+    /// its runtime), and the branch now bundles BCM's native HCQ companions.
+    /// Offline (unresolvable model host), boot, background delivery and the
+    /// worker binding all pick the Rust native worker; the Python install is
+    /// kept untouched as its fallback.
+    #[test]
+    fn a_stale_python_install_does_not_block_the_native_bcm_worker() {
+        let Some(src) = std::env::var_os("USBGPU_TEST_ASSETS_DIR") else {
+            eprintln!("requires extracted USBGPU_TEST_ASSETS_DIR");
+            return;
+        };
+        for legacy in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let assets = root.join("assets");
+            let data = b"python-installed-bcm-pickle";
+            crate::library::set_repository_for_test(None);
+            let mut entry =
+                crate::library::current().catalog().unwrap()["behavior-conditioning"].clone();
+            fixture_assets(
+                Path::new(&src),
+                &assets,
+                data,
+                entry["egpu"]["sha256"].as_str().unwrap(),
+            );
+            let host = format!("https://{}.invalid", "b".repeat(63));
+            let url = format!("{host}/manifest.json");
+            entry["manifest_url"] = json!(url);
+            entry["egpu"]["url"] = json!(format!("{host}/big_driving_tinygrad.pkl"));
+            entry["egpu"]["sha256"] = json!(sha256_bytes(data));
+            entry["egpu"]["size"] = json!(data.len());
+            // BCM keeps a repository pin for its Python fallback runtime.
+            let runtime = b"carrot-python-runtime";
+            let runtime_sha = sha256_bytes(runtime);
+            entry["egpu"]["runtime_sha256"] = json!(runtime_sha);
+            entry["egpu"]["runtime_size"] = json!(runtime.len());
+            let model: Manifest = serde_json::from_value(entry["egpu"].clone()).unwrap();
+            select_fixture(root, entry.clone());
+            let cfg = Config {
+                paths: Paths {
+                    cache: root.join("cache"),
+                    models: root.join("models"),
+                    assets,
+                },
+                devices: root.join("usb"),
+                identity_root: root.join("id"),
+                runner: "/bin/true".into(),
+                worker: "/bin/true".into(),
+            };
+            let dir = precompiled::root(&model, &cfg.paths.cache);
+            let runtime_dir = dir.join(format!("runtime-{}", &runtime_sha[..16]));
+            fs::create_dir_all(&runtime_dir).unwrap();
+            fs::write(dir.join("runtime.tar.gz"), runtime).unwrap();
+            let pickle = dir.join("model.pkl");
+            fs::write(&pickle, data).unwrap();
+            let mut installed = json!({
+                "catalog_url": format!("{host}/precompiled.json"),
+                "protocol": 1, "gpu_arch": "gfx1200", "frame_skip": 4,
+                "camera_resolutions": [[1928, 1208], [1344, 760]],
+                "pickle": {"url": "model.pkl", "size": data.len(), "sha256": model.sha256},
+                "runtime": {"url": "runtime.tar.gz", "size": runtime.len(), "sha256": runtime_sha},
+                "runtime_directory": runtime_dir.file_name().unwrap().to_str().unwrap(),
+            });
+            if legacy {
+                installed["format"] = json!("comma-run-model");
+                installed["onnx_sha256"] = json!(model.sha256);
+            } else {
+                installed["format"] = json!("comma-generic-onnx");
+                installed["model_sha256"] = json!(model.sha256);
+                installed["model_checkpoint"] = json!("python-worker-checkpoint");
+            }
+            let installed = installed.to_string();
+            fs::write(dir.join("installed.json"), &installed).unwrap();
+
+            let binding =
+                crate::worker_artifact::bind(&pickle, &cfg.paths.assets, &model.sha256).unwrap();
+            assert!(binding.native(), "legacy={legacy}");
+            crate::worker_artifact::prepare(
+                &pickle,
+                &cfg.paths.assets,
+                [1344, 760],
+                Some(binding.manifest_sha256()),
+            )
+            .unwrap();
+            // A current-format install is admitted natively despite its other
+            // checkpoint; an older format is no catalog install at all and
+            // boot takes the bundled HCQ path.
+            let verified =
+                precompiled::inspect_boot_generic(&model, &cfg.paths.cache, &cfg.paths.assets)
+                    .unwrap();
+            assert_eq!(verified.is_none(), legacy);
+            assert!(verified.is_none_or(|verified| verified.binding.native()));
+
+            let cancelled = AtomicBool::new(false);
+            for fast in [true, false] {
+                assert_eq!(
+                    background::prepare_for_startup_with_options(
+                        &cfg.paths, &url, false, fast, &cancelled
+                    )
+                    .unwrap(),
+                    background::Delivery::Delivered,
+                    "legacy={legacy} fast={fast}"
+                );
+            }
+            assert_eq!(
+                prepare(&cfg, &cancelled).unwrap(),
+                Preparation::Ready,
+                "legacy={legacy}"
+            );
+            let (path, selected) = model::compiled_selection(&cfg.paths).unwrap();
+            assert_eq!(path, pickle);
+            assert!(
+                crate::worker_artifact::bind(&path, &cfg.paths.assets, &selected.sha256)
+                    .unwrap()
+                    .native()
+            );
+            // The Python install stays for precompiled_worker.py's fallback.
+            assert_eq!(
+                fs::read_to_string(dir.join("installed.json")).unwrap(),
+                installed
+            );
+            assert!(runtime_dir.is_dir() && !dir.join("rejected").exists());
+            // A truncated or overwritten pickle with no verified copy to
+            // relink is an integrity failure (exit 76); a missing one is not.
+            if legacy {
+                // The selection needs the cached copy present at full size;
+                // give it the wrong bytes so nothing verified can be relinked.
+                let cached = cfg.paths.cache.join(model.cache_filename());
+                let _ = fs::remove_file(&cached);
+                fs::write(&cached, b"python-installed-bcm-pickXX").unwrap();
+                for damage in [
+                    &data[..data.len() - 1],
+                    b"python-installed-bcm-pickXe".as_slice(),
+                ] {
+                    fs::write(&pickle, damage).unwrap();
+                    assert_eq!(
+                        prepare(&cfg, &cancelled).unwrap(),
+                        Preparation::IntegrityFailed
+                    );
+                }
+                fs::remove_file(&pickle).unwrap();
+                assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Unavailable);
+                fs::write(&cached, data).unwrap();
+                fs::write(&pickle, data).unwrap();
+
+                // model.pkl hard-linked to the cached copy and truncated in
+                // place: both names shrink, the selection disappears, and the
+                // damage is still an integrity failure.
+                fs::remove_file(&pickle).unwrap();
+                fs::hard_link(&cached, &pickle).unwrap();
+                fs::OpenOptions::new()
+                    .write(true)
+                    .open(&pickle)
+                    .unwrap()
+                    .set_len(data.len() as u64 - 1)
+                    .unwrap();
+                assert_eq!(fs::metadata(&cached).unwrap().len(), data.len() as u64 - 1);
+                assert!(model::selected_manifest(&cfg.paths).is_none());
+                assert_eq!(
+                    prepare(&cfg, &cancelled).unwrap(),
+                    Preparation::IntegrityFailed
+                );
+                for path in [&pickle, &cached] {
+                    fs::remove_file(path).unwrap();
+                    fs::write(path, data).unwrap();
+                }
+            }
+            // Only a catalog-accepted install (pinned runtime) arms the Python fallback.
+            assert_eq!(
+                crate::worker_artifact::python_fallback(&pickle, Some(&model.sha256)),
+                !legacy
+            );
+            // A missing or damaged Python runtime archive leaves the native
+            // path intact (offline: a refresh would fail).
+            if !legacy {
+                for archive in [None, Some(b"damaged".as_slice())] {
+                    match archive {
+                        None => fs::remove_file(dir.join("runtime.tar.gz")).unwrap(),
+                        Some(bytes) => fs::write(dir.join("runtime.tar.gz"), bytes).unwrap(),
+                    }
+                    assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Ready);
+                    assert_eq!(fs::read(&pickle).unwrap(), data);
+                }
+            }
+        }
         crate::library::set_repository_for_test(None);
     }
 

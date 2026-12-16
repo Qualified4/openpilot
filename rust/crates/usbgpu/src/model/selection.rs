@@ -20,12 +20,32 @@ fn allowed(active: &Manifest, url: &str, state: Option<&Value>, failed: bool) ->
     }
 }
 pub fn selected_manifest(paths: &Paths) -> Option<Manifest> {
+    select(paths, super::active_manifest(paths)?)
+}
+
+/// The selected model whose cached pickle is present but no longer has its
+/// size (truncated, or overwritten through a hard link to the installed
+/// model.pkl): [`selected_manifest`] then has no selection, yet the model is
+/// damaged rather than absent.
+pub fn selected_damaged(paths: &Paths) -> Option<Manifest> {
+    if selected_manifest(paths).is_some() {
+        return None;
+    }
+    let active = super::active_record(paths)?;
+    let cached = paths.cache.join(active.cache_filename());
+    cached
+        .symlink_metadata()
+        .is_ok_and(|meta| !meta.is_file() || meta.len() != active.size)
+        .then_some(())?;
+    select(paths, active)
+}
+
+fn select(paths: &Paths, active: Manifest) -> Option<Manifest> {
     let failed =
         std::env::var_os("CARROT_BIG_MODEL_STARTUP_FAILED").is_some_and(|value| value == "1");
     if failed {
         return None;
     }
-    let active = super::active_manifest(paths)?;
     let url = match std::env::var("CARROT_BIG_MODEL_MANIFEST") {
         Ok(value) => value,
         Err(std::env::VarError::NotPresent) => crate::library::current()

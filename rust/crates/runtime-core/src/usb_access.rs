@@ -30,6 +30,13 @@ pub const USB_DEVICE_MAJOR: u32 = 189;
 pub const SUDO_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub const RULES_PATH: &str = "etc/udev/rules.d/95-usbgpu.rules";
+/// tmpfs fallback for AGNOS, whose `/etc` is on the read-only root; udev
+/// reads `/run/udev/rules.d` too, and the rule is reinstalled every boot.
+pub const RUNTIME_RULES_PATH: &str = "run/udev/rules.d/95-usbgpu.rules";
+/// udev reads one file per name and `/etc` wins over `/run`, so when a
+/// different `/etc` copy exists the `/run` rule takes a later name it cannot
+/// shadow; being read later, its MODE assignment applies last.
+pub const RUNTIME_OVERRIDE_RULES_PATH: &str = "run/udev/rules.d/96-usbgpu.rules";
 pub const RULES: &str = "\
 SUBSYSTEM==\"usb\", ATTR{idVendor}==\"3801\", ATTR{idProduct}==\"0001\", MODE=\"0666\"
 SUBSYSTEM==\"usb\", ATTR{idVendor}==\"add1\", ATTR{idProduct}==\"0001\", MODE=\"0666\"
@@ -51,6 +58,14 @@ fn wait_bounded(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
             _ => return None,
         }
     }
+}
+
+/// Pause before the second grant pass so a re-enumerating eGPU settles.
+pub const RETRY_DELAY: Duration = Duration::from_millis(150);
+
+/// Whether a node's mode already lets the comma user read and write it.
+fn open_to_all(mode: u32) -> bool {
+    mode & 0o666 == 0o666
 }
 
 /// Runs `command` for at most `timeout`. A child still running then is sent
@@ -197,7 +212,7 @@ fn grant_one(
 ) -> Result<bool, String> {
     let fd = open(root, address)?;
     let before = fstat(&fd).map_err(|e| e.to_string())?;
-    if before.st_mode & 0o7777 == 0o666 {
+    if open_to_all(before.st_mode) {
         return Ok(false);
     }
     let pinned = format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd());
@@ -206,7 +221,7 @@ fn grant_one(
     let after = fstat(&current).map_err(|e| e.to_string())?;
     let same = (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino);
     let mode = after.st_mode & 0o7777;
-    if !same || mode != 0o666 {
+    if !same || !open_to_all(mode) {
         return Err(format!("chmod={ok} same_inode={same} mode={mode:04o}"));
     }
     Ok(true)
@@ -225,6 +240,9 @@ fn grant_with(
 ) -> usize {
     let mut changed = 0;
     for pass in 1..=2 {
+        if pass == 2 {
+            thread::sleep(RETRY_DELAY);
+        }
         let mut failed = false;
         let found = addresses(root);
         if pass == 2 && found.is_empty() {
@@ -303,11 +321,22 @@ impl Drop for Staged {
 }
 
 /// Installs [`RULES`] so a replugged or late eGPU is opened to everyone too.
-/// Writes only when the rule is missing or different; a read-only `/etc` or
-/// missing sudo is reported and skipped. Returns whether the rule is in place.
+/// `/etc` is tried first, then the `/run` tmpfs (AGNOS mounts `/etc` read-only,
+/// so without the fallback udev resets the node to 0664 on every re-enumeration).
+/// Nothing is written or reloaded when either copy already matches. Returns
+/// whether the rule is in place; failures are reported, never fatal.
 pub fn install_rules(root: &Path, run: Privileged<'_>) -> bool {
-    let target = root.join(RULES_PATH);
-    if fs::read_to_string(&target).is_ok_and(|text| text == RULES) {
+    let etc = root.join(RULES_PATH);
+    let runtime = if etc.symlink_metadata().is_ok() {
+        RUNTIME_OVERRIDE_RULES_PATH
+    } else {
+        RUNTIME_RULES_PATH
+    };
+    let targets = [etc, root.join(runtime)];
+    if targets
+        .iter()
+        .any(|target| fs::read_to_string(target).is_ok_and(|text| text == RULES))
+    {
         return true;
     }
     let staged = match Staged::create(RULES) {
@@ -317,21 +346,28 @@ pub fn install_rules(root: &Path, run: Privileged<'_>) -> bool {
             return false;
         }
     };
-    let installed = run(&[
-        "install".as_ref(),
-        "-m".as_ref(),
-        "0644".as_ref(),
-        staged.0.as_os_str(),
-        target.as_os_str(),
-    ]);
+    let installed = targets.iter().find(|target| {
+        let ok = run(&[
+            "install".as_ref(),
+            "-D".as_ref(),
+            "-m".as_ref(),
+            "0644".as_ref(),
+            staged.0.as_os_str(),
+            target.as_os_str(),
+        ]);
+        if !ok {
+            eprintln!(
+                "eGPU udev rule: cannot write {} (read-only?)",
+                target.display()
+            );
+        }
+        ok
+    });
     drop(staged);
-    if !installed {
-        eprintln!(
-            "eGPU udev rule: cannot write {} (read-only?)",
-            target.display()
-        );
+    let Some(installed) = installed else {
+        eprintln!("eGPU udev rule: not installed; replugged eGPU stays 0664");
         return false;
-    }
+    };
     if !run(&[
         "udevadm".as_ref(),
         "control".as_ref(),
@@ -348,6 +384,12 @@ pub fn install_rules(root: &Path, run: Privileged<'_>) -> bool {
             "--attr-match=idProduct=0001".as_ref(),
         ]);
     }
+    let _ = run(&[
+        "udevadm".as_ref(),
+        "settle".as_ref(),
+        "--timeout=2".as_ref(),
+    ]);
+    eprintln!("eGPU udev rule: installed {}", installed.display());
     true
 }
 
@@ -561,61 +603,184 @@ mod tests {
         child.wait().unwrap();
     }
 
+    fn args(args: &[&OsStr]) -> Vec<OsString> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    /// Simulates `install -D -m 0644 <staged> <target>`, failing for `refuse`.
+    fn fake_install(args: &[&OsStr], refuse: Option<&Path>) -> bool {
+        assert_eq!(args[..4], ["install", "-D", "-m", "0644"]);
+        let (staged, target) = (Path::new(args[4]), Path::new(args[5]));
+        assert_eq!(fs::read_to_string(staged).unwrap(), RULES);
+        let metadata = fs::symlink_metadata(staged).unwrap();
+        assert!(metadata.is_file());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        if refuse == Some(target) {
+            return false;
+        }
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(staged, target).unwrap();
+        true
+    }
+
+    fn expect_reload(calls: &[Vec<OsString>]) {
+        assert_eq!(calls[0], ["udevadm", "control", "--reload-rules"]);
+        for (call, vendor) in calls[1..3].iter().zip(["3801", "add1"]) {
+            assert_eq!(
+                *call,
+                [
+                    "udevadm",
+                    "trigger",
+                    "--subsystem-match=usb",
+                    &format!("--attr-match=idVendor={vendor}"),
+                    "--attr-match=idProduct=0001"
+                ]
+            );
+        }
+        assert_eq!(calls[3], ["udevadm", "settle", "--timeout=2"]);
+        assert_eq!(calls.len(), 4);
+    }
+
     #[test]
     fn install_rules_stages_exclusively_and_is_idempotent() {
         let root = tempfile::tempdir().unwrap();
         let mut calls: Vec<Vec<OsString>> = Vec::new();
         let mut staged_path = None;
         let target = root.path().join(RULES_PATH);
-        let mut run = |args: &[&OsStr]| {
-            calls.push(args.iter().map(|arg| (*arg).to_owned()).collect());
-            if args[0] == "install" {
-                let staged = Path::new(args[3]);
-                assert_eq!(fs::read_to_string(staged).unwrap(), RULES);
-                let metadata = fs::symlink_metadata(staged).unwrap();
-                assert!(metadata.is_file());
-                assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
-                assert_eq!(args[4], target.as_os_str());
-                staged_path = Some(staged.to_owned());
-                fs::create_dir_all(target.parent().unwrap()).unwrap();
-                fs::copy(staged, args[4]).unwrap();
+        assert!(install_rules(root.path(), &mut |a: &[&OsStr]| {
+            if a[0] == "install" {
+                assert_eq!(a[5], target.as_os_str());
+                staged_path = Some(PathBuf::from(a[4]));
+                return fake_install(a, None);
             }
+            calls.push(args(a));
             true
-        };
-        assert!(install_rules(root.path(), &mut run));
+        }));
         assert!(!staged_path.unwrap().exists());
         assert_eq!(fs::read_to_string(&target).unwrap(), RULES);
-        assert_eq!(calls.len(), 4);
-        assert_eq!(calls[1], ["udevadm", "control", "--reload-rules"]);
-        assert_eq!(
-            calls[3],
-            [
-                "udevadm",
-                "trigger",
-                "--subsystem-match=usb",
-                "--attr-match=idVendor=add1",
-                "--attr-match=idProduct=0001"
-            ]
-        );
+        assert!(!root.path().join(RUNTIME_RULES_PATH).exists());
+        expect_reload(&calls);
         calls.clear();
-        assert!(install_rules(root.path(), &mut |args: &[&OsStr]| {
-            calls.push(args.iter().map(|arg| (*arg).to_owned()).collect());
+        assert!(install_rules(root.path(), &mut |a: &[&OsStr]| {
+            calls.push(args(a));
             true
         }));
         assert!(calls.is_empty());
     }
 
     #[test]
-    fn install_rules_read_only_etc_is_fail_open() {
+    fn read_only_etc_falls_back_to_run_and_then_skips() {
         let root = tempfile::tempdir().unwrap();
-        let mut staged_path = None;
-        assert!(!install_rules(root.path(), &mut |args: &[&OsStr]| {
-            assert_eq!(args[0], "install", "nothing runs after a failed install");
-            assert_eq!(fs::read_to_string(args[3]).unwrap(), RULES);
-            staged_path = Some(PathBuf::from(args[3]));
+        let etc = root.path().join(RULES_PATH);
+        let runtime = root.path().join(RUNTIME_RULES_PATH);
+        let mut installs = Vec::new();
+        let mut calls: Vec<Vec<OsString>> = Vec::new();
+        assert!(install_rules(root.path(), &mut |a: &[&OsStr]| {
+            if a[0] == "install" {
+                installs.push(PathBuf::from(a[5]));
+                return fake_install(a, Some(&etc));
+            }
+            calls.push(args(a));
+            true
+        }));
+        assert_eq!(installs, [etc.clone(), runtime.clone()]);
+        assert!(!etc.exists());
+        assert_eq!(fs::read_to_string(&runtime).unwrap(), RULES);
+        expect_reload(&calls);
+
+        // Next boot: the /run copy already matches; nothing is installed or reloaded.
+        calls.clear();
+        assert!(install_rules(root.path(), &mut |a: &[&OsStr]| {
+            calls.push(args(a));
+            true
+        }));
+        assert!(calls.is_empty());
+
+        // A stale /run copy is rewritten.
+        fs::write(&runtime, "old").unwrap();
+        assert!(install_rules(root.path(), &mut |a: &[&OsStr]| {
+            if a[0] == "install" {
+                return fake_install(a, Some(&etc));
+            }
+            true
+        }));
+        assert_eq!(fs::read_to_string(&runtime).unwrap(), RULES);
+    }
+
+    #[test]
+    fn install_rules_both_targets_unwritable_is_fail_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut staged = Vec::new();
+        let mut targets = Vec::new();
+        assert!(!install_rules(root.path(), &mut |a: &[&OsStr]| {
+            assert_eq!(
+                a[0], "install",
+                "no reload or trigger after failed installs"
+            );
+            assert_eq!(fs::read_to_string(a[4]).unwrap(), RULES);
+            staged.push(PathBuf::from(a[4]));
+            targets.push(PathBuf::from(a[5]));
             false
         }));
-        assert!(!staged_path.unwrap().exists());
+        assert_eq!(
+            targets,
+            [
+                root.path().join(RULES_PATH),
+                root.path().join(RUNTIME_RULES_PATH)
+            ]
+        );
+        assert!(staged.iter().all(|path| !path.exists()));
         assert!(!root.path().join(RULES_PATH).exists());
+        assert!(!root.path().join(RUNTIME_RULES_PATH).exists());
+    }
+
+    #[test]
+    fn node_already_open_to_all_is_not_chmodded() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        device(root, "4-1", "3801", "0001", "4", "2");
+        let node = root.join(at(4, 2).node());
+        fs::create_dir_all(node.parent().unwrap()).unwrap();
+        fs::write(&node, "").unwrap();
+        for mode in [0o666, 0o777] {
+            fs::set_permissions(&node, fs::Permissions::from_mode(mode)).unwrap();
+            let mut calls = 0;
+            let changed = grant_with(
+                root,
+                &mut |_| {
+                    calls += 1;
+                    true
+                },
+                test_node,
+            );
+            assert_eq!((changed, calls), (0, 0), "mode {mode:o}");
+        }
+    }
+
+    #[test]
+    fn a_different_read_only_etc_rule_is_not_shadowing_the_run_rule() {
+        let root = tempfile::tempdir().unwrap();
+        let etc = root.path().join(RULES_PATH);
+        fs::create_dir_all(etc.parent().unwrap()).unwrap();
+        fs::write(&etc, "SUBSYSTEM==\"usb\", MODE=\"0664\"\n").unwrap();
+        let mut installs = Vec::new();
+        assert!(install_rules(root.path(), &mut |a: &[&OsStr]| {
+            if a[0] == "install" {
+                installs.push(PathBuf::from(a[5]));
+                return fake_install(a, Some(&etc));
+            }
+            true
+        }));
+        let override_rule = root.path().join(RUNTIME_OVERRIDE_RULES_PATH);
+        assert_eq!(installs, [etc.clone(), override_rule.clone()]);
+        assert_eq!(fs::read_to_string(&override_rule).unwrap(), RULES);
+        assert!(!root.path().join(RUNTIME_RULES_PATH).exists());
+        // Next boot: the unshadowed /run copy matches; nothing runs.
+        let mut calls = 0;
+        assert!(install_rules(root.path(), &mut |_| {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 0);
     }
 }

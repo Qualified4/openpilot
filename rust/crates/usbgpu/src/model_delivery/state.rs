@@ -241,24 +241,81 @@ pub(super) fn link_verified(
     model: &Manifest,
     observe: &mut impl FnMut(Event) -> Result<(), Error>,
 ) -> Result<bool, Error> {
+    Ok(link_reuse(installed, target, model, observe)? == Reuse::Linked)
+}
+
+/// What became of reusing an installed pickle for `target`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reuse {
+    Linked,
+    Missing,
+    /// Not a regular file of the model's size, or another SHA-256.
+    Mismatch,
+    /// The hard link could not be made (another filesystem, permissions).
+    LinkFailed,
+}
+
+/// `target`'s staging link: unique per call, so concurrent boot and
+/// background reuse never remove or rename each other's link. Links a crashed
+/// process left behind are removed first, so they never accumulate.
+fn reuse_staging(target: &Path) -> std::io::Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let name = target
+        .file_name()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?
+        .to_string_lossy()
+        .into_owned();
+    let parent = target.parent().unwrap_or(Path::new("."));
+    let legacy = format!("{name}.reuse");
+    let prefix = format!("{name}.reuse.");
+    if let Ok(entries) = fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let stale = file == legacy
+                || file
+                    .strip_prefix(&prefix)
+                    .and_then(|rest| rest.split('.').next())
+                    .and_then(|pid| pid.parse::<u32>().ok())
+                    .is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists());
+            if stale {
+                match fs::remove_file(entry.path()) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(parent.join(format!(
+        "{prefix}{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )))
+}
+
+pub(super) fn link_reuse(
+    installed: &Path,
+    target: &Path,
+    model: &Manifest,
+    observe: &mut impl FnMut(Event) -> Result<(), Error>,
+) -> Result<Reuse, Error> {
+    if installed
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(Reuse::Missing);
+    }
     if !matching_size(installed, model.size) {
-        return Ok(false);
+        return Ok(Reuse::Mismatch);
     }
-    let mut staging = target.as_os_str().to_os_string();
-    staging.push(".reuse");
-    let staging = PathBuf::from(staging);
-    match fs::remove_file(&staging) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    let staging = reuse_staging(target)?;
     if let Err(error) = fs::hard_link(installed, &staging) {
         eprintln!(
             "installed eGPU pickle not reused: {} -> {}: {error}",
             installed.display(),
             target.display()
         );
-        return Ok(false);
+        return Ok(Reuse::LinkFailed);
     }
     let verified = (|| -> Result<bool, Error> {
         observe(Event::Verifying)?;
@@ -274,8 +331,17 @@ pub(super) fn link_verified(
         Ok(true)
     })();
     match verified {
+        // rename(2) is a no-op when both names already link the same inode,
+        // so the staging name can survive a successful rename: unlink it.
         Ok(true) => match fs::rename(&staging, target) {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                match fs::remove_file(&staging) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+                Ok(Reuse::Linked)
+            }
             Err(error) => {
                 let _ = fs::remove_file(&staging);
                 Err(error.into())
@@ -283,7 +349,7 @@ pub(super) fn link_verified(
         },
         Ok(false) => {
             fs::remove_file(&staging)?;
-            Ok(false)
+            Ok(Reuse::Mismatch)
         }
         Err(error) => {
             let _ = fs::remove_file(&staging);
@@ -404,4 +470,63 @@ pub fn ensure_fallible(
         }
     }
     Ok((target, changed))
+}
+
+#[cfg(test)]
+mod reuse_tests {
+    use super::*;
+
+    #[test]
+    fn each_reuse_stages_its_own_link_and_clears_dead_ones() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("model.pkl");
+        let legacy = directory.path().join("model.pkl.reuse");
+        let dead = directory
+            .path()
+            .join(format!("model.pkl.reuse.{}.0", u32::MAX));
+        let live = directory.path().join("model.pkl.reuse.1.0"); // init is alive
+        for stale in [&legacy, &dead, &live] {
+            fs::write(stale, b"x").unwrap();
+        }
+        let first = reuse_staging(&target).unwrap();
+        let second = reuse_staging(&target).unwrap();
+        assert_ne!(first, second);
+        assert!(first
+            .to_string_lossy()
+            .contains(&format!(".reuse.{}.", std::process::id())));
+        assert!(!legacy.exists() && !dead.exists());
+        assert!(live.exists(), "another live process's link is left alone");
+    }
+
+    #[test]
+    fn reusing_the_same_inode_leaves_no_staging_link() {
+        use std::os::unix::fs::MetadataExt;
+        let directory = tempfile::tempdir().unwrap();
+        let data = b"same-inode-pickle";
+        let model = Manifest {
+            model_id: "m".into(),
+            filename: "big_driving_tinygrad.pkl".into(),
+            size: data.len() as u64,
+            sha256: crate::model_delivery::sha256_bytes(data),
+            url: "https://models.example/m/big_driving_tinygrad.pkl".into(),
+        };
+        let source = directory.path().join("source.pkl");
+        let target = directory.path().join("model.pkl");
+        fs::write(&source, data).unwrap();
+        fs::hard_link(&source, &target).unwrap();
+        assert_eq!(
+            link_reuse(&source, &target, &model, &mut |_| Ok(())).unwrap(),
+            Reuse::Linked
+        );
+        assert_eq!(
+            fs::metadata(&target).unwrap().ino(),
+            fs::metadata(&source).unwrap().ino()
+        );
+        let mut names = fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["model.pkl", "source.pkl"]);
+    }
 }

@@ -201,13 +201,12 @@ fn update(
         };
         let native = !already_installed
             && config.startup
-            && super::precompiled::bundled(
+            && super::precompiled::bundled_or_reason(
                 &active,
                 &config.paths.cache,
                 &config.paths.assets,
-                true,
-            )?
-            .is_some();
+            )
+            .is_ok();
         if native {
             eprintln!("eGPU startup: Python fallback unavailable; using verified local HCQ without network");
         }

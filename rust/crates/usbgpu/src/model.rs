@@ -134,9 +134,18 @@ fn manifest(value: &Value) -> Option<Manifest> {
     result.resolve_url(DEFAULT_MANIFEST_URL).then_some(result)
 }
 mod selection;
-pub use selection::selected_manifest;
+pub use selection::{selected_damaged, selected_manifest};
 
 pub fn active_manifest(paths: &Paths) -> Option<Manifest> {
+    let active = active_record(paths)?;
+    let path = paths.cache.join(active.cache_filename());
+    path.is_file().then_some(())?;
+    (path.metadata().ok()?.len() == active.size).then_some(active)
+}
+
+/// The active model recorded in state.json, whether or not its cached pickle
+/// is still intact.
+fn active_record(paths: &Paths) -> Option<Manifest> {
     let state = json(&paths.cache.join("state.json"))?;
     let active = if state.get("active").is_some_and(|v| !v.is_null()) {
         manifest(&state["active"])
@@ -147,10 +156,7 @@ pub fn active_manifest(paths: &Paths) -> Option<Manifest> {
     {
         return None;
     }
-    let active = active?;
-    let path = paths.cache.join(active.cache_filename());
-    path.is_file().then_some(())?;
-    (path.metadata().ok()?.len() == active.size).then_some(active)
+    active
 }
 pub fn local_compiled_path(paths: &Paths, model: &Manifest) -> PathBuf {
     paths

@@ -74,12 +74,14 @@ struct Live {
 /// carrot's precompiled_worker.py and the repository it runs from, for an
 /// artifact installed from carrot's precompiled catalog (model.pkl +
 /// installed.json + runtime-<sha>).
-fn python_worker(worker: &Path, model: &Path) -> Option<(PathBuf, PathBuf)> {
-    let directory = model.parent()?;
-    let installed: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(directory.join("installed.json")).ok()?).ok()?;
-    let runtime = installed["runtime_directory"].as_str()?;
-    if !directory.join(runtime).is_dir() {
+/// Only an install that passes [`crate::worker_artifact::python_fallback`]
+/// (for the selected model `expected`) qualifies; otherwise the Rust worker runs alone.
+fn python_worker(
+    worker: &Path,
+    model: &Path,
+    expected: Option<&str>,
+) -> Option<(PathBuf, PathBuf)> {
+    if !crate::worker_artifact::python_fallback(model, expected) {
         return None;
     }
     // current_exe can resolve rust/bin into an activated read-only generation.
@@ -319,7 +321,11 @@ impl Client {
         binding: Option<&crate::worker_artifact::Binding>,
         recovery: bool,
     ) -> Result<Self, Error> {
-        let python = python_worker(launch.worker, launch.model);
+        let python = python_worker(
+            launch.worker,
+            launch.model,
+            binding.map(crate::worker_artifact::Binding::model_sha256),
+        );
         let plan = worker_plan(
             python.is_some(),
             binding.is_some_and(crate::worker_artifact::Binding::native),
@@ -843,26 +849,48 @@ impl Drop for Client {
 #[cfg(test)]
 mod worker_choice_tests {
     use super::python_worker;
+    use serde_json::json;
     use std::fs;
 
-    #[test]
-    fn carrot_precompiled_installs_use_carrots_worker() {
-        let root = tempfile::tempdir().unwrap();
-        let repository = root.path().join("openpilot");
+    const DIGEST: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
+    const RUNTIME: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// carrot's install of `DIGEST` with runtime `runtime`, extracted.
+    fn install(root: &std::path::Path, runtime: &str) -> std::path::PathBuf {
+        let installed = root.join("models/precompiled").join(DIGEST);
+        let directory = format!("runtime-{}", &runtime[..16]);
+        fs::create_dir_all(installed.join(&directory)).unwrap();
+        let value = json!({
+            "catalog_url": "https://models.example/m/precompiled.json",
+            "format": "comma-generic-onnx", "protocol": 1, "model_sha256": DIGEST,
+            "gpu_arch": "gfx1200", "frame_skip": 4,
+            "camera_resolutions": [[1928, 1208], [1344, 760]],
+            "pickle": {"url": "model.pkl", "size": 5, "sha256": DIGEST},
+            "runtime": {"url": "runtime.tar.gz", "size": 7, "sha256": runtime},
+            "runtime_directory": directory,
+        });
+        fs::write(installed.join("installed.json"), value.to_string()).unwrap();
+        installed.join("model.pkl")
+    }
+
+    fn worker(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let repository = root.join("openpilot");
         let worker = repository.join("rust/bin/openpilot-usbgpu-worker");
         let script = repository.join("openpilot/selfdrive/modeld/precompiled_worker.py");
         fs::create_dir_all(worker.parent().unwrap()).unwrap();
         fs::create_dir_all(script.parent().unwrap()).unwrap();
         fs::write(&script, "").unwrap();
-        let installed = root.path().join("models/precompiled/abc");
-        fs::create_dir_all(installed.join("runtime-0123456789abcdef")).unwrap();
-        fs::write(
-            installed.join("installed.json"),
-            r#"{"runtime_directory":"runtime-0123456789abcdef"}"#,
-        )
-        .unwrap();
-        let model = installed.join("model.pkl");
-        let (chosen, repo) = python_worker(&worker, &model).expect("carrot worker");
+        (worker, script)
+    }
+
+    #[test]
+    fn carrot_precompiled_installs_use_carrots_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let (worker, script) = worker(root.path());
+        let repository = root.path().join("openpilot");
+        let model = install(root.path(), RUNTIME);
+        crate::library::mark_python_only_for_test(DIGEST, Some((RUNTIME, 7)));
+        let (chosen, repo) = python_worker(&worker, &model, Some(DIGEST)).expect("carrot worker");
         assert_eq!(chosen, script);
         assert_eq!(repo, repository);
         let packaged =
@@ -870,12 +898,53 @@ mod worker_choice_tests {
         fs::create_dir_all(packaged.parent().unwrap()).unwrap();
         fs::write(&packaged, "").unwrap();
         assert_eq!(
-            python_worker(&packaged.canonicalize().unwrap(), &model),
+            python_worker(&packaged.canonicalize().unwrap(), &model, None),
             Some((script, repository))
         );
         // Without the extracted runtime (or for a native/local artifact) the
         // Rust worker stays in use.
-        fs::remove_dir(installed.join("runtime-0123456789abcdef")).unwrap();
-        assert!(python_worker(&worker, &model).is_none());
+        fs::remove_dir(
+            model
+                .parent()
+                .unwrap()
+                .join(format!("runtime-{}", &RUNTIME[..16])),
+        )
+        .unwrap();
+        assert!(python_worker(&worker, &model, None).is_none());
+    }
+
+    /// A Python install the catalog rejects (no repository runtime pin, as
+    /// for LS2; another model; a runtime other than the pin; a runtime
+    /// directory for another runtime; unparseable) is never armed as the
+    /// native worker's fallback.
+    #[test]
+    fn a_rejected_python_install_is_not_a_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let (worker, _) = worker(root.path());
+        let model = install(root.path(), RUNTIME);
+        assert!(
+            python_worker(&worker, &model, Some(DIGEST)).is_none(),
+            "no runtime pin: native only"
+        );
+        assert!(python_worker(&worker, &model, None).is_none());
+        assert!(python_worker(&worker, &model, Some(&"d".repeat(64))).is_none());
+
+        crate::library::mark_python_only_for_test(DIGEST, Some((&"9".repeat(64), 7)));
+        assert!(python_worker(&worker, &model, Some(DIGEST)).is_none());
+
+        let other = tempfile::tempdir().unwrap();
+        // From here the pin matches; only the runtime directory is wrong.
+        crate::library::mark_python_only_for_test(DIGEST, Some((RUNTIME, 7)));
+        let (worker, _) = self::worker(other.path());
+        let model = install(other.path(), RUNTIME);
+        let installed = model.parent().unwrap().join("installed.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&installed).unwrap()).unwrap();
+        value["runtime_directory"] = json!("runtime-ffffffffffffffff");
+        fs::create_dir_all(model.parent().unwrap().join("runtime-ffffffffffffffff")).unwrap();
+        fs::write(&installed, value.to_string()).unwrap();
+        assert!(python_worker(&worker, &model, None).is_none());
+        fs::write(&installed, b"{not json").unwrap();
+        assert!(python_worker(&worker, &model, None).is_none());
     }
 }

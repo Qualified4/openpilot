@@ -85,6 +85,70 @@ fn installed_catalog(model: &Path) -> Result<Option<Catalog>, Error> {
     Catalog::parse(&bytes, digest, url).map(Some)
 }
 
+/// The repository-catalog pin of the bundled native model at `model`
+/// (`precompiled/<sha>/model.pkl`, not `python_only`, no native-provider
+/// install) with its validated companions, unless USBGPU_NATIVE_WORKER=0.
+/// The pin and the bundled companions are the native identity: an
+/// installed.json left by carrot's Python worker (older format or another
+/// checkpoint) only serves that worker's fallback and never blocks native binding.
+/// `None` when no native pin applies; the validation result otherwise, so a
+/// caller validates the companions once and never retries them another way.
+type Pinned = Option<Result<(crate::model::Manifest, assets::Package), Error>>;
+
+fn pinned_package(model: &Path, root: &Path) -> Pinned {
+    if std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|value| value == "0") {
+        return None;
+    }
+    let pin = packaged::catalog_model(model).ok().flatten()?;
+    Some(
+        root.canonicalize()
+            .map_err(Error::from)
+            .and_then(|root| assets::validate(&root, &pin.sha256, pin.size))
+            .map(|package| (pin, package)),
+    )
+}
+
+/// [`pinned_package`] as a native binding for `expected`.
+pub(crate) fn pinned_native(
+    model: &Path,
+    root: &Path,
+    expected: &str,
+) -> Result<Option<Binding>, Error> {
+    match pinned_package(model, root) {
+        None => Ok(None),
+        Some(Err(error)) => Err(error),
+        Some(Ok((pin, package))) => {
+            Ok((pin.sha256 == expected).then(|| Binding::from_verified_package(package, expected)))
+        }
+    }
+}
+
+/// carrot's Python install beside `model` may serve as the fallback worker
+/// only when the repository catalog pins a runtime (`runtime_sha256`) for the
+/// selected model, its installed.json passes the catalog check against that
+/// pin and names the selected model, and its runtime directory is the one
+/// extracted for that runtime. A model without a pin (LS2) runs natively only.
+pub(crate) fn python_fallback(model: &Path, expected: Option<&str>) -> bool {
+    let Ok(Some(catalog)) = installed_catalog(model) else {
+        return false;
+    };
+    if expected.is_some_and(|expected| selected_identity(&catalog, expected).is_err()) {
+        return false;
+    }
+    let digest = expected.unwrap_or(&catalog.pickle.sha256);
+    let Ok(Some(pin)) = crate::library::python_only_runtime_pin(digest) else {
+        return false;
+    };
+    if pin.sha256 != catalog.runtime.sha256 || pin.size != catalog.runtime.size {
+        return false;
+    }
+    let directory = format!("runtime-{}", &catalog.runtime.sha256[..16]);
+    catalog.value["runtime_directory"] == directory
+        && model
+            .parent()
+            .is_some_and(|parent| parent.join(&directory).is_dir())
+}
+
 /// The installed catalog model is generic and marked `python_only` in the
 /// repository catalog (by its verified pickle hash, never by the server).
 fn python_only(model: &Path) -> Result<bool, Error> {
@@ -109,7 +173,18 @@ fn selected_identity(catalog: &Catalog, expected: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn package(model: &Path, root: &Path) -> Result<Identity, Error> {
+fn package(model: &Path, root: &Path, pinned: Pinned) -> Result<Identity, Error> {
+    match pinned {
+        Some(Ok((pin, package))) => {
+            return Ok(Identity {
+                digest: pin.sha256,
+                bytes: pin.size,
+                package,
+            })
+        }
+        Some(Err(error)) => return Err(error),
+        None => {}
+    }
     let directory = model
         .parent()
         .ok_or_else(|| Error::Invalid("installed model has no directory".into()))?;
@@ -182,6 +257,21 @@ pub fn bind(model: &Path, root: &Path, expected_model_sha256: &str) -> Result<Bi
             model_sha256,
         });
     }
+    match pinned_package(model, root) {
+        Some(Ok((pin, package))) => {
+            if pin.sha256 != expected_model_sha256 || model.metadata()?.len() != pin.size {
+                return Err(Error::Invalid(
+                    "installed model differs from the selected model".into(),
+                ));
+            }
+            return Ok(Binding::from_verified_package(
+                package,
+                expected_model_sha256,
+            ));
+        }
+        Some(Err(error)) => return Err(error),
+        None => {}
+    }
     if python_only(model)? {
         let catalog = installed_catalog(model)?
             .ok_or_else(|| Error::Invalid("python_only model catalog missing".into()))?;
@@ -204,7 +294,7 @@ pub fn bind(model: &Path, root: &Path, expected_model_sha256: &str) -> Result<Bi
         digest,
         bytes,
         package,
-    } = package(model, root)?;
+    } = package(model, root, None)?;
     if digest != expected_model_sha256 || model.metadata()?.len() != bytes {
         return Err(Error::Invalid(
             "installed model differs from the selected model".into(),
@@ -228,7 +318,8 @@ pub fn prepare(
     camera: [u32; 2],
     expected: Option<&str>,
 ) -> Result<Artifact, Error> {
-    if python_only(model)? {
+    let pinned = pinned_package(model, root);
+    if pinned.is_none() && python_only(model)? {
         return Err(Error::Invalid(
             "python_only eGPU model has no native worker; carrot's precompiled_worker.py runs it"
                 .into(),
@@ -238,7 +329,7 @@ pub fn prepare(
         digest,
         bytes,
         package,
-    } = package(model, root)?;
+    } = package(model, root, pinned)?;
     if expected.is_some_and(|expected| expected != package.manifest_sha256) {
         return Err(Error::Invalid(
             "native asset manifest differs from validated binding".into(),
