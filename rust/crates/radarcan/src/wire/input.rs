@@ -6,7 +6,15 @@ use openpilot_cereal::{car_capnp::car_params, log_capnp::event};
 pub fn config(bytes: &[u8]) -> Result<Config, Error> {
     let message = read(bytes)?;
     let cp = message.get_root::<car_params::Reader>()?;
+    let mut radar_fw = None;
+    for fw in cp.get_car_fw()? {
+        if fw.get_ecu() == Ok(car_params::Ecu::FwdRadar) {
+            radar_fw = Some(fw.get_fw_version()?.to_vec());
+            break;
+        }
+    }
     Ok(Config {
+        radar_fw,
         candidate: cp.get_car_fingerprint()?.to_str()?.to_owned(),
         brand: Some(cp.get_brand()?.to_str()?.to_owned()),
         delay: cp.get_radar_delay(),

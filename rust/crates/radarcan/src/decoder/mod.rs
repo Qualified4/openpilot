@@ -23,6 +23,8 @@ fn rounded<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> 
 pub struct Config {
     pub candidate: String,
     #[serde(default)]
+    pub radar_fw: Option<Vec<u8>>,
+    #[serde(default)]
     pub brand: Option<String>,
     #[serde(deserialize_with = "rounded")]
     pub delay: f32,

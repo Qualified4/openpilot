@@ -19,6 +19,7 @@ pub struct Hyundai {
     pub radar_msg_count: u32,
     pub radar_required_msg_count: u32,
     pub radar_tracks: bool,
+    check_3a5: bool,
     pub radar_track_mode: i32,
     pub bosch: Option<bosch::receiver::Receiver>,
     pub corner_object_tracks: bool,

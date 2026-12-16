@@ -204,3 +204,39 @@ pub fn detect(input: DetectionInput<'_>) -> Detection {
         bus,
     }
 }
+
+/// Camera SCC platforms with the 24-byte, positive-left 0x3a5 layout.
+/// A skipped ECU query still requires the live A-CAN layout check in radarcan.
+pub fn supports_3a5(candidate: &str, radar_fw: Option<&[u8]>) -> bool {
+    matches!(
+        candidate,
+        "HYUNDAI_SONATA_2024"
+            | "HYUNDAI_KONA_2ND_GEN"
+            | "KIA_CARNIVAL_4TH_GEN"
+            | "KIA_K4_2025"
+            | "KIA_K5_2025"
+            | "KIA_NIRO_EV_2ND_GEN"
+            | "KIA_NIRO_HEV_2ND_GEN"
+            | "KIA_SORENTO_2024"
+    ) && radar_fw.is_none_or(|fw| {
+        let Some(version) = fw.strip_prefix(b"\xf1\x00") else {
+            return false;
+        };
+        let mut tokens = version
+            .split(u8::is_ascii_whitespace)
+            .filter(|v| !v.is_empty());
+        let platform = tokens.next();
+        tokens.next() == Some(b"RDR".as_slice())
+            && (candidate != "HYUNDAI_SONATA_2024" || platform == Some(b"DN8_".as_slice()))
+    })
+}
+
+#[test]
+fn radar_layout_checks_model_and_observed_firmware() {
+    let car = "HYUNDAI_SONATA_2024";
+    assert!(supports_3a5(car, None));
+    assert!(supports_3a5(car, Some(b"\xf1\x00DN8_ RDR -----")));
+    assert!(!supports_3a5(car, Some(b"\xf1\x00NX4__ RDR")));
+    assert!(!supports_3a5(car, Some(b"unknown")));
+    assert!(!supports_3a5("HYUNDAI_TUCSON_4TH_GEN", None));
+}

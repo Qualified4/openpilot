@@ -25,9 +25,13 @@ impl Hyundai {
         } else {
             false
         };
+        let mut layout_ready = !self.check_3a5;
         if self.radar_tracks {
             if let Some(reader) = &mut self.rcp_tracks {
                 reader.update(packets, &mut self.updated_tracks)?;
+                if self.check_3a5 {
+                    layout_ready = layout_3a5(&reader.parser.raw);
+                }
                 track_ready = self.updated_tracks.contains(self.trigger_msg_tracks);
             }
         }
@@ -45,11 +49,16 @@ impl Hyundai {
                 .updated_corner_objects_180
                 .contains(self.trigger_msg_corner_objects_180);
         }
-        let scc_ready = (!self.radar_tracks || self.bosch.is_some())
+        let scc_ready = (!self.radar_tracks || self.bosch.is_some() || !layout_ready)
             && base.frame.is_multiple_of(5)
             && self.rcp_scc.is_some();
         if track_ready && self.rcp_tracks.is_some() {
-            self.update_front(base)?;
+            if layout_ready {
+                self.update_front(base)?;
+            } else {
+                // Keep the SCC cadence while waiting for a full 24-byte fingerprint.
+                track_ready = false;
+            }
             self.updated_tracks.clear();
         }
         if corner_ready {
@@ -72,6 +81,14 @@ impl Hyundai {
         };
         if !publish_ready {
             return Ok(None);
+        }
+        if !layout_ready {
+            for id in 32..32 + u64::from(self.radar_msg_count) {
+                if let Some(point) = base.pts.get_mut(&id) {
+                    point.measured = false;
+                    super::front::clear_front(point, base.v_ego);
+                }
+            }
         }
         if self.rcp_scc.is_some() {
             self.update_scc(base)?;
@@ -105,10 +122,13 @@ impl Hyundai {
         let mut data = Data::default();
         data.errors.wrong_config = self.bosch.as_ref().is_some_and(|b| b.provider.wrong_config);
         let parser_error = (self.radar_tracks
+            // Allow ten 20 Hz SCC publications for the initial A-CAN fingerprint.
+            // Missing addresses and wrong DLC must both surface during SCC fallback.
+            && (layout_ready || base.frame >= 50)
             && self
                 .rcp_tracks
                 .as_mut()
-                .is_some_and(|reader| !reader.parser.can_valid()))
+                .is_some_and(|reader| !reader.parser.can_valid() || !layout_ready))
             || (!bosch_front_only
                 && !self.corner_objects_available
                 && self
@@ -134,4 +154,18 @@ impl Hyundai {
             .collect();
         Ok(Some(data))
     }
+}
+
+fn layout_3a5(raw: &std::collections::BTreeMap<u32, Vec<u8>>) -> bool {
+    (0x3a5..=0x3c4).all(|address| raw.get(&address).is_some_and(|frame| frame.len() == 24))
+}
+
+#[test]
+fn requires_all_32_acan_addresses_at_24_bytes() {
+    let mut raw = (0x3a5..=0x3c4).map(|addr| (addr, vec![0; 24])).collect();
+    assert!(layout_3a5(&raw));
+    raw.insert(0x3ac, vec![0; 32]);
+    assert!(!layout_3a5(&raw));
+    raw.remove(&0x3ac);
+    assert!(!layout_3a5(&raw));
 }

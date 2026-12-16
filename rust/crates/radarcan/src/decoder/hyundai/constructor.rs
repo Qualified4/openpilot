@@ -105,7 +105,14 @@ impl Hyundai {
         };
         let required = if !canfd && !group4 { 32 } else { count };
         let track_mode = environment.settings.integer("EnableRadarTracks")?;
-        let tracks = track_mode >= 1;
+        let hda1_3a5 = first == 0x3a5 && config.flags & 1 == 0 && config.ext_flags & (1 << 17) == 0;
+        let tracks = track_mode >= 1
+            && (!hda1_3a5
+                || (config.flags & 8 != 0
+                    && openpilot_card::brands::hyundai::detection::supports_3a5(
+                        &config.candidate,
+                        config.radar_fw.as_deref(),
+                    )));
         let bosch = if tracks && config.ext_flags & (1 << 17) != 0 {
             let (a, e, cam) = environment.buses(config)?;
             Some(
@@ -228,6 +235,7 @@ impl Hyundai {
             radar_msg_count: count,
             radar_required_msg_count: required,
             radar_tracks: tracks,
+            check_3a5: hda1_3a5 && tracks,
             radar_track_mode: track_mode,
             bosch,
             corner_object_tracks: corner235,
