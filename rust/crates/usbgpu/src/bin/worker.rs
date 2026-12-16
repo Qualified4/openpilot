@@ -105,7 +105,8 @@ fn run() -> Result<(), Error> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let asic = native_runtime::open(&mut firmware)?;
     openpilot_usbgpu::worker_progress::load_stage("create_queues");
-    let gpu = HcqGpu::new(asic, cancelled)?;
+    let ring = openpilot_usbgpu::hcq_model::ring_bytes(&descriptor)?;
+    let gpu = HcqGpu::new(asic, cancelled, ring)?;
     let mut runtime = NativeRuntime::new(Model::load(&descriptor, &path, gpu)?);
     openpilot_usbgpu::worker_progress::load_stage("prepare_runtime");
     runtime.load_warp(&warp)?;

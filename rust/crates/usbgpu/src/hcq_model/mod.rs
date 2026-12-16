@@ -1,4 +1,6 @@
 mod load;
+#[cfg(test)]
+mod load_tests;
 mod manifest;
 mod storage;
 use crate::{
@@ -8,12 +10,33 @@ use crate::{
 use manifest::Manifest;
 use storage::Bound;
 
+/// The compute ring a descriptor's dispatcher writes: its `ring_compute_0`
+/// placeholder (1 MiB for every model before BCM, 16 MiB for BCM). The queue
+/// must be created with exactly this size before the model loads.
+pub const DEFAULT_RING_BYTES: u64 = 1 << 20;
+pub fn ring_bytes(descriptor: &[u8]) -> Result<u64, Error> {
+    let manifest = Manifest::parse(descriptor)?;
+    let mut rings = manifest.buffers.iter().filter_map(|buffer| match buffer {
+        manifest::Buffer::Placeholder { tag, bytes, .. } if tag == "ring_compute_0" => Some(*bytes),
+        _ => None,
+    });
+    let bytes = rings.next().unwrap_or(DEFAULT_RING_BYTES);
+    if rings.next().is_some()
+        || !bytes.is_power_of_two()
+        || !(DEFAULT_RING_BYTES..=16 << 20).contains(&bytes)
+    {
+        return Err(Error::Contract("HCQ compute ring size"));
+    }
+    Ok(bytes)
+}
+
 pub(crate) fn validate_descriptor(bytes: &[u8], sha: &str, size: u64) -> Result<(), Error> {
     let manifest = Manifest::parse(bytes)?;
     if manifest.model_sha256 != sha || manifest.model_bytes != size {
         return Err(Error::Contract("native descriptor model identity mismatch"));
     }
     crate::hcq_vm::Program::parse(&serde_json::to_vec(&manifest.dispatcher)?)?;
+    ring_bytes(bytes)?;
     Ok(())
 }
 
@@ -37,6 +60,10 @@ pub trait Device: Host {
         Ok(None)
     }
     fn bus_lock(&self) -> Option<crate::bus_lock::BusLock> {
+        None
+    }
+    /// tinygrad's `scratch_waves` for this GPU, for descriptors that link it.
+    fn scratch_waves(&self) -> Option<u64> {
         None
     }
     fn allocate(&mut self, request: Request<'_>) -> Result<Allocation, Error>;
@@ -100,7 +127,12 @@ impl<D: Device> Model<D> {
             .iter()
             .map(|parameter| {
                 let address = if let Some(values) = &self.manifest.argument_values {
-                    storage::expression(&values[parameter.slot], &self.buffers, &self.bindings)?
+                    storage::expression(
+                        &values[parameter.slot],
+                        &self.buffers,
+                        &self.bindings,
+                        self.device.scratch_waves(),
+                    )?
                 } else {
                     let view = self.manifest.arguments[parameter.slot];
                     storage::buffer(&self.buffers, view)?.address(view.offset, manifest::Space::Host)?

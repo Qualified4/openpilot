@@ -279,6 +279,8 @@ pub fn serve(
     }
     Ok(())
 }
+/// The native worker's terminal line for a short USB transfer.
+pub const NATIVE_USB_TRANSFER: &str = "NativeUsbTransferError";
 /// Preserve the pinned source's terminal exception identity across process IPC.
 pub fn diagnostic(error: &Error) -> String {
     match error.worker_cause() {
@@ -292,10 +294,15 @@ pub fn diagnostic(error: &Error) -> String {
             message,
             ..
         } => format!("libusb_bulk_transfer: {message}"),
+        // A transport fault, not the model: named so it is never read as the
+        // pinned runtimes' ambiguous "AMD failed with -1" (which quarantines
+        // the model for runtimes outside their verified USB list).
         Error::UsbShortTransfer {
-            operation: "HCQ USB control short transfer" | "HCQ USB bulk short transfer",
-            ..
-        } => "RuntimeError: AMD failed with -1".to_owned(),
+            operation:
+                operation @ ("HCQ USB control short transfer" | "HCQ USB bulk short transfer"),
+            actual,
+            expected,
+        } => format!("{NATIVE_USB_TRANSFER}: {operation} ({actual} of {expected} bytes)"),
         Error::Timeout {
             operation,
             milliseconds,

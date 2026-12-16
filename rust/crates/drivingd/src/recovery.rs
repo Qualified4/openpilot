@@ -373,6 +373,7 @@ fn retry_allowed(retryable: bool) -> bool {
 #[must_use]
 pub fn retryable(detail: &str, runtime: &str) -> bool {
     failure::gpu_transport_failure(detail)
+        || failure::native_usb_transfer_failure(detail)
         || failure::gpu_usb_link_failure(detail, runtime)
         || failure::gpu_unreachable(detail)
         || detail == "precompiled eGPU worker timed out"
@@ -418,6 +419,19 @@ mod probe_recovery_tests {
             "driving model contract: eGPU recovery artifact changed or rejected",
             ""
         ));
+    }
+
+    #[test]
+    fn a_native_short_usb_transfer_is_retryable() {
+        let detail =
+            openpilot_usbgpu::worker::diagnostic(&openpilot_usbgpu::Error::UsbShortTransfer {
+                operation: "HCQ USB bulk short transfer",
+                actual: 0,
+                expected: 4096,
+            });
+        let bcm_runtime = "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf";
+        assert!(super::retryable(&detail, bcm_runtime), "{detail}");
+        assert!(retryable_preparation(&detail, bcm_runtime), "{detail}");
     }
 }
 #[must_use]

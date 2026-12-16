@@ -89,6 +89,18 @@ pub fn gpu_transport_failure(detail: &str) -> bool {
         )
 }
 
+/// The Rust native worker's short USB transfer: the link, never the model.
+#[must_use]
+pub fn native_usb_transfer_failure(detail: &str) -> bool {
+    terminal(detail)
+        .strip_prefix(crate::worker::NATIVE_USB_TRANSFER)
+        .and_then(|rest| rest.strip_prefix(": HCQ USB "))
+        .is_some_and(|rest| {
+            rest.starts_with("control short transfer (")
+                || rest.starts_with("bulk short transfer (")
+        })
+}
+
 #[must_use]
 pub fn gpu_usb_link_failure(detail: &str, runtime_sha256: &str) -> bool {
     if !VERIFIED_USB_RUNTIMES.contains(&runtime_sha256) {

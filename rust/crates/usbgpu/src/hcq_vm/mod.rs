@@ -5,6 +5,8 @@ use crate::Error;
 pub use execute::Execution;
 pub use memory::Memory;
 pub use program::Program;
+#[cfg(test)]
+mod dry_run_tests;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

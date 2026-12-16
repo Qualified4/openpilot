@@ -1,5 +1,5 @@
 use super::{
-    manifest::{Blob, Expression, Space, View},
+    manifest::{Blob, DeviceValue, Expression, Space, View},
     Allocation, Device,
 };
 use crate::{hcq_vm::Memory, model_delivery::Sha256Hasher, Error};
@@ -64,7 +64,12 @@ pub(super) fn expression(
     value: &Expression,
     buffers: &[Bound],
     bindings: &[Allocation],
+    scratch_waves: Option<u64>,
 ) -> Result<u64, Error> {
+    let eval = |value: &Expression| expression(value, buffers, bindings, scratch_waves);
+    let shift = |value: &Expression| {
+        u32::try_from(eval(value)?).map_err(|_| Error::Contract("HCQ link shift overflow"))
+    };
     Ok(match value {
         Expression::Constant { value } => *value,
         Expression::Binding {
@@ -80,15 +85,20 @@ pub(super) fn expression(
         Expression::Address { view, space } => {
             buffer(buffers, *view)?.address(view.offset, *space)?
         }
-        Expression::Add { left, right } => expression(left, buffers, bindings)?
-            .checked_add(expression(right, buffers, bindings)?)
+        Expression::Add { left, right } => eval(left)?
+            .checked_add(eval(right)?)
             .ok_or(Error::Contract("HCQ link addition overflow"))?,
-        Expression::Shr { left, right } => expression(left, buffers, bindings)?
-            .checked_shr(
-                u32::try_from(expression(right, buffers, bindings)?)
-                    .map_err(|_| Error::Contract("HCQ link shift overflow"))?,
-            )
+        Expression::Shr { left, right } => eval(left)?
+            .checked_shr(shift(right)?)
             .ok_or(Error::Contract("HCQ link shift outside width"))?,
+        Expression::Shl { left, right } => eval(left)?
+            .checked_shl(shift(right)?)
+            .ok_or(Error::Contract("HCQ link shift outside width"))?,
+        Expression::Or { left, right } => eval(left)? | eval(right)?,
+        Expression::And { left, right } => eval(left)? & eval(right)?,
+        Expression::Device {
+            value: DeviceValue::ScratchWaves,
+        } => scratch_waves.ok_or(Error::Contract("HCQ device has no scratch wave count"))?,
     })
 }
 pub(super) fn load_blob(

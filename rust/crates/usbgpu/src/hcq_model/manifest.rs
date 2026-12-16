@@ -103,6 +103,28 @@ pub(super) enum Expression {
         left: Box<Self>,
         right: Box<Self>,
     },
+    Shl {
+        left: Box<Self>,
+        right: Box<Self>,
+    },
+    Or {
+        left: Box<Self>,
+        right: Box<Self>,
+    },
+    And {
+        left: Box<Self>,
+        right: Box<Self>,
+    },
+    /// A per-GPU value tinygrad 9ae5c0bd binds at link time (an EXTERN scalar).
+    Device {
+        value: DeviceValue,
+    },
+}
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceValue {
+    /// `COMPUTE_TMPRING_SIZE.WAVES`: tinygrad's `scratch_waves`.
+    ScratchWaves,
 }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]

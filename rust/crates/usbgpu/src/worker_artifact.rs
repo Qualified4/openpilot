@@ -319,7 +319,7 @@ mod tests {
         );
         for (key, entry) in library.available().unwrap() {
             let digest = entry["egpu"]["sha256"].as_str().unwrap();
-            let python_only = ["fairy-tale-1-1", "behavior-conditioning", "fairy-tale-2"];
+            let python_only = ["fairy-tale-1-1", "fairy-tale-2"];
             assert_eq!(
                 library.python_only(digest),
                 python_only.contains(&key.as_str()),

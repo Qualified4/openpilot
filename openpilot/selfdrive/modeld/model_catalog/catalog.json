@@ -114,7 +114,6 @@
       "size": 765722041,
       "sha256": "b6d68f7bd8e8f3c0ee3e82a785b536133a5fb0551b2bcb0febbeab0e57887c4f",
       "url": "https://github.com/Qualified4/openpilot/releases/download/egpu-bcm-v1/big_driving_tinygrad.pkl",
-      "python_only": true,
       "runtime_sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
       "runtime_size": 3001284
     }

@@ -5,7 +5,7 @@
 //! next runtime commit or boot may fix it.
 use super::{
     gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
-    gpu_worker_busy, transient, Kind,
+    gpu_worker_busy, native_usb_transfer_failure, transient, Kind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,7 @@ pub fn classify(evidence: &Evidence<'_>) -> Cause {
         || gpu_bootloader_timeout(detail, evidence.phase)
         || gpu_worker_busy(detail)
         || gpu_transport_failure(detail)
+        || native_usb_transfer_failure(detail)
         || gpu_unreachable(detail)
         || gpu_usb_link_failure(detail, evidence.runtime_sha256)
     {
@@ -62,10 +63,7 @@ fn environment(evidence: &Evidence<'_>) -> bool {
         .is_some_and(|stage| stage == "starting");
     before_model
         || python_exception(evidence.detail).is_some_and(|exception| {
-            matches!(
-                exception,
-                PythonException::Import | PythonException::Syntax
-            )
+            matches!(exception, PythonException::Import | PythonException::Syntax)
         })
 }
 
@@ -119,10 +117,9 @@ fn identifier(part: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::tests::DEVICE_IMPORT_FAILURE;
+    use super::*;
     use serde_json::json;
-
 
     fn cause(detail: &str, worker: Option<&serde_json::Value>) -> Cause {
         classify(&Evidence {
@@ -138,7 +135,10 @@ mod tests {
     fn a_checkout_import_failure_is_the_environment_not_the_model() {
         assert_eq!(cause(DEVICE_IMPORT_FAILURE, None), Cause::Environment);
         let worker = json!({"pid": 53206, "wchan": "0"});
-        assert_eq!(cause(DEVICE_IMPORT_FAILURE, Some(&worker)), Cause::Environment);
+        assert_eq!(
+            cause(DEVICE_IMPORT_FAILURE, Some(&worker)),
+            Cause::Environment
+        );
         let syntax = "Traceback (most recent call last):\n  File \"/data/openpilot/x.py\", line 3\n    def (\n        ^\nSyntaxError: invalid syntax\n";
         assert_eq!(cause(syntax, None), Cause::Environment);
     }
@@ -178,11 +178,17 @@ mod tests {
     #[test]
     fn device_failures_stay_device_failures() {
         assert_eq!(
-            cause("RuntimeError: libusb_bulk_transfer: input/output error", None),
+            cause(
+                "RuntimeError: libusb_bulk_transfer: input/output error",
+                None
+            ),
             Cause::Device
         );
         assert_eq!(
-            cause("previous eGPU worker is still exiting", Some(&json!({"stage": "verify_model"}))),
+            cause(
+                "previous eGPU worker is still exiting",
+                Some(&json!({"stage": "verify_model"}))
+            ),
             Cause::Device
         );
     }
@@ -191,11 +197,15 @@ mod tests {
     fn only_a_traceback_names_a_python_exception() {
         assert_eq!(python_exception("ModuleNotFoundError: x"), None);
         assert_eq!(
-            python_exception("Traceback (most recent call last):\n  File \"a\"\nmodule.sub.ImportError: x"),
+            python_exception(
+                "Traceback (most recent call last):\n  File \"a\"\nmodule.sub.ImportError: x"
+            ),
             Some(PythonException::Other)
         );
         assert_eq!(
-            python_exception("Traceback (most recent call last):\n  File \"a\"\nnot an exception line"),
+            python_exception(
+                "Traceback (most recent call last):\n  File \"a\"\nnot an exception line"
+            ),
             None
         );
     }

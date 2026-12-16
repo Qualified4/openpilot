@@ -12,6 +12,7 @@ use std::{fs::File, path::Path};
 impl<D: Device> Model<D> {
     pub fn load(descriptor: &[u8], path: &Path, mut device: D) -> Result<Self, Error> {
         let lock = device.bus_lock();
+        let scratch_waves = device.scratch_waves();
         let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
         let manifest = Manifest::parse(descriptor)?;
         let program = Program::parse(&serde_json::to_vec(&manifest.dispatcher)?)?;
@@ -164,7 +165,8 @@ impl<D: Device> Model<D> {
                     if ![1, 2, 4, 8].contains(bytes) {
                         return Err(Error::Contract("HCQ patch scalar width"));
                     }
-                    let value = storage::expression(value, &buffers, &bindings)?.to_le_bytes();
+                    let value = storage::expression(value, &buffers, &bindings, scratch_waves)?
+                        .to_le_bytes();
                     storage::buffer(&buffers, *view)?.write(
                         view.offset,
                         &value[..usize::from(*bytes)],
@@ -177,7 +179,7 @@ impl<D: Device> Model<D> {
         let arguments = if let Some(values) = &manifest.argument_values {
             values
                 .iter()
-                .map(|value| storage::expression(value, &buffers, &bindings))
+                .map(|value| storage::expression(value, &buffers, &bindings, scratch_waves))
                 .collect::<Result<Vec<_>, _>>()?
         } else {
             manifest

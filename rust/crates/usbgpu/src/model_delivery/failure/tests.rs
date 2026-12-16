@@ -171,3 +171,42 @@ fn the_web_keeps_a_model_quarantine_blocked() {
     fs::remove_file(root.join("last_failure.json")).unwrap();
     assert_eq!(quarantine(&root), Some(Cause::Model));
 }
+
+#[test]
+fn a_native_short_usb_transfer_is_a_device_failure_for_any_runtime() {
+    // BCM's runtime (f0660608) is outside the verified "AMD failed with -1"
+    // list: the old diagnostic quarantined the model and blocked Python.
+    for operation in [
+        "HCQ USB control short transfer",
+        "HCQ USB bulk short transfer",
+    ] {
+        let error = Error::UsbShortTransfer {
+            operation,
+            actual: 3,
+            expected: 12,
+        };
+        let detail = crate::worker::diagnostic(&error);
+        assert!(native_usb_transfer_failure(&detail), "{detail}");
+        assert!(!detail.contains("AMD failed with"), "{detail}");
+        for runtime in [
+            "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
+            "",
+        ] {
+            let cause = classify(&Evidence {
+                detail: &detail,
+                kind: Kind::Detail,
+                phase: "load",
+                runtime_sha256: runtime,
+                worker: None,
+            });
+            assert_eq!(cause, Cause::Device, "{detail}");
+            assert!(!cause.rejects());
+        }
+    }
+    assert!(!native_usb_transfer_failure(
+        "NativeUsbTransferError: something else"
+    ));
+    assert!(!native_usb_transfer_failure(
+        "RuntimeError: AMD failed with -1"
+    ));
+}

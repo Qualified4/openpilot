@@ -28,7 +28,8 @@ pub struct HcqGpu<B: HcqBus> {
     warp: Option<crate::warp::Warp>,
 }
 impl<B: HcqBus> HcqGpu<B> {
-    pub fn new(asic: Asic<B>, cancelled: Arc<AtomicBool>) -> Result<Self, Error> {
+    /// `ring_bytes` comes from the model descriptor (`hcq_model::ring_bytes`).
+    pub fn new(asic: Asic<B>, cancelled: Arc<AtomicBool>, ring_bytes: u64) -> Result<Self, Error> {
         if !asic.hw.bus.custom_bridge() {
             return Err(Error::Contract(
                 "pinned HCQ2 USB dispatcher requires custom bridge",
@@ -37,7 +38,7 @@ impl<B: HcqBus> HcqGpu<B> {
         let gpu = Gpu::new(
             asic,
             Options {
-                compute_ring_bytes: Some(1 << 20),
+                compute_ring_bytes: Some(ring_bytes),
                 ..Options::default()
             },
         )?;
@@ -141,6 +142,18 @@ impl<B: HcqBus> Device for HcqGpu<B> {
     fn bus_lock(&self) -> Option<crate::bus_lock::BusLock> {
         self.gpu.heap.asic.hw.bus.bus_lock()
     }
+    /// tinygrad ops_amd: `(max_slots_scratch_cu * cu_cnt // se_cnt) & 0xfff`
+    /// (no engine split on gfx9).
+    fn scratch_waves(&self) -> Option<u64> {
+        let props = &self.gpu.properties;
+        let engines = if props.target[0] == 9 {
+            1
+        } else {
+            u64::from(props.shader_engines)
+        };
+        (engines != 0)
+            .then(|| (u64::from(props.slots_per_cu) * u64::from(props.cu_count) / engines) & 0xfff)
+    }
     fn allocate(&mut self, request: Request<'_>) -> Result<Allocation, Error> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -155,6 +168,11 @@ impl<B: HcqBus> Device for HcqGpu<B> {
         let (buffer, host, bytes) = match request.tag {
             Some("ring_compute_0") => {
                 let buffer = self.gpu.hcq_queue().0;
+                if request.bytes > buffer.size() {
+                    return Err(Error::Contract(
+                        "HCQ compute ring smaller than the descriptor",
+                    ));
+                }
                 (
                     Some(buffer),
                     self.gpu

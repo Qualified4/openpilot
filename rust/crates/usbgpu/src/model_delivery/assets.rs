@@ -247,9 +247,6 @@ mod tests {
             );
         }
         python_only.sort();
-        assert_eq!(
-            python_only,
-            ["behavior-conditioning", "fairy-tale-1-1", "fairy-tale-2"]
-        );
+        assert_eq!(python_only, ["fairy-tale-1-1", "fairy-tale-2"]);
     }
 }

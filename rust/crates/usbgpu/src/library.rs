@@ -238,12 +238,13 @@ impl Library {
         Ok(inputs["nav_map"] == json!([1, 1, 256, 256]) && inputs["navigation"] == json!([1, 47]))
     }
 
-    /// `model_spec`, except that a `python_only` eGPU model without a Jetson
-    /// export has none (it is offered for the eGPU only, without NOO).
+    /// `model_spec`, except that an eGPU model without a Jetson export (the
+    /// `python_only` ones and BCM) has none: it is offered for the eGPU only,
+    /// without NOO.
     fn host_spec(&self, key: &str) -> Result<Option<Value>, Error> {
         let catalog = self.catalog()?;
         let entry = catalog.get(key).ok_or(Error::Invalid("unknown model"))?;
-        if entry.get("jetson_spec").is_none() && entry["egpu"]["python_only"] == true {
+        if entry.get("jetson_spec").is_none() {
             return Ok(None);
         }
         self.model_spec(key).map(Some)
@@ -260,8 +261,9 @@ impl Library {
         })
     }
 
-    /// The repository pin of a `python_only` model's carrot runtime archive.
-    /// Such a model runs from that runtime, so a catalog entry without a valid
+    /// The repository pin of a model's carrot runtime archive: a `python_only`
+    /// model runs from it, and a native model that keeps a pin (BCM) runs its
+    /// Python fallback from it. A `python_only` entry without a valid
     /// `runtime_sha256`/`runtime_size` pin is refused rather than trusted.
     ///
     /// # Errors
@@ -270,7 +272,9 @@ impl Library {
     pub fn python_only_runtime(&self, digest: &str) -> Result<Option<RuntimePin>, Error> {
         let catalog = self.catalog()?;
         let Some(entry) = catalog.values().find(|entry| {
-            entry["egpu"]["sha256"] == digest && entry["egpu"]["python_only"] == true
+            entry["egpu"]["sha256"] == digest
+                && (entry["egpu"]["python_only"] == true
+                    || entry["egpu"].get("runtime_sha256").is_some())
         }) else {
             return Ok(None);
         };
@@ -683,13 +687,14 @@ mod tests {
         ];
         for (key, entry) in lib.available().unwrap() {
             let digest = entry["egpu"]["sha256"].as_str().unwrap();
-            let expected = pinned
-                .iter()
-                .find(|(name, _, _)| *name == key)
-                .map(|(_, sha256, size)| RuntimePin {
-                    sha256: (*sha256).into(),
-                    size: *size,
-                });
+            let expected =
+                pinned
+                    .iter()
+                    .find(|(name, _, _)| *name == key)
+                    .map(|(_, sha256, size)| RuntimePin {
+                        sha256: (*sha256).into(),
+                        size: *size,
+                    });
             assert_eq!(lib.python_only_runtime(digest).unwrap(), expected, "{key}");
         }
         // A python_only entry without a runtime pin is an error, not "no pin".

@@ -8,7 +8,7 @@ pub use cause::{classify, Cause, Evidence};
 pub use retry::{environment_failure, quarantine, reconsider, retry_rejection};
 pub use terminal::{
     gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
-    gpu_worker_busy,
+    gpu_worker_busy, native_usb_transfer_failure,
 };
 
 use crate::Error;
@@ -90,7 +90,11 @@ pub fn record_with_worker(
     if crate::local_artifact::is_local(path) {
         let rejected =
             crate::local_artifact::validation::record(path, detail, kind, phase, wall_time)?;
-        return Ok(if rejected { Cause::Model } else { Cause::Device });
+        return Ok(if rejected {
+            Cause::Model
+        } else {
+            Cause::Device
+        });
     }
     let root = path
         .parent()
