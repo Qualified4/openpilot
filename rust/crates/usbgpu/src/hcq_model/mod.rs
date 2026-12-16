@@ -228,6 +228,15 @@ impl<D: Device> Model<D> {
             Ok(())
         })
     }
+    /// Feed the constant inputs this model declares (BCM `behavior_cond` =
+    /// 1.0). Recurrent resets clear only `state_*`, so once is enough.
+    pub fn write_constant_inputs(&mut self) -> Result<Vec<&'static str>, Error> {
+        let constants = self.manifest.constant_inputs();
+        for (name, bytes) in &constants {
+            self.write_input(name, bytes)?;
+        }
+        Ok(constants.into_iter().map(|(name, _)| name).collect())
+    }
     pub fn write_input(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
         self.attempt(|model| model.write_input_inner(name, bytes))
     }

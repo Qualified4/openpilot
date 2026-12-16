@@ -146,7 +146,7 @@ impl Recovery {
             .is_none_or(|parent| parent.join("rejected").exists());
         self.policy.failed(
             now,
-            retryable(detail, &self.runtime_sha256),
+            retry_allowed(retryable(detail, &self.runtime_sha256)),
             rejected,
             self.generic,
         );
@@ -227,8 +227,10 @@ impl Recovery {
                 let fields = self.trace.json(self.task_started, now);
                 self.task = None;
                 self.event_with("retry_failed", &detail, fields);
-                self.policy
-                    .completed(now, retryable_preparation(&detail, &self.runtime_sha256));
+                self.policy.completed(
+                    now,
+                    retry_allowed(retryable_preparation(&detail, &self.runtime_sha256)),
+                );
                 self.save()?;
             } else if task.cancelled.load(Ordering::Acquire) {
                 self.policy.state = if self.policy.budget.stopped {
@@ -357,6 +359,16 @@ fn write(path: &Path, value: &impl serde::Serialize) -> Result<(), Error> {
     fs::write(&stage, serde_json::to_vec(value)?)?;
     fs::rename(stage, path)?;
     Ok(())
+}
+/// A failure that is not retryable still gets one retry when it was the Rust
+/// native worker's: the next launch runs carrot's Python worker while the
+/// internal model (CD210) keeps driving.
+fn retry_allowed(retryable: bool) -> bool {
+    let owed = openpilot_usbgpu::client::take_python_retry();
+    if owed && !retryable {
+        eprintln!("eGPU recovery: Rust native failed; one retry on precompiled_worker.py");
+    }
+    retryable || owed
 }
 #[must_use]
 pub fn retryable(detail: &str, runtime: &str) -> bool {

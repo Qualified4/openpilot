@@ -109,6 +109,10 @@ fn run() -> Result<(), Error> {
     let mut runtime = NativeRuntime::new(Model::load(&descriptor, &path, gpu)?);
     openpilot_usbgpu::worker_progress::load_stage("prepare_runtime");
     runtime.load_warp(&warp)?;
+    let constants = runtime.model.write_constant_inputs()?;
+    if !constants.is_empty() {
+        eprintln!("eGPU native worker: constant inputs {constants:?} = 1.0");
+    }
     let family = fs::read_to_string("/sys/firmware/devicetree/base/model").unwrap_or_default();
     if std::env::var_os("USBGPU_AMD_ONLY").is_none()
         && openpilot_usbgpu::warp_validation::device_family(&family)

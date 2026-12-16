@@ -123,7 +123,20 @@ pub(super) enum Patch {
         value: Expression,
     },
 }
+/// Inputs the worker feeds itself and keeps out of the shared host layout.
+/// Upstream cb734f8 (Behavior Conditioning) modeld feeds `behavior_cond` = 1.0,
+/// as carrot's generic_model_runtime.py does for the Python worker.
+pub(crate) const CONSTANT_INPUTS: [(&str, f32); 1] = [("behavior_cond", 1.0)];
+
 impl Manifest {
+    /// The constant inputs this descriptor declares, with their bytes.
+    pub fn constant_inputs(&self) -> Vec<(&'static str, [u8; 4])> {
+        CONSTANT_INPUTS
+            .iter()
+            .filter(|(name, _)| self.bindings.iter().any(|b| b.name == *name && !b.output))
+            .map(|(name, value)| (*name, value.to_le_bytes()))
+            .collect()
+    }
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > 64 << 20 {
             return Err(Error::Contract("HCQ model manifest size limit"));
@@ -157,6 +170,16 @@ impl Manifest {
             {
                 return Err(Error::Contract("HCQ tensor shape or name"));
             }
+            if CONSTANT_INPUTS
+                .iter()
+                .any(|(name, _)| *name == binding.name)
+                && (binding.output
+                    || binding.alias.is_some()
+                    || binding.dtype != "float32"
+                    || binding.shape != [1, 1])
+            {
+                return Err(Error::Contract("HCQ constant input layout"));
+            }
             if let Some(alias) = binding.alias {
                 if alias >= index
                     || !binding.output
@@ -165,6 +188,12 @@ impl Manifest {
                     || result.bindings[alias].output
                 {
                     return Err(Error::Contract("HCQ recurrent alias mismatch"));
+                }
+                if CONSTANT_INPUTS
+                    .iter()
+                    .any(|(name, _)| *name == result.bindings[alias].name)
+                {
+                    return Err(Error::Contract("HCQ constant input layout"));
                 }
             }
         }
@@ -187,5 +216,79 @@ impl Manifest {
             }
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Manifest;
+    use crate::Error;
+
+    fn manifest(extra: serde_json::Value) -> Result<Manifest, Error> {
+        let mut bindings = vec![
+            serde_json::json!({"name":"desire","shape":[8],"bytes":32,"dtype":"float32","output":false,"alias":null}),
+            serde_json::json!({"name":"outputs","shape":[1,4],"bytes":16,"dtype":"float32","output":true,"alias":null}),
+        ];
+        if !extra.is_null() {
+            bindings.push(extra);
+        }
+        let value = serde_json::json!({
+            "version": 2, "model_sha256": "0".repeat(64), "model_bytes": 1, "kernel_count": 1,
+            "buffers": [], "patches": [], "arguments": [], "argument_values": [],
+            "parameters": [], "bindings": bindings, "input_table": null, "dispatcher": [],
+        });
+        Manifest::parse(&serde_json::to_vec(&value).unwrap())
+    }
+
+    #[test]
+    fn a_model_without_behavior_cond_feeds_no_constant() {
+        assert!(manifest(serde_json::Value::Null)
+            .unwrap()
+            .constant_inputs()
+            .is_empty());
+    }
+
+    #[test]
+    fn behavior_cond_is_fed_one_as_float32() {
+        let bcm = manifest(serde_json::json!({"name":"behavior_cond","shape":[1,1],"bytes":4,"dtype":"float32","output":false,"alias":null})).unwrap();
+        assert_eq!(
+            bcm.constant_inputs(),
+            vec![("behavior_cond", 1.0f32.to_le_bytes())]
+        );
+    }
+
+    #[test]
+    fn an_incompatible_behavior_cond_is_refused() {
+        for binding in [
+            serde_json::json!({"name":"behavior_cond","shape":[1,2],"bytes":8,"dtype":"float32","output":false,"alias":null}),
+            serde_json::json!({"name":"behavior_cond","shape":[1,1],"bytes":1,"dtype":"uint8","output":false,"alias":null}),
+            serde_json::json!({"name":"behavior_cond","shape":[1,1],"bytes":4,"dtype":"float32","output":true,"alias":null}),
+        ] {
+            let refused = manifest(binding).err().expect("refused");
+            assert!(refused.to_string().contains("constant input"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_output_aliasing_behavior_cond_is_refused() {
+        // bindings: 0 desire, 1 outputs, 2 behavior_cond, 3 this alias.
+        let value = |alias: u64| {
+            let mut bindings = vec![
+                serde_json::json!({"name":"desire","shape":[8],"bytes":32,"dtype":"float32","output":false,"alias":null}),
+                serde_json::json!({"name":"outputs","shape":[1,4],"bytes":16,"dtype":"float32","output":true,"alias":null}),
+                serde_json::json!({"name":"behavior_cond","shape":[1,1],"bytes":4,"dtype":"float32","output":false,"alias":null}),
+                serde_json::json!({"name":"state_x","shape":[1,1],"bytes":4,"dtype":"float32","output":false,"alias":null}),
+            ];
+            bindings.push(serde_json::json!({"name":"next","shape":[1,1],"bytes":4,"dtype":"float32","output":true,"alias":alias}));
+            serde_json::json!({
+                "version": 2, "model_sha256": "0".repeat(64), "model_bytes": 1, "kernel_count": 1,
+                "buffers": [], "patches": [], "arguments": [], "argument_values": [],
+                "parameters": [], "bindings": bindings, "input_table": null, "dispatcher": [],
+            })
+        };
+        let parse = |alias| Manifest::parse(&serde_json::to_vec(&value(alias)).unwrap());
+        let refused = parse(2).err().expect("refused");
+        assert!(refused.to_string().contains("constant input"), "{refused}");
+        assert!(parse(3).is_ok());
     }
 }

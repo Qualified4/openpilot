@@ -134,6 +134,23 @@ impl Preparation {
             .or_else(|| identity["pickle_sha256"].as_str())
             .or_else(|| identity["model_sha256"].as_str())
             .map(Box::from);
+        let probed = Self::probe(&mut model, &cancelled, progress);
+        if let Err(error) = probed {
+            // A late or missing native probe never reaches Client::fail:
+            // record it so the retry runs the Python worker, not native again.
+            if !matches!(error, Error::UsbGpu(openpilot_usbgpu::Error::Cancelled)) {
+                model.client.abandon_native();
+            }
+            return Err(error);
+        }
+        progress.advance(PREPARED);
+        Ok(model)
+    }
+    fn probe(
+        model: &mut UsbModel,
+        cancelled: &AtomicBool,
+        progress: &LoadProgress,
+    ) -> Result<(), Error> {
         let frames = vec![0; model.client.info.frame_size];
         let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
         for (index, done) in (0..PROBE_FRAMES).zip(WORKER_READY + 1..) {
@@ -161,8 +178,7 @@ impl Preparation {
             }
         }
         model.reset_after_probe()?;
-        progress.advance(PREPARED);
-        Ok(model)
+        Ok(())
     }
 }
 pub const PROBE_FRAMES: usize = 5;

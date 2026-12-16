@@ -39,6 +39,11 @@ impl Binding {
             model_sha256: model_sha256.into(),
         }
     }
+    /// Verified native HCQ companions back this binding (not `python_only`).
+    #[must_use]
+    pub fn native(&self) -> bool {
+        self.manifest_sha256 != PYTHON_ONLY_MANIFEST
+    }
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
