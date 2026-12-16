@@ -297,44 +297,51 @@ impl Updater<'_> {
         Ok(())
     }
     pub fn handle_agnos_update(&mut self) -> Result<(), Error> {
+        use openpilot_runtime_core::agnos_target;
         let paths = self.context.paths;
-        let current = self.context.hardware.get_os_version()?;
-        let updated = self.context.commands.run(&args(&["bash", "-c", "unset AGNOS_VERSION && source launch_env.sh && \\\n                          echo -n $AGNOS_VERSION"]), Some(&paths.merged()))?.trim().to_owned();
+        // `launch_env.sh` holds the one model -> version/manifest rule shared
+        // with launch_chffrplus.sh and the launcher. No answer, or no readable
+        // /VERSION, leaves AGNOS alone.
+        let current = self
+            .context
+            .hardware
+            .get_os_version()
+            .ok()
+            .flatten()
+            .filter(|version| !version.is_empty());
+        let answer = self.context.commands.run(
+            &agnos_target::argv(&agnos_target::model_file(&paths.system("/"))),
+            Some(&paths.merged()),
+        )?;
+        let target = agnos_target::parse(&answer);
         report::info(
             self.context.logger,
             &format!(
-                "AGNOS version check: {} vs {updated}",
-                current.as_deref().unwrap_or("None")
+                "AGNOS version check: {} vs {:?}",
+                current.as_deref().unwrap_or("None"),
+                target
             ),
         )?;
-        if current.as_deref() == Some(&updated) {
+        let (Some(current), Some(target)) = (current, target) else {
+            report::info(
+                self.context.logger,
+                "AGNOS check skipped: unknown model or unreadable /VERSION",
+            )?;
+            return Ok(());
+        };
+        if current == target.version {
             return Ok(());
         }
         report::info(
             self.context.logger,
-            &format!("Beginning background installation for AGNOS {updated}"),
+            &format!(
+                "Beginning background installation for AGNOS {}",
+                target.version
+            ),
         )?;
         self.params.alert("Offroad_NeosUpdate", true, None)?;
-        let mut manifest = paths
-            .merged()
-            .join("openpilot/system/hardware/tici/agnos.json");
-        match fs::read_to_string(paths.system("/sys/firmware/devicetree/base/model")) {
-            Ok(model) => {
-                let model = model.replace('\0', "").trim().to_lowercase();
-                let model = model.strip_prefix("comma ").unwrap_or(&model);
-                println!("[agnos] device model: {model}");
-                if matches!(model, "c3" | "tici") {
-                    manifest = paths
-                        .merged()
-                        .join("openpilot/system/hardware/tici/agnos-tici.json");
-                    println!("[agnos] manifest_path: {}", manifest.display());
-                }
-            }
-            Err(error) if error.kind() != std::io::ErrorKind::InvalidData => {
-                println!("[agnos] model read failed: {error}")
-            }
-            Err(error) => return Err(error.into()),
-        }
+        let manifest = paths.merged().join(&target.manifest);
+        println!("[agnos] manifest_path: {}", manifest.display());
         let slot = self.context.agnos.get_target_slot_number()?;
         self.context.agnos.flash_agnos_update(&manifest, slot)?;
         self.params.alert("Offroad_NeosUpdate", false, None)?;

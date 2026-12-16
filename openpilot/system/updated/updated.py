@@ -205,11 +205,20 @@ def finalize_update() -> None:
 def handle_agnos_update() -> None:
   from openpilot.system.hardware.tici.agnos import flash_agnos_update, get_target_slot_number
 
-  cur_version = HARDWARE.get_os_version()
-  updated_version = run(["bash", "-c", r"unset AGNOS_VERSION && source launch_env.sh && \
-                          echo -n $AGNOS_VERSION"], OVERLAY_MERGED).strip()
+  try:
+    cur_version = HARDWARE.get_os_version()
+  except OSError:
+    cur_version = ""
+  # launch_env.sh picks the version and manifest from the device model (one rule
+  # shared with launch_chffrplus.sh and the Rust launcher).
+  agnos_rule = r'unset AGNOS_MODEL_FILE AGNOS_VERSION AGNOS_MANIFEST && source ./launch_env.sh && printf "%s\n%s" "$AGNOS_VERSION" "$AGNOS_MANIFEST"'
+  updated_version, _, manifest = run(["bash", "-c", agnos_rule], OVERLAY_MERGED).partition("\n")
+  updated_version, manifest = updated_version.strip(), manifest.strip()
 
-  cloudlog.info(f"AGNOS version check: {cur_version} vs {updated_version}")
+  cloudlog.info(f"AGNOS version check: {cur_version} vs {updated_version} ({manifest})")
+  if not cur_version or not updated_version or not manifest:
+    cloudlog.warning("AGNOS check skipped: unknown model or unreadable /VERSION")
+    return
   if cur_version == updated_version:
     return
 
@@ -219,18 +228,7 @@ def handle_agnos_update() -> None:
   cloudlog.info(f"Beginning background installation for AGNOS {updated_version}")
   set_offroad_alert("Offroad_NeosUpdate", True)
 
-  manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/tici/agnos.json")
-  try:
-    with open("/sys/firmware/devicetree/base/model") as f:
-      model = f.read().replace("\x00", "").strip().lower().removeprefix("comma ")
-    print(f"[agnos] device model: {model}", flush=True)
-
-    if model in ("c3", "tici"):
-      manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/tici/agnos-tici.json")
-      print(f"[agnos] manifest_path: {manifest_path}", flush=True)
-  except OSError as e:
-    print(f"[agnos] model read failed: {e}", flush=True)
-    pass
+  manifest_path = os.path.join(OVERLAY_MERGED, manifest)
   target_slot_number = get_target_slot_number()
   flash_agnos_update(manifest_path, target_slot_number, cloudlog)
   set_offroad_alert("Offroad_NeosUpdate", False)

@@ -123,3 +123,89 @@ pub fn download(
     fs::rename(partial, &final_path)?;
     Ok(Some(final_path))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::load;
+    use std::path::Path;
+
+    struct Quiet;
+    impl Observer for Quiet {
+        fn log(&mut self, _: &str, _: &str) {}
+        fn progress(&mut self, _: &str, _: i64) {}
+        fn sleep(&mut self, _: u64) {}
+    }
+
+    fn manifests() -> Vec<(&'static str, Vec<Partition>)> {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openpilot/system/hardware/tici");
+        ["agnos.json", "agnos-tici.json"]
+            .into_iter()
+            .map(|name| (name, load(&dir.join(name)).unwrap()))
+            .collect()
+    }
+
+    fn hex64(value: &str) -> bool {
+        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+
+    #[test]
+    fn shipped_manifests_fit_the_flash_and_cache_paths() {
+        for (name, partitions) in manifests() {
+            for partition in &partitions {
+                let what = format!("{name} {}", partition.name);
+                assert!(partition.size.is_some_and(|size| size > 0), "{what}");
+                assert!(hex64(partition.raw_hash().unwrap()), "{what}");
+                assert!(hex64(&partition.hash), "{what}");
+                assert!(
+                    partition
+                        .url
+                        .starts_with("https://commadist.azureedge.net/agnosupdate/")
+                        || partition.url.starts_with(
+                            "https://github.com/ajouatom/agnos-builder/releases/download/"
+                        ),
+                    "{what}: {}",
+                    partition.url
+                );
+                assert!(partition.url.ends_with(".img.xz"), "{what}");
+                if let Some(hash) = &partition.compressed_hash {
+                    assert!(hex64(hash), "{what}");
+                    assert!(
+                        partition.compressed_size.is_some_and(|size| size > 0),
+                        "{what}"
+                    );
+                }
+            }
+            // The two big images resume from the download cache.
+            for big in ["boot", "system"] {
+                let partition = partitions.iter().find(|p| p.name == big).unwrap();
+                assert!(partition.compressed_hash.is_some(), "{name} {big}");
+            }
+        }
+    }
+
+    #[test]
+    fn verified_cache_file_is_used_without_network() {
+        let cache = std::env::temp_dir().join(format!("agnos-cache-test-{}", std::process::id()));
+        fs::create_dir_all(&cache).unwrap();
+        let body = b"compressed image";
+        let probe = cache.join("probe");
+        fs::write(&probe, body).unwrap();
+        let hash = file_checksum(&probe).unwrap();
+        let (_, partitions) = manifests().remove(0);
+        let mut partition = partitions.into_iter().find(|p| p.name == "boot").unwrap();
+        partition.url = "http://127.0.0.1:9/unreachable.img.xz".into();
+        partition.compressed_hash = Some(hash.clone());
+        partition.compressed_size = Some(body.len() as u64);
+        let final_path = cache.join(format!("boot-{hash}.img.xz"));
+        fs::rename(&probe, &final_path).unwrap();
+        let paths = Paths {
+            cache: cache.clone(),
+            ..Paths::default()
+        };
+        let found = download(&paths, &partition, &mut Quiet).unwrap();
+        assert_eq!(found.as_deref(), Some(final_path.as_path()));
+        fs::remove_dir_all(cache).unwrap();
+    }
+}

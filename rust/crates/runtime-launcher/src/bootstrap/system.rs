@@ -57,6 +57,21 @@ pub(super) fn enable_recovery_ssh(paths: &Paths) -> Result<(), Error> {
     Ok(())
 }
 
+/// The manifest to update AGNOS with, or `None` to leave AGNOS alone: already
+/// the wanted version, `/VERSION` unreadable, or no rule for this model.
+fn agnos_update_manifest(paths: &Paths) -> Option<std::path::PathBuf> {
+    use openpilot_runtime_core::agnos_target;
+    let Some(current) = agnos_target::current(&paths.system) else {
+        eprintln!("AGNOS check skipped: /VERSION unreadable");
+        return None;
+    };
+    let Some(target) = agnos_target::wanted(&paths.repository, &paths.system) else {
+        eprintln!("AGNOS check skipped: no AGNOS rule for this device model");
+        return None;
+    };
+    (current != target.version).then(|| paths.repository.join(target.manifest))
+}
+
 pub(super) fn agnos(
     paths: &Paths,
     stopped: &AtomicBool,
@@ -95,29 +110,10 @@ pub(super) fn agnos(
     openpilot_runtime_core::usb_access::grant(&paths.system, &mut sudo);
     let confirmation = env::var_os("AGNOS_UPDATE_CONFIRMATION_FILE")
         .map_or_else(|| paths.data.join("agnos-update-confirmed"), Into::into);
-    if fs::read_to_string(paths.system.join("VERSION"))
-        .unwrap_or_default()
-        .trim_end_matches('\n')
-        == "19.8-carrot-bt1"
-    {
+    let Some(manifest) = agnos_update_manifest(paths) else {
         let _ = fs::remove_file(confirmation);
         return Ok(());
-    }
-    let model =
-        fs::read(paths.system.join("sys/firmware/devicetree/base/model")).unwrap_or_default();
-    let model = String::from_utf8_lossy(&model)
-        .replace(['\0', '\r', '\n'], "")
-        .to_lowercase();
-    let model = model.strip_prefix("comma ").unwrap_or(&model);
-    let filename = if matches!(model, "c3" | "tici") {
-        "agnos-tici.json"
-    } else {
-        "agnos.json"
     };
-    let manifest = paths
-        .repository
-        .join("openpilot/system/hardware/tici")
-        .join(filename);
     let updater = paths.binary("openpilot-agnos");
     spinner.update("Starting openpilot\nchecking AGNOS");
     let verify = Command::new(&updater)
@@ -239,4 +235,65 @@ pub(super) fn checkout_installed_pair(paths: &Paths) -> Result<String, Error> {
         )));
     }
     Ok(commit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(model: Option<&str>, version: Option<&str>) -> (tempfile::TempDir, Paths) {
+        let root = tempfile::tempdir().unwrap();
+        let system = root.path().join("system");
+        let model_file = system.join("sys/firmware/devicetree/base/model");
+        fs::create_dir_all(model_file.parent().unwrap()).unwrap();
+        if let Some(model) = model {
+            fs::write(&model_file, format!("{model}\0")).unwrap();
+        }
+        if let Some(version) = version {
+            fs::write(system.join("VERSION"), version).unwrap();
+        }
+        let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let paths = Paths {
+            repository,
+            data: root.path().into(),
+            temporary: root.path().into(),
+            system,
+        };
+        (root, paths)
+    }
+
+    fn manifest(model: Option<&str>, version: Option<&str>) -> Option<String> {
+        let (_root, paths) = paths(model, version);
+        agnos_update_manifest(&paths)
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn update_only_for_a_known_model_on_another_version() {
+        assert_eq!(
+            manifest(Some("comma tizi"), Some("19.8-carrot-bt1\n")).as_deref(),
+            Some("agnos.json")
+        );
+        assert_eq!(manifest(Some("comma tizi"), Some("20.8\n")), None);
+        assert_eq!(
+            manifest(Some("comma tici"), Some("20.8\n")).as_deref(),
+            Some("agnos-tici.json")
+        );
+        assert_eq!(
+            manifest(Some("comma tici"), Some("19.8-carrot-bt1\n")),
+            None
+        );
+    }
+
+    #[test]
+    fn unknown_model_or_unreadable_version_never_updates() {
+        assert_eq!(manifest(None, Some("19.8-carrot-bt1\n")), None);
+        assert_eq!(manifest(Some(""), Some("19.8-carrot-bt1\n")), None);
+        assert_eq!(
+            manifest(Some("comma c3x-clone"), Some("19.8-carrot-bt1\n")),
+            None
+        );
+        assert_eq!(manifest(Some("comma tizi"), None), None);
+        assert_eq!(manifest(Some("comma tici"), Some("")), None);
+    }
 }

@@ -36,7 +36,7 @@ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
   if not os.path.exists(irq_path):
     irq_path = "/proc/irq/335/smp_affinity_list"
   if os.path.exists(irq_path):
-    sudo_write('1\n', irq_path)
+    sudo_write('2\n', irq_path)
 
   offset = time.time_ns() - time.monotonic_ns()
 

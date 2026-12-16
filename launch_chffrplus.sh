@@ -2,6 +2,8 @@
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )"
 
+# The device model must come from the device, never an inherited override.
+unset AGNOS_MODEL_FILE
 source "$DIR/launch_env.sh"
 
 function disable_automatic_git_maintenance {
@@ -212,18 +214,20 @@ function agnos_init {
 
   export AGNOS_UPDATE_CONFIRMATION_FILE="${AGNOS_UPDATE_CONFIRMATION_FILE:-/data/agnos-update-confirmed}"
 
-  # Check if AGNOS update is required
-  if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
+  # Check if AGNOS update is required. launch_env.sh picks the version and
+  # manifest from the device model; an unknown model or an unreadable /VERSION
+  # never starts an update.
+  local CURRENT_AGNOS=""
+  if ! CURRENT_AGNOS="$(tr -d '[:space:]' 2>/dev/null < /VERSION)"; then
+    CURRENT_AGNOS=""
+  fi
+  if [ -z "$CURRENT_AGNOS" ] || [ -z "$AGNOS_VERSION" ] || [ -z "$AGNOS_MANIFEST" ]; then
+    echo "AGNOS check skipped: version='${CURRENT_AGNOS}' wanted='${AGNOS_VERSION}' manifest='${AGNOS_MANIFEST}'"
+  elif [ "$CURRENT_AGNOS" != "$AGNOS_VERSION" ]; then
     AGNOS_PY="$DIR/openpilot/system/hardware/tici/agnos.py"
-    MANIFEST="$DIR/openpilot/system/hardware/tici/agnos.json"
-    MODEL="$(tr -d '\000\r\n' 2>/dev/null < /sys/firmware/devicetree/base/model | tr '[:upper:]' '[:lower:]')"
-    MODEL="${MODEL#comma }"
-    if [ "$MODEL" = "c3" ] || [ "$MODEL" = "tici" ]; then
-      MANIFEST="$DIR/openpilot/system/hardware/tici/agnos-tici.json"
-    fi
+    MANIFEST="$DIR/$AGNOS_MANIFEST"
     echo "AGNOS_PY=${AGNOS_PY}"
     echo "MANIFEST=${MANIFEST}"
-    echo "MODEL=${MODEL}"
 
     # A completed inactive slot only needs activation and a reboot. Check this
     # before any network or standalone-UI dependency work.

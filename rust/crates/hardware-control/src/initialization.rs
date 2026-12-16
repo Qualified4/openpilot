@@ -72,9 +72,9 @@ impl HardwareControl {
         shell(platform, "sudo chmod a+w /dev/kmsg")?;
         gpio_init(platform, 49, true)?;
         gpio_set(platform, 49, true)?;
-        sudo_write(platform, "/proc/irq/default_smp_affinity", "f")?;
-        self.affine_irq(platform, 1, "msm_vidc")?;
-        self.affine_irq(platform, 1, "i2c_geni")?;
+        // Off the default core and off cores 0-1, which AGNOS 20 keeps for the OS.
+        self.affine_irq(platform, 2, "msm_vidc")?;
+        self.affine_irq(platform, 2, "i2c_geni")?;
         self.affine_irq(platform, 5, "fts_ts")?;
         self.affine_irq(platform, 5, "msm_drm")?;
         for (name, value) in [

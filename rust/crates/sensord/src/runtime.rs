@@ -92,7 +92,7 @@ fn irq_affinity(config: &Config) -> Result<(), Error> {
             &mut platform,
             path.to_str()
                 .ok_or(Error::Contract("IRQ path is not UTF-8"))?,
-            "1\n",
+            "2\n",
         )?;
     }
     Ok(())

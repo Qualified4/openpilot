@@ -1,10 +1,15 @@
 //! Grants the comma user access to the eGPU's USB device node.
 //!
 //! AGNOS ships no udev rule for the eGPU, so `/dev/bus/usb/BBB/DDD` stays
-//! `root:root 0664` and libusb_open fails with `LIBUSB_ERROR_ACCESS`. Only
+//! `root:root 0664` and libusb_open fails with `LIBUSB_ERROR_ACCESS`. AGNOS 20
+//! has no udevd: its uevent helper makes USB nodes `root:root 0664` and the
+//! comma user is in the root group, so such a node is already usable. Only
 //! nodes whose sysfs device matches [`USB_IDS`] are touched; every failure is
 //! reported and skipped so it can never stop boot or block a caller for long.
-use rustix::fs::{fstat, major, minor, openat, FileType, Mode, OFlags, CWD};
+use rustix::{
+    fs::{fstat, major, minor, openat, FileType, Mode, OFlags, Stat, CWD},
+    process::{getegid, getgroups, Gid},
+};
 use std::{
     ffi::OsStr,
     fs,
@@ -63,9 +68,22 @@ fn wait_bounded(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
 /// Pause before the second grant pass so a re-enumerating eGPU settles.
 pub const RETRY_DELAY: Duration = Duration::from_millis(150);
 
-/// Whether a node's mode already lets the comma user read and write it.
-fn open_to_all(mode: u32) -> bool {
+/// udevd's control socket. Absent on AGNOS 20, which removed udevd.
+pub const UDEV_CONTROL_PATH: &str = "run/udev/control";
+
+/// Whether this process can read and write a node: open to everyone, or
+/// group read-write with a group this process has (`groups`).
+fn usable(stat: &Stat, groups: &[Gid]) -> bool {
+    let mode = stat.st_mode;
     mode & 0o666 == 0o666
+        || (mode & 0o060 == 0o060 && groups.iter().any(|gid| gid.as_raw() == stat.st_gid))
+}
+
+/// The effective and supplementary groups of this process.
+fn own_groups() -> Vec<Gid> {
+    let mut groups = getgroups().unwrap_or_default();
+    groups.push(getegid());
+    groups
 }
 
 /// Runs `command` for at most `timeout`. A child still running then is sent
@@ -209,10 +227,11 @@ fn grant_one(
     address: Address,
     run: Privileged<'_>,
     open: &impl Fn(&Path, Address) -> Result<OwnedFd, String>,
+    groups: &[Gid],
 ) -> Result<bool, String> {
     let fd = open(root, address)?;
     let before = fstat(&fd).map_err(|e| e.to_string())?;
-    if open_to_all(before.st_mode) {
+    if usable(&before, groups) {
         return Ok(false);
     }
     let pinned = format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd());
@@ -221,7 +240,7 @@ fn grant_one(
     let after = fstat(&current).map_err(|e| e.to_string())?;
     let same = (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino);
     let mode = after.st_mode & 0o7777;
-    if !same || !open_to_all(mode) {
+    if !same || !usable(&after, groups) {
         return Err(format!("chmod={ok} same_inode={same} mode={mode:04o}"));
     }
     Ok(true)
@@ -230,13 +249,14 @@ fn grant_one(
 /// Return the number of verified changes. A failed pass gets one fresh
 /// enumeration because a USB reset can change the address as well as the inode.
 pub fn grant(root: &Path, run: Privileged<'_>) -> usize {
-    grant_with(root, run, open_node)
+    grant_with(root, run, open_node, &own_groups())
 }
 
 fn grant_with(
     root: &Path,
     run: Privileged<'_>,
     open: impl Fn(&Path, Address) -> Result<OwnedFd, String>,
+    groups: &[Gid],
 ) -> usize {
     let mut changed = 0;
     for pass in 1..=2 {
@@ -250,12 +270,12 @@ fn grant_with(
         }
         for address in found {
             let node = root.join(address.node());
-            match grant_one(root, address, run, &open) {
+            match grant_one(root, address, run, &open, groups) {
                 Ok(applied) => {
                     changed += usize::from(applied);
                     if applied || pass == 2 {
                         eprintln!(
-                            "eGPU USB access: {} verified mode=0666 pass={pass}",
+                            "eGPU USB access: {} verified usable pass={pass}",
                             node.display()
                         );
                     }
@@ -323,9 +343,15 @@ impl Drop for Staged {
 /// Installs [`RULES`] so a replugged or late eGPU is opened to everyone too.
 /// `/etc` is tried first, then the `/run` tmpfs (AGNOS mounts `/etc` read-only,
 /// so without the fallback udev resets the node to 0664 on every re-enumeration).
-/// Nothing is written or reloaded when either copy already matches. Returns
-/// whether the rule is in place; failures are reported, never fatal.
+/// Nothing is written or reloaded when either copy already matches, or when
+/// there is no udevd (AGNOS 20: its uevent helper handles hotplugged nodes and
+/// `udevadm` is gone). Returns whether the rule is in place; failures are
+/// reported, never fatal.
 pub fn install_rules(root: &Path, run: Privileged<'_>) -> bool {
+    if root.join(UDEV_CONTROL_PATH).symlink_metadata().is_err() {
+        eprintln!("eGPU udev rule: no udevd; skipped (uevent helper owns hotplug)");
+        return false;
+    }
     let etc = root.join(RULES_PATH);
     let runtime = if etc.symlink_metadata().is_ok() {
         RUNTIME_OVERRIDE_RULES_PATH
@@ -396,7 +422,10 @@ pub fn install_rules(root: &Path, run: Privileged<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{ffi::OsString, os::unix::fs::PermissionsExt};
+    use std::{
+        ffi::OsString,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
 
     fn device(root: &Path, name: &str, vendor: &str, product: &str, bus: &str, number: &str) {
         let path = root.join("sys/bus/usb/devices").join(name);
@@ -533,6 +562,7 @@ mod tests {
                 true
             },
             test_node,
+            &[],
         );
         assert_eq!((changed, calls), (1, 2));
         assert_eq!(
@@ -558,7 +588,8 @@ mod tests {
                     calls += 1;
                     true
                 },
-                test_node
+                test_node,
+                &[],
             ),
             0
         );
@@ -643,7 +674,7 @@ mod tests {
 
     #[test]
     fn install_rules_stages_exclusively_and_is_idempotent() {
-        let root = tempfile::tempdir().unwrap();
+        let root = with_udevd();
         let mut calls: Vec<Vec<OsString>> = Vec::new();
         let mut staged_path = None;
         let target = root.path().join(RULES_PATH);
@@ -670,7 +701,7 @@ mod tests {
 
     #[test]
     fn read_only_etc_falls_back_to_run_and_then_skips() {
-        let root = tempfile::tempdir().unwrap();
+        let root = with_udevd();
         let etc = root.path().join(RULES_PATH);
         let runtime = root.path().join(RUNTIME_RULES_PATH);
         let mut installs = Vec::new();
@@ -709,7 +740,7 @@ mod tests {
 
     #[test]
     fn install_rules_both_targets_unwritable_is_fail_open() {
-        let root = tempfile::tempdir().unwrap();
+        let root = with_udevd();
         let mut staged = Vec::new();
         let mut targets = Vec::new();
         assert!(!install_rules(root.path(), &mut |a: &[&OsStr]| {
@@ -734,6 +765,64 @@ mod tests {
         assert!(!root.path().join(RUNTIME_RULES_PATH).exists());
     }
 
+    /// A root with udevd's control socket, as on AGNOS 19.
+    fn with_udevd() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let control = root.path().join(UDEV_CONTROL_PATH);
+        fs::create_dir_all(control.parent().unwrap()).unwrap();
+        fs::write(control, "").unwrap();
+        root
+    }
+
+    #[test]
+    fn without_udevd_no_rule_is_written_and_udevadm_never_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let mut calls = 0;
+        assert!(!install_rules(root.path(), &mut |_| {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 0);
+        assert!(!root.path().join(RULES_PATH).exists());
+        assert!(!root.path().join(RUNTIME_RULES_PATH).exists());
+    }
+
+    #[test]
+    fn group_writable_node_in_own_group_is_not_chmodded() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        device(root, "4-1", "3801", "0001", "4", "2");
+        let node = root.join(at(4, 2).node());
+        fs::create_dir_all(node.parent().unwrap()).unwrap();
+        fs::write(&node, "").unwrap();
+        // AGNOS 20: uevent helper leaves root:root 0664; comma is in group root.
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o664)).unwrap();
+        let gid = Gid::from_raw(fs::metadata(&node).unwrap().gid());
+        let mut calls = 0;
+        let changed = grant_with(
+            root,
+            &mut |_| {
+                calls += 1;
+                true
+            },
+            test_node,
+            &[gid],
+        );
+        assert_eq!((changed, calls), (0, 0));
+        // 0644 is not group-writable: still chmodded, then verified.
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o644)).unwrap();
+        let changed = grant_with(
+            root,
+            &mut |args| {
+                fs::set_permissions(args[2], fs::Permissions::from_mode(0o666)).unwrap();
+                true
+            },
+            test_node,
+            &[gid],
+        );
+        assert_eq!(changed, 1);
+    }
+
     #[test]
     fn node_already_open_to_all_is_not_chmodded() {
         let temp = tempfile::tempdir().unwrap();
@@ -752,6 +841,7 @@ mod tests {
                     true
                 },
                 test_node,
+                &[],
             );
             assert_eq!((changed, calls), (0, 0), "mode {mode:o}");
         }
@@ -759,7 +849,7 @@ mod tests {
 
     #[test]
     fn a_different_read_only_etc_rule_is_not_shadowing_the_run_rule() {
-        let root = tempfile::tempdir().unwrap();
+        let root = with_udevd();
         let etc = root.path().join(RULES_PATH);
         fs::create_dir_all(etc.parent().unwrap()).unwrap();
         fs::write(&etc, "SUBSYSTEM==\"usb\", MODE=\"0664\"\n").unwrap();
