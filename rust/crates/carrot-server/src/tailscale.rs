@@ -8,17 +8,21 @@ use hyper::{header, Method, Request, Response, StatusCode};
 use openpilot_params::Params;
 use serde_json::{json, Value as Json};
 use std::{
+    collections::HashMap,
     fs, io,
     os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt},
     path::PathBuf,
     process::Stdio,
-    sync::Arc,
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 use tokio::{
     net::UnixStream,
     process::{Child, Command},
-    sync::Mutex,
+    sync::{Mutex, Notify},
     time::{sleep, timeout},
 };
 
@@ -34,19 +38,105 @@ const UP: &[&str] = &[
     "--ssh=false",
 ];
 
+/// A first `up` registers with the control server; offline or slow links need time.
+const UP_TIMEOUT: Duration = Duration::from_secs(15);
+const CLI_TIMEOUT: Duration = Duration::from_secs(2);
+/// Retry delays after consecutive failures; the last one repeats.
+const BACKOFF: [Duration; 5] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+];
+/// How often a healthy daemon is checked for exit.
+const POLL: Duration = Duration::from_secs(10);
+/// The same failure is logged at most this often.
+const LOG_EVERY: Duration = Duration::from_secs(60);
+
+/// The owned daemon. `up` is true once `tailscale up` succeeded for this
+/// process; a live daemon whose `up` failed is kept and only `up` is retried.
+#[derive(Default)]
+struct Daemon {
+    child: Option<Child>,
+    up: bool,
+}
+
+impl Daemon {
+    /// Forget an exited child and report its status.
+    fn reap(&mut self) -> Result<Option<std::process::ExitStatus>, String> {
+        let Some(proc) = self.child.as_mut() else {
+            return Ok(None);
+        };
+        let code = proc
+            .try_wait()
+            .map_err(|e| format!("check tailscaled: {e}"))?;
+        if code.is_some() {
+            self.child = None;
+            self.up = false;
+        }
+        Ok(code)
+    }
+}
+
+/// Lock discipline: `daemon` is held only for short steps (reap, reclaim,
+/// spawn, stop, status). Socket and `up` waits run unlocked and are abandoned
+/// as soon as `generation` moves, which every user change does before it
+/// takes the lock, so an OFF is recorded and seen at once.
 pub(crate) struct Supervisor {
     root: PathBuf,
     params: Option<Params>,
-    child: Mutex<Option<Child>>,
+    daemon: Mutex<Daemon>,
+    generation: AtomicU64,
+    up_timeout: Duration,
+    backoff: Vec<Duration>,
+    poll: Duration,
+    /// Wakes the watcher's sleep and in-flight waits when the setting changes.
+    wake: Notify,
+    watching: AtomicBool,
 }
 
 impl Default for Supervisor {
     fn default() -> Self {
         Self {
             root: "/data/tailscale".into(),
-            child: Mutex::new(None),
+            daemon: Mutex::default(),
+            generation: AtomicU64::new(0),
             params: None,
+            up_timeout: UP_TIMEOUT,
+            backoff: BACKOFF.to_vec(),
+            poll: POLL,
+            wake: Notify::new(),
+            watching: AtomicBool::new(false),
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Heal {
+    /// The owned daemon is alive and up; network state is left to tailscaled.
+    Healthy,
+    Restored,
+    Disabled,
+    /// A user change arrived mid-attempt; start over without backoff.
+    Superseded,
+}
+
+/// Each distinct message is printed at most once per `LOG_EVERY`.
+#[derive(Default)]
+struct LogGate {
+    seen: HashMap<String, Instant>,
+}
+
+impl LogGate {
+    fn allow(&mut self, key: &str, now: Instant) -> bool {
+        self.seen
+            .retain(|_, at| now.duration_since(*at) < LOG_EVERY);
+        if self.seen.contains_key(key) {
+            return false;
+        }
+        self.seen.insert(key.to_owned(), now);
+        true
     }
 }
 
@@ -116,9 +206,22 @@ impl Supervisor {
         format!("--socket={}", self.root.join("tailscaled.sock").display())
     }
 
+    fn enabled(&self) -> Result<bool, String> {
+        self.params
+            .as_ref()
+            .map(|p| p.get_bool(KEY))
+            .transpose()
+            .map(|v| v.unwrap_or(false))
+            .map_err(|e| format!("read {KEY}: {e}"))
+    }
+
     async fn cli(&self, args: &[&str]) -> io::Result<std::process::Output> {
+        self.cli_for(CLI_TIMEOUT, args).await
+    }
+
+    async fn cli_for(&self, limit: Duration, args: &[&str]) -> io::Result<std::process::Output> {
         timeout(
-            Duration::from_secs(2),
+            limit,
             Command::new(self.root.join("tailscale"))
                 .arg(self.socket())
                 .args(args)
@@ -204,45 +307,75 @@ impl Supervisor {
         }
     }
 
-    async fn start(&self, child: &mut Option<Child>) -> io::Result<()> {
-        if child.is_none() {
-            let state = self.root.join("state");
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .recursive(true)
-                .create(&state)?;
-            fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
-            let mut command = Command::new(self.root.join("tailscaled"));
-            command
-                .arg("--tun=userspace-networking")
-                .arg(format!("--statedir={}", state.display()))
-                .arg(self.socket())
-                .arg("--no-logs-no-support")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-            #[cfg(target_os = "linux")]
-            bind_lifetime(&mut command);
-            let proc = child.insert(command.spawn()?);
-            timeout(Duration::from_secs(8), async {
-                loop {
-                    if proc.try_wait()?.is_some() {
-                        return Err(io::Error::other("tailscaled exited"));
-                    }
-                    if self.listener().await?.is_some() {
-                        return Ok(());
-                    }
-                    sleep(Duration::from_millis(50)).await;
+    fn spawn(&self) -> Result<Child, String> {
+        let state = self.root.join("state");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&state)
+            .and_then(|()| fs::set_permissions(&state, fs::Permissions::from_mode(0o700)))
+            .map_err(|e| format!("prepare state dir: {e}"))?;
+        let mut command = Command::new(self.root.join("tailscaled"));
+        command
+            .arg("--tun=userspace-networking")
+            .arg(format!("--statedir={}", state.display()))
+            .arg(self.socket())
+            .arg("--no-logs-no-support")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        #[cfg(target_os = "linux")]
+        bind_lifetime(&mut command);
+        command
+            .spawn()
+            .map_err(|e| format!("spawn tailscaled: {e}"))
+    }
+
+    /// Unlocked: wait for the owned daemon's socket. Errors keep their step.
+    async fn ready(&self) -> Result<(), String> {
+        timeout(Duration::from_secs(8), async {
+            loop {
+                if self.daemon.lock().await.reap()?.is_some() {
+                    return Err("tailscaled exited before its socket was ready".to_owned());
                 }
-            })
-            .await??;
-        }
-        // An unauthenticated/offline daemon may outlive the bounded CLI call.
-        match self.cli(UP).await {
+                if self
+                    .listener()
+                    .await
+                    .map_err(|e| format!("tailscaled socket: {e}"))?
+                    .is_some()
+                {
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .map_err(|_| "tailscaled socket not ready within 8s".to_owned())?
+    }
+
+    /// Unlocked. Never returns CLI output (it may carry an AuthURL).
+    async fn up(&self) -> Result<(), String> {
+        match self.cli_for(self.up_timeout, UP).await {
             Ok(out) if out.status.success() => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(()),
-            _ => Err(io::Error::other("tailscale up failed")),
+            Ok(out) => Err(format!("tailscale up {}", out.status)),
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => Err(format!(
+                "tailscale up timed out after {}s",
+                self.up_timeout.as_secs_f32()
+            )),
+            Err(e) => Err(format!("tailscale up: {e}")),
+        }
+    }
+
+    /// Resolves once a user change has moved the generation past `seen`.
+    async fn superseded(&self, seen: u64) {
+        loop {
+            let changed = self.wake.notified();
+            if self.generation.load(Ordering::SeqCst) != seen {
+                return;
+            }
+            // The short timeout covers a wakeup consumed by another waiter.
+            let _ = timeout(Duration::from_millis(50), changed).await;
         }
     }
 
@@ -265,61 +398,47 @@ impl Supervisor {
         }
     }
 
+    /// Records a change, then reports. Bringing the daemon up is the watcher's
+    /// job: an ON never blocks on `up` and is never reverted by its failure.
     async fn update(&self, change: Option<bool>, boot: bool) -> Result<Json, StatusCode> {
-        let params = self.params.as_ref();
-        let mut child = self.child.lock().await;
-        if let Some(proc) = child.as_mut() {
-            if proc
-                .try_wait()
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-                .is_some()
-            {
-                *child = None;
-            }
-        }
         let installed = self.installed();
         if let Some(enabled) = change {
             if enabled && !installed {
                 return Err(StatusCode::CONFLICT);
             }
-            params
+            self.params
+                .as_ref()
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
                 .put_bool(KEY, enabled)
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            // Before the lock: abandons any in-flight socket or `up` wait.
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            self.wake.notify_waiters();
+            self.wake.notify_one();
         }
-        let enabled = params
-            .map(|p| p.get_bool(KEY))
-            .transpose()
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .unwrap_or(false);
-        if change.is_some() || boot {
+        let enabled = self
+            .enabled()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut daemon = self.daemon.lock().await;
+        daemon
+            .reap()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if (change.is_some() || boot) && !(enabled && installed) {
             if self.root.is_dir() {
                 fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700))
                     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             }
-            if child.is_none() {
+            daemon.up = false;
+            if let Some(proc) = daemon.child.take() {
+                self.stop(proc).await;
+            } else {
                 self.reclaim()
                     .await
                     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             }
-            if enabled && installed {
-                if self.start(&mut child).await.is_err() {
-                    if let Some(proc) = child.take() {
-                        self.stop(proc).await;
-                    }
-                    if change == Some(true) {
-                        params
-                            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-                            .put_bool(KEY, false)
-                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                    }
-                    return Err(StatusCode::SERVICE_UNAVAILABLE);
-                }
-            } else if let Some(proc) = child.take() {
-                self.stop(proc).await;
-            }
         }
-        let raw = if child.is_some() && installed {
+        let running = daemon.child.is_some();
+        let raw = if running && installed {
             self.cli(&["status", "--json", "--peers=false"])
                 .await
                 .ok()
@@ -328,25 +447,131 @@ impl Supervisor {
         } else {
             Json::Null
         };
-        Ok(status(installed, enabled, child.is_some(), &raw))
+        Ok(status(installed, enabled, running, &raw))
     }
 
-    async fn restore(&self) {
-        // Re-read the setting after each backoff so an intervening OFF wins.
-        for delay in [0, 500, 1500] {
-            if delay != 0 {
-                sleep(Duration::from_millis(delay)).await;
+    /// One watcher pass. Errors name the failed step; a live daemon survives
+    /// a failed `up` and only `up` is retried.
+    async fn heal(&self) -> Result<Heal, String> {
+        let seen = self.generation.load(Ordering::SeqCst);
+        {
+            let mut daemon = self.daemon.lock().await;
+            if let Some(code) = daemon.reap()? {
+                return Err(format!("tailscaled exited ({code})"));
             }
-            match self.update(None, true).await {
-                Ok(_) => return,
-                Err(code) => eprintln!("Tailscale startup attempt failed ({code})"),
+            if daemon.child.is_some() && daemon.up {
+                return Ok(Heal::Healthy);
+            }
+            if self.generation.load(Ordering::SeqCst) != seen {
+                return Ok(Heal::Superseded);
+            }
+            if !self.enabled()? {
+                return Ok(Heal::Disabled);
+            }
+            if !self.installed() {
+                return Err("tailscale binaries missing".into());
+            }
+            if daemon.child.is_none() {
+                if self.root.is_dir() {
+                    fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700))
+                        .map_err(|e| format!("secure {}: {e}", self.root.display()))?;
+                }
+                self.reclaim()
+                    .await
+                    .map_err(|e| format!("reclaim stale daemon: {e}"))?;
+                daemon.child = Some(self.spawn()?);
             }
         }
+        let attempt = async {
+            if let Err(cause) = self.ready().await {
+                // A daemon without a socket is useless; start it over.
+                let mut daemon = self.daemon.lock().await;
+                if self.generation.load(Ordering::SeqCst) == seen {
+                    if let Some(proc) = daemon.child.take() {
+                        self.stop(proc).await;
+                    }
+                }
+                return Err(cause);
+            }
+            self.up().await
+        };
+        let result = tokio::select! {
+            result = attempt => result,
+            () = self.superseded(seen) => return Ok(Heal::Superseded),
+        };
+        let mut daemon = self.daemon.lock().await;
+        if self.generation.load(Ordering::SeqCst) != seen {
+            return Ok(Heal::Superseded);
+        }
+        result?;
+        if daemon.reap()?.is_some() || daemon.child.is_none() {
+            return Err("tailscaled exited during tailscale up".into());
+        }
+        daemon.up = true;
+        Ok(Heal::Restored)
+    }
+
+    /// Keeps the daemon up while `TailscaleEnabled` stays on. One watcher at a time.
+    async fn watch(&self) {
+        if self.watching.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        loop {
+            self.watch_while_enabled().await;
+            self.watching.store(false, Ordering::SeqCst);
+            // An ON that saw the old watcher still running relies on us to continue.
+            if !matches!(self.enabled(), Ok(true)) || self.watching.swap(true, Ordering::SeqCst) {
+                return;
+            }
+        }
+    }
+
+    async fn watch_while_enabled(&self) {
+        let mut failures = 0usize;
+        let mut log = LogGate::default();
+        while !matches!(self.enabled(), Ok(false)) {
+            let pause = match self.heal().await {
+                Ok(Heal::Disabled) => return,
+                Ok(Heal::Superseded) => Duration::ZERO,
+                Ok(Heal::Healthy) => self.poll,
+                Ok(Heal::Restored) => {
+                    if log.allow("up", Instant::now()) {
+                        eprintln!("Tailscale up after {failures} failed attempts");
+                    }
+                    failures = 0;
+                    self.poll
+                }
+                Err(cause) => {
+                    let delay = self.backoff[failures.min(self.backoff.len() - 1)];
+                    failures += 1;
+                    if log.allow(&cause, Instant::now()) {
+                        eprintln!(
+                            "Tailscale recovery attempt {failures} failed: {cause}; retrying in {}s",
+                            delay.as_secs_f32()
+                        );
+                    }
+                    delay
+                }
+            };
+            if !pause.is_zero() {
+                let _ = timeout(pause, self.wake.notified()).await;
+            }
+        }
+    }
+
+    async fn boot(&self) {
+        if !matches!(self.enabled(), Ok(true)) {
+            // Still reclaim a daemon a previous server left behind.
+            if let Err(code) = self.update(None, true).await {
+                eprintln!("Tailscale boot cleanup failed ({code})");
+            }
+        }
+        self.watch().await;
     }
 }
 
 pub(crate) fn boot(app: Arc<Application>) {
-    tokio::spawn(async move { app.tailscale.restore().await });
+    tokio::spawn(async move { app.tailscale.boot().await });
 }
 
 fn valid_post<B>(request: &Request<B>) -> bool {
@@ -402,9 +627,16 @@ pub(crate) async fn handle(request: Request<RequestBody>, app: Arc<Application>)
         }
     };
     // Finish an OFF even if the connection carrying this request disappears.
-    let result = tokio::spawn(async move { app.tailscale.update(change, false).await })
-        .await
-        .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR));
+    let result = tokio::spawn(async move {
+        let result = app.tailscale.update(change, false).await;
+        // Even if the first status read failed, an ON is kept and watched.
+        if change == Some(true) && matches!(app.tailscale.enabled(), Ok(true)) {
+            tokio::spawn(async move { app.tailscale.watch().await });
+        }
+        result
+    })
+    .await
+    .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR));
     let (code, payload) = match result {
         Ok(status) => (StatusCode::OK, status),
         Err(code) => (code, json!({"error":"Tailscale operation failed"})),
@@ -546,14 +778,20 @@ mod tests {
         let service = Supervisor {
             params: Some(Params::open(tmp.path(), "d").unwrap()),
             root: tmp.path().into(),
+            backoff: vec![Duration::from_millis(30), Duration::from_millis(60)],
+            poll: Duration::from_millis(20),
+            up_timeout: Duration::from_millis(300),
             ..Default::default()
         };
         let cli = tmp.path().join("tailscale");
+        // `up-fail-once` makes one `up` exit 1; `up-hang` makes every `up` block.
         fs::write(
             &cli,
             r#"#!/bin/sh
 cd "$(dirname "$0")"
 echo "$2" >> calls
+if [ "$2" = up ] && [ -e up-hang ]; then exec sleep 30; fi
+if [ "$2" = up ] && [ -e up-fail-once ]; then rm up-fail-once; exit 1; fi
 echo '{"BackendState":"NeedsLogin"}'
 "#,
         )
@@ -596,19 +834,16 @@ while True:
     #[tokio::test]
     async fn stale_socket_boot_waits_for_listen_and_down_precedes_exit() {
         let (tmp, service) = fixture();
-        let daemon = tmp.path().join("tailscaled");
-        fs::write(&daemon, DAEMON).unwrap();
-        fs::set_permissions(daemon, fs::Permissions::from_mode(0o755)).unwrap();
+        install_daemon(&tmp, &service);
         drop(std::os::unix::net::UnixListener::bind(tmp.path().join("tailscaled.sock")).unwrap());
         fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(tmp.path().join("fail-once"), "").unwrap();
-        service
-            .params
-            .as_ref()
-            .unwrap()
-            .put_bool(KEY, true)
-            .unwrap();
-        service.restore().await;
+        let service = Arc::new(service);
+        let watcher = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.watch().await }
+        });
+        wait_for_calls(&tmp, "failed\nstart\nup\n").await;
         let view = service.update(None, false).await.unwrap();
         assert_eq!(
             tmp.path().metadata().unwrap().permissions().mode() & 0o777,
@@ -628,10 +863,203 @@ while True:
         );
         let view = service.update(Some(false), false).await.unwrap();
         assert_eq!(view["running"], false);
+        timeout(Duration::from_secs(2), watcher)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             fs::read_to_string(tmp.path().join("calls")).unwrap(),
-            "failed\nstart\nup\nstatus\nstatus\ndown\nexit\n"
+            "failed\nstart\nup\nstatus\ndown\nexit\n"
         );
+    }
+
+    async fn wait_for_calls(tmp: &tempfile::TempDir, expected: &str) {
+        let path = tmp.path().join("calls");
+        timeout(Duration::from_secs(10), async {
+            while fs::read_to_string(&path).unwrap_or_default() != expected {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("calls {:?}", fs::read_to_string(&path)));
+    }
+
+    fn install_daemon(tmp: &tempfile::TempDir, service: &Supervisor) {
+        let daemon = tmp.path().join("tailscaled");
+        fs::write(&daemon, DAEMON).unwrap();
+        fs::set_permissions(daemon, fs::Permissions::from_mode(0o755)).unwrap();
+        service
+            .params
+            .as_ref()
+            .unwrap()
+            .put_bool(KEY, true)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn watcher_backs_off_until_recovered_then_leaves_a_healthy_daemon_alone() {
+        let (tmp, service) = fixture();
+        install_daemon(&tmp, &service);
+        fs::write(tmp.path().join("fail-once"), "").unwrap();
+        fs::write(tmp.path().join("up-fail-once"), "").unwrap();
+        let service = Arc::new(service);
+        let watcher = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.watch().await }
+        });
+        // Daemon exit, then a failed `up`: the live daemon is kept and only
+        // `up` is retried (no `down`/`exit`, no second `start`).
+        let recovered = "failed\nstart\nup\nup\n";
+        wait_for_calls(&tmp, recovered).await;
+        // Many healthy polls later: no restart and no further `up`.
+        sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("calls")).unwrap(),
+            recovered
+        );
+        // A daemon that dies is restarted by the watcher.
+        let pid = service
+            .daemon
+            .lock()
+            .await
+            .child
+            .as_ref()
+            .unwrap()
+            .id()
+            .unwrap();
+        rustix::process::kill_process(
+            rustix::process::Pid::from_raw(pid as i32).unwrap(),
+            rustix::process::Signal::TERM,
+        )
+        .unwrap();
+        wait_for_calls(&tmp, &format!("{recovered}exit\nstart\nup\n")).await;
+        service.update(Some(false), false).await.unwrap();
+        timeout(Duration::from_secs(2), watcher)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!service.watching.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn up_timeout_keeps_on_and_the_daemon_and_retries_only_up() {
+        let (tmp, service) = fixture();
+        install_daemon(&tmp, &service);
+        service.put_off();
+        fs::write(tmp.path().join("up-hang"), "").unwrap();
+        let service = Arc::new(service);
+        let started = Instant::now();
+        // A manual ON is recorded and answered without waiting for `up`.
+        let view = service.update(Some(true), false).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(view["enabled"], true);
+        let watcher = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.watch().await }
+        });
+        wait_for_calls(&tmp, "start\nup\nup\n").await;
+        // Each `up` timeout was a failure: ON stays, one daemon stays alive.
+        assert!(service.enabled().unwrap());
+        assert!(service.daemon.lock().await.child.is_some());
+        assert!(!service.daemon.lock().await.up);
+        let cause = service.up().await.unwrap_err();
+        assert!(cause.contains("timed out"), "{cause}");
+        fs::remove_file(tmp.path().join("up-hang")).unwrap();
+        timeout(Duration::from_secs(5), async {
+            while !service.daemon.lock().await.up {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let calls = fs::read_to_string(tmp.path().join("calls")).unwrap();
+        assert_eq!(calls.matches("start").count(), 1, "{calls}");
+        assert!(!calls.contains("down"), "{calls}");
+        service.update(Some(false), false).await.unwrap();
+        timeout(Duration::from_secs(2), watcher)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn off_is_not_blocked_by_a_pending_up() {
+        let (tmp, mut service) = fixture();
+        service.up_timeout = Duration::from_secs(30);
+        install_daemon(&tmp, &service);
+        fs::write(tmp.path().join("up-hang"), "").unwrap();
+        let service = Arc::new(service);
+        let watcher = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.watch().await }
+        });
+        wait_for_calls(&tmp, "start\nup\n").await;
+        // The watcher is inside a 30s `up`; OFF must not wait for it.
+        let started = Instant::now();
+        let view = service.update(Some(false), false).await.unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(view["running"], false);
+        assert!(!service.enabled().unwrap());
+        timeout(Duration::from_secs(1), watcher)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("calls")).unwrap(),
+            "start\nup\ndown\nexit\n"
+        );
+        assert!(service.daemon.lock().await.child.is_none());
+    }
+
+    #[tokio::test]
+    async fn off_stops_a_backed_off_watcher_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let params = Params::open(tmp.path(), "d").unwrap();
+        let service = Arc::new(Supervisor {
+            params: Some(params.clone()),
+            root: tmp.path().join("missing"),
+            backoff: vec![Duration::from_secs(600)],
+            ..Default::default()
+        });
+        params.put_bool(KEY, true).unwrap();
+        let watcher = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.watch().await }
+        });
+        // Binaries missing: the watcher fails and sleeps on its 600s backoff.
+        sleep(Duration::from_millis(100)).await;
+        assert!(!watcher.is_finished());
+        service.update(Some(false), false).await.unwrap();
+        timeout(Duration::from_secs(1), watcher)
+            .await
+            .expect("OFF must end the watcher without waiting out the backoff")
+            .unwrap();
+        // A second watcher is refused while one runs, and allowed after.
+        assert!(!service.watching.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn repeated_failures_are_rate_limited_in_the_log() {
+        let mut gate = LogGate::default();
+        let now = Instant::now();
+        assert!(gate.allow("exited", now));
+        assert!(!gate.allow("exited", now + Duration::from_secs(5)));
+        // An exit/recovery flap is limited per message, not only on repeats.
+        assert!(gate.allow("up", now + Duration::from_secs(6)));
+        assert!(!gate.allow("exited", now + Duration::from_secs(7)));
+        assert!(!gate.allow("up", now + Duration::from_secs(8)));
+        assert!(gate.allow("exited", now + LOG_EVERY));
+        assert!(gate.allow("up", now + Duration::from_secs(6) + LOG_EVERY));
+    }
+
+    impl Supervisor {
+        fn put_off(&self) {
+            self.params.as_ref().unwrap().put_bool(KEY, false).unwrap();
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -654,7 +1082,7 @@ while True:
         })
         .await
         .unwrap();
-        assert!(service.child.lock().await.is_none());
+        assert!(service.daemon.lock().await.child.is_none());
         let view = service.update(Some(false), false).await.unwrap();
         assert_eq!(view["running"], false);
         assert!(timeout(Duration::from_secs(2), orphan.wait())

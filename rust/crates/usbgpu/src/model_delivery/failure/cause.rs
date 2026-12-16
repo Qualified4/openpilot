@@ -5,7 +5,7 @@
 //! next runtime commit or boot may fix it.
 use super::{
     gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
-    gpu_worker_busy, native_usb_transfer_failure, transient, Kind,
+    gpu_worker_busy, native_usb_transfer_failure, transient, usb_access_denied, Kind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,7 @@ pub fn classify(evidence: &Evidence<'_>) -> Cause {
         || gpu_worker_busy(detail)
         || gpu_transport_failure(detail)
         || native_usb_transfer_failure(detail)
+        || usb_access_denied(detail)
         || gpu_unreachable(detail)
         || gpu_usb_link_failure(detail, evidence.runtime_sha256)
     {

@@ -374,6 +374,7 @@ fn retry_allowed(retryable: bool) -> bool {
 pub fn retryable(detail: &str, runtime: &str) -> bool {
     failure::gpu_transport_failure(detail)
         || failure::native_usb_transfer_failure(detail)
+        || failure::usb_access_denied(detail)
         || failure::gpu_usb_link_failure(detail, runtime)
         || failure::gpu_unreachable(detail)
         || detail == "precompiled eGPU worker timed out"
@@ -398,7 +399,16 @@ pub fn retryable_preparation(detail: &str, runtime: &str) -> bool {
 
 #[cfg(test)]
 mod probe_recovery_tests {
-    use super::retryable_preparation;
+    use super::{retryable, retryable_preparation};
+
+    #[test]
+    fn a_libusb_permission_denial_is_retried() {
+        let detail = "RuntimeError: libusb_open: Access denied (insufficient permissions)";
+        assert!(retryable(detail, ""));
+        assert!(retryable_preparation(detail, ""));
+        assert!(retryable("libusb_open failed: LIBUSB_ERROR_ACCESS", ""));
+        assert!(!retryable("PermissionError: [Errno 13] /data/log", ""));
+    }
     use crate::recovery_prepare::probe_frame_limit;
     use std::time::Duration;
 

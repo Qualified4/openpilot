@@ -89,6 +89,21 @@ pub fn gpu_transport_failure(detail: &str) -> bool {
         )
 }
 
+/// libusb refused to open the eGPU: `LIBUSB_ERROR_ACCESS`, printed as
+/// "Access denied (insufficient permissions)". Right after boot udev may not
+/// have applied the device node's permissions yet; the model was never read.
+#[must_use]
+pub fn usb_access_denied(detail: &str) -> bool {
+    let line = terminal(detail).to_ascii_lowercase();
+    let line = line.strip_prefix("runtimeerror: ").unwrap_or(&line);
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|token| token == "libusb_error_access")
+        || line.strip_prefix("libusb_open").is_some_and(|rest| {
+            rest.starts_with([':', ' '])
+                && (rest.contains("access denied") || rest.contains("insufficient permissions"))
+        })
+}
+
 /// The Rust native worker's short USB transfer: the link, never the model.
 #[must_use]
 pub fn native_usb_transfer_failure(detail: &str) -> bool {
@@ -115,7 +130,30 @@ pub fn gpu_usb_link_failure(detail: &str, runtime_sha256: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::gpu_unreachable;
+    use super::{gpu_unreachable, usb_access_denied};
+
+    #[test]
+    fn a_libusb_permission_denial_is_a_usb_access_failure() {
+        for detail in [
+            "eGPU worker startup: open_usb\nRuntimeError: libusb_open: Access denied (insufficient permissions)\n",
+            "libusb_open: Access denied (insufficient permissions)",
+            "RuntimeError: libusb_open failed: LIBUSB_ERROR_ACCESS",
+        ] {
+            assert!(usb_access_denied(detail), "{detail}");
+        }
+        for detail in [
+            "PermissionError: [Errno 13] Permission denied: '/data/log'",
+            "ValueError: access denied to model weights",
+            // Only the terminal line counts.
+            "libusb_open: Access denied (insufficient permissions)\nValueError: precompiled PKL checksum mismatch",
+            // A plain file error that merely names libusb.
+            "Access denied: /tmp/libusb.log",
+            "PermissionError: [Errno 13] Access denied: '/data/libusb_open.log'",
+            "RuntimeError: libusb_error_access_log: no such file",
+        ] {
+            assert!(!usb_access_denied(detail), "{detail}");
+        }
+    }
 
     #[test]
     fn an_unreachable_gpu_is_not_a_model_defect() {

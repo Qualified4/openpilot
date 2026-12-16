@@ -210,3 +210,39 @@ fn a_native_short_usb_transfer_is_a_device_failure_for_any_runtime() {
         "RuntimeError: AMD failed with -1"
     ));
 }
+
+#[test]
+fn a_libusb_permission_denial_after_boot_does_not_quarantine_the_model() {
+    // udev had not yet applied the eGPU node's permissions when the worker opened it.
+    let (_directory, root) = install();
+    let detail = "eGPU worker startup: open_usb\nRuntimeError: libusb_open: Access denied (insufficient permissions)\n";
+    let worker = json!({"pid": 4242, "stage": "verify_model"});
+    let cause = record_with_worker(
+        &root.join("model.pkl"),
+        detail,
+        Kind::Detail,
+        "boot_validation",
+        1.0,
+        Some(&worker),
+    )
+    .unwrap();
+    assert_eq!(cause, Cause::Device);
+    assert!(!cause.rejects());
+    assert!(!root.join("rejected").exists());
+    assert_eq!(saved(&root)["cause"], "device");
+    for runtime in [
+        "",
+        "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
+    ] {
+        assert_eq!(
+            classify(&Evidence {
+                detail: "libusb_open failed: LIBUSB_ERROR_ACCESS",
+                kind: Kind::Detail,
+                phase: "load",
+                runtime_sha256: runtime,
+                worker: None,
+            }),
+            Cause::Device
+        );
+    }
+}

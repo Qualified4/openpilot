@@ -8,7 +8,7 @@ pub use cause::{classify, Cause, Evidence};
 pub use retry::{environment_failure, quarantine, reconsider, retry_rejection};
 pub use terminal::{
     gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
-    gpu_worker_busy, native_usb_transfer_failure,
+    gpu_worker_busy, native_usb_transfer_failure, usb_access_denied,
 };
 
 use crate::Error;
