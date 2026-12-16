@@ -187,40 +187,72 @@ fn open_node(root: &Path, address: Address) -> Result<OwnedFd, String> {
     Ok(fd)
 }
 
-fn mode(fd: &OwnedFd) -> Option<u32> {
-    fstat(fd).ok().map(|stat| stat.st_mode & 0o7777)
+/// Only chmod a pinned inode. Re-open through the same no-follow walk to
+/// verify what libusb will see, even if udev replaced the node during sudo.
+fn grant_one(
+    root: &Path,
+    address: Address,
+    run: Privileged<'_>,
+    open: &impl Fn(&Path, Address) -> Result<OwnedFd, String>,
+) -> Result<bool, String> {
+    let fd = open(root, address)?;
+    let before = fstat(&fd).map_err(|e| e.to_string())?;
+    if before.st_mode & 0o7777 == 0o666 {
+        return Ok(false);
+    }
+    let pinned = format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd());
+    let ok = run(&["chmod".as_ref(), "0666".as_ref(), pinned.as_ref()]);
+    let current = open(root, address)?;
+    let after = fstat(&current).map_err(|e| e.to_string())?;
+    let same = (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino);
+    let mode = after.st_mode & 0o7777;
+    if !same || mode != 0o666 {
+        return Err(format!("chmod={ok} same_inode={same} mode={mode:04o}"));
+    }
+    Ok(true)
 }
 
-/// Makes each eGPU node `0666`. chmod goes through `/proc/<pid>/fd`'s link to
-/// the already verified inode, so a node replaced after the check is never
-/// the target; nodes already open to everyone are left alone. Returns how
-/// many nodes were changed.
+/// Return the number of verified changes. A failed pass gets one fresh
+/// enumeration because a USB reset can change the address as well as the inode.
 pub fn grant(root: &Path, run: Privileged<'_>) -> usize {
+    grant_with(root, run, open_node)
+}
+
+fn grant_with(
+    root: &Path,
+    run: Privileged<'_>,
+    open: impl Fn(&Path, Address) -> Result<OwnedFd, String>,
+) -> usize {
     let mut changed = 0;
-    for address in addresses(root) {
-        let fd = match open_node(root, address) {
-            Ok(fd) => fd,
-            Err(error) => {
-                eprintln!("eGPU USB access: {error}");
-                continue;
-            }
-        };
-        if mode(&fd).is_some_and(|mode| mode & 0o666 == 0o666) {
-            continue;
+    for pass in 1..=2 {
+        let mut failed = false;
+        let found = addresses(root);
+        if pass == 2 && found.is_empty() {
+            eprintln!("eGPU USB access: no device after rescan");
         }
-        let pinned = PathBuf::from(format!(
-            "/proc/{}/fd/{}",
-            std::process::id(),
-            fd.as_raw_fd()
-        ));
-        let node = root.join(address.node());
-        // Only the held inode, never the path again: a failure is reported, not retried.
-        let _ = run(&["chmod".as_ref(), "0666".as_ref(), pinned.as_os_str()]);
-        if mode(&fd).is_some_and(|mode| mode & 0o666 == 0o666) {
-            eprintln!("eGPU USB access: granted {}", node.display());
-            changed += 1;
-        } else {
-            eprintln!("eGPU USB access: chmod {} failed", node.display());
+        for address in found {
+            let node = root.join(address.node());
+            match grant_one(root, address, run, &open) {
+                Ok(applied) => {
+                    changed += usize::from(applied);
+                    if applied || pass == 2 {
+                        eprintln!(
+                            "eGPU USB access: {} verified mode=0666 pass={pass}",
+                            node.display()
+                        );
+                    }
+                }
+                Err(error) => {
+                    failed = true;
+                    eprintln!(
+                        "eGPU USB access: {} failed pass={pass}: {error}",
+                        node.display()
+                    );
+                }
+            }
+        }
+        if !failed {
+            break;
         }
     }
     changed
@@ -419,6 +451,76 @@ mod tests {
             .unwrap_err()
             .contains("character"));
         assert_eq!(grant_runs(root.path()), (0, 0));
+    }
+
+    fn test_node(root: &Path, address: Address) -> Result<OwnedFd, String> {
+        openat(
+            CWD,
+            root.join(address.node()),
+            OFlags::PATH | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn replaced_node_is_not_counted_and_retry_uses_new_address() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        device(root, "4-1", "3801", "0001", "4", "2");
+        let node = root.join(at(4, 2).node());
+        fs::create_dir_all(node.parent().unwrap()).unwrap();
+        fs::write(&node, "").unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o664)).unwrap();
+        let next = root.join(at(4, 3).node());
+        let mut calls = 0;
+        let changed = grant_with(
+            root,
+            &mut |args| {
+                calls += 1;
+                assert!(Path::new(args[2]).starts_with("/proc"));
+                fs::set_permissions(args[2], fs::Permissions::from_mode(0o666)).unwrap();
+                if calls == 1 {
+                    fs::remove_file(&node).unwrap();
+                    fs::write(&node, "").unwrap();
+                    fs::set_permissions(&node, fs::Permissions::from_mode(0o666)).unwrap();
+                    device(root, "4-1", "3801", "0001", "4", "3");
+                    fs::write(&next, "").unwrap();
+                    fs::set_permissions(&next, fs::Permissions::from_mode(0o664)).unwrap();
+                }
+                true
+            },
+            test_node,
+        );
+        assert_eq!((changed, calls), (1, 2));
+        assert_eq!(
+            fs::metadata(next).unwrap().permissions().mode() & 0o7777,
+            0o666
+        );
+    }
+
+    #[test]
+    fn successful_command_with_wrong_mode_retries_only_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        device(root, "4-1", "3801", "0001", "4", "2");
+        let node = root.join(at(4, 2).node());
+        fs::create_dir_all(node.parent().unwrap()).unwrap();
+        fs::write(&node, "").unwrap();
+        fs::set_permissions(node, fs::Permissions::from_mode(0o664)).unwrap();
+        let mut calls = 0;
+        assert_eq!(
+            grant_with(
+                root,
+                &mut |_| {
+                    calls += 1;
+                    true
+                },
+                test_node
+            ),
+            0
+        );
+        assert_eq!(calls, 2);
     }
 
     #[test]

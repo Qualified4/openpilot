@@ -1,6 +1,6 @@
 //! Immutable native provider data for the exact source-pinned generic model.
 mod copy;
-mod digest_cache;
+pub(super) mod digest_cache;
 mod record;
 
 use super::{assets, known_manifest, Error};
@@ -107,6 +107,35 @@ pub(crate) fn worker_package(model: &Path, assets: &Path) -> Result<assets::Pack
     record.package(assets)
 }
 
+/// A local pickle backed by bundled companions has no Python install
+/// record. Resolve its identity independently from the repository catalog.
+pub(crate) fn catalog_model(path: &Path) -> Result<Option<Manifest>, Error> {
+    let Some(root) = path.parent() else {
+        return Ok(None);
+    };
+    if path.file_name() != Some("model.pkl".as_ref()) || root.join("native-provider.json").exists()
+    {
+        return Ok(None);
+    }
+    let Some(digest) = root.file_name().and_then(|v| v.to_str()) else {
+        return Ok(None);
+    };
+    let catalog = crate::library::current()
+        .catalog()
+        .map_err(|e| Error::Invalid(format!("repository catalog: {e}")))?;
+    let Some(entry) = catalog.values().find(|v| v["egpu"]["sha256"] == digest) else {
+        return Ok(None);
+    };
+    if catalog
+        .values()
+        .any(|v| v["egpu"]["sha256"] == digest && v["egpu"]["python_only"] == true)
+    {
+        return Ok(None);
+    }
+    let model: Manifest = serde_json::from_value(entry["egpu"].clone())?;
+    Ok((model.validate() && model.precompiled_only()).then_some(model))
+}
+
 pub fn identity(model: &Path) -> Result<serde_json::Value, Error> {
     let root = model
         .parent()
@@ -114,6 +143,12 @@ pub fn identity(model: &Path) -> Result<serde_json::Value, Error> {
     match fs::read(root.join("installed.json")) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(pin) = catalog_model(model)? {
+                return Ok(
+                    serde_json::json!({"kind":"native-generic-hcq","model_sha256":pin.sha256,
+                    "pickle":{"sha256":pin.sha256,"size":pin.size}}),
+                );
+            }
             let record = Record::read(root)?.ok_or_else(|| {
                 Error::Invalid("installed native provider metadata missing".into())
             })?;

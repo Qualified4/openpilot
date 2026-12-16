@@ -40,7 +40,7 @@ fn stamp(path: &Path, model: &Manifest) -> Result<Option<Stamp>, Error> {
 
 static VERIFIED: OnceLock<Mutex<[Option<Stamp>; 2]>> = OnceLock::new();
 
-pub(super) fn verified(path: &Path, model: &Manifest) -> Result<bool, Error> {
+pub(in crate::model_delivery) fn verified(path: &Path, model: &Manifest) -> Result<bool, Error> {
     let Some(before) = stamp(path, model)? else {
         return Ok(false);
     };

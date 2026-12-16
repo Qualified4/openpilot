@@ -116,6 +116,14 @@ fn package(model: &Path, root: &Path) -> Result<Identity, Error> {
     let bytes = match fs::read(directory.join("installed.json")) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(pin) = packaged::catalog_model(model)? {
+                let package = assets::validate(&root.canonicalize()?, &pin.sha256, pin.size)?;
+                return Ok(Identity {
+                    digest: pin.sha256,
+                    bytes: pin.size,
+                    package,
+                });
+            }
             let package = packaged::worker_package(model, root)?;
             let identity = packaged::identity(model)?;
             let digest = identity["model_sha256"]

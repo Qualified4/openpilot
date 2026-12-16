@@ -25,13 +25,29 @@ pub struct Preparation {
     pub worker: PathBuf,
     pub assets: PathBuf,
     pub camera: [u32; 2],
-    pub identity_file: PathBuf,
     pub identity: serde_json::Value,
     pub asset_manifest_sha256: String,
     /// The selected model's SHA-256 (from the selection, not installed.json).
     pub model_sha256: String,
 }
 impl Preparation {
+    fn identity(model: &Path, assets: &Path) -> Result<serde_json::Value, Error> {
+        if !openpilot_usbgpu::local_artifact::is_local(model) {
+            return openpilot_usbgpu::model_delivery::packaged::identity(model).map_err(|error| {
+                openpilot_usbgpu::Error::Protocol(format!("eGPU identity: {error}")).into()
+            });
+        }
+        let current = assets
+            .join("local")
+            .join(
+                model
+                    .file_name()
+                    .ok_or(Error::Contract("local model filename missing"))?,
+            )
+            .join("current.json");
+        Ok(serde_json::from_slice(&fs::read(current)?).map_err(openpilot_usbgpu::Error::from)?)
+    }
+
     pub fn capture(
         model: &Path,
         worker: &Path,
@@ -39,25 +55,7 @@ impl Preparation {
         camera: [u32; 2],
         model_sha256: &str,
     ) -> Result<Self, Error> {
-        let parent = model
-            .parent()
-            .ok_or(Error::Contract("recovery artifact has no parent"))?;
-        let identity_file = if openpilot_usbgpu::local_artifact::is_local(model) {
-            assets
-                .join("local")
-                .join(
-                    model
-                        .file_name()
-                        .ok_or(Error::Contract("local model filename missing"))?,
-                )
-                .join("current.json")
-        } else if parent.join("installed.json").exists() {
-            parent.join("installed.json")
-        } else {
-            parent.join("native-provider.json")
-        };
-        let identity = serde_json::from_slice(&fs::read(&identity_file)?)
-            .map_err(openpilot_usbgpu::Error::from)?;
+        let identity = Self::identity(model, assets)?;
         let binding = worker_artifact::bind(model, assets, model_sha256).map_err(|error| {
             openpilot_usbgpu::Error::Protocol(format!("native model assets: {error}"))
         })?;
@@ -66,7 +64,6 @@ impl Preparation {
             worker: worker.to_owned(),
             assets: assets.to_owned(),
             camera,
-            identity_file,
             identity,
             asset_manifest_sha256: binding.manifest_sha256().into(),
             model_sha256: model_sha256.into(),
@@ -91,15 +88,7 @@ impl Preparation {
         startup: bool,
         progress: &LoadProgress,
     ) -> Result<UsbModel, Error> {
-        // On this background thread, never the frame loop: open the eGPU's
-        // USB node when udev left it root-only (late enumeration, replug,
-        // no rule on a read-only /etc). A no-op when it is already open.
-        openpilot_runtime_core::usb_access::grant(
-            std::path::Path::new("/"),
-            &mut openpilot_runtime_core::usb_access::sudo,
-        );
-        let identity: serde_json::Value = serde_json::from_slice(&fs::read(&self.identity_file)?)
-            .map_err(openpilot_usbgpu::Error::from)?;
+        let identity = Self::identity(&self.model, &self.assets)?;
         if identity != self.identity
             || self
                 .model
@@ -124,6 +113,13 @@ impl Preparation {
         if binding.manifest_sha256() != self.asset_manifest_sha256 {
             return Err(Error::Contract("eGPU recovery asset manifest changed"));
         }
+        // On this background thread, never the frame loop: open the eGPU's
+        // USB node when udev left it root-only (late enumeration, replug,
+        // no rule on a read-only /etc). A no-op when it is already open.
+        openpilot_runtime_core::usb_access::grant(
+            std::path::Path::new("/"),
+            &mut openpilot_runtime_core::usb_access::sudo,
+        );
         let mut model = UsbModel::launch_recovery_with_assets(
             Launch {
                 worker: &self.worker,

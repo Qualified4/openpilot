@@ -80,12 +80,8 @@ fn verify_generic_artifacts(
     let root = path
         .parent()
         .ok_or_else(|| Error::Invalid("installed model has no directory".into()))?;
-    let pickle = validation::verify_and_stamp(
-        path,
-        "pickle",
-        &catalog.pickle.sha256,
-        catalog.pickle.size,
-    )?;
+    let pickle =
+        validation::verify_and_stamp(path, "pickle", &catalog.pickle.sha256, catalog.pickle.size)?;
     let runtime = validation::verify_and_stamp(
         &root.join("runtime.tar.gz"),
         "runtime",
@@ -296,7 +292,11 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
         }
         Ok(None) => {
             let native = std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|v| v == "1");
-            if native {
+            if let Some(path) =
+                precompiled::bundled(&model, &config.paths.cache, &config.paths.assets, true)?
+            {
+                installed = Some(path);
+            } else if native {
                 match precompiled::ensure_fallible(
                     &super::agent(8),
                     &super::agent(30),
@@ -513,7 +513,11 @@ mod p03_p13_tests {
         let (paths, model, install_root) = setup_known_generic_install(temp.path(), empty_assets);
 
         // Place a stale boot_validation.json receipt.
-        fs::write(install_root.join("boot_validation.json"), b"{\"key\":\"stale\"}").unwrap();
+        fs::write(
+            install_root.join("boot_validation.json"),
+            b"{\"key\":\"stale\"}",
+        )
+        .unwrap();
         assert!(install_root.join("boot_validation.json").exists());
 
         // 1. listed_generic does 0 assets::validate calls.
@@ -524,9 +528,7 @@ mod p03_p13_tests {
         assert_eq!(assets::validate_calls(), before);
 
         // 2. inspect_boot_generic calls assets::validate once; companion failure invalidates receipt.
-        assert!(
-            precompiled::inspect_boot_generic(&model, &paths.cache, &paths.assets).is_err()
-        );
+        assert!(precompiled::inspect_boot_generic(&model, &paths.cache, &paths.assets).is_err());
         assert_eq!(assets::validate_calls(), before + 1);
         assert!(
             !install_root.join("boot_validation.json").exists(),
@@ -542,7 +544,8 @@ mod p03_p13_tests {
         let (paths, model, install_root) =
             setup_known_generic_install(temp.path(), empty_assets.clone());
         let installed: serde_json::Value =
-            serde_json::from_slice(&fs::read(install_root.join("installed.json")).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(install_root.join("installed.json")).unwrap())
+                .unwrap();
         crate::library::mark_python_only_for_test(
             &model.sha256,
             Some((
@@ -559,7 +562,10 @@ mod p03_p13_tests {
         let runner = temp.path().join("runner");
         write_script(
             &runner,
-            &format!("#!/bin/sh\necho \"$*\" >> \"{}\"\nexit 0\n", smoke_log.display()),
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> \"{}\"\nexit 0\n",
+                smoke_log.display()
+            ),
         );
         let cfg = Config {
             paths,
@@ -625,43 +631,8 @@ mod p03_p13_tests {
         assert_eq!(timed_out, Preparation::TimedOut);
     }
 
-    #[test]
-    fn boot_prepare_with_real_assets_tracks_companion_calls_and_smoke_timeout_and_cancel() {
-        // Test record_failed_attempt Timeout -> Preparation::TimedOut directly (always runs).
-        let t0 = tempfile::tempdir().unwrap();
-        let (paths0, model0, root0) =
-            setup_known_generic_install(t0.path(), t0.path().join("empty"));
-        let cfg0 = Config {
-            paths: paths0,
-            devices: t0.path().join("no-usb"),
-            identity_root: t0.path().join("id"),
-            runner: PathBuf::from("/bin/true"),
-            worker: PathBuf::from("/bin/true"),
-        };
-        let res = record_failed_attempt(
-            &cfg0,
-            &model0,
-            &root0.join("model.pkl"),
-            Failed {
-                detail: "smoke timeout".into(),
-                kind: failure::Kind::Timeout,
-                worker: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(res, Preparation::TimedOut);
-
-        // Full real-assets cold/warm/3->1/tamper/cancel test when harness provides extracted usbgpu-assets.
-        let Some(src_assets) = std::env::var_os("USBGPU_TEST_ASSETS_DIR").map(PathBuf::from) else {
-            return;
-        };
-        let temp = tempfile::tempdir().unwrap();
-        let assets_dir = temp.path().join("assets");
-        let p_data = b"synthetic-egpu-pickle-v1";
-        let r_data = b"synthetic-egpu-runtime-v1";
+    fn fixture_assets(src_assets: &Path, assets_dir: &Path, p_data: &[u8], digest: &str) -> String {
         let p_sha = sha256_bytes(p_data);
-        let r_sha = sha256_bytes(r_data);
-
         // Copy real firmware/probe/warp files into temp assets_dir and rewrite model entry for p_data.
         fn copy_dir(src: &Path, dst: &Path) {
             fs::create_dir_all(dst).unwrap();
@@ -679,10 +650,10 @@ mod p03_p13_tests {
                 }
             }
         }
-        copy_dir(&src_assets, &assets_dir);
+        copy_dir(src_assets, assets_dir);
         let src_model_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../device-inputs/usbgpu-models")
-            .join("b4dead3ee091d66ab002a6b8e716c26f4f79e3c931e4be5f48e017ba92f6e960");
+            .join(digest);
         let dst_model_dir = assets_dir.join("models").join(&p_sha);
         fs::create_dir_all(&dst_model_dir).unwrap();
 
@@ -724,12 +695,162 @@ mod p03_p13_tests {
         )
         .unwrap();
 
+        checkpoint
+    }
+
+    // Match the synthetic pickle to the selection the boot path resolves.
+    fn select_fixture(root: &Path, entry: serde_json::Value) {
+        let catalog = root.join("openpilot/selfdrive/modeld/model_catalog");
+        fs::create_dir_all(&catalog).unwrap();
+        fs::write(
+            catalog.join("catalog.json"),
+            json!({"n16": entry}).to_string(),
+        )
+        .unwrap();
+        crate::library::set_repository_for_test(Some(root.to_owned()));
+    }
+
+    #[test]
+    fn offline_bcm_without_python_is_ready_for_native_worker() {
+        let Some(src) = std::env::var_os("USBGPU_TEST_ASSETS_DIR") else {
+            eprintln!("requires extracted USBGPU_TEST_ASSETS_DIR");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let assets = root.join("assets");
+        let data = b"offline-bcm-pickle";
+        let mut entry =
+            crate::library::current().catalog().unwrap()["behavior-conditioning"].clone();
+        fixture_assets(
+            Path::new(&src),
+            &assets,
+            data,
+            entry["egpu"]["sha256"].as_str().unwrap(),
+        );
+        let host = format!("https://{}.invalid", "a".repeat(64));
+        let url = format!("{host}/manifest.json");
+        entry["manifest_url"] = json!(url);
+        entry["egpu"]["url"] = json!(format!("{host}/big_driving_tinygrad.pkl"));
+        entry["egpu"]["sha256"] = json!(sha256_bytes(data));
+        entry["egpu"]["size"] = json!(data.len());
+        let model: Manifest = serde_json::from_value(entry["egpu"].clone()).unwrap();
+        select_fixture(root, entry.clone());
+        let cfg = Config {
+            paths: Paths {
+                cache: root.join("cache"),
+                models: root.join("models"),
+                assets,
+            },
+            devices: root.join("usb"),
+            identity_root: root.join("id"),
+            runner: "/bin/true".into(),
+            worker: "/bin/true".into(),
+        };
+        let cache = &cfg.paths.cache;
+        let dir = precompiled::root(&model, cache);
+        fs::create_dir_all(&dir).unwrap();
+        let pickle = dir.join("model.pkl");
+        let cached = cache.join(model.cache_filename());
+        fs::write(&pickle, data).unwrap();
+        let cancelled = AtomicBool::new(false);
+        for fast in [true, false] {
+            assert_eq!(
+                background::prepare_for_startup_with_options(
+                    &cfg.paths, &url, false, fast, &cancelled
+                )
+                .unwrap(),
+                background::Delivery::Delivered
+            );
+            assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Ready);
+            let (path, selected) = model::compiled_selection(&cfg.paths).unwrap();
+            assert_eq!(path, pickle);
+            assert_eq!(fs::read(&cached).unwrap(), data);
+            let binding =
+                crate::worker_artifact::bind(&path, &cfg.paths.assets, &selected.sha256).unwrap();
+            assert!(binding.native());
+            let identity = crate::model_delivery::packaged::identity(&path).unwrap();
+            assert_eq!(identity["kind"], "native-generic-hcq");
+            assert_eq!(identity["pickle"]["sha256"], selected.sha256);
+            crate::worker_artifact::prepare(
+                &path,
+                &cfg.paths.assets,
+                [1344, 760],
+                Some(binding.manifest_sha256()),
+            )
+            .unwrap();
+            assert!(!dir.join("installed.json").exists());
+            assert!(!dir.join("runtime-f0660608e381557a").exists());
+            fs::remove_file(&pickle).unwrap(); // second startup has only the root cache
+        }
+        let mut python = entry.clone();
+        python["egpu"]["python_only"] = json!(true);
+        select_fixture(root, python);
+        assert!(precompiled::bundled(&model, cache, &cfg.paths.assets, true)
+            .unwrap()
+            .is_none());
+        select_fixture(root, entry);
+        fs::write(dir.join("rejected"), &model.sha256).unwrap();
+        assert!(precompiled::bundled(&model, cache, &cfg.paths.assets, true)
+            .unwrap()
+            .is_none());
+        crate::library::set_repository_for_test(None);
+    }
+
+    #[test]
+    fn boot_prepare_with_real_assets_tracks_companion_calls_and_smoke_timeout_and_cancel() {
+        // Test record_failed_attempt Timeout -> Preparation::TimedOut directly (always runs).
+        let t0 = tempfile::tempdir().unwrap();
+        let (paths0, model0, root0) =
+            setup_known_generic_install(t0.path(), t0.path().join("empty"));
+        let cfg0 = Config {
+            paths: paths0,
+            devices: t0.path().join("no-usb"),
+            identity_root: t0.path().join("id"),
+            runner: PathBuf::from("/bin/true"),
+            worker: PathBuf::from("/bin/true"),
+        };
+        let res = record_failed_attempt(
+            &cfg0,
+            &model0,
+            &root0.join("model.pkl"),
+            Failed {
+                detail: "smoke timeout".into(),
+                kind: failure::Kind::Timeout,
+                worker: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(res, Preparation::TimedOut);
+
+        // Full real-assets cold/warm/3->1/tamper/cancel test when harness provides extracted usbgpu-assets.
+        let Some(src_assets) = std::env::var_os("USBGPU_TEST_ASSETS_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let assets_dir = temp.path().join("assets");
+        let p_data = b"synthetic-egpu-pickle-v1";
+        let r_data = b"synthetic-egpu-runtime-v1";
+        let p_sha = sha256_bytes(p_data);
+        let r_sha = sha256_bytes(r_data);
+
+        let checkpoint = fixture_assets(
+            &src_assets,
+            &assets_dir,
+            p_data,
+            "b4dead3ee091d66ab002a6b8e716c26f4f79e3c931e4be5f48e017ba92f6e960",
+        );
+
         // Set up fake device identity, USB presence (0x174c:0x2463 ASM2464), cache, and stub runner/worker.
         let id_root = temp.path().join("id");
         fs::create_dir_all(id_root.join("sys/firmware/devicetree/base")).unwrap();
         fs::create_dir_all(id_root.join("etc")).unwrap();
         fs::create_dir_all(id_root.join("proc/sys/kernel")).unwrap();
-        fs::write(id_root.join("sys/firmware/devicetree/base/model"), "comma tizi\0").unwrap();
+        fs::write(
+            id_root.join("sys/firmware/devicetree/base/model"),
+            "comma tizi\0",
+        )
+        .unwrap();
         fs::write(id_root.join("etc/machine-id"), "abcdef123456\n").unwrap();
         fs::write(id_root.join("VERSION"), "19.8-carrot-bt1\n").unwrap();
         fs::write(id_root.join("proc/sys/kernel/osrelease"), "5.10.0\n").unwrap();
@@ -745,7 +866,10 @@ mod p03_p13_tests {
         let worker_bin = temp.path().join("worker");
         write_script(
             &runner_bin,
-            &format!("#!/bin/sh\necho \"SMOKE:$*\" >> \"{}\"\nexit 0\n", smoke_log.display()),
+            &format!(
+                "#!/bin/sh\necho \"SMOKE:$*\" >> \"{}\"\nexit 0\n",
+                smoke_log.display()
+            ),
         );
         write_script(&worker_bin, "#!/bin/sh\nexit 0\n");
 
@@ -763,6 +887,10 @@ mod p03_p13_tests {
         let selected_url = std::env::var("CARROT_BIG_MODEL_MANIFEST")
             .unwrap_or_else(|_| "https://test.invalid/manifest.json".into());
         fs::write(cache.join(model.cache_filename()), p_data).unwrap();
+        select_fixture(
+            temp.path(),
+            json!({"manifest_url": selected_url, "egpu": model}),
+        );
         state::bind_manifest(&cache, &model, &selected_url).unwrap();
         let install_root = cache.join("precompiled").join(&p_sha);
         let r_dir = format!("runtime-{}", &r_sha[..16]);
@@ -805,7 +933,11 @@ mod p03_p13_tests {
         let c0 = assets::validate_calls();
         assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Ready);
         let c1 = assets::validate_calls();
-        assert_eq!(c1 - c0, 1, "cold boot must validate companions once, not twice");
+        assert_eq!(
+            c1 - c0,
+            1,
+            "cold boot must validate companions once, not twice"
+        );
         assert_eq!(
             fs::read_to_string(&smoke_log).unwrap().lines().count(),
             1,
@@ -855,6 +987,6 @@ mod p03_p13_tests {
         assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Unavailable);
         assert!(!install_root.join("boot_validation.json").exists());
         assert!(install_root.join("last_failure.json").is_file());
-        let _ = background::prepare_for_startup;
+        crate::library::set_repository_for_test(None);
     }
 }

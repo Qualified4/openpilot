@@ -52,6 +52,7 @@ struct DeliveryConfig<'a> {
     paths: &'a Paths,
     manifest_url: &'a str,
     network_wait_seconds: f64,
+    startup: bool,
     startup_fast_path: bool,
 }
 
@@ -191,10 +192,26 @@ fn update(
         {
             super::precompiled::listed_generic(&active, &config.paths.cache)?.is_some()
         } else {
-            super::precompiled::installed(&active, &config.paths.cache, &config.paths.assets)?
-                .is_some()
+            super::precompiled::installed_runtime(
+                &active,
+                &config.paths.cache,
+                &config.paths.assets,
+            )?
+            .is_some()
         };
-        if already_installed {
+        let native = !already_installed
+            && config.startup
+            && super::precompiled::bundled(
+                &active,
+                &config.paths.cache,
+                &config.paths.assets,
+                true,
+            )?
+            .is_some();
+        if native {
+            eprintln!("eGPU startup: Python fallback unavailable; using verified local HCQ without network");
+        }
+        if already_installed || native {
             reporter.update(
                 Phase::Compiled,
                 complete(),
@@ -314,6 +331,7 @@ pub fn run_retrying(
             paths: config.paths,
             manifest_url: config.manifest_url,
             network_wait_seconds: config.network_wait_seconds,
+            startup: false,
             startup_fast_path: false,
         },
         retry_network,
@@ -346,6 +364,7 @@ pub fn prepare_for_startup_with_options(
             paths,
             manifest_url,
             network_wait_seconds: 0.0,
+            startup: true,
             startup_fast_path: defer_companion_verify,
         },
         retry_network,

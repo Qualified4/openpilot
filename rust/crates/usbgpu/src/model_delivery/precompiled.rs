@@ -55,7 +55,10 @@ fn package(catalog: &Catalog, assets: &Path) -> Result<Binding, Error> {
             "native model checkpoint differs from precompiled catalog".into(),
         ));
     }
-    Ok(Binding::from_verified_package(package, &catalog.pickle.sha256))
+    Ok(Binding::from_verified_package(
+        package,
+        &catalog.pickle.sha256,
+    ))
 }
 
 pub(super) struct BootVerified {
@@ -118,12 +121,68 @@ pub fn root(model: &Manifest, cache: &Path) -> PathBuf {
     cache.join("precompiled").join(&model.sha256)
 }
 
+fn bundled_candidate(model: &Manifest, dir: &Path, assets: &Path) -> Result<bool, Error> {
+    let companions = assets.join("models").join(&model.sha256);
+    Ok(model.precompiled_only()
+        && !dir.join("rejected").exists()
+        && !std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|v| v == "0")
+        && ["manifest.json", "model.hcq.json", "model.hcq-meta.json"]
+            .iter()
+            .all(|file| companions.join(file).is_file())
+        && packaged::catalog_model(&dir.join("model.pkl"))?
+            .is_some_and(|pin| pin.size == model.size))
+}
+
+/// A fully installed Python fallback is optional for catalog-pinned native
+/// models. Keep rejection, pickle integrity, and worker admission mandatory.
+pub(super) fn bundled(
+    model: &Manifest,
+    cache: &Path,
+    assets: &Path,
+    publish: bool,
+) -> Result<Option<PathBuf>, Error> {
+    let dir = root(model, cache);
+    let path = dir.join("model.pkl");
+    if !bundled_candidate(model, &dir, assets)? {
+        return Ok(None);
+    }
+    for parent in [cache.join("precompiled"), dir] {
+        if publish && !parent.try_exists()? {
+            fs::create_dir(&parent)?;
+        }
+        if !parent.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            return Ok(None);
+        }
+    }
+    if !packaged::digest_cache::verified(&path, model)? {
+        if !publish {
+            return Ok(None);
+        }
+        let source = cache.join(model.cache_filename());
+        if !super::state::link_verified(&source, &path, model, &mut |_| Ok(()))? {
+            return Ok(None);
+        }
+    }
+    let binding = crate::worker_artifact::bind(&path, assets, &model.sha256)?;
+    Ok(binding.native().then_some(path))
+}
+
 /// Check native readiness without treating a Python import as an execution provider.
 pub fn installed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option<PathBuf>, Error> {
+    if let Some(path) = installed_runtime(model, cache, assets)? {
+        return Ok(Some(path));
+    }
+    bundled(model, cache, assets, false)
+}
+
+// Background delivery still installs the optional Python fallback.
+pub(super) fn installed_runtime(
+    model: &Manifest,
+    cache: &Path,
+    assets: &Path,
+) -> Result<Option<PathBuf>, Error> {
     let root = root(model, cache);
     let Some(catalog) = marker(&root, model)? else {
-        // A native-package-only install would run the Rust native worker;
-        // wait for carrot's artifacts instead unless that worker is forced.
         if native_worker_forced() {
             return packaged::installed(model, cache, assets);
         }
@@ -140,6 +199,14 @@ pub fn installed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option
 /// precompiled_model.installed() looks at. For status shown every few seconds; loading still uses `installed`.
 pub fn listed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option<PathBuf>, Error> {
     let root = root(model, cache);
+    if bundled_candidate(model, &root, assets)?
+        && root
+            .join("model.pkl")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == model.size)
+    {
+        return Ok(Some(root.join("model.pkl")));
+    }
     let Some(catalog) = marker(&root, model)? else {
         if native_worker_forced() {
             return packaged::installed(model, cache, assets);
@@ -200,7 +267,7 @@ pub fn ensure_fallible(
 ) -> Result<Option<PathBuf>, Error> {
     let native = native_worker_forced();
     let dir = root(model, cache);
-    let existing = match installed(model, cache, assets) {
+    let existing = match installed_runtime(model, cache, assets) {
         Ok(value) => value,
         Err(error) => {
             let _ = super::validation::invalidate(&dir);
@@ -412,7 +479,10 @@ mod tests {
     #[test]
     fn status_reads_the_installed_files_and_loading_still_checks_the_companions() {
         let directory = tempfile::tempdir().unwrap();
-        let (cache, assets) = (directory.path().join("cache"), directory.path().join("assets"));
+        let (cache, assets) = (
+            directory.path().join("cache"),
+            directory.path().join("assets"),
+        );
         fs::create_dir_all(&assets).unwrap();
         let (model, root) = install(&cache);
         assert_eq!(
@@ -432,24 +502,36 @@ mod tests {
     #[test]
     fn an_existing_python_only_cache_with_another_runtime_is_not_installed() {
         let directory = tempfile::tempdir().unwrap();
-        let (cache, assets) = (directory.path().join("cache"), directory.path().join("assets"));
+        let (cache, assets) = (
+            directory.path().join("cache"),
+            directory.path().join("assets"),
+        );
         fs::create_dir_all(&assets).unwrap();
         let (model, root) = install(&cache);
         // The repository pins a different runtime than the cached installed.json.
         crate::library::mark_python_only_for_test(DIGEST, Some((&"1".repeat(64), 1)));
         assert_eq!(installed(&model, &cache, &assets).unwrap(), None);
         assert_eq!(listed(&model, &cache, &assets).unwrap(), None);
-        assert!(root.join("installed.json").is_file(), "the cache itself is untouched");
+        assert!(
+            root.join("installed.json").is_file(),
+            "the cache itself is untouched"
+        );
     }
 
     #[test]
     fn an_existing_python_only_cache_with_its_pinned_runtime_is_installed() {
         let directory = tempfile::tempdir().unwrap();
-        let (cache, assets) = (directory.path().join("cache"), directory.path().join("assets"));
+        let (cache, assets) = (
+            directory.path().join("cache"),
+            directory.path().join("assets"),
+        );
         fs::create_dir_all(&assets).unwrap();
         let (model, root) = install(&cache);
         crate::library::mark_python_only_for_test(DIGEST, Some((&"0".repeat(64), 1)));
-        assert_eq!(listed(&model, &cache, &assets).unwrap(), Some(root.join("model.pkl")));
+        assert_eq!(
+            listed(&model, &cache, &assets).unwrap(),
+            Some(root.join("model.pkl"))
+        );
     }
 
     /// A local model server that records every request path and answers

@@ -211,27 +211,37 @@ fn reuse_installed_pickle(
     target: &Path,
     observe: &mut impl FnMut(Event) -> Result<(), Error>,
 ) -> Result<bool, Error> {
-    let plain = |path: &Path, directory: bool| {
-        fs::symlink_metadata(path).is_ok_and(|meta| {
-            let kind = meta.file_type();
-            !kind.is_symlink()
-                && if directory {
-                    kind.is_dir()
-                } else {
-                    kind.is_file()
-                }
-        })
-    };
+    if !model.precompiled_only() {
+        return Ok(false);
+    }
     let precompiled = cache.join("precompiled");
     let root = precompiled.join(&model.sha256);
-    let installed = root.join("model.pkl");
-    if !model.precompiled_only()
-        || fs::symlink_metadata(target).is_ok()
-        || !plain(&precompiled, true)
-        || !plain(&root, true)
-        || !plain(&installed, false)
-        || fs::symlink_metadata(&installed)?.len() != model.size
-    {
+    for dir in [&precompiled, &root] {
+        match dir.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                eprintln!(
+                    "eGPU reuse skipped: {} not a plain directory",
+                    dir.display()
+                );
+                return Ok(false);
+            }
+            Err(error) => {
+                eprintln!("eGPU reuse skipped: {}: {error}", dir.display());
+                return Ok(false);
+            }
+        }
+    }
+    link_verified(&root.join("model.pkl"), target, model, observe)
+}
+
+pub(super) fn link_verified(
+    installed: &Path,
+    target: &Path,
+    model: &Manifest,
+    observe: &mut impl FnMut(Event) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    if !matching_size(installed, model.size) {
         return Ok(false);
     }
     let mut staging = target.as_os_str().to_os_string();
@@ -242,15 +252,26 @@ fn reuse_installed_pickle(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    if let Err(error) = fs::hard_link(&installed, &staging) {
-        eprintln!("installed eGPU pickle not reused: {error}");
+    if let Err(error) = fs::hard_link(installed, &staging) {
+        eprintln!(
+            "installed eGPU pickle not reused: {} -> {}: {error}",
+            installed.display(),
+            target.display()
+        );
         return Ok(false);
     }
     let verified = (|| -> Result<bool, Error> {
         observe(Event::Verifying)?;
-        Ok(plain(&staging, false)
-            && fs::symlink_metadata(&staging)?.len() == model.size
-            && super::sha256(&staging)? == model.sha256)
+        if !matching_size(&staging, model.size)
+            || !super::packaged::digest_cache::verified(&staging, model)?
+        {
+            eprintln!(
+                "eGPU reuse skipped: {} SHA-256 mismatch or file changed",
+                installed.display()
+            );
+            return Ok(false);
+        }
+        Ok(true)
     })();
     match verified {
         Ok(true) => match fs::rename(&staging, target) {
@@ -269,6 +290,22 @@ fn reuse_installed_pickle(
             Err(error)
         }
     }
+}
+
+fn matching_size(path: &Path, size: u64) -> bool {
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => {
+            eprintln!("eGPU cache: {} not a regular file", path.display())
+        }
+        Ok(meta) if meta.len() != size => eprintln!(
+            "eGPU cache: {} size {} expected {size}",
+            path.display(),
+            meta.len()
+        ),
+        Ok(_) => return true,
+        Err(error) => eprintln!("eGPU cache: {}: {error}", path.display()),
+    }
+    false
 }
 
 /// Download and atomically select a verified model, retaining the previous model.
@@ -312,10 +349,22 @@ pub fn ensure_fallible(
         .active
         .as_ref()
         .is_none_or(|active| active.sha256 != model.sha256);
-    if !changed && target.is_file() && target.metadata()?.len() == model.size {
+    // Keep the warm active path cheap. Native admission verifies the
+    // installed pickle (or its staged link) before it can be selected.
+    if !changed && matching_size(&target, model.size) {
         return Ok((target, false));
     }
-    let target = if reuse_installed_pickle(model, cache, &target, observe)? {
+    let cached = if changed && model.precompiled_only() && matching_size(&target, model.size) {
+        observe(Event::Verifying)?;
+        let valid = super::packaged::digest_cache::verified(&target, model)?;
+        if !valid {
+            eprintln!("eGPU cache: {} SHA-256 mismatch", target.display());
+        }
+        valid
+    } else {
+        false
+    };
+    let target = if cached || reuse_installed_pickle(model, cache, &target, observe)? {
         target
     } else {
         download_fallible(

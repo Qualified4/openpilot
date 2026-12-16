@@ -85,7 +85,6 @@ impl Bench {
             worker: PathBuf::new(),
             assets: PathBuf::new(),
             camera: CAMERA,
-            identity_file: PathBuf::new(),
             identity: serde_json::json!({"format": "comma-generic-onnx"}),
             asset_manifest_sha256: String::new(),
             model_sha256: String::new(),
