@@ -126,13 +126,16 @@ impl Controller {
         }
         if let Some(pose) = &self.calibrated_pose {
             let control = views.control()?;
+            let parameters = views.parameters()?;
             let input = ActuationInput {
                 longitudinal_active: control.get_long_active(),
                 lateral_active: control.get_lat_active(),
                 steering_pressed: cs.get_steering_pressed(),
                 ego_acceleration: f64::from(cs.get_a_ego()),
                 ego_speed: f64::from(cs.get_v_ego()),
-                roll: f64::from(views.parameters()?.get_roll()),
+                roll: f64::from(parameters.get_roll()),
+                parameters_valid: parameters.get_valid(),
+                curvature: f64::from(views.controls()?.get_curvature()),
             };
             if let Some(excessive) = self.excessive_actuation_check.update(&input, pose)? {
                 if !self.excessive_actuation {

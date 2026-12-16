@@ -306,6 +306,26 @@ mod cache_tests {
     use super::*;
 
     #[test]
+    fn offroad_clears_panda_handshake_before_next_drive() {
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::open(root.path(), "d").unwrap();
+        let keys = [
+            "ControlsReady",
+            "FirmwareQueryDone",
+            "ObdMultiplexingChanged",
+            "ObdMultiplexingEnabled",
+        ];
+        for key in keys {
+            params.put_bool(key, true).unwrap();
+            assert!(params.get_bool(key).unwrap());
+        }
+        params.clear(CLEAR_ON_OFFROAD_TRANSITION).unwrap();
+        for key in keys {
+            assert_eq!(params.get(key).unwrap(), None);
+        }
+    }
+
+    #[test]
     fn sees_writes_from_other_handles() {
         let root = tempfile::tempdir().unwrap();
         let first = Params::open(root.path(), "d").unwrap();
