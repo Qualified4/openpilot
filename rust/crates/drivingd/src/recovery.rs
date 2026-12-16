@@ -402,6 +402,14 @@ mod probe_recovery_tests {
     use super::{retryable, retryable_preparation};
 
     #[test]
+    fn usb_access_repair_targets_every_egpu_id() {
+        assert_eq!(
+            openpilot_runtime_core::usb_access::USB_IDS,
+            openpilot_usbgpu::hardware::USB_IDS
+        );
+    }
+
+    #[test]
     fn a_libusb_permission_denial_is_retried() {
         let detail = "RuntimeError: libusb_open: Access denied (insufficient permissions)";
         assert!(retryable(detail, ""));

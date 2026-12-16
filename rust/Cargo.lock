@@ -3136,6 +3136,7 @@ dependencies = [
  "openpilot-modeld",
  "openpilot-msgq",
  "openpilot-params",
+ "openpilot-runtime-core",
  "openpilot-usbgpu",
  "rustix",
  "serde",
@@ -3994,6 +3995,7 @@ dependencies = [
 name = "openpilot-runtime-core"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "tempfile",
  "zmij",
 ]

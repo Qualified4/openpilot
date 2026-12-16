@@ -1,0 +1,519 @@
+//! Grants the comma user access to the eGPU's USB device node.
+//!
+//! AGNOS ships no udev rule for the eGPU, so `/dev/bus/usb/BBB/DDD` stays
+//! `root:root 0664` and libusb_open fails with `LIBUSB_ERROR_ACCESS`. Only
+//! nodes whose sysfs device matches [`USB_IDS`] are touched; every failure is
+//! reported and skipped so it can never stop boot or block a caller for long.
+use rustix::fs::{fstat, major, minor, openat, FileType, Mode, OFlags, CWD};
+use std::{
+    ffi::OsStr,
+    fs,
+    io::Write,
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::fs::OpenOptionsExt,
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+/// eGPU VID:PID pairs; must match `openpilot_usbgpu::hardware::USB_IDS`.
+pub const USB_IDS: [(u16, u16); 2] = [(0xadd1, 0x0001), (0x3801, 0x0001)];
+
+/// Linux `USB_DEVICE_MAJOR`: `/dev/bus/usb/BBB/DDD` nodes.
+pub const USB_DEVICE_MAJOR: u32 = 189;
+
+/// Outer bound on one `sudo` call: the inner `timeout -k 1 3` plus slack.
+pub const SUDO_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub const RULES_PATH: &str = "etc/udev/rules.d/95-usbgpu.rules";
+pub const RULES: &str = "\
+SUBSYSTEM==\"usb\", ATTR{idVendor}==\"3801\", ATTR{idProduct}==\"0001\", MODE=\"0666\"
+SUBSYSTEM==\"usb\", ATTR{idVendor}==\"add1\", ATTR{idProduct}==\"0001\", MODE=\"0666\"
+";
+
+/// Runs one privileged command (`sudo -n <args>` in production) and says whether it succeeded.
+pub type Privileged<'a> = &'a mut dyn FnMut(&[&OsStr]) -> bool;
+
+/// Longest [`run_bounded`] waits for a killed child to exit before giving up on it.
+pub const REAP_GRACE: Duration = Duration::from_millis(500);
+
+/// Waits until `child` exits or `limit` passes; never blocks past `limit`.
+fn wait_bounded(child: &mut Child, limit: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => return None,
+        }
+    }
+}
+
+/// Runs `command` for at most `timeout`. A child still running then is sent
+/// SIGKILL and given [`REAP_GRACE`] to exit; a privileged one the caller
+/// cannot kill is abandoned rather than waited on forever.
+pub fn run_bounded(mut command: Command, timeout: Duration) -> bool {
+    let Ok(mut child) = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(status) = wait_bounded(&mut child, timeout) {
+        return status.success();
+    }
+    let _ = child.kill();
+    if wait_bounded(&mut child, REAP_GRACE).is_none() {
+        eprintln!("eGPU USB access: abandoned unkillable child {}", child.id());
+    }
+    false
+}
+
+/// `sudo -n timeout -k 1 3 <args>`: never waits for a password, and the
+/// privileged command itself is ended by root's `timeout` (TERM at 3 s, KILL
+/// 1 s later), since the unprivileged caller cannot kill it.
+pub fn sudo(args: &[&OsStr]) -> bool {
+    let mut command = Command::new("sudo");
+    command.args(["-n", "timeout", "-k", "1", "3"]).args(args);
+    run_bounded(command, SUDO_TIMEOUT)
+}
+
+fn hex(path: &Path) -> Option<u16> {
+    u16::from_str_radix(fs::read_to_string(path).ok()?.trim(), 16).ok()
+}
+
+fn decimal(path: &Path, max: u16) -> Option<u16> {
+    let text = fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|value| (1..=max).contains(value))
+}
+
+/// An enumerated eGPU: its USB bus and device numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Address {
+    pub bus: u16,
+    pub device: u16,
+}
+
+impl Address {
+    /// `dev/bus/usb/BBB/DDD`, relative to the system root.
+    #[must_use]
+    pub fn node(self) -> PathBuf {
+        PathBuf::from(format!("dev/bus/usb/{:03}/{:03}", self.bus, self.device))
+    }
+    /// The kernel numbers usbfs nodes `(bus - 1) * 128 + (device - 1)` under major 189.
+    #[must_use]
+    pub fn matches(self, rdev_major: u32, rdev_minor: u32) -> bool {
+        rdev_major == USB_DEVICE_MAJOR
+            && u32::from(self.bus - 1) * 128 + u32::from(self.device - 1) == rdev_minor
+    }
+}
+
+/// eGPUs currently enumerated under `root` (`/` on the device).
+#[must_use]
+pub fn addresses(root: &Path) -> Vec<Address> {
+    let Ok(entries) = fs::read_dir(root.join("sys/bus/usb/devices")) else {
+        return Vec::new();
+    };
+    let mut found = entries
+        .flatten()
+        .filter_map(|entry| {
+            let device = entry.path();
+            let id = (
+                hex(&device.join("idVendor"))?,
+                hex(&device.join("idProduct"))?,
+            );
+            if !USB_IDS.contains(&id) {
+                return None;
+            }
+            Some(Address {
+                bus: decimal(&device.join("busnum"), 999)?,
+                device: decimal(&device.join("devnum"), 128)?,
+            })
+        })
+        .collect::<Vec<_>>();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Opens `root/dev/bus/usb/BBB/DDD` one component at a time with
+/// `O_NOFOLLOW`, so no symlink anywhere below `root` is followed, and keeps
+/// the node only when it is the USB character device for `address`.
+fn open_node(root: &Path, address: Address) -> Result<OwnedFd, String> {
+    let node = address.node();
+    let error = |what: &str| format!("{}: {what}", root.join(&node).display());
+    let mut directory = openat(
+        CWD,
+        root,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| error(&e.to_string()))?;
+    let components = node.iter().collect::<Vec<_>>();
+    let (last, parents) = components.split_last().ok_or_else(|| error("empty"))?;
+    for part in parents {
+        directory = openat(
+            &directory,
+            *part,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|e| error(&format!("{}: {e}", Path::new(part).display())))?;
+    }
+    let fd = openat(
+        &directory,
+        *last,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|e| error(&e.to_string()))?;
+    let stat = fstat(&fd).map_err(|e| error(&e.to_string()))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::CharacterDevice {
+        return Err(error("not a character device"));
+    }
+    if !address.matches(major(stat.st_rdev), minor(stat.st_rdev)) {
+        return Err(error("not this eGPU's USB device"));
+    }
+    Ok(fd)
+}
+
+fn mode(fd: &OwnedFd) -> Option<u32> {
+    fstat(fd).ok().map(|stat| stat.st_mode & 0o7777)
+}
+
+/// Makes each eGPU node `0666`. chmod goes through `/proc/<pid>/fd`'s link to
+/// the already verified inode, so a node replaced after the check is never
+/// the target; nodes already open to everyone are left alone. Returns how
+/// many nodes were changed.
+pub fn grant(root: &Path, run: Privileged<'_>) -> usize {
+    let mut changed = 0;
+    for address in addresses(root) {
+        let fd = match open_node(root, address) {
+            Ok(fd) => fd,
+            Err(error) => {
+                eprintln!("eGPU USB access: {error}");
+                continue;
+            }
+        };
+        if mode(&fd).is_some_and(|mode| mode & 0o666 == 0o666) {
+            continue;
+        }
+        let pinned = PathBuf::from(format!(
+            "/proc/{}/fd/{}",
+            std::process::id(),
+            fd.as_raw_fd()
+        ));
+        let node = root.join(address.node());
+        // Only the held inode, never the path again: a failure is reported, not retried.
+        let _ = run(&["chmod".as_ref(), "0666".as_ref(), pinned.as_os_str()]);
+        if mode(&fd).is_some_and(|mode| mode & 0o666 == 0o666) {
+            eprintln!("eGPU USB access: granted {}", node.display());
+            changed += 1;
+        } else {
+            eprintln!("eGPU USB access: chmod {} failed", node.display());
+        }
+    }
+    changed
+}
+
+/// A staged file created exclusively with mode 0600; removed on drop.
+struct Staged(PathBuf);
+
+impl Staged {
+    fn create(contents: &str) -> std::io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let mut last = None;
+        for _ in 0..16 {
+            let path = std::env::temp_dir().join(format!(
+                "95-usbgpu.rules.{}.{}.{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.subsec_nanos())
+            ));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let staged = Self(path);
+                    file.write_all(contents.as_bytes())?;
+                    file.sync_all()?;
+                    return Ok(staged);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| std::io::ErrorKind::AlreadyExists.into()))
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Installs [`RULES`] so a replugged or late eGPU is opened to everyone too.
+/// Writes only when the rule is missing or different; a read-only `/etc` or
+/// missing sudo is reported and skipped. Returns whether the rule is in place.
+pub fn install_rules(root: &Path, run: Privileged<'_>) -> bool {
+    let target = root.join(RULES_PATH);
+    if fs::read_to_string(&target).is_ok_and(|text| text == RULES) {
+        return true;
+    }
+    let staged = match Staged::create(RULES) {
+        Ok(staged) => staged,
+        Err(error) => {
+            eprintln!("eGPU udev rule: staging failed: {error}");
+            return false;
+        }
+    };
+    let installed = run(&[
+        "install".as_ref(),
+        "-m".as_ref(),
+        "0644".as_ref(),
+        staged.0.as_os_str(),
+        target.as_os_str(),
+    ]);
+    drop(staged);
+    if !installed {
+        eprintln!(
+            "eGPU udev rule: cannot write {} (read-only?)",
+            target.display()
+        );
+        return false;
+    }
+    if !run(&[
+        "udevadm".as_ref(),
+        "control".as_ref(),
+        "--reload-rules".as_ref(),
+    ]) {
+        eprintln!("eGPU udev rule: reload failed");
+    }
+    for vendor in ["--attr-match=idVendor=3801", "--attr-match=idVendor=add1"] {
+        let _ = run(&[
+            "udevadm".as_ref(),
+            "trigger".as_ref(),
+            "--subsystem-match=usb".as_ref(),
+            vendor.as_ref(),
+            "--attr-match=idProduct=0001".as_ref(),
+        ]);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{ffi::OsString, os::unix::fs::PermissionsExt};
+
+    fn device(root: &Path, name: &str, vendor: &str, product: &str, bus: &str, number: &str) {
+        let path = root.join("sys/bus/usb/devices").join(name);
+        fs::create_dir_all(&path).unwrap();
+        for (file, value) in [
+            ("idVendor", vendor),
+            ("idProduct", product),
+            ("busnum", bus),
+            ("devnum", number),
+        ] {
+            fs::write(path.join(file), format!("{value}\n")).unwrap();
+        }
+    }
+
+    fn at(bus: u16, device: u16) -> Address {
+        Address { bus, device }
+    }
+
+    #[test]
+    fn addresses_match_only_egpu_ids() {
+        let root = tempfile::tempdir().unwrap();
+        device(root.path(), "4-1", "3801", "0001", "4", "2");
+        device(root.path(), "3-1", "add1", "0001", "3", "7");
+        device(root.path(), "1-1", "bbaa", "ddcc", "1", "3"); // panda
+        device(root.path(), "2-1", "3801", "0002", "2", "4"); // other product
+        device(root.path(), "usb1", "1d6b", "0002", "1", "1"); // root hub
+        assert_eq!(addresses(root.path()), vec![at(3, 7), at(4, 2)]);
+        assert_eq!(at(4, 2).node(), Path::new("dev/bus/usb/004/002"));
+    }
+
+    #[test]
+    fn addresses_refuse_path_escapes() {
+        let root = tempfile::tempdir().unwrap();
+        device(root.path(), "4-1", "3801", "0001", "../../etc", "2");
+        device(root.path(), "4-2", "3801", "0001", "4", "/2");
+        device(root.path(), "4-3", "3801", "0001", "0", "2");
+        device(root.path(), "4-4", "3801", "0001", "4", "129");
+        assert!(addresses(root.path()).is_empty());
+    }
+
+    #[test]
+    fn rdev_must_be_this_usb_device() {
+        // /dev/bus/usb/004/002 is 189:385 on the device.
+        assert!(at(4, 2).matches(189, 385));
+        assert!(at(1, 1).matches(189, 0));
+        assert!(!at(4, 2).matches(189, 386)); // re-enumerated as another device
+        assert!(!at(4, 2).matches(1, 385)); // not usbfs (e.g. /dev/null is 1:3)
+    }
+
+    fn grant_runs(root: &Path) -> (usize, usize) {
+        let mut calls = 0;
+        let changed = grant(root, &mut |_| {
+            calls += 1;
+            true
+        });
+        (changed, calls)
+    }
+
+    #[test]
+    fn grant_refuses_symlinked_node_and_parent() {
+        let root = tempfile::tempdir().unwrap();
+        device(root.path(), "4-1", "3801", "0001", "4", "2");
+        let bus = root.path().join("dev/bus/usb/004");
+        fs::create_dir_all(&bus).unwrap();
+        std::os::unix::fs::symlink("/dev/null", bus.join("002")).unwrap();
+        assert_eq!(grant_runs(root.path()), (0, 0));
+
+        // An intermediate directory that is a symlink is refused too.
+        let other = tempfile::tempdir().unwrap();
+        device(other.path(), "4-1", "3801", "0001", "4", "2");
+        fs::create_dir_all(other.path().join("dev/bus")).unwrap();
+        std::os::unix::fs::symlink(
+            root.path().join("dev/bus/usb"),
+            other.path().join("dev/bus/usb"),
+        )
+        .unwrap();
+        fs::remove_file(bus.join("002")).unwrap();
+        fs::write(bus.join("002"), "").unwrap();
+        assert!(open_node(other.path(), at(4, 2))
+            .unwrap_err()
+            .contains("usb:"));
+        assert_eq!(grant_runs(other.path()), (0, 0));
+    }
+
+    #[test]
+    fn grant_refuses_regular_file_and_foreign_device() {
+        let root = tempfile::tempdir().unwrap();
+        device(root.path(), "4-1", "3801", "0001", "4", "2");
+        let bus = root.path().join("dev/bus/usb/004");
+        fs::create_dir_all(&bus).unwrap();
+        fs::write(bus.join("002"), "").unwrap();
+        fs::set_permissions(bus.join("002"), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(open_node(root.path(), at(4, 2))
+            .unwrap_err()
+            .contains("character"));
+        assert_eq!(grant_runs(root.path()), (0, 0));
+    }
+
+    #[test]
+    fn grant_failure_is_not_fatal() {
+        let root = tempfile::tempdir().unwrap();
+        device(root.path(), "4-1", "3801", "0001", "4", "2"); // node missing
+        assert_eq!(grant(root.path(), &mut |_| false), 0);
+        assert_eq!(grant(Path::new("/nonexistent-root"), &mut |_| true), 0);
+    }
+
+    #[test]
+    fn hung_command_is_killed_at_the_timeout() {
+        let started = Instant::now();
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        assert!(!run_bounded(command, Duration::from_millis(200)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(run_bounded(Command::new("true"), SUDO_TIMEOUT));
+        assert!(!run_bounded(Command::new("false"), SUDO_TIMEOUT));
+        assert!(!run_bounded(
+            Command::new("/nonexistent/command"),
+            SUDO_TIMEOUT
+        ));
+    }
+
+    #[test]
+    fn unkillable_child_is_abandoned_not_waited_on() {
+        // Stands in for a root child the caller's SIGKILL cannot reach.
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let started = Instant::now();
+        assert!(wait_bounded(&mut child, REAP_GRACE).is_none());
+        let waited = started.elapsed();
+        assert!(
+            waited >= REAP_GRACE && waited < Duration::from_secs(2),
+            "{waited:?}"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn install_rules_stages_exclusively_and_is_idempotent() {
+        let root = tempfile::tempdir().unwrap();
+        let mut calls: Vec<Vec<OsString>> = Vec::new();
+        let mut staged_path = None;
+        let target = root.path().join(RULES_PATH);
+        let mut run = |args: &[&OsStr]| {
+            calls.push(args.iter().map(|arg| (*arg).to_owned()).collect());
+            if args[0] == "install" {
+                let staged = Path::new(args[3]);
+                assert_eq!(fs::read_to_string(staged).unwrap(), RULES);
+                let metadata = fs::symlink_metadata(staged).unwrap();
+                assert!(metadata.is_file());
+                assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+                assert_eq!(args[4], target.as_os_str());
+                staged_path = Some(staged.to_owned());
+                fs::create_dir_all(target.parent().unwrap()).unwrap();
+                fs::copy(staged, args[4]).unwrap();
+            }
+            true
+        };
+        assert!(install_rules(root.path(), &mut run));
+        assert!(!staged_path.unwrap().exists());
+        assert_eq!(fs::read_to_string(&target).unwrap(), RULES);
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[1], ["udevadm", "control", "--reload-rules"]);
+        assert_eq!(
+            calls[3],
+            [
+                "udevadm",
+                "trigger",
+                "--subsystem-match=usb",
+                "--attr-match=idVendor=add1",
+                "--attr-match=idProduct=0001"
+            ]
+        );
+        calls.clear();
+        assert!(install_rules(root.path(), &mut |args: &[&OsStr]| {
+            calls.push(args.iter().map(|arg| (*arg).to_owned()).collect());
+            true
+        }));
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn install_rules_read_only_etc_is_fail_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut staged_path = None;
+        assert!(!install_rules(root.path(), &mut |args: &[&OsStr]| {
+            assert_eq!(args[0], "install", "nothing runs after a failed install");
+            assert_eq!(fs::read_to_string(args[3]).unwrap(), RULES);
+            staged_path = Some(PathBuf::from(args[3]));
+            false
+        }));
+        assert!(!staged_path.unwrap().exists());
+        assert!(!root.path().join(RULES_PATH).exists());
+    }
+}

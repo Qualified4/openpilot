@@ -91,6 +91,13 @@ impl Preparation {
         startup: bool,
         progress: &LoadProgress,
     ) -> Result<UsbModel, Error> {
+        // On this background thread, never the frame loop: open the eGPU's
+        // USB node when udev left it root-only (late enumeration, replug,
+        // no rule on a read-only /etc). A no-op when it is already open.
+        openpilot_runtime_core::usb_access::grant(
+            std::path::Path::new("/"),
+            &mut openpilot_runtime_core::usb_access::sudo,
+        );
         let identity: serde_json::Value = serde_json::from_slice(&fs::read(&self.identity_file)?)
             .map_err(openpilot_usbgpu::Error::from)?;
         if identity != self.identity

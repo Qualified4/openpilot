@@ -89,6 +89,10 @@ pub(super) fn agnos(
         .args(["chmod", "660"])
         .args(&devices)
         .status();
+    // AGNOS has no udev rule for the eGPU: its node stays root:root 0664.
+    let mut sudo = openpilot_runtime_core::usb_access::sudo;
+    openpilot_runtime_core::usb_access::install_rules(&paths.system, &mut sudo);
+    openpilot_runtime_core::usb_access::grant(&paths.system, &mut sudo);
     let confirmation = env::var_os("AGNOS_UPDATE_CONFIRMATION_FILE")
         .map_or_else(|| paths.data.join("agnos-update-confirmed"), Into::into);
     if fs::read_to_string(paths.system.join("VERSION"))
