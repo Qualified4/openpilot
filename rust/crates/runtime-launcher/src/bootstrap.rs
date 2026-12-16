@@ -1986,7 +1986,11 @@ mod p0_4_launcher_tests {
         assert!(model_boot_fallback(std::process::ExitStatus::from_raw(76 << 8), false).unwrap());
         assert!(model_boot_fallback(std::process::ExitStatus::from_raw(1 << 8), false).is_err());
 
-        for (boot_rc, expect_fallback) in [(76, "1"), (0, "")] {
+        // 2026-12-16 13:56: a boot without DNS set the boot-wide failure flag.
+        // Preparation exit 69 (no network) leaves it off; any other failure sets it.
+        for (prepare_rc, boot_rc, expect_fallback) in
+            [(0, 76, "1"), (0, 0, ""), (69, 0, ""), (1, 0, "1")]
+        {
             let temp = tempfile::tempdir().unwrap();
             let paths = Paths {
                 repository: temp.path().join("openpilot"),
@@ -2005,7 +2009,7 @@ mod p0_4_launcher_tests {
             write_script(
                 &paths.repository.join("rust/bin/openpilot-usbgpu-model"),
                 &format!(
-                    "#!/bin/sh\necho \"MODEL:$*\" >> \"{}\"\ncase \"$1\" in\n  --freeze-boot|--present|--prepare-for-startup) exit 0 ;;\n  --boot) exit {boot_rc} ;;\n  *) exit 0 ;;\nesac\n",
+                    "#!/bin/sh\necho \"MODEL:$*\" >> \"{}\"\ncase \"$1\" in\n  --freeze-boot|--present) exit 0 ;;\n  --prepare-for-startup) exit {prepare_rc} ;;\n  --boot) exit {boot_rc} ;;\n  *) exit 0 ;;\nesac\n",
                     events.display(),
                 ),
             );
@@ -2071,7 +2075,13 @@ mod p0_4_launcher_tests {
             );
             assert!(
                 log.contains(&format!("MANAGER:STARTUP_FAILED={expect_fallback}\n")),
-                "boot_rc={boot_rc} expected STARTUP_FAILED={expect_fallback:?}, got:\n{log}"
+                "prepare_rc={prepare_rc} boot_rc={boot_rc} expected STARTUP_FAILED={expect_fallback:?}, got:\n{log}"
+            );
+            assert!(
+                log.lines()
+                    .filter(|line| line.contains("--prepare-for-startup"))
+                    .all(|line| !line.contains("--retry-network")),
+                "boot-time preparation must not wait on the network: {log}"
             );
         }
     }

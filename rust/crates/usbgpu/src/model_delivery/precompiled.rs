@@ -19,10 +19,17 @@ fn marker(root: &Path, model: &Manifest) -> Result<Option<Catalog>, Error> {
         Ok(value) => value,
         Err(_) => return Ok(None),
     };
-    let Some(url) = value["catalog_url"].as_str() else {
-        return Ok(None);
+    // An install written before `catalog_url` was recorded names its catalog
+    // only implicitly: the precompiled.json beside the model, as `catalog_url`
+    // derives it. The catalog is still fully parsed against the model digest.
+    let url = match value["catalog_url"].as_str() {
+        Some(url) => url.to_owned(),
+        None => match catalog_url(model) {
+            Ok(url) => url,
+            Err(_) => return Ok(None),
+        },
     };
-    match Catalog::parse(&bytes, &model.sha256, url) {
+    match Catalog::parse(&bytes, &model.sha256, &url) {
         Ok(catalog) => Ok(Some(catalog)),
         Err(Error::Invalid(_) | Error::Json(_)) => Ok(None),
         Err(error) => Err(error),
@@ -378,6 +385,28 @@ mod tests {
         });
         fs::write(root.join("installed.json"), value.to_string()).unwrap();
         (model, root)
+    }
+
+    /// An install recorded before `catalog_url` was written is still listed
+    /// offline: its catalog URL is the precompiled.json beside the model.
+    #[test]
+    fn an_install_without_a_recorded_catalog_url_is_still_listed() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path().join("cache");
+        let (model, root) = install(&cache);
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("installed.json")).unwrap()).unwrap();
+        value.as_object_mut().unwrap().remove("catalog_url");
+        fs::write(root.join("installed.json"), value.to_string()).unwrap();
+        assert_eq!(
+            listed_generic(&model, &cache).unwrap(),
+            Some(root.join("model.pkl"))
+        );
+        // The derived catalog is still checked against the model digest.
+        value["model_sha256"] = json!("c".repeat(64));
+        value["pickle"]["sha256"] = json!("c".repeat(64));
+        fs::write(root.join("installed.json"), value.to_string()).unwrap();
+        assert_eq!(listed_generic(&model, &cache).unwrap(), None);
     }
 
     #[test]

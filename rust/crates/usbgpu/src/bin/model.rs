@@ -109,10 +109,10 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
         return Ok(ExitCode::from(2));
     }
     if defer_companion_verify && mode != "--prepare-for-startup" {
-        return Err(
-            Error::Contract("--defer-companion-verify is only valid with --prepare-for-startup")
-                .into(),
-        );
+        return Err(Error::Contract(
+            "--defer-companion-verify is only valid with --prepare-for-startup",
+        )
+        .into());
     }
     let manifest_url = match manifest_url {
         Some(url) => url,
@@ -189,7 +189,13 @@ fn run() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 defer_companion_verify,
                 &cancelled,
             )?;
-            return Ok(if delivered { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+            return Ok(match delivered {
+                model_delivery::background::Delivery::Delivered => ExitCode::SUCCESS,
+                model_delivery::background::Delivery::NetworkUnavailable => ExitCode::from(
+                    model_delivery::background::STARTUP_NETWORK_UNAVAILABLE_EXIT,
+                ),
+                model_delivery::background::Delivery::Failed => ExitCode::FAILURE,
+            });
         }
         "--ensure-if-egpu" => {
             let params = openpilot_params::Params::for_runtime()?;

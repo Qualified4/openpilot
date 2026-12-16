@@ -11,6 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// `openpilot-usbgpu-model --prepare-for-startup` exit code for "no network
+/// yet" (usbgpu `STARTUP_NETWORK_UNAVAILABLE_EXIT`, EX_UNAVAILABLE).
+const NETWORK_UNAVAILABLE: i32 = 69;
+
 fn command(paths: &Paths, mode: &str) -> Command {
     let mut command = Command::new(paths.binary("openpilot-usbgpu-model"));
     command.arg(mode);
@@ -64,20 +68,33 @@ pub(super) fn prepare(
     }
     spinner.update("USB eGPU model\nchecking model catalog");
     let mut child = Server(
+        // No `--retry-network`: the boot never waits on a missing network.
+        // A network failure exits NETWORK_UNAVAILABLE at once and the
+        // background `--ensure-if-egpu --retry-network` keeps retrying.
         command(paths, "--prepare-for-startup")
-            .arg("--retry-network")
             .arg("--defer-companion-verify")
             .spawn()?,
     );
     let mut refreshed = Instant::now();
     while !stopped.load(Ordering::Relaxed) {
         if let Some(status) = child.0.try_wait()? {
-            if !status.success() {
-                eprintln!(
-                    "Selected eGPU model preparation failed; using the internal model this boot."
-                );
+            if status.success() {
+                return Ok(false);
             }
-            return Ok(!status.success());
+            // No network yet is not a model failure: start on the internal
+            // model without the boot-wide failure flag, so the background
+            // delivery (`--ensure-if-egpu --retry-network`) can finish and
+            // drivingd's discovery loop loads the eGPU once it is ready.
+            if status.code() == Some(NETWORK_UNAVAILABLE) {
+                eprintln!(
+                    "Selected eGPU model is waiting for the network; using the internal model until it is delivered."
+                );
+                return Ok(false);
+            }
+            eprintln!(
+                "Selected eGPU model preparation failed; using the internal model this boot."
+            );
+            return Ok(true);
         }
         if refreshed.elapsed() >= Duration::from_millis(250) {
             if let Some(text) = progress(paths) {
@@ -92,6 +109,10 @@ pub(super) fn prepare(
 }
 
 fn progress(paths: &Paths) -> Option<String> {
+    status_text(&read_status(paths)?)
+}
+
+fn read_status(paths: &Paths) -> Option<serde_json::Value> {
     let cache = env::var_os("CARROT_BIG_MODEL_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -112,7 +133,7 @@ fn progress(paths: &Paths) -> Option<String> {
     if bytes.len() > 32768 {
         return None;
     }
-    status_text(&serde_json::from_slice(&bytes).ok()?)
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn status_text(value: &serde_json::Value) -> Option<String> {

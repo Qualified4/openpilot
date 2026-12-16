@@ -25,6 +25,21 @@ pub enum Error {
     Clock(#[from] crate::Error),
 }
 
+/// `--prepare-for-startup` exit code for "no network yet" (EX_UNAVAILABLE):
+/// the launcher starts the internal model without the boot-wide failure flag
+/// and leaves delivery to the background `--ensure-if-egpu --retry-network`.
+pub const STARTUP_NETWORK_UNAVAILABLE_EXIT: u8 = 69;
+
+/// How a delivery run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Delivered,
+    /// Stopped on a retryable network class (dns, network, server, clock).
+    NetworkUnavailable,
+    /// Stopped on a model or install fault, or cancelled.
+    Failed,
+}
+
 pub struct Config<'a> {
     pub paths: &'a Paths,
     pub params: &'a Params,
@@ -315,7 +330,7 @@ pub fn prepare_for_startup(
     manifest_url: &str,
     retry_network: bool,
     cancelled: &AtomicBool,
-) -> Result<bool, Error> {
+) -> Result<Delivery, Error> {
     prepare_for_startup_with_options(paths, manifest_url, retry_network, false, cancelled)
 }
 
@@ -325,7 +340,7 @@ pub fn prepare_for_startup_with_options(
     retry_network: bool,
     defer_companion_verify: bool,
     cancelled: &AtomicBool,
-) -> Result<bool, Error> {
+) -> Result<Delivery, Error> {
     deliver(
         &DeliveryConfig {
             paths,
@@ -342,17 +357,18 @@ fn deliver(
     config: &DeliveryConfig<'_>,
     retry_network: bool,
     cancelled: &AtomicBool,
-) -> Result<bool, Error> {
+) -> Result<Delivery, Error> {
     let mut reporter = Reporter::new(&config.paths.cache, smoke::wall_time()?);
     let mut attempts = 0u32;
     while !cancelled.load(Ordering::Acquire) {
         // Each attempt identifies its own model; nothing carries over.
         let mut known = None;
         match update(config, &mut reporter, retry_network, cancelled, &mut known) {
-            Ok(delivered) => return Ok(delivered),
+            Ok(true) => return Ok(Delivery::Delivered),
+            Ok(false) => return Ok(Delivery::Failed),
             Err(error) => {
                 if cancelled.load(Ordering::Acquire) {
-                    return Ok(false);
+                    return Ok(Delivery::Failed);
                 }
                 attempts = attempts.saturating_add(1);
                 let (class, retry) = report_failure(
@@ -376,7 +392,11 @@ fn deliver(
                     }
                 )?;
                 if !retry {
-                    return Ok(false);
+                    return Ok(if class.retryable {
+                        Delivery::NetworkUnavailable
+                    } else {
+                        Delivery::Failed
+                    });
                 }
                 let until = Instant::now() + Duration::from_secs(30);
                 while Instant::now() < until && !cancelled.load(Ordering::Acquire) {
@@ -389,7 +409,7 @@ fn deliver(
             }
         }
     }
-    Ok(false)
+    Ok(Delivery::Failed)
 }
 
 /// Writes the failed attempt to `status.json`, naming the model the attempt

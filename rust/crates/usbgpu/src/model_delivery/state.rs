@@ -198,6 +198,79 @@ pub fn bind_manifest(cache: &Path, model: &Manifest, manifest_url: &str) -> Resu
     Ok(())
 }
 
+/// A precompiled model whose top-level cache copy is gone still has its verified
+/// pickle under `precompiled/<sha>/model.pkl`. Publish it at `target` without a
+/// network request (a boot with no DNS yet must not wait on a download of a
+/// file already on disk): every path component must be a real directory or
+/// regular file (no symlinks), the hard link goes to a temporary name, and only
+/// a link whose SHA-256 matches is renamed into place. Anything else removes
+/// the temporary link and returns false, so the download proceeds as before.
+fn reuse_installed_pickle(
+    model: &Manifest,
+    cache: &Path,
+    target: &Path,
+    observe: &mut impl FnMut(Event) -> Result<(), Error>,
+) -> Result<bool, Error> {
+    let plain = |path: &Path, directory: bool| {
+        fs::symlink_metadata(path).is_ok_and(|meta| {
+            let kind = meta.file_type();
+            !kind.is_symlink()
+                && if directory {
+                    kind.is_dir()
+                } else {
+                    kind.is_file()
+                }
+        })
+    };
+    let precompiled = cache.join("precompiled");
+    let root = precompiled.join(&model.sha256);
+    let installed = root.join("model.pkl");
+    if !model.precompiled_only()
+        || fs::symlink_metadata(target).is_ok()
+        || !plain(&precompiled, true)
+        || !plain(&root, true)
+        || !plain(&installed, false)
+        || fs::symlink_metadata(&installed)?.len() != model.size
+    {
+        return Ok(false);
+    }
+    let mut staging = target.as_os_str().to_os_string();
+    staging.push(".reuse");
+    let staging = PathBuf::from(staging);
+    match fs::remove_file(&staging) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    if let Err(error) = fs::hard_link(&installed, &staging) {
+        eprintln!("installed eGPU pickle not reused: {error}");
+        return Ok(false);
+    }
+    let verified = (|| -> Result<bool, Error> {
+        observe(Event::Verifying)?;
+        Ok(plain(&staging, false)
+            && fs::symlink_metadata(&staging)?.len() == model.size
+            && super::sha256(&staging)? == model.sha256)
+    })();
+    match verified {
+        Ok(true) => match fs::rename(&staging, target) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                let _ = fs::remove_file(&staging);
+                Err(error.into())
+            }
+        },
+        Ok(false) => {
+            fs::remove_file(&staging)?;
+            Ok(false)
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&staging);
+            Err(error)
+        }
+    }
+}
+
 /// Download and atomically select a verified model, retaining the previous model.
 pub fn ensure(
     agent: &ureq::Agent,
@@ -242,15 +315,19 @@ pub fn ensure_fallible(
     if !changed && target.is_file() && target.metadata()?.len() == model.size {
         return Ok((target, false));
     }
-    let target = download_fallible(
-        agent,
-        &model.url,
-        &target,
-        model.size,
-        &model.sha256,
-        DownloadKind::Model,
-        observe,
-    )?;
+    let target = if reuse_installed_pickle(model, cache, &target, observe)? {
+        target
+    } else {
+        download_fallible(
+            agent,
+            &model.url,
+            &target,
+            model.size,
+            &model.sha256,
+            DownloadKind::Model,
+            observe,
+        )?
+    };
     if changed {
         let previous = match state.active {
             Some(active) if cache.join(active.cache_filename()).is_file() => Some(active),
