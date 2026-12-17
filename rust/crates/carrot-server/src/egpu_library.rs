@@ -104,18 +104,7 @@ fn internal_status(repository: &Path) -> serde_json::Value {
     let last = read("InternalDrivingModelStatus")
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .unwrap_or(serde_json::Value::Null);
-    let models: Vec<_> = INTERNAL_MODELS
-        .iter()
-        .map(|(id, name, directory)| {
-            // A bundle that failed to unpack cannot run; the web marks it.
-            let available = repository
-                .join("rust/bin")
-                .join(directory)
-                .join("current.json")
-                .is_file();
-            serde_json::json!({"id": id, "name": name, "available": available})
-        })
-        .collect();
+    let models = internal_models(repository, index);
     serde_json::json!({
         "selected": INTERNAL_MODELS[index].0,
         "models": models,
@@ -123,11 +112,34 @@ fn internal_status(repository: &Path) -> serde_json::Value {
     })
 }
 
-fn select_internal(key: &str) -> Result<(), String> {
-    let index = INTERNAL_MODELS
+/// The dropdown lists only models whose bundle unpacked (`current.json`), so
+/// a missing one (e.g. Cheddar, POPv2) is not offered. The saved choice is
+/// always kept, marked unavailable, so the web never shows a different model.
+fn internal_models(repository: &Path, selected: usize) -> Vec<serde_json::Value> {
+    INTERNAL_MODELS
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (id, name, directory))| {
+            let available = repository
+                .join("rust/bin")
+                .join(directory)
+                .join("current.json")
+                .is_file();
+            (available || index == selected)
+                .then(|| serde_json::json!({"id": id, "name": name, "available": available}))
+        })
+        .collect()
+}
+
+fn internal_index(key: &str) -> Result<usize, String> {
+    INTERNAL_MODELS
         .iter()
         .position(|(id, _, _)| *id == key)
-        .ok_or("unknown internal model")?;
+        .ok_or_else(|| "unknown internal model".into())
+}
+
+fn select_internal(key: &str) -> Result<(), String> {
+    let index = internal_index(key)?;
     openpilot_params::Params::for_runtime()
         .and_then(|params| params.put(INTERNAL_KEY, index.to_string().as_bytes()))
         .map_err(|error| error.to_string())
@@ -261,5 +273,33 @@ mod tests {
             );
         }
         assert!(!runs_on_jetlink(&serde_json::json!({"jetson_spec": null})));
+    }
+
+    fn ids(models: &[serde_json::Value]) -> Vec<&str> {
+        models.iter().map(|m| m["id"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn internal_dropdown_hides_models_that_are_not_installed() {
+        let repository = tempfile::tempdir().unwrap();
+        for directory in ["driving-models", "driving-models-scarab"] {
+            let dir = repository.path().join("rust/bin").join(directory);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("current.json"), "{}").unwrap();
+        }
+        // Saved indices on devices: 0 = CD210, 3 = Scarab.
+        assert_eq!(internal_index("cd210"), Ok(0));
+        assert_eq!(internal_index("scarab"), Ok(3));
+        assert_eq!(INTERNAL_MODELS[3].0, "scarab");
+        for selected in [0, 3] {
+            let models = internal_models(repository.path(), selected);
+            assert_eq!(ids(&models), ["cd210", "scarab"]);
+            assert!(models.iter().all(|m| m["available"] == true));
+        }
+        // A saved choice whose bundle is missing stays listed, marked.
+        let models = internal_models(repository.path(), 1);
+        assert_eq!(ids(&models), ["cd210", "cheddar", "scarab"]);
+        assert_eq!(models[1]["available"], false);
+        assert!(internal_index("nope").is_err());
     }
 }
