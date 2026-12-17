@@ -4,7 +4,7 @@ use crate::{
 };
 use capnp::{message::ReaderOptions, serialize};
 use openpilot_cereal::{
-    car_capnp::car_params,
+    car_capnp::{car_params, car_state::GearShifter},
     log_capnp::{event, live_pose},
 };
 
@@ -61,6 +61,7 @@ pub fn decode_event(root: event::Reader<'_>) -> Result<Event, Error> {
             Input::Car {
                 speed: f64::from(car.get_v_ego()),
                 steering: f64::from(car.get_steering_angle_deg()),
+                reverse: matches!(car.get_gear_shifter(), Ok(GearShifter::Reverse)),
             }
         }
         event::LiveCalibration(calibration) => {
@@ -121,4 +122,30 @@ pub fn encode(value: &Parameters, time: u64) -> Result<Vec<u8>, Error> {
         }
     }
     Ok(serialize::write_message_to_words(&message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn car_state_event(gear: GearShifter) -> Vec<u8> {
+        let mut message = capnp::message::Builder::new_default();
+        let mut car = message.init_root::<event::Builder<'_>>().init_car_state();
+        car.set_v_ego(5.0);
+        car.set_steering_angle_deg(3.0);
+        car.set_gear_shifter(gear);
+        serialize::write_message_to_words(&message)
+    }
+
+    #[test]
+    fn car_state_carries_reverse_gear() {
+        for (gear, reverse) in [(GearShifter::Reverse, true), (GearShifter::Drive, false)] {
+            match decode(&car_state_event(gear)).unwrap().input {
+                Input::Car {
+                    reverse: decoded, ..
+                } => assert_eq!(decoded, reverse),
+                _ => panic!("expected car input"),
+            }
+        }
+    }
 }

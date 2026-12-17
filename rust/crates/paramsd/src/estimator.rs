@@ -145,9 +145,13 @@ impl Estimator {
                 let matrix = orientation::rotation(rpy);
                 self.calibration = std::array::from_fn(|i| std::array::from_fn(|j| matrix[j][i]));
             }
-            Input::Car { speed, steering } => {
+            Input::Car {
+                speed,
+                steering,
+                reverse,
+            } => {
                 self.observed[0] = speed;
-                self.active = speed > 1. && steering.abs() < 45.;
+                self.active = learning_active(speed, steering, reverse);
                 if self.active {
                     self.kf.observe(time, 26, steering.to_radians(), None)?;
                     self.kf.observe(time, 30, speed, None)?;
@@ -218,5 +222,23 @@ impl Estimator {
             roll: self.roll,
             debug,
         })
+    }
+}
+
+// commaai #38573: the vehicle model does not describe reverse motion, so learning pauses.
+fn learning_active(speed: f64, steering: f64, reverse: bool) -> bool {
+    speed > 1. && steering.abs() < 45. && !reverse
+}
+
+#[cfg(test)]
+mod learning_tests {
+    use super::learning_active;
+
+    #[test]
+    fn reverse_gear_pauses_learning() {
+        assert!(learning_active(5., 3., false));
+        assert!(!learning_active(5., 3., true));
+        assert!(!learning_active(0.5, 3., false));
+        assert!(!learning_active(5., 50., false));
     }
 }

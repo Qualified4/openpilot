@@ -27,6 +27,7 @@ pub enum Input {
     Car {
         speed: f64,
         steering: f64,
+        reverse: bool,
     },
     Gps {
         fix: bool,
