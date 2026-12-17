@@ -404,8 +404,6 @@ pub fn run(
             Ok(prediction) => prediction,
             Err(error) if ran_usb => {
                 let artifact = runtime.disable_usb();
-                runtime.reset_internal_after_usb()?;
-                drops.reset_warmup();
                 diagnostics.flush(process::monotonic(), timing_log);
                 if let Err(log_error) = logger.emit(
                     log_site!(),
@@ -430,6 +428,8 @@ pub fn run(
                 if let Err(error) = usb_selection::fail(&params) {
                     eprintln!("could not update eGPU failure status: {error}");
                 }
+                runtime.reset_internal_after_usb()?;
+                drops.reset_warmup();
                 // A failed USB wait can outlive this camera pair. The consumed
                 // frame is already accounted for by DropTracker; receive a fresh
                 // synchronized pair before native inference or publication.
