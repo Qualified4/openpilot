@@ -961,11 +961,32 @@ impl DesireHelper {
             self.auto_lane_change_enable = false;
             self.next_lane_change = false;
         }
+        // The fork/ATC cue may already say "canceled" or "none" when modeld
+        // samples the driver's countersteer. The live blinker side is then gone.
+        // Use the executing ATC maneuver's direction, never a new lamp, for this veto.
+        let cancel_atc_change = self.atc_lane_change
+            && matches!(previous_state, State::Starting | State::Finishing)
+            && {
+                let left = self.lane_change_direction == 1;
+                let right = self.lane_change_direction == 2;
+                (left && self.atc_type == "fork left canceled")
+                    || (right && self.atc_type == "fork right canceled")
+                    || (car.steering_pressed
+                        && ((left && car.steering_torque < 0.0)
+                            || (right && car.steering_torque > 0.0)))
+            };
+        if cancel_atc_change {
+            self.atc_active = 2;
+            self.blinker_ignore = true;
+            self.next_lane_change = false;
+            self.atc_unfinished = false;
+            self.lane_change_ll_prob = 1.0;
+        }
         let lane_change_allowed = input.lateral_active
             && self.lane_change_timer <= 10.0
             && !trailer
             && self.desire_disable_count == 0;
-        if !lane_change_allowed {
+        if cancel_atc_change || !lane_change_allowed {
             self.lane_change_state = State::Off;
             self.lane_change_direction = 0;
             self.turn_direction = 0;
@@ -1066,8 +1087,10 @@ impl DesireHelper {
                             let clear = (side.lane_available || side.edge_available)
                                 && !side.side_object_detected
                                 && !bsd_active;
+                            // A new lane can trigger ATC, but must pass the current LaneLineCheck
+                            // and StripNet yellow_solid policy.
                             let line_release = ((atc_requested && driver_enabled)
-                                || (atc_only && auto_trigger))
+                                || (atc_only && auto_trigger && side.lane_change_available_geom))
                                 && clear;
                             if atc_only && last_lane(side) {
                                 self.auto_lane_change_enable = true;
@@ -1700,5 +1723,197 @@ mod pocket_tests {
         assert_eq!(helper.lane_change_state, State::PreLaneChange);
         run(&mut helper, &input(29., "fork left", false), 5);
         assert_eq!(helper.lane_change_state, State::Off);
+    }
+
+    fn right_atc_input(kph: f64, atc: &str, right_open: bool) -> Input {
+        let mut req = input(kph, atc, false);
+        let line = |y: f64| vec![y; N];
+        req.model.lane_lines = [
+            line(-5.25),
+            line(-1.75),
+            line(1.75),
+            line(if right_open { 5.25 } else { 2.0 }),
+        ];
+        req.model.lane_line_probs = [0.0, 0.9, 0.9, if right_open { 0.9 } else { 0.0 }];
+        req.model.road_edges = [line(-5.6), line(if right_open { 8.0 } else { 2.1 })];
+        req.lane_change_prob = 0.5;
+        req
+    }
+
+    fn start_right_atc(helper: &mut DesireHelper, atc: &str) -> Input {
+        let closed = right_atc_input(80., atc, false);
+        run(helper, &closed, 20);
+        assert_eq!(helper.lane_change_state, State::PreLaneChange);
+        let opened = right_atc_input(80., atc, true);
+        run(helper, &opened, 10);
+        assert_eq!(helper.lane_change_state, State::Starting);
+        assert!(helper.atc_lane_change);
+        assert_eq!(helper.auto_turn_signal, 2);
+        opened
+    }
+
+    #[test]
+    fn atc_countersteer_cancels_executing_atc_even_when_cue_already_cleared() {
+        for finishing in [false, true] {
+            for (cue, torque, pressed) in [
+                ("fork right canceled", 574.0, true),
+                ("fork right canceled", 0.0, false),
+                ("none", 574.0, true),
+                ("", 574.0, true),
+                ("fork right", 574.0, true),
+            ] {
+                let mut helper = DesireHelper::new(false, None);
+                let mut req = start_right_atc(&mut helper, "fork right");
+
+                if finishing {
+                    req.lane_change_prob = 0.0;
+                    run(&mut helper, &req, 12);
+                    assert_eq!(helper.lane_change_state, State::Finishing);
+                }
+
+                req.navigation.atc_type = cue.into();
+                req.car.steering_torque = torque;
+                req.car.steering_pressed = pressed;
+                for tick in 0..5 {
+                    step(&mut helper, &req);
+                    assert_eq!(
+                        helper.lane_change_state,
+                        State::Off,
+                        "finishing={finishing} cue={cue} tick={tick}"
+                    );
+                    assert_eq!(helper.desire, 0);
+                    assert_eq!(helper.lane_change_direction, 0);
+                    assert_eq!(helper.auto_turn_signal, 0);
+                    assert!(!helper.atc_lane_change);
+                    assert!(!helper.atc_unfinished);
+                    req.car.steering_torque = 0.0;
+                    req.car.steering_pressed = false;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fork_cancellation_does_not_cancel_manual_lane_change_and_cue_loss_alone_does_not_veto() {
+        // Manual lane change is unaffected by "fork left canceled".
+        let mut manual = DesireHelper::new(false, None);
+        let mut req = input(80., "", true);
+        req.car.left_blinker = true;
+        req.car.steering_pressed = true;
+        req.car.steering_torque = 1.0;
+        req.lane_change_prob = 0.5;
+        run(&mut manual, &req, 12);
+        assert_eq!(manual.lane_change_state, State::Starting);
+        assert!(!manual.atc_lane_change);
+        req.navigation.atc_type = "fork left canceled".into();
+        req.car.steering_pressed = false;
+        req.car.steering_torque = 0.0;
+        step(&mut manual, &req);
+        assert_eq!(manual.lane_change_state, State::Starting);
+
+        // Cue loss alone (or same-direction torque) does not veto an executing ATC change.
+        let mut atc = DesireHelper::new(false, None);
+        let mut req = start_right_atc(&mut atc, "fork right");
+        req.navigation.atc_type = "none".into();
+        req.car.steering_torque = 20.0;
+        req.car.steering_pressed = false;
+        step(&mut atc, &req);
+        assert_eq!(atc.lane_change_state, State::Starting);
+        // Right lane change: negative torque is same-direction (right), not countersteer.
+        req.car.steering_torque = -500.0;
+        req.car.steering_pressed = true;
+        step(&mut atc, &req);
+        assert_eq!(atc.lane_change_state, State::Starting);
+    }
+
+    #[test]
+    fn atc_new_lane_release_respects_line_check_yellow_solid_and_bsd_without_conflict() {
+        for (line_check, right_line, yellow_solid, expect_start, label) in [
+            (1, 11, false, false, "LaneLineCheck=1 blocks white solid"),
+            (2, 11, false, false, "LaneLineCheck=2 blocks auto solid"),
+            (
+                0,
+                11,
+                true,
+                false,
+                "StripNet yellow_solid blocks even when LaneLineCheck=0",
+            ),
+            (
+                0,
+                11,
+                false,
+                true,
+                "LaneLineCheck=0 allows white solid when yellow_solid=false",
+            ),
+            (1, 10, false, true, "LaneLineCheck=1 allows dashed line"),
+        ] {
+            let mut helper = DesireHelper::new(false, None);
+            let cfg = Config {
+                line_check,
+                yellow_solid: true,
+                bsd: 1,
+                ..Config::default()
+            };
+            helper.config = cfg.clone();
+            // Arm auto_lane_change_enable while right side is closed (last lane).
+            let mut closed = right_atc_input(80., "atc right", false);
+            closed.car.right_lane_line = right_line;
+            closed.yellow_solid = [false, yellow_solid];
+            for _ in 0..30 {
+                helper.update(&closed, || cfg.clone(), |_| None).unwrap();
+            }
+            assert_eq!(helper.lane_change_state, State::PreLaneChange, "{label}");
+            assert!(helper.auto_lane_change_enable, "{label}");
+
+            // Open a new lane on the right.
+            let mut opened = right_atc_input(80., "atc right", true);
+            opened.car.right_lane_line = right_line;
+            opened.yellow_solid = [false, yellow_solid];
+            for _ in 0..10 {
+                helper.update(&opened, || cfg.clone(), |_| None).unwrap();
+            }
+            let expected = if expect_start {
+                State::Starting
+            } else {
+                State::PreLaneChange
+            };
+            assert_eq!(helper.lane_change_state, expected, "{label}");
+        }
+
+        // BSD 10-frame release compatibility: BSD holds off start without corrupting
+        // lane_change_available_geom, and once BSD clears, ATC starts cleanly.
+        let mut helper = DesireHelper::new(false, None);
+        let cfg = Config {
+            line_check: 1,
+            yellow_solid: true,
+            bsd: 1,
+            ..Config::default()
+        };
+        helper.config = cfg.clone();
+        let mut closed = right_atc_input(80., "atc right", false);
+        closed.car.right_lane_line = 10;
+        for _ in 0..30 {
+            helper.update(&closed, || cfg.clone(), |_| None).unwrap();
+        }
+        let mut opened_bsd = right_atc_input(80., "atc right", true);
+        opened_bsd.car.right_lane_line = 10;
+        opened_bsd.car.right_blindspot = true;
+        for _ in 0..10 {
+            helper
+                .update(&opened_bsd, || cfg.clone(), |_| None)
+                .unwrap();
+        }
+        assert!(helper.right.lane_change_available_geom);
+        assert!(helper.right.bsd_hold_counter > 0);
+        assert_eq!(helper.lane_change_state, State::PreLaneChange);
+
+        opened_bsd.car.right_blindspot = false;
+        for _ in 0..15 {
+            helper
+                .update(&opened_bsd, || cfg.clone(), |_| None)
+                .unwrap();
+        }
+        assert_eq!(helper.right.bsd_hold_counter, 0);
+        assert_eq!(helper.lane_change_state, State::Starting);
     }
 }
