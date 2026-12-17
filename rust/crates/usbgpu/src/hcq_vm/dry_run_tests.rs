@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 const BCM: &str = "b6d68f7bd8e8f3c0ee3e82a785b536133a5fb0551b2bcb0febbeab0e57887c4f";
 const LS2: &str = "b4dead3ee091d66ab002a6b8e716c26f4f79e3c931e4be5f48e017ba92f6e960";
+const SPRINGBOK: &str = "165e00a350b6361bf8fb06c296fb8e5f1f5b65464b48836bb88080f32d2b1ed0";
 
 #[derive(Default)]
 struct Stub {
@@ -250,8 +251,13 @@ fn each_descriptor_sizes_its_compute_ring() {
         let ring =
             crate::hcq_model::ring_bytes(&std::fs::read(path.join("model.hcq.json")).unwrap())
                 .unwrap();
-        // BCM's dispatcher writes a 16 MiB ring; every earlier model 1 MiB.
-        let expected = if sha == BCM { 16 << 20 } else { 1 << 20 };
+        // tinygrad 9ae5c0bd dispatchers (BCM, Springbok) write a 16 MiB ring;
+        // every earlier model 1 MiB.
+        let expected = if sha == BCM || sha == SPRINGBOK {
+            16 << 20
+        } else {
+            1 << 20
+        };
         assert_eq!(ring, expected, "{sha}");
     }
     let mut manifest: serde_json::Value = serde_json::from_slice(

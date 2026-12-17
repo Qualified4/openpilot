@@ -117,5 +117,18 @@
       "runtime_sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
       "runtime_size": 3001284
     }
+  },
+  "springbok": {
+    "name": "Springbok",
+    "manifest_url": "https://github.com/Qualified4/openpilot/releases/download/egpu-springbok-v1/manifest.json",
+    "egpu": {
+      "model_id": "comma-8773a6b3-springbok-96459b27-165e00a3",
+      "filename": "big_driving_tinygrad.pkl",
+      "size": 764648487,
+      "sha256": "165e00a350b6361bf8fb06c296fb8e5f1f5b65464b48836bb88080f32d2b1ed0",
+      "url": "https://github.com/Qualified4/openpilot/releases/download/egpu-springbok-v1/big_driving_tinygrad.pkl",
+      "runtime_sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
+      "runtime_size": 3001284
+    }
   }
 }

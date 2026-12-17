@@ -684,6 +684,11 @@ mod tests {
                 "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
                 3_001_284,
             ),
+            (
+                "springbok",
+                "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf",
+                3_001_284,
+            ),
         ];
         for (key, entry) in lib.available().unwrap() {
             let digest = entry["egpu"]["sha256"].as_str().unwrap();
