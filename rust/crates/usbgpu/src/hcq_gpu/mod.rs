@@ -235,6 +235,12 @@ impl<B: HcqBus> Device for HcqGpu<B> {
             | None => {
                 let buffer = self.gpu.heap.allocate_vram(request.bytes, options)?;
                 if request.tag == Some("timeline") {
+                    // The descriptor carries no initial value: tinygrad's timeline
+                    // signal starts at 0, and its first fence and the model wait
+                    // compare against it. Reused VRAM is not zero.
+                    let bytes = usize::try_from(request.bytes)
+                        .map_err(|_| Error::Contract("HCQ timeline size overflow"))?;
+                    self.gpu.heap.write(buffer, &vec![0; bytes])?;
                     self.timeline = Some(buffer);
                 }
                 let host = if options.cpu_access {

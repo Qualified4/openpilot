@@ -92,7 +92,7 @@ impl Execution {
                     host.call(function, &args[..node.src.len() - 1], memory)?
                 }
                 Op::Range => {
-                    if !matches!(self.program.nodes[node.src[0]].op, Op::Noop) && a == 0 {
+                    if !self.program.unbounded[pc] && a == 0 {
                         pc = self.program.ends[pc] + 1;
                         continue;
                     }
@@ -101,7 +101,7 @@ impl Execution {
                 Op::End => {
                     let begin = node.src[1];
                     let range = &self.program.nodes[begin];
-                    let again = if matches!(self.program.nodes[range.src[0]].op, Op::Noop) {
+                    let again = if self.program.unbounded[begin] {
                         node.src.get(2).is_none_or(|&s| self.values[s] != 0)
                     } else {
                         self.values[begin] = self.values[begin]

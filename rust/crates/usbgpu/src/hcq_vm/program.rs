@@ -4,6 +4,10 @@ use crate::Error;
 pub struct Program {
     pub(super) nodes: Vec<Node>,
     pub(super) ends: Vec<usize>,
+    /// Ranges bounded by a `Noop`, directly or through `After` ordering
+    /// wrappers (tinygrad `UOp.range(UOp(Ops.NOOP).after(...))`): while
+    /// loops that exit only through their `End` condition.
+    pub(super) unbounded: Vec<bool>,
 }
 impl Program {
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
@@ -102,7 +106,23 @@ impl Program {
         if !stack.is_empty() {
             return Err(Error::Contract("unterminated HCQ loop"));
         }
-        Ok(Self { nodes, ends })
+        let unbounded = nodes
+            .iter()
+            .map(|node| {
+                matches!(node.op, Op::Range) && {
+                    let mut bound = node.src[0];
+                    while matches!(nodes[bound].op, Op::After) {
+                        bound = nodes[bound].src[0];
+                    }
+                    matches!(nodes[bound].op, Op::Noop)
+                }
+            })
+            .collect();
+        Ok(Self {
+            nodes,
+            ends,
+            unbounded,
+        })
     }
     pub fn bind(self, memory: &mut Memory, arguments: &[u64]) -> Result<Execution, Error> {
         let mut initial = vec![0; self.nodes.len()];

@@ -156,7 +156,7 @@ fn bcm_dispatcher_dry_run_completes_with_libusb_call_shapes() {
     let run = dry_run(BCM);
     assert_eq!(run.kernel_count, 471);
     assert_eq!(run.sites, [42, 5, 2]);
-    assert_eq!((run.control, run.bulk), (53, 0));
+    assert_eq!((run.control, run.bulk), (57, 4));
     assert_eq!(run.put_value, 4);
 }
 
@@ -165,7 +165,7 @@ fn springbok_dispatcher_runs_without_behavior_cond() {
     let run = dry_run(SPRINGBOK);
     assert_eq!(run.kernel_count, 469);
     assert_eq!(run.sites, [40, 5, 2]);
-    assert_eq!((run.control, run.bulk), (49, 0));
+    assert_eq!((run.control, run.bulk), (53, 4));
     assert_eq!(run.put_value, 4);
 }
 
@@ -174,7 +174,7 @@ fn ls2_dispatcher_dry_run_is_unchanged() {
     let run = dry_run(LS2);
     assert_eq!(run.kernel_count, 474);
     assert_eq!(run.sites, [40, 5, 2]);
-    assert_eq!((run.control, run.bulk), (49, 0));
+    assert_eq!((run.control, run.bulk), (53, 4));
     assert_eq!(run.put_value, 4);
 }
 
@@ -294,5 +294,133 @@ fn each_descriptor_sizes_its_compute_ring() {
             crate::hcq_model::ring_bytes(&serde_json::to_vec(&manifest).unwrap()).is_err(),
             "{bytes}"
         );
+    }
+}
+
+/// Every libusb call of one dispatcher run, in order.
+#[derive(Default)]
+struct Recorder {
+    calls: Vec<(Function, Vec<u64>, Vec<u8>)>,
+}
+impl Host for Recorder {
+    fn poll(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
+    fn call(&mut self, function: Function, a: &[u64], memory: &mut Memory) -> Result<u64, Error> {
+        let (data, result) = match function {
+            Function::Control => {
+                let length = (a[6] & 0xffff) as usize;
+                (memory.read(a[5], length)?.to_vec(), length as u64)
+            }
+            Function::Bulk => {
+                let length = a[3] as u32;
+                memory.write(a[4], &length.to_le_bytes())?;
+                (memory.read(a[2], length as usize)?.to_vec(), 0)
+            }
+        };
+        self.calls.push((function, a.to_vec(), data));
+        Ok(result)
+    }
+}
+
+/// 12-18 frame 2: the CP stopped at RPTR 595, the model's ring slot after
+/// frame 1's 595-dword warp. The dispatcher streams its 4-dword
+/// INDIRECT_BUFFER to the ring in a tinygrad while loop
+/// (`UOp.range(UOp(Ops.NOOP).after(..))`); read as a zero-trip counted loop,
+/// the IB never left the host while WPTR and the doorbell still moved to 599.
+#[test]
+fn springbok_dispatcher_streams_its_indirect_buffer_to_the_ring_slot() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../device-inputs/usbgpu-models")
+        .join(SPRINGBOK)
+        .join("model.hcq.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let program = Program::parse(&serde_json::to_vec(&manifest["dispatcher"]).unwrap()).unwrap();
+    let names: BTreeMap<usize, (u64, String)> = manifest["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let slot = p["slot"].as_u64().unwrap() as usize;
+            (
+                slot,
+                (
+                    p["bytes"].as_u64().unwrap(),
+                    p["name"].as_str().unwrap().to_owned(),
+                ),
+            )
+        })
+        .collect();
+    // The packet load.rs patches into ib_compute_0: INDIRECT_BUFFER to the
+    // 25611-dword cmdbuf, valid bit set.
+    let ib = [0xc002_3f00u32, 0x0040_0000, 0x0000_0001, 0x0080_640b];
+    let mut memory = Memory::default();
+    let mut arguments = Vec::new();
+    let mut put = 0;
+    for slot in 0..manifest["argument_values"].as_array().unwrap().len() {
+        let (bytes, name) = names.get(&slot).cloned().unwrap_or((8, String::new()));
+        let mut block = vec![0u8; bytes.max(8) as usize];
+        if name.starts_with("amd_usb_host") {
+            block[..8].copy_from_slice(&1u64.to_le_bytes());
+        }
+        if name.starts_with("ib_compute_0") {
+            block = ib.iter().flat_map(|w| w.to_le_bytes()).collect();
+        }
+        let address = memory.allocate(block).unwrap();
+        if name.starts_with("amd_put_value_compute_0") {
+            put = address;
+        }
+        arguments.push(address);
+    }
+    // Slots 45/46/47 carry the ring, WPTR and doorbell PCI addresses.
+    let value = |slot: usize| &manifest["argument_values"][slot]["view"]["buffer"];
+    assert_eq!(
+        (value(45), value(46), value(47)),
+        (&687.into(), &688.into(), &689.into())
+    );
+    let (ring, wptr, doorbell) = (arguments[45], arguments[46], arguments[47]);
+    let mut execution = program.bind(&mut memory, &arguments).unwrap();
+    for start in [595u64, 1194] {
+        memory.write(put, &start.to_le_bytes()).unwrap();
+        let mut recorder = Recorder::default();
+        execution.run(&mut memory, &mut recorder).unwrap();
+        let after = u64::from_le_bytes(memory.read(put, 8).unwrap().try_into().unwrap());
+        assert_eq!(after, start + 4);
+        let header = |address: u64, value: u64| -> Vec<u8> {
+            address
+                .to_le_bytes()
+                .into_iter()
+                .chain((value as u32).to_le_bytes())
+                .collect()
+        };
+        let calls = &recorder.calls;
+        // F0 mode 1 header at the ring slot (dword offset `start`), 4 dwords,
+        // then the IB itself on bulk OUT endpoint 2.
+        let at = calls
+            .iter()
+            .position(|(f, a, d)| {
+                *f == Function::Control
+                    && a[3] == 0xf60
+                    && a[4] == 1
+                    && *d == header(ring + start * 4, 4)
+            })
+            .unwrap_or_else(|| panic!("no IB stream header at ring slot {start}"));
+        let (function, args, data) = &calls[at + 1];
+        assert_eq!((*function, args[1], args[3]), (Function::Bulk, 2, 16));
+        assert_eq!(
+            *data,
+            ib.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>()
+        );
+        // WPTR and the doorbell move past the IB only after it was sent.
+        for target in [wptr, doorbell] {
+            let poke = calls
+                .iter()
+                .position(|(f, a, d)| {
+                    *f == Function::Control && a[4] == 0 && *d == header(target, start + 4)
+                })
+                .unwrap_or_else(|| panic!("no pointer update to {}", start + 4));
+            assert!(poke > at + 1, "pointer moved before the IB was streamed");
+        }
     }
 }
