@@ -311,6 +311,7 @@ impl Tracker {
                         camera,
                         entry,
                         &result.xyxy,
+                        false,
                     ),
                     KindView::Side(_) => opt_cand.is_none_or(|cand| {
                         !wide_obs_oncoming_masked(
@@ -394,7 +395,14 @@ impl Tracker {
                 .iter()
                 .filter(|entry| (1. ..=MAX_TALL_M).contains(&front_height(&entry.track, bbox)))
                 .filter_map(|entry| {
-                    let stationary = entry.v_ground.abs() <= 0.8 + 1e-9;
+                    let obj = self
+                        .objects
+                        .iter()
+                        .find(|o| o.obj_id == entry.track.id as u64);
+                    let confirmed = obj.is_some_and(TrackedObject::is_confirmed);
+                    let unmoved_stationary =
+                        !confirmed && obj.is_some_and(|o| !o.moved) && entry.v_ground.abs() < 1.8;
+                    let stationary = entry.v_ground.abs() <= 0.8 + 1e-9 || unmoved_stationary;
                     if stationary
                         && front_box_oncoming_masked(
                             &self.oncoming_rays,
@@ -403,6 +411,7 @@ impl Tracker {
                             camera,
                             entry,
                             bbox,
+                            !confirmed,
                         )
                     {
                         if n_masked < masked_ids.len() {
@@ -414,10 +423,6 @@ impl Tracker {
                     if self.overlap_camera_expired(entry.track.id) {
                         return None;
                     }
-                    let obj = self
-                        .objects
-                        .iter()
-                        .find(|o| o.obj_id == entry.track.id as u64);
                     if obj.is_some_and(|o| {
                         o.front_overlap.is_some_and(|pair| {
                             let evidence = front_overlap_camera(pair, pose, camera, bbox);
@@ -427,10 +432,7 @@ impl Tracker {
                         return None;
                     }
                     let cost = if stationary {
-                        if !obj.is_some_and(TrackedObject::is_confirmed)
-                            || entry.outside_boundary
-                            || !is_front_bottom_cut(bbox)
-                        {
+                        if !confirmed || entry.outside_boundary || !is_front_bottom_cut(bbox) {
                             front_stationary_gate(camera, &entry.track, bbox)?
                         } else {
                             front_gate(camera, &entry.track, bbox)?
@@ -511,7 +513,15 @@ impl Tracker {
                 };
                 let masked = entry.is_some_and(|entry| {
                     let entry = CameraTrackEntry { track, ..*entry };
-                    front_box_oncoming_masked(&self.oncoming_rays, t, pose, camera, &entry, bbox)
+                    front_box_oncoming_masked(
+                        &self.oncoming_rays,
+                        t,
+                        pose,
+                        camera,
+                        &entry,
+                        bbox,
+                        false,
+                    )
                 });
                 if masked {
                     evidence
@@ -560,6 +570,7 @@ impl Tracker {
                             camera,
                             entry,
                             &detection.xyxy,
+                            false,
                         ))
                 })
                 .filter(|entry| {
@@ -1406,7 +1417,7 @@ impl Tracker {
         let obj_masked_by_oncoming = |o: &TrackedObject, ox: f64, oy: f64| -> bool {
             if oncoming_rays.is_empty()
                 || !obj_stationary_ground(o, ox, oy)
-                || !outside_stationary_boundary(o.lane_u, ox, oy)
+                || (o.is_confirmed() && !outside_stationary_boundary(o.lane_u, ox, oy))
             {
                 return false;
             }
@@ -1826,6 +1837,10 @@ impl Tracker {
                 let side_idx = usize::from(o.lane_u > 0.0);
                 let outside_edge = side && outside_road_edge(side_idx, o);
                 let stationary_ground = (o.v_s + speed * cos_theta).abs() <= 0.8 + 1e-9;
+                let front_box_queue_ok = o.front_box_t.is_some_and(|t| now - t <= 1.5)
+                    && (o.moved
+                        || (!stationary_ground && o.vision_hits >= 1)
+                        || o.stationary_vision_cand.is_some_and(|c| c.frames >= 2));
                 let w4_parked = speed > 5.0
                     && !o.moved
                     && ((o.v_s + speed * cos_theta).abs() < 1.8 || (o.v_s + speed).abs() < 1.2)
@@ -1834,7 +1849,7 @@ impl Tracker {
                             && (stationary_ground
                                 || o.vision_hits == 0
                                 || o.last_vision_conf < 0.48)
-                            && o.front_box_t.is_none_or(|t| now - t > 1.5)));
+                            && !front_box_queue_ok));
                 let vision_confirmed_queue = (3.0..=8.0).contains(&speed)
                     && !outside_edge
                     && (o.stationary_vision_confirmed
@@ -1842,12 +1857,14 @@ impl Tracker {
                             && o.vision_hits >= 1
                             && o.last_vision_conf >= 0.48
                             && o.radar_hits >= 2)
-                        || (o.front_box_t.is_some_and(|t| now - t <= 1.5) && o.radar_hits >= 3))
+                        || (front_box_queue_ok && o.radar_hits >= 3))
                     && (0.0..=35.0).contains(&o.s)
                     && o.lane_u.abs() <= 1.35;
                 let moving_ok = o.moved
                     && (o.range_consistent || o.same_track_streak >= 15)
-                    && (speed <= 5.0 || (o.v_s + speed) >= 1.5 || o.verified_travel >= 3.0);
+                    && (speed <= 5.0
+                        || (o.v_s + speed * cos_theta) >= 1.5
+                        || o.verified_travel >= 3.0);
                 let low_speed_motion = speed <= 5.0 && o.motion_hits >= 3;
                 let near_cam_only =
                     o.radar_hits == 0 && o.vision_hits >= 3 && side && (0.0..=6.5).contains(&o.s);
@@ -2231,11 +2248,17 @@ impl Tracker {
         self.kinds
             .retain(|vid| self.objects.iter().any(|o| o.obj_id == u64::from(vid)));
         for o in &mut self.objects {
-            o.kind = match u32::try_from(o.obj_id)
-                .ok()
-                .and_then(|id| self.kinds.confirmed_kind(id))
-            {
-                // The classifier has no motorcycle class: its car answer cannot undo a detector motorcycle.
+            let vid = u32::try_from(o.obj_id).ok();
+            let sure_car = vid.is_some_and(|id| self.kinds.is_sure_car(id));
+            if sure_car && o.detector_kind == VehicleKind::Motorcycle {
+                // Multi-frame high-confidence MNv3 CAR confirmation overrides a false motorcycle latch.
+                o.detector_kind = VehicleKind::Car;
+                o.moto_hits = 0;
+                o.cut_moto_hits = 0;
+                o.car_recover_hits = 0;
+            }
+            o.kind = match vid.and_then(|id| self.kinds.confirmed_kind(id)) {
+                // Weak or single-frame classifier car answers cannot undo a detector motorcycle.
                 Some(KIND_CAR) if o.detector_kind == VehicleKind::Motorcycle => {
                     VehicleKind::Motorcycle
                 }
@@ -2336,8 +2359,13 @@ fn front_box_oncoming_masked(
     camera: &FrontCam,
     entry: &CameraTrackEntry,
     bbox: &[f64; 4],
+    allow_inside_boundary: bool,
 ) -> bool {
-    if !(entry.has_radar_history && entry.v_ground.abs() <= 0.8 + 1e-9 && entry.outside_boundary) {
+    if !(entry.has_radar_history
+        && (entry.v_ground.abs() <= 0.8 + 1e-9
+            || (allow_inside_boundary && entry.v_ground.abs() < 1.8))
+        && (allow_inside_boundary || entry.outside_boundary))
+    {
         return false;
     }
     let [x1, y1, x2, y2] = *bbox;

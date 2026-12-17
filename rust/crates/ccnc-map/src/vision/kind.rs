@@ -425,7 +425,8 @@ impl Vote {
         count += u32::from(t > last);
         peak = peak.max(confidence);
         self.strong_bodies = (count, t, peak);
-        if count >= N_TALL_BODY && peak >= BODY_PEAK_SCORE
+        if count >= N_TALL_BODY
+            && peak >= BODY_PEAK_SCORE
             && (!self.confirmed() || self.shown == KIND_CAR && !self.sure_car)
         {
             self.confirm_body(t, class);
@@ -433,7 +434,11 @@ impl Vote {
     }
 
     fn confirm_body(&mut self, t: f64, class: u8) {
-        self.shown = if class == COCO_BUS { KIND_BUS } else { KIND_TRUCK };
+        self.shown = if class == COCO_BUS {
+            KIND_BUS
+        } else {
+            KIND_TRUCK
+        };
         self.confirmed_at = t;
         self.streak = (0, 0);
         self.relay = true;
@@ -475,7 +480,8 @@ impl Vote {
         if answer == KIND_CAR {
             let (count, last, peak) = self.strong_bodies;
             if height > MAX_CAR_CONFIRM_HEIGHT_M
-                || (count >= N_TALL_BODY && peak >= BODY_PEAK_SCORE
+                || (count >= N_TALL_BODY
+                    && peak >= BODY_PEAK_SCORE
                     && (t - last).abs() <= BODY_STREAK_GAP_S
                     && !(self.shown == KIND_CAR && self.sure_car))
             {
@@ -830,7 +836,7 @@ impl Kinds {
                     } else {
                         height
                     }
-                },
+                }
                 KindView::Side(_) => {
                     let range = (t.d_rel + CAM2B).hypot(t.y_rel);
                     (result.xyxy[3] - result.xyxy[1]) * range / SIDE_FOCAL
@@ -979,6 +985,14 @@ impl Kinds {
             .map(|vote| vote.shown)
     }
 
+    /// True when `vid` has a confirmed passenger-car classification backed by at least two
+    /// independent high-confidence (`>= SURE_CAR`) classifier answers.
+    pub(crate) fn is_sure_car(&self, vid: u32) -> bool {
+        self.votes
+            .get(&vid)
+            .is_some_and(|vote| vote.confirmed() && vote.shown == KIND_CAR && vote.sure_car)
+    }
+
     pub(crate) fn inherit_confirmed(&mut self, from: u32, to: u32) {
         if self.confirmed_kind(to).is_none() {
             if let Some(vote) = self.votes.get(&from).filter(|v| v.confirmed() && v.relay) {
@@ -1005,7 +1019,10 @@ impl Kinds {
     /// A truck or bus box of the detector (COCO `class`, any score) on `vid`'s track `track` in a road frame at `t`.
     fn observe_body(&mut self, vid: u32, t: f64, class: u8, track: &Track, xyxy: &[f64; 4]) {
         if tall_body(track, xyxy) {
-            self.votes.entry(vid).or_insert_with(Vote::new).observe_body(t, class);
+            self.votes
+                .entry(vid)
+                .or_insert_with(Vote::new)
+                .observe_body(t, class);
         }
     }
 
@@ -1026,7 +1043,9 @@ impl Kinds {
             && x1 > SIDE_EDGE_PX
             && x2 < 2.0 * CENTER.0 - SIDE_EDGE_PX
         {
-            self.votes.entry(vid).or_insert_with(Vote::new)
+            self.votes
+                .entry(vid)
+                .or_insert_with(Vote::new)
                 .observe_strong_body(t, detection.class_id, detection.confidence);
         }
         self.observe_body(vid, t, detection.class_id, track, &detection.xyxy);
@@ -1788,7 +1807,13 @@ mod tests {
         let mut unsure = Kinds::default();
         for i in 0..ASK_ANSWERS {
             assert!(unsure.wanted(4, f64::from(i)));
-            answer(&mut unsure, 4, f64::from(i), KIND_TRUCK, MIN_PROB_TRUCK - 0.01);
+            answer(
+                &mut unsure,
+                4,
+                f64::from(i),
+                KIND_TRUCK,
+                MIN_PROB_TRUCK - 0.01,
+            );
         }
         assert!(!unsure.wanted(4, 8.0));
         assert!(!unsure.votes[&4].confirmed());
@@ -2271,13 +2296,22 @@ mod tests {
                 kind: KIND_CAR,
                 prob: 0.95,
             };
-            kinds.observe_matches(&[result], &cam, |t| Some((t, vec![track(d_rel)])), |_, _| None);
+            kinds.observe_matches(
+                &[result],
+                &cam,
+                |t| Some((t, vec![track(d_rel)])),
+                |_, _| None,
+            );
         };
         let mut kinds = Kinds::default();
         kinds.observe_body(143, 1.0, 5, &track(26.0), &body(26.0));
         answer(&mut kinds, 1.6, 24.0);
         kinds.observe_body(143, 1.6, 5, &track(23.0), &body(23.0));
-        assert_eq!(kinds.confirmed_kind(143), None, "two tall bodies and a car answer");
+        assert_eq!(
+            kinds.confirmed_kind(143),
+            None,
+            "two tall bodies and a car answer"
+        );
         kinds.observe_body(143, 3.6, 7, &track(13.0), &body(13.0));
         assert_eq!(kinds.confirmed_kind(143), Some(KIND_TRUCK));
         // The classifier's car answer about the same frame comes after it: it does not turn the truck into a car.
@@ -2302,10 +2336,25 @@ mod tests {
             }
             kinds.confirmed_kind(7)
         };
-        assert_eq!(confirms(20.0, box_at(&cam, 20.0, 0.0, 2.6, 3.4)), Some(KIND_TRUCK));
-        assert_eq!(confirms(20.0, box_at(&cam, 20.0, 0.0, 2.6, 2.8)), None, "lower than TALL_BODY_M");
-        assert_eq!(confirms(20.0, box_at(&cam, 20.0, 0.0, 3.3, 3.4)), None, "a wide box: two cars side by side");
-        assert_eq!(confirms(40.0, box_at(&cam, 40.0, 0.0, 2.6, 3.4)), None, "beyond TALL_BODY_RANGE_M");
+        assert_eq!(
+            confirms(20.0, box_at(&cam, 20.0, 0.0, 2.6, 3.4)),
+            Some(KIND_TRUCK)
+        );
+        assert_eq!(
+            confirms(20.0, box_at(&cam, 20.0, 0.0, 2.6, 2.8)),
+            None,
+            "lower than TALL_BODY_M"
+        );
+        assert_eq!(
+            confirms(20.0, box_at(&cam, 20.0, 0.0, 3.3, 3.4)),
+            None,
+            "a wide box: two cars side by side"
+        );
+        assert_eq!(
+            confirms(40.0, box_at(&cam, 40.0, 0.0, 2.6, 3.4)),
+            None,
+            "beyond TALL_BODY_RANGE_M"
+        );
         let mut side = box_at(&cam, 20.0, 0.0, 2.6, 3.4);
         side[2] = 1344.0;
         assert_eq!(confirms(20.0, side), None, "cut at the frame's side");
@@ -2332,7 +2381,12 @@ mod tests {
     #[test]
     fn repeated_detector_bodies_correct_car_votes_and_preserve_short_vans() {
         let cam = FrontCam::new([0.0; 3], 1.22).unwrap();
-        let track = |d_rel| Track { id: 7, d_rel, y_rel: 0., v_rel: 0. };
+        let track = |d_rel| Track {
+            id: 7,
+            d_rel,
+            y_rel: 0.,
+            v_rel: 0.,
+        };
         for (height, aspect, distance, scores, want) in [
             (2.93, 1.05, 18.0, [0.78, 0.84, 0.87], KIND_TRUCK),
             (3.3, 0.83, 15.0, [0.60, 0.72, 0.80], KIND_TRUCK),
@@ -2347,12 +2401,25 @@ mod tests {
             for (i, confidence) in scores.into_iter().enumerate() {
                 let t = 1.0 + 0.6 * i as f64;
                 let bbox = box_at(&cam, distance, 0., height / aspect, height);
-                kinds.observe_detector_body(7, t, &track(distance), &FrontBox {
-                    detection: crate::vision::Box { xyxy: bbox, confidence, class_id: COCO_TRUCK },
-                    cut: false,
-                });
+                kinds.observe_detector_body(
+                    7,
+                    t,
+                    &track(distance),
+                    &FrontBox {
+                        detection: crate::vision::Box {
+                            xyxy: bbox,
+                            confidence,
+                            class_id: COCO_TRUCK,
+                        },
+                        cut: false,
+                    },
+                );
             }
-            assert_eq!(kinds.confirmed_kind(7), Some(want), "height {height}, aspect {aspect}, scores {scores:?}");
+            assert_eq!(
+                kinds.confirmed_kind(7),
+                Some(want),
+                "height {height}, aspect {aspect}, scores {scores:?}"
+            );
         }
     }
 
@@ -2404,14 +2471,31 @@ mod tests {
     #[test]
     fn a_roof_box_cannot_override_a_confident_passenger_classification() {
         let cam = FrontCam::new([0.0; 3], 1.22).unwrap();
-        let track = Track { id: 7, d_rel: 29., y_rel: 0., v_rel: 0. };
+        let track = Track {
+            id: 7,
+            d_rel: 29.,
+            y_rel: 0.,
+            v_rel: 0.,
+        };
         let xyxy = box_at(&cam, track.d_rel, 0.0, 1.9, 2.12);
         let mut kinds = Kinds::default();
         kinds.count(7, 0.0, KIND_CAR, 0.99, 2.12);
         kinds.count(7, 0.6, KIND_CAR, 0.98, 2.12);
         for t in [1.2, 1.8, 2.4, 3.0, 3.6] {
-            let detection = crate::vision::Box { xyxy, confidence: 0.75, class_id: COCO_BUS };
-            kinds.observe_detector_body(7, t, &track, &FrontBox { detection, cut: false });
+            let detection = crate::vision::Box {
+                xyxy,
+                confidence: 0.75,
+                class_id: COCO_BUS,
+            };
+            kinds.observe_detector_body(
+                7,
+                t,
+                &track,
+                &FrontBox {
+                    detection,
+                    cut: false,
+                },
+            );
             assert_eq!(kinds.confirmed_kind(7), Some(KIND_CAR));
         }
     }
@@ -2419,18 +2503,30 @@ mod tests {
     #[test]
     fn a_clipped_close_bus_uses_the_visible_ground_contact_for_its_height() {
         let cam = FrontCam::new([0., -0.008, 0.], 1.22).unwrap();
-        let track = Track { id: 7, d_rel: 8.25, y_rel: -3.15, v_rel: 3.7 };
+        let track = Track {
+            id: 7,
+            d_rel: 8.25,
+            y_rel: -3.15,
+            v_rel: 3.7,
+        };
         let bbox = [813.8, 2.2, 1341.2, 601.1];
         assert!(front_height(&track, &bbox) > MAX_TALL_M);
         let answer = KindResult {
-            time_ns: 1_000_000_000, view: KindView::Front, xyxy: bbox, kind: KIND_BUS, prob: 0.96,
+            time_ns: 1_000_000_000,
+            view: KindView::Front,
+            xyxy: bbox,
+            kind: KIND_BUS,
+            prob: 0.96,
         };
         let mut kinds = Kinds::default();
         kinds.observe_matches(&[answer], &cam, |t| Some((t, vec![track])), |_, _| None);
         assert_eq!(kinds.confirmed_kind(7), Some(KIND_BUS));
 
         let mut kinds = Kinds::default();
-        let farther = Track { d_rel: 15.0, ..track };
+        let farther = Track {
+            d_rel: 15.0,
+            ..track
+        };
         kinds.observe_matches(&[answer], &cam, |t| Some((t, vec![farther])), |_, _| None);
         assert_eq!(kinds.confirmed_kind(7), None);
     }

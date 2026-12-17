@@ -7487,3 +7487,168 @@ fn bsd_lit_beside_a_car_at_the_origin_starts_no_hidden_icon() {
         prev = slots;
     }
 }
+
+#[test]
+fn low_speed_oncoming_box_projection_does_not_promote_stationary_bollard_inside_adjacent_lane() {
+    use crate::input::model_v2::Line;
+    use crate::vision::kind::FrontCam;
+
+    let straight = ps(&[(0., 0.), (30., 0.), (60., 0.)]);
+    let cam = FrontCam::new([0., 0., 0.], 1.22).unwrap();
+    let mk = |y: f32| Line {
+        x: vec![0.0, 60.0],
+        y: vec![y, y],
+    };
+    // 21:17 road geometry: modelV2 reports a left adjacent lane (outer line at -4.6 m, road edge
+    // at -4.6 m), so a bollard at y_rel=+3.0 m (d=-3.0 m) has outside_boundary == false.
+    let model = Model {
+        lane_lines: vec![mk(-4.6), mk(-1.4), mk(1.6), mk(4.7)],
+        lane_line_probs: vec![0.62, 0.98, 0.98, 0.94],
+        road_edges: vec![mk(-4.6), mk(4.7)],
+    };
+
+    // Test both zero ground-speed Doppler and oblique-angle +0.9 m/s Doppler bias on the bollard.
+    for doppler_bias in [0.0_f64, 0.9_f64] {
+        let mut engine = MapEngine::default();
+        let mut bollard_x = 18.0_f64;
+        let mut oncoming_x = 26.0_f64;
+        for tick in 0..55u32 {
+            let speed = if tick < 28 { 8.2 } else { 7.5 };
+            let bollard_v_rel = -speed * (bollard_x.max(0.1) / bollard_x.hypot(3.0)) + doppler_bias;
+            let mut bollard = radar(44, bollard_x as f32, -3.0, bollard_v_rel as f32);
+            bollard.motion_state = 0;
+            let mut pts = Vec::new();
+            if bollard_x > 1.0 {
+                pts.push(bollard);
+            }
+            if oncoming_x > 4.0 {
+                pts.push(radar(33, oncoming_x as f32, -5.9, -18.0));
+            }
+            let mut e = input(tick, &pts);
+            let now = e.time;
+            e.speed = speed;
+            e.road = Some(RoadObservation {
+                time: now,
+                path: &straight,
+                lines: Some(&model),
+                road_edge_stds: [0.75, 0.75],
+                changing_lanes: false,
+                meta: ModelMeta::default(),
+            });
+            let (lf, lr) = {
+                let out = engine.step(e);
+                (out.slots[1].is_some(), out.slots[3].is_some())
+            };
+            // At ~d=9.9 m (tick 20), CropFront detects the oncoming car whose right edge grazes
+            // the bollard's horizontal projection (21:17:05.265: [275, 397, 393, 473]).
+            if tick == 20 {
+                let cap_ns = (now * 1e9).round() as u64;
+                engine.observe_front_boxes(cap_ns, &cam, &[[275.0, 397.0, 393.0, 473.0]]);
+            }
+            assert!(
+                !lf && !lr,
+                "doppler_bias={doppler_bias} tick={tick}: stationary bollard must not promote to LF/LR"
+            );
+            bollard_x -= speed * STEP;
+            oncoming_x -= 18.0 * STEP;
+        }
+        assert!(
+            engine
+                .objects()
+                .iter()
+                .filter(|o| o.evidence.last_track_id == Some(44))
+                .all(|o| !o.is_confirmed()),
+            "doppler_bias={doppler_bias}: bollard track must never confirm"
+        );
+    }
+}
+
+#[test]
+fn low_speed_genuine_stopped_car_and_moving_entering_car_still_confirm() {
+    use crate::vision::kind::{FrontCam, FOCAL};
+
+    let straight = ps(&[(0., 0.), (30., 0.), (60., 0.)]);
+    let cam = FrontCam::new([0., 0., 0.], 1.22).unwrap();
+    let model = inner_only_model(1.75, 0.90, 0.70);
+
+    // 1. Genuine stopped car at d=14..10 m in left adjacent lane (even with a farther oncoming car
+    //    behind it) confirms after two independent depth-consistent front boxes at vEgo=6.0 m/s.
+    {
+        let mut engine = MapEngine::default();
+        let speed = 6.0_f64;
+        let mut car_x = 14.0_f64;
+        let mut confirmed_lf = false;
+        for tick in 0..25u32 {
+            let mut stopped = radar(70, car_x as f32, -3.0, -speed as f32);
+            stopped.motion_state = 1;
+            let far_oncoming = radar(71, (car_x + 12.0) as f32, -5.2, -16.0);
+            let pts = [stopped, far_oncoming];
+            let mut e = input(tick, &pts);
+            let now = e.time;
+            e.speed = speed;
+            e.road = Some(RoadObservation {
+                time: now,
+                path: &straight,
+                lines: Some(&model),
+                road_edge_stds: [f32::INFINITY; 2],
+                changing_lanes: false,
+                meta: ModelMeta::default(),
+            });
+            let lf = engine.step(e).slots[1].is_some();
+            if tick == 4 || tick == 14 {
+                let (u, v) = cam.radar_ground(car_x, 3.0).unwrap();
+                let px = FOCAL / (car_x + det_rules::CAM2B);
+                let bbox = [u - 0.9 * px, v - 1.5 * px, u + 0.9 * px, v];
+                let cap_ns = (now * 1e9).round() as u64;
+                engine.observe_front_boxes(cap_ns, &cam, &[bbox]);
+            }
+            if lf {
+                confirmed_lf = true;
+            }
+            car_x -= speed * STEP;
+        }
+        assert!(
+            confirmed_lf,
+            "genuine stopped car in adjacent lane must still confirm at vEgo=6 m/s"
+        );
+    }
+
+    // 2. Moving entering car in adjacent lane at vEgo=6.0 m/s (v_obj=3.0 m/s) still confirms.
+    {
+        let mut engine = MapEngine::default();
+        let speed = 6.0_f64;
+        let mut car_x = 16.0_f64;
+        let mut confirmed_lf = false;
+        for tick in 0..25u32 {
+            let moving = radar(80, car_x as f32, -3.0, -3.0);
+            let pts = [moving];
+            let mut e = input(tick, &pts);
+            let now = e.time;
+            e.speed = speed;
+            e.road = Some(RoadObservation {
+                time: now,
+                path: &straight,
+                lines: Some(&model),
+                road_edge_stds: [f32::INFINITY; 2],
+                changing_lanes: false,
+                meta: ModelMeta::default(),
+            });
+            let lf = engine.step(e).slots[1].is_some();
+            if tick == 5 {
+                let (u, v) = cam.radar_ground(car_x, 3.0).unwrap();
+                let px = FOCAL / (car_x + det_rules::CAM2B);
+                let bbox = [u - 0.9 * px, v - 1.5 * px, u + 0.9 * px, v];
+                let cap_ns = (now * 1e9).round() as u64;
+                engine.observe_front_boxes(cap_ns, &cam, &[bbox]);
+            }
+            if lf {
+                confirmed_lf = true;
+            }
+            car_x -= 3.0 * STEP;
+        }
+        assert!(
+            confirmed_lf,
+            "moving adjacent car must still confirm at vEgo=6 m/s"
+        );
+    }
+}

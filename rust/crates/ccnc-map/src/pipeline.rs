@@ -196,6 +196,17 @@ impl Pipeline {
             .collect();
         self.engine.observe_front_boxes(time_ns, &camera, &bodies);
         for b in vehicle_boxes.iter().filter(|b| !b.cut) {
+            if b.detection.class_id == 3
+                && vehicle_boxes.iter().any(|other| {
+                    other.detection.class_id != 3
+                        && other.detection.confidence >= 0.45
+                        && box_overlap_ratio(b.detection.xyxy, other.detection.xyxy) >= 0.3
+                        && (other.cut || b.detection.xyxy[3] <= other.detection.xyxy[3] + 15.0)
+                })
+            {
+                // Suppress motorcycle sub-boxes overlapping a co-located car/truck/bus box.
+                continue;
+            }
             let [x1, _, x2, bottom] = b.detection.xyxy;
             if let Some((x, y)) = camera.ground_from_pixel((x1 + x2) / 2., bottom) {
                 if (det_rules::CAM2B..=130.).contains(&x) {
@@ -542,11 +553,12 @@ impl Pipeline {
                 v_rel: s.v_s as f32,
                 kind,
                 kind_confirmed: kind != 0,
-                // The classifier has no motorcycle class; its answer cannot change a motorcycle.
+                // Allow classifier re-evaluation on motorcycle slots so multi-frame high-confidence
+                // CAR confirmation (`is_sure_car`) can recover a car misclassified as a motorcycle.
+                // Real motorcycle boxes (COCO class 3) are excluded by `ccnc_visiond::classify::pick`.
                 kind_wanted: index < 3
                     && asking
                     && s.last_track_id.is_some()
-                    && s.kind != VehicleKind::Motorcycle
                     && self.engine.kind_wanted(vid, now, s.x),
                 vision,
             })

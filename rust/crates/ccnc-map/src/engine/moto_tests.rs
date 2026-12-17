@@ -388,3 +388,213 @@ fn motorcycle_and_omitted_classifier_sequences_keep_the_expected_slot() {
         }
     }
 }
+
+#[test]
+fn uncut_motorcycle_subbox_overlapping_car_is_suppressed_while_solo_and_closer_moto_keep_voting() {
+    use crate::pipeline::Pipeline;
+    use crate::vision::kind::KIND_MOTORCYCLE;
+
+    let calib = [0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.22];
+
+    // 1. 21:18 reproduction: right-adjacent car at ~4.8 m with overlapping uncut moto sub-boxes.
+    {
+        let mut pipeline = Pipeline::new(1);
+        let raw = [radar(783, 4.8, 3.0, 0.0)];
+        let frame1 = [
+            FrontBox {
+                detection: DetBox {
+                    xyxy: [945.0, 296.0, 1337.0, 575.0],
+                    confidence: 0.62,
+                    class_id: 2,
+                },
+                cut: false,
+            },
+            FrontBox {
+                detection: DetBox {
+                    xyxy: [904.0, 390.0, 1055.0, 571.0],
+                    confidence: 0.65,
+                    class_id: 3,
+                },
+                cut: false,
+            },
+        ];
+        let frame2 = [
+            FrontBox {
+                detection: DetBox {
+                    xyxy: [939.0, 312.0, 1340.0, 579.0],
+                    confidence: 0.65,
+                    class_id: 2,
+                },
+                cut: false,
+            },
+            FrontBox {
+                detection: DetBox {
+                    xyxy: [890.0, 385.0, 1034.0, 562.0],
+                    confidence: 0.758,
+                    class_id: 3,
+                },
+                cut: false,
+            },
+        ];
+        for tick in 0..20 {
+            let stamp = 1_000_000_000 + tick * 50_000_000;
+            if tick == 8 {
+                pipeline.front_frame(stamp, &calib, &frame1);
+            } else if tick == 14 {
+                pipeline.front_frame(stamp, &calib, &frame2);
+            }
+            let out = pipeline.step_for_test(stamp, 6.0, &raw);
+            if let Some(rf) = out.slots[2] {
+                assert_ne!(
+                    rf.kind, KIND_MOTORCYCLE,
+                    "tick {tick}: overlapping moto sub-box must not turn right car into motorcycle"
+                );
+            }
+        }
+        assert_eq!(pipeline.objects()[0].moto_hits, 0);
+        assert_ne!(pipeline.objects()[0].kind, VehicleKind::Motorcycle);
+    }
+
+    // 2. Normal motorcycle regression: solo uncut moto box and moto clearly closer in front of a
+    //    farther car both still vote Motorcycle.
+    for (label, with_far_car) in [("solo moto", false), ("closer moto in front of car", true)] {
+        let mut pipeline = Pipeline::new(1);
+        let raw = [radar(90, 10.0, 0.0, 0.0)];
+        let moto = front_box(10.0, 0.0, 0.8, 3, 0.76, false);
+        let far_car = front_box(22.0, 0.0, 1.8, 2, 0.80, false);
+        let boxes: Vec<FrontBox> = if with_far_car {
+            vec![far_car, moto]
+        } else {
+            vec![moto]
+        };
+        let mut last_kind = 0u8;
+        for tick in 0..20 {
+            let stamp = 1_000_000_000 + tick * 50_000_000;
+            if tick == 6 || tick == 12 {
+                pipeline.front_frame(stamp, &calib, &boxes);
+            }
+            let out = pipeline.step_for_test(stamp, 6.0, &raw);
+            if let Some(ff) = out.slots[0] {
+                last_kind = ff.kind;
+            }
+        }
+        assert_eq!(
+            last_kind, KIND_MOTORCYCLE,
+            "{label}: real motorcycle must remain Motorcycle"
+        );
+    }
+}
+
+#[test]
+fn high_confidence_multi_frame_mnv3_car_overrides_sticky_motorcycle_but_weak_car_does_not() {
+    use crate::pipeline::Pipeline;
+    use crate::vision::kind::{KindResult, KindView, KIND_CAR as K_CAR, KIND_MOTORCYCLE};
+
+    let calib = [0.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 1.22];
+    let cam = camera();
+    let car_box = front_box(8.0, 0.0, 1.8, 2, 0.85, false);
+    let mut car_xyxy = car_box.detection.xyxy;
+    car_xyxy[1] = car_xyxy[3] - 1.5 * crate::vision::kind::FOCAL / (8.0 + det_rules::CAM2B);
+
+    // 1. Subsequent multi-frame high-confidence MNv3 CAR (>= 0.90) overrides sticky Motorcycle,
+    //    and `kind_wanted` is not blocked while the slot is Motorcycle.
+    {
+        let mut pipeline = Pipeline::new(1);
+        let raw = [radar(783, 8.0, 0.0, 0.0)];
+        let moto_box = front_box(8.0, 0.0, 0.8, 3, 0.80, false);
+        let mut saw_wanted_while_moto = false;
+        let mut final_kind = 0u8;
+        for tick in 0..45u64 {
+            let stamp = 1_000_000_000 + tick * 50_000_000;
+            if tick == 4 || tick == 6 {
+                pipeline.front_frame(stamp, &calib, std::slice::from_ref(&moto_box));
+            }
+            if tick == 10 {
+                // Keep vision daemon marked alive so `kind_wanted` can be evaluated.
+                pipeline.kinds(stamp, &[], &calib);
+            }
+            if tick == 14 || tick == 26 {
+                pipeline.kinds(
+                    stamp,
+                    &[KindResult {
+                        time_ns: stamp,
+                        view: KindView::Front,
+                        xyxy: car_xyxy,
+                        kind: K_CAR,
+                        prob: 0.91,
+                    }],
+                    &calib,
+                );
+            }
+            let out = pipeline.step_for_test(stamp, 6.0, &raw);
+            if let Some(ff) = out.slots[0] {
+                if ff.kind == KIND_MOTORCYCLE && ff.kind_wanted {
+                    saw_wanted_while_moto = true;
+                }
+                final_kind = ff.kind;
+            }
+        }
+        assert!(
+            saw_wanted_while_moto,
+            "kind_wanted must stay enabled on Motorcycle slots so MNv3 can verify"
+        );
+        assert_eq!(
+            final_kind, K_CAR,
+            "two high-confidence MNv3 CAR confirmations must recover sticky Motorcycle to CAR"
+        );
+        assert_eq!(pipeline.objects()[0].detector_kind, VehicleKind::Car);
+    }
+
+    // 2. Weak (0.75) or single high-confidence MNv3 CAR answer must NOT override a real Motorcycle.
+    for (label, probs) in [
+        ("two weak car answers", vec![0.75, 0.75]),
+        ("single sure car answer", vec![0.92]),
+    ] {
+        let (mut engine, start) = near_track(&[(5, 8.0, 0.0)]);
+        engine.tracker.objects[0].detector_kind = VehicleKind::Motorcycle;
+        engine.tracker.objects[0].moto_hits = 2;
+        let raw = [radar(5, 8.0, 0.0, 0.0)];
+        for tick in 1..=30u64 {
+            let now = start + (tick as f64) * STEP;
+            let ns = (now * 1e9).round() as u64;
+            let mut ans = Vec::new();
+            if tick == 4 {
+                ans.push(KindResult {
+                    time_ns: ns,
+                    view: KindView::Front,
+                    xyxy: car_xyxy,
+                    kind: K_CAR,
+                    prob: probs[0],
+                });
+            } else if tick == 16 && probs.len() > 1 {
+                ans.push(KindResult {
+                    time_ns: ns,
+                    view: KindView::Front,
+                    xyxy: car_xyxy,
+                    kind: K_CAR,
+                    prob: probs[1],
+                });
+            }
+            if !ans.is_empty() {
+                engine.observe_front_kinds(ns, &cam, &ans);
+            }
+            engine.step(EngineInput {
+                time: now,
+                speed: 0.0,
+                yaw: None,
+                road: None,
+                radar: &raw,
+                lead: None,
+                vision: &[],
+                blind: [false; 2],
+                blinkers: [false; 2],
+                steering_pressed: false,
+            });
+        }
+        assert_eq!(
+            engine.objects()[0].kind,
+            VehicleKind::Motorcycle,
+            "{label}: must not overwrite a real Motorcycle"
+        );
+    }
+}
