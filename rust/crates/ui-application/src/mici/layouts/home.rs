@@ -1,5 +1,6 @@
 //! Source: selfdrive/ui/mici/layouts/home.py (MIT).
 use crate::{context::Context, paint, params::Read, state::messages};
+use chrono::TimeZone;
 use openpilot_ui_framework::{
     assets::Texture,
     callback::Callback,
@@ -7,7 +8,7 @@ use openpilot_ui_framework::{
     draw::Draw,
     geometry::{Point, Rect},
     text::Font,
-    text_layout::float,
+    text_layout::{float, Horizontal},
     unified_label::UnifiedLabel,
     widget::{Frame, RenderResult, Widget, WidgetState},
     Error,
@@ -95,10 +96,17 @@ impl NetworkIcon {
 }
 
 const FOOTER_HEIGHT: f32 = 48.0;
+const FOOTER_INSET: f32 = 4.0;
+const TITLE_SIZE: f64 = 84.0;
+const VERSION_SIZE: f64 = 34.0;
+const LINE_WIDTH: f32 = 480.0;
 
 struct HomeLabels {
     title: UnifiedLabel,
     version: UnifiedLabel,
+    branch: UnifiedLabel,
+    commit: UnifiedLabel,
+    date: UnifiedLabel,
     ip: UnifiedLabel,
 }
 
@@ -109,11 +117,12 @@ impl HomeLabels {
             l.size = size;
             l.font = font;
             l.wrap = false;
-            l.max_width = Some(480.0);
+            l.elide = false;
+            l.max_width = Some(f64::from(LINE_WIDTH));
             l.state.rect = Rect {
                 x: 0.0,
                 y: 0.0,
-                width: 480.0,
+                width: LINE_WIDTH,
                 height: float(size),
             };
             if gray {
@@ -122,23 +131,85 @@ impl HomeLabels {
             l
         }
         Self {
-            title: label("openpilot", 96.0, Font::Bold, false),
-            version: label("", 36.0, Font::Regular, false),
-            ip: label("Offline", 26.0, Font::Regular, true),
+            title: label("openpilot", TITLE_SIZE, Font::Bold, false),
+            version: label("", VERSION_SIZE, Font::Regular, true),
+            branch: label("", 38.0, Font::Regular, true),
+            commit: label("", 28.0, Font::Regular, true),
+            date: label("", 28.0, Font::Regular, true),
+            ip: label("Offline", 22.0, Font::Regular, true),
         }
     }
 
+    fn set_build(&mut self, version: &str, branch: &str, commit: &str, raw_date: &str) {
+        self.version.text = version.trim().to_owned().into();
+        self.branch.text = branch.trim().to_owned().into();
+        self.commit.text = commit.trim().chars().take(7).collect::<String>().into();
+        // GitCommitDate stores the quoted output of git show --format='%ct %ci'.
+        self.date.text = raw_date
+            .trim()
+            .trim_matches('\'')
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.parse::<i64>().ok())
+            .and_then(|seconds| chrono::Local.timestamp_opt(seconds, 0).single())
+            .map(|time| time.format("%b %d").to_string())
+            .unwrap_or_default()
+            .into();
+    }
+
     fn layout(&mut self, rect: Rect, title_font: Font) {
-        // v1.0 uses y=-16. At 96 px the first ink of "i" is 15 px below
-        // the Inter origin but only 6 px below the KaiGen locale fallback.
         let fallback = title_font == Font::Display;
-        let x = rect.x + 6.0;
-        self.title
-            .set_position(x, rect.y - if fallback { 2.0 } else { 12.0 });
-        self.version
-            .set_position(x, rect.y + if fallback { 108.0 } else { 96.0 });
+        let x = rect.x + 8.0;
+        // At 1.16 scale the title advances 393.24px in KaiGen and 371.25px
+        // in Inter. Reserve a separate column after a 12px gap.
+        let title_width = if fallback { 394.0 } else { 372.0 };
+        self.title.size = if fallback { 72.0 } else { TITLE_SIZE };
+        self.title.state.rect.width = title_width;
+        self.version.size = VERSION_SIZE;
+        self.version.state.rect.width = LINE_WIDTH - title_width - 12.0;
+        self.branch.size = if fallback { 34.0 } else { 38.0 };
+        self.title.state.rect.height = 96.0;
+        self.title.set_position(x, rect.y);
+        // Align the digits with the round letters in the title.
+        self.version.set_position(
+            x + title_width + 12.0,
+            rect.y + if fallback { 40.0 } else { 47.0 },
+        );
+        self.branch.set_position(x, rect.y + 96.0);
+        self.commit.state.rect.width = 256.0;
+        self.commit.set_position(x, rect.y + 144.0);
+        let right = rect.x + rect.width - 8.0;
+        self.date.horizontal = Horizontal::Right;
+        self.date.state.rect.width = 208.0;
+        self.date.set_position(right - 208.0, rect.y + 144.0);
+        // All five icons occupy x=8..310. Leave a gap even with the mic on.
+        self.ip.horizontal = Horizontal::Right;
+        self.ip.state.rect.width = 208.0;
+        self.ip.size = if fallback { 22.0 } else { 26.0 };
+        let center = rect.y + rect.height - FOOTER_INSET - FOOTER_HEIGHT / 2.0;
         self.ip
-            .set_position(x, rect.y + if fallback { 152.0 } else { 144.0 });
+            .set_position(right - 208.0, center - if fallback { 13.0 } else { 15.0 });
+    }
+
+    fn render(&mut self, frame: &Frame<'_>, draw: &mut dyn Draw) -> Result<(), Error> {
+        for label in [
+            &mut self.title,
+            &mut self.version,
+            &mut self.branch,
+            &mut self.commit,
+            &mut self.date,
+            &mut self.ip,
+        ] {
+            // Measure the complete line before drawing, including longer build names.
+            let width = f64::from(label.state.rect.width);
+            label.content_height(draw, width);
+            let measured = label.text_width();
+            if measured > width {
+                label.size *= (width - 1.0) / measured;
+            }
+            label.render(frame, draw)?;
+        }
+        Ok(())
     }
 }
 
@@ -188,7 +259,12 @@ impl Home {
         })
     }
     fn refresh_params(&mut self) -> Result<(), crate::Error> {
-        self.labels.version.text = self.context.params.string("Version")?.into();
+        self.labels.set_build(
+            &self.context.params.string("Version")?,
+            &self.context.params.string("GitBranch")?,
+            &self.context.params.string("GitCommit")?,
+            &self.context.params.string("GitCommitDate")?,
+        );
         let address = self.context.memory.string("NetworkAddress")?;
         let address = openpilot_ui_framework::text::trim(&address);
         self.labels.ip.text = match address {
@@ -275,10 +351,8 @@ impl Widget for Home {
         let rect = self.state.rect;
         self.labels
             .layout(rect, draw.resolve_font(self.labels.title.font, "openpilot"));
-        self.labels.title.render(frame, draw)?;
-        self.labels.version.render(frame, draw)?;
-        self.labels.ip.render(frame, draw)?;
-        let y = rect.y + rect.height - FOOTER_HEIGHT;
+        self.labels.render(frame, draw)?;
+        let y = rect.y + rect.height - FOOTER_HEIGHT - FOOTER_INSET;
         let x = rect.x + 8.0;
         self.settings
             .draw(draw, Point { x, y }, 1.0, paint::color(255, 255, 255, 229))?;
@@ -338,31 +412,127 @@ impl Widget for Home {
 
 #[test]
 fn home_labels_follow_the_page_and_clear_the_footer() {
-    let mut labels = HomeLabels::new();
-    labels.version.text = String::from("1.0").into();
-    labels.ip.text = String::from("192.168.1.133").into();
-    for (x, font, title_y, version_y, ip_y) in [
-        (0.0, Font::Bold, -12.0, 96.0, 144.0),
-        (-268.0, Font::Display, -2.0, 108.0, 152.0),
-    ] {
-        let page = Rect {
-            x,
-            y: 0.0,
-            width: 536.0,
-            height: 240.0,
-        };
-        labels.layout(page, font);
-        for (label, text, y, size) in [
-            (&labels.title, "openpilot", title_y, 96.0),
-            (&labels.version, "1.0", version_y, 36.0),
-            (&labels.ip, "192.168.1.133", ip_y, 26.0),
-        ] {
-            assert_eq!(label.text.get(), text);
-            assert_eq!((label.state.rect.x, label.state.rect.y), (x + 6.0, y));
-            assert_eq!(label.size, size);
-            assert!(!label.wrap && !label.scroll);
+    // Bound the actual atlas quads, including offsets and descenders.
+    // The nominal line height alone cannot detect clipping or elision.
+    fn field(line: &str, prefix: &str) -> f32 {
+        line.split_whitespace()
+            .find_map(|part| part.strip_prefix(prefix))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    // Return inclusive left/top and exclusive right/bottom bounds plus a
+    // round glyph baseline, using the same advance and scaling as raylib.
+    fn bounds(label: &UnifiedLabel, atlas: &str) -> (f32, f32, f32, f32, f32) {
+        let scale = float(label.size * 1.16) / field(atlas.lines().nth(1).unwrap(), "lineHeight=");
+        let rect = label.state.rect;
+        assert!(!label.wrap && !label.scroll && !label.elide);
+        let mut pen = 0.0;
+        let mut left = f32::INFINITY;
+        let mut top = f32::INFINITY;
+        let mut right = 0.0_f32;
+        let mut bottom = 0.0_f32;
+        let mut baseline = 0.0;
+        for ch in label.text.get().chars() {
+            let id = format!("char id={} ", u32::from(ch));
+            let glyph = atlas.lines().find(|line| line.starts_with(&id)).unwrap();
+            let x = pen + field(glyph, "xoffset=") * scale;
+            let y = rect.y + field(glyph, "yoffset=") * scale;
+            let lower = y + field(glyph, "height=") * scale;
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + field(glyph, "width=") * scale);
+            bottom = bottom.max(lower);
+            if matches!(ch, 'o' | '0') {
+                baseline = lower;
+            }
+            pen += field(glyph, "xadvance=") * scale;
         }
-        let ip = labels.ip.state.rect;
-        assert!(ip.y + ip.height <= page.height - FOOTER_HEIGHT);
+        assert!(pen <= rect.width && f64::from(pen) <= label.max_width.unwrap());
+        let x = if label.horizontal == Horizontal::Right {
+            rect.x + rect.width - pen
+        } else {
+            rect.x
+        };
+        (
+            (x + left).floor(),
+            top.floor(),
+            (x + right).ceil(),
+            bottom.ceil(),
+            baseline,
+        )
+    }
+
+    let fonts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../openpilot/selfdrive/assets/fonts");
+    let read = |name| std::fs::read_to_string(fonts.join(format!("{name}.fnt"))).unwrap();
+    let mut labels = HomeLabels::new();
+    let timestamp = chrono::Local
+        .with_ymd_and_hms(2026, 12, 18, 12, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    labels.set_build(
+        "1.0",
+        "ccnc-hda1-rust",
+        "a0208ea66",
+        &format!("'{timestamp} 2026-12-18'"),
+    );
+    assert_eq!(labels.title.text.get(), "openpilot");
+    assert_eq!(labels.version.text.get(), "1.0");
+    assert_eq!(labels.branch.text.get(), "ccnc-hda1-rust");
+    assert_eq!(labels.commit.text.get(), "a0208ea");
+    assert_eq!(labels.date.text.get(), "Dec 18");
+    assert_eq!(labels.title.color, paint::color(255, 255, 255, 229));
+    for detail in [
+        &labels.version,
+        &labels.branch,
+        &labels.commit,
+        &labels.date,
+        &labels.ip,
+    ] {
+        assert_eq!(detail.color, paint::color(130, 130, 130, 255));
+    }
+    for (font, title, body) in [
+        (Font::Bold, "Inter-Bold", "Inter-Regular"),
+        (Font::Display, "KaiGenGothicKR-Bold", "KaiGenGothicKR-Bold"),
+    ] {
+        let title = read(title);
+        let body = read(body);
+        for (x, address) in [
+            (0.0, "192.168.1.133"),
+            (-268.0, "255.255.255.255"),
+            (0.0, "Offline"),
+        ] {
+            let page = Rect {
+                x,
+                y: 0.0,
+                width: 536.0,
+                height: 240.0,
+            };
+            labels.ip.text = address.to_owned().into();
+            labels.layout(page, font);
+            assert_eq!(labels.version.size, VERSION_SIZE);
+            assert_eq!(labels.version.font, Font::Regular);
+            for label in [&labels.date, &labels.ip] {
+                assert_eq!(label.horizontal, Horizontal::Right);
+                assert_eq!(label.state.rect.x + label.state.rect.width, x + 528.0);
+            }
+            let t = bounds(&labels.title, &title);
+            let v = bounds(&labels.version, &body);
+            let b = bounds(&labels.branch, &body);
+            let c = bounds(&labels.commit, &body);
+            let d = bounds(&labels.date, &body);
+            let ip = bounds(&labels.ip, &body);
+            for (left, top, right, bottom, _) in [t, v, b, c, d, ip] {
+                assert!(left > x && top > 0.0 && right <= x + 528.0 && bottom < 240.0);
+            }
+            assert!(t.2 < v.0 && v.2 <= x + 8.0 + LINE_WIDTH && (t.4 - v.4).abs() <= 1.0);
+            assert!(t.3.max(v.3) < b.1 && b.3 < c.1.min(d.1));
+            assert!(c.2 < d.0 && c.3.max(d.3) < 188.0);
+            assert!(ip.0 > x + 310.0 && ip.1 >= 188.0 && ip.3 <= 236.0);
+            assert!(((ip.1 + ip.3) / 2.0 - 212.0).abs() <= 2.0);
+        }
     }
 }
