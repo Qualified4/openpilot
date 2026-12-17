@@ -28,6 +28,7 @@ pub enum Callback {
     ProcessNotRunningAlert,
     SoftDisableAlert { text: String },
     StartupMasterAlert,
+    TooDistractedAlert,
     TorqueNnLoadAlert,
     UserSoftDisableAlert { text: String },
     WrongCarModeAlert,

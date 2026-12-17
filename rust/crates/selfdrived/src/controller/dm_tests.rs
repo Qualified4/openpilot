@@ -160,7 +160,8 @@ fn disabling_dm_clears_uncertainty_once_and_suppresses_attention_events() {
     c.driver_monitoring(&state, &mut effects).unwrap();
     assert!(c.dm_uncertain_alerted);
     c.events.clear();
-    state.update(1.05, &[packet(1.05, true, true)]).unwrap();
+    // Session disable publishes dm2_disabled=true with lockout=false.
+    state.update(1.05, &[packet(1.05, true, false)]).unwrap();
     c.driver_monitoring(&state, &mut effects).unwrap();
     assert!(!c.dm_uncertain_alerted);
     assert!(c.events.names().is_empty());
@@ -388,5 +389,203 @@ fn impact_imu_runtime_gate_rejects_invalid_pose_replay_and_stale_sensors() {
             blocked == 0,
             "gate {blocked}"
         );
+    }
+}
+
+#[test]
+fn sleep_warning_event_emits_only_when_updated_enabled_and_alert_level_none() {
+    let make_sleep_pkt =
+        |now: f64,
+         disabled: bool,
+         warning: bool,
+         level: log_capnp::driver_monitoring_state::AlertLevel| {
+            let mut m = capnp::message::Builder::new_default();
+            let mut root = m.init_root::<log_capnp::event::Builder>();
+            root.set_valid(true);
+            root.set_log_mono_time((now * 1e9) as u64);
+            let mut dm = root.init_driver_monitoring_state();
+            dm.set_dm2_disabled(disabled);
+            dm.set_alert_level(level);
+            dm.init_vision_policy_state()
+                .init_always_on_sleep()
+                .set_warning(warning);
+            capnp::serialize::write_message_to_words(&m)
+        };
+    use log_capnp::driver_monitoring_state::AlertLevel;
+    let (mut c, mut effects, mut state) = fixture();
+
+    // Updated + warning + AlertLevel::None -> emits SleepWarning.
+    state
+        .update(1., &[make_sleep_pkt(1., false, true, AlertLevel::None)])
+        .unwrap();
+    c.driver_monitoring(&state, &mut effects).unwrap();
+    assert!(c.events.names().contains(&E::SleepWarning));
+
+    // Not updated on next tick -> does not emit SleepWarning again.
+    c.events.clear();
+    state.update(1.01, &[]).unwrap();
+    c.driver_monitoring(&state, &mut effects).unwrap();
+    assert!(!c.events.names().contains(&E::SleepWarning));
+
+    // AlertLevel::One suppresses SleepWarning.
+    c.events.clear();
+    state
+        .update(1.05, &[make_sleep_pkt(1.05, false, true, AlertLevel::One)])
+        .unwrap();
+    c.driver_monitoring(&state, &mut effects).unwrap();
+    assert!(!c.events.names().contains(&E::SleepWarning));
+
+    // Disabled DM suppresses SleepWarning.
+    c.events.clear();
+    state
+        .update(1.10, &[make_sleep_pkt(1.10, true, true, AlertLevel::None)])
+        .unwrap();
+    c.driver_monitoring(&state, &mut effects).unwrap();
+    assert!(!c.events.names().contains(&E::SleepWarning));
+}
+
+#[test]
+fn stationary_pause_preserves_timed_and_restart_lockout_no_entry() {
+    for until_restart in [false, true] {
+        let mut m = capnp::message::Builder::new_default();
+        let mut root = m.init_root::<log_capnp::event::Builder>();
+        root.set_valid(true);
+        root.set_log_mono_time(1_000_000_000);
+        let mut dm = root.init_driver_monitoring_state();
+        dm.set_dm2_disabled(true);
+        dm.set_lockout(true);
+        dm.set_lockout_until_restart(until_restart);
+        if until_restart {
+            dm.set_sleep_alert1_count(15);
+        } else {
+            dm.set_lockout_count(2);
+            dm.set_lockout_minutes_remaining(5);
+        }
+        dm.set_alert_level(log_capnp::driver_monitoring_state::AlertLevel::Two);
+        dm.init_vision_policy_state()
+            .init_always_on_sleep()
+            .set_warning(true);
+        let pkt = capnp::serialize::write_message_to_words(&m);
+
+        let (mut c, mut effects, mut state) = fixture();
+        state.update(1., &[pkt]).unwrap();
+        c.driver_monitoring(&state, &mut effects).unwrap();
+        assert!(
+            c.events.names().contains(&E::TooDistracted),
+            "until_restart={until_restart}"
+        );
+        assert!(!c.events.names().contains(&E::SleepWarning));
+        assert!(!c.events.names().contains(&E::DriverDistracted2));
+        assert_eq!(effects.writes, vec![("DriverTooDistracted".into(), true)]);
+    }
+}
+
+#[test]
+fn too_distracted_callback_and_sleep_warning_catalog_entries() {
+    use crate::{
+        alerts::Priority,
+        callbacks::{Context, Snapshot},
+        events::{Callback, Catalog},
+        state::EventType,
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../openpilot/selfdrive/ui/translations");
+    let language = openpilot_ui_framework::multilang::Multilang::new(&root, Some("en")).unwrap();
+    let mut params = Params::default();
+
+    for mici in [false, true] {
+        let catalog = Catalog::load(mici).unwrap();
+        assert!(catalog.get(E::SleepWarning).is_some());
+        let too_distracted = catalog.get(E::TooDistracted).unwrap();
+        assert!(too_distracted
+            .definitions
+            .iter()
+            .any(|d| d.category == EventType::NoEntry));
+
+        let resolve = |snapshot: &Snapshot, params: &mut Params| {
+            let mut ctx = Context {
+                snapshot,
+                language: &language,
+                params,
+                metric: true,
+                soft_disable_time: 0,
+                personality: log_capnp::LongitudinalPersonality::Standard,
+                branch: "feat/op10-sleep-dm",
+                replay: false,
+                mici,
+            };
+            ctx.resolve(&Callback::TooDistractedAlert).unwrap()
+        };
+
+        let alert = resolve(
+            &Snapshot {
+                dm_lockout: true,
+                dm_lockout_until_restart: false,
+                dm_lockout_minutes_remaining: 1,
+                ..Snapshot::default()
+            },
+            &mut params,
+        );
+        assert_eq!(alert.priority, Priority::High);
+        if !mici {
+            assert_eq!(alert.alert_text_1, "Too Distracted");
+            assert_eq!(alert.alert_text_2.as_deref(), Some("1 minute Left"));
+        } else {
+            assert_eq!(alert.alert_text_1, "1 minute Left");
+            assert_eq!(alert.alert_text_2.as_deref(), Some("Too Distracted"));
+        }
+
+        let alert = resolve(
+            &Snapshot {
+                dm_lockout: true,
+                dm_lockout_until_restart: false,
+                dm_lockout_minutes_remaining: 5,
+                ..Snapshot::default()
+            },
+            &mut params,
+        );
+        if !mici {
+            assert_eq!(alert.alert_text_2.as_deref(), Some("5 minutes Left"));
+        } else {
+            assert_eq!(alert.alert_text_1, "5 minutes Left");
+        }
+
+        let alert = resolve(
+            &Snapshot {
+                dm_lockout: true,
+                dm_lockout_until_restart: true,
+                dm_lockout_minutes_remaining: 0,
+                ..Snapshot::default()
+            },
+            &mut params,
+        );
+        if !mici {
+            assert_eq!(alert.alert_text_1, "Too Distracted");
+            assert_eq!(
+                alert.alert_text_2.as_deref(),
+                Some("Unavailable Until Restart")
+            );
+        } else {
+            assert_eq!(alert.alert_text_1, "Unavailable Until Restart");
+            assert_eq!(alert.alert_text_2.as_deref(), Some("Too Distracted"));
+        }
+
+        let alert = resolve(
+            &Snapshot {
+                dm_lockout: false,
+                ..Snapshot::default()
+            },
+            &mut params,
+        );
+        if !mici {
+            assert_eq!(alert.alert_text_1, "openpilot Unavailable");
+            assert_eq!(
+                alert.alert_text_2.as_deref(),
+                Some("Pay Attention to Engage")
+            );
+        } else {
+            assert_eq!(alert.alert_text_1, "Pay Attention to Engage");
+            assert_eq!(alert.alert_text_2.as_deref(), Some("openpilot Unavailable"));
+        }
     }
 }

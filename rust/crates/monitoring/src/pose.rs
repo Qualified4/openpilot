@@ -13,6 +13,10 @@ pub fn face_orientation(
 }
 impl DriverMonitoring {
     pub(crate) fn update_states(&mut self, input: &Input) -> Result<(), InputError> {
+        if input.enabled != self.op_engaged_prev {
+            self.always_on_sleep.reset();
+        }
+        self.op_engaged_prev = input.enabled;
         let driver = &input.driver;
         if input.car_speed > 11. && (driver.left.face_prob > 0.7 || driver.right.face_prob > 0.7) {
             self.wheelpos_offsetter.push(driver.wheel_on_right_prob);
@@ -38,12 +42,14 @@ impl DriverMonitoring {
             data.face_orientation_std.as_deref(),
             data.face_position_std.as_deref(),
         ) else {
+            self.always_on_sleep.reset();
             return Ok(());
         };
         if [orientation, position, orientation_std, position_std]
             .iter()
             .any(|values| values.is_empty())
         {
+            self.always_on_sleep.reset();
             return Ok(());
         }
         for (name, values, minimum) in [
@@ -110,7 +116,7 @@ impl DriverMonitoring {
         self.pose.calibrated = self.pose.pitch_offsetter.filtered_stat.n >= 1200
             && self.pose.yaw_offsetter.filtered_stat.n >= 1200;
         if self.face_detected && !self.driver_distracted {
-            let lowspeed = input.car_speed < 2.8;
+            let lowspeed = !input.car_speed.is_finite() || input.car_speed < 2.8;
             if self.model_std_max > 0.1 && !lowspeed {
                 self.dcam_uncertain_cnt += 1;
                 self.dcam_reset_cnt = 0;
@@ -127,10 +133,24 @@ impl DriverMonitoring {
         } else {
             Policy::Wheeltouch
         });
-        if self.face_detected && !self.pose.low_std && !self.driver_distracted {
-            self.hi_stds += 1;
-        } else if self.face_detected && self.pose.low_std {
-            self.hi_stds = 0;
+        let lowspeed = !input.car_speed.is_finite() || input.car_speed < 2.8;
+        if self.face_detected {
+            if self.pose.low_std {
+                self.hi_stds = 0;
+                if !lowspeed {
+                    self.always_on_sleep
+                        .update(orientation, data.sleep_prob, data.phone_prob);
+                } else {
+                    self.always_on_sleep.reset();
+                }
+            } else {
+                if !self.driver_distracted {
+                    self.hi_stds += 1;
+                }
+                self.always_on_sleep.reset();
+            }
+        } else {
+            self.always_on_sleep.reset();
         }
         Ok(())
     }

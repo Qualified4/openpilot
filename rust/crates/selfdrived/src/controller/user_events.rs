@@ -167,48 +167,56 @@ impl Controller {
             self.dm_uncertain_alerted = false;
         }
         self.dm_disabled_previous = disabled;
-        if !self.config.not_car && !disabled {
-            if state.all_checks(&["driverMonitoringState"])? {
-                let age = effects.monotonic()
-                    - state.topic("driverMonitoringState")?.log_mono_time as f64 / 1e9;
-                if (0. ..0.25).contains(&age) && dm.get_lockout() != self.dm_lockout_set {
-                    effects.put_bool("DriverTooDistracted", dm.get_lockout())?;
-                    self.dm_lockout_set = dm.get_lockout();
+        if !self.config.not_car {
+            if !disabled || dm.get_lockout() {
+                if state.all_checks(&["driverMonitoringState"])? {
+                    let age = effects.monotonic()
+                        - state.topic("driverMonitoringState")?.log_mono_time as f64 / 1e9;
+                    if (0. ..0.25).contains(&age) && dm.get_lockout() != self.dm_lockout_set {
+                        effects.put_bool("DriverTooDistracted", dm.get_lockout())?;
+                        self.dm_lockout_set = dm.get_lockout();
+                    }
+                }
+                if dm.get_lockout() || (!disabled && dm.get_always_on_lockout()) {
+                    self.events.add(E::TooDistracted, false);
                 }
             }
-            if dm.get_lockout() || dm.get_always_on_lockout() {
-                self.events.add(E::TooDistracted, false);
-            }
-            let vision = dm.get_active_policy()? == MonitoringPolicy::Vision;
-            let event = match dm.get_alert_level()? {
-                AlertLevel::One => Some(if vision {
-                    E::DriverDistracted1
-                } else {
-                    E::DriverUnresponsive1
-                }),
-                AlertLevel::Two => Some(if vision {
-                    E::DriverDistracted2
-                } else {
-                    E::DriverUnresponsive2
-                }),
-                AlertLevel::Three => Some(if vision {
-                    E::DriverDistracted3
-                } else {
-                    E::DriverUnresponsive3
-                }),
-                AlertLevel::None => None,
-            };
-            if let Some(event) = event {
-                self.events.add(event, false);
-            }
-            if dm
-                .get_vision_policy_state()?
-                .get_uncertain_offroad_alert_percent()
-                >= 100
-                && !self.dm_uncertain_alerted
-            {
-                effects.offroad("Offroad_DriverMonitoringUncertain", None)?;
-                self.dm_uncertain_alerted = true;
+            if !disabled {
+                let vision_state = dm.get_vision_policy_state()?;
+                if state.topic("driverMonitoringState")?.updated
+                    && vision_state.get_always_on_sleep()?.get_warning()
+                    && dm.get_alert_level()? == AlertLevel::None
+                {
+                    self.events.add(E::SleepWarning, false);
+                }
+                let vision = dm.get_active_policy()? == MonitoringPolicy::Vision;
+                let event = match dm.get_alert_level()? {
+                    AlertLevel::One => Some(if vision {
+                        E::DriverDistracted1
+                    } else {
+                        E::DriverUnresponsive1
+                    }),
+                    AlertLevel::Two => Some(if vision {
+                        E::DriverDistracted2
+                    } else {
+                        E::DriverUnresponsive2
+                    }),
+                    AlertLevel::Three => Some(if vision {
+                        E::DriverDistracted3
+                    } else {
+                        E::DriverUnresponsive3
+                    }),
+                    AlertLevel::None => None,
+                };
+                if let Some(event) = event {
+                    self.events.add(event, false);
+                }
+                if vision_state.get_uncertain_offroad_alert_percent() >= 100
+                    && !self.dm_uncertain_alerted
+                {
+                    effects.offroad("Offroad_DriverMonitoringUncertain", None)?;
+                    self.dm_uncertain_alerted = true;
+                }
             }
         }
         Ok(())

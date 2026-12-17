@@ -505,6 +505,31 @@
       ]
     },
     {
+      "event": 135,
+      "name": "sleepWarning",
+      "definitions": [
+        {
+          "category": "permanent",
+          "definition": {
+            "kind": "static",
+            "alert": {
+              "alert_text_1": "PAY ATTENTION",
+              "alert_text_2": "Sleep Detected",
+              "alert_status": 1,
+              "alert_size": 3,
+              "priority": "high",
+              "visual_alert": 2,
+              "audible_alert": 6,
+              "duration": 300,
+              "creation_delay": 0.0,
+              "alert_type": "",
+              "event_type": null
+            }
+          }
+        }
+      ]
+    },
+    {
       "event": 53,
       "name": "ldw",
       "definitions": [
@@ -1861,19 +1886,9 @@
         {
           "category": "noEntry",
           "definition": {
-            "kind": "static",
-            "alert": {
-              "alert_text_1": "openpilot Unavailable",
-              "alert_text_2": "Distraction Level Too High",
-              "alert_status": 0,
-              "alert_size": 2,
-              "priority": "low",
-              "visual_alert": 0,
-              "audible_alert": 3,
-              "duration": 300,
-              "creation_delay": 0.0,
-              "alert_type": "",
-              "event_type": null
+            "kind": "callback",
+            "callback": {
+              "name": "too_distracted_alert"
             }
           }
         }
@@ -4687,6 +4702,31 @@
       ]
     },
     {
+      "event": 135,
+      "name": "sleepWarning",
+      "definitions": [
+        {
+          "category": "permanent",
+          "definition": {
+            "kind": "static",
+            "alert": {
+              "alert_text_1": "PAY ATTENTION",
+              "alert_text_2": "Sleep Detected",
+              "alert_status": 1,
+              "alert_size": 3,
+              "priority": "high",
+              "visual_alert": 2,
+              "audible_alert": 6,
+              "duration": 300,
+              "creation_delay": 0.0,
+              "alert_type": "",
+              "event_type": null
+            }
+          }
+        }
+      ]
+    },
+    {
       "event": 53,
       "name": "ldw",
       "definitions": [
@@ -6043,19 +6083,9 @@
         {
           "category": "noEntry",
           "definition": {
-            "kind": "static",
-            "alert": {
-              "alert_text_1": "Distraction Level Too High",
-              "alert_text_2": "openpilot Unavailable",
-              "alert_status": 0,
-              "alert_size": 2,
-              "priority": "low",
-              "visual_alert": 0,
-              "audible_alert": 3,
-              "duration": 300,
-              "creation_delay": 0.0,
-              "alert_type": "",
-              "event_type": null
+            "kind": "callback",
+            "callback": {
+              "name": "too_distracted_alert"
             }
           }
         }

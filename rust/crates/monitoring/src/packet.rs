@@ -17,11 +17,27 @@ impl DriverMonitoring {
         event.set_valid(valid);
         event.set_log_mono_time(log_mono_time);
         let mut dm = event.init_driver_monitoring_state();
+        let lockout_until_restart = self.lockout_until_restart();
+        let recovery_ratio = if self.too_distracted && !lockout_until_restart {
+            f64::from(self.lockout_time) / f64::from(self.lockout_duration.max(1))
+        } else {
+            0.
+        };
         dm.set_lockout(self.too_distracted);
-        dm.set_lockout_recovery_percent(percent(f64::from(self.lockout_time) / 36000.)?);
+        dm.set_lockout_recovery_percent(percent(recovery_ratio)?);
+        dm.set_lockout_count(
+            i8::try_from(self.lockout_count)
+                .map_err(|_| capnp::Error::failed("lockoutCount exceeds cereal Int8".into()))?,
+        );
+        dm.set_lockout_minutes_remaining(self.lockout_minutes_remaining());
+        dm.set_lockout_until_restart(lockout_until_restart);
         dm.set_alert3_count(
             i8::try_from(self.alert_3_cnt)
                 .map_err(|_| capnp::Error::failed("alert3Count exceeds cereal Int8".into()))?,
+        );
+        dm.set_sleep_alert1_count(
+            i8::try_from(self.sleep_alert_1_cnt)
+                .map_err(|_| capnp::Error::failed("sleepAlert1Count exceeds cereal Int8".into()))?,
         );
         dm.set_no_response_count(
             i8::try_from(self.no_response_cnt)
@@ -31,7 +47,7 @@ impl DriverMonitoring {
             self.alert_level == AlertLevel::Three && self.cnt_since_alert_3 >= 100,
         );
         dm.set_alert_count_lockout_percent(percent(f64::from(self.alert_3_cnt) / 2.)?);
-        dm.set_alert_time_lockout_percent(percent(f64::from(self.lockout_time) / 36000.)?);
+        dm.set_alert_time_lockout_percent(percent(recovery_ratio)?);
         dm.set_always_on(self.always_on);
         dm.set_always_on_lockout(self.always_on && self.awareness <= self.threshold_alert_2);
         dm.set_alert_level(match self.alert_level {
@@ -88,6 +104,10 @@ impl DriverMonitoring {
         vision.set_uncertain_offroad_alert_percent(percent(
             f64::from(self.dcam_uncertain_cnt) / 1200.,
         )?);
+        let mut sleep = vision.init_always_on_sleep();
+        sleep.set_warning(self.always_on_sleep.warning);
+        sleep.set_valid_count(self.always_on_sleep.frames);
+        sleep.set_cooldown_count(self.always_on_sleep.warning_cooldown);
         let mut wheel = dm.init_wheeltouch_policy_state();
         wheel.set_awareness_percent(percent(if self.active_policy == Policy::Vision {
             self.last_wheeltouch_awareness
@@ -110,6 +130,7 @@ impl crate::DriverMonitoring2 {
         valid: bool,
         now: u64,
         disabled: bool,
+        preserve_lockout: bool,
         camera_unavailable: bool,
         strict_remaining: f64,
     ) -> Result<Vec<u8>, capnp::Error> {
@@ -164,12 +185,18 @@ impl crate::DriverMonitoring2 {
             self.interaction_grace_remaining() as f32
         });
         if disabled {
-            dm.set_lockout(false);
-            dm.set_alert_count_lockout_percent(0);
-            dm.set_alert_time_lockout_percent(0);
-            dm.set_lockout_recovery_percent(0);
-            dm.set_alert3_count(0);
-            dm.set_no_response_count(0);
+            if !preserve_lockout {
+                dm.set_lockout(false);
+                dm.set_alert_count_lockout_percent(0);
+                dm.set_alert_time_lockout_percent(0);
+                dm.set_lockout_recovery_percent(0);
+                dm.set_lockout_count(0);
+                dm.set_lockout_minutes_remaining(0);
+                dm.set_lockout_until_restart(false);
+                dm.set_alert3_count(0);
+                dm.set_sleep_alert1_count(0);
+                dm.set_no_response_count(0);
+            }
             dm.set_no_response_force_decel(false);
             dm.set_always_on(false);
             dm.set_always_on_lockout(false);
@@ -179,6 +206,10 @@ impl crate::DriverMonitoring2 {
             vision.set_awareness_step(0.);
             vision.set_is_distracted(false);
             vision.set_uncertain_offroad_alert_percent(0);
+            let mut sleep = vision.reborrow().get_always_on_sleep()?;
+            sleep.set_warning(false);
+            sleep.set_valid_count(0);
+            sleep.set_cooldown_count(0);
             let mut types = vision.get_distracted_types()?;
             types.set_pose(false);
             types.set_eye(false);

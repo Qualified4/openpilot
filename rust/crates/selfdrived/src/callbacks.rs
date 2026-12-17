@@ -110,6 +110,9 @@ pub struct Snapshot {
     pub torque: f64,
     pub debug_text_1: String,
     pub debug_text_2: String,
+    pub dm_lockout: bool,
+    pub dm_lockout_until_restart: bool,
+    pub dm_lockout_minutes_remaining: i8,
 }
 
 pub struct Context<'a> {
@@ -500,6 +503,21 @@ impl Context<'_> {
                     "",
                 )
             },
+            Callback::TooDistractedAlert => {
+                let mut alert = if s.dm_lockout {
+                    if s.dm_lockout_until_restart {
+                        self.no_entry("Unavailable Until Restart", "Too Distracted")
+                    } else {
+                        let mins = s.dm_lockout_minutes_remaining.max(1);
+                        let unit = if mins == 1 { "minute" } else { "minutes" };
+                        self.no_entry(format!("{mins} {unit} Left"), "Too Distracted")
+                    }
+                } else {
+                    self.no_entry("Pay Attention to Engage", "openpilot Unavailable")
+                };
+                alert.priority = Priority::High;
+                alert
+            }
             Callback::InvalidLkasSettingAlert => normal(
                 "Invalid LKAS setting",
                 self.tr(match s.brand.as_str() {

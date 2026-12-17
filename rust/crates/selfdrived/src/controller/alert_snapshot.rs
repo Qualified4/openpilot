@@ -109,6 +109,12 @@ impl Controller {
                 snapshot.debug_text_1 = debug.get_alert_text1()?.to_str()?.to_owned();
                 snapshot.debug_text_2 = debug.get_alert_text2()?.to_str()?.to_owned();
             }
+            Callback::TooDistractedAlert => {
+                let dm = views.dm()?;
+                snapshot.dm_lockout = dm.get_lockout();
+                snapshot.dm_lockout_until_restart = dm.get_lockout_until_restart();
+                snapshot.dm_lockout_minutes_remaining = dm.get_lockout_minutes_remaining();
+            }
             Callback::BelowEngageSpeedAlert
             | Callback::BelowSteerSpeedAlert
             | Callback::CarParserResult

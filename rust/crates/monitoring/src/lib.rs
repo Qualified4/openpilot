@@ -8,12 +8,25 @@ mod input;
 mod packet;
 mod pose;
 mod scalar;
+pub mod sleep;
 mod stat;
 pub use input::{DriverData, DriverState, Input};
 use serde::Serialize;
+pub use sleep::AlwaysOnSleepFilter;
 use stat::RunningStatFilter;
 
 pub const DT_DMON: f64 = 0.05;
+/// Progressive lockout durations at 20 Hz: 1, 5, 15, 30 minutes (#38358).
+pub const LOCKOUT_TIMES: [u32; 4] = [1200, 6000, 18000, 36000];
+pub const EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT: u32 = 15;
+pub const SLEEP_ALERT_1_CNT_COOLDOWN: u32 = 400; // int(20. / DT_DMON)
+
+pub fn lockout_duration_for(lockout_count: u32) -> u32 {
+    let idx = lockout_count
+        .saturating_sub(1)
+        .min((LOCKOUT_TIMES.len() - 1) as u32) as usize;
+    LOCKOUT_TIMES[idx]
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("driver monitoring input array is too short: {0}")]
@@ -79,7 +92,13 @@ pub struct DriverMonitoring {
     pub alert_3_cnt: u32,
     pub cnt_since_alert_3: u32,
     pub no_response_cnt: u32,
+    pub sleep_alert_1_cnt: u32,
+    pub sleep_alert_1_cnt_cooldown: u32,
+    pub lockout_count: u32,
+    pub lockout_duration: u32,
     pub lockout_time: u32,
+    pub always_on_sleep: AlwaysOnSleepFilter,
+    pub op_engaged_prev: bool,
     pub step_change: f64,
     pub active_policy: Policy,
     pub driver_interacting: bool,
@@ -129,7 +148,13 @@ impl DriverMonitoring {
             alert_3_cnt: 0,
             cnt_since_alert_3: 0,
             no_response_cnt: 0,
+            sleep_alert_1_cnt: 0,
+            sleep_alert_1_cnt_cooldown: 0,
+            lockout_count: 0,
+            lockout_duration: lockout_duration_for(0),
             lockout_time: 0,
+            always_on_sleep: AlwaysOnSleepFilter::new(),
+            op_engaged_prev: false,
             step_change: DT_DMON / 13.,
             active_policy: Policy::Vision,
             driver_interacting: false,
@@ -174,6 +199,7 @@ impl DriverMonitoring {
         self.awareness = 1.;
         self.last_vision_awareness = 1.;
         self.last_wheeltouch_awareness = 1.;
+        self.cnt_since_alert_3 = 0;
     }
     fn set_policy(&mut self, target: Policy) {
         if self.active_policy == Policy::Vision && self.awareness <= self.threshold_alert_2 {
@@ -208,4 +234,32 @@ impl DriverMonitoring {
         }
         self.active_policy = target;
     }
+
+    pub fn set_lockout_state(
+        &mut self,
+        lockout_active: bool,
+        lockout_count: u32,
+        sleep_alert_1_cnt: u32,
+    ) {
+        self.sleep_alert_1_cnt = sleep_alert_1_cnt.min(EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT);
+        self.too_distracted = lockout_active || self.lockout_until_restart();
+        self.lockout_count = lockout_count.min(i8::MAX as u32);
+        self.lockout_duration = lockout_duration_for(self.lockout_count);
+    }
+
+    pub fn lockout_until_restart(&self) -> bool {
+        self.sleep_alert_1_cnt >= EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT
+    }
+
+    pub fn lockout_minutes_remaining(&self) -> i8 {
+        if !self.too_distracted || self.lockout_until_restart() {
+            return 0;
+        }
+        let remaining_frames = self.lockout_duration.saturating_sub(self.lockout_time);
+        let mins = (f64::from(remaining_frames) * DT_DMON / 60.).round() as i8;
+        mins.max(1)
+    }
 }
+
+#[cfg(test)]
+mod tests;

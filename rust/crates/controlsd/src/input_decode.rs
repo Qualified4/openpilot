@@ -318,8 +318,7 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
         monitoring_disabled: service!(state, "driverMonitoringState", DriverMonitoringState)
             .get_dm2_disabled(),
         distracted: service!(state, "driverMonitoringState", DriverMonitoringState)
-            .get_alert_level()
-            == Ok(log_capnp::driver_monitoring_state::AlertLevel::Three),
+            .get_no_response_force_decel(),
         assistance_valid: assistance.seen && assistance.valid && assistance.alive,
         torque_checks: state.all_checks(&["liveTorqueParameters"])?,
         model_checks: startup.services.model.checks,

@@ -289,6 +289,7 @@ impl DriverMonitoring2 {
         self.monitor.face_detected = false;
         self.monitor.driver_distracted = false;
         self.monitor.is_model_uncertain = true;
+        self.monitor.always_on_sleep.reset();
         self.forward_recovery = false;
         self.monitor.set_policy(Policy::Wheeltouch);
         if response {
@@ -315,7 +316,7 @@ impl DriverMonitoring2 {
             return false;
         }
         let since = *self.parked_since.get_or_insert(now);
-        if self.parked_reset_done || now - since < 1. {
+        if self.parked_reset_done || now - since < 1. || self.monitor.lockout_until_restart() {
             return false;
         }
         self.parked_reset_done = true;
@@ -324,6 +325,7 @@ impl DriverMonitoring2 {
         self.monitor.cnt_since_alert_3 = 0;
         self.monitor.no_response_cnt = 0;
         self.monitor.lockout_time = 0;
+        self.monitor.always_on_sleep.reset();
         self.monitor.reset_awareness();
         self.monitor.alert_level = AlertLevel::None;
         self.timing_crossed_terminal = false;

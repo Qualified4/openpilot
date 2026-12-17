@@ -41,6 +41,8 @@ pub struct Controller {
     response_pending: bool,
     strict: bool,
     clear: bool,
+    last_lockout_count: u32,
+    last_sleep_alert_1_cnt: u32,
 }
 pub struct Publication {
     pub bytes: Vec<u8>,
@@ -170,7 +172,15 @@ impl Controller {
             params.get_bool("AlwaysOnDM")?,
             setting(params, "DriverMonitoringMode")? == 1,
         );
-        monitoring.monitor.too_distracted = params.get_bool("DriverTooDistracted")?;
+        let lockout_count = setting(params, "DriverLockoutCount")?.max(0) as u32;
+        let sleep_alert_1_cnt = setting(params, "DriverSleepAlert1Count")?.max(0) as u32;
+        monitoring.monitor.set_lockout_state(
+            params.get_bool("DriverTooDistracted")?,
+            lockout_count,
+            sleep_alert_1_cnt,
+        );
+        let last_lockout_count = monitoring.monitor.lockout_count;
+        let last_sleep_alert_1_cnt = monitoring.monitor.sleep_alert_1_cnt;
         Ok(Self {
             monitoring,
             demo: params.get_bool("IsDriverViewEnabled")?,
@@ -193,6 +203,8 @@ impl Controller {
             response_pending: false,
             strict: true,
             clear: false,
+            last_lockout_count,
+            last_sleep_alert_1_cnt,
             bluetooth: CommandReader::new(
                 std::path::Path::new("/dev/shm/carrot-bluetooth"),
                 "attention",
@@ -235,7 +247,15 @@ impl Controller {
                     params.get_bool("AlwaysOnDM")?,
                     setting(params, "DriverMonitoringMode")? == 1,
                 );
-                self.monitoring.monitor.too_distracted = params.get_bool("DriverTooDistracted")?;
+                let lockout_count = setting(params, "DriverLockoutCount")?.max(0) as u32;
+                let sleep_alert_1_cnt = setting(params, "DriverSleepAlert1Count")?.max(0) as u32;
+                self.monitoring.monitor.set_lockout_state(
+                    params.get_bool("DriverTooDistracted")?,
+                    lockout_count,
+                    sleep_alert_1_cnt,
+                );
+                self.last_lockout_count = self.monitoring.monitor.lockout_count;
+                self.last_sleep_alert_1_cnt = self.monitoring.monitor.sleep_alert_1_cnt;
                 self.strict = true;
                 self.clear = false;
                 self.response_pending = false;
@@ -386,6 +406,9 @@ impl Controller {
             )
         };
         self.last_camera_ok = camera_ok;
+        // Clear one-shot sleep warning before ticking so a tick without a new
+        // driverStateV2 sample cannot re-publish the previous warning.
+        self.monitoring.monitor.always_on_sleep.warning = false;
         if self.enabled && !paused {
             let (strict, clear) = self.road_context(state, now)?;
             self.monitoring
@@ -454,6 +477,7 @@ impl Controller {
             },
             (now * 1e9) as u64,
             disabled,
+            self.enabled && paused,
             if paused {
                 false
             } else if !self.enabled {
@@ -535,6 +559,21 @@ impl Controller {
         Ok(result)
     }
     pub fn after_publish(&mut self, frame_id: u32, params: &Params) -> Result<(), Error> {
+        if !self.demo && self.enabled {
+            let lockout_count = self.monitoring.monitor.lockout_count;
+            if lockout_count != self.last_lockout_count {
+                params.put("DriverLockoutCount", lockout_count.to_string().as_bytes())?;
+                self.last_lockout_count = lockout_count;
+            }
+            let sleep_alert_1_cnt = self.monitoring.monitor.sleep_alert_1_cnt;
+            if sleep_alert_1_cnt != self.last_sleep_alert_1_cnt {
+                params.put(
+                    "DriverSleepAlert1Count",
+                    sleep_alert_1_cnt.to_string().as_bytes(),
+                )?;
+                self.last_sleep_alert_1_cnt = sleep_alert_1_cnt;
+            }
+        }
         if frame_id.is_multiple_of(6000)
             && !self.demo
             && self.enabled
@@ -585,4 +624,87 @@ fn replay_fresh(state: &State, names: &[&str], now: f64) -> bool {
                 age >= 0. && age < 10. / t.service.frequency
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openpilot_monitoring::LOCKOUT_TIMES;
+
+    #[test]
+    fn controller_loads_and_persists_driver_lockout_count() {
+        let dir =
+            std::env::temp_dir().join(format!("orca-scratch-dmon-lockout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let params = Params::for_runtime_at(&dir).unwrap();
+        params.put_bool("DriverMonitoringEnabled", true).unwrap();
+        params.put_bool("DriverTooDistracted", true).unwrap();
+        params.put("DriverLockoutCount", b"2").unwrap();
+
+        let mut controller = Controller::new(&params).unwrap();
+        assert!(controller.monitoring.monitor.too_distracted);
+        assert_eq!(controller.monitoring.monitor.lockout_count, 2);
+        assert_eq!(
+            controller.monitoring.monitor.lockout_duration,
+            LOCKOUT_TIMES[1]
+        );
+
+        controller.monitoring.monitor.lockout_count = 3;
+        controller.monitoring.monitor.sleep_alert_1_cnt = 15;
+        controller.after_publish(1, &params).unwrap();
+        assert_eq!(
+            params.get("DriverLockoutCount").unwrap().as_deref(),
+            Some(&b"3"[..])
+        );
+        assert_eq!(
+            params.get("DriverSleepAlert1Count").unwrap().as_deref(),
+            Some(&b"15"[..])
+        );
+
+        // Recreating Controller within the same ignition cycle restores lockoutUntilRestart
+        // instead of degrading into a timed lockout.
+        let recreated = Controller::new(&params).unwrap();
+        assert!(recreated.monitoring.monitor.too_distracted);
+        assert_eq!(recreated.monitoring.monitor.sleep_alert_1_cnt, 15);
+        assert!(recreated.monitoring.monitor.lockout_until_restart());
+        assert_eq!(recreated.monitoring.monitor.lockout_minutes_remaining(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepare_at_clears_stale_sleep_warning_without_new_driver_sample() {
+        let dir = std::env::temp_dir().join(format!(
+            "orca-scratch-dmon-stale-warn-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let params = Params::for_runtime_at(&dir).unwrap();
+        params.put_bool("DriverMonitoringEnabled", true).unwrap();
+
+        let mut controller = Controller::new(&params).unwrap();
+        controller.monitoring.monitor.always_on_sleep.warning = true;
+        let state = State::new(TOPICS, openpilot_messaging::state::Options::default()).unwrap();
+        let pub_out = controller.prepare_at(&state, 10.0).unwrap().unwrap();
+        let reader = capnp::serialize::read_message(
+            std::io::Cursor::new(&pub_out.bytes),
+            capnp::message::ReaderOptions::new(),
+        )
+        .unwrap();
+        let event::DriverMonitoringState(dm) =
+            reader.get_root::<event::Reader>().unwrap().which().unwrap()
+        else {
+            panic!("expected driverMonitoringState");
+        };
+        assert!(!dm
+            .unwrap()
+            .get_vision_policy_state()
+            .unwrap()
+            .get_always_on_sleep()
+            .unwrap()
+            .get_warning());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

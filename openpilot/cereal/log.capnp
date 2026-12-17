@@ -170,6 +170,7 @@ struct OnroadEvent @0xc4fa6047f024e718 {
     stockSccFault @133;
     # Rust only, after the ccnc-hda1 events (cda210086 ends at @133).
     jetlinkLost @134;
+    sleepWarning @135;
 
     soundsUnavailableDEPRECATED @47;
   }
@@ -2313,6 +2314,10 @@ struct DriverMonitoringState {
   dm2VisionTimeoutFactor @22 :Float32 = 1;
   dm2InteractionGraceRemaining @23 :Float32;
   dm2Disabled @24 :Bool;
+  lockoutCount @25 :Int8;
+  lockoutMinutesRemaining @26 :Int8;
+  lockoutUntilRestart @27 :Bool;
+  sleepAlert1Count @28 :Int8;
 
   alwaysOn @3 :Bool;
   alwaysOnLockout @4 :Bool;
@@ -2349,6 +2354,13 @@ struct DriverMonitoringState {
     pose @5 :Pose;
     wheeltouchFallbackPercent @6 :Int8;
     uncertainOffroadAlertPercent @7 :Int8;
+    alwaysOnSleep @8 :AlwaysOnSleep;
+
+    struct AlwaysOnSleep {
+      warning @0 :Bool;
+      validCount @1 :UInt32;
+      cooldownCount @2 :UInt32;
+    }
 
     struct DistractedTypes {
       pose @0: Bool;
