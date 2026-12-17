@@ -1,6 +1,6 @@
 //! Per-frame host waits and recurrent state handling on a fake device that
 //! logs every operation. The graph is stood in for by writing `next_state_*`
-//! directly, as the real dispatcher's kernels would.
+//! (which aliases `state_*`) directly, as the real dispatcher's kernels would.
 use super::{Allocation, Device, Model, Request};
 use crate::{
     hcq_vm::{Function, Host, Memory},
@@ -12,7 +12,6 @@ use serde_json::json;
 enum Op {
     Write(u64),
     Read(u64),
-    Copy(u64, u64),
     Sync,
 }
 
@@ -51,14 +50,6 @@ impl Device for LogGpu {
     fn read(&mut self, buffer: Allocation, data: &mut [u8]) -> Result<(), Error> {
         self.log.push(Op::Read(buffer.key));
         data.copy_from_slice(&self.buffers[buffer.key as usize][..data.len()]);
-        Ok(())
-    }
-    fn copy(&mut self, copies: &[(Allocation, Allocation)]) -> Result<(), Error> {
-        for &(destination, source) in copies {
-            self.log.push(Op::Copy(destination.key, source.key));
-            let data = self.buffers[source.key as usize].clone();
-            self.buffers[destination.key as usize] = data;
-        }
         Ok(())
     }
     fn synchronize(&mut self) -> Result<(), Error> {
@@ -140,7 +131,7 @@ fn state(model: &Model<LogGpu>) -> Vec<u8> {
 }
 
 /// One frame the way `NativeRuntime::run` drives it.
-fn frame(model: &mut Model<LogGpu>, next_state: &[f32], outputs: &[f32]) -> bool {
+fn frame(model: &mut Model<LogGpu>, next_state: &[f32], outputs: &[f32]) {
     model
         .prepare_input("new_img", |device, image| device.write(image, 0, &[1; 64]))
         .unwrap();
@@ -154,7 +145,7 @@ fn frame(model: &mut Model<LogGpu>, next_state: &[f32], outputs: &[f32]) -> bool
     model.run().unwrap();
     graph_writes(model, next_state, outputs);
     let mut output = [0; 8];
-    model.read_and_commit("outputs", &mut output).unwrap()
+    model.read_output("outputs", &mut output).unwrap();
 }
 
 #[test]
@@ -162,11 +153,11 @@ fn steady_frames_wait_on_the_host_twice() {
     let mut model = load(true);
     // Before: prepare, three input writes, run and read each waited (6 per
     // frame, 8 with navigation). Now: once before the graph, once before the
-    // output read; the input writes and the warp overlap the state commit.
+    // output read.
     frame(&mut model, &[0.5; 4], &[1.0; 2]);
     for _ in 0..10 {
         let before = model.synchronizations();
-        assert!(frame(&mut model, &[0.5; 4], &[1.0; 2]));
+        frame(&mut model, &[0.5; 4], &[1.0; 2]);
         assert_eq!(model.synchronizations() - before, 2);
     }
 }
@@ -198,52 +189,31 @@ fn the_warp_target_is_never_rewritten_while_queued() {
     );
 }
 
+/// 2026-12-18 drive: frame 1 ended with a separate SDMA `next_state -> state`
+/// copy, and frame 2's warp upload waited 5 s on that SDMA timeline until the
+/// worker watchdog fired. The recurrent output aliases the state, so the graph
+/// updates it in place and frame 1 -> frame 2 queues no device work after the
+/// output read.
 #[test]
-fn recurrent_outputs_get_their_own_allocation_and_commit_on_device() {
-    let mut model = load(true);
-    let (state_key, next_key) = (model.bindings[STATE].key, model.bindings[NEXT_STATE].key);
-    assert_ne!(state_key, next_key);
-    assert_ne!(
-        model.bindings[STATE].device,
-        model.bindings[NEXT_STATE].device
-    );
-    assert!(frame(&mut model, &[0.25, 0.5, 0.75, 1.0], &[1.0; 2]));
-    assert_eq!(state(&model), floats(&[0.25, 0.5, 0.75, 1.0]));
-    // One device copy per frame and no host read of either state buffer.
-    let reads = model
-        .device
-        .log
-        .iter()
-        .filter(|op| matches!(op, Op::Read(key) if *key == state_key || *key == next_key))
-        .count();
-    assert_eq!(reads, 0);
-    assert_eq!(
-        model.device.log.last(),
-        Some(&Op::Copy(state_key, next_key))
-    );
-}
-
-#[test]
-fn a_non_finite_run_leaves_the_state_untouched() {
-    let mut model = load(true);
-    assert!(frame(&mut model, &[0.5; 4], &[1.0; 2]));
-    let good = state(&model);
-    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        assert!(!frame(&mut model, &[bad; 4], &[1.0, bad]));
-        assert_eq!(state(&model), good);
+fn recurrent_state_is_updated_in_place_with_nothing_queued_between_frames() {
+    for linked in [true, false] {
+        let mut model = load(linked);
+        assert_eq!(model.bindings[STATE].key, model.bindings[NEXT_STATE].key);
+        frame(&mut model, &[0.25, 0.5, 0.75, 1.0], &[1.0; 2]);
+        assert_eq!(state(&model), floats(&[0.25, 0.5, 0.75, 1.0]));
+        let outputs = model.bindings[OUTPUTS].key;
+        assert_eq!(model.device.log.last(), Some(&Op::Read(outputs)));
+        // Frame 2: the warp target is idle after the output read, so the warp is
+        // queued without a host wait, and the state carries frame 1's update.
+        model.device.log.clear();
+        let image = model.bindings[2].key;
+        model
+            .prepare_input("new_img", |device, image| device.write(image, 0, &[5; 64]))
+            .unwrap();
+        assert_eq!(model.device.log, [Op::Write(image)]);
+        frame(&mut model, &[2.0; 4], &[1.0; 2]);
+        assert_eq!(state(&model), floats(&[2.0; 4]));
     }
-    // The next finite run commits again.
-    assert!(frame(&mut model, &[2.0; 4], &[1.0; 2]));
-    assert_eq!(state(&model), floats(&[2.0; 4]));
-}
-
-#[test]
-fn an_unlinked_recurrent_output_keeps_the_in_place_alias() {
-    let mut model = load(false);
-    assert_eq!(model.bindings[STATE].key, model.bindings[NEXT_STATE].key);
-    assert!(model.recurrent.is_empty());
-    assert!(frame(&mut model, &[0.5; 4], &[1.0; 2]));
-    assert!(!model.device.log.iter().any(|op| matches!(op, Op::Copy(..))));
 }
 
 #[test]
@@ -256,9 +226,9 @@ fn a_bad_input_in_a_batch_writes_nothing() {
 }
 
 #[test]
-fn reset_clears_the_committed_state() {
+fn reset_clears_the_recurrent_state() {
     let mut model = load(true);
-    assert!(frame(&mut model, &[0.5; 4], &[1.0; 2]));
+    frame(&mut model, &[0.5; 4], &[1.0; 2]);
     model.reset_recurrent().unwrap();
     assert_eq!(state(&model), vec![0; 16]);
 }

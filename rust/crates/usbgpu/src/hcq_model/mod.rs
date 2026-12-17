@@ -71,38 +71,7 @@ pub trait Device: Host {
     fn allocate(&mut self, request: Request<'_>) -> Result<Allocation, Error>;
     fn write(&mut self, buffer: Allocation, offset: u64, data: &[u8]) -> Result<(), Error>;
     fn read(&mut self, buffer: Allocation, data: &mut [u8]) -> Result<(), Error>;
-    /// Queue `(destination, source)` copies of equal size, ordered after earlier
-    /// device work and visible to work after the next `synchronize`.
-    fn copy(&mut self, copies: &[(Allocation, Allocation)]) -> Result<(), Error> {
-        copy_through_host(self, copies)
-    }
     fn synchronize(&mut self) -> Result<(), Error>;
-}
-/// The portable `Device::copy`: a host round trip per pair.
-pub(crate) fn copy_through_host<D: Device + ?Sized>(
-    device: &mut D,
-    copies: &[(Allocation, Allocation)],
-) -> Result<(), Error> {
-    for &(destination, source) in copies {
-        if destination.bytes != source.bytes {
-            return Err(Error::Contract("HCQ device copy size mismatch"));
-        }
-        let mut data = vec![
-            0;
-            usize::try_from(source.bytes)
-                .map_err(|_| Error::Contract("HCQ device copy size overflow"))?
-        ];
-        device.read(source, &mut data)?;
-        device.write(destination, 0, &data)?;
-    }
-    Ok(())
-}
-/// One recurrent tensor: the graph reads `state` and writes `next`, each in its
-/// own allocation, and `commit_recurrent` copies `next` into `state`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Recurrent {
-    pub state: usize,
-    pub next: usize,
 }
 pub struct Model<D: Device> {
     manifest: Manifest,
@@ -111,7 +80,6 @@ pub struct Model<D: Device> {
     buffers: Vec<Bound>,
     bindings: Vec<Allocation>,
     execution: Execution,
-    recurrent: Vec<Recurrent>,
     /// Bindings device work queued since the last `synchronize` may still read
     /// or write. The host waits only before touching one of them.
     busy: Vec<bool>,
@@ -251,7 +219,7 @@ impl<D: Device> Model<D> {
     fn run_inner(&mut self) -> Result<(), Error> {
         let lock = self.device.bus_lock();
         let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
-        // Always wait here: it orders queued warps, uploads and state commits
+        // Always wait here: it orders queued warps and uploads
         // before the graph and renews the dispatcher's deadline.
         self.synchronize()?;
         if let Some(position) = self.device.dispatch_position()? {
@@ -302,33 +270,6 @@ impl<D: Device> Model<D> {
         }
         self.busy.fill(true);
         self.execution.run(&mut self.memory, &mut self.device)
-    }
-    /// Make the last run's `next_state_*` the next run's `state_*` with one
-    /// on-device copy batch. Call it only for a run whose outputs were accepted:
-    /// skipping it leaves the recurrent state exactly as before that run.
-    pub fn commit_recurrent(&mut self) -> Result<(), Error> {
-        self.attempt(|model| {
-            if model.recurrent.is_empty() {
-                return Ok(());
-            }
-            let lock = model.device.bus_lock();
-            let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
-            let touched = model
-                .recurrent
-                .iter()
-                .flat_map(|pair| [pair.state, pair.next])
-                .collect::<Vec<_>>();
-            model.settle(&touched)?;
-            let copies = model
-                .recurrent
-                .iter()
-                .map(|pair| (model.bindings[pair.state], model.bindings[pair.next]))
-                .collect::<Vec<_>>();
-            for &index in &touched {
-                model.busy[index] = true;
-            }
-            model.device.copy(&copies)
-        })
     }
     /// Clear recurrent queues after synthetic validation without reallocating
     /// GPU assets or restarting the source's USB dispatcher queue.
@@ -384,19 +325,6 @@ impl<D: Device> Model<D> {
     }
     pub fn read_output(&mut self, name: &str, bytes: &mut [u8]) -> Result<(), Error> {
         self.attempt(|model| model.read_output_inner(name, bytes))
-    }
-    /// Read a float32 output and accept the run only if every value is finite:
-    /// then its recurrent state is committed. A rejected run (never published)
-    /// leaves the state as it was before that run. Returns whether it was accepted.
-    pub fn read_and_commit(&mut self, name: &str, bytes: &mut [u8]) -> Result<bool, Error> {
-        self.read_output(name, bytes)?;
-        let finite = bytes
-            .chunks_exact(4)
-            .all(|value| f32::from_le_bytes([value[0], value[1], value[2], value[3]]).is_finite());
-        if finite {
-            self.commit_recurrent()?;
-        }
-        Ok(finite)
     }
     fn read_output_inner(&mut self, name: &str, bytes: &mut [u8]) -> Result<(), Error> {
         let lock = self.device.bus_lock();

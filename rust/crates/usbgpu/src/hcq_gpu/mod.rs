@@ -289,21 +289,6 @@ impl<B: HcqBus> Device for HcqGpu<B> {
         data.copy_from_slice(&self.gpu.download(buffer, data.len())?);
         Ok(())
     }
-    fn copy(&mut self, copies: &[(Allocation, Allocation)]) -> Result<(), Error> {
-        if !self.gpu.has_copy_queue() {
-            return crate::hcq_model::copy_through_host(self, copies);
-        }
-        let copies = copies
-            .iter()
-            .map(|&(destination, source)| {
-                if destination.bytes != source.bytes {
-                    return Err(Error::Contract("HCQ device copy size mismatch"));
-                }
-                Ok((self.owned(destination)?, self.owned(source)?, source.bytes))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
-        self.gpu.copy_device(&copies)
-    }
     fn synchronize(&mut self) -> Result<(), Error> {
         self.gpu.synchronize()?;
         if let Some(buffer) = self.timeline {

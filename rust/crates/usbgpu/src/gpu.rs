@@ -592,41 +592,6 @@ impl<B: RuntimeBus> Gpu<B> {
         }
         Ok(())
     }
-    /// Queue VRAM-to-VRAM copies as one SDMA submission, ordered after all earlier
-    /// timeline work. Nothing crosses the host bus but the packet words.
-    pub fn copy_device(&mut self, copies: &[(Buffer, Buffer, u64)]) -> Result<(), Error> {
-        if copies.is_empty() {
-            return Ok(());
-        }
-        if copies
-            .iter()
-            .any(|(destination, source, size)| *size > destination.size() || *size > source.size())
-        {
-            return Err(Error::Contract("device copy exceeds GPU buffer"));
-        }
-        if let Some(error) = &self.error {
-            return Err(Error::Protocol(error.clone()));
-        }
-        let value = self.next_timeline;
-        let mut queue = CopyPackets::new(
-            &self.heap.asic.hw.catalog,
-            self.properties.sdma_version[0],
-            self.properties.target[0],
-        )?;
-        queue.max_copy_size = if self.properties.sdma_version[0] >= 5 {
-            0x40000000
-        } else {
-            0x400000
-        };
-        queue.wait(self.timeline.address(), value - 1)?;
-        for (destination, source, size) in copies {
-            queue.copy(destination.address(), source.address(), *size)?;
-        }
-        queue.signal(self.timeline.address(), value, true)?;
-        let (words, sizes) = (queue.words, queue.command_sizes);
-        self.next_signal()?;
-        self.submit_copy_words(&words, &sizes)
-    }
     pub fn download(&mut self, source: Buffer, size: usize) -> Result<Vec<u8>, Error> {
         if size as u64 > source.size() {
             return Err(Error::Contract("download exceeds GPU buffer"));

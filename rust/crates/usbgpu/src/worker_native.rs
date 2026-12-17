@@ -159,9 +159,6 @@ impl<B: HcqBus> Runtime for NativeRuntime<B> {
         if self.model.output_size("outputs")? != output.len() {
             return Err(Error::Contract("worker model output length mismatch"));
         }
-        // A non-finite run is never published (worker::serve rejects it), so
-        // its next_state must not become the state either.
-        self.model.read_and_commit("outputs", output)?;
-        Ok(())
+        self.model.read_output("outputs", output)
     }
 }

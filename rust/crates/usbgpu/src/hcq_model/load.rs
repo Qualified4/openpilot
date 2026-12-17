@@ -141,18 +141,12 @@ impl<D: Device> Model<D> {
         eprintln!("eGPU worker loaded buffers in {:?}, uploaded {uploaded} bytes ({mib:.2} MiB) in {write_time:?} ({speed:.2} MiB/s)", loaded - verified);
         crate::worker_progress::load_stage("bind_model");
         let mut bindings = Vec::with_capacity(manifest.bindings.len());
-        let referenced = manifest.referenced_bindings();
-        let mut recurrent = Vec::new();
-        for (index, binding) in manifest.bindings.iter().enumerate() {
-            // A recurrent output gets its own allocation so the graph never
-            // writes the state it is still reading, and a rejected run leaves the
-            // state untouched. A descriptor that addresses only the input slot
-            // updates the state in place, so it keeps the shared allocation.
-            let shared = binding.alias.filter(|_| !referenced[index]);
-            if let Some(state) = binding.alias.filter(|_| referenced[index]) {
-                recurrent.push(super::Recurrent { state, next: index });
-            }
-            let allocation = if let Some(alias) = shared {
+        for binding in &manifest.bindings {
+            // `next_state_*` aliases its `state_*` allocation: the graph updates
+            // the recurrent state in place, so no per-frame device copy is queued
+            // between frames (a separate SDMA state copy stalled the next frame's
+            // warp upload on device, 2026-12-18).
+            let allocation = if let Some(alias) = binding.alias {
                 bindings[alias]
             } else {
                 let allocation = device.allocate(Request {
@@ -267,7 +261,6 @@ impl<D: Device> Model<D> {
             buffers,
             bindings,
             execution,
-            recurrent,
             // The load wrote through the device; wait once before the first use.
             busy: vec![true; manifest_bindings],
             synchronizations: 0,
