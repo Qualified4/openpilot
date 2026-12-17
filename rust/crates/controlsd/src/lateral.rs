@@ -181,10 +181,16 @@ impl Lateral {
             pid.gains.f = f;
             pid.gains.d = Gain::constant(d);
             torque.offset = defaults.offset;
-        } else if self.custom > 1 {
+        } else if self.custom > 0 {
+            // Turned off (1 -> 0): back to the car's values, gains included.
+            // carrot checked `> 1`, which the 0..1 setting never reaches, so
+            // the custom values stayed until restart.
             torque.factor = defaults.factor;
             torque.friction = defaults.friction;
             torque.offset = defaults.offset;
+            if let Some(pid) = self.pid.as_mut() {
+                pid.gains = defaults.gains.clone();
+            }
         }
         self.custom = custom;
         Ok(())
@@ -448,5 +454,69 @@ mod road_roll_tests {
         let mut lateral = lateral(1);
         lateral.road_roll(&input, &input.live, Some(0.), 0.);
         assert!(lateral.roll.bias > 0.);
+    }
+
+    struct MapParams(std::collections::BTreeMap<&'static str, f64>);
+    impl Parameters for MapParams {
+        fn integer(&mut self, key: &'static str) -> Result<i32, Error> {
+            Ok(*self.0.get(key).unwrap_or(&0.) as i32)
+        }
+        fn float(&mut self, key: &'static str) -> Result<f64, Error> {
+            Ok(*self.0.get(key).unwrap_or(&0.))
+        }
+        fn boolean(&mut self, _key: &'static str) -> Result<bool, Error> {
+            Ok(false)
+        }
+        fn string(&mut self, _key: &'static str) -> Result<Option<String>, Error> {
+            Ok(None)
+        }
+        fn put_integer(&mut self, _key: &'static str, _value: i32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn put_boolean(&mut self, _key: &'static str, _value: bool) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn custom_torque_off_restores_defaults_including_pid_gains() {
+        let mut lat = lateral(0);
+        let default_gains = lat.defaults.as_ref().unwrap().gains.clone();
+        let default_factor = lat.defaults.as_ref().unwrap().factor;
+        let default_friction = lat.defaults.as_ref().unwrap().friction;
+        let default_offset = lat.defaults.as_ref().unwrap().offset;
+
+        let mut on = MapParams(std::collections::BTreeMap::from([
+            ("LateralTorqueCustom", 1.),
+            ("LateralTorqueAccelFactor", 3500.),
+            ("LateralTorqueFriction", 250.),
+            ("LateralTorqueKpV", 200.),
+            ("LateralTorqueKiV", 50.),
+            ("LateralTorqueKf", 120.),
+            ("LateralTorqueKd", 15.),
+        ]));
+        lat.frame = 9;
+        lat.refresh(&mut on).unwrap();
+        assert_eq!(lat.custom, 1);
+        assert!((lat.torque.as_ref().unwrap().factor - 3.5).abs() < 1e-6);
+        assert!((lat.torque.as_ref().unwrap().friction - 0.25).abs() < 1e-6);
+        assert!((lat.pid.as_ref().unwrap().gains.f - 1.2).abs() < 1e-6);
+
+        let mut off = MapParams(std::collections::BTreeMap::from([(
+            "LateralTorqueCustom",
+            0.,
+        )]));
+        lat.frame = 19;
+        lat.refresh(&mut off).unwrap();
+        assert_eq!(lat.custom, 0);
+        let torque = lat.torque.as_ref().unwrap();
+        assert_eq!(torque.factor, default_factor);
+        assert_eq!(torque.friction, default_friction);
+        assert_eq!(torque.offset, default_offset);
+        let gains = &lat.pid.as_ref().unwrap().gains;
+        assert_eq!(gains.p.y, default_gains.p.y);
+        assert_eq!(gains.i.y, default_gains.i.y);
+        assert_eq!(gains.d.y, default_gains.d.y);
+        assert_eq!(gains.f, default_gains.f);
     }
 }

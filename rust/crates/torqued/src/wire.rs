@@ -110,7 +110,17 @@ pub fn input(event: event::Reader<'_>) -> Result<Input, Error> {
                 pressed: value.get_steering_pressed(),
             }
         }
-        event::LiveDelay(value) => Input::Delay(f64::from(value?.get_lateral_delay())),
+        event::LiveDelay(value) => {
+            let value = value?;
+            let delay = f64::from(value.get_lateral_delay());
+            // carOutput torque comes after controlsd's laneless smoothing, which
+            // the delay now includes (lagd measures from before it).
+            Input::Delay(if value.get_from_controls_target() {
+                (delay - crate::CONTROLS_LATERAL_SMOOTH_S).max(0.)
+            } else {
+                delay
+            })
+        }
         event::LiveCalibration(value) => {
             Input::Calibration(value?.get_rpy_calib()?.iter().map(f64::from).collect())
         }
@@ -163,4 +173,36 @@ pub fn encode(packet: &Packet, timestamp: u64, valid: bool) -> Result<Vec<u8>, E
         }
     }
     Ok(serialize::write_message_to_words(&builder))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live_delay_input(delay: f32, from_controls_target: bool) -> f64 {
+        let mut msg = Builder::new_default();
+        {
+            let ev = msg.init_root::<event::Builder<'_>>();
+            let mut ld = ev.init_live_delay();
+            ld.set_lateral_delay(delay);
+            ld.set_from_controls_target(from_controls_target);
+        }
+        let bytes = serialize::write_message_to_words(&msg);
+        let reader = serialize::read_message(bytes.as_slice(), ReaderOptions::new()).unwrap();
+        let ev = reader.get_root::<event::Reader<'_>>().unwrap();
+        match input(ev).unwrap() {
+            Input::Delay(d) => d,
+            _ => panic!("expected Delay"),
+        }
+    }
+
+    #[test]
+    fn live_delay_subtracts_005s_only_when_from_controls_target_is_set() {
+        assert!((crate::CONTROLS_LATERAL_SMOOTH_S - 0.05).abs() < 1e-12);
+        let adjusted = live_delay_input(0.30, true);
+        assert!((adjusted - 0.25).abs() < 1e-6, "{adjusted}");
+        assert_eq!(live_delay_input(0.02, true), 0.0);
+        let legacy = live_delay_input(0.30, false);
+        assert!((legacy - 0.30).abs() < 1e-6, "{legacy}");
+    }
 }

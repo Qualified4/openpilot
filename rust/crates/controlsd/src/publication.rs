@@ -106,6 +106,7 @@ pub fn publish(
         cs.set_longitudinal_plan_mono_time(input.long_time);
         cs.set_lateral_plan_mono_time(input.model_time);
         cs.set_desired_curvature(controls.desired as f32);
+        cs.set_desired_curvature_target(controls.target as f32);
         cs.set_long_control_state(state(controls.longitudinal.state));
         cs.set_up_accel_cmd(controls.longitudinal.pid.p as f32);
         cs.set_ui_accel_cmd(controls.longitudinal.pid.i as f32);
@@ -204,5 +205,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn desired_curvature_target_serializes_at_70_alongside_centering_fields() {
+        let mut message = Builder::new_default();
+        {
+            let event = message.init_root::<event::Builder<'_>>();
+            let mut cs = event.init_controls_state();
+            cs.set_desired_curvature(0.012);
+            cs.set_laneless_centering_accel(0.25);
+            cs.set_laneless_centering_block(0x4000);
+            cs.set_desired_curvature_target(0.018);
+        }
+        let bytes = serialize::write_message_to_words(&message);
+        let reader = serialize::read_message(bytes.as_slice(), Default::default()).unwrap();
+        let event = reader.get_root::<event::Reader<'_>>().unwrap();
+        let event::ControlsState(state) = event.which().unwrap() else {
+            panic!("wrong event");
+        };
+        let state = state.unwrap();
+        assert!((state.get_desired_curvature() - 0.012).abs() < 1e-6);
+        assert!((state.get_laneless_centering_accel() - 0.25).abs() < 1e-6);
+        assert_eq!(state.get_laneless_centering_block(), 0x4000);
+        assert!((state.get_desired_curvature_target() - 0.018).abs() < 1e-6);
     }
 }

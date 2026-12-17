@@ -41,6 +41,13 @@ pub fn saved(bytes: &[u8], previous: &[u8], current: &Car) -> Result<(f64, i32),
     if !event.get_valid() || value.get_status()? == live_delay_data::Status::Invalid {
         return Err(Error::Contract("Lag estimate is invalid"));
     }
+    // Learnt from controlsState.desiredCurvature, after controlsd's laneless
+    // smoothing: the filter's delay is missing, start over.
+    if !value.get_from_controls_target() {
+        return Err(Error::Contract(
+            "Lag estimate predates desiredCurvatureTarget",
+        ));
+    }
     let estimate = f64::from(value.get_lateral_delay_estimate());
     // Completed blocks are means of delays searched in the 0.15..=1 s interval.
     // Without a block the packet may still contain the car's startup delay.
@@ -89,7 +96,9 @@ pub fn input(value: event::Reader<'_>) -> Result<(f64, Input), Error> {
             };
             Input::Controls {
                 saturated,
-                curvature: f64::from(value.get_desired_curvature()),
+                // Before controlsd's own smoothing, so the delay runs from what the
+                // model asked for to the car's response.
+                curvature: f64::from(value.get_desired_curvature_target()),
             }
         }
         event::LiveCalibration(value) => {
@@ -140,6 +149,7 @@ pub fn encode(packet: &Packet, timestamp: u64, valid: bool) -> Result<Vec<u8>, E
     target.set_lateral_delay_estimate_std(float(packet.std)?);
     target.set_valid_blocks(packet.valid_blocks);
     target.set_cal_perc(packet.percent);
+    target.set_from_controls_target(true);
     target.set_status(match packet.status {
         Status::Unestimated => live_delay_data::Status::Unestimated,
         Status::Estimated => live_delay_data::Status::Estimated,
@@ -158,7 +168,7 @@ pub fn encode(packet: &Packet, timestamp: u64, valid: bool) -> Result<Vec<u8>, E
 
 #[cfg(test)]
 mod tests {
-    use super::{car, car_params, encode, event, input, saved, Error, Input, Packet, Status};
+    use super::*;
 
     #[test]
     fn pose_needs_sensor_validity_even_when_the_angular_rate_is_valid() -> Result<(), Error> {
@@ -217,5 +227,95 @@ mod tests {
         packet.status = Status::Invalid;
         assert!(read(&packet, true).is_err());
         Ok(())
+    }
+
+    fn car_bytes(fingerprint: &str) -> Vec<u8> {
+        let mut msg = capnp::message::Builder::new_default();
+        let mut cp = msg.init_root::<car_params::Builder<'_>>();
+        cp.set_car_fingerprint(fingerprint);
+        cp.set_steer_actuator_delay(0.1);
+        capnp::serialize::write_message_to_words(&msg)
+    }
+
+    fn live_delay_bytes(estimate: f32, from_controls_target: bool) -> Vec<u8> {
+        let mut msg = capnp::message::Builder::new_default();
+        let mut event = msg.init_root::<event::Builder<'_>>();
+        event.set_valid(true);
+        let mut ld = event.init_live_delay();
+        ld.set_lateral_delay(estimate);
+        ld.set_lateral_delay_estimate(estimate);
+        ld.set_valid_blocks(10);
+        ld.set_status(live_delay_data::Status::Estimated);
+        ld.set_from_controls_target(from_controls_target);
+        capnp::serialize::write_message_to_words(&msg)
+    }
+
+    #[test]
+    fn saved_rejects_legacy_cache_and_accepts_from_controls_target() {
+        let cp = car_bytes("HYUNDAI_SONATA_2024");
+        let current = car(&cp).unwrap();
+
+        let legacy = live_delay_bytes(0.25, false);
+        let err = saved(&legacy, &cp, &current).unwrap_err();
+        assert!(
+            err.to_string().contains("desiredCurvatureTarget"),
+            "unexpected error: {err}"
+        );
+
+        let fresh = live_delay_bytes(0.30, true);
+        let (est, blocks) = saved(&fresh, &cp, &current).unwrap();
+        assert!((est - 0.30).abs() < 1e-6);
+        assert_eq!(blocks, 10);
+    }
+
+    #[test]
+    fn input_reads_desired_curvature_target_and_encode_marks_from_controls_target() {
+        let mut msg = capnp::message::Builder::new_default();
+        {
+            let mut ev = msg.init_root::<event::Builder<'_>>();
+            ev.set_log_mono_time(1_000_000_000);
+            let mut cs = ev.init_controls_state();
+            cs.set_desired_curvature(0.01);
+            cs.set_desired_curvature_target(0.025);
+            let mut lat = cs.init_lateral_control_state().init_torque_state();
+            lat.set_saturated(true);
+        }
+        let bytes = capnp::serialize::write_message_to_words(&msg);
+        let reader =
+            capnp::serialize::read_message(Cursor::new(bytes), ReaderOptions::new()).unwrap();
+        let ev = reader.get_root::<event::Reader<'_>>().unwrap();
+        let (_, parsed) = input(ev).unwrap();
+        match parsed {
+            Input::Controls {
+                saturated,
+                curvature,
+            } => {
+                assert!(saturated);
+                assert!((curvature - 0.025).abs() < 1e-6);
+            }
+            _ => panic!("expected Controls"),
+        }
+
+        let encoded = encode(
+            &Packet {
+                delay: 0.31,
+                estimate: 0.31,
+                std: 0.01,
+                valid_blocks: 12,
+                percent: 100,
+                status: Status::Estimated,
+                points: None,
+            },
+            42,
+            true,
+        )
+        .unwrap();
+        let reader =
+            capnp::serialize::read_message(Cursor::new(encoded), ReaderOptions::new()).unwrap();
+        let ev = reader.get_root::<event::Reader<'_>>().unwrap();
+        let event::LiveDelay(ld) = ev.which().unwrap() else {
+            panic!("expected LiveDelay");
+        };
+        assert!(ld.unwrap().get_from_controls_target());
     }
 }

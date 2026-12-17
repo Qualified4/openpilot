@@ -34,11 +34,11 @@ impl Neural {
         interface: &ControlInterface,
         params: &mut impl Parameters,
     ) -> Result<Self, Error> {
-        let jerk_time = if interface.use_nnff || interface.use_nnff_lite {
-            params.float("SteerActuatorDelay")? * 0.01 + 0.3
-        } else {
-            0.
-        };
+        let jerk_time = nnff_jerk_time(
+            interface.use_nnff || interface.use_nnff_lite,
+            config.steer_delay,
+            params,
+        )?;
         let offset = config.steer_delay + 0.2;
         Ok(Self {
             jerk_time,
@@ -237,4 +237,62 @@ fn lookahead_value(future: &[f64], current: f64) -> f64 {
         }
     }
     value
+}
+
+fn nnff_jerk_time(
+    enabled: bool,
+    steer_delay: f64,
+    params: &mut impl Parameters,
+) -> Result<f64, Error> {
+    if !enabled {
+        return Ok(0.);
+    }
+    // twilsonco NNFF: CP.steerActuatorDelay + 0.3. carrot swapped in
+    // the SteerActuatorDelay setting, whose 0 (auto) left 0.3 alone;
+    // auto falls back to the car's value as NNFF had it.
+    let custom = params.float("SteerActuatorDelay")? * 0.01;
+    Ok((if custom > 0. { custom } else { steer_delay }) + 0.3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DelayParam(f64);
+    impl Parameters for DelayParam {
+        fn integer(&mut self, _key: &'static str) -> Result<i32, Error> {
+            Ok(0)
+        }
+        fn float(&mut self, key: &'static str) -> Result<f64, Error> {
+            Ok(if key == "SteerActuatorDelay" {
+                self.0
+            } else {
+                0.
+            })
+        }
+        fn boolean(&mut self, _key: &'static str) -> Result<bool, Error> {
+            Ok(false)
+        }
+        fn string(&mut self, _key: &'static str) -> Result<Option<String>, Error> {
+            Ok(None)
+        }
+        fn put_integer(&mut self, _key: &'static str, _value: i32) -> Result<(), Error> {
+            Ok(())
+        }
+        fn put_boolean(&mut self, _key: &'static str, _value: bool) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn nnff_jerk_time_falls_back_to_car_steer_delay_when_setting_is_auto() {
+        let auto = nnff_jerk_time(true, 0.1, &mut DelayParam(0.)).unwrap();
+        assert!((auto - 0.4).abs() < 1e-9, "{auto}");
+
+        let manual = nnff_jerk_time(true, 0.1, &mut DelayParam(25.)).unwrap();
+        assert!((manual - 0.55).abs() < 1e-9, "{manual}");
+
+        let off = nnff_jerk_time(false, 0.1, &mut DelayParam(0.)).unwrap();
+        assert_eq!(off, 0.);
+    }
 }

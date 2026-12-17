@@ -875,6 +875,10 @@ struct ControlsState @0x97ff69c53601abf1 {
   # Bit 14 ("anchor") is a state, not a block: the lane centre came from one sure line and the remembered width.
   lanelessCenteringAccel @68 :Float32;
   lanelessCenteringBlock @69 :UInt32;
+  # The curvature controlsd aimed at before its own smoothing (laneless: the
+  # model's action before the 0.05 s filter plus any centring correction).
+  # lagd measures the lateral delay from this, so the delay includes that filter.
+  desiredCurvatureTarget @70 :Float32;
 
   lateralControlState :union {
     pidState @53 :LateralPIDState;
@@ -2448,6 +2452,10 @@ struct LiveDelayData {
   lateralDelayEstimateStd @5 :Float32;
   points @4 :List(Float32);
   calPerc @6 :Int8;
+  # true: lateralDelay is measured from controlsState.desiredCurvatureTarget
+  # (model output to vehicle response, controlsd smoothing included). A cached
+  # estimate without it was measured after that smoothing and is discarded.
+  fromControlsTarget @7 :Bool;
 
   enum Status {
     unestimated @0;

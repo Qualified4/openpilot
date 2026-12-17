@@ -16,6 +16,13 @@ use openpilot_control_policy::{
     vehicle::VehicleModel,
 };
 
+/// The laneless smoothing of the model's curvature in controlsd.
+/// lagd measures the lateral delay from the curvature before this filter
+/// (`desiredCurvatureTarget`), so `liveDelay` includes it; places that need
+/// the actuator alone subtract it. Same value as
+/// `openpilot_torqued::CONTROLS_LATERAL_SMOOTH_S`.
+pub const LANELESS_SMOOTH_S: f64 = 0.05;
+
 pub struct Command {
     pub enabled: bool,
     pub lateral: bool,
@@ -43,6 +50,9 @@ pub struct Controls {
     pub meb: Option<Pid>,
     pub curvature: f64,
     pub desired: f64,
+    /// The curvature aimed at before controlsd's own smoothing
+    /// (`controlsState.desiredCurvatureTarget`, lagd's input).
+    pub target: f64,
     /// The model's (or lane plan's) curvature after the jerk and lateral
     /// acceleration limits, without the laneless centring correction.
     pub model_curvature: f64,
@@ -106,6 +116,7 @@ impl Controls {
             meb,
             curvature: 0.,
             desired: 0.,
+            target: 0.,
             model_curvature: 0.,
             centering_curvature: 0.,
             safety_limited: false,
@@ -202,6 +213,7 @@ impl Controls {
         let starting = lateral && !self.lateral_started;
         self.model_curvature = curvature_seed(self.model_curvature, self.curvature, starting);
         self.desired = curvature_seed(self.desired, self.curvature, starting);
+        self.target = curvature_seed(self.target, self.curvature, starting);
         if starting || !self.centering_curvature.is_finite() {
             self.centering_curvature = 0.;
         }
@@ -226,7 +238,15 @@ impl Controls {
             && input.carrot.turn_speed.abs() > f64::from(params.integer("UseLaneLineCurveSpeed")?);
         let tau = params.float("LatSmoothSec")? * 0.01;
         let delay = params.float("SteerActuatorDelay")? * 0.01;
-        let delay = if delay == 0. { input.delay } else { delay };
+        // liveDelay runs from the laneless target to the car's response, so it
+        // includes the laneless filter; the lane path below has its own (tau).
+        let delay = if delay != 0. {
+            delay
+        } else if self.config.meb() {
+            input.delay
+        } else {
+            maximum(input.delay - LANELESS_SMOOTH_S, 0.)
+        };
         let lag = || {
             drive::lag_adjusted(
                 cs.speed,
@@ -240,27 +260,32 @@ impl Controls {
         };
         let laneless = lateral && !self.lane_lines && !self.config.meb();
         let (raw, strength) = self.model_centering.correction(input, params, laneless)?;
-        let new = if !lateral {
-            self.curvature
+        // (aim, smoothing time constant applied to it)
+        let (aim, filter) = if !lateral {
+            (self.curvature, None)
         } else if self.config.meb() {
             if input.lateral.lane_lines && !input.lateral.curvatures.is_empty() {
-                smooth(lag()?, self.model_curvature, tau)
+                (lag()?, Some(tau))
             } else {
-                input.model.desired_curvature
+                (input.model.desired_curvature, None)
             }
         } else if self.lane_lines {
             if input.lateral.curvatures.is_empty() {
-                self.curvature
+                (self.curvature, None)
             } else {
-                smooth(lag()?, self.model_curvature, tau)
+                (lag()?, Some(tau))
             }
         } else if input.model.desired_curvature.is_finite() {
             // Base τ 0.05 s above 30 km/h and in turns; extra low-speed straight damping (carrot 4e9f9869).
             let target = input.model.desired_curvature;
             let tau = drive::laneless_curvature_smooth_tau(cs.speed, target, self.model_curvature)?;
-            smooth(target, self.model_curvature, tau)
+            (target, Some(tau))
         } else {
-            self.model_curvature
+            (self.model_curvature, None)
+        };
+        let new = match filter {
+            Some(tau) => smooth(aim, self.model_curvature, tau),
+            None => aim,
         };
         let (model_curvature, mut curvature_limited) =
             drive::clip_curvature(cs.speed, self.model_curvature, new, live.roll)?;
@@ -287,6 +312,7 @@ impl Controls {
             curvature_limited = limited;
         }
         self.centering_curvature = self.desired - model_curvature;
+        self.target = aim + self.centering_curvature;
         let desired = self.desired;
         let mut curvature = desired;
         if let Some(pid) = &mut self.meb {
@@ -694,5 +720,14 @@ mod centering_limits_tests {
         input.vehicle_fault = false;
         input.model.desired_curvature = f64::NAN;
         assert_eq!(super::lane_signals(&input, true, false), off);
+    }
+
+    #[test]
+    fn laneless_smooth_constant_is_005s() {
+        assert!((super::LANELESS_SMOOTH_S - 0.05).abs() < 1e-12);
+        // One step from 0 to 0.01 with τ=0.05s at dt=0.01s moves faster than τ=0.10s.
+        let s005 = super::smooth(0.01, 0., super::LANELESS_SMOOTH_S);
+        let s010 = super::smooth(0.01, 0., 0.10);
+        assert!(s005 > s010, "s005={s005} should exceed s010={s010}");
     }
 }
