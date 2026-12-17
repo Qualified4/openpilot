@@ -17,6 +17,8 @@ use std::collections::VecDeque;
 
 pub const HYUNDAI_PREV_BUTTON_SAMPLES: usize = 8;
 pub const BLUETOOTH_CANCEL: i16 = -3;
+/// Cancel button held this many 100 Hz frames (1 s) in Park triggers DoShutdown.
+pub const PARK_SHUTDOWN_HOLD_FRAMES: u64 = 100;
 pub const MAX_CTRL_SPEED: f64 = (145.0 + 4.0) * (1.0 / 3.6);
 pub const VW_DEFAULT_MIN_STEER_SPEED: f64 = 0.4;
 
@@ -60,6 +62,8 @@ pub struct CarSpecificEvents {
     silent_steer_warning: u64,
     cruise_buttons: VecDeque<bool>,
     do_shutdown: bool,
+    #[serde(skip)]
+    park_cancel_frames: Option<u64>,
     frame: u64,
     mute_door: bool,
     mute_seatbelt: bool,
@@ -81,6 +85,7 @@ impl CarSpecificEvents {
             silent_steer_warning: 1,
             cruise_buttons: VecDeque::with_capacity(HYUNDAI_PREV_BUTTON_SAMPLES),
             do_shutdown: false,
+            park_cancel_frames: None,
             frame: 0,
             mute_door: false,
             mute_seatbelt: false,

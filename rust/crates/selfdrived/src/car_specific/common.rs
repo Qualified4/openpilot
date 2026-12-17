@@ -1,6 +1,6 @@
 use super::{
     ButtonType, CarInputs, CarSpecificEvents, CarSpecificParams, Error, GearShifter,
-    BLUETOOTH_CANCEL, MAX_CTRL_SPEED,
+    BLUETOOTH_CANCEL, MAX_CTRL_SPEED, PARK_SHUTDOWN_HOLD_FRAMES,
 };
 use crate::{events::Catalog, state::EventType};
 use openpilot_cereal::log_capnp::onroad_event::EventName;
@@ -90,13 +90,23 @@ impl CarSpecificEvents {
                 && (options.allow_button_cancel || !self.cp.pcm_cruise)
             {
                 events.push(EventName::ButtonCancel);
-                if cs.gear_shifter == GearShifter::Park && !self.do_shutdown {
+                self.park_cancel_frames = button.pressed.then_some(0);
+            }
+        }
+        // joongyu01 f56535c32: in Park, shut down only after CANCEL is held for 1 s
+        // so a brief brush of the pause button does not power the device down.
+        if cs.gear_shifter == GearShifter::Park {
+            if let Some(frames) = self.park_cancel_frames.as_mut() {
+                *frames = frames.checked_add(1).ok_or(Error::CounterOverflow)?;
+                if *frames >= PARK_SHUTDOWN_HOLD_FRAMES && !self.do_shutdown {
                     self.do_shutdown = true;
                     params
                         .put_bool("DoShutdown", true)
                         .map_err(Error::Parameter)?;
                 }
             }
+        } else {
+            self.park_cancel_frames = None;
         }
         self.steering_unpressed = if cs.steering_pressed {
             0
@@ -184,5 +194,196 @@ impl CarSpecificEvents {
         let mut events = self.common(input, context.1, params, context.0)?;
         events.sort_by_key(|event| u16::from(*event));
         Ok(events)
+    }
+}
+
+#[cfg(test)]
+mod park_cancel_shutdown_tests {
+    use super::*;
+    use crate::car_specific::{
+        Brand, Button, CarControl, CarParams, CarState, CruiseState, NetworkLocation,
+    };
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct MemParams(HashMap<String, bool>);
+
+    impl CarSpecificParams for MemParams {
+        type Error = ();
+        fn get_bool(&mut self, key: &str) -> Result<bool, ()> {
+            Ok(*self.0.get(key).unwrap_or(&false))
+        }
+        fn put_bool(&mut self, key: &str, value: bool) -> Result<(), ()> {
+            self.0.insert(key.to_owned(), value);
+            Ok(())
+        }
+    }
+
+    fn make() -> CarSpecificEvents {
+        CarSpecificEvents::new(CarParams {
+            brand: Brand::Hyundai,
+            min_steer_speed: 0.,
+            min_enable_speed: 0.,
+            pcm_cruise: false,
+            openpilot_longitudinal_control: true,
+            network_location: NetworkLocation::FwdCamera,
+        })
+    }
+
+    fn state(gear: GearShifter, press: Option<bool>) -> CarState {
+        CarState {
+            v_ego: 0.,
+            v_cruise: 0.,
+            carrot_cruise: 0,
+            door_open: false,
+            seatbelt_unlatched: false,
+            gear_shifter: gear,
+            cruise_state: CruiseState {
+                enabled: false,
+                available: true,
+                standstill: true,
+                non_adaptive: false,
+            },
+            esp_disabled: false,
+            esp_active: false,
+            stock_fcw: false,
+            stock_aeb: false,
+            brake_hold_active: false,
+            parking_brake: false,
+            acc_faulted: false,
+            steering_pressed: false,
+            brake_pressed: false,
+            brake: 0.,
+            standstill: true,
+            gas_pressed: false,
+            vehicle_sensors_invalid: false,
+            invalid_lkas_setting: false,
+            low_speed_alert: false,
+            button_enable: false,
+            activate_cruise: 0,
+            button_events: press
+                .map(|pressed| Button {
+                    kind: ButtonType::Cancel,
+                    pressed,
+                })
+                .into_iter()
+                .collect(),
+            steer_fault_temporary: false,
+            steer_fault_permanent: false,
+            soft_hold_active: 0,
+        }
+    }
+
+    fn step(
+        ev: &mut CarSpecificEvents,
+        params: &mut MemParams,
+        catalog: &Catalog,
+        gear: GearShifter,
+        press: Option<bool>,
+    ) -> bool {
+        let cs = state(gear, press);
+        let input = CarInputs {
+            current: cs.clone(),
+            previous: cs,
+            control: CarControl {
+                enabled: false,
+                accel: 0.,
+            },
+        };
+        ev.create_common_events(&input, params, (catalog, CommonOptions::default()))
+            .unwrap();
+        params.get_bool("DoShutdown").unwrap()
+    }
+
+    #[test]
+    fn hold_for_one_second_in_park_shuts_down() {
+        let mut ev = make();
+        let mut params = MemParams::default();
+        let catalog = Catalog::load(false).unwrap();
+        assert!(!step(
+            &mut ev,
+            &mut params,
+            &catalog,
+            GearShifter::Park,
+            Some(true)
+        ));
+        for _ in 0..(PARK_SHUTDOWN_HOLD_FRAMES - 2) {
+            assert!(!step(
+                &mut ev,
+                &mut params,
+                &catalog,
+                GearShifter::Park,
+                None
+            ));
+        }
+        assert!(step(
+            &mut ev,
+            &mut params,
+            &catalog,
+            GearShifter::Park,
+            None
+        ));
+    }
+
+    #[test]
+    fn brush_or_short_press_does_not_shut_down() {
+        let mut ev = make();
+        let mut params = MemParams::default();
+        let catalog = Catalog::load(false).unwrap();
+        assert!(!step(
+            &mut ev,
+            &mut params,
+            &catalog,
+            GearShifter::Park,
+            Some(true)
+        ));
+        for _ in 0..(PARK_SHUTDOWN_HOLD_FRAMES / 2) {
+            assert!(!step(
+                &mut ev,
+                &mut params,
+                &catalog,
+                GearShifter::Park,
+                None
+            ));
+        }
+        assert!(!step(
+            &mut ev,
+            &mut params,
+            &catalog,
+            GearShifter::Park,
+            Some(false)
+        ));
+        for _ in 0..(PARK_SHUTDOWN_HOLD_FRAMES * 2) {
+            assert!(!step(
+                &mut ev,
+                &mut params,
+                &catalog,
+                GearShifter::Park,
+                None
+            ));
+        }
+    }
+
+    #[test]
+    fn hold_outside_park_does_not_count() {
+        let mut ev = make();
+        let mut params = MemParams::default();
+        let catalog = Catalog::load(false).unwrap();
+        assert!(!step(
+            &mut ev,
+            &mut params,
+            &catalog,
+            GearShifter::Drive,
+            Some(true)
+        ));
+        for _ in 0..(PARK_SHUTDOWN_HOLD_FRAMES * 2) {
+            assert!(!step(
+                &mut ev,
+                &mut params,
+                &catalog,
+                GearShifter::Park,
+                None
+            ));
+        }
     }
 }

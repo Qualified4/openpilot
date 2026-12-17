@@ -7,6 +7,14 @@ use crate::{
 };
 use openpilot_control_policy::math::{maximum, minimum};
 
+/// Frames (20 Hz) a red stop outlives its last red reading (bin9208 03782e4e6).
+/// Prevents a single phantom red frame during a slow parking-lot crawl from
+/// holding a stop indefinitely without fresh red evidence.
+pub(super) const RED_EVIDENCE_FRAMES: u64 = 60;
+/// A slow roll this close to the stop line keeps the stop without a fresh red
+/// (carrot 00d9cae3b: the model planned "go" 2 m before a red line).
+pub(super) const SLOW_ROLL_LINE: f64 = 5.;
+
 impl CarrotPlanner {
     pub fn update(
         &mut self,
@@ -106,11 +114,11 @@ impl CarrotPlanner {
         self.stop_x_rate_limited = Some(stop_rl);
         let mut stop_model = stop_rl;
         let previous_traffic = self.traffic_state;
-        // carrot 00d9cae3b red-light slow-roll hold: while a red stop rolls
-        // to the line below 3 m/s, a green/off frame does not end it (the
-        // model planned "go" 2 m before a red line and the car accelerated
-        // 1.4 -> 10 km/h). Once stopped, a green starts the car as before.
-        let stop_hold = self.x_state == XState::E2eStop && input.car.v_ego < 3.;
+        // carrot 00d9cae3b red-light slow-roll hold + bin9208 03782e4e6 60-frame cap:
+        // while a red stop rolls to the line below 3 m/s, a green/off frame does
+        // not end it as long as red was read within the last 3 s (60 frames) or
+        // the car is within 5 m of the stop line.
+        let approaching = self.x_state == XState::E2eStop;
         if self.signal_detection_suspended {
             self.traffic_state = TrafficState::Off;
             self.stop_sign_count = 0;
@@ -121,6 +129,16 @@ impl CarrotPlanner {
         if self.driving_mode == DrivingMode::High || self.config.traffic_light_mode == 0 {
             self.traffic_state = TrafficState::Off;
         }
+        // Counted from the model's own reading, before the start guard below
+        // can force Red: a guard hold must not keep slow-roll hold alive.
+        if self.traffic_state == TrafficState::Red {
+            self.frames_since_red = 0;
+        } else {
+            self.frames_since_red = self.frames_since_red.saturating_add(1);
+        }
+        let red_recent = self.frames_since_red <= RED_EVIDENCE_FRAMES;
+        let near_line = self.stop_distance <= SLOW_ROLL_LINE;
+        let stop_hold = approaching && input.car.v_ego < 3. && (red_recent || near_line);
         let start_read = match signals.as_deref_mut() {
             Some(source) => Some(source.start()?),
             None => None,
