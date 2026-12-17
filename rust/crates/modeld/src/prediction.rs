@@ -155,4 +155,18 @@ mod cheddar_tests {
         assert!(direct_action(&[1.0]).is_err());
         assert_eq!(direct_action(&[1.0, 2.0]).unwrap(), [1.0, 2.0]);
     }
+
+    #[test]
+    fn scarab_layout_matches_recurrent_contract_and_parses() {
+        // Verified against commaai/openpilot PR #39636 driving_supercombo.onnx
+        // (sha256 586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c).
+        let slices = cheddar_slices();
+        assert_eq!(slices.get("action"), Some(&[2062, 2066]));
+        assert_eq!(slices.get("hidden_state"), Some(&[2066, 2578]));
+        let mut values = vec![0.0_f32; 2580];
+        values[2062..2066].copy_from_slice(&[-0.125, 0.375, 1.0, 2.0]);
+        let raw = RawOutputs::new(&values, &slices).unwrap();
+        let prediction = DrivingPrediction::parse(&raw).unwrap();
+        assert_eq!(prediction.direct_action, Some([-0.125, 0.375]));
+    }
 }

@@ -21,7 +21,7 @@ pub const CD210: Model = Model {
 };
 
 /// Param value -> model. Values not listed select CD210.
-pub const MODELS: [Model; 3] = [
+pub const MODELS: [Model; 4] = [
     CD210,
     // carrot-wip 1a307a02e, ONNX 350a47ea…: recurrent state inside the graph.
     Model {
@@ -36,10 +36,20 @@ pub const MODELS: [Model; 3] = [
         name: "POPv2",
         directory: "driving-models-popv2",
     },
+    // commaai #39636 (openpilot 1.0 Scarab, ONNX 586696c9…): recurrent state
+    // inside the graph (same 7-input / 4-output / 2580-float contract as Cheddar).
+    Model {
+        id: "scarab",
+        name: "Scarab",
+        directory: "driving-models-scarab",
+    },
 ];
 
 /// POPv2's policy checkpoint, as it appears in the combined model metadata.
 const POPV2_POLICY: &str = "05a58a51-e0e3-4e9b-8e27-e644685f2c50";
+
+/// Scarab's model checkpoint prefix (PR #39636, ONNX sha256 586696c9…).
+const SCARAB_CHECKPOINT: &str = "22843c35-4236-4971-bc3b-934fb0cddfc2";
 
 #[must_use]
 pub fn selected(value: i32) -> &'static Model {
@@ -53,6 +63,13 @@ pub fn selected(value: i32) -> &'static Model {
 #[must_use]
 pub fn identify(bundle: &Bundle) -> &'static Model {
     if bundle
+        .descriptor
+        .metadata
+        .model_checkpoint
+        .contains(SCARAB_CHECKPOINT)
+    {
+        &MODELS[3]
+    } else if bundle
         .descriptor
         .inputs
         .iter()
@@ -73,15 +90,71 @@ pub fn identify(bundle: &Bundle) -> &'static Model {
 
 #[cfg(test)]
 mod tests {
-    use super::{selected, MODELS};
+    use super::{identify, selected, MODELS, POPV2_POLICY, SCARAB_CHECKPOINT};
+    use openpilot_model_runtime::catalog::{
+        Bundle, Descriptor, Dtype, Kind, Metadata, Nv12, TensorSpec,
+    };
+    use std::{collections::BTreeMap, path::PathBuf};
+
+    fn dummy_bundle(checkpoint: &str, recurrent: bool) -> Bundle {
+        let mut inputs = Vec::new();
+        if recurrent {
+            inputs.push(TensorSpec {
+                name: "state_img_q".to_owned(),
+                shape: vec![2, 5, 6, 128, 256],
+                dtype: Dtype::Uint8,
+            });
+        }
+        Bundle {
+            directory: PathBuf::new(),
+            backend: "qcom-cl".to_owned(),
+            descriptor: Descriptor {
+                version: 1,
+                kind: Kind::Driving,
+                camera: [1928, 1208],
+                nv12: Nv12 {
+                    stride: 2048,
+                    y_height: 1216,
+                    uv_height: 608,
+                    bytes: 4_804_608,
+                },
+                metadata: Metadata {
+                    model_checkpoint: checkpoint.to_owned(),
+                    input_shapes: BTreeMap::new(),
+                    output_shapes: BTreeMap::new(),
+                    output_slices: BTreeMap::new(),
+                },
+                sources: BTreeMap::new(),
+                inputs,
+                outputs: Vec::new(),
+            },
+        }
+    }
 
     #[test]
     fn param_values_map_to_models_and_unknown_values_to_cd210() {
         assert_eq!(selected(0).id, "cd210");
         assert_eq!(selected(1).id, "cheddar");
         assert_eq!(selected(2).id, "popv2");
+        assert_eq!(selected(3).id, "scarab");
+        assert_eq!(selected(3).directory, "driving-models-scarab");
         assert_eq!(selected(7).id, "cd210");
         assert_eq!(selected(-1).id, "cd210");
         assert_eq!(MODELS[0].directory, "driving-models");
+    }
+
+    #[test]
+    fn identify_distinguishes_scarab_from_cheddar_popv2_and_cd210() {
+        assert_eq!(identify(&dummy_bundle("cd210-ckpt", false)).id, "cd210");
+        assert_eq!(identify(&dummy_bundle("cheddar-ckpt", true)).id, "cheddar");
+        assert_eq!(identify(&dummy_bundle(POPV2_POLICY, false)).id, "popv2");
+        assert_eq!(
+            identify(&dummy_bundle(
+                &format!("{SCARAB_CHECKPOINT}/40960/b387361f-2abe-4fd3-b341-2f920dcd4aea/1"),
+                true
+            ))
+            .id,
+            "scarab"
+        );
     }
 }
