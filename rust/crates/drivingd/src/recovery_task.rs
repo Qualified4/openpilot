@@ -52,16 +52,10 @@ impl Health {
 }
 pub trait Candidate: Send + 'static {
     fn alive(&mut self) -> bool;
-    /// The prepared worker exited by itself while it waited for handover.
-    fn exited(&mut self) {}
 }
 impl Candidate for crate::usb_model::UsbModel {
     fn alive(&mut self) -> bool {
         self.client.alive()
-    }
-    /// A native worker that died after its probe owes Python one retry.
-    fn exited(&mut self) {
-        self.client.abandon_native();
     }
 }
 struct Shared<T> {
@@ -204,9 +198,6 @@ impl<T: Candidate> Task<T> {
                                 .as_mut()
                                 .is_some_and(|candidate| !candidate.alive());
                         if dead {
-                            if let Some(candidate) = state.candidate.as_mut() {
-                                candidate.exited();
-                            }
                             state.error = Some("eGPU prepared worker exited".into());
                             worker_cancel.store(true, Ordering::Release);
                         }
@@ -490,15 +481,10 @@ mod tests {
 
     #[test]
     fn a_worker_dying_before_handover_is_reported_once_as_exited() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static EXITED: AtomicUsize = AtomicUsize::new(0);
         struct Dead;
         impl Candidate for Dead {
             fn alive(&mut self) -> bool {
                 false
-            }
-            fn exited(&mut self) {
-                EXITED.fetch_add(1, Ordering::AcqRel);
             }
         }
         let task =
@@ -506,7 +492,6 @@ mod tests {
         thread::sleep(Duration::from_millis(300));
         assert!(task.finished());
         assert_eq!(task.error().as_deref(), Some("eGPU prepared worker exited"));
-        assert_eq!(EXITED.load(Ordering::Acquire), 1);
     }
 
     #[test]

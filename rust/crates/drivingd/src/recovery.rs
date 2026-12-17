@@ -146,7 +146,7 @@ impl Recovery {
             .is_none_or(|parent| parent.join("rejected").exists());
         self.policy.failed(
             now,
-            retry_allowed(retryable(detail, &self.runtime_sha256)),
+            retryable(detail, &self.runtime_sha256),
             rejected,
             self.generic,
         );
@@ -227,10 +227,8 @@ impl Recovery {
                 let fields = self.trace.json(self.task_started, now);
                 self.task = None;
                 self.event_with("retry_failed", &detail, fields);
-                self.policy.completed(
-                    now,
-                    retry_allowed(retryable_preparation(&detail, &self.runtime_sha256)),
-                );
+                self.policy
+                    .completed(now, retryable_preparation(&detail, &self.runtime_sha256));
                 self.save()?;
             } else if task.cancelled.load(Ordering::Acquire) {
                 self.policy.state = if self.policy.budget.stopped {
@@ -360,19 +358,10 @@ fn write(path: &Path, value: &impl serde::Serialize) -> Result<(), Error> {
     fs::rename(stage, path)?;
     Ok(())
 }
-/// A failure that is not retryable still gets one retry when it was the Rust
-/// native worker's: the next launch runs carrot's Python worker while the
-/// internal model (CD210) keeps driving.
-fn retry_allowed(retryable: bool) -> bool {
-    let owed = openpilot_usbgpu::client::take_python_retry();
-    if owed && !retryable {
-        eprintln!("eGPU recovery: Rust native failed; one retry on precompiled_worker.py");
-    }
-    retryable || owed
-}
 #[must_use]
 pub fn retryable(detail: &str, runtime: &str) -> bool {
     failure::gpu_transport_failure(detail)
+        || failure::native_gpu_timeout(detail)
         || failure::native_usb_transfer_failure(detail)
         || failure::usb_access_denied(detail)
         || failure::gpu_usb_link_failure(detail, runtime)
@@ -381,20 +370,12 @@ pub fn retryable(detail: &str, runtime: &str) -> bool {
 }
 #[must_use]
 pub fn retryable_preparation(detail: &str, runtime: &str) -> bool {
-    let line = detail.trim_end().rsplit('\n').next().unwrap_or("");
-    let line = line.strip_prefix("RuntimeError: ").unwrap_or(line);
-    let pcie = line
-        .strip_prefix("PCIe link not up (LTSSM=0x")
-        .and_then(|tail| tail.strip_suffix(')'))
-        .is_some_and(|digits| {
-            !digits.is_empty() && digits.bytes().all(|value| value.is_ascii_hexdigit())
-        });
     retryable(detail, runtime)
         || detail == "eGPU ready wait expired"
         || detail.contains("eGPU recovery probe was missing or late")
         || failure::gpu_worker_busy(detail)
         || failure::gpu_bootloader_timeout(detail, "load")
-        || pcie
+        || failure::pcie_not_ready(detail)
 }
 
 #[cfg(test)]
@@ -435,6 +416,21 @@ mod probe_recovery_tests {
         ));
         assert!(!retryable_preparation(
             "driving model contract: eGPU recovery artifact changed or rejected",
+            ""
+        ));
+    }
+
+    #[test]
+    fn late_enumeration_and_native_device_timeouts_are_retryable() {
+        for detail in [
+            "AMD:0 does not exist (0 devices available)",
+            "libusb_get_device_descriptor: No such device (it may have been disconnected)",
+            "HCQ USB dispatcher timed out",
+        ] {
+            assert!(retryable_preparation(detail, ""), "{detail}");
+        }
+        assert!(!retryable_preparation(
+            "invalid precompiled model output",
             ""
         ));
     }

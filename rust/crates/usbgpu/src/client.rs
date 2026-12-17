@@ -19,7 +19,7 @@ use std::sync::mpsc::SyncSender;
 use std::{
     collections::VecDeque,
     io::Write,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -55,13 +55,6 @@ pub struct Client {
     cancelled: Arc<AtomicBool>,
     native_generic: bool,
     live: Option<Live>,
-    /// carrot's own precompiled_worker.py (pinned tinygrad USB+AMD runtime)
-    /// instead of the Rust native worker: only 'r' commands, and '0' means the
-    /// worker held the previous output for this cycle.
-    python: bool,
-    /// A Rust native worker started under the native-first policy: its later
-    /// failure sends the next launch in this process to the Python worker.
-    native_first: bool,
 }
 
 #[derive(Default)]
@@ -71,37 +64,7 @@ struct Live {
     late: VecDeque<Instant>,
 }
 
-/// carrot's precompiled_worker.py and the repository it runs from, for an
-/// artifact installed from carrot's precompiled catalog (model.pkl +
-/// installed.json + runtime-<sha>).
-/// Only an install that passes [`crate::worker_artifact::python_fallback`]
-/// (for the selected model `expected`) qualifies; otherwise the Rust worker runs alone.
-fn python_worker(
-    worker: &Path,
-    model: &Path,
-    expected: Option<&str>,
-) -> Option<(PathBuf, PathBuf)> {
-    if !crate::worker_artifact::python_fallback(model, expected) {
-        return None;
-    }
-    // current_exe can resolve rust/bin into an activated read-only generation.
-    let package = worker.parent()?.parent()?.parent()?;
-    let repository = package
-        .parent()
-        .filter(|store| {
-            store
-                .file_name()
-                .is_some_and(|name| name == ".runtime-packages")
-        })
-        .and_then(Path::parent)
-        .filter(|rust| rust.file_name().is_some_and(|name| name == "rust"))
-        .and_then(Path::parent)
-        .unwrap_or(package);
-    let script = repository.join("openpilot/selfdrive/modeld/precompiled_worker.py");
-    script.is_file().then(|| (script, repository.to_path_buf()))
-}
-
-/// An eGPU worker, Rust or Python, is loaded in the background while driving
+/// The native eGPU worker is loaded in the background while driving
 /// (carrot loads it before modeld runs): on the 3.5 GiB comma four the kernel
 /// must kill it first, never a driving process, if memory runs out.
 fn oom_first(program: &std::ffi::OsStr) -> Command {
@@ -115,46 +78,7 @@ fn oom_first(program: &std::ffi::OsStr) -> Command {
     command
 }
 
-fn python_command(script: &Path, repository: &Path) -> Command {
-    let mut command = oom_first(std::ffi::OsStr::new("python3"));
-    let mut path = std::ffi::OsString::from(repository.join("pydeps"));
-    path.push(":");
-    path.push(repository);
-    if let Some(existing) = std::env::var_os("PYTHONPATH").filter(|v| !v.is_empty()) {
-        path.push(":");
-        path.push(existing);
-    }
-    command
-        .arg(script)
-        .env("PYTHONPATH", path)
-        .current_dir(repository);
-    command
-}
-
-/// Rust native launches that may fail per process before every later launch
-/// (recovery retries included) goes straight to the Python worker.
-pub const NATIVE_ATTEMPTS: usize = 1;
-static NATIVE_FAILURES: AtomicUsize = AtomicUsize::new(0);
-/// A Rust native launch is loading: a concurrent launch takes Python.
 static NATIVE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
-/// A native worker failed after its launch returned (late probe, EOF while
-/// running), so no Python launch followed it: recovery owes one retry.
-static PYTHON_RETRY: AtomicBool = AtomicBool::new(false);
-
-fn record_native_failure(owe_python_retry: bool) -> usize {
-    let failures = NATIVE_FAILURES.fetch_add(1, Ordering::AcqRel) + 1;
-    if owe_python_retry {
-        PYTHON_RETRY.store(true, Ordering::Release);
-    }
-    failures
-}
-
-/// Take the one recovery retry owed to the Python worker after a native
-/// failure, even when the failure itself is not retryable. True at most once
-/// per native failure.
-pub fn take_python_retry() -> bool {
-    PYTHON_RETRY.swap(false, Ordering::AcqRel)
-}
 
 /// The single in-flight native load of this process.
 struct NativeClaim;
@@ -172,58 +96,8 @@ impl Drop for NativeClaim {
     }
 }
 
-/// Native-first needs the native slot; without it the launch takes Python.
-fn claim(plan: WorkerPlan) -> (WorkerPlan, Option<NativeClaim>) {
-    if plan != WorkerPlan::NativeThenPython {
-        return (plan, None);
-    }
-    match NativeClaim::take() {
-        // A failure recorded just before the claim makes the plan stale.
-        Some(_) if NATIVE_FAILURES.load(Ordering::Acquire) >= NATIVE_ATTEMPTS => {
-            eprintln!("eGPU worker: Rust native already failed; using precompiled_worker.py");
-            (WorkerPlan::Python, None)
-        }
-        Some(claim) => (plan, Some(claim)),
-        None => {
-            eprintln!(
-                "eGPU worker: a Rust native load is already running; using precompiled_worker.py"
-            );
-            (WorkerPlan::Python, None)
-        }
-    }
-}
-
-/// Which worker runs a model. A failed eGPU launch falls back to the
-/// internal model (CD210) in drivingd, so `NativeThenPython` is the two-stage
-/// chain native -> precompiled_worker.py -> CD210.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkerPlan {
-    Native,
-    Python,
-    NativeThenPython,
-}
-
-/// `USBGPU_NATIVE_WORKER=1` runs only the Rust worker, `=0` only carrot's
-/// Python worker (a launch without it fails, never silently runs native). By default a model with verified native HCQ companions
-/// tries the Rust worker first, armed with the Python fallback, until a
-/// native launch has failed `NATIVE_ATTEMPTS` times in this process.
-fn worker_plan(
-    python: bool,
-    native_assets: bool,
-    setting: Option<&std::ffi::OsStr>,
-    native_failures: usize,
-) -> WorkerPlan {
-    match setting.and_then(std::ffi::OsStr::to_str) {
-        Some("1") => WorkerPlan::Native,
-        Some("0") => WorkerPlan::Python,
-        _ if !python => WorkerPlan::Native,
-        _ if native_assets && native_failures < NATIVE_ATTEMPTS => WorkerPlan::NativeThenPython,
-        _ => WorkerPlan::Python,
-    }
-}
-
 /// A failed worker is reaped off-thread; give it a moment before the
-/// fallback worker claims the eGPU.
+/// next native attempt claims the eGPU.
 fn wait_retired(limit: Duration) {
     let started = Instant::now();
     while RETIRING.load(Ordering::Acquire) != 0 && started.elapsed() < limit {
@@ -233,9 +107,6 @@ fn wait_retired(limit: Duration) {
 
 pub const LOAD_INACTIVITY: Duration = Duration::from_secs(110);
 pub const MAX_LOAD: Duration = Duration::from_secs(240);
-/// The longest one launch can take: a Rust native load, then the Python one.
-pub const MAX_LAUNCH: Duration = Duration::from_secs(2 * 240);
-
 #[derive(Clone)]
 pub struct Launch<'a> {
     pub worker: &'a Path,
@@ -301,95 +172,43 @@ impl Client {
         })
     }
     pub fn launch(launch: Launch<'_>) -> Result<Self, Error> {
-        Self::launch_planned(launch, None, false)
+        Self::launch_native(launch, None, false)
     }
     pub fn launch_with_assets(
         launch: Launch<'_>,
         binding: &crate::worker_artifact::Binding,
     ) -> Result<Self, Error> {
-        Self::launch_planned(launch, Some(binding), false)
+        Self::launch_native(launch, Some(binding), false)
     }
     /// Background recovery must never allocate or probe the internal QCOM GPU.
     pub fn launch_recovery_with_assets(
         launch: Launch<'_>,
         binding: &crate::worker_artifact::Binding,
     ) -> Result<Self, Error> {
-        Self::launch_planned(launch, Some(binding), true)
+        Self::launch_native(launch, Some(binding), true)
     }
-    fn launch_planned(
+    fn launch_native(
         launch: Launch<'_>,
         binding: Option<&crate::worker_artifact::Binding>,
         recovery: bool,
     ) -> Result<Self, Error> {
-        let python = python_worker(
-            launch.worker,
-            launch.model,
-            binding.map(crate::worker_artifact::Binding::model_sha256),
-        );
-        let plan = worker_plan(
-            python.is_some(),
-            binding.is_some_and(crate::worker_artifact::Binding::native),
-            std::env::var_os("USBGPU_NATIVE_WORKER").as_deref(),
-            NATIVE_FAILURES.load(Ordering::Acquire),
-        );
-        let with_assets = |mut command: Command| {
-            if let Some(binding) = binding {
-                command
-                    .env("USBGPU_ASSETS_ROOT", binding.root())
-                    .env("USBGPU_ASSETS_MANIFEST_SHA256", binding.manifest_sha256());
-            }
-            if recovery {
-                command.env("USBGPU_AMD_ONLY", "1");
+        let mut command = oom_first(launch.worker.as_os_str());
+        if let Some(binding) = binding {
+            if !binding.native() {
+                return Err(Error::Contract(
+                    "python_only model lacks native HCQ companions; using internal model",
+                ));
             }
             command
-        };
-        let (plan, _claim) = claim(plan);
-        let native = with_assets(oom_first(launch.worker.as_os_str()));
-        let python = python
-            .as_ref()
-            .map(|(script, repository)| with_assets(python_command(script, repository)));
-        Self::run_plan(plan, launch, native, python, recovery)
-    }
-    fn run_plan(
-        plan: WorkerPlan,
-        launch: Launch<'_>,
-        native: Command,
-        python: Option<Command>,
-        recovery: bool,
-    ) -> Result<Self, Error> {
-        // carrot's worker takes '--recovery' after the positional arguments:
-        // AMD-only warp and the 'z' reset used after the probe.
-        let python_launch = |launch: Launch<'_>| match python {
-            Some(command) => Self::from_command(command, launch, true, recovery),
-            None => Err(Error::Contract("Python eGPU worker unavailable")),
-        };
-        match plan {
-            WorkerPlan::Native => Self::from_command(native, launch, false, false),
-            WorkerPlan::Python => python_launch(launch),
-            WorkerPlan::NativeThenPython => {
-                eprintln!("eGPU worker: Rust native first, precompiled_worker.py fallback armed");
-                let error = match Self::from_command(native, launch.clone(), false, false) {
-                    Ok(mut client) => {
-                        client.native_first = true;
-                        return Ok(client);
-                    }
-                    Err(Error::Cancelled) => return Err(Error::Cancelled),
-                    Err(error) => error,
-                };
-                // The Python launch below is this failure's fallback.
-                let failures = record_native_failure(false);
-                eprintln!(
-                    "eGPU worker: Rust native failed ({failures}/{NATIVE_ATTEMPTS}), falling back to precompiled_worker.py: {error}"
-                );
-                wait_retired(Duration::from_secs(5));
-                python_launch(launch).map_err(|python_error| {
-                    eprintln!(
-                        "eGPU worker: precompiled_worker.py fallback failed too, leaving the internal model: {python_error}"
-                    );
-                    python_error
-                })
-            }
+                .env("USBGPU_ASSETS_ROOT", binding.root())
+                .env("USBGPU_ASSETS_MANIFEST_SHA256", binding.manifest_sha256());
         }
+        if recovery {
+            command.env("USBGPU_AMD_ONLY", "1");
+        }
+        let _claim =
+            NativeClaim::take().ok_or(Error::Contract("native eGPU load already running"))?;
+        Self::from_command(command, launch)
     }
     pub fn reset(&mut self) -> Result<(), Error> {
         let result = (|| {
@@ -413,7 +232,7 @@ impl Client {
                 .stdout
                 .as_mut()
                 .ok_or(Error::Contract("missing worker output"))?;
-            let expected = if self.python { b"Z\n" } else { b"1\n" };
+            let expected = b"1\n";
             if receive(stdout, Duration::from_secs(5), &self.cancelled)? != expected {
                 return Err(Error::Contract("invalid worker reset response"));
             }
@@ -423,16 +242,6 @@ impl Client {
             Ok(())
         })();
         result.map_err(|error| self.fail(error))
-    }
-    /// A stand-in for carrot's precompiled_worker.py (host tests of the handover).
-    pub fn load_python_command(
-        command: Command,
-        model: &Path,
-        camera: [u32; 2],
-    ) -> Result<Self, Error> {
-        let mut client = Self::load_command(command, model, camera)?;
-        client.python = true;
-        Ok(client)
     }
     pub fn load_command(command: Command, model: &Path, camera: [u32; 2]) -> Result<Self, Error> {
         Self::from_command(
@@ -445,16 +254,9 @@ impl Client {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 progress: None,
             },
-            false,
-            false,
         )
     }
-    fn from_command(
-        mut command: Command,
-        launch: Launch<'_>,
-        python: bool,
-        recovery: bool,
-    ) -> Result<Self, Error> {
+    fn from_command(mut command: Command, launch: Launch<'_>) -> Result<Self, Error> {
         let Launch {
             model,
             camera,
@@ -495,9 +297,6 @@ impl Client {
             .arg(model)
             .arg(shared.path())
             .args(camera.map(|dimension| dimension.to_string()));
-        if recovery {
-            command.arg("--recovery");
-        }
         let child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -524,14 +323,9 @@ impl Client {
             values: Vec::new(),
             first: true,
             cancelled,
-            native_generic: !python && !crate::local_artifact::is_local(model),
+            native_generic: !crate::local_artifact::is_local(model),
             live: None,
-            python,
-            native_first: false,
         };
-        if python {
-            eprintln!("eGPU worker: carrot precompiled_worker.py (pinned tinygrad runtime)");
-        }
         let child = client.child.as_mut().expect("worker just started");
         let pid = child.id();
         let stdout = child
@@ -594,17 +388,15 @@ impl Client {
     ) -> Result<Option<&[f32]>, Error> {
         self.run_when_ready(prepare_only, || frame)
     }
-    /// Only a handed-over native generic worker may absorb slow live replies.
-    /// Boot smoke and recovery probes require every reply.
     /// The worker process, so the frame thread can give it the live
     /// scheduling it was loaded without.
     pub fn worker_id(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
     }
+    /// Only a handed-over native generic worker may absorb slow live replies.
+    /// Boot smoke and recovery probes require every reply.
     pub fn enter_live(&mut self) {
-        // carrot's precompiled_runner absorbs late replies for its python
-        // worker too (INFERENCE_TIMEOUT / LATE_RESPONSE_LIMIT / LATE_LIMIT_COUNT).
-        if (self.native_generic || self.python) && self.live.is_none() {
+        if self.native_generic && self.live.is_none() {
             self.live = Some(Live::default());
         }
     }
@@ -660,9 +452,6 @@ impl Client {
             return error;
         };
         let error = self.capture_failure(error);
-        if !matches!(error, Error::Cancelled) {
-            self.abandon_native();
-        }
         let mut child = self.child.take().expect("worker failure before cleanup");
         let slot = self.slot.take().expect("worker slot before cleanup");
         if matches!(child.try_wait(), Ok(Some(_))) {
@@ -675,18 +464,6 @@ impl Client {
         drop(child.stdout.take());
         retire(child, None, slot);
         error
-    }
-    /// A native-first worker failed after its launch returned (a late or
-    /// missing probe, EOF while running): later launches use Python and
-    /// recovery owes the Python worker one retry.
-    pub fn abandon_native(&mut self) {
-        if !std::mem::take(&mut self.native_first) {
-            return;
-        }
-        let failures = record_native_failure(true);
-        eprintln!(
-            "eGPU worker: Rust native failed after start ({failures}/{NATIVE_ATTEMPTS}); later launches use precompiled_worker.py"
-        );
     }
     /// SIGTERM, then hand the worker to the reaper at once: it sends SIGKILL
     /// after `TERM_GRACE` and reaps it, so a model switch (CD210 included)
@@ -843,108 +620,5 @@ fn retire(child: Child, kill_deadline: Option<Instant>, slot: ReapSlot) {
 impl Drop for Client {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-#[cfg(test)]
-mod worker_choice_tests {
-    use super::python_worker;
-    use serde_json::json;
-    use std::fs;
-
-    const DIGEST: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
-    const RUNTIME: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-    /// carrot's install of `DIGEST` with runtime `runtime`, extracted.
-    fn install(root: &std::path::Path, runtime: &str) -> std::path::PathBuf {
-        let installed = root.join("models/precompiled").join(DIGEST);
-        let directory = format!("runtime-{}", &runtime[..16]);
-        fs::create_dir_all(installed.join(&directory)).unwrap();
-        let value = json!({
-            "catalog_url": "https://models.example/m/precompiled.json",
-            "format": "comma-generic-onnx", "protocol": 1, "model_sha256": DIGEST,
-            "gpu_arch": "gfx1200", "frame_skip": 4,
-            "camera_resolutions": [[1928, 1208], [1344, 760]],
-            "pickle": {"url": "model.pkl", "size": 5, "sha256": DIGEST},
-            "runtime": {"url": "runtime.tar.gz", "size": 7, "sha256": runtime},
-            "runtime_directory": directory,
-        });
-        fs::write(installed.join("installed.json"), value.to_string()).unwrap();
-        installed.join("model.pkl")
-    }
-
-    fn worker(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
-        let repository = root.join("openpilot");
-        let worker = repository.join("rust/bin/openpilot-usbgpu-worker");
-        let script = repository.join("openpilot/selfdrive/modeld/precompiled_worker.py");
-        fs::create_dir_all(worker.parent().unwrap()).unwrap();
-        fs::create_dir_all(script.parent().unwrap()).unwrap();
-        fs::write(&script, "").unwrap();
-        (worker, script)
-    }
-
-    #[test]
-    fn carrot_precompiled_installs_use_carrots_worker() {
-        let root = tempfile::tempdir().unwrap();
-        let (worker, script) = worker(root.path());
-        let repository = root.path().join("openpilot");
-        let model = install(root.path(), RUNTIME);
-        crate::library::mark_python_only_for_test(DIGEST, Some((RUNTIME, 7)));
-        let (chosen, repo) = python_worker(&worker, &model, Some(DIGEST)).expect("carrot worker");
-        assert_eq!(chosen, script);
-        assert_eq!(repo, repository);
-        let packaged =
-            repository.join("rust/.runtime-packages/gen-test/rust/bin/openpilot-usbgpu-worker");
-        fs::create_dir_all(packaged.parent().unwrap()).unwrap();
-        fs::write(&packaged, "").unwrap();
-        assert_eq!(
-            python_worker(&packaged.canonicalize().unwrap(), &model, None),
-            Some((script, repository))
-        );
-        // Without the extracted runtime (or for a native/local artifact) the
-        // Rust worker stays in use.
-        fs::remove_dir(
-            model
-                .parent()
-                .unwrap()
-                .join(format!("runtime-{}", &RUNTIME[..16])),
-        )
-        .unwrap();
-        assert!(python_worker(&worker, &model, None).is_none());
-    }
-
-    /// A Python install the catalog rejects (no repository runtime pin, as
-    /// for LS2; another model; a runtime other than the pin; a runtime
-    /// directory for another runtime; unparseable) is never armed as the
-    /// native worker's fallback.
-    #[test]
-    fn a_rejected_python_install_is_not_a_fallback() {
-        let root = tempfile::tempdir().unwrap();
-        let (worker, _) = worker(root.path());
-        let model = install(root.path(), RUNTIME);
-        assert!(
-            python_worker(&worker, &model, Some(DIGEST)).is_none(),
-            "no runtime pin: native only"
-        );
-        assert!(python_worker(&worker, &model, None).is_none());
-        assert!(python_worker(&worker, &model, Some(&"d".repeat(64))).is_none());
-
-        crate::library::mark_python_only_for_test(DIGEST, Some((&"9".repeat(64), 7)));
-        assert!(python_worker(&worker, &model, Some(DIGEST)).is_none());
-
-        let other = tempfile::tempdir().unwrap();
-        // From here the pin matches; only the runtime directory is wrong.
-        crate::library::mark_python_only_for_test(DIGEST, Some((RUNTIME, 7)));
-        let (worker, _) = self::worker(other.path());
-        let model = install(other.path(), RUNTIME);
-        let installed = model.parent().unwrap().join("installed.json");
-        let mut value: serde_json::Value =
-            serde_json::from_slice(&fs::read(&installed).unwrap()).unwrap();
-        value["runtime_directory"] = json!("runtime-ffffffffffffffff");
-        fs::create_dir_all(model.parent().unwrap().join("runtime-ffffffffffffffff")).unwrap();
-        fs::write(&installed, value.to_string()).unwrap();
-        assert!(python_worker(&worker, &model, None).is_none());
-        fs::write(&installed, b"{not json").unwrap();
-        assert!(python_worker(&worker, &model, None).is_none());
     }
 }

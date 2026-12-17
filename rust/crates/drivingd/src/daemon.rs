@@ -358,9 +358,7 @@ pub fn run(
                 },
             )
             .unwrap_or([0.; openpilot_modeld::navigation::NAVIGATION_LEN]);
-        if let Some(model) = usb_navigation {
-            model.set_navigation(&navigation)?;
-        }
+        let usb_input = usb_navigation.map_or(Ok(()), |model| model.set_navigation(&navigation));
         external.begin(
             openpilot_jetlink::runtime::FrameInput {
                 controls,
@@ -389,7 +387,9 @@ pub fn run(
         // meanwhile and is cleared before its next run.
         let ran_usb = runtime.uses_usb();
         let external_frame = external.awaiting_frame() && !ran_usb;
-        let prediction = if external_frame {
+        let prediction = if let Err(error) = usb_input {
+            Err(error)
+        } else if external_frame {
             internal_stale = true;
             Ok(None)
         } else {
@@ -408,14 +408,19 @@ pub fn run(
         let prediction = match prediction {
             Ok(prediction) => prediction,
             Err(error) if ran_usb => {
+                let artifact = runtime.disable_usb();
+                runtime.reset_internal_after_usb()?;
+                drops.reset_warmup();
                 diagnostics.flush(process::monotonic(), timing_log);
-                logger.emit(
+                if let Err(log_error) = logger.emit(
                     log_site!(),
                     Record::text(
                         Level::Error,
                         format!("eGPU model failed, falling back to internal GPU: {error}"),
                     ),
-                )?;
+                ) {
+                    eprintln!("eGPU failure: {error}; log error: {log_error}");
+                }
                 if let Some(active_recovery) = &mut recovery {
                     if let Err(arm_error) =
                         active_recovery.failed(process::monotonic(), &error.to_string())
@@ -424,10 +429,12 @@ pub fn run(
                         recovery = None;
                     }
                 }
-                usb_selection::fail(&params)?;
-                runtime.disable_usb();
-                runtime.reset_internal_after_usb()?;
-                drops.reset_warmup();
+                if let (Some(path), Error::UsbGpu(error)) = (artifact, error) {
+                    timing_log.usb_failure(path, error);
+                }
+                if let Err(error) = usb_selection::fail(&params) {
+                    eprintln!("could not update eGPU failure status: {error}");
+                }
                 // A failed USB wait can outlive this camera pair. The consumed
                 // frame is already accounted for by DropTracker; receive a fresh
                 // synchronized pair before native inference or publication.

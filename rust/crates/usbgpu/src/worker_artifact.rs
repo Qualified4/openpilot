@@ -21,7 +21,7 @@ pub struct Binding {
     model_sha256: String,
 }
 /// The binding identity of a `python_only` catalog model: it has no native
-/// companion manifest, and only carrot's precompiled_worker.py runs it.
+/// companion manifest.
 pub const PYTHON_ONLY_MANIFEST: &str = "python-only";
 
 impl Binding {
@@ -87,18 +87,15 @@ fn installed_catalog(model: &Path) -> Result<Option<Catalog>, Error> {
 
 /// The repository-catalog pin of the bundled native model at `model`
 /// (`precompiled/<sha>/model.pkl`, not `python_only`, no native-provider
-/// install) with its validated companions, unless USBGPU_NATIVE_WORKER=0.
+/// install) with its validated companions.
 /// The pin and the bundled companions are the native identity: an
 /// installed.json left by carrot's Python worker (older format or another
-/// checkpoint) only serves that worker's fallback and never blocks native binding.
+/// checkpoint) never blocks native binding.
 /// `None` when no native pin applies; the validation result otherwise, so a
 /// caller validates the companions once and never retries them another way.
 type Pinned = Option<Result<(crate::model::Manifest, assets::Package), Error>>;
 
 fn pinned_package(model: &Path, root: &Path) -> Pinned {
-    if std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|value| value == "0") {
-        return None;
-    }
     let pin = packaged::catalog_model(model).ok().flatten()?;
     Some(
         root.canonicalize()
@@ -121,32 +118,6 @@ pub(crate) fn pinned_native(
             Ok((pin.sha256 == expected).then(|| Binding::from_verified_package(package, expected)))
         }
     }
-}
-
-/// carrot's Python install beside `model` may serve as the fallback worker
-/// only when the repository catalog pins a runtime (`runtime_sha256`) for the
-/// selected model, its installed.json passes the catalog check against that
-/// pin and names the selected model, and its runtime directory is the one
-/// extracted for that runtime. A model without a pin (LS2) runs natively only.
-pub(crate) fn python_fallback(model: &Path, expected: Option<&str>) -> bool {
-    let Ok(Some(catalog)) = installed_catalog(model) else {
-        return false;
-    };
-    if expected.is_some_and(|expected| selected_identity(&catalog, expected).is_err()) {
-        return false;
-    }
-    let digest = expected.unwrap_or(&catalog.pickle.sha256);
-    let Ok(Some(pin)) = crate::library::python_only_runtime_pin(digest) else {
-        return false;
-    };
-    if pin.sha256 != catalog.runtime.sha256 || pin.size != catalog.runtime.size {
-        return false;
-    }
-    let directory = format!("runtime-{}", &catalog.runtime.sha256[..16]);
-    catalog.value["runtime_directory"] == directory
-        && model
-            .parent()
-            .is_some_and(|parent| parent.join(&directory).is_dir())
 }
 
 /// The installed catalog model is generic and marked `python_only` in the
@@ -276,7 +247,7 @@ pub fn bind(model: &Path, root: &Path, expected_model_sha256: &str) -> Result<Bi
         let catalog = installed_catalog(model)?
             .ok_or_else(|| Error::Invalid("python_only model catalog missing".into()))?;
         selected_identity(&catalog, expected_model_sha256)?;
-        // No native worker re-hashes a python_only pickle before it runs.
+        // Verify this legacy install here since it never reaches native preparation.
         if model.metadata()?.len() != catalog.pickle.size || sha256(model)? != expected_model_sha256
         {
             return Err(Error::Invalid("precompiled PKL checksum mismatch".into()));
@@ -321,8 +292,7 @@ pub fn prepare(
     let pinned = pinned_package(model, root);
     if pinned.is_none() && python_only(model)? {
         return Err(Error::Invalid(
-            "python_only eGPU model has no native worker; carrot's precompiled_worker.py runs it"
-                .into(),
+            "python_only eGPU model has no native worker".into(),
         ));
     }
     let Identity {
@@ -388,7 +358,7 @@ mod tests {
     }
 
     #[test]
-    fn python_only_model_binds_for_the_python_worker_and_the_native_worker_refuses_it() {
+    fn python_only_install_retains_its_identity_but_cannot_run() {
         let dir = tempfile::tempdir().unwrap();
         let (model, assets, digest) = install(dir.path());
         mark_python_only(&digest);

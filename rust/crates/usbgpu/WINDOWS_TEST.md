@@ -20,7 +20,7 @@ uv run --no-project --python 3.12 --with 'onnxruntime-gpu[cuda,cudnn]==1.23.2' -
 
 `desktop/`은 독립 Cargo 워크스페이스다. Python ONNX Runtime과 Rust ort가 같은 라이브러리·모델·공급자를 사용한다. 고정 시드로 만든 세 가지 입력을 반복하며, 명시적 `next_state_*` 출력은 다음 참조 입력의 `state_*`에 전달한다. 양쪽에 같은 입력을 주므로 장기간 독립적으로 누적된 상태 차이는 측정하지 않는다. 정적 uint8·float16·float32 텐서만 지원하며 입력·출력 각각 합계 128 MiB까지 허용한다.
 
-기기에서는 `drivingd`의 `UsbModel`이 `client.rs`를 통해 워커를 시작한다. 검증된 네이티브 HCQ 자산이 있고 `precompiled_worker.py`도 쓸 수 있는 모델은 Rust 워커를 먼저 시작하고, 실패하면 같은 실행에서 `precompiled_worker.py`로 넘어가며, 그것도 실패하면 drivingd가 내장 모델(CD210)로 주행한다. 프로세스당 Rust 워커 실패가 `NATIVE_ATTEMPTS`(1)회에 이르면 이후 재시도는 바로 Python 워커를 쓴다. 네이티브 자산이 없는 모델(FT1.1·FT2 등 `python_only`)은 바로 Python 워커를 쓴다. `USBGPU_NATIVE_WORKER=1`은 Rust 워커만, `=0`은 Python 워커만 쓴다. 기존 Rust 제어 루프의 준비·실행·초기화·종료 및 비정상 결과 차단은 Linux에서 `tests/worker_loopback.rs`로 검사한다.
+기기에서는 Rust 워커만 실행한다. 로드·추론 실패 시 drivingd가 내장 모델을 사용하며 일시적인 오류는 제한된 횟수만 백그라운드에서 재시도한다. HCQ 자산이 없는 python_only 모델은 내장 모델을 유지한다. 기존 Rust 제어 루프의 준비·실행·초기화·종료 및 비정상 결과 차단은 Linux에서 `tests/worker_loopback.rs`로 검사한다.
 
 데스크톱 워커는 변환된 모델 입력 텐서를 직접 받으며 자체 JSON 응답을 쓴다. 기기용 실행 파일로 교체하거나 배포하지 않는다. 이 시험만으로 실제 Python tinygrad 워커와의 수치 일치, NV12 워프, HCQ 실행, 체스트넛 USB 지연이나 실차 동작을 판단할 수 없다.
 

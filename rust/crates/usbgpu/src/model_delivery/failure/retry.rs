@@ -1,7 +1,7 @@
 //! A previous boot's recoverable failure permits revalidation, never a receipt.
 use super::{
-    classify, gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable,
-    gpu_usb_link_failure, Cause, Evidence, Kind,
+    classify, gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
+    Cause, Evidence, Kind,
 };
 use crate::Error;
 use serde_json::Value;
@@ -46,7 +46,7 @@ fn remove(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// Lift a quarantine whose saved failure was the worker's environment, not the model.
+/// Revalidate legacy environment failures and previous-boot device failures.
 /// Needs no network: boot preparation calls this before it looks for the installed model.
 /// Quarantines saved before failures had causes (an import error from a checkout
 /// without pyserial, 2026-11-30) are judged again from their saved traceback.
@@ -59,17 +59,22 @@ pub fn reconsider(root: &Path) -> Result<bool, Error> {
     let Some(mut failure) = last_failure(root) else {
         return Ok(false);
     };
-    if failure["rejected"] != true
-        || failure["pickle_sha256"] != digest.as_str()
-        || recorded_cause(root, &failure) != Some(Cause::Environment)
-    {
+    if failure["rejected"] != true || failure["pickle_sha256"] != digest.as_str() {
         return Ok(false);
+    }
+    let Some(cause) = recorded_cause(root, &failure) else {
+        return Ok(false);
+    };
+    match cause {
+        Cause::Environment => {}
+        Cause::Device if retry_rejection(root, &digest, &super::boot_identity()) => {}
+        _ => return Ok(false),
     }
     // The quarantine goes first: an interrupted lift must not leave it in place.
     remove(&root.join("rejected"))?;
     remove(&root.join("boot_validation.json"))?;
     failure["rejected"] = Value::Bool(false);
-    failure["cause"] = serde_json::to_value(Cause::Environment)?;
+    failure["cause"] = serde_json::to_value(cause)?;
     let mut staging = tempfile::Builder::new()
         .prefix(".failure-")
         .tempfile_in(root)?;
@@ -142,7 +147,11 @@ pub fn retry_rejection(root: &Path, digest: &str, current_boot: &str) -> bool {
     }
     // An unreachable GPU (TLP Unsupported Request) was recorded as a model
     // defect before b88eed0c7; lift those quarantines on the next boot too.
-    if gpu_transport_failure(detail)
+    if super::native_gpu_timeout(detail)
+        || super::native_usb_transfer_failure(detail)
+        || super::usb_access_denied(detail)
+        || super::pcie_not_ready(detail)
+        || gpu_transport_failure(detail)
         || gpu_bootloader_timeout(detail, phase)
         || gpu_unreachable(detail)
     {

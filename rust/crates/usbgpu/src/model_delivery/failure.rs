@@ -8,7 +8,7 @@ pub use cause::{classify, Cause, Evidence};
 pub use retry::{environment_failure, quarantine, reconsider, retry_rejection};
 pub use terminal::{
     gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
-    gpu_worker_busy, native_usb_transfer_failure, usb_access_denied,
+    gpu_worker_busy, native_gpu_timeout, native_usb_transfer_failure, usb_access_denied,
 };
 
 use crate::Error;
@@ -43,6 +43,7 @@ pub fn pcie_not_ready(detail: &str) -> bool {
 #[must_use]
 pub fn transient(detail: &str, kind: Kind) -> bool {
     matches!(kind, Kind::Timeout | Kind::BrokenPipe)
+        || native_gpu_timeout(detail)
         || pcie_not_ready(detail)
         || detail.contains("precompiled eGPU worker timed out")
         || detail.contains("precompiled eGPU worker exited")

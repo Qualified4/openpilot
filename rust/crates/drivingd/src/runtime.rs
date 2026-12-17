@@ -336,9 +336,9 @@ impl<'a> DrivingRuntime<'a> {
             .as_mut()
             .filter(|model| model.client.info.layout.contains_key("navigation"))
     }
-    pub fn disable_usb(&mut self) {
-        if let Some(usb) = self.usb.take() {
-            usb.controls.apply(&mut self.inputs);
-        }
+    pub fn disable_usb(&mut self) -> Option<std::path::PathBuf> {
+        let usb = self.usb.take()?;
+        usb.controls.apply(&mut self.inputs);
+        usb.artifact
     }
 }

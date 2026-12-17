@@ -250,9 +250,7 @@ impl Library {
         self.model_spec(key).map(Some)
     }
 
-    /// The catalog marks this eGPU pickle `python_only`: carrot's
-    /// precompiled_worker.py runs it and no native HCQ companions ship for it.
-    /// Every other model keeps the companion requirement.
+    /// Legacy python_only entries have no native HCQ companions.
     pub fn python_only(&self, digest: &str) -> bool {
         self.catalog().is_ok_and(|catalog| {
             catalog.values().any(|entry| {
@@ -261,10 +259,7 @@ impl Library {
         })
     }
 
-    /// The repository pin of a model's carrot runtime archive: a `python_only`
-    /// model runs from it, and a native model that keeps a pin (BCM) runs its
-    /// Python fallback from it. A `python_only` entry without a valid
-    /// `runtime_sha256`/`runtime_size` pin is refused rather than trusted.
+    /// Legacy install validation still requires the repository's runtime pin.
     ///
     /// # Errors
     /// An unreadable repository catalog: without it no model's identity can be

@@ -1,4 +1,4 @@
-//! carrot's precompiled_runner with its python worker after the handover: a
+//! The native worker after the handover: a
 //! reply later than 150 ms is absorbed (nothing published, worker kept); a
 //! reply still missing at 450 ms falls back with the retryable timeout.
 use super::{Client, Frame};
@@ -50,7 +50,7 @@ done"#,
 }
 
 #[test]
-fn a_python_worker_late_reply_is_absorbed_then_falls_back_at_450_ms() {
+fn a_native_worker_late_reply_is_absorbed_then_falls_back_at_450_ms() {
     let info = info();
     let mut client = Client::load_command(
         slow_worker(&info, "0 0 0.3 0 0.9"),
@@ -58,7 +58,6 @@ fn a_python_worker_late_reply_is_absorbed_then_falls_back_at_450_ms() {
         CAMERA,
     )
     .expect("fake worker ready");
-    client.python = true;
     client.enter_live();
     let image = vec![7u8; info.frame_size];
     let inputs = [0f32; 12];

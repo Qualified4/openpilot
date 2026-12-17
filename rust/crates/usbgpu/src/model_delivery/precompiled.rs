@@ -36,11 +36,8 @@ fn marker(root: &Path, model: &Manifest) -> Result<Option<Catalog>, Error> {
     }
 }
 
-/// The worker binding of an installed catalog: the verified native companion
-/// package, or none for a repository-catalog `python_only` model, which only
-/// carrot's precompiled_worker.py runs (the pickle and runtime stay verified).
-/// The repository pin and bundled companions win over the installed catalog,
-/// which then stays only for carrot's Python worker fallback.
+/// Keep legacy catalog identities for delivery. Only verified native
+/// companions can launch, and bundled pins take precedence over old installs.
 fn package(catalog: &Catalog, assets: &Path, pickle: &Path) -> Result<Binding, Error> {
     if let Some(binding) =
         crate::worker_artifact::pinned_native(pickle, assets, &catalog.pickle.sha256)?
@@ -140,9 +137,6 @@ fn bundled_skip(model: &Manifest, dir: &Path, assets: &Path) -> Result<Option<St
     if dir.join("rejected").exists() {
         return Ok(Some("rejected".into()));
     }
-    if std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|v| v == "0") {
-        return Ok(Some("native_disabled".into()));
-    }
     let companions = assets.join("models").join(&model.sha256);
     for file in ["manifest.json", "model.hcq.json", "model.hcq-meta.json"] {
         if !companions.join(file).is_file() {
@@ -161,7 +155,7 @@ fn bundled_skip(model: &Manifest, dir: &Path, assets: &Path) -> Result<Option<St
     })
 }
 
-/// A fully installed Python fallback is optional for catalog-pinned native
+/// No Python installation is required for catalog-pinned native
 /// models. Keep rejection, pickle integrity, and worker admission mandatory.
 /// Silent: the reason is logged only when delivery goes to the network.
 pub(super) fn bundled(
@@ -291,7 +285,6 @@ pub fn installed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option
     bundled(model, cache, assets, false)
 }
 
-// Background delivery still installs the optional Python fallback.
 pub(super) fn installed_runtime(
     model: &Manifest,
     cache: &Path,
@@ -299,10 +292,7 @@ pub(super) fn installed_runtime(
 ) -> Result<Option<PathBuf>, Error> {
     let root = root(model, cache);
     let Some(catalog) = marker(&root, model)? else {
-        if native_worker_forced() {
-            return packaged::installed(model, cache, assets);
-        }
-        return Ok(None);
+        return packaged::installed(model, cache, assets);
     };
     let Some(path) = present(&root, &catalog)? else {
         return Ok(None);
@@ -324,10 +314,7 @@ pub fn listed(model: &Manifest, cache: &Path, assets: &Path) -> Result<Option<Pa
         return Ok(Some(root.join("model.pkl")));
     }
     let Some(catalog) = marker(&root, model)? else {
-        if native_worker_forced() {
-            return packaged::installed(model, cache, assets);
-        }
-        return Ok(None);
+        return packaged::installed(model, cache, assets);
     };
     if !catalog.generic {
         return Ok(None);
@@ -381,7 +368,6 @@ pub fn ensure_fallible(
     assets: &Path,
     progress: &mut impl FnMut(u64, u64) -> Result<(), Error>,
 ) -> Result<Option<PathBuf>, Error> {
-    let native = native_worker_forced();
     let dir = root(model, cache);
     let existing = match installed_runtime(model, cache, assets) {
         Ok(value) => value,
@@ -403,13 +389,10 @@ pub fn ensure_fallible(
                 }
                 let _ = super::validation::invalidate(root);
             }
-            None if native => return packaged::ensure(model, cache, assets),
-            // A native-package install has no carrot runtime: install carrot's
-            // artifacts so its own worker runs the model (client::python_worker).
-            None => {}
+            None => return packaged::ensure(model, cache, assets),
         }
     }
-    if native && packaged::present(assets, model)? {
+    if packaged::present(assets, model)? {
         return packaged::ensure(model, cache, assets);
     }
     ensure_original(
@@ -439,11 +422,6 @@ pub(super) fn ensure_original_for_boot(
         assets,
         progress,
     )
-}
-
-/// USBGPU_NATIVE_WORKER=1 keeps the Rust native eGPU runtime and its packages.
-fn native_worker_forced() -> bool {
-    std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|value| value == "1")
 }
 
 /// carrot's precompiled.json artifacts: model.pkl, the pinned tinygrad runtime

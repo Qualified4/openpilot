@@ -52,7 +52,10 @@ pub fn gpu_unreachable(detail: &str) -> bool {
 
 #[must_use]
 pub fn gpu_worker_busy(detail: &str) -> bool {
-    runtime_terminal(detail) == "previous eGPU worker is still exiting"
+    matches!(
+        runtime_terminal(detail),
+        "previous eGPU worker is still exiting" | "native eGPU load already running"
+    )
 }
 
 #[must_use]
@@ -67,6 +70,8 @@ pub fn gpu_transport_failure(detail: &str) -> bool {
         "libusb_control_transfer"
             | "libusb_bulk_transfer"
             | "libusb_interrupt_transfer"
+            | "libusb_get_device_list"
+            | "libusb_get_device_descriptor"
             | "libusb_open"
             | "libusb_claim_interface"
     ) || operation
@@ -102,6 +107,16 @@ pub fn usb_access_denied(detail: &str) -> bool {
             rest.starts_with([':', ' '])
                 && (rest.contains("access denied") || rest.contains("insufficient permissions"))
         })
+}
+
+/// Device waits from the native register, HCQ dispatcher and queue paths.
+#[must_use]
+pub fn native_gpu_timeout(detail: &str) -> bool {
+    let line = runtime_terminal(detail);
+    line.starts_with("NativeGpuTimeout: ")
+        || line == "HCQ USB dispatcher timed out"
+        || line.starts_with("HCQ model signal wait timed out target=")
+        || (line.starts_with("Wait timeout: ") && line.contains(" ms target="))
 }
 
 /// The Rust native worker's short USB transfer: the link, never the model.

@@ -59,8 +59,7 @@ impl Client {
                     return Err(Error::Contract("non-finite model output"));
                 }
             }
-            // carrot's worker answers '0' when it restored history and holds output.
-            b"0\n" if prepare_only || self.python => {}
+            b"0\n" if prepare_only => {}
             _ => return Err(Error::Contract("invalid model worker response")),
         }
         // The recurrent graph consumed the request, but this output belongs to
@@ -150,13 +149,7 @@ impl Client {
             .as_mut()
             .and_then(|child| child.stdin.as_mut())
             .ok_or(Error::Contract("missing worker input"))?
-            // carrot's worker knows only 'r': its fused graph advances history
-            // and returns a full policy on catch-up frames too.
-            .write_all(if prepare_only && !self.python {
-                b"p"
-            } else {
-                b"r"
-            })?;
+            .write_all(if prepare_only { b"p" } else { b"r" })?;
         let sent = Instant::now();
         let absorbable = !self.first && self.live.is_some();
         let timeout = if absorbable {
@@ -184,9 +177,8 @@ impl Client {
             }
             reply => reply?,
         };
-        // '0': no new output this cycle (Rust worker: prepare only; carrot's
-        // worker: it restored recurrent history and holds the last output).
-        if response == b"0\n" && (prepare_only || (self.python && !self.first)) {
+        // A prepare-only request updates history without a new output.
+        if response == b"0\n" && prepare_only {
             return Ok(false);
         }
         if response != b"1\n" {

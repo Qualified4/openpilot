@@ -30,7 +30,7 @@ pub struct UsbModel {
     pub(crate) model_sha256: Option<Box<str>>,
     last_map_render: Option<u64>,
     inputs: PolicyInputs,
-    artifact: Option<PathBuf>,
+    pub(crate) artifact: Option<PathBuf>,
     slices: BTreeMap<String, [usize; 2]>,
 }
 impl UsbModel {
@@ -60,7 +60,23 @@ impl UsbModel {
         binding: &openpilot_usbgpu::worker_artifact::Binding,
     ) -> Result<Self, Error> {
         let artifact = launch.model.to_owned();
-        let mut result = Self::from_client(Client::launch_recovery_with_assets(launch, binding)?)?;
+        let client = Client::launch_recovery_with_assets(launch, binding).inspect_err(|error| {
+            use openpilot_usbgpu::model_delivery::{failure, smoke};
+            if !matches!(error, openpilot_usbgpu::Error::Cancelled) {
+                let detail = openpilot_usbgpu::worker::diagnostic(error);
+                eprintln!("native eGPU load failed; keeping internal model: {detail}");
+                if crate::recovery::retryable_preparation(&detail, "")
+                    || failure::transient(&detail, failure::Kind::Detail)
+                {
+                    if let Err(record_error) = smoke::wall_time()
+                        .and_then(|time| failure::record_error(&artifact, error, "load", time))
+                    {
+                        eprintln!("could not persist eGPU failure: {record_error}");
+                    }
+                }
+            }
+        })?;
+        let mut result = Self::from_client(client)?;
         result.artifact = Some(artifact);
         Ok(result)
     }
@@ -119,7 +135,14 @@ impl UsbModel {
         extra: &[u8],
         transforms: [[f32; 9]; 2],
     ) -> Result<DrivingPrediction, Error> {
-        self.infer_with_prepare([main, extra], transforms, false)?
+        // Probes run on the preparation thread. Live inference hands persistence
+        // to TimingLog after detaching the failed worker.
+        self.infer_with_prepare([main, extra], transforms, false)
+            .inspect_err(|error| {
+                if let (Some(path), Error::UsbGpu(error)) = (&self.artifact, error) {
+                    crate::diagnostics::record_usb_failure(path, error);
+                }
+            })?
             .ok_or(Error::Contract("USB model omitted inference output"))
     }
     pub fn infer_with_prepare(
@@ -146,25 +169,7 @@ impl UsbModel {
                 transforms,
                 inputs: inputs.packed(),
             }
-        });
-        let values = match values {
-            Ok(values) => values,
-            Err(error) => {
-                if let Some(path) = self
-                    .artifact
-                    .as_ref()
-                    .filter(|_| !matches!(error, openpilot_usbgpu::Error::Cancelled))
-                {
-                    use openpilot_usbgpu::model_delivery::{failure, smoke};
-                    if let Err(record_error) = smoke::wall_time()
-                        .and_then(|time| failure::record_error(path, &error, "inference", time))
-                    {
-                        eprintln!("could not persist eGPU failure: {record_error}");
-                    }
-                }
-                return Err(error.into());
-            }
-        };
+        })?;
         let Some(values) = values else {
             return Ok(None);
         };

@@ -116,7 +116,22 @@ impl FrameTiming {
     }
 }
 
-type Event = (&'static str, Fields);
+enum Event {
+    Timing(&'static str, Fields),
+    UsbFailure(PathBuf, openpilot_usbgpu::Error),
+}
+
+pub(crate) fn record_usb_failure(path: &Path, error: &openpilot_usbgpu::Error) {
+    use openpilot_usbgpu::model_delivery::{failure, smoke};
+    if matches!(error, openpilot_usbgpu::Error::Cancelled) {
+        return;
+    }
+    if let Err(err) =
+        smoke::wall_time().and_then(|time| failure::record_error(path, error, "inference", time))
+    {
+        eprintln!("could not persist eGPU failure: {err}");
+    }
+}
 
 /// Console output and log transport setup belong off the realtime thread.
 pub struct TimingLog {
@@ -131,9 +146,14 @@ impl TimingLog {
             .name("modeld-timing".into())
             .spawn(move || {
                 let mut logger = factory.logger();
-                while let Ok((event, fields)) = receiver.recv() {
-                    if let Ok(record) = Record::event(event, Vec::new(), fields) {
-                        let _ = logger.emit(log_site!(), record);
+                while let Ok(event) = receiver.recv() {
+                    match event {
+                        Event::Timing(event, fields) => {
+                            if let Ok(record) = Record::event(event, Vec::new(), fields) {
+                                let _ = logger.emit(log_site!(), record);
+                            }
+                        }
+                        Event::UsbFailure(path, error) => record_usb_failure(&path, &error),
                     }
                 }
             })
@@ -148,8 +168,19 @@ impl TimingLog {
         }
     }
 
+    /// A receipt lock or fsync must never hold up internal inference.
+    pub fn usb_failure(&self, path: PathBuf, error: openpilot_usbgpu::Error) {
+        if self
+            .events
+            .try_send(Event::UsbFailure(path, error))
+            .is_err()
+        {
+            eprintln!("eGPU failure logged but diagnostics queue unavailable");
+        }
+    }
+
     fn emit(&self, event: &'static str, fields: Fields) {
-        let _ = self.events.try_send((event, fields));
+        let _ = self.events.try_send(Event::Timing(event, fields));
     }
 }
 
@@ -327,6 +358,23 @@ mod tests {
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const INTERNAL: ModelIdentity<'static> = ModelIdentity::Id("cd210");
     const USB: ModelIdentity<'static> = ModelIdentity::Sha256(HASH);
+
+    #[test]
+    fn usb_failure_never_waits_for_the_diagnostic_writer() {
+        let (events, receiver) = mpsc::sync_channel(1);
+        let log = TimingLog {
+            events,
+            thread: None,
+        };
+        for _ in 0..2 {
+            log.usb_failure(
+                "model.pkl".into(),
+                openpilot_usbgpu::Error::Contract("precompiled eGPU worker timed out"),
+            );
+        }
+        assert!(matches!(receiver.try_recv(), Ok(Event::UsbFailure(..))));
+        assert!(receiver.try_recv().is_err());
+    }
 
     fn frame(id: u32, now: f64, inference_ms: f64, published: bool) -> FrameTiming {
         FrameTiming {

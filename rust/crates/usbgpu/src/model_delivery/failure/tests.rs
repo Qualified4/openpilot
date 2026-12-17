@@ -246,3 +246,39 @@ fn a_libusb_permission_denial_after_boot_does_not_quarantine_the_model() {
         );
     }
 }
+
+#[test]
+fn native_device_stalls_preserve_the_artifact_and_the_failure_reason() {
+    let (_directory, root) = install();
+    for error in [
+        Error::Timeout{operation:"RLC autoload timeout".into(),milliseconds:10000,last:Some(0),expected:1},
+        Error::Protocol("HCQ USB dispatcher timed out".into()),
+        Error::Protocol("HCQ model signal wait timed out target=4 observed=0 SDMA RPTR=0 WPTR=4 CP RPTR=0 WPTR=4".into()),
+        Error::Protocol("Wait timeout: 30000 ms target=4 observed=0".into()),
+        Error::Contract("precompiled eGPU worker timed out"),
+        Error::Contract("AMD:0 does not exist (0 devices available)"),
+    ] {
+        let cause=record_error(&root.join("model.pkl"),&error,"load",1.).unwrap();
+        assert_eq!(cause,Cause::Device,"{error}");
+        assert!(!root.join("rejected").exists());
+        assert_eq!(saved(&root)["error"],crate::worker::diagnostic(&error));
+    }
+}
+
+#[test]
+fn previous_boot_device_timeout_can_revalidate_but_not_loop_in_the_same_boot() {
+    let (_dir, root) = install();
+    let detail = "HCQ USB dispatcher timed out";
+    device_quarantine(&root, detail, Some("inference"));
+    assert!(!retry_rejection(
+        &root,
+        DIGEST,
+        "05eda544-3001-4fe7-84a2-85adf06703a5"
+    ));
+    assert!(retry_rejection(&root, DIGEST, "new-boot"));
+    assert!(reconsider(&root).unwrap());
+    assert_eq!(saved(&root)["cause"], "device");
+    assert_eq!(saved(&root)["error"], detail);
+    assert!(!root.join("boot_validation.json").exists());
+    assert!(!root.join("rejected").exists());
+}

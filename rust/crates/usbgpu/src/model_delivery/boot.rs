@@ -249,10 +249,16 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
         }
         return Ok(Preparation::Unavailable);
     };
+    if crate::library::python_only_model(&model.sha256) {
+        let detail = "python_only model lacks native HCQ companions; using internal model";
+        eprintln!("eGPU {}: {detail}", model.model_id);
+        write(config, &model, Phase::Error, detail)?;
+        return Ok(Preparation::Unavailable);
+    }
     match failure::reconsider(&precompiled::root(&model, &config.paths.cache)) {
         Ok(true) => writeln!(
             std::io::stdout().lock(),
-            "Revalidating the eGPU model: its quarantine was a worker environment failure"
+            "Revalidating the eGPU model: previous device or worker environment failure"
         )?,
         Ok(false) => {}
         Err(error) => eprintln!("Could not reconsider the eGPU model quarantine: {error}"),
@@ -324,12 +330,11 @@ pub fn prepare(config: &Config, cancelled: &AtomicBool) -> Result<Preparation, E
             }
         }
         Ok(None) => {
-            let native = std::env::var_os("USBGPU_NATIVE_WORKER").is_some_and(|v| v == "1");
             if let Ok(path) =
                 precompiled::bundled_or_reason(&model, &config.paths.cache, &config.paths.assets)
             {
                 installed = Some(path);
-            } else if native {
+            } else if super::packaged::present(&config.paths.assets, &model)? {
                 match precompiled::ensure_fallible(
                     &super::agent(8),
                     &super::agent(30),
@@ -583,101 +588,6 @@ mod p03_p13_tests {
         );
     }
 
-    #[test]
-    fn python_only_model_boots_without_companions_and_falls_back_when_its_worker_fails() {
-        let temp = tempfile::tempdir().unwrap();
-        let empty_assets = temp.path().join("empty-assets");
-        fs::create_dir_all(&empty_assets).unwrap();
-        let (paths, model, install_root) =
-            setup_known_generic_install(temp.path(), empty_assets.clone());
-        let installed: serde_json::Value =
-            serde_json::from_slice(&fs::read(install_root.join("installed.json")).unwrap())
-                .unwrap();
-        crate::library::mark_python_only_for_test(
-            &model.sha256,
-            Some((
-                installed["runtime"]["sha256"].as_str().unwrap(),
-                installed["runtime"]["size"].as_u64().unwrap(),
-            )),
-        );
-        let devices = temp.path().join("usb");
-        fs::create_dir_all(devices.join("1-1")).unwrap();
-        fs::write(devices.join("1-1/idVendor"), "add1\n").unwrap();
-        fs::write(devices.join("1-1/idProduct"), "0001\n").unwrap();
-        fs::write(devices.join("1-1/speed"), "10000\n").unwrap();
-        let smoke_log = temp.path().join("smoke.log");
-        let runner = temp.path().join("runner");
-        write_script(
-            &runner,
-            &format!(
-                "#!/bin/sh\necho \"$*\" >> \"{}\"\nexit 0\n",
-                smoke_log.display()
-            ),
-        );
-        let cfg = Config {
-            paths,
-            devices,
-            identity_root: temp.path().join("id"),
-            runner: runner.clone(),
-            worker: PathBuf::from("/bin/true"),
-        };
-        let cancelled = AtomicBool::new(false);
-
-        // `prepare`'s installed path: no companion package is read, and the
-        // smoke runs with the python-only binding.
-        let before = assets::validate_calls();
-        let inspect = || {
-            precompiled::inspect_boot_generic(&model, &cfg.paths.cache, &cfg.paths.assets)
-                .unwrap()
-                .unwrap()
-        };
-        let ready = inspect();
-        assert_eq!(
-            ready.binding.manifest_sha256(),
-            crate::worker_artifact::PYTHON_ONLY_MANIFEST
-        );
-        assert!(matches!(
-            installed_attempt_generic(&cfg, &model, &ready, false, &cancelled).unwrap(),
-            GenericAttempt::Ready
-        ));
-        assert_eq!(assets::validate_calls(), before);
-        let smoke = fs::read_to_string(&smoke_log).unwrap();
-        assert!(
-            smoke.contains("--expect-assets-manifest python-only"),
-            "{smoke}"
-        );
-
-        // The Python worker fails its smoke: the internal model drives.
-        let _ = validation::invalidate(&install_root);
-        write_script(&runner, "#!/bin/sh\necho 'worker failed' >&2\nexit 1\n");
-        let ready = inspect();
-        let GenericAttempt::Failed(failed) =
-            installed_attempt_generic(&cfg, &model, &ready, false, &cancelled).unwrap()
-        else {
-            panic!("a failed smoke must not be ready");
-        };
-        assert_eq!(
-            record_failed_attempt(&cfg, &model, &ready.path, failed).unwrap(),
-            Preparation::Unavailable
-        );
-        assert!(install_root.join("last_failure.json").is_file());
-        assert!(!install_root.join("boot_validation.json").exists());
-
-        // A smoke timeout also keeps the internal model this boot.
-        let timed_out = record_failed_attempt(
-            &cfg,
-            &model,
-            &install_root.join("model.pkl"),
-            Failed {
-                detail: "python worker timeout".into(),
-                kind: failure::Kind::Timeout,
-                worker: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(timed_out, Preparation::TimedOut);
-    }
-
     fn fixture_assets(src_assets: &Path, assets_dir: &Path, p_data: &[u8], digest: &str) -> String {
         let p_sha = sha256_bytes(p_data);
         // Copy real firmware/probe/warp files into temp assets_dir and rewrite model entry for p_data.
@@ -833,6 +743,11 @@ mod p03_p13_tests {
         let mut python = entry.clone();
         python["egpu"]["python_only"] = json!(true);
         select_fixture(root, python);
+        fs::write(&pickle, data).unwrap();
+        assert!(model::selected_manifest(&cfg.paths).is_some());
+        assert_eq!(prepare(&cfg, &cancelled).unwrap(), Preparation::Unavailable);
+        assert!(model::compiled_selection(&cfg.paths).is_none());
+        assert!(!dir.join("rejected").exists());
         assert!(precompiled::bundled(&model, cache, &cfg.paths.assets, true)
             .unwrap()
             .is_none());
@@ -961,7 +876,7 @@ mod p03_p13_tests {
                     .unwrap()
                     .native()
             );
-            // The Python install stays for precompiled_worker.py's fallback.
+            // Keep legacy cache contents intact.
             assert_eq!(
                 fs::read_to_string(dir.join("installed.json")).unwrap(),
                 installed
@@ -1012,11 +927,6 @@ mod p03_p13_tests {
                     fs::write(path, data).unwrap();
                 }
             }
-            // Only a catalog-accepted install (pinned runtime) arms the Python fallback.
-            assert_eq!(
-                crate::worker_artifact::python_fallback(&pickle, Some(&model.sha256)),
-                !legacy
-            );
             // A missing or damaged Python runtime archive leaves the native
             // path intact (offline: a refresh would fail).
             if !legacy {

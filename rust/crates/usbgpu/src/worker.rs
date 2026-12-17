@@ -311,6 +311,7 @@ pub fn diagnostic(error: &Error) -> String {
         } if operation == "BL not ready" => format!(
             "TimeoutError: BL not ready. Timed out after {milliseconds} ms, condition not met: {last} != {expected}"
         ),
+        Error::Timeout { .. } => format!("NativeGpuTimeout: {}",error.worker_cause()),
         Error::Contract("invalid precompiled model output") => {
             "ValueError: invalid precompiled model output".to_owned()
         }

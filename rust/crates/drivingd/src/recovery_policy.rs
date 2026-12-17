@@ -4,8 +4,8 @@ pub const DELAYS: [f64; 3] = [10., 30., 60.];
 pub const HEALTH_SECONDS: f64 = 3.;
 pub const MAX_PUBLICATION_GAP: f64 = 0.1;
 pub const MAX_INTERNAL_WORK: f64 = 0.05;
-/// A launch may load the Rust native worker and then its Python fallback.
-pub const TASK_SECONDS: f64 = openpilot_usbgpu::client::MAX_LAUNCH.as_secs() as f64 + 40.;
+/// Allow one native load plus preparation and cleanup.
+pub const TASK_SECONDS: f64 = openpilot_usbgpu::client::MAX_LOAD.as_secs() as f64 + 40.;
 pub const READY_SECONDS: f64 = 30.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -192,8 +192,8 @@ mod tests {
             let frame = (now * 20.0).round() as u64;
             // Every 7th frame 80 ms late, every 30th dropped, one 300 ms gap.
             let published = !(5.0..5.3).contains(&now);
-            let work = if frame % 7 == 0 { 0.08 } else { 0.03 };
-            let stopped = policy.observe(now, published, work, frame % 30 == 0, false);
+            let work = if frame.is_multiple_of(7) { 0.08 } else { 0.03 };
+            let stopped = policy.observe(now, published, work, frame.is_multiple_of(30), false);
             assert!(!stopped, "stopped at {now:.2}");
         }
         assert_eq!(policy.state, State::Recovering);

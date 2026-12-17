@@ -214,7 +214,7 @@ mod tests {
         for (key, entry) in library.available().unwrap() {
             let model: Manifest = serde_json::from_value(entry["egpu"].clone()).unwrap();
             if library.python_only(&model.sha256) {
-                // carrot's precompiled_worker.py runs it: no companions, no NOO.
+                // Legacy catalog only: no companions, no NOO.
                 assert!(!models.join(&model.sha256).exists(), "{key}");
                 assert!(!library.noo(&key).unwrap(), "{key}");
                 python_only.push(key);

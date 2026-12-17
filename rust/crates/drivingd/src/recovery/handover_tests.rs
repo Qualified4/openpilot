@@ -1,5 +1,5 @@
-//! The eGPU transition end to end on the host, with a stand-in for carrot's
-//! precompiled_worker.py: the drive's first start loading for 16 s while the
+//! The eGPU transition end to end on the host, with a stand-in for the native
+//! worker: the drive's first start loading for 16 s while the
 //! internal model is late (drive 00000452, 03c33e4f2), handover, live frames,
 //! late and missing replies, return to the internal model, and a re-handover.
 use super::Recovery;
@@ -98,10 +98,9 @@ impl Bench {
         let prepare = Arc::new(move |_cancel, _startup, progress: &LoadProgress| {
             let (load, delays) = plan.lock().unwrap().pop_front().expect("planned worker");
             progress.advance(42);
-            let model =
-                Client::load_python_command(worker(load, &delays), Path::new("model"), CAMERA)
-                    .map_err(|error| error.to_string())
-                    .and_then(|client| UsbModel::from_client(client).map_err(|e| e.to_string()))?;
+            let model = Client::load_command(worker(load, &delays), Path::new("model"), CAMERA)
+                .map_err(|error| error.to_string())
+                .and_then(|client| UsbModel::from_client(client).map_err(|e| e.to_string()))?;
             progress.advance(PREPARED);
             Ok(model)
         });
@@ -157,7 +156,7 @@ fn live_frame(model: &mut UsbModel) -> (Result<bool, String>, f64) {
 /// frames over the 50 ms work limit right after the worker started.
 fn owner_log_frame(index: u32) -> (f64, bool) {
     let dropped = matches!(index, 3 | 4 | 40 | 41);
-    let work = if index % 7 == 0 || index < 10 {
+    let work = if index.is_multiple_of(7) || index < 10 {
         0.08
     } else {
         0.03

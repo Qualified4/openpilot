@@ -183,21 +183,24 @@ pub fn status(paths: &Paths) -> Result<ModelStatus, Error> {
 }
 
 pub fn active_compiled_path(paths: &Paths) -> Option<PathBuf> {
-    compiled_with(paths, installed)
+    compiled_selection(paths).map(|(path, _)| path)
 }
 
 fn compiled_with(
     paths: &Paths,
     installed: impl Fn(&Paths, &Manifest) -> Option<PathBuf>,
-) -> Option<PathBuf> {
+) -> Option<(PathBuf, Manifest)> {
     let model = selected_manifest(paths)?;
+    if crate::library::python_only_model(&model.sha256) {
+        return None;
+    }
     if let Some(path) = installed(paths, &model) {
-        return Some(path);
+        return Some((path, model));
     }
     if model.precompiled_only() {
         return None;
     }
-    local_ready(paths, &model)
+    local_ready(paths, &model).map(|path| (path, model))
 }
 
 fn local_ready(paths: &Paths, model: &Manifest) -> Option<PathBuf> {
@@ -214,14 +217,7 @@ pub fn compiled_path(paths: &Paths) -> Option<PathBuf> {
 /// The selected model's compiled path together with the selected manifest
 /// whose SHA-256 binds it (the identity is never read back from the install).
 pub fn compiled_selection(paths: &Paths) -> Option<(PathBuf, Manifest)> {
-    let model = selected_manifest(paths)?;
-    if let Some(path) = installed(paths, &model) {
-        return Some((path, model));
-    }
-    if model.precompiled_only() {
-        return None;
-    }
-    local_ready(paths, &model).map(|path| (path, model))
+    compiled_with(paths, installed)
 }
 
 pub fn remove_active_chunk_manifest(paths: &Paths) -> Result<bool, Error> {

@@ -1,8 +1,7 @@
-//! Two-stage eGPU fallback: Rust native -> precompiled_worker.py -> (drivingd)
-//! internal model. A failed launch here is what sends drivingd to CD210.
+//! Native load failures go directly back to the caller running the internal model.
 use super::{
-    claim, oom_first, reaped, spawn_reaper, take_python_retry, worker_plan, Client, Launch,
-    ReapSlot, Retired, WorkerPlan, NATIVE_ATTEMPTS, NATIVE_FAILURES, REAP_SLOTS, RETIRING,
+    oom_first, reaped, spawn_reaper, Client, Launch, NativeClaim, ReapSlot, Retired, REAP_SLOTS,
+    RETIRING,
 };
 use crate::worker::{Info, Input, Metadata};
 use std::{
@@ -54,12 +53,6 @@ while c=$(dd bs=1 count=1 2>/dev/null) && [ -n "$c" ]; do printf '1\n'; done"#,
     command
 }
 
-fn failing_worker() -> Command {
-    let mut command = Command::new("sh");
-    command.args(["-c", "exit 3", "failing-worker"]);
-    command
-}
-
 fn launch() -> Launch<'static> {
     Launch {
         worker: Path::new(""),
@@ -72,167 +65,82 @@ fn launch() -> Launch<'static> {
 }
 
 #[test]
-fn native_first_only_with_native_assets_python_fallback_and_attempts_left() {
-    assert_eq!(
-        worker_plan(true, true, None, 0),
-        WorkerPlan::NativeThenPython
-    );
-    // BCM ships no native HCQ companions yet: straight to Python.
-    assert_eq!(worker_plan(true, false, None, 0), WorkerPlan::Python);
-    // Once native failed in this process, later launches skip it.
-    assert_eq!(
-        worker_plan(true, true, None, NATIVE_ATTEMPTS),
-        WorkerPlan::Python
-    );
-    // Without carrot's worker there is nothing to fall back to.
-    assert_eq!(worker_plan(false, true, None, 0), WorkerPlan::Native);
-    assert_eq!(worker_plan(false, false, None, 9), WorkerPlan::Native);
-    // Explicit settings.
-    let one = Some(OsStr::new("1"));
-    let zero = Some(OsStr::new("0"));
-    assert_eq!(worker_plan(true, true, one, 0), WorkerPlan::Native);
-    assert_eq!(worker_plan(true, true, zero, 0), WorkerPlan::Python);
-    // =0 never silently runs native when the Python worker is missing.
-    assert_eq!(worker_plan(false, true, zero, 0), WorkerPlan::Python);
-}
-
-#[test]
-fn a_failed_native_launch_falls_back_to_the_python_worker() {
+fn native_failure_or_timeout_returns_directly_to_the_internal_model() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let before = NATIVE_FAILURES.load(Ordering::Acquire);
-    let client = Client::run_plan(
-        WorkerPlan::NativeThenPython,
-        launch(),
-        failing_worker(),
-        Some(ready_worker()),
-        false,
-    )
-    .expect("python fallback");
-    assert!(client.python);
-    assert!(!client.native_first);
-    assert_eq!(NATIVE_FAILURES.load(Ordering::Acquire), before + 1);
-}
+    let root = tempfile::tempdir().unwrap();
+    use serde_json::json;
+    use std::fs;
+    const DIGEST: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
+    const RUNTIME: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-#[test]
-fn native_and_python_failing_returns_the_error_that_selects_the_internal_model() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let before = NATIVE_FAILURES.load(Ordering::Acquire);
-    assert!(Client::run_plan(
-        WorkerPlan::NativeThenPython,
-        launch(),
-        failing_worker(),
-        Some(failing_worker()),
-        false,
-    )
-    .is_err());
-    assert_eq!(NATIVE_FAILURES.load(Ordering::Acquire), before + 1);
-}
-
-#[test]
-fn a_ready_native_worker_is_kept_and_its_later_failure_disables_native() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let mut client = Client::run_plan(
-        WorkerPlan::NativeThenPython,
-        launch(),
-        ready_worker(),
-        Some(failing_worker()),
-        false,
-    )
-    .expect("native worker");
-    assert!(!client.python);
-    assert!(client.native_first);
-    let before = NATIVE_FAILURES.load(Ordering::Acquire);
-    let _ = client.fail(crate::Error::Contract("simulated native run failure"));
-    assert_eq!(NATIVE_FAILURES.load(Ordering::Acquire), before + 1);
-    assert!(!client.native_first);
-}
-
-#[test]
-fn a_python_only_binding_never_tries_the_native_worker() {
-    let binding = crate::worker_artifact::Binding::python_only(Path::new("/assets"), "b6d68f7b");
-    assert!(!binding.native());
-    assert_eq!(
-        worker_plan(true, binding.native(), None, 0),
-        WorkerPlan::Python
-    );
-}
-
-#[test]
-fn python_only_setting_without_the_python_worker_fails_clearly() {
-    let refused = Client::run_plan(WorkerPlan::Python, launch(), failing_worker(), None, false)
-        .err()
-        .expect("refused");
-    assert!(
-        refused
-            .to_string()
-            .contains("Python eGPU worker unavailable"),
-        "{refused}"
-    );
-}
-
-#[test]
-fn a_late_native_failure_owes_recovery_exactly_one_python_retry() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = take_python_retry();
-    // The in-launch fallback already ran Python: nothing is owed.
-    let _ = Client::run_plan(
-        WorkerPlan::NativeThenPython,
-        launch(),
-        failing_worker(),
-        Some(ready_worker()),
-        false,
-    )
-    .expect("python fallback");
-    assert!(!take_python_retry());
-    // A ready native worker abandoned after a late probe is owed one retry.
-    let mut client = Client::run_plan(
-        WorkerPlan::NativeThenPython,
-        launch(),
-        ready_worker(),
-        None,
-        false,
-    )
-    .expect("native worker");
-    let before = NATIVE_FAILURES.load(Ordering::Acquire);
-    client.abandon_native();
-    client.abandon_native();
-    assert_eq!(NATIVE_FAILURES.load(Ordering::Acquire), before + 1);
-    assert!(take_python_retry());
-    assert!(!take_python_retry());
-}
-
-#[test]
-fn a_native_load_timeout_does_not_block_the_python_fallback() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let mut stuck = Command::new("sh");
-    stuck.args([
-        "-c",
-        "trap '' TERM; while :; do sleep 0.1; done",
-        "stuck-worker",
-    ]);
-    let mut short = launch();
-    short.timeout = Duration::from_secs(1);
-    let started = std::time::Instant::now();
-    let client = Client::run_plan(
-        WorkerPlan::NativeThenPython,
-        short,
-        stuck,
-        Some(ready_worker()),
-        false,
-    )
-    .expect("python fallback");
-    assert!(client.python);
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
-    );
-    drop(client);
-    let settle = std::time::Instant::now();
-    while RETIRING.load(Ordering::Acquire) != 0 && settle.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(10));
+    /// carrot's install of `DIGEST` with runtime `runtime`, extracted.
+    fn install(root: &std::path::Path, runtime: &str) -> std::path::PathBuf {
+        let installed = root.join("models/precompiled").join(DIGEST);
+        let directory = format!("runtime-{}", &runtime[..16]);
+        fs::create_dir_all(installed.join(&directory)).unwrap();
+        let value = json!({
+            "catalog_url": "https://models.example/m/precompiled.json",
+            "format": "comma-generic-onnx", "protocol": 1, "model_sha256": DIGEST,
+            "gpu_arch": "gfx1200", "frame_skip": 4,
+            "camera_resolutions": [[1928, 1208], [1344, 760]],
+            "pickle": {"url": "model.pkl", "size": 5, "sha256": DIGEST},
+            "runtime": {"url": "runtime.tar.gz", "size": 7, "sha256": runtime},
+            "runtime_directory": directory,
+        });
+        fs::write(installed.join("installed.json"), value.to_string()).unwrap();
+        installed.join("model.pkl")
     }
-    assert_eq!(RETIRING.load(Ordering::Acquire), 0);
+
+    let model = install(root.path(), RUNTIME);
+    crate::library::mark_python_only_for_test(DIGEST, Some((RUNTIME, 7)));
+    let script = root
+        .path()
+        .join("openpilot/selfdrive/modeld/precompiled_worker.py");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    let marker = root.path().join("python-called");
+    std::fs::write(&script, format!("open('{}','w').close()", marker.display())).unwrap();
+    let worker = root.path().join("rust/bin/worker");
+    std::fs::create_dir_all(worker.parent().unwrap()).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    for action in ["exit 3", "exec sleep 10"] {
+        std::fs::write(
+            &worker,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\n{action}\n",
+                root.path().join("calls").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let error = Client::launch(Launch {
+            worker: &worker,
+            model: &model,
+            timeout: Duration::from_millis(200),
+            ..launch()
+        })
+        .err()
+        .unwrap();
+        let expected = if action.starts_with("exec") {
+            super::protocol::TIMED_OUT
+        } else {
+            "precompiled eGPU worker exited"
+        };
+        assert_eq!(error.to_string(), expected);
+        assert!(!marker.exists());
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("calls")).unwrap(),
+        "x\nx\n"
+    );
+}
+
+#[test]
+fn python_only_binding_is_refused_before_spawn() {
+    let binding = crate::worker_artifact::Binding::python_only(Path::new("/"), "test");
+    let error = Client::launch_recovery_with_assets(launch(), &binding)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("python_only"));
 }
 
 #[test]
@@ -250,36 +158,10 @@ fn the_native_worker_is_killed_before_driving_processes_on_low_memory() {
 #[test]
 fn only_one_native_load_runs_at_a_time() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let failures = NATIVE_FAILURES.swap(0, Ordering::AcqRel);
-    let (plan, first) = claim(WorkerPlan::NativeThenPython);
-    assert_eq!(plan, WorkerPlan::NativeThenPython);
-    assert!(first.is_some());
-    assert_eq!(claim(WorkerPlan::NativeThenPython).0, WorkerPlan::Python);
-    assert_eq!(claim(WorkerPlan::Native).0, WorkerPlan::Native);
+    let first = NativeClaim::take().unwrap();
+    assert!(NativeClaim::take().is_none());
     drop(first);
-    assert_eq!(
-        claim(WorkerPlan::NativeThenPython).0,
-        WorkerPlan::NativeThenPython
-    );
-    NATIVE_FAILURES.store(failures, Ordering::Release);
-}
-
-#[test]
-fn a_native_failure_recorded_just_before_the_claim_sends_the_launch_to_python() {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    // The plan was made while no native launch had failed, but one failed
-    // before this launch claimed the native slot.
-    let failures = NATIVE_FAILURES.swap(NATIVE_ATTEMPTS, Ordering::AcqRel);
-    let (plan, held) = claim(WorkerPlan::NativeThenPython);
-    assert_eq!(plan, WorkerPlan::Python);
-    assert!(held.is_none());
-    // The slot was released, not leaked.
-    NATIVE_FAILURES.store(0, Ordering::Release);
-    assert_eq!(
-        claim(WorkerPlan::NativeThenPython).0,
-        WorkerPlan::NativeThenPython
-    );
-    NATIVE_FAILURES.store(failures, Ordering::Release);
+    assert!(NativeClaim::take().is_some());
 }
 
 fn retired(
@@ -384,14 +266,7 @@ fn stopping_a_worker_returns_at_once_even_if_it_ignores_sigterm() {
                 .filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned()))),
         );
     stubborn = command;
-    let client = Client::run_plan(
-        WorkerPlan::Python,
-        launch(),
-        failing_worker(),
-        Some(stubborn),
-        false,
-    )
-    .expect("ready worker");
+    let client = Client::from_command(stubborn, launch()).expect("ready worker");
     let started = std::time::Instant::now();
     drop(client);
     assert!(
@@ -442,18 +317,9 @@ fn a_cancelled_launch_spawns_no_worker() {
     };
     let cancelled = launch();
     cancelled.cancelled.store(true, Ordering::Release);
-    for plan in [
-        WorkerPlan::NativeThenPython,
-        WorkerPlan::Python,
-        WorkerPlan::Native,
-    ] {
-        let error = Client::run_plan(plan, cancelled.clone(), spawn(), Some(spawn()), false)
-            .err()
-            .expect("cancelled");
-        assert!(
-            matches!(error, crate::Error::Cancelled),
-            "{plan:?}: {error}"
-        );
-    }
+    assert!(matches!(
+        Client::from_command(spawn(), cancelled),
+        Err(crate::Error::Cancelled)
+    ));
     assert!(!marker.exists());
 }

@@ -66,6 +66,11 @@ fn dry_run(sha: &str) -> Run {
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")))
             .unwrap();
+    if sha == SPRINGBOK {
+        let bindings = manifest["bindings"].as_array().unwrap();
+        assert_eq!(bindings.len(), 11);
+        assert!(bindings.iter().all(|b| b["name"] != "behavior_cond"));
+    }
     let nodes = manifest["dispatcher"].as_array().unwrap();
     let mut sites = [0; 3];
     for node in nodes {
@@ -152,6 +157,15 @@ fn bcm_dispatcher_dry_run_completes_with_libusb_call_shapes() {
     assert_eq!(run.kernel_count, 471);
     assert_eq!(run.sites, [42, 5, 2]);
     assert_eq!((run.control, run.bulk), (53, 0));
+    assert_eq!(run.put_value, 4);
+}
+
+#[test]
+fn springbok_dispatcher_runs_without_behavior_cond() {
+    let run = dry_run(SPRINGBOK);
+    assert_eq!(run.kernel_count, 469);
+    assert_eq!(run.sites, [40, 5, 2]);
+    assert_eq!((run.control, run.bulk), (49, 0));
     assert_eq!(run.put_value, 4);
 }
 
