@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 pub const NO_LIMIT_KPH: f64 = 250.;
 /// Fastest descent (m/s2) of the published curve target.
 pub const FALL_RATE: f64 = 1.5;
+// The first 25 model timestamps (10 * (i / 32)^2) are within six seconds.
+const CURVE_POINTS: usize = 25;
 const MAX_GAP: f64 = 0.5;
 const EMA_TAU: f64 = 0.35;
 const MAX_STEP_TIME: f64 = 0.08;
@@ -96,38 +98,29 @@ pub fn curve_speed(model: &ModelPath, input: CurveInput) -> Option<CurveSpeed> {
     } else {
         1.
     };
-    let end = (0_u32..33)
-        .take_while(|i| f64::from(*i).powi(2) / 1024. * 10. <= 6.)
-        .count();
     if [&model.x, &model.y, &model.z]
         .iter()
-        .any(|v| v[..end].iter().any(|x| !x.is_finite()))
+        .any(|v| v[..CURVE_POINTS].iter().any(|x| !x.is_finite()))
     {
         return None;
     }
-    let mut distance = vec![0.; end];
-    for i in 1..end {
+    let mut distance = [0.; CURVE_POINTS];
+    for i in 1..CURVE_POINTS {
         let sum = (model.x[i] - model.x[i - 1]).powi(2)
             + (model.y[i] - model.y[i - 1]).powi(2)
             + (model.z[i] - model.z[i - 1]).powi(2);
         distance[i] = distance[i - 1] + sum.sqrt();
     }
-    let valid: Vec<_> = (0..end)
-        .map(|i| {
-            model.velocity[i].is_finite()
-                && model.yaw_rate[i].is_finite()
-                && model.velocity[i] >= 3.
-        })
-        .collect();
-    let curvature: Vec<_> = (0..end)
-        .map(|i| {
-            if valid[i] {
-                model.yaw_rate[i] / model.velocity[i]
-            } else {
-                0.
-            }
-        })
-        .collect();
+    let valid: [bool; CURVE_POINTS] = std::array::from_fn(|i| {
+        model.velocity[i].is_finite() && model.yaw_rate[i].is_finite() && model.velocity[i] >= 3.
+    });
+    let curvature: [f64; CURVE_POINTS] = std::array::from_fn(|i| {
+        if valid[i] {
+            model.yaw_rate[i] / model.velocity[i]
+        } else {
+            0.
+        }
+    });
     let max_distance = 180_f64.min(30_f64.max(v_ego * 6.));
     // carrot reserved 1.6-2.4 s of travel (v * (1 + (a + 1) / 1.6)) before
     // the 1 m/s2 approach: at 76 km/h it ignored the first ~36 m of a curve
@@ -141,8 +134,8 @@ pub fn curve_speed(model: &ModelPath, input: CurveInput) -> Option<CurveSpeed> {
     let mut best = CurveSpeed::default();
     let mut sharp: Option<SharpCurve> = None;
     let mut found = false;
-    for i in 0..end {
-        let start = i.saturating_sub(1).min(end - 3);
+    for i in 0..CURVE_POINTS {
+        let start = i.saturating_sub(1).min(CURVE_POINTS - 3);
         if distance[i] > max_distance
             || valid[start..start + 3].iter().any(|v| !v)
             || distance[start + 2] - distance[start] < 0.05
@@ -470,6 +463,40 @@ fn valid_result(result: &CurveSpeed) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn six_second_window_includes_the_last_curve_sample_only() {
+        let end = (0_u32..33)
+            .take_while(|i| f64::from(*i).powi(2) / 1024. * 10. <= 6.)
+            .count();
+        assert_eq!(CURVE_POINTS, end);
+        let mut model = ModelPath {
+            x: (0..33).map(f64::from).collect(),
+            y: vec![0.; 33],
+            z: vec![0.; 33],
+            velocity: vec![10.; 33],
+            yaw_rate: vec![0.; 33],
+            ..Default::default()
+        };
+        let input = CurveInput {
+            v_ego: 25.,
+            sensitivity: 1.,
+            lower_limit_kph: 5.,
+            speed_ratio: 1.,
+            a_ego: 0.,
+        };
+        model.x[end] = f64::NAN;
+        model.yaw_rate[end - 2..end].fill(-0.2);
+        let speed = curve_speed(&model, input).unwrap();
+        assert_eq!(speed.distance, 23.);
+        assert_eq!(speed.direction, -1.);
+        assert_eq!(speed.curve_kph.to_bits(), (95_f64.sqrt() * 3.6).to_bits());
+        assert_eq!(speed.approach_kph.to_bits(), speed.curve_kph.to_bits());
+        model.velocity[end - 1] = 2.;
+        assert_eq!(curve_speed(&model, input).unwrap().curve_kph, NO_LIMIT_KPH);
+        model.x[end - 1] = f64::NAN;
+        assert!(curve_speed(&model, input).is_none());
+    }
 
     fn frame(target: f64, direction: f64, sharp: bool) -> CurveSpeed {
         CurveSpeed {
