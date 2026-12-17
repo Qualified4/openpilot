@@ -458,6 +458,15 @@ function gitUpdateView(status = {}, restart = null) {
   return { ready, behind, waiting, hasError, hasUpdates, rebooting, message };
 }
 
+// A finished automatic update that failed (a rejected release, say) is
+// history: it does not make an ordinary restart unsafe while the installed
+// checkout reads normally and nothing is running.
+function onlyPastAutoUpdateFailure(status = {}) {
+  return status.auto_update?.status === "error" && !status.request_error &&
+    status.available === true && (status.state ?? "ok") === "ok" &&
+    Number.isSafeInteger(status.behind) && status.behind >= 0;
+}
+
 function clearUpdateRestart(restart) {
   if (restart !== updateRestart) return;
   updateRestart = null;
@@ -1793,7 +1802,7 @@ function initToolsPage() {
       const view = gitUpdateView(status);
       if (view.ready) {
         document.getElementById("btnUpdateReboot").scrollIntoView({ block: "nearest" });
-      } else if (view.waiting || view.hasError) {
+      } else if (view.waiting || (view.hasError && !onlyPastAutoUpdateFailure(status))) {
         showAppToast(view.message, { tone: "error" });
       } else {
         return true;

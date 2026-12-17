@@ -119,7 +119,7 @@ impl Update {
             if self.rejected_reported.as_deref() != Some(head.as_str()) {
                 self.rejected_reported = Some(head.clone());
                 self.pull.error(
-                    "update_rejected",
+                    auto_update::UPDATE_REJECTED,
                     events::ErrorEvent {
                         detail: format!("{head}: {reason}"),
                         blocked: false,
@@ -143,16 +143,24 @@ impl Update {
 
     /// Drops a recorded failure, and its device alert, once it no longer applies.
     fn clear_settled(&self, status: &git_status::Status) -> Result<(), UpdateFailure> {
-        let staging = staging(&self.pull.service.repository().directory);
-        if auto_update::settled(
-            &self.pull.store.auto_update(),
+        let repository = &self.pull.service.repository().directory;
+        let staging = staging(repository);
+        let state = self.pull.store.auto_update();
+        let remote_target = status
+            .verified_target()
+            .filter(|target| rejected_reason(repository, target).is_none())
+            .unwrap_or("");
+        if (auto_update::settled(
+            &state,
             status.head.as_deref().unwrap_or(""),
             status.latest(),
             staging.join(".update-trial").exists(),
-        ) && self.pull.event(
-            "idle",
-            &Value::object([("error_code", Value::text("")), ("error", Value::text(""))]),
-        )? {
+        ) || auto_update::rejection_outlived(&state, remote_target))
+            && self.pull.event(
+                "idle",
+                &Value::object([("error_code", Value::text("")), ("error", Value::text(""))]),
+            )?
+        {
             self.pull.alert(false, &Value::Null);
         }
         Ok(())
@@ -393,5 +401,80 @@ mod tests {
         assert!(state.get("status").text_eq("waiting"), "{state:?}");
         assert!(state.get("error_code").text_eq(auto_update::TRIAL_PENDING));
         assert_eq!(*f.alerts.lock().unwrap(), [false]);
+    }
+
+    fn rejected(f: &Fixture, head: &str) {
+        let directory = f
+            .temp
+            .path()
+            .join("safe_staging")
+            .join(format!("rejected-{head}"));
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("reason.txt"),
+            "update trial did not become healthy\n",
+        )
+        .unwrap();
+        f.store
+            .write_event(
+                &Value::text("error"),
+                &Value::object([
+                    ("error_code", Value::text(auto_update::UPDATE_REJECTED)),
+                    ("error", Value::text("rejected")),
+                    ("target_head", Value::text(head)),
+                ]),
+                &clock(),
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_remote_release_outlives_an_older_rejection_and_is_prepared() {
+        let mut f = fixture();
+        rejected(&f, &"c".repeat(40));
+        let origin = f.temp.path().join("origin");
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let target = git(&origin, &["rev-parse", "HEAD"]);
+        script(
+            &f.root.join("rust/bin/openpilot-runtime-install"),
+            "echo 'Error: another update is on trial; waiting for it to be confirmed' >&2; exit 1",
+        );
+        let (_keep, stopped) = watch::channel(false);
+        f.update.run(stopped).await.unwrap();
+        let state = f.store.auto_update();
+        assert!(
+            !state
+                .get("error_code")
+                .text_eq(auto_update::UPDATE_REJECTED),
+            "{state:?}"
+        );
+        assert!(state.get("status").text_eq("waiting"), "{state:?}");
+        assert!(state.get("target_head").text_eq(&target), "{state:?}");
+        assert_eq!(f.alerts.lock().unwrap().first(), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn the_same_rejected_remote_head_stays_rejected() {
+        let mut f = fixture();
+        let origin = f.temp.path().join("origin");
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let target = git(&origin, &["rev-parse", "HEAD"]);
+        rejected(&f, &target);
+        script(
+            &f.root.join("rust/bin/openpilot-runtime-install"),
+            "echo installer must not run >&2; exit 9",
+        );
+        let (_keep, stopped) = watch::channel(false);
+        for _ in 0..2 {
+            let (_, updated, _) = f.update.run(stopped.clone()).await.unwrap();
+            assert!(!updated);
+            let state = f.store.auto_update();
+            assert!(state.get("status").text_eq("error"), "{state:?}");
+            assert!(state
+                .get("error_code")
+                .text_eq(auto_update::UPDATE_REJECTED));
+            assert!(state.get("target_head").text_eq(&target));
+        }
+        assert_eq!(*f.alerts.lock().unwrap(), [true]);
     }
 }

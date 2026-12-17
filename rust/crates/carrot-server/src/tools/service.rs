@@ -1,7 +1,7 @@
 use super::{
     admission::Counter,
     config::Config,
-    context::{Context, Reply},
+    context::{Context, Engaged, Reply},
     dispatch,
     jobs::Store,
     policy::Action,
@@ -32,8 +32,9 @@ impl Service {
             count: Counter::new(),
         })
     }
-    fn context(&self, id: Option<String>) -> Context {
+    fn context(&self, id: Option<String>, engaged: Engaged) -> Context {
         Context {
+            engaged,
             config: Arc::clone(&self.config),
             jobs: Arc::clone(&self.jobs),
             id,
@@ -45,14 +46,14 @@ impl Service {
             },
         }
     }
-    pub fn start(self: &Arc<Self>, body: Value) -> Result<Reply, Error> {
+    pub fn start(self: &Arc<Self>, body: Value, engaged: Engaged) -> Result<Reply, Error> {
         if let Err(value) = Action::parse(body.get("action")) {
             return Ok(Reply { status: 400, value });
         }
         let _admission = self.count.admit()?;
         let action = body.get("action").py_string()?;
         let id = self.jobs.create(action, body.clone(), None)?;
-        let context = self.context(Some(id.clone()));
+        let context = self.context(Some(id.clone()), engaged);
         self.register(tokio::spawn(async move {
             execute(context, body).await;
         }))?;
@@ -62,9 +63,9 @@ impl Service {
             ("status", Value::text("running")),
         ])))
     }
-    pub async fn sync(self: &Arc<Self>, body: Value) -> Result<Reply, Error> {
+    pub async fn sync(self: &Arc<Self>, body: Value, engaged: Engaged) -> Result<Reply, Error> {
         let admission = self.count.admit()?;
-        let context = self.context(None);
+        let context = self.context(None, engaged);
         let (reply, response) = oneshot::channel();
         self.register(tokio::spawn(async move {
             let _owned = admission;

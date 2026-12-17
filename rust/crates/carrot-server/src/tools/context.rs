@@ -22,11 +22,15 @@ impl Reply {
         }
     }
 }
+/// Whether a drive is engaged now, read the same way as `/api/reboot`.
+pub type Engaged = Arc<dyn Fn() -> bool + Send + Sync>;
+
 pub(super) struct Context {
     pub config: Arc<Config>,
     pub jobs: Arc<Store>,
     pub id: Option<String>,
     pub runner: Runner,
+    pub engaged: Engaged,
 }
 impl Context {
     pub fn streaming(&self) -> bool {
@@ -166,7 +170,8 @@ impl Context {
                 limit: Duration::from_secs(stall),
                 filesystem: self.config.paths.repository.clone(),
                 on_output: Some(Box::new(move |chunk: &str| {
-                    let (Some(id), Some((message, percent))) = (&id, install_progress(chunk)) else {
+                    let (Some(id), Some((message, percent))) = (&id, install_progress(chunk))
+                    else {
                         return;
                     };
                     let progress = Progress {

@@ -26,6 +26,19 @@ pub fn settled(state: &Value, head: &str, latest: bool, on_trial: bool) -> bool 
         && (current || (!head.is_empty() && state.get("target_head").text_eq(head)))
 }
 
+/// `error_code` of a head startup could not install (`rejected-<head>`).
+pub const UPDATE_REJECTED: &str = "update_rejected";
+
+/// A startup rejection names one head; it says nothing about a newer one.
+/// `remote_target` is the verified remote head, empty when there is none or
+/// when it was rejected as well.
+pub fn rejection_outlived(state: &Value, remote_target: &str) -> bool {
+    state.get("status").text_eq("error")
+        && state.get("error_code").text_eq(UPDATE_REJECTED)
+        && !remote_target.is_empty()
+        && !state.get("target_head").text_eq(remote_target)
+}
+
 pub struct ManagerReady {
     delay: f64,
     last_sample: Option<f64>,
@@ -181,7 +194,23 @@ pub fn short_error(output: &Value, fallback: &[u32]) -> Result<Value, Error> {
 
 #[cfg(test)]
 mod settled_tests {
-    use super::{settled, Value, TRIAL_PENDING};
+    use super::{rejection_outlived, settled, Value, TRIAL_PENDING, UPDATE_REJECTED};
+
+    #[test]
+    fn a_rejection_ends_once_the_remote_moves_to_another_head() {
+        let rejected = state("error", UPDATE_REJECTED, "bad");
+        assert!(rejection_outlived(&rejected, "next"));
+        assert!(!rejection_outlived(&rejected, "bad"));
+        assert!(!rejection_outlived(&rejected, ""));
+        assert!(!rejection_outlived(
+            &state("error", "pull_failed", "bad"),
+            "next"
+        ));
+        assert!(!rejection_outlived(
+            &state("waiting", UPDATE_REJECTED, "bad"),
+            "next"
+        ));
+    }
 
     fn state(status: &str, code: &str, target: &str) -> Value {
         Value::object([

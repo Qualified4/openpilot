@@ -38,6 +38,13 @@ impl Status {
     pub(crate) fn latest(&self) -> bool {
         matches!(self.state, State::Ok) && self.behind == 0
     }
+
+    /// The remote head an update would install, once the remote was read.
+    pub(crate) fn verified_target(&self) -> Option<&str> {
+        (matches!(self.state, State::Ok) && self.available && self.behind > 0)
+            .then_some(self.target_head.as_deref()?.trim())
+            .filter(|target| !target.is_empty())
+    }
     pub(super) fn error(message: impl Into<String>, now: f64) -> Result<Self, super::Failure> {
         Ok(Self {
             available: false,

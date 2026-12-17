@@ -28,12 +28,17 @@ fn force<T>(request: &Request<T>) -> bool {
 /// The recorded automatic update, without a failure this checkout already outlived.
 fn auto_update(status: &Status, store: &Store, staging: &std::path::Path) -> Value {
     let mut state = store.auto_update();
+    let remote_target = status
+        .verified_target()
+        .filter(|target| !staging.join(format!("rejected-{target}")).is_dir())
+        .unwrap_or("");
     if crate::auto_update::settled(
         &state,
         status.head.as_deref().unwrap_or(""),
         status.latest(),
         staging.join(".update-trial").exists(),
-    ) {
+    ) || crate::auto_update::rejection_outlived(&state, remote_target)
+    {
         for (name, value) in [("status", "idle"), ("error_code", ""), ("error", "")] {
             if let Err(error) = crate::json_fields::set(&mut state, name, Value::text(value)) {
                 eprintln!("Git status automatic update: {error}");

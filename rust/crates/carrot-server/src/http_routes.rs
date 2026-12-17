@@ -68,7 +68,11 @@ pub(crate) async fn dispatch(
     }
     if crate::tools::http::matches(&path) {
         return Ok(match &app.tools {
-            Some(service) => crate::tools::http::handle(request, Arc::clone(service)).await,
+            Some(service) => {
+                let drive = Arc::clone(&app);
+                let engaged = Arc::new(move || drive.drive_engaged());
+                crate::tools::http::handle(request, Arc::clone(service), engaged).await
+            }
             None => error_response("Tools service unavailable".into(), head),
         });
     }

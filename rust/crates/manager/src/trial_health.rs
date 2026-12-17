@@ -96,20 +96,58 @@ impl TrialHealth {
         let Some(ready_path) = self.ready_file.clone() else {
             return Ok(false);
         };
-        if !self.boot_lock_released || !device_state_recent || required.is_empty() {
-            self.revoke_and_reset(&ready_path);
-            return Ok(false);
+        let committed = self.ready_written;
+        let unmet = match self.step(&ready_path, now, device_state_recent, required, states) {
+            Ok(Some(unmet)) => unmet,
+            Ok(None) => {
+                record_unmet(&ready_path, None);
+                return Ok(!committed && self.ready_written);
+            }
+            Err(error) => {
+                record_unmet(&ready_path, Some(&format!("commit error: {error}")));
+                return Err(error);
+            }
+        };
+        record_unmet(&ready_path, Some(&unmet));
+        Ok(false)
+    }
+
+    /// Advances the gate; `Some` names the condition still unmet, `None`
+    /// means readiness is (or already was) committed.
+    fn step(
+        &mut self,
+        ready_path: &Path,
+        now: Instant,
+        device_state_recent: bool,
+        required: &[String],
+        states: &[ProcessState],
+    ) -> Result<Option<String>, Error> {
+        let unmet = if !self.boot_lock_released {
+            Some("boot lock not released".to_owned())
+        } else if !device_state_recent {
+            Some("deviceState not recent".to_owned())
+        } else if required.is_empty() {
+            Some("no required processes".to_owned())
+        } else {
+            None
+        };
+        if let Some(unmet) = unmet {
+            self.revoke_and_reset(ready_path);
+            return Ok(Some(unmet));
         }
 
         let mut current_pids = BTreeMap::new();
         for name in required {
             let Some(state) = states.iter().find(|state| state.name == *name) else {
-                self.revoke_and_reset(&ready_path);
-                return Ok(false);
+                self.revoke_and_reset(ready_path);
+                return Ok(Some(format!("{name} not started")));
             };
             if !state.running || !state.should_be_running || state.pid <= 0 {
-                self.revoke_and_reset(&ready_path);
-                return Ok(false);
+                self.revoke_and_reset(ready_path);
+                return Ok(Some(format!(
+                    "{name} not running (pid {}, exit {})",
+                    state.pid, state.exit_code
+                )));
             }
             current_pids.insert(name.clone(), state.pid);
         }
@@ -117,37 +155,102 @@ impl TrialHealth {
         if let Some(ui_path) = self.ui_ready_file.as_deref() {
             let ui_pid = current_pids.get("ui").copied();
             if !ui_ready_valid(ui_path, ui_pid) {
-                self.revoke_and_reset(&ready_path);
-                return Ok(false);
+                self.revoke_and_reset(ready_path);
+                return Ok(Some(format!(
+                    "UI first frame missing (ui pid {})",
+                    ui_pid.unwrap_or(0)
+                )));
             }
         }
 
         if self.observed_pids != current_pids {
             // A process started or restarted with a new PID: revoke any prior
             // readiness marker and restart the continuous hold window.
-            self.revoke_and_reset(&ready_path);
+            let changed = restarted(&self.observed_pids, &current_pids);
+            self.revoke_and_reset(ready_path);
             self.observed_pids = current_pids;
             self.stable_since = Some(now);
-            return Ok(false);
+            return Ok(Some(format!("unstable: {changed}")));
         }
 
         if self.ready_written {
-            return Ok(false);
+            return Ok(None);
         }
 
         let since = *self.stable_since.get_or_insert(now);
-        if now.saturating_duration_since(since) < self.hold_duration {
-            return Ok(false);
+        let held = now.saturating_duration_since(since);
+        if held < self.hold_duration {
+            return Ok(Some(format!(
+                "holding stable {}s of {}s",
+                held.as_secs(),
+                self.hold_duration.as_secs()
+            )));
         }
 
         write_ready_atomic(
-            &ready_path,
+            ready_path,
             std::process::id(),
             current_pids.get("ui").copied(),
         )?;
         self.ready_written = true;
-        Ok(true)
+        Ok(None)
     }
+}
+
+/// Where the manager leaves the last unmet readiness condition, beside the
+/// trial-ready file, so the launcher can name it when the trial times out.
+pub fn unmet_path(ready_path: &Path) -> PathBuf {
+    ready_path.with_file_name("trial-unmet")
+}
+
+/// Upper bound of a recorded unmet condition, so the rollback reason keeps it.
+pub const UNMET_LIMIT: usize = 160;
+
+fn record_unmet(ready_path: &Path, unmet: Option<&str>) {
+    let path = unmet_path(ready_path);
+    let Some(unmet) = unmet else {
+        let _ = fs::remove_file(path);
+        return;
+    };
+    let text = format_unmet(unmet);
+    if fs::read_to_string(&path).is_ok_and(|old| old == text) {
+        return;
+    }
+    // Replaced whole, so a launcher reading it at the deadline never sees a
+    // truncated or empty condition.
+    let _ = write_atomic(&path, text.as_bytes());
+}
+
+fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), Error> {
+    let parent = path
+        .parent()
+        .ok_or(Error::Contract("trial unmet path has no parent"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(contents)?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// One printable line of at most [`UNMET_LIMIT`] characters.
+pub fn format_unmet(unmet: &str) -> String {
+    unmet
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(UNMET_LIMIT)
+        .collect()
+}
+
+/// The processes that appeared or changed PID, as `name pid old->new`.
+fn restarted(before: &BTreeMap<String, i32>, after: &BTreeMap<String, i32>) -> String {
+    after
+        .iter()
+        .filter(|(name, pid)| before.get(*name) != Some(pid))
+        .map(|(name, pid)| match before.get(name) {
+            Some(old) => format!("{name} pid {old}->{pid}"),
+            None => format!("{name} pid {pid}"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn ui_ready_valid(path: &Path, expected_pid: Option<i32>) -> bool {
@@ -393,5 +496,75 @@ mod tests {
             .observe(start + Duration::from_secs(10), true, &required, &states)
             .unwrap());
         assert!(ready.is_file());
+    }
+
+    #[test]
+    fn records_the_last_unmet_condition_for_a_timed_out_trial() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("trial-ready");
+        let ui_ready = dir.path().join("ui-first-frame");
+        let unmet = unmet_path(&ready);
+        let read = || fs::read_to_string(&unmet).unwrap();
+        let mut health = TrialHealth::new(
+            Some(ready.clone()),
+            Some(ui_ready.clone()),
+            Duration::from_secs(10),
+        );
+        let required = core_required();
+        let mut states = healthy_states(101);
+        let t0 = Instant::now();
+
+        assert!(!health.observe(t0, true, &required, &states).unwrap());
+        assert_eq!(read(), "boot lock not released");
+        health.mark_boot_lock_released();
+        assert!(!health.observe(t0, false, &required, &states).unwrap());
+        assert_eq!(read(), "deviceState not recent");
+        states[2].running = false;
+        states[2].exit_code = -9;
+        assert!(!health.observe(t0, true, &required, &states).unwrap());
+        assert_eq!(read(), "pandad not running (pid 103, exit -9)");
+        states.remove(2);
+        assert!(!health.observe(t0, true, &required, &states).unwrap());
+        assert_eq!(read(), "pandad not started");
+        let states = healthy_states(101);
+        assert!(!health.observe(t0, true, &required, &states).unwrap());
+        assert_eq!(read(), "UI first frame missing (ui pid 101)");
+        fs::write(&ui_ready, "pid=101\n").unwrap();
+        assert!(!health.observe(t0, true, &required, &states).unwrap());
+        assert!(read().starts_with("unstable: carrot_server pid 105, cweb_push pid 104"));
+        let mut restarted = states.clone();
+        restarted[1].pid = 202;
+        let t1 = t0 + Duration::from_secs(3);
+        assert!(!health.observe(t1, true, &required, &restarted).unwrap());
+        assert_eq!(read(), "unstable: hardwared pid 102->202");
+        assert!(!health
+            .observe(t1 + Duration::from_secs(4), true, &required, &restarted)
+            .unwrap());
+        assert_eq!(read(), "holding stable 4s of 10s");
+        assert!(health
+            .observe(t1 + Duration::from_secs(10), true, &required, &restarted)
+            .unwrap());
+        assert!(
+            !unmet.exists(),
+            "a committed trial leaves no unmet condition"
+        );
+        let mut left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["trial-ready", "ui-first-frame"],
+            "no temporary files remain"
+        );
+        assert!(!health
+            .observe(t1 + Duration::from_secs(11), true, &required, &restarted)
+            .unwrap());
+
+        let long = format!("x\n{}", "y".repeat(400));
+        let line = format_unmet(&long);
+        assert_eq!(line.chars().count(), UNMET_LIMIT);
+        assert!(line.starts_with("x y"));
     }
 }

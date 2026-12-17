@@ -232,9 +232,9 @@ fn trial_watcher_with_timeout(
             let limit = *deadline.get_or_insert_with(|| now + timeout);
             // Enforce expiration strictly before accepting a late ready signal.
             if !healthy && now >= limit {
-                return handoff::TickAction::Abort(format!(
-                    "update trial did not become healthy within {} seconds",
-                    timeout.as_secs()
+                return handoff::TickAction::Abort(trial_timeout_reason(
+                    timeout,
+                    &trial_paths.trial_ready,
                 ));
             }
             let child_pid = child.id();
@@ -301,6 +301,35 @@ fn trial_watcher_with_timeout(
         }
         handoff::TickAction::Continue
     }
+}
+
+/// The manager's last unmet readiness condition (`trial-unmet` beside
+/// `trial-ready`, written by `openpilot_manager::trial_health`).
+const TRIAL_UNMET_LIMIT: u64 = 160;
+
+fn trial_timeout_reason(timeout: Duration, trial_ready: &std::path::Path) -> String {
+    let mut reason = format!(
+        "update trial did not become healthy within {} seconds",
+        timeout.as_secs()
+    );
+    let mut unmet = String::new();
+    if let Ok(file) = File::open(trial_ready.with_file_name("trial-unmet")) {
+        let _ = std::io::Read::read_to_string(
+            &mut std::io::Read::take(file, TRIAL_UNMET_LIMIT * 4),
+            &mut unmet,
+        );
+    }
+    let unmet: String = unmet
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(TRIAL_UNMET_LIMIT as usize)
+        .collect();
+    let unmet = unmet.trim();
+    if !unmet.is_empty() {
+        reason.push_str("; last unmet: ");
+        reason.push_str(unmet);
+    }
+    reason
 }
 
 fn verify_agnos_package(paths: &Paths) -> Result<String, Error> {
@@ -919,6 +948,15 @@ mod manager_trial_tests {
             UnixStream::connect(env::var_os("CARROT_BOOT_LOCK_SOCKET").unwrap()).unwrap();
         let fd = openpilot_process_supervision::receive_boot_lock(&mut stream).unwrap();
         fd.unlock().unwrap();
+        if let Some(unmet) = env::var_os("DELTA_TEST_UNMET") {
+            let ready_path =
+                std::path::PathBuf::from(env::var_os(handoff::TRIAL_READY_ENV).unwrap());
+            fs::write(
+                ready_path.with_file_name("trial-unmet"),
+                unmet.as_encoded_bytes(),
+            )
+            .unwrap();
+        }
         let mut grandchild = None;
         if let Some(delay_ms) = env::var_os("DELTA_TEST_READY_DELAY_MS") {
             let delay = delay_ms.to_string_lossy().parse::<u64>().unwrap();
@@ -1010,6 +1048,7 @@ mod manager_trial_tests {
             .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
             .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
             .env("DELTA_TEST_MANAGER_MS", "5000")
+            .env("DELTA_TEST_UNMET", "UI first frame missing (ui pid 101)\n")
             .stdout(Stdio::null());
         file.lock().unwrap();
         let mut watch = trial_watcher_with_timeout(&paths, Duration::from_millis(300));
@@ -1018,13 +1057,36 @@ mod manager_trial_tests {
         })
         .unwrap_err();
         assert!(
-            err.to_string().contains("did not become healthy"),
+            err.to_string().contains(
+                "did not become healthy within 0 seconds; last unmet: UI first frame missing (ui pid 101)"
+            ),
             "unexpected error: {err}"
         );
         assert!(
             marker.exists(),
             "trial marker must remain so launch_openpilot.sh triggers rollback"
         );
+    }
+
+    #[test]
+    fn trial_timeout_reason_names_the_bounded_last_unmet_condition() {
+        let temp = tempfile::tempdir().unwrap();
+        let ready = temp.path().join("trial-ready");
+        let plain = "update trial did not become healthy within 60 seconds";
+        assert_eq!(trial_timeout_reason(Duration::from_secs(60), &ready), plain);
+        fs::write(temp.path().join("trial-unmet"), "  \n").unwrap();
+        assert_eq!(trial_timeout_reason(Duration::from_secs(60), &ready), plain);
+        fs::write(
+            temp.path().join("trial-unmet"),
+            format!("pandad not running\n{}", "z".repeat(1000)),
+        )
+        .unwrap();
+        let reason = trial_timeout_reason(Duration::from_secs(60), &ready);
+        let unmet = reason
+            .strip_prefix(&format!("{plain}; last unmet: "))
+            .unwrap();
+        assert!(unmet.starts_with("pandad not running z"));
+        assert_eq!(unmet.chars().count(), TRIAL_UNMET_LIMIT as usize);
     }
 
     #[test]

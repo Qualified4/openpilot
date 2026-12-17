@@ -49,7 +49,11 @@ fn query(request: &Request<RequestBody>, name: &str) -> String {
         .map(|(_, value)| value.into_owned())
         .unwrap_or_default()
 }
-pub async fn handle(request: Request<RequestBody>, service: Arc<Service>) -> Response<Body> {
+pub async fn handle(
+    request: Request<RequestBody>,
+    service: Arc<Service>,
+    engaged: super::context::Engaged,
+) -> Response<Body> {
     let head = request.method() == Method::HEAD;
     let method = request.method().clone();
     let path = percent_encoding::percent_decode_str(request.uri().path())
@@ -127,9 +131,9 @@ pub async fn handle(request: Request<RequestBody>, service: Arc<Service>) -> Res
                 return internal(head);
             }
             match path.as_str() {
-                "/api/tools/start" => service.start(body),
+                "/api/tools/start" => service.start(body, engaged),
                 "/api/tools/jobs/notice" => notice(&service, &body),
-                "/api/tools" => service.sync(body).await,
+                "/api/tools" => service.sync(body, engaged).await,
                 _ => Ok(Reply::error(404, "404: Not Found")),
             }
         }

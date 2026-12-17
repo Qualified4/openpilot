@@ -221,3 +221,31 @@ test("ordinary reboot sends a staged update to the apply control without a confi
   assert.deepEqual(f.actions, []);
   assert.deepEqual(f.urls, ["/api/tools/git_status"]);
 });
+
+test("ordinary reboot is allowed when only a past automatic update was rejected", async () => {
+  const f = restartFixture();
+  Object.assign(f.ctx, { UI_STRINGS: { en: {} }, LANG: "en" });
+  const rejected = { status: "error", error_code: "update_rejected", error: "x: rejected", target_head: "bad" };
+  f.ctx.getJson = async url => {
+    f.urls.push(url);
+    return { ...latest, behind: 1, target_head: "next", auto_update: rejected };
+  };
+  await f.handlers.get("btnReboot")();
+  assert.equal(f.confirmations, 1);
+  assert.deepEqual(f.actions, ["reboot"]);
+});
+
+test("ordinary reboot stays blocked while an update job runs or the checkout cannot be read", async () => {
+  const rejected = { status: "error", error_code: "update_rejected", target_head: "bad" };
+  for (const state of [
+    { ...latest, state: "busy", auto_update: { status: "waiting", error_code: "trial_pending" } },
+    { ...latest, state: "error", auto_update: rejected },
+    { ...latest, available: false, auto_update: rejected },
+  ]) {
+    const f = restartFixture();
+    f.ctx.getJson = async url => { f.urls.push(url); return state; };
+    await f.handlers.get("btnReboot")();
+    assert.equal(f.confirmations, 0);
+    assert.deepEqual(f.actions, []);
+  }
+});
