@@ -84,20 +84,34 @@ fn read_dm_packet(bytes: &[u8]) -> capnp::message::Reader<capnp::serialize::Owne
 }
 
 #[test]
+fn moderate_sleep_still_escalates_engaged_alerts_without_always_on_warning() {
+    let data = DriverData {
+        sleep_prob: 0.8,
+        ..attentive_data()
+    };
+    let (levels, warnings, dm) = run_seq(&vec![make_input(data, true, false); 400]);
+    assert!(warnings.is_empty());
+    assert_eq!(dm.always_on_sleep.frames, 0);
+    for level in [AlertLevel::One, AlertLevel::Two, AlertLevel::Three] {
+        assert!(levels.contains(&level));
+    }
+}
+
+#[test]
 fn sleep_alert_timing_cooldown_lowspeed_and_engage_edge() {
     let sleep = make_input(sleep_data(), false, false);
     for (frames, expected_cooldown) in [
-        (200usize, 0u32),
-        (201, 1200),
-        (1000, 401),
-        (1400, 1),
-        (1401, 1200),
-        (2000, 601),
+        (300usize, 0u32),
+        (301, 1800),
+        (1000, 1101),
+        (2100, 1),
+        (2101, 1800),
+        (3000, 901),
     ] {
         let inputs = vec![sleep.clone(); frames];
         let (levels, sleep_alerts, dm) = run_seq(&inputs);
         assert!(levels.iter().all(|l| *l == AlertLevel::None));
-        let expected_alerts: Vec<usize> = [200, 1400].into_iter().filter(|f| *f < frames).collect();
+        let expected_alerts: Vec<usize> = [300, 2100].into_iter().filter(|f| *f < frames).collect();
         assert_eq!(sleep_alerts, expected_alerts, "frames={frames}");
         assert_eq!(dm.always_on_sleep.frames, frames as u32);
         let bytes = dm.state_packet(true, 1_000_000_000).unwrap();
@@ -113,7 +127,7 @@ fn sleep_alert_timing_cooldown_lowspeed_and_engage_edge() {
             .unwrap()
             .get_always_on_sleep()
             .unwrap();
-        assert_eq!(aos.get_warning(), frames == 201 || frames == 1401);
+        assert_eq!(aos.get_warning(), frames == 301 || frames == 2101);
         assert_eq!(aos.get_valid_count(), frames as u32);
         assert_eq!(aos.get_cooldown_count(), expected_cooldown);
         assert!(!pkt.get_always_on_lockout());
@@ -123,13 +137,13 @@ fn sleep_alert_timing_cooldown_lowspeed_and_engage_edge() {
         assert_eq!(pkt.get_no_response_count(), 0);
     }
 
-    // Lowspeed resets the episode; resuming high speed requires a fresh 201-frame episode.
-    for resumed in [0usize, 201] {
+    // Lowspeed resets the episode; resuming high speed requires a fresh 301-frame episode.
+    for resumed in [0usize, 301] {
         let mut inputs = vec![make_input(sleep_data(), false, false); 200];
         inputs.extend(vec![make_input(sleep_data(), false, true); 300]);
         inputs.extend(vec![make_input(sleep_data(), false, false); resumed]);
         let (levels, sleep_alerts, dm) = run_seq(&inputs);
-        assert_eq!(sleep_alerts, if resumed > 0 { vec![700] } else { vec![] });
+        assert_eq!(sleep_alerts, if resumed > 0 { vec![800] } else { vec![] });
         assert!(levels.iter().all(|l| *l == AlertLevel::None));
         assert_eq!(dm.always_on_sleep.frames, resumed as u32);
     }
@@ -137,10 +151,10 @@ fn sleep_alert_timing_cooldown_lowspeed_and_engage_edge() {
     // Engagement edge resets the episode.
     for initial_engaged in [false, true] {
         let mut inputs = vec![make_input(sleep_data(), initial_engaged, false); 200];
-        inputs.extend(vec![make_input(sleep_data(), !initial_engaged, false); 201]);
+        inputs.extend(vec![make_input(sleep_data(), !initial_engaged, false); 301]);
         let (_, sleep_alerts, dm) = run_seq(&inputs);
-        assert_eq!(sleep_alerts, vec![400]);
-        assert_eq!(dm.always_on_sleep.frames, 201);
+        assert_eq!(sleep_alerts, vec![500]);
+        assert_eq!(dm.always_on_sleep.frames, 301);
     }
 }
 
@@ -149,7 +163,7 @@ fn sleep_resets_require_new_episode_and_respect_max_warnings() {
     let sleep = make_input(sleep_data(), false, false);
     let reset_cases = [
         DriverData {
-            sleep_prob: 0.5,
+            sleep_prob: 0.85,
             ..sleep_data()
         },
         DriverData {
@@ -174,11 +188,11 @@ fn sleep_resets_require_new_episode_and_respect_max_warnings() {
         },
     ];
     for (case_idx, reset_data) in reset_cases.into_iter().enumerate() {
-        let mut inputs = vec![sleep.clone(); 1400];
+        let mut inputs = vec![sleep.clone(); 2100];
         inputs.push(make_input(reset_data, false, false));
         inputs.extend(vec![sleep.clone(); 401]);
         let (levels, sleep_alerts, _) = run_seq(&inputs);
-        assert_eq!(sleep_alerts, vec![200, 1601], "case={case_idx}");
+        assert_eq!(sleep_alerts, vec![300, 2401], "case={case_idx}");
         assert!(levels.iter().all(|l| *l == AlertLevel::None));
     }
 
@@ -186,11 +200,11 @@ fn sleep_resets_require_new_episode_and_respect_max_warnings() {
     let attentive = make_input(attentive_data(), false, false);
     let mut inputs = Vec::new();
     for _ in 0..5 {
-        inputs.extend(vec![sleep.clone(); 201]);
-        inputs.extend(vec![attentive.clone(); 999]);
+        inputs.extend(vec![sleep.clone(); 301]);
+        inputs.extend(vec![attentive.clone(); 1499]);
     }
     let (levels, sleep_alerts, dm) = run_seq(&inputs);
-    assert_eq!(sleep_alerts, vec![200, 1400, 2600]);
+    assert_eq!(sleep_alerts, vec![300, 2100, 3900]);
     assert_eq!(dm.always_on_sleep.warning_count, 3);
     assert!(levels.iter().all(|l| *l == AlertLevel::None));
     assert!(!dm.too_distracted);
@@ -249,6 +263,18 @@ fn progressive_lockout_durations_and_recovery_release() {
 }
 
 #[test]
+fn repeated_sleep_l1_within_thirty_seconds_counts_once() {
+    let sleep = make_input(sleep_data(), true, false);
+    let mut inputs = vec![sleep.clone(); 120];
+    inputs.extend(vec![make_input(attentive_data(), true, false); 400]);
+    inputs.extend(vec![sleep; 120]);
+    let (levels, _, dm) = run_seq(&inputs);
+    assert!(levels[..120].contains(&AlertLevel::One));
+    assert!(levels[520..].contains(&AlertLevel::One));
+    assert_eq!(dm.sleep_alert_1_cnt, 1);
+}
+
+#[test]
 fn sleep_l1_lockout_until_restart_and_entries_only() {
     let sleep = make_input(sleep_data(), true, false);
     let attentive = make_input(attentive_data(), true, false);
@@ -265,7 +291,7 @@ fn sleep_l1_lockout_until_restart_and_entries_only() {
                 );
             }
         }
-        for _ in 0..400 {
+        for _ in 0..600 {
             dm.run_step(&attentive).unwrap();
         }
         assert_eq!(dm.sleep_alert_1_cnt, count);
@@ -364,8 +390,8 @@ fn non_sleep_normal_driving_has_no_regression_and_disabled_packet_clears_fields(
     dm2.monitor.too_distracted = true;
     dm2.monitor.lockout_count = 2;
     dm2.monitor.always_on_sleep.warning = true;
-    dm2.monitor.always_on_sleep.frames = 201;
-    dm2.monitor.always_on_sleep.warning_cooldown = 1200;
+    dm2.monitor.always_on_sleep.frames = 301;
+    dm2.monitor.always_on_sleep.warning_cooldown = 1800;
     // Session disabled (preserve_lockout = false) clears all lockout and sleep fields.
     let bytes = dm2
         .state_packet(true, 1_000_000_000, true, false, false, 0.)

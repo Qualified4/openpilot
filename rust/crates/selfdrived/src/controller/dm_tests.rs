@@ -456,7 +456,7 @@ fn stationary_pause_preserves_timed_and_restart_lockout_no_entry() {
         dm.set_lockout(true);
         dm.set_lockout_until_restart(until_restart);
         if until_restart {
-            dm.set_sleep_alert1_count(15);
+            dm.set_sleep_alert1_count(20);
         } else {
             dm.set_lockout_count(2);
             dm.set_lockout_minutes_remaining(5);

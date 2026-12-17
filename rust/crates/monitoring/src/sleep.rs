@@ -1,10 +1,10 @@
 use serde::Serialize;
 
 pub const ALWAYS_ON_SLEEP_MAX_WARNINGS: u32 = 3;
-pub const ALWAYS_ON_SLEEP_MIN_FRAMES: u32 = 201; // int(10. / DT_DMON) + 1
-pub const ALWAYS_ON_SLEEP_ALERT_COOLDOWN: u32 = 1200; // int(60. / DT_DMON)
+pub const ALWAYS_ON_SLEEP_MIN_FRAMES: u32 = 301; // int(15. / DT_DMON) + 1
+pub const ALWAYS_ON_SLEEP_ALERT_COOLDOWN: u32 = 1800; // int(90. / DT_DMON)
 pub const ALWAYS_ON_SLEEP_WINDOW_SIZE: usize = 101; // int(5. / DT_DMON) + 1
-pub const ALWAYS_ON_SLEEP_SLEEP_THRESH: f64 = 0.75;
+pub const ALWAYS_ON_SLEEP_SLEEP_THRESH: f64 = 0.85;
 pub const ALWAYS_ON_SLEEP_PHONE_THRESH: f64 = 0.1;
 pub const ALWAYS_ON_SLEEP_POSE_RANGE: f64 = 15.0 * std::f64::consts::PI / 180.0;
 

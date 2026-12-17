@@ -18,8 +18,8 @@ use stat::RunningStatFilter;
 pub const DT_DMON: f64 = 0.05;
 /// Progressive lockout durations at 20 Hz: 1, 5, 15, 30 minutes (#38358).
 pub const LOCKOUT_TIMES: [u32; 4] = [1200, 6000, 18000, 36000];
-pub const EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT: u32 = 15;
-pub const SLEEP_ALERT_1_CNT_COOLDOWN: u32 = 400; // int(20. / DT_DMON)
+pub const EXCESSIVE_SLEEP_ALERT_LOCKOUT_COUNT: u32 = 20;
+pub const SLEEP_ALERT_1_CNT_COOLDOWN: u32 = 600; // int(30. / DT_DMON)
 
 pub fn lockout_duration_for(lockout_count: u32) -> u32 {
     let idx = lockout_count

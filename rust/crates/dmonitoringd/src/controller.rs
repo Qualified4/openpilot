@@ -651,7 +651,7 @@ mod tests {
         );
 
         controller.monitoring.monitor.lockout_count = 3;
-        controller.monitoring.monitor.sleep_alert_1_cnt = 15;
+        controller.monitoring.monitor.sleep_alert_1_cnt = 20;
         controller.after_publish(1, &params).unwrap();
         assert_eq!(
             params.get("DriverLockoutCount").unwrap().as_deref(),
@@ -659,14 +659,14 @@ mod tests {
         );
         assert_eq!(
             params.get("DriverSleepAlert1Count").unwrap().as_deref(),
-            Some(&b"15"[..])
+            Some(&b"20"[..])
         );
 
         // Recreating Controller within the same ignition cycle restores lockoutUntilRestart
         // instead of degrading into a timed lockout.
         let recreated = Controller::new(&params).unwrap();
         assert!(recreated.monitoring.monitor.too_distracted);
-        assert_eq!(recreated.monitoring.monitor.sleep_alert_1_cnt, 15);
+        assert_eq!(recreated.monitoring.monitor.sleep_alert_1_cnt, 20);
         assert!(recreated.monitoring.monitor.lockout_until_restart());
         assert_eq!(recreated.monitoring.monitor.lockout_minutes_remaining(), 0);
 
