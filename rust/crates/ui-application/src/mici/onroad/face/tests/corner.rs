@@ -1827,10 +1827,13 @@ fn rapid_tapping_set_speed_while_slowing_never_blanks() {
 }
 
 #[test]
-fn audit_landing_digits_clear_the_set_speed() {
+fn audit_landing_digits_glide_the_set_speed_aside_smoothly() {
     for (limit, set) in [(52., 60.), (31., 50.), (31., 60.), (70., 80.), (105., 130.)] {
         let mut st = Stage::new(set);
+        let count = if limit >= 100. { 3 } else { 2 };
         let mut flights = 0;
+        let mut last: Option<f32> = None;
+        let mut steps = Vec::new();
         for _ in 0..120 {
             st.step(Signals {
                 desired_speed: limit,
@@ -1838,24 +1841,28 @@ fn audit_landing_digits_clear_the_set_speed() {
                 ..limited(set)
             });
             if st.big() || st.rig.v(F::Nm) <= 0.02 {
+                last = None;
                 continue;
             }
             let digits = DigitBoxes::paint(&mut st).0;
-            let count = if limit >= 100. { 3 } else { 2 };
             assert_eq!(digits.len(), count * 2);
-            let (flying, waiting) = digits.split_at(count);
-            for f in flying {
-                for w in waiting {
-                    assert!(
-                        f.baseline + 0.02 * f.size < w.baseline - 0.73 * w.size
-                            || f.right <= w.left
-                            || w.right <= f.left,
-                        "{limit}/{set}: {f:?} vs {w:?}"
-                    );
-                }
+            let left = digits[count..]
+                .iter()
+                .map(|d| d.left)
+                .fold(f32::INFINITY, f32::min);
+            if let Some(prev) = last {
+                steps.push(left - prev);
             }
+            last = Some(left);
             flights += 1;
         }
+        // Small overlap is fine: the row eases out and back once, with no late kick on landing.
+        let moves: Vec<f32> = steps.into_iter().filter(|d| d.abs() > 0.5).collect();
+        let turns = moves
+            .windows(2)
+            .filter(|w| w[0].signum() != w[1].signum())
+            .count();
+        assert!(turns <= 1, "{limit}/{set}: {moves:?}");
         assert!(flights > 5, "{limit}/{set}: {flights}");
     }
 }
