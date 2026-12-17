@@ -30,9 +30,9 @@ _PROCESS_SPECS = {
     "match": "openpilot/system/loggerd/encoderd\x00--carrot-vision-road",
   },
   "webrtcd": {
-    "cmd": [sys.executable, "-m", "openpilot.system.webrtc.carrot_webrtcd"],
+    "cmd": [str(REPO_ROOT / "rust/bin/openpilot-carrot-webrtcd")],
     "cwd": str(REPO_ROOT),
-    "match": "openpilot.system.webrtc.carrot_webrtcd",
+    "match": "rust/bin/openpilot-carrot-webrtcd",
   },
 }
 

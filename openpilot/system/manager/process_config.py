@@ -5,7 +5,7 @@ import importlib.util
 from openpilot.cereal import car
 from openpilot.common.params import Params
 from openpilot.system.hardware import PC, TICI
-from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
+from openpilot.system.manager.process import PythonProcess, NativeProcess
 
 try:
   BODYTELEOP_AVAILABLE = importlib.util.find_spec("openpilot.tools.bodyteleop.web") is not None
@@ -111,8 +111,6 @@ def enable_cluster_hud(started, params, CP: car.CarParams) -> bool:
   return cluster_hud_active(params)
 
 procs = [
-  DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid"),
-
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),
   NativeProcess("encoderd", "openpilot/system/loggerd", ["./encoderd"], only_onroad),
   # Preserve generic multi-camera WebRTC for notCar users. Carrot Vision on a
@@ -121,57 +119,55 @@ procs = [
   # Prewarm the hardware encoder with the rest of the onroad stack. The
   # encoder process stays idle until CarrotVisionActive is set by a session.
   NativeProcess("carrot_vision_encoderd", "openpilot/system/loggerd", ["./encoderd", "--carrot-vision-road"], and_(iscar, enable_webrtc)),
-  PythonProcess("logmessaged", "openpilot.system.logmessaged", always_run),
+  NativeProcess("logmessaged", "rust/bin", ["./openpilot-logmessaged"], always_run),
 
   NativeProcess("camerad", "openpilot/system/camerad", ["./camerad"], driverview, enabled=not WEBCAM),
   PythonProcess("webcamerad", "openpilot.tools.webcam.camerad", driverview, enabled=WEBCAM),
-  PythonProcess("proclogd", "openpilot.system.proclogd", only_onroad, enabled=platform.system() != "Darwin"),
-  PythonProcess("journald", "openpilot.system.journald", only_onroad, platform.system() != "Darwin"),
+  NativeProcess("proclogd", "rust/bin", ["./openpilot-proclogd-runtime"], only_onroad, enabled=platform.system() != "Darwin"),
+  NativeProcess("journald", "rust/bin", ["./journald-rs"], only_onroad, platform.system() != "Darwin"),
   PythonProcess("micd", "openpilot.system.micd", iscar),
-  PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
+  NativeProcess("timed", "rust/bin", ["./openpilot-timed"], always_run, enabled=not PC),
 
-  PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
-  PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", enable_dm_model, enabled=(WEBCAM or not PC)),
-  PythonProcess("sensord", "openpilot.system.sensord.sensord", only_onroad, enabled=not PC),
-  PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_if_crash=True),
-  PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview),
-  PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),
+  NativeProcess("modeld", "rust/bin", ["./openpilot-driving-modeld"], only_onroad),
+  NativeProcess("dmonitoringmodeld", "rust/bin", ["./openpilot-dmonitoringmodeld"], enable_dm_model, enabled=(WEBCAM or not PC)),
+  NativeProcess("sensord", "rust/bin", ["./openpilot-sensord"], only_onroad, enabled=not PC),
+  NativeProcess("ui", "rust/bin", ["./openpilot-ui"], always_run, restart_if_crash=True),
+  NativeProcess("soundd", "rust/bin", ["./openpilot-soundd"], driverview),
+  NativeProcess("locationd", "rust/bin", ["./openpilot-locationd"], only_onroad),
   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
   PythonProcess("calibrationd", "openpilot.selfdrive.locationd.calibrationd", only_onroad),
-  PythonProcess("torqued", "openpilot.selfdrive.locationd.torqued", only_onroad),
-  PythonProcess("controlsd", "openpilot.selfdrive.controls.controlsd", and_(not_joystick, iscar)),
+  NativeProcess("torqued", "rust/bin", ["./openpilot-torqued"], only_onroad),
+  NativeProcess("controlsd", "rust/bin", ["./openpilot-controlsd"], and_(not_joystick, iscar)),
   PythonProcess("joystickd", "openpilot.tools.joystick.joystickd", or_(joystick, notcar)),
   PythonProcess("selfdrived", "openpilot.selfdrive.selfdrived.selfdrived", only_onroad),
   PythonProcess("card", "openpilot.selfdrive.car.card", only_onroad),
-  PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
-  PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dm2d", enable_dm, enabled=(WEBCAM or not PC)),
-  # Restart GPS without forking the running manager's IPC state.
-  PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=TICI, spawn=True),
-  PythonProcess("navd", "openpilot.selfdrive.navd.navd", only_onroad),
-  PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", only_onroad),
-  PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", always_run),
-  PythonProcess("paramsd", "openpilot.selfdrive.locationd.paramsd", only_onroad),
-  PythonProcess("lagd", "openpilot.selfdrive.locationd.lagd", only_onroad),
-  PythonProcess("ubloxd", "openpilot.system.ubloxd.ubloxd", ublox, enabled=TICI),
+  NativeProcess("deleter", "rust/bin", ["./openpilot-deleter"], always_run),
+  NativeProcess("dmonitoringd", "rust/bin", ["./openpilot-dmonitoringd"], enable_dm, enabled=(WEBCAM or not PC)),
+  NativeProcess("qcomgpsd", "rust/bin", ["./openpilot-qcomgpsd"], qcomgps, enabled=TICI),
+  NativeProcess("navd", "rust/bin", ["./openpilot-navd"], only_onroad),
+  NativeProcess("mapsd", "rust/bin", ["./openpilot-mapsd"], only_onroad),
+  NativeProcess("pandad", "rust/bin", ["./openpilot-pandad-supervisor"], always_run),
+  NativeProcess("paramsd", "rust/bin", ["./openpilot-paramsd"], only_onroad),
+  NativeProcess("lagd", "rust/bin", ["./openpilot-lagd"], only_onroad),
+  NativeProcess("ubloxd", "rust/bin", ["./openpilot-ubloxd"], ublox, enabled=TICI),
   PythonProcess("pigeond", "openpilot.system.ubloxd.pigeond", ublox, enabled=TICI),
-  PythonProcess("plannerd", "openpilot.selfdrive.controls.plannerd", not_long_maneuver),
+  NativeProcess("plannerd", "rust/bin", ["./openpilot-plannerd"], not_long_maneuver),
   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
-  PythonProcess("radard", "openpilot.selfdrive.carrot.radar.radard_dpath", only_onroad),
-  PythonProcess("radarcan", "openpilot.selfdrive.carrot.radar.radarcan", only_onroad),
+  NativeProcess("radard", "rust/bin", ["./openpilot-radard"], only_onroad),
+  NativeProcess("radarcan", "rust/bin", ["./openpilot-radarcan"], only_onroad),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("jetlinkd", "openpilot.selfdrive.modeld.jetlink.daemon", always_run, enabled=TICI),
-  PythonProcess("modem", "openpilot.system.hardware.tici.modem", always_run, enabled=TICI),
-  PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
+  NativeProcess("modem", "rust/bin", ["./openpilot-modem"], always_run, enabled=TICI),
+  NativeProcess("tombstoned", "rust/bin", ["./openpilot-tombstoned"], always_run, enabled=not PC),
   PythonProcess("updated", "openpilot.system.updated.updated", enable_updated, enabled=not PC),
-  #PythonProcess("uploader", "openpilot.system.loggerd.uploader", enable_connect),
   PythonProcess("statsd", "openpilot.system.statsd", always_run),
   PythonProcess("feedbackd", "openpilot.selfdrive.ui.feedback.feedbackd", only_onroad),
 
   # debug procs
   NativeProcess("bridge", "openpilot/cereal/messaging", ["./bridge"], notcar),
-  PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", notcar),
-  PythonProcess("carrot_webrtcd", "openpilot.system.webrtc.carrot_webrtcd", and_(iscar, enable_webrtc)),
+  NativeProcess("webrtcd", "rust/bin", ["./openpilot-webrtcd"], notcar),
+  NativeProcess("carrot_webrtcd", "rust/bin", ["./openpilot-carrot-webrtcd"], and_(iscar, enable_webrtc)),
   PythonProcess("webjoystick", "openpilot.tools.bodyteleop.web", notcar, enabled=BODYTELEOP_AVAILABLE),
   PythonProcess("joystick", "openpilot.tools.joystick.joystick_control", and_(joystick, iscar)),
 
@@ -179,13 +175,13 @@ procs = [
   # carrot_navi permanently owns TCP 7714 and publishes navigation data over cereal.
   PythonProcess("carrot_navi", "openpilot.selfdrive.carrot.carrot_navi", always_run, restart_if_crash=True),
 
-  PythonProcess("carrot_server", "openpilot.selfdrive.carrot.carrot_server", always_run, enabled=not CARROT_WEB_EXTERNAL),
+  NativeProcess("carrot_server", "rust/bin", ["./openpilot-carrot-server"], always_run, enabled=not CARROT_WEB_EXTERNAL),
   PythonProcess("carrot_bluetooth", "openpilot.selfdrive.carrot.bluetooth.daemon", always_run, enabled=TICI, restart_if_crash=True),
   PythonProcess("cweb_push", "openpilot.selfdrive.carrot.cweb_push", always_run, enabled=not PC),
   PythonProcess("carrot_cluster", "openpilot.selfdrive.carrot.cluster_autorun", enable_cluster_hud, restart_if_crash=True),
 
   #Xiaoge data broadcaster (conditional on ShareData param)
-  PythonProcess("xiaoge_data", "openpilot.selfdrive.carrot.xiaoge_data", enable_xiaoge_data),
+  NativeProcess("xiaoge_data", "rust/bin", ["./openpilot-xiaoge"], enable_xiaoge_data),
 
   # C3x lite has no speaker; mirror alerts to the GPIO buzzer instead.
   PythonProcess("beep", "openpilot.selfdrive.controls.beep", c3x_lite, enabled=TICI),

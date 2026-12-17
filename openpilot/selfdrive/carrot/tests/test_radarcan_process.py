@@ -1,5 +1,6 @@
 """Exercise the actual worker/IPC lifecycle on the built Linux runtime."""
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -23,7 +24,8 @@ def test_radarcan_publishes_invalid_on_missing_input_and_recovers(radar_track_fl
     tracks = messaging.sub_sock('liveTracks', conflate=False)
     env = dict(os.environ)
     env.pop('REPLAY', None)
-    proc = subprocess.Popen([sys.executable, '-m', 'openpilot.selfdrive.carrot.radar.radarcan'],
+    worker = Path(__file__).resolve().parents[4] / 'rust/bin/openpilot-radarcan'
+    proc = subprocess.Popen([worker],
                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
       def drive_until(valid, *, send_can=True, empty_batch=False, timeout=5.0):

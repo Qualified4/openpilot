@@ -39,7 +39,7 @@ _PROCESS_MATCHES = {
   "camerad": "openpilot/system/camerad/camerad",
   "stream_encoderd": "openpilot/system/loggerd/encoderd\x00--carrot-vision-road",
   "encoderd": "openpilot/system/loggerd/encoderd",
-  "webrtcd": "openpilot.system.webrtc.carrot_webrtcd",
+  "webrtcd": "rust/bin/openpilot-carrot-webrtcd",
   "carrot_web": "openpilot.selfdrive.carrot.server",
 }
 _JOURNAL_TERMS = (

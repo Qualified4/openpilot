@@ -23,8 +23,7 @@
 //! selectable (non-retired) catalog model must ship its three native companion
 //! files under `rust/bin/usbgpu-assets/models/<sha256>/`, byte-identical to
 //! `device-inputs/usbgpu-models/<sha256>/` and not executable. A model whose
-//! catalog entry sets `"python_only": true` (run only by carrot's
-//! precompiled_worker.py) ships no companions, and any it has are extra. Both trees are
+//! catalog entry sets `"python_only": true` ships no companions. Both trees are
 //! compared in both directions; any missing, extra, hidden, linked, aliased or
 //! differing path is listed and the exit is non-zero. The same check runs
 //! before packing with `--verify-usbgpu-models REPO_ROOT` and then writes

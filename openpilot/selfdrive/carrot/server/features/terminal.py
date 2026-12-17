@@ -2,7 +2,6 @@ import asyncio
 import json
 import os
 import re
-import sys
 
 from aiohttp import web, WSMsgType
 
@@ -10,6 +9,7 @@ from ..config import TMUX_WEB_SESSION
 from ..services import tmux
 from ..services.terminal_pty import PTY_SESSION
 from ..terminal_commands import translate_meta_command
+from ..terminal_commands.bridge import CLI
 from ..terminal_commands.custom_commands import load_commands
 from ..terminal_commands.registry import get_command, iter_commands
 
@@ -245,17 +245,11 @@ async def handle_terminal_command_run(request: web.Request) -> web.Response:
   if command is None:
     return web.json_response({"ok": False, "error": f"unknown command: {name}"}, status=404)
 
-  env = os.environ.copy()
-  package_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))))
-  env["PYTHONPATH"] = os.pathsep.join(filter(None, (package_root, env.get("PYTHONPATH", ""))))
   proc = await asyncio.create_subprocess_exec(
-    sys.executable,
-    "-m",
-    "selfdrive.carrot.server.terminal_commands.cli",
+    str(CLI),
     name,
     *args,
-    cwd=package_root,
-    env=env,
+    cwd=CLI.parents[2],
     stdout=asyncio.subprocess.PIPE,
     stderr=asyncio.subprocess.PIPE,
   )

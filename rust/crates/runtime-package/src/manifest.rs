@@ -114,6 +114,10 @@ impl Manifest {
         let mut entries = BTreeMap::new();
         for artifact in &self.files {
             if artifact.path.as_os_str().is_empty()
+                || matches!(
+                    artifact.path.extension().and_then(|ext| ext.to_str()),
+                    Some("py" | "pyc" | "pyo")
+                )
                 || !artifact
                     .path
                     .components()
@@ -312,14 +316,20 @@ mod manifest_tests {
 
         // 2. Linked worktree (.git is a file) also succeeds on matching HEAD without build.json.
         let wt = base.path().join("wt");
-        git(&repo, &["worktree", "add", "--detach", wt.to_str().unwrap(), &head]);
+        git(
+            &repo,
+            &["worktree", "add", "--detach", wt.to_str().unwrap(), &head],
+        );
         assert!(wt.join(".git").is_file());
         manifest.verify_identity(&wt).unwrap();
 
         // 3. Both .git and build.json present: mismatch in build.json is rejected.
         fs::write(
             repo.join("build.json"),
-            format!(r#"{{"channel":"test","openpilot":{{"git_commit":"{}"}}}}"#, "0".repeat(40)),
+            format!(
+                r#"{{"channel":"test","openpilot":{{"git_commit":"{}"}}}}"#,
+                "0".repeat(40)
+            ),
         )
         .unwrap();
         let err = manifest.verify_identity(&repo).unwrap_err().to_string();

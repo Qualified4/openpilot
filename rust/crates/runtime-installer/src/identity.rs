@@ -292,6 +292,10 @@ pub(crate) fn clean_path(path: &Path) -> bool {
 }
 pub(crate) fn allowed_artifact(path: &Path) -> bool {
     clean_path(path)
+        && !matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("py" | "pyc" | "pyo")
+        )
         && (path.starts_with("rust/bin") && path != Path::new("rust/bin") || source_asset(path))
 }
 pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -477,6 +481,20 @@ mod digest_tests {
 #[cfg(test)]
 mod descriptor_tests {
     use super::{Descriptor, TERMINAL_TRANSITION};
+
+    #[test]
+    fn runtime_excludes_python_even_in_binary_asset_directories() {
+        for path in [
+            "rust/bin/worker.py",
+            "rust/bin/usbgpu-assets/lib.pyc",
+            "rust/bin/a.pyo",
+        ] {
+            assert!(!super::allowed_artifact(std::path::Path::new(path)));
+        }
+        for path in super::SOURCE_ASSETS {
+            assert!(super::allowed_artifact(std::path::Path::new(path)));
+        }
+    }
 
     fn descriptor(extra: &str) -> String {
         let sha = "c".repeat(40);

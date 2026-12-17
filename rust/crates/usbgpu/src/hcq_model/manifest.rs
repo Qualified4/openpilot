@@ -146,8 +146,7 @@ pub(super) enum Patch {
     },
 }
 /// Inputs the worker feeds itself and keeps out of the shared host layout.
-/// Upstream cb734f8 (Behavior Conditioning) modeld feeds `behavior_cond` = 1.0,
-/// as carrot's generic_model_runtime.py does for the Python worker.
+/// Upstream cb734f8 (Behavior Conditioning) modeld feeds `behavior_cond` = 1.0.
 pub(crate) const CONSTANT_INPUTS: [(&str, f32); 1] = [("behavior_cond", 1.0)];
 
 impl Expression {

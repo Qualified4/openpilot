@@ -8595,9 +8595,6 @@ def test_confirmed_cutin_falls_back_to_lead_two_when_lead_one_disappears() -> No
 
 def test_production_radar_is_fixed_to_carrot() -> None:
   radard = Path(__file__).resolve().parents[2] / "controls" / "radard.py"
-  dpath_radard = (
-    Path(__file__).resolve().parents[1] / "radar" / "radard_dpath.py"
-  )
   validation_replay = (
     Path(__file__).resolve().parents[1]
     / "radar"
@@ -8610,32 +8607,11 @@ def test_production_radar_is_fixed_to_carrot() -> None:
     / "manager"
     / "process_config.py"
   )
-  dpath_source = dpath_radard.read_text(encoding="utf-8")
   validation_source = validation_replay.read_text(encoding="utf-8")
   manager_source = process_config.read_text(encoding="utf-8")
 
   assert not radard.exists()
-  assert "from openpilot.selfdrive.controls.radard" not in dpath_source
-  assert 'getattr(sm["modelV2"], "timestampEof", 0)' in dpath_source
-  assert "CarrotRadarCutInSensitivity" not in dpath_source
-  assert "PRODUCTION_CUT_IN_SENSITIVITY = 3" in dpath_source
-  assert "cut_in_sensitivity=PRODUCTION_CUT_IN_SENSITIVITY" in dpath_source
-  assert "production_live_tracks=True" in dpath_source
-  assert "RadarReactionFactor" not in dpath_source
-  for field in (
-    "leadOne",
-    "leadTwo",
-    "leadLeft",
-    "leadRight",
-    "leadsLeft",
-    "leadsCenter",
-    "leadsRight",
-    "leadsCutIn",
-    "leadsLeft2",
-    "leadsRight2",
-  ):
-    assert f"self.radar_state.{field} =" in dpath_source
   assert "max_measurement_age_s=VALIDATION_CORNER_MAX_MEASUREMENT_AGE_S" in validation_source
-  assert '"radard", "openpilot.selfdrive.carrot.radar.radard_dpath", only_onroad' in manager_source
+  assert '"radard", "rust/bin", ["./openpilot-radard"], only_onroad' in manager_source
   assert 'PythonProcess("radard_dpath"' not in manager_source
   assert "CarrotRadarMode" not in manager_source

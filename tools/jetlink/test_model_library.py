@@ -52,16 +52,6 @@ def test_official_inputs_and_retired_legacy_alias():
     spec = ModelSpec.from_dict(C.model_spec(key))
     assert validate_model_spec(spec) is spec
     assert model_name(spec) == ('N16 Nav (96244b1f)' if key == 'n16' else 'Light speed 2 (ea2f516f)' if key == 'light-speed-2' else 'Light speed (f22b8b34)' if key == 'light-speed' else 'Flip Flop (1365126a)')
-  from openpilot.selfdrive.modeld.generic_model_runtime import model_metadata
-
-  for key, fixture in [('md-v3', 'md_v3_metadata.json'), ('flip-flop', 'flip_flop_metadata.json'), ('light-speed', 'light_speed_metadata.json'), ('light-speed-2', 'light_speed_2_metadata.json')]:
-    raw = json.loads((C.ROOT / 'openpilot/selfdrive/modeld/tests/fixtures' / fixture).read_text())
-    checkpoint, slices, states, count = model_metadata(raw)
-    expected = C.model_spec(key)
-    assert checkpoint == expected['checkpoint']
-    assert {k: [v.start, v.stop] for k, v in slices.items()} == expected['output_slices']
-    assert count == expected['output_shapes']['outputs'][1]
-    assert 'nav_map' not in raw['input_specs']
 
 
 def test_delete_protects_boot_pending_and_active_but_removes_unused(store):

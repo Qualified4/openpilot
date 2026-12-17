@@ -254,14 +254,6 @@ def test_web_surface_is_hidden_without_egpu_history_and_restart_is_gated():
   assert 'params.put_bool("DoReboot", True)' in source
 
 
-def test_background_download_runs_at_low_cpu_and_io_priority():
-  launcher = (Path(big_model.__file__).parents[3] / "launch_chffrplus.sh").read_text(encoding="utf-8")
-  update = launcher[launcher.index("function start_big_model_update {"):]
-  update = update[:update.index("\n}")]
-  assert "ionice -c 3 nice -n 10 python3" in update
-  assert "nice -n 10 python3" in update
-
-
 def test_bad_hash_never_becomes_active(monkeypatch, tmp_path: Path):
   expected = b"good"
   manifest = BigModelManifest.from_dict(manifest_for(expected), "https://example.com/models/manifest.json")

@@ -68,7 +68,7 @@ def detail():
     # Keep the executable/process title only, never arbitrary command arguments.
     cmd = read(path / "cmdline")
     name = cmd.split("\0", 1)[0]
-    role = next((key for key in ("cluster_autorun", "precompiled_worker", "signal_shadow", "signal_color_shadow", "carrot_server", "carrot_navi") if key in cmd), name)
+    role = next((key for key in ("cluster_autorun", "openpilot-usbgpu-worker", "signal_shadow", "signal_color_shadow", "carrot_server", "carrot_navi") if key in cmd), name)
     process = {"pid": int(path.name), "name": name, "role": role, "status_kib": {key: value for key, value in status.items() if key.startswith("Vm")}, "threads": status.get("Threads")}
     process["start_ticks"] = read(path / "stat").rpartition(")")[2].split()[19:20]
     smaps = memory_fields(read(path / "smaps"))

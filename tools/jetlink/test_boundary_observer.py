@@ -1,8 +1,6 @@
 """Observation-only candidates must never enter the lamp/desire output path."""
-import ast
 import copy
 import math
-from pathlib import Path
 
 import pytest
 
@@ -123,47 +121,3 @@ def test_bounded_event_buffer_and_frame_gap_reset():
   observer.observe(10,cs,md,enabled=True,valid=True,busy=False)
   observer.observe(11,cs,md,enabled=True,valid=True,busy=False)
   assert observer.previous is None and observer.candidate is None
-
-
-def test_actual_modeld_observation_call_does_not_assign_control_fields():
-  path=Path(__file__).resolve().parents[2]/'openpilot/selfdrive/modeld/modeld.py'
-  tree=ast.parse(path.read_text(encoding='utf-8'))
-  calls=[n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=='boundary_observer is not None']
-  assert len(calls)==1
-  node=calls[0]
-  assert len(node.body)==1 and isinstance(node.body[0],ast.Expr)
-  assert ast.unparse(node.body[0].value.func)=='boundary_observer.observe'
-  # This caller cannot assign predictions into manualLaneIndicator/desire.
-  assert not any(isinstance(n,(ast.Assign,ast.AnnAssign,ast.AugAssign)) for n in ast.walk(node))
-
-
-def test_actual_modeld_call_with_schema_preserves_published_metadata():
-  pytest.importorskip('capnp')
-  from types import SimpleNamespace as N
-  from openpilot.cereal import log
-  path=Path(__file__).resolve().parents[2]/'openpilot/selfdrive/modeld/modeld.py'
-  tree=ast.parse(path.read_text(encoding='utf-8'))
-  node=next(n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=='boundary_observer is not None')
-  msg=log.Event.new_message(valid=True)
-  md=msg.init('modelV2')
-  md.meta.manualLaneIndicator='left'
-  md.meta.manualLaneIndicatorMonoTime=123
-  md.meta.desire='laneChangeRight'
-  cs,_=scene()
-  class SM(dict):
-    pass
-  sm=SM(carState=cs)
-  sm.valid={'carState':True}
-  sm.alive={'carState':True}
-  sm.recv_time={'carState':10.}
-  calls=[]
-  observer=N(observe=lambda *args,**kw:calls.append((args,kw)))
-  dh=N(boundary_indicator_enabled=True,lane_change_state=log.LaneChangeState.off,
-       boundary_indicator=N(request_direction=1))
-  before=msg.to_bytes()
-  msg.clear_write_flag()
-  context={'boundary_observer': observer,'indicator_now': 10.1,'sm': sm,'modelv2_send': msg,'DH': dh,'log': log}
-  exec(compile(ast.Module(body=[node],type_ignores=[]),str(path),'exec'),context)
-  assert len(calls)==1 and calls[0][1]['valid'] and not calls[0][1]['busy']
-  assert calls[0][1]['legacy_direction']==1
-  assert msg.to_bytes()==before

@@ -1,4 +1,4 @@
-"""Baseline stop-intent timing and same-cycle publication."""
+"""Baseline stop-intent timing."""
 import ast
 from pathlib import Path
 from types import SimpleNamespace
@@ -38,26 +38,3 @@ def test_planner_uses_current_mpc_or_model_stop_without_early_override(mode, mpc
   state.j_desired_trajectory = [0.]
   exec(compile(ast.Module(body=update.body[start:], type_ignores=[]), str(path), 'exec'), ns)
   assert state.output_should_stop == (mpc_stop if mode == 'acc' else mpc_stop or model_stop)
-
-
-def test_controlsd_publishes_new_longitudinal_state_in_same_cycle():
-  path = Path(__file__).resolve().parents[1] / 'controlsd.py'
-  tree = ast.parse(path.read_text(encoding='utf-8'))
-  method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
-                and any(isinstance(x, ast.Assign) and isinstance(x.value, ast.Call)
-                        and ast.unparse(x.value.func) == 'self.LoC.update' for x in n.body))
-  start = next(i for i, n in enumerate(method.body) if isinstance(n, ast.Assign)
-               and isinstance(n.value, ast.Call) and ast.unparse(n.value.func) == 'self.LoC.update')
-  end = next(i for i in range(start, len(method.body)) if isinstance(method.body[i], ast.Assign)
-             and any(ast.unparse(t) == 'actuators.accel' for t in method.body[i].targets))
-  control = SimpleNamespace(long_control_state='pid')
-  def update(*args):
-    control.long_control_state = 'stopping'
-    return -.5, -.5, 0.
-  control.update = update
-  actuators = SimpleNamespace(longControlState='pid')
-  ns = {'self': SimpleNamespace(LoC=control, sm={'radarState': None}), 'CC': SimpleNamespace(longActive=True),
-        'CS': None, 'long_plan': None, 'pid_accel_limits': None, 't_since_plan': 0., 'actuators': actuators}
-  exec(compile(ast.Module(body=method.body[start:end+1], type_ignores=[]), str(path), 'exec'), ns)
-  assert actuators.longControlState == 'stopping'
-  assert actuators.accel == -.5

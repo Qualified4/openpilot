@@ -88,7 +88,7 @@ class TestAlerts:
           assert source_fields == translated_fields, f"{language} placeholder mismatch: {source!r} -> {translation!r}"
 
   def test_no_legacy_event_source_swapping(self):
-    launch_script = os.path.join(BASEDIR, "launch_chffrplus.sh")
+    launch_script = os.path.join(BASEDIR, "launch_openpilot.sh")
     with open(launch_script, encoding="utf-8") as f:
       launch_source = f.read()
 

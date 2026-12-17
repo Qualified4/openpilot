@@ -55,7 +55,7 @@ class TestManager:
     process = managed_processes["radard"]
 
     assert "radard_dpath" not in managed_processes
-    assert process.module == "openpilot.selfdrive.carrot.radar.radard_dpath"
+    assert process.cmdline == ["./openpilot-radard"]
     assert not process.should_run(False, params, CP)
     assert process.should_run(True, params, CP)
 

@@ -81,11 +81,14 @@ def test_unknown_or_unreadable_model_gets_no_agnos_update(model, tmp_path) -> No
 
 
 def test_every_caller_uses_the_launch_env_rule() -> None:
-  launcher = (Path(BASEDIR) / "launch_chffrplus.sh").read_text(encoding="utf-8")
+  launcher = (Path(BASEDIR) / "rust/crates/runtime-core/src/agnos_target.rs").read_text(encoding="utf-8")
   updater = (Path(BASEDIR) / "openpilot/system/updated/updated.py").read_text(encoding="utf-8")
-  for source in (launcher, updater):
+  script = launcher.split("pub const SCRIPT:", 1)[1].split("\n\n", 1)[0]
+  assert r'AGNOS_MODEL_FILE=\"$1\"' in script
+  assert "unset AGNOS_MODEL_FILE" in updater
+  for source in (script, updater):
     assert "AGNOS_MANIFEST" in source
-    assert "unset AGNOS_MODEL_FILE" in source  # same as rust agnos_target::SCRIPT: no inherited model override
+    assert "launch_env.sh" in source
     assert "devicetree/base/model" not in source
     assert "agnos-tici.json" not in source
 
