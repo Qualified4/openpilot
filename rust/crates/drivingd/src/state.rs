@@ -16,20 +16,13 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(
-        longitudinal_actuator_delay: f64,
-        v_ego_stopping: f64,
-        camera_yaw_trim: i32,
-    ) -> Self {
+    /// Start from the same tuned settings `refresh` applies every 100 frames,
+    /// so the first frames use the drive's long_action_t instead of a separate
+    /// CarParams formula (0.875 s on HDA1 vs 0.275 s at LongActuatorDelay 20).
+    pub fn new(settings: Settings) -> Self {
         Self {
             iteration: 0,
-            settings: Settings {
-                custom_lateral_delay: 0.0,
-                lateral_smooth: 0.0,
-                longitudinal_delay: longitudinal_actuator_delay + 0.3,
-                v_ego_stopping,
-                camera_yaw_trim,
-            },
+            settings,
             lateral_delay: 0.0,
             previous_action: Action::default(),
         }
@@ -64,5 +57,31 @@ impl State {
             should_stop: action.should_stop,
             desired_velocity: f64::from(action.desired_velocity as f32),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Settings, State};
+
+    fn settings(longitudinal_delay: f64) -> Settings {
+        Settings {
+            custom_lateral_delay: 0.0,
+            lateral_smooth: 0.0,
+            longitudinal_delay,
+            v_ego_stopping: 0.5,
+            camera_yaw_trim: 0,
+        }
+    }
+
+    #[test]
+    fn long_action_t_is_the_same_before_and_after_the_first_refresh() {
+        // LongActuatorDelay default 20 (params_keys.h) → 0.2 s.
+        let mut state = State::new(settings(0.2));
+        let first = state.action_times().1;
+        assert!((first - 0.275).abs() < 1e-12, "{first}");
+        while !state.begin_iteration() {}
+        state.refresh(settings(0.2));
+        assert_eq!(state.action_times().1, first);
     }
 }

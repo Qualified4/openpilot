@@ -65,10 +65,9 @@ impl<B: HcqBus> NativeRuntime<B> {
                     gpu.warp(&frames, &transforms)?;
                     gpu.read(output, &mut expected)
                 })?;
-                let actual = local.prepare(&frames, &transforms)?;
+                let actual = local.prepare(&frames, &transforms)?.to_vec();
                 if actual != expected {
-                    let repeat = local.prepare(&frames, &transforms)?;
-                    let stable = actual == repeat;
+                    let stable = actual == local.prepare(&frames, &transforms)?;
                     let explained = stable
                         && sampling_boundary_only(
                             &actual,
@@ -127,7 +126,7 @@ impl<B: HcqBus> Runtime for NativeRuntime<B> {
             crate::worker_progress::mark("local_prepare");
             let images = local.prepare(frames, transforms)?;
             crate::worker_progress::mark("input_upload");
-            self.model.write_input("new_img", &images)?;
+            self.model.write_input("new_img", images)?;
         } else {
             crate::worker_progress::mark("warp");
             self.model
@@ -136,18 +135,23 @@ impl<B: HcqBus> Runtime for NativeRuntime<B> {
         #[cfg(not(feature = "native-skip-miri"))]
         self.model
             .prepare_input("new_img", |gpu, _| gpu.warp(frames, transforms))?;
+        let mut inputs = Vec::with_capacity(5);
         for name in ["desire", "traffic_convention", "action_t"] {
-            self.model.write_input(name, info.input(packed, name)?)?;
+            inputs.push((name, info.input(packed, name)?));
         }
+        let mut new_map = None;
         if info.layout.contains_key("navigation") {
-            self.model
-                .write_input("navigation", info.input(packed, "navigation")?)?;
+            inputs.push(("navigation", info.input(packed, "navigation")?));
             let map = info.input(packed, "nav_map")?;
             if self.last_map != map {
-                self.model.write_input("nav_map", map)?;
-                self.last_map.clear();
-                self.last_map.extend_from_slice(map);
+                inputs.push(("nav_map", map));
+                new_map = Some(map);
             }
+        }
+        self.model.write_inputs(&inputs)?;
+        if let Some(map) = new_map {
+            self.last_map.clear();
+            self.last_map.extend_from_slice(map);
         }
         crate::worker_progress::mark("model_call");
         self.model.run()?;
@@ -155,6 +159,9 @@ impl<B: HcqBus> Runtime for NativeRuntime<B> {
         if self.model.output_size("outputs")? != output.len() {
             return Err(Error::Contract("worker model output length mismatch"));
         }
-        self.model.read_output("outputs", output)
+        // A non-finite run is never published (worker::serve rejects it), so
+        // its next_state must not become the state either.
+        self.model.read_and_commit("outputs", output)?;
+        Ok(())
     }
 }

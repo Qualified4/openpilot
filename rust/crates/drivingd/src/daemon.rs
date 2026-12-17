@@ -88,6 +88,10 @@ pub fn run(
         }
         None => process::model(&catalog, &layout, logger)?,
     };
+    // Loading competes with boot; only the frame loop needs modeld's live
+    // scheduling. Promote this thread after the load, before the threads that
+    // must inherit it, as the source's modeld does.
+    process::configure()?;
     if let Some(error) = &selection_error {
         logger.emit(
             log_site!(),
@@ -125,11 +129,6 @@ pub fn run(
         Cursor::new(car_params),
         capnp::message::ReaderOptions::new(),
     )?;
-    let longitudinal_delay = f64::from(
-        car_params
-            .get_root::<car_params::Reader>()?
-            .get_longitudinal_actuator_delay(),
-    );
     logger.emit(
         log_site!(),
         Record::text(
@@ -143,11 +142,7 @@ pub fn run(
             ),
         ),
     )?;
-    let mut state = State::new(
-        longitudinal_delay,
-        parameters::float(&params, "VEgoStopping")? * 0.01,
-        parameters::integer(&params, "CameraYawTrimDeg")?,
-    );
+    let mut state = State::new(parameters::settings(&params)?);
     logger.emit(
         log_site!(),
         Record::text(

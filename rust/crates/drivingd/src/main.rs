@@ -73,7 +73,6 @@ fn run(options: Options) -> Result<(), Error> {
         Record::text(Level::Warning, "modeld init".into()),
     )?;
     let timing_log = TimingLog::new(factory);
-    process::configure()?;
     let stop = Arc::new(AtomicBool::new(false));
     let interrupted = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&interrupted))?;

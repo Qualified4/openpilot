@@ -150,7 +150,47 @@ pub(super) enum Patch {
 /// as carrot's generic_model_runtime.py does for the Python worker.
 pub(crate) const CONSTANT_INPUTS: [(&str, f32); 1] = [("behavior_cond", 1.0)];
 
+impl Expression {
+    fn visit_bindings(&self, visit: &mut impl FnMut(usize)) {
+        match self {
+            Self::Binding { slot, .. } => visit(*slot),
+            Self::Add { left, right }
+            | Self::Shr { left, right }
+            | Self::Shl { left, right }
+            | Self::Or { left, right }
+            | Self::And { left, right } => {
+                left.visit_bindings(visit);
+                right.visit_bindings(visit);
+            }
+            Self::Constant { .. } | Self::Address { .. } | Self::Device { .. } => {}
+        }
+    }
+}
+
 impl Manifest {
+    /// Which binding slots the linked graph addresses (input table, argument
+    /// values or link patches). A slot it never addresses is never read or
+    /// written by the graph.
+    pub fn referenced_bindings(&self) -> Vec<bool> {
+        let mut referenced = vec![false; self.bindings.len()];
+        let mut mark = |slot: usize| {
+            if let Some(value) = referenced.get_mut(slot) {
+                *value = true;
+            }
+        };
+        for entry in self.input_table.iter().flat_map(|table| &table.entries) {
+            mark(entry.slot);
+        }
+        for value in self.argument_values.iter().flatten() {
+            value.visit_bindings(&mut mark);
+        }
+        for patch in &self.patches {
+            if let Patch::Word { value, .. } = patch {
+                value.visit_bindings(&mut mark);
+            }
+        }
+        referenced
+    }
     /// The constant inputs this descriptor declares, with their bytes.
     pub fn constant_inputs(&self) -> Vec<(&'static str, [u8; 4])> {
         CONSTANT_INPUTS
@@ -312,5 +352,34 @@ mod tests {
         let refused = parse(2).err().expect("refused");
         assert!(refused.to_string().contains("constant input"), "{refused}");
         assert!(parse(3).is_ok());
+    }
+
+    /// Every packaged descriptor (BCM, Springbok, LS2 and the rest) links its
+    /// recurrent outputs as their own slots, so each one runs with separate
+    /// state buffers and the on-device commit.
+    #[test]
+    fn packaged_descriptors_link_every_recurrent_output() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../device-inputs/usbgpu-models");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&root).unwrap() {
+            let path = entry.unwrap().path().join("model.hcq.json");
+            let manifest = Manifest::parse(&std::fs::read(&path).unwrap()).unwrap();
+            let referenced = manifest.referenced_bindings();
+            let recurrent = manifest
+                .bindings
+                .iter()
+                .enumerate()
+                .filter(|(_, binding)| binding.alias.is_some())
+                .collect::<Vec<_>>();
+            assert!(recurrent.len() >= 3, "{path:?}");
+            for (index, binding) in recurrent {
+                assert!(binding.name.starts_with("next_state_"), "{path:?}");
+                assert!(referenced[index], "{path:?}: {} unlinked", binding.name);
+                assert!(referenced[binding.alias.unwrap()], "{path:?}");
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 7);
     }
 }

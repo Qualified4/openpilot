@@ -68,7 +68,7 @@ impl<B: RuntimeBus> NativeRuntime<B> {
                     .get(..72)
                     .ok_or(Error::Contract("local transforms missing"))?,
             )?;
-            return self.graph.write(&mut self.gpu, "warped", &warped);
+            return self.graph.write(&mut self.gpu, "warped", warped);
         }
         for (target, source) in [
             ("frame", "img"),

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod frame_tests;
 mod load;
 #[cfg(test)]
 mod load_tests;
@@ -69,7 +71,38 @@ pub trait Device: Host {
     fn allocate(&mut self, request: Request<'_>) -> Result<Allocation, Error>;
     fn write(&mut self, buffer: Allocation, offset: u64, data: &[u8]) -> Result<(), Error>;
     fn read(&mut self, buffer: Allocation, data: &mut [u8]) -> Result<(), Error>;
+    /// Queue `(destination, source)` copies of equal size, ordered after earlier
+    /// device work and visible to work after the next `synchronize`.
+    fn copy(&mut self, copies: &[(Allocation, Allocation)]) -> Result<(), Error> {
+        copy_through_host(self, copies)
+    }
     fn synchronize(&mut self) -> Result<(), Error>;
+}
+/// The portable `Device::copy`: a host round trip per pair.
+pub(crate) fn copy_through_host<D: Device + ?Sized>(
+    device: &mut D,
+    copies: &[(Allocation, Allocation)],
+) -> Result<(), Error> {
+    for &(destination, source) in copies {
+        if destination.bytes != source.bytes {
+            return Err(Error::Contract("HCQ device copy size mismatch"));
+        }
+        let mut data = vec![
+            0;
+            usize::try_from(source.bytes)
+                .map_err(|_| Error::Contract("HCQ device copy size overflow"))?
+        ];
+        device.read(source, &mut data)?;
+        device.write(destination, 0, &data)?;
+    }
+    Ok(())
+}
+/// One recurrent tensor: the graph reads `state` and writes `next`, each in its
+/// own allocation, and `commit_recurrent` copies `next` into `state`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Recurrent {
+    pub state: usize,
+    pub next: usize,
 }
 pub struct Model<D: Device> {
     manifest: Manifest,
@@ -78,9 +111,38 @@ pub struct Model<D: Device> {
     buffers: Vec<Bound>,
     bindings: Vec<Allocation>,
     execution: Execution,
+    recurrent: Vec<Recurrent>,
+    /// Bindings device work queued since the last `synchronize` may still read
+    /// or write. The host waits only before touching one of them.
+    busy: Vec<bool>,
+    synchronizations: u64,
     failed: bool,
 }
 impl<D: Device> Model<D> {
+    /// Host waits issued by this model since load (the USB round trips that
+    /// `synchronize` costs), for per-frame accounting.
+    pub fn synchronizations(&self) -> u64 {
+        self.synchronizations
+    }
+    fn synchronize(&mut self) -> Result<(), Error> {
+        self.device.synchronize()?;
+        self.synchronizations += 1;
+        self.busy.fill(false);
+        Ok(())
+    }
+    /// Wait for queued device work only if it may touch one of `bindings`.
+    fn settle(&mut self, bindings: &[usize]) -> Result<(), Error> {
+        if bindings.iter().any(|&index| self.busy[index]) {
+            self.synchronize()?;
+        }
+        Ok(())
+    }
+    fn settle_all(&mut self) -> Result<(), Error> {
+        if self.busy.contains(&true) {
+            self.synchronize()?;
+        }
+        Ok(())
+    }
     fn attempt<T>(
         &mut self,
         action: impl FnOnce(&mut Self) -> Result<T, Error>,
@@ -189,7 +251,9 @@ impl<D: Device> Model<D> {
     fn run_inner(&mut self) -> Result<(), Error> {
         let lock = self.device.bus_lock();
         let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
-        self.device.synchronize()?;
+        // Always wait here: it orders queued warps, uploads and state commits
+        // before the graph and renews the dispatcher's deadline.
+        self.synchronize()?;
         if let Some(position) = self.device.dispatch_position()? {
             let index = self
                 .manifest
@@ -236,7 +300,35 @@ impl<D: Device> Model<D> {
                 )?;
             }
         }
+        self.busy.fill(true);
         self.execution.run(&mut self.memory, &mut self.device)
+    }
+    /// Make the last run's `next_state_*` the next run's `state_*` with one
+    /// on-device copy batch. Call it only for a run whose outputs were accepted:
+    /// skipping it leaves the recurrent state exactly as before that run.
+    pub fn commit_recurrent(&mut self) -> Result<(), Error> {
+        self.attempt(|model| {
+            if model.recurrent.is_empty() {
+                return Ok(());
+            }
+            let lock = model.device.bus_lock();
+            let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
+            let touched = model
+                .recurrent
+                .iter()
+                .flat_map(|pair| [pair.state, pair.next])
+                .collect::<Vec<_>>();
+            model.settle(&touched)?;
+            let copies = model
+                .recurrent
+                .iter()
+                .map(|pair| (model.bindings[pair.state], model.bindings[pair.next]))
+                .collect::<Vec<_>>();
+            for &index in &touched {
+                model.busy[index] = true;
+            }
+            model.device.copy(&copies)
+        })
     }
     /// Clear recurrent queues after synthetic validation without reallocating
     /// GPU assets or restarting the source's USB dispatcher queue.
@@ -244,7 +336,7 @@ impl<D: Device> Model<D> {
         self.attempt(|model| {
             let lock = model.device.bus_lock();
             let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
-            model.device.synchronize()?;
+            model.settle_all()?;
             let zeroes = vec![0; 256 << 10];
             for (binding, allocation) in model.manifest.bindings.iter().zip(&model.bindings) {
                 if binding.output || !binding.name.starts_with("state_") {
@@ -270,25 +362,52 @@ impl<D: Device> Model<D> {
         Ok(constants.into_iter().map(|(name, _)| name).collect())
     }
     pub fn write_input(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
-        self.attempt(|model| model.write_input_inner(name, bytes))
+        self.write_inputs(&[(name, bytes)])
     }
-    fn write_input_inner(&mut self, name: &str, bytes: &[u8]) -> Result<(), Error> {
-        let lock = self.device.bus_lock();
-        let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
-        let index = self.binding(name, false, bytes.len())?;
-        self.device.synchronize()?;
-        self.device.write(self.bindings[index], 0, bytes)
+    /// Write a frame's inputs under one bus lock. Every name and size is checked
+    /// before any byte moves, and the host waits at most once, only if queued
+    /// device work may still use one of the targets.
+    pub fn write_inputs(&mut self, inputs: &[(&str, &[u8])]) -> Result<(), Error> {
+        self.attempt(|model| {
+            let targets = inputs
+                .iter()
+                .map(|(name, bytes)| model.binding(name, false, bytes.len()))
+                .collect::<Result<Vec<_>, _>>()?;
+            let lock = model.device.bus_lock();
+            let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
+            model.settle(&targets)?;
+            for (&index, (_, bytes)) in targets.iter().zip(inputs) {
+                model.device.write(model.bindings[index], 0, bytes)?;
+            }
+            Ok(())
+        })
     }
     pub fn read_output(&mut self, name: &str, bytes: &mut [u8]) -> Result<(), Error> {
         self.attempt(|model| model.read_output_inner(name, bytes))
+    }
+    /// Read a float32 output and accept the run only if every value is finite:
+    /// then its recurrent state is committed. A rejected run (never published)
+    /// leaves the state as it was before that run. Returns whether it was accepted.
+    pub fn read_and_commit(&mut self, name: &str, bytes: &mut [u8]) -> Result<bool, Error> {
+        self.read_output(name, bytes)?;
+        let finite = bytes
+            .chunks_exact(4)
+            .all(|value| f32::from_le_bytes([value[0], value[1], value[2], value[3]]).is_finite());
+        if finite {
+            self.commit_recurrent()?;
+        }
+        Ok(finite)
     }
     fn read_output_inner(&mut self, name: &str, bytes: &mut [u8]) -> Result<(), Error> {
         let lock = self.device.bus_lock();
         let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
         let index = self.binding(name, true, bytes.len())?;
-        self.device.synchronize()?;
+        self.settle(&[index])?;
         self.device.read(self.bindings[index], bytes)
     }
+    /// Run `action` on one input binding's allocation, such as queueing the warp
+    /// that fills `new_img`. The action may queue device work on that binding
+    /// only; any other access must wait for its own completion.
     pub fn prepare_input(
         &mut self,
         name: &str,
@@ -303,7 +422,9 @@ impl<D: Device> Model<D> {
                 .ok_or(Error::Contract("HCQ input binding missing"))?;
             let lock = model.device.bus_lock();
             let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
-            model.device.synchronize()?;
+            model.settle(&[index])?;
+            // The action may queue device work on this binding (the warp).
+            model.busy[index] = true;
             action(&mut model.device, model.bindings[index])
         })
     }
