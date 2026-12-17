@@ -257,8 +257,13 @@ mod curvature_seed_tests {
 
     #[test]
     fn seeds_previous_curvature_only_when_lateral_control_is_inactive() {
-        let mut state = State::new(0.2, 0.5, 0);
-        state.settings.lateral_smooth = 0.2;
+        let mut state = State::new(crate::state::Settings {
+            custom_lateral_delay: 0.2,
+            lateral_smooth: 0.2,
+            longitudinal_delay: 0.275,
+            v_ego_stopping: 0.5,
+            camera_yaw_trim: 0,
+        });
         state.previous_action.desired_curvature = 0.004;
 
         // latActive=true must keep existing previous_action.desired_curvature (zero regression).

@@ -63,7 +63,11 @@ impl AlertParams for NativeParams<'_> {
     }
 
     fn boolean(&mut self, key: &str) -> Result<bool, Error> {
-        Ok(self.raw(key)? == b"1")
+        match self.params.get_bool(key) {
+            Ok(value) => Ok(value),
+            Err(openpilot_params::Error::Io(_)) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 

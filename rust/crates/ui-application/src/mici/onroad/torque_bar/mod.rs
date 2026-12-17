@@ -19,6 +19,13 @@ use std::cell::RefCell;
 thread_local! {
     static ARCS: RefCell<ArcCache> = RefCell::default();
 }
+fn sanitize_torque(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
 pub struct TorqueBar {
     state: WidgetState,
     context: Context,
@@ -37,7 +44,7 @@ impl TorqueBar {
         }
     }
     pub fn update_filter(&mut self, value: f64) {
-        self.torque.update(value);
+        self.torque.update(sanitize_torque(value));
     }
     pub fn value(&self) -> f64 {
         self.torque.x
@@ -94,7 +101,8 @@ impl Widget for TorqueBar {
                         .get_torque(),
                 )
             };
-        self.torque.update(value);
+        drop(messages);
+        self.update_filter(value);
         Ok(())
     }
     fn paint(&mut self, _: &Frame<'_>, draw: &mut dyn Draw) -> Result<RenderResult, Error> {
@@ -194,4 +202,17 @@ impl Widget for TorqueBar {
         }
         Ok(RenderResult::None)
     }
+}
+
+#[test]
+fn invalid_torque_does_not_poison_following_frames() {
+    let mut filter = Filter::new(0., 0.1, 20.);
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        filter.update(sanitize_torque(value));
+        assert_eq!(filter.x, 0.);
+    }
+    filter.update(sanitize_torque(0.5));
+    assert!(filter.x > 0.);
+    assert_eq!(sanitize_torque(2.), 1.);
+    assert_eq!(sanitize_torque(-2.), -1.);
 }

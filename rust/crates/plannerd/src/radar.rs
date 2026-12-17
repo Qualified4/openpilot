@@ -10,6 +10,10 @@ pub struct Radar {
 }
 
 impl Radar {
+    pub fn has_lead(&self) -> bool {
+        self.lead_one.status || self.lead_two.status
+    }
+
     /// The MPC cannot follow a lead with broken values, so it drives without that lead.
     pub fn without_unusable_leads(mut self) -> Self {
         for lead in [&mut self.lead_one, &mut self.lead_two] {
@@ -42,4 +46,20 @@ pub struct RadarPoint {
     pub a_lead: f64,
     pub j_lead: f64,
     pub radar_source: RadarSource,
+}
+
+#[test]
+fn plan_reports_either_lead_but_not_cut_in_risk_alone() {
+    let mut radar = Radar::default();
+    radar.lead_cut_in_risk.status = true;
+    for (one, two, expected) in [
+        (false, false, false),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        radar.lead_one.status = one;
+        radar.lead_two.status = two;
+        assert_eq!(radar.has_lead(), expected);
+    }
 }

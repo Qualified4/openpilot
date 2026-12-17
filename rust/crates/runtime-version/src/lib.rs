@@ -175,3 +175,9 @@ pub fn get_build_metadata(path: &Path) -> Result<BuildMetadata, Error> {
 pub fn python_str(value: &JsonValue) -> Result<Vec<u32>, Error> {
     python::join(&[value], "")
 }
+
+#[test]
+fn release_header_matches_openpilot_one() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    assert_eq!(get_version(&root).unwrap(), "1.0");
+}

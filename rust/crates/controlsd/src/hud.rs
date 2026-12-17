@@ -50,7 +50,11 @@ pub(crate) fn write(
     hud.set_set_speed(speed as f32);
     hud.set_speed_visible(command.enabled);
     hud.set_lanes_visible(command.enabled);
-    hud.set_lead_visible(input.longitudinal.has_lead);
+    hud.set_lead_visible(lead_visible(
+        input.longitudinal.has_lead,
+        controls.config.openpilot_long,
+        input.radar.lead.status,
+    ));
     hud.set_lead_distance_bars(
         (u32::from(input.selfdrive.personality) + 1)
             .try_into()
@@ -202,4 +206,18 @@ fn narrow(value: i32) -> Result<i16, Error> {
     value
         .try_into()
         .map_err(|_| Error::Contract("HUD integer out of range"))
+}
+
+// Stock cruise button emulation uses this HUD flag as a low-speed activation
+// condition. A secondary lead alone must not authorize a resume button.
+fn lead_visible(plan_has_lead: bool, openpilot_long: bool, primary_present: bool) -> bool {
+    plan_has_lead && (openpilot_long || primary_present)
+}
+
+#[test]
+fn secondary_lead_does_not_enable_stock_cruise_activation() {
+    assert!(!lead_visible(true, false, false));
+    assert!(lead_visible(true, false, true));
+    assert!(lead_visible(true, true, false));
+    assert!(!lead_visible(false, true, true));
 }

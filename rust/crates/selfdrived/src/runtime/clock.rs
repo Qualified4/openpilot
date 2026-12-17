@@ -43,9 +43,25 @@ impl Ratekeeper {
         self.sum += self.buffer[self.index];
         self.index = (self.index + 1) % 100;
         self.count = (self.count + 1).min(100);
-        self.remaining = self.next_frame_time - now();
-        self.next_frame_time += 0.01;
+        let current = now();
+        self.remaining = self.next_frame_time - current;
+        self.next_frame_time = if self.remaining < -0.01 {
+            current + 0.01
+        } else {
+            self.next_frame_time + 0.01
+        };
         self.frame += 1;
         false
     }
+}
+
+#[test]
+fn jitter_keeps_phase_and_stalls_rebase_without_hiding_lag() {
+    let mut rate = Ratekeeper::default();
+    rate.monitor_time(|| 0.);
+    rate.monitor_time(|| 0.022);
+    assert!((rate.next_frame_time - 0.03).abs() < 1e-9);
+    rate.monitor_time(|| 1.);
+    assert_eq!(rate.next_frame_time, 1.01);
+    assert!(rate.remaining < -0.9 && rate.lagging());
 }

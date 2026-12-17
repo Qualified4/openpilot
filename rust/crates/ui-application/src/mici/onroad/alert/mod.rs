@@ -20,6 +20,7 @@ pub struct Alerts {
     context: Context,
     policy: Policy,
     previous: Option<Alert>,
+    started_frame: Option<i64>,
     title: UnifiedLabel,
     subtitle: UnifiedLabel,
     y: Bounce,
@@ -47,6 +48,7 @@ impl Alerts {
             context,
             policy: Policy::new(true, str::to_owned),
             previous: None,
+            started_frame: None,
             title,
             subtitle,
             y: Bounce::new(0.0, 0.1, fps, 2.0),
@@ -58,6 +60,15 @@ impl Alerts {
         })
     }
     pub fn current(&mut self) -> Result<Option<Alert>, Error> {
+        let ui = self.context.ui.borrow();
+        if self.started_frame != Some(ui.started_frame) || !ui.started {
+            self.started_frame = Some(ui.started_frame);
+            self.previous = None;
+            self.alpha.x = 0.0;
+        }
+        if !ui.started {
+            return Ok(None);
+        }
         let input = Input::read(&self.context)?;
         Ok(match self.policy.select(&input) {
             Selection::Current(alert) => {

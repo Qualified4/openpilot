@@ -117,10 +117,37 @@ impl Policy {
                 }
             }
         }
-        if input.current.size == 0 || (!self.compact && input.receive_frame < input.started_frame) {
+        if input.current.size == 0 || input.receive_frame < input.started_frame {
             Selection::None
         } else {
             Selection::Current(input.current.clone())
         }
     }
+}
+
+#[test]
+fn compact_alerts_respect_drive_boundary_and_keep_fallbacks() {
+    let policy = Policy::new(true, str::to_owned);
+    let mut input = Input {
+        current: Alert {
+            size: 2,
+            text1: "current".into(),
+            ..Alert::default()
+        },
+        enabled: true,
+        updated: false,
+        receive_frame: 9,
+        receive_time: 0.,
+        started_frame: 10,
+        started_time: 0.,
+        now: 1.,
+        tici: true,
+    };
+    assert_eq!(policy.get(&input), None);
+    input.now = 6.;
+    assert_eq!(policy.get(&input), Some(policy.startup.clone()));
+    input.receive_frame = 10;
+    assert_eq!(policy.get(&input), Some(policy.timeout.clone()));
+    input.updated = true;
+    assert_eq!(policy.get(&input), Some(input.current));
 }

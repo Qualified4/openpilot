@@ -154,6 +154,9 @@ impl Diagnostic {
         payload: &[u8],
         stop: &AtomicBool,
     ) -> Result<(u8, Vec<u8>), Error> {
+        // A timed-out request may have left a reply in either input queue.
+        termios::tcflush(&self.file, QueueSelector::IFlush)?;
+        self.pending = Frames::default();
         self.send(opcode, payload, stop)?;
         loop {
             let packet = self.recv(stop)?;
@@ -162,4 +165,26 @@ impl Diagnostic {
             }
         }
     }
+}
+
+#[test]
+fn exchange_discards_stale_serial_and_decoded_input() {
+    use serialport::SerialPort;
+    let (mut master, slave) = serialport::TTYPort::pair().unwrap();
+    let mut diag = Diagnostic::open(Path::new(&slave.name().unwrap())).unwrap();
+    diag.pending.extend(&framing::encode(&[1, 11]));
+    master.write_all(&framing::encode(&[2, 22])).unwrap();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let peer = scope.spawn(|| {
+            let request = framing::encode(&[3, 33]);
+            let mut bytes = vec![0; request.len()];
+            master.set_timeout(Duration::from_secs(2)).unwrap();
+            master.read_exact(&mut bytes).unwrap();
+            assert_eq!(bytes, request);
+            master.write_all(&framing::encode(&[3, 44])).unwrap();
+        });
+        assert_eq!(diag.exchange(3, &[33], &stop).unwrap(), (3, vec![44]));
+        peer.join().unwrap();
+    });
 }

@@ -106,19 +106,38 @@ impl RateKeeper {
         }
     }
 
-    pub fn keep_time(&mut self) -> io::Result<()> {
+    fn advance(&mut self, now: f64) -> f64 {
         self.frame = self.frame.wrapping_add(1);
-        let now = seconds();
         let remaining = self.next - now;
-        self.next = if remaining < 0.0 {
+        self.next = if remaining < -self.interval {
             now + self.interval
         } else {
             self.next + self.interval
         };
+        remaining
+    }
+
+    pub fn keep_time(&mut self) -> io::Result<()> {
+        let remaining = self.advance(seconds());
         if remaining > 0.0 {
             let delay = Duration::try_from_secs_f64(remaining).map_err(io::Error::other)?;
             std::thread::sleep(delay);
         }
         Ok(())
     }
+}
+
+#[test]
+fn rate_keeps_phase_until_more_than_one_interval_late() {
+    let mut rate = RateKeeper {
+        frame: 0,
+        next: 1.,
+        interval: 0.125,
+    };
+    assert!(rate.advance(1.01) < 0.);
+    assert_eq!(rate.next, 1.125);
+    assert_eq!(rate.advance(1.25), -0.125);
+    assert_eq!(rate.next, 1.25);
+    assert_eq!(rate.advance(2.), -0.75);
+    assert_eq!(rate.next, 2.125);
 }

@@ -65,7 +65,7 @@ void realtime(bool pc) {
   checked(sched_setscheduler(0, SCHED_FIFO, &priority));
   cpu_set_t cpus;
   CPU_ZERO(&cpus);
-  CPU_SET(1, &cpus);
+  CPU_SET(2, &cpus);  // Match the i2c_geni IRQ affinity.
   checked(sched_setaffinity(0, sizeof(cpus), &cpus));
 }
 Gpio::~Gpio() { if (fd_ >= 0) close(fd_); }

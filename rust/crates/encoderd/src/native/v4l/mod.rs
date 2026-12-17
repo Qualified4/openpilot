@@ -18,6 +18,8 @@ use std::{
     thread::JoinHandle,
 };
 
+const READ_READY: i16 = libc::POLLIN | libc::POLLRDNORM;
+const WRITE_READY: i16 = libc::POLLOUT | libc::POLLWRNORM;
 const INPUT_COUNT: usize = 7;
 const CAPTURE_COUNT: usize = 6;
 const CODEC_CONFIG: u32 = 0x0002_0000;
@@ -261,7 +263,7 @@ fn dequeue_worker(
     while !exit {
         let mut poll = libc::pollfd {
             fd: fd.as_raw_fd(),
-            events: libc::POLLIN | libc::POLLOUT,
+            events: READ_READY | WRITE_READY,
             revents: 0,
         };
         // SAFETY: [FFI boundary] one initialized descriptor lives across poll.
@@ -289,7 +291,7 @@ fn dequeue_worker(
                 super::publisher::nanos(rustix::time::ClockId::Boottime)? as f64 / 1e6
             );
         }
-        if poll.revents & libc::POLLIN != 0 {
+        if poll.revents & READ_READY != 0 {
             let packet = io::dequeue(&fd, abi::V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)?;
             let buffer = resources
                 .capture
@@ -343,7 +345,7 @@ fn dequeue_worker(
                 0,
             )?;
         }
-        if poll.revents & libc::POLLOUT != 0 {
+        if poll.revents & WRITE_READY != 0 {
             let returned = io::dequeue(&fd, abi::V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE)?;
             let mut queues = shared.lock()?;
             let input = queues
@@ -358,4 +360,17 @@ fn dequeue_worker(
         }
     }
     Ok(resources)
+}
+
+#[test]
+fn vidc_normal_and_legacy_events_are_directional() {
+    for event in [libc::POLLIN, libc::POLLRDNORM] {
+        assert_ne!(event & READ_READY, 0);
+        assert_eq!(event & WRITE_READY, 0);
+    }
+    for event in [libc::POLLOUT, libc::POLLWRNORM] {
+        assert_ne!(event & WRITE_READY, 0);
+        assert_eq!(event & READ_READY, 0);
+    }
+    assert_eq!((READ_READY | WRITE_READY) & libc::POLLERR, 0);
 }

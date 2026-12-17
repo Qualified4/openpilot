@@ -153,7 +153,7 @@ pub fn configure(
         ),
         (
             V4L2_CID_MPEG_VIDC_VIDEO_PRIORITY,
-            V4L2_MPEG_VIDC_VIDEO_PRIORITY_REALTIME_DISABLE,
+            V4L2_MPEG_VIDC_VIDEO_PRIORITY_REALTIME_ENABLE,
         ),
         (V4L2_CID_MPEG_VIDC_VIDEO_IDR_PERIOD, 1),
     ] {

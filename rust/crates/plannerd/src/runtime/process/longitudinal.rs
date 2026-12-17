@@ -135,7 +135,7 @@ impl Planner {
                 fast_reason: fast
                     .as_ref()
                     .map_or(FastReason::Inactive, |fast| fast.lead_one_reason),
-                lead_status: stopping.lead_one.status,
+                lead_status: stopping.has_lead(),
             },
         )?;
         output.send("longitudinalPlan", &bytes)?;

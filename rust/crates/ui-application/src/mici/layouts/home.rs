@@ -101,6 +101,27 @@ pub struct Version {
     pub commit: String,
     pub date: String,
 }
+impl Version {
+    fn from_params(version: String, branch: String, commit: &str, raw: &str) -> Self {
+        let date = raw
+            .trim_matches('\'')
+            .split(openpilot_ui_framework::text::whitespace)
+            .find(|part| !part.is_empty())
+            .and_then(crate::params::typed::integer_text)
+            .and_then(|v| v.parse::<i64>().ok())
+            .and_then(|t| chrono::Local.timestamp_opt(t, 0).single())
+            .filter(|t| (1..=9999).contains(&t.year()))
+            .map(|t| t.format("%b %d").to_string())
+            .unwrap_or_default();
+        Self {
+            version,
+            branch,
+            commit: commit.chars().take(7).collect(),
+            date,
+        }
+    }
+}
+
 pub struct Home {
     pub state: WidgetState,
     context: Context,
@@ -122,6 +143,7 @@ pub struct Home {
     version_label: UnifiedLabel,
     branch: UnifiedLabel,
     date: UnifiedLabel,
+    commit: UnifiedLabel,
     ip: UnifiedLabel,
     pub on_settings: Option<Callback<()>>,
     pub on_carrot_web: Option<Callback<()>>,
@@ -170,10 +192,11 @@ impl Home {
             mic: paint::texture(canvas, "icons_mici/microphone.png", (32, 46))?,
             network: NetworkIcon::new(canvas)?,
             carrot_rect: Rect::default(),
-            title: label("carrotpilot", 55.0, Font::Display, false),
+            title: label("openpilot", 55.0, Font::Display, false),
             version_label: label("", 30.0, Font::Regular, false),
             branch,
             date: label("", 30.0, Font::Regular, true),
+            commit: label("", 30.0, Font::Regular, true),
             ip: label("", 30.0, Font::Regular, true),
             on_settings: None,
             on_carrot_web: None,
@@ -187,22 +210,7 @@ impl Home {
             return Ok(None);
         }
         let raw = self.context.params.string("GitCommitDate")?;
-        let date = raw
-            .trim_matches('\'')
-            .split(openpilot_ui_framework::text::whitespace)
-            .find(|part| !part.is_empty())
-            .and_then(crate::params::typed::integer_text)
-            .and_then(|v| v.parse::<i64>().ok())
-            .and_then(|t| chrono::Local.timestamp_opt(t, 0).single())
-            .filter(|t| (1..=9999).contains(&t.year()))
-            .map(|t| format!("{}/{:02}/{:02}", t.year(), t.month(), t.day()))
-            .unwrap_or_default();
-        Ok(Some(Version {
-            version,
-            branch,
-            commit: commit.chars().take(7).collect(),
-            date,
-        }))
+        Ok(Some(Version::from_params(version, branch, &commit, &raw)))
     }
     fn refresh_params(&mut self) -> Result<(), crate::Error> {
         self.experimental = self.context.params.boolean("ExperimentalMode")?;
@@ -301,29 +309,31 @@ impl Widget for Home {
         if let Some(version) = &self.version {
             let release =
                 openpilot_runtime_version::RELEASE_BRANCHES.contains(&version.branch.as_str());
-            self.version_label.text = format!(" {}", version.version).into();
-            self.version_label.set_position(
-                float(f64::from(x) + self.title.text_width() + 8.0),
-                y + 25.0,
-            );
+            self.version_label.text = version.version.clone().into();
+            self.version_label.set_position(x, y + 67.0);
             self.version_label.render(frame, draw)?;
+            self.date.text = version.date.clone().into();
+            self.date.set_position(
+                float(f64::from(x) + self.version_label.text_width() + 10.0),
+                y + 67.0,
+            );
+            self.date.render(frame, draw)?;
+            let offset = self.version_label.text_width() + self.date.text_width() + 20.0;
             self.branch
-                .set_max_width(draw, Some(f64::from(rect.width) - 16.0));
+                .set_max_width(draw, Some((f64::from(rect.width) - 16.0 - offset).max(0.0)));
             self.branch.text = if release {
                 String::from("release").into()
             } else {
                 version.branch.clone().into()
             };
-            self.branch.set_position(x, y + 67.0);
+            self.branch
+                .set_position(float(f64::from(x) + offset), y + 67.0);
             self.branch.render(frame, draw)?;
-            self.date.text = if release {
-                version.date.clone()
-            } else {
-                format!("{} ({})", version.date, version.commit)
+            if !release {
+                self.commit.text = version.commit.clone().into();
+                self.commit.set_position(x, y + 103.0);
+                self.commit.render(frame, draw)?;
             }
-            .into();
-            self.date.set_position(x, y + 103.0);
-            self.date.render(frame, draw)?;
             self.ip.text = self.address.clone().into();
             self.ip.set_position(x, y + 139.0);
             self.ip.render(frame, draw)?;
@@ -384,4 +394,23 @@ impl Widget for Home {
         }
         Ok(RenderResult::None)
     }
+}
+
+#[test]
+fn stock_home_version_fields() {
+    let timestamp = chrono::Local
+        .with_ymd_and_hms(2026, 12, 7, 12, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    let fields = Version::from_params(
+        "1.0".into(),
+        "ccnc-hda1-rust".into(),
+        "abcdef0123",
+        &format!("'{timestamp} 2026-12-07'"),
+    );
+    assert_eq!(fields.version, "1.0");
+    assert_eq!(fields.date, "Dec 07");
+    assert_eq!(fields.commit, "abcdef0");
+    assert_eq!(fields.branch, "ccnc-hda1-rust");
 }

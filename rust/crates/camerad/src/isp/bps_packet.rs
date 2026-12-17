@@ -74,16 +74,7 @@ pub fn build(
             metadata: 0,
         },
     )?;
-    let mut generic = [0; 36];
-    u32_at(&mut generic, 0, 0x2001);
-    u64_at(&mut generic, 4, 0x01fca058);
-    u32_at(
-        &mut generic,
-        12,
-        sensor.frame_width.wrapping_mul(sensor.frame_height),
-    );
-    u64_at(&mut generic, 20, 0x38512180);
-    u64_at(&mut generic, 28, 0x38512180);
+    let generic = clock_request();
     packet.command(
         1,
         CommandBuffer {
@@ -239,4 +230,23 @@ fn output_frame(
         buffers.bps_fence,
         1,
     )
+}
+
+fn clock_request() -> [u8; 36] {
+    let mut generic = [0; 36];
+    u32_at(&mut generic, 0, 0x2001);
+    u64_at(&mut generic, 4, 0x01fca058);
+    // Request the maximum BPS clock (600 MHz) within the existing frame budget.
+    u32_at(&mut generic, 12, 20_000_000);
+    u64_at(&mut generic, 20, 0x38512180);
+    u64_at(&mut generic, 28, 0x38512180);
+    generic
+}
+
+#[test]
+fn bps_clock_request_preserves_budget_and_realtime_flag() {
+    let bytes = clock_request();
+    assert_eq!(&bytes[4..12], &0x01fca058_u64.to_le_bytes());
+    assert_eq!(&bytes[12..16], &20_000_000_u32.to_le_bytes());
+    assert_eq!(&bytes[16..20], &[0; 4]);
 }

@@ -33,8 +33,9 @@ impl Ratekeeper {
             }
         };
         self.last_monitor = clock.monotonic()?;
-        self.remaining = next - clock.monotonic()?;
-        self.next = Some(next + 0.05);
+        let now = clock.monotonic()?;
+        self.remaining = next - now;
+        self.next = Some(if self.remaining < -0.05 { now } else { next } + 0.05);
         if self.remaining < 0.0 {
             output.line(&format!(
                 "{name} lagging by {:.2} ms",
@@ -118,4 +119,25 @@ pub fn supervise(
             }
         }
     }
+}
+
+#[test]
+fn delayed_beep_does_not_replay_missed_ticks() {
+    struct At(f64);
+    impl Clock for At {
+        fn monotonic(&self) -> Result<f64, Error> {
+            Ok(self.0)
+        }
+        fn sleep(&self, _: f64) -> Result<(), Error> {
+            panic!("late tick should not sleep")
+        }
+    }
+    let mut rate = Ratekeeper {
+        next: Some(1.),
+        ..Default::default()
+    };
+    rate.keep_time(&At(1.01), &crate::Stdout, "test").unwrap();
+    assert_eq!(rate.next, Some(1.05));
+    rate.keep_time(&At(2.), &crate::Stdout, "test").unwrap();
+    assert_eq!(rate.next, Some(2.05));
 }
