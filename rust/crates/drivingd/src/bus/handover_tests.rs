@@ -143,3 +143,96 @@ fn each_topic_must_be_seen_valid_alive_and_fresh() {
         assert!(!allowed(&state, NOW + 0.249), "future {name}");
     }
 }
+
+fn controls_state_message(valid: bool, curvature: f32) -> Vec<u8> {
+    let mut message = capnp::message::Builder::new_default();
+    let mut root = message.init_root::<event::Builder>();
+    root.set_valid(valid);
+    root.init_controls_state().set_curvature(curvature);
+    capnp::serialize::write_message_to_words(&message)
+}
+
+#[test]
+fn seed_curvature_requires_lat_inactive_and_live_valid_controls_state() {
+    let inactive = Vehicle::default();
+    let mut state = inactive.state();
+    // Unseen controlsState must not seed.
+    assert_eq!(
+        Inputs::read(&state)
+            .unwrap()
+            .seed_curvature(&state)
+            .unwrap(),
+        None
+    );
+
+    // Valid, alive controlsState with latActive=false seeds exact f32 curvature.
+    state
+        .update(NOW, &[controls_state_message(true, 0.0125)])
+        .unwrap();
+    assert_eq!(
+        Inputs::read(&state)
+            .unwrap()
+            .seed_curvature(&state)
+            .unwrap(),
+        Some(f64::from(0.0125_f32))
+    );
+
+    // Invalid controlsState must not seed.
+    state
+        .update(NOW + 0.01, &[controls_state_message(false, 0.02)])
+        .unwrap();
+    assert_eq!(
+        Inputs::read(&state)
+            .unwrap()
+            .seed_curvature(&state)
+            .unwrap(),
+        None
+    );
+
+    // Non-finite curvature must not seed.
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        state
+            .update(NOW + 0.02, &[controls_state_message(true, bad)])
+            .unwrap();
+        assert_eq!(
+            Inputs::read(&state)
+                .unwrap()
+                .seed_curvature(&state)
+                .unwrap(),
+            None
+        );
+    }
+
+    // Stale controlsState must not seed.
+    state
+        .update(NOW + 0.03, &[controls_state_message(true, 0.015)])
+        .unwrap();
+    state
+        .update(NOW + 0.3, &[inactive.message("carControl", true)])
+        .unwrap();
+    assert!(!state.topic("controlsState").unwrap().alive);
+    assert_eq!(
+        Inputs::read(&state)
+            .unwrap()
+            .seed_curvature(&state)
+            .unwrap(),
+        None
+    );
+
+    // latActive=true must never seed (zero regression).
+    let active = Vehicle {
+        lateral: true,
+        ..Default::default()
+    };
+    let mut active_state = active.state();
+    active_state
+        .update(NOW, &[controls_state_message(true, 0.03)])
+        .unwrap();
+    assert_eq!(
+        Inputs::read(&active_state)
+            .unwrap()
+            .seed_curvature(&active_state)
+            .unwrap(),
+        None
+    );
+}

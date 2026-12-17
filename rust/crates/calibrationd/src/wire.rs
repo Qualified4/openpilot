@@ -1,4 +1,7 @@
-use crate::{Calibrator, Error, Odometry, Seed, Status};
+use crate::{
+    types::{BLOCK_SIZE, INPUTS_NEEDED},
+    Calibrator, Error, Odometry, Seed, Status,
+};
 use capnp::{
     message::{Builder, ReaderOptions},
     serialize,
@@ -94,7 +97,12 @@ pub fn encode(calibrator: &Calibrator, timestamp: u64, valid: bool) -> Result<Ve
     let percent = if calibrator.not_car {
         100
     } else {
-        ((i32::from(calibrator.valid_blocks) * 100 + i32::from(calibrator.idx)) / 5).min(100)
+        let block_size = i32::from(BLOCK_SIZE);
+        let total_blocks = 1 + i32::from(INPUTS_NEEDED);
+        let numerator = (i32::from(calibrator.seeded) + i32::from(calibrator.valid_blocks))
+            * block_size
+            + i32::from(calibrator.idx);
+        (100 * numerator / (total_blocks * block_size)).min(100)
     };
     let status = if calibrator.not_car {
         Status::Calibrated

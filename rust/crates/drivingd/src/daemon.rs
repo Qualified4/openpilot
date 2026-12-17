@@ -520,6 +520,7 @@ pub fn run(
                     navigation: sources.navigation,
                     radar: sources.radar,
                     lateral_active: sources.control.get_lat_active(),
+                    seed_curvature: sources.seed_curvature(&subscribers.state)?,
                     live_lateral_delay: sources.delay.get_lateral_delay().into(),
                     yellow_solid,
                     indicator: indicator::inputs(

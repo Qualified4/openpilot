@@ -75,7 +75,6 @@ impl Calibrator {
             self.reset(
                 Seed {
                     rpy: self.rpys[previous].clone(),
-                    valid_blocks: 1,
                     ..Seed::default()
                 },
                 Some(self.rpy.clone()),

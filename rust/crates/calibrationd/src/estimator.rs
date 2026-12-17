@@ -8,6 +8,7 @@ pub struct Calibrator {
     pub wide: [f64; 3],
     pub height: f64,
     pub valid_blocks: u8,
+    pub seeded: bool,
     pub idx: u8,
     pub block_idx: u8,
     pub v_ego: f64,
@@ -29,6 +30,7 @@ impl Calibrator {
             wide: [0.0; 3],
             height: 1.22,
             valid_blocks: 0,
+            seeded: false,
             idx: 0,
             block_idx: 0,
             v_ego: 0.0,
@@ -40,6 +42,7 @@ impl Calibrator {
             heights: [1.22; 50],
         };
         calibration.reset(seed, None)?;
+        calibration.seeded = calibration.valid_blocks > 0;
         calibration.update_status()?;
         Ok(calibration)
     }

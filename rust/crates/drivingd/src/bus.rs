@@ -3,8 +3,8 @@ use openpilot_cereal::{
     car_capnp::{car_control, car_state},
     custom_capnp::carrot_man,
     log_capnp::{
-        device_state, driver_monitoring_state, event, frame_data, init_data, live_calibration_data,
-        live_delay_data, radar_state, selfdrive_state,
+        controls_state, device_state, driver_monitoring_state, event, frame_data, init_data,
+        live_calibration_data, live_delay_data, radar_state, selfdrive_state,
     },
 };
 use openpilot_messaging::state::State;
@@ -17,6 +17,7 @@ pub const TOPICS: &[&str] = &[
     "liveCalibration",
     "driverMonitoringState",
     "carControl",
+    "controlsState",
     "selfdriveState",
     "liveDelay",
     "carrotMan",
@@ -33,6 +34,7 @@ pub struct Inputs<'a> {
     pub monitoring: driver_monitoring_state::Reader<'a>,
     pub selfdrive: selfdrive_state::Reader<'a>,
     pub control: car_control::Reader<'a>,
+    pub controls: controls_state::Reader<'a>,
     pub delay: live_delay_data::Reader<'a>,
     pub navigation: carrot_man::Reader<'a>,
     pub radar: radar_state::Reader<'a>,
@@ -57,6 +59,7 @@ impl<'a> Inputs<'a> {
             monitoring: topic!(state, "driverMonitoringState", DriverMonitoringState),
             selfdrive: topic!(state, "selfdriveState", SelfdriveState),
             control: topic!(state, "carControl", CarControl),
+            controls: topic!(state, "controlsState", ControlsState),
             delay: topic!(state, "liveDelay", LiveDelay),
             navigation: topic!(state, "carrotMan", CarrotMan),
             radar: topic!(state, "radarState", RadarState),
@@ -84,6 +87,24 @@ impl<'a> Inputs<'a> {
                 f64::from(self.car.get_v_ego()),
                 self.car.get_steering_pressed(),
             ))
+    }
+
+    /// commaai #39091: seed previous desired curvature from `controlsState` while
+    /// lateral control is inactive, gated on topic liveness/validity and finiteness.
+    pub fn seed_curvature(&self, state: &State) -> Result<Option<f64>, Error> {
+        let car_control = state.topic("carControl")?;
+        let controls = state.topic("controlsState")?;
+        if !(car_control.seen
+            && car_control.alive
+            && !self.control.get_lat_active()
+            && controls.seen
+            && controls.valid
+            && controls.alive)
+        {
+            return Ok(None);
+        }
+        let curvature = f64::from(self.controls.get_curvature());
+        Ok(curvature.is_finite().then_some(curvature))
     }
 
     pub fn update_calibration(
