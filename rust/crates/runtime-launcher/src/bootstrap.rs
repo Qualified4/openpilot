@@ -96,7 +96,7 @@ fn status(paths: &Paths, text: &str) -> openpilot_runtime_installer::progress::S
 
 /// Upper bound to wait for manager's health-verified trial-ready signal
 /// before aborting the trial boot so launch_openpilot.sh triggers rollback.
-const TRIAL_HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
+const TRIAL_HEALTH_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn on_trial(paths: &Paths) -> bool {
     openpilot_runtime_installer::transaction::trial_marker(&paths.repository).is_file()
@@ -216,6 +216,11 @@ fn trial_watcher_with_timeout(
     let mut retry_at: Option<Instant> = None;
     let cleanup = paths.data.join("safe_staging/.legacy-cleanup-pending");
     let mut cleanup_at = cleanup.is_file().then(Instant::now);
+    let kept_history = paths.data.join(TRIAL_HISTORY_KEPT);
+    if trial.is_some() {
+        // A timeline left by an earlier trial must not be filed with this one.
+        let _ = fs::remove_file(&kept_history);
+    }
     move |child, trial_paths| {
         if cleanup_at.is_some_and(|t| Instant::now() >= t) {
             cleanup_at =
@@ -232,6 +237,7 @@ fn trial_watcher_with_timeout(
             let limit = *deadline.get_or_insert_with(|| now + timeout);
             // Enforce expiration strictly before accepting a late ready signal.
             if !healthy && now >= limit {
+                keep_trial_history(&trial_paths.trial_ready, &kept_history);
                 return handoff::TickAction::Abort(trial_timeout_reason(
                     timeout,
                     &trial_paths.trial_ready,
@@ -300,6 +306,37 @@ fn trial_watcher_with_timeout(
             }
         }
         handoff::TickAction::Continue
+    }
+}
+
+/// Where a timed-out trial's gate timeline outlives the rollback (the trial's
+/// own copy is in a temporary directory removed when the manager stops). The
+/// next trial clears it, so it always belongs to the latest rejection.
+const TRIAL_HISTORY_KEPT: &str = "safe_staging/.trial-history";
+const TRIAL_HISTORY_LIMIT: u64 = 8 * 1024;
+
+fn keep_trial_history(trial_ready: &std::path::Path, kept: &std::path::Path) {
+    let Ok(file) = File::open(trial_ready.with_file_name("trial-history")) else {
+        return;
+    };
+    let mut history = Vec::new();
+    if std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, TRIAL_HISTORY_LIMIT),
+        &mut history,
+    )
+    .is_err()
+        || history.is_empty()
+    {
+        return;
+    }
+    let Some(parent) = kept.parent() else {
+        return;
+    };
+    let Ok(mut temp) = tempfile::NamedTempFile::new_in(parent) else {
+        return;
+    };
+    if std::io::Write::write_all(&mut temp, &history).is_ok() && temp.as_file().sync_all().is_ok() {
+        let _ = temp.persist(kept);
     }
 }
 
@@ -956,6 +993,11 @@ mod manager_trial_tests {
                 unmet.as_encoded_bytes(),
             )
             .unwrap();
+            fs::write(
+                ready_path.with_file_name("trial-history"),
+                b"t=0s boot lock not released\nt=1s holding stable 0s of 10s\n",
+            )
+            .unwrap();
         }
         let mut grandchild = None;
         if let Some(delay_ms) = env::var_os("DELTA_TEST_READY_DELAY_MS") {
@@ -1062,6 +1104,11 @@ mod manager_trial_tests {
             ),
             "unexpected error: {err}"
         );
+        assert_eq!(
+            fs::read_to_string(paths.data.join(TRIAL_HISTORY_KEPT)).unwrap(),
+            "t=0s boot lock not released\nt=1s holding stable 0s of 10s\n",
+            "the timeline outlives the trial's temporary directory"
+        );
         assert!(
             marker.exists(),
             "trial marker must remain so launch_openpilot.sh triggers rollback"
@@ -1072,16 +1119,16 @@ mod manager_trial_tests {
     fn trial_timeout_reason_names_the_bounded_last_unmet_condition() {
         let temp = tempfile::tempdir().unwrap();
         let ready = temp.path().join("trial-ready");
-        let plain = "update trial did not become healthy within 60 seconds";
-        assert_eq!(trial_timeout_reason(Duration::from_secs(60), &ready), plain);
+        let plain = "update trial did not become healthy within 120 seconds";
+        assert_eq!(trial_timeout_reason(TRIAL_HEALTH_TIMEOUT, &ready), plain);
         fs::write(temp.path().join("trial-unmet"), "  \n").unwrap();
-        assert_eq!(trial_timeout_reason(Duration::from_secs(60), &ready), plain);
+        assert_eq!(trial_timeout_reason(TRIAL_HEALTH_TIMEOUT, &ready), plain);
         fs::write(
             temp.path().join("trial-unmet"),
             format!("pandad not running\n{}", "z".repeat(1000)),
         )
         .unwrap();
-        let reason = trial_timeout_reason(Duration::from_secs(60), &ready);
+        let reason = trial_timeout_reason(TRIAL_HEALTH_TIMEOUT, &ready);
         let unmet = reason
             .strip_prefix(&format!("{plain}; last unmet: "))
             .unwrap();

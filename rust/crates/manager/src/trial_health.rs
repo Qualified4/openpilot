@@ -8,7 +8,7 @@
 use crate::Error;
 use openpilot_process_supervision::ProcessState;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -31,7 +31,87 @@ pub struct TrialHealth {
     stable_since: Option<Instant>,
     observed_pids: BTreeMap<String, i32>,
     ready_written: bool,
+    diagnostics: Diagnostics,
 }
+
+/// Timeline of the gate, so a timed-out trial names when and why the hold
+/// window last restarted, not only the condition seen at the deadline.
+#[derive(Debug, Default)]
+struct Diagnostics {
+    start: Option<Instant>,
+    holds: u32,
+    resets: u32,
+    last_reset: Option<(String, u64)>,
+    last_kind: String,
+    history: VecDeque<String>,
+}
+
+impl Diagnostics {
+    fn seconds(&self, now: Instant) -> u64 {
+        self.start
+            .map_or(0, |start| now.saturating_duration_since(start).as_secs())
+    }
+
+    fn reset(&mut self, now: Instant, reason: &str) {
+        self.resets += 1;
+        self.last_reset = Some((
+            reason.chars().take(RESET_REASON_LIMIT).collect(),
+            self.seconds(now),
+        ));
+    }
+
+    /// `t=NNs <state> | last reset <reason> @t=NNs | holds H resets R`.
+    fn summary(&self, now: Instant, unmet: &str) -> String {
+        let mut text = format!("t={}s {unmet}", self.seconds(now));
+        if let Some((reason, at)) = &self.last_reset {
+            text.push_str(&format!(" | last reset {reason} @t={at}s"));
+        }
+        text.push_str(&format!(" | holds {} resets {}", self.holds, self.resets));
+        text
+    }
+
+    /// Appends one line when the kind of state changes; returns whether it did.
+    fn transition(
+        &mut self,
+        now: Instant,
+        state: &str,
+        required: &[String],
+        states: &[ProcessState],
+    ) -> bool {
+        let kind = if state.starts_with(HOLDING) {
+            HOLDING.to_owned()
+        } else {
+            state.to_owned()
+        };
+        if kind == self.last_kind {
+            return false;
+        }
+        self.last_kind = kind;
+        let pids = required
+            .iter()
+            .map(|name| {
+                let pid = states
+                    .iter()
+                    .find(|state| state.name == *name)
+                    .filter(|state| state.running)
+                    .map_or_else(|| "-".to_owned(), |state| state.pid.to_string());
+                format!("{name}={pid}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let line = format_unmet(&format!("t={}s {state} | {pids}", self.seconds(now)));
+        if self.history.len() == HISTORY_LINES {
+            self.history.pop_front();
+        }
+        self.history.push_back(line);
+        true
+    }
+}
+
+const HOLDING: &str = "holding stable";
+const RESET_REASON_LIMIT: usize = 48;
+/// Lines kept in `trial-history`, oldest first.
+pub const HISTORY_LINES: usize = 20;
 
 impl Default for TrialHealth {
     fn default() -> Self {
@@ -53,6 +133,7 @@ impl TrialHealth {
             stable_since: None,
             observed_pids: BTreeMap::new(),
             ready_written: false,
+            diagnostics: Diagnostics::default(),
         }
     }
 
@@ -77,10 +158,13 @@ impl TrialHealth {
         self.ready_written
     }
 
-    fn revoke_and_reset(&mut self, ready_path: &Path) {
+    fn revoke_and_reset(&mut self, ready_path: &Path, now: Instant, reason: &str) {
         if self.ready_written {
             let _ = fs::remove_file(ready_path);
             self.ready_written = false;
+        }
+        if self.stable_since.is_some() {
+            self.diagnostics.reset(now, reason);
         }
         self.stable_since = None;
         self.observed_pids.clear();
@@ -96,20 +180,24 @@ impl TrialHealth {
         let Some(ready_path) = self.ready_file.clone() else {
             return Ok(false);
         };
+        self.diagnostics.start.get_or_insert(now);
         let committed = self.ready_written;
-        let unmet = match self.step(&ready_path, now, device_state_recent, required, states) {
-            Ok(Some(unmet)) => unmet,
-            Ok(None) => {
-                record_unmet(&ready_path, None);
-                return Ok(!committed && self.ready_written);
-            }
-            Err(error) => {
-                record_unmet(&ready_path, Some(&format!("commit error: {error}")));
-                return Err(error);
-            }
-        };
-        record_unmet(&ready_path, Some(&unmet));
-        Ok(false)
+        let (result, unmet) =
+            match self.step(&ready_path, now, device_state_recent, required, states) {
+                Ok(Some(unmet)) => (Ok(false), Some(unmet)),
+                Ok(None) => (Ok(!committed && self.ready_written), None),
+                Err(error) => {
+                    let unmet = format!("commit error: {error}");
+                    (Err(error), Some(unmet))
+                }
+            };
+        let state = unmet.as_deref().unwrap_or("ready");
+        if self.diagnostics.transition(now, state, required, states) {
+            write_history(&ready_path, &self.diagnostics.history);
+        }
+        let summary = unmet.map(|unmet| self.diagnostics.summary(now, &unmet));
+        record_unmet(&ready_path, summary.as_deref());
+        result
     }
 
     /// Advances the gate; `Some` names the condition still unmet, `None`
@@ -132,22 +220,24 @@ impl TrialHealth {
             None
         };
         if let Some(unmet) = unmet {
-            self.revoke_and_reset(ready_path);
+            self.revoke_and_reset(ready_path, now, &unmet);
             return Ok(Some(unmet));
         }
 
         let mut current_pids = BTreeMap::new();
         for name in required {
             let Some(state) = states.iter().find(|state| state.name == *name) else {
-                self.revoke_and_reset(ready_path);
-                return Ok(Some(format!("{name} not started")));
+                let unmet = format!("{name} not started");
+                self.revoke_and_reset(ready_path, now, &unmet);
+                return Ok(Some(unmet));
             };
             if !state.running || !state.should_be_running || state.pid <= 0 {
-                self.revoke_and_reset(ready_path);
-                return Ok(Some(format!(
+                let unmet = format!(
                     "{name} not running (pid {}, exit {})",
                     state.pid, state.exit_code
-                )));
+                );
+                self.revoke_and_reset(ready_path, now, &unmet);
+                return Ok(Some(unmet));
             }
             current_pids.insert(name.clone(), state.pid);
         }
@@ -155,22 +245,24 @@ impl TrialHealth {
         if let Some(ui_path) = self.ui_ready_file.as_deref() {
             let ui_pid = current_pids.get("ui").copied();
             if !ui_ready_valid(ui_path, ui_pid) {
-                self.revoke_and_reset(ready_path);
-                return Ok(Some(format!(
-                    "UI first frame missing (ui pid {})",
-                    ui_pid.unwrap_or(0)
-                )));
+                let unmet = format!("UI first frame missing (ui pid {})", ui_pid.unwrap_or(0));
+                self.revoke_and_reset(ready_path, now, &unmet);
+                return Ok(Some(unmet));
             }
         }
 
         if self.observed_pids != current_pids {
             // A process started or restarted with a new PID: revoke any prior
             // readiness marker and restart the continuous hold window.
-            let changed = restarted(&self.observed_pids, &current_pids);
-            self.revoke_and_reset(ready_path);
+            let unmet = format!(
+                "unstable: {}",
+                restarted(&self.observed_pids, &current_pids)
+            );
+            self.revoke_and_reset(ready_path, now, &unmet);
             self.observed_pids = current_pids;
             self.stable_since = Some(now);
-            return Ok(Some(format!("unstable: {changed}")));
+            self.diagnostics.holds += 1;
+            return Ok(Some(unmet));
         }
 
         if self.ready_written {
@@ -181,7 +273,7 @@ impl TrialHealth {
         let held = now.saturating_duration_since(since);
         if held < self.hold_duration {
             return Ok(Some(format!(
-                "holding stable {}s of {}s",
+                "{HOLDING} {}s of {}s",
                 held.as_secs(),
                 self.hold_duration.as_secs()
             )));
@@ -205,6 +297,21 @@ pub fn unmet_path(ready_path: &Path) -> PathBuf {
 
 /// Upper bound of a recorded unmet condition, so the rollback reason keeps it.
 pub const UNMET_LIMIT: usize = 160;
+
+/// Where the manager keeps the gate's last [`HISTORY_LINES`] state changes,
+/// beside the trial-ready file, so the launcher can keep them on a rollback.
+pub fn history_path(ready_path: &Path) -> PathBuf {
+    ready_path.with_file_name("trial-history")
+}
+
+fn write_history(ready_path: &Path, history: &VecDeque<String>) {
+    let mut text = String::new();
+    for line in history {
+        text.push_str(line);
+        text.push('\n');
+    }
+    let _ = write_atomic(&history_path(ready_path), text.as_bytes());
+}
 
 fn record_unmet(ready_path: &Path, unmet: Option<&str>) {
     let path = unmet_path(ready_path);
@@ -515,32 +622,45 @@ mod tests {
         let t0 = Instant::now();
 
         assert!(!health.observe(t0, true, &required, &states).unwrap());
-        assert_eq!(read(), "boot lock not released");
+        assert_eq!(read(), "t=0s boot lock not released | holds 0 resets 0");
         health.mark_boot_lock_released();
         assert!(!health.observe(t0, false, &required, &states).unwrap());
-        assert_eq!(read(), "deviceState not recent");
+        assert_eq!(read(), "t=0s deviceState not recent | holds 0 resets 0");
         states[2].running = false;
         states[2].exit_code = -9;
         assert!(!health.observe(t0, true, &required, &states).unwrap());
-        assert_eq!(read(), "pandad not running (pid 103, exit -9)");
+        assert_eq!(
+            read(),
+            "t=0s pandad not running (pid 103, exit -9) | holds 0 resets 0"
+        );
         states.remove(2);
         assert!(!health.observe(t0, true, &required, &states).unwrap());
-        assert_eq!(read(), "pandad not started");
+        assert_eq!(read(), "t=0s pandad not started | holds 0 resets 0");
         let states = healthy_states(101);
         assert!(!health.observe(t0, true, &required, &states).unwrap());
-        assert_eq!(read(), "UI first frame missing (ui pid 101)");
+        assert_eq!(
+            read(),
+            "t=0s UI first frame missing (ui pid 101) | holds 0 resets 0"
+        );
         fs::write(&ui_ready, "pid=101\n").unwrap();
         assert!(!health.observe(t0, true, &required, &states).unwrap());
-        assert!(read().starts_with("unstable: carrot_server pid 105, cweb_push pid 104"));
+        assert!(read().starts_with("t=0s unstable: carrot_server pid 105, cweb_push pid 104"));
+        assert!(read().ends_with(" | holds 1 resets 0"));
         let mut restarted = states.clone();
         restarted[1].pid = 202;
         let t1 = t0 + Duration::from_secs(3);
         assert!(!health.observe(t1, true, &required, &restarted).unwrap());
-        assert_eq!(read(), "unstable: hardwared pid 102->202");
+        assert_eq!(
+            read(),
+            "t=3s unstable: hardwared pid 102->202 | last reset unstable: hardwared pid 102->202 @t=3s | holds 2 resets 1"
+        );
         assert!(!health
             .observe(t1 + Duration::from_secs(4), true, &required, &restarted)
             .unwrap());
-        assert_eq!(read(), "holding stable 4s of 10s");
+        assert_eq!(
+            read(),
+            "t=7s holding stable 4s of 10s | last reset unstable: hardwared pid 102->202 @t=3s | holds 2 resets 1"
+        );
         assert!(health
             .observe(t1 + Duration::from_secs(10), true, &required, &restarted)
             .unwrap());
@@ -555,7 +675,7 @@ mod tests {
         left.sort();
         assert_eq!(
             left,
-            ["trial-ready", "ui-first-frame"],
+            ["trial-history", "trial-ready", "ui-first-frame"],
             "no temporary files remain"
         );
         assert!(!health
@@ -566,5 +686,57 @@ mod tests {
         let line = format_unmet(&long);
         assert_eq!(line.chars().count(), UNMET_LIMIT);
         assert!(line.starts_with("x y"));
+    }
+
+    #[test]
+    fn keeps_a_timeline_that_names_each_hold_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("trial-ready");
+        let ui_ready = dir.path().join("ui-first-frame");
+        fs::write(&ui_ready, "pid=101\n").unwrap();
+        let unmet = unmet_path(&ready);
+        let read = || fs::read_to_string(&unmet).unwrap();
+        let mut health =
+            TrialHealth::new(Some(ready.clone()), Some(ui_ready), Duration::from_secs(10));
+        health.mark_boot_lock_released();
+        let required = core_required();
+        let states = healthy_states(101);
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+
+        // deviceState flaps every 8s: the hold never finishes, and each
+        // restart is counted and named with the second it happened.
+        for cycle in 0..6u64 {
+            let base = cycle * 9;
+            assert!(!health.observe(at(base), true, &required, &states).unwrap());
+            assert!(!health
+                .observe(at(base + 8), true, &required, &states)
+                .unwrap());
+            assert!(read().starts_with(&format!("t={}s holding stable 8s of 10s", base + 8)));
+            assert!(!health
+                .observe(
+                    at(base + 9) - Duration::from_millis(500),
+                    false,
+                    &required,
+                    &states
+                )
+                .unwrap());
+        }
+        assert!(!health.observe(at(54), true, &required, &states).unwrap());
+        assert!(!health.observe(at(54), true, &required, &states).unwrap());
+        assert_eq!(
+            read(),
+            "t=54s holding stable 0s of 10s | last reset deviceState not recent @t=53s | holds 7 resets 6"
+        );
+
+        let history = fs::read_to_string(history_path(&ready)).unwrap();
+        let lines: Vec<_> = history.lines().collect();
+        assert_eq!(lines.len(), HISTORY_LINES, "bounded to the newest lines");
+        assert_eq!(
+            lines.last().copied(),
+            Some("t=54s holding stable 0s of 10s | ui=101 hardwared=102 pandad=103 cweb_push=104 carrot_server=105")
+        );
+        assert!(lines.contains(&"t=53s deviceState not recent | ui=101 hardwared=102 pandad=103 cweb_push=104 carrot_server=105"));
+        assert!(lines.iter().all(|line| line.chars().count() <= UNMET_LIMIT));
     }
 }
