@@ -669,6 +669,16 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *to_push) {
 
 }
 
+static int hyundai_canfd_accel_raw(const CANPacket_t *pkt) {
+  const uint32_t encoded = ((GET_BYTE(pkt, 17) & 0x7U) << 8U) | GET_BYTE(pkt, 16);
+  return (int)encoded - 1023;
+}
+
+static int hyundai_canfd_accel_val(const CANPacket_t *pkt) {
+  const uint32_t encoded = (GET_BYTE(pkt, 18) << 4U) | (GET_BYTE(pkt, 17) >> 4U);
+  return (int)encoded - 1023;
+}
+
 static bool hyundai_canfd_tx_hook(const CANPacket_t *to_send_const) {
   CANPacket_t* to_send = (CANPacket_t*)to_send_const;
 
@@ -809,9 +819,8 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *to_send_const) {
 
   // ACCEL: safety check
   if (addr == 0x1a0) {
-    int desired_accel_raw = (((GET_BYTE(to_send, 17) & 0x7U) << 8) | GET_BYTE(to_send, 16)) - 1023U;
-    int desired_accel_val = ((GET_BYTE(to_send, 18) << 4) | (GET_BYTE(to_send, 17) >> 4)) - 1023U;
-
+    const int desired_accel_raw = hyundai_canfd_accel_raw(to_send);
+    const int desired_accel_val = hyundai_canfd_accel_val(to_send);
 
     if (hyundai_longitudinal) {
       int cruise_status = ((GET_BYTE(to_send, 8) >> 4) & 0x7U);

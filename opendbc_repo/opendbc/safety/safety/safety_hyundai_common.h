@@ -80,6 +80,10 @@ void hyundai_common_cruise_state_check(const bool cruise_engaged) {
       hyundai_last_button_interaction = 0U; // carrot
     //if (cruise_engaged && !cruise_engaged_prev && (hyundai_last_button_interaction < HYUNDAI_PREV_BUTTON_SAMPLES)) {
     if (cruise_engaged) {
+      // A sustained ACC status is not another engagement attempt.
+      if (!cruise_engaged_prev) {
+        heartbeat_engaged_mismatches = 0U;
+      }
       controls_allowed = true;
     }
 
@@ -109,6 +113,8 @@ void hyundai_common_cruise_buttons_check(const int cruise_button, const bool mai
     bool set = (cruise_button != HYUNDAI_BTN_SET) && (cruise_button_prev == HYUNDAI_BTN_SET);
     bool res = (cruise_button != HYUNDAI_BTN_RESUME) && (cruise_button_prev == HYUNDAI_BTN_RESUME);
     if (set || res) {
+      // A previous attempt may have been rejected while controls remained allowed.
+      heartbeat_engaged_mismatches = 0U;
       controls_allowed = true;
     }
 
