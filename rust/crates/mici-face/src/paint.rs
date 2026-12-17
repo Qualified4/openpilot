@@ -53,6 +53,9 @@ const CW: f32 = DSIZE * 0.600 * 1.04;
 /// Mockup corner number scale and baseline (`SC`, `cy0`).
 const SC: f32 = 0.3;
 const CY0: f32 = 228.0;
+// Nunito digits reach 0.011 em below baseline. Reserve the raster edge too.
+const DESCENT: f32 = 0.02;
+const CORNER_BOTTOM: f32 = H - 1.0;
 /// Left edge of the corner numbers.
 const CX0: f32 = 20.0;
 /// The set speed beside a limit: smaller, fainter, and this far from it.
@@ -1888,15 +1891,15 @@ impl Painter {
         Ok(width)
     }
 
-    /// The set speed at rest in the corner, or the limit that slows the car with the set speed beside
-    /// it. A limit still in `landing_flight` from the centre (0 to 1) is drawn there.
+    /// A limit still in flight is drawn separately. Its right and bottom edges
+    /// determine how far the set speed must move before their rows meet.
     #[allow(clippy::too_many_arguments)]
     fn corner_speeds(
         &self,
         pen: &mut Pen<'_>,
         rig: &Rig,
         pal: &Palette,
-        landing_flight: Option<f32>,
+        landing_flight: Option<(f32, f32)>,
         setting_in_flight: bool,
         y: f32,
         k: f32,
@@ -1923,7 +1926,7 @@ impl Painter {
                     limit.get(j..j + 1).unwrap_or(""),
                     DSIZE * sc,
                     left + (j as f32 + 0.5) * CW * sc,
-                    y,
+                    y.min(CORNER_BOTTOM),
                     Align::Center,
                     false,
                     true,
@@ -1936,9 +1939,24 @@ impl Painter {
             return Ok(());
         }
         let sc = lerp(SC, corner::side_scale(pair.lift), qc);
-        // A limit coming in is still larger than its place: leave it more room.
-        let room = landing_flight.map_or(0.0, |at| 22.0 * sin(PI * clamp(at, 0.0, 1.0)));
-        let left = CX0 + (limit_width + SIDE_GAP + room) * q.min(1.0);
+        let mut left = CX0 + (limit_width + SIDE_GAP) * q.min(1.0);
+        if let Some((right, bottom)) = landing_flight {
+            // Move the whole row together, including any outgoing higher place.
+            let mut shift = 0.0_f32;
+            for (place, digit) in pair.set.iter().enumerate() {
+                let x = left + (pair.set_len - place as f32 - 0.5) * CW * sc;
+                for (ch, size, shown, dy) in corner_slot(digit, place) {
+                    if ch.is_some() && shown > 0.0 && size > 0.01 {
+                        let top = corner_baseline(y, sc, size, dy) - 0.73 * DSIZE * sc * size;
+                        let gap = x - CW * sc * size * 0.5 - right;
+                        // Start one half digit before contact, settle at the normal slot.
+                        shift =
+                            shift.max((2.0 - gap) * ease(1.0 + (bottom - top) / (0.5 * CAP * sc)));
+                    }
+                }
+            }
+            left += shift;
+        }
         let alone = rig.targets.corner_target.is_none() && q <= 0.02;
         let color = if alone {
             rig.colors.get(SPD).copied().unwrap_or(pal.mint)
@@ -1951,15 +1969,13 @@ impl Painter {
                 let Some(n) = ch.map(usize::from).filter(|_| size > 0.01) else {
                     continue;
                 };
-                // The old digit shrinks about its own middle, as in the big number.
-                let rise = CAP * sc * (dy - (1.0 - size) / 2.0);
                 self.font_text(
                     pen,
                     Face::Num,
                     "0123456789".get(n..n + 1).unwrap_or(""),
                     DSIZE * sc * size,
                     left + (pair.set_len - place as f32 - 0.5) * CW * sc,
-                    y + rise,
+                    corner_baseline(y, sc, size, dy),
                     Align::Center,
                     false,
                     true,
@@ -2512,7 +2528,7 @@ impl Painter {
             // The whole number pops about its middle while it rises into place.
             let sc = cue::pop(rig.number_age, 0.78, 1.05, NUMBER_IN);
             let rise = 7.0 * (1.0 - ease(rig.number_age / NUMBER_IN));
-            let rev = ease(rig.number_age / 0.1);
+            let rev = rig.number_alpha();
             for (place, digit) in rig.digits.iter().enumerate() {
                 if digit.current.is_none() && digit.previous.is_none() {
                     continue;
@@ -2720,6 +2736,7 @@ impl Painter {
         };
         let corner = |i: f32| left + (len.round() - i - 0.5) * CW * scale;
         let digit_at = |j: usize| digits.get(j..j + 1).unwrap_or("");
+        let mut landing_flight = None;
         if back && nm > 0.02 {
             // With no speed waiting in the corner there is nowhere to fly to: it fades where it is.
             let lands = rig.warning_glide || tg.props[p::SPD] > 0.0;
@@ -2728,15 +2745,19 @@ impl Painter {
             // Beside a limit it lands as the corner pair draws it there, so nothing flips on landing.
             let (ink, fade) =
                 corner::landing(beside, col(NUM), col(SPD), pal.mint, ek, rig.pair.lift);
+            let size = lerp(1.0, scale, ek) * sc;
+            let x = |i| lerp(fx + (cell_x(i) - fx) * sc, corner(i), ek);
+            let y = lerp(base - CAP * 0.5 * (1.0 - sc), CY0, ek) - sin(PI * ek) * 28.0;
+            landing_flight = Some((x(0.0) + CW * size * 0.5, y + DESCENT * DSIZE * size));
             for j in 0..n_dig {
                 let i = (n_dig - 1 - j) as f32;
                 self.font_text(
                     pen,
                     Face::Num,
                     digit_at(j),
-                    DSIZE * lerp(1.0, scale, ek) * sc,
-                    lerp(fx + (cell_x(i) - fx) * sc, corner(i), ek),
-                    lerp(base - CAP * 0.5 * (1.0 - sc), CY0, ek) - sin(PI * ek) * 28.0,
+                    DSIZE * size,
+                    x(i),
+                    y,
                     Align::Center,
                     false,
                     true,
@@ -2747,9 +2768,8 @@ impl Painter {
         }
         if a(p::SPD) > 0.01 {
             let k = a(p::SPD);
-            let y = CY0 + (1.0 - clamp(k, 0.0, 1.0)) * 20.0;
+            let y = lerp(CORNER_BOTTOM, CY0, k);
             let num_active = nm > 0.02;
-            let landing_flight = (back && nm > 0.02).then_some(glide);
             let setting_in_flight =
                 ((!back && rig.number_age > 0.0) || (back && nm > 0.02)) && tg.setting_up();
             // set speed ⇄ lateral-only dash cross-fade, each sliding a little as it goes
@@ -3206,6 +3226,11 @@ fn slot(digit: &Digit, place: usize) -> [(Option<u8>, f32, f32, f32); 2] {
             travel * (1.0 - back_out(grow)),
         ),
     ]
+}
+
+// Shrink about the old digit centre and budget for slide and roll together.
+fn corner_baseline(y: f32, sc: f32, size: f32, dy: f32) -> f32 {
+    (y + CAP * sc * (dy - (1.0 - size) / 2.0)).min(CORNER_BOTTOM)
 }
 
 /// Corner set-speed digit roll without the 0.08 s transparent gap of `slot()`, so rapid taps

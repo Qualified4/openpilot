@@ -76,7 +76,7 @@ mod tests {
         let dt = 0.05;
         let mut pair = CornerPair::new();
         for _ in 0..20 {
-            pair.update(&slowing(80), false, false, false, true, dt);
+            pair.update(&slowing(80), None, false, false, true, dt);
         }
         assert!((side_scale(pair.lift) - SIDE).abs() < 1e-4, "rests at SIDE");
         assert!((side_alpha(pair.lift) - SIDE_ALPHA).abs() < 1e-4);
@@ -86,7 +86,7 @@ mod tests {
         let mut last = side_scale(pair.lift);
         for i in 0..30 {
             let set = 81 + i / 6;
-            pair.update(&slowing(set), false, false, false, true, dt);
+            pair.update(&slowing(set), None, false, false, true, dt);
             let now = side_scale(pair.lift);
             assert!((now - last).abs() < SIDE * 0.2, "no jump: {last} → {now}");
             last = now;
@@ -103,7 +103,7 @@ mod tests {
         );
         // Let go: it stays up for 1.1 s (22 frames), then shrinks back to SIDE smoothly.
         for i in 0..50 {
-            pair.update(&slowing(85), false, false, false, true, dt);
+            pair.update(&slowing(85), None, false, false, true, dt);
             let now = side_scale(pair.lift);
             assert!((now - last).abs() < SIDE * 0.2, "{i}: {last} → {now}");
             assert!(i < 22 || now <= last + 1e-6, "{i}: {last} → {now}");
@@ -118,16 +118,16 @@ mod tests {
         let dt = 0.05;
         let mut pair = CornerPair::new();
         for _ in 0..10 {
-            pair.update(&slowing(80), false, false, false, true, dt);
+            pair.update(&slowing(80), None, false, false, true, dt);
         }
         // Set speed changes while hidden (in centre / flying home) for 4 s: hold must not drain.
         for _ in 0..80 {
-            pair.update(&slowing(85), true, true, true, true, dt);
+            pair.update(&slowing(85), Some(1.0), true, true, true, dt);
         }
         assert!(pair.lift > 0.99, "lifted during flight: {}", pair.lift);
         // Once landed (hidden=false), it stays lifted for ~1.1 s before settling.
         for _ in 0..20 {
-            pair.update(&slowing(85), false, false, false, true, dt);
+            pair.update(&slowing(85), None, false, false, true, dt);
             assert!(
                 pair.lift > 0.99,
                 "still lifted after landing: {}",
@@ -135,7 +135,7 @@ mod tests {
             );
         }
         for _ in 0..35 {
-            pair.update(&slowing(85), false, false, false, true, dt);
+            pair.update(&slowing(85), None, false, false, true, dt);
         }
         assert!(pair.lift < 0.02, "settled after hold: {}", pair.lift);
     }
@@ -148,7 +148,7 @@ mod tests {
                 corner_set: Some(80 + i / 4),
                 ..Targets::default()
             };
-            pair.update(&t, false, false, false, true, 0.05);
+            pair.update(&t, None, false, false, true, 0.05);
             assert_eq!(pair.lift, 0.0);
         }
     }

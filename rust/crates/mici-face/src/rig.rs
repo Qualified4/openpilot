@@ -225,18 +225,19 @@ impl CornerPair {
         (self.split.x, self.split.v, self.split.t) = (at, 0.0, at);
     }
 
-    /// `big`: a number is up in the centre. `flying`: it is still on its way to the corner.
+    /// `centre`: reveal alpha while a number is requested in the centre. `flying`: it is still on its way to the corner.
     /// `setting_in_flight`: the set speed itself is visibly up in the centre or flying home.
     /// `painted`: the corner shows numbers at all.
     pub(crate) fn update(
         &mut self,
         tg: &Targets,
-        big: bool,
+        centre: Option<f32>,
         flying: bool,
         setting_in_flight: bool,
         painted: bool,
         dt: f32,
     ) {
+        let big = centre.is_some();
         if tg.corner_target.is_none() {
             self.lift_hold = 0.0;
         }
@@ -244,6 +245,9 @@ impl CornerPair {
             // The set speed has the centre: the pair clears out as it stood.
             self.opacity = if self.split.x > 0.02 {
                 (self.opacity - dt / Self::FADE).max(0.0)
+            } else if let (Some(alpha), Some(_)) = (centre, tg.corner_set) {
+                // Keep the last value until the spring actually reveals the new digits.
+                self.opacity.min(1.0 - alpha)
             } else {
                 0.0
             };
@@ -451,6 +455,10 @@ impl Rig {
         let nm = &mut self.face[F::Nm as usize];
         (nm.x, nm.v) = (0.0, 0.0);
         self.number_age = 0.0;
+    }
+
+    pub(crate) fn number_alpha(&self) -> f32 {
+        ease(self.number_age / 0.1)
     }
 
     pub fn v(&self, key: F) -> f32 {
@@ -877,7 +885,7 @@ impl Rig {
             ((!back && self.number_age > 0.0) || (back && nm.x > 0.02)) && targets.setting_up();
         self.pair.update(
             &targets,
-            !back,
+            (!back).then(|| self.number_alpha()),
             nm.x > 0.02,
             setting_in_flight,
             self.prop(p::SPD) > 0.01 && self.prop(p::DASH) < 0.99,

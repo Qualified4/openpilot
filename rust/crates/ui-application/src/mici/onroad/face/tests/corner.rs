@@ -452,6 +452,7 @@ struct DrawnDigit {
     digit: u8,
     left: f32,
     right: f32,
+    baseline: f32,
     size: f32,
     rgba: [u8; 4],
 }
@@ -500,6 +501,7 @@ mod digit_boxes {
                     digit: b[0],
                     left: text.position.x,
                     right: text.position.x + w,
+                    baseline: text.position.y + 0.8 * text.size,
                     size: text.size,
                     rgba: text.color.to_le_bytes(),
                 });
@@ -1822,4 +1824,95 @@ fn rapid_tapping_set_speed_while_slowing_never_blanks() {
         transition_blanks, 0,
         "steady-limit rapid tap had {transition_blanks} blank frames"
     );
+}
+
+#[test]
+fn audit_landing_digits_clear_the_set_speed() {
+    for (limit, set) in [(52., 60.), (31., 50.), (31., 60.), (70., 80.), (105., 130.)] {
+        let mut st = Stage::new(set);
+        let mut flights = 0;
+        for _ in 0..120 {
+            st.step(Signals {
+                desired_speed: limit,
+                camera_limit: (limit / 1.05_f32).round() as i32,
+                ..limited(set)
+            });
+            if st.big() || st.rig.v(F::Nm) <= 0.02 {
+                continue;
+            }
+            let digits = DigitBoxes::paint(&mut st).0;
+            let count = if limit >= 100. { 3 } else { 2 };
+            assert_eq!(digits.len(), count * 2);
+            let (flying, waiting) = digits.split_at(count);
+            for f in flying {
+                for w in waiting {
+                    assert!(
+                        f.baseline + 0.02 * f.size < w.baseline - 0.73 * w.size
+                            || f.right <= w.left
+                            || w.right <= f.left,
+                        "{limit}/{set}: {f:?} vs {w:?}"
+                    );
+                }
+            }
+            flights += 1;
+        }
+        assert!(flights > 5, "{limit}/{set}: {flights}");
+    }
+}
+
+#[test]
+fn audit_speedup_crossfades_without_blanking() {
+    let mut st = Stage::new(50.);
+    let mut blended = false;
+    for _ in 0..45 {
+        st.step(open(55.));
+        let drawn = DigitBoxes::paint(&mut st).0;
+        let alpha = |big| {
+            drawn
+                .iter()
+                .filter(|d| (d.size > 50.) == big)
+                .map(|d| d.rgba[3])
+                .max()
+                .unwrap_or(0)
+        };
+        assert!(alpha(false).saturating_add(alpha(true)) >= 245, "{drawn:?}");
+        blended |= alpha(false) > 0 && alpha(true) > 0;
+    }
+    assert!(blended);
+}
+
+#[test]
+fn audit_corner_digits_stay_inside_the_display() {
+    let mut st = Stage::new(50.);
+    let mut fading = false;
+    for enabled in [false, true] {
+        for _ in 0..30 {
+            st.step(Signals {
+                enabled,
+                long_active: enabled,
+                ..open(50.)
+            });
+            for d in DigitBoxes::paint(&mut st).0 {
+                fading |= d.rgba[3] < 250;
+                assert!(d.baseline + 0.02 * d.size <= H, "{d:?}");
+            }
+        }
+    }
+    assert!(fading);
+    // Include the extra vertical travel of both incoming and outgoing digits.
+    let mut rolled = false;
+    let mut st = paired();
+    for (limit, set) in [(104., 135.), (102., 130.)] {
+        for _ in 0..8 {
+            st.step(Signals {
+                desired_speed: limit,
+                ..limited(set)
+            });
+            rolled |= st.rolling();
+            for d in DigitBoxes::paint(&mut st).0 {
+                assert!(d.baseline + 0.02 * d.size <= H, "{d:?}");
+            }
+        }
+    }
+    assert!(rolled);
 }
