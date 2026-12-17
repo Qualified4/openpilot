@@ -1,6 +1,5 @@
 //! Source: selfdrive/ui/mici/layouts/home.py (MIT).
 use crate::{context::Context, paint, params::Read, state::messages};
-use chrono::{Datelike, TimeZone};
 use openpilot_ui_framework::{
     assets::Texture,
     callback::Callback,
@@ -94,62 +93,17 @@ impl NetworkIcon {
         )
     }
 }
-#[derive(serde::Serialize)]
-pub struct Version {
-    pub version: String,
-    pub branch: String,
-    pub commit: String,
-    pub date: String,
-}
-impl Version {
-    fn from_params(version: String, branch: String, commit: &str, raw: &str) -> Self {
-        let date = raw
-            .trim_matches('\'')
-            .split(openpilot_ui_framework::text::whitespace)
-            .find(|part| !part.is_empty())
-            .and_then(crate::params::typed::integer_text)
-            .and_then(|v| v.parse::<i64>().ok())
-            .and_then(|t| chrono::Local.timestamp_opt(t, 0).single())
-            .filter(|t| (1..=9999).contains(&t.year()))
-            .map(|t| t.format("%b %d").to_string())
-            .unwrap_or_default();
-        Self {
-            version,
-            branch,
-            commit: commit.chars().take(7).collect(),
-            date,
-        }
-    }
+
+const FOOTER_HEIGHT: f32 = 48.0;
+
+struct HomeLabels {
+    title: UnifiedLabel,
+    version: UnifiedLabel,
+    ip: UnifiedLabel,
 }
 
-pub struct Home {
-    pub state: WidgetState,
-    context: Context,
-    pub last_refresh: f64,
-    pub version: Option<Version>,
-    pub experimental: bool,
-    pub address: String,
-    mouse_down: Option<f64>,
-    pub did_long_press: bool,
-    pressed_previous: bool,
-    carrot_pressed: bool,
-    settings: Texture,
-    carrot: Texture,
-    experimental_icon: Texture,
-    mic: Texture,
-    network: NetworkIcon,
-    pub carrot_rect: Rect,
-    title: UnifiedLabel,
-    version_label: UnifiedLabel,
-    branch: UnifiedLabel,
-    date: UnifiedLabel,
-    commit: UnifiedLabel,
-    ip: UnifiedLabel,
-    pub on_settings: Option<Callback<()>>,
-    pub on_carrot_web: Option<Callback<()>>,
-}
-impl Home {
-    pub fn new(context: Context, canvas: &mut Canvas) -> Result<Self, Error> {
+impl HomeLabels {
+    fn new() -> Self {
         fn label(value: &str, size: f64, font: Font, gray: bool) -> UnifiedLabel {
             let mut l = UnifiedLabel::new(value);
             l.size = size;
@@ -167,17 +121,53 @@ impl Home {
             }
             l
         }
-        let mut branch = label("", 30.0, Font::Regular, true);
-        branch.scroll = true;
-        branch.wrap = true;
-        branch.max_width = None;
+        Self {
+            title: label("openpilot", 96.0, Font::Bold, false),
+            version: label("", 36.0, Font::Regular, false),
+            ip: label("Offline", 26.0, Font::Regular, true),
+        }
+    }
+
+    fn layout(&mut self, rect: Rect, title_font: Font) {
+        // v1.0 uses y=-16. At 96 px the first ink of "i" is 15 px below
+        // the Inter origin but only 6 px below the KaiGen locale fallback.
+        let fallback = title_font == Font::Display;
+        let x = rect.x + 6.0;
+        self.title
+            .set_position(x, rect.y - if fallback { 2.0 } else { 12.0 });
+        self.version
+            .set_position(x, rect.y + if fallback { 108.0 } else { 96.0 });
+        self.ip
+            .set_position(x, rect.y + if fallback { 152.0 } else { 144.0 });
+    }
+}
+
+pub struct Home {
+    pub state: WidgetState,
+    context: Context,
+    pub last_refresh: f64,
+    pub experimental: bool,
+    mouse_down: Option<f64>,
+    pub did_long_press: bool,
+    pressed_previous: bool,
+    carrot_pressed: bool,
+    settings: Texture,
+    carrot: Texture,
+    experimental_icon: Texture,
+    mic: Texture,
+    network: NetworkIcon,
+    pub carrot_rect: Rect,
+    labels: HomeLabels,
+    pub on_settings: Option<Callback<()>>,
+    pub on_carrot_web: Option<Callback<()>>,
+}
+impl Home {
+    pub fn new(context: Context, canvas: &mut Canvas) -> Result<Self, Error> {
         Ok(Self {
             state: WidgetState::default(),
             context,
             last_refresh: 0.0,
-            version: None,
             experimental: false,
-            address: "Offline".into(),
             mouse_down: None,
             did_long_press: false,
             pressed_previous: false,
@@ -192,27 +182,20 @@ impl Home {
             mic: paint::texture(canvas, "icons_mici/microphone.png", (32, 46))?,
             network: NetworkIcon::new(canvas)?,
             carrot_rect: Rect::default(),
-            title: label("openpilot", 55.0, Font::Display, false),
-            version_label: label("", 30.0, Font::Regular, false),
-            branch,
-            date: label("", 30.0, Font::Regular, true),
-            commit: label("", 30.0, Font::Regular, true),
-            ip: label("", 30.0, Font::Regular, true),
+            labels: HomeLabels::new(),
             on_settings: None,
             on_carrot_web: None,
         })
     }
-    fn read_version(&self) -> Result<Option<Version>, crate::Error> {
-        let version = self.context.params.string("Version")?;
-        let branch = self.context.params.string("GitBranch")?;
-        let commit = self.context.params.string("GitCommit")?;
-        if version.is_empty() || branch.is_empty() || commit.is_empty() {
-            return Ok(None);
-        }
-        let raw = self.context.params.string("GitCommitDate")?;
-        Ok(Some(Version::from_params(version, branch, &commit, &raw)))
-    }
     fn refresh_params(&mut self) -> Result<(), crate::Error> {
+        self.labels.version.text = self.context.params.string("Version")?.into();
+        let address = self.context.memory.string("NetworkAddress")?;
+        let address = openpilot_ui_framework::text::trim(&address);
+        self.labels.ip.text = match address {
+            "" | "0.0.0.0" => String::from("Offline"),
+            _ => address.to_owned(),
+        }
+        .into();
         self.experimental = self.context.params.boolean("ExperimentalMode")?;
         Ok(())
     }
@@ -225,11 +208,7 @@ impl Widget for Home {
         &mut self.state
     }
     fn show(&mut self, _: &Frame<'_>) {
-        let result = (|| -> Result<(), crate::Error> {
-            self.version = self.read_version()?;
-            self.refresh_params()
-        })();
-        if let Err(e) = result {
+        if let Err(e) = self.refresh_params() {
             self.context
                 .actions
                 .push(crate::context::Action::Failure(e));
@@ -259,14 +238,6 @@ impl Widget for Home {
             self.did_long_press = true;
         }
         if frame.now - self.last_refresh > 5.0 {
-            self.version = self.read_version()?;
-            let address = self.context.memory.string("NetworkAddress")?;
-            let address = openpilot_ui_framework::text::trim(&address);
-            self.address = if address.is_empty() || address == "0.0.0.0" {
-                "Offline".into()
-            } else {
-                address.into()
-            };
             self.last_refresh = frame.now;
             self.refresh_params()?;
         }
@@ -302,43 +273,12 @@ impl Widget for Home {
     }
     fn paint(&mut self, frame: &Frame<'_>, draw: &mut dyn Draw) -> Result<RenderResult, Error> {
         let rect = self.state.rect;
-        let x = rect.x + 6.0;
-        let y = rect.y - 5.0;
-        self.title.set_position(x, y);
-        self.title.render(frame, draw)?;
-        if let Some(version) = &self.version {
-            let release =
-                openpilot_runtime_version::RELEASE_BRANCHES.contains(&version.branch.as_str());
-            self.version_label.text = version.version.clone().into();
-            self.version_label.set_position(x, y + 67.0);
-            self.version_label.render(frame, draw)?;
-            self.date.text = version.date.clone().into();
-            self.date.set_position(
-                float(f64::from(x) + self.version_label.text_width() + 10.0),
-                y + 67.0,
-            );
-            self.date.render(frame, draw)?;
-            let offset = self.version_label.text_width() + self.date.text_width() + 20.0;
-            self.branch
-                .set_max_width(draw, Some((f64::from(rect.width) - 16.0 - offset).max(0.0)));
-            self.branch.text = if release {
-                String::from("release").into()
-            } else {
-                version.branch.clone().into()
-            };
-            self.branch
-                .set_position(float(f64::from(x) + offset), y + 67.0);
-            self.branch.render(frame, draw)?;
-            if !release {
-                self.commit.text = version.commit.clone().into();
-                self.commit.set_position(x, y + 103.0);
-                self.commit.render(frame, draw)?;
-            }
-            self.ip.text = self.address.clone().into();
-            self.ip.set_position(x, y + 139.0);
-            self.ip.render(frame, draw)?;
-        }
-        let y = rect.y + rect.height - 48.0;
+        self.labels
+            .layout(rect, draw.resolve_font(self.labels.title.font, "openpilot"));
+        self.labels.title.render(frame, draw)?;
+        self.labels.version.render(frame, draw)?;
+        self.labels.ip.render(frame, draw)?;
+        let y = rect.y + rect.height - FOOTER_HEIGHT;
         let x = rect.x + 8.0;
         self.settings
             .draw(draw, Point { x, y }, 1.0, paint::color(255, 255, 255, 229))?;
@@ -397,20 +337,32 @@ impl Widget for Home {
 }
 
 #[test]
-fn stock_home_version_fields() {
-    let timestamp = chrono::Local
-        .with_ymd_and_hms(2026, 12, 7, 12, 0, 0)
-        .single()
-        .unwrap()
-        .timestamp();
-    let fields = Version::from_params(
-        "1.0".into(),
-        "ccnc-hda1-rust".into(),
-        "abcdef0123",
-        &format!("'{timestamp} 2026-12-07'"),
-    );
-    assert_eq!(fields.version, "1.0");
-    assert_eq!(fields.date, "Dec 07");
-    assert_eq!(fields.commit, "abcdef0");
-    assert_eq!(fields.branch, "ccnc-hda1-rust");
+fn home_labels_follow_the_page_and_clear_the_footer() {
+    let mut labels = HomeLabels::new();
+    labels.version.text = String::from("1.0").into();
+    labels.ip.text = String::from("192.168.1.133").into();
+    for (x, font, title_y, version_y, ip_y) in [
+        (0.0, Font::Bold, -12.0, 96.0, 144.0),
+        (-268.0, Font::Display, -2.0, 108.0, 152.0),
+    ] {
+        let page = Rect {
+            x,
+            y: 0.0,
+            width: 536.0,
+            height: 240.0,
+        };
+        labels.layout(page, font);
+        for (label, text, y, size) in [
+            (&labels.title, "openpilot", title_y, 96.0),
+            (&labels.version, "1.0", version_y, 36.0),
+            (&labels.ip, "192.168.1.133", ip_y, 26.0),
+        ] {
+            assert_eq!(label.text.get(), text);
+            assert_eq!((label.state.rect.x, label.state.rect.y), (x + 6.0, y));
+            assert_eq!(label.size, size);
+            assert!(!label.wrap && !label.scroll);
+        }
+        let ip = labels.ip.state.rect;
+        assert!(ip.y + ip.height <= page.height - FOOTER_HEIGHT);
+    }
 }
