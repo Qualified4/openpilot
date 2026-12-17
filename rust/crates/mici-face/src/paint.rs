@@ -1889,13 +1889,15 @@ impl Painter {
     }
 
     /// The set speed at rest in the corner, or the limit that slows the car with the set speed beside
-    /// it. A limit still in `flight` from the centre (0 to 1) is drawn there.
+    /// it. A limit still in `landing_flight` from the centre (0 to 1) is drawn there.
+    #[allow(clippy::too_many_arguments)]
     fn corner_speeds(
         &self,
         pen: &mut Pen<'_>,
         rig: &Rig,
         pal: &Palette,
-        flight: Option<f32>,
+        landing_flight: Option<f32>,
+        setting_in_flight: bool,
         y: f32,
         k: f32,
     ) -> Result<(), Error> {
@@ -1905,12 +1907,12 @@ impl Painter {
             return Ok(());
         }
         let q = pair.split.x;
+        let qc = clamp(q, 0.0, 1.0);
         let mut buf = [0u8; 4];
         let limit = format_num(pair.limit, &mut buf);
         let limit_width = limit.len() as f32 * CW * SC;
-        let flight = flight.filter(|_| rig.targets.corner_target.is_some());
-        let setting_in_flight = flight.is_some() && rig.targets.setting_up();
-        if q > 0.02 && (flight.is_none() || setting_in_flight) {
+        let landing_flight = landing_flight.filter(|_| rig.targets.corner_target.is_some());
+        if q > 0.02 && (landing_flight.is_none() || setting_in_flight) {
             // The set speed coming home pushes it off the edge while it folds up.
             let sc = SC * lerp(0.2, 1.0, q);
             let left = CX0 - 14.0 * (1.0 - q.min(1.0));
@@ -1933,19 +1935,19 @@ impl Painter {
         if !pair.has_set || setting_in_flight {
             return Ok(());
         }
-        let sc = lerp(SC, corner::side_scale(pair.lift), q);
+        let sc = lerp(SC, corner::side_scale(pair.lift), qc);
         // A limit coming in is still larger than its place: leave it more room.
-        let room = flight.map_or(0.0, |at| 22.0 * sin(PI * clamp(at, 0.0, 1.0)));
-        let left = CX0 + (limit_width + SIDE_GAP + room) * q;
+        let room = landing_flight.map_or(0.0, |at| 22.0 * sin(PI * clamp(at, 0.0, 1.0)));
+        let left = CX0 + (limit_width + SIDE_GAP + room) * q.min(1.0);
         let alone = rig.targets.corner_target.is_none() && q <= 0.02;
         let color = if alone {
             rig.colors.get(SPD).copied().unwrap_or(pal.mint)
         } else {
             pal.mint
         };
-        let alpha = k * lerp(1.0, SIDE_ALPHA, clamp(q, 0.0, 1.0));
+        let alpha = k * lerp(1.0, corner::side_alpha(pair.lift), qc);
         for (place, digit) in pair.set.iter().enumerate() {
-            for (ch, size, shown, dy) in slot(digit, place) {
+            for (ch, size, shown, dy) in corner_slot(digit, place) {
                 let Some(n) = ch.map(usize::from).filter(|_| size > 0.01) else {
                     continue;
                 };
@@ -2724,7 +2726,8 @@ impl Painter {
             let (ek, gone) = if lands { (glide, 0.0) } else { (0.0, glide) };
             let sc = lerp(1.0, 0.82, gone);
             // Beside a limit it lands as the corner pair draws it there, so nothing flips on landing.
-            let (ink, fade) = corner::landing(beside, col(NUM), col(SPD), pal.mint, ek);
+            let (ink, fade) =
+                corner::landing(beside, col(NUM), col(SPD), pal.mint, ek, rig.pair.lift);
             for j in 0..n_dig {
                 let i = (n_dig - 1 - j) as f32;
                 self.font_text(
@@ -2745,10 +2748,13 @@ impl Painter {
         if a(p::SPD) > 0.01 {
             let k = a(p::SPD);
             let y = CY0 + (1.0 - clamp(k, 0.0, 1.0)) * 20.0;
-            let flight = (nm > 0.02).then_some(glide);
+            let num_active = nm > 0.02;
+            let landing_flight = (back && nm > 0.02).then_some(glide);
+            let setting_in_flight =
+                ((!back && rig.number_age > 0.0) || (back && nm > 0.02)) && tg.setting_up();
             // set speed ⇄ lateral-only dash cross-fade, each sliding a little as it goes
             let dash = a(p::DASH);
-            if dash > 0.01 && flight.is_none() {
+            if dash > 0.01 && !num_active {
                 for i in 0..2 {
                     let x = CX0 + (1.5 - i as f32) * CW * SC;
                     self.font_text(
@@ -2767,7 +2773,15 @@ impl Painter {
                 }
             }
             if dash < 0.99 {
-                self.corner_speeds(pen, rig, pal, flight, y + dash * 10.0, k * (1.0 - dash))?;
+                self.corner_speeds(
+                    pen,
+                    rig,
+                    pal,
+                    landing_flight,
+                    setting_in_flight,
+                    y + dash * 10.0,
+                    k * (1.0 - dash),
+                )?;
             }
         }
         if a(p::ZZ) > 0.01 {
@@ -3177,6 +3191,31 @@ fn slot(digit: &Digit, place: usize) -> [(Option<u8>, f32, f32, f32); 2] {
         0.0,
         1.0,
     );
+    let travel = SLOT * digit.direction;
+    [
+        (
+            digit.previous,
+            1.0 - ease_in(out),
+            1.0 - out,
+            -travel * ease(out),
+        ),
+        (
+            digit.current,
+            1.0,
+            clamp(grow * 3.0, 0.0, 1.0),
+            travel * (1.0 - back_out(grow)),
+        ),
+    ]
+}
+
+/// Corner set-speed digit roll without the 0.08 s transparent gap of `slot()`, so rapid taps
+/// cross-fade smoothly without blanking.
+fn corner_slot(digit: &Digit, place: usize) -> [(Option<u8>, f32, f32, f32); 2] {
+    if digit.age >= POP_IN || (digit.previous.is_none() && place == 0) {
+        return [(None, 0.0, 0.0, 0.0), (digit.current, 1.0, 1.0, 0.0)];
+    }
+    let out = clamp(digit.age / POP_OUT, 0.0, 1.0);
+    let grow = clamp(digit.age / POP_IN, 0.0, 1.0);
     let travel = SLOT * digit.direction;
     [
         (

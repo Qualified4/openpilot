@@ -1601,53 +1601,225 @@ fn a_set_speed_turned_under_a_limit_lands_as_the_corner_draws_it() {
     assert!(flew > 10 && last_flight.is_none(), "{flew}");
 }
 
-/// While the driver turns the set speed beside a limit it grows a little to the right, away from the
-/// limit, then settles back to its own size once they let go.
+/// (a) While already paired (`q == 1.0`), a target speed re-appearing in the centre (`!back`) keeps
+/// the left limit visible and leaves the corner set speed in its normal right-hand position; the
+/// corner limit is hidden only during the landing flight (`back && nm > 0.02`).
+#[test]
+fn target_reappearing_while_paired_keeps_limit_and_set_position() {
+    const CORNER_DIGIT_MAX: f32 = 40.;
+    let mut st = paired();
+    assert!((st.split() - 1.).abs() < 0.01);
+    let rest = DigitBoxes::paint(&mut st).0;
+    let set_left_rest_3 = rest[3..]
+        .iter()
+        .map(|d| d.left)
+        .fold(f32::INFINITY, f32::min);
+    let lower = Signals {
+        desired_speed: 95.,
+        ..limited(130.)
+    };
+    let (mut center_frames, mut landing_frames) = (0, 0);
+    for frame in 0..140 {
+        st.step(lower);
+        let mut boxes = DigitBoxes::paint(&mut st).0;
+        boxes.retain(|d| d.size <= CORNER_DIGIT_MAX);
+        let nm = st.rig.v(F::Nm);
+        if st.big() && nm > 0.02 {
+            center_frames += 1;
+            // Limit 95 (2 digits) must stay visible on the left, followed by set speed 130 (3 digits).
+            assert_eq!(
+                &boxes[..2].iter().map(|d| d.digit).collect::<Vec<_>>(),
+                b"95",
+                "frame {frame}: limit hidden while target is up in centre"
+            );
+            let limit_right = boxes[1].right;
+            let set_digits = &boxes[2..];
+            assert_eq!(set_digits.len(), 3, "frame {frame}: set speed missing");
+            let set_left = set_digits
+                .iter()
+                .map(|d| d.left)
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                set_left > limit_right && set_left < set_left_rest_3,
+                "frame {frame}: unexpected set speed x={set_left:.2} (limit_right={limit_right:.2}, rest3={set_left_rest_3:.2})"
+            );
+            // No `room` bulge while `!back`: once `q` is clamped to 1.0, x stays steady.
+            let expected_left = 20.0 + (2.0 * 124.0 * 0.600 * 1.04 * 0.3 + 11.0);
+            assert!(
+                (set_left - expected_left).abs() < 12.0,
+                "frame {frame}: set_left={set_left:.2} drifted from {expected_left:.2}"
+            );
+        } else if !st.big() && nm > 0.02 {
+            landing_frames += 1;
+            // During landing flight the corner limit is hidden (avoiding duplication with the
+            // flying target), so the total drawn digits are only the 2 flying target digits plus
+            // the 3 corner set digits (never 2+2+3=7).
+            let all = DigitBoxes::paint(&mut st).0;
+            assert_eq!(
+                all.iter().map(|d| d.digit).collect::<Vec<_>>(),
+                b"95031",
+                "frame {frame}: corner limit duplicated during landing flight"
+            );
+        }
+    }
+    assert!(center_frames > 20, "center_frames={center_frames}");
+    assert!(landing_frames > 5, "landing_frames={landing_frames}");
+}
+
+/// (b) Through the real `director.step(limited(set))` path, turning the set speed while slowing
+/// lifts it to full limit scale (`SC = 0.30`, `37.2 px`) and full alpha (`1.0`), stays inside the
+/// bottom/right edges without overlapping the limit, and smoothly settles back after stopping.
 #[test]
 fn a_set_speed_turned_beside_a_limit_grows_then_settles() {
+    const CORNER_DIGIT_MAX: f32 = 40.;
     let mut st = paired();
-    let set_digits = |st: &mut Stage| {
-        let drawn = DigitBoxes::paint(st).0;
-        let limit_right = drawn[2].right;
-        (limit_right, drawn[3..].to_vec())
-    };
-    let (_, rest) = set_digits(&mut st);
-    let side = rest[0].size;
+    let rest = DigitBoxes::paint(&mut st).0;
+    let side = rest[3].size;
+    let rest_alpha = rest[3].rgba[3];
     assert!((side - 24.8).abs() < 0.1, "{side}");
-    let turn = |st: &mut Stage, set: i32| {
-        st.now += DT;
-        let out = st.d.step(st.now, limited(130.));
-        let mut tg = targets(&out, &DAY);
-        assert_eq!(tg.corner_target, Some(105));
-        // Turned in place: the corner itself shows the new value.
-        tg.corner_set = Some(set);
-        st.rig.update(DT as f32, st.now as f32, tg);
-        set_digits(st)
-    };
-    let (mut peak, mut last) = (side, side);
-    for i in 0..40 {
-        let (limit_right, set) = turn(&mut st, 130 + i / 8);
-        let size = set.iter().map(|d| d.size).fold(0., f32::max);
-        assert!((size - last).abs() < 2.5, "frame {i}: {last} → {size}");
-        for d in &set {
+    // SIDE_ALPHA (0.62) * 255 * BLOOM (1.22) ≈ 193, strictly below full alpha (255).
+    assert!((190..=196).contains(&rest_alpha), "{rest_alpha}");
+
+    let mut premature_blank_checked = 0;
+    let mut landed = false;
+    let (mut peak_size, mut peak_alpha) = (0_f32, 0_u8);
+    let mut last_size = side;
+    let mut settle_frames = 0;
+
+    // Turn 131..=135 via real director.step, then hold 135 until it lands, holds, and settles.
+    for frame in 0..220 {
+        let set = if frame < 20 {
+            131. + (frame / 4) as f32
+        } else {
+            135.
+        };
+        st.step(limited(set));
+        let nm = st.rig.v(F::Nm);
+        let mut boxes = DigitBoxes::paint(&mut st).0;
+        boxes.retain(|d| d.size <= CORNER_DIGIT_MAX);
+
+        if st.big() && nm > 0.02 && st.rig.number_age == 0.0 {
+            // Premature blanking window (nm in 0.02..0.38): corner set speed must stay visible.
+            premature_blank_checked += 1;
             assert!(
-                d.left > limit_right,
-                "frame {i}: {d:?} over the limit at {limit_right}"
+                boxes.len() > 3,
+                "frame {frame}: corner set speed blanked before centre number appeared (nm={nm:.3})"
             );
-            // Its cap height stays inside the bottom edge.
-            assert!(228. + d.size * 0.36 <= H, "frame {i}: {d:?}");
         }
-        (peak, last) = (peak.max(size), size);
+
+        if frame >= 20 && !st.big() && nm <= 0.02 {
+            assert!(
+                boxes.len() >= 6,
+                "frame {frame}: expected limit + set speed"
+            );
+            let limit_right = boxes[2].right;
+            let set_digits = &boxes[3..];
+            let size = set_digits.iter().map(|d| d.size).fold(0., f32::max);
+            let alpha = set_digits.iter().map(|d| d.rgba[3]).max().unwrap_or(0);
+            for d in set_digits {
+                assert!(
+                    d.left > limit_right,
+                    "frame {frame}: {d:?} overlaps limit at {limit_right}"
+                );
+                assert!(d.right <= W, "frame {frame}: right clip {d:?}");
+                // Nunito Black Face::Num baseline is CY0=228 with 0.1 em descent.
+                assert!(228. + d.size * 0.1 <= H, "frame {frame}: bottom clip {d:?}");
+            }
+            if !landed {
+                landed = true;
+                last_size = size;
+            } else {
+                assert!(
+                    (size - last_size).abs() < 3.5,
+                    "frame {frame}: abrupt size jump {last_size} → {size}"
+                );
+                last_size = size;
+            }
+            peak_size = peak_size.max(size);
+            peak_alpha = peak_alpha.max(alpha);
+            settle_frames += 1;
+        }
     }
-    assert!((side * 1.25..=side * 1.31).contains(&peak), "{peak}");
+
+    assert!(
+        premature_blank_checked > 0,
+        "expected to observe nm in 0.02..0.38 before number_age > 0"
+    );
+    assert!(
+        landed && settle_frames > 60,
+        "settle_frames={settle_frames}"
+    );
+    // Full lifted scale = 124 * 0.30 = 37.2, alpha = 255 (1.0).
+    assert!((37.0..=37.4).contains(&peak_size), "peak_size={peak_size}");
+    assert_eq!(peak_alpha, 255, "peak_alpha={peak_alpha}");
+    // After stopping, settles smoothly back to rest size (24.8) and rest alpha (~158).
+    let end = DigitBoxes::paint(&mut st).0;
+    let end_size = end[3..].iter().map(|d| d.size).fold(0., f32::max);
+    let end_alpha = end[3..].iter().map(|d| d.rgba[3]).max().unwrap_or(0);
+    assert!((end_size - side).abs() < 0.3, "end_size={end_size}");
+    assert!(
+        (i16::from(end_alpha) - i16::from(rest_alpha)).abs() <= 3,
+        "end_alpha={end_alpha}"
+    );
+}
+
+/// (c) Rapidly tapping set speed while slowing produces zero `alpha == 0` blank frames in the
+/// corner, both when updating in place under a changing target and when taking the centre.
+#[test]
+fn rapid_tapping_set_speed_while_slowing_never_blanks() {
+    const CORNER_DIGIT_MAX: f32 = 40.;
+
+    // 1. Target counts down while driver rapidly taps set speed every frame: target holds the
+    //    centre so the corner set speed updates in place on every single frame.
+    let mut st = paired();
+    let mut blank_frames = 0;
+    let (mut peak_size, mut peak_alpha) = (0_f32, 0_u8);
+    for i in 0..30 {
+        let s = Signals {
+            desired_speed: 104. - (i / 3) as f32,
+            ..limited(131. + i as f32)
+        };
+        st.step(s);
+        let mut boxes = DigitBoxes::paint(&mut st).0;
+        boxes.retain(|d| d.size <= CORNER_DIGIT_MAX);
+        // Limit is 2-3 digits; set speed digits follow it.
+        let limit_len = if st.rig.pair.limit >= 100 { 3 } else { 2 };
+        let set_digits = &boxes[limit_len..];
+        let visible_alpha = set_digits.iter().map(|d| d.rgba[3]).max().unwrap_or(0);
+        if set_digits.is_empty() || visible_alpha == 0 {
+            blank_frames += 1;
+        }
+        for d in set_digits {
+            assert!(d.rgba[3] > 0, "frame {i}: drew alpha==0 digit {d:?}");
+            peak_size = peak_size.max(d.size);
+            peak_alpha = peak_alpha.max(d.rgba[3]);
+        }
+    }
+    assert_eq!(blank_frames, 0, "in-place rapid tap had blank frames");
+    assert!(peak_size > 36.0, "expected corner lift, got {peak_size}");
+    assert!(peak_alpha >= 250, "expected alpha 1.0, got {peak_alpha}");
+
+    // 2. Rapid tapping under a steady limit: set speed is always visible either in the corner or
+    //    in the centre/flight with zero blank frames across transitions.
+    let mut st = paired();
+    let mut transition_blanks = 0;
     for i in 0..40 {
-        let (_, set) = turn(&mut st, 134);
-        let size = set.iter().map(|d| d.size).fold(0., f32::max);
-        assert!(
-            size <= last + 0.01 && (size - last).abs() < 2.5,
-            "frame {i}: {last} → {size}"
-        );
-        last = size;
+        st.step(limited(131. + (i / 2) as f32));
+        let boxes = DigitBoxes::paint(&mut st).0;
+        let has_big = boxes
+            .iter()
+            .any(|d| d.size > CORNER_DIGIT_MAX && d.rgba[3] > 0);
+        let corner_set = boxes
+            .iter()
+            .filter(|d| d.size <= CORNER_DIGIT_MAX)
+            .skip(3)
+            .any(|d| d.rgba[3] > 0);
+        if !has_big && !corner_set {
+            transition_blanks += 1;
+        }
     }
-    assert!((last - side).abs() < 0.2, "{last}");
+    assert_eq!(
+        transition_blanks, 0,
+        "steady-limit rapid tap had {transition_blanks} blank frames"
+    );
 }

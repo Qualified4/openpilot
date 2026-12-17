@@ -195,7 +195,7 @@ pub struct CornerPair {
 impl CornerPair {
     const FADE: f32 = 0.16;
     /// How long the set speed stays lifted after its last change.
-    const LIFT_HOLD: f32 = 0.7;
+    const LIFT_HOLD: f32 = 1.1;
     /// Rate of the exponential ease into and out of the lift, per second.
     const LIFT_RATE: f32 = 6.0;
 
@@ -213,8 +213,10 @@ impl CornerPair {
         }
     }
 
-    fn settle_lift(&mut self, dt: f32) {
-        self.lift_hold = (self.lift_hold - dt).max(0.0);
+    fn settle_lift(&mut self, dt: f32, hidden: bool) {
+        if !hidden {
+            self.lift_hold = (self.lift_hold - dt).max(0.0);
+        }
         let goal = if self.lift_hold > 0.0 { 1.0 } else { 0.0 };
         self.lift += (goal - self.lift) * (1.0 - exp(-dt * Self::LIFT_RATE));
     }
@@ -224,12 +226,20 @@ impl CornerPair {
     }
 
     /// `big`: a number is up in the centre. `flying`: it is still on its way to the corner.
+    /// `setting_in_flight`: the set speed itself is visibly up in the centre or flying home.
     /// `painted`: the corner shows numbers at all.
-    pub(crate) fn update(&mut self, tg: &Targets, big: bool, flying: bool, painted: bool, dt: f32) {
+    pub(crate) fn update(
+        &mut self,
+        tg: &Targets,
+        big: bool,
+        flying: bool,
+        setting_in_flight: bool,
+        painted: bool,
+        dt: f32,
+    ) {
         if tg.corner_target.is_none() {
             self.lift_hold = 0.0;
         }
-        self.settle_lift(dt);
         if tg.corner_target.is_none() && (big || flying) {
             // The set speed has the centre: the pair clears out as it stood.
             self.opacity = if self.split.x > 0.02 {
@@ -240,6 +250,7 @@ impl CornerPair {
             if self.opacity == 0.0 {
                 self.rest(0.0);
             }
+            self.settle_lift(dt, false);
             return;
         }
         if tg.corner_target.is_none() && tg.corner_set.is_none() {
@@ -247,6 +258,7 @@ impl CornerPair {
                 self.opacity = 0.0;
                 self.rest(0.0);
             }
+            self.settle_lift(dt, false);
             return;
         }
         if tg.setting_up() && (big || flying) {
@@ -262,7 +274,7 @@ impl CornerPair {
         };
         self.has_set = tg.corner_set.is_some();
         if let Some(kph) = tg.corner_set {
-            // Turned beside a limit: it grows a little until the driver lets go.
+            // Turned beside a limit: it grows until the driver lets go.
             if !fresh && kph != self.set_kph && tg.corner_target.is_some() {
                 self.lift_hold = Self::LIFT_HOLD;
             }
@@ -285,6 +297,7 @@ impl CornerPair {
             }
             None => self.split.t = 0.0,
         }
+        self.settle_lift(dt, setting_in_flight);
     }
 }
 
@@ -849,18 +862,6 @@ impl Rig {
             self.number_age = 9.0;
         }
         let nm = self.spring(F::Nm);
-        self.pair.update(
-            &targets,
-            nm.t >= 0.5,
-            nm.x > 0.02,
-            self.prop(p::SPD) > 0.01 && self.prop(p::DASH) < 0.99,
-            dt,
-        );
-        if first {
-            let at = self.pair.split.t;
-            self.pair.rest(at);
-            self.pair.opacity = self.pair.opacity.ceil();
-        }
         self.number_age = if nm.t < 0.5 {
             0.0
         } else if self.number_age > 0.0 {
@@ -871,6 +872,22 @@ impl Rig {
         } else {
             0.0
         };
+        let back = nm.t < 0.5;
+        let setting_in_flight =
+            ((!back && self.number_age > 0.0) || (back && nm.x > 0.02)) && targets.setting_up();
+        self.pair.update(
+            &targets,
+            !back,
+            nm.x > 0.02,
+            setting_in_flight,
+            self.prop(p::SPD) > 0.01 && self.prop(p::DASH) < 0.99,
+            dt,
+        );
+        if first {
+            let at = self.pair.split.t;
+            self.pair.rest(at);
+            self.pair.opacity = self.pair.opacity.ceil();
+        }
         let wheel = &mut self.face[F::Wrot as usize];
         let bounded = wheel.x.clamp(-40_f32.to_radians(), 40_f32.to_radians());
         if wheel.x != bounded {
