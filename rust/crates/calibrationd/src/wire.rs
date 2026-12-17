@@ -43,6 +43,26 @@ pub fn saved(bytes: &[u8]) -> (Seed, Option<Error>) {
     (seed, result.err())
 }
 
+fn identity(bytes: &[u8]) -> Result<(String, String), Error> {
+    let reader = serialize::read_message(Cursor::new(bytes), ReaderOptions::new())?;
+    let cp = reader.get_root::<car_params::Reader<'_>>()?;
+    let text = |value: capnp::text::Reader<'_>| {
+        value
+            .to_str()
+            .map(str::to_owned)
+            .map_err(|_| Error::Contract("CarParams text utf8"))
+    };
+    Ok((text(cp.get_car_fingerprint()?)?, text(cp.get_brand()?)?))
+}
+
+/// commaai #39171/#39172: a different car invalidates the saved mount calibration,
+/// except when either route ran on the mock fingerprint.
+pub fn car_changed(current: &[u8], previous: &[u8]) -> Result<bool, Error> {
+    let (fingerprint, brand) = identity(current)?;
+    let (last_fingerprint, last_brand) = identity(previous)?;
+    Ok(last_fingerprint != fingerprint && brand != "mock" && last_brand != "mock")
+}
+
 pub fn not_car(bytes: &[u8]) -> Result<bool, Error> {
     let reader = serialize::read_message(Cursor::new(bytes), ReaderOptions::new())?;
     Ok(reader.get_root::<car_params::Reader<'_>>()?.get_not_car())
@@ -106,4 +126,33 @@ pub fn encode(calibrator: &Calibrator, timestamp: u64, valid: bool) -> Result<Ve
     );
     fill(message.init_height(1), &[calibrator.height]);
     Ok(serialize::write_message_to_words(&builder))
+}
+
+#[cfg(test)]
+mod car_change_tests {
+    use super::*;
+
+    fn car(fingerprint: &str, brand: &str) -> Vec<u8> {
+        let mut message = Builder::new_default();
+        let mut cp = message.init_root::<car_params::Builder<'_>>();
+        cp.set_car_fingerprint(fingerprint);
+        cp.set_brand(brand);
+        serialize::write_message_to_words(&message)
+    }
+
+    #[test]
+    fn different_fingerprint_resets_calibration() {
+        let sonata = car("HYUNDAI_SONATA_2024", "hyundai");
+        let tucson = car("HYUNDAI_TUCSON_4TH_GEN", "hyundai");
+        assert!(car_changed(&sonata, &tucson).unwrap());
+        assert!(!car_changed(&sonata, &sonata).unwrap());
+    }
+
+    #[test]
+    fn mock_fingerprint_keeps_calibration() {
+        let sonata = car("HYUNDAI_SONATA_2024", "hyundai");
+        let mock = car("MOCK", "mock");
+        assert!(!car_changed(&sonata, &mock).unwrap());
+        assert!(!car_changed(&mock, &sonata).unwrap());
+    }
 }

@@ -62,6 +62,16 @@ fn run(frames: Option<NonZeroU64>) -> Result<(), Error> {
             return Ok(());
         }
         if let Some(bytes) = params.get("CarParams")?.filter(|bytes| !bytes.is_empty()) {
+            if let Some(previous) = params
+                .get("CarParamsPrevRoute")?
+                .filter(|bytes| !bytes.is_empty())
+            {
+                match wire::car_changed(&bytes, &previous) {
+                    Ok(true) => params.remove("CalibrationParams")?,
+                    Ok(false) => {}
+                    Err(error) => eprintln!("calibrationd: unreadable CarParamsPrevRoute: {error}"),
+                }
+            }
             break wire::not_car(&bytes)?;
         }
         thread::sleep(Duration::from_millis(100));
