@@ -167,7 +167,9 @@ impl CruiseCarrot {
         self.assistant_speed_valid =
             control.valid && control.alive && (0. ..0.35).contains(&(now - control.receive_time));
         self.long_active = cc.get_long_active();
+        self.update_cluster_limit(f64::from(cs.get_v_ego()));
         self.update_inputs(sm, now)?;
+        self.s.speed_up_limit = self.live_road_limit(f64::from(cs.get_speed_limit()));
         self.s.v_cruise_kph_last = self.s.v_cruise_kph;
         self.s.is_metric = is_metric;
         self.s._cancel_timer = (self.s._cancel_timer - 1).max(0);
@@ -278,6 +280,9 @@ impl CruiseCarrot {
             && cm.get_desired_speed() <= 250
         {
             self.s.n_road_limit_speed = f64::from(cm.get_n_road_limit_speed());
+            // joongyu01 bc8ab1bf6: only activeCarrot 1/2 refreshes the road limit;
+            // 3..=6 are stock-navi events (decel, section, bump, limit) that keep stale values.
+            self.s.road_limit_live = matches!(cm.get_active_carrot(), 1 | 2);
             self.s.desired_speed = f64::from(cm.get_desired_speed());
             self.s.carrot_cmd_index = cm.get_carrot_cmd_index();
             self.s.carrot_cmd = cm
@@ -292,6 +297,7 @@ impl CruiseCarrot {
                 .to_owned();
         } else {
             self.s.n_road_limit_speed = 0.;
+            self.s.road_limit_live = false;
             self.s.desired_speed = 250.;
             self.s.carrot_cmd.clear();
             self.s.carrot_arg.clear();
@@ -377,6 +383,9 @@ impl StateTail for CruiseCarrot {
     }
     fn set_stock_adopt_kph(&mut self, kph: f64) {
         self.s.stock_adopt_kph = kph;
+    }
+    fn set_cluster_speed_limit_kph(&mut self, kph: f64) {
+        self.s.cluster_speed_limit_raw_kph = kph;
     }
     fn update(
         &mut self,

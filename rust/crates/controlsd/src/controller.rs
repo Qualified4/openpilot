@@ -254,8 +254,10 @@ impl Controls {
                 smooth(lag()?, self.model_curvature, tau)
             }
         } else if input.model.desired_curvature.is_finite() {
-            // τ 0.05 s: 0.1 delays corner entry and overturns the exit.
-            smooth(input.model.desired_curvature, self.model_curvature, 0.05)
+            // Base τ 0.05 s above 30 km/h and in turns; extra low-speed straight damping (carrot 4e9f9869).
+            let target = input.model.desired_curvature;
+            let tau = drive::laneless_curvature_smooth_tau(cs.speed, target, self.model_curvature)?;
+            smooth(target, self.model_curvature, tau)
         } else {
             self.model_curvature
         };

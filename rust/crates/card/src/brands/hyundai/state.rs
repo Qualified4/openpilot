@@ -50,6 +50,8 @@ pub struct State {
     pub speedcam_engaged: bool,
     pub speedcam_v_cruise: f64,
     pub speedcam_gas_tok_consumed: bool,
+    /// Fresh cluster speed-limit sign from CCNC 0x162 SPEEDLIMIT (km/h; 0 = blank/stale).
+    pub cluster_speed_limit_kph: f64,
     pub out: Builder<HeapAllocator>,
     pub metric: bool,
     pub main_enabled: bool,
@@ -165,6 +167,7 @@ impl State {
             speedcam_engaged: false,
             speedcam_v_cruise: 0.,
             speedcam_gas_tok_consumed: false,
+            cluster_speed_limit_kph: 0.,
             out,
             metric: false,
             main_enabled,

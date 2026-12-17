@@ -179,6 +179,10 @@ pub trait Vehicle {
     fn stock_adopt_kph(&self) -> f64 {
         0.
     }
+    /// Fresh cluster speed-limit sign (CCNC 0x162 SPEEDLIMIT, km/h; 0 = blank/stale).
+    fn cluster_speed_limit_kph(&self) -> f64 {
+        0.
+    }
     fn update(&mut self, packets: &[Packet], now_ns: u64) -> Result<Message, Error>;
     fn init(&mut self, io: &mut impl StartupIo) -> Result<(), Error>;
     fn apply(&mut self, input: ApplyInput<'_>) -> Result<ApplyOutput, Error>;
@@ -191,6 +195,7 @@ pub trait StateTail {
     }
     fn set_speedcam_gas_tok_consumed(&mut self, _consumed: bool) {}
     fn set_stock_adopt_kph(&mut self, _kph: f64) {}
+    fn set_cluster_speed_limit_kph(&mut self, _kph: f64) {}
     fn take_prints(&mut self) -> Vec<String> {
         Vec::new()
     }

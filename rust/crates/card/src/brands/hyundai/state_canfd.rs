@@ -280,6 +280,8 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
     }
     ret.set_navi_tunnel(fresh_hda_4a3_tunnel(&state.inputs, now)?);
     ret.set_parking_proximity(fresh_spas1_parking_proximity(&state.inputs, now));
+    state.cluster_speed_limit_kph =
+        fresh_ccnc_0x162_cluster_speed_limit(&state.inputs, now, state.metric)?;
     let step = if state.capabilities.gear {
         pt(state, ("GEAR", "GEAR_STEP"), now)?
     } else {
@@ -359,6 +361,31 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
 const HDA_INFO_4A3_MAX_AGE_NS: u64 = 1_000_000_000;
 /// Maximum age for `0x165 SPAS1` parking ultrasonic frame before proximity clears immediately.
 const SPAS1_MAX_AGE_NS: u64 = 1_000_000_000;
+/// Maximum age for `0x162 CCNC_0x162` (cam bus) cluster speed-limit sign.
+const CCNC_0X162_MAX_AGE_NS: u64 = 1_000_000_000;
+
+fn fresh_ccnc_0x162_cluster_speed_limit(
+    inputs: &super::parser_inputs::Inputs,
+    now: u64,
+    metric: bool,
+) -> Result<f64, Error> {
+    // joongyu01 5b3e53d77: road-limit sign the cluster shows (CCNC 0x162 SPEEDLIMIT).
+    // 0x4A3 carries no road limit on LinkClass 0/5 roads, so fall back to this fresh sign.
+    if !inputs.message_fresh(Channel::Cam, "CCNC_0x162", 32, now, CCNC_0X162_MAX_AGE_NS) {
+        return Ok(0.);
+    }
+    let data = inputs.values(Channel::Cam, "CCNC_0x162")?;
+    let raw = data.get("SPEEDLIMIT").copied().unwrap_or(0.);
+    Ok(if raw > 0. && raw < 255. {
+        if metric {
+            raw
+        } else {
+            raw * 1.609344
+        }
+    } else {
+        0.
+    })
+}
 
 fn fresh_hda_4a3_tunnel(inputs: &super::parser_inputs::Inputs, now: u64) -> Result<bool, Error> {
     if !inputs.message_fresh(Channel::Pt, "HDA_INFO_4A3", 8, now, HDA_INFO_4A3_MAX_AGE_NS) {

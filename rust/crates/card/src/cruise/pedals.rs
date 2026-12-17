@@ -401,14 +401,45 @@ impl CruiseCarrot {
         }
         Ok(self.auto_speed_up(speed))
     }
+    pub(super) fn update_cluster_limit(&mut self, v_ego: f64) {
+        /// Distance (m) the cluster speed-limit sign (CCNC 0x162) is held after it blanks
+        /// at pull-outs/junctions (distance-only: a stop never expires it, joongyu01 5b3e53d77).
+        const CLUSTER_SIGN_HOLD_M: f64 = 150.;
+        let sign = self.s.cluster_speed_limit_raw_kph;
+        if sign > 0. {
+            self.s.cluster_limit_kph = sign.round();
+            self.s.cluster_limit_hold_m = CLUSTER_SIGN_HOLD_M;
+        } else if self.s.cluster_limit_hold_m > 0. {
+            // update runs at 100 Hz (DT_CTRL = 0.01 s).
+            self.s.cluster_limit_hold_m -= v_ego.max(0.) * 0.01;
+            if self.s.cluster_limit_hold_m <= 0. {
+                self.s.cluster_limit_hold_m = 0.;
+                self.s.cluster_limit_kph = 0.;
+            }
+        }
+    }
+    pub(super) fn live_road_limit(&self, car_speed_limit: f64) -> f64 {
+        let live = car_speed_limit > 0. || self.s.road_limit_live;
+        if live && self.s.n_road_limit_speed > 0. {
+            return self.s.n_road_limit_speed;
+        }
+        self.s.cluster_limit_kph
+    }
     pub(super) fn auto_speed_up(&mut self, mut speed: Number) -> Number {
         if !self.s._pause_auto_speed_up && self.s.apply_model_speed != 0. {
             let model = self.s.model_v_kph * self.s.apply_model_speed.abs();
+            // joongyu01 bc8ab1bf6: cap with live stock/navi limit, else the held cluster
+            // sign (0x162); only when both are unknown fall back to carrot_serv's last value.
+            let cap_limit = if self.s.speed_up_limit > 0. {
+                self.s.speed_up_limit
+            } else {
+                self.s.n_road_limit_speed
+            };
             // carrot capped with `nRoadLimitSpeed * 1.1` unconditionally; with no
             // road limit (0) a negative ApplyModelSpeed set the cruise speed to 0,
             // i.e. the minimum. Without a limit only the model speed applies.
-            let apply = if self.s.n_road_limit_speed > 0. {
-                model.min(self.s.n_road_limit_speed * 1.1)
+            let apply = if cap_limit > 0. {
+                model.min(cap_limit * 1.1)
             } else if self.s.apply_model_speed < 0. {
                 model
             } else {
@@ -592,5 +623,55 @@ pub(super) mod tests {
         c.s.apply_model_speed = 1.;
         c.s.n_road_limit_speed = 0.;
         assert_eq!(c.auto_speed_up(Number::float(40.)).value, 40.);
+    }
+
+    #[test]
+    fn cluster_sign_is_held_150m_distance_only_and_caps_model_speed_up() {
+        let mut c = cruise();
+        c.s.cluster_speed_limit_raw_kph = 50.;
+        c.update_cluster_limit(10.);
+        assert_eq!(c.s.cluster_limit_kph, 50.);
+
+        // Blanks while stopped: 1000 ticks never expire it.
+        c.s.cluster_speed_limit_raw_kph = 0.;
+        for _ in 0..1000 {
+            c.update_cluster_limit(0.);
+        }
+        assert_eq!(c.s.cluster_limit_kph, 50.);
+
+        // 149 m at 10 m/s (100 Hz) still held; past 150 m expires.
+        for _ in 0..1490 {
+            c.update_cluster_limit(10.);
+        }
+        assert_eq!(c.s.cluster_limit_kph, 50.);
+        for _ in 0..20 {
+            c.update_cluster_limit(10.);
+        }
+        assert_eq!(c.s.cluster_limit_kph, 0.);
+
+        // New sign replaces immediately.
+        c.s.cluster_speed_limit_raw_kph = 40.;
+        c.update_cluster_limit(10.);
+        assert_eq!(c.s.cluster_limit_kph, 40.);
+
+        // bc8ab1bf6 cases: stale carrot_serv vs cluster sign vs live limit.
+        for (road, sign, live, car_limit, expected) in [
+            (30., 50., false, 0., 55.),
+            (60., 30., false, 0., 33.),
+            (60., 0., false, 0., 66.),
+            (40., 60., true, 0., 44.),
+            (40., 60., false, 40., 44.),
+        ] {
+            c.s.apply_model_speed = 1.1;
+            c.s.model_v_kph = 100.;
+            c.s.n_road_limit_speed = road;
+            c.s.road_limit_live = live;
+            c.s.cluster_limit_kph = sign;
+            c.s.speed_up_limit = c.live_road_limit(car_limit);
+            assert!(
+                (c.auto_speed_up(Number::float(20.)).value - expected).abs() < 1e-9,
+                "road={road} sign={sign} live={live} car={car_limit}"
+            );
+        }
     }
 }

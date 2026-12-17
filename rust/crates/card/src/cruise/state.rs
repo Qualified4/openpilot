@@ -8,6 +8,21 @@ pub(super) struct CruiseState {
     pub speedcam_gas_tok_consumed: bool,
     /// carrot PR580 restart hand-over: stock SCC set speed while it waits.
     pub stock_adopt_kph: f64,
+    /// Fresh cluster speed-limit sign from CCNC 0x162 (km/h; 0 = blank/stale).
+    #[serde(skip)]
+    pub cluster_speed_limit_raw_kph: f64,
+    /// Cluster sign held for 150 m after blanking (km/h; 0 = expired/unknown).
+    #[serde(skip)]
+    pub cluster_limit_kph: f64,
+    /// Remaining travel distance (m) for holding `cluster_limit_kph` after blanking.
+    #[serde(skip)]
+    pub cluster_limit_hold_m: f64,
+    /// True only while carrotMan reports a live limit (activeCarrot 1 or 2; 3-6 are stock events).
+    #[serde(skip)]
+    pub road_limit_live: bool,
+    /// Effective road-limit cap for ApplyModelSpeed (live stock/navi limit, else cluster sign, else 0).
+    #[serde(skip)]
+    pub speed_up_limit: f64,
     pub v_cruise_kph: Number,
     pub v_cruise_cluster_kph: Number,
     pub v_cruise_kph_last: Number,
@@ -118,6 +133,11 @@ impl CruiseState {
             toyota_pcm_speed_sync: super::toyota_pcm::ToyotaPcmSetSpeedSync::default(),
             speedcam_gas_tok_consumed: false,
             stock_adopt_kph: 0.,
+            cluster_speed_limit_raw_kph: 0.,
+            cluster_limit_kph: 0.,
+            cluster_limit_hold_m: 0.,
+            road_limit_live: false,
+            speed_up_limit: 0.,
             v_cruise_kph: Number::int(20.),
             v_cruise_cluster_kph: Number::int(20.),
             v_cruise_kph_last: Number::int(20.),

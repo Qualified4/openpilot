@@ -40,6 +40,13 @@ impl Vehicle for Interface {
             0.
         }
     }
+    fn cluster_speed_limit_kph(&self) -> f64 {
+        if let Self::Hyundai(vehicle) = self {
+            vehicle.state.cluster_speed_limit_kph
+        } else {
+            0.
+        }
+    }
     fn take_param_writes(&mut self) -> Vec<(String, Vec<u8>)> {
         if let Self::Gm(vehicle) = self {
             vehicle.take_param_writes()
