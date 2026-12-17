@@ -49,6 +49,7 @@ impl Decoded {
         &'a self,
         views: &Views<'_>,
         radar: &'a Radar,
+        radar_valid: bool,
         reported: [Radar; 2],
         now_ns: u64,
     ) -> Result<longitudinal_planner::Input<'a>, Error> {
@@ -100,8 +101,8 @@ impl Decoded {
                 )))?,
                 navigation: self.navigation.as_ref(),
                 navigation_receive_time: Some(views.0.topic("carrotMan")?.receive_time),
-                mode_checks: views.0.all_checks(&["carState", "radarState"])?,
-                lane_valid: views.available(&["carState", "modelV2", "radarState"])?,
+                mode_checks: radar_valid && views.0.all_checks(&["carState", "radarState"])?,
+                lane_valid: radar_valid && views.available(&["carState", "modelV2"])?,
                 model_ns: views.0.topic("modelV2")?.log_mono_time,
                 radar_ns: views.0.topic("radarState")?.log_mono_time,
                 pose_ns: views.0.topic("livePose")?.log_mono_time,
@@ -120,13 +121,14 @@ impl Decoded {
             pitch_rad,
             desired_curvature: f64::from(control.get_desired_curvature()),
             curvature: f64::from(control.get_curvature()),
-            coasting_checks: views.0.all_checks(&[
-                "carState",
-                "controlsState",
-                "selfdriveState",
-                "radarState",
-                "modelV2",
-            ])?,
+            coasting_checks: radar_valid
+                && views.0.all_checks(&[
+                    "carState",
+                    "controlsState",
+                    "selfdriveState",
+                    "radarState",
+                    "modelV2",
+                ])?,
             navigation_seen: views.0.topic("carrotMan")?.seen,
             tesla: tesla_car(views.car()?)?,
             long_active_checks: command.get_long_active()

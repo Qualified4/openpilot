@@ -20,6 +20,10 @@ impl ModelCentering {
         params: &mut impl Parameters,
         active: bool,
     ) -> Result<(f64, f64), Error> {
+        let active = active
+            && input.model_checks
+            && !input.model.jetlink_latched
+            && input.model.desired_curvature.is_finite();
         self.active = active;
         let cs = &input.car;
         let model = &input.model;

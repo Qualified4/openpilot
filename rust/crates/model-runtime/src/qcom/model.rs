@@ -73,7 +73,12 @@ impl QcomModel {
     /// `address..address + len` must stay mapped, at the same address, for
     /// this model's lifetime; the GPU reads it during every later run that
     /// uses `name`.
-    pub unsafe fn bind_input(&mut self, name: &str, address: usize, len: usize) -> Result<(), Error> {
+    pub unsafe fn bind_input(
+        &mut self,
+        name: &str,
+        address: usize,
+        len: usize,
+    ) -> Result<(), Error> {
         self.0.bind_input(name, address as u64, len)
     }
     pub fn run(&mut self) -> Result<(), Error> {
@@ -249,7 +254,11 @@ impl<D: Driver> Model<D> {
         }
         let graph = &self.bundle.graph;
         for call in &self.kernel_args {
-            if !call.views.iter().any(|&v| graph.views[v].allocation == allocation) {
+            if !call
+                .views
+                .iter()
+                .any(|&v| graph.views[v].allocation == allocation)
+            {
                 continue;
             }
             let mut arguments = Vec::new();
@@ -282,11 +291,15 @@ impl<D: Driver> Model<D> {
         if view.offset != 0
             || len != view.bytes
             || self.bundle.graph.allocations[allocation].bytes != view.bytes
-            || self.bundle.graph.allocations[allocation].weight_offset.is_some()
-            || self.bundle.graph.calls.iter().any(|call| matches!(call,
+            || self.bundle.graph.allocations[allocation]
+                .weight_offset
+                .is_some()
+            || self.bundle.graph.calls.iter().any(|call| {
+                matches!(call,
                 Call::Copy { source, destination }
                     if self.bundle.graph.views[*source].allocation == allocation
-                        || self.bundle.graph.views[*destination].allocation == allocation))
+                        || self.bundle.graph.views[*destination].allocation == allocation)
+            })
         {
             return Err(Error::Contract("QCOM input cannot be bound externally"));
         }

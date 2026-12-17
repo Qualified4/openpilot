@@ -30,6 +30,13 @@ pub fn lead(value: radar_state::lead_data::Reader<'_>) -> Lead {
     }
 }
 
+pub fn healthy(errors: radar_data::error::Reader<'_>) -> bool {
+    !errors.get_can_error()
+        && !errors.get_radar_fault()
+        && !errors.get_wrong_config()
+        && !errors.get_radar_unavailable_temporary()
+}
+
 pub fn radar(value: radar_state::Reader<'_>) -> Result<Radar, Error> {
     Ok(Radar {
         lead_one: lead(value.get_lead_one()?),

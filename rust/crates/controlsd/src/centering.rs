@@ -602,11 +602,18 @@ fn lookahead(speed: f64) -> f64 {
 /// Linear interpolation of y at x along increasing xs; None outside the data
 /// or for bad input.
 fn at(xs: &[f64], ys: &[f64], x: f64) -> Option<f64> {
-    if xs.len() < 2 || xs.len() != ys.len() || !(xs[0] <= x && x <= xs[xs.len() - 1]) {
+    if xs.len() < 2
+        || xs.len() != ys.len()
+        || !x.is_finite()
+        || !(xs[0] <= x && x <= xs[xs.len() - 1])
+    {
         return None;
     }
     let index = xs.windows(2).position(|w| x <= w[1])?;
     let (x0, x1) = (xs[index], xs[index + 1]);
+    if !x0.is_finite() || !x1.is_finite() || x1 <= x0 || x < x0 {
+        return None;
+    }
     let value = if x == x1 {
         ys[index + 1]
     } else {

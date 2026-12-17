@@ -15,10 +15,12 @@ use openpilot_cereal::{
 };
 
 impl Planner {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn longitudinal_step(
         &mut self,
         views: &Views<'_>,
         radar: &Radar,
+        radar_valid: bool,
         trigger: PlanningTrigger,
         parameters: &mut impl Parameters,
         clock: &impl Clock,
@@ -78,7 +80,7 @@ impl Planner {
         )?;
         let decoded = Decoded::read(views)?;
         let now_ns = clock.message_time()?;
-        let mut input = decoded.longitudinal(views, &stopping, reported, now_ns)?;
+        let mut input = decoded.longitudinal(views, &stopping, radar_valid, reported, now_ns)?;
         if use_live_time {
             input.safety_sample_ns = if live.valid
                 && live.alive
@@ -119,7 +121,9 @@ impl Planner {
             &self.carrot,
             Metadata {
                 now_ns: clock.message_time()?,
-                valid: state.all_checks(&["carState", "controlsState", "selfdriveState"])?,
+                valid: model_topic.valid
+                    && model_topic.alive
+                    && state.all_checks(&["carState", "controlsState", "selfdriveState"])?,
                 model_ns: model_topic.log_mono_time,
                 radar_ns: radar_topic.log_mono_time,
                 live_ns: if live.seen { live.log_mono_time } else { 0 },
