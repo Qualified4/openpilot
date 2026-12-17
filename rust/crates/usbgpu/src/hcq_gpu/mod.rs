@@ -66,6 +66,14 @@ impl<B: HcqBus> HcqGpu<B> {
             warp: None,
         })
     }
+    /// Bound every later device wait (warp, uploads, model signal and
+    /// dispatcher deadline) so it expires before the supervisor's frame
+    /// timeout and its RPTR/WPTR diagnostic reaches the failure record.
+    pub fn set_wait_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+        self.gpu.options.wait.timeout = timeout;
+        self.deadline = self.gpu.heap.asic.hw.bus.now() + timeout;
+    }
     pub fn load_warp(&mut self, descriptor: &[u8], output: Allocation) -> Result<(), Error> {
         if self.warp.is_some() {
             return Err(Error::Contract("HCQ warp already loaded"));
@@ -306,6 +314,7 @@ impl<B: HcqBus> Device for HcqGpu<B> {
                 if self.gpu.heap.asic.hw.bus.now().saturating_sub(started) >= self.timeout {
                     return Err(self.gpu.signal_timeout(
                         "HCQ model signal wait timed out",
+                        "model signal",
                         value,
                         observed,
                     ));

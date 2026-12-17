@@ -255,6 +255,7 @@ fn native_device_stalls_preserve_the_artifact_and_the_failure_reason() {
         Error::Protocol("HCQ USB dispatcher timed out".into()),
         Error::Protocol("HCQ model signal wait timed out target=4 observed=0 SDMA RPTR=0 WPTR=4 CP RPTR=0 WPTR=4".into()),
         Error::Protocol("Wait timeout: 30000 ms target=4 observed=0".into()),
+        Error::Protocol("Wait timeout: 3500 ms target=9 observed=8 SDMA RPTR=64 WPTR=64 CP RPTR=40 WPTR=44 site=synchronize".into()),
         Error::Contract("precompiled eGPU worker timed out"),
         Error::Contract("AMD:0 does not exist (0 devices available)"),
     ] {

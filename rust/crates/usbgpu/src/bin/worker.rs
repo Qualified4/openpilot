@@ -124,9 +124,13 @@ fn run() -> Result<(), Error> {
             .and_then(|local| runtime.enable_local(local, camera));
         match loaded {
             Ok(()) => eprintln!("QCOM pre-upload warp active"),
-            Err(error) => eprintln!(
-                "QCOM pre-upload warp initialization/validation failed; using AMD warp: {error}"
-            ),
+            Err(error) => {
+                let reason = format!(
+                    "QCOM pre-upload warp initialization/validation failed; using AMD warp: {error}"
+                );
+                eprintln!("{reason}");
+                openpilot_usbgpu::worker_progress::note(&reason);
+            }
         }
     }
     let file = OpenOptions::new().read(true).write(true).open(&args[1])?;
@@ -200,7 +204,9 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = worker::report_error(&error, &mut io::stdout().lock());
-            eprintln!("{}", worker::diagnostic(&error));
+            let diagnostic = worker::diagnostic(&error);
+            eprintln!("{diagnostic}");
+            openpilot_usbgpu::worker_progress::note(&format!("worker exit: {diagnostic}"));
             ExitCode::FAILURE
         }
     }

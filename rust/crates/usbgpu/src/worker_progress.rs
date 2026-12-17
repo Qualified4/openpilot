@@ -4,9 +4,12 @@ use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     fs::{File, OpenOptions},
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-    sync::atomic::{AtomicU64, Ordering},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    },
 };
 
 mod load;
@@ -34,6 +37,10 @@ pub const STAGES: [&str; 16] = [
     "create_queues",
 ];
 const SIZE: usize = 48;
+/// Text notes after the record: the worker's last words for the supervisor
+/// (device wait diagnostics, QCOM fallback reason), bounded per worker.
+const NOTES_LIMIT: u64 = 4096;
+static PATH: OnceLock<PathBuf> = OnceLock::new();
 
 fn seconds(clock: rustix::time::ClockId) -> f64 {
     let value = rustix::time::clock_gettime(clock);
@@ -101,7 +108,42 @@ thread_local! { static PROGRESS: RefCell<Option<Mapping>> = const { RefCell::new
 /// Diagnostics are optional: failure to map must never prevent inference.
 pub fn initialize(path: &Path) {
     PROGRESS.with(|value| *value.borrow_mut() = Mapping::open(path).ok());
+    let _ = PATH.set(path.to_path_buf());
     mark("starting");
+}
+/// Append one line after the record, truncated to the notes bound. Best effort.
+pub fn note(text: &str) {
+    if let Some(path) = PATH.get() {
+        append_note(path, text);
+    }
+}
+fn append_note(path: &Path, text: &str) {
+    let Ok(mut file) = OpenOptions::new().append(true).open(path) else {
+        return;
+    };
+    let used = file
+        .metadata()
+        .map_or(u64::MAX, |meta| meta.len().saturating_sub(SIZE as u64));
+    let room = usize::try_from(NOTES_LIMIT.saturating_sub(used)).unwrap_or(0);
+    if room < 2 {
+        return;
+    }
+    let mut line = text.replace('\n', " ");
+    let mut end = line.len().min(room - 1);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line.truncate(end);
+    line.push('\n');
+    let _ = file.write_all(line.as_bytes());
+}
+fn read_notes(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(SIZE as u64)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(NOTES_LIMIT).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).trim().to_string();
+    (!text.is_empty()).then_some(text)
 }
 pub fn mark(stage: &str) {
     let Some(stage) = STAGES.iter().position(|value| *value == stage) else {
@@ -172,6 +214,9 @@ pub fn snapshot(path: &Path, pid: u32, proc_root: &Path) -> Value {
             }
         }
     }
+    if let Some(notes) = read_notes(path) {
+        result["notes"] = json!(notes);
+    }
     let tid = result["thread_id"].as_u64().unwrap_or(u64::from(pid));
     let task = proc_root
         .join(pid.to_string())
@@ -212,6 +257,38 @@ mod tests {
         // Missing/invalid diagnostic storage never stops worker execution.
         initialize(&root.path().join("absent/progress"));
         mark("model_call");
+    }
+    #[test]
+    fn notes_after_the_record_reach_the_snapshot_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("progress");
+        std::fs::write(&path, [0u8; SIZE]).unwrap();
+        assert!(snapshot(&path, 42, root.path()).get("notes").is_none());
+        append_note(
+            &path,
+            "QCOM pre-upload warp initialization/validation failed; using AMD warp: x",
+        );
+        append_note(&path, "Wait timeout: 3500 ms target=9 observed=8 SDMA RPTR=1 WPTR=1 CP RPTR=2 WPTR=3 site=synchronize\nnext");
+        let notes = snapshot(&path, 42, root.path())["notes"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            notes,
+            "QCOM pre-upload warp initialization/validation failed; using AMD warp: x\n\
+             Wait timeout: 3500 ms target=9 observed=8 SDMA RPTR=1 WPTR=1 CP RPTR=2 WPTR=3 site=synchronize next"
+        );
+        for _ in 0..100 {
+            append_note(&path, &"é".repeat(100));
+        }
+        let length = std::fs::metadata(&path).unwrap().len();
+        assert!(length <= SIZE as u64 + NOTES_LIMIT, "{length}");
+        // The record itself stays readable after notes are appended.
+        let record = read_record(&path).unwrap();
+        assert_eq!(record, [0u8; SIZE]);
+        // A missing file is never created by a note.
+        append_note(&root.path().join("absent"), "x");
+        assert!(!root.path().join("absent").exists());
     }
     #[test]
     fn malformed_records_never_supply_a_stage_and_proc_reads_are_bounded() {

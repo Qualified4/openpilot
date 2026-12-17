@@ -87,6 +87,9 @@ pub struct Model<D: Device> {
     failed: bool,
 }
 impl<D: Device> Model<D> {
+    pub fn device_mut(&mut self) -> &mut D {
+        &mut self.device
+    }
     /// Host waits issued by this model since load (the USB round trips that
     /// `synchronize` costs), for per-frame accounting.
     pub fn synchronizations(&self) -> u64 {

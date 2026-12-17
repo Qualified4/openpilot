@@ -5,9 +5,14 @@ use crate::{
     Error,
 };
 
+/// Device wait bound after the first frame: shorter than the supervisor's
+/// 5 s frame timeout, so a stalled wait reports its queue pointers itself.
+pub const STEADY_WAIT: std::time::Duration = std::time::Duration::from_millis(3500);
+
 pub struct NativeRuntime<B: HcqBus> {
     pub model: Model<HcqGpu<B>>,
     last_map: Vec<u8>,
+    steady: bool,
     #[cfg(feature = "native-skip-miri")]
     local: Option<crate::qcom_warp::LocalWarp>,
 }
@@ -16,6 +21,7 @@ impl<B: HcqBus> NativeRuntime<B> {
         Self {
             model,
             last_map: Vec::new(),
+            steady: false,
             #[cfg(feature = "native-skip-miri")]
             local: None,
         }
@@ -159,6 +165,22 @@ impl<B: HcqBus> Runtime for NativeRuntime<B> {
         if self.model.output_size("outputs")? != output.len() {
             return Err(Error::Contract("worker model output length mismatch"));
         }
-        self.model.read_output("outputs", output)
+        self.model.read_output("outputs", output)?;
+        // Load and the first frame keep the long bound (the supervisor allows 30 s).
+        if !self.steady {
+            self.model.device_mut().set_wait_timeout(STEADY_WAIT);
+            self.steady = true;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod steady_wait_tests {
+    #[test]
+    fn steady_wait_expires_before_the_supervisor_frame_timeout() {
+        // client/frame.rs gives later frames 5 s; the worker must time out first.
+        assert!(super::STEADY_WAIT < std::time::Duration::from_secs(5));
+        assert!(super::STEADY_WAIT >= std::time::Duration::from_secs(3));
     }
 }

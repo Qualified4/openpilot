@@ -456,7 +456,13 @@ impl<B: RuntimeBus> Gpu<B> {
             .ok_or(Error::Contract("GPU timeline exhausted"))?;
         Ok(value)
     }
-    pub(crate) fn signal_timeout(&mut self, reason: &str, target: u64, observed: u64) -> Error {
+    pub(crate) fn signal_timeout(
+        &mut self,
+        reason: &str,
+        site: &str,
+        target: u64,
+        observed: u64,
+    ) -> Error {
         let mut pointers = |queue: &QueueBinding| {
             let mut read = |buffer| {
                 self.heap
@@ -472,13 +478,26 @@ impl<B: RuntimeBus> Gpu<B> {
             .map(&mut pointers)
             .unwrap_or_else(|| "disabled".into());
         let cp = pointers(&self.compute);
-        let detail = format!("{reason} target={target} observed={observed} SDMA {sdma} CP {cp}");
-        // synchronize() may replace this error during device recovery.
+        let detail =
+            format!("{reason} target={target} observed={observed} SDMA {sdma} CP {cp} site={site}");
+        // synchronize() may replace this error during device recovery, so the
+        // supervisor-readable progress record keeps the original detail.
         eprintln!("{detail}");
+        crate::worker_progress::note(&detail);
         Error::Protocol(detail)
     }
     pub fn wait_signal(
         &mut self,
+        signal: Buffer,
+        value: u32,
+        policy: WaitPolicy,
+    ) -> Result<(), Error> {
+        self.wait_signal_at("wait", signal, value, policy)
+    }
+    /// `site` names the caller in the timeout diagnostic.
+    fn wait_signal_at(
+        &mut self,
+        site: &str,
         signal: Buffer,
         value: u32,
         policy: WaitPolicy,
@@ -496,6 +515,7 @@ impl<B: RuntimeBus> Gpu<B> {
                 if last < u64::from(value) {
                     return Err(self.signal_timeout(
                         &format!("Wait timeout: {} ms", policy.timeout.as_millis()),
+                        site,
                         u64::from(value),
                         last,
                     ));
@@ -514,9 +534,12 @@ impl<B: RuntimeBus> Gpu<B> {
         if let Some(error) = &self.error {
             return Err(Error::Protocol(error.clone()));
         }
-        if let Err(error) =
-            self.wait_signal(self.timeline, self.next_timeline - 1, self.options.wait)
-        {
+        if let Err(error) = self.wait_signal_at(
+            "synchronize",
+            self.timeline,
+            self.next_timeline - 1,
+            self.options.wait,
+        ) {
             self.error = Some(error.to_string());
             self.heap.asic.handle_interrupts()?;
             if self.heap.asic.recover(true)? {
@@ -566,7 +589,12 @@ impl<B: RuntimeBus> Gpu<B> {
         }
         for (address, chunk) in upload_chunks(destination.address(), bytes) {
             if self.staging_timeline != 0 {
-                self.wait_signal(self.timeline, self.staging_timeline, self.options.wait)?;
+                self.wait_signal_at(
+                    "upload staging",
+                    self.timeline,
+                    self.staging_timeline,
+                    self.options.wait,
+                )?;
             }
             let value = self.next_timeline;
             let mut queue = CopyPackets::new(
@@ -631,7 +659,7 @@ impl<B: RuntimeBus> Gpu<B> {
             let (words, sizes) = (queue.words, queue.command_sizes);
             self.submit_copy_words(&words, &sizes)?;
             if !custom {
-                self.wait_signal(self.timeline, value, self.options.wait)?;
+                self.wait_signal_at("download", self.timeline, value, self.options.wait)?;
             }
             output.extend_from_slice(&self.heap.read(self.staging, size)?);
         }
