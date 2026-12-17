@@ -3,6 +3,20 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::{FromRawFd, OwnedFd};
 
+/// commaai #39376: -1 is the only invalid IOMMU handle. The kernel builds handles as
+/// (context bank index << 16) | 16 random bits, so the ISP bank (index 0) can be 0.
+pub const NO_MMU: i32 = -1;
+
+fn mmu_slots(mmu: [i32; 2]) -> ([u32; 2], u32) {
+    let mut slots = [0; 2];
+    let mut count = 0;
+    for handle in mmu.into_iter().filter(|handle| *handle != NO_MMU) {
+        slots[count] = u32::from_le_bytes(handle.to_le_bytes());
+        count += 1;
+    }
+    (slots, count as u32)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct AllocationOptions {
     pub length: usize,
@@ -26,12 +40,9 @@ impl Device {
         let mut data = Buffer::<104>::zeroed();
         data.put64(0, options.length as u64);
         data.put64(8, u64::from(options.alignment));
-        let mut count = 0;
-        for (index, handle) in options.mmu.into_iter().enumerate() {
-            if handle != 0 {
-                data.put32(16 + index * 4, u32::from_le_bytes(handle.to_le_bytes()));
-                count += 1;
-            }
+        let (slots, count) = mmu_slots(options.mmu);
+        for (index, slot) in slots.into_iter().enumerate().take(count as usize) {
+            data.put32(16 + index * 4, slot);
         }
         data.put32(80, count);
         data.put32(84, options.flags);
@@ -152,7 +163,7 @@ impl<'device> MemoryPool<'device> {
                 length,
                 alignment: 8,
                 flags: 0x58,
-                mmu: [0; 2],
+                mmu: [NO_MMU; 2],
             })?,
         };
         allocation.zero();
@@ -198,5 +209,22 @@ impl Drop for PacketLease<'_, '_> {
                 .or_default()
                 .push_back(allocation);
         }
+    }
+}
+
+#[cfg(test)]
+mod mmu_tests {
+    use super::{mmu_slots, NO_MMU};
+
+    #[test]
+    fn zero_is_a_valid_iommu_handle() {
+        assert_eq!(mmu_slots([0, NO_MMU]), ([0, 0], 1));
+        assert_eq!(mmu_slots([0x1_0000, 0]), ([0x1_0000, 0], 2));
+    }
+
+    #[test]
+    fn handles_pack_into_leading_slots() {
+        assert_eq!(mmu_slots([NO_MMU, NO_MMU]), ([0, 0], 0));
+        assert_eq!(mmu_slots([NO_MMU, 0x2_1234]), ([0x2_1234, 0], 1));
     }
 }

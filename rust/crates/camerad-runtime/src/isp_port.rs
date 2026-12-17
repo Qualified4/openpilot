@@ -128,7 +128,7 @@ impl<'pool, 'device> IspPort<'pool, 'device> {
                 length: tables.config.len(),
                 alignment: 1,
                 flags: 0x811,
-                mmu: [master.mmu.icp, 0],
+                mmu: [master.mmu.icp, openpilot_camera_kernel::NO_MMU],
             })?;
             blob.write(0, tables.config)?;
             output.bps_handle = Some(master.icp.acquire_bps(

@@ -17,7 +17,7 @@ pub use diagnostics::{set_diagnostic_handler, KernelDiagnostic};
 pub use events::{CameraEvent, PollResult};
 pub use import::ImportedBuffers;
 pub use master::{Master, MmuHandles};
-pub use memory::{Allocation, AllocationOptions, MemoryPool, PacketLease};
+pub use memory::{Allocation, AllocationOptions, MemoryPool, PacketLease, NO_MMU};
 pub use requests::Link;
 pub use stress::{parse_double_prefix, random_unit, DoubleParseError};
 pub use sync::{CreatedFences, Fence};

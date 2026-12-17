@@ -145,7 +145,7 @@ impl<'device> BpsBuffers<'device> {
                 size,
                 alignment,
                 true,
-                [master.mmu.icp, 0],
+                [master.mmu.icp, openpilot_camera_kernel::NO_MMU],
                 count,
             )
         };

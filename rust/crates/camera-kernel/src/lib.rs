@@ -17,7 +17,7 @@ pub use native::{parse_double_prefix, random_unit, DoubleParseError};
 #[cfg(feature = "native-skip-miri")]
 pub use native::{set_diagnostic_handler, KernelDiagnostic};
 #[cfg(feature = "native-skip-miri")]
-pub use native::{Allocation, AllocationOptions, MemoryPool, PacketLease};
+pub use native::{Allocation, AllocationOptions, MemoryPool, PacketLease, NO_MMU};
 #[cfg(feature = "native-skip-miri")]
 pub use native::{
     CallResult, CreatedFences, Device, DeviceHandle, DeviceOperation, Error, Fence, Link, Master,
