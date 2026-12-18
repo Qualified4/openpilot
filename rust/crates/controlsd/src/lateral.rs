@@ -2,6 +2,7 @@ use crate::{
     config::{Config, Torque, Tuning},
     inputs::{CarState, Inputs, LiveParameters},
     interface::ControlInterface,
+    lateral_torque::SetpointBuffer,
     parameters::Parameters,
     roll_ff::{RollFeedforward, Sample},
     torque_neural::Neural,
@@ -21,6 +22,8 @@ pub struct Request<'a> {
     pub live: &'a LiveParameters,
     pub active: bool,
     pub curvature: f64,
+    /// Seconds from the commanded curvature to the car's response.
+    pub delay: f64,
     pub limited: bool,
     pub curvature_limited: bool,
 }
@@ -39,6 +42,7 @@ pub struct Log {
     pub output: f64,
     pub actual_accel: f64,
     pub desired_accel: f64,
+    pub desired_jerk: f64,
     pub saturated: bool,
 }
 pub struct Lateral {
@@ -51,6 +55,7 @@ pub struct Lateral {
     pub frame: u64,
     pub neural: Option<Neural>,
     pub roll: RollFeedforward,
+    pub setpoint: SetpointBuffer,
 }
 impl Lateral {
     pub fn new(
@@ -68,6 +73,7 @@ impl Lateral {
             frame: 0,
             neural: None,
             roll: RollFeedforward::default(),
+            setpoint: SetpointBuffer::default(),
         };
         if !config.angle {
             match &config.tuning {
@@ -210,6 +216,7 @@ impl Lateral {
             curvature,
             limited,
             curvature_limited,
+            ..
         } = request;
         let cs = &input.car;
         if config.angle {
@@ -304,6 +311,7 @@ mod road_roll_tests {
             frame: 0,
             neural: None,
             roll: RollFeedforward::default(),
+            setpoint: SetpointBuffer::default(),
         }
     }
 

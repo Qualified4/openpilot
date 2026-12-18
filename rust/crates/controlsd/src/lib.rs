@@ -8,7 +8,7 @@ pub mod input_decode;
 pub mod inputs;
 pub mod interface;
 pub mod lateral;
-mod lateral_torque;
+pub mod lateral_torque;
 pub mod longitudinal;
 mod model_centering;
 pub mod parameters;

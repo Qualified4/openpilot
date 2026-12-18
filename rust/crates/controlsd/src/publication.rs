@@ -155,6 +155,7 @@ fn lateral(
         out.set_output(log.output as f32);
         out.set_actual_lateral_accel(log.actual_accel as f32);
         out.set_desired_lateral_accel(log.desired_accel as f32);
+        out.set_desired_lateral_jerk(log.desired_jerk as f32);
         out.set_saturated(log.saturated);
     } else {
         let mut out = builder.init_pid_state();

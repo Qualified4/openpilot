@@ -27,6 +27,8 @@ pub struct Acceleration {
     pub roll: f64,
     pub setpoint: f64,
     pub measurement: f64,
+    /// Friction input for the linear torque path, m/s².
+    pub friction: f64,
 }
 impl Neural {
     pub fn new(
@@ -114,11 +116,10 @@ impl Neural {
                 interface.use_nnff_lite,
                 false,
             )?;
-            let error = accel.desired - accel.actual;
             let friction = if interface.use_nnff_lite {
-                self.accel_friction * error + 0.4 * lookahead_jerk
+                self.accel_friction * (accel.desired - accel.actual) + 0.4 * lookahead_jerk
             } else {
-                error
+                accel.friction
             };
             let ff = interface.torque(
                 [accel.desired - roll, roll, cs.speed, cs.accel],

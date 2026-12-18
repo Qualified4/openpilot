@@ -237,11 +237,20 @@ impl Controls {
         self.lane_lines = input.lateral.lane_lines
             && input.carrot.turn_speed.abs() > f64::from(params.integer("UseLaneLineCurveSpeed")?);
         let tau = params.float("LatSmoothSec")? * 0.01;
-        let delay = params.float("SteerActuatorDelay")? * 0.01;
+        let setting = params.float("SteerActuatorDelay")? * 0.01;
+        // From the commanded curvature to the car's response: the torque
+        // controller compares its P·I measurement with the target this old.
+        let response_delay = if setting != 0. {
+            setting
+        } else if input.delay.is_finite() {
+            input.delay
+        } else {
+            self.config.steer_delay
+        };
         // liveDelay runs from the laneless target to the car's response, so it
         // includes the laneless filter; the lane path below has its own (tau).
-        let delay = if delay != 0. {
-            delay
+        let delay = if setting != 0. {
+            setting
         } else if self.config.meb() {
             input.delay
         } else {
@@ -347,6 +356,7 @@ impl Controls {
                 live: &live,
                 active: lateral,
                 curvature: desired,
+                delay: response_delay,
                 limited: self.safety_limited,
                 curvature_limited,
             },
