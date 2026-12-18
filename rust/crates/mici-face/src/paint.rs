@@ -2432,9 +2432,9 @@ impl Painter {
                     // joint and the coarse steps showed as a broken, beaded spiral
                     let pts: [(f32, f32); 61] = std::array::from_fn(|i| {
                         let q = i as f32 / 60.0;
-                        let an = q * PI * 5.0 + t * 5.0 * mir;
+                        let (dx, dy) = swirl_dir(q, t, mir);
                         let r2 = q * ww.min(hh) * 0.46;
-                        (ex + cos(an) * r2, ey + sin(an) * r2)
+                        (ex + dx * r2, ey + dy * r2)
                     });
                     stroke_strip(pen, &pts, 5.0 * lids.swirl.min(1.0), BLACK, e_a, true)?;
                 }
@@ -3413,6 +3413,14 @@ fn car_rear(
     Ok(())
 }
 
+/// Unit direction of the dizzy swirl at arm fraction `q` (0 centre, 1 rim) and time `t`.
+/// The right eye (`mir = -1`) is the reference spiral; the left eye (`mir = 1`) is its exact
+/// left-right mirror image, so the two eyes wind and spin as mirror twins.
+fn swirl_dir(q: f32, t: f32, mir: f32) -> (f32, f32) {
+    let an = q * PI * 5.0 - t * 5.0;
+    (-mir * cos(an), sin(an))
+}
+
 /// Open stroke as one mitred triangle strip (no self-overlap, so it fades evenly), with round end caps
 /// when `caps` is set.
 fn stroke_strip<const N: usize>(
@@ -3988,5 +3996,53 @@ mod lid_b_curve_tests {
             svg += &format!("'/><text x='{x}' y='122' fill='#fff' font-size='9' text-anchor='middle'>{name}</text>");
         }
         std::fs::write(file, svg + "</svg>").expect("svg");
+    }
+}
+
+#[cfg(test)]
+mod swirl_tests {
+    use super::swirl_dir;
+    use crate::math::{atan2, cos, sin};
+    use std::f32::consts::PI;
+
+    const LEFT: f32 = 1.0;
+    const RIGHT: f32 = -1.0;
+
+    // Signed on-screen angle change (y down: positive = clockwise) between two samples.
+    fn turn(a: (f32, f32), b: (f32, f32)) -> f32 {
+        let d = atan2(b.1, b.0) - atan2(a.1, a.0);
+        (d + 3.0 * PI).rem_euclid(2.0 * PI) - PI
+    }
+
+    #[test]
+    fn eyes_are_mirror_twins() {
+        for q in [0.0, 0.13, 0.5, 0.87, 1.0] {
+            for t in [0.0, 0.4, 1.5] {
+                let (l, r) = (swirl_dir(q, t, LEFT), swirl_dir(q, t, RIGHT));
+                assert!((l.0 + r.0).abs() < 1e-5 && (l.1 - r.1).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn left_winds_against_right() {
+        let (q, t, dq) = (0.4, 1.5, 0.01);
+        let wind = |mir| turn(swirl_dir(q, t, mir), swirl_dir(q + dq, t, mir));
+        // Outward the right arm turns clockwise, the left arm counter-clockwise.
+        assert!(wind(RIGHT) > 0.0);
+        assert!(wind(LEFT) < 0.0);
+    }
+
+    #[test]
+    fn spin_direction_is_unchanged() {
+        // Previous spin: angle += 5 t mir, i.e. left clockwise, right counter-clockwise.
+        let (q, t, dt) = (0.4, 1.5, 0.01);
+        let spin = |mir| turn(swirl_dir(q, t, mir), swirl_dir(q, t + dt, mir));
+        assert!(spin(LEFT) > 0.0);
+        assert!(spin(RIGHT) < 0.0);
+        // Right eye path is bit-for-bit the previous formula.
+        let an = q * PI * 5.0 + t * 5.0 * RIGHT;
+        let r = swirl_dir(q, t, RIGHT);
+        assert!((r.0 - cos(an)).abs() < 1e-6 && (r.1 - sin(an)).abs() < 1e-6);
     }
 }
