@@ -8,7 +8,6 @@ pub struct Sound {
     pub samples: Vec<f32>,
     pub loops: Option<usize>,
 }
-const RAMP_FRAMES: usize = 4 * 48_000;
 const MAX_FRAMES: usize = 8 * 48_000;
 
 // Our cereal ordinal 11 is longDisengaged. Use the existing event identity
@@ -135,10 +134,6 @@ impl Playback {
             (8, "driverDistracted2/permanent" | "driverUnresponsive2/permanent") => {
                 self.volume.max(0.7)
             }
-            (4 | 5, _) => {
-                let progress = self.frame.min(RAMP_FRAMES) as f64 / RAMP_FRAMES as f64;
-                self.volume + (1. - self.volume).max(0.) * progress
-            }
             _ => self.volume,
         };
         let volume = gain.to_f32().ok_or(Error::Contract("volume conversion"))?;
@@ -244,11 +239,15 @@ impl Policy {
             let filtered = self.filter.update(db);
             let ambient = if self.tizi { 30. } else { 22. };
             let base: f64 = if self.tizi { 10. } else { 20. };
-            let volume = ((filtered - ambient) / 30.) * 0.9 + 0.1;
-            self.playback.volume = base.powf(volume.clamp(0.1, 1.) - 1.) * self.adjust;
+            // Keep tracking ambient level during alerts, but freeze the volume
+            // so the speaker cannot feed back into the microphone.
+            if self.playback.alert == 0 {
+                let volume = ((filtered - ambient) / 30.) * 0.9 + 0.1;
+                self.playback.volume = base.powf(volume.clamp(0.1, 1.) - 1.) * self.adjust;
+            }
         }
         let unsupported = self.select_alert(input);
-        if self.playback.alert == 5 {
+        if matches!(self.playback.alert, 4 | 5) {
             let (start, volume) = *self
                 .immediate_ramp
                 .get_or_insert((input.now, self.playback.volume));
@@ -315,7 +314,7 @@ mod tests {
     use super::{Input, Playback, Policy, Sound};
 
     #[test]
-    fn immediate_ramp_tracks_pressure_and_restarts_after_interrupt() {
+    fn critical_ramp_freezes_volume_and_restarts_after_alert() {
         let sounds = [4, 5].map(|alert| Sound {
             alert,
             samples: vec![1.],
@@ -333,7 +332,7 @@ mod tests {
         let start = policy.playback.volume;
         assert!(start < 0.1);
         input.now += 2.;
-        input.pressure = Some(30.);
+        input.pressure = Some(80.);
         policy.step(&input);
         assert!(policy.snapshot().filter > 24.);
         assert!((policy.playback.volume - (start + 1.) / 2.).abs() < 1e-10);
@@ -343,17 +342,25 @@ mod tests {
         policy.step(&input);
         assert_eq!(policy.playback.volume, 1.);
         input.updated_selfdrive = true;
-        input.pressure = Some(24.);
         input.alert = 4;
         policy.step(&input);
-        assert!(policy.playback.volume < 0.1);
+        assert_eq!(policy.playback.alert, 4);
+        assert_eq!(policy.playback.volume, 1.);
+        policy.playback.render(&mut [0.; 1]).unwrap();
+        input.alert = 0;
+        input.pressure = Some(24.);
+        policy.step(&input);
+        assert_eq!(policy.playback.alert, 0);
+        policy.step(&input);
+        let quiet = policy.playback.volume;
+        assert!(quiet < 0.2);
+        input.pressure = None;
         input.alert = 5;
         policy.step(&input);
-        assert!(policy.playback.volume < 0.1);
-        let before = policy.playback.volume;
-        input.pressure = Some(80.);
+        assert!((policy.playback.volume - quiet).abs() < 1e-10);
+        input.now += 4.;
         policy.step(&input);
-        assert!(policy.playback.volume > before);
+        assert_eq!(policy.playback.volume, 1.);
     }
 
     #[test]
@@ -403,10 +410,7 @@ mod tests {
         );
         player.update_alert(5);
         assert_eq!(player.frame, 0);
-        player.volume = 0.25;
-        player.frame = super::RAMP_FRAMES / 2;
-        player.render(&mut block).unwrap();
-        assert_eq!(block[0], 0.625);
+        player.volume = 1.;
         player.frame = super::MAX_FRAMES;
         player.render(&mut block).unwrap();
         assert_eq!(block, player.critical.as_ref().unwrap().system_max[..1024]);
@@ -438,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn ambient_level_is_frozen_until_warning_finishes() {
+    fn volume_is_frozen_until_warning_finishes() {
         let mut policy = super::Policy::new(
             vec![Sound {
                 alert: 4,
@@ -459,7 +463,8 @@ mod tests {
         input.pressure = Some(90.);
         policy.step(&input);
         assert_eq!(policy.playback.volume, start);
-        policy.playback.frame = super::RAMP_FRAMES;
+        input.now = 4.;
+        policy.step(&input);
         let mut output = [0.; 4];
         policy.playback.render(&mut output).unwrap();
         assert_eq!(output, [1.; 4]);
