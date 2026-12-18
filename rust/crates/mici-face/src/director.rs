@@ -1269,7 +1269,7 @@ pub struct Director {
     next_limit: Option<(i32, f64)>,
     /// When the last slowdown ended, or the driver's foot last held it off.
     released_at: f64,
-    /// The big number is one the driver is turning: it finishes whatever the limit does.
+    /// The big number is one the driver is turning: cancel it when the corner splits.
     turning: bool,
     /// The target the corner showed on the previous frame, 0 without one.
     shown_goal: i32,
@@ -2627,9 +2627,13 @@ impl Director {
 
     /// `shown` is the set and target speed of the previous frame.
     ///
-    /// A set speed or a shown target that moves by a whole km/h always brings the big number up;
-    /// when both move, the target is the one shown.
+    /// While the corner shows a target, only that target can take the centre.
     fn speed_edges(&mut self, now: f64, s: &Signals, p: &Signals, shown: (i32, i32)) {
+        // Match overlays even at standstill, where slowing_for_target is false.
+        let limited = s.limited_by_target();
+        if limited && self.turning {
+            self.cancel_speed();
+        }
         self.limit_edges(now, s, p, shown);
         let camera = s.camera_braking();
         if camera && p.camera_braking() {
@@ -2661,7 +2665,7 @@ impl Director {
             self.last_speed = goal;
             self.speed_dir = if goal > prev_goal { 1 } else { -1 };
             self.show_target(now, s, p, up);
-        } else if set_moved && !(up && !self.turning && goal > 0) {
+        } else if set_moved && !limited {
             self.turning = true;
             self.last_speed = set;
             self.speed_dir = if set > prev_set { 1 } else { -1 };
@@ -2817,7 +2821,7 @@ impl Director {
             self.camera = CameraCue::Normal;
         }
         self.absorbed &= same_limit && can_return && target - prev_target < NEW_TARGET_KPH;
-        // Only a camera announces itself here; speed_edges shows every number that moves.
+        // Only a camera announces itself here; speed_edges handles changes to the displayed target.
         if self.absorbed || (slowing && !camera) || self.camera == CameraCue::Corner {
             return;
         }

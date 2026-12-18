@@ -716,21 +716,20 @@ mod tests {
     fn the_section_clock_runs_through_other_scenes() {
         let (mut face, _) = player(&section(), 3.0);
         let before = face.step(DT, &section()).overlays.section_age.expect("age");
-        let faster = Signals {
-            set_kph: 90.0,
-            v_cruise: 90.0,
+        let lower_target = Signals {
+            desired_speed: 50.0,
             ..section()
         };
         let mut left_cruise = false;
         let mut last = before;
         for _ in 0..120 {
-            let out = face.step(DT, &faster);
+            let out = face.step(DT, &lower_target);
             left_cruise |= out.scene != Scene::Cruise;
             let age = out.overlays.section_age.expect("still in the section");
             assert!(age > last, "{age} after {last}");
             last = age;
         }
-        assert!(left_cruise, "the set speed change showed no number");
+        assert!(left_cruise, "the target change showed no number");
         assert!(last > before + 5.0);
     }
 

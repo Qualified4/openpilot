@@ -688,7 +688,12 @@ impl Rig {
         // A cancelled cue has no destination for a glide (a real return
         // has its own number). Never roll an old set speed into a new target.
         // Entering a section ends the camera cue but keeps the limit in the corner to land on.
+        // A newly split corner replaces even a set speed already flying home.
         let cut_speed = targets.cut_speed
+            || (self.targets.corner_target.is_none()
+                && targets.corner_target.is_some()
+                && self.targets.corner_set.is_some()
+                && self.v(F::Nm) > 0.02)
             || (targets.face[F::Nm as usize] == 0.
                 && !targets.section_hold
                 && [p::I_CAM, p::I_SCHOOL]

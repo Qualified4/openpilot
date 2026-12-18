@@ -311,29 +311,24 @@ fn paired() -> Stage {
     st
 }
 
-/// 3: a new set speed takes the centre and lands back in its own place; the limit and the layout stay.
+/// 3: the corner updates on the first frame and never launches a flight.
 #[test]
-fn changing_the_set_speed_under_a_limit_shows_it_and_keeps_the_limit() {
+fn changing_the_set_speed_under_a_limit_updates_only_the_corner() {
     for set in [135., 120., 110.] {
         let mut st = paired();
-        let mut big = 0;
         for i in 0..120 {
             st.step(limited(set));
-            if st.big() {
-                big += 1;
-                assert_eq!(st.rig.targets.val, set as i32, "{set} {i}");
-            }
-            assert_eq!(st.rig.pair.limit, 105);
+            assert!(!st.big() && st.rig.v(F::Nm) <= 0.02, "{set} {i}");
+            assert_eq!(
+                (st.rig.pair.limit, digits(&st.rig.pair.set)),
+                (105, set as i32)
+            );
+            assert!((st.split() - 1.).abs() < 0.01);
         }
-        assert!((60..=67).contains(&big), "{set}: {big}");
-        assert!(!st.big() && st.rig.v(F::Nm) <= 0.02);
-        assert!((st.split() - 1.).abs() < 0.01);
-        assert_eq!(digits(&st.rig.pair.set), set as i32);
     }
 }
 
-/// 4 and 5: at or under the limit the set speed takes its place, over it they part again. Every
-/// turn of the set speed shows in the centre first.
+/// 4 and 5: at or under the limit the set speed takes its place, over it they part again.
 #[test]
 fn the_set_speed_absorbs_the_limit_and_gives_it_back() {
     fn turn(st: &mut Stage, set: f32, frames: usize) {
@@ -424,8 +419,8 @@ fn turning_back_halfway_never_jumps() {
             assert!((st.split() - before).abs() < 0.45, "frame {i}");
         }
         assert!((-0.4..1.4).contains(&st.split()));
-        // Each turn is shown, as the set speed it turned to.
-        assert!(!st.big() || [100, 130].contains(&st.rig.targets.val));
+        // Only the turn below the limit can take the centre.
+        assert!(!st.big() || st.rig.targets.val == 100);
         before = st.split();
     }
 }
@@ -898,13 +893,13 @@ fn countdown_ignores_short_rebounds_and_keeps_the_centre_from_a_turn_at_the_same
     };
     assert_eq!(numbers(&mut st, &[(turn, 5.)]), [(124, 40)]);
     assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (124, 135));
-    // Turned alone, the set speed takes it.
+    // Turned alone, the set speed stays in the corner.
     let alone = Signals {
         set_kph: 140.,
         v_cruise: 140.,
         ..turn
     };
-    assert_eq!(numbers(&mut st, &[(alone, 5.)]), [(140, 66)]);
+    assert_eq!(numbers(&mut st, &[(alone, 5.)]), []);
     assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (124, 140));
 }
 
@@ -1264,10 +1259,10 @@ fn a_number_that_is_up_rolls_with_the_set_speed_and_lands() {
     };
     let mut st = Stage::new(110.);
     let seen = numbers(&mut st, &[(hold(115.), 0.5), (hold(120.), 5.)]);
-    assert_eq!(seen, [(115, 10), (120, 66)]);
+    assert_eq!(seen, [(115, 10)]);
     assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (115, 120));
-    // With no number up the same turn is shown as well.
-    assert_eq!(numbers(&mut st, &[(hold(125.), 5.)]), [(125, 66)]);
+    // The section stays paired even after the centre clears.
+    assert_eq!(numbers(&mut st, &[(hold(125.), 5.)]), []);
 }
 
 /// 4bd 05:47:12: 73, 71, 73, 71 within a second each.
@@ -1418,7 +1413,7 @@ fn a_curve_or_turn_target_change_is_shown() {
 }
 
 /// The set speed and the target move in the same frame: the target has the centre. A later turn
-/// of the set speed alone is shown as the set speed.
+/// of the set speed alone stays in the corner.
 #[test]
 fn a_target_moving_with_the_set_speed_has_the_centre() {
     let mut st = Stage::new(130.);
@@ -1430,21 +1425,21 @@ fn a_target_moving_with_the_set_speed_has_the_centre() {
         (Some(70), 120)
     );
     let alone = turn_ahead(Source::Vturn, 110., 70.);
-    assert_eq!(numbers(&mut st, &[(alone, 5.)]), [(110, 66)]);
+    assert_eq!(numbers(&mut st, &[(alone, 5.)]), []);
     assert_eq!(
         (st.rig.targets.corner_target, digits(&st.rig.pair.set)),
         (Some(70), 110)
     );
 }
 
-/// Under a limit that stays, a turn of the set speed alone takes the centre, for every source.
+/// Under a limit that stays, a turn of the set speed alone leaves the centre clear.
 #[test]
-fn a_set_speed_turned_under_a_steady_target_is_shown() {
+fn a_set_speed_turned_under_a_steady_target_stays_paired() {
     for source in [Source::Vturn, Source::Atc, Source::Hda] {
         let mut st = Stage::new(130.);
         numbers(&mut st, &[(turn_ahead(source, 130., 80.), 5.)]);
         let seen = numbers(&mut st, &[(turn_ahead(source, 125., 80.), 5.)]);
-        assert_eq!(seen, [(125, 66)], "{source:?}");
+        assert_eq!(seen, [], "{source:?}");
         assert_eq!(
             (st.rig.targets.corner_target, digits(&st.rig.pair.set)),
             (Some(80), 125),
@@ -1453,8 +1448,7 @@ fn a_set_speed_turned_under_a_steady_target_is_shown() {
     }
 }
 
-/// A bump or school zone holds 30 under a set speed of 90, turned to 95 once the 30 has landed: the
-/// centre says 95 on every frame, and the sign does not bring its 30 back afterwards.
+/// Turning the set speed must not replay the sign.
 #[test]
 fn a_set_speed_turned_over_a_bump_or_school_sign_keeps_its_value() {
     for (source, scene) in [(Source::Bump, Scene::Bump), (Source::School, Scene::School)] {
@@ -1471,60 +1465,27 @@ fn a_set_speed_turned_over_a_bump_or_school_sign_keeps_its_value() {
             [(30, 48)],
             "{source:?}"
         );
-        let (mut big, mut flying) = (0, 0);
-        for i in 0..200 {
-            st.step(sign(95.));
-            if st.big() {
-                big += 1;
-                assert!(i < 70, "{source:?} {i}: the sign came back");
-                assert_eq!(st.rig.targets.val, 95, "{source:?} {i}");
-            } else if st.rig.v(F::Nm) > 0.02 {
-                // The 95 flies back to its corner instead of vanishing when the sign returns.
-                flying += 1;
-                assert_eq!(digits(&st.rig.digits), 95, "{source:?} {i}");
-            }
-        }
-        assert_eq!(big, 66, "{source:?}");
-        assert!(flying > 0, "{source:?}");
+        assert_eq!(numbers(&mut st, &[(sign(95.), 10.)]), []);
         assert_eq!(st.out.unwrap().scene, scene);
         assert_eq!(digits(&st.rig.pair.set), 95);
     }
 }
 
-/// A curve, a turn or a section holds 80 under 130 and the set speed is turned to 125: the 125
-/// keeps its digits all the way back and lands in the set speed's own place, right of the limit.
 #[test]
-fn a_set_speed_turned_over_any_steady_target_lands_as_itself() {
-    let section = |set: f32| Signals {
-        section_hold: true,
-        v_cruise: set,
-        set_kph: set,
-        ..camera_at(100, 80.)
-    };
-    let slowdowns: [(&str, &dyn Fn(f32) -> Signals); 3] = [
-        ("vturn", &|set| turn_ahead(Source::Vturn, set, 80.)),
-        ("atc", &|set| turn_ahead(Source::Atc, set, 80.)),
-        ("section", &section),
-    ];
-    for (name, at) in slowdowns {
+fn a_limit_interrupts_a_set_speed_popup_or_flight() {
+    for frames in [10, 69] {
         let mut st = Stage::new(130.);
-        numbers(&mut st, &[(at(130.), 5.)]);
-        let mut flying = 0;
-        for i in 0..160 {
-            st.step(at(125.));
-            if st.rig.v(F::Nm) > 0.02 {
-                flying += usize::from(!st.big());
-                assert_eq!(st.rig.targets.val, 125, "{name} {i}");
-                assert_eq!(digits(&st.rig.digits), 125, "{name} {i}");
-                // The limit keeps its place on the left; the set speed flies to the right of it.
-                assert!((st.split() - 1.).abs() < 0.01, "{name} {i}");
-            }
+        for _ in 0..frames {
+            st.step(open(125.));
         }
-        assert!(flying > 0, "{name}");
-        assert!(st.rig.v(F::Nm) <= 0.02);
-        assert_eq!(st.rig.targets.corner_target, Some(80), "{name}");
-        assert_eq!(digits(&st.rig.pair.set), 125, "{name}");
-        assert!((st.split() - 1.).abs() < 0.01, "{name}");
+        assert!(st.rig.v(F::Nm) > 0.02);
+        assert_eq!(st.big(), frames == 10);
+        for _ in 0..100 {
+            st.step(turn_ahead(Source::Vturn, 125., 80.));
+            assert!(!st.big() && st.rig.v(F::Nm) <= 0.02);
+            assert_eq!((st.rig.pair.limit, digits(&st.rig.pair.set)), (80, 125));
+            assert!(!DigitBoxes::paint(&mut st).0.is_empty());
+        }
     }
 }
 
@@ -1571,36 +1532,20 @@ fn a_target_stays_in_the_corner_while_stopped() {
     assert_eq!(st.out.unwrap().scene, Scene::TrafficLight);
 }
 
-/// A set speed turned under a limit flies home and lands exactly as the corner then draws it: no
-/// orange arrival that turns mint, no step in size or strength on the landing frame.
 #[test]
-fn a_set_speed_turned_under_a_limit_lands_as_the_corner_draws_it() {
+fn a_stopped_pair_updates_in_place_then_equality_restores_the_popup() {
     let mut st = paired();
-    let mut last_flight = None;
-    let mut flew = 0;
-    for _ in 0..120 {
-        st.step(limited(135.));
-        let flying = !st.big() && st.rig.v(F::Nm) > 0.02;
-        let drawn = DigitBoxes::paint(&mut st).0;
-        if flying {
-            flew += 1;
-            // The flying number is drawn first, the limit after it.
-            last_flight = Some(drawn[..drawn.len() - 3].to_vec());
-        } else if let Some(flight) = last_flight.take() {
-            // Landed: the limit first, then the set speed beside it.
-            let landed = &drawn[3..];
-            assert_eq!(flight.len(), landed.len());
-            for (f, l) in flight.iter().zip(landed) {
-                assert!((f.size - l.size).abs() < 0.5, "size {f:?} → {l:?}");
-                for ch in 0..4 {
-                    let step = i16::from(f.rgba[ch]) - i16::from(l.rgba[ch]);
-                    assert!(step.abs() <= 3, "colour {f:?} → {l:?}");
-                }
-            }
-            break;
-        }
-    }
-    assert!(flew > 10 && last_flight.is_none(), "{flew}");
+    let stopped = Signals {
+        standstill: true,
+        v_ego: 0.,
+        ..limited(135.)
+    };
+    assert_eq!(numbers(&mut st, &[(stopped, 5.)]), []);
+    assert_eq!(digits(&st.rig.pair.set), 135);
+    assert_eq!(numbers(&mut st, &[(limited(105.), 5.)]), [(105, 66)]);
+    assert_eq!(st.rig.targets.corner_target, None);
+    assert_eq!(numbers(&mut st, &[(open(110.), 5.)]), [(110, 66)]);
+    assert_eq!(digits(&st.rig.pair.set), 110);
 }
 
 /// (a) While already paired (`q == 1.0`), a target speed re-appearing in the centre (`!back`) keeps
@@ -1682,13 +1627,12 @@ fn a_set_speed_turned_beside_a_limit_grows_then_settles() {
     // SIDE_ALPHA (0.62) * 255 * BLOOM (1.22) ≈ 193, strictly below full alpha (255).
     assert!((190..=196).contains(&rest_alpha), "{rest_alpha}");
 
-    let mut premature_blank_checked = 0;
     let mut landed = false;
     let (mut peak_size, mut peak_alpha) = (0_f32, 0_u8);
     let mut last_size = side;
     let mut settle_frames = 0;
 
-    // Turn 131..=135 via real director.step, then hold 135 until it lands, holds, and settles.
+    // Turn 131..=135 via real director.step, then hold 135 until it settles.
     for frame in 0..220 {
         let set = if frame < 20 {
             131. + (frame / 4) as f32
@@ -1700,14 +1644,8 @@ fn a_set_speed_turned_beside_a_limit_grows_then_settles() {
         let mut boxes = DigitBoxes::paint(&mut st).0;
         boxes.retain(|d| d.size <= CORNER_DIGIT_MAX);
 
-        if st.big() && nm > 0.02 && st.rig.number_age == 0.0 {
-            // Premature blanking window (nm in 0.02..0.38): corner set speed must stay visible.
-            premature_blank_checked += 1;
-            assert!(
-                boxes.len() > 3,
-                "frame {frame}: corner set speed blanked before centre number appeared (nm={nm:.3})"
-            );
-        }
+        assert!(!st.big() && nm <= 0.02, "frame {frame}");
+        assert!(boxes.len() > 3, "frame {frame}: missing set speed");
 
         if frame >= 20 && !st.big() && nm <= 0.02 {
             assert!(
@@ -1744,10 +1682,6 @@ fn a_set_speed_turned_beside_a_limit_grows_then_settles() {
     }
 
     assert!(
-        premature_blank_checked > 0,
-        "expected to observe nm in 0.02..0.38 before number_age > 0"
-    );
-    assert!(
         landed && settle_frames > 60,
         "settle_frames={settle_frames}"
     );
@@ -1766,7 +1700,7 @@ fn a_set_speed_turned_beside_a_limit_grows_then_settles() {
 }
 
 /// (c) Rapidly tapping set speed while slowing produces zero `alpha == 0` blank frames in the
-/// corner, both when updating in place under a changing target and when taking the centre.
+/// corner, under changing and steady targets.
 #[test]
 fn rapid_tapping_set_speed_while_slowing_never_blanks() {
     const CORNER_DIGIT_MAX: f32 = 40.;
@@ -1801,10 +1735,8 @@ fn rapid_tapping_set_speed_while_slowing_never_blanks() {
     assert!(peak_size > 36.0, "expected corner lift, got {peak_size}");
     assert!(peak_alpha >= 250, "expected alpha 1.0, got {peak_alpha}");
 
-    // 2. Rapid tapping under a steady limit: set speed is always visible either in the corner or
-    //    in the centre/flight with zero blank frames across transitions.
+    // 2. Under a steady limit, every tap stays in the corner.
     let mut st = paired();
-    let mut transition_blanks = 0;
     for i in 0..40 {
         st.step(limited(131. + (i / 2) as f32));
         let boxes = DigitBoxes::paint(&mut st).0;
@@ -1816,14 +1748,8 @@ fn rapid_tapping_set_speed_while_slowing_never_blanks() {
             .filter(|d| d.size <= CORNER_DIGIT_MAX)
             .skip(3)
             .any(|d| d.rgba[3] > 0);
-        if !has_big && !corner_set {
-            transition_blanks += 1;
-        }
+        assert!(!has_big && corner_set, "frame {i}");
     }
-    assert_eq!(
-        transition_blanks, 0,
-        "steady-limit rapid tap had {transition_blanks} blank frames"
-    );
 }
 
 #[test]
