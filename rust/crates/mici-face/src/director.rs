@@ -2182,7 +2182,9 @@ impl Director {
         // Priority 4: 24h startup greeting, once per drive. It covers driver search, parking
         // ultrasonic, gear and other notices and the plain waiting faces, never a warning, a
         // braking or driving cue, a passing car, Reverse or the hazard lights.
-        let greeting_cover = !sleeping_now
+        let greeting_cover = !(sleeping_now || signals.left_blinker && signals.right_blinker)
+            && signals.gear != Gear::Reverse
+            && gear != Gear::Reverse
             && match scene {
                 Scene::Ready
                 | Scene::Cruise
@@ -2191,8 +2193,8 @@ impl Director {
                 | Scene::DmSearch
                 | Scene::PEgpu
                 | Scene::EgpuLoading
-                | Scene::ParkClear => true,
-                Scene::ParkProximity => gear != Gear::Reverse,
+                | Scene::ParkClear
+                | Scene::ParkProximity => true,
                 _ => high_shot.is_some_and(|sh| sh.scene == scene && is_notice(scene)),
             };
         if let Some(due) = self.greeting_due {

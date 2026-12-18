@@ -6264,6 +6264,53 @@ fn startup_greeting_plays_over_parking_ultrasonic_then_returns_to_it() {
 }
 
 #[test]
+fn startup_greeting_yields_to_hazards_during_proximity() {
+    let (off, on) = greeting_ignition(13);
+    let mut d = Director::new();
+    d.step(0.0, off);
+    let parked = Signals {
+        parking_proximity: 2,
+        face_detected: true,
+        ..on
+    };
+    assert_eq!(d.step(DT, parked).scene, Scene::Greeting);
+    let hazard = Signals {
+        left_blinker: true,
+        right_blinker: true,
+        ..parked
+    };
+    let out = d.step(2.0 * DT, hazard);
+    assert_eq!(out.scene, Scene::ParkProximity);
+    assert_eq!(out.overlays.park_prox_level, 2);
+    assert_eq!(d.step(3.0 * DT, parked).scene, Scene::Greeting);
+}
+
+#[test]
+fn startup_greeting_preserves_reverse_chevrons_during_park_clear() {
+    let (off, on) = greeting_ignition(13);
+    let mut d = Director::new();
+    d.step(0.0, off);
+    let reverse = Signals {
+        gear: Gear::Reverse,
+        parking_proximity: 3,
+        ..on
+    };
+    let mut now = 0.0;
+    let seen = scenes(&mut d, &mut now, reverse, 1.0);
+    assert!(!seen.contains(&Scene::Greeting));
+    assert_eq!(seen.last(), Some(&Scene::ParkProximity));
+    let clear = Signals {
+        parking_proximity: 5,
+        ..reverse
+    };
+    let clearing = scenes(&mut d, &mut now, clear, 0.75);
+    assert!(!clearing.contains(&Scene::Greeting));
+    let out = d.step(now + DT, clear);
+    assert_eq!(out.scene, Scene::ParkClear);
+    assert!(targets(&out, &DAY).r_t.is_some());
+}
+
+#[test]
 fn startup_greeting_plays_once_when_the_face_first_appears_already_started() {
     let (_, on) = greeting_ignition(19);
     let on = Signals {
