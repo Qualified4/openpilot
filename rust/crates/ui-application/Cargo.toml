@@ -39,6 +39,7 @@ flate2 = "1"
 openpilot-registration = { path = "../registration" }
 openpilot-uploader = { path = "../uploader" }
 openpilot-timed = { path = "../timed" }
+nix = { version = "0.31", default-features = false, features = ["net"] }
 libc = "0.2"
 qrcodegen = "=1.8.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

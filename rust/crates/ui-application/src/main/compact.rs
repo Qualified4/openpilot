@@ -34,8 +34,6 @@ impl Compact {
         home.on_settings = Some(Callback::new(move |()| {
             c.open(Page::Settings(Panel::Device))
         }));
-        let c = context.clone();
-        home.on_carrot_web = Some(Callback::new(move |()| c.open(Page::CarrotWeb)));
         let scroll_alerts = Rc::new(Cell::new(false));
         let request = scroll_alerts.clone();
         home.on_alerts = Some(Callback::new(move |()| request.set(true)));

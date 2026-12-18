@@ -4327,6 +4327,7 @@ dependencies = [
  "cookie_store",
  "flate2",
  "libc",
+ "nix 0.31.3",
  "num-traits",
  "openpilot-agnos",
  "openpilot-cereal",

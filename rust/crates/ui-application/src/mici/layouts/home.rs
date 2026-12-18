@@ -1,11 +1,15 @@
 //! Source: selfdrive/ui/mici/layouts/home.py (MIT).
 use crate::{context::Context, paint, params::Read, state::messages};
 use chrono::TimeZone;
+use nix::{
+    ifaddrs::{getifaddrs, InterfaceAddress},
+    net::if_::InterfaceFlags,
+};
 use openpilot_ui_framework::{
     assets::Texture,
     callback::Callback,
     canvas::Canvas,
-    draw::Draw,
+    draw::{Draw, PixelBuffer, TextureResource, WHITE},
     geometry::{Point, Rect},
     text::Font,
     text_layout::{float, Horizontal},
@@ -13,9 +17,112 @@ use openpilot_ui_framework::{
     widget::{Frame, RenderResult, Widget, WidgetState},
     Error,
 };
+use std::net::Ipv4Addr;
+
 fn alert_hit(rect: Option<Rect>, position: Point) -> bool {
     rect.is_some_and(|r| r.contains(position))
 }
+
+fn is_tailscale_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    a == 100 && b & 0xc0 == 64
+}
+
+// Local tunnel readiness, independent of peer reachability.
+fn is_tailscale_interface(interface: InterfaceAddress) -> bool {
+    interface.interface_name == "tailscale0"
+        && interface
+            .flags
+            .contains(InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING)
+        && interface
+            .address
+            .as_ref()
+            .and_then(|a| a.as_sockaddr_in())
+            .is_some_and(|a| is_tailscale_ipv4(a.ip()))
+}
+
+const ICON_SIZE: usize = 40;
+
+fn tailscale_pixels() -> Vec<u8> {
+    let mut rgba = vec![0; ICON_SIZE * ICON_SIZE * 4];
+    // Sample a 10 px disc on an 8×8 subpixel grid, then reuse its coverage for all nine dots.
+    for y in 0..10 {
+        for x in 0..10 {
+            let mut covered = 0;
+            for sy in 0..8 {
+                for sx in 0..8 {
+                    let dx = (x * 8 + sx) as f32 + 0.5 - 40.0;
+                    let dy = (y * 8 + sy) as f32 + 0.5 - 40.0;
+                    if dx * dx + dy * dy <= 40.0 * 40.0 {
+                        covered += 1;
+                    }
+                }
+            }
+            let alpha = ((covered * 255 + 32) / 64) as u8;
+            for row in 0..3 {
+                for col in 0..3 {
+                    let value = if row == 1 || (row == 2 && col == 1) {
+                        255
+                    } else {
+                        0x48
+                    };
+                    let i = ((row * 15 + y) * ICON_SIZE + col * 15 + x) * 4;
+                    rgba[i..i + 4].copy_from_slice(&[value, value, value, alpha]);
+                }
+            }
+        }
+    }
+    rgba
+}
+
+fn tailscale_position(connected: bool, origin: Point) -> Option<Point> {
+    let offset = (FOOTER_HEIGHT - ICON_SIZE as f32) / 2.0;
+    connected.then_some(Point {
+        x: origin.x + offset,
+        y: origin.y + offset,
+    })
+}
+
+fn tailscale_icon(
+    connected: bool,
+    origin: Point,
+    texture: &dyn TextureResource,
+    draw: &mut dyn Draw,
+) -> Result<f32, Error> {
+    let Some(position) = tailscale_position(connected, origin) else {
+        return Ok(origin.x);
+    };
+    let size = ICON_SIZE as f32;
+    Texture {
+        id: texture.id(),
+        width: size,
+        height: size,
+    }
+    .draw(draw, position, 1.0, WHITE)?;
+    Ok(origin.x + 66.0)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HomeTap {
+    Settings,
+    Alerts,
+}
+
+fn home_tap(
+    alert_pressed: bool,
+    visible_bell: Option<Rect>,
+    position: Point,
+    long_press: bool,
+) -> Option<HomeTap> {
+    if alert_pressed && alert_hit(visible_bell, position) {
+        Some(HomeTap::Alerts)
+    } else if long_press {
+        None
+    } else {
+        Some(HomeTap::Settings)
+    }
+}
+
 struct NetworkIcon {
     wifi: [Texture; 5],
     cell: [Texture; 5],
@@ -224,21 +331,19 @@ pub struct Home {
     mouse_down: Option<f64>,
     pub did_long_press: bool,
     pressed_previous: bool,
-    carrot_pressed: bool,
     pub has_alerts: bool,
     pub on_alerts: Option<Callback<()>>,
     bell: Texture,
     alert_rect: Option<Rect>,
     alert_pressed: bool,
     settings: Texture,
-    carrot: Texture,
+    tailscale: bool,
+    tailscale_texture: Box<dyn TextureResource>,
     experimental_icon: Texture,
     mic: Texture,
     network: NetworkIcon,
-    pub carrot_rect: Rect,
     labels: HomeLabels,
     pub on_settings: Option<Callback<()>>,
-    pub on_carrot_web: Option<Callback<()>>,
 }
 impl Home {
     pub fn new(context: Context, canvas: &mut Canvas) -> Result<Self, Error> {
@@ -250,14 +355,17 @@ impl Home {
             mouse_down: None,
             did_long_press: false,
             pressed_previous: false,
-            carrot_pressed: false,
             has_alerts: false,
             on_alerts: None,
             alert_rect: None,
             alert_pressed: false,
             bell: paint::texture(canvas, "icons_mici/alerts_bell.png", (44, 48))?,
             settings: paint::texture(canvas, "icons_mici/settings.png", (48, 48))?,
-            carrot: paint::texture(canvas, "icons/carrot_web.png", (48, 48))?,
+            tailscale: false,
+            tailscale_texture: canvas.upload_pixels(PixelBuffer {
+                dimensions: (ICON_SIZE as i32, ICON_SIZE as i32),
+                rgba: &tailscale_pixels(),
+            })?,
             experimental_icon: paint::texture(
                 canvas,
                 "icons_mici/experimental_mode.png",
@@ -265,13 +373,13 @@ impl Home {
             )?,
             mic: paint::texture(canvas, "icons_mici/microphone.png", (32, 46))?,
             network: NetworkIcon::new(canvas)?,
-            carrot_rect: Rect::default(),
             labels: HomeLabels::new(),
             on_settings: None,
-            on_carrot_web: None,
         })
     }
     fn refresh_params(&mut self) -> Result<(), crate::Error> {
+        self.tailscale =
+            getifaddrs().is_ok_and(|mut interfaces| interfaces.any(is_tailscale_interface));
         self.labels.set_build(
             &self.context.params.string("Version")?,
             &self.context.params.string("GitBranch")?,
@@ -315,7 +423,7 @@ impl Widget for Home {
         self.pressed_previous = pressed;
         if self
             .mouse_down
-            .is_some_and(|start| !self.carrot_pressed && !self.alert_pressed && now - start > 0.5)
+            .is_some_and(|start| !self.alert_pressed && now - start > 0.5)
         {
             if self.context.ui.borrow().slow.has_longitudinal_control {
                 self.experimental = !self.experimental;
@@ -338,7 +446,6 @@ impl Widget for Home {
         _: &Frame<'_>,
         _: &mut dyn Draw,
     ) -> Result<(), Error> {
-        self.carrot_pressed = self.carrot_rect.contains(position);
         self.alert_pressed = alert_hit(self.alert_rect, position);
         Ok(())
     }
@@ -348,24 +455,17 @@ impl Widget for Home {
         _: &Frame<'_>,
         _: &mut dyn Draw,
     ) -> Result<(), Error> {
-        if self.carrot_pressed && self.carrot_rect.contains(position) {
-            if let Some(c) = &self.on_carrot_web {
-                c.call(());
-            }
-        } else if self.alert_pressed
-            && self.has_alerts
-            && !self.context.ui.borrow().started
-            && alert_hit(self.alert_rect, position)
-        {
-            if let Some(c) = &self.on_alerts {
-                c.call(());
-            }
-        } else if !self.did_long_press {
-            if let Some(c) = &self.on_settings {
-                c.call(());
-            }
+        let bell = self
+            .alert_rect
+            .filter(|_| self.has_alerts && !self.context.ui.borrow().started);
+        let callback = match home_tap(self.alert_pressed, bell, position, self.did_long_press) {
+            Some(HomeTap::Alerts) => self.on_alerts.as_ref(),
+            Some(HomeTap::Settings) => self.on_settings.as_ref(),
+            None => None,
+        };
+        if let Some(c) = callback {
+            c.call(());
         }
-        self.carrot_pressed = false;
         self.alert_pressed = false;
         self.did_long_press = false;
         Ok(())
@@ -396,20 +496,11 @@ impl Widget for Home {
                 .map(u16::from)
                 .unwrap_or_else(|capnp::NotInSchema(raw)| raw),
         )?;
-        self.carrot_rect = Rect {
-            x: x + 138.0,
-            y,
-            width: 48.0,
-            height: 48.0,
-        };
-        self.carrot.draw(
+        let mut x = tailscale_icon(
+            self.tailscale,
+            Point { x: x + 138.0, y },
+            self.tailscale_texture.as_ref(),
             draw,
-            Point {
-                x: self.carrot_rect.x,
-                y,
-            },
-            1.0,
-            paint::color(255, 255, 255, 229),
         )?;
         self.alert_rect = None;
         if self.has_alerts && !self.context.ui.borrow().started {
@@ -423,7 +514,6 @@ impl Widget for Home {
                 height: self.bell.height,
             });
         }
-        let mut x = x + 204.0;
         if self.experimental {
             self.experimental_icon.draw(
                 draw,
@@ -586,4 +676,96 @@ fn only_drawn_bell_bounds_hit() {
     for (x, y) in [(483., 185.), (529., 185.), (485., 183.), (485., 233.)] {
         assert!(!alert_hit(Some(rect), Point { x, y }));
     }
+}
+
+#[test]
+fn tailscale_range() {
+    for (ip, expected) in [
+        ("100.64.0.1", true),
+        ("100.127.255.254", true),
+        ("100.63.255.255", false),
+        ("100.128.0.0", false),
+        ("192.168.1.1", false),
+        ("101.64.0.1", false),
+    ] {
+        assert_eq!(is_tailscale_ipv4(ip.parse().unwrap()), expected, "{ip}");
+    }
+}
+
+#[test]
+fn only_running_tailscale_with_an_ipv4_address_qualifies() {
+    let mut interface = InterfaceAddress {
+        interface_name: "tailscale0".into(),
+        flags: InterfaceFlags::IFF_UP | InterfaceFlags::IFF_RUNNING,
+        address: Some(std::net::SocketAddrV4::new(Ipv4Addr::new(100, 64, 1, 2), 0).into()),
+        netmask: None,
+        broadcast: None,
+        destination: None,
+    };
+    assert!(is_tailscale_interface(interface.clone()));
+    for flags in [InterfaceFlags::IFF_UP, InterfaceFlags::IFF_RUNNING] {
+        assert!(!is_tailscale_interface(InterfaceAddress {
+            flags,
+            ..interface.clone()
+        }));
+    }
+    assert!(!is_tailscale_interface(InterfaceAddress {
+        address: None,
+        ..interface.clone()
+    }));
+    interface.interface_name = "wlan0".into();
+    assert!(!is_tailscale_interface(interface));
+}
+
+#[test]
+fn tailscale_icon_collapses_when_disconnected() {
+    let origin = Point { x: 146., y: 188. };
+    assert!(tailscale_position(false, origin).is_none());
+    let position = tailscale_position(true, origin).unwrap();
+    assert_eq!((position.x, position.y), (150., 192.));
+}
+
+#[test]
+fn tailscale_dots_are_round_and_antialiased() {
+    let rgba = tailscale_pixels();
+    let pixel = |x: usize, y: usize| {
+        let i = (y * ICON_SIZE + x) * 4;
+        &rgba[i..i + 4]
+    };
+    for i in 0..9 {
+        let x = i % 3 * 15;
+        let y = i / 3 * 15;
+        let v = if [3, 4, 5, 7].contains(&i) { 255 } else { 0x48 };
+        assert_eq!(pixel(x + 5, y + 5), &[v, v, v, 255]);
+        assert_eq!(pixel(x, y)[3], 0);
+        assert!((1..255).contains(&pixel(x + 3, y)[3]));
+        for dy in 0..10 {
+            for dx in 0..10 {
+                assert_eq!(pixel(x + dx, y + dy), pixel(x + 9 - dy, y + dx));
+            }
+        }
+    }
+}
+
+#[test]
+fn home_status_taps_open_settings_and_bell_opens_alerts() {
+    let bell = Some(Rect {
+        x: 484.,
+        y: 184.,
+        width: 44.,
+        height: 48.,
+    });
+    let inside = Point { x: 485., y: 185. };
+    let status = Point { x: 170., y: 208. };
+    assert_eq!(
+        home_tap(false, bell, status, false),
+        Some(HomeTap::Settings)
+    );
+    assert_eq!(home_tap(true, bell, inside, false), Some(HomeTap::Alerts));
+    assert_eq!(
+        home_tap(false, bell, inside, false),
+        Some(HomeTap::Settings)
+    );
+    assert_eq!(home_tap(true, None, inside, false), Some(HomeTap::Settings));
+    assert_eq!(home_tap(false, bell, status, true), None);
 }
