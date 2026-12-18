@@ -5,6 +5,7 @@ pub struct Inputs {
     frame: u64,
     fan: Option<u16>,
     camera: Option<CameraSample>,
+    started: bool,
     enabled: bool,
     valid: bool,
     received: bool,
@@ -19,6 +20,7 @@ impl Inputs {
             frame: 0,
             fan: None,
             camera: None,
+            started: false,
             enabled: false,
             valid: false,
             received: false,
@@ -46,7 +48,9 @@ impl Inputs {
             let event = message.get_root::<event::Reader<'_>>()?;
             match event.which()? {
                 event::Which::DeviceState(value) => {
-                    self.fan = Some(value?.get_fan_speed_percent_desired());
+                    let device = value?;
+                    self.started = device.get_started();
+                    self.fan = Some(device.get_fan_speed_percent_desired());
                 }
                 event::Which::DriverCameraState(value) => {
                     let camera = value?;
@@ -82,6 +86,10 @@ impl Inputs {
         }
     }
 
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
     pub fn engaged(&self, now_ns: u64) -> bool {
         let alive = if self.simulation {
             self.received
@@ -90,5 +98,32 @@ impl Inputs {
                 || now_ns.wrapping_sub(self.receive_ns) as f64 * 1e-9 < 10.0 / self.frequency
         };
         self.enabled && self.valid && alive
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_started_is_latched_but_fan_is_event_driven() {
+        let mut inputs = Inputs::new(false, 100.);
+        assert!(!inputs.started());
+        for started in [true, false] {
+            let mut message = capnp::message::Builder::new_default();
+            let mut device = message
+                .init_root::<event::Builder<'_>>()
+                .init_device_state();
+            device.set_started(started);
+            device.set_fan_speed_percent_desired(100);
+            inputs
+                .update(1, &[capnp::serialize::write_message_to_words(&message)])
+                .unwrap();
+            assert_eq!(inputs.started(), started);
+            assert_eq!(inputs.peripheral(1, true).fan_speed, Some(100));
+            inputs.update(2, &[]).unwrap();
+            assert_eq!(inputs.started(), started);
+            assert_eq!(inputs.peripheral(2, true).fan_speed, None);
+        }
     }
 }

@@ -123,6 +123,7 @@ pub struct Policy {
     pub countdown: i32,
     pub timeout: bool,
     filter: FirstOrderFilter,
+    immediate_ramp: Option<(f64, f64)>,
     pressed_at: Option<f64>,
     triggered: bool,
     tizi: bool,
@@ -135,6 +136,7 @@ impl Policy {
             countdown: 0,
             timeout: false,
             filter: FirstOrderFilter::new(0., 2.5, 0.1, false),
+            immediate_ramp: None,
             pressed_at: None,
             triggered: false,
             tizi,
@@ -153,13 +155,26 @@ impl Policy {
         }
     }
     pub fn step(&mut self, input: &Input) -> Option<u16> {
-        if let Some(db) = input.pressure.filter(|_| self.playback.alert == 0) {
+        if let Some(db) = input.pressure {
             let filtered = self.filter.update(db);
             let ambient = if self.tizi { 30. } else { 24. };
             let base: f64 = if self.tizi { 10. } else { 20. };
             let volume = ((filtered - ambient) / 30.) * 0.9 + 0.1;
             self.playback.volume = base.powf(volume.clamp(0.1, 1.) - 1.) * self.adjust;
         }
+        let unsupported = self.select_alert(input);
+        if self.playback.alert == 5 {
+            let (start, volume) = *self
+                .immediate_ramp
+                .get_or_insert((input.now, self.playback.volume));
+            let progress = ((input.now - start) / 4.).clamp(0., 1.);
+            self.playback.volume = self.playback.volume.max(volume + (1. - volume) * progress);
+        } else {
+            self.immediate_ramp = None;
+        }
+        unsupported
+    }
+    fn select_alert(&mut self, input: &Input) -> Option<u16> {
         for pressed in &input.main_buttons {
             if *pressed {
                 if self.pressed_at.is_none() {
@@ -212,7 +227,79 @@ impl Policy {
 
 #[cfg(test)]
 mod tests {
-    use super::{Playback, Sound};
+    use super::{Input, Playback, Policy, Sound};
+
+    #[test]
+    fn immediate_ramp_tracks_pressure_and_restarts_after_interrupt() {
+        let sounds = [4, 5].map(|alert| Sound {
+            alert,
+            samples: vec![1.],
+            loops: None,
+        });
+        let mut policy = Policy::new(sounds.into(), false);
+        let mut input = Input {
+            now: 12.,
+            updated_selfdrive: true,
+            alert: 5,
+            pressure: Some(24.),
+            ..Input::default()
+        };
+        policy.step(&input);
+        let start = policy.playback.volume;
+        assert!(start < 0.1);
+        input.now += 2.;
+        input.pressure = Some(30.);
+        policy.step(&input);
+        assert!(policy.snapshot().filter > 24.);
+        assert!((policy.playback.volume - (start + 1.) / 2.).abs() < 1e-10);
+        input.now += 2.;
+        input.updated_selfdrive = false;
+        input.pressure = None;
+        policy.step(&input);
+        assert_eq!(policy.playback.volume, 1.);
+        input.updated_selfdrive = true;
+        input.pressure = Some(24.);
+        input.alert = 4;
+        policy.step(&input);
+        assert!(policy.playback.volume < 0.1);
+        input.alert = 5;
+        policy.step(&input);
+        assert!(policy.playback.volume < 0.1);
+        let before = policy.playback.volume;
+        input.pressure = Some(80.);
+        policy.step(&input);
+        assert!(policy.playback.volume > before);
+    }
+
+    #[test]
+    fn timeout_ramps_the_actual_warning_clip_to_full_gain() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../openpilot/selfdrive/assets/sounds/warning_immediate.wav");
+        let samples = crate::wave::load(&path, 1.).unwrap();
+        let mut output = vec![0.; samples.len()];
+        let mut policy = Policy::new(
+            vec![Sound {
+                alert: 5,
+                samples,
+                loops: None,
+            }],
+            false,
+        );
+        for now in [6., 10.] {
+            policy.step(&Input {
+                now,
+                enabled: true,
+                ..Input::default()
+            });
+            policy.playback.render(&mut output).unwrap();
+            let gain = if now == 6. { 0.1 } else { 1. };
+            assert!(output.iter().any(|x| *x != 0.));
+            assert!(output
+                .iter()
+                .zip(&policy.playback.sounds[0].samples)
+                .all(|(actual, source)| *actual == source * gain));
+        }
+    }
 
     fn playback(loops: Option<usize>) -> Playback {
         let mut player = Playback::new(vec![Sound {

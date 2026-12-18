@@ -1,5 +1,6 @@
 use super::{
     effects::{Effects, PeripheralEffects},
+    hwmon::Hwmon,
     platform, Error, Shared,
 };
 use crate::{
@@ -7,7 +8,6 @@ use crate::{
     state, state_wire,
 };
 use openpilot_cereal::{car_capnp::car_params::SafetyModel, log_capnp::event};
-use openpilot_logging::record::Level;
 use openpilot_messaging::{runtime::PubMaster, services};
 use openpilot_msgq::{MultiSubscriber, Subscription};
 use openpilot_params::Params;
@@ -56,7 +56,14 @@ impl InputReader {
     }
 }
 
-fn peripheral_state(shared: &Shared, publisher: &mut PubMaster) -> Result<(), Error> {
+fn peripheral_state(
+    shared: &Shared,
+    publisher: &mut PubMaster,
+    hwmon: &Hwmon,
+) -> Result<(), Error> {
+    let Some((mut voltage, mut current)) = hwmon.sample() else {
+        return Ok(());
+    };
     let panda = &shared.pandas[0];
     let mut message = capnp::message::Builder::new_default();
     let mut event = message.init_root::<event::Builder<'_>>();
@@ -68,14 +75,6 @@ fn peripheral_state(shared: &Shared, publisher: &mut PubMaster) -> Result<(), Er
         "pandaType",
         u16::from(panda.hardware_type()),
     )?;
-    let started = platform::seconds() * 1000.0;
-    let (mut voltage, mut current) = shared.hardware.power();
-    let elapsed = platform::seconds() * 1000.0 - started;
-    if elapsed > 50.0 {
-        shared
-            .logs
-            .write(Level::Warning, format!("reading hwmon took {elapsed:.6}ms"));
-    }
     if voltage == 0 && current == 0 {
         if let Some(health) = panda.health()? {
             voltage = health.voltage;
@@ -92,7 +91,7 @@ fn peripheral_state(shared: &Shared, publisher: &mut PubMaster) -> Result<(), Er
     Ok(())
 }
 
-pub fn run(shared: &Shared, frames: Option<u64>) -> Result<(), Error> {
+pub fn run(shared: &Shared, hwmon: &Hwmon, frames: Option<u64>) -> Result<(), Error> {
     let params = Params::for_runtime()?;
     let mut rate = platform::RateKeeper::new();
     let mut state_inputs = InputReader::new(&["selfdriveState"])?;
@@ -100,7 +99,7 @@ pub fn run(shared: &Shared, frames: Option<u64>) -> Result<(), Error> {
     let mut safety = Safety::default();
     let mut state_publisher = state::Publisher::default();
     let mut peripheral = Peripheral::default();
-    let mut peripheral_inputs = None;
+    let mut peripheral_inputs = InputReader::new(&["deviceState", "driverCameraState"])?;
     let identities = shared
         .pandas
         .iter()
@@ -114,31 +113,25 @@ pub fn run(shared: &Shared, frames: Option<u64>) -> Result<(), Error> {
     let result = (|| {
         while shared.connected() {
             if rate.frame.is_multiple_of(5) {
-                if peripheral_inputs.is_none() {
-                    peripheral_inputs =
-                        Some(InputReader::new(&["deviceState", "driverCameraState"])?);
-                }
-                if let Some(inputs) = peripheral_inputs.as_mut() {
-                    inputs.update()?;
-                    let input = inputs
-                        .state
-                        .peripheral(platform::now_ns(), !shared.no_fan_control);
-                    let mut output = PeripheralEffects {
-                        panda: &shared.pandas[0],
-                        params: &params,
-                        hardware: &shared.hardware,
-                        error: None,
-                    };
-                    peripheral.update(input, &mut output)?;
-                    if let Some(error) = output.error {
-                        return Err(error);
-                    }
+                peripheral_inputs.update()?;
+                let input = peripheral_inputs
+                    .state
+                    .peripheral(platform::now_ns(), !shared.no_fan_control);
+                let mut output = PeripheralEffects {
+                    panda: &shared.pandas[0],
+                    params: &params,
+                    hardware: &shared.hardware,
+                    error: None,
+                };
+                peripheral.update(input, &mut output)?;
+                if let Some(error) = output.error {
+                    return Err(error);
                 }
             }
             if rate.frame.is_multiple_of(10) {
                 let now = state_inputs.update()?;
                 engaged = state_inputs.state.engaged(now);
-                onroad = params.get_bool("IsOnroad")?;
+                onroad = peripheral_inputs.state.started();
                 shared.onroad.store(onroad, Ordering::Relaxed);
                 let mut effects = Effects {
                     pandas: &shared.pandas,
@@ -161,7 +154,7 @@ pub fn run(shared: &Shared, frames: Option<u64>) -> Result<(), Error> {
                 safety.configure(onroad && ignition.unwrap_or(true), &mut effects)?;
             }
             if rate.frame.is_multiple_of(50) {
-                peripheral_state(shared, &mut publisher)?;
+                peripheral_state(shared, &mut publisher, hwmon)?;
             }
             if rate.frame.is_multiple_of(10) {
                 for (index, panda) in shared.pandas.iter().enumerate() {

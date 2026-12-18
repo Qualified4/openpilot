@@ -1,5 +1,6 @@
 mod can_loop;
 mod effects;
+mod hwmon;
 mod logs;
 mod main_loop;
 mod platform;
@@ -107,11 +108,19 @@ fn worker(
 }
 
 fn run_connected(shared: &Shared, frames: Option<u64>) -> Result<(), Error> {
+    let power = hwmon::Hwmon::default();
     std::thread::scope(|scope| {
+        // A spawn panic must also stop threads already started before scope joins them.
+        let _stop = StopOnDrop(&shared.stop);
+        let monitor = std::thread::Builder::new()
+            .name("pandad_hwmon".into())
+            .spawn_scoped(scope, || worker(shared, |shared| power.run(shared)))?;
         let send = scope.spawn(|| worker(shared, can_loop::send));
         let receive = scope.spawn(|| worker(shared, can_loop::receive));
         let diagnostics = scope.spawn(|| worker(shared, spi_diagnostics::run));
-        let result = worker(shared, |shared| main_loop::run(shared, frames));
+        let result = worker(shared, |shared| main_loop::run(shared, &power, frames));
+        monitor.thread().unpark();
+        let monitor = monitor.join().map_err(|_| Error::WorkerPanic("hwmon"));
         let receive = receive
             .join()
             .map_err(|_| Error::WorkerPanic("CAN receive"));
@@ -123,6 +132,7 @@ fn run_connected(shared: &Shared, frames: Option<u64>) -> Result<(), Error> {
         receive??;
         send??;
         diagnostics??;
+        monitor??;
         Ok(())
     })
 }

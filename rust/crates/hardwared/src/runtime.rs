@@ -432,7 +432,8 @@ fn hardware_loop(
         publisher.send("deviceState", &bytes)?;
         emit_stats(&mut stats, &packet["deviceState"], &last_network)?;
         let count = policy.count - 1;
-        if output.rising_edge || count.is_multiple_of(1200) {
+        let packet_interval = if output.temperature_alert { 2 } else { 1200 };
+        if output.rising_edge || count.is_multiple_of(packet_interval) {
             let gps = subscriber.state.topic("gpsLocationExternal")?;
             let dat = json!({"count":count,"pandaStates":wire::json_value(subscriber.state.topic("pandaStates")?.data()?)?, "peripheralState":wire::json_value(peripheral.data()?)?, "location":if gps.alive {wire::json_value(gps.data()?)?} else {Value::Null}, "deviceState":packet});
             workers::log_event(&mut logger, "STATUS_PACKET", dat.clone())?;
