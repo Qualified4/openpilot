@@ -17,7 +17,13 @@ use openpilot_ui_framework::{
     widget::{Frame, RenderResult, Widget, WidgetState},
     Error,
 };
-use std::net::Ipv4Addr;
+use std::{
+    io::{Read as _, Write as _},
+    net::Ipv4Addr,
+    os::unix::net::UnixStream,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 fn alert_hit(rect: Option<Rect>, position: Point) -> bool {
     rect.is_some_and(|r| r.contains(position))
@@ -39,6 +45,63 @@ fn is_tailscale_interface(interface: InterfaceAddress) -> bool {
             .as_ref()
             .and_then(|a| a.as_sockaddr_in())
             .is_some_and(|a| is_tailscale_ipv4(a.ip()))
+}
+
+// tailscaled LocalAPI covers userspace-networking mode, which has no tailscale0.
+const TAILSCALED_SOCKETS: [&str; 2] = [
+    "/data/tailscale/tailscaled.sock",
+    "/var/run/tailscale/tailscaled.sock",
+];
+const LOCALAPI_TIMEOUT: Duration = Duration::from_millis(100);
+
+fn tailscale_status_ready(body: &[u8]) -> bool {
+    let Ok(status) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    status["BackendState"] == "Running"
+        && status["Self"]["Online"].as_bool() != Some(false)
+        && status["TailscaleIPs"].as_array().is_some_and(|ips| {
+            ips.iter()
+                .filter_map(|ip| ip.as_str()?.parse::<Ipv4Addr>().ok())
+                .any(is_tailscale_ipv4)
+        })
+}
+
+// None when tailscaled can't be reached or answers malformed, so the caller falls back.
+fn query_tailscaled(path: &Path) -> Option<bool> {
+    let deadline = Instant::now() + LOCALAPI_TIMEOUT;
+    let mut stream = UnixStream::connect(path).ok()?;
+    stream.set_read_timeout(Some(LOCALAPI_TIMEOUT)).ok()?;
+    stream.set_write_timeout(Some(LOCALAPI_TIMEOUT)).ok()?;
+    stream
+        .write_all(b"GET /localapi/v0/status HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n")
+        .ok()?;
+    let mut response = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        match stream.read(&mut chunk).ok()? {
+            0 => break,
+            n => response.extend_from_slice(&chunk[..n]),
+        }
+        if Instant::now() > deadline || response.len() > 1 << 20 {
+            return None;
+        }
+    }
+    let status = response.split(|&b| b == b' ').nth(1)?;
+    if !response.starts_with(b"HTTP/1.") || status != b"200" {
+        return None;
+    }
+    let body = response.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    Some(tailscale_status_ready(&response[body..]))
+}
+
+fn tailscale_connected() -> bool {
+    TAILSCALED_SOCKETS
+        .iter()
+        .find_map(|path| query_tailscaled(Path::new(path)))
+        .unwrap_or_else(|| {
+            getifaddrs().is_ok_and(|mut interfaces| interfaces.any(is_tailscale_interface))
+        })
 }
 
 const ICON_SIZE: usize = 40;
@@ -378,8 +441,7 @@ impl Home {
         })
     }
     fn refresh_params(&mut self) -> Result<(), crate::Error> {
-        self.tailscale =
-            getifaddrs().is_ok_and(|mut interfaces| interfaces.any(is_tailscale_interface));
+        self.tailscale = tailscale_connected();
         self.labels.set_build(
             &self.context.params.string("Version")?,
             &self.context.params.string("GitBranch")?,
@@ -768,4 +830,66 @@ fn home_status_taps_open_settings_and_bell_opens_alerts() {
     );
     assert_eq!(home_tap(true, None, inside, false), Some(HomeTap::Settings));
     assert_eq!(home_tap(false, bell, status, true), None);
+}
+
+#[cfg(test)]
+fn serve_localapi(response: &'static [u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::Builder::new()
+        .prefix("orca-scratch-ts-localapi-")
+        .tempdir()
+        .unwrap();
+    let path = dir.path().join("tailscaled.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 512];
+        let n = stream.read(&mut request).unwrap();
+        assert!(request[..n].starts_with(b"GET /localapi/v0/status HTTP/1.0\r\n"));
+        stream.write_all(response).unwrap();
+    });
+    (dir, path)
+}
+
+#[test]
+fn localapi_reports_running_tailscale() {
+    let (_dir, path) = serve_localapi(
+        b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n\
+          {\"BackendState\":\"Running\",\"TailscaleIPs\":[\"100.74.112.63\",\"fd7a:115c:a1e0::1\"],\"Self\":{\"Online\":true}}",
+    );
+    assert_eq!(query_tailscaled(&path), Some(true));
+}
+
+#[test]
+fn localapi_rejects_stopped_offline_or_foreign_ip() {
+    for body in [
+        r#"{"BackendState":"Stopped","TailscaleIPs":["100.74.112.63"],"Self":{"Online":true}}"#,
+        r#"{"BackendState":"Running","TailscaleIPs":["100.74.112.63"],"Self":{"Online":false}}"#,
+        r#"{"BackendState":"Running","TailscaleIPs":["192.168.1.5","fd7a:115c:a1e0::1"],"Self":{"Online":true}}"#,
+        r#"{"BackendState":"Running","TailscaleIPs":[],"Self":{"Online":true}}"#,
+        r#"{"BackendState":"NeedsLogin","TailscaleIPs":null}"#,
+    ] {
+        assert!(!tailscale_status_ready(body.as_bytes()), "{body}");
+    }
+    assert!(tailscale_status_ready(
+        br#"{"BackendState":"Running","TailscaleIPs":["100.64.0.1"]}"#
+    ));
+}
+
+#[test]
+fn localapi_failures_fall_back_without_panicking() {
+    let dir = tempfile::Builder::new()
+        .prefix("orca-scratch-ts-localapi-")
+        .tempdir()
+        .unwrap();
+    assert_eq!(query_tailscaled(&dir.path().join("missing.sock")), None);
+    for response in [
+        &b"HTTP/1.0 403 Forbidden\r\n\r\naccess denied"[..],
+        b"garbage",
+        b"",
+    ] {
+        let (_dir, path) = serve_localapi(response);
+        assert_eq!(query_tailscaled(&path), None);
+    }
+    let (_dir, path) = serve_localapi(b"HTTP/1.0 200 OK\r\n\r\nnot json");
+    assert_eq!(query_tailscaled(&path), Some(false));
 }
