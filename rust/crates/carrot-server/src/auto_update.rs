@@ -115,9 +115,9 @@ impl AutoRebootCondition {
                     && is_park(sample.gear_shifter)
             }
             RebootMode::Disengaged => {
-                let disengaged = sample.selfdrive_valid && !sample.engaged;
+                // A conflicting deviceState must never override engagement.
                 let offroad = sample.device_state_valid && !sample.device_started;
-                if !(disengaged || offroad) {
+                if sample.engaged || !(sample.selfdrive_valid || offroad) {
                     self.ready_since = None;
                     return false;
                 }
@@ -190,6 +190,30 @@ pub fn short_error(output: &Value, fallback: &[u32]) -> Result<Value, Error> {
     Ok(Value::Text(
         detail[detail.len().saturating_sub(ERROR_DETAIL_LIMIT)..].to_vec(),
     ))
+}
+
+#[test]
+fn engagement_overrides_offroad_and_restarts_reboot_delay() {
+    let mut gate = AutoRebootCondition::new("disengaged", 1.);
+    let mut sample = RebootSample {
+        now: 0.,
+        selfdrive_valid: true,
+        engaged: false,
+        car_state_valid: false,
+        gear_shifter: &Value::Null,
+        device_state_valid: true,
+        device_started: false,
+    };
+    assert!(!gate.update(&sample));
+    sample.engaged = true;
+    sample.now = 1.;
+    assert!(!gate.update(&sample));
+    sample.engaged = false;
+    sample.device_started = true;
+    sample.now = 2.;
+    assert!(!gate.update(&sample));
+    sample.now = 3.;
+    assert!(gate.update(&sample));
 }
 
 #[cfg(test)]

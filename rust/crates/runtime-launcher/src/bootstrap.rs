@@ -102,6 +102,13 @@ fn on_trial(paths: &Paths) -> bool {
     openpilot_runtime_installer::transaction::trial_marker(&paths.repository).is_file()
 }
 
+fn is_disengaged(paths: &Paths) -> bool {
+    openpilot_runtime_installer::transaction::confirmed_disengaged(
+        &paths.data,
+        env::var("OPENPILOT_PREFIX"),
+    )
+}
+
 fn is_confirmed_offroad(paths: &Paths) -> bool {
     is_confirmed_offroad_with_prefix(paths, env::var("OPENPILOT_PREFIX"))
 }
@@ -230,8 +237,8 @@ fn trial_watcher_with_timeout(
         }
         if let Some(marker) = trial.as_deref() {
             let now = Instant::now();
-            let offroad = is_confirmed_offroad(paths);
-            if !offroad {
+            let disengaged = is_disengaged(paths);
+            if !healthy && (!disengaged || !is_confirmed_offroad(paths)) {
                 deadline = Some(now + timeout);
             }
             let limit = *deadline.get_or_insert_with(|| now + timeout);
@@ -244,7 +251,7 @@ fn trial_watcher_with_timeout(
                 ));
             }
             let child_pid = child.id();
-            if (healthy && !offroad)
+            if (healthy && !disengaged)
                 || retry_at.is_some_and(|t| now < t)
                 || !(healthy || trial_ready_live(&trial_paths.trial_ready, child_pid))
             {
@@ -255,9 +262,9 @@ fn trial_watcher_with_timeout(
                 matches!(child.try_wait(), Ok(None))
                     && (proven || trial_ready_live(&trial_paths.trial_ready, child_pid))
             };
-            // Without a positive offroad reading only the small HEALTHY record
-            // is written; removing the old generation waits until parked.
-            let result = if !offroad {
+            // Without a positive disengagement reading only the small HEALTHY record
+            // is written; removing the old generation waits until disengaged.
+            let result = if !disengaged {
                 openpilot_runtime_installer::transaction::mark_trial_healthy(
                     &paths.repository,
                     marker,
@@ -274,11 +281,11 @@ fn trial_watcher_with_timeout(
                     &paths.repository,
                     marker,
                     limit,
-                    || Instant::now() < limit && is_confirmed_offroad(paths) && alive(),
+                    || Instant::now() < limit && is_disengaged(paths) && alive(),
                 )
             };
             retry_at = match result {
-                Ok(true) if offroad => {
+                Ok(true) if disengaged => {
                     trial = None;
                     cleanup_at = cleanup.is_file().then(Instant::now);
                     None
@@ -942,6 +949,7 @@ mod manager_trial_tests {
         fs::create_dir_all(paths.repository.join("rust")).unwrap();
         fs::create_dir_all(paths.data.join("params/d")).unwrap();
         fs::write(paths.data.join("params/d/IsOnroad"), "0").unwrap();
+        fs::write(paths.data.join("params/d/IsEngaged"), "0").unwrap();
         let git = |args: &[&str]| {
             let out = Command::new("git")
                 .current_dir(&paths.repository)
@@ -1311,11 +1319,12 @@ mod manager_trial_tests {
     }
 
     #[test]
-    fn trial_onroad_defers_both_timeout_and_confirm_io_until_offroad() {
+    fn engaged_defers_both_timeout_and_confirm_io() {
         let (temp, paths, marker) = setup_trial_fixture();
         fs::create_dir_all(paths.data.join("params/d")).unwrap();
         let onroad = paths.data.join("params/d/IsOnroad");
         fs::write(&onroad, "1").unwrap();
+        fs::write(paths.data.join("params/d/IsEngaged"), "1").unwrap();
 
         // Fail-closed on non-NotFound read error (IsOnroad is a directory).
         let err_temp = tempfile::tempdir().unwrap();
@@ -1375,7 +1384,7 @@ mod manager_trial_tests {
         manager
             .args(["--exact", "bootstrap::manager_trial_tests::manager_stub"])
             .env("DELTA_TEST_MANAGER_SOCKET", "handshake")
-            // Writes ready at 100ms while onroad, stays alive past 250ms timeout.
+            // Writes ready at 100ms while engaged, stays alive past 250ms timeout.
             .env("DELTA_TEST_READY_DELAY_MS", "100")
             .env("DELTA_TEST_MANAGER_MS", "600")
             .stdout(Stdio::null());
@@ -1384,25 +1393,29 @@ mod manager_trial_tests {
         let mut watch = trial_watcher_with_timeout(&paths, Duration::from_millis(250));
         let status = handoff::run_with_trial(manager, &file, &stopped, None, true, |child, tp| {
             let action = watch(child, tp);
-            // While onroad (first 350ms), marker must NOT be confirmed (no heavy I/O).
+            // While engaged (first 350ms), marker must NOT be confirmed (no heavy I/O).
             if started.elapsed() < Duration::from_millis(350) {
-                assert!(marker.exists(), "confirm_trial must not run while onroad");
+                assert!(marker.exists(), "confirm_trial must not run while engaged");
             }
             action
         })
         .unwrap();
-        assert!(status.success(), "manager must not be aborted while onroad");
+        assert!(
+            status.success(),
+            "manager must not be aborted while engaged"
+        );
         assert!(
             marker.exists(),
-            "trial marker must remain deferred while vehicle stays onroad"
+            "trial marker must remain deferred while vehicle stays engaged"
         );
     }
 
     #[test]
-    fn driving_records_a_healthy_delta_trial_and_parking_finishes_it() {
+    fn engaged_records_a_healthy_delta_trial_and_disengaging_finishes_it_onroad() {
         let (temp, paths, marker) = setup_trial_fixture();
         let onroad = paths.data.join("params/d/IsOnroad");
         fs::write(&onroad, "1").unwrap();
+        fs::write(paths.data.join("params/d/IsEngaged"), "1").unwrap();
         let nonce = "abc123def456";
         let (previous, target) = ("a".repeat(40), "b".repeat(40));
         let store = paths.repository.join("rust/.runtime-packages");
@@ -1470,7 +1483,7 @@ mod manager_trial_tests {
                     assert!(delta.join("backup").is_dir() && store.join(&old).is_dir());
                     assert!(marker.exists());
                 }
-                Some(_) => fs::write(&onroad, "0").unwrap(),
+                Some(_) => fs::write(paths.data.join("params/d/IsEngaged"), "0").unwrap(),
                 None => {}
             }
             action
@@ -1686,6 +1699,7 @@ mod p0_4_launcher_tests {
         fs::create_dir_all(&paths.system).unwrap();
         fs::create_dir_all(&staging).unwrap();
         fs::write(paths.data.join("params/d/IsOnroad"), "0").unwrap();
+        fs::write(paths.data.join("params/d/IsEngaged"), "0").unwrap();
 
         git(&paths.repository, &["init", "-q", "-b", "main"]);
         for name in [

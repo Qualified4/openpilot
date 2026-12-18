@@ -22,7 +22,7 @@ fn cut(point: &str) {
 #[cfg(test)]
 fn drive_after(root: &Path, tree: &Path) {
     if std::env::var_os("DELTA_TEST_DRIVE_AFTER").as_deref() == tree.file_name() {
-        fs::write(root.parent().unwrap().join("params/d/IsOnroad"), "1").unwrap();
+        fs::write(root.parent().unwrap().join("params/d/IsEngaged"), "1").unwrap();
     }
 }
 const STORE: &str = "rust/.runtime-packages";
@@ -862,9 +862,9 @@ pub(super) fn disposable_checkout(path: &Path) -> Result<bool> {
     }
     Ok(true)
 }
-fn parked(root: &Path) -> bool {
+fn disengaged(root: &Path) -> bool {
     root.parent()
-        .is_some_and(|data| confirmed_offroad(data, std::env::var("OPENPILOT_PREFIX")))
+        .is_some_and(|data| confirmed_disengaged(data, std::env::var("OPENPILOT_PREFIX")))
 }
 fn legacy_cleanup(root: &Path, staging: &Path) -> Result<()> {
     let marker = staging.join(".legacy-cleanup-pending");
@@ -900,10 +900,10 @@ fn legacy_cleanup(root: &Path, staging: &Path) -> Result<()> {
                 continue;
             }
             // Inspecting a checkout takes a while: read the state again after it.
-            if !parked(root)
+            if !disengaged(root)
                 || mounted_below(&item.path())?
                 || (!retired && !disposable_checkout(&item.path())?)
-                || !parked(root)
+                || !disengaged(root)
             {
                 deferred = true;
                 continue;
@@ -917,7 +917,7 @@ fn legacy_cleanup(root: &Path, staging: &Path) -> Result<()> {
         }
     }
     if staging.join(".update-last").try_exists()? {
-        if parked(root) {
+        if disengaged(root) {
             unlink(&staging.join(".update-last"))?;
         } else {
             deferred = true;
@@ -946,12 +946,12 @@ pub fn retry_legacy_cleanup(root: &Path) -> Result<bool> {
 enum Cleanup {
     /// The launcher's start, after `require_fresh_start`: nothing drives yet.
     Boot,
-    /// Beside a running manager, only while the vehicle is confirmed offroad.
-    Parked,
+    /// Beside a running manager, only while the vehicle is confirmed disengaged.
+    Disengaged,
 }
 impl Cleanup {
     fn allowed(self, root: &Path) -> bool {
-        matches!(self, Self::Boot) || parked(root)
+        matches!(self, Self::Boot) || disengaged(root)
     }
 }
 /// The journal, its plan, the trial marker and the running generation must all
@@ -990,14 +990,14 @@ fn commit(
     committed(root, staging, dir, j, cleanup)
 }
 /// Makes room for a new update: a trial that already proved healthy only has
-/// its cleanup left, which runs here while parked. Anything else refuses.
+/// its cleanup left, which runs here while disengaged. Anything else refuses.
 pub(super) fn settle(root: &Path, staging: &Path) -> Result<()> {
     if let Some(dir) = pending(staging)? {
         let mut j: Journal = identity::read_json(&dir.join("journal.json"))?;
         match j.state.as_str() {
-            "HEALTHY" | "COMMITTED" if parked(root) => {
+            "HEALTHY" | "COMMITTED" if disengaged(root) => {
                 let _package = crate::package_lock(root)?;
-                if !commit(root, staging, &dir, &mut j, Cleanup::Parked)? {
+                if !commit(root, staging, &dir, &mut j, Cleanup::Disengaged)? {
                     return Err(invalid(TRIAL_PENDING));
                 }
             }
@@ -1117,7 +1117,7 @@ pub fn trial_healthy(root: &Path) -> Result<bool> {
 }
 
 /// Records a healthy trial without its cleanup, so this is safe while driving:
-/// one small atomic write, and the next parked moment or boot commits it.
+/// one small atomic write, and disengagement or the next boot commits it.
 pub fn mark_trial_healthy(
     root: &Path,
     expected: &str,
@@ -1160,7 +1160,7 @@ pub fn mark_trial_healthy(
     Ok(true)
 }
 
-/// Commits a healthy trial and removes what it replaced, only while parked.
+/// Commits a healthy trial and removes what it replaced, only while disengaged.
 /// Returns false when that has to wait; calling again resumes it.
 pub fn confirm_trial(root: &Path, expected: &str, alive: impl FnOnce() -> bool) -> Result<bool> {
     let marker = trial_marker(root);
@@ -1197,7 +1197,8 @@ fn confirm_trial_locked(
         return Ok(false);
     }
     // The caller's own reading of the vehicle can predate the wait for the locks.
-    if fs::read_to_string(marker).ok().as_deref() != Some(expected) || !alive() || !parked(root) {
+    if fs::read_to_string(marker).ok().as_deref() != Some(expected) || !alive() || !disengaged(root)
+    {
         return Ok(false);
     }
     if let Some(dir) = pending(staging)? {
@@ -1207,7 +1208,7 @@ fn confirm_trial_locked(
         {
             return Err(invalid("trial nonce mismatch"));
         }
-        return commit(root, staging, &dir, &mut j, Cleanup::Parked);
+        return commit(root, staging, &dir, &mut j, Cleanup::Disengaged);
     } else {
         let fields: BTreeMap<_, _> = expected.lines().filter_map(|s| s.split_once('=')).collect();
         let backup = Path::new(
@@ -1273,7 +1274,7 @@ pub(super) fn boot(root: &Path, staging: &Path) -> Result<Option<bool>> {
     if journal.exists() {
         let mut j: Journal = identity::read_json(&journal)?;
         if matches!(j.state.as_str(), "HEALTHY" | "COMMITTED") {
-            // Proved on an earlier boot; IsOnroad can be stale here. A launcher
+            // Proved on an earlier boot; IsEngaged can be stale here. A launcher
             // restarted beside a live manager leaves the cleanup for later, and
             // no cleanup problem keeps the running version from starting.
             if let Err(error) = require_fresh_start(root)

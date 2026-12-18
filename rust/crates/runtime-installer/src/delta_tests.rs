@@ -1149,7 +1149,7 @@ mod checkout_delta {
             let staging = data.path().join("safe_staging");
             fs::create_dir_all(root.join("rust/tools")).unwrap();
             fs::create_dir_all(data.path().join("params/d")).unwrap();
-            fs::write(data.path().join("params/d/IsOnroad"), "0").unwrap();
+            fs::write(data.path().join("params/d/IsEngaged"), "0").unwrap();
             git(&root, &["init", "-q", "-b", "main"]);
             fs::create_dir(root.join("scripts")).unwrap();
             fs::copy(
@@ -1605,7 +1605,7 @@ mod checkout_delta {
     }
 
     #[test]
-    fn parked_cleanup_skips_ignored_outputs_and_preserves_user_files() {
+    fn disengaged_cleanup_skips_ignored_outputs_and_preserves_user_files() {
         let f = Fixture::new();
         let backup = f.staging.join("old_openpilot.abc123");
         fs::create_dir_all(&backup).unwrap();
@@ -1833,8 +1833,8 @@ exit 1
                 .starts_with("old_openpilot.")));
         }
     }
-    fn onroad(f: &Fixture, value: &str) {
-        fs::write(f.data.path().join("params/d/IsOnroad"), value).unwrap();
+    fn engaged(f: &Fixture, value: &str) {
+        fs::write(f.data.path().join("params/d/IsEngaged"), value).unwrap();
     }
     fn mark_healthy(f: &Fixture) {
         let marker = fs::read_to_string(f.staging.join(".update-trial")).unwrap();
@@ -1847,7 +1847,7 @@ exit 1
         let f = Fixture::new();
         f.stage(&f.commits[0], 0).unwrap();
         f.child("", "boot", 0);
-        onroad(&f, "1");
+        engaged(&f, "1");
         for drive in 0..3 {
             f.child("", "boot", 0);
             assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.commits[0]);
@@ -1869,13 +1869,13 @@ exit 1
             .staging
             .join(format!("rejected-{}", f.commits[0]))
             .exists());
-        onroad(&f, "0");
+        engaged(&f, "0");
         f.stage(&f.commits[1], 0).unwrap();
         assert!(f.boot());
         assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.commits[1]);
     }
     #[test]
-    fn staging_finishes_a_healthy_trial_only_while_parked() {
+    fn staging_finishes_a_healthy_trial_onroad_only_when_disengaged() {
         let f = Fixture::new();
         f.stage(&f.commits[0], 0).unwrap();
         assert!(f.boot());
@@ -1884,11 +1884,16 @@ exit 1
             assert!(error.contains("another update is on trial"), "{error}");
             assert!(f.delta().join("backup/COMPLETE").is_file());
         };
+        fs::write(f.data.path().join("params/d/IsOnroad"), "1").unwrap();
         refused(&f);
-        onroad(&f, "1");
+        engaged(&f, "1");
         mark_healthy(&f);
         refused(&f);
-        onroad(&f, "0");
+        fs::remove_file(f.data.path().join("params/d/IsEngaged")).unwrap();
+        refused(&f);
+        engaged(&f, "unknown");
+        refused(&f);
+        engaged(&f, "0");
         f.stage(&f.commits[1], 0).unwrap();
         assert!(!f.staging.join(".update-trial").exists());
         assert!(f.boot());
@@ -1906,9 +1911,9 @@ exit 1
         f.stage(&f.commits[0], 0).unwrap();
         assert!(f.boot());
         let marker = fs::read_to_string(f.staging.join(".update-trial")).unwrap();
-        // `alive` runs with both locks held, after the caller read "parked".
+        // `alive` runs with both locks held, after the caller read "disengaged".
         let confirmed = transaction::confirm_trial(&f.root, &marker, || {
-            onroad(&f, "1");
+            engaged(&f, "1");
             true
         });
         assert!(!confirmed.unwrap());
@@ -1916,7 +1921,7 @@ exit 1
         assert!(f.delta().join("backup/COMPLETE").is_file());
 
         mark_healthy(&f);
-        onroad(&f, "0");
+        engaged(&f, "0");
         let lock = fs::File::options()
             .write(true)
             .open(f.root.join("rust/.runtime-install.lock"))
@@ -1925,7 +1930,7 @@ exit 1
         thread::scope(|scope| {
             let staged = scope.spawn(|| f.stage(&f.commits[1], 0));
             thread::sleep(Duration::from_millis(1500));
-            onroad(&f, "1");
+            engaged(&f, "1");
             lock.unlock().unwrap();
             let error = staged.join().unwrap().unwrap_err().to_string();
             assert!(error.contains("another update is on trial"), "{error}");
@@ -1934,7 +1939,7 @@ exit 1
         assert!(f.delta().join("backup/COMPLETE").is_file());
     }
     #[test]
-    fn a_drive_that_starts_during_the_cleanup_pauses_it_until_parked() {
+    fn a_drive_that_starts_during_the_cleanup_pauses_it_until_disengaged() {
         let f = Fixture::new();
         f.stage(&f.commits[0], 0).unwrap();
         assert!(f.boot());
@@ -1959,7 +1964,7 @@ exit 1
         assert!(f.stage(&f.commits[1], 0).is_err());
         assert!(f.delta().join("backup/COMPLETE").is_file());
 
-        onroad(&f, "0");
+        engaged(&f, "0");
         f.confirm();
         assert_eq!(generations(), 1);
         assert!(!f.staging.join(".update-trial").exists());
@@ -2022,7 +2027,7 @@ exit 1
         let f = Fixture::new();
         f.stage(&f.commits[0], 0).unwrap();
         assert!(f.boot());
-        onroad(&f, "1");
+        engaged(&f, "1");
         mark_healthy(&f);
         // The script ends a real return with `sudo reboot`: never reach the host's.
         let bin = f.data.path().join("stub-bin");
@@ -2048,7 +2053,7 @@ exit 1
         assert_eq!(git(&f.root, &["rev-parse", "HEAD"]), f.previous);
     }
     #[test]
-    fn stable_notice_and_deferred_parked_cleanup() {
+    fn stable_notice_and_deferred_disengaged_cleanup() {
         use openpilot_update_notify::{Kind, Observation, DIRECTORY, SOCKET};
         let f = Fixture::new();
         f.stage(&f.commits[0], 0).unwrap();
@@ -2057,8 +2062,8 @@ exit 1
         fs::create_dir(&backup).unwrap();
         git(&backup, &["init", "-q"]);
         commit(&backup);
-        let onroad = f.data.path().join("params/d/IsOnroad");
-        fs::write(&onroad, "1").unwrap();
+        let engaged = f.data.path().join("params/d/IsEngaged");
+        fs::write(&engaged, "1").unwrap();
         let queue = f.staging.join(DIRECTORY);
         fs::create_dir_all(&queue).unwrap();
         let socket = std::os::unix::net::UnixDatagram::bind(queue.join(SOCKET)).unwrap();
@@ -2072,7 +2077,7 @@ exit 1
         assert_eq!(event.kind, Kind::Stable);
         assert_eq!(event.to.as_ref(), Some(&f.commits[0]));
         assert!(backup.is_dir());
-        fs::write(&onroad, "0").unwrap();
+        fs::write(&engaged, "0").unwrap();
         // An edited checkout is not disposable yet, so its cleanup stays pending.
         fs::write(backup.join("edited"), "").unwrap();
         f.confirm();
@@ -2080,15 +2085,15 @@ exit 1
         assert!(backup.is_dir());
         assert!(f.staging.join(".legacy-cleanup-pending").is_file());
         fs::remove_file(backup.join("edited")).unwrap();
-        fs::write(&onroad, "1").unwrap();
+        fs::write(&engaged, "1").unwrap();
         assert!(transaction::retry_legacy_cleanup(&f.root).unwrap());
         assert!(backup.is_dir());
-        fs::write(onroad, "0").unwrap();
+        fs::write(engaged, "0").unwrap();
         assert!(!transaction::retry_legacy_cleanup(&f.root).unwrap());
         assert!(!backup.exists());
     }
     #[test]
-    fn legacy_confirm_retires_backup_when_parked() {
+    fn legacy_confirm_retires_backup_when_disengaged() {
         let f = Fixture::new();
         let backup = f.staging.join("old_openpilot.abc123");
         fs::create_dir_all(&backup).unwrap();

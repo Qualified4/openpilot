@@ -329,7 +329,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn warm_status_reads_finalized_marker_on_every_request() {
+    async fn warm_status_tracks_trial_then_finalized_marker_on_every_request() {
+        use crate::{git_state, Value};
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("active");
         fs::create_dir_all(root.join(".git")).unwrap();
@@ -347,6 +348,8 @@ mod tests {
         let mut cached = Status::error("", 100.).unwrap();
         cached.state = State::Ok;
         cached.available = true;
+        cached.behind = 1;
+        cached.target_head = Some(target.clone());
         cached.head = Some(from.clone());
         *service.cache.lock().unwrap() = Some(cached);
         let store = crate::git_state::Store::new(tmp.path().join("state"));
@@ -358,18 +361,41 @@ mod tests {
             let bytes = response.into_body().collect().await.unwrap().to_bytes();
             let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(value["checked_at"], 100);
-            value["staged_update"]["ready"].as_bool().unwrap()
+            value
         };
-        assert!(!read().await);
+        let marker = tmp.path().join("safe_staging/.update-trial");
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(&marker, "trial").unwrap();
+        store
+            .write_event(
+                &Value::text("waiting"),
+                &Value::object([
+                    ("error_code", Value::text(crate::auto_update::TRIAL_PENDING)),
+                    ("target_head", Value::text(&target)),
+                ]),
+                &git_state::Time {
+                    seconds: Value::integer(100),
+                    nanoseconds: Value::integer(1),
+                },
+            )
+            .unwrap();
+        assert_eq!(read().await["auto_update"]["status"], "waiting");
+        fs::remove_file(marker).unwrap();
+        let released = read().await;
+        assert_eq!(released["auto_update"]["status"], "idle");
+        assert_eq!(released["auto_update"]["error_code"], "");
+        assert_eq!(released["behind"], 1);
+        let ready = || async { read().await["staged_update"]["ready"].as_bool().unwrap() };
+        assert!(!ready().await);
         let dir = tmp.path().join("safe_staging/finalized");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(".runtime-update-ready.json"), serde_json::json!({"schema":1,"previous_commit":from,"target_commit":target,"nonce":"abc123"}).to_string()).unwrap();
         fs::write(dir.join(".overlay_consistent"), "").unwrap();
-        assert!(read().await);
+        assert!(ready().await);
         fs::write(root.join(".git/HEAD"), &target).unwrap();
-        assert!(!read().await);
+        assert!(!ready().await);
         fs::write(root.join(".git/HEAD"), &from).unwrap();
         fs::remove_file(dir.join(".runtime-update-ready.json")).unwrap();
-        assert!(!read().await);
+        assert!(!ready().await);
     }
 }

@@ -1318,24 +1318,40 @@ pub fn activate(root: &Path, staging: &Path, _params: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// Whether the vehicle is positively offroad. An onroad, missing or unreadable
-/// `IsOnroad`, or an invalid `OPENPILOT_PREFIX`, all count as driving.
+/// Only an explicit zero from hardwared permits live trial cleanup.
+/// Ignition is independent of selfdriveState.enabled.
+pub fn confirmed_disengaged(
+    data: &Path,
+    prefix: std::result::Result<String, std::env::VarError>,
+) -> bool {
+    param_is_zero(data, prefix, "IsEngaged")
+}
+
+/// Keep aborting an unproven manager restricted to offroad.
 pub fn confirmed_offroad(
     data: &Path,
     prefix: std::result::Result<String, std::env::VarError>,
 ) -> bool {
+    param_is_zero(data, prefix, "IsOnroad")
+}
+
+fn param_is_zero(
+    data: &Path,
+    prefix: std::result::Result<String, std::env::VarError>,
+    name: &str,
+) -> bool {
     use std::env::VarError;
     let path = match prefix {
-        Err(VarError::NotPresent) => data.join("params/d/IsOnroad"),
+        Err(VarError::NotPresent) => data.join("params/d").join(name),
         Err(VarError::NotUnicode(_)) => return false,
-        Ok(prefix) if prefix.is_empty() => data.join("params/IsOnroad"),
+        Ok(prefix) if prefix.is_empty() => data.join("params").join(name),
         Ok(prefix)
             if prefix.len() <= 100
                 && prefix
                     .bytes()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) =>
         {
-            data.join("params").join(prefix).join("IsOnroad")
+            data.join("params").join(prefix).join(name)
         }
         Ok(_) => return false,
     };
