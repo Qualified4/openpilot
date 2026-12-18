@@ -17,6 +17,7 @@ pub(super) struct Compact {
     show_plot_mode: i32,
     pub in_plot_mode: bool,
     scroll_home: Rc<Cell<bool>>,
+    scroll_alerts: Rc<Cell<bool>>,
     timeout: Rc<Cell<bool>>,
 }
 impl Compact {
@@ -35,6 +36,9 @@ impl Compact {
         }));
         let c = context.clone();
         home.on_carrot_web = Some(Callback::new(move |()| c.open(Page::CarrotWeb)));
+        let scroll_alerts = Rc::new(Cell::new(false));
+        let request = scroll_alerts.clone();
+        home.on_alerts = Some(Callback::new(move |()| request.set(true)));
         let alerts = WidgetHandle::new(OffroadAlerts::new(context.clone(), canvas)?);
         let settings =
             WidgetHandle::new(Settings::new(context.clone(), canvas, resources)?.navigation());
@@ -83,6 +87,7 @@ impl Compact {
             show_plot_mode: 0,
             in_plot_mode: false,
             scroll_home,
+            scroll_alerts,
             timeout,
         })
     }
@@ -151,6 +156,8 @@ impl Compact {
             OnroadAction::None => {}
         }
         if !started {
+            // The scroller skips rendering off-screen pages, including their update callbacks.
+            self.alerts.get_mut::<OffroadAlerts>()?.refresh_if_due()?;
             match demo_transition {
                 crate::mici::onroad::face::demo::DemoTransition::Activate => {
                     context
@@ -236,8 +243,9 @@ impl Compact {
         frame: &Frame<'_>,
         draw: &mut dyn Draw,
     ) -> Result<RenderResult, Error> {
+        let alerts = self.alerts.get::<OffroadAlerts>()?.active_alerts();
+        self.children[1].get_mut::<Home>()?.has_alerts = alerts > 0;
         if !self.setup {
-            let alerts = self.alerts.get::<OffroadAlerts>()?.active_alerts();
             self.scroller.scroll_to(
                 if alerts > 0 {
                     f64::from(
@@ -261,6 +269,8 @@ impl Compact {
         let result = self.scroller.render(frame, draw)?;
         if self.scroll_home.replace(false) {
             self.scroll(1)?;
+        } else if self.scroll_alerts.replace(false) && alerts > 0 {
+            self.scroll(0)?;
         }
         Ok(result)
     }

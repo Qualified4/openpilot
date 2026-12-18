@@ -37,12 +37,9 @@ impl Scroller {
         (x, y)
     }
     pub(super) fn get_scroll(&mut self, frame: &Frame<'_>) -> f64 {
-        self.panel.enabled = (self.scrolling_enabled.get()
-            && self.state.enabled.get()
-            && !self
-                .scrolling_to
-                .is_some_and(|target| target.block_interrupt))
-        .into();
+        self.panel.enabled =
+            (self.scrolling_enabled.get() && self.state.enabled.get() && !self.blocks_interrupt())
+                .into();
         self.panel
             .update(self.state.rect, self.content_size, frame.events, frame.dt);
         if !self.snap_items {
@@ -104,9 +101,7 @@ impl Scroller {
         }
         let valid = self.panel.touch_valid()
             && self.state.enabled.get()
-            && !self
-                .scrolling_to
-                .is_some_and(|target| target.block_widget_interaction)
+            && !self.blocks_widgets()
             && !self.moving_items();
         self.items[index].widget.state_mut().interaction_gate = valid;
         self.items[index].widget.render(frame, draw)?;

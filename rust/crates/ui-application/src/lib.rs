@@ -5,7 +5,6 @@ pub mod cache;
 pub mod context;
 pub mod device;
 pub mod display_clock;
-pub mod wall_clock_text;
 pub mod impact_prompt;
 pub mod indicator_display;
 pub mod layouts;
@@ -27,6 +26,7 @@ pub mod signal_display;
 pub mod signal_status;
 pub mod state;
 pub mod vision_status;
+pub mod wall_clock_text;
 pub mod widgets;
 
 #[derive(Debug, thiserror::Error)]

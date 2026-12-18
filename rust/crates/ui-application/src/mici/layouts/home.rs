@@ -13,6 +13,9 @@ use openpilot_ui_framework::{
     widget::{Frame, RenderResult, Widget, WidgetState},
     Error,
 };
+fn alert_hit(rect: Option<Rect>, position: Point) -> bool {
+    rect.is_some_and(|r| r.contains(position))
+}
 struct NetworkIcon {
     wifi: [Texture; 5],
     cell: [Texture; 5],
@@ -222,6 +225,11 @@ pub struct Home {
     pub did_long_press: bool,
     pressed_previous: bool,
     carrot_pressed: bool,
+    pub has_alerts: bool,
+    pub on_alerts: Option<Callback<()>>,
+    bell: Texture,
+    alert_rect: Option<Rect>,
+    alert_pressed: bool,
     settings: Texture,
     carrot: Texture,
     experimental_icon: Texture,
@@ -243,6 +251,11 @@ impl Home {
             did_long_press: false,
             pressed_previous: false,
             carrot_pressed: false,
+            has_alerts: false,
+            on_alerts: None,
+            alert_rect: None,
+            alert_pressed: false,
+            bell: paint::texture(canvas, "icons_mici/alerts_bell.png", (44, 48))?,
             settings: paint::texture(canvas, "icons_mici/settings.png", (48, 48))?,
             carrot: paint::texture(canvas, "icons/carrot_web.png", (48, 48))?,
             experimental_icon: paint::texture(
@@ -302,7 +315,7 @@ impl Widget for Home {
         self.pressed_previous = pressed;
         if self
             .mouse_down
-            .is_some_and(|start| !self.carrot_pressed && now - start > 0.5)
+            .is_some_and(|start| !self.carrot_pressed && !self.alert_pressed && now - start > 0.5)
         {
             if self.context.ui.borrow().slow.has_longitudinal_control {
                 self.experimental = !self.experimental;
@@ -326,6 +339,7 @@ impl Widget for Home {
         _: &mut dyn Draw,
     ) -> Result<(), Error> {
         self.carrot_pressed = self.carrot_rect.contains(position);
+        self.alert_pressed = alert_hit(self.alert_rect, position);
         Ok(())
     }
     fn mouse_release(
@@ -338,12 +352,21 @@ impl Widget for Home {
             if let Some(c) = &self.on_carrot_web {
                 c.call(());
             }
+        } else if self.alert_pressed
+            && self.has_alerts
+            && !self.context.ui.borrow().started
+            && alert_hit(self.alert_rect, position)
+        {
+            if let Some(c) = &self.on_alerts {
+                c.call(());
+            }
         } else if !self.did_long_press {
             if let Some(c) = &self.on_settings {
                 c.call(());
             }
         }
         self.carrot_pressed = false;
+        self.alert_pressed = false;
         self.did_long_press = false;
         Ok(())
     }
@@ -388,6 +411,18 @@ impl Widget for Home {
             1.0,
             paint::color(255, 255, 255, 229),
         )?;
+        self.alert_rect = None;
+        if self.has_alerts && !self.context.ui.borrow().started {
+            let x = rect.x + rect.width - 8.0 - self.bell.width;
+            self.bell
+                .draw(draw, Point { x, y }, 1.0, paint::color(255, 255, 255, 229))?;
+            self.alert_rect = Some(Rect {
+                x,
+                y,
+                width: self.bell.width,
+                height: self.bell.height,
+            });
+        }
         let mut x = x + 204.0;
         if self.experimental {
             self.experimental_icon.draw(
@@ -534,5 +569,21 @@ fn home_labels_follow_the_page_and_clear_the_footer() {
             assert!(ip.0 > x + 310.0 && ip.1 >= 188.0 && ip.3 <= 236.0);
             assert!(((ip.1 + ip.3) / 2.0 - 212.0).abs() <= 2.0);
         }
+    }
+}
+
+#[test]
+fn only_drawn_bell_bounds_hit() {
+    let rect = Rect {
+        x: 484.,
+        y: 184.,
+        width: 44.,
+        height: 48.,
+    };
+    let inside = Point { x: 485., y: 185. };
+    assert!(!alert_hit(None, inside));
+    assert!(alert_hit(Some(rect), inside));
+    for (x, y) in [(483., 185.), (529., 185.), (485., 183.), (485., 233.)] {
+        assert!(!alert_hit(Some(rect), Point { x, y }));
     }
 }

@@ -1564,3 +1564,51 @@ msgstr "전방 안전 시스템 오류"
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Front Safety System Fault: Check Vehicle"
 msgstr "전방 안전 시스템 오류: 차량을 점검하세요"
+
+msgid "starting..."
+msgstr "시작 중"
+
+msgid "connecting..."
+msgstr "연결 중"
+
+msgid "connected"
+msgstr "연결됨"
+
+msgid "not connected"
+msgstr "연결 안 됨"
+
+msgid "not in range"
+msgstr "범위 밖"
+
+msgid "unsupported"
+msgstr "지원 안 됨"
+
+msgid "tethering"
+msgstr "테더링"
+
+msgid "forgetting..."
+msgstr "삭제 중"
+
+msgid "slide to forget"
+msgstr "밀어서 삭제"
+
+msgid "obtaining IP..."
+msgstr "IP 할당 중"
+
+msgid "update openpilot"
+msgstr "openpilot 업데이트"
+
+msgid "ready on restart"
+msgstr "재시작 시 적용"
+
+msgid "updater failed to respond"
+msgstr "업데이트 응답 없음"
+
+msgid "failed to update"
+msgstr "업데이트 실패"
+
+msgid "up to date"
+msgstr "최신 버전"
+
+msgid "Please connect to Wi-Fi to update."
+msgstr "업데이트하려면 Wi-Fi에 연결하세요."

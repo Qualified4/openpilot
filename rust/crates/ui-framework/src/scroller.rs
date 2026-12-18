@@ -132,6 +132,14 @@ impl Scroller {
     pub fn auto_scrolling(&self) -> bool {
         self.scrolling_to.is_some()
     }
+    pub fn blocks_widgets(&self) -> bool {
+        self.scrolling_to
+            .is_some_and(|target| target.block_widget_interaction)
+    }
+    pub fn blocks_interrupt(&self) -> bool {
+        self.scrolling_to
+            .is_some_and(|target| target.block_interrupt)
+    }
     pub fn moving_items(&self) -> bool {
         !self.moves.is_empty() || !self.lifts.is_empty()
     }

@@ -74,9 +74,9 @@ impl WifiManager {
         {
             let mut state = self.state.lock().map_err(|_| Error::Poisoned)?;
             match &command {
-                Command::Connect { ssid, .. } | Command::Activate(ssid) => {
-                    state.set_connecting(Some(ssid.clone()))
-                }
+                Command::Connect { ssid, .. }
+                | Command::RetryPassword { ssid, .. }
+                | Command::Activate(ssid) => state.set_connecting(Some(ssid.clone())),
                 Command::SetActive(active) => state.active = *active,
                 Command::SetIpv4Forward(enabled) => state.ipv4_forward = *enabled,
                 Command::Forget(_)

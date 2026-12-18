@@ -60,11 +60,13 @@ impl Network {
             (96, 48),
         )?);
         scroller.add(Box::new(top_button::TopButton::new(
+            wifi::WifiContext::from(context.clone()).tr,
             session,
             wifi.clone(),
             &assets,
         )?))?;
-        let mut metered = assets.button("network usage")?;
+        let mut metered = assets.button(&context.tr("Wi-Fi Network Metered"))?;
+        metered.value_translations = Some(context.translations.clone());
         metered.set_multiple(vec!["default".into(), "metered".into(), "unmetered".into()])?;
         let gate = model.clone();
         metered.state.enabled = Property::Dynamic(Box::new(move || gate.meter_enabled()));
@@ -79,7 +81,7 @@ impl Network {
             model: model.clone(),
             kind: ControlKind::Meter,
         }))?;
-        let mut tether = assets.button("enable tethering")?;
+        let mut tether = assets.button(&context.tr("Enable Tethering"))?;
         tether.kind = Kind::Toggle(false);
         let gate = model.clone();
         tether.state.enabled = Property::Dynamic(Box::new(move || gate.tether_enabled.get()));
@@ -94,7 +96,7 @@ impl Network {
             model: model.clone(),
             kind: ControlKind::Tether,
         }))?;
-        let mut password = assets.button("tethering password")?;
+        let mut password = assets.button(&context.tr("Tethering Password"))?;
         password.icon = Some(assets.get("icons_mici/settings/network/tethering.png", (64, 54))?);
         let gate = model.clone();
         password.state.enabled = Property::Dynamic(Box::new(move || gate.password_enabled.get()));
@@ -106,11 +108,11 @@ impl Network {
         }));
         scroller.add(Box::new(password))?;
         for (title, key) in [
-            ("enable roaming", Some("GsmRoaming")),
-            ("apn settings", None),
-            ("cellular metered", Some("GsmMetered")),
+            ("Enable Roaming", Some("GsmRoaming")),
+            ("APN Setting", None),
+            ("Cellular Metered", Some("GsmMetered")),
         ] {
-            let mut button = assets.button(title)?;
+            let mut button = assets.button(&context.tr(title))?;
             let gate = model.clone();
             button.state.visible = Property::Dynamic(Box::new(move || gate.cellular_visible()));
             if let Some(key) = key {
@@ -122,7 +124,7 @@ impl Network {
                 });
                 button.refresh_param()?;
             } else {
-                button.value = "edit".into();
+                button.value = context.tr("EDIT");
                 let weak = Rc::downgrade(&model);
                 button.state.click = Some(Box::new(move || {
                     if let Some(model) = weak.upgrade() {

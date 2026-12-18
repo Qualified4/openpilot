@@ -54,6 +54,14 @@ impl OffroadAlerts {
             empty,
         })
     }
+    pub(crate) fn refresh_if_due(&mut self) -> Result<(), crate::Error> {
+        let now = (self.context.now_monotonic)();
+        if now - self.last_refresh >= 5.0 {
+            self.refresh()?;
+            self.last_refresh = now;
+        }
+        Ok(())
+    }
     pub fn active_alerts(&self) -> usize {
         self.sorted_alerts
             .iter()
@@ -96,11 +104,7 @@ impl Widget for OffroadAlerts {
         self.scroller.hide(frame)
     }
     fn update(&mut self, _: &Frame<'_>, draw: &mut dyn Draw) -> Result<(), Error> {
-        let now = (self.context.now_monotonic)();
-        if now - self.last_refresh >= 5.0 {
-            self.refresh()?;
-            self.last_refresh = now;
-        }
+        self.refresh_if_due()?;
         for index in 0..self.scroller.len() {
             let widget = self
                 .scroller

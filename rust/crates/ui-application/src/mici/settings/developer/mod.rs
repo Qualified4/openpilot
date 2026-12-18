@@ -45,7 +45,14 @@ impl Developer {
             Key::Alpha,
             Key::Debug,
         ] {
-            let callback = Policy::callback(&policy, key);
+            let callback = if matches!(key, Key::Alpha) {
+                Policy::compact_alpha(
+                    &policy,
+                    paint::texture(canvas, "icons_mici/exclamation_point.png", (12, 60))?,
+                )
+            } else {
+                Policy::callback(&policy, key)
+            };
             let body = if matches!(key, Key::Adb | Key::Ssh) {
                 let icon = paint::texture(
                     canvas,

@@ -18,7 +18,42 @@ enum State {
     Waiting,
     Responding,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Status {
+    Default,
+    Download,
+    Reboot,
+    Ready,
+    Timeout,
+    Failed,
+    Current,
+    Checking,
+    Progress(String),
+}
+impl Status {
+    fn action(&self, started: bool) -> UpdaterAction {
+        match self {
+            Self::Download => UpdaterAction::Download,
+            Self::Reboot if !started => UpdaterAction::Reboot,
+            _ => UpdaterAction::Check,
+        }
+    }
+    fn label(&self) -> &str {
+        match self {
+            Self::Default => "",
+            Self::Download => "Download",
+            Self::Reboot => "Reboot and Update",
+            Self::Ready => "ready on restart",
+            Self::Timeout => "updater failed to respond",
+            Self::Failed => "failed to update",
+            Self::Current => "up to date",
+            Self::Checking => "checking...",
+            Self::Progress(text) => text,
+        }
+    }
+}
 pub(super) struct Updater {
+    status: Status,
     button: BigButton,
     context: Context,
     icons: [Texture; 3],
@@ -42,6 +77,7 @@ impl Updater {
         })?;
         button.icon = Some(icons[0]);
         Ok(Self {
+            status: Status::Default,
             button,
             context,
             icons,
@@ -52,15 +88,6 @@ impl Updater {
     }
     pub fn offroad(&mut self) {
         self.button.state.enabled = true.into();
-    }
-    fn value(&mut self, value: &str) {
-        self.button.value = value.into();
-        self.button.text = if value.is_empty() {
-            "update openpilot"
-        } else {
-            ""
-        }
-        .into();
     }
     fn refresh(&mut self, now: f64) -> Result<(), Error> {
         let started = self.context.ui.borrow().started;
@@ -76,15 +103,12 @@ impl Updater {
         {
             self.button.set_rotate(false, now);
             self.button.state.enabled = true.into();
-            let value = if started {
-                "ready on restart"
+            self.status = if started {
+                Status::Ready
             } else {
-                "update now"
+                Status::Reboot
             };
-            if self.button.value != value {
-                self.value(value);
-                self.button.icon = Some(self.icons[1]);
-            }
+            self.button.icon = Some(self.icons[1]);
         } else {
             match self.state {
                 State::Waiting => {
@@ -95,7 +119,7 @@ impl Updater {
                     let since = *self.waiting.get_or_insert(now);
                     if now - since > 10.0 {
                         self.button.set_rotate(false, now);
-                        self.value("updater failed\nto respond");
+                        self.status = Status::Timeout;
                         self.state = State::Idle;
                         self.hide = Some(now);
                     }
@@ -105,34 +129,34 @@ impl Updater {
                         self.button.set_rotate(false, now);
                         self.state = State::Idle;
                         self.hide = Some(now);
-                    } else if self.button.value != updater {
-                        self.value(&updater);
+                    } else {
+                        self.status = if updater == "checking..." {
+                            Status::Checking
+                        } else {
+                            Status::Progress(updater)
+                        };
                     }
                 }
                 State::Idle => {
                     self.button.set_rotate(false, now);
                     if failed {
-                        if self.button.value != "failed to update" {
-                            self.value("failed to update");
-                        }
+                        self.status = Status::Failed;
                     } else if self.context.params.boolean("UpdaterFetchAvailable")? {
                         self.button.state.enabled = true.into();
-                        if self.button.value != "download update" {
-                            self.value("download update");
-                        }
+                        self.status = Status::Download;
                     } else if let Some(since) = self.hide {
                         self.button.state.enabled = true.into();
-                        if self.button.value == "checking..." {
-                            self.value("up to date");
+                        if self.status == Status::Checking {
+                            self.status = Status::Current;
                             self.button.icon = Some(self.icons[2]);
                         }
                         if now - since > 3.0 {
                             self.hide = None;
-                            self.value("");
+                            self.status = Status::Default;
                             self.button.icon = Some(self.icons[0]);
                         }
-                    } else if !self.button.value.is_empty() {
-                        self.value("");
+                    } else {
+                        self.status = Status::Default;
                     }
                 }
             }
@@ -176,15 +200,52 @@ impl Widget for Updater {
         self.button.state.enabled = false.into();
         self.state = State::Waiting;
         self.button.icon = Some(self.icons[0]);
-        let action = match self.button.value.as_str() {
-            "download update" => UpdaterAction::Download,
-            "update now" if !self.context.ui.borrow().started => UpdaterAction::Reboot,
-            _ => UpdaterAction::Check,
-        };
+        let action = self.status.action(self.context.ui.borrow().started);
         self.context.actions.push(Action::Updater(action));
         Ok(())
     }
     fn paint(&mut self, frame: &Frame<'_>, draw: &mut dyn Draw) -> Result<RenderResult, Error> {
+        self.button.text = if self.status == Status::Default {
+            self.context.tr("update openpilot")
+        } else {
+            String::new()
+        };
+        self.button.value = self.context.tr(self.status.label());
         self.button.paint(frame, draw)
     }
+}
+
+#[test]
+fn korean_labels_do_not_drive_actions() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../openpilot/selfdrive/ui/translations");
+    let ko = openpilot_ui_framework::multilang::Multilang::new(&root, Some("ko")).unwrap();
+    for label in [
+        Status::Download.label(),
+        Status::Reboot.label(),
+        "checking...",
+        "downloading...",
+        "finalizing update...",
+        "Wrong password",
+        "Enter password",
+        "connecting...",
+        "obtaining IP...",
+        "slide to forget",
+        "not in range",
+    ] {
+        assert_ne!(ko.tr(label), label);
+    }
+    assert!(matches!(
+        Status::Download.action(false),
+        UpdaterAction::Download
+    ));
+    assert!(matches!(
+        Status::Reboot.action(false),
+        UpdaterAction::Reboot
+    ));
+    assert!(matches!(Status::Reboot.action(true), UpdaterAction::Check));
+    assert!(matches!(
+        Status::Progress("update now".into()).action(false),
+        UpdaterAction::Check
+    ));
 }

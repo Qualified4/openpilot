@@ -90,7 +90,7 @@ impl MenuModel {
     pub fn password(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.context.actions.push(Action::MiciInput(InputOptions {
-            hint: "enter password...".into(),
+            hint: self.context.tr("Enter new tethering password"),
             text: self.session.snapshot().tethering_password,
             minimum_length: 8,
             auto_return: String::new(),
@@ -109,7 +109,7 @@ impl MenuModel {
         let current = self.context.params.string("GsmApn")?;
         let weak = Rc::downgrade(self);
         self.context.actions.push(Action::MiciInput(InputOptions {
-            hint: "enter APN...".into(),
+            hint: self.context.tr("Enter APN"),
             text: current,
             minimum_length: 0,
             auto_return: String::new(),

@@ -119,6 +119,10 @@ impl Runtime {
             }
             Layout::Mici => {
                 let context = WifiContext {
+                    tr: {
+                        let translations = application.translations.clone();
+                        Rc::new(move |text| translations.borrow().tr(text).to_owned())
+                    },
                     actions: actions.clone(),
                     pc,
                     now_monotonic: Rc::new(openpilot_startup_ui::diagnostics::monotonic_now),

@@ -1,11 +1,7 @@
 mod copy;
 mod count;
 mod render;
-use crate::{
-    context::Context,
-    services::firehose,
-    state::messages,
-};
+use crate::{context::Context, services::firehose, state::messages};
 use openpilot_logmessaged::JsonValue;
 use openpilot_startup_ui::scroll::Scroll;
 use openpilot_ui_framework::{

@@ -284,10 +284,10 @@ impl Network {
         session: WifiSession,
         wifi: WidgetHandle,
         flags: Rc<NetworkFlags>,
-        pc: bool,
+        context: &WifiContext,
         canvas: &mut Canvas,
     ) -> Result<Self, Error> {
-        let mut scroller = scroller(pc, canvas)?;
+        let mut scroller = scroller(context.pc, canvas)?;
         let mut hint = grey(
             "connect to\ninternet",
             "swipe down to go back",
@@ -304,7 +304,12 @@ impl Network {
             },
         )?);
         scroller.add(Box::new(hint))?;
-        scroller.add(wifi::network_button(session.clone(), wifi, canvas)?)?;
+        scroller.add(wifi::network_button(
+            context,
+            session.clone(),
+            wifi,
+            canvas,
+        )?)?;
         scroller.add(Box::new(pill(
             "back to\nupdate",
             Action::Progress,
@@ -489,7 +494,7 @@ impl Views {
                 session,
                 wifi.clone(),
                 flags.clone(),
-                context.pc,
+                &context,
                 canvas,
             )?),
             20.0,

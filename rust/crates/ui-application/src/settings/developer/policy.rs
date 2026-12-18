@@ -139,6 +139,30 @@ impl Policy {
         self.context.actions.push(Action::ShowTouches(value));
         self.context.actions.push(Action::ShowFps(value));
     }
+    pub fn compact_alpha(
+        policy: &Rc<Self>,
+        icon: openpilot_ui_framework::assets::Texture,
+    ) -> Callback<bool> {
+        let weak = Rc::downgrade(policy);
+        alpha_gate(
+            policy.context.actions.clone(),
+            icon,
+            Self::callback(policy, Key::Alpha),
+            move || {
+                weak.upgrade().is_some_and(|policy| {
+                    policy.enabled(Key::Alpha)
+                        && policy.visible[Key::Alpha.index()].get()
+                        && policy
+                            .context
+                            .ui
+                            .borrow()
+                            .slow
+                            .car
+                            .is_some_and(|car| car.alpha_longitudinal_available)
+                })
+            },
+        )
+    }
     pub fn callback(policy: &Rc<Self>, key: Key) -> Callback<bool> {
         let weak = Rc::downgrade(policy);
         Callback::new(move |value| {
@@ -222,4 +246,61 @@ impl Policy {
         }
         Ok(())
     }
+}
+
+fn alpha_gate(
+    actions: crate::context::Actions,
+    icon: openpilot_ui_framework::assets::Texture,
+    change: Callback<bool>,
+    allowed: impl Fn() -> bool + 'static,
+) -> Callback<bool> {
+    let allowed = Rc::new(allowed);
+    Callback::new(move |value: bool| {
+        if !value {
+            change.call(false);
+            return;
+        }
+        let change = change.clone();
+        let allowed = allowed.clone();
+        actions.push(Action::MiciConfirm(
+            crate::mici::widgets::dialog::Confirmation {
+                title: "밀어서 실험용 가감속 제어 켜기".into(),
+                icon,
+                red: true,
+                exit_on_confirm: true,
+                callback: Rc::new(move || {
+                    if allowed() {
+                        change.call(true);
+                    }
+                }),
+            },
+        ));
+    })
+}
+#[test]
+fn cancel_alpha_never_reaches_parameter_writer() {
+    let actions = crate::context::Actions::default();
+    let writes = Rc::new(Cell::new(None));
+    let observed = writes.clone();
+    let toggle = alpha_gate(
+        actions.clone(),
+        openpilot_ui_framework::assets::Texture {
+            id: 0,
+            width: 12.,
+            height: 60.,
+        },
+        Callback::new(move |value| observed.set(Some(value))),
+        || true,
+    );
+    toggle.call(true);
+    assert!(matches!(actions.pop(), Some(Action::MiciConfirm(_))));
+    assert_eq!(writes.get(), None);
+    toggle.call(true);
+    let Some(Action::MiciConfirm(dialog)) = actions.pop() else {
+        panic!()
+    };
+    (dialog.callback)();
+    assert_eq!(writes.get(), Some(true));
+    toggle.call(false);
+    assert_eq!(writes.get(), Some(false));
 }

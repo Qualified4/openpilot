@@ -53,7 +53,8 @@ impl Hud {
             1 => {
                 let time_font = (f64::from(wheel.height) * 1.05).trunc();
                 let date_font = (time_font * 0.58).trunc().max(18.0);
-                let time_size = text_layout::measure(draw, Font::Display, &time_full, time_font, 0.0);
+                let time_size =
+                    text_layout::measure(draw, Font::Display, &time_full, time_font, 0.0);
                 let date_size = text_layout::measure(draw, Font::Display, &date, date_font, 0.0);
                 let gap = (time_font * 0.02).trunc().max(2.0);
                 let total = f64::from(time_size.y) + gap + f64::from(date_size.y);

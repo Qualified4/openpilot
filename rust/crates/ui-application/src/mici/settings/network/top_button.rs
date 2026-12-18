@@ -14,6 +14,7 @@ use openpilot_ui_framework::{
 };
 use openpilot_wifi::ConnectStatus;
 pub(super) struct TopButton {
+    tr: std::rc::Rc<dyn Fn(&str) -> String>,
     button: BigButton,
     session: WifiSession,
     wifi: WidgetHandle,
@@ -26,9 +27,14 @@ impl TopButton {
     pub(super) fn grow_until(&mut self, until: f64) {
         self.button.grow_until = Some(until);
     }
-    pub fn new(session: WifiSession, wifi: WidgetHandle, assets: &Assets) -> Result<Self, Error> {
-        let mut button = assets.button("wi-fi")?;
-        button.value = "not connected".into();
+    pub fn new(
+        tr: std::rc::Rc<dyn Fn(&str) -> String>,
+        session: WifiSession,
+        wifi: WidgetHandle,
+        assets: &Assets,
+    ) -> Result<Self, Error> {
+        let mut button = assets.button(&tr("Wi-Fi"))?;
+        button.value = tr("not connected");
         button.scroll = true;
         let slash = assets.get(
             "icons_mici/settings/network/wifi_strength_slash.png",
@@ -36,6 +42,7 @@ impl TopButton {
         )?;
         button.icon = Some(slash);
         Ok(Self {
+            tr,
             button,
             session,
             wifi,
@@ -78,42 +85,33 @@ impl Widget for TopButton {
             .networks
             .iter()
             .find(|network| Some(network.ssid.as_str()) == snapshot.wifi_state.ssid.as_deref());
+        self.button.text = snapshot
+            .wifi_state
+            .ssid
+            .as_deref()
+            .filter(|ssid| {
+                !ssid.is_empty() && snapshot.wifi_state.status != ConnectStatus::Disconnected
+            })
+            .map(openpilot_wifi::normalize_ssid)
+            .unwrap_or_else(|| (self.tr)("Wi-Fi"));
         match snapshot.wifi_state.status {
             ConnectStatus::Connecting => {
-                self.button.text = openpilot_wifi::normalize_ssid(
-                    snapshot
-                        .wifi_state
-                        .ssid
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("wi-fi"),
-                );
-                self.button.value = if snapshot.tethering_active {
-                    "starting"
+                self.button.value = (self.tr)(if snapshot.tethering_active {
+                    "starting..."
                 } else {
                     "connecting..."
-                }
-                .into();
+                });
             }
             ConnectStatus::Connected => {
-                self.button.text = openpilot_wifi::normalize_ssid(
-                    snapshot
-                        .wifi_state
-                        .ssid
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("wi-fi"),
-                );
                 self.button.value = if snapshot.ipv4_address.is_empty() {
-                    "obtaining IP...".into()
+                    (self.tr)("obtaining IP...")
                 } else {
                     snapshot.ipv4_address.clone()
                 };
             }
             ConnectStatus::Disconnected => {
                 network = None;
-                self.button.text = "wi-fi".into();
-                self.button.value = "not connected".into();
+                self.button.value = (self.tr)("not connected");
             }
         }
         if let Some(network) = network {

@@ -121,7 +121,11 @@ impl BigButton {
         });
         self.label.render(frame, draw)?;
         if !self.value.is_empty() {
-            self.sub_label.text = self.value.clone().into();
+            self.sub_label.text = self
+                .value_translations
+                .as_ref()
+                .map_or_else(|| self.value.clone(), |catalog| catalog.tr(&self.value))
+                .into();
             self.sub_label.vertical = if grey && self.text.is_empty() {
                 Vertical::Middle
             } else {

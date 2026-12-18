@@ -9,7 +9,10 @@ pub(super) mod ffi {
 
     pub fn params_float(bytes: &[u8]) -> FloatResult {
         if bytes.is_empty() {
-            return FloatResult { value: 0.0, valid: true };
+            return FloatResult {
+                value: 0.0,
+                valid: true,
+            };
         }
         // std::string keeps embedded NULs, but strtof stops at the first.
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
@@ -25,7 +28,10 @@ pub(super) mod ffi {
         // SAFETY: as above.
         let range = unsafe { *libc::__errno_location() } == libc::ERANGE;
         if rest.cast_const() == text.as_ptr().cast() || range {
-            return FloatResult { value: 0.0, valid: false };
+            return FloatResult {
+                value: 0.0,
+                valid: false,
+            };
         }
         FloatResult { value, valid: true }
     }
@@ -44,7 +50,7 @@ pub(super) mod ffi {
                 ("0x10", 16.0, true),
                 ("abc", 0.0, false),
                 ("1e50", 0.0, false),
-                ("1\05", 1.0, true),
+                ("1\x005", 1.0, true),
             ] {
                 let result = params_float(text.as_bytes());
                 assert_eq!((result.value, result.valid), (value, valid), "{text:?}");

@@ -57,6 +57,7 @@ pub enum Event {
     NeedAuth(String),
     Activated,
     Forgotten(String),
+    ForgetFailed(String),
     NetworksUpdated(Vec<Network>),
     Disconnected,
 }
@@ -71,6 +72,10 @@ pub enum Command {
     },
     Forget(String),
     Activate(String),
+    RetryPassword {
+        ssid: String,
+        password: String,
+    },
     SetTetheringPassword(String),
     SetTetheringActive(bool),
     SetCurrentNetworkMetered(MeteredType),

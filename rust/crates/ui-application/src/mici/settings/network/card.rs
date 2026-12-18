@@ -37,6 +37,7 @@ impl Card {
         let network = shared.borrow().network.clone();
         let mut button = assets.button(&openpilot_wifi::normalize_ssid(&network.ssid))?;
         button.scroll = true;
+        button.sub_label.scroll = true;
         button.font_size = Some(48.0);
         let forget_pressed = Rc::new(Cell::new(false));
         let pressed = forget_pressed.clone();
@@ -78,8 +79,7 @@ impl Card {
         let state = self.shared.borrow();
         !state.network.is_tethering
             && !state.forgetting
-            && ((snapshot.saved_ssids.contains(&state.network.ssid) && !state.wrong_password)
-                || self.connecting(snapshot))
+            && (snapshot.saved_ssids.contains(&state.network.ssid) || self.connecting(snapshot))
     }
 }
 impl Widget for Card {
@@ -116,7 +116,7 @@ impl Widget for Card {
         } else {
             Font::SemiBold
         };
-        self.button.value = if state.forgetting {
+        self.button.value = (self.model.context.tr)(if state.forgetting {
             "forgetting..."
         } else if connecting {
             if state.network.is_tethering {
@@ -135,11 +135,10 @@ impl Widget for Card {
         } else if unavailable {
             "unsupported"
         } else if state.wrong_password {
-            "wrong password"
+            "Wrong password"
         } else {
-            "connect"
-        }
-        .into();
+            "CONNECT"
+        });
         Ok(())
     }
     fn mouse_release(

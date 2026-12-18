@@ -25,6 +25,8 @@ pub struct BigButton {
     pub text: String,
     pub font_size: Option<f64>,
     pub value: String,
+    // Option identifiers stay stable for cycling and callbacks.
+    pub(crate) value_translations: Option<crate::context::Translations>,
     pub icon: Option<Texture>,
     pub scroll: bool,
     pub kind: Kind,
@@ -83,6 +85,7 @@ impl BigButton {
             text: text.into(),
             font_size: None,
             value: String::new(),
+            value_translations: None,
             icon: None,
             scroll: false,
             kind: Kind::Button,

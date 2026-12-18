@@ -65,7 +65,7 @@ impl Widget for Forget {
     ) -> Result<(), Error> {
         self.state.release(frame.now);
         self.context.actions.push(Action::MiciConfirm(Confirmation {
-            title: "slide to forget".into(),
+            title: (self.context.tr)("slide to forget"),
             icon: self.confirm_icon,
             callback: self.callback.clone(),
             red: true,

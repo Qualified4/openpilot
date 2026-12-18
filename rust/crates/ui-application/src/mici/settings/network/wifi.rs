@@ -14,6 +14,7 @@ use openpilot_wifi::Command;
 use std::rc::Rc;
 #[derive(Clone)]
 pub struct WifiContext {
+    pub tr: Rc<dyn Fn(&str) -> String>,
     pub actions: crate::context::Actions,
     pub pc: bool,
     pub now_monotonic: Rc<dyn Fn() -> f64>,
@@ -21,6 +22,7 @@ pub struct WifiContext {
 impl From<Context> for WifiContext {
     fn from(context: Context) -> Self {
         Self {
+            tr: Rc::new(move |text| context.translations.tr(text)),
             actions: context.actions,
             pc: context.pc,
             now_monotonic: context.now_monotonic,
@@ -29,11 +31,13 @@ impl From<Context> for WifiContext {
 }
 
 pub fn network_button(
+    context: &WifiContext,
     session: WifiSession,
     wifi: WidgetHandle,
     canvas: &mut Canvas,
 ) -> Result<Box<dyn Widget>, Error> {
     Ok(Box::new(super::top_button::TopButton::new(
+        context.tr.clone(),
         session,
         wifi,
         &Assets::new(canvas)?,
@@ -80,7 +84,10 @@ impl Wifi {
             "icons_mici/settings/horizontal_scroll_indicator.png",
             (96, 48),
         )?);
-        let scanning_id = scroller.add(Box::new(Scanning::new(&assets)?))?;
+        let scanning_id = scroller.add(Box::new(Scanning::new(
+            &assets,
+            (context.tr)("Scanning Wi-Fi networks..."),
+        )?))?;
         let callback_model = model.clone();
         scroller.after_item = Some(Box::new(move |scroller, _| {
             apply_moves(scroller, &callback_model)
@@ -184,7 +191,7 @@ fn apply_moves(scroller: &mut Scroller, model: &Model) -> Result<(), Error> {
             scroller.move_item(index, 0)?;
             changed = true;
             if movement.scroll {
-                scroller.scroll_to(scroller.panel.offset(), true, false, false)?;
+                scroll_to_front(scroller)?;
             }
         }
     }
@@ -224,4 +231,17 @@ impl Widget for Wifi {
         self.scroller.set_rect(self.state.rect);
         self.scroller.render(frame, draw)
     }
+}
+
+fn scroll_to_front(scroller: &mut Scroller) -> Result<(), Error> {
+    scroller.scroll_to(scroller.panel.offset(), true, false, true)
+}
+#[test]
+fn auto_scroll_allows_interrupt_but_blocks_widgets() {
+    let mut scroller = Scroller::new(true, false, false, 20.);
+    scroller.panel.set_offset(-100.);
+    scroll_to_front(&mut scroller).unwrap();
+    assert!(scroller.auto_scrolling());
+    assert!(scroller.blocks_widgets());
+    assert!(!scroller.blocks_interrupt());
 }

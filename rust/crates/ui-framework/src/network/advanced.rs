@@ -96,6 +96,7 @@ impl Widget for AdvancedNetworkSettings {
                     Event::NeedAuth(_)
                     | Event::Activated
                     | Event::Forgotten(_)
+                    | Event::ForgetFailed(_)
                     | Event::Disconnected,
                 ) => {}
                 None => break,

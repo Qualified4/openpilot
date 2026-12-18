@@ -12,9 +12,9 @@ pub(super) struct Scanning {
     loading: Loading,
 }
 impl Scanning {
-    pub fn new(assets: &Assets) -> Result<Self, Error> {
+    pub fn new(assets: &Assets, label: String) -> Result<Self, Error> {
         let mut button = assets.button("")?;
-        button.value = "searching for networks".into();
+        button.value = label;
         button.state.enabled = false.into();
         Ok(Self {
             button,

@@ -105,7 +105,7 @@ impl Model {
                     self.phase = Phase::Idle;
                 }
             }
-            Event::Forgotten(_) => {
+            Event::Forgotten(_) | Event::ForgetFailed(_) => {
                 if self.phase == Phase::Forgetting {
                     self.phase = Phase::Idle;
                 }
