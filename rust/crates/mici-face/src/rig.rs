@@ -5,6 +5,7 @@ use super::{
     cue::Cues,
     life::{Lag, Life, LAG_AXES, LID_LAG, SIZE_LAG, SMILE_SHAPE},
     math::{clamp, ease, exp, lerp},
+    paint::corner::return_pop,
     targets::{p, Doze, Targets, EYE, NUM, PROPS, SPD},
 };
 
@@ -173,6 +174,17 @@ fn occupied_places(cells: &[Digit; 3], value: i32) -> f32 {
     len
 }
 
+/// A limit still in the centre, or between the centre and the corner, when its slowdown ends. It
+/// fades in its own digits: the set speed never takes its place there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitExit {
+    None,
+    /// It was up in the centre and fades there.
+    Fading,
+    /// It was flying to the corner and fades on its way.
+    Flying,
+}
+
 /// The two numbers of the bottom-left corner. One spring places both, so every change between
 /// "set speed alone" and "limit with the set speed beside it" can turn round halfway.
 #[derive(Clone, Copy)]
@@ -190,18 +202,34 @@ pub struct CornerPair {
     pub lift: f32,
     lift_hold: f32,
     set_kph: i32,
+    /// Growth of the set speed as it returns from beside a limit: 0 at rest, 1 at twice its size.
+    pub pop: f32,
+    /// Seconds into that return, and what is left of a growth cut short.
+    pop_age: f32,
+    pop_rest: f32,
+    /// Alpha of the limit: it fades out where it stands once it lets go.
+    pub limit_fade: f32,
+    /// A limit was in the corner on the last frame.
+    limited: bool,
+    /// The limit let go and its number is still leaving.
+    releasing: bool,
 }
 
 impl CornerPair {
     const FADE: f32 = 0.16;
+    const SPLIT_DAMPING: f32 = 0.62;
+    const SPLIT_K: f32 = 80.0;
     /// How long the set speed stays lifted after its last change.
     const LIFT_HOLD: f32 = 1.1;
     /// Rate of the exponential ease into and out of the lift, per second.
     const LIFT_RATE: f32 = 6.0;
+    /// Seconds a limit that let go takes to fade, quicker than the set speed reaches its place.
+    const LIMIT_FADE: f32 = 0.18;
+    const POP_DONE: f32 = 9.0;
 
     pub(crate) fn new() -> Self {
         Self {
-            split: Spring::new(0.0, 80.0, 0.62),
+            split: Spring::new(0.0, Self::SPLIT_K, Self::SPLIT_DAMPING),
             opacity: 0.0,
             limit: 0,
             has_set: false,
@@ -210,7 +238,50 @@ impl CornerPair {
             lift: 0.0,
             lift_hold: 0.0,
             set_kph: 0,
+            pop: 0.0,
+            pop_age: Self::POP_DONE,
+            pop_rest: 0.0,
+            limit_fade: 1.0,
+            limited: false,
+            releasing: false,
         }
+    }
+
+    /// Starts the growth at `age`. Whatever size is left of an earlier one eases out on top.
+    fn pop_from(&mut self, age: f32) {
+        self.pop_age = age;
+        self.pop_rest = self.pop;
+    }
+
+    /// The limit let go: it fades while the set speed slides home and grows on the way.
+    fn track_release(&mut self, tg: &Targets, centre_taken: bool, dt: f32) {
+        let limited = tg.corner_target.is_some();
+        if limited {
+            if self.releasing {
+                self.split.tune(Self::SPLIT_K, Self::SPLIT_DAMPING);
+            }
+            self.releasing = false;
+        } else if self.limited && tg.corner_set.is_some() && !centre_taken {
+            self.releasing = true;
+            self.split.tune(160.0, 1.0);
+            // A set speed still on its way aside turns round here.
+            self.split.v = self.split.v.min(0.0);
+            self.pop_from(0.0);
+        }
+        if (limited || centre_taken) && self.pop_age < Self::POP_DONE {
+            self.pop_from(Self::POP_DONE);
+        }
+        self.limited = limited;
+        self.pop_age = (self.pop_age + dt).min(Self::POP_DONE);
+        self.pop_rest *= exp(-dt * 12.0);
+        self.pop = (return_pop(self.pop_age) + self.pop_rest).min(1.0);
+        self.limit_fade = if self.releasing {
+            (self.limit_fade - dt / Self::LIMIT_FADE).max(0.0)
+        } else if limited && self.split.x <= 0.02 {
+            1.0
+        } else {
+            (self.limit_fade + dt / Self::FADE).min(1.0)
+        };
     }
 
     fn settle_lift(&mut self, dt: f32, hidden: bool) {
@@ -241,6 +312,7 @@ impl CornerPair {
         if tg.corner_target.is_none() {
             self.lift_hold = 0.0;
         }
+        self.track_release(tg, big || flying, dt);
         if tg.corner_target.is_none() && (big || flying) {
             // The set speed has the centre: the pair clears out as it stood.
             self.opacity = if self.split.x > 0.02 {
@@ -260,6 +332,7 @@ impl CornerPair {
         if tg.corner_target.is_none() && tg.corner_set.is_none() {
             if !painted {
                 self.opacity = 0.0;
+                (self.pop, self.pop_age, self.pop_rest) = (0.0, Self::POP_DONE, 0.0);
                 self.rest(0.0);
             }
             self.settle_lift(dt, false);
@@ -383,6 +456,8 @@ pub struct Rig {
     /// Seconds since the number started handing back to the eyes (drives the small confirm sparkle).
     pub confirm_time: f32,
     pub warning_glide: bool,
+    /// How the limit in the centre leaves when its slowdown has ended.
+    pub limit_exit: LimitExit,
     /// Seconds since the big number started to show, 0 while it is hidden or leaves. Its spring alone
     /// crosses the visible part in about one frame.
     pub number_age: f32,
@@ -428,6 +503,7 @@ impl Rig {
             grip_time: 0.0,
             confirm_time: 9.0,
             warning_glide: false,
+            limit_exit: LimitExit::None,
             number_age: 0.0,
             digits: [Digit::default(); 3],
             pair: CornerPair::new(),
@@ -685,6 +761,29 @@ impl Rig {
                 spring.v = 0.;
             }
         }
+        let showing = targets.face[F::Nm as usize] >= 0.5;
+        let released = self.inited
+            && !targets.cut_speed
+            && !showing
+            && self.targets.corner_target.is_some()
+            && targets.corner_target.is_none()
+            && targets.corner_set.is_some();
+        let was_exiting = self.limit_exit != LimitExit::None;
+        if released {
+            let was_showing = self.targets.face[F::Nm as usize] >= 0.5;
+            self.limit_exit = match was_showing {
+                true if self.number_age > 0.0 => LimitExit::Fading,
+                false if self.v(F::Nm) > 0.02 && !self.targets.setting_up() => LimitExit::Flying,
+                _ => LimitExit::None,
+            };
+        } else if targets.cut_speed
+            || showing
+            || targets.corner_target.is_some()
+            || self.v(F::Nm) <= 0.02
+        {
+            self.limit_exit = LimitExit::None;
+        }
+        let exiting = self.limit_exit != LimitExit::None;
         // A cancelled cue has no destination for a glide (a real return
         // has its own number). Never roll an old set speed into a new target.
         // Entering a section ends the camera cue but keeps the limit in the corner to land on.
@@ -694,7 +793,9 @@ impl Rig {
                 && targets.corner_target.is_some()
                 && self.targets.corner_set.is_some()
                 && self.v(F::Nm) > 0.02)
+            || (released && !exiting)
             || (targets.face[F::Nm as usize] == 0.
+                && !released
                 && !targets.section_hold
                 && [p::I_CAM, p::I_SCHOOL]
                     .into_iter()
@@ -736,6 +837,9 @@ impl Rig {
         {
             targets.val = self.targets.val;
         }
+        if exiting {
+            targets.val = self.targets.val;
+        }
         roll(
             &mut self.digits,
             self.targets.val,
@@ -744,7 +848,7 @@ impl Rig {
             !self.inited,
         );
         self.cues.step(&targets, dt, !self.inited);
-        if new_target {
+        if new_target || (was_exiting && !exiting) {
             for digit in &mut self.digits {
                 digit.previous = None;
                 digit.age = 9.;
@@ -755,7 +859,8 @@ impl Rig {
             && targets.face[F::Nm as usize] < 0.5;
         // A number on its last stretch to the corner has landed once the corner regroups.
         let nm = &mut self.face[F::Nm as usize];
-        if nm.t < 0.5
+        if !exiting
+            && nm.t < 0.5
             && self.targets.face[F::Nm as usize] < 0.5
             && self.targets.corner_target.is_some() != targets.corner_target.is_some()
         {
@@ -781,6 +886,8 @@ impl Rig {
                 nm.v = 0.;
                 self.number_age = 0.0;
             }
+            9.
+        } else if exiting {
             9.
         } else if leaving {
             0.0
@@ -826,7 +933,9 @@ impl Rig {
         }
         // eyes → number is snappy; number → corner is a slower, readable glide
         if let Some(s) = self.face.get_mut(F::Nm as usize) {
-            if targets.face[F::Nm as usize] < 0.5 {
+            if exiting {
+                s.tune(60.0, 1.0);
+            } else if targets.face[F::Nm as usize] < 0.5 {
                 s.tune(18.0, 0.95);
             } else {
                 s.tune(110.0, 0.58);
@@ -840,6 +949,11 @@ impl Rig {
         // target falls back to white as soon as the number is released)
         let num_leaving = targets.face[F::Nm as usize] < 0.5;
         for (i, (color, target)) in self.colors.iter_mut().zip(targets.colors).enumerate() {
+            // The set speed lands in its own colour, not in what is left of the limit's.
+            if released && i == SPD {
+                *color = target;
+                continue;
+            }
             if cut_speed
                 && (i == SPD || (i == EYE && (targets.pulse_eye || targets.props[p::BORDER] > 0.)))
             {
@@ -891,7 +1005,7 @@ impl Rig {
         self.pair.update(
             &targets,
             (!back).then(|| self.number_alpha()),
-            nm.x > 0.02,
+            nm.x > 0.02 && !exiting,
             setting_in_flight,
             self.prop(p::SPD) > 0.01 && self.prop(p::DASH) < 0.99,
             dt,

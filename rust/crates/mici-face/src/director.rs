@@ -514,7 +514,7 @@ const LEAD_FALL: f64 = 0.3;
 const RELEASE_HOLD: f64 = 0.3;
 /// How long another limit must stand before it counts in the middle of a slowdown.
 const LIMIT_SETTLE: f64 = 0.1;
-/// How long the way back to the set speed waits for a lower camera that is already in sight.
+/// How long a camera that stays in sight after its slowdown ended still counts as announced.
 const RETURN_WAIT: f64 = 2.0;
 
 /// Timeline of each one-shot: (start offset into the mockup timeline, duration).
@@ -623,11 +623,6 @@ pub fn lead_close(s: &Signals, was: bool) -> bool {
 /// Running up to the lead: under 4 s to contact.
 pub(crate) fn lead_closing(s: &Signals) -> bool {
     s.lead && s.lead_v < -0.5 && s.lead_d / -s.lead_v < 4.0
-}
-
-/// The next camera, already in sight, asks for less than the set speed.
-fn lower_camera_ahead(s: &Signals) -> bool {
-    s.camera_limit > 0 && (s.camera_limit as f32) < s.set_kph
 }
 
 #[derive(Default)]
@@ -771,8 +766,6 @@ impl MotionEdges {
 enum CameraCue {
     Normal,
     Corner,
-    PendingReturn,
-    Returning,
 }
 
 const TUNNEL_DEBOUNCE: f64 = 0.25;
@@ -1957,7 +1950,6 @@ impl Director {
         let speed_new = self
             .shot
             .is_some_and(|sh| sh.scene == Scene::Speedup && now - sh.start < sh.duration)
-            || self.camera == CameraCue::PendingReturn
             || (slowing_ahead
                 && self.camera != CameraCue::Corner
                 && (!matches!(self.scene, Scene::Cam | Scene::Bump | Scene::School)
@@ -2345,19 +2337,6 @@ impl Director {
             self.cancel_speed();
             if s.camera_braking() && scene != Scene::Cam {
                 self.camera = CameraCue::Corner;
-            } else if self.camera == CameraCue::PendingReturn
-                && !lower_camera_ahead(&s)
-                && scene.layer() == Layer::P3
-                && !matches!(scene, Scene::GearR | Scene::Hazard)
-            {
-                self.camera = CameraCue::Returning;
-                self.last_speed = self.set.kph;
-                self.speed_dir = 1;
-                self.fire(now, Scene::Speedup, true);
-                timeline = Some((now, shot_timing(Scene::Speedup).0));
-                scene = Scene::Speedup;
-            } else if self.camera == CameraCue::Returning {
-                self.camera = CameraCue::Normal;
             }
         }
 
@@ -2793,9 +2772,7 @@ impl Director {
         if overridden && announced > 0 {
             self.released_at = now;
         }
-        let uncertain = s.enabled
-            && (same_camera || self.camera == CameraCue::PendingReturn)
-            && now - self.released_at < RETURN_WAIT;
+        let uncertain = s.enabled && same_camera && now - self.released_at < RETURN_WAIT;
         self.announced = if slowing {
             // A higher limit in the same slowdown does not make the lowest one new again.
             match posted {
@@ -2831,21 +2808,9 @@ impl Director {
             self.cancel_speed();
             self.released_at = now;
             self.absorbed = same_limit && can_return && set < prev_set;
-            self.camera = if !self.absorbed && can_return && set - prev_target >= NEW_TARGET_KPH {
-                CameraCue::PendingReturn
-            } else {
-                CameraCue::Normal
-            };
-            return;
-        } else if matches!(self.camera, CameraCue::PendingReturn | CameraCue::Returning)
-            && (!can_return
-                || set != prev_set
-                || (self.camera == CameraCue::PendingReturn
-                    && lower_camera_ahead(s)
-                    && now - self.released_at >= RETURN_WAIT))
-        {
-            self.cancel_speed();
+            // The set speed comes back in the corner (`rig::CornerPair`), never through the centre.
             self.camera = CameraCue::Normal;
+            return;
         }
         self.absorbed &= same_limit && can_return && target - prev_target < NEW_TARGET_KPH;
         // Only a camera announces itself here; speed_edges handles changes to the displayed target.

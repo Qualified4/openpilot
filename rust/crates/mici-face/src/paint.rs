@@ -12,7 +12,7 @@ use super::{
     life::squash_scale,
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
-    rig::{Digit, Rgb, Rig, F, POP_OUT},
+    rig::{Digit, LimitExit, Rgb, Rig, F, POP_OUT},
     targets::{p, Doze, FaceIcon, Palette, ParkExpr, EYE, GPU_COLOR, NUM, SPD, WHEEL},
 };
 use crate::canvas::{
@@ -1912,7 +1912,8 @@ impl Painter {
         let mut buf = [0u8; 4];
         let limit = format_num(pair.limit, &mut buf);
         let limit_width = limit.len() as f32 * CW * SC;
-        let landing_flight = landing_flight.filter(|_| rig.targets.corner_target.is_some());
+        let landing_flight = landing_flight
+            .filter(|_| rig.targets.corner_target.is_some() || rig.limit_exit == LimitExit::Flying);
         if q > 0.02 && (landing_flight.is_none() || setting_in_flight) {
             // The set speed coming home pushes it off the edge while it folds up.
             let sc = SC * lerp(0.2, 1.0, q);
@@ -1929,16 +1930,22 @@ impl Painter {
                     false,
                     true,
                     pal.down,
-                    k * clamp(q * 1.6, 0.0, 1.0),
+                    k * clamp(q * 1.6, 0.0, 1.0) * pair.limit_fade,
                 )?;
             }
         }
         if !pair.has_set || setting_in_flight {
             return Ok(());
         }
-        let sc = lerp(SC, corner::side_scale(pair.lift), qc);
+        // Growing from the left edge and the baseline keeps the digits on the screen at any size.
+        let sc = lerp(
+            lerp(SC, corner::side_scale(pair.lift), qc),
+            SC * corner::RETURN_PEAK,
+            pair.pop,
+        );
         // A limit coming in is still larger than its place: leave it more room.
-        let room = landing_flight.map_or(0.0, |at| 22.0 * sin(PI * clamp(at, 0.0, 1.0)));
+        let room =
+            landing_flight.map_or(0.0, |at| 22.0 * sin(PI * clamp(at, 0.0, 1.0))) * pair.limit_fade;
         let left = CX0 + (limit_width + SIDE_GAP + room) * q.min(1.0);
         let alone = rig.targets.corner_target.is_none() && q <= 0.02;
         let color = if alone {
@@ -2721,12 +2728,19 @@ impl Painter {
         let digit_at = |j: usize| digits.get(j..j + 1).unwrap_or("");
         if back && nm > 0.02 {
             // With no speed waiting in the corner there is nowhere to fly to: it fades where it is.
-            let lands = rig.warning_glide || tg.props[p::SPD] > 0.0;
+            let lands = rig.warning_glide
+                || (tg.props[p::SPD] > 0.0 && rig.limit_exit != LimitExit::Fading);
             let (ek, gone) = if lands { (glide, 0.0) } else { (0.0, glide) };
             let sc = lerp(1.0, 0.82, gone);
             // Beside a limit it lands as the corner pair draws it there, so nothing flips on landing.
             let (ink, fade) =
                 corner::landing(beside, col(NUM), col(SPD), pal.mint, ek, rig.pair.lift);
+            // A limit that ended on its way fades with the one in the corner, in its own colour.
+            let (ink, fade) = if rig.limit_exit == LimitExit::None {
+                (ink, fade)
+            } else {
+                (col(NUM), rig.pair.limit_fade)
+            };
             for j in 0..n_dig {
                 let i = (n_dig - 1 - j) as f32;
                 self.font_text(
@@ -3207,9 +3221,10 @@ fn slot(digit: &Digit, place: usize) -> [(Option<u8>, f32, f32, f32); 2] {
     ]
 }
 
-// Shrink about the old digit centre and budget for slide and roll together.
+// Shrink about the old digit centre and budget for slide and roll together. Round digits reach 0.02 em
+// under the baseline.
 fn corner_baseline(y: f32, sc: f32, size: f32, dy: f32) -> f32 {
-    (y + CAP * sc * (dy - (1.0 - size) / 2.0)).min(CORNER_BOTTOM)
+    (y + CAP * sc * (dy - (1.0 - size) / 2.0)).min(CORNER_BOTTOM.min(H - 0.02 * DSIZE * sc))
 }
 
 /// Corner set-speed digit roll without the 0.08 s transparent gap of `slot()`, so rapid taps

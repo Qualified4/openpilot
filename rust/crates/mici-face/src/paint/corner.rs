@@ -2,13 +2,25 @@
 //! it, and how it looks when it flies home from the centre.
 
 use super::{mix, SIDE, SIDE_ALPHA};
-use crate::math::{clamp, lerp};
+use crate::math::{clamp, ease, lerp};
 use crate::rig::Rgb;
 
 /// Size of the set speed beside a limit while it is being turned, relative to `SIDE`.
 /// `SIDE * 1.5 = 0.30 = SC` matches the limit's own scale, grows to the right away from the limit,
 /// and stays inside the bottom and right edges.
 pub const LIFT: f32 = 1.5;
+
+/// Size of the set speed at the top of its return after a limit, relative to its size at rest.
+pub const RETURN_PEAK: f32 = 2.0;
+/// The return: grow to the peak, stay a moment, settle back. Seconds.
+const RETURN_GROW: f32 = 0.35;
+const RETURN_STAY: f32 = 0.05;
+const RETURN_SETTLE: f32 = 0.5;
+
+/// How far the set speed has grown `age` seconds after the limit let go: 0 at rest, 1 at the peak.
+pub fn return_pop(age: f32) -> f32 {
+    ease(age / RETURN_GROW) - ease((age - RETURN_GROW - RETURN_STAY) / RETURN_SETTLE)
+}
 
 /// Scale of the set speed beside a limit. `lift`: 0 at rest, 1 while the driver turns it.
 pub fn side_scale(lift: f32) -> f32 {

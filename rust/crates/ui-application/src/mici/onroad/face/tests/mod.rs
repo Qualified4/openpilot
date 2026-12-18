@@ -2661,7 +2661,7 @@ mod extra_cues {
                 assert_eq!(t.limit, 70);
                 assert_eq!(t.val, speed.min(50.) as i32);
                 assert_eq!(t.props[p::I_BUMP] > 0., active);
-                assert_eq!(t.face[F::Nm as usize] > 0., active || returning);
+                assert_eq!(t.face[F::Nm as usize] > 0., active);
                 rig.update(DT as f32, o.t, t);
                 if !active {
                     assert_eq!(rig.prop(p::I_BUMP), 0.);
@@ -3357,18 +3357,15 @@ fn camera_warning_render_trace() {
             assert_eq!(cam, 0.);
             assert_eq!(t.val, 80);
         }
-        if i == 170 {
-            assert!(up && nm > 0.);
-        }
-        if i == 270 {
-            assert!(!up && nm < 0.02);
+        if i >= 170 {
+            assert!(!up && nm < 0.02, "the set speed stays in the corner");
         }
     }
-    assert_eq!(returns, 1);
+    assert_eq!(returns, 0);
 }
 
 #[test]
-fn camera_return_waits_for_warning_tail_and_drops_invalid_requests() {
+fn a_camera_ending_under_a_warning_never_brings_a_number_back() {
     for cancel in [
         None,
         Some(axes(true, false, 0)),
@@ -3406,15 +3403,7 @@ fn camera_return_waits_for_warning_tail_and_drops_invalid_requests() {
         let tail = run(&mut d, &mut now, driving(), 1.6);
         assert!(tail.iter().all(|o| o.scene == Scene::Fcw));
         let after = run(&mut d, &mut now, driving(), 6.);
-        let count = after
-            .iter()
-            .filter(|o| o.overlays.rolling_speed == Some(80))
-            .count();
-        if cancel.is_none() {
-            assert!((65..=67).contains(&count), "{count}");
-        } else {
-            assert_eq!(count, 0);
-        }
+        assert!(after.iter().all(|o| o.overlays.rolling_speed.is_none()));
     }
 }
 
@@ -3486,7 +3475,7 @@ fn interrupted_camera_roll_does_not_restart_and_new_camera_gets_its_own_cue() {
         step(camera(), &mut r);
     }
     assert!(r.v(F::Nm).abs() < 1e-6);
-    assert_eq!(step(driving(), &mut r), Scene::Speedup);
+    assert_eq!(step(driving(), &mut r), Scene::Cruise);
     assert_eq!(step(c, &mut r), Scene::Cam);
     assert_eq!(r.targets.val, 55);
     assert_eq!(r.targets.face[F::Nm as usize], 1.);
@@ -3854,7 +3843,7 @@ fn school_sign_tracks_the_braking_source_and_clears_immediately() {
         (school(), 100., Scene::School, 30, 10),
         (camera(), 0., Scene::Cam, 0, 10),
         (school(), 0., Scene::School, 30, 10),
-        (driving(), 0., Scene::Speedup, 0, 1),
+        (driving(), 0., Scene::Cruise, 0, 1),
         (school(), 0., Scene::School, 30, 10),
         (
             Signals {
@@ -6805,10 +6794,9 @@ fn ultrasonic_respects_driving_cues_and_preserves_reverse_r_and_hazard_render() 
         parking_proximity: 3,
         ..cruise
     };
-    // The set speed returns through the centre first, whatever the car is doing.
+    // The slowdown ends in the corner, so the lane change has the face from the first frame.
     let lane = run(&mut d, &mut now, lane_prox, 4.0);
-    assert!(lane[..60].iter().all(|o| o.scene == Scene::Speedup));
-    assert!(lane[70..].iter().all(|o| o.scene == Scene::Lane));
+    assert!(lane.iter().all(|o| o.scene == Scene::Lane));
 
     // Reverse + ultrasonic lv3 + hazard lights: real Rig + Painter render keeps R chevrons & hazard arrows.
     let mut face = FaceView::new();
@@ -7580,8 +7568,6 @@ mod slow_deceleration {
                 (slowing(Source::Hda, 60.), driving(), 60),
                 (slowing(Source::Bump, 30.), driving(), 30),
                 (slowing(Source::School, 30.), driving(), 30),
-                // The limit ends: back to the set speed.
-                (driving(), slowing(Source::Hda, 60.), 80),
             ] {
                 let plain = {
                     let (mut d, mut now) = settled();

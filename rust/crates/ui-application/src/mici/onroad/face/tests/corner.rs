@@ -122,8 +122,8 @@ fn a_car_slower_than_the_limit_still_shows_it() {
             .count();
         assert_eq!(edges, 2, "{name}: on once, off once");
     }
-    // Past the camera the source stays `hda` with a limit above the set speed. With a lower camera
-    // in sight the number stays away, without one it comes back.
+    // Past the camera the source stays `hda` with a limit above the set speed. The number stays
+    // away, with or without a lower camera in sight.
     let mut samples = drive("4c0a");
     let out = replay(&samples);
     let end = out.iter().rposition(slowing).expect("slowed") + 1;
@@ -133,11 +133,9 @@ fn a_car_slower_than_the_limit_still_shows_it() {
     }
     let out = replay(&samples);
     let end = out.iter().rposition(slowing).expect("slowed") + 1;
-    let back = &out[end + 1];
-    assert_eq!(back.scene, Scene::Speedup);
-    let t = targets(back, &DAY);
-    assert_eq!((t.val, t.corner_target), (130, None));
-    assert!(t.face[F::Nm as usize] > 0.);
+    assert!(out[end..].iter().all(|o| o.scene != Scene::Speedup));
+    let t = targets(&out[end + 1], &DAY);
+    assert_eq!((t.corner_set, t.corner_target), (Some(130), None));
 }
 
 /// 05:55:20: the driver resumes at 130 (from 109) with a camera target of 116 already there. The
@@ -367,9 +365,8 @@ fn the_set_speed_absorbs_the_limit_and_gives_it_back() {
     }
 }
 
-/// 6: both clear out, the set speed shows in the centre and comes home alone.
-#[test]
-fn the_set_speed_returns_through_the_centre_when_the_limit_ends() {
+/// The limit at the end of a slowdown: over, passed, or not a camera at all.
+fn endings() -> [(Signals, Signals); 3] {
     let passed = Signals {
         desired_speed: 169.,
         camera_limit: 0,
@@ -379,31 +376,200 @@ fn the_set_speed_returns_through_the_centre_when_the_limit_ends() {
         source: Source::Bump,
         ..limited(130.)
     };
-    for (limit, after) in [
+    [
         (limited(130.), open(130.)),
         (limited(130.), passed),
         (bump, open(130.)),
-    ] {
+    ]
+}
+
+/// Splits a frame's digits into the limit's and the set speed's by colour.
+fn by_colour(st: &mut Stage) -> (Vec<DrawnDigit>, Vec<DrawnDigit>) {
+    DigitBoxes::paint(st)
+        .0
+        .into_iter()
+        .filter(|d| d.rgba[3] > 0)
+        .partition(|d| d.rgba[0] > d.rgba[1])
+}
+
+/// The set speed as drawn: left edge of its row, digit size and the row's right edge.
+fn row(set: &[DrawnDigit]) -> (f32, f32, f32) {
+    set.iter()
+        .fold((f32::INFINITY, 0., 0.), |(left, size, right), d| {
+            (d.left.min(left), d.size.max(size), d.right.max(right))
+        })
+}
+
+/// 6: the limit fades in the corner, the set speed slides into its place, grows to twice its size
+/// on the way and settles. Nothing shows in the centre.
+#[test]
+fn the_set_speed_slides_home_and_grows_when_the_limit_ends() {
+    const REST: f32 = 37.2;
+    for (limit, after) in endings() {
         let mut st = Stage::new(130.);
         for _ in 0..120 {
             st.step(limit);
         }
-        let mut big = 0;
-        let mut faded = false;
-        for i in 0..120 {
+        let (yellow, set) = by_colour(&mut st);
+        assert_eq!((yellow.len(), set.len()), (3, 3));
+        let (start, mut size, _) = row(&set);
+        let mut left = start;
+        let mut alpha = yellow.iter().map(|d| d.rgba[3]).max().unwrap();
+        let mut sizes = Vec::new();
+        for i in 0..40 {
             st.step(after);
-            big += usize::from(st.big());
+            assert!(!st.big() && st.rig.v(F::Nm) <= 0.02, "{i}");
+            assert_ne!(st.out.unwrap().scene, Scene::Speedup, "{i}");
+            let (yellow, set) = by_colour(&mut st);
+            assert_eq!(set.len(), 3, "{i}: the set speed is always there, once");
+            for d in yellow.iter().chain(&set) {
+                assert!(d.left >= 0. && d.right <= W, "{i}: {d:?}");
+                assert!(d.baseline + 0.02 * d.size <= H, "{i}: {d:?}");
+                assert!(d.baseline - 0.8 * d.size >= 0., "{i}: {d:?}");
+            }
+            let shown = yellow.iter().map(|d| d.rgba[3]).max().unwrap_or(0);
+            assert!(shown <= alpha, "{i}: the limit only fades");
+            alpha = shown;
+            let (now_left, now_size, _) = row(&set);
+            assert!(now_left <= left + 0.8, "{i}: {left} → {now_left}");
+            assert!((now_size - size).abs() < 17., "{i}: {size} → {now_size}");
+            (left, size) = (now_left, now_size);
             // A gap this short could still be the same limit.
-            assert_eq!(st.big(), (6..72).contains(&i), "{i}");
-            if st.big() {
-                assert_eq!(st.rig.targets.val, 130);
-                faded |= st.rig.pair.limit == 105 && (0.01..0.99).contains(&st.rig.pair.opacity);
-                assert!(i < 11 || st.rig.pair.opacity == 0.);
+            if i < 5 {
+                assert!(alpha > 0 && (left - start).abs() < 0.5, "{i}");
+            } else {
+                sizes.push(size);
+            }
+            assert!(i < 10 || alpha == 0, "{i}: the limit is gone");
+        }
+        let peak = sizes.iter().copied().fold(0., f32::max);
+        assert!((peak / REST - 2.).abs() < 0.01, "peak {peak}");
+        let at = sizes.iter().position(|&s| s == peak).unwrap();
+        assert!((5..=8).contains(&at), "peak at frame {at}");
+        assert!(
+            sizes[..at].windows(2).all(|w| w[1] >= w[0] - 0.05),
+            "{sizes:?}"
+        );
+        assert!(
+            sizes[at..].windows(2).all(|w| w[1] <= w[0] + 0.05),
+            "{sizes:?}"
+        );
+        assert!((size - REST).abs() < 0.1, "back to {size}");
+        assert!((start - left) > 75. && left >= 20., "{start} → {left}");
+        assert!(st.split().abs() < 0.01);
+        assert_eq!(digits(&st.rig.pair.set), 130);
+    }
+}
+
+/// A limit that ends while its number is still up, or on its way down, fades as itself: the set
+/// speed never takes over its place in the centre.
+#[test]
+fn a_limit_ending_while_its_number_is_up_fades_without_the_set_speed() {
+    for (limit, after) in endings() {
+        for frames in [3, 12, 40, 62, 66, 70, 74, 78, 85] {
+            let mut st = Stage::new(130.);
+            for _ in 0..frames {
+                st.step(limit);
+            }
+            let mut last = None;
+            for i in 0..60 {
+                st.step(after);
+                // A gap this short could still be the same limit.
+                if i < 6 {
+                    continue;
+                }
+                assert!(!st.big(), "{frames} {i}");
+                let (yellow, set) = by_colour(&mut st);
+                let places: String = set.iter().map(|d| char::from(d.digit)).collect();
+                assert_eq!(
+                    places, "031",
+                    "{frames} {i}: the set speed once, in the corner"
+                );
+                let (left, size, right) = row(&set);
+                assert!(size <= 74.5 && left >= 0. && right < 180., "{frames} {i}");
+                if let Some((was_left, was_size)) = last {
+                    assert!(left <= was_left + 1.5, "{frames} {i}: {was_left} → {left}");
+                    assert!(f32::abs(size - was_size) < 17., "{frames} {i}");
+                }
+                last = Some((left, size));
+                assert!(yellow.iter().all(|d| b"105".contains(&d.digit)));
+                assert!(i < 25 || yellow.is_empty(), "{frames} {i}: {yellow:?}");
+            }
+            assert!((last.unwrap().1 - 37.2).abs() < 0.1);
+        }
+    }
+}
+
+/// Another limit, the driver or the end of cruise can come at any moment of the return.
+#[test]
+fn interrupting_the_return_never_jumps_or_leaves_anything_behind() {
+    let off = Signals {
+        enabled: false,
+        long_active: false,
+        lat_active: false,
+        ..open(130.)
+    };
+    let curve = Signals {
+        source: Source::Vturn,
+        vturn_speed: -80,
+        ..limited(130.)
+    };
+    for frames in 6..28 {
+        for next in [limited(130.), curve, open(135.), off] {
+            let mut st = paired();
+            for _ in 0..frames {
+                st.step(open(130.));
+            }
+            let mut size = st.rig.pair.pop;
+            for i in 0..160 {
+                st.step(next);
+                let pop = st.rig.pair.pop;
+                // Cruise going off fades the whole corner; it starts over once nothing is drawn.
+                let drawn = st.rig.prop(p::SPD) > 0.01;
+                assert!(
+                    !drawn || (pop - size).abs() < 0.5,
+                    "{frames} {i}: {size} → {pop}"
+                );
+                assert!(i < 12 || pop < 0.01, "{frames} {i}: {pop}");
+                size = pop;
+                for d in DigitBoxes::paint(&mut st).0 {
+                    assert!(d.left >= 0. && d.right <= W, "{frames} {i}: {d:?}");
+                    assert!(d.baseline + 0.02 * d.size <= H, "{frames} {i}: {d:?}");
+                }
+            }
+            let (yellow, set) = by_colour(&mut st);
+            let slowing = next.limited_by_target();
+            assert_eq!(yellow.len(), if slowing { 3 } else { 0 }, "{frames}");
+            assert_eq!(set.len(), if next.enabled { 3 } else { 0 }, "{frames}");
+            assert!((st.split() - f32::from(u8::from(slowing))).abs() < 0.01);
+            if slowing {
+                // The next limit stands at full strength and lets go in the same way.
+                assert_eq!(st.rig.pair.limit_fade, 1.);
+                for _ in 0..13 {
+                    st.step(open(130.));
+                }
+                assert!(st.rig.pair.pop > 0.99, "{frames}");
             }
         }
-        assert!(faded && (50..=70).contains(&big), "{big}");
-        assert_eq!((st.split(), st.rig.pair.opacity), (0., 1.));
-        assert_eq!(digits(&st.rig.pair.set), 130);
+    }
+}
+
+/// With nothing slowing the car, turning the set speed still shows it in the centre.
+#[test]
+fn turning_the_set_speed_while_cruising_keeps_the_big_number() {
+    for set in [135., 125.] {
+        let mut st = Stage::new(130.);
+        let mut big = 0;
+        for _ in 0..120 {
+            st.step(open(set));
+            big += usize::from(st.big());
+            assert!(!st.big() || st.rig.targets.val == set as i32);
+            assert_eq!(
+                st.rig.pair.pop, 0.,
+                "only the end of a limit grows the corner"
+            );
+        }
+        assert!((60..=72).contains(&big), "{big}");
     }
 }
 
@@ -1225,8 +1391,8 @@ fn a_gap_at_the_end_of_a_section_is_not_a_return() {
     ];
     assert_eq!(numbers(&mut st, &gap), []);
     assert_eq!(st.out.unwrap().scene, Scene::Cam);
-    // The real end brings the set speed back, once.
-    assert_eq!(numbers(&mut st, &[(gone, 6.)]), [(120, 66)]);
+    // The real end leaves the centre alone too.
+    assert_eq!(numbers(&mut st, &[(gone, 6.)]), []);
     // A camera met much later is a new one.
     assert_eq!(numbers(&mut st, &[(cam(119.), 5.)]), [(119, 66)]);
 }
