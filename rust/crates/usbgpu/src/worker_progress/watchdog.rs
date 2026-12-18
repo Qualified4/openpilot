@@ -18,7 +18,7 @@ impl Reader {
         if file.metadata()?.len() != SIZE as u64 {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
-        // SAFETY: the parent-owned progress file remains exactly 48 bytes until the
+        // SAFETY: the parent-owned progress file retains at least SIZE bytes until the
         // worker exits; this independent read-only mapping lives on the watchdog thread.
         let ptr = unsafe {
             rustix::mm::mmap(

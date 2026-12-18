@@ -43,6 +43,7 @@ pub fn pcie_not_ready(detail: &str) -> bool {
 #[must_use]
 pub fn transient(detail: &str, kind: Kind) -> bool {
     matches!(kind, Kind::Timeout | Kind::BrokenPipe)
+        || detail.starts_with("slow_inference:")
         || native_gpu_timeout(detail)
         || pcie_not_ready(detail)
         || detail.contains("precompiled eGPU worker timed out")

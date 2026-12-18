@@ -24,7 +24,37 @@ impl Controls {
     }
 }
 
+#[derive(Default)]
+struct SlowInference(u8);
+
+impl SlowInference {
+    fn observe(&mut self, elapsed: std::time::Duration) -> bool {
+        if elapsed > std::time::Duration::from_millis(60) {
+            self.0 = self.0.saturating_add(1);
+        } else {
+            self.0 = 0;
+        }
+        self.0 >= 40
+    }
+}
+
+#[test]
+fn sustained_slow_inference_requires_forty_consecutive_live_frames() {
+    use std::time::Duration;
+    let mut guard = SlowInference::default();
+    for count in [1, 2, 39] {
+        for _ in 0..count {
+            assert!(!guard.observe(Duration::from_millis(91)));
+        }
+        assert!(!guard.observe(Duration::from_millis(60)));
+    }
+    for n in 1..=40 {
+        assert_eq!(guard.observe(Duration::from_millis(61)), n == 40);
+    }
+}
+
 pub struct UsbModel {
+    slow: SlowInference,
     pub client: Client,
     pub controls: Controls,
     pub(crate) model_sha256: Option<Box<str>>,
@@ -104,6 +134,7 @@ impl UsbModel {
             slices.insert(name.clone(), [*start, stop]);
         }
         Ok(Self {
+            slow: SlowInference::default(),
             client,
             controls: Controls::default(),
             model_sha256: None,
@@ -144,6 +175,23 @@ impl UsbModel {
                 }
             })?
             .ok_or(Error::Contract("USB model omitted inference output"))
+    }
+    // Only the live frame loop counts. Preparation probes and load time do
+    // not consume the driving budget. Let the normal USB fault path reset
+    // standby history and acquire a fresh camera pair before publishing.
+    pub fn infer_live(
+        &mut self,
+        images: [&[u8]; 2],
+        transforms: [[f32; 9]; 2],
+        prepare_only: bool,
+    ) -> Result<Option<DrivingPrediction>, Error> {
+        let start = std::time::Instant::now();
+        let prediction = self.infer_with_prepare(images, transforms, prepare_only)?;
+        let elapsed = start.elapsed();
+        if prediction.is_some() && self.slow.observe(elapsed) {
+            return Err(self.client.slow_inference(elapsed).into());
+        }
+        Ok(prediction)
     }
     pub fn infer_with_prepare(
         &mut self,

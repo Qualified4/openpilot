@@ -1,4 +1,4 @@
-//! Optional source-compatible 48-byte worker progress record.
+//! Original 48-byte worker progress header plus four stage durations.
 //! The worker writes only its private mapping; the supervisor reads before termination.
 use serde_json::{json, Value};
 use std::{
@@ -36,7 +36,8 @@ pub const STAGES: [&str; 16] = [
     "bind_model",
     "create_queues",
 ];
-const SIZE: usize = 48;
+const SIZE: usize = 48 + 4 * 8;
+const TIMINGS: [&str; 4] = ["warp_ms", "write_ms", "run_ms", "read_ms"];
 /// Text notes after the record: the worker's last words for the supervisor
 /// (device wait diagnostics, QCOM fallback reason), bounded per worker.
 const NOTES_LIMIT: u64 = 4096;
@@ -51,6 +52,7 @@ struct Mapping {
     address: *mut std::ffi::c_void,
     generation: u64,
     frame: u64,
+    timing: [u64; 4],
 }
 impl Mapping {
     fn open(path: &Path) -> std::io::Result<Self> {
@@ -61,7 +63,7 @@ impl Mapping {
             .write(true)
             .open(path)?;
         file.set_len(SIZE as u64)?;
-        // SAFETY: this owned fixed-size temporary file remains 48 bytes throughout the
+        // SAFETY: this owned fixed-size temporary file retains at least SIZE bytes throughout the
         // worker's lifetime. Only this thread writes, through aligned atomic words.
         let address = unsafe {
             rustix::mm::mmap(
@@ -77,21 +79,27 @@ impl Mapping {
             address,
             generation: 0,
             frame: 0,
+            timing: [0; 4],
         })
     }
     fn mark(&mut self, stage: usize) {
         self.generation = self.generation.wrapping_add(2).max(2);
-        // SAFETY: mmap is page aligned and contains six initialized u64 slots;
+        // SAFETY: mmap is page aligned and contains SIZE / 8 initialized u64 slots;
         // all access within this process uses atomics and the mapping outlives them.
-        let words = unsafe { std::slice::from_raw_parts(self.address.cast::<AtomicU64>(), 6) };
+        let words =
+            unsafe { std::slice::from_raw_parts(self.address.cast::<AtomicU64>(), SIZE / 8) };
         words[0].store((self.generation - 1).to_le(), Ordering::SeqCst);
-        for (slot, value) in words[1..].iter().zip([
-            stage as u64,
-            self.frame,
-            seconds(rustix::time::ClockId::Monotonic).to_bits(),
-            seconds(rustix::time::ClockId::ThreadCPUTime).to_bits(),
-            rustix::thread::gettid().as_raw_nonzero().get() as u64,
-        ]) {
+        for (slot, value) in words[1..].iter().zip(
+            [
+                stage as u64,
+                self.frame,
+                seconds(rustix::time::ClockId::Monotonic).to_bits(),
+                seconds(rustix::time::ClockId::ThreadCPUTime).to_bits(),
+                rustix::thread::gettid().as_raw_nonzero().get() as u64,
+            ]
+            .into_iter()
+            .chain(self.timing),
+        ) {
             slot.store(value.to_le(), Ordering::SeqCst);
         }
         words[0].store(self.generation.to_le(), Ordering::SeqCst);
@@ -155,6 +163,14 @@ pub fn mark(stage: &str) {
         }
     });
 }
+pub(crate) fn stage_times(times: [std::time::Duration; 4]) {
+    PROGRESS.with(|value| {
+        if let Some(value) = value.borrow_mut().as_mut() {
+            value.timing = times.map(|t| (t.as_secs_f64() * 1000.).to_bits());
+        }
+    });
+}
+
 pub fn next_frame() {
     PROGRESS.with(|value| {
         if let Some(value) = value.borrow_mut().as_mut() {
@@ -211,6 +227,11 @@ pub fn snapshot(path: &Path, pid: u32, proc_root: &Path) -> Value {
                 result["stage_age_ms"] = json!((age * 1e6).round_ties_even() / 1000.0);
                 result["thread_cpu_seconds"] = json!(f64::from_bits(fields[4]));
                 result["thread_id"] = json!(fields[5]);
+                if fields[6..].iter().any(|v| *v != 0) {
+                    for (name, bits) in TIMINGS.into_iter().zip(&fields[6..]) {
+                        result[name] = json!(f64::from_bits(*bits));
+                    }
+                }
             }
         }
     }
@@ -252,7 +273,12 @@ mod tests {
             next_frame();
         }
         let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(bytes.len(), 48);
+        assert_eq!(bytes.len(), SIZE);
+        stage_times([73, 1, 4, 13].map(std::time::Duration::from_millis));
+        mark("idle");
+        let snap = snapshot(&path, std::process::id(), Path::new("/proc"));
+        assert_eq!(snap["warp_ms"], 73.);
+        assert_eq!(snap["read_ms"], 13.);
         assert_eq!(u64::from_le_bytes(bytes[..8].try_into().unwrap()) % 2, 0);
         // Missing/invalid diagnostic storage never stops worker execution.
         initialize(&root.path().join("absent/progress"));

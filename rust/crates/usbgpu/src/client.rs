@@ -78,6 +78,24 @@ fn oom_first(program: &std::ffi::OsStr) -> Command {
     command
 }
 
+fn configure_recovery(command: &mut Command, family: &str) {
+    if family.trim_end_matches('\0').trim() != "comma mici" {
+        command.env("USBGPU_AMD_ONLY", "1");
+    }
+}
+
+#[test]
+fn recovery_allows_validated_local_warp_only_on_mici() {
+    for (family, forced) in [("comma mici\0", false), ("comma tici", true), ("", true)] {
+        let mut command = Command::new("worker");
+        configure_recovery(&mut command, family);
+        assert_eq!(
+            command.get_envs().any(|(k, _)| k == "USBGPU_AMD_ONLY"),
+            forced
+        );
+    }
+}
+
 static NATIVE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// The single in-flight native load of this process.
@@ -180,7 +198,8 @@ impl Client {
     ) -> Result<Self, Error> {
         Self::launch_native(launch, Some(binding), false)
     }
-    /// Background recovery must never allocate or probe the internal QCOM GPU.
+    /// On mici the first live model is also prepared through recovery.
+    /// Let the worker validate local warp there before handing it over.
     pub fn launch_recovery_with_assets(
         launch: Launch<'_>,
         binding: &crate::worker_artifact::Binding,
@@ -204,7 +223,9 @@ impl Client {
                 .env("USBGPU_ASSETS_MANIFEST_SHA256", binding.manifest_sha256());
         }
         if recovery {
-            command.env("USBGPU_AMD_ONLY", "1");
+            let family =
+                std::fs::read_to_string("/sys/firmware/devicetree/base/model").unwrap_or_default();
+            configure_recovery(&mut command, &family);
         }
         let _claim =
             NativeClaim::take().ok_or(Error::Contract("native eGPU load already running"))?;
@@ -428,6 +449,12 @@ impl Client {
     }
     pub fn raw_output(&self) -> &[u8] {
         &self.output
+    }
+    pub fn slow_inference(&self, elapsed: Duration) -> Error {
+        self.capture_failure(Error::Protocol(format!(
+            "slow_inference: {:.3} ms",
+            elapsed.as_secs_f64() * 1000.0
+        )))
     }
     fn capture_failure(&self, error: Error) -> Error {
         if matches!(error, Error::Cancelled) {

@@ -283,3 +283,20 @@ fn previous_boot_device_timeout_can_revalidate_but_not_loop_in_the_same_boot() {
     assert!(!root.join("boot_validation.json").exists());
     assert!(!root.join("rejected").exists());
 }
+
+#[test]
+fn slow_inference_records_stage_times_without_quarantining_the_model() {
+    let (_dir, root) = install();
+    let error = Error::Worker {
+        source: Box::new(Error::Protocol("slow_inference: 91.000 ms".into())),
+        progress: json!({"warp_ms":73,"write_ms":1,"run_ms":4,"read_ms":13}),
+    };
+    assert_eq!(
+        record_error(&root.join("model.pkl"), &error, "inference", 12.).unwrap(),
+        Cause::Device
+    );
+    let failure = saved(&root);
+    assert_eq!(failure["worker"], *error.worker_snapshot().unwrap());
+    assert_eq!(failure["error"], "slow_inference: 91.000 ms");
+    assert!(!root.join("rejected").exists());
+}

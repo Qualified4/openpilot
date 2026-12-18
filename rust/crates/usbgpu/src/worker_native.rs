@@ -126,21 +126,29 @@ impl<B: HcqBus> Runtime for NativeRuntime<B> {
         let transforms = packed
             .get(..72)
             .ok_or(Error::Contract("worker transforms missing"))?;
+        let started = std::time::Instant::now();
+        let warped;
         crate::worker_progress::mark("input_upload");
         #[cfg(feature = "native-skip-miri")]
         if let Some(local) = &mut self.local {
             crate::worker_progress::mark("local_prepare");
             let images = local.prepare(frames, transforms)?;
             crate::worker_progress::mark("input_upload");
+            warped = std::time::Instant::now();
             self.model.write_input("new_img", images)?;
         } else {
             crate::worker_progress::mark("warp");
             self.model
                 .prepare_input("new_img", |gpu, _| gpu.warp(frames, transforms))?;
+            warped = std::time::Instant::now();
         }
         #[cfg(not(feature = "native-skip-miri"))]
         self.model
             .prepare_input("new_img", |gpu, _| gpu.warp(frames, transforms))?;
+        #[cfg(not(feature = "native-skip-miri"))]
+        {
+            warped = std::time::Instant::now();
+        }
         let mut inputs = Vec::with_capacity(5);
         for name in ["desire", "traffic_convention", "action_t"] {
             inputs.push((name, info.input(packed, name)?));
@@ -160,12 +168,21 @@ impl<B: HcqBus> Runtime for NativeRuntime<B> {
             self.last_map.extend_from_slice(map);
         }
         crate::worker_progress::mark("model_call");
+        let written = std::time::Instant::now();
         self.model.run()?;
+        let dispatched = std::time::Instant::now();
         crate::worker_progress::mark("output_read");
         if self.model.output_size("outputs")? != output.len() {
             return Err(Error::Contract("worker model output length mismatch"));
         }
         self.model.read_output("outputs", output)?;
+        // AMD warp includes raw upload. Readback includes the graph completion fence.
+        crate::worker_progress::stage_times([
+            warped - started,
+            written - warped,
+            dispatched - written,
+            dispatched.elapsed(),
+        ]);
         // Load and the first frame keep the long bound (the supervisor allows 30 s).
         if !self.steady {
             self.model.device_mut().set_wait_timeout(STEADY_WAIT);

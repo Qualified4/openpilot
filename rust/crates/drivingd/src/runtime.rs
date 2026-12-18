@@ -212,11 +212,7 @@ impl<'a> DrivingRuntime<'a> {
         prepare_only: bool,
     ) -> Result<Option<DrivingPrediction>, Error> {
         if let Some(usb) = &mut self.usb {
-            return usb.infer_with_prepare(
-                [main.pixels(), extra.pixels()],
-                transforms,
-                prepare_only,
-            );
+            return usb.infer_live([main.pixels(), extra.pixels()], transforms, prepare_only);
         }
         self.backend.frame("frame", main)?;
         self.backend.frame("big_frame", extra)?;
