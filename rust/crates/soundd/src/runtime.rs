@@ -95,10 +95,9 @@ pub fn run(config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
         engage_volume: f64::from(settings::integer(&params, "SoundVolumeAdjustEngage")?) / 100.,
     };
     let mut language = settings::language(&params, &mut logger)?;
-    let policy = Arc::new(Mutex::new(Policy::new(
-        assets.load(&language, &mut logger)?,
-        tizi,
-    )));
+    let mut policy = Policy::new(assets.load(&language, &mut logger)?, tizi);
+    policy.playback.load_critical()?;
+    let policy = Arc::new(Mutex::new(policy));
     let status = Arc::new(AtomicU64::new(0));
     let callback_policy = Arc::clone(&policy);
     let callback_status = Arc::clone(&status);

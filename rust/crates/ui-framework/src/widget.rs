@@ -27,6 +27,10 @@ pub struct Frame<'a> {
 }
 
 pub trait Widget: std::any::Any {
+    /// True only when this frame will paint an opaque full-screen background.
+    fn covers_screen(&self) -> bool {
+        false
+    }
     fn state(&self) -> &WidgetState;
     fn state_mut(&mut self) -> &mut WidgetState;
     fn paint(&mut self, frame: &Frame<'_>, draw: &mut dyn Draw) -> Result<RenderResult, Error>;

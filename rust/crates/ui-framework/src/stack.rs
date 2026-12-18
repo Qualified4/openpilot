@@ -112,14 +112,23 @@ impl NavigationStack {
         }
         Ok(())
     }
+    fn visible_widgets(&self) -> Result<&[WidgetHandle], Error> {
+        let start = self.widgets.len().saturating_sub(self.render_depth);
+        let visible = &self.widgets[start..];
+        if let Some(top) = visible.last() {
+            if top.borrow()?.covers_screen() {
+                return Ok(std::slice::from_ref(top));
+            }
+        }
+        Ok(visible)
+    }
     pub fn render(
         &mut self,
         frame: &Frame<'_>,
         rect: Rect,
         draw: &mut dyn Draw,
     ) -> Result<(), Error> {
-        let start = self.widgets.len().saturating_sub(self.render_depth);
-        let visible = self.widgets[start..].to_vec();
+        let visible = self.visible_widgets()?.to_vec();
         for handle in visible {
             {
                 let mut widget = handle.borrow_mut()?;
@@ -133,4 +142,46 @@ impl NavigationStack {
         }
         Ok(())
     }
+}
+
+#[test]
+fn settled_navigation_skips_only_the_fully_hidden_widget() {
+    use crate::{
+        navigation::NavWidget,
+        widget::{RenderResult, Widget, WidgetState},
+    };
+    #[derive(Default)]
+    struct Content(WidgetState);
+    impl Widget for Content {
+        fn state(&self) -> &WidgetState {
+            &self.0
+        }
+        fn state_mut(&mut self) -> &mut WidgetState {
+            &mut self.0
+        }
+        fn paint(&mut self, _: &Frame<'_>, _: &mut dyn Draw) -> Result<RenderResult, Error> {
+            Ok(RenderResult::None)
+        }
+    }
+    let mut stack = NavigationStack::default();
+    assert!(stack.visible_widgets().unwrap().is_empty());
+    stack.widgets.push(WidgetHandle::new(Content::default()));
+    let top = WidgetHandle::new(NavWidget::new(Box::<Content>::default(), 20., 240.));
+    stack.widgets.push(top.clone());
+    assert_eq!(stack.visible_widgets().unwrap().len(), 1);
+    top.get_mut::<NavWidget>()
+        .unwrap()
+        .motion
+        .position
+        .position
+        .x = 2.;
+    assert_eq!(stack.visible_widgets().unwrap().len(), 2);
+    top.get_mut::<NavWidget>()
+        .unwrap()
+        .motion
+        .position
+        .position
+        .x = 0.;
+    top.get_mut::<NavWidget>().unwrap().dismiss(None);
+    assert_eq!(stack.visible_widgets().unwrap().len(), 2);
 }

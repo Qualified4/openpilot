@@ -35,6 +35,7 @@ pub struct CameraView {
     config: Config,
     client: Option<VisionClient>,
     target: Option<Target>,
+    subscribers: openpilot_msgq::VisionSubscribers,
     textures: Textures,
     last_attempt: f64,
     pub available_streams: Vec<VisionStream>,
@@ -74,6 +75,7 @@ impl CameraView {
             config,
             client: Some(client),
             target: None,
+            subscribers: openpilot_msgq::VisionSubscribers::default(),
             textures,
             last_attempt: 0.0,
             available_streams: Vec::new(),
@@ -99,17 +101,24 @@ impl CameraView {
         self.textures.frame
     }
     pub fn switch_stream(&mut self, stream: VisionStream) -> Result<(), Error> {
-        if self.config.stream == stream
-            || self
-                .target
-                .as_ref()
-                .is_some_and(|target| target.stream == stream)
+        if self.config.stream == stream {
+            self.cancel_switch();
+            return Ok(());
+        }
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|target| target.stream == stream)
         {
             return Ok(());
         }
+        self.cancel_switch();
         self.target = Some(Target {
             stream,
-            client: VisionClient::new(&self.config.name, stream, true).map_err(error)?,
+            client: self
+                .subscribers
+                .take(&self.config.name, stream)
+                .map_err(error)?,
         });
         Ok(())
     }
@@ -145,7 +154,13 @@ impl CameraView {
             })
         })
     }
+    fn cancel_switch(&mut self) {
+        if let Some(target) = self.target.take() {
+            self.subscribers.park(target.client);
+        }
+    }
     pub fn close(&mut self) {
+        self.subscribers = openpilot_msgq::VisionSubscribers::default();
         self.textures.close();
         self.client = None;
         self.target = None;
@@ -163,11 +178,16 @@ impl CameraView {
     }
     fn transition(&mut self) -> Result<(), Error> {
         if let Some(started) = self.transition.take() {
-            if started && self.frame().is_some() {
+            if started && self.client.is_some() {
+                self.cancel_switch();
                 self.available_streams.clear();
                 self.overlay_identity = self.overlay_identity.wrapping_add(1);
+                if let Some(client) = self.client.take() {
+                    self.subscribers.park(client);
+                }
                 self.client = Some(
-                    VisionClient::new(&self.config.name, self.config.stream, true)
+                    self.subscribers
+                        .take(&self.config.name, self.config.stream)
                         .map_err(error)?,
                 );
                 self.textures.frame = None;
@@ -199,7 +219,9 @@ impl CameraView {
         }
         self.config.stream = target.stream;
         self.overlay_identity = self.overlay_identity.wrapping_add(1);
-        self.client = Some(target.client);
+        if let Some(previous) = self.client.replace(target.client) {
+            self.subscribers.park(previous);
+        }
         Ok(())
     }
     fn ensure_connection(&mut self, now: f64, draw: &mut dyn Draw) -> Result<bool, Error> {

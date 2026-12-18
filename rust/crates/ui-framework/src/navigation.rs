@@ -51,6 +51,17 @@ impl NavWidget {
     }
 }
 impl Widget for NavWidget {
+    fn covers_screen(&self) -> bool {
+        // Motion advances before layout. A drag or callback can uncover the
+        // previous widget even if the last frame ended at y=0.
+        matches!(self.state.visible, crate::widget::Property::Value(true))
+            && self.on_update.is_none()
+            && self.on_shown.is_none()
+            && self.motion.drag_start.is_none()
+            && !self.motion.is_dismissing()
+            && self.motion.position.position.x == 0.
+            && self.motion.position.velocity.x == 0.
+    }
     fn state(&self) -> &WidgetState {
         &self.state
     }
@@ -106,23 +117,25 @@ impl Widget for NavWidget {
     }
     fn layout(&mut self, _: &Frame<'_>, draw: &mut dyn Draw) -> Result<(), Error> {
         let rect = self.state.rect;
-        let alpha = if rect.height > 0.0 {
-            (200.0 * (1.0 - f64::from(rect.y) / f64::from(rect.height)).clamp(0.0, 1.0))
-                .to_u8()
-                .ok_or(Error::Contract("navigation alpha out of range"))?
-        } else {
-            0
-        };
-        draw.rounded(
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                width: rect.width,
-                height: rect.height,
-            },
-            0.0,
-            u32::from_le_bytes([0, 0, 0, alpha]),
-        )?;
+        if rect.y != 0.0 {
+            let alpha = if rect.height > 0.0 {
+                (200.0 * (1.0 - f64::from(rect.y) / f64::from(rect.height)).clamp(0.0, 1.0))
+                    .to_u8()
+                    .ok_or(Error::Contract("navigation alpha out of range"))?
+            } else {
+                0
+            };
+            draw.rounded(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: rect.width,
+                    height: rect.height,
+                },
+                0.0,
+                u32::from_le_bytes([0, 0, 0, alpha]),
+            )?;
+        }
         draw.rounded(
             Rect {
                 height: rect.height + 20.0,

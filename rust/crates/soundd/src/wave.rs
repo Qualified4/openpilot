@@ -21,6 +21,10 @@ fn u32_at(bytes: &[u8], at: usize) -> Result<u32, Error> {
 }
 pub fn load(path: &Path, volume: f64) -> Result<Vec<f32>, Error> {
     let bytes = std::fs::read(path)?;
+    decode_wave(&bytes, volume)
+}
+
+pub(crate) fn decode_wave(bytes: &[u8], volume: f64) -> Result<Vec<f32>, Error> {
     if bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
         return Err(Error::Contract("not a RIFF WAVE asset"));
     }
@@ -28,8 +32,8 @@ pub fn load(path: &Path, volume: f64) -> Result<Vec<f32>, Error> {
     let mut format = None;
     let mut data = None;
     while offset.checked_add(8).is_some_and(|end| end <= bytes.len()) {
-        let size = usize::try_from(u32_at(&bytes, offset + 4)?)
-            .map_err(|_| Error::Contract("WAV size"))?;
+        let size =
+            usize::try_from(u32_at(bytes, offset + 4)?).map_err(|_| Error::Contract("WAV size"))?;
         let start = offset + 8;
         let end = start
             .checked_add(size)
@@ -66,7 +70,7 @@ pub fn load(path: &Path, volume: f64) -> Result<Vec<f32>, Error> {
 
 fn decode(data: &[u8], channels: u16, rate: u32, volume: f64) -> Result<Vec<f32>, Error> {
     let width = usize::from(channels) * 2;
-    if data.len() % width != 0 {
+    if !data.len().is_multiple_of(width) {
         return Err(Error::Contract("partial WAV frame"));
     }
     let samples = data.chunks_exact(width).map(|frame| {

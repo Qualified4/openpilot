@@ -70,3 +70,18 @@ impl PoseKalman {
             .observe(time, kind, &values, &diagonal::<3, 9>(noise))?)
     }
 }
+
+#[test]
+fn gyro_bias_prior_survives_default_reset() {
+    let mut filter = PoseKalman::new().unwrap();
+    for time in [None, Some(1.)] {
+        if time.is_some() {
+            filter.reset_default(time).unwrap();
+        }
+        let p = filter.snapshot().unwrap().covariance;
+        for axis in 0..3 {
+            assert_eq!(p[(axis + 6) * 19], 1.);
+            assert!((p[(axis + 9) * 19] - 0.01).abs() < 1e-12);
+        }
+    }
+}

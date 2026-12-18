@@ -1,6 +1,5 @@
 use super::{
-    copy_frame, Error, Input, VisionClient, CONNECTION_RETRY_SECONDS, FRAME_POLL_SECONDS,
-    FRAME_STALE_SECONDS,
+    copy_frame, Error, Input, CONNECTION_RETRY_SECONDS, FRAME_POLL_SECONDS, FRAME_STALE_SECONDS,
 };
 use std::time::Duration;
 
@@ -70,8 +69,11 @@ impl Input {
         self.frame = None;
         self.connected_at = 0.0;
         self.last_frame_at = 0.0;
-        self.client = Some(VisionClient::new(&self.name, self.stream, true)?);
-        self.target = None;
+        self.cancel_switch();
+        if let Some(client) = self.client.take() {
+            self.subscribers.park(client);
+        }
+        self.client = Some(self.subscribers.take(&self.name, self.stream)?);
         self.waiting_logged = false;
         self.generation = self.generation.wrapping_add(1);
         Ok(())

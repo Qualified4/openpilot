@@ -23,6 +23,36 @@ pub struct VisionClient {
     thread: PhantomData<Rc<()>>,
 }
 
+/// Conflated clients owned by one view. Parking releases camera mappings and
+/// descriptors, but keeps one msgq reader per stream (Drop cannot unregister it).
+#[derive(Default)]
+pub struct VisionSubscribers {
+    idle: [Option<VisionClient>; 4],
+}
+
+impl VisionSubscribers {
+    pub fn park(&mut self, mut client: VisionClient) {
+        client.connected = false;
+        client.buffers.clear();
+        let slot = client.stream.native() as usize;
+        self.idle[slot] = Some(client);
+    }
+
+    pub fn take(&mut self, name: &str, stream: VisionStream) -> Result<VisionClient, Error> {
+        let slot = &mut self.idle[stream.native() as usize];
+        if let Some(client) = slot {
+            if client.socket_path == vision_socket::path(name)? {
+                // A conflated read discards the previous drive's last frame.
+                client.queue.receive(0)?;
+                return slot
+                    .take()
+                    .ok_or(Error::Invalid("missing camera subscriber"));
+            }
+        }
+        VisionClient::new(name, stream, true)
+    }
+}
+
 impl VisionClient {
     pub fn new(name: &str, stream: VisionStream, conflate: bool) -> Result<Self, Error> {
         let socket_path = vision_socket::path(name)?;
@@ -209,4 +239,59 @@ impl AsFd for VisionFrame<'_> {
     fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.buffer.fd.as_fd()
     }
+}
+
+#[cfg(all(test, not(feature = "visionipc-ion")))]
+#[test]
+fn parked_subscriber_drops_stale_frames_and_preserves_nv12_padding() {
+    use crate::{VisionLayout, VisionServer};
+    let name = format!("reuse-{}", std::process::id());
+    let server = VisionServer::new(&name).unwrap();
+    let layout = VisionLayout {
+        width: 12,
+        height: 8,
+        stride: 16,
+        uv_offset: 160,
+        len: 224,
+    };
+    let images = server.create_stream(VisionStream::Road, 1, layout).unwrap();
+    server.start_listener().unwrap();
+    let mut subscribers = VisionSubscribers::default();
+    let mut client = subscribers.take(&name, VisionStream::Road).unwrap();
+    let mut metadata = VisionMetadata {
+        width: layout.width,
+        height: layout.height,
+        stride: layout.stride,
+        uv_offset: layout.uv_offset,
+        len: layout.len,
+        frame_id: 0,
+        timestamp_sof: 1,
+        timestamp_eof: 2,
+        valid: true,
+        received: true,
+        index: 0,
+        fd: -1,
+    };
+    for id in 1..=32 {
+        subscribers.park(client);
+        images[0].publish(metadata).unwrap();
+        client = subscribers.take(&name, VisionStream::Road).unwrap();
+        assert!(!client.is_connected());
+        assert!(client.connect().unwrap());
+        assert!(client.receive(Duration::ZERO).unwrap().is_none());
+        metadata.frame_id = id;
+        images[0].publish(metadata).unwrap();
+        let frame = client.receive(Duration::ZERO).unwrap().unwrap();
+        assert_eq!(frame.metadata().frame_id, id);
+        assert_eq!(frame.metadata().stride, 16);
+        assert_eq!(frame.metadata().uv_offset, 160);
+    }
+    let path = match crate::queue::prefix().unwrap() {
+        Some(prefix) => format!("/dev/shm/msgq_{prefix}/visionipc_{name}_0"),
+        None => format!("/dev/shm/msgq_visionipc_{name}_0"),
+    };
+    drop(client);
+    drop(images);
+    drop(server);
+    std::fs::remove_file(path).unwrap();
 }

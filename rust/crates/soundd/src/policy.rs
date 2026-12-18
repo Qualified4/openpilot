@@ -8,7 +8,34 @@ pub struct Sound {
     pub samples: Vec<f32>,
     pub loops: Option<usize>,
 }
+const RAMP_FRAMES: usize = 4 * 48_000;
+const MAX_FRAMES: usize = 8 * 48_000;
+
+// Our cereal ordinal 11 is longDisengaged. Use the existing event identity
+// instead of changing the wire enum or stealing a Carrot sound number.
+fn driver_warning(alert: u16, kind: &str) -> bool {
+    matches!(
+        (alert, kind),
+        (
+            5,
+            "driverDistracted3/permanent"
+                | "driverUnresponsive3/permanent"
+                | "reverseGear/userDisable"
+        ) | (
+            4 | 5,
+            "doorOpen/softDisable" | "seatbeltNotLatched/softDisable" | "reverseGear/softDisable"
+        )
+    )
+}
+
+struct Critical {
+    driver: Vec<f32>,
+    driver_max: Vec<f32>,
+    system_max: Vec<f32>,
+}
+
 pub struct Playback {
+    critical: Option<Critical>,
     pub sounds: Vec<Sound>,
     pub alert: u16,
     pub alert_type: String,
@@ -18,6 +45,7 @@ pub struct Playback {
 impl Playback {
     pub fn new(sounds: Vec<Sound>) -> Self {
         Self {
+            critical: None,
             sounds,
             alert: 0,
             alert_type: String::new(),
@@ -25,6 +53,36 @@ impl Playback {
             volume: 0.1,
         }
     }
+    pub(crate) fn load_critical(&mut self) -> Result<(), Error> {
+        use crate::wave::decode_wave;
+        self.critical = Some(Critical {
+            driver: decode_wave(include_bytes!("../assets/dm_critical.wav"), 1.)?,
+            driver_max: decode_wave(include_bytes!("../assets/dm_critical_max.wav"), 1.)?,
+            system_max: decode_wave(include_bytes!("../assets/critical_max.wav"), 1.)?,
+        });
+        Ok(())
+    }
+
+    fn samples<'a>(&'a self, sound: &'a Sound) -> (&'a [f32], usize) {
+        let driver = driver_warning(self.alert, &self.alert_type);
+        if let Some(critical) = &self.critical {
+            if matches!(self.alert, 4 | 5) && self.frame >= MAX_FRAMES {
+                return (
+                    if driver {
+                        &critical.driver_max
+                    } else {
+                        &critical.system_max
+                    },
+                    self.frame - MAX_FRAMES,
+                );
+            }
+            if driver {
+                return (&critical.driver, self.frame);
+            }
+        }
+        (&sound.samples, self.frame)
+    }
+
     pub fn update_alert(&mut self, alert: u16) -> Option<u16> {
         self.update_alert_with_type(alert, "")
     }
@@ -36,10 +94,20 @@ impl Playback {
                 .sounds
                 .iter()
                 .find(|sound| sound.alert == self.alert)
-                .is_none_or(|sound| self.frame >= sound.samples.len());
-        if self.alert != new_alert && (new_alert != 0 || played) {
+                .is_none_or(|sound| {
+                    let (samples, frame) = self.samples(sound);
+                    frame >= samples.len()
+                });
+        let was_driver = driver_warning(self.alert, &self.alert_type);
+        let driver = driver_warning(new_alert, alert_type);
+        let changed = self.alert != new_alert || was_driver != driver;
+        if changed && (new_alert != 0 || played) {
             self.alert = new_alert;
-            self.frame = 0;
+            // A user soft-disable escalates from 4 to 5 in our schema. Keep
+            // the same driver clip playing without restarting its gain ramp.
+            if !(was_driver && driver) {
+                self.frame = 0;
+            }
         }
         if self.alert == new_alert && self.alert_type != alert_type {
             alert_type.clone_into(&mut self.alert_type);
@@ -56,7 +124,8 @@ impl Playback {
             .iter()
             .find(|sound| sound.alert == self.alert)
             .ok_or(Error::Contract("active sound disappeared"))?;
-        let len = sound.samples.len();
+        let (samples, playhead) = self.samples(sound);
+        let len = samples.len();
         if len == 0 {
             return Err(Error::Contract("empty active sound"));
         }
@@ -66,28 +135,44 @@ impl Playback {
             (8, "driverDistracted2/permanent" | "driverUnresponsive2/permanent") => {
                 self.volume.max(0.7)
             }
+            (4 | 5, _) => {
+                let progress = self.frame.min(RAMP_FRAMES) as f64 / RAMP_FRAMES as f64;
+                self.volume + (1. - self.volume).max(0.) * progress
+            }
             _ => self.volume,
         };
         let volume = gain.to_f32().ok_or(Error::Contract("volume conversion"))?;
         // A callback can contain the end of one pass and the start of the next.
         // Only advance the playhead for real samples. The unused tail stays silent.
         let mut written = 0;
-        while written < output.len() {
-            if sound.loops.is_some_and(|limit| self.frame / len >= limit) {
+        let mut cursor = playhead;
+        let block = if matches!(self.alert, 4 | 5) && self.frame < MAX_FRAMES {
+            output.len().min(MAX_FRAMES - self.frame)
+        } else {
+            output.len()
+        };
+        while written < block {
+            if sound.loops.is_some_and(|limit| cursor / len >= limit) {
                 break;
             }
-            let offset = self.frame % len;
-            let count = (len - offset).min(output.len() - written);
-            let next = self
-                .frame
+            let offset = cursor % len;
+            let count = (len - offset).min(block - written);
+            let next = cursor
                 .checked_add(count)
                 .ok_or(Error::Contract("sample counter overflow"))?;
             let chunk = &mut output[written..written + count];
-            for (dst, &src) in chunk.iter_mut().zip(&sound.samples[offset..]) {
+            for (dst, &src) in chunk.iter_mut().zip(&samples[offset..]) {
                 *dst = src * volume;
             }
-            self.frame = next;
+            cursor = next;
             written += count;
+        }
+        self.frame = self
+            .frame
+            .checked_add(written)
+            .ok_or(Error::Contract("sample counter overflow"))?;
+        if block < output.len() && written == block {
+            return self.render(&mut output[block..]);
         }
         Ok(())
     }
@@ -157,7 +242,7 @@ impl Policy {
     pub fn step(&mut self, input: &Input) -> Option<u16> {
         if let Some(db) = input.pressure {
             let filtered = self.filter.update(db);
-            let ambient = if self.tizi { 30. } else { 24. };
+            let ambient = if self.tizi { 30. } else { 22. };
             let base: f64 = if self.tizi { 10. } else { 20. };
             let volume = ((filtered - ambient) / 30.) * 0.9 + 0.1;
             self.playback.volume = base.powf(volume.clamp(0.1, 1.) - 1.) * self.adjust;
@@ -299,6 +384,90 @@ mod tests {
                 .zip(&policy.playback.sounds[0].samples)
                 .all(|(actual, source)| *actual == source * gain));
         }
+    }
+
+    #[test]
+    fn critical_samples_follow_event_and_escalate_at_eight_seconds() {
+        let mut player = playback(None);
+        player.sounds[0].alert = 5;
+        player.load_critical().unwrap();
+        player.update_alert_with_type(5, "driverDistracted3/permanent");
+        let mut block = [0.; 1024];
+        player.render(&mut block).unwrap();
+        assert_eq!(block, player.critical.as_ref().unwrap().driver[..1024]);
+        player.frame = super::MAX_FRAMES - 1;
+        player.render(&mut block).unwrap();
+        assert_eq!(
+            block[1..],
+            player.critical.as_ref().unwrap().driver_max[..1023]
+        );
+        player.update_alert(5);
+        assert_eq!(player.frame, 0);
+        player.volume = 0.25;
+        player.frame = super::RAMP_FRAMES / 2;
+        player.render(&mut block).unwrap();
+        assert_eq!(block[0], 0.625);
+        player.frame = super::MAX_FRAMES;
+        player.render(&mut block).unwrap();
+        assert_eq!(block, player.critical.as_ref().unwrap().system_max[..1024]);
+    }
+
+    #[test]
+    fn soft_disable_escalation_keeps_driver_playhead() {
+        let mut player = Playback::new(vec![
+            Sound {
+                alert: 4,
+                samples: vec![0.],
+                loops: None,
+            },
+            Sound {
+                alert: 5,
+                samples: vec![0.],
+                loops: None,
+            },
+        ]);
+        player.load_critical().unwrap();
+        player.update_alert_with_type(4, "doorOpen/softDisable");
+        let mut out = [0.; 1024];
+        player.render(&mut out).unwrap();
+        assert!(out.iter().any(|&sample| sample != 0.));
+        player.update_alert_with_type(5, "doorOpen/softDisable");
+        assert_eq!(player.frame, 1024);
+        player.update_alert(5);
+        assert_eq!(player.frame, 0);
+    }
+
+    #[test]
+    fn ambient_level_is_frozen_until_warning_finishes() {
+        let mut policy = super::Policy::new(
+            vec![Sound {
+                alert: 4,
+                samples: vec![1.; 4],
+                loops: None,
+            }],
+            false,
+        );
+        let mut input = super::Input {
+            updated_selfdrive: true,
+            alert: 4,
+            pressure: Some(22.),
+            ..Default::default()
+        };
+        policy.step(&input);
+        let start = policy.playback.volume;
+        assert!((start - 20_f64.powf(-0.9)).abs() < 1e-9);
+        input.pressure = Some(90.);
+        policy.step(&input);
+        assert_eq!(policy.playback.volume, start);
+        policy.playback.frame = super::RAMP_FRAMES;
+        let mut output = [0.; 4];
+        policy.playback.render(&mut output).unwrap();
+        assert_eq!(output, [1.; 4]);
+        input.alert = 0;
+        policy.step(&input);
+        assert_eq!(policy.playback.alert, 0);
+        policy.step(&input);
+        assert!(policy.playback.volume > start);
     }
 
     fn playback(loops: Option<usize>) -> Playback {

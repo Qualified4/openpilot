@@ -72,6 +72,16 @@ impl Environment {
     }
 
     pub fn init_data(&self) -> Result<Vec<u8>, Error> {
+        self.build_init_data(true)
+    }
+
+    // Bootlog retains the partition hashes. Do not block route startup on ten
+    // sequential raw device reads before subscribing to camera packets.
+    pub(crate) fn route_init_data(&self) -> Result<Vec<u8>, Error> {
+        self.build_init_data(false)
+    }
+
+    fn build_init_data(&self, boot: bool) -> Result<Vec<u8>, Error> {
         let root = std::env::var_os("PARAMS_COPY_PATH")
             .filter(|path| !path.is_empty())
             .map(PathBuf::from)
@@ -160,7 +170,7 @@ impl Environment {
                 entry.set_value(value.as_slice())?;
             }
         }
-        let commands = hardware_commands(self.device);
+        let commands = hardware_commands(self.device, boot);
         let mut entries = init
             .init_commands()
             .init_entries(u32::try_from(commands.len())?);
@@ -187,7 +197,7 @@ fn output(program: &str, args: &[&str]) -> Vec<u8> {
     }
 }
 
-fn hardware_commands(device: DeviceType) -> Vec<(String, Vec<u8>)> {
+fn hardware_commands(device: DeviceType, include_hashes: bool) -> Vec<(String, Vec<u8>)> {
     let mut commands = vec![("df -h".into(), output("df", &["-h"]))];
     if device != DeviceType::Pc {
         let mut hardware = BTreeMap::new();
@@ -216,19 +226,7 @@ fn hardware_commands(device: DeviceType) -> Vec<(String, Vec<u8>)> {
             temperature.pop();
         }
         hardware.insert("boot temp".into(), temperature);
-        for part in ["xbl", "abl", "aop", "devcfg", "xbl_config"] {
-            for slot in ["a", "b"] {
-                let part = format!("{part}_{slot}");
-                let hash = output("sha256sum", &[&format!("/dev/disk/by-partlabel/{part}")]);
-                hardware.insert(
-                    part,
-                    hash.split(|byte| *byte == b' ')
-                        .next()
-                        .unwrap_or_default()
-                        .to_vec(),
-                );
-            }
-        }
+        add_partition_hashes(&mut hardware, include_hashes, output);
         commands.extend(hardware);
     }
     commands.push((
@@ -236,4 +234,44 @@ fn hardware_commands(device: DeviceType) -> Vec<(String, Vec<u8>)> {
         b"openpilot-loggerd Rust".to_vec(),
     ));
     commands
+}
+
+fn add_partition_hashes(
+    hardware: &mut BTreeMap<String, Vec<u8>>,
+    include_hashes: bool,
+    output: impl Fn(&str, &[&str]) -> Vec<u8>,
+) {
+    if !include_hashes {
+        return;
+    }
+    for part in ["xbl", "abl", "aop", "devcfg", "xbl_config"] {
+        for slot in ["a", "b"] {
+            let part = format!("{part}_{slot}");
+            let hash = output("sha256sum", &[&format!("/dev/disk/by-partlabel/{part}")]);
+            hardware.insert(
+                part,
+                hash.split(|byte| *byte == b' ')
+                    .next()
+                    .unwrap_or_default()
+                    .to_vec(),
+            );
+        }
+    }
+}
+
+#[test]
+fn boot_hashes_cover_both_slots() {
+    let mut logs = BTreeMap::new();
+    add_partition_hashes(&mut logs, false, |_, _| {
+        panic!("route must not hash partitions")
+    });
+    assert!(logs.is_empty());
+    add_partition_hashes(&mut logs, true, |command, args| {
+        assert_eq!(command, "sha256sum");
+        assert!(args[0].starts_with("/dev/disk/by-partlabel/"));
+        b"digest  device".to_vec()
+    });
+    assert_eq!(logs.len(), 10);
+    assert_eq!(logs["xbl_a"], b"digest");
+    assert_eq!(logs["xbl_config_b"], b"digest");
 }

@@ -15,7 +15,7 @@ impl Input {
             VisionStream::Road
         };
         if desired == self.stream {
-            self.target = None;
+            self.cancel_switch();
             return Ok(self.is_wide());
         }
         if self
@@ -23,9 +23,10 @@ impl Input {
             .as_ref()
             .is_none_or(|target| target.stream != desired)
         {
+            self.cancel_switch();
             self.target = Some(Target {
                 stream: desired,
-                client: VisionClient::new(&self.name, desired, true)?,
+                client: self.subscribers.take(&self.name, desired)?,
             });
         }
         let target = self
@@ -46,7 +47,9 @@ impl Input {
             .take()
             .ok_or(Error::Contract("camera target missing"))?;
         self.stream = desired;
-        self.client = Some(target.client);
+        if let Some(previous) = self.client.replace(target.client) {
+            self.subscribers.park(previous);
+        }
         self.connected_at = now;
         self.last_frame_at = now;
         self.revision = self.revision.wrapping_add(1);

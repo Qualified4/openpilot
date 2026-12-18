@@ -22,6 +22,7 @@ pub struct Input {
     stream: VisionStream,
     client: Option<VisionClient>,
     target: Option<Target>,
+    subscribers: openpilot_msgq::VisionSubscribers,
     available: Vec<VisionStream>,
     last_discovery: f64,
     last_attempt: f64,
@@ -48,6 +49,7 @@ impl Input {
             stream: VisionStream::Road,
             client: Some(VisionClient::new(name, VisionStream::Road, true)?),
             target: None,
+            subscribers: openpilot_msgq::VisionSubscribers::default(),
             available: Vec::new(),
             last_discovery: 0.0,
             last_attempt: 0.0,
@@ -132,7 +134,13 @@ impl Input {
         }
         Ok(())
     }
+    fn cancel_switch(&mut self) {
+        if let Some(target) = self.target.take() {
+            self.subscribers.park(target.client);
+        }
+    }
     pub fn close(&mut self) {
+        self.subscribers = openpilot_msgq::VisionSubscribers::default();
         self.frame = None;
         self.connected_at = 0.0;
         self.last_frame_at = 0.0;
