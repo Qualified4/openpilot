@@ -115,15 +115,24 @@ fn run() -> Result<(), Error> {
         eprintln!("eGPU native worker: constant inputs {constants:?} = 1.0");
     }
     let family = fs::read_to_string("/sys/firmware/devicetree/base/model").unwrap_or_default();
-    if std::env::var_os("USBGPU_AMD_ONLY").is_none()
-        && openpilot_usbgpu::warp_validation::device_family(&family)
-    {
+    let amd_only = std::env::var_os("USBGPU_AMD_ONLY").is_some();
+    if amd_only || !openpilot_usbgpu::warp_validation::device_family(&family) {
+        let reason = format!(
+            "QCOM pre-upload warp not attempted (amd_only={amd_only}, device={:?}); using AMD warp",
+            family.trim_end_matches('\0').trim()
+        );
+        eprintln!("{reason}");
+        openpilot_usbgpu::worker_progress::note(&reason);
+    } else {
         let qcom = assets.join(format!("warp-qcom-a630-{}x{}", camera[0], camera[1]));
         // SAFETY: startup uses the packaged immutable source warp bundle, subject to the native kernel trust boundary.
         let loaded = unsafe { openpilot_usbgpu::qcom_warp::LocalWarp::load(&qcom) }
             .and_then(|local| runtime.enable_local(local, camera));
         match loaded {
-            Ok(()) => eprintln!("QCOM pre-upload warp active"),
+            Ok(()) => {
+                eprintln!("QCOM pre-upload warp active");
+                openpilot_usbgpu::worker_progress::note("QCOM pre-upload warp active");
+            }
             Err(error) => {
                 let reason = format!(
                     "QCOM pre-upload warp initialization/validation failed; using AMD warp: {error}"

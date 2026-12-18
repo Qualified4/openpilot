@@ -279,6 +279,7 @@ pub const LIVE_CORE: usize = 7;
 /// background task, so it inherited SCHED_OTHER, cores 0-3 and nice 10. carrot
 /// starts its worker from the already-realtime modeld, so the worker inherits
 /// SCHED_FIFO 54 on core 7; every per-frame USB exchange runs in that worker.
+/// Only RLIMIT_RTPRIO is required: the inherited nice 10 is reset best effort.
 /// Scheduling is per thread on Linux, so every existing thread is changed;
 /// threads the worker starts later inherit from them. The processes the worker
 /// already started on the background task (carrot's inherit modeld's values
@@ -361,10 +362,6 @@ fn worker_threads(tasks: &std::path::Path) -> std::io::Result<Vec<i32>> {
 }
 
 fn schedule_thread(tid: i32, core: usize) -> std::io::Result<()> {
-    // SAFETY: PRIO_PROCESS with a thread id changes only that thread's nice value.
-    if unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 0) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
     let mut cores = rustix::thread::CpuSet::new();
     cores.set(core);
     let thread = rustix::thread::Pid::from_raw(tid)
@@ -374,9 +371,17 @@ fn schedule_thread(tid: i32, core: usize) -> std::io::Result<()> {
     let mut settings: libc::sched_param = unsafe { std::mem::zeroed() };
     settings.sched_priority = LIVE_PRIORITY;
     // SAFETY: as above; tid names one thread of the worker process.
+    // SCHED_FIFO goes first: it needs only RLIMIT_RTPRIO, which modeld's own
+    // promotion already proves. Lowering the inherited nice 10 needs
+    // RLIMIT_NICE, which the device user lacks; when that refusal came first
+    // it aborted the promotion and left the worker on SCHED_OTHER nice 10.
     if unsafe { libc::sched_setscheduler(tid, libc::SCHED_FIFO, &settings) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // Nice does not apply to SCHED_FIFO; reset it only for anything that later
+    // drops back to SCHED_OTHER, and ignore a refusal.
+    // SAFETY: PRIO_PROCESS with a thread id changes only that thread's nice value.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 0) };
     Ok(())
 }
 
@@ -476,6 +481,44 @@ mod tests {
                 assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
                 assert!(status.contains("Cpus_allowed_list:\t0\n"), "{status}");
             }
+        }
+    }
+
+    #[test]
+    fn a_worker_loaded_at_nice_10_still_reaches_realtime_scheduling() {
+        // The worker inherits the background task's nice 10; raising it back
+        // needs RLIMIT_NICE, which must not block the SCHED_FIFO promotion.
+        let mut child = std::process::Command::new("nice")
+            .args(["-n", "10", "sleep", "5"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let rtprio = {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: getrlimit writes only the provided rlimit.
+            unsafe { libc::getrlimit(libc::RLIMIT_RTPRIO, &mut limit) };
+            limit.rlim_cur
+        };
+        // SAFETY: geteuid has no preconditions.
+        let privileged = unsafe { libc::geteuid() } == 0;
+        let result = super::schedule_worker(pid, 0);
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let fields: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
+        if privileged || rtprio >= super::LIVE_PRIORITY as libc::rlim_t {
+            result.unwrap();
+            assert_eq!(fields[37], super::LIVE_PRIORITY.to_string(), "rt_priority");
+            assert_eq!(fields[38], libc::SCHED_FIFO.to_string(), "policy");
+        } else {
+            assert_eq!(
+                result.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
         }
     }
 

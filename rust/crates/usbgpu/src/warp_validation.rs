@@ -5,7 +5,7 @@ pub const IMAGE_BYTES: usize = 393216;
 pub fn device_family(model: &str) -> bool {
     matches!(
         model.trim_end_matches('\0').trim().split("comma ").last(),
-        Some("tici" | "tizi")
+        Some("tici" | "tizi" | "mici")
     )
 }
 
@@ -108,4 +108,25 @@ pub fn sampling_boundary_only(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod device_family_tests {
+    use super::device_family;
+
+    #[test]
+    fn every_adreno_630_comma_device_runs_the_local_warp() {
+        for model in [
+            "comma tici",
+            "comma tizi",
+            "comma mici",
+            "comma mici\0",
+            " comma mici\n",
+        ] {
+            assert!(device_family(model), "{model:?}");
+        }
+        for model in ["", "comma pc", "Raspberry Pi 4", "comma"] {
+            assert!(!device_family(model), "{model:?}");
+        }
+    }
 }
