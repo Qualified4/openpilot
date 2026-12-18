@@ -106,7 +106,6 @@ fn availability(name: &str) -> RustAvailability {
         "ccnc_visiond" | "ccnc_visiond_warmup" => {
             ("openpilot-ccnc-visiond", "openpilot-ccnc-visiond")
         }
-        "carrot_bluetooth" => ("openpilot-bluetooth", "openpilot-bluetoothd"),
         "carrot_man" => ("openpilot-carrot-man", "openpilot-carrot-man"),
         "controlsd" => ("openpilot-controlsd", "openpilot-controlsd"),
         "cweb_push" => ("openpilot-cweb-push", "openpilot-cweb-push"),
@@ -726,15 +725,6 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
             Always,
             !config.carrot_web_external,
             false,
-        ),
-        Descriptor::new(
-            "carrot_bluetooth",
-            Python {
-                module: "openpilot.selfdrive.carrot.bluetooth.daemon",
-            },
-            Always,
-            config.tici,
-            true,
         ),
         Descriptor::new(
             "cweb_push",

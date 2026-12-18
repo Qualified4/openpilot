@@ -3,7 +3,6 @@ use openpilot_cereal::{
     car_capnp::{car_control, car_params, car_state, car_state::GearShifter},
     log_capnp::{event, selfdrive_state},
 };
-use openpilot_desire::command::CommandReader;
 use openpilot_messaging::state::State;
 use openpilot_monitoring::{context::*, DriverMonitoring2};
 use openpilot_params::Params;
@@ -35,7 +34,6 @@ pub struct Controller {
     allow_speed_buttons: bool,
     filter_automatic: bool,
     last_fresh: f64,
-    bluetooth: CommandReader,
     next_mode_check: f64,
     last_camera_ok: bool,
     response_pending: bool,
@@ -205,11 +203,6 @@ impl Controller {
             clear: false,
             last_lockout_count,
             last_sleep_alert_1_cnt,
-            bluetooth: CommandReader::new(
-                std::path::Path::new("/dev/shm/carrot-bluetooth"),
-                "attention",
-                now,
-            ),
         })
     }
     pub fn configure_car_params(
@@ -351,10 +344,6 @@ impl Controller {
         if now - self.last_fresh >= 0.25 {
             self.cancel.reset_input_stream();
             self.automatic.reset_input_stream();
-        }
-        if self.bluetooth.read(valid && self.enabled, now).is_some() {
-            self.inputs.last_response = Some(now);
-            self.response_pending = true;
         }
         let response = std::mem::take(&mut self.response_pending);
         let mut paused = false;

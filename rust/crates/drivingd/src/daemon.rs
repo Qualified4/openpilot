@@ -1,6 +1,6 @@
 use crate::{process, Options};
 use openpilot_cereal::car_capnp::car_params;
-use openpilot_desire::{command::CommandReader, helper::DesireHelper};
+use openpilot_desire::helper::DesireHelper;
 use openpilot_driving_modeld::{
     bus::{self, Inputs},
     diagnostics::{thread_cpu, Backend, FrameDiagnostics, FrameTiming, ModelIdentity, TimingLog},
@@ -192,11 +192,6 @@ pub fn run(
         .with_kick(support.kick)
         .with_tesla(tesla_signals, (process::monotonic() * 1e9) as u64)
         .with_assistant(&fingerprint, native_voice),
-    );
-    let mut commands = CommandReader::new(
-        Path::new("/dev/shm/carrot-bluetooth"),
-        "lane",
-        process::monotonic(),
     );
     let raw = env::var_os("SEND_RAW_PRED").is_some_and(|value| !value.is_empty());
     let simulation = env::var("SIMULATION")
@@ -536,7 +531,6 @@ pub fn run(
                     )?,
                 },
                 || config.clone().unwrap_or_default(),
-                |allowed| commands.read(allowed, process::monotonic()),
             )?;
             let fresh = external.valid_at_publish();
             jetlink::persist(&params, &mut external_stored, &external.status)?;

@@ -16,7 +16,6 @@ use serde::Serialize;
 use std::collections::VecDeque;
 
 pub const HYUNDAI_PREV_BUTTON_SAMPLES: usize = 8;
-pub const BLUETOOTH_CANCEL: i16 = -3;
 /// Cancel button held this many 100 Hz frames (1 s) in Park triggers DoShutdown.
 pub const PARK_SHUTDOWN_HOLD_FRAMES: u64 = 100;
 pub const MAX_CTRL_SPEED: f64 = (145.0 + 4.0) * (1.0 / 3.6);

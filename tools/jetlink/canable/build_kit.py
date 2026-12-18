@@ -26,17 +26,16 @@ def guide(target):
   (target/'assets').mkdir(exist_ok=True)
   for name in ('canable-mks-board.png', 'wiring-canable.svg'):
     shutil.copyfile(REPO/'docs/user/assets'/name, target/'assets'/name)
-  shutil.copyfile(REPO/'tools/carrot_b1/starter-photo.png', target/'assets/s3-starter-photo.png')
-  for name in ('indicator-adapters', 'canable', 's3-can', 'peak-can'):
+  for name in ('indicator-adapters', 'canable', 'peak-can'):
     text = (REPO/'docs/user/ko'/f'{name}.md').read_text(encoding='utf8')
-    text = text.replace('../assets/', 'assets/').replace('../../../tools/carrot_b1/starter-photo.png', 'assets/s3-starter-photo.png')
-    for page in ('indicator-adapters', 'canable', 's3-can', 'peak-can'):
+    text = text.replace('../assets/', 'assets/')
+    for page in ('indicator-adapters', 'canable', 'peak-can'):
       text = text.replace(']('+page+'.md)', ']('+('START' if page=='indicator-adapters' else page)+'.html)')
     text = text.replace('../../../tools/', 'https://github.com/ajouatom/openpilot/blob/carrot-wip/tools/')
     text = text.replace('../en/', 'https://github.com/ajouatom/openpilot/blob/carrot-wip/docs/user/en/')
     body = markdown.markdown(text, extensions=['tables','fenced_code'])
     title = html.escape(text.splitlines()[0].lstrip('# '))
-    document = f'<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{STYLE}</style><main><nav><a href="START.html">지원 장치 목록</a><a href="canable.html">CANable</a><a href="s3-can.html">S3 BLE</a><a href="peak-can.html">PEAK</a></nav>{body}</main></html>'
+    document = f'<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{STYLE}</style><main><nav><a href="START.html">지원 장치 목록</a><a href="canable.html">CANable</a><a href="peak-can.html">PEAK</a></nav>{body}</main></html>'
     (target/('START.html' if name=='indicator-adapters' else name+'.html')).write_text(document, encoding='utf8')
 
 

@@ -1,4 +1,4 @@
-//! First-ready physical indicator ownership shared by comma BLE and USB
+//! First-ready physical indicator ownership shared by indicator
 //! sources. Port of carrot's `tools/jetlink/blink_owner.py`.
 use serde_json::{json, Value};
 use std::{
@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
 };
 
-pub const DIRECTORY: &str = "/dev/shm/carrot-bluetooth";
+pub const DIRECTORY: &str = "/dev/shm/carrot-indicator";
 /// Longer than the old receiver's command lease and in-flight send.
 pub const GRACE: f64 = 0.9;
 
@@ -121,12 +121,12 @@ mod tests {
     #[test]
     fn first_ready_owner_wins_until_release() {
         let dir = std::env::temp_dir().join(format!("blink-owner-{}", std::process::id()));
-        let mut ble = Owner::with_directory("S3 BLE", dir.clone());
+        let mut first = Owner::with_directory("Primary", dir.clone());
         let mut usb = Owner::with_directory("USB", dir.clone());
-        assert!(ble.acquire(true, 10.));
-        assert!(!usb.acquire(true, 10.1), "lease held by BLE");
-        assert!(ble.acquire(true, 10.2));
-        ble.release(10.3);
+        assert!(first.acquire(true, 10.));
+        assert!(!usb.acquire(true, 10.1), "lease held by first");
+        assert!(first.acquire(true, 10.2));
+        first.release(10.3);
         // The switching grace still blocks a different adapter.
         assert!(!usb.acquire(true, 10.4));
         assert!(usb.acquire(true, 11.3));

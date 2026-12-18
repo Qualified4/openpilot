@@ -14,7 +14,7 @@ use openpilot_params::Params;
 use serde_json::Value;
 use std::path::Path;
 
-const RUNTIME: &str = "/dev/shm/carrot-bluetooth";
+const RUNTIME: &str = "/dev/shm/carrot-indicator";
 
 fn read(name: &str) -> Value {
     std::fs::read(Path::new(RUNTIME).join(name))

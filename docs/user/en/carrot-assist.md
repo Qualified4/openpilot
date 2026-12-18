@@ -182,7 +182,7 @@ Lane commands respect active assistance, speed, lane geometry, measured blind sp
 
 Relay delivery expires after five seconds; controller consumption requires an intent no older than one second. Pending lane preparation expires after three seconds. Only one driving request runs at once. During ten seconds after a request, identical calls return its result and other calls can be rejected to prevent duplicate maneuvers. Expired, failed or uncertain requests never retry automatically. An ambiguous “go slowly, there is a car ahead” needs a specific target; it does not trigger indefinite braking until radar detects a lead.
 
-Running and completed are distinct. Lane completion requires both controller completion and observed lane crossing. **Revoke driving commands** prevents new commands and cancels pending preparation; it does not force an ongoing steering maneuver to abort. A phone voice-start action has not been added to the existing Bluetooth remote.
+Running and completed are distinct. Lane completion requires both controller completion and observed lane crossing. **Revoke driving commands** prevents new commands and cancels pending preparation; it does not force an ongoing steering maneuver to abort.
 
 Voice lane changes use the usual lane-change conditions. A blocked adjacent lane or a detected blind spot during preparation prevents the maneuver from starting. With **Automatic turn signals** set to **2** and a responding external indicator, the car requests the matching signal as the lane change starts. The maneuver can proceed if the adapter responds late or fails to signal. Supported native turn-signal control still waits for lamp confirmation.
 
@@ -192,7 +192,7 @@ This requires relay 0.7.0 and matching device code. Android 0.2.0 remains compat
 
 | Example | Behavior |
 |---|---|
-| “Open Bluetooth settings”, “Show device info” | Opens the panel. Car selection, language, web settings, branches, Git history, setting display and QR backup are also supported. |
+| “Show device info” | Opens the panel. Car selection, language, web settings, branches, Git history, setting display and QR backup are also supported. |
 | “Run GitPull” | Explains the effect and starts the existing job after confirmation. Reboot is a separate request. |
 | “Reboot the device”, “Rebuild everything” | Requests the operation after confirmation. Rebuild and calibration reset include reboot. |
 | “Back up settings” | Creates a backup on the device after confirmation. Download it from Tools on the phone. |

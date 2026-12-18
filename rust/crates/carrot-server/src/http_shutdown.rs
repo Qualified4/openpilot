@@ -35,7 +35,6 @@ pub(crate) async fn finish(app: &Application, background: Background) -> Result<
         failures.record("navigation", service.shutdown().await);
     }
     failures.record("background", background.finish(app).await);
-    failures.record("Bluetooth", app.bluetooth_http.shutdown().await);
     if let Some(service) = &app.tools {
         failures.record("tools", service.shutdown().await);
     }

@@ -80,8 +80,8 @@ Keep CANable's 120-ohm termination OFF on an already terminated vehicle bus. A s
 
 1. Git Pull the CANable-enabled carrot-wip release and restart comma and Jetson. The normal Jetson update installs the controller and USB access rule.
 2. Attach the normal-mode board, with BOOT removed, to Jetson USB. No COM number or MAC address registration is required.
-3. The first ready S3, PEAK or CANable with matching CAN data owns output. Several attached adapters do not transmit the same command together.
-4. In P, verify the stock stalk, then the remote's left/right controls and the actual exterior lamps. USB enumeration and board LEDs alone do not prove lamp operation.
+3. The first ready PEAK or CANable with matching CAN data owns output. Several attached adapters do not transmit the same command together.
+4. In P, verify the stock stalk, then the actual exterior lamps. USB enumeration and board LEDs alone do not prove lamp operation.
 
 The current USB control profile is classic CAN at 500 kbit/s, validated on Ioniq 5 PE. Hardware CAN-FD capability does not make this indicator profile universal. The parked verification recorded exactly three flashes per direction, agreeing between comma and CANable feedback; it is not a long-duration driving reliability claim.
 
@@ -91,7 +91,7 @@ The current USB control profile is classic CAN at 500 kbit/s, validated on Ioniq
 |---|---|
 | Still in DFU after removing BOOT | Disconnect USB and CAN for a full power cycle; reconnect USB first. |
 | USB works but lamps do not | Vehicle/profile compatibility, correct bus H/L, bitrate, target messages and selected output owner. |
-| S3 and USB both connected | The first ready device owns output; failover includes a short delay. |
+| PEAK and CANable both connected | The first ready device owns output; failover includes a short delay. |
 | Carrot still requests custom firmware | Git Pull cannot move BOOT; install the CANable image using this tool. |
 | Programming/readback failure | Keep BOOT selected, check USB and reinstall; retain the backup and logs. |
 

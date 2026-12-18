@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 pub const PATH: &str = "/dev/shm/carrot-indicator-display.json";
 pub const MAX_AGE: f64 = 0.6;
-pub const ORIGINS: [&str; 9] = [
+pub const ORIGINS: [&str; 8] = [
     "turn",
     "lane",
     "tbt",
@@ -17,7 +17,6 @@ pub const ORIGINS: [&str; 9] = [
     "model_path",
     "model_desire",
     "model_turn",
-    "bluetooth",
 ];
 pub const REASONS: [&str; 35] = [
     "confirming",

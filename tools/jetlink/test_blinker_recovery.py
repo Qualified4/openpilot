@@ -45,12 +45,12 @@ def test_relight_once_only_after_confirmed_sustained_lamp_loss():
   assert update(p, t=11.+MAX_HOLD, automatic=('turn', 'left'))[1] is None
 
 
-@pytest.mark.parametrize('fault', ['unconfirmed', 'stale', 'opposite', 'manual', 'lane', 'cancel', 'driver', 'expiry'])
+@pytest.mark.parametrize('fault', ['unconfirmed', 'stale', 'opposite', 'lane', 'cancel', 'driver', 'expiry'])
 def test_relight_does_not_override_other_conditions(fault):
   p = owned_turn()
   ident = p.hold['id']
-  if fault in ('manual', 'lane'):
-    p.hold['source'] = 'bluetooth' if fault == 'manual' else 'lane'
+  if fault == 'lane':
+    p.hold['source'] = 'lane'
   elif fault == 'cancel':
     update(p, t=12., automatic=None)
   elif fault == 'driver':

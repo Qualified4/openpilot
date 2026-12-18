@@ -180,9 +180,6 @@ class Controller:
       return
     deadline = value.get('guard_deadline')
     self.guard_deadline = deadline if value.get('ok') is True and finite(deadline) and 0 < deadline-now <= .35 else 0.
-    connected = value.get('devices', [])
-    if self.queued and self.queued.get('device') and self.queued['device'] not in connected:
-      self.queued = None
     hold = value.get('hold')
     if self.queued and self.queued.get('hold') and (not isinstance(hold, dict) or hold.get('id') != self.queued['id']):
       self.queued = None

@@ -202,10 +202,10 @@ def test_next_opposite_turn_waits_for_current_turn_to_complete():
 def test_same_direction_model_to_tbt_handover_keeps_request_id():
   from blink_policy import Policy
   p=Policy()
-  p.update(10,2,True,[],10.,0.,'drive',False)
-  h=p.update(11,2,True,[],10.,0.,'drive',False,('observation','right'))[1]
+  p.update(10,2,True,'drive')
+  h=p.update(11,2,True,'drive',('observation','right'))[1]
   ident=h['id']
-  assert p.update(11.1,2,True,[],10.,0.,'drive',False,('turn','right'))[1]['id']==ident
+  assert p.update(11.1,2,True,'drive',('turn','right'))[1]['id']==ident
 
 
 @pytest.mark.parametrize('origin', ['observation', 'tbt_display'])

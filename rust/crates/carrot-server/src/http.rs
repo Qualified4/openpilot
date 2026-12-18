@@ -31,7 +31,6 @@ pub struct Application {
     pub egpu_model: Arc<crate::egpu_model::ModelFiles>,
     pub popular_values: Arc<crate::popular_values::Service>,
     pub xiaoge_online: Arc<crate::xiaoge::Online>,
-    pub bluetooth_http: Arc<crate::bluetooth_http::Service>,
     pub screenrecord: Arc<crate::screenrecord::Screenrecord>,
     pub dashcam: Arc<crate::dashcam::Service>,
     pub dashcam_metadata: Arc<crate::dashcam::MetadataFiles>,
@@ -148,7 +147,6 @@ impl Application {
             // ccnc-hda1 #280: cpv.jominki354.live snapshot upload and query are blocked.
             popular_values: crate::popular_values::Service::new(false),
             xiaoge_online: Arc::new(crate::xiaoge::Online::default()),
-            bluetooth_http: crate::bluetooth_http::Service::original(),
             screenrecord: crate::screenrecord::Screenrecord::original(&config),
             dashcam,
             dashcam_metadata,

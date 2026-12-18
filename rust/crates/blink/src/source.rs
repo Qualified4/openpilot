@@ -1,8 +1,8 @@
 //! carrot's `tools/jetlink/blink_source.py` main loop, run in-process at the
 //! worker's 20 Hz instead of as a Python process: inside card for the SPAS
-//! CAN path (`spas`) and inside the Bluetooth daemon for the B1 path (`ble`).
+//! CAN path (spas).
 //!
-//! Intents come from explicit Bluetooth remote taps, the navigation turn
+//! Intents come from the navigation turn
 //! signal, the TBT right-indicator add-on, lamp-only observations, manual
 //! boundary edges and a confirmed voice lane change. TBT, boundary and
 //! observation intents are off in SPAS mode, as in carrot.
@@ -10,7 +10,6 @@ use super::{
     display::{DisplayInput, Publisher},
     observed::{self, BoundaryEvents, LowSpeedOwnership, ObservationFeedback, ObservationSignals},
     policy::{AutomaticInput, AutomaticSignals, Command, Hold, Policy, PolicyInput},
-    remote::{Remote, RUNTIME},
     snapshot,
     tbt::{right_front_clear, Nav, TbtBlinker, TbtInput},
     turn_journey::Travel,
@@ -27,7 +26,8 @@ use openpilot_params::Params;
 use serde_json::{json, Value};
 use std::path::Path;
 
-const HOLD_PATH: &str = "/dev/shm/carrot-bluetooth/physical-hold.json";
+const RUNTIME: &str = crate::owner::DIRECTORY;
+const HOLD_PATH: &str = "/dev/shm/carrot-indicator/physical-hold.json";
 const ASSISTANT_LANE_ROOT: &str = "/dev/shm/carrot-assistant-lane";
 
 /// What the worker hands the transport each cycle (`encode(...)`).
@@ -39,10 +39,8 @@ pub struct Record {
     /// Short taps not held (`events`), most recent last.
     pub events: Vec<Command>,
     pub turn_phase: &'static str,
-    pub devices: Vec<String>,
     pub activated: bool,
     pub relights: u32,
-    pub b1_hold: bool,
     pub turn_position: bool,
     pub tbt_phase: &'static str,
     pub observation_phase: String,
@@ -57,8 +55,6 @@ pub struct Feedback {
     pub available: bool,
     /// `"driver_override" | "ready" | "waiting" | "sending" | ...`.
     pub state: &'static str,
-    /// B1 boards' own lamp sample (1 left, 2 right), when reported.
-    pub lamps: Option<u8>,
     /// Kick: when card first put this request's SPAS frame on the bus.
     pub first_sent: Option<f64>,
 }
@@ -66,7 +62,6 @@ pub struct Feedback {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Spas,
-    Ble,
     /// carrot `blink_source.py kick`: card's panda Kick output.
     Kick,
 }
@@ -75,12 +70,9 @@ pub struct Worker {
     mode: Mode,
     fingerprint: String,
     front_radar: bool,
-    /// carrot `native_hold_supported(cp) and not (spas or kick)`.
-    native_hold: bool,
     policy: Policy,
     automatic: AutomaticSignals,
     travel: Travel,
-    remote: Remote,
     tbt: TbtBlinker,
     boundary: BoundaryEvents,
     observation: ObservationSignals,
@@ -91,9 +83,6 @@ pub struct Worker {
     observation_feedback: ObservationFeedback,
     tap_echo: TapEcho,
     activated_id: Option<String>,
-    release_until: f64,
-    trial_until: f64,
-    last_trial: Option<String>,
     next: f64,
     pub record: Option<Record>,
 }
@@ -180,25 +169,20 @@ pub fn record_ownership(now: f64, value: &Value) -> std::io::Result<()> {
 
 impl Default for Worker {
     fn default() -> Self {
-        Self::new(Mode::Spas, String::new(), false, false)
+        Self::new(Mode::Spas, String::new(), false)
     }
 }
 
 impl Worker {
-    /// `native_hold`: carrot `native_hold_supported(cp)` (a Hyundai CAN-FD
-    /// car with openpilot longitudinal whose camera 0x1EA can carry a hold);
-    /// ignored for the SPAS and Kick workers.
-    pub fn new(mode: Mode, fingerprint: String, front_radar: bool, native_hold: bool) -> Self {
+    pub fn new(mode: Mode, fingerprint: String, front_radar: bool) -> Self {
         let journal = read_json(&Path::new(RUNTIME).join("boundary-indicator.json"));
         Self {
-            native_hold: native_hold && mode == Mode::Ble,
             mode,
             fingerprint,
             front_radar,
             policy: Policy::new(),
             automatic: AutomaticSignals::new(),
             travel: Travel::default(),
-            remote: Remote::default(),
             tbt: TbtBlinker::default(),
             boundary: BoundaryEvents::new(journal.clone()),
             observation: ObservationSignals::new(journal),
@@ -209,9 +193,6 @@ impl Worker {
             observation_feedback: ObservationFeedback::default(),
             tap_echo: TapEcho::default(),
             activated_id: None,
-            release_until: 0.,
-            trial_until: 0.,
-            last_trial: None,
             next: 0.,
             record: None,
         }
@@ -241,9 +222,7 @@ impl Worker {
         }
         self.next = now + 0.05;
         let spas = self.mode == Mode::Spas;
-        let ble = self.mode == Mode::Ble;
         let kick = self.mode == Mode::Kick;
-        let native_hold = self.native_hold;
         let topic = |name: &str| subs.topic(name).ok();
         let control = event_of(topic("carControl")).and_then(|e| match e.which().ok()? {
             event::Which::CarControl(v) => v.ok(),
@@ -267,7 +246,7 @@ impl Worker {
         // vehicle_ready: manual indicators work while driving or engaged;
         // unknown or stale CAN never does.
         // carrot 6af3073e3: no vehicle-name allowlist.
-        let mut ok = car_fresh
+        let ok = car_fresh
             && ["carControl", "selfdriveState"]
                 .iter()
                 .all(|name| topic(name).is_some_and(|t| fresh_topic(t, now, 0.35)))
@@ -275,12 +254,6 @@ impl Worker {
             && cs.get_can_valid()
             && cs.get_v_ego().is_finite()
             && gear != "unknown";
-        let bluetooth = self.remote.load();
-        let commands = self.remote.commands(&bluetooth, now);
-        let remote = self.policy.hold.as_ref().is_some_and(|h| {
-            h.source == "bluetooth"
-                && Remote::holds(&bluetooth, h.device.as_deref(), h.direction, h.time, now)
-        });
         let mode = crate::setting_int(settings, "AutoBlinkerControl");
         let mode = if (0..=2).contains(&mode) { mode } else { 0 };
         let flag = |key: &str| settings.get_bool(key).unwrap_or(false);
@@ -455,7 +428,7 @@ impl Worker {
                 .filter(|_| auto_fresh)
                 .map(|(m, meta)| (m, meta)),
             nav: nav.as_ref().filter(|_| auto_fresh),
-            manual: !commands.is_empty() || peer_override,
+            manual: peer_override,
             busy: auto.is_some()
                 || (self.policy.hold.is_some()
                     && !matches!(self.tbt.phase, "waiting" | "changing" | "finishing")),
@@ -511,8 +484,7 @@ impl Worker {
                 )
             })
             && (holding || (peer_fresh && feedback.state == "ready"));
-        let observation_busy = !commands.is_empty()
-            || auto.is_some()
+        let observation_busy = auto.is_some()
             || self
                 .policy
                 .hold
@@ -550,14 +522,10 @@ impl Worker {
             &car,
             mode == 2 && auto_valid && lat_active,
             peer_fresh
-                && feedback.lamps.is_none()
                 && feedback.accepted_id.is_none()
                 && (feedback.state == "ready" || (spas && feedback.state == "waiting")),
             self.policy.hold.as_ref(),
-            auto.is_some()
-                || !commands.is_empty()
-                || !peer_fresh
-                || feedback.state == "driver_override",
+            auto.is_some() || !peer_fresh || feedback.state == "driver_override",
         );
         if voice_auto.is_some() {
             auto = voice_auto;
@@ -574,15 +542,11 @@ impl Worker {
         } else {
             auto_valid
         };
-        let (mut taps, hold) = self.policy.update(PolicyInput {
+        let hold = self.policy.update(PolicyInput {
             now,
             mode,
             ok,
-            commands: &commands,
-            speed: f64::from(cs.get_v_ego()),
-            angle: f64::from(cs.get_steering_angle_deg()),
             gear,
-            remote,
             automatic: auto,
             auto_valid: policy_valid,
         });
@@ -609,29 +573,9 @@ impl Worker {
             .prepare_tap(now, voice_hold.as_ref(), 0., &car);
         self.observation_feedback
             .prepare(now, hold.as_ref(), meta, &car);
-        // Kick reports a verified physical lever override; external receiver
-        // echoes retain their existing confirmed-turn exception.
-        let tbt_turn_hold = !spas
-            && !kick
-            && native_hold
-            && hold.as_ref().is_some_and(|h| h.source == "turn")
-            && self.automatic.journey.active.is_some();
-        // A confirmed TBT lamp is kept by the comma-side lease; a receiver
-        // one-touch ending must not erase the ongoing turn.
-        let continuing_turn = tbt_turn_hold
-            && hold.as_ref().is_some_and(|h| {
-                self.activated_id.as_deref() == Some(&h.id)
-                    && peer_fresh
-                    && matches!(feedback.state, "ready" | "waiting" | "driver_override")
-                    && feedback.accepted_id.as_ref().is_none_or(|a| *a == h.id)
-            });
         let hold = self
             .policy
-            .acknowledged(
-                now,
-                self.activated_id.as_deref(),
-                peer_override && !tbt_turn_hold,
-            )
+            .acknowledged(now, self.activated_id.as_deref(), peer_override)
             .cloned();
         let acknowledged = hold.as_ref().is_some_and(|h| {
             peer_fresh
@@ -640,12 +584,9 @@ impl Worker {
                     feedback.state,
                     "ready" | "waiting" | "waiting_previous_signal"
                 )
-        }) || continuing_turn;
+        });
         let (left, right) = (cs.get_left_blinker(), cs.get_right_blinker());
         if !acknowledged {
-            if self.activated_id.is_some() {
-                self.release_until = now + 0.8;
-            }
             self.activated_id = None;
         } else if let Some(h) = &hold {
             if (h.direction == Side::Left && left && !right)
@@ -663,10 +604,8 @@ impl Worker {
             self.activated_id.take(),
             ok,
         );
-        if feedback.state == "driver_override" && !continuing_turn {
-            self.release_until = 0.;
-        }
-        if !taps.is_empty() || ((spas || !native_hold) && feedback.state == "driver_override") {
+        let mut taps = Vec::new();
+        if feedback.state == "driver_override" {
             self.automatic.pending = None;
             self.automatic.journey.pending = None;
             self.automatic.journey.active = None;
@@ -744,53 +683,6 @@ impl Worker {
                 ""
             },
         });
-        let devices = bluetooth.devices(now);
-        // Physical, local-only service test: a fresh nonce permits one tap
-        // while parked, rechecking P/standstill/control for its whole lease.
-        if ble {
-            let trial = read_json(&Path::new(RUNTIME).join("b1-park-test.json"));
-            let id = trial.get("id").and_then(Value::as_str).map(str::to_owned);
-            let time = trial
-                .get("time")
-                .and_then(Value::as_f64)
-                .unwrap_or(f64::NAN);
-            let direction = trial
-                .get("direction")
-                .and_then(Value::as_str)
-                .and_then(Side::parse);
-            if id.is_some() && id != self.last_trial && fresh(time, now, 0.4) {
-                if let (Some(text), Some(_)) = (&id, direction) {
-                    if text.starts_with("park-test:") {
-                        self.last_trial.clone_from(&id);
-                        self.trial_until = now + 1.;
-                    }
-                }
-            }
-            if now < self.trial_until {
-                let engaged = control.is_some_and(|cc| {
-                    cc.get_enabled() || cc.get_lat_active() || cc.get_long_active()
-                }) || selfdrive.is_some_and(|ss| ss.get_enabled() || ss.get_active());
-                ok = ok
-                    && gear == "park"
-                    && cs.get_standstill()
-                    && f64::from(cs.get_v_ego()).abs() < 0.01
-                    && !engaged;
-                taps = match (ok, &id, direction) {
-                    (true, Some(text), Some(d))
-                        if id == self.last_trial && fresh(time, now, 0.4) =>
-                    {
-                        vec![Command {
-                            id: text.clone(),
-                            time,
-                            direction: d,
-                            device: None,
-                        }]
-                    }
-                    _ => Vec::new(),
-                };
-                hold = None;
-            }
-        }
         // wire_hold: observation and low-speed TBT holds travel as "lane".
         let origin = hold.as_ref().map(|h| h.source.clone());
         let wire = hold.clone().map(|mut h| {
@@ -805,10 +697,8 @@ impl Worker {
             hold: wire,
             events: taps,
             turn_phase: self.automatic.reason,
-            devices,
             activated: self.activated_id.is_some(),
             relights: self.policy.relights,
-            b1_hold: ble && !native_hold,
             turn_position: false,
             tbt_phase: self.tbt.reason,
             observation_phase: observed_source,
@@ -816,24 +706,18 @@ impl Worker {
         });
         if let (Some(vh), Some(h)) = (&voice_hold, &hold) {
             if vh.id == h.id {
-                // The board's own lamp observation can supply the missing lamp sample.
-                let receiver = if ble && feedback.lamps.is_some() {
-                    feedback.accepted_id.clone()
-                } else {
-                    self.activated_id.clone()
-                };
                 let confirmation = ok
                     && acknowledged
                     && self
                         .voice
-                        .confirmed(Some(h), receiver.as_deref(), feedback, &car);
+                        .confirmed(Some(h), self.activated_id.as_deref(), feedback, &car);
                 let tap = self.voice_tap.sent(now, feedback, ok);
                 let _ = atomic_json(
                     &Path::new(ASSISTANT_LANE_ROOT).join("signal.json"),
                     &json!({"id": self.voice.request, "route": self.voice.route,
                         "direction": self.voice.direction.map(Side::name), "time": now,
                         "confirmed": confirmation,
-                        "board_lamp": ble && confirmation && feedback.lamps.is_some(), "tap": tap}),
+                        "tap": tap}),
                 );
             }
         }
@@ -845,8 +729,7 @@ impl Worker {
             let tap = self.observation_feedback.sent(now, feedback, ok);
             let mut value = json!({"stamp": now, "mode": mode, "fingerprint": self.fingerprint,
                 "direction": direction, "tap": tap,
-                "override": native_hold && (self.activated_id.is_some() || now < self.release_until
-                    || (self.policy.suppressed && self.release_until > 0.))});
+                "override": false});
             // carrot a31a59ca2: when the Kick first sent this observed
             // request, so the observer's 2 s minimum starts at the lamp.
             if let (true, true, Some(h), Some(first)) =

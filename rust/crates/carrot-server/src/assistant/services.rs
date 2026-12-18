@@ -315,7 +315,7 @@ pub fn job(action: &str) -> Option<Job> {
     Some(Job { title, effect, body })
 }
 
-const PANELS: [&str; 17] = ["tools", "car_select", "language", "web_settings", "device_info", "bluetooth", "assistant",
+const PANELS: [&str; 16] = ["tools", "car_select", "language", "web_settings", "device_info", "assistant",
     "git_branch", "git_log", "git_reset_repo", "restore_settings", "qr_backup_settings", "qr_restore_settings",
     "copy_settings", "view_settings", "egpu", "naver_map"];
 const REQUESTED: [&str; 4] = ["reboot", "rebuild_all", "reset_calib", "server_tmux_log"];

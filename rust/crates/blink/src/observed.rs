@@ -169,7 +169,6 @@ impl BoundaryEvents {
             } else {
                 Side::Right
             },
-            device: None,
         }]
     }
 }

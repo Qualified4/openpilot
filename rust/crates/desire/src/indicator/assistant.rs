@@ -1,6 +1,6 @@
 //! One-shot assistant intent; the existing lane-change FSM still owns
 //! motion. Separate from physical remote input: a web authorization cannot
-//! impersonate a Bluetooth button, steering torque or a lamp acknowledgement.
+//! impersonate a physical button, steering torque or a lamp acknowledgement.
 //! Port of carrot's `desire_lib/assistant_lane.py`.
 use super::echo::TapEcho;
 use crate::types::Car;

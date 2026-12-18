@@ -10,53 +10,10 @@ from blink_protocol import wire_record
 from test_blinker import setup, packet
 
 
-def update(p, t=10., mode=1, commands=(), **kw):
-  values = dict(now=t, mode=mode, ok=True, commands=commands, speed=0., angle=0., gear='drive', remote=True)
+def update(p, t=10., mode=1, **kw):
+  values = dict(now=t, mode=mode, ok=True, gear='drive')
   values.update(kw)
   return p.update(**values)
-
-
-def event(t=10., direction='left', ident='a'):
-  return dict(id=ident, time=t, direction=direction)
-
-
-@pytest.mark.parametrize('mode,speed,held', [(0,0,False),(1,0,True),(1,5/3.6,True),(2,0,True),(1,6/3.6,False)])
-def test_manual_threshold_and_mode(mode,speed,held):
-  taps, hold = update(Policy(), mode=mode, speed=speed, commands=[event()])
-  assert bool(hold) == held
-  assert bool(taps) != held
-
-
-def test_manual_hold_survives_departure_then_completes_turn():
-  p = Policy()
-  update(p, commands=[event()])
-  assert update(p,t=11,speed=3)[1]
-  assert update(p,t=12,speed=3,angle=40)[1]
-  assert update(p,t=13,speed=3,angle=5)[1]
-  assert update(p,t=13.41,speed=3,angle=5)[1] is None
-
-
-def test_wrong_direction_steering_does_not_complete_selected_turn():
-  p = Policy()
-  update(p,commands=[event()])
-  update(p,t=11,speed=3,angle=-60)
-  update(p,t=12,speed=3,angle=0)
-  assert update(p,t=13,speed=3)[1]
-
-
-def test_same_button_cancels_opposite_switches_and_duplicates_do_nothing():
-  p = Policy()
-  _, first = update(p,commands=[event()])
-  assert update(p,t=10.1,commands=[event()])[1]['id'] == first['id']
-  assert update(p,t=10.2,commands=[event(10.2,'right','b')])[1]['direction'] == 'right'
-  assert update(p,t=10.3,commands=[event(10.3,'right','c')])[1] is None
-
-
-@pytest.mark.parametrize('kw', [dict(ok=False),dict(mode=0),dict(remote=False),dict(gear='reverse'),dict(angle=float('nan')),dict(t=311)])
-def test_manual_hold_cancel_paths(kw):
-  p=Policy()
-  update(p,commands=[event()])
-  assert update(p,**kw)[1] is None
 
 
 @pytest.mark.parametrize('kind,mode,allowed',[('turn',1,True),('turn',2,True),('lane',1,False),('lane',2,True)])
@@ -81,17 +38,6 @@ def test_no_join_at_startup_setting_change_or_after_stale_model():
   assert update(p,t=17,mode=2,automatic=('turn','left'))[1]
 
 
-def test_manual_cancel_suppresses_current_automatic_episode():
-  p=Policy()
-  update(p)
-  update(p,t=11,automatic=('turn','left'))
-  assert update(p,t=12,commands=[event(12)],automatic=('turn','left'))[1] is None
-  assert update(p,t=13,automatic=('turn','left'))[1] is None
-  update(p,t=14)
-  assert update(p,t=15,automatic=('turn','left'))[1]
-
-
-
 def test_reverse_waits_for_actual_idle_and_keeps_only_latest(tmp_path):
   clock,bus,c=setup(tmp_path)
   c.accept(packet())
@@ -110,18 +56,17 @@ def test_reverse_waits_for_actual_idle_and_keeps_only_latest(tmp_path):
   assert c.pending['id']=='third' and c.queued is None
 
 
-@pytest.mark.parametrize('fault',['driver','guard','disconnect','timeout'])
+@pytest.mark.parametrize('fault',['driver','guard','timeout'])
 def test_waiting_intention_revoked_without_later_replay(tmp_path,fault):
   clock,bus,c=setup(tmp_path)
   c.owned=dict(original=bus.original,until=20)
   bus.idle=False
-  p=packet('right');p['events'][0]['device']='remote';p['devices']=['remote']
+  p=packet('right')
   c.accept(p)
   assert c.queued
   clock[0]=11.1
   bus.latest[0x3c1]=(clock[0],bytes(8) if fault=='driver' else bus.original)
   if fault=='guard':c.guard_deadline=0
-  elif fault=='disconnect':c.accept(dict(token='session',ok=True,guard_deadline=11.4,events=[],devices=[]))
   elif fault=='timeout':clock[0]=14.3;c.guard_deadline=14.6;bus.latest[0x3c1]=(clock[0],bus.original)
   c.tick()
   assert c.queued is None and not bus.sent
@@ -135,39 +80,6 @@ def test_only_one_touch_can_is_sent_for_a_continuing_hold(tmp_path):
     c.accept(dict(token='session',ok=True,guard_deadline=clock[0]+.3,events=[],hold=h));c.tick()
   assert len(bus.sent)==6 and c.status['accepted_id']=='hold'
   assert bus.modes==[True,False]
-
-
-def test_native_hold_reader_clears_stale_and_preserves_unrelated_vehicles(tmp_path):
-  import json
-  from types import SimpleNamespace
-  from openpilot.selfdrive.carrot.bluetooth.physical import HoldReader,FINGERPRINT
-  path=tmp_path/'lease.json'
-  params=SimpleNamespace(get_int=lambda _:1)
-  reader=HoldReader(FINGERPRINT,params,path)
-  path.write_text(json.dumps(dict(stamp=10.,mode=1,fingerprint=FINGERPRINT,direction='left',override=True)))
-  assert reader.read(True,10.1)==2
-  assert reader.read(True,10.36)==1
-  assert reader.read(False,10.2)==1
-  assert HoldReader('other',params,path).read(True,10.1)==0
-  params.get_int=lambda _:0
-  assert reader.read(True,10.7)==0
-
-
-@pytest.mark.parametrize('value',[{}, {'stamp':float('nan')}, {'stamp':12}, {'stamp':10,'fingerprint':'other','mode':1,'direction':'left'}])
-def test_invalid_native_hold_lease_never_sets_hold(value):
-  from openpilot.selfdrive.carrot.bluetooth.physical import lease_value
-  assert lease_value(value,10.1)==0
-
-
-def test_unaccepted_start_expires_without_becoming_invisible_toggle():
-  p=Policy()
-  update(p,commands=[event()])
-  assert p.acknowledged(13.9,None)
-  assert p.acknowledged(14.01,None) is None
-  assert update(p,t=15,commands=[event(15,'left','next')])[1]
-  held=p.hold
-  assert p.acknowledged(20,held['id'])
-  assert p.acknowledged(20,held['id'],driver_override=True) is None
 
 
 @pytest.mark.parametrize('direction,desire', [('left','turnLeft'),('right','turnRight')])
@@ -217,17 +129,6 @@ def test_audio_cue_cancel_before_entry_and_stale_recovery():
   assert a.update(12,1,True,12.,'left','turn left','none')
   assert a.update(12.1,1,False,0.,'none','','none') is None
   assert a.update(12.2,1,True,12.,'left','turn left','turnLeft') is None
-
-
-def test_audio_cue_same_button_cancel_does_not_restart_on_turn_entry():
-  from blink_policy import AutomaticSignals
-  a,p=AutomaticSignals(),Policy()
-  a.update(10,1,True,0.,'none','none','none');update(p)
-  auto=a.update(11,1,True,11.,'left','turn left','none')
-  assert update(p,t=11,automatic=auto)[1]
-  assert update(p,t=11.1,automatic=auto,commands=[event(11.1)])[1] is None
-  auto=a.update(12,1,True,11.,'left','turn left','turnLeft')
-  assert update(p,t=12,automatic=auto)[1] is None
 
 
 def test_mode_two_lane_start_still_waits_and_does_not_join_on_setting_change():
@@ -288,7 +189,7 @@ def test_actual_source_loop_starts_from_audio_cue_before_model_turn(monkeypatch)
   from contextlib import nullcontext
   from types import SimpleNamespace as NS
   from test_blinker import Vehicle
-  from openpilot.selfdrive.carrot.bluetooth import model
+  import blink_files as model
   clock,sent=[10.],[]
   sm=Vehicle()
   sm['modelV2']=NS(meta=NS(desire='none',autoTurnSignal='none',autoTurnSignalLaneChange=False))
@@ -320,7 +221,6 @@ def test_actual_source_loop_starts_from_audio_cue_before_model_turn(monkeypatch)
   monkeypatch.setattr(source.time,'monotonic',lambda:clock[0])
   monkeypatch.setattr(source.time,'sleep',lambda _:None)
   monkeypatch.setattr(model,'read_json',lambda *a:{})
-  monkeypatch.setattr(model,'config',dict)
   monkeypatch.setattr(model,'atomic_json',lambda *a:None)
   source.main(0)
   assert sent[0]['hold'] is None
@@ -490,7 +390,7 @@ def test_tbt_source_preserves_confirmed_hold_through_receiver_override(monkeypat
   from contextlib import nullcontext
   from types import SimpleNamespace as NS
   from test_blinker import Vehicle
-  from openpilot.selfdrive.carrot.bluetooth import model
+  import blink_files as model
 
   clock, sent, leases = [10.], [], []
   received = set()
@@ -539,7 +439,6 @@ def test_tbt_source_preserves_confirmed_hold_through_receiver_override(monkeypat
   monkeypatch.setattr(source.time, 'monotonic', lambda: clock[0])
   monkeypatch.setattr(source.time, 'sleep', lambda _: None)
   monkeypatch.setattr(model, 'read_json', lambda *args: {})
-  monkeypatch.setattr(model, 'config', dict)
   monkeypatch.setattr(model, 'atomic_json', lambda path, value: leases.append(value) if path.name == 'physical-hold.json' else None)
   source.main(0)
   assert len(leases) == 100
@@ -574,7 +473,7 @@ def test_voice_hold_never_rejoins_same_request(fault):
   assert select() is None
 
 @pytest.mark.parametrize('direction,bit', [('left',1), ('right',2)])
-def test_b1_voice_uses_receiver_lamps_when_vehicle_port_has_none(direction, bit):
+def test_voice_requires_actual_vehicle_lamps(direction, bit):
   from types import SimpleNamespace as NS
   from blink_voice import VoiceLaneSignal
   source = VoiceLaneSignal()
@@ -588,7 +487,8 @@ def test_b1_voice_uses_receiver_lamps_when_vehicle_port_has_none(direction, bit)
   hold = {'id':'hold:1','source':'lane','direction':direction}
   assert source.bind(hold)
   for lamps in (0,1,2,3):
-    assert source.confirmed(hold, hold['id'], {'accepted_id':hold['id'],'lamps':lamps}, cs) == (lamps == bit)
-  assert not source.confirmed(hold, None, {'accepted_id':None,'lamps':bit}, cs)
+    cs.leftBlinker, cs.rightBlinker = bool(lamps & 1), bool(lamps & 2)
+    assert source.confirmed(hold, hold['id'], {'accepted_id':hold['id']}, cs) == (lamps == bit)
+  assert not source.confirmed(hold, None, {'accepted_id':None}, cs)
   setattr(cs, ('right' if direction=='left' else 'left')+'Blinker', True)
-  assert not source.confirmed(hold, hold['id'], {'accepted_id':hold['id'],'lamps':bit}, cs)
+  assert not source.confirmed(hold, hold['id'], {'accepted_id':hold['id']}, cs)

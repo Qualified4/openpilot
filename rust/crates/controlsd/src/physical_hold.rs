@@ -1,10 +1,9 @@
 //! Fresh opt-in hold lease for the existing Hyundai 0x1EA indicator fields.
-//! Port of carrot's `carrot/bluetooth/physical.py`.
 use crate::{parameters::Parameters, Error};
 use serde_json::Value;
 use std::path::PathBuf;
 
-pub const HOLD_PATH: &str = "/dev/shm/carrot-bluetooth/physical-hold.json";
+pub const HOLD_PATH: &str = "/dev/shm/carrot-indicator/physical-hold.json";
 /// `HyundaiExtFlags.CANFD_INDICATOR_HOLD`: the camera's ADRV_0x1EA is DLC 32.
 pub const CANFD_INDICATOR_HOLD: u32 = 1 << 19;
 

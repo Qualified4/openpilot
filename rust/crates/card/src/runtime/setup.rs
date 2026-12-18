@@ -165,7 +165,6 @@ pub fn initialize(
     let tail = crate::cruise::CruiseCarrot::new(
         prepared.params.get_root_as_reader::<car_params::Reader>()?,
         Params::for_runtime()?,
-        Path::new("/dev/shm/carrot-bluetooth"),
         super::io::monotonic(),
     )?;
     let card = Card::new(

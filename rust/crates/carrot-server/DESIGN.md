@@ -79,7 +79,7 @@ and installer routes are not represented as Python module installation.
 
 The complete 27-family server remains unfinished. Subsequent committed
 comparisons cover multipart restore, SSH keys, Mapbox tokens, eGPU model,
-Xiaoge proxy, popular values, Bluetooth and screenrecord HTTP adapters, plus
+Xiaoge proxy, popular values, screenrecord HTTP adapters, plus
 expanded request framing/charset/compression and Web Sound transport. Their
 exact coverage, identities and provider limits are recorded in
 `docs/naver/rust-carrot-server-225.md`; the earlier counts above describe the

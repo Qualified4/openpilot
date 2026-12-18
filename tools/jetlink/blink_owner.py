@@ -1,4 +1,4 @@
-"""First-ready physical indicator ownership shared by comma BLE and USB sources."""
+"""First-ready physical indicator ownership shared by indicator sources."""
 import json
 import math
 import os
@@ -6,7 +6,7 @@ from pathlib import Path
 import secrets
 import time
 
-DIRECTORY = Path('/dev/shm/carrot-bluetooth')
+DIRECTORY = Path('/dev/shm/carrot-indicator')
 GRACE = .9  # Longer than the old receiver's command lease and in-flight send.
 
 

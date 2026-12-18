@@ -66,7 +66,6 @@ impl Publication {
         output: Output<'_>,
         sources: Sources<'_>,
         config: impl FnMut() -> Config,
-        command: impl FnMut(bool) -> Option<String>,
     ) -> Result<Messages, Error> {
         let (lat_action_t, long_action_t) = state.action_times();
         let velocity = f64::from(sources.car.get_v_ego());
@@ -123,7 +122,7 @@ impl Publication {
                 [false; 2]
             },
         )?;
-        self.desire.update(&input, config, command)?;
+        self.desire.update(&input, config)?;
         let event::ModelV2(data) = model.get_root::<event::Builder>()?.which()? else {
             return Err(Error::Contract("model output event"));
         };
@@ -242,7 +241,6 @@ mod curvature_seed_tests {
                     indicator: Indicator::default(),
                 },
                 Config::default,
-                |_| None,
             )
             .unwrap();
         let event = messages

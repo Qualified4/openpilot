@@ -3,23 +3,6 @@ use super::{CruiseCarrot, Number};
 use crate::core::Error;
 use openpilot_cereal::car_capnp::car_state::{self, button_event::Type as Button};
 
-const REMOTE_BUTTONS: [&str; 5] = [
-    "accelCruise",
-    "decelCruise",
-    "gapAdjustCruise",
-    "lfaButton",
-    "cancel",
-];
-fn remote_button(remote: &str) -> Option<Button> {
-    match remote {
-        "accelCruise" => Some(Button::AccelCruise),
-        "decelCruise" => Some(Button::DecelCruise),
-        "gapAdjustCruise" => Some(Button::GapAdjustCruise),
-        "lfaButton" => Some(Button::LfaButton),
-        "cancel" => Some(Button::Cancel),
-        _ => None,
-    }
-}
 fn name(button: Button) -> &'static str {
     match button {
         Button::Unknown => "unknown",
@@ -52,21 +35,12 @@ impl CruiseCarrot {
         &mut self,
         cs: car_state::Reader<'_>,
         speed: Number,
-        remote: Option<&str>,
+        voice_accel: bool,
     ) -> Result<(Number, Button, bool), Error> {
         let mut speed = speed;
         let mut button = Button::Unknown;
-        if let Some(base) = remote.and_then(|r| r.strip_suffix("Long")) {
-            if REMOTE_BUTTONS.contains(&base) {
-                let bt = remote_button(base).ok_or(Error::Numeric)?;
-                if [Button::AccelCruise, Button::DecelCruise].contains(&bt) {
-                    speed = long_speed(speed, bt);
-                }
-                return Ok((speed, bt, true));
-            }
-        }
-        let events: Vec<(Button, bool)> = if let Some(bt) = remote.and_then(remote_button) {
-            vec![(bt, true), (bt, false)]
+        let events: Vec<(Button, bool)> = if voice_accel {
+            vec![(Button::AccelCruise, true), (Button::AccelCruise, false)]
         } else {
             cs.get_button_events()?
                 .iter()
@@ -105,7 +79,7 @@ impl CruiseCarrot {
             {
                 self.s.button_cnt = 1;
                 self.s.button_prev = u16::from(bt);
-                self.s.button_big_step = remote.is_none()
+                self.s.button_big_step = !voice_accel
                     && [Button::AccelCruise, Button::DecelCruise].contains(&bt)
                     && cs.get_cruise_speed_big_step();
                 self.s.button_long_time = i64::from(self.s._cruise_button_long_delay)
@@ -251,15 +225,6 @@ impl CruiseCarrot {
         speed: Number,
         now: f64,
     ) -> Result<Number, Error> {
-        let allowed = cs.get_can_valid()
-            && cs.get_cruise_state()?.get_available()
-            && cs.get_gear_shifter()? == car_state::GearShifter::Drive
-            && cs.get_button_events()?.is_empty()
-            && self.s.button_cnt == 0;
-        let mut remote = self.commands.read(allowed, now);
-        if self.commands.is_repeat && !enabled {
-            remote = None;
-        }
         let voice = {
             let minimum = self.s._cruise_speed_min.max(if self.pcm_cruise {
                 30.
@@ -277,7 +242,6 @@ impl CruiseCarrot {
                 && !(cs.get_brake_pressed()
                     || cs.get_gas_pressed()
                     || !cs.get_button_events()?.is_empty()
-                    || remote.is_some()
                     || self.s.button_cnt != 0
                     || self.s._hold_interlock_active)
                 && self.s._soft_hold_active == 0
@@ -290,21 +254,8 @@ impl CruiseCarrot {
             self.assistant_speed
                 .read(now, allowed, current, minimum, self.s._cruise_speed_max)
         };
-        if voice.as_ref().is_some_and(|v| v.action == "speed_up") {
-            // Same RES/+ handling, without driver-attention input.
-            remote = Some("accelCruise".to_owned());
-        }
-        let (button_speed, button, long) = self.prepare_buttons(cs, speed, remote.as_deref())?;
-        let remote_enable = remote.as_deref().is_some_and(|r| {
-            [
-                "accelCruise",
-                "decelCruise",
-                "accelCruiseLong",
-                "decelCruiseLong",
-            ]
-            .contains(&r)
-        }) && !enabled
-            && !(remote.as_deref() == Some("decelCruise") && self.s._soft_hold_active > 0);
+        let voice_accel = voice.as_ref().is_some_and(|v| v.action == "speed_up");
+        let (button_speed, button, long) = self.prepare_buttons(cs, speed, voice_accel)?;
         let (mut speed, button, long) = self.carrot_command(speed, button, long)?;
         if let Some(target) = voice.as_ref().and_then(|v| v.target) {
             speed = Number::float(target);
@@ -430,7 +381,6 @@ impl CruiseCarrot {
                         levels = maximum;
                     }
                     let personality = if self.openpilot_longitudinal
-                        || remote.as_deref() == Some("gapAdjustCruise")
                         || cs.get_pcm_cruise_gap() == 0
                         || levels < maximum
                     {
@@ -520,20 +470,7 @@ impl CruiseCarrot {
                 | Button::PaddleRight => (),
             }
         }
-        if remote.as_deref() == Some("carrotCruise") {
-            self.s.carrot_cruise_active = true;
-        } else if remote.as_deref() == Some("paddleDecel") {
-            self.control(
-                -2,
-                CancelTimer::Bypass,
-                "Cruise off & Ready (Bluetooth paddle)",
-                false,
-                false,
-            );
-            self.s._paddle_decel_active = true;
-        } else if self.s._paddle_mode > 0
-            && [Button::PaddleLeft, Button::PaddleRight].contains(&button)
-        {
+        if self.s._paddle_mode > 0 && [Button::PaddleLeft, Button::PaddleRight].contains(&button) {
             if self.s._paddle_mode == 3 {
                 self.s.carrot_cruise_active = true;
             } else {
@@ -560,33 +497,6 @@ impl CruiseCarrot {
         let updated = self.update_cruise_state(cs, enabled, speed)?;
         if ![Button::SetCruise, Button::ResumeCruise].contains(&button) {
             speed = updated;
-        }
-        if remote
-            .as_deref()
-            .is_some_and(|r| ["cancel", "cancelLong"].contains(&r))
-        {
-            self.control(
-                -3,
-                CancelTimer::Bypass,
-                "Cruise off (Bluetooth cancel)",
-                true,
-                true,
-            );
-        } else if remote_enable
-            && !cs.get_brake_pressed()
-            && !cs.get_gas_pressed()
-            && self.s._activate_cruise >= 0
-        {
-            self.control(
-                1,
-                CancelTimer::Bypass,
-                "Cruise on (Bluetooth button)",
-                false,
-                true,
-            );
-            if self.s._activate_cruise > 0 {
-                self.s._lat_enabled = true;
-            }
         }
         Ok(speed)
     }

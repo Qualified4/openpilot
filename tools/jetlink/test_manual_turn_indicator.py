@@ -192,7 +192,7 @@ def test_source_loop_uses_independent_option_with_lateral_control_off(monkeypatc
   from contextlib import nullcontext
   import blink_source as source
   from test_blinker import Vehicle
-  from openpilot.selfdrive.carrot.bluetooth import model
+  import blink_files as model
 
   clock, sent, received = [10.], [], set()
   sm = Vehicle(speed=5., engaged=False)
@@ -232,7 +232,6 @@ def test_source_loop_uses_independent_option_with_lateral_control_off(monkeypatc
   monkeypatch.setattr(source.time, 'monotonic', lambda: clock[0])
   monkeypatch.setattr(source.time, 'sleep', lambda _: None)
   monkeypatch.setattr(model, 'read_json', lambda *args: {})
-  monkeypatch.setattr(model, 'config', dict)
   monkeypatch.setattr(model, 'atomic_json', lambda *args: None)
   monkeypatch.setattr(source.Publisher, 'update', lambda *args, **kwargs: None)
   source.main(0)

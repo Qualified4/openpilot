@@ -14,7 +14,7 @@ def test_lease_rejects_invalid_or_unbounded_deadlines():
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Real fcntl ownership')
-@pytest.mark.parametrize('first', ['S3 BLE', 'CANable 2.0', 'PEAK PCAN-USB'])
+@pytest.mark.parametrize('first', ['CANable 2.0', 'PEAK PCAN-USB'])
 def test_first_ready_owns_and_departure_waits_for_old_receiver_expiry(tmp_path, first):
   clock = [10.]
   a, b = Owner(first, tmp_path, lambda: clock[0]), Owner('other', tmp_path, lambda: clock[0])
@@ -33,7 +33,7 @@ def test_first_ready_owns_and_departure_waits_for_old_receiver_expiry(tmp_path, 
 @pytest.mark.skipif(sys.platform != 'linux', reason='Real fcntl ownership')
 def test_stalled_owner_cannot_resume_after_other_adapter_takes_over(tmp_path):
   clock = [10.]
-  a, b = Owner('S3', tmp_path, lambda: clock[0]), Owner('CANable', tmp_path, lambda: clock[0])
+  a, b = Owner('PEAK', tmp_path, lambda: clock[0]), Owner('CANable', tmp_path, lambda: clock[0])
   assert a.acquire(True)
   clock[0] += GRACE+.01
   assert b.acquire(True)
@@ -57,7 +57,7 @@ def test_simultaneous_processes_choose_exactly_one_output(tmp_path):
   context = multiprocessing.get_context('fork')
   start, results = context.Event(), context.Queue()
   processes = [context.Process(target=_competing_owner, args=(tmp_path, start, results, name))
-               for name in ('S3 BLE', 'CANable 2.0', 'PEAK PCAN-USB')]
+               for name in ('CANable 2.0', 'PEAK PCAN-USB')]
   try:
     for process in processes:
       process.start()

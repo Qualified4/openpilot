@@ -168,7 +168,7 @@ test("Korean timeout guidance names the actual reboot menu without exposing work
   assert.equal(elements.get("egpuModelDetail").textContent, "eGPU 응답이 늦어 내부 모델을 선택했습니다.");
   const recovery = elements.get("egpuModelRecovery");
   assert.equal(recovery.hidden, false);
-  assert.ok(recovery.textContent.includes(strings.user_system));
+  assert.ok(recovery.textContent.includes(strings.nordic_device + " 탭 상단"));
   assert.ok(recovery.textContent.includes(strings.reboot));
   assert.match(recovery.textContent, /주차 후.*한 번.*다시 발생하면/);
 });

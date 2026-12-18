@@ -1,6 +1,5 @@
 //! Read-only, bounded automatic-indicator presentation shared by all
-//! displays, and the persistent Carrot-B1 link badge. Port of carrot's
-//! `common/indicator_display.py` and `selfdrive/ui/b1_badge.py`.
+//! displays. Port of carrot’s `common/indicator_display.py`.
 use crate::paint::color;
 use openpilot_ui_framework::{
     draw::{Draw, TextDraw},
@@ -26,7 +25,6 @@ fn origin(key: &str) -> Option<&'static str> {
         "model_path" => "모델 경로",
         "model_desire" => "모델 차선변경",
         "model_turn" => "모델 턴",
-        "bluetooth" => "BT 리모컨",
         _ => return None,
     })
 }
@@ -163,7 +161,6 @@ struct Reader {
 
 thread_local! {
     static READER: RefCell<Reader> = RefCell::new(Reader::default());
-    static BADGE: RefCell<(f64, Option<&'static str>)> = const { RefCell::new((0., None)) };
 }
 
 /// The current indication, re-read at most every 0.2 s.
@@ -222,113 +219,6 @@ pub fn draw(
         })?;
     }
     Ok(())
-}
-
-const B1_ENROLLED: &str = "/data/carrot/b1-monitor.json";
-const B1_STATUS: &str = "/dev/shm/carrot-b1-link.json";
-
-fn b1_label(state: &str) -> Option<(&'static str, (u8, u8, u8))> {
-    Some(match state {
-        "updating" => ("S3 · 업데이트", (96, 218, 243)),
-        "offline" => ("S3 · 연결 대기", (170, 178, 188)),
-        "auth" => ("S3 · 인증 중", (255, 197, 89)),
-        "missing" => ("S3 · CAN 대기", (202, 147, 255)),
-        "ready" | "waiting" => ("S3 · CAN 연결", (96, 232, 162)),
-        "sending" => ("S3 · 송신", (96, 218, 243)),
-        "driver_override" => ("S3 · 레버 우선", (255, 197, 89)),
-        "error" => ("S3 · CAN 오류", (252, 128, 110)),
-        _ => return None,
-    })
-}
-
-const B1_STATES: [&str; 9] = [
-    "updating",
-    "offline",
-    "auth",
-    "missing",
-    "ready",
-    "waiting",
-    "sending",
-    "driver_override",
-    "error",
-];
-
-/// `b1_badge.status`: `None` without an enrolled board.
-fn b1_status(now: f64) -> Option<&'static str> {
-    if !Path::new(B1_ENROLLED).is_file() {
-        return None;
-    }
-    let record = read_bounded(Path::new(B1_STATUS), 256);
-    let state = record.as_ref().and_then(|r| {
-        let time = r.get("time")?.as_f64()?;
-        let state = r.get("state")?.as_str()?;
-        if !(0. ..2.).contains(&(now - time)) {
-            return None;
-        }
-        B1_STATES.iter().copied().find(|s| *s == state)
-    });
-    Some(state.unwrap_or("offline"))
-}
-
-/// Persistent B1 link indicator on the home and driving screens.
-pub fn draw_b1_badge(
-    draw: &mut dyn Draw,
-    now: f64,
-    rect: Rect,
-    top: Option<f64>,
-    right_margin: Option<f64>,
-) -> Result<(), Error> {
-    let state = BADGE.with(|badge| {
-        let mut badge = badge.borrow_mut();
-        if now >= badge.0 {
-            badge.1 = b1_status(now);
-            badge.0 = now + 0.35;
-        }
-        badge.1
-    });
-    let Some((label, (r, g, b))) = state.and_then(b1_label) else {
-        return Ok(());
-    };
-    let (rx, ry, rw) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.width));
-    let size = if rw >= 1200. { 24. } else { 16. };
-    let width = size * 8.;
-    let mut x = rx + rw * 0.72 - width / 2.;
-    let mut y = ry + size * 0.55;
-    if let Some(top) = top {
-        y = ry + top;
-    }
-    if let Some(margin) = right_margin {
-        x = rx + rw - margin - width;
-    }
-    draw.rounded(
-        Rect {
-            x: float(x),
-            y: float(y),
-            width: float(width),
-            height: float(size * 1.55),
-        },
-        0.7,
-        color(10, 18, 25, 220),
-    )?;
-    draw.circle(
-        Point {
-            x: float(x + size * 0.62),
-            y: float(y + size * 0.77),
-        },
-        float(size * 0.19),
-        color(r, g, b, 255),
-    )?;
-    draw.text(TextDraw {
-        font: Font::Display,
-        text: label,
-        position: Point {
-            x: float(x + size * 1.05),
-            y: float(y + size * 0.24),
-        },
-        size: float(size),
-        spacing: 0.,
-        color: color(255, 255, 255, 255),
-    })
 }
 
 #[cfg(test)]

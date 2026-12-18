@@ -1,6 +1,6 @@
 use super::{
     ButtonType, CarInputs, CarSpecificEvents, CarSpecificParams, Error, GearShifter,
-    BLUETOOTH_CANCEL, MAX_CTRL_SPEED, PARK_SHUTDOWN_HOLD_FRAMES,
+    MAX_CTRL_SPEED, PARK_SHUTDOWN_HOLD_FRAMES,
 };
 use crate::{events::Catalog, state::EventType};
 use openpilot_cereal::log_capnp::onroad_event::EventName;
@@ -73,12 +73,6 @@ impl CarSpecificEvents {
             (cs.invalid_lkas_setting, EventName::InvalidLkasSetting),
             (cs.low_speed_alert, EventName::BelowSteerSpeed),
             (cs.button_enable, EventName::ButtonEnable),
-            (
-                self.cp.pcm_cruise
-                    && cs.activate_cruise == BLUETOOTH_CANCEL
-                    && prev.activate_cruise != BLUETOOTH_CANCEL,
-                EventName::ButtonCancel,
-            ),
         ];
         events.extend(
             gates

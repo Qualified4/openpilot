@@ -197,7 +197,6 @@ def test_lamp_and_synthesized_stalk_feedback_cannot_request_steering(monkeypatch
   monkeypatch.setattr(dh, 'Params', lambda: N())
   t = TestDesireHelperDriverIntent()
   t.setup_method()
-  t.helper.bluetooth_commands = N(read=lambda **kw: None)
   t.carrot_man.atcType = 'none'
   t.helper.boundary_indicator.blocked = 1
   from openpilot.selfdrive.controls.tests.test_desire_helper import make_car_state
@@ -228,7 +227,7 @@ def test_actual_source_loop_journals_then_taps_legacy_or_holds_observation(monke
   from contextlib import nullcontext
   import blink_source as source
   from test_blinker import Vehicle
-  from openpilot.selfdrive.carrot.bluetooth import model
+  import blink_files as model
 
   clock, sent, saved = [10.0], [], []
   sm = Vehicle()
@@ -299,7 +298,6 @@ def test_actual_source_loop_journals_then_taps_legacy_or_holds_observation(monke
   monkeypatch.setattr(source.time, 'monotonic', lambda: clock[0])
   monkeypatch.setattr(source.time, 'sleep', lambda _: None)
   monkeypatch.setattr(model, 'read_json', lambda *a: {})
-  monkeypatch.setattr(model, 'config', dict)
   monkeypatch.setattr(model, 'atomic_json', lambda path, value: saved.append((path, value)))
   source.main(0)
   events = [e for v in sent for e in v['events']]
@@ -384,7 +382,6 @@ def test_desire_helper_observes_manual_motion_during_navigation_preparation(monk
   t.helper.boundary_indicator_supported = True
   t.helper.boundary_indicator_enabled = True
   t.helper._update_params_periodic = lambda: None
-  t.helper.bluetooth_commands = N(read=lambda **kw: None)
   cs, md = scene()
   # The real helper passes the navigation-independent admission to the detector.
   seen = []

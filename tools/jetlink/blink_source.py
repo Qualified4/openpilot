@@ -1,4 +1,4 @@
-"""Low-priority source for explicit Bluetooth physical-indicator mappings."""
+"""Low-priority source for automatic physical indicators."""
 import json
 from pathlib import Path
 import select
@@ -53,29 +53,7 @@ def turn_heading(sm, now):
                                   pose.orientationNED.valid and finite(pose.orientationNED.z)) else None
 
 
-class Events:
-  def __init__(self, started):
-    self.started = started
-
-  def read(self, journal, settings, status, learning, cancelled, now):
-    if not fresh(status.get('time'), now):
-      return []
-    result = []
-    for event in journal.get('events', [])[-64:]:
-      if not isinstance(event, dict) or not fresh(event.get('time'), now) or event['time'] < self.started:
-        continue
-      mac, action = event.get('address'), event.get('action')
-      device = settings.get('devices', {}).get(mac, {})
-      if (device.get('enabled') is not True or mac not in status.get('grabbed', []) or
-          action not in ('blinkerLeft', 'blinkerRight') or action not in device.get('mapping', {}).values() or
-          event.get('repeat') or event['time'] <= cancelled.get(mac, 0) or
-          (learning.get('address') == mac and learning.get('until', 0) > now)):
-        continue
-      result.append({'id': event['id'], 'time': event['time'], 'direction': 'left' if action=='blinkerLeft' else 'right', 'device':mac})
-    return result[-4:]
-
-
-def main(fd, spas=False, ble=False):
+def main(fd, spas=False):
   if spas:
     import os
     try:
@@ -84,28 +62,22 @@ def main(fd, spas=False, ble=False):
     except OSError:
       pass
   from openpilot.cereal import messaging
-  from openpilot.selfdrive.carrot.bluetooth.model import RUNTIME, config, read_json, atomic_json
-  from openpilot.selfdrive.carrot.bluetooth.physical import HOLD_PATH
+  from blink_files import RUNTIME, HOLD_PATH, read_json, atomic_json
   from openpilot.common.params import Params
   from openpilot.cereal import car
   with car.CarParams.from_bytes(Params().get('CarParams')) as cp:
     fingerprint = cp.carFingerprint
     front_radar_available = not getattr(cp, 'radarUnavailable', True)
-    if ble and getattr(cp, 'passive', False):
-      return
     if spas:
       from opendbc.car.hyundai.values import HyundaiFlags
       if cp.brand != 'hyundai' or not cp.flags & HyundaiFlags.CANFD_SPAS_BLINKERS or cp.passive:
         return
-  if not spas and not ble and json.loads(PACKAGE_CONFIG.read_text()).get('fingerprint') != fingerprint:
+  if not spas and json.loads(PACKAGE_CONFIG.read_text()).get('fingerprint') != fingerprint:
     return
   sock = socket.socket(fileno=fd)
   sock.setblocking(False)
   sm = messaging.SubMaster(['carState', 'carControl', 'selfdriveState', 'pandaStates', 'modelV2', 'carrotMan', 'livePose', 'radarState',
                              'gpsLocation', 'gpsLocationExternal', 'carrotNavi'])
-  events = Events(time.monotonic())
-  trial_until = 0.
-  last_trial = None
   policy, params = Policy(), Params()
   automatic = AutomaticSignals()
   voice, voice_tap = VoiceLaneSignal(), ObservationFeedback()
@@ -141,18 +113,7 @@ def main(fd, spas=False, ble=False):
         feedback = {}
     sm.update(0)
     now = time.monotonic()  # SubMaster assigns receive timestamps during update.
-    ok = vehicle_ready(sm, now, fingerprint, spas or ble)
-    status = read_json(RUNTIME/'status.json', {})
-    settings, learning, cancelled = config(), read_json(RUNTIME/'learn.json', {}), read_json(RUNTIME/'cancelled.json', {})
-    commands = events.read(read_json(RUNTIME/'blinker.json', {}), settings, status, learning, cancelled, now)
-    remote = False
-    if policy.hold and policy.hold['source'] == 'bluetooth' and fresh(status.get('time'), now):
-      mac = policy.hold.get('device')
-      device = settings.get('devices', {}).get(mac, {})
-      action = 'blinkerLeft' if policy.hold['direction'] == 'left' else 'blinkerRight'
-      remote = (mac in status.get('grabbed', []) and device.get('enabled') is True and
-                action in device.get('mapping', {}).values() and policy.hold['time'] > cancelled.get(mac, 0) and
-                not (learning.get('address') == mac and learning.get('until', 0) > now))
+    ok = vehicle_ready(sm, now, fingerprint, spas)
     cs = sm['carState']
     mode = params.get_int('AutoBlinkerControl')
     mode = mode if mode in (0, 1, 2) else 0
@@ -189,7 +150,7 @@ def main(fd, spas=False, ble=False):
                           valid=(auto_valid and fresh(sm.recv_time['carrotMan'], now, .35) and
                                  sm['carControl'].latActive and params.get_int('LaneChangeNeedTorque') == 0),
                           cs=cs, model=sm['modelV2'] if auto_fresh else None, nav=sm['carrotMan'] if auto_fresh else None,
-                          manual=bool(commands) or (fresh(feedback.get('stamp'), now, .35) and feedback.get('state') == 'driver_override'),
+                          manual=(fresh(feedback.get('stamp'), now, .35) and feedback.get('state') == 'driver_override'),
                           busy=auto is not None or (policy.hold is not None and tbt.phase not in ('waiting', 'changing', 'finishing')))
     if tbt_auto is not None:
       if tbt_auto[0] != 'tbt_display' or low_speed_ownership.ready(now, tbt.started, sm['modelV2'].meta,
@@ -208,7 +169,7 @@ def main(fd, spas=False, ble=False):
       allowed=(not spas and mode in (1, 2) and observation_enabled and ok and model_fresh and
                observation_allowed(cs, sm['carControl'], sm['modelV2'], observed_source, now, observation.owned is not None, own_tap) and
                (observation.owned is not None or fresh(feedback.get('stamp'), now, .35) and feedback.get('state') == 'ready')),
-      busy=bool(commands) or auto is not None or (policy.hold is not None and policy.hold['source'] != 'observation') or
+      busy=auto is not None or (policy.hold is not None and policy.hold['source'] != 'observation') or
            (fresh(feedback.get('stamp'), now, .35) and feedback.get('state') == 'driver_override'),
       record=record_ownership)
     if auto is None and observe_auto:
@@ -221,15 +182,14 @@ def main(fd, spas=False, ble=False):
       lambda record: atomic_json(ASSISTANT_LANE_ROOT/'indicator-device.json', record))
     voice_auto = voice.select(meta, cs,
       allowed=(mode == 2 and auto_valid and sm['carControl'].latActive),
-      peer_ready=peer_fresh and not feedback.get('lamps') and not feedback.get('accepted_id') and (
+      peer_ready=peer_fresh and not feedback.get('accepted_id') and (
         feedback.get('state') == 'ready' or (spas and feedback.get('state') == 'waiting')), hold=policy.hold,
-      busy=(auto is not None or bool(commands) or not peer_fresh or feedback.get('state') == 'driver_override'))
+      busy=(auto is not None or not peer_fresh or feedback.get('state') == 'driver_override'))
     if voice_auto:
       auto = voice_auto
     local_observation = (auto is not None and auto[0] == 'observation') or (auto is None and (policy.hold is None or policy.hold['source'] == 'observation'))
     policy_valid = (ok and model_fresh) if local_observation else auto_valid
-    commands, hold = policy.update(now, mode, ok, commands, cs.vEgo, cs.steeringAngleDeg,
-                                  str(cs.gearShifter), remote, auto, policy_valid)
+    commands, hold = policy.update(now, mode, ok, str(cs.gearShifter), auto, policy_valid)
     if voice.bind(hold):
       # Persist ownership before sending, so a process restart cannot reinterpret the lamp as a lever press.
       record_ownership({'time': now, 'direction': 1 if voice.direction == 'left' else 2, 'voice_fingerprint':fingerprint})
@@ -237,8 +197,8 @@ def main(fd, spas=False, ble=False):
     voice_tap.prepare_tap(now, voice_hold, 0., cs)
     observation_feedback.prepare(now, hold, meta, cs)
     receiver_override = fresh(feedback.get('stamp'), now, .35) and feedback.get('state') == 'driver_override'
-    native_hold = not ble or fingerprint == 'HYUNDAI_IONIQ_5_PE'
-    tbt_turn_hold = bool(not spas and native_hold and hold and hold['source'] == 'turn' and automatic.journey.active)
+
+    tbt_turn_hold = bool(not spas and hold and hold['source'] == 'turn' and automatic.journey.active)
     # A confirmed TBT lamp is maintained by the comma-side lease. Receiver
     # one-touch ownership ending must not erase the ongoing turn. This cannot
     # activate a hold whose initial send and lamp were never acknowledged.
@@ -258,7 +218,7 @@ def main(fd, spas=False, ble=False):
     activated_id = observation_feedback.activation(now, hold, cs, feedback, acknowledged, activated_id, ok)
     if feedback.get('state') == 'driver_override' and not continuing_turn:
       release_until = 0.
-    if commands or ((spas or not native_hold) and feedback.get('state') == 'driver_override'):
+    if commands or (spas and feedback.get('state') == 'driver_override'):
       automatic.pending = None
       automatic.journey.pending = None
       automatic.journey.active = None
@@ -284,28 +244,10 @@ def main(fd, spas=False, ble=False):
       peer=feedback.get('state') if fresh(feedback.get('stamp'), now, .35) else 'missing',
       automatic=automatic, tbt=tbt, tbt_enabled=tbt_enabled and auto_fresh, front_clear=front_clear,
       observed_source=observed_source, auto_valid=auto_valid, atc_type=sm['carrotMan'].atcType if auto_fresh else '')
-    devices = [mac for mac in status.get('grabbed', []) if fresh(status.get('time'), now) and
-               settings.get('devices', {}).get(mac, {}).get('enabled') is True and
-               not (learning.get('address') == mac and learning.get('until', 0) > now)]
-    # Physical, local-only service test. A fresh nonce permits one tap while
-    # parked. Keep checking P/standstill/control state for its whole lease.
-    if ble:
-      trial = read_json(RUNTIME/'b1-park-test.json', {})
-      if isinstance(trial, dict) and trial.get('id') != last_trial and fresh(trial.get('time'), now):
-        if isinstance(trial.get('id'), str) and trial['id'].startswith('park-test:') and trial.get('direction') in ('left','right'):
-          last_trial = trial['id']
-          trial_until = now + 1.
-      if now < trial_until:
-        cc, ss = sm['carControl'], sm['selfdriveState']
-        ok = (ok and str(cs.gearShifter)=='park' and cs.standstill and abs(cs.vEgo)<.01 and
-              not (cc.enabled or cc.latActive or cc.longActive or ss.enabled or ss.active))
-        commands = [trial] if ok and isinstance(trial, dict) and trial.get('id')==last_trial and fresh(trial.get('time'),now) else []
-        hold = None
     submitted = False
     try:
-      sock.send(encode({'stamp': now, 'ok': bool(ok), 'events': commands, 'hold': wire_hold(hold), 'devices':devices,
+      sock.send(encode({'stamp': now, 'ok': bool(ok), 'events': commands, 'hold': wire_hold(hold),
                         'activated':activated_id is not None, 'relights':policy.relights,
-                        'b1_hold':ble and fingerprint != 'HYUNDAI_IONIQ_5_PE',
                         'turn_phase':automatic.reason, 'turn_position':bool(automatic.journey.active and automatic.journey.active['target'] is not None),
                         'tbt_phase':tbt.reason, 'observation_phase':observed_source,
                         'indicator_origin':hold['source'] if hold else None}))
@@ -313,12 +255,9 @@ def main(fd, spas=False, ble=False):
     except BlockingIOError:
       pass  # Never buffer commands for delivery after congestion.
     if voice_hold and hold and hold['id'] == voice_hold['id']:
-      # The board's own lamp observation can supply the missing carState lamp sample.
-      receiver_hold = feedback.get('accepted_id') if ble and feedback.get('lamps') is not None else activated_id
-      confirmation = submitted and ok and acknowledged and voice.confirmed(hold, receiver_hold, feedback, cs)
+      confirmation = submitted and ok and acknowledged and voice.confirmed(hold, activated_id, feedback, cs)
       atomic_json(ASSISTANT_LANE_ROOT/'signal.json', {
         'id': voice.request, 'route': voice.route, 'direction': voice.direction, 'time': now, 'confirmed': bool(confirmation),
-        'board_lamp': bool(ble and confirmation and feedback.get('lamps') is not None),
         'tap': voice_tap.sent(now, feedback, submitted and ok)})
     if mode and not spas:
       atomic_json(HOLD_PATH, {'stamp':now, 'mode':mode, 'fingerprint':fingerprint,
@@ -329,4 +268,4 @@ def main(fd, spas=False, ble=False):
 
 
 if __name__ == '__main__':
-  main(int(sys.argv[1]), 'spas' in sys.argv[2:], 'ble' in sys.argv[2:])
+  main(int(sys.argv[1]), 'spas' in sys.argv[2:])

@@ -43,7 +43,7 @@ test('manual-only panels do not synthesize destructive clicks and an unrelated o
   assert.equal(clicks, 0);
   assert.equal(await module.openToolPanel('tools'), 'opened');
   existing = true;
-  await assert.rejects(module.openToolPanel('bluetooth'), /Close the current dialog/);
+  await assert.rejects(module.openToolPanel('web_settings'), /Close the current dialog/);
   assert.equal(clicks, 0);
 });
 

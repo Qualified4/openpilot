@@ -2462,32 +2462,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openpilot-bluetooth"
-version = "0.1.0"
-dependencies = [
- "capnp",
- "dbus",
- "dbus-tokio",
- "indexmap",
- "libc",
- "nix 0.31.3",
- "num-traits",
- "openpilot-cereal",
- "openpilot-logmessaged",
- "openpilot-managed-entry",
- "openpilot-messaging",
- "openpilot-runtime-version",
- "rustix",
- "serde",
- "serde_json",
- "signal-hook",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "openpilot-bootlog"
 version = "0.1.0"
 dependencies = [
@@ -2743,8 +2717,6 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "openpilot-beepd",
- "openpilot-blink",
- "openpilot-bluetooth",
  "openpilot-calibrationd",
  "openpilot-carrot-navi",
  "openpilot-carrot-state",
@@ -3086,7 +3058,6 @@ dependencies = [
  "capnp",
  "libc",
  "openpilot-cereal",
- "openpilot-desire",
  "openpilot-managed-entry",
  "openpilot-messaging",
  "openpilot-monitoring",

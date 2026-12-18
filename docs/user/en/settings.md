@@ -315,7 +315,7 @@ These settings describe the car, harness, and device hardware configuration. Do 
 
 `DriverMonitoringEnabled` defaults to ON and is available only through Carrot Web setting search. Search for the parameter name to find it. The OFF option is intended for an absent or failed DM camera; leaving the default ON unchanged is recommended. Turning it off stops normal-driving driver-monitoring alerts, monitoring-triggered force deceleration, and lockout, and may violate applicable laws or driving requirements depending on where and how the vehicle is used. Driver View keeps face preview with neutral enforcement. A Web OFF persists across drives and restarts until you manually turn the setting back ON. File and QR backups, restores and setting profiles exclude this value, so a backup from another device cannot turn monitoring off.
 
-Regardless of gear or speed, including at standstill, three distinct physical CANCEL presses, each separated by a release, within three seconds turn monitoring off for the current ignition session without changing `DriverMonitoringEnabled`. Gear and speed changes do not reset the count. Automatic-control CANCEL echoes and BT CANCEL do not count. Any received non-CANCEL vehicle-button event, whether a press or release, resets the sequence. Invalid or stale state, an input-stream gap, or timeout also resets it; an indistinguishable stock-ACC speed-button echo may reset progress too. The next ignition-on or manager/device restart clears only the temporary off state, so monitoring resumes only if the saved setting is ON. `DriverMonitoringMode` and `CarrotVisionEnabled` remain unchanged.
+Regardless of gear or speed, including at standstill, three distinct physical CANCEL presses, each separated by a release, within three seconds turn monitoring off for the current ignition session without changing `DriverMonitoringEnabled`. Gear and speed changes do not reset the count. Automatic-control CANCEL echoes do not count. Any received non-CANCEL vehicle-button event, whether a press or release, resets the sequence. Invalid or stale state, an input-stream gap, or timeout also resets it; an indistinguishable stock-ACC speed-button echo may reset progress too. The next ignition-on or manager/device restart clears only the temporary off state, so monitoring resumes only if the saved setting is ON. `DriverMonitoringMode` and `CarrotVisionEnabled` remain unchanged.
 
 `DriverMonitoringMode` applies while driver monitoring is on. It defaults to 0: stock comma camera monitoring criteria, or 15/30/45-second interaction monitoring when the camera is absent or failed. Mode 1 is for controlled experiments, with empty-road timing extensions and an interaction grace before camera warnings. A shared exception resets the usage restriction after one continuous second of valid Park, standstill and disengaged status. Mode changes apply live at roughly half-second intervals without rebooting. Switching preserves accumulated monitoring time, warning counts and lockout, and ends the previous interaction grace and forward-attention streak. See [driver monitoring and experimental-use conditions](driver-monitoring.md). `CarrotVisionEnabled` controls web road video independently. `DisableDM` remains migration-only; only its old value 2 video function is migrated once to `CarrotVisionEnabled`. Validated original `STEER_TOUCH_2AF` input on Hyundai/Kia/Genesis CAN-FD is supported without a vehicle-name whitelist, with held-contact and new-contact behavior depending on camera availability and mode.
 
@@ -327,9 +327,9 @@ See [Radar tracks and corner radar](radar.md) before changing radar modes.
 
 Manual lane-change detection retains an established approach when valid width returns within 0.15s of the last valid observation. The output stage uses the detector’s lane-admission decision. [Detailed behavior](lane-change.md)
 
-Find the hold and kick controls in Frequently used → CCNC & turn signals. The vehicle/CAN send mode is under Protected (vehicle & safety). Bluetooth remote automatic indication and its four trial controls are excluded from the default menu and search. The voice shortcut opens Lane Change Auto Blinker.
+Find the hold and kick controls in Frequently used → CCNC & turn signals. The vehicle/CAN send mode is under Protected (vehicle & safety). Automatic indication and its four trial controls are excluded from the default menu and search. The voice shortcut opens Lane Change Auto Blinker.
 
-Saved output and common indication settings are retained. `AutoBlinkerControl=0` disables automatic indication, so select the desired common features. Explicit Bluetooth indicator buttons produce a single tap in D. The independent hold/3/5/7-flash `CanfdBlinkerKickModelMode` setting is retired. Residual physical flashing after a SPAS request ends depends on the vehicle.
+Saved output and common indication settings are retained. `AutoBlinkerControl=0` disables automatic indication, so select the desired common features. The independent hold/3/5/7-flash `CanfdBlinkerKickModelMode` setting is retired. Residual physical flashing after a SPAS request ends depends on the vehicle.
 
 For manual lane changes and manual turns, Panda/SPAS delays normal completion until two seconds after the first transmission request. While transmission is preparing, normal completion can wait up to two seconds from observation start. Physical lever input, cruise cancellation, disabling the feature, opposite lamps and input or lane errors end the request immediately. Actual flash count requires vehicle verification.
 
@@ -366,7 +366,7 @@ Lane Change Auto Blinker is the parent switch for Auto Blinker for Model Lane Ch
 
 - `CanfdBlinkerKick` (Lane Change Auto Blinker): flashes the blinker for about 1 s toward the side the driver starts crossing a lane line without signalling. Uses the model lane lines; any speed in D; paused while a model lane change runs. Turning it on switches `CanfdBlinkerControl` off at the next boot.
 - `CanfdBlinkerKickMode` (send mode): 0 only after the ECU answers, 1 panda piggyback (default, sent right behind each stock SPAS frame), 2 direct 25 Hz, 3 direct 100 Hz. Modes 2/3 can cause CAN errors; switching between 1 and 2/3 applies at the next onroad start.
-- `CanfdBlinkerKickModel` (Auto Blinker for Model Lane Changes): one flash as a model lane change started by the remote, app, voice or navigation begins. The same-side lever is then ignored for at least 12 s.
+- `CanfdBlinkerKickModel` (Auto Blinker for Model Lane Changes): one flash as a model lane change started by the app, voice or navigation begins. The same-side lever is then ignored for at least 12 s.
 - `CanfdBlinkerMenuTest` (Blinker Command Test): 0 off, 1 left, 2 right. Pauses the parking ECU and keeps sending the blinker command at any speed or gear. Set it back to 0 after the test; it resets to 0 on reboot.
 - `CanfdBlinkerHoldChange` (Hold the Lane Change Blinker): keeps the blinker of a lane change the driver started with a light tap of the lever (one-touch) on until the change is done. Off once the car is 70 % into the new lane, in the finishing phase or 10 s after the start (whichever comes first), and at once on a cancel, the hazard lights or out of D. That side's blinker is then ignored until it has been off for 1 s (at most 5 s).
 - `CanfdBlinkerHoldWait` (Hold the Blinker While a Lane Change Waits): keeps the blinker on for up to 15 s while a lane change the driver asked for with a one-touch tap waits (car in the blind spot...). When the change starts the setting above takes over, or the blinker stops if it is off. Both can be turned on without `CanfdBlinkerKick` and use the same send mode.
@@ -563,9 +563,9 @@ camera supplies 20fps. Reduced processing overhead does not establish sustained
 
 ## Automatic turn signals (supported vehicles)
 
-`AutoBlinkerControl` — Excluded from the default menu and search. Default: 0. External output uses the existing supported USB2CAN/B1 profiles. Supported vehicles can also select Panda/SPAS output. Cruise CANCEL stops automatic indicator requests and releases an automatic hold. Parking maneuvers no longer trigger an indication until SET/RES or +/− clears the cruise cancel state. The stock lever and explicit Bluetooth indicator buttons remain available.
+`AutoBlinkerControl` — Excluded from the default menu and search. Default: 0. External output uses the existing supported USB2CAN profiles. Supported vehicles can also select Panda/SPAS output. Cruise CANCEL stops automatic indicator requests and releases an automatic hold. Parking maneuvers no longer trigger an indication until SET/RES or +/− clears the cruise cancel state. The stock lever remains available.
 
-Confirmed USB2CAN/BT2CAN TBT holds retain the existing receiver driver_override handling. A verified physical lever operation on Panda/SPAS ends the TBT hold.
+Confirmed USB2CAN TBT holds retain the existing receiver driver_override handling. A verified physical lever operation on Panda/SPAS ends the TBT hold.
 
 ATC indication starts at audioTurn and persists through stops. A fresh cue can start at a full stop in Drive when lateral permission remains valid and steering is fault-free. After the receiver confirms send completion, both lamps staying off for 1.5 seconds permits one recovery attempt per turn, including an initially unlit request. Driver cancellation, communication failure or an unconfirmed send forbids retry. A fresh opposite-turn cue waits at most three seconds for physical completion of the preceding turn.
 
@@ -573,27 +573,25 @@ When a usable TBT point and raw vehicle GPS are available, passage evidence supp
 
 ### Behavior
 
-Controls physical lamps on supported Jetson USB-CAN/B1 vehicles. Operating the stock lever ends the owned request.
+Controls physical lamps on supported Jetson USB-CAN vehicles. Operating the stock lever ends the owned request.
 
-- **0:** Disables automatic control; Bluetooth one-touch remains available.
-- **1:** Holds signals started by Bluetooth at or below 5 km/h until turn completion, and indicates from the ATC audioTurn cue through intersection stops until the vehicle turns and the steering returns near center.
+- **0:** Disables automatic control.
+- **1:** Indicates from the ATC audioTurn cue through intersection stops until the vehicle turns and the steering returns near center.
 - **2:** Also indicates from actual ATC lane-change start through completion. Waiting does not activate the lamps.
 
 ### Usage
-
-Map remote buttons to Turn on left/right indicator. During a hold, the same button cancels and the opposite button switches direction.
 
 Check illumination and cancellation while parked first. Basic one-touch remains available while driving; this setting does not change steering or lane-change admission.
 
 ### Reference
 
-Bluetooth turn completion requires steering at least 30 degrees toward the selected turn, then returning within 10 degrees for 0.4 seconds while moving. Departure alone does not cancel; the maximum hold is five minutes. ATC turns also require at least 20 degrees of measured heading change toward the turn while moving. Stopping or losing turn desire alone does not cancel. Waiting requires continued lateral permission; driver cancellation, navigation cancellation before physical entry, and stale inputs still release the request.
+The maximum hold is five minutes. ATC turns also require at least 20 degrees of measured heading change toward the turn while moving. Stopping or losing turn desire alone does not cancel. Waiting requires continued lateral permission; driver cancellation, navigation cancellation before physical entry, and stale inputs still release the request.
 
 USB-CAN requests the initial blink; the existing vehicle indicator-hold function maintains it. Input, vehicle-state or communication loss expires the hold request. A rapid opposite input waits for the current OEM sequence to end, keeping only the latest request for at most 3.2 seconds. Cancelling a hold may still allow the remaining OEM flashes to finish. Existing lane-change settings may react to the actual lamp input.
 
 A hold-start request without confirmed lamp activation expires after four seconds, allowing the next button press to start a new request.
 
-`AutoTurnControlRightLaneChange` under ATC details adds to modes 1 and 2 and triggers the physical right indicator before a TBT right turn or right fork, at 10km/h or above and within the configured distance, until turning starts. It requires the supported USB2CAN indicator setup, a right lane, fresh OEM BSD and right-front gaps of at least 5 m both now and after three seconds; existing manual/Bluetooth lane-change behavior is unchanged. See [lane changes](lane-change.md).
+`AutoTurnControlRightLaneChange` under ATC details adds to modes 1 and 2 and triggers the physical right indicator before a TBT right turn or right fork, at 10km/h or above and within the configured distance, until turning starts. It requires the supported USB2CAN indicator setup, a right lane, fresh OEM BSD and right-front gaps of at least 5 m both now and after three seconds; existing manual lane-change behavior is unchanged. See [lane changes](lane-change.md).
 
 `ManualTurnIndicator` requests an indicator when driver steering and vehicle rotation agree. The wheel must reach 42 degrees and move at least 22 degrees from the start of steering. Detection resumes two seconds after the previous indication last renewed its hold, once both lamps have also been off for one continuous second. The setting defaults to off and can detect parking turns. [Manual turn conditions](lane-change.md)
 

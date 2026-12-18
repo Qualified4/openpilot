@@ -114,8 +114,8 @@ def test_actual_source_model_roundtrip_survives_echo_and_waits_for_ack(monkeypat
   from contextlib import nullcontext
   import blink_source as source
   from test_blinker import Vehicle
-  from openpilot.selfdrive.carrot.bluetooth import model
-  from openpilot.selfdrive.carrot.bluetooth.physical import HOLD_PATH
+  import blink_files as model
+  from blink_files import HOLD_PATH
   clock,sent,saved=[10.],[],{}
   sm=Vehicle();cs,md=scene();cs.leftBlinkerStalkCount=0;cs.rightBlinkerStalkCount=0
   sm['carState']=cs;sm['modelV2']=md
@@ -158,7 +158,7 @@ def test_actual_source_model_roundtrip_survives_echo_and_waits_for_ack(monkeypat
   monkeypatch.setattr(source.socket,'socket',lambda **kw:sock)
   monkeypatch.setattr(source.select,'select',lambda *a:([sock] if len(sent)>=22 or fed[0]!=len(sent) else [],[],[]))
   monkeypatch.setattr(source.time,'monotonic',lambda:clock[0]);monkeypatch.setattr(source.time,'sleep',lambda _:None)
-  monkeypatch.setattr(model,'read_json',lambda path,*a:saved.get(path,{}));monkeypatch.setattr(model,'config',dict)
+  monkeypatch.setattr(model,'read_json',lambda path,*a:saved.get(path,{}))
   def write(path,value):
     saved[path]=value
     if path==HOLD_PATH:held.append((len(sent)-1,value))

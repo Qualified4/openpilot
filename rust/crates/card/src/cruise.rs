@@ -16,10 +16,8 @@ use openpilot_cereal::{
     car_capnp::{car_params, car_state},
     log_capnp::event,
 };
-use openpilot_desire::command::CommandReader;
 use openpilot_messaging::state::State;
 use openpilot_params::Params;
-use std::path::Path;
 
 pub struct CruiseCarrot {
     s: state::CruiseState,
@@ -28,7 +26,6 @@ pub struct CruiseCarrot {
     brand: String,
     fingerprint: String,
     openpilot_longitudinal: bool,
-    commands: CommandReader,
     assistant_speed: assistant_speed::AssistantSpeed,
     assistant_speed_valid: bool,
     long_active: bool,
@@ -36,12 +33,7 @@ pub struct CruiseCarrot {
     prints: Vec<String>,
 }
 impl CruiseCarrot {
-    pub fn new(
-        cp: car_params::Reader<'_>,
-        params: Params,
-        root: &Path,
-        started: f64,
-    ) -> Result<Self, Error> {
+    pub fn new(cp: car_params::Reader<'_>, params: Params, started: f64) -> Result<Self, Error> {
         let s = state::CruiseState::new(
             setting_int(&params, "AutoEngage")?,
             setting_int(&params, "UseLaneLineSpeed")?,
@@ -55,7 +47,6 @@ impl CruiseCarrot {
             brand: cp.get_brand()?.to_str()?.to_owned(),
             fingerprint: cp.get_car_fingerprint()?.to_str()?.to_owned(),
             openpilot_longitudinal: cp.get_openpilot_longitudinal_control(),
-            commands: CommandReader::new(root, "cruise", started),
             assistant_speed: assistant_speed::AssistantSpeed::new(started),
             assistant_speed_valid: false,
             long_active: false,

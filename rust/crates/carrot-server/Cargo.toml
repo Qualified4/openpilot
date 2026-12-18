@@ -35,8 +35,6 @@ openpilot-http-transport = { path = "../http-transport" }
 openpilot-messaging = { path = "../messaging" }
 openpilot-msgq = { path = "../msgq" }
 openpilot-beepd = { path = "../beepd" }
-openpilot-bluetooth = { path = "../bluetooth" }
-openpilot-blink = { path = "../blink" }
 openpilot-process-supervision = { path = "../process-supervision" }
 openpilot-usbgpu = { path = "../usbgpu", default-features = false }
 openpilot-calibrationd = { path = "../calibrationd" }

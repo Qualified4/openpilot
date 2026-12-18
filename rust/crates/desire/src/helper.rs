@@ -297,7 +297,7 @@ impl DesireHelper {
     fn tesla_app_request(
         &mut self,
         input: &Input,
-        remote: Option<&str>,
+        voice_direction: Option<&str>,
         driver: u8,
         stalk_press: u8,
     ) {
@@ -308,9 +308,9 @@ impl DesireHelper {
             // Consume even rejected commands: recovery must never replay an old action.
             self.carrot_cmd_index_last = nav.command_index;
         }
-        let requested = match remote {
-            Some("laneLeft") => 1,
-            Some("laneRight") => 2,
+        let requested = match voice_direction {
+            Some("left") => 1,
+            Some("right") => 2,
             _ if new_command && nav.argument == "LEFT" => 1,
             _ if new_command && nav.argument == "RIGHT" => 2,
             _ => 0,
@@ -608,7 +608,7 @@ impl DesireHelper {
         &mut self,
         navigation: &Navigation,
         driver: u8,
-        remote: Option<&str>,
+        voice_direction: Option<&str>,
     ) -> (u8, bool) {
         let kind = navigation.atc_type.as_str();
         let tesla = self.tesla.enabled;
@@ -618,9 +618,13 @@ impl DesireHelper {
             blinker = app;
         } else if self.carrot_lane_change_count > 0 {
             blinker = self.carrot_blinker_state;
-        } else if !tesla && matches!(remote, Some("laneLeft" | "laneRight")) {
+        } else if !tesla && matches!(voice_direction, Some("left" | "right")) {
             self.carrot_lane_change_count = 4;
-            self.carrot_blinker_state = if remote == Some("laneLeft") { 1 } else { 2 };
+            self.carrot_blinker_state = if voice_direction == Some("left") {
+                1
+            } else {
+                2
+            };
             blinker = self.carrot_blinker_state;
         } else if !tesla
             && navigation.command_index != self.carrot_cmd_index_last
@@ -726,7 +730,6 @@ impl DesireHelper {
         &mut self,
         input: &Input,
         mut config: impl FnMut() -> Config,
-        mut command: impl FnMut(bool) -> Option<String>,
     ) -> Result<u8, InvalidModel> {
         input.validate()?;
         self.frame = self.frame.wrapping_add(1);
@@ -800,9 +803,7 @@ impl DesireHelper {
             driver_changed = false;
         }
         let mut lever_decided_turn = false;
-        let mut remote = command(input.lateral_active && car.can_valid && !below_speed && !trailer);
-        // Separate authenticated voice intent: never synthesize remote events,
-        // steering torque or a lamp acknowledgement; all FSM gates remain.
+        // Voice requests share navigation admission and never synthesize steering torque.
         let now = input.indicator.now;
         let assistant_direction = {
             let voice_side = self.assistant.active.as_ref().map(|a| a.direction.clone());
@@ -863,8 +864,7 @@ impl DesireHelper {
                 driver_override: stalk_press != 0
                     || opposite_torque
                     || (owned && signal_driver_busy),
-                other_request: remote.is_some()
-                    || self.desire_disable_count != 0
+                other_request: self.desire_disable_count != 0
                     || self.turn_desire_state
                     || self.turn_direction != 0
                     || !matches!(
@@ -885,20 +885,18 @@ impl DesireHelper {
                     self.lane_change_direction = 0;
                 }
             }
-            if let Some(d) = &direction {
-                remote = Some(if d == "left" { "laneLeft" } else { "laneRight" }.to_owned());
-            }
             direction
         };
         if self.tesla.enabled {
-            self.tesla_app_request(input, remote.as_deref(), driver, stalk_press);
+            self.tesla_app_request(input, assistant_direction.as_deref(), driver, stalk_press);
         }
         if atc_retry_kind(&self.atc_type) != atc_retry_kind(&input.navigation.atc_type) {
             self.atc_cancel_count = 0;
             self.atc_retry_ticks = 0;
             self.atc_unfinished = false;
         }
-        let (atc, atc_enabled) = self.atc_blinker(&input.navigation, driver, remote.as_deref());
+        let (atc, atc_enabled) =
+            self.atc_blinker(&input.navigation, driver, assistant_direction.as_deref());
         let mut enabled = driver_enabled || atc_enabled;
         let blinker = if driver_enabled { driver } else { atc };
         let side = match blinker {
@@ -916,7 +914,8 @@ impl DesireHelper {
             && !driver_enabled
             && matches!(self.atc_type.as_str(), "fork left" | "atc left");
         let atc_only = atc_requested && !driver_enabled;
-        let pure_atc = atc_only && self.carrot_lane_change_count == 0 && remote.is_none();
+        let pure_atc =
+            atc_only && self.carrot_lane_change_count == 0 && assistant_direction.is_none();
         let mut bsd_wait = false;
         // Turn pocket: navigation asks for the lane toward a turn ("atc left/
         // right", never a fork or a driver's lever). A pocket behind centre-line
@@ -1537,9 +1536,7 @@ mod pocket_tests {
     }
 
     fn step(helper: &mut DesireHelper, input: &Input) {
-        helper
-            .update(input, Config::default, |_| None)
-            .expect("valid model");
+        helper.update(input, Config::default).expect("valid model");
     }
 
     fn run(helper: &mut DesireHelper, input: &Input, frames: usize) {
@@ -1860,7 +1857,7 @@ mod pocket_tests {
             closed.car.right_lane_line = right_line;
             closed.yellow_solid = [false, yellow_solid];
             for _ in 0..30 {
-                helper.update(&closed, || cfg.clone(), |_| None).unwrap();
+                helper.update(&closed, || cfg.clone()).unwrap();
             }
             assert_eq!(helper.lane_change_state, State::PreLaneChange, "{label}");
             assert!(helper.auto_lane_change_enable, "{label}");
@@ -1870,7 +1867,7 @@ mod pocket_tests {
             opened.car.right_lane_line = right_line;
             opened.yellow_solid = [false, yellow_solid];
             for _ in 0..10 {
-                helper.update(&opened, || cfg.clone(), |_| None).unwrap();
+                helper.update(&opened, || cfg.clone()).unwrap();
             }
             let expected = if expect_start {
                 State::Starting
@@ -1893,15 +1890,13 @@ mod pocket_tests {
         let mut closed = right_atc_input(80., "atc right", false);
         closed.car.right_lane_line = 10;
         for _ in 0..30 {
-            helper.update(&closed, || cfg.clone(), |_| None).unwrap();
+            helper.update(&closed, || cfg.clone()).unwrap();
         }
         let mut opened_bsd = right_atc_input(80., "atc right", true);
         opened_bsd.car.right_lane_line = 10;
         opened_bsd.car.right_blindspot = true;
         for _ in 0..10 {
-            helper
-                .update(&opened_bsd, || cfg.clone(), |_| None)
-                .unwrap();
+            helper.update(&opened_bsd, || cfg.clone()).unwrap();
         }
         assert!(helper.right.lane_change_available_geom);
         assert!(helper.right.bsd_hold_counter > 0);
@@ -1909,9 +1904,7 @@ mod pocket_tests {
 
         opened_bsd.car.right_blindspot = false;
         for _ in 0..15 {
-            helper
-                .update(&opened_bsd, || cfg.clone(), |_| None)
-                .unwrap();
+            helper.update(&opened_bsd, || cfg.clone()).unwrap();
         }
         assert_eq!(helper.right.bsd_hold_counter, 0);
         assert_eq!(helper.lane_change_state, State::Starting);

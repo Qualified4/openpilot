@@ -62,7 +62,7 @@ def test_physical_policy_receives_one_right_indicator_session():
   for i in range(30):
     now = 10+i*.05
     automatic = t.update(now, **s)
-    taps, hold = p.update(now, 2, True, [], 20., 0., 'drive', False, automatic, True)
+    taps, hold = p.update(now, 2, True, 'drive', automatic, True)
     assert not taps
     if hold:
       assert hold['source'] == 'lane' and hold['direction'] == 'right'
@@ -164,13 +164,12 @@ def test_real_lamp_feedback_uses_unchanged_desire_path(monkeypatch):
   h._update_params_periodic = lambda: None
   h._check_desire_state = lambda *args: None
   h._process_sides = lambda *args: None
-  h.bluetooth_commands = NS(read=lambda **kw: None)
   side = h.right
   side.lane_available = side.lane_change_available = side.lane_change_available_geom = True
   side.lane_exist_count.counter = 20
   side.dist_to_edge_far = 3.5
   s = scene()
-  # New rear fields have no authority over ordinary manual/remote admission.
+  # New rear fields have no authority over ordinary manual admission.
   s['cs'].tbtRightRearBlocked = True
   h.update(s['cs'], s['model'], True, .1, s['nav'], NS())
   assert h.lane_change_state == log.LaneChangeState.off
@@ -196,7 +195,7 @@ def test_actual_source_loop_only_emits_physical_indicator(monkeypatch, atc, addo
   from contextlib import nullcontext
   import blink_source as source
   from test_blinker import Vehicle
-  from openpilot.selfdrive.carrot.bluetooth import model as bluetooth
+  import blink_files as model
   s, sm, sent, clock = scene(), Vehicle(), [], [10.]
   sm['carState'] = s['cs']
   sm['carState'].steeringAngleDeg = 0.
@@ -241,9 +240,8 @@ def test_actual_source_loop_only_emits_physical_indicator(monkeypatch, atc, addo
   monkeypatch.setattr(source.select, 'select', lambda *args: ([sock] if len(sent) == 36 else [], [], []))
   monkeypatch.setattr(source.time, 'monotonic', lambda: clock[0])
   monkeypatch.setattr(source.time, 'sleep', lambda _: None)
-  monkeypatch.setattr(bluetooth, 'read_json', lambda *args: {})
-  monkeypatch.setattr(bluetooth, 'config', dict)
-  monkeypatch.setattr(bluetooth, 'atomic_json', lambda *args: None)
+  monkeypatch.setattr(model, 'read_json', lambda *args: {})
+  monkeypatch.setattr(model, 'atomic_json', lambda *args: None)
   source.main(0)
   holds = [row['hold'] for row in sent[:24] if row['hold']]
   assert bool(holds) == expected
@@ -331,7 +329,6 @@ def test_fork_support_does_not_bypass_rear_or_distance_gate(turn):
   assert arm(TbtBlinker(), s) is None
 
 
-
 def test_only_dedicated_oem_bsd_input_controls_the_addon_rear_gate():
   s = scene()
   # These are display/merged fields, not the fresh OEM BSD source. Ordinary
@@ -344,7 +341,6 @@ def test_only_dedicated_oem_bsd_input_controls_the_addon_rear_gate():
   s['cs'].tbtRightRearBlocked = False
   s['model'].meta.laneChangeAvailableRight = False
   assert arm(TbtBlinker(), s) is None
-
 
 
 def radar_scene():

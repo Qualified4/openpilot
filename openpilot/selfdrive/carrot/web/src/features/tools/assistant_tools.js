@@ -5,7 +5,7 @@ const t = (key, fallback) => globalThis.getUIText?.(`assistant_${key}`, fallback
 
 export const toolPanelButtons = Object.freeze({
   car_select: 'btnToolsCarSelect', language: 'btnToolsLanguage', web_settings: 'btnToolsWebSettings',
-  device_info: 'btnDeviceInfo', bluetooth: 'btnToolsBluetooth', assistant: 'btnToolsAssistant',
+  device_info: 'btnDeviceInfo', assistant: 'btnToolsAssistant',
   git_branch: 'btnGitBranch', git_log: 'btnGitLog', git_reset_repo: 'btnGitResetRepo',
   restore_settings: 'btnRestoreSettings', qr_backup_settings: 'btnQrBackupSettings',
   qr_restore_settings: 'btnQrRestoreSettings', copy_settings: 'btnCopySettings', view_settings: 'btnViewSettings',

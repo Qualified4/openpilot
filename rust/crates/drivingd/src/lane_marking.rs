@@ -148,7 +148,7 @@ mod yellow_golden {
                 } else {
                     [false; 2]
                 };
-                helper.update(&input, || config.clone(), |_| None).unwrap();
+                helper.update(&input, || config.clone()).unwrap();
                 let got = [
                     helper.lane_change_state as i64,
                     i64::from(helper.lane_change_direction),

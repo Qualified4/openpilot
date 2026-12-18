@@ -50,12 +50,6 @@ class VoiceLaneSignal:
     return False
 
   def confirmed(self, hold, activated_id, feedback, cs):
-    # B1 boards sample the physical lamps even on ports without lamp-based carState.
-    board_lamps = feedback.get('lamps')
-    if board_lamps is not None:
-      lit = (board_lamps == (1 if self.direction == 'left' else 2) and
-             not (cs.rightBlinker if self.direction == 'left' else cs.leftBlinker))
-    else:
-      lit = (cs.leftBlinker, cs.rightBlinker) == (self.direction == 'left', self.direction == 'right')
+    lit = (cs.leftBlinker, cs.rightBlinker) == (self.direction == 'left', self.direction == 'right')
     return bool(self.direction and hold and hold['source'] == 'lane' and hold['direction'] == self.direction and
                 self.hold_id == hold['id'] == activated_id == feedback.get('accepted_id') and lit)

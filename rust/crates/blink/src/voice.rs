@@ -149,21 +149,8 @@ impl VoiceLaneSignal {
         let Some(direction) = self.direction else {
             return false;
         };
-        // B1 boards sample the physical lamps even without lamp carState.
-        let lit = match feedback.lamps {
-            Some(lamps) => {
-                lamps == if direction == Side::Left { 1 } else { 2 }
-                    && !(if direction == Side::Left {
-                        car.right_blinker
-                    } else {
-                        car.left_blinker
-                    })
-            }
-            None => {
-                (car.left_blinker, car.right_blinker)
-                    == (direction == Side::Left, direction == Side::Right)
-            }
-        };
+        let lit = (car.left_blinker, car.right_blinker)
+            == (direction == Side::Left, direction == Side::Right);
         hold.is_some_and(|h| {
             h.source == "lane"
                 && h.direction == direction

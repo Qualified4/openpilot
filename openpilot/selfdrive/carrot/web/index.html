@@ -449,6 +449,18 @@
           <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
           <button id="btnToolsNotifications" type="button" class="btn" aria-expanded="false" aria-controls="toolsOut"><span data-nordic-text="tools_notifications">알림</span><span id="toolsUnreadCount" hidden></span></button>
         </div>
+        <div class="device-shortcuts">
+          <button id="btnTerminal" type="button" class="btn device-console">
+            <span id="navTerminalStatusBadges" class="nav-status-badges" aria-hidden="true">
+              <span id="navRemoteStatusBadge" class="nav-status-badge nav-status-badge--remote" hidden>REMOTE</span>
+            </span>
+            <span>터미널</span>
+          </button>
+          <button id="btnToolsWebSettings" class="btn" type="button">Web Settings</button>
+          <button type="button" class="btn" id="nordicDeviceSettings" data-nordic-text="v2_device_settings">기기 설정</button>
+          <button id="btnDeviceInfo" class="btn" type="button">Info</button>
+          <button id="btnReboot" class="btn" type="button" data-nordic-text="reboot">재부팅</button>
+        </div>
         <div class="v2-device-grid">
           <section class="v2-card hybrid-update" id="updateCard"><h3 data-nordic-text="v2_software">소프트웨어</h3><strong id="deviceVersion">—</strong><p id="deviceUpdateState" role="status">—</p>
             <ol class="hybrid-steps" aria-label="Software update">
@@ -486,12 +498,6 @@
           <section class="v2-card device-tools"><h3 data-nordic-text="v2_tools">도구 · 관리</h3>
           <button id="nordicDeviceRoadViewer" type="button" class="btn nordic-entry" data-nordic-text="rv_settings">Road Viewer 연결</button>
           <button id="nordicDeviceProfiles" type="button" class="btn nordic-entry" data-nordic-text="v2_profile">프로필 관리</button>
-          <button id="btnTerminal" type="button" class="btn nordic-entry">
-            <span id="navTerminalStatusBadges" class="nav-status-badges" aria-hidden="true">
-              <span id="navRemoteStatusBadge" class="nav-status-badge nav-status-badge--remote" hidden>REMOTE</span>
-            </span>
-            <span>터미널</span>
-          </button>
         <div id="modelLibraryBackdrop" class="model-library-backdrop" hidden></div>
         <div id="modelLibraryDialog" class="model-library-dialog" role="dialog" aria-modal="true" aria-labelledby="modelLibraryTitle" hidden>
           <div class="model-library-dialog__heading">
@@ -525,10 +531,6 @@
           <a class="btn" href="/navigation" target="_blank" rel="noopener">지도 검색</a>
           <button id="btnToolsCarSelect" class="btn" type="button">Car Select</button>
           <button id="btnToolsLanguage" class="btn" type="button" aria-haspopup="dialog">Language</button>
-          <button id="btnToolsWebSettings" class="btn" type="button">Web Settings</button>
-          <button type="button" class="btn" id="nordicDeviceSettings" data-nordic-text="v2_device_settings">디바이스 설정</button>
-          <button id="btnDeviceInfo" class="btn" type="button">Info</button>
-          <button id="btnToolsBluetooth" class="btn" type="button" aria-haspopup="dialog">Bluetooth</button>
           <button id="btnToolsAssistant" class="btn" type="button" aria-haspopup="dialog"><span aria-hidden="true">&#9881;</span> <span id="toolsAssistantLabel">ChatGPT 설정 도우미</span></button>
         </div>
         </details>
@@ -543,7 +545,6 @@
               <button id="btnDeviceLang" class="btn" hidden style="display:none;">Device Lang</button>
               <button id="btnDeleteVideos" class="btn btn--danger">delete all videos</button>
               <button id="btnDeleteLogs" class="btn btn--danger">delete all logs</button>
-              <button id="btnReboot" class="btn" type="button" data-nordic-text="hybrid_general_reboot">일반 재부팅</button>
               <button id="nordicPowerOff" type="button" class="btn btn--danger" data-nordic-text="power_off">전원 끄기</button>
             </div>
           </div>

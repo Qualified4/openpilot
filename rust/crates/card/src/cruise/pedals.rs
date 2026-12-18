@@ -530,7 +530,6 @@ pub(super) mod tests {
     use super::super::{
         assistant_speed::AssistantSpeed, number::Number, state::CruiseState, CruiseCarrot,
     };
-    use openpilot_desire::command::CommandReader;
 
     pub(in crate::cruise) fn cruise() -> CruiseCarrot {
         let root = std::env::temp_dir().join(format!("card-cruise-{}", std::process::id()));
@@ -542,7 +541,6 @@ pub(super) mod tests {
             brand: "hyundai".into(),
             fingerprint: String::new(),
             openpilot_longitudinal: true,
-            commands: CommandReader::new(&root, "cruise", 0.),
             assistant_speed: AssistantSpeed::new(0.),
             assistant_speed_valid: false,
             long_active: false,

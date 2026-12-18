@@ -1,11 +1,10 @@
 //! Physical-indicator intent: carrot's `tools/jetlink/blink_*.py` worker,
-//! ported to run in-process (card for SPAS, the Bluetooth daemon for B1)
+//! ported to run in-process in card for SPAS
 //! instead of as a separate Python process.
 pub mod display;
 pub mod observed;
 pub mod owner;
 pub mod policy;
-pub mod remote;
 pub mod snapshot;
 pub mod source;
 pub mod tbt;

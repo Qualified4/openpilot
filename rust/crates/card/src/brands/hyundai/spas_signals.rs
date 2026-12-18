@@ -411,7 +411,6 @@ impl SpasSignals {
                 crate::blink::source::Mode::Spas,
                 String::new(),
                 false,
-                false,
             ));
         }
         if let Some(worker) = &mut self.worker {
@@ -692,7 +691,6 @@ impl SpasSignals {
         if self.worker.is_some() && now >= self.feedback_at {
             let active = self.session.state == spas::State::Active;
             self.feedback = crate::blink::source::Feedback {
-                lamps: None,
                 first_sent: None,
                 stamp: now,
                 accepted_id: if active {
