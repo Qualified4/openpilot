@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 
 pub(super) const CONFIRM: f64 = 0.85;
 /// Relaxation of a rear track's relative speed while the BSD warning stays on.
-const BSD_COMOVING_TAU: f64 = 1.0;
+const BSD_COMOVING_TAU: f64 = 2.164;
 /// A rear track at its exit range survives this long after the BSD warning goes out.
 const BSD_OFF_GRACE: f64 = 1.0;
 const SIDE_CONFIRM: f64 = 1.35;

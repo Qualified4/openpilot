@@ -498,7 +498,7 @@ fn fast_pass_fills_front_on_the_origin_tick_on_both_sides() {
                 last_front = Some(slot);
             }
         }
-        assert!(crossing.is_some() && last_rear < -11.5 && last_rear >= -20.);
+        assert!(crossing.is_some() && (-20. ..-11.5).contains(&last_rear));
     }
 }
 
@@ -612,9 +612,11 @@ fn rear_pass_under_bsd_keeps_its_predicted_range_without_forced_convergence() {
         }
     }
     let at = |t| xs.iter().find(|(tick, _)| *tick == t).unwrap().1;
-    // Receding at first, then nearly co-moving under the warning, short of the BSD range end.
+    // Receding at first, then slowing toward co-motion under the warning, short of the BSD range end.
     assert!(at(90) - at(100) > at(140) - at(150));
-    assert!(at(140) - at(150) < 0.1);
+    // Equal half-second windows 2.5 s apart retain 0.63^2.5 of the displacement.
+    let ratio = (at(140) - at(150)) / (at(90) - at(100));
+    assert!((ratio - 0.315).abs() < 0.02, "ratio={ratio}");
     assert!((-10.0..-2.0).contains(&at(154)), "x={}", at(154));
 }
 
@@ -2183,10 +2185,7 @@ fn bsd_only_holds_three_seconds_and_joins_front_without_retreat() {
         "FrontJoin must start from held BsdOnly x=-11.25 m, got {}",
         join_xs[0]
     );
-    assert!(
-        join_xs.iter().any(|&x| x == 0.),
-        "FrontJoin must pass through 0 m"
-    );
+    assert!(join_xs.contains(&0.), "FrontJoin must pass through 0 m");
     assert!(
         join_xs.last().unwrap() > &3.0,
         "FrontJoin must complete into LF"
@@ -3705,7 +3704,7 @@ fn standstill_vision_bias_after_radar_drop_does_not_kill_or_oscillate_lf() {
             side_camera: None,
             position: true,
         }];
-        entry.vision = if tick % 18 == 0 { &vis } else { &[] };
+        entry.vision = if tick.is_multiple_of(18) { &vis } else { &[] };
         engine.step(entry);
     }
     assert!(
@@ -4560,7 +4559,7 @@ fn a_pedestrian_or_motorcycle_outside_the_lane_takes_only_an_empty_side_slot() {
 
     // A pedestrian on the right sidewalk and nothing in the right lane: RF shows the pedestrian.
     let ped = make(1, 8.0, 1.8, 2, VehicleKind::Pedestrian);
-    let slots = selector::select(frame, &[ped.clone()], [None; 5], None, false);
+    let slots = selector::select(frame, std::slice::from_ref(&ped), [None; 5], None, false);
     assert_eq!(slots[2].map(|s| s.obj_id), Some(1));
     assert_eq!(slots[2].unwrap().kind, VehicleKind::Pedestrian);
     assert!(slots[1].is_none());
@@ -7080,16 +7079,20 @@ fn bsd_keeps_a_comoving_rear_track_at_its_predicted_range() {
         frame.blind[1] = tick >= 45;
         if let Some(slot) = engine.step(frame).slots[4] {
             if tick >= 60 {
-                rear.push(slot.x);
+                rear.push((slot.x, slot.v_s));
             }
         }
     }
     assert!(rear.len() > 60);
-    let (first, last) = (rear[0], *rear.last().unwrap());
+    let (first, last) = (rear[0].0, rear.last().unwrap().0);
+    for (ticks, expected) in [(20, 0.63), (60, 0.25)] {
+        let retained = rear[ticks].1 / rear[0].1;
+        assert!((retained - expected).abs() < 0.005, "{ticks}: {retained}");
+    }
     assert!(last > -10. + 1., "pulled toward -10 m: {last}");
     assert!(
-        first - last < 2.5,
-        "kept receding at the old speed: {first} -> {last}"
+        (3.5..4.0).contains(&(first - last)),
+        "unexpected displacement: {first} -> {last}"
     );
 }
 
