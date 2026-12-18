@@ -8,6 +8,9 @@ struct Mock {
     notices: Vec<String>,
 }
 impl Commands for Mock {
+    fn is_onroad(&self) -> bool {
+        true
+    }
     fn device_only(&mut self) -> io::Result<()> {
         if self.device {
             Ok(())
@@ -89,6 +92,27 @@ fn source_delay_clamp() {
 }
 
 #[test]
+fn sound_only_requires_explicit_onroad_even_if_state_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::for_runtime().unwrap();
+    config.params = root.path().into();
+    config.repository = root.path().into();
+    let onroad = config.params.join("IsOnroad");
+    play_sound(&config).unwrap();
+    fs::write(&onroad, b"1").unwrap();
+    // Only onroad playback should reach the intentionally absent WAV file.
+    assert_eq!(
+        play_sound(&config).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    fs::write(&onroad, b"0").unwrap();
+    play_sound(&config).unwrap();
+    fs::remove_file(&onroad).unwrap();
+    fs::create_dir(&onroad).unwrap();
+    play_sound(&config).unwrap();
+}
+
+#[test]
 fn actual_owned_child_deadlines_guards_and_session() {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
@@ -126,6 +150,9 @@ fn actual_owned_child_deadlines_guards_and_session() {
     assert!(reboot(&config).is_err());
     assert!(!trace.exists());
     fs::write(root.path().join("TICI"), "").unwrap();
+    fs::create_dir(&config.params).unwrap();
+    let onroad = config.params.join("IsOnroad");
+    fs::write(&onroad, b"1").unwrap();
     // Missing sound helper is still followed by the exact noninteractive reboot argv.
     reboot(&config).unwrap();
     assert_eq!(fs::read_to_string(&trace).unwrap(), "sudo:-n reboot\n");
@@ -134,6 +161,16 @@ fn actual_owned_child_deadlines_guards_and_session() {
         &helper,
         &format!("#!/bin/sh\nprintf 'sound\\n' >> {quoted}\nexit 7\n"),
     );
+    for state in [None, Some("0"), Some("1\n"), Some("invalid")] {
+        match state {
+            None => fs::remove_file(&onroad).unwrap(),
+            Some(value) => fs::write(&onroad, value).unwrap(),
+        }
+        reboot(&config).unwrap();
+        assert_eq!(fs::read_to_string(&trace).unwrap(), "sudo:-n reboot\n");
+        fs::remove_file(&trace).unwrap();
+    }
+    fs::write(&onroad, b"1").unwrap();
     reboot(&config).unwrap();
     assert_eq!(
         fs::read_to_string(&trace).unwrap(),

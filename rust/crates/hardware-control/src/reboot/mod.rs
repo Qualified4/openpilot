@@ -1,4 +1,4 @@
-//! Device-only reboot with a bounded best-effort chime; audio stays in its child.
+//! Device-only reboot with a bounded onroad chime; audio stays in its child.
 pub mod sound;
 use openpilot_process_supervision::{CaptureError, CapturedChild, CapturedCommand};
 use std::{
@@ -46,6 +46,9 @@ impl Config {
             ))
         }
     }
+    fn is_onroad(&self) -> bool {
+        fs::read(self.params.join("IsOnroad")).is_ok_and(|value| value == b"1")
+    }
     fn request(&self, argv: Vec<OsString>) -> CapturedCommand {
         CapturedCommand {
             launcher: self.launcher.clone(),
@@ -56,6 +59,7 @@ impl Config {
 }
 pub trait Commands {
     fn device_only(&mut self) -> io::Result<()>;
+    fn is_onroad(&self) -> bool;
     fn sound(&mut self, timeout: Duration) -> Result<ExitStatus, CaptureError>;
     fn reboot(&mut self, timeout: Duration) -> Result<ExitStatus, CaptureError>;
     fn notice(&mut self, text: &str);
@@ -81,8 +85,10 @@ fn sound_failure(result: Result<ExitStatus, CaptureError>) -> Option<&'static st
 }
 pub fn run(commands: &mut impl Commands) -> io::Result<()> {
     commands.device_only()?;
-    if let Some(kind) = sound_failure(commands.sound(SOUND_TIMEOUT)) {
-        commands.notice(&format!("[reboot] chime unavailable: {kind}"));
+    if commands.is_onroad() {
+        if let Some(kind) = sound_failure(commands.sound(SOUND_TIMEOUT)) {
+            commands.notice(&format!("[reboot] chime unavailable: {kind}"));
+        }
     }
     let status = commands.reboot(REBOOT_TIMEOUT).map_err(failure)?;
     if !status.success() {
@@ -92,6 +98,9 @@ pub fn run(commands: &mut impl Commands) -> io::Result<()> {
 }
 struct Native<'a>(&'a Config);
 impl Commands for Native<'_> {
+    fn is_onroad(&self) -> bool {
+        self.0.is_onroad()
+    }
     fn device_only(&mut self) -> io::Result<()> {
         self.0.device_only()
     }
@@ -161,6 +170,10 @@ pub fn spawn(config: &Config, seconds: f64) -> io::Result<CapturedChild> {
         .map_err(io::Error::other)
 }
 pub fn play_sound(config: &Config) -> io::Result<()> {
+    // Recheck in the child in case the drive ended since spawn or --sound-only was invoked directly.
+    if !config.is_onroad() {
+        return Ok(());
+    }
     let setting = fs::read_to_string(config.params.join("SoundVolumeAdjust")).ok();
     let volume = sound::volume(setting.as_deref())?;
     if volume == 0.0 {
