@@ -1,4 +1,5 @@
 use crate::Value;
+use hex::FromHex;
 use num_bigint::BigInt;
 use num_traits::Zero;
 
@@ -28,24 +29,42 @@ pub(super) fn lines(text: &str) -> Vec<&str> {
     lines
 }
 
-pub(super) fn parts(line: &str) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut buffer = String::new();
+fn parts(line: &str) -> Vec<String> {
     let mut escaped = false;
-    for character in line.chars() {
-        if escaped {
-            buffer.push(character);
-            escaped = false;
-        } else if character == '\\' {
-            escaped = true;
-        } else if character == ':' {
-            parts.push(std::mem::take(&mut buffer));
-        } else {
-            buffer.push(character);
+    line.split(|ch| {
+        let separator = !escaped && ch == ':';
+        escaped = !escaped && ch == '\\';
+        separator
+    })
+    .enumerate()
+    .map(|(index, field)| unescape(field, index == 1))
+    .collect()
+}
+
+fn unescape(field: &str, is_ssid: bool) -> String {
+    let mut bytes = field.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
+        // Consume nmcli quoting first so a literal doubled backslash
+        // followed by xNN cannot be mistaken for an encoded SSID byte.
+        match (byte, rest) {
+            (b'\\', [escaped @ (b':' | b'\\'), tail @ ..]) => {
+                decoded.push(*escaped);
+                bytes = tail;
+            }
+            (b'\\', [b'x', hi, lo, tail @ ..]) if is_ssid => {
+                if let Ok([value]) = <[u8; 1]>::from_hex([*hi, *lo]) {
+                    decoded.push(value);
+                    bytes = tail;
+                } else {
+                    decoded.push(byte);
+                }
+            }
+            _ => decoded.push(byte),
         }
     }
-    parts.push(buffer);
-    parts
+    String::from_utf8(decoded).unwrap_or_else(|_| field.to_owned())
 }
 
 #[derive(Clone)]
@@ -131,6 +150,23 @@ pub(super) fn address(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_utf8_and_decodes_escaped_ssid_bytes_once() {
+        for (input, expected) in [
+            ("현우의 Z Fold8", "현우의 Z Fold8"),
+            (
+                r"\xed\x98\x84\xEC\x9A\xB0\xEC\x9D\x98 Z Fold8",
+                "현우의 Z Fold8",
+            ),
+            (r"한글\:\\x41", r"한글:\x41"),
+            (r"\xff\xZZ", r"\xff\xZZ"),
+        ] {
+            let rows = networks(&format!("yes:{input}:WPA2:85"));
+            assert_eq!(rows[0].ssid, expected);
+            assert_eq!(rows[0].security, "WPA2");
+        }
+    }
 
     #[test]
     fn connected_radio_wins_in_both_orders() {

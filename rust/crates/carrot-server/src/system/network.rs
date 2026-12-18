@@ -54,7 +54,8 @@ impl Network {
     fn output(&self, args: &[&str], seconds: u64) -> Option<String> {
         let captured = (|| {
             let mut child = Command::new(&self.program)
-                .env("LC_ALL", "C")
+                // GLib replaces non-ASCII SSID characters with ? in the plain C locale.
+                .env("LC_ALL", "C.UTF-8")
                 .args(args)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -229,6 +230,7 @@ mod tests {
             &script,
             r#"#!/bin/sh
 cd "${0%/*}" || exit 1
+[ "$LC_ALL" = C.UTF-8 ] || exit 1
 case "$*" in
   *"show wlan0") cat device ;;
   *"--rescan no") cat active ;;
@@ -246,7 +248,7 @@ esac
         );
         let failed = network.refresh(&params).unwrap();
         assert!(!failed.get("ready").truth() && failed.get("scan_failed").truth());
-        fs::write(dir.path().join("active"), "yes:mesh:WPA2:15").unwrap();
+        fs::write(dir.path().join("active"), "yes:현우의 Z Fold8:WPA2:15").unwrap();
         fs::write(dir.path().join("scan"), "no:other:WPA3:98").unwrap();
         fs::write(
             dir.path().join("device"),
@@ -260,7 +262,7 @@ esac
             panic!()
         };
         assert_eq!(rows.len(), 2);
-        assert!(rows[0].get("ssid").text_eq("mesh") && rows[0].get("connected").truth());
+        assert!(rows[0].get("ssid").text_eq("현우의 Z Fold8") && rows[0].get("connected").truth());
         fs::remove_file(dir.path().join("scan")).unwrap();
         let active_only = network.refresh(&params).unwrap();
         assert!(active_only.get("ready").truth() && !active_only.get("scan_failed").truth());
