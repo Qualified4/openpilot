@@ -411,6 +411,9 @@ impl Client {
     }
     /// The worker process, so the frame thread can give it the live
     /// scheduling it was loaded without.
+    pub fn startup_notes(&self) -> Option<String> {
+        worker_progress::startup_notes(self.progress.as_ref()?.path())
+    }
     pub fn worker_id(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
     }

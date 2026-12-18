@@ -134,21 +134,71 @@ pub(super) fn load_blob(
     }
     Ok(())
 }
-pub(super) fn verify(file: &mut std::fs::File, bytes: u64, expected: &str) -> Result<(), Error> {
-    if file.metadata()?.len() != bytes {
-        return Err(Error::Contract("HCQ artifact size mismatch"));
-    }
-    let mut digest = Sha256Hasher::new();
-    let mut buffer = vec![0; 256 << 10];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
+
+/// One verified, still-open PKL. No path cache or caller-provided digest can
+/// stand in for reading the bytes. Reject replacement or writes during load.
+pub struct VerifiedPkl {
+    pub(super) file: std::fs::File,
+    path: std::path::PathBuf,
+    stamp: Stamp,
+    digest: String,
+}
+
+#[derive(PartialEq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    bytes: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+impl From<std::fs::Metadata> for Stamp {
+    fn from(m: std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            bytes: m.len(),
+            modified: (m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
         }
-        digest.update(&buffer[..count]);
     }
-    if digest.finish_hex() != expected {
-        return Err(Error::Contract("HCQ artifact digest mismatch"));
+}
+#[cfg(test)]
+thread_local! { pub(super) static FULL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+impl VerifiedPkl {
+    pub(crate) fn open(path: &std::path::Path, bytes: u64, expected: &str) -> Result<Self, Error> {
+        let mut file = std::fs::File::open(path)?;
+        let stamp = Stamp::from(file.metadata()?);
+        if stamp.bytes != bytes {
+            return Err(Error::Contract("HCQ artifact size mismatch"));
+        }
+        let started = std::time::Instant::now();
+        #[cfg(test)]
+        FULL_HASHES.with(|n| n.set(n.get() + 1));
+        let digest = crate::model_delivery::sha256_reader(&mut file)?;
+        crate::worker_progress::duration("verify_sha", started.elapsed());
+        let verified = Self {
+            file,
+            path: path.into(),
+            stamp,
+            digest,
+        };
+        verified.check(bytes, expected)?;
+        Ok(verified)
     }
-    Ok(())
+    pub(super) fn check(&self, bytes: u64, expected: &str) -> Result<(), Error> {
+        if self.digest != expected || self.stamp.bytes != bytes {
+            return Err(Error::Contract("HCQ artifact digest mismatch"));
+        }
+        if Stamp::from(self.file.metadata()?) != self.stamp
+            || Stamp::from(self.path.metadata()?) != self.stamp
+        {
+            return Err(Error::Contract(
+                "HCQ artifact changed during verification or upload",
+            ));
+        }
+        Ok(())
+    }
 }

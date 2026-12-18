@@ -5,6 +5,7 @@ use openpilot_usbgpu::{
     worker::{self},
     worker_artifact,
     worker_native::NativeRuntime,
+    worker_progress::duration,
     Error,
 };
 use std::{
@@ -77,6 +78,7 @@ fn run() -> Result<(), Error> {
             structural,
         );
     }
+    let load_started = std::time::Instant::now();
     let artifact = worker_artifact::prepare(&path, &assets, camera, expected.as_deref())
         .map_err(|error| Error::Protocol(format!("native model assets: {error}")))?;
     if structural {
@@ -93,7 +95,9 @@ fn run() -> Result<(), Error> {
         )?;
         return Ok(());
     }
+    duration("load_pkl", load_started.elapsed());
     let worker_artifact::Artifact {
+        pkl,
         assets,
         descriptor,
         warp,
@@ -103,17 +107,26 @@ fn run() -> Result<(), Error> {
     openpilot_usbgpu::worker_progress::load_stage("open_gpu");
     let mut firmware = FirmwareDirectory(assets.join("firmware"));
     let cancelled = Arc::new(AtomicBool::new(false));
+    let opening = std::time::Instant::now();
     let asic = native_runtime::open(&mut firmware)?;
+    duration("open_gpu", opening.elapsed());
+    let queues = std::time::Instant::now();
     openpilot_usbgpu::worker_progress::load_stage("create_queues");
     let ring = openpilot_usbgpu::hcq_model::ring_bytes(&descriptor)?;
     let gpu = HcqGpu::new(asic, cancelled, ring)?;
-    let mut runtime = NativeRuntime::new(Model::load(&descriptor, &path, gpu)?);
+    duration("create_queues", queues.elapsed());
+    let hcq = std::time::Instant::now();
+    let mut runtime = NativeRuntime::new(Model::load_verified(&descriptor, pkl, gpu)?);
+    duration("hcq_load", hcq.elapsed());
+    let prepare = std::time::Instant::now();
     openpilot_usbgpu::worker_progress::load_stage("prepare_runtime");
     runtime.load_warp(&warp)?;
     let constants = runtime.model.write_constant_inputs()?;
     if !constants.is_empty() {
         eprintln!("eGPU native worker: constant inputs {constants:?} = 1.0");
     }
+    duration("prepare_runtime", prepare.elapsed());
+    let validation = std::time::Instant::now();
     let family = fs::read_to_string("/sys/firmware/devicetree/base/model").unwrap_or_default();
     let amd_only = std::env::var_os("USBGPU_AMD_ONLY").is_some();
     if amd_only || !openpilot_usbgpu::warp_validation::device_family(&family) {
@@ -142,6 +155,7 @@ fn run() -> Result<(), Error> {
             }
         }
     }
+    duration("qcom_warp_validate", validation.elapsed());
     let file = OpenOptions::new().read(true).write(true).open(&args[1])?;
     worker::serve(
         &mut runtime,

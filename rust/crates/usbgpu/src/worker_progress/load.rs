@@ -21,15 +21,18 @@ pub const HANDED_OVER: u8 = 100;
 
 /// One start attempt. It only rises, so a late sample cannot move it back.
 #[derive(Debug, Default)]
-pub struct LoadProgress(AtomicU8);
+pub struct LoadProgress {
+    percent: AtomicU8,
+    pub timings: std::sync::OnceLock<String>,
+}
 impl LoadProgress {
     pub fn advance(&self, percent: u8) {
-        self.0
+        self.percent
             .fetch_max(percent.min(HANDED_OVER), Ordering::Relaxed);
     }
     #[must_use]
     pub fn percent(&self) -> u8 {
-        self.0.load(Ordering::Relaxed)
+        self.percent.load(Ordering::Relaxed)
     }
 }
 

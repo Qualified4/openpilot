@@ -60,6 +60,15 @@ pub fn run(
         .client
         .layout()
         .ok_or(Error::Contract("connected camera has no layout"))?;
+    // Camera geometry is now fixed. Overlap USB preparation with the internal
+    // model load and CarParams wait. Only the publication loop can claim it.
+    let camera = [
+        u32::try_from(layout.width).map_err(|_| Error::Contract("camera width"))?,
+        u32::try_from(layout.height).map_err(|_| Error::Contract("camera height"))?,
+    ];
+    let usb_discovery = usb_selection::monitor(usb_config, params.clone(), camera)
+        .map_err(|error| eprintln!("eGPU discovery unavailable: {error}"))
+        .ok();
     // InternalDrivingModel selects a model from internal_model::MODELS; each
     // non-CD210 model is a catalog next to CD210's. Any failure to load it
     // keeps driving on CD210, and the screen badge and Carrot Web show it
@@ -111,13 +120,6 @@ pub fn run(
         .to_string()
         .as_bytes(),
     )?;
-    let camera = [
-        u32::try_from(layout.width).map_err(|_| Error::Contract("camera width"))?,
-        u32::try_from(layout.height).map_err(|_| Error::Contract("camera height"))?,
-    ];
-    let usb_discovery = usb_selection::monitor(usb_config, params.clone(), camera)
-        .map_err(|error| eprintln!("eGPU discovery unavailable: {error}"))
-        .ok();
     let mut recovery = None;
     let mut usb_first_publication = false;
     let mut subscribers = SubMaster::for_runtime(bus::TOPICS, SubscriberOptions::default())?;
@@ -590,6 +592,23 @@ pub fn run(
                             join,
                         )
                     });
+                use openpilot_driving_modeld::recovery_policy::State as RecoveryState;
+                // A ready worker can be claimed in this same tick.
+                if previous == RecoveryState::Recovering
+                    && matches!(
+                        active_recovery.policy.state,
+                        RecoveryState::Ready | RecoveryState::Idle
+                    )
+                {
+                    if let Some(timings) = active_recovery.startup_timings() {
+                        if let Err(error) = logger.emit(
+                            log_site!(),
+                            Record::text(Level::Info, format!("eGPU startup {timings}")),
+                        ) {
+                            eprintln!("eGPU startup {timings} (logging failed: {error})");
+                        }
+                    }
+                }
                 match recovered {
                     Ok(Some(model)) => {
                         runtime.enable_usb(model);

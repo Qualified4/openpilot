@@ -8,22 +8,42 @@ use crate::{
     Error,
 };
 use std::{
-    fs::File,
     path::Path,
     time::{Duration, Instant},
 };
 
 impl<D: Device> Model<D> {
-    pub fn load(descriptor: &[u8], path: &Path, mut device: D) -> Result<Self, Error> {
+    pub fn load(descriptor: &[u8], path: &Path, device: D) -> Result<Self, Error> {
+        Self::load_inner(descriptor, device, |bytes, sha| {
+            super::VerifiedPkl::open(path, bytes, sha)
+        })
+    }
+
+    pub fn load_verified(
+        descriptor: &[u8],
+        pkl: super::VerifiedPkl,
+        device: D,
+    ) -> Result<Self, Error> {
+        Self::load_inner(descriptor, device, |bytes, sha| {
+            pkl.check(bytes, sha)?;
+            Ok(pkl)
+        })
+    }
+
+    fn load_inner(
+        descriptor: &[u8],
+        mut device: D,
+        open: impl FnOnce(u64, &str) -> Result<super::VerifiedPkl, Error>,
+    ) -> Result<Self, Error> {
         let started = Instant::now();
         let lock = device.bus_lock();
         let scratch_waves = device.scratch_waves();
         let _guard = lock.as_ref().map(|lock| lock.enter()).transpose()?;
         let manifest = Manifest::parse(descriptor)?;
         let program = Program::parse(&serde_json::to_vec(&manifest.dispatcher)?)?;
-        let mut file = File::open(path)?;
+
         let parsed = Instant::now();
-        storage::verify(&mut file, manifest.model_bytes, &manifest.model_sha256)?;
+        let mut pkl = open(manifest.model_bytes, &manifest.model_sha256)?;
         let verified = Instant::now();
         eprintln!(
             "eGPU worker parsed HCQ in {:?}, verified model in {:?}",
@@ -116,7 +136,7 @@ impl<D: Device> Model<D> {
                 Bound::Device(device.allocate(request)?)
             };
             if let Some(blob) = initial {
-                storage::load_blob(&mut file, blob, |offset, data| {
+                storage::load_blob(&mut pkl.file, blob, |offset, data| {
                     let before = Instant::now();
                     bound.write(offset, data, &mut memory, &mut device)?;
                     write_time += before.elapsed();
@@ -132,6 +152,8 @@ impl<D: Device> Model<D> {
             buffers.push(bound);
         }
         let loaded = Instant::now();
+        crate::worker_progress::duration("vram_upload", loaded - verified);
+        crate::worker_progress::duration("buffer_write", write_time);
         let mib = uploaded as f64 / (1 << 20) as f64;
         let speed = if write_time.is_zero() {
             0.0
@@ -177,7 +199,7 @@ impl<D: Device> Model<D> {
             match patch {
                 Patch::Blob { view, blob } => {
                     let bound = storage::buffer(&buffers, *view)?;
-                    storage::load_blob(&mut file, blob, |offset, data| {
+                    storage::load_blob(&mut pkl.file, blob, |offset, data| {
                         bound.write(
                             view.offset
                                 .checked_add(offset)
@@ -203,6 +225,7 @@ impl<D: Device> Model<D> {
                 }
             }
         }
+        pkl.check(manifest.model_bytes, &manifest.model_sha256)?;
         let arguments = if let Some(values) = &manifest.argument_values {
             values
                 .iter()

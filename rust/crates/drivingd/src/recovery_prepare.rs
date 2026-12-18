@@ -88,6 +88,7 @@ impl Preparation {
         startup: bool,
         progress: &LoadProgress,
     ) -> Result<UsbModel, Error> {
+        let started = Instant::now();
         let identity = Self::identity(&self.model, &self.assets)?;
         if identity != self.identity
             || self
@@ -120,6 +121,7 @@ impl Preparation {
             std::path::Path::new("/"),
             &mut openpilot_runtime_core::usb_access::sudo,
         );
+        let launching = Instant::now();
         let mut model = UsbModel::launch_recovery_with_assets(
             Launch {
                 worker: &self.worker,
@@ -137,7 +139,15 @@ impl Preparation {
             .or_else(|| identity["pickle_sha256"].as_str())
             .or_else(|| identity["model_sha256"].as_str())
             .map(Box::from);
+        let warmup = Instant::now();
         Self::probe(&mut model, &cancelled, progress)?;
+        let prepared = Instant::now();
+        let _ = progress.timings.set(preparation_timings(
+            &model.client.startup_notes().unwrap_or_default(),
+            launching - started,
+            warmup - launching,
+            prepared - warmup,
+        ));
         progress.advance(PREPARED);
         Ok(model)
     }
@@ -176,6 +186,35 @@ impl Preparation {
         Ok(())
     }
 }
+// The three parent intervals partition total_ready_ms. Worker measurements
+// are nested in launch_ms (verify_sha in load_pkl, vram_upload in hcq_load).
+fn preparation_timings(
+    worker: &str,
+    preflight: Duration,
+    launch: Duration,
+    warmup: Duration,
+) -> String {
+    let ms = |value: Duration| value.as_secs_f64() * 1000.;
+    format!(
+        "preflight_ms={:.3} launch_ms={:.3} {worker} warmup_ms={:.3} total_ready_ms={:.3}",
+        ms(preflight),
+        ms(launch),
+        ms(warmup),
+        ms(preflight + launch + warmup)
+    )
+}
+
+#[test]
+fn startup_summary_counts_nested_worker_time_only_once() {
+    let summary = preparation_timings(
+        "load_pkl_ms=10.000 verify_sha_ms=7.000",
+        Duration::from_millis(2),
+        Duration::from_millis(30),
+        Duration::from_millis(5),
+    );
+    assert_eq!(summary, "preflight_ms=2.000 launch_ms=30.000 load_pkl_ms=10.000 verify_sha_ms=7.000 warmup_ms=5.000 total_ready_ms=37.000");
+}
+
 pub const PROBE_FRAMES: usize = 5;
 /// First probe frame compiles/loads tinygrad warp kernels on comma 4 (~1.25s measured);
 /// second warms JIT replay; steady-state frames run 38-45ms idle and need headroom under

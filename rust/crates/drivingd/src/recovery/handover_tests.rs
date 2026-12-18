@@ -165,6 +165,25 @@ fn owner_log_frame(index: u32) -> (f64, bool) {
 }
 
 #[test]
+fn discovery_can_prepare_but_cannot_claim_before_publication() {
+    let mut bench = Bench::new(&[(0., "0")]);
+    assert!(bench.recovery.tick(0., true, false).unwrap().is_none());
+    assert_eq!(bench.recovery.policy.state, State::Recovering);
+    while bench.recovery.policy.state != State::Ready {
+        thread::sleep(Duration::from_millis(10));
+        assert!(bench.now() < 5.);
+        assert!(bench
+            .recovery
+            .tick(bench.now(), true, true)
+            .unwrap()
+            .is_none());
+    }
+    assert_eq!(bench.recovery.policy.budget.attempts, 0);
+    assert!(bench.internal(0.03, false, false).is_none());
+    assert!(bench.internal(0.03, false, true).is_some());
+}
+
+#[test]
 fn first_start_survives_a_late_internal_model_then_hands_over_falls_back_and_returns() {
     let mut bench = Bench::new(&[(16.3, "0 0 0.3 0 2"), (0.5, "0 0")]);
     // 1. The first start loads for 16.3 s while internal frames are late or

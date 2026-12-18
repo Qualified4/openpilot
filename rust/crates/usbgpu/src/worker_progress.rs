@@ -145,6 +145,22 @@ fn append_note(path: &Path, text: &str) {
     line.push('\n');
     let _ = file.write_all(line.as_bytes());
 }
+pub fn duration(stage: &str, elapsed: std::time::Duration) {
+    note(&timing_line(stage, elapsed));
+}
+fn timing_line(stage: &str, elapsed: std::time::Duration) -> String {
+    format!("startup {stage}_ms={:.3}", elapsed.as_secs_f64() * 1000.)
+}
+pub(crate) fn startup_notes(path: &Path) -> Option<String> {
+    let notes = read_notes(path)?;
+    Some(
+        notes
+            .lines()
+            .filter_map(|line| line.strip_prefix("startup "))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
 fn read_notes(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     file.seek(SeekFrom::Start(SIZE as u64)).ok()?;
@@ -284,6 +300,29 @@ mod tests {
         initialize(&root.path().join("absent/progress"));
         mark("model_call");
     }
+    #[test]
+    fn startup_durations_survive_later_stage_marks() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        let mut map = super::Mapping::open(f.path()).unwrap();
+        for stage in [
+            "verify_sha",
+            "load_pkl",
+            "open_gpu",
+            "vram_upload",
+            "qcom_warp_validate",
+            "ready",
+        ] {
+            super::append_note(
+                f.path(),
+                &super::timing_line(stage, std::time::Duration::from_micros(1250)),
+            );
+            map.mark(5);
+            assert!(super::startup_notes(f.path())
+                .unwrap()
+                .contains(&format!("{stage}_ms=1.250")));
+        }
+    }
+
     #[test]
     fn notes_after_the_record_reach_the_snapshot_bounded() {
         let root = tempfile::tempdir().unwrap();

@@ -202,6 +202,9 @@ impl Recovery {
         }
         Ok(())
     }
+    pub fn startup_timings(&self) -> Option<&str> {
+        self.progress.timings.get().map(String::as_str)
+    }
     pub fn tick(
         &mut self,
         now: f64,

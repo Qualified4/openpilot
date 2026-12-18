@@ -200,6 +200,18 @@ mod tests {
         assert!(!policy.budget.stopped);
     }
 
+    #[test]
+    fn startup_before_first_publication_is_single_and_free() {
+        let mut policy = Policy::new(Budget::default());
+        policy.startup();
+        assert!(!policy.begin(0., false, false));
+        assert!(policy.begin(0.1, true, false));
+        assert!(!policy.begin(0.2, true, true));
+        assert_eq!(policy.budget.attempts, 0);
+        policy.completed(1., true);
+        assert!(!policy.begin(60., true, false));
+    }
+
     /// After a handover failure, a retry behaves as carrot's EgpuRecovery: it
     /// starts after its backoff and 3 s of healthy internal output, and a late
     /// internal frame while it loads stops eGPU for the boot.

@@ -11,6 +11,7 @@ use crate::{
 };
 use manifest::Manifest;
 use storage::Bound;
+pub use storage::VerifiedPkl;
 
 /// The compute ring a descriptor's dispatcher writes: its `ring_compute_0`
 /// placeholder (1 MiB for every model before BCM, 16 MiB for BCM). The queue

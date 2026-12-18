@@ -225,11 +225,13 @@ pub fn serve(
     control_in: &mut impl Read,
     control_out: &mut impl Write,
 ) -> Result<(), Error> {
+    let ready = std::time::Instant::now();
     crate::worker_progress::mark("bind_buffers");
     file.set_len(info.size as u64)?;
     let mut packed = vec![0; info.input_bytes];
     let mut output = vec![0; info.output_count * 4];
     file.write_all_at(&packed, 0)?;
+    crate::worker_progress::duration("ready", ready.elapsed());
     serde_json::to_writer(&mut *control_out, info)?;
     control_out.write_all(b"\n")?;
     control_out.flush()?;

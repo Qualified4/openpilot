@@ -8,6 +8,7 @@ use std::{
 };
 
 pub struct Artifact {
+    pub pkl: crate::hcq_model::VerifiedPkl,
     pub assets: PathBuf,
     pub descriptor: Vec<u8>,
     pub warp: Vec<u8>,
@@ -305,12 +306,12 @@ pub fn prepare(
             "native asset manifest differs from validated binding".into(),
         ));
     }
-    if model.metadata()?.len() != bytes || sha256(model)? != digest {
-        return Err(Error::Invalid("precompiled PKL checksum mismatch".into()));
-    }
+    let pkl = crate::hcq_model::VerifiedPkl::open(model, bytes, &digest)
+        .map_err(|e| Error::Invalid(format!("precompiled PKL checksum mismatch: {e}")))?;
     let metadata: Metadata = serde_json::from_slice(&fs::read(&package.metadata)?)?;
     let info = Info::new(metadata, camera)?;
     Ok(Artifact {
+        pkl,
         warp: fs::read(
             package
                 .root

@@ -99,6 +99,31 @@ fn descriptor(pickle: &[u8], next_state_linked: bool) -> Vec<u8> {
     .unwrap()
 }
 
+#[test]
+fn verified_pkl_hashes_once_and_rejects_changes() {
+    use super::{storage::FULL_HASHES, VerifiedPkl};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("model.pkl");
+    let data = b"abc";
+    std::fs::write(&path, data).unwrap();
+    let open = || VerifiedPkl::open(&path, 3, &crate::model_delivery::sha256_bytes(data)).unwrap();
+    let load = |pkl| Model::load_verified(&descriptor(data, true), pkl, LogGpu::default());
+    FULL_HASHES.with(|n| n.set(0));
+    load(open()).unwrap();
+    FULL_HASHES.with(|n| assert_eq!(n.get(), 1));
+    assert!(Model::load_verified(&descriptor(b"xyz", true), open(), LogGpu::default()).is_err());
+    let pkl = open();
+    std::fs::write(&path, b"xyz").unwrap();
+    assert!(load(pkl).is_err());
+    assert!(VerifiedPkl::open(&path, 3, &crate::model_delivery::sha256_bytes(data)).is_err());
+    std::fs::write(&path, data).unwrap();
+    let pkl = open();
+    let replacement = dir.path().join("replacement");
+    std::fs::write(&replacement, data).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    assert!(load(pkl).is_err());
+}
+
 fn load(next_state_linked: bool) -> Model<LogGpu> {
     let directory = tempfile::tempdir().unwrap();
     let pickle = b"synthetic pickle".to_vec();

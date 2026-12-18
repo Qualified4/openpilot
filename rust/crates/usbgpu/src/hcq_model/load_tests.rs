@@ -83,12 +83,20 @@ fn packaged_descriptors_load_against_their_pickles() {
             .filter(|b| b["kind"] == "allocation")
             .map(|b| b["initial"]["bytes"].as_u64().unwrap())
             .sum::<u64>();
-        let model = Model::load(&descriptor, path.as_ref(), FakeGpu::default())
+        super::storage::FULL_HASHES.with(|count| count.set(0));
+        let pkl = super::VerifiedPkl::open(
+            path.as_ref(),
+            manifest["model_bytes"].as_u64().unwrap(),
+            sha,
+        )
+        .unwrap_or_else(|e| panic!("{sha}: {e}"));
+        let model = Model::load_verified(&descriptor, pkl, FakeGpu::default())
             .unwrap_or_else(|e| panic!("{sha}: {e}"));
         eprintln!(
             "{sha}: {} device allocations, {} weight bytes uploaded of {} patched/loaded",
             model.device.allocations, weights, model.device.uploaded
         );
         assert!(model.device.uploaded >= weights);
+        super::storage::FULL_HASHES.with(|count| assert_eq!(count.get(), 1));
     }
 }

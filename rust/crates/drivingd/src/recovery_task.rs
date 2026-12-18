@@ -81,13 +81,13 @@ impl<T: Candidate> Task<T> {
         health: Arc<Health>,
         prepare: impl FnOnce(Arc<AtomicBool>) -> Result<T, String> + Send + 'static,
     ) -> Self {
-        Self::start_with_schedule(health, prepare, background_scheduling, false)
+        Self::start_with_schedule(health, prepare, retry_scheduling, false)
     }
     pub fn start_held(
         health: Arc<Health>,
         prepare: impl FnOnce(Arc<AtomicBool>) -> Result<T, String> + Send + 'static,
     ) -> Self {
-        Self::start_with_schedule(health, prepare, background_scheduling, true)
+        Self::start_with_schedule(health, prepare, startup_scheduling, true)
     }
     pub fn start_with_schedule(
         health: Arc<Health>,
@@ -275,15 +275,8 @@ impl<T: Candidate> Drop for Task<T> {
 pub const LIVE_PRIORITY: i32 = 54;
 pub const LIVE_CORE: usize = 7;
 
-/// Give a claimed eGPU worker modeld's live scheduling. It was loaded on the
-/// background task, so it inherited SCHED_OTHER, cores 0-3 and nice 10. carrot
-/// starts its worker from the already-realtime modeld, so the worker inherits
-/// SCHED_FIFO 54 on core 7; every per-frame USB exchange runs in that worker.
-/// Only RLIMIT_RTPRIO is required: the inherited nice 10 is reset best effort.
-/// Scheduling is per thread on Linux, so every existing thread is changed;
-/// threads the worker starts later inherit from them. The processes the worker
-/// already started on the background task (carrot's inherit modeld's values
-/// too) are changed the same way.
+/// Promote every worker thread and descendant only after a safe handover.
+/// FIFO uses RLIMIT_RTPRIO and does not require changing nice.
 pub fn live_worker_scheduling(pid: u32) -> std::io::Result<()> {
     schedule_worker(pid, LIVE_CORE)
 }
@@ -371,21 +364,33 @@ fn schedule_thread(tid: i32, core: usize) -> std::io::Result<()> {
     let mut settings: libc::sched_param = unsafe { std::mem::zeroed() };
     settings.sched_priority = LIVE_PRIORITY;
     // SAFETY: as above; tid names one thread of the worker process.
-    // SCHED_FIFO goes first: it needs only RLIMIT_RTPRIO, which modeld's own
-    // promotion already proves. Lowering the inherited nice 10 needs
-    // RLIMIT_NICE, which the device user lacks; when that refusal came first
-    // it aborted the promotion and left the worker on SCHED_OTHER nice 10.
     if unsafe { libc::sched_setscheduler(tid, libc::SCHED_FIFO, &settings) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    // Nice does not apply to SCHED_FIFO; reset it only for anything that later
-    // drops back to SCHED_OTHER, and ignore a refusal.
-    // SAFETY: PRIO_PROCESS with a thread id changes only that thread's nice value.
-    unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, 0) };
+    Ok(())
+}
+
+fn startup_scheduling() -> std::io::Result<()> {
+    // Never lower nice before spawning: comma cannot undo it with RLIMIT_NICE=0.
+    schedule_preparation(4..7)
+}
+
+fn retry_scheduling() -> std::io::Result<()> {
+    background_scheduling()?;
+    // Only retries yield CPU priority. FIFO promotion does not touch nice.
+    // SAFETY: pid zero targets only the calling thread.
+    if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     Ok(())
 }
 
 pub(crate) fn background_scheduling() -> std::io::Result<()> {
+    // Discovery is the parent of the startup thread, so preserve nice here too.
+    schedule_preparation(0..4)
+}
+
+fn schedule_preparation(range: std::ops::Range<usize>) -> std::io::Result<()> {
     // SAFETY: GNU/MUSL sched_param contains only C integers, integer timespecs,
     // and reserved storage; all-zero is valid for every field.
     let mut settings: libc::sched_param = unsafe { std::mem::zeroed() };
@@ -396,14 +401,10 @@ pub(crate) fn background_scheduling() -> std::io::Result<()> {
         return Err(std::io::Error::last_os_error());
     }
     let mut cores = rustix::thread::CpuSet::new();
-    for core in 0..4 {
+    for core in range {
         cores.set(core);
     }
     rustix::thread::sched_setaffinity(None, &cores).map_err(std::io::Error::from)?;
-    // SAFETY: PRIO_PROCESS with pid zero changes this thread's own nice value.
-    if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
     Ok(())
 }
 
@@ -411,6 +412,45 @@ pub(crate) fn background_scheduling() -> std::io::Result<()> {
 mod tests {
     use super::{Candidate, Health, Task};
     use std::{sync::Arc, thread, time::Duration};
+
+    #[test]
+    fn startup_inherits_nice_and_excludes_live_core() {
+        thread::spawn(|| {
+            let available = rustix::thread::sched_getaffinity(None).unwrap();
+            if !(4..7).any(|cpu| available.is_set(cpu)) {
+                return;
+            }
+            let nice = || {
+                std::fs::read_to_string("/proc/thread-self/stat")
+                    .unwrap()
+                    .rsplit_once(") ")
+                    .unwrap()
+                    .1
+                    .split_whitespace()
+                    .nth(16)
+                    .unwrap()
+                    .to_owned()
+            };
+            let before = nice();
+            if (0..4).any(|cpu| available.is_set(cpu)) {
+                super::background_scheduling().unwrap();
+                assert_eq!(nice(), before, "discovery must not lower inherited nice");
+            }
+            super::startup_scheduling().unwrap();
+            let mask = rustix::thread::sched_getaffinity(None).unwrap();
+            for cpu in 0..rustix::thread::CpuSet::MAX_CPU {
+                assert_eq!(
+                    mask.is_set(cpu),
+                    (4..7).contains(&cpu) && available.is_set(cpu)
+                );
+            }
+            assert_eq!(nice(), before);
+            // SAFETY: pid zero queries the calling thread.
+            assert_eq!(unsafe { libc::sched_getscheduler(0) }, libc::SCHED_OTHER);
+        })
+        .join()
+        .unwrap();
+    }
 
     struct Worker;
     impl Candidate for Worker {
@@ -486,7 +526,7 @@ mod tests {
 
     #[test]
     fn a_worker_loaded_at_nice_10_still_reaches_realtime_scheduling() {
-        // The worker inherits the background task's nice 10; raising it back
+        // A retry inherits the background task's nice 10; raising it back
         // needs RLIMIT_NICE, which must not block the SCHED_FIFO promotion.
         let mut child = std::process::Command::new("nice")
             .args(["-n", "10", "sleep", "5"])

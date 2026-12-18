@@ -92,6 +92,16 @@ pub fn monitor(
                             )?;
                             let mut recovery = Recovery::new(preparation)?;
                             recovery.policy.startup();
+                            // No claim here, even if USB preparation beats the first frame.
+                            if let Err(error) =
+                                recovery.tick(crate::clock::monotonic(), present, false)
+                            {
+                                fail(&params)?;
+                                return Err(error);
+                            }
+                            if recovery.policy.state == crate::recovery_policy::State::Recovering {
+                                params.put_bool("UsbGpuLoading", true)?;
+                            }
                             if send.send(recovery).is_err() {
                                 return Ok(());
                             }
