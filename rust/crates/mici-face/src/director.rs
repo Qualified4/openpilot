@@ -41,6 +41,8 @@ pub const GAZE_AWAY_SECS: f64 = 0.5;
 pub const GAZE_DRIVER_COOLDOWN_SECS: f64 = 60.0;
 pub const GAZE_PASSENGER_COOLDOWN_SECS: f64 = 25.0;
 pub const GAZE_BOTH_COOLDOWN_SECS: f64 = 25.0;
+/// A startup greeting that could not start this long after ignition (a warning, Reverse) is dropped.
+pub const GREETING_WAIT_SECS: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum TapReactKind {
@@ -566,7 +568,6 @@ const fn shot_rank(scene: Scene) -> u8 {
         Scene::ParkWake => 7,
         Scene::TouchWake => 8,
         Scene::ParkClear => 4,
-        Scene::Greeting => 7,
         Scene::Tickle => 8,
         Scene::TapReact => 9,
         Scene::GazeMatch => 10,
@@ -1297,6 +1298,10 @@ pub struct Director {
     last_tap_react: Option<TapReactKind>,
     tap_react: TapReactKind,
     greeting: GreetingKind,
+    /// Ignition time of a greeting that has not started yet (once per drive).
+    greeting_due: Option<f64>,
+    /// When the running greeting started; it ends on its own clock, whatever covered it meanwhile.
+    greeting_start: Option<f64>,
     gaze_react: GazeReactKind,
     drive_break_kind: DriveBreakKind,
     drive_break_mins: u16,
@@ -1390,6 +1395,8 @@ impl Director {
             last_tap_react: None,
             tap_react: TapReactKind::Wink,
             greeting: GreetingKind::Noon,
+            greeting_due: None,
+            greeting_start: None,
             gaze_react: GazeReactKind::Driver(SeatGazeVariant::Smile),
             drive_break_kind: DriveBreakKind::Yawn,
             drive_break_mins: 30,
@@ -1684,6 +1691,8 @@ impl Director {
             self.tap_count = 0;
             self.shot = None;
             self.alarm = None;
+            self.greeting_due = None;
+            self.greeting_start = None;
             self.prev.started = false;
             if !started {
                 self.last_started_time = 0.0;
@@ -1876,8 +1885,7 @@ impl Director {
             if self.shot.is_some_and(|sh| {
                 matches!(
                     sh.scene,
-                    Scene::Greeting
-                        | Scene::Tickle
+                    Scene::Tickle
                         | Scene::TapReact
                         | Scene::GazeMatch
                         | Scene::DriveBreak
@@ -1971,7 +1979,6 @@ impl Director {
                     | Scene::TouchWake
                     | Scene::Go
                     | Scene::Wake
-                    | Scene::Greeting
                     | Scene::TapReact
                     | Scene::Tickle
                     | Scene::GazeMatch
@@ -1984,11 +1991,7 @@ impl Director {
             }
             if matches!(
                 shot.scene,
-                Scene::Greeting
-                    | Scene::TapReact
-                    | Scene::Tickle
-                    | Scene::GazeMatch
-                    | Scene::DriveBreak
+                Scene::TapReact | Scene::Tickle | Scene::GazeMatch | Scene::DriveBreak
             ) && (s.dm_level > 0
                 || prox_level > 0
                 || s.camera_braking()
@@ -2023,7 +2026,6 @@ impl Director {
             !matches!(
                 sh.scene,
                 Scene::ParkClear
-                    | Scene::Greeting
                     | Scene::Tickle
                     | Scene::TapReact
                     | Scene::GazeMatch
@@ -2034,7 +2036,6 @@ impl Director {
             matches!(
                 sh.scene,
                 Scene::ParkClear
-                    | Scene::Greeting
                     | Scene::Tickle
                     | Scene::TapReact
                     | Scene::GazeMatch
@@ -2178,14 +2179,38 @@ impl Director {
         if !matches!(scene, Scene::Cruise | Scene::Ready) || sleeping_now || s.dm_level > 0 {
             self.cancel_pet();
         }
-        // Priority 4: 24h startup greeting (never covers DmSearch, warnings, driving cues, or ultrasonic).
-        if let Some(sh) = soft_shot.filter(|sh| sh.scene == Scene::Greeting) {
-            if matches!(
-                scene,
-                Scene::Ready | Scene::Cruise | Scene::Stop | Scene::Hold
-            ) && !sleeping_now
-            {
-                timeline = Some((sh.start, sh.offset));
+        // Priority 4: 24h startup greeting, once per drive. It covers driver search, parking
+        // ultrasonic, gear and other notices and the plain waiting faces, never a warning, a
+        // braking or driving cue, a passing car, Reverse or the hazard lights.
+        let greeting_cover = !sleeping_now
+            && match scene {
+                Scene::Ready
+                | Scene::Cruise
+                | Scene::Stop
+                | Scene::Hold
+                | Scene::DmSearch
+                | Scene::PEgpu
+                | Scene::EgpuLoading
+                | Scene::ParkClear => true,
+                Scene::ParkProximity => gear != Gear::Reverse,
+                _ => high_shot.is_some_and(|sh| sh.scene == scene && is_notice(scene)),
+            };
+        if let Some(due) = self.greeting_due {
+            if now - due >= GREETING_WAIT_SECS {
+                self.greeting_due = None;
+            } else if greeting_cover {
+                if let Some(hour) = s.local_hour {
+                    self.greeting = GreetingKind::from_hour(hour);
+                    self.greeting_start = Some(now);
+                    self.greeting_due = None;
+                }
+            }
+        }
+        if let Some(start) = self.greeting_start {
+            if now - start >= self.greeting.duration() {
+                self.greeting_start = None;
+            } else if greeting_cover {
+                timeline = Some((start, 0.0));
                 scene = Scene::Greeting;
             }
         }
@@ -2860,17 +2885,19 @@ impl Director {
     fn edges(&mut self, now: f64, s: &Signals, p: &Signals, shown: (i32, i32)) {
         if s.started && !p.started {
             self.face_found = false;
-            if let Some(hour) = s.local_hour {
-                let kind = GreetingKind::from_hour(hour);
-                self.greeting = kind;
-                self.fire_timed(now, Scene::Greeting, 0.0, kind.duration(), false);
+            self.greeting_start = None;
+            if s.local_hour.is_some() {
+                self.greeting_due = Some(now);
             } else {
+                self.greeting_due = None;
                 self.fire(now, Scene::Wake, false);
             }
         }
         if !s.started {
             self.shot = None;
             self.alarm = None;
+            self.greeting_due = None;
+            self.greeting_start = None;
             self.park_since = None;
             self.park_signal_valid = false;
             self.park_cycle_at = None;

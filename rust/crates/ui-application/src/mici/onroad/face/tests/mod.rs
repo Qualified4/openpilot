@@ -6199,6 +6199,148 @@ fn startup_greeting_covers_all_four_time_periods_and_yields_to_warnings() {
     }
 }
 
+fn greeting_ignition(hour: u8) -> (Signals, Signals) {
+    let off = Signals {
+        car_seen: true,
+        car_fresh: true,
+        started: false,
+        local_hour: Some(hour),
+        ..Signals::NEUTRAL
+    };
+    let on = Signals {
+        started: true,
+        started_time: 100.0,
+        gear: Gear::Park,
+        standstill: true,
+        ..off
+    };
+    (off, on)
+}
+
+/// Scenes over `secs` from `now`, stepping every `DT`.
+fn scenes(d: &mut Director, now: &mut f64, s: Signals, secs: f64) -> Vec<Scene> {
+    run(d, now, s, secs).iter().map(|o| o.scene).collect()
+}
+
+#[test]
+fn startup_greeting_plays_over_driver_search_then_returns_to_it() {
+    use super::director::GreetingKind;
+    let (off, on) = greeting_ignition(8);
+    let on = Signals {
+        face_detected: false,
+        ..on
+    };
+    let mut d = Director::new();
+    d.step(0.0, off);
+    let mut now = 0.0;
+    let seen = scenes(&mut d, &mut now, on, GreetingKind::Morning.duration() - 0.1);
+    assert!(seen.iter().all(|s| *s == Scene::Greeting), "{seen:?}");
+    let after = scenes(&mut d, &mut now, on, 0.5);
+    let back = after.iter().position(|s| *s != Scene::Greeting).unwrap();
+    assert!(
+        after[back..].iter().all(|s| *s == Scene::DmSearch),
+        "{after:?}"
+    );
+}
+
+#[test]
+fn startup_greeting_plays_over_parking_ultrasonic_then_returns_to_it() {
+    let (off, on) = greeting_ignition(13);
+    let on = Signals {
+        parking_proximity: 2,
+        face_detected: true,
+        ..on
+    };
+    let mut d = Director::new();
+    d.step(0.0, off);
+    let first = d.step(0.05, on);
+    assert_eq!(first.scene, Scene::Greeting);
+    assert_eq!(first.overlays.park_prox_level, 0);
+    let mut now = 0.05;
+    let later = run(&mut d, &mut now, on, 3.0);
+    let last = later.last().unwrap();
+    assert_eq!(last.scene, Scene::ParkProximity);
+    assert_eq!(last.overlays.park_prox_level, 2);
+}
+
+#[test]
+fn startup_greeting_plays_once_when_the_face_first_appears_already_started() {
+    let (_, on) = greeting_ignition(19);
+    let on = Signals {
+        face_detected: false,
+        ..on
+    };
+    let mut d = Director::new();
+    // Hidden at ignition: only the background sync runs.
+    d.sync_background(5.0, true, 100.0, false);
+    d.sync_background(6.0, true, 100.0, false);
+    let mut now = 10.0;
+    assert_eq!(d.step(now, on).scene, Scene::Greeting);
+    let seen = scenes(&mut d, &mut now, on, 6.0);
+    let count = seen
+        .windows(2)
+        .filter(|w| w[0] != Scene::Greeting && w[1] == Scene::Greeting)
+        .count();
+    assert_eq!(count, 0, "no replay in the same drive: {seen:?}");
+    assert_eq!(seen.last(), Some(&Scene::DmSearch));
+    // Hiding and showing the face again in the same drive does not replay it.
+    d.sync_background(now + 5.0, true, 100.0, false);
+    now += 10.0;
+    let again = scenes(&mut d, &mut now, on, 3.0);
+    assert!(!again.contains(&Scene::Greeting), "{again:?}");
+}
+
+#[test]
+fn startup_greeting_waits_for_a_warning_and_never_covers_it() {
+    let (off, on) = greeting_ignition(13);
+    let warn = Signals {
+        critical: true,
+        ..on
+    };
+    let mut d = Director::new();
+    d.step(0.0, off);
+    let mut now = 0.0;
+    let seen = scenes(&mut d, &mut now, warn, 1.0);
+    assert!(seen.iter().all(|s| *s == Scene::Takeover), "{seen:?}");
+    // The greeting it held back plays once the warning is gone.
+    assert_eq!(d.step(now + DT, on).scene, Scene::Greeting);
+    now += DT;
+    // A warning in the middle of the greeting takes the face at once.
+    assert_eq!(d.step(now + DT, warn).scene, Scene::Takeover);
+    let fcw = Signals { fcw: true, ..on };
+    assert_eq!(d.step(now + 2.0 * DT, fcw).scene, Scene::Fcw);
+}
+
+#[test]
+fn startup_greeting_returns_to_ready_and_is_dropped_if_it_never_finds_room() {
+    use super::director::{GreetingKind, GREETING_WAIT_SECS};
+    let (off, on) = greeting_ignition(13);
+    let mut d = Director::new();
+    d.step(0.0, off);
+    let mut now = 0.0;
+    let seen = scenes(&mut d, &mut now, on, GreetingKind::Noon.duration() + 0.5);
+    assert_eq!(seen[0], Scene::Greeting);
+    let last = *seen.last().unwrap();
+    assert_ne!(last, Scene::Greeting);
+    assert!(
+        matches!(last, Scene::Ready | Scene::GearP | Scene::Stop),
+        "{last:?}"
+    );
+
+    // Held back longer than the wait: the greeting is dropped, not played mid-drive.
+    let mut d = Director::new();
+    d.step(0.0, off);
+    let warn = Signals {
+        critical: true,
+        ..on
+    };
+    let mut now = 0.0;
+    let seen = scenes(&mut d, &mut now, warn, GREETING_WAIT_SECS + 1.0);
+    assert!(!seen.contains(&Scene::Greeting), "{seen:?}");
+    let back = scenes(&mut d, &mut now, on, 2.0);
+    assert!(!back.contains(&Scene::Greeting), "{back:?}");
+}
+
 #[test]
 fn drive_break_fires_every_30_minutes_with_hour_minute_captions_and_glyphs() {
     use super::targets::{format_drive_break_caption, Caption};
@@ -6829,7 +6971,7 @@ fn clock_regression_clears_shots_and_greeting_yields_to_dm_search_and_wink_is_na
     let regressed = d.step(now - 5.0, cruise);
     assert_eq!(regressed.scene, Scene::Cruise);
 
-    // Startup Greeting must NOT overwrite DmSearch when driver face has not been detected yet.
+    // The startup greeting plays over the driver search, which shows once it ends.
     let mut d2 = Director::new();
     let off = Signals {
         car_seen: true,
@@ -6847,7 +6989,8 @@ fn clock_regression_clears_shots_and_greeting_yields_to_dm_search_and_wink_is_na
         face_detected: false,
         ..off
     };
-    assert_eq!(d2.step(0.1, on_no_face).scene, Scene::DmSearch);
+    assert_eq!(d2.step(0.1, on_no_face).scene, Scene::Greeting);
+    assert_eq!(d2.step(2.6, on_no_face).scene, Scene::DmSearch);
 
     // Natural Wink (continuous eye_shape morph): right eye closes via LnR=1 (no Cv), open eye Eh=60, Er=29, LbL=0.2.
     let ov = Overlays {
