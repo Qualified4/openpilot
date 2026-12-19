@@ -108,6 +108,84 @@ fn plan(mode: i32, valid: bool) -> Vec<u8> {
     })
 }
 
+#[test]
+fn face_shows_soft_disable_text_until_critical_or_clear() {
+    use super::{FaceView, Raster, Rect, Scene};
+    use openpilot_cereal::{
+        car_capnp::car_control::h_u_d_control::{AudibleAlert, VisualAlert},
+        log_capnp::selfdrive_state::{AlertSize, AlertStatus},
+    };
+    use openpilot_messaging::state::State;
+
+    const TITLE: &str = "즉시 수동 조작하세요";
+    const REASON: &str = "locationd 일시적 오류";
+    struct FaceParams;
+    impl Read for FaceParams {
+        fn bytes(&self, key: &str) -> Result<Option<Vec<u8>>, Error> {
+            match key {
+                "ShowMiciFace" => Ok(Some(b"1".to_vec())),
+                _ => NoParams.bytes(key),
+            }
+        }
+    }
+    let mut state = State::new(&SERVICES, Default::default()).unwrap();
+    let mut ui = UiState::new(&FaceParams, 0.0, Default::default()).unwrap();
+    assert!(ui.slow.show_mici_face);
+    ui.started = true;
+    let mut face = FaceView::new();
+    let (director, mut now) = super::settled();
+    face.player.director = director;
+    let rect = Rect {
+        width: 536.,
+        height: 240.,
+        ..Rect::default()
+    };
+    let mut draw = Raster::new(536, 240);
+    let base: Vec<_> = engaged().into_iter().map(|(_, bytes)| bytes).collect();
+    state.update(now, &base).unwrap();
+    let mut frame = |status, size, steer_required, visible| {
+        now += super::DT;
+        let alert = message(true, |e| {
+            let mut ss = e.init_selfdrive_state();
+            ss.set_enabled(true);
+            ss.set_alert_status(status);
+            ss.set_alert_size(size);
+            ss.set_alert_type("locationdTemporaryError/softDisable");
+            ss.set_alert_text1(TITLE);
+            ss.set_alert_text2(REASON);
+            if steer_required {
+                ss.set_alert_hud_visual(VisualAlert::SteerRequired);
+                ss.set_alert_sound(AudibleAlert::WarningSoft);
+            }
+        });
+        state.update(now, &[alert]).unwrap();
+        draw.texts.clear();
+        face.render_live(&ui, &state, rect, now, &mut draw).unwrap();
+        for text in [TITLE, REASON] {
+            assert_eq!(
+                draw.texts.iter().any(|s| s == text),
+                visible,
+                "{status:?} {size:?} {text}"
+            );
+        }
+        face.output.unwrap().scene
+    };
+    assert_eq!(
+        frame(AlertStatus::Normal, AlertSize::None, false, false),
+        Scene::Cruise
+    );
+    frame(AlertStatus::UserPrompt, AlertSize::Full, true, true);
+    assert_eq!(
+        frame(AlertStatus::Critical, AlertSize::Full, true, false),
+        Scene::Takeover
+    );
+    frame(AlertStatus::UserPrompt, AlertSize::Mid, false, true);
+    frame(AlertStatus::Normal, AlertSize::Small, false, false);
+    frame(AlertStatus::Normal, AlertSize::Full, true, true);
+    frame(AlertStatus::Normal, AlertSize::Full, false, false);
+    frame(AlertStatus::UserPrompt, AlertSize::None, false, false);
+}
+
 fn receive_modes() {
     let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
     let base = engaged();

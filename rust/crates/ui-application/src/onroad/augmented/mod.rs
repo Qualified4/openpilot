@@ -504,8 +504,8 @@ impl Road {
         })?;
         Ok(values)
     }
-    /// D1: the face replaces camera, model path, HUD, alerts (D2), traffic light and confidence ball;
-    /// only it is drawn. The offroad dimming, label and recording dot stay.
+    /// The face draws its own driver prompts and critical scenes instead of the camera HUD.
+    /// The offroad dimming, label and recording dot stay.
     fn paint_face(
         &mut self,
         draw: &mut dyn Draw,
