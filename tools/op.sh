@@ -232,11 +232,6 @@ function op_setup() {
   op_check
 }
 
-function op_auth() {
-  op_before_cmd
-  op_run_command openpilot/tools/lib/auth.py "$@"
-}
-
 function op_activate_venv() {
   # bash 3.2 can't handle this without the 'set +e'
   set +e
@@ -272,11 +267,6 @@ function op_adb() {
   op_run_command tools/scripts/adb_ssh.sh "$@"
 }
 
-function op_ssh() {
-  op_before_cmd
-  op_run_command tools/scripts/ssh.py "$@"
-}
-
 function op_script() {
   op_before_cmd
 
@@ -296,27 +286,17 @@ function op_check() {
   unset VERBOSE
 }
 
-function op_esim() {
-  op_before_cmd
-  op_run_command openpilot/common/esim/esim.py "$@"
-}
-
 function op_build() {
   CDIR=$(pwd)
   op_before_cmd
   cd "$CDIR"
   if [[ -f "/AGNOS" ]]; then
     # needed on AGNOS to not run out of memory
-    op_run_command openpilot/system/manager/build.py
+    op_run_command scons -j1 "$@"
   else
     # scons is fine on PC
     op_run_command scons "$@"
   fi
-}
-
-function op_juggle() {
-  op_before_cmd
-  op_run_command openpilot/tools/plotjuggler/juggle.py "$@"
 }
 
 function op_lint() {
@@ -337,17 +317,6 @@ function op_replay() {
 function op_cabana() {
   op_before_cmd
   op_run_command openpilot/tools/cabana/cabana "$@"
-}
-
-function op_sim() {
-  op_before_cmd
-  op_run_command exec openpilot/tools/sim/run_bridge.py &
-  op_run_command exec openpilot/tools/sim/launch_openpilot.sh
-}
-
-function op_clip() {
-  op_before_cmd
-  op_run_command openpilot/tools/clip/run.py "$@"
 }
 
 function op_switch() {
@@ -404,9 +373,7 @@ function op_default() {
   echo -e "${BOLD}${UNDERLINE}Usage:${NC} op [OPTIONS] <COMMAND>"
   echo ""
   echo -e "${BOLD}${UNDERLINE}Commands [System]:${NC}"
-  echo -e "  ${BOLD}auth${NC}         Authenticate yourself for API use"
   echo -e "  ${BOLD}check${NC}        Check the development environment (git, os) to start using openpilot"
-  echo -e "  ${BOLD}esim${NC}         Manage eSIM profiles on your comma device"
   echo -e "  ${BOLD}venv${NC}         Activate the python virtual environment"
   echo -e "  ${BOLD}setup${NC}        Install openpilot dependencies"
   echo -e "  ${BOLD}build${NC}        Run the openpilot build system in the current working directory"
@@ -416,18 +383,14 @@ function op_default() {
   echo -e "  ${BOLD}stop${NC}         Stops openpilot"
   echo ""
   echo -e "${BOLD}${UNDERLINE}Commands [Tooling]:${NC}"
-  echo -e "  ${BOLD}juggle${NC}       Run PlotJuggler"
   echo -e "  ${BOLD}replay${NC}       Run Replay"
   echo -e "  ${BOLD}cabana${NC}       Run Cabana"
-  echo -e "  ${BOLD}clip${NC}         Run clip (linux only)"
   echo -e "  ${BOLD}adb${NC}          Run adb shell"
-  echo -e "  ${BOLD}ssh${NC}          comma prime SSH helper"
   echo ""
   echo -e "${BOLD}${UNDERLINE}Commands [Scripts]:${NC}"
   echo -e "  ${BOLD}script${NC}       Run a script (e.g. op script som-debug)"
   echo ""
   echo -e "${BOLD}${UNDERLINE}Commands [Testing]:${NC}"
-  echo -e "  ${BOLD}sim${NC}          Run openpilot in a simulator"
   echo -e "  ${BOLD}lint${NC}         Run the linter"
   echo -e "  ${BOLD}post-commit${NC}  Install the linter as a post-commit hook"
   echo -e "  ${BOLD}test${NC}         Run all unit tests from pytest"
@@ -448,8 +411,6 @@ function op_default() {
   echo "  op build -j4"
   echo "          Compile openpilot using 4 cores"
   echo ""
-  echo "  op juggle --demo"
-  echo "          Run PlotJuggler on the demo route"
 }
 
 
@@ -463,19 +424,14 @@ function _op() {
 
   # parse Commands
   case $1 in
-    auth )          shift 1; op_auth "$@" ;;
     venv )          shift 1; op_venv "$@" ;;
     check )         shift 1; op_check "$@" ;;
-    esim )          shift 1; op_esim "$@" ;;
     setup )         shift 1; op_setup "$@" ;;
     build )         shift 1; op_build "$@" ;;
-    juggle )        shift 1; op_juggle "$@" ;;
     cabana )        shift 1; op_cabana "$@" ;;
     lint )          shift 1; op_lint "$@" ;;
     test )          shift 1; op_test "$@" ;;
     replay )        shift 1; op_replay "$@" ;;
-    clip )          shift 1; op_clip "$@" ;;
-    sim )           shift 1; op_sim "$@" ;;
     install )       shift 1; op_install "$@" ;;
     switch )        shift 1; op_switch "$@" ;;
     start )         shift 1; op_start "$@" ;;
@@ -483,7 +439,6 @@ function _op() {
     restart )       shift 1; op_restart "$@" ;;
     post-commit )   shift 1; op_install_post_commit "$@" ;;
     adb )           shift 1; op_adb "$@" ;;
-    ssh )           shift 1; op_ssh "$@" ;;
     script )        shift 1; op_script "$@" ;;
     * ) op_default "$@" ;;
   esac

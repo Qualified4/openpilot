@@ -54,4 +54,3 @@ else:
 Export('env', 'envCython', 'common')
 
 SConscript(['#rednose/SConscript'])
-SConscript(['#examples/SConscript'])

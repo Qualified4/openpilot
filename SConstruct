@@ -286,12 +286,9 @@ if GetOption('extras'):
 # Build selfdrive
 SConscript([
   'openpilot/selfdrive/pandad/SConscript',
-  'openpilot/selfdrive/controls/lib/lateral_mpc_lib/SConscript',
-  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/SConscript',
   'openpilot/selfdrive/locationd/SConscript',
   'openpilot/selfdrive/modeld/SConscript',
   'openpilot/selfdrive/ui/SConscript',
-  'openpilot/selfdrive/carrot/realtime/SConscript',
 ])
 
 # Build tools

@@ -6,11 +6,9 @@ import { fileURLToPath } from "node:url";
 
 const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const carrotRoot = path.resolve(webRoot, "..");
-const pythonSource = fs.readFileSync(path.join(carrotRoot, "realtime", "compact_state.py"), "utf8");
+const rustSource = fs.readFileSync(path.resolve(webRoot, "../../../../rust/crates/carrot-state/src/compact_schema.rs"), "utf8");
 const nativeSource = fs.readFileSync(path.join(carrotRoot, "realtime", "compact_state_native.cc"), "utf8");
 const browserSource = fs.readFileSync(path.join(webRoot, "js", "realtime", "vision_compact.js"), "utf8");
-const rawWsSource = fs.readFileSync(path.join(carrotRoot, "realtime", "transports", "raw_ws.py"), "utf8");
-const replaySource = fs.readFileSync(path.join(carrotRoot, "server", "features", "dashcam", "replay.py"), "utf8");
 
 const arContract = {
   carState: [1, [
@@ -90,16 +88,6 @@ const browserNestedNames = {
   XYZ_MEASUREMENT_SCHEMA: "xyzMeasurement",
 };
 
-function pythonDeclarationFields(source) {
-  const wireTypes = new Set([
-    "bool", "i8", "u8", "i16", "u16", "i32", "u32", "u64", "f32", "f64", "text",
-    "f32_list", "f32_first_list", "i16_list", "coord_list", "u16_cm_list", "i16_cm_list", "i16_mm_list",
-  ]);
-  return Array.from(source.matchAll(/\("([A-Za-z][A-Za-z0-9]*)",\s*"([a-z0-9_]+)"/g))
-    .filter((match) => wireTypes.has(match[2]))
-    .map((match) => match[1]);
-}
-
 function browserDeclarationFields(source) {
   const wireTypes = new Set([
     "bool", "i8", "u8", "i16", "u16", "i32", "u32", "u64", "f32", "f64", "text",
@@ -111,15 +99,12 @@ function browserDeclarationFields(source) {
     .map((match) => match[1]);
 }
 
-function pythonServiceBlocks() {
-  const markers = Array.from(pythonSource.matchAll(/^  "([A-Za-z0-9]+)": \((\d+), \($/gm));
-  return new Map(markers.map((marker, index) => {
-    const end = markers[index + 1]?.index ?? pythonSource.indexOf("\n}\n", marker.index);
-    return [marker[1], {
-      id: Number(marker[2]),
-      fields: Array.from(pythonSource.slice(marker.index, end).matchAll(/^    \("([A-Za-z][A-Za-z0-9]*)"/gm), (match) => match[1]),
-    }];
-  }));
+function rustServiceBlocks() {
+  const services = rustSource.matchAll(/^        "(\w+)",\n        (\d+),\n        &\[([\s\S]*?)^    \),/gm);
+  return new Map(Array.from(services, ([, name, id, body]) => [name, {
+    id: Number(id),
+    fields: Array.from(body.matchAll(/^                path: &\["(\w+)"\],/gm), (match) => match[1]),
+  }]));
 }
 
 function browserServiceBlocks() {
@@ -134,18 +119,9 @@ function browserServiceBlocks() {
 }
 
 function declarationBody(source, declaration) {
-  const pythonDeclaration = declaration.endsWith("_SCHEMA");
-  const startPattern = pythonDeclaration
-    ? new RegExp(`^${declaration} = \\($`, "m")
-    : new RegExp(`^  const ${declaration} = \\[`, "m");
+  const startPattern = new RegExp(`^  const ${declaration} = \\[`, "m");
   const start = source.search(startPattern);
   assert.notEqual(start, -1, `missing declaration ${declaration}`);
-  if (pythonDeclaration) {
-    const end = source.indexOf("\n)", start);
-    assert.notEqual(end, -1, `unterminated declaration ${declaration}`);
-    return source.slice(start, end);
-  }
-
   const open = source.indexOf("[", start);
   let depth = 0;
   for (let index = open; index < source.length; index += 1) {
@@ -179,34 +155,35 @@ function assertTokensInOrder(source, tokens, label) {
   }
 }
 
-test("AR compact service IDs stay identical in Python, native, and browser codecs", () => {
-  const python = pythonServiceBlocks();
+test("AR compact service IDs stay identical in Rust, native and browser codecs", () => {
   const browser = browserServiceBlocks();
+  const rust = rustServiceBlocks();
   const nativeIds = new Map(Array.from(
     functionBody(nativeSource, "service_id").matchAll(/service == "([A-Za-z0-9]+)"\) return (\d+);/g),
     (match) => [match[1], Number(match[2])],
   ));
 
   for (const [service, [id]] of Object.entries(arContract)) {
-    assert.equal(python.get(service)?.id, id, `Python ID drift: ${service}`);
+    assert.equal(rust.get(service)?.id, id, `Rust ID drift: ${service}`);
     assert.equal(nativeIds.get(service), id, `native ID drift: ${service}`);
     assert.equal(browser.get(service)?.id, id, `browser ID drift: ${service}`);
   }
 });
 
-test("AR compact top-level field order stays identical in Python and browser codecs", () => {
-  const python = pythonServiceBlocks();
+test("AR compact top-level field order matches Rust and browser codecs", () => {
   const browser = browserServiceBlocks();
+  const rust = rustServiceBlocks();
   for (const [service, [, fields]] of Object.entries(arContract)) {
-    assert.deepEqual(python.get(service)?.fields, fields, `Python field drift: ${service}`);
-    assert.deepEqual(browser.get(service)?.fields, fields, `browser field drift: ${service}`);
+    // Rust and the browser append stockFcw after the original native fields.
+    const expected = service === "carState" ? [...fields, "stockFcw"] : fields;
+    assert.deepEqual(rust.get(service)?.fields, expected, `Rust field drift: ${service}`);
+    assert.deepEqual(browser.get(service)?.fields, expected, `browser field drift: ${service}`);
   }
 });
 
-test("AR nested pose and navigation schemas stay identical in Python and browser codecs", () => {
-  for (const [pythonName, fields] of Object.entries(nestedContract)) {
-    const browserName = browserNestedNames[pythonName];
-    assert.deepEqual(pythonDeclarationFields(declarationBody(pythonSource, pythonName)), fields, `Python schema drift: ${pythonName}`);
+test("AR nested pose and navigation schemas match the browser codec", () => {
+  for (const [schemaName, fields] of Object.entries(nestedContract)) {
+    const browserName = browserNestedNames[schemaName];
     assert.deepEqual(browserDeclarationFields(declarationBody(browserSource, browserName)), fields, `browser schema drift: ${browserName}`);
   }
 });
@@ -249,12 +226,6 @@ test("native AR encoders retain the shared field sequence and route limit", () =
   assertTokensInOrder(navi, nestedContract.NAVI_STATUS_SCHEMA, "native status");
   assertTokensInOrder(functionBody(nativeSource, "append_xyz_measurement"), nestedContract.XYZ_MEASUREMENT_SCHEMA, "native pose measurement");
 
-  assert.match(pythonSource, /^ROUTE_POLYLINE_LIMIT = 64$/m);
   assert.match(nativeSource, /^constexpr size_t kRoutePolylineLimit = 64;$/m);
   assert.match(browserSource, /const AR_SERVICES = \["cameraOdometry", "livePose", "carrotNavi"\];/);
-});
-
-test("deviceState uses the source encoder across rolling native updates", () => {
-  assert.match(rawWsSource, /encode_compact_frame_native is not None and service != "deviceState"/);
-  assert.match(replaySource, /encode_compact_frame_native is not None and service != "deviceState"/);
 });

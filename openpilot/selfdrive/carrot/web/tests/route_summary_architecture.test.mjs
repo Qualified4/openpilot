@@ -10,7 +10,6 @@ const sources = Object.fromEntries(await Promise.all(files
 const dashcam = await readFile(new URL("../src/features/logs/dashcam.js", import.meta.url), "utf8");
 const logsCss = await readFile(new URL("../src/entries/logs.css", import.meta.url), "utf8");
 const build = await readFile(new URL("../build.mjs", import.meta.url), "utf8");
-const serverSource = await readFile(new URL("../../server/features/dashcam/summary_sources.py", import.meta.url), "utf8");
 const cerealServices = await readFile(new URL("../../../../cereal/services.py", import.meta.url), "utf8");
 
 test("default route summary path is browser-worker based", () => {
@@ -22,7 +21,6 @@ test("default route summary path is browser-worker based", () => {
   assert.match(sources["worker.js"], /createRouteSummaryProgressEmitter/);
   assert.match(sources["worker.js"], /progress\.update/);
   assert.match(sources["worker.js"], /progress\.flush/);
-  assert.ok(serverSource.indexOf("source_qlog(path)") < serverSource.indexOf("source_rlog(path)"));
   for (const service of ["selfdriveState", "carState", "clocks", "onroadEvents", "carParams"]) {
     assert.match(cerealServices, new RegExp(`"${service}"\\s*:\\s*\\(True,\\s*[0-9.]+,\\s*[1-9][0-9]*\\)`));
   }
