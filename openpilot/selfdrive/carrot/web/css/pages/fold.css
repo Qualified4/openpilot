@@ -22,7 +22,6 @@
   --fold-chevron: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 5L16 12L9 19"/></svg>');
   --fold-list: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 6H5M3 12H5M3 18H5M9 6H21M9 12H21M9 18H21"/></svg>');
   --fold-profile: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21C4 11 20 11 20 21"/></svg>');
-  --fold-carrot: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="black" d="M2 22Q3 13 9 7Q12 4 17 9Q20 13 17 16Q11 21 2 22ZM13 6Q12 0 15 1Q17 2 16 6Q21-1 23 2Q24 5 18 8Q24 7 23 10Q22 13 17 11Z"/></svg>');
 }
 :root {
   --nordic-nav-height: calc(72px + env(safe-area-inset-bottom, 0px));
@@ -64,15 +63,15 @@ body { font-family: Pretendard, Roboto, "DejaVu Sans", "Noto Sans KR", "Apple SD
 [data-name="CanfdBlinkerHoldChange"] { --icon: var(--fold-arrow); }
 .nordic-unsent { --icon: var(--fold-upload); }
 .fold-software { --icon: var(--fold-update); }
-.fold-brand { --icon: var(--fold-carrot); display: inline-flex; align-items: center; gap: 8px; color: var(--nordic-text); font-size: 24px; font-weight: 800; letter-spacing: -.045em; white-space: nowrap; }
-:is(.fold-brand,.fold-bell,#btnToolsNotifications,.nordic-search-trigger,.fold-demo,#nordicLiveDrive,#foldModelName,.fold-services button,.fold-options button,#foldHardware,.fold-home .nordic-card > div:first-child,.nordic-quick-value):not(.fold-vpn)::before,
+.fold-brand { display: inline-flex; align-items: center; gap: 8px; color: var(--nordic-text); font-size: 24px; font-weight: 800; letter-spacing: -.045em; white-space: nowrap; }
+:is(.fold-bell,#btnToolsNotifications,.nordic-search-trigger,.fold-demo,#nordicLiveDrive,#foldModelName,.fold-services button,.fold-options button,#foldHardware,.fold-home .nordic-card > div:first-child,.nordic-quick-value):not(.fold-vpn)::before,
 #pageTools .device-shortcuts > button.btn::before, nav.topbar .nav-btn > span:last-child::before,
 :is(#foldSettings,#nordicHomeLogs,.fold-demo,.fold-model,.fold-vpn,#foldHardware)::after {
   content: ""; display: inline-block; flex: none; width: 21px; height: 21px; background: currentColor;
   mask: var(--icon) center / contain no-repeat; vertical-align: middle;
 }
 :is(#foldSettings,#nordicHomeLogs,.fold-demo,.fold-model,.fold-vpn,#foldHardware)::after { mask-image: var(--fold-chevron); width: 16px; height: 16px; color: var(--nordic-muted); }
-.fold-brand::before { width: 28px; height: 28px; color: var(--nordic-accent); }
+.fold-brand svg { flex: none; width: 28px; height: 28px; }
 nav.topbar { gap: 0; }
 nav.topbar .nav-btn, nav.topbar .nav-btn.active { flex: 1 1 0; height: 100%; border-radius: 0; font-size: 13px; background: transparent; }
 nav.topbar .nav-btn > span:last-child { display: flex; flex-direction: column; align-items: center; gap: 6px; }
@@ -128,7 +127,8 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 .nordic-quick-value.btn strong { color: var(--nordic-text); font-size: 22px; }
 .fold-home .nordic-card { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; border-radius: 18px; padding: 12px 20px; gap: 8px; border: 1px solid var(--nordic-line); background: var(--nordic-surface); }
 .fold-home .nordic-card > div:first-child { position: relative; padding-left: 36px; }
-.fold-home .nordic-card > div:first-child::before { position: absolute; left: 0; top: calc(50% - 11px); color: var(--nordic-accent); }
+.fold-home .nordic-card > div:first-child::before { position: absolute; left: 0; top: calc(50% - 11px); color: var(--nordic-secondary); }
+.fold-home :is(.nordic-unsent[data-pending="yes"], .fold-software[data-update-active="true"]) > div:first-child::before { color: var(--nordic-accent); }
 .fold-home .nordic-card h2 { font-size: 16px; }
 .fold-home .nordic-metric, .fold-home .nordic-version, #nordicHomeRvStatus { font-size: 14px; font-weight: 500; color: var(--nordic-secondary); margin: 4px 0 0; line-height: 1.35; }
 .fold-home .btn:not(.nordic-quick-value,#nordicLiveDrive), .fold-demo.btn { gap: 8px; min-height: 44px; padding-inline: 12px; border-radius: 12px; font-size: 14px; background: var(--nordic-raised); color: var(--nordic-text); }
@@ -140,8 +140,8 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 .nordic-latest:not([open]) summary { font-size: 0; height: 100%; }
 .nordic-latest:not([open]) summary::marker { content: ""; }
 .nordic-latest:not([open]) summary::after { content: "⌄"; display: block; text-align: center; font-size: 14px; color: var(--nordic-accent); transform: translateY(14px); }
-.fold-home .fold-software, #pageTools #updateCard:has(#btnGitForceSync:not([hidden])) { background: linear-gradient(120deg, #e8a23414, #e8a23409), var(--nordic-surface); border-color: #e8a23435; }
-.fold-home .fold-software button.btn, #pageTools #btnGitForceSync { color: var(--nordic-accent); border-color: #e8a23433; background: var(--nordic-tint); white-space: nowrap; }
+.fold-home .fold-software[data-update-active="true"], #pageTools #updateCard:has(#btnGitForceSync:not([hidden])) { background: linear-gradient(120deg, #e8a23414, #e8a23409), var(--nordic-surface); border-color: #e8a23435; }
+#nordicHomeUpdate[data-update-active="true"] button.btn, #pageTools #btnGitForceSync { color: var(--nordic-accent); border-color: #e8a23433; background: var(--nordic-tint); white-space: nowrap; }
 #pageTools { --tools-page-gutter-block: 0px; --tools-page-gutter-inline: var(--fold-edge); }
 #pageTools .tools-scroll-stack { padding-inline: 0; }
 #pageTools .fold-device { display: contents; }
@@ -275,20 +275,21 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
   nav.topbar > .fold-bell { display: block; order: 1; }
   .fold-home-header, #foldMenu, #foldDistance, #pageSetting.setting-layout-split #settingScreenItems.setting-screen-items--detail > .nordic-page-header { display: none; }
   #pageHome { padding-top: 20px; }
-  .fold-home { grid-template-columns: var(--fold-columns); gap: 24px; }
-  .fold-drive, .fold-summary { display: flex; flex-direction: column; }
-  .fold-drive { justify-content: space-between; }
-  .fold-summary { justify-content: space-between; }
+  .fold-home {
+    grid-template-columns: var(--fold-columns); gap: 24px;
+    min-height: min(752px, calc(var(--page-shell-height) - 40px));
+  }
+  .fold-drive { display: flex; flex-direction: column; }
   #nordicHero { flex: 1; min-height: 292px; padding: 20px; }
   #nordicHero .nordic-sedan, .fold-car img { width: 96%; height: clamp(144px,23dvh,220px); }
-  #nordicQuickSettings .nordic-quick-value { min-height: 88px; }
-  .fold-home .fold-device { display: grid; }
+  #nordicQuickSettings .nordic-quick-value { min-height: clamp(88px, 13dvh, 120px); }
+  /* Let all four cards share the summary grid and its fixed gap. */
+  .fold-home .fold-device { display: contents; }
   .fold-home .fold-hardware { min-height: 150px; padding: 12px 20px; }
   .fold-home .fold-services { display: grid; }
   .fold-home .fold-services button:not(.btn) { min-height: 64px; }
   .fold-home .fold-services .fold-egpu:has(progress:not([hidden])) { min-height: 84px; }
   .fold-home .nordic-card { min-height: 80px; }
-  .fold-home { min-height: min(800px, calc(var(--page-shell-height) - 40px)); }
   #pageSetting.page--setting { padding-top: 20px; }
   #pageSetting #settingScreenHost { grid-template-columns: var(--fold-columns); gap: 24px; }
   #pageSetting #carrotTabContent > .nordic-page-header { min-height: 44px; margin-bottom: 12px; }
@@ -315,6 +316,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 }
 @media (max-width: 480px), (850px <= width < 960px) {
   .fold-brand { font-size: 20px; gap: 4px; }
+  .fold-software .nordic-update-actions:has(#nordicHomeReboot[data-ready="true"]) { grid-column: 1/-1; }
   .fold-hardware i, .fold-vpn span { display: none; }
   .fold-name { font-size: 20px; }
   .fold-hardware header { gap: 8px; }

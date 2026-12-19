@@ -328,7 +328,9 @@ function renderGitPullStatus(status = {}, restart = null) {
 
   const updateCard = document.getElementById("updateCard");
   const confirming = restart?.phase === "confirming";
-  const { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, message } = gitUpdateView(status, restart);
+  const { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, message, updateActive } = gitUpdateView(status, restart);
+  const homeUpdate = document.getElementById("nordicHomeUpdate");
+  if (homeUpdate) homeUpdate.dataset.updateActive = String(updateActive);
   const label = waiting ? "…" : hasUpdates ? String(behind) : hasError ? "X" : "✓";
   // Downloading and applying are separate buttons: once an update is staged,
   // the download button gives way to "reboot to apply" beside the update check.
@@ -435,8 +437,8 @@ function gitUpdateView(status = {}, restart = null) {
   const behind = status.behind;
   const failed = ["error", "reboot_blocked"].includes(auto.status);
   const jobs = typeof toolsNotificationJobs === "undefined" ? [] : toolsNotificationJobs;
-  const waiting = jobs.some(job => job?.status === "running" && /^(git_|rebuild_all$)/.test(job.action)) ||
-    (!failed && (status.state === "busy" || auto.status === "waiting"));
+  const updating = !failed && (status.state === "busy" || auto.status === "waiting");
+  const waiting = updating || jobs.some(job => job?.status === "running" && /^(git_|rebuild_all$)/.test(job.action));
   const trialPending = auto.status === "waiting" && auto.error_code === "trial_pending";
   const differentTarget = target => Boolean(status.head && target && target !== status.head);
   const ready = status.staged_update?.ready === true || (status.available === true && (
@@ -463,7 +465,10 @@ function gitUpdateView(status = {}, restart = null) {
     : hasUpdates ? getUIText("nordic_update_count", "{count} updates available", { count: behind })
     : !hasError && !waiting && status.available === true && behind === 0 ? getUIText("nordic_latest", "Software up to date")
     : updateFailureMessage(status, auto);
-  return { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, message };
+  // Other Git jobs and full rebuilds block updates but do not warrant a home alert.
+  const updateActive = hasUpdates || ready || rebooting || diverged || updating ||
+    jobs.some(job => job?.status === "running" && ["git_pull", "git_sync", "git_force_sync"].includes(job.action));
+  return { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, message, updateActive };
 }
 
 // A finished automatic update that failed (a rejected release, say) is

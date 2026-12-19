@@ -71,6 +71,7 @@ pub(crate) fn content_type(path: &Path) -> &'static str {
         "png" => "image/png",
         "svg" => "image/svg+xml",
         "tiff" | "tif" => "image/tiff",
+        "webp" => "image/webp",
         "ico" => "image/vnd.microsoft.icon",
         "ras" => "image/x-cmu-raster",
         "pnm" => "image/x-portable-anymap",
@@ -106,5 +107,18 @@ pub(crate) fn content_type(path: &Path) -> &'static str {
         "bz2" | "tbz2" => "application/x-bzip2",
         "xz" | "txz" => "application/x-xz",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serves_webp_images_with_their_media_type() {
+        assert_eq!(
+            content_type(Path::new("assets/sonata-side.webp")),
+            "image/webp"
+        );
     }
 }

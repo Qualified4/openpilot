@@ -164,10 +164,16 @@
 </head>
 
 <body class="notranslate" translate="no">
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="foldCarrot" viewBox="0 0 28 28">
+      <path fill="var(--nordic-ok)" d="M15 6C15 3 16 1 17.5 1S20 3 19 6C22 2 25 0 26.5 1.5S26 6 22 9C25 8 27 9 27 10.5S25 13 22 13Q19 9 15 6Z"/>
+      <path fill="var(--nordic-accent)" d="M7.5 10Q11 5 15 8Q18 10 20 13Q23 17 16 21L13.5 18.5A1 1 0 0 0 12 20L14 22Q9 25 2.5 27Q.5 27 1 25Q2.5 18 6 12L10 16A1 1 0 0 0 11.5 14.5Z"/>
+    </symbol>
+  </svg>
   <div class="wrap swipe-container" id="swipeContainer">
     <main id="pageHome" class="page nordic-page" hidden style="display:none;">
       <header class="nordic-page-header fold-home-header">
-        <span class="fold-brand" id="nordicHomeTitle">Carrot Web</span>
+        <span class="fold-brand" id="nordicHomeTitle"><svg aria-hidden="true"><use href="#foldCarrot"/></svg>Carrot Web</span>
         <span class="fold-connection"></span>
         <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
         <button class="fold-bell" type="button" data-nordic-text="tools_notifications">알림</button>
@@ -284,7 +290,7 @@
             <button id="nordicSendLatest" class="btn" type="button" disabled data-nordic-text="nordic_send_recent">최근 미전송 주행 보내기</button>
           </details>
         </section>
-        <section class="nordic-card fold-software">
+        <section id="nordicHomeUpdate" class="nordic-card fold-software">
           <div><h2 data-nordic-text="nordic_device_update">기기·업데이트</h2>
           <p id="nordicUpdateStatus" class="nordic-metric">—</p>
           <p id="nordicHomeVersion" class="nordic-version"></p></div>
@@ -1163,7 +1169,7 @@
   </div>
   <nav class="topbar" aria-label="CarrotPilot">
     <span class="tab-indicator" hidden aria-hidden="true"></span>
-    <div class="nordic-wordmark"><span class="fold-brand">Carrot Web</span></div>
+    <div class="nordic-wordmark"><span class="fold-brand"><svg aria-hidden="true"><use href="#foldCarrot"/></svg>Carrot Web</span></div>
     <button id="btnHome" class="nav-btn">
       <span id="navHomeStatusBadges" class="nav-status-badges" aria-hidden="true">
         <span id="navRecordStatusBadge" class="nav-status-badge nav-status-badge--record" hidden>REC</span>

@@ -47,6 +47,29 @@ function fixture() {
 }
 
 const latest = { available: true, head: "old", behind: 0, staged_update: { ready: false } };
+test("home update accent follows actionable and in-progress updates and clears when settled", () => {
+  const { ctx } = fixture();
+  const card = ctx.document.getElementById("nordicHomeUpdate");
+  for (const [status, active, restart, action] of [
+    [{}, false],
+    [latest, false],
+    [{ ...latest, behind: 2 }, true],
+    [{ ...latest, state: "busy" }, true],
+    [{ ...latest, auto_update: { status: "waiting" } }, true],
+    [latest, true, null, "git_pull"],
+    [latest, false, null, "rebuild_all"],
+    [{ ...latest, staged_update: { ready: true } }, true],
+    [latest, true, { phase: "requested" }],
+    [{ ...latest, diverged: true }, true],
+    [{ available: false, state: "fetch_error" }, false],
+    [latest, false],
+  ]) {
+    ctx.toolsNotificationJobs = action ? [{ action, status: "running" }] : [];
+    ctx.renderGitPullStatus(status, restart);
+    assert.equal(card.dataset.updateActive, String(active), action || card.dataset.updateActive);
+  }
+});
+
 test("changing the device badge realigns the indicator after the count is rendered", () => {
   const { ctx } = fixture();
   const counts = [];
