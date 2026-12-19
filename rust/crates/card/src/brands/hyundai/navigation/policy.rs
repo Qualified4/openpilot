@@ -105,7 +105,8 @@ impl Policy {
     ) -> Result<bool, Error> {
         self.gas_consumed = false;
         self.input_consumed = false;
-        if nav.wrapped || nav.mode == 0 {
+        // A passed section warning cannot consume a gas tap or RES+.
+        if nav.wrapped || nav.mode == 0 || nav.section_warning == super::SectionWarning::Passed {
             nav.camera_policy.reset_warning();
             return Ok(camera);
         }

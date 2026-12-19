@@ -404,6 +404,11 @@ impl StockSection {
         if nav.route_state != 1 && !self.protection.is_empty() {
             self.recovering_protection = true;
         }
+        // Do not clear the section history or use zero as an average while
+        // card is waiting for another distinct position frame.
+        if matches!(nav.section_warning, super::SectionWarning::FirstZero(_)) {
+            return false;
+        }
         if self.valid_end(input, nav.route_reset_timestamp) {
             // A fresh zero ends averaging, but cannot cancel a lower point
             // lost to a route reset. Repeated zeros must not restart its distance.
@@ -710,6 +715,125 @@ mod tests {
             r.get_vehicle_navi_exclude_virtual1m(),
             r.get_vehicle_navi_camera_points().unwrap().len(),
         )
+    }
+
+    #[test]
+    fn section_exit_requires_two_distinct_zeros_and_keeps_the_next_camera() {
+        for next in [None, Some(70.), Some(50.)] {
+            let (h, mut pos) = signals();
+            let mut nav = Navigation::with(false, false, 6., 1, false);
+            nav.route_path = Some(8);
+            nav.route_state = 1;
+            nav.segment_timestamp = 100;
+            nav.profile_timestamp = 100;
+            nav.add_event(EventType::Camera, 70., 0, 420);
+            let mut policy = Policy::default();
+            let cfg = config();
+            // A nonzero sample between zeros cancels the first candidate.
+            for (tick, stamp, avg) in [
+                (100, 100, 70.),
+                (110, 110, 0.),
+                (120, 110, 0.),
+                (130, 130, 65.),
+                (140, 140, 0.),
+                (150, 140, 0.),
+                (160, 160, 0.),
+                (170, 170, 0.),
+                (180, 180, 0.),
+                (190, 190, 0.),
+            ] {
+                if tick == 110 {
+                    nav.total_distance = 800.;
+                    if let Some(speed) = next {
+                        nav.add_event(EventType::Camera, speed, 0, 250);
+                    }
+                }
+                pos.insert("POS_RANGE_AVG_SPEED".into(), avg);
+                let mut i = input(&h, &pos);
+                i.position_timestamp = stamp;
+                i.hda_timestamp = tick;
+                i.last_update = tick;
+                nav.stock_section.guard_input(&i, 8, 8, 8);
+                let mut o = Output {
+                    speed_limit: 70.,
+                    ..Default::default()
+                };
+                let warning = tick != 180;
+                let camera = nav.update_events(&i, &mut o, warning, true).unwrap() || warning;
+                let c = Context {
+                    gas_tap: tick == 160,
+                    accel_rising: tick == 170,
+                    ..context()
+                };
+                let camera = policy
+                    .camera(&mut nav, &o, camera, (warning, 70.), c, &cfg)
+                    .unwrap();
+                nav.speed_limit(&mut o, &i, camera, 0., false);
+                let (cap, _, points) = read(&mut nav, &i, &o, &cfg, camera);
+                assert_eq!(o.section_active, tick < 160);
+                if tick < 160 {
+                    assert!(nav.camera_event.is_some());
+                    assert_eq!(nav.stock_section.started, Some(100));
+                    if avg == 0. {
+                        assert_eq!(cap, 0.);
+                        assert_eq!(points, u32::from(next.is_some()));
+                    }
+                } else if tick < 180 {
+                    assert!(
+                        !policy.input_consumed && !policy.gas_consumed && !policy.accel_swallow
+                    );
+                    assert!(nav.camera_event.is_none());
+                    assert!(nav.stock_section.started.is_none());
+                    assert_eq!(o.active, next.is_some());
+                    assert_eq!(
+                        o.speed_limit_distance,
+                        if next.is_some() { 250. } else { 0. }
+                    );
+                    assert_eq!(o.speed_limit, next.unwrap_or(70.));
+                } else if tick == 190 {
+                    assert_eq!(nav.camera_status_target, Some(1220.));
+                    assert!(nav.section_warning != super::super::SectionWarning::Passed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn section_exit_does_not_retire_an_unconfirmed_or_forward_warning() {
+        for case in [
+            "disabled", "ahead", "updated", "new", "missing", "timeout", "bad_dlc",
+        ] {
+            let (h, mut pos) = signals();
+            let mut nav = Navigation::with(false, false, 6., 1, false);
+            nav.add_event(EventType::Camera, 70., 0, 420);
+            let mut o = Output {
+                speed_limit: 70.,
+                ..Default::default()
+            };
+            nav.update_events(&input(&h, &pos), &mut o, true, true)
+                .unwrap();
+            nav.total_distance = if case == "ahead" { 419. } else { 800. };
+            pos.insert("POS_RANGE_AVG_SPEED".into(), 0.);
+            for tick in [110, 120] {
+                let mut i = input(&h, &pos);
+                i.last_update = tick;
+                i.position_timestamp = tick;
+                match case {
+                    "updated" => nav.events[0].target = 1000.,
+                    "new" => o.speed_limit = 80.,
+                    "missing" => i.position = None,
+                    "timeout" => i.pt_timeout = true,
+                    _ => {}
+                }
+                nav.stock_section
+                    .guard_input(&i, 8, if case == "bad_dlc" { 4 } else { 8 }, 8);
+                nav.update_events(&i, &mut o, true, case != "disabled")
+                    .unwrap();
+                nav.speed_limit(&mut o, &i, true, 0., false);
+                assert!(!o.section_active, "{case}");
+                assert!(o.speed_limit_distance > 0., "{case}");
+            }
+        }
     }
 
     #[test]
@@ -1296,7 +1420,7 @@ mod tests {
             nav.speed_zone_active = true;
             nav.speed_zone_speed = 70.;
             nav.stock_section.guard_input(&i, 8, 0, 8);
-            let camera = nav.update_events(&i, &mut o, warn).unwrap() || warn;
+            let camera = nav.update_events(&i, &mut o, warn, true).unwrap() || warn;
             nav.speed_limit(&mut o, &i, camera, 0., false);
             assert_eq!(o.section_active, warn);
             assert_eq!(o.speed_limit_distance > 0., warn);
@@ -2070,7 +2194,7 @@ mod tests {
                 speed_limit: 70.,
                 ..Default::default()
             };
-            let _ = nav.update_events(&i, &mut o2, true).unwrap();
+            let _ = nav.update_events(&i, &mut o2, true, true).unwrap();
             let cam = true;
             nav.speed_limit(&mut o2, &i, cam, 0., false);
             assert_eq!(read(&mut nav, &i, &o2, &cfg, cam), (0., false, 0));
@@ -2090,7 +2214,7 @@ mod tests {
                 speed_limit: 70.,
                 ..Default::default()
             };
-            let _ = nav.update_events(&i1, &mut o3, true).unwrap();
+            let _ = nav.update_events(&i1, &mut o3, true, true).unwrap();
             let cam1 = true;
             nav.speed_limit(&mut o3, &i1, cam1, 0., false);
             assert_eq!(read(&mut nav, &i1, &o3, &cfg, cam1), (0., false, 0));
@@ -2108,7 +2232,7 @@ mod tests {
                 speed_limit: 70.,
                 ..Default::default()
             };
-            let _ = nav.update_events(&i2, &mut o4, true).unwrap();
+            let _ = nav.update_events(&i2, &mut o4, true, true).unwrap();
             let cam2 = true;
             nav.speed_limit(&mut o4, &i2, cam2, 0., false);
             let res = read(&mut nav, &i2, &o4, &cfg, cam2);

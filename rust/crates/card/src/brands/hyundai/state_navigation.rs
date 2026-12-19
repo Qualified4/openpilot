@@ -151,10 +151,12 @@ pub fn update(
     };
     let warning = (camera, output.speed_limit);
     let camera = if canfd {
-        state
-            .navigation
-            .update_events(&input, &mut output, camera)?
-            || camera
+        state.navigation.update_events(
+            &input,
+            &mut output,
+            camera,
+            state.navigation_config.section_control,
+        )? || camera
     } else {
         camera
     };

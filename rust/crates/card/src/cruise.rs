@@ -155,8 +155,9 @@ impl CruiseCarrot {
         };
         let cc = cc?;
         let control = sm.topic("carControl")?;
-        self.assistant_speed_valid =
+        let control_fresh =
             control.valid && control.alive && (0. ..0.35).contains(&(now - control.receive_time));
+        self.assistant_speed_valid = control_fresh;
         self.long_active = cc.get_long_active();
         self.update_cluster_limit(f64::from(cs.get_v_ego()));
         self.update_inputs(sm, now)?;
@@ -187,6 +188,7 @@ impl CruiseCarrot {
         }
         let previous_lat_enabled = self.s._lat_enabled;
         let mut speed = self.update_buttons(cs, cc.get_enabled(), self.s.v_cruise_kph, now)?;
+        self.track_standstill_tap(cs, cc.get_enabled() && control_fresh, now)?;
         if self.assistant_speed.active() {
             // A speed request must not enable lateral control.
             self.s._lat_enabled = previous_lat_enabled;

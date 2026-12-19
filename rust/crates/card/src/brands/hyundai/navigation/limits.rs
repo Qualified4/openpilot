@@ -15,6 +15,15 @@ impl Navigation {
         let previous = self.total_distance;
         self.total_distance += speed * 0.01;
         self.virtual_1m_floor = false;
+        if self.section_warning == super::SectionWarning::Passed {
+            // A lingering 0x4A3 must not create a virtual one-metre camera.
+            self.speed_limit_distance = self
+                .camera_target
+                .filter(|_| camera && output.speed_limit > 0.)
+                .unwrap_or(self.total_distance);
+            output.speed_limit_distance = (self.speed_limit_distance - self.total_distance).max(0.);
+            return;
+        }
         if output.speed_limit > 0. && camera && self.mode != 0 && self.camera_target.is_some() {
             if let Some(target) = self.camera_target {
                 self.speed_limit_distance = target;

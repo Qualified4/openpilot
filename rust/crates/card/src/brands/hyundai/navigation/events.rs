@@ -1,12 +1,58 @@
-use super::{EventType, Input, Navigation, Output, Profile, POSITION_TIMEOUT_NS};
+use super::{EventType, Input, Navigation, Output, Profile, SectionWarning, POSITION_TIMEOUT_NS};
 use crate::brands::hyundai::Error;
 
 impl Navigation {
+    fn update_section_warning(
+        &mut self,
+        input: &Input<'_>,
+        section: bool,
+        event: Option<&super::Event>,
+    ) {
+        use SectionWarning::{Active, FirstZero, Idle, Passed};
+
+        if section {
+            self.section_warning = if self.camera_speed > 30. && self.camera_speed < 255. {
+                Active
+            } else {
+                Idle
+            };
+            return;
+        }
+        if matches!(self.section_warning, Idle | Passed) {
+            return;
+        }
+        // Only retire a continuous 0x4A3 warning whose estimate and current
+        // profile have both been passed. A newer profile can move it ahead.
+        let passed = self.speed_zone_active
+            && self.camera_speed == self.speed_zone_speed
+            && self
+                .camera_status_target
+                .is_some_and(|t| t <= self.total_distance)
+            && event
+                .is_some_and(|e| e.speed == self.camera_speed && e.target <= self.total_distance);
+        if !passed
+            || !input.fresh_stock_signal(input.hda_timestamp, self.route_reset_timestamp)
+            || !self
+                .stock_section
+                .valid_end(input, self.route_reset_timestamp)
+        {
+            self.section_warning = Idle;
+        } else if let FirstZero(ts) = self.section_warning {
+            // Many card cycles can share one 0x4B4 frame.
+            if input.position_timestamp > ts {
+                self.section_warning = Passed;
+            }
+        } else {
+            self.section_warning = FirstZero(input.position_timestamp);
+        }
+    }
+
     pub fn update_events(
         &mut self,
         input: &Input<'_>,
         output: &mut Output,
         camera: bool,
+        section_control: bool,
     ) -> Result<bool, Error> {
         output.bump_distance = 0.;
         output.school_zone = false;
@@ -22,6 +68,9 @@ impl Navigation {
         output.available = self.available;
         self.camera_target = None;
         let camera_speed = if camera { output.speed_limit } else { 0. };
+        if !section_control || self.mode == 0 || camera_speed != self.camera_speed {
+            self.section_warning = SectionWarning::Idle;
+        }
         if camera_speed != self.camera_speed {
             self.camera_status_target = if camera_speed > 0. {
                 Some(self.total_distance + camera_speed * self.distance_time)
@@ -117,6 +166,17 @@ impl Navigation {
                 }
             }
         }
+        let mut status_event = self.camera_event.clone().map(|cached| {
+            self.events
+                .iter()
+                .find(|event| event.id == cached.id)
+                .cloned()
+                .unwrap_or(cached)
+        });
+        if section_control && !self.ev4 && !self.wrapped && self.mode != 0 {
+            self.update_section_warning(input, section, status_event.as_ref());
+        }
+        let section = section || matches!(self.section_warning, SectionWarning::FirstZero(_));
         if position_seen {
             if !section || self.mode == 0 || (output.speed_limit > 0. && output.speed_limit <= 30.)
             {
@@ -133,13 +193,8 @@ impl Navigation {
                     || (event.kind != EventType::Bump
                         && !(event.kind == EventType::Camera && event.speed == 30.)))
         });
-        let mut status_event = self.camera_event.clone().map(|cached| {
-            self.events
-                .iter()
-                .find(|event| event.id == cached.id)
-                .cloned()
-                .unwrap_or(cached)
-        });
+        // Leave the forward profile list intact, even for a same-limit successor.
+        let camera = camera && self.section_warning != SectionWarning::Passed;
         if self.wrapped {
             if status_event
                 .as_ref()
@@ -262,12 +317,13 @@ impl Input<'_> {
     }
 
     pub(super) fn stock_average(&self, limit: f64, reset_ns: u64) -> Option<f64> {
-        if !self.metric
-            || !self.forward_motion
-            || !self.fresh_stock_signal(self.position_timestamp, reset_ns)
-            || !self.fresh_stock_signal(self.hda_timestamp, reset_ns)
-            || !(limit > 30. && limit < 255.)
-            || self.hda?.get("SPEED_LIMIT")? != &limit
+        if !(self.metric
+            && self.forward_motion
+            && self.fresh_stock_signal(self.position_timestamp, reset_ns)
+            && self.fresh_stock_signal(self.hda_timestamp, reset_ns)
+            && limit > 30.
+            && limit < 255.
+            && self.hda?.get("SPEED_LIMIT")? == &limit)
         {
             return None;
         }

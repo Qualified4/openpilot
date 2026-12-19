@@ -58,7 +58,16 @@ pub struct Input<'a> {
     pub metric: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SectionWarning {
+    Idle,
+    Active,
+    FirstZero(u64),
+    Passed,
+}
+
 pub struct Navigation {
+    section_warning: SectionWarning,
     pub stock_section: section_average::StockSection,
     pub camera_policy: speedcam::SpeedcamPolicy,
     /// KIA_PV5: wrapped 0x364/0x093 with the 0x380 section status.
@@ -112,6 +121,7 @@ impl Navigation {
 
     fn with(wrapped: bool, ev4: bool, distance_time: f64, mode: i32, school_control: bool) -> Self {
         Self {
+            section_warning: SectionWarning::Idle,
             stock_section: Default::default(),
             camera_policy: speedcam::SpeedcamPolicy::default(),
             wrapped,
@@ -191,6 +201,7 @@ impl Navigation {
         let mut stock = std::mem::take(&mut self.stock_section);
         stock.note_pre_clear_hazards(self, controlled);
         self.stock_section = stock;
+        self.section_warning = SectionWarning::Idle;
         self.camera_policy.clear();
         self.events.clear();
         self.camera_target = None;
@@ -209,6 +220,7 @@ impl Navigation {
         if self.mode < 2 {
             return;
         }
+        self.section_warning = SectionWarning::Idle;
         self.events.retain(|event| match event.kind {
             EventType::Camera => self.mode == 2,
             EventType::Bump => false,
@@ -302,7 +314,7 @@ mod ev4_tests {
             let mut navigation = Navigation::with(false, ev4, 3., 1, false);
             let mut output = Output::default();
             navigation
-                .update_events(&input(None, 0, 1_000), &mut output, false)
+                .update_events(&input(None, 0, 1_000), &mut output, false, false)
                 .expect("update");
             assert_eq!(output.available, expected, "ev4 {ev4}");
         }
