@@ -35,7 +35,6 @@ impl LongitudinalMpc {
     pub(super) fn obstacles(
         &mut self,
         input: &mut Input<'_>,
-        mode: PlannerMode,
         cruise: f64,
         stop_x: f64,
         physical: &[[f64; 2]; 13],
@@ -44,7 +43,11 @@ impl LongitudinalMpc {
     ) -> Result<Obstacles, Error> {
         let mut result = Obstacles {
             rows: [[0.; 4]; 13],
-            columns: if mode == PlannerMode::Acc { 4 } else { 2 },
+            columns: if geometry.mode == PlannerMode::Acc {
+                4
+            } else {
+                2
+            },
             targets: [[0.; 4]; 13],
             binding: [0; 13],
             credit: self.cutin_credit.credit,
@@ -52,7 +55,7 @@ impl LongitudinalMpc {
             tf_excess: [0.; 13],
         };
         let follow = geometry.following;
-        match mode {
+        match geometry.mode {
             PlannerMode::Acc => {
                 let mut integral = 0.;
                 let mut previous = 0.;

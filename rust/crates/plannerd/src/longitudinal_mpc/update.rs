@@ -1,8 +1,8 @@
 use super::{
-    cost::curve_tracking,
+    cost::{curve_tracking, release_weights},
     lead_jerk::CurrentLead,
     safety_gap::{Geometry, SafetyGap},
-    stop_gap::StopGapSample,
+    stop_gap::{stop_speed_weight, StopGapSample},
     trajectory, Input, LongitudinalMpc, MpcSource, PlannerMode, Weights, TIMES,
 };
 use crate::{
@@ -21,7 +21,7 @@ impl LongitudinalMpc {
     ) -> Result<Option<i32>, Error> {
         let speed = self.initial[1];
         let acceleration = self.initial[2];
-        self.status = input.radar.lead_one.status || input.radar.lead_two.status;
+        self.status = input.radar.has_lead();
         let following = input
             .carrot
             .following_time(input.personality, speed, acceleration)?;
@@ -75,7 +75,24 @@ impl LongitudinalMpc {
             self.safety_inverse_decel = None;
             None
         };
-        let per_lead = leads.map(|lead| safe.filter(|_| lead.valid_for_tuning()));
+        let safety_response = enabled && mode == PlannerMode::Acc;
+        let safe = if safety_response {
+            safe.map(|gap| gap.following_profile(speed))
+        } else {
+            safe
+        };
+        let cruise = self
+            .stop_grace
+            .cruise(safety_response, radar, speed, stop, cruise, self.dt);
+        let per_lead = leads.map(|lead| {
+            safe.filter(|_| lead.valid_for_tuning()).map(|gap| {
+                if safety_response {
+                    gap.for_lead(speed, lead)
+                } else {
+                    gap
+                }
+            })
+        });
         let lead_following = if per_lead.iter().any(Option::is_some) {
             safe.map_or(following, |gap| gap.following(speed))
         } else {
@@ -84,15 +101,13 @@ impl LongitudinalMpc {
         let a_lamp = -0.30 - uphill_gravity(input.pitch_rad);
         let trajectories = [lead0, lead1];
         let cost = [cost0, cost1];
-        let landing_enabled =
-            |index: usize| mode == PlannerMode::Acc && !input.reset && per_lead[index].is_some();
         let geometry = Geometry {
             safe: per_lead,
             predicted_speed,
             reaction: std::array::from_fn(|node| {
                 std::array::from_fn(|index| {
-                    if landing_enabled(index) {
-                        SafetyGap::stopping_reaction(
+                    if let Some(gap) = per_lead[index].filter(|_| safety_response) {
+                        gap.stopping_reaction(
                             predicted_speed[node],
                             trajectories[index][node][1],
                             acceleration,
@@ -102,7 +117,7 @@ impl LongitudinalMpc {
                     }
                 })
             }),
-            landing_margin: [[0.; 2]; 13],
+            mode,
             following,
             lead_following,
             brake,
@@ -152,7 +167,6 @@ impl LongitudinalMpc {
         }
         let obstacles = self.obstacles(
             &mut input,
-            mode,
             cruise,
             stop_x,
             &physical,
@@ -169,7 +183,7 @@ impl LongitudinalMpc {
             self.dt,
         );
         let lead_index = usize::from(self.source == MpcSource::Lead1);
-        let response_lead = [&input.radar.lead_one, &input.radar.lead_two][lead_index];
+        let response_lead = leads[lead_index];
         // The response path keeps the source's 4 m default. Only the
         // extrapolation and settle cap use the configured stop distance.
         let response_creep = if response_lead.status {
@@ -212,7 +226,7 @@ impl LongitudinalMpc {
         // differ from the source selected at node zero.
         let end = &obstacles.targets[12];
         let stop_index = trajectory::argmin(&end[..2]);
-        let stop_lead = [&input.radar.lead_one, &input.radar.lead_two][stop_index];
+        let stop_lead = leads[stop_index];
         let valid_stop_lead = stop_lead.valid_for_tuning();
         if valid_stop_lead {
             self.stop_gap
@@ -264,17 +278,33 @@ impl LongitudinalMpc {
             } else {
                 1.
             };
-        self.set_weights(Weights {
+        let mut weights = Weights {
             previous_accel_constraint: input.previous_accel_constraint,
             jerk_factor: input.carrot.following.jerk_factor * lead_jerk_scale,
             change_cost_starting: input.change_cost_starting,
             change_cost_factor: request.a_change_cost_factor,
             jerk_cost_factor: request.jerk_cost_factor,
             obstacle_cost_factor: obstacle_cost_factor * self.approach.cost() * curve_tracking,
-        })?;
+        };
+        // ACC clears the speed and acceleration references in obstacles().
+        // Weight those zero targets only while the corresponding lead binds.
+        let lift = if safety_response && per_lead[lead_index].is_some() {
+            let margin =
+                physical[0][lead_index] - geometry.danger(lead_index, speed, self.danger_factor);
+            weights.tune_lead(&input, lead_index, speed, acceleration, margin)
+        } else {
+            0.
+        };
+        let release = release_weights(&obstacles.binding, lead_index, cruise > speed + 0.5, lift);
+        let stop_weight =
+            if safety_response && valid_stop_lead && obstacles.binding[12] == stop_index {
+                stop_speed_weight(speed, stop, stop_lead)
+            } else {
+                0.
+            };
+        self.set_plan_weights(weights, stop_weight, &release)?;
         let comfort_reliefs = self.gaps(
             &input,
-            mode,
             &geometry,
             &trajectories,
             &physical,

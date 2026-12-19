@@ -64,6 +64,10 @@ impl Clearance {
             return true;
         }
         let (path, _, _) = trajectory::lead(lead, self.speed, self.stop);
+        // A bump release must clear both the old envelope and the current ACC profile.
+        let response = self
+            .safe
+            .map(|gap| gap.following_profile(self.speed).for_lead(self.speed, lead));
         lead.valid_for_tuning()
             && lead.v_rel >= 0.
             && lead.d_rel > CLOSE_TIME * self.speed
@@ -75,6 +79,9 @@ impl Clearance {
                     // `lead` may move a close lead away for the solver. Measure from where it is.
                     let gap = lead.d_rel + (position - path[0][0]) - self.speed * time;
                     gap > self.wanted(speed)
+                        && response.is_none_or(|profile| {
+                            gap > profile.desired(self.speed, speed, self.stop)
+                        })
                 })
     }
 

@@ -1,4 +1,7 @@
-use super::trajectory::{safe_distance, stopped_equivalence};
+use super::{
+    trajectory::{safe_distance, stopped_equivalence},
+    PlannerMode,
+};
 use crate::following::LEAD_DECELS;
 use crate::lead::Lead;
 use openpilot_control_policy::math::smoothstep;
@@ -11,6 +14,8 @@ const COMFORT_TIMES: [f64; 4] = [0.05, 0.20, 0.30, 0.35];
 #[derive(Clone, Copy)]
 pub(super) struct SafetyGap {
     inverse_decel: f64,
+    reaction: f64,
+    decel: f64,
     pub comfort_time: f64,
     pub brake: f64,
     fade_weight: f64,
@@ -29,6 +34,8 @@ impl SafetyGap {
         *previous = Some(inverse_decel);
         Ok(Self {
             inverse_decel,
+            reaction: REACTION,
+            decel: EGO_DECEL,
             comfort_time: openpilot_control_policy::math::interp(
                 1. / inverse_decel,
                 &LEAD_DECELS,
@@ -41,25 +48,59 @@ impl SafetyGap {
 
     pub const REACTION: f64 = REACTION;
 
-    pub fn stopping_reaction(ego: f64, lead: f64, accel: f64) -> f64 {
-        REACTION * (1. - 0.92 * landing_weight(ego, lead, accel))
+    // A common braking coefficient cancels at matched speed. Encode the old
+    // speed-dependent time here instead of treating a setting as lead physics.
+    pub fn following_profile(mut self, speed: f64) -> Self {
+        let setting = 1. / self.inverse_decel;
+        let v = speed.max(0.);
+        // Floor the first preset at 0.8 s, then interpolate to the second.
+        // Longer gaps retain their original matched-speed following time.
+        let first = 0.80_f64.max(0.65 + v / 136.);
+        let time = if setting < LEAD_DECELS[0] {
+            first + 0.028 * (setting - LEAD_DECELS[0])
+        } else if setting < LEAD_DECELS[1] {
+            let share = (setting - LEAD_DECELS[0]) / (LEAD_DECELS[1] - LEAD_DECELS[0]);
+            first + share * (0.80 + v / 40. - first)
+        } else {
+            self.following(v)
+        };
+        self.comfort_time = 0.20;
+        self.reaction = time - self.comfort_time;
+        self.inverse_decel = 1. / EGO_DECEL;
+        self
     }
 
-    pub fn parabolic_margin(ego: f64, lead: f64, accel: f64, a_lamp: f64) -> f64 {
-        let decel = (a_lamp.abs() + 0.25).max(0.80);
-        let coefficient = (1. / (2. * decel) - 1. / (2. * EGO_DECEL)).max(0.);
-        landing_weight(ego, lead, accel) * ego.max(0.).powi(2) * coefficient
+    pub fn for_lead(mut self, speed: f64, lead: &Lead) -> Self {
+        // Blend inverse deceleration, the coefficient of squared speed in
+        // both stopping distances. Either braking or closing can restore 4 m/s².
+        const SOFT_DECEL: f64 = 6.;
+        let closing_speed = speed - lead.v_lead;
+        let braking = smoothstep(-lead.a_lead_k - 1.);
+        let closing = smoothstep((closing_speed - 1.5) / 1.5);
+        self.decel =
+            1. / (1. / SOFT_DECEL + braking.max(closing) * (1. / EGO_DECEL - 1. / SOFT_DECEL));
+        self.inverse_decel = 1. / self.decel;
+        let moving = smoothstep((speed - 3.) / 4.);
+        let approaching = smoothstep(closing_speed / 1.5);
+        self.reaction += 0.15 * smoothstep((-lead.a_lead_k - 1.5) / 1.2) * moving
+            + 0.18 * smoothstep((7. - lead.v_lead) / 4.) * approaching
+            + 0.09 * approaching * moving;
+        self
+    }
+
+    pub fn stopping_reaction(self, ego: f64, lead: f64, accel: f64) -> f64 {
+        self.reaction * (1. - 0.92 * landing_weight(ego, lead, accel))
     }
 
     pub fn following(self, ego: f64) -> f64 {
-        (REACTION
+        (self.reaction
             + self.comfort_time
-            + ego.max(0.) * (1. / (2. * EGO_DECEL) - self.inverse_decel / 2.))
+            + ego.max(0.) * (1. / (2. * self.decel) - self.inverse_decel / 2.))
             .max(0.)
     }
 
     pub fn distance(self, ego: f64, stop: f64) -> f64 {
-        safe_distance(ego, REACTION, EGO_DECEL, stop)
+        safe_distance(ego, self.reaction, self.decel, stop)
     }
 
     pub fn equivalence(self, lead: f64) -> f64 {
@@ -82,7 +123,7 @@ impl SafetyGap {
     /// Closing margin for an ego at `ego` closing in on a lead at `lead` (both non-negative).
     pub(super) fn raw_closing(self, ego: f64, lead: f64) -> f64 {
         const CLOSING_TIME: f64 = 1.0;
-        let closing_factor = (1. / (2. * self.brake) - 1. / (2. * EGO_DECEL)).max(0.);
+        let closing_factor = (1. / (2. * self.brake) - 1. / (2. * self.decel)).max(0.);
         closing_factor * (ego.powi(2) - lead.powi(2)).max(0.) + CLOSING_TIME * (ego - lead).max(0.)
     }
 
@@ -162,7 +203,7 @@ pub(super) struct Geometry {
     pub safe: [Option<SafetyGap>; 2],
     pub predicted_speed: [f64; 13],
     pub reaction: [[f64; 2]; 13],
-    pub landing_margin: [[f64; 2]; 13],
+    pub mode: PlannerMode,
     pub following: f64,
     pub lead_following: f64,
     pub brake: f64,
@@ -202,14 +243,14 @@ impl Geometry {
         safe_distance(
             self.predicted_speed[node],
             self.reaction[node][lead],
-            EGO_DECEL,
+            self.safe[lead].map_or(EGO_DECEL, |gap| gap.decel),
             self.stop,
         )
     }
 
     pub fn solver_values(&self, node: usize, column: usize, fallback: f64) -> [f64; 3] {
-        if self.safe.get(column).is_some_and(Option::is_some) {
-            [self.reaction[node][column], 1., EGO_DECEL]
+        if let Some(Some(gap)) = self.safe.get(column) {
+            [self.reaction[node][column], 1., gap.decel]
         } else {
             [self.following, fallback, self.brake]
         }
@@ -280,7 +321,98 @@ impl Approach {
 
 #[cfg(test)]
 mod tests {
-    use super::SafetyGap;
+    use super::{Lead, SafetyGap, LEAD_DECELS};
+    use crate::types::Personality;
+
+    #[test]
+    fn acc_presets_match_the_four_following_times() {
+        for kph in 20..=160 {
+            let speed = f64::from(kph) / 3.6;
+            let expected = [
+                (0.65 + speed / 136.).max(0.80),
+                0.80 + speed / 40.,
+                0.90 + speed * (1. / 8. - 1. / 13.),
+                0.95 + speed / 16.,
+            ];
+            for (personality, time) in [
+                Personality::Aggressive,
+                Personality::Standard,
+                Personality::Relaxed,
+                Personality::MoreRelaxed,
+            ]
+            .into_iter()
+            .zip(expected)
+            {
+                let setting = LEAD_DECELS[personality.index()];
+                let gap = SafetyGap::update(setting, 0.05, 2.4, 0., &mut None)
+                    .unwrap()
+                    .following_profile(speed);
+                assert!(
+                    (gap.following(speed) - time).abs() < 1e-10,
+                    "{personality:?} at {kph} km/h"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn acc_gap_is_monotone_for_all_stored_settings_and_preserves_long_gaps() {
+        let mut last = [0.; 701];
+        for kph in 20..=160 {
+            let speed = f64::from(kph) / 3.6;
+            let lead = Lead {
+                v_lead: speed,
+                status: true,
+                d_rel: 60.,
+                ..Lead::default()
+            };
+            let mut shorter = 0.;
+            for (i, previous) in last.iter_mut().enumerate() {
+                let setting = crate::parameters::lead_decel(Some((300 + i) as f64), 5.);
+                let old = SafetyGap::update(setting, 0.05, 2.4, 0., &mut None).unwrap();
+                let gap = old.following_profile(speed).for_lead(speed, &lead);
+                let distance = gap.desired(speed, speed, 3.5);
+                assert!(
+                    distance > shorter && distance > *previous,
+                    "setting {setting} at {kph} km/h"
+                );
+                assert!((distance - 3.5 - speed * gap.following(speed)).abs() < 1e-8);
+                if setting >= 5. {
+                    assert!((distance - old.desired(speed, speed, 3.5)).abs() < 1e-8);
+                }
+                if setting == 4.25 {
+                    assert!(distance + 1e-8 >= old.desired(speed, speed, 3.5));
+                }
+                shorter = distance;
+                *previous = distance;
+            }
+        }
+    }
+
+    #[test]
+    fn closing_or_braking_restores_four_and_extends_reaction_time() {
+        let g = gap().following_profile(20.);
+        let lead = Lead {
+            v_lead: 20.,
+            status: true,
+            d_rel: 25.,
+            ..Lead::default()
+        };
+        assert!((g.for_lead(20., &lead).decel - 6.0).abs() < 1e-9);
+        assert!((g.for_lead(23., &lead).decel - 4.).abs() < 1e-9);
+        assert!(g.for_lead(23., &lead).reaction > g.reaction);
+        for a in [-2., -2.5, -3., -3.5, -4.] {
+            let braking = g.for_lead(
+                20.,
+                &Lead {
+                    a_lead_k: a,
+                    ..lead
+                },
+            );
+            assert!((braking.decel - 4.).abs() < 1e-9);
+            assert!(braking.desired(20., 20., 3.5) >= g.desired(20., 20., 3.5));
+        }
+    }
 
     /// Python prototype values (d3-follow-307b scripts/golden_comfort.py, longitudinal_gap_safe.py with
     /// the 488 closing margin): (lead decel, brake, accel, ego, lead, comfort, desired at 3.5 m).

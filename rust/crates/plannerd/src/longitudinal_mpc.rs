@@ -55,7 +55,7 @@ pub struct Input<'a> {
 
 pub struct LongitudinalMpc {
     solver: Acados,
-    cost_key: Option<(PlannerMode, [u64; 10])>,
+    weight_cache: cost::WeightCache,
     comfort_states: [crate::braking_gap::LeadComfortState; 2],
     pub mode: PlannerMode,
     dt: f64,
@@ -79,6 +79,7 @@ pub struct LongitudinalMpc {
     pub response_active: bool,
     pub response_level: i32,
     response_state: LeadResponseState,
+    stop_grace: stop_gap::StopGrace,
     stop_gap: stop_gap::StopGapWeight,
     safety_inverse_decel: Option<f64>,
     cutin_credit: safety_gap::CutinCredit,
@@ -101,7 +102,7 @@ impl LongitudinalMpc {
     pub fn load(directory: &Path, mode: PlannerMode, dt: f64) -> Result<Self, Error> {
         let mut owner = Self {
             solver: Acados::load(directory, Kind::Longitudinal)?,
-            cost_key: None,
+            weight_cache: cost::WeightCache::default(),
             comfort_states: std::array::from_fn(|_| {
                 crate::braking_gap::LeadComfortState::default()
             }),
@@ -127,6 +128,7 @@ impl LongitudinalMpc {
             response_active: false,
             response_level: 0,
             response_state: LeadResponseState::default(),
+            stop_grace: stop_gap::StopGrace::default(),
             stop_gap: stop_gap::StopGapWeight::default(),
             safety_inverse_decel: None,
             cutin_credit: safety_gap::CutinCredit::default(),
@@ -149,7 +151,8 @@ impl LongitudinalMpc {
     }
 
     pub fn reset(&mut self) -> Result<(), Error> {
-        self.cost_key = None;
+        self.weight_cache = cost::WeightCache::default();
+        self.stop_grace.reset();
         self.comfort_states =
             std::array::from_fn(|_| crate::braking_gap::LeadComfortState::default());
         self.solver.reset()?;
