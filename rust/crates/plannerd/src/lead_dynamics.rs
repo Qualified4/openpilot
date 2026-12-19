@@ -1,6 +1,9 @@
 use openpilot_control_policy::math::{maximum, minimum};
 use serde::{Deserialize, Serialize};
 
+const RELEASE_LOOKAHEAD: f64 = 0.5;
+const RELEASE_SAMPLES: u8 = 3;
+
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccelerationSample {
@@ -16,6 +19,7 @@ pub struct LeadAccelTau {
     ordinary_tau: f64,
     previous_strength: f64,
     sample_time: Option<f64>,
+    release_samples: u8,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -32,7 +36,7 @@ pub struct LeadAccelTauSnapshot {
 impl LeadAccelTau {
     pub fn snapshot(&self) -> LeadAccelTauSnapshot {
         LeadAccelTauSnapshot {
-            tau: self.tau,
+            tau: self.output(),
             ordinary_tau: self.ordinary_tau,
             previous_strength: self.previous_strength,
             sample_time: self.sample_time,
@@ -50,12 +54,23 @@ impl LeadAccelTau {
             ordinary_tau: tau,
             previous_strength: 0.,
             sample_time: None,
+            release_samples: 0,
+        }
+    }
+
+    // The braking memory in `tau` survives a release, so renewed braking restores it at once.
+    fn output(&self) -> f64 {
+        if self.release_samples >= RELEASE_SAMPLES {
+            1.5
+        } else {
+            self.tau
         }
     }
 
     pub fn clear_evidence(&mut self) {
         self.previous_strength = 0.;
         self.sample_time = None;
+        self.release_samples = 0;
     }
 
     pub fn update(&mut self, sample: AccelerationSample) -> f64 {
@@ -110,7 +125,18 @@ impl LeadAccelTau {
                 self.tau = self.ordinary_tau;
             }
         }
-        self.tau
+        // A tau of 1.5 still predicts more speed loss than this jerk leaves before the quiet band.
+        let releasing = measured
+            && acceleration > -1.5
+            && acceleration <= -0.5
+            && jerk > 0.5
+            && acceleration + jerk * RELEASE_LOOKAHEAD > -0.5;
+        self.release_samples = if releasing {
+            self.release_samples.saturating_add(1)
+        } else {
+            0
+        };
+        self.output()
     }
 }
 
@@ -135,5 +161,65 @@ mod tests {
         assert_eq!(update(-0.49, 0., 1.15), 1.5);
         assert_eq!(update(-0.50, 0., 1.20), 1.35);
         assert_eq!(update(f64::NAN, 0., 1.25), 1.5);
+    }
+
+    fn braking_lead() -> LeadAccelTau {
+        let mut state = LeadAccelTau::new(1.5);
+        for step in 0..60 {
+            state.update(sample(-2.4, 0., step));
+        }
+        assert!(state.snapshot().tau < 0.01);
+        state
+    }
+
+    fn sample(acceleration: f64, jerk: f64, step: i32) -> AccelerationSample {
+        AccelerationSample {
+            acceleration,
+            jerk,
+            time: f64::from(step) * 0.05,
+            measured: true,
+        }
+    }
+
+    #[test]
+    fn confirmed_brake_release_stops_predicting_endless_braking() {
+        let mut state = braking_lead();
+        assert!(state.update(sample(-1.2, 1.8, 60)) < 0.01);
+        assert!(state.update(sample(-1.1, 1.8, 61)) < 0.01);
+        assert_eq!(state.update(sample(-1.0, 1.8, 62)), 1.5);
+        assert_eq!(state.snapshot().tau, 1.5);
+    }
+
+    #[test]
+    fn renewed_braking_restores_the_braking_prediction_at_once() {
+        let mut state = braking_lead();
+        for step in 60..64 {
+            state.update(sample(-1.0, 1.8, step));
+        }
+        assert_eq!(state.snapshot().tau, 1.5);
+        assert!(state.update(sample(-1.1, -2., 64)) < 0.01);
+    }
+
+    #[test]
+    fn brief_weak_or_hard_braking_jerk_is_not_a_release() {
+        for (acceleration, jerk) in [(-1.6, 3.), (-1.2, 0.6), (-0.7, 0.4), (-1., -1.8)] {
+            let mut state = braking_lead();
+            for step in 60..80 {
+                assert!(state.update(sample(acceleration, jerk, step)) < 0.01);
+            }
+        }
+        let mut state = braking_lead();
+        for step in 60..80 {
+            let jerk = if step % 3 == 2 { 0. } else { 1.8 };
+            assert!(state.update(sample(-1., jerk, step)) < 0.01);
+        }
+        let mut state = braking_lead();
+        for step in 60..80 {
+            let coasted = AccelerationSample {
+                measured: false,
+                ..sample(-1., 1.8, step)
+            };
+            assert!(state.update(coasted) < 0.01);
+        }
     }
 }
