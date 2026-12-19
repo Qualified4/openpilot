@@ -2,7 +2,7 @@ use super::{compact, socket, Mode};
 use futures_util::SinkExt;
 use openpilot_msgq::Subscriber;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
     time::{Duration, Instant},
@@ -14,6 +14,7 @@ pub(super) struct Pending {
     pub mode: Mode,
     pub services: Vec<String>,
     frames: RefCell<VecDeque<(String, Vec<u8>)>>,
+    next_device_state: Cell<Option<Instant>>,
     ready: Notify,
 }
 impl Pending {
@@ -22,8 +23,21 @@ impl Pending {
             mode,
             services,
             frames: RefCell::new(VecDeque::new()),
+            next_device_state: Cell::new(None),
             ready: Notify::new(),
         }
+    }
+    fn should_forward(&self, service: &str, now: Instant) -> bool {
+        // The hub also polls deviceState for multiplex and compact clients at 2 Hz.
+        if self.mode != Mode::Single || service != "deviceState" {
+            return true;
+        }
+        if self.next_device_state.get().is_some_and(|due| now < due) {
+            return false;
+        }
+        self.next_device_state
+            .set(Some(now + Duration::from_secs(1)));
+        true
     }
     fn push(&self, service: &str, bytes: Vec<u8>) {
         let mut frames = self.frames.borrow_mut();
@@ -184,6 +198,9 @@ impl RawHub {
                 .values()
                 .filter(|client| client.services.contains(&name))
             {
+                if !client.should_forward(&name, now) {
+                    continue;
+                }
                 let frame = match client.mode {
                     Mode::Single => Some(payload.clone()),
                     Mode::Multiplex => {
@@ -200,6 +217,35 @@ impl RawHub {
                     client.push(&name, frame);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_single_device_state_is_limited_to_one_hz() {
+        let start = Instant::now();
+        let device = "deviceState";
+        let single = Pending::new(Mode::Single, vec![device.into()]);
+        assert!(single.should_forward(device, start));
+        assert!(!single.should_forward(device, start + Duration::from_millis(500)));
+        assert!(!single.should_forward(device, start + Duration::from_millis(999)));
+        assert!(single.should_forward(device, start + Duration::from_millis(1000)));
+
+        for (mode, service) in [
+            (Mode::Multiplex, device),
+            (Mode::Compact, device),
+            (Mode::Single, "carrotNavi"),
+            (Mode::Single, "peripheralState"),
+            (Mode::Single, "gpsLocationExternal"),
+        ] {
+            let client = Pending::new(mode, vec![service.into()]);
+            assert_eq!(compact::interval_ms(service), 500);
+            assert!(client.should_forward(service, start));
+            assert!(client.should_forward(service, start + Duration::from_millis(500)));
         }
     }
 }
