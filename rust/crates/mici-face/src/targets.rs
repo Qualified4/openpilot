@@ -666,15 +666,19 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
         Scene::EgpuFail => {
             let p = t;
             if p < 2.6 {
-                x.set(F::Gx, -30.0);
-                x.set(F::Gy, -12.0);
-                x.set(F::Eh, 82.0);
-                x.set(F::Tilt, -0.4);
+                // The lid must cover the whole top edge: a tilt on an open eye cuts only one corner.
+                x.set(F::Gx, -14.0);
+                x.set(F::Gy, -8.0);
+                x.set(F::Eh, 76.0);
+                x.set(F::LidT, 0.28);
+                x.set(F::Tilt, -0.24);
                 x.on(p::SWEAT, 1.0);
             } else if p < 3.3 {
-                x.set(F::Gx, -30.0);
-                x.set(F::Gy, -12.0);
-                x.set(F::Eh, 80.0);
+                x.set(F::Gx, -14.0);
+                x.set(F::Gy, -8.0);
+                x.set(F::Eh, 76.0);
+                x.set(F::LidT, 0.22);
+                x.set(F::Tilt, -0.15);
             } else if p < 3.55 {
                 x.set(F::Gx, -6.0);
                 x.set(F::Gy, 12.0);
@@ -2749,12 +2753,50 @@ pub fn format_drive_break_caption(caption: &mut Caption, mins: u16) {
 }
 
 #[cfg(test)]
-mod section_tests {
+mod tests {
     use super::*;
     use crate::{
         director::Overlays,
         signals::{Gear, Signals},
     };
+
+    #[test]
+    fn egpu_failure_lowers_lids_while_fault_spins() {
+        let pose = |scene, t| {
+            targets(
+                &Output {
+                    scene,
+                    t,
+                    overlays: Overlays::default(),
+                    speed_dir: 1,
+                    pass: None,
+                    signals: Signals::NEUTRAL,
+                    variety: 0,
+                },
+                &DAY,
+            )
+        };
+        for (t, lid, tilt, sweat) in [
+            (0.0, 0.28, -0.24, 1.0),
+            (2.59, 0.28, -0.24, 1.0),
+            (2.6, 0.22, -0.15, 0.0),
+            (3.29, 0.22, -0.15, 0.0),
+        ] {
+            let tg = pose(Scene::EgpuFail, t);
+            for (field, value) in [
+                (F::LidT, lid),
+                (F::Tilt, tilt),
+                (F::Gx, -14.0),
+                (F::Gy, -8.0),
+                (F::Eh, 76.0),
+                (F::Swirl, 0.0),
+            ] {
+                assert_eq!(tg.face[field as usize], value, "{field:?} at {t}");
+            }
+            assert_eq!(tg.props[p::SWEAT], sweat);
+            assert_eq!(pose(Scene::Fault, t).face[F::Swirl as usize], 1.0);
+        }
+    }
 
     /// Audit R2 Minor 2: every run of seven section slots shows all seven looks once, and no look
     /// follows itself, across run boundaries too.

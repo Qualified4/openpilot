@@ -2152,8 +2152,10 @@ impl Painter {
         if e_a > 0.01 {
             // no blinking while the eyes are warning red (owner 2026-12-11); amber warnings still blink
             let red = tg.colors.get(EYE) == Some(&pal.bad);
-            let quiet =
-                v(F::LidT) < 0.6 && v(F::Swirl) < 0.5 && v(F::Star) < 0.5 && nm < 0.2 && !red;
+            // Keep blinks off until the fading spiral is below one alpha step.
+            let swirl = v(F::Swirl) * (1.0 - e1);
+            let show_swirl = swirl > 0.001;
+            let quiet = v(F::LidT) < 0.6 && !show_swirl && v(F::Star) < 0.5 && nm < 0.2 && !red;
             // Freeze both the blink and breathing pose at the last visible frame.
             let doze = tg.sleep.unwrap_or_default();
             let openness = if doze.entering {
@@ -2225,7 +2227,7 @@ impl Painter {
                 squint_b: clamp(tg.squint_b, 0.0, 0.5) * (1.0 - e1),
                 bend: v(F::Bend),
                 star: clamp(v(F::Star), 0.0, 1.0) * (1.0 - e1),
-                swirl: v(F::Swirl) * (1.0 - e1),
+                swirl,
                 grow: STROKE,
                 openness,
                 closure: doze.closure,
@@ -2398,6 +2400,11 @@ impl Painter {
                 };
                 // mockup `eyeShape`: own-colour shadow glow + a 6 px stroke, then a top-light /
                 // bottom-shade gradient clipped to the eye — one vertex-coloured mesh per eye.
+                let eye_rot = (
+                    rot + 0.046 * bx + doze.roll,
+                    pivot.0,
+                    pivot.1 + (eye_y - fy),
+                );
                 eye_mesh(
                     &mut self.mesh,
                     pen,
@@ -2406,11 +2413,7 @@ impl Painter {
                     mir,
                     t,
                     // Both lids rotate around one centre. Keep breathing vertical.
-                    (
-                        rot + 0.046 * bx + doze.roll,
-                        pivot.0,
-                        pivot.1 + (eye_y - fy),
-                    ),
+                    eye_rot,
                     eye,
                     e_a,
                     if tg.colors[EYE] == pal.eye_on {
@@ -2434,16 +2437,30 @@ impl Painter {
                 }
                 let mesh = &self.mesh;
                 pen.mesh(&mesh.points, &mesh.colors)?;
-                if lids.swirl > 0.02 {
+                if show_swirl {
+                    // Follow the same rotating pivot as the eye, including while the spring settles.
+                    let (angle, px, py) = eye_rot;
+                    let (c, s) = (cos(angle), sin(angle));
+                    let cx = px + (ex - px) * c - (ey - py) * s;
+                    let cy = py + (ex - px) * s + (ey - py) * c;
+                    let phase = swirl_phase(t, mir);
                     // mockup: one 60-step round-capped stroke; separate segments overlapped at each
                     // joint and the coarse steps showed as a broken, beaded spiral
                     let pts: [(f32, f32); 61] = std::array::from_fn(|i| {
                         let q = i as f32 / 60.0;
-                        let (dx, dy) = swirl_dir(q, t, mir);
+                        let (dx, dy) = swirl_dir(q, phase);
                         let r2 = q * ww.min(hh) * 0.46;
-                        (ex + dx * r2, ey + dy * r2)
+                        let point = (cx + dx * r2, cy + dy * r2);
+                        if turn.is_zero() {
+                            point
+                        } else {
+                            turn.apply(point.0, point.1)
+                        }
                     });
-                    stroke_strip(pen, &pts, 5.0 * lids.swirl.min(1.0), BLACK, e_a, true)?;
+                    // Keep the strip continuous at small widths and fade the last quarter in alpha.
+                    let width = 5.0 * lids.swirl.clamp(0.25, 1.0);
+                    let alpha = e_a * (lids.swirl / 0.25).min(1.0);
+                    stroke_strip(pen, &pts, width, BLACK, alpha, true)?;
                 }
             }
         }
@@ -3428,12 +3445,19 @@ fn car_rear(
     Ok(())
 }
 
-/// Unit direction of the dizzy swirl at arm fraction `q` (0 centre, 1 rim) and time `t`.
-/// The right eye (`mir = -1`) is the reference spiral; the left eye (`mir = 1`) is its exact
-/// left-right mirror image, so the two eyes wind and spin as mirror twins.
-fn swirl_dir(q: f32, t: f32, mir: f32) -> (f32, f32) {
-    let an = q * PI * 5.0 - t * 5.0;
-    (-mir * cos(an), sin(an))
+// Bound the clock angle before adding the half-turn so long drives retain the phase offset.
+fn swirl_phase(t: f32, mir: f32) -> f32 {
+    let phase = -wrap(t * 5.0, 2.0 * PI);
+    if mir > 0.0 {
+        phase + PI
+    } else {
+        phase
+    }
+}
+
+fn swirl_dir(q: f32, phase: f32) -> (f32, f32) {
+    let an = q * PI * 5.0 + phase;
+    (cos(an), sin(an))
 }
 
 /// Open stroke as one mitred triangle strip (no self-overlap, so it fades evenly), with round end caps
@@ -4057,12 +4081,16 @@ mod lid_b_curve_tests {
 
 #[cfg(test)]
 mod swirl_tests {
-    use super::swirl_dir;
+    use super::{swirl_dir, swirl_phase};
     use crate::math::{atan2, cos, sin};
     use std::f32::consts::PI;
 
     const LEFT: f32 = 1.0;
     const RIGHT: f32 = -1.0;
+
+    fn sample(q: f32, t: f32, mir: f32) -> (f32, f32) {
+        swirl_dir(q, swirl_phase(t, mir))
+    }
 
     // Signed on-screen angle change (y down: positive = clockwise) between two samples.
     fn turn(a: (f32, f32), b: (f32, f32)) -> f32 {
@@ -4071,34 +4099,32 @@ mod swirl_tests {
     }
 
     #[test]
-    fn eyes_are_mirror_twins() {
+    fn fault_eyes_stay_half_a_turn_apart() {
         for q in [0.0, 0.13, 0.5, 0.87, 1.0] {
-            for t in [0.0, 0.4, 1.5] {
-                let (l, r) = (swirl_dir(q, t, LEFT), swirl_dir(q, t, RIGHT));
-                assert!((l.0 + r.0).abs() < 1e-5 && (l.1 - r.1).abs() < 1e-5);
+            for t in [0.0, 0.4, 1.5, 36000.0] {
+                let (l, r) = (sample(q, t, LEFT), sample(q, t, RIGHT));
+                assert!((l.0 + r.0).abs() < 1e-5 && (l.1 + r.1).abs() < 1e-5);
             }
         }
     }
 
     #[test]
-    fn left_winds_against_right() {
+    fn both_arms_wind_clockwise() {
         let (q, t, dq) = (0.4, 1.5, 0.01);
-        let wind = |mir| turn(swirl_dir(q, t, mir), swirl_dir(q + dq, t, mir));
-        // Outward the right arm turns clockwise, the left arm counter-clockwise.
+        let wind = |mir| turn(sample(q, t, mir), sample(q + dq, t, mir));
         assert!(wind(RIGHT) > 0.0);
-        assert!(wind(LEFT) < 0.0);
+        assert!(wind(LEFT) > 0.0);
     }
 
     #[test]
-    fn spin_direction_is_unchanged() {
-        // Previous spin: angle += 5 t mir, i.e. left clockwise, right counter-clockwise.
+    fn both_eyes_spin_counter_clockwise() {
         let (q, t, dt) = (0.4, 1.5, 0.01);
-        let spin = |mir| turn(swirl_dir(q, t, mir), swirl_dir(q, t + dt, mir));
-        assert!(spin(LEFT) > 0.0);
+        let spin = |mir| turn(sample(q, t, mir), sample(q, t + dt, mir));
+        assert!(spin(LEFT) < 0.0);
         assert!(spin(RIGHT) < 0.0);
-        // Right eye path is bit-for-bit the previous formula.
+        // Keep the original right eye path.
         let an = q * PI * 5.0 + t * 5.0 * RIGHT;
-        let r = swirl_dir(q, t, RIGHT);
+        let r = sample(q, t, RIGHT);
         assert!((r.0 - cos(an)).abs() < 1e-6 && (r.1 - sin(an)).abs() < 1e-6);
     }
 }
