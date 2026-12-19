@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="500" viewBox="0 0 880 500" role="img" aria-labelledby="title desc">
+  <title id="title">USB eGPU 기동 구조 비교</title>
+  <desc id="desc">기존에는 내장 모델을 로드하고 차량 정보를 받은 뒤 코어 0–3에서 워커를 준비했습니다. 개선 후에는 코어 4–6에서 워커를 동시에 준비하고 검증한 PKL을 재사용합니다. Springbok에서 워커 준비는 18.56초에서 10.55초로, 부팅부터 첫 eGPU 출력까지는 46.57초에서 34.60초로 줄었습니다. 전체 차이 중 2.85초는 변경 범위 밖입니다.</desc>
+  <style>
+    svg {
+      --bg: #0D1117; --card: #161B22; --line: #30363D; --arrow: #8B949E;
+      --ink: #F0F6FC; --sub: #ADB7C3; --box: #212830;
+      --accent: #54DABC; --tint: #0B2E29; --edge: #00A888;
+    }
+    @media (prefers-color-scheme: light) {
+      svg {
+        --bg: #FFF; --card: #F6F8FA; --line: #D1D9E0; --arrow: #656D76;
+        --ink: #1F2328; --sub: #53606E; --box: #FFF;
+        --accent: #006B56; --tint: #E0F7F0; --edge: #00876E;
+      }
+    }
+    text { font: 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Noto Sans CJK KR', Roboto, sans-serif; fill: var(--sub); }
+    rect { fill: var(--box); stroke: var(--line); }
+    path { stroke: var(--arrow); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; fill: none; }
+    .card { fill: var(--card); }
+    .h, .b, .v { fill: var(--ink); font-weight: 600; }
+    .h { font-size: 20px; }
+    .b { font-size: 16px; }
+    .v { font-size: 22px; font-variant-numeric: tabular-nums; }
+    .green { fill: var(--accent); font-weight: 600; }
+    .fast { fill: var(--tint); stroke: var(--edge); }
+    .rule { stroke: var(--line); stroke-width: 1; }
+  </style>
+  <rect x=".5" y=".5" width="879" height="499" rx="12" style="fill:var(--bg)"/>
+  <text class="h" x="28" y="41">USB eGPU 기동 구조</text>
+  <text x="852" y="40" text-anchor="end">Springbok · Rust 워커 · 개선 전후 각 1회 실측</text>
+
+  <g transform="translate(28 64)" text-anchor="middle">
+    <rect class="card" width="400" height="392" rx="10"/>
+    <text class="b" x="20" y="33" text-anchor="start">기존 구조</text>
+    <rect x="292" y="12" width="88" height="28" rx="14"/>
+    <text x="336" y="31">순차 준비</text>
+
+    <text x="200" y="68">카메라 해상도 확인</text>
+    <path d="M200 78v20m-5-5 5 5 5-5"/>
+    <rect x="20" y="104" width="360" height="60" rx="8"/>
+    <text class="b" x="200" y="129">내장 모델 로드</text>
+    <text x="200" y="151">차량 정보 대기</text>
+    <path d="M200 168v16m-5-5 5 5 5-5"/>
+    <rect x="20" y="190" width="360" height="60" rx="8"/>
+    <text class="b" x="200" y="215">eGPU 워커 준비</text>
+    <text x="200" y="237">코어 0–3 · PKL 해시 중복 계산</text>
+    <path d="M200 254v20m-5-5 5 5 5-5"/>
+    <text x="200" y="295">인계 조건 충족 시 워커를 코어 7로 이동</text>
+
+    <path class="rule" d="M20 312h360M200 328v48"/>
+    <text x="100" y="340">워커 준비</text>
+    <text x="300" y="340">부팅 → 첫 eGPU 출력</text>
+    <text class="v" x="100" y="371">18.56초</text>
+    <text class="v" x="300" y="371">46.57초</text>
+  </g>
+
+  <g transform="translate(452 64)" text-anchor="middle">
+    <rect class="card" width="400" height="392" rx="10"/>
+    <text class="b" x="20" y="33" text-anchor="start">개선 구조</text>
+    <rect class="fast" x="292" y="12" width="88" height="28" rx="14"/>
+    <text class="green" x="336" y="31">병렬 준비</text>
+
+    <text x="200" y="68">카메라 해상도 확인</text>
+    <path d="M200 78v8M108 98v-6q0-6 6-6h172q6 0 6 6v6M103 93l5 5 5-5M287 93l5 5 5-5"/>
+    <rect x="20" y="104" width="176" height="146" rx="8"/>
+    <text class="b" x="108" y="170">내장 모델 로드</text>
+    <text x="108" y="194">차량 정보 대기</text>
+    <rect class="fast" x="204" y="104" width="176" height="146" rx="8"/>
+    <text class="b green" x="292" y="158">eGPU 워커 준비</text>
+    <text x="292" y="182">코어 4–6</text>
+    <text x="292" y="206">검증한 PKL 재사용</text>
+    <path d="M108 254v4q0 6 6 6h172q6 0 6-6v-4M200 264v10m-5-5 5 5 5-5"/>
+    <text x="200" y="295">인계 조건 충족 시 워커를 코어 7로 이동</text>
+
+    <path class="rule" d="M20 312h360M200 328v48"/>
+    <text x="100" y="340">워커 준비</text>
+    <text x="300" y="340">부팅 → 첫 eGPU 출력</text>
+    <text class="v" x="74" y="371">10.55초</text>
+    <text class="green" x="147" y="369">−43%</text>
+    <text class="v" x="274" y="371">34.60초</text>
+    <text class="green" x="347" y="369">−26%</text>
+  </g>
+  <text x="28" y="484">부팅 시간 차이 11.97초 중 2.85초는 driving-modeld 시작 전에 줄어든 시간으로, 이번 변경 범위 밖입니다.</text>
+</svg>
