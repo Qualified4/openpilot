@@ -35,7 +35,7 @@ pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Si
     s.light_sensor = ui.light_sensor as f32;
     s.local_hour = Some((chrono::Local::now().hour() % 24) as u8);
     s.car_seen = sm.topic("carState").is_ok_and(|topic| topic.seen);
-    let _ = car(&mut s, sm);
+    let school_zone = car(&mut s, sm).unwrap_or(false);
     let _ = selfdrive(&mut s, sm);
     let _ = control(&mut s, sm);
     let _ = radar(&mut s, sm);
@@ -47,7 +47,7 @@ pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Si
     let _ = driver_gaze(&mut s, sm);
     let _ = calibration(&mut s, sm);
     let _ = pose(&mut s, sm);
-    let _ = carrot(&mut s, sm);
+    let _ = carrot(&mut s, sm, school_zone);
     let _ = device(&mut s, sm);
     let _ = events(&mut s, sm);
     s.sanitize();
@@ -62,7 +62,7 @@ pub(super) fn read_camera_limit(s: &mut Signals, cs: car_state::Reader<'_>) {
     s.section_active = s.car_fresh && cs.get_vehicle_navi_section_active();
     s.section_hold = s.section_active && distance <= 1.0;
     s.navi_posted = cs.get_vehicle_navi_speed() as i32;
-    // As carrot-man's `vehicle_display` decides it.
+    // Do not infer a camera safety factor from a school-zone sign.
     s.navi_bare = cs.get_school_zone_active()
         || (cs.get_vehicle_navi_section_active()
             && cs
@@ -110,7 +110,7 @@ fn topic_fresh_against_car(sm: &State, name: &str, max_skew_ns: u64) -> bool {
 
 type Read = Result<(), crate::Error>;
 
-fn car(s: &mut Signals, sm: &State) -> Read {
+fn car(s: &mut Signals, sm: &State) -> Result<bool, crate::Error> {
     let cs = messages::car_state(sm)?;
     s.gear = match cs.get_gear_shifter() {
         Ok(GearShifter::Park) => Gear::Park,
@@ -141,7 +141,7 @@ fn car(s: &mut Signals, sm: &State) -> Read {
     s.navi_tunnel = cs.get_navi_tunnel();
     s.bump_distance = cs.get_speed_bump_distance();
     s.parking_proximity = cs.get_parking_proximity();
-    Ok(())
+    Ok(s.car_fresh && cs.get_school_zone_active())
 }
 
 fn selfdrive(s: &mut Signals, sm: &State) -> Read {
@@ -463,7 +463,7 @@ fn pose(s: &mut Signals, sm: &State) -> Read {
     Ok(())
 }
 
-fn carrot(s: &mut Signals, sm: &State) -> Read {
+fn carrot(s: &mut Signals, sm: &State, school_zone: bool) -> Read {
     let man = messages::carrot_man(sm)?;
     let source = man.get_desired_source()?.to_str()?;
     let stamp = sm.topic("carrotMan")?.log_mono_time;
@@ -471,6 +471,8 @@ fn carrot(s: &mut Signals, sm: &State) -> Read {
         return Ok(());
     }
     s.source = match source {
+        // The HDA camera can own the target even with school control off.
+        "hda" if school_zone && !s.section_hold => Source::School,
         "hda" | "hda_section" => Source::Hda,
         "atc" => Source::Atc,
         "vturn" => Source::Vturn,

@@ -227,7 +227,7 @@ pub fn update(
     ret.set_speed_limit_distance(float32(output.speed_limit_distance)?);
     if canfd {
         ret.set_speed_bump_distance(float32(output.bump_distance)?);
-        ret.set_school_zone_active(output.school_zone);
+        ret.set_school_zone_active(state.navigation.school_active);
         ret.set_vehicle_navi_active(output.active);
         ret.set_vehicle_navi_section_active(output.section_active);
         ret.set_vehicle_navi_speed(float32(output.speed)?);
@@ -260,11 +260,12 @@ mod tests {
         }
     }
 
-    fn section_dbc_entry(entry: u64) {
+    fn navigation_state(mode: &str, school: &str) -> (tempfile::TempDir, State) {
         let dir = tempfile::tempdir().unwrap();
         let settings = Params::open(dir.path(), "d").unwrap();
         for (key, value) in [
-            ("VehicleNaviCanControl", "1"),
+            ("VehicleNaviCanControl", mode),
+            ("VehicleNaviSchoolZoneControl", school),
             ("VehicleNaviSectionAvgControl", "1"),
             ("AutoNaviSpeedSafetyFactor", "105"),
             ("VehicleSpeedCameraDistanceTime", "61"),
@@ -301,7 +302,6 @@ mod tests {
         s.metric = true;
         s.speedcam_engaged = true;
         s.speedcam_v_cruise = 90.;
-        let bus = s.inputs.pt.bus;
         for (name, key) in [
             ("HDA_INFO_4A3", "hda_info_4a3"),
             ("NEW_MSG_4B4", "navi_position_4b4"),
@@ -321,6 +321,60 @@ mod tests {
                 .capture((Channel::Pt, name, key), false, 0)
                 .unwrap());
         }
+        (dir, s)
+    }
+
+    #[test]
+    fn school_display_is_independent_of_control() {
+        for (mode, school) in [("1", "0"), ("0", "0"), ("1", "1")] {
+            let (_dir, mut s) = navigation_state(mode, school);
+            let bus = s.inputs.pt.bus;
+            let frame = |address, x: u64| Frame {
+                address,
+                bus,
+                data: x.to_le_bytes().to_vec(),
+            };
+            for (k, camera, expected) in [
+                (1, true, false),
+                (2, true, true),
+                (3, true, true),
+                (4, false, false),
+                (5, true, false),
+            ] {
+                let mut frames = vec![frame(0x4a3, (30 << 8) | (u64::from(camera) << 28))];
+                if k == 2 {
+                    // PROLONG type 16, offset 0, kind 7, (7 - 1) * 5 km/h.
+                    frames.push(frame(0x4be, (16 << 54) | (8 << 48) | (7 << 4) | 7));
+                }
+                s.inputs
+                    .pt
+                    .update(&[Packet {
+                        mono_time: k * 10_000_000,
+                        frames,
+                    }])
+                    .unwrap();
+                let mut msg = capnp::message::Builder::new_default();
+                let mut car = msg.init_root::<car_state::Builder<'_>>();
+                car.set_speed_limit(30.);
+                car.set_v_ego(15.);
+                update(&mut s, car.reborrow(), camera, true, false).unwrap();
+                let r = car.into_reader();
+                assert_eq!(
+                    r.get_school_zone_active(),
+                    expected,
+                    "{mode}/{school} frame {k}"
+                );
+                let control = school == "1" && expected;
+                assert_eq!(r.get_vehicle_navi_active(), control);
+                assert_eq!(r.get_vehicle_navi_speed(), if control { 30. } else { 0. });
+                assert_eq!(r.get_speed_limit_distance() > 0., camera);
+            }
+        }
+    }
+
+    fn section_dbc_entry(entry: u64) {
+        let (_dir, mut s) = navigation_state("1", "0");
+        let bus = s.inputs.pt.bus;
         for (k, dist, avg) in [
             (1u64, entry, 70u64),
             (2, 1995, 60),

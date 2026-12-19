@@ -52,12 +52,16 @@ impl CarrotServ {
     pub fn bump_active(&self, distance: f64) -> bool {
         distance > self.settings.bump_end_distance
     }
+    // carState also reports zones for the face when school control is off.
+    fn school_control_active(&self, car: &CarState) -> bool {
+        self.settings.school_control && car.school_zone_active
+    }
     pub fn vehicle_camera(&self, car: &CarState) -> bool {
         !self.external_safety()
             && self.settings.camera_control_mode > 0
             && car.speed_limit > 0.
             && car.speed_limit_distance > 0.
-            && !(car.school_zone_active && self.speed.school_suppressed)
+            && !(self.school_control_active(car) && self.speed.school_suppressed)
             && !(self.settings.camera_control_mode == 3 && car.gas_pressed)
     }
     pub(super) fn point_control(&self, car: &CarState) -> bool {
@@ -70,7 +74,7 @@ impl CarrotServ {
             && self.settings.vehicle_can_control != 0
             && self.settings.camera_control_mode > 0
             && !(self.settings.camera_control_mode == 3 && car.gas_pressed);
-        !car.school_zone_active
+        !self.school_control_active(car)
             && (retained || (self.vehicle_section(car) && car.vehicle_navi_active))
     }
     fn section_points<'a>(
@@ -102,7 +106,7 @@ impl CarrotServ {
         if car.vehicle_navi_camera_points.is_empty()
             || !self.vehicle_section(car)
             || !car.vehicle_navi_active
-            || car.school_zone_active
+            || self.school_control_active(car)
         {
             return None;
         }
@@ -126,7 +130,7 @@ impl CarrotServ {
         let base = car.vehicle_navi_speed * self.settings.safety_factor;
         if !self.vehicle_section(car)
             || !car.vehicle_navi_active
-            || car.school_zone_active
+            || self.school_control_active(car)
             || !cap.is_finite()
             || cap <= 0.
         {
@@ -159,16 +163,15 @@ impl CarrotServ {
             && self.bump_active(car.speed_bump_distance)
     }
     pub fn vehicle_school(&mut self, car: &CarState) -> bool {
-        if !car.school_zone_active {
+        if !self.school_control_active(car) {
             self.speed.school_override_since = None;
             self.speed.school_suppressed = false;
             return false;
         }
-        !self.external_safety()
-            && self.settings.school_control
-            && self.settings.camera_control_mode > 0
-            && !self.speed.school_suppressed
-            && !(self.settings.camera_control_mode == 3 && car.gas_pressed)
+        !(self.external_safety()
+            || self.settings.camera_control_mode <= 0
+            || self.speed.school_suppressed
+            || (self.settings.camera_control_mode == 3 && car.gas_pressed))
     }
     pub fn vehicle_section(&self, car: &CarState) -> bool {
         !self.external_safety()
@@ -188,7 +191,7 @@ impl CarrotServ {
         {
             return (false, 0, false);
         }
-        let speed = if car.school_zone_active {
+        let speed = if self.school_control_active(car) {
             30.
         } else if car.vehicle_navi_section_active && !car.vehicle_navi_camera_points.is_empty() {
             car.vehicle_navi_speed

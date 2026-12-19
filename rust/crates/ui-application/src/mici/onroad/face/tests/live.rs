@@ -290,6 +290,60 @@ fn corrupt_live_pose_does_not_drop_the_ui_frame() {
 }
 
 #[test]
+fn hda_school_zone_reaches_the_badge_and_worried_face() {
+    isolated("hda_school_zone_reaches_the_badge_and_worried_face", || {
+        use super::{p, Scene, F};
+        let mut base = engaged();
+        base.retain(|(name, _)| *name != "carState");
+        let mut names: Vec<_> = base.iter().map(|(name, _)| *name).collect();
+        names.extend(["carState", "carrotMan"]);
+        let mut publisher = PubMaster::isolated(&names).expect("publish");
+        let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
+        let mut ui = UiState::new(&NoParams, 0.0, Default::default()).expect("ui");
+        let mut lights = Default::default();
+        let (mut director, mut now) = super::settled();
+        for school in [false, true, false] {
+            for (name, bytes) in &base {
+                publisher.send(name, bytes).unwrap();
+            }
+            let car = message(true, |e| {
+                let mut car = e.init_car_state();
+                car.set_gear_shifter(GearShifter::Drive);
+                car.set_can_valid(true);
+                car.set_v_ego(15.);
+                car.set_v_cruise(80.);
+                car.set_v_cruise_cluster(80.);
+                car.set_speed_limit(30.);
+                car.set_speed_limit_distance(50.);
+                car.set_school_zone_active(school);
+            });
+            let man = message(true, |e| {
+                let mut man = e.init_carrot_man();
+                man.set_desired_source("hda");
+                man.set_desired_speed(31);
+            });
+            publisher.send("carState", &car).unwrap();
+            publisher.send("carrotMan", &man).unwrap();
+            sub.update(Duration::from_millis(100)).unwrap();
+            now += super::DT;
+            let input = Input::from_messages(&sub.state, Clock { now, fps: 20 }).unwrap();
+            ui.update(&input, &NoParams, Default::default()).unwrap();
+            let s = read(&ui, &sub.state, &mut lights);
+            let out = director.step(now, s);
+            assert_eq!(out.scene, if school { Scene::School } else { Scene::Cam });
+            let t = targets(&out, &DAY);
+            assert_eq!(t.props[p::I_SCHOOL] > 0., school);
+            assert_eq!(t.props[p::I_CAM] > 0., !school);
+            assert_eq!((t.limit, t.val), (30, 31));
+            if school {
+                assert_eq!(t.face[F::LidT as usize], 0.22);
+                assert_eq!(t.face[F::Tilt as usize], -0.15);
+            }
+        }
+    });
+}
+
+#[test]
 fn planner_driving_mode_reaches_the_eyes() {
     isolated("planner_driving_mode_reaches_the_eyes", receive_modes);
 }

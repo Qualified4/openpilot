@@ -146,7 +146,7 @@ let calls = face.render(&mut canvas, rect, true)?; // true = 투명 배경
 | `dm_gaze_fresh` | `driverStateV2`가 차 기준 신선(0.5초) |
 | `dm_driver_gaze`, `dm_passenger_gaze` | `{face_prob, pitch, yaw, pitch_std, yaw_std}` = `faceProb`, `faceOrientation[0]`, `[1]`, `faceOrientationStd[0]`, `[1]`. 운전자는 왼쪽, `isRHD`면 오른쪽 |
 | `live_pose` | `livePose`가 차 기준 신선(0.5초)이고 두 측정의 `valid`가 참일 때 `{mono_ns: logMonoTime, acc_z: accelerationDevice.z, gyro_y: angularVelocityDevice.y}` |
-| `source` | `desiredSource`: hda·hda_section `Hda`, atc `Atc`, vturn `Vturn`, hda_bump `Bump`, school `School`, 그 밖 `None` |
+| `source` | `desiredSource`가 hda이고 `car_fresh && schoolZoneActive && !section_hold`이면 `School`. 나머지 hda·hda_section은 `Hda`, atc는 `Atc`, vturn은 `Vturn`, hda_bump는 `Bump`, school은 `School`, 그 밖은 `None` |
 | `desired_speed`, `navi_target`, `road_limit` | `carrotMan.desiredSpeed`, `vehicleNaviSpeed`, `nRoadLimitSpeed` |
 | `turn_dir` | `xTurnInfo` 1이면 -1, 2면 1. 그 밖에는 `atcType`이 left로 끝나면 -1, right로 끝나면 1, 아니면 0 |
 | `turn_dist`, `vturn_speed` | `xDistToTurn`, `vTurnSpeed` |

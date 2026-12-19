@@ -29,6 +29,7 @@ pub struct Output {
     pub speed_limit: f64,
     pub speed_limit_distance: f64,
     pub bump_distance: f64,
+    /// School control owns the limit. The display uses Navigation::school_active instead.
     pub school_zone: bool,
     pub active: bool,
     pub section_active: bool,
@@ -101,7 +102,7 @@ pub struct Navigation {
     pub speed_zone_speed: f64,
     pub school_active: bool,
     pub school_start_distance: f64,
-    pub school_uses_status: bool,
+    school_profile_timestamp: u64,
     pub pv5_section_previous: bool,
     pub pv5_completed_speed: f64,
     next_event: u64,
@@ -152,7 +153,7 @@ impl Navigation {
             speed_zone_speed: 0.,
             school_active: false,
             school_start_distance: 0.,
-            school_uses_status: false,
+            school_profile_timestamp: 0,
             pv5_section_previous: false,
             pv5_completed_speed: 0.,
             next_event: 0,
@@ -210,7 +211,6 @@ impl Navigation {
     pub fn clear_school(&mut self) {
         self.school_active = false;
         self.school_start_distance = self.total_distance;
-        self.school_uses_status = false;
     }
     pub fn clear_speed_zone(&mut self) {
         self.speed_zone_active = false;
@@ -264,13 +264,7 @@ impl Navigation {
                 self.clear_route_filtered();
             }
         }
-        let school = settings.get_bool("VehicleNaviSchoolZoneControl")?;
-        if school != self.school_control {
-            self.school_control = school;
-            if !school {
-                self.clear_school();
-            }
-        }
+        self.school_control = settings.get_bool("VehicleNaviSchoolZoneControl")?;
         Ok(changed)
     }
 }

@@ -706,6 +706,39 @@ mod tests {
     }
 
     #[test]
+    fn school_display_does_not_override_camera_or_section_without_control() {
+        let mut s = serv();
+        let mut c = CarState {
+            school_zone_active: true,
+            speed_limit: 30.,
+            speed_limit_distance: 50.,
+            ..car(0.)
+        };
+        s.speed.school_suppressed = true;
+        let d = section_tick(&mut s, c.clone(), 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (31.5, "hda"));
+        assert!(!s.speed.school_suppressed);
+        assert_ne!(s.nav.active_carrot, 6);
+        c.speed_limit_distance = 0.;
+        assert!(section_tick(&mut s, c.clone(), 250.).desired_speed > 30.);
+        s.settings.school_control = true;
+        let d = section_tick(&mut s, c, 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (30., "school"));
+        assert_eq!(s.nav.active_carrot, 6);
+
+        s.settings.school_control = false;
+        let mut section = section_car(1995.);
+        section.school_zone_active = true;
+        assert_eq!(s.trusted_distance(&section), Some(1995.));
+        let d = section_tick(&mut s, section.clone(), 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (80., "hda_section"));
+        assert_eq!(d.vehicle_display, (true, 70, true));
+        section.vehicle_navi_camera_points[0].distance = 30.;
+        let d = section_tick(&mut s, section, 250.);
+        assert_eq!((d.desired_speed, d.source.as_str()), (73.5, "hda"));
+    }
+
+    #[test]
     fn section_point_preserves_warning_and_other_caps() {
         let mut c = section_car(1995.);
         let mut s = serv();

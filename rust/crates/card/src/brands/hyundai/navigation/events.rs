@@ -95,17 +95,40 @@ impl Navigation {
         let section = range > 0. && range < 511.;
         self.update_route(input)?;
         let controlled_access = self.controlled_access(input);
-        if controlled_access {
+        let school_status = camera && output.speed_limit == 30. && !controlled_access;
+        if self.school_active
+            && (!school_status || self.total_distance - self.school_start_distance >= 1000.)
+        {
             self.clear_school();
         }
-        if self.mode == 0 && !self.school_control {
-            return Ok(false);
-        }
+        let display_only = self.mode == 0 && !self.school_control;
         if let Some(data) = input.profile {
             let timestamp = input.profile_timestamp;
-            if timestamp > self.profile_timestamp {
+            // Reading a profile for display must not consume it for camera/section control.
+            let last = if display_only {
+                self.school_profile_timestamp
+            } else {
+                self.profile_timestamp
+            };
+            if timestamp > last {
+                let profile = match Profile::decode(data) {
+                    Err(_) if display_only => return Ok(false),
+                    result => result?,
+                };
+                let event = profile.classify();
+                if timestamp > self.school_profile_timestamp {
+                    self.school_profile_timestamp = timestamp;
+                    if !self.wrapped && timestamp > self.route_reset_timestamp {
+                        if let Some((EventType::SpeedZone, speed, _)) = event {
+                            self.school_active = speed == 30. && school_status;
+                            self.school_start_distance = self.total_distance;
+                        }
+                    }
+                }
+                if display_only {
+                    return Ok(false);
+                }
                 self.profile_timestamp = timestamp;
-                let profile = Profile::decode(data)?;
                 if !self.wrapped && timestamp <= self.route_reset_timestamp {
                     self.stock_section
                         .note_discarded_profile(profile, controlled_access);
@@ -120,30 +143,16 @@ impl Navigation {
                         self.total_distance,
                     );
                 }
-                if let Some((kind, speed, subtype)) = profile.classify() {
+                if let Some((kind, speed, subtype)) = event {
                     if timestamp > self.route_reset_timestamp {
                         match kind {
                             EventType::SpeedZone => {
-                                if !self.wrapped {
-                                    if self.profile_allowed(EventType::Camera, profile)
-                                        && speed > 30.
-                                    {
-                                        self.speed_zone_active = true;
-                                        self.speed_zone_speed = speed;
-                                    }
-                                    if self.school_control {
-                                        if speed == 30.
-                                            && camera
-                                            && output.speed_limit == 30.
-                                            && !controlled_access
-                                        {
-                                            self.school_active = true;
-                                            self.school_start_distance = self.total_distance;
-                                            self.school_uses_status = true;
-                                        } else {
-                                            self.clear_school();
-                                        }
-                                    }
+                                if !self.wrapped
+                                    && self.profile_allowed(EventType::Camera, profile)
+                                    && speed > 30.
+                                {
+                                    self.speed_zone_active = true;
+                                    self.speed_zone_speed = speed;
                                 }
                             }
                             EventType::Camera | EventType::Bump => {
@@ -165,6 +174,9 @@ impl Navigation {
                     }
                 }
             }
+        }
+        if display_only {
+            return Ok(false);
         }
         let mut status_event = self.camera_event.clone().map(|cached| {
             self.events
@@ -253,10 +265,7 @@ impl Navigation {
         if self.speed_zone_active && !self.wrapped && !position_seen && !camera {
             self.clear_speed_zone();
         }
-        if self.school_active
-            && ((self.school_uses_status && (!camera || output.speed_limit != 30.))
-                || self.total_distance - self.school_start_distance >= 1000.)
-        {
+        if !camera && self.school_active {
             self.clear_school();
         }
         if self.school_control && self.school_active && !controlled_access {
