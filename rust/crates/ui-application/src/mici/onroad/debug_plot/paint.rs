@@ -4,11 +4,12 @@ use crate::{
     onroad::model_renderer::math,
     paint::{self, color, Text},
 };
+use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike, Weekday};
 use openpilot_ui_framework::{
-    draw::{Draw, ImageDraw, PixelBuffer},
+    draw::{Draw, ImageDraw, PixelBuffer, TextureResource},
     geometry::{Point, Rect},
     text::Font,
-    text_layout::float,
+    text_layout::{self, float},
     Error,
 };
 use std::f32::consts::PI;
@@ -45,17 +46,48 @@ pub(crate) fn clock_slots() -> ([f32; 8], f32) {
     }
     (centers, SIZE)
 }
-impl DebugPlot {
+
+/// KaiGen carries both the digits and the Hangul, so the two footer labels share one baseline.
+const FOOTER_FONT: Font = Font::Display;
+const FOOTER_SIZE: f64 = 21.0;
+/// Logical 536x240 footer inset from the left and right edges, and the top of its text line.
+const FOOTER_INSET: f32 = 24.0;
+const FOOTER_TOP: f32 = 193.0;
+
+/// Formats the local date as `YYYY. MM. DD`.
+fn format_date(date: NaiveDate) -> String {
+    date.format("%Y. %m. %d").to_string()
+}
+
+fn weekday_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => "월요일",
+        Weekday::Tue => "화요일",
+        Weekday::Wed => "수요일",
+        Weekday::Thu => "목요일",
+        Weekday::Fri => "금요일",
+        Weekday::Sat => "토요일",
+        Weekday::Sun => "일요일",
+    }
+}
+
+/// The clock page, with its digit textures uploaded on first use.
+#[derive(Default)]
+pub(super) struct Clock {
+    glyph_tex: Option<[Box<dyn TextureResource>; 2]>,
+    glyph_failed: bool,
+}
+
+impl Clock {
     /// Draws the local 24-hour `HH:MM:SS` clock on the right black screen when `ShowPlotMode == 0`.
     /// Uses the existing Nunito Black fixed-width rounded digits and lightweight halo glow.
-    pub(super) fn paint_clock(
+    /// The date sits at the bottom left and the weekday at the bottom right.
+    pub(super) fn paint(
         &mut self,
         draw: &mut dyn Draw,
-        hour: u32,
-        minute: u32,
-        second: u32,
+        rect: Rect,
+        now: NaiveDateTime,
     ) -> Result<(), Error> {
-        let rect = self.state.rect;
         draw.rounded(rect, 0.0, color(0, 0, 0, 255))?;
         if self.glyph_tex.is_none() && !self.glyph_failed {
             let (w, h, mask, over) = glyphs::rasterize();
@@ -75,7 +107,7 @@ impl DebugPlot {
         let s = if s.is_finite() && s > 0.0 { s } else { 1.0 };
         let ox = rect.x + (rect.width - 536.0 * s) * 0.5;
         let oy = rect.y + (rect.height - 240.0 * s) * 0.5;
-        let chars = format_clock_24h(hour, minute, second);
+        let chars = format_clock_24h(now.hour(), now.minute(), now.second());
         let (centers, size) = clock_slots();
         let cy = 120.0;
         let base = cy + 0.241 * size;
@@ -156,9 +188,35 @@ impl DebugPlot {
                 },
             )?;
         }
+        let date = format_date(now.date());
+        let weekday = weekday_name(now.weekday());
+        let size = FOOTER_SIZE * f64::from(s);
+        let weekday_width = text_layout::measure(draw, FOOTER_FONT, weekday, size, 0.0).x;
+        let right = ox + (536.0 - FOOTER_INSET) * s;
+        for (value, x) in [
+            (date.as_str(), ox + FOOTER_INSET * s),
+            (weekday, right - weekday_width),
+        ] {
+            paint::text(
+                draw,
+                Point {
+                    x,
+                    y: oy + FOOTER_TOP * s,
+                },
+                Text {
+                    value,
+                    font: FOOTER_FONT,
+                    size,
+                    color: color(160, 165, 172, 255),
+                    spacing: 0.0,
+                },
+            )?;
+        }
         Ok(())
     }
+}
 
+impl DebugPlot {
     pub(super) fn paint_plot(&self, draw: &mut dyn Draw, title: &str) -> Result<(), Error> {
         let rect = self.state.rect;
         let x = f64::from(rect.x);
@@ -276,7 +334,16 @@ impl DebugPlot {
 
 #[cfg(test)]
 mod clock_tests {
-    use super::{clock_slots, format_clock_24h};
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    fn assets() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openpilot/selfdrive/assets")
+    }
+
+    fn day(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, day).unwrap()
+    }
 
     #[test]
     fn formats_24_hour_clock_fixed_width() {
@@ -299,6 +366,117 @@ mod clock_tests {
         assert!(centers[0] > 30.0 && centers[7] < 506.0);
         for pair in centers.windows(2) {
             assert!(pair[1] > pair[0]);
+        }
+    }
+
+    #[test]
+    fn date_is_zero_padded_with_spaced_dots() {
+        assert_eq!(format_date(day(3)), "2026. 12. 03");
+        let new_year = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert_eq!(format_date(new_year), "2027. 01. 01");
+    }
+
+    #[test]
+    fn every_weekday_has_its_korean_name() {
+        // 2026-12-07 is a Monday.
+        let names: Vec<_> = (7..14).map(|d| weekday_name(day(d).weekday())).collect();
+        assert_eq!(
+            names,
+            [
+                "월요일",
+                "화요일",
+                "수요일",
+                "목요일",
+                "금요일",
+                "토요일",
+                "일요일"
+            ]
+        );
+        assert_eq!(weekday_name(day(3).weekday()), "목요일");
+    }
+
+    /// Bounds the real atlas quads, so clipping and missing Hangul are both caught.
+    #[test]
+    fn footer_fits_below_the_digits_without_overlap() {
+        let atlas =
+            std::fs::read_to_string(assets().join("fonts/KaiGenGothicKR-Bold.fnt")).unwrap();
+        let field = |line: &str, prefix: &str| -> f32 {
+            line.split_whitespace()
+                .find_map(|part| part.strip_prefix(prefix))
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let line_height = field(atlas.lines().nth(1).unwrap(), "lineHeight=");
+        let scale = float(FOOTER_SIZE * 1.16) / line_height;
+        // (advance, top, bottom) of one line
+        let bounds = |text: &str| {
+            let (mut pen, mut top, mut bottom) = (0.0_f32, f32::INFINITY, 0.0_f32);
+            for ch in text.chars() {
+                let id = format!("char id={} ", u32::from(ch));
+                let glyph = atlas
+                    .lines()
+                    .find(|line| line.starts_with(&id))
+                    .unwrap_or_else(|| panic!("no glyph for {ch}"));
+                let height = field(glyph, "height=");
+                if ch != ' ' {
+                    let y = FOOTER_TOP + field(glyph, "yoffset=") * scale;
+                    top = top.min(y);
+                    bottom = bottom.max(y + height * scale);
+                }
+                pen += field(glyph, "xadvance=") * scale;
+            }
+            (pen, top, bottom)
+        };
+        let (_, digit_size) = clock_slots();
+        let digits_bottom = 120.0 + 0.241 * digit_size;
+        for d in 7..14 {
+            let date = bounds(&format_date(day(d)));
+            let weekday = bounds(weekday_name(day(d).weekday()));
+            assert!(FOOTER_INSET + date.0 + 100.0 < 536.0 - FOOTER_INSET - weekday.0);
+            for (_, top, bottom) in [date, weekday] {
+                assert!(top > digits_bottom + 24.0 && bottom <= 240.0 - 12.0);
+            }
+        }
+    }
+
+    /// `CLOCK_NATIVE_DIR=<dir> xvfb-run …`: the page through the real renderer, for each weekday.
+    #[test]
+    fn clock_native() {
+        use openpilot_startup_ui::{config::Config, renderer::Renderer};
+        use openpilot_ui_framework::canvas::Canvas;
+        let Ok(dir) = std::env::var("CLOCK_NATIVE_DIR") else {
+            return;
+        };
+        std::env::set_var("OFFSCREEN", "1");
+        let config = Config {
+            big: false,
+            large_viewport: false,
+            pc: true,
+            scale: 1.0,
+        };
+        let renderer = Renderer::new(config, &assets(), false, "ko").expect("renderer");
+        let mut canvas = Canvas::new(renderer, &assets());
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 536.0,
+            height: 240.0,
+        };
+        let mut clock = Clock::default();
+        for d in 3..10 {
+            let now = day(d).and_hms_opt(20, 48, 36).unwrap();
+            // The second frame is the one read back; the first primes the batch.
+            for _ in 0..2 {
+                canvas.renderer.begin();
+                clock.paint(&mut canvas, rect, now).expect("paint");
+                let file = format!("{dir}/clock-{d:02}.png");
+                canvas
+                    .renderer
+                    .screen_screenshot(Path::new(&file))
+                    .expect("shot");
+                canvas.renderer.end();
+            }
         }
     }
 }
