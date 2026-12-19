@@ -80,7 +80,7 @@ impl Weights {
         let departure = smoothstep((2.5 - speed) / 2.)
             * smoothstep((lead.v_lead - speed + 0.15) / 0.55)
             * smoothstep((lead.a_lead_k + 0.3) / 0.6);
-        let mut gain = 1. + 6. * departure;
+        let mut gain = 1. + 2. * departure;
         let mut lift = 0.;
         if input.gap_enabled
             && !input.predecel

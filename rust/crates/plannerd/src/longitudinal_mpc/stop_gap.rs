@@ -24,7 +24,7 @@ fn default_lamp() -> f64 {
 pub(super) fn stop_speed_weight(speed: f64, stop: f64, lead: &Lead) -> f64 {
     (58. + 142. * smoothstep(1.3 - speed))
         * smoothstep((3.1 - speed) / 1.5)
-        * smoothstep((0.75 - lead.v_lead) / 0.65)
+        * smoothstep((0.40 - lead.v_lead) / 0.30)
         * smoothstep((stop + 4.8 - lead.d_rel) / 1.5)
 }
 
@@ -142,6 +142,98 @@ mod tests {
     use crate::standstill_planning::*;
     use serde_json::Value;
 
+    #[test]
+    #[ignore = "requires PLANNER_ACADOS pointing to the pinned solver"]
+    fn restart_reaches_half_a_meter_per_second_promptly() -> Result<(), crate::Error> {
+        use crate::{
+            carrot::CarrotPlanner,
+            longitudinal_mpc::{Input, LongitudinalMpc, Reference},
+            parameters::Parameters,
+            types::{Personality, PlannerMode},
+        };
+        struct Settings;
+        impl Parameters for Settings {
+            fn integer(&mut self, _: &'static str) -> Result<i32, crate::Error> {
+                Ok(0)
+            }
+            fn float(&mut self, _: &'static str) -> Result<f64, crate::Error> {
+                Ok(0.)
+            }
+        }
+
+        const DT: f64 = 0.05;
+        let path = std::env::var_os("PLANNER_ACADOS").expect("PLANNER_ACADOS");
+        let mut mpc = LongitudinalMpc::load(path.as_ref(), PlannerMode::Acc, DT)?;
+        mpc.acceleration_limits(-3.5, 1.6);
+        let mut carrot = CarrotPlanner::new(&mut Settings)?;
+        carrot.cruise_speed = 20.;
+        carrot.stop_distance = 1000.;
+        carrot.config.stop_distance = 3.5;
+        let mut radar = Radar::default();
+        radar.lead_one = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 1,
+            a_lead_tau: 1.5,
+            d_rel: carrot.config.stop_distance,
+            ..Lead::default()
+        };
+
+        // Hold for a second, then follow a lead accelerating at 1 m/s².
+        // Integrate the first jerk command at the planner's 20 Hz cadence.
+        let (mut v, mut a) = (0., 0.);
+        for tick in 0..80 {
+            let t = f64::from(tick) * DT - 1.;
+            let lead = &mut radar.lead_one;
+            lead.v_lead = t.max(0.);
+            lead.v_lead_k = lead.v_lead;
+            lead.v_rel = lead.v_lead - v;
+            lead.a_lead_k = if t > 0. { 1. } else { 0. };
+            mpc.current_state(v, a)?;
+            mpc.update(
+                Input {
+                    cruise: carrot.cruise_speed,
+                    change_cost_starting: carrot.config.change_cost_starting,
+                    carrot: &mut carrot,
+                    radar: &radar,
+                    reset: false,
+                    reference: Reference {
+                        x: [0.; 13],
+                        speed: [0.; 13],
+                        acceleration: [0.; 13],
+                        jerk: [0.; 13],
+                    },
+                    personality: Personality::Standard,
+                    previous_accel_constraint: v > 0.1,
+                    response_enabled: false,
+                    lead_tuning_enabled: true,
+                    safety_distance: true,
+                    sample_ns: (tick as u64 + 1) * 50_000_000,
+                    predecel: false,
+                    gap_enabled: true,
+                    track_frames: [tick as u64 + 1, 0],
+                    measured_acceleration: a,
+                    pitch_rad: 0.,
+                    cutout_enabled: false,
+                    tesla_stop_distance: None,
+                },
+                &mut || t + 1.,
+            )?;
+            assert_eq!(mpc.solution_status, 0);
+            let next_a = a + mpc.jerk[0] * DT;
+            let next_v = (v + (a + next_a) * DT * 0.5).max(0.);
+            radar.lead_one.d_rel += (t.max(0.) + (t + DT).max(0.) - v - next_v) * DT * 0.5;
+            a = next_a;
+            v = next_v;
+            if v >= 0.5 {
+                let lag = t + DT - 0.5;
+                assert!((0.0..=1.8).contains(&lag), "restart lag {lag}s");
+                return Ok(());
+            }
+        }
+        panic!("ego never reached 0.5 m/s");
+    }
+
     fn stopped_radar() -> Radar {
         Radar {
             lead_two: Lead {
@@ -212,7 +304,7 @@ mod tests {
         let mut radar = stopped_radar();
         assert_eq!(stop_speed_weight(0., 3.5, &radar.lead_two), 200.);
         assert_eq!(stop_speed_weight(3.1, 3.5, &radar.lead_two), 0.);
-        radar.lead_two.v_lead = 0.75;
+        radar.lead_two.v_lead = 0.4;
         assert_eq!(stop_speed_weight(0., 3.5, &radar.lead_two), 0.);
         radar.lead_two.v_lead = 0.;
         radar.lead_two.d_rel = 10.;
