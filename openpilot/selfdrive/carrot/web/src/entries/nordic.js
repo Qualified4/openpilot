@@ -1,5 +1,7 @@
 "use strict";
 
+import { prioritize, settingSection } from "../features/settings/nordic/priority.js";
+import { mountDeviceSummary } from "./fold_device.js";
 import { createGlobalSearch } from "../features/search/global.js";
 
 function expandNordicAdvanced(group) {
@@ -17,6 +19,10 @@ async function openNordicSetting(name, { replaceHistory = false } = {}) {
   expandNordicAdvanced(entry.group);
   const group = entry.searchOnly ? SETTING_INLINE_SEARCH_GROUP : entry.group;
   const target = entry.detailParent || name;
+  if (!entry.searchOnly && !Array.from(document.querySelectorAll("#nordicMaster [data-nordic-setting]"))
+      .some(row => row.dataset.nordicSetting === target)) {
+    section = settingSection(entry.group, target);
+  }
   if (entry.searchOnly) await applySettingInlineSearch(entry.name, { pushHistory: !replaceHistory });
   else await activateSettingGroup(group, !replaceHistory, { animateItems: false });
   await selectSettingDetail(group, target, !replaceHistory);
@@ -35,153 +41,320 @@ async function confirmNordicSwitch(item, group, next) {
   });
 }
 
+function gapStepper(button, item, group) {
+  const row = document.createElement("div");
+  row.className = "fold-step-row";
+  const output = document.createElement("output");
+  const buttons = [-1, 1].map(direction => {
+    const step = document.createElement("button");
+    step.type = "button";
+    step.disabled = true;
+    step.textContent = direction < 0 ? "−" : "+";
+    step.setAttribute("aria-label", settingItemTitle(item, item.name) + " " + step.textContent);
+    step.onclick = async () => {
+      const previous = Number(output.value);
+      const next = previous + direction * item.unit;
+      if (next < item.min || next > item.max) return;
+      buttons.forEach(control => { control.disabled = true; });
+      try {
+        const receipt = await writeParam(item.name, next);
+        cacheSettingValue(item.name, receipt.value, group);
+        applyRestoredSettingValuesToRenderedItems({ [item.name]: receipt.value }, { animate: false });
+      } catch (error) {
+        paintNordicRow(button, previous);
+        reportNordicError(error);
+      }
+    };
+    return step;
+  });
+  row.append(button, buttons[0], output, buttons[1]);
+  return row;
+}
+
+let section;
+let inlineDistance;
+const categoryBar = document.getElementById("foldCategories");
+const moreCategories = document.getElementById("foldMore");
+const distanceCard = document.getElementById("foldDistance");
+const options = document.querySelector(".fold-options");
+const searchSlot = document.getElementById("nordicSearchSlot");
+document.getElementById("foldFind").onclick = () => {
+  searchSlot.hidden = !searchSlot.hidden && !settingInlineSearchQuery;
+  if (!searchSlot.hidden) document.getElementById("settingInlineSearchInput").focus();
+};
+document.getElementById("foldMenu").onclick = event => {
+  options.hidden = !options.hidden;
+  searchSlot.hidden = options.hidden && !settingInlineSearchQuery;
+  event.currentTarget.setAttribute("aria-expanded", String(!options.hidden));
+};
+document.getElementById("foldProfiles").onclick = () => {
+  const first = document.querySelector("#groupList .setting-profile-divider:not(.setting-category-divider)");
+  (first || document.getElementById("btnSettingFabProfileAdd")).scrollIntoView({ block: "start" });
+};
+document.getElementById("foldHistory").onclick = async () => {
+  try {
+    await refreshNordicRecent();
+    const strip = document.getElementById("nordicRecent");
+    if (strip.hidden) showAppToast(getUIText("setting_history_empty"));
+    else strip.scrollIntoView({ block: "nearest" });
+  } catch (error) { reportNordicError(error); }
+};
+
+function firstSetting() {
+  return document.querySelector("#nordicMaster [data-nordic-setting]");
+}
+function showFirstDetail() {
+  if (!isSettingSplitMode() || CURRENT_PAGE !== "setting" || !isCarrotSettingTabActive() || settingInlineSearchQuery) return;
+  const row = firstSetting();
+  if (row) selectSettingDetail(row.dataset.groupId, row.dataset.nordicSetting, false).catch(reportNordicError);
+}
+function changeCategory(next) {
+  section = next;
+  moreCategories.hidden = true;
+  if (settingInlineSearchQuery) exitSettingInlineSearchSurface();
+  renderNordicMaster();
+  document.getElementById("settingScreenGroups").scrollTop = 0;
+  showFirstDetail();
+}
+document.getElementById("foldHardware").onclick = () => changeCategory("hardware");
+
+function renderCategories() {
+  categoryBar.replaceChildren();
+  moreCategories.replaceChildren();
+  const labels = {
+    favorites: getSettingFavoritesLabel(), gap: getSettingGroupLabel("FOCUS_GAP"),
+    steer: getSettingGroupLabel("FOCUS_STEER"), lane: getUIText("fold_lane"),
+    speed: getUIText("fold_speed"), hardware: getUIText("fold_hardware"),
+    device: getSettingGroupLabel("FOCUS_DEVICE"), general: getSettingGroupLabel("GENERAL_START_AUTO"),
+    all: getUIText("fold_all"),
+  };
+  const main = ["favorites", "gap", "steer"];
+  for (const [id, label] of Object.entries(labels)) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.dataset.category = id;
+    button.setAttribute("aria-pressed", String(id === section));
+    button.onclick = () => changeCategory(id);
+    (main.includes(id) ? categoryBar : moreCategories).appendChild(button);
+  }
+  const more = document.createElement("button");
+  more.type = "button";
+  more.textContent = main.includes(section) ? labels.all : labels[section];
+  more.setAttribute("aria-pressed", String(!main.includes(section)));
+  more.setAttribute("aria-expanded", String(!moreCategories.hidden));
+  more.onclick = () => {
+    moreCategories.hidden = !moreCategories.hidden;
+    more.setAttribute("aria-expanded", String(!moreCategories.hidden));
+  };
+  categoryBar.appendChild(more);
+}
+
+function mountDistance(item, group, raw) {
+  const title = settingItemTitle(item, item.name);
+  const model = window.CarrotNordicSettings.displaySetting(item, LANG);
+  const tuner = window.CarrotNordicSettings.createTuner({
+    document, def: item, model, title, text: getUIText, escape: escapeHtml, initial: raw,
+    async commit(value) {
+      try {
+        const receipt = await writeParam(item.name, value);
+        cacheSettingValue(item.name, receipt.value, group);
+        applyRestoredSettingValuesToRenderedItems({ [item.name]: receipt.value }, { animate: false });
+        return receipt.value;
+      } catch (error) { reportNordicError(error); }
+    },
+    invalid: () => showAppToast(getUIText("setting_value_invalid")),
+  });
+  const head = document.createElement("header");
+  head.innerHTML = '<button type="button"></button><small></small><span></span><button type="button" class="nordic-favorite"></button>';
+  head.firstChild.textContent = title;
+  head.firstChild.onclick = () => selectSettingDetail(group, item.name, true, { nordicList: true }).catch(reportNordicError);
+  head.querySelector("small").textContent = getUIText("fold_now");
+  head.querySelector("span").textContent = nordicText("fold_step", { value: model.label(item.unit) });
+  head.lastChild.setAttribute("aria-label", getSettingFavoritesLabel());
+  head.lastChild.onclick = () => toggleSettingFavorite(item.name);
+  syncSettingFavoriteButton(head.lastChild, item.name);
+  inlineDistance = tuner;
+  distanceCard.replaceChildren(head, tuner.root);
+  distanceCard.hidden = false;
+}
+
 function renderNordicMaster() {
   const root = document.getElementById("nordicMaster");
-  const catalog = getSettingGroupsForDisplay();
-  const groups = catalog.filter(group => !group.virtual);
+  const groups = getSettingGroupsForDisplay().filter(group => !group.virtual);
   if (!groups.length) return;
-  const signature = JSON.stringify([LANG, groups.map(({group}) => [
-    group, getSettingItemEntriesForGroup(group).map(({item}) => item.name),
-  ])]);
+  const favorites = getSettingItemEntriesForGroup(SETTING_FAVORITES_GROUP).map(({ item }) => item.name);
+  section ??= favorites.length ? "favorites" : "gap";
+  const all = groups.flatMap(meta => getSettingItemEntriesForGroup(meta.group).map(({ item }) => ({
+    item, group: meta, section: settingSection(meta.group, item.name),
+  })));
+  const rows = prioritize(all.filter(row => section === "all" || (section === "favorites"
+    ? favorites.includes(row.item.name) : row.section === section)), section);
+  const signature = JSON.stringify([LANG, section, favorites, rows.map(row => row.item.name)]);
   if (root.dataset.signature !== signature) {
     root.dataset.signature = signature;
     root.hidden = false;
     root.replaceChildren();
-    const sections = new Map();
+    distanceCard.hidden = true;
+    inlineDistance = null;
+    renderCategories();
     const names = new Set();
-    for (const group of groups) {
-      const entries = getSettingItemEntriesForGroup(group.group);
-      if (!entries.length && group.group !== "SYS_NET") continue;
-      let section = root;
-      if (group.category && group.category !== "FOCUS") {
-        if (!sections.has(group.category)) {
-          const details = document.createElement("details");
-          const heading = document.createElement("summary");
-          const category = SETTINGS.categories.find(item => item.id === group.category);
-          heading.textContent = category?.[LANG] || group.category;
-          details.appendChild(heading);
-          if (group.category === "PROTECTED") {
-            const notice = document.createElement("p");
-            notice.className = "setting-protection-notice";
-            notice.textContent = getUIText("setting_protection_notice");
-            details.appendChild(notice);
-          }
-          root.appendChild(details);
-          sections.set(group.category, details);
-        }
-        section = sections.get(group.category);
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.textContent = getUIText("setting_favorites_empty_desc", getUIText("setting_favorites_empty_title"));
+      root.appendChild(empty);
+    }
+    let previousGroup;
+    let warned = false;
+    for (const { item, group, section: itemSection } of rows) {
+      if (section === "all" && previousGroup !== group.group) {
+        const heading = document.createElement("h3");
+        heading.textContent = getSettingGroupLabel(group.group);
+        root.appendChild(heading);
+        previousGroup = group.group;
       }
-      const heading = document.createElement("h3");
-      heading.textContent = getSettingGroupLabel(group.group);
-      section.appendChild(heading);
-      let subgroup = "";
-      for (const {item} of entries) {
-        // Related settings sit together under a small label of their own.
-        const related = window.CarrotNordicSettings.subgroupLabel(item.name, LANG);
-        if (related && related !== subgroup) {
-          const subheading = document.createElement("h4");
-          subheading.className = "nordic-subgroup";
-          subheading.textContent = related;
-          section.appendChild(subheading);
-        }
-        subgroup = related;
-        const button = document.createElement("button");
-        button.type = "button";
-        button.dataset.nordicSetting = item.name;
-        button.dataset.groupId = group.group;
-        const label = document.createElement("span");
-        label.textContent = settingItemTitle(item, item.name);
-        const protectedGroup = group.category === "PROTECTED";
-        const badge = carrotSettingsRuntime.risk.renderBadge(
-          protectedGroup && !item.risk ? { ...item, risk: "high" } : item,
-          { escape: escapeHtml, text: getUIText }
-        );
-        if (badge) {
-          label.insertAdjacentHTML("beforeend", badge);
-          const badgeId = `nordic-risk-${item.name}`;
-          label.lastElementChild.id = badgeId;
-          button.setAttribute("aria-describedby", badgeId);
-        }
-        const value = document.createElement("strong");
-        value.textContent = "—";
-        button.append(label, value);
-        if (getSettingControlConfig(item).kind === "toggle") {
-          button.setAttribute("role", "switch");
-          const status = document.createElement("small");
-          status.className = "hybrid-switch-status";
-          status.setAttribute("aria-live", "polite");
-          label.appendChild(status);
-          button.disabled = true;
-        }
-        button.onclick = async () => {
-          if (button.getAttribute("role") !== "switch") {
-            const scroll = document.getElementById("settingScreenGroups");
-            history.replaceState({ ...history.state, nordicScroll: scroll?.scrollTop || 0 }, "");
-            await selectSettingDetail(group.group, item.name, true, { nordicList: true });
-            return;
-          }
-          if (button.disabled) return;
-          const status = label.querySelector(".hybrid-switch-status");
-          const next = button.getAttribute("aria-checked") === "true" ? 0 : 1;
-          button.dataset.saving = "true";
-          button.disabled = true;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.nordicSetting = item.name;
+      button.dataset.groupId = group.group;
+      const label = document.createElement("span");
+      label.textContent = settingItemTitle(item, item.name);
+      const context = document.createElement("small");
+      context.className = "fold-group";
+      const subgroup = section === "steer" && window.CarrotNordicSettings.subgroupLabel(item.name, LANG);
+      context.textContent = itemSection === "lane" ? getUIText("fold_lane") : subgroup || getSettingGroupLabel(group.group);
+      const protectedGroup = group.category === "PROTECTED";
+      if (protectedGroup && section !== "favorites" && !warned) {
+        warned = true;
+        const notice = document.createElement("div");
+        notice.className = "fold-protection";
+        notice.textContent = getUIText("setting_protection_notice");
+        root.appendChild(notice);
+      }
+      const badge = carrotSettingsRuntime.risk.renderBadge(
+        protectedGroup && !item.risk ? { ...item, risk: "high" } : item,
+        { escape: escapeHtml, text: getUIText }
+      );
+      if (badge) {
+        label.insertAdjacentHTML("beforeend", badge);
+        const badgeId = `nordic-risk-${item.name}`;
+        label.lastElementChild.id = badgeId;
+        button.setAttribute("aria-describedby", badgeId);
+      }
+      const value = document.createElement("strong");
+      value.textContent = "—";
+      label.appendChild(context);
+      if (item.name === "UseWideCamera") {
+        context.classList.add("fold-reboot");
+        context.textContent = getUIText("fold_reboot");
+      }
+      button.append(label);
+      button.onclick = () => {
+        const scroll = document.getElementById("settingScreenGroups");
+        history.replaceState({ ...history.state, nordicScroll: scroll?.scrollTop || 0 }, "");
+        selectSettingDetail(group.group, item.name, true, { nordicList: true }).catch(reportNordicError);
+      };
+      if (getSettingControlConfig(item).kind === "toggle") {
+        // Selecting a setting for inspection must never change its value.
+        const row = document.createElement("div");
+        row.className = "fold-switch-row";
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.setAttribute("role", "switch");
+        toggle.setAttribute("aria-label", settingItemTitle(item, item.name));
+        if (badge) toggle.setAttribute("aria-describedby", button.getAttribute("aria-describedby"));
+        toggle.disabled = true;
+        toggle.append(value);
+        const status = document.createElement("small");
+        status.className = "hybrid-switch-status";
+        status.setAttribute("aria-live", "polite");
+        label.appendChild(status);
+        toggle.onclick = async () => {
+          if (toggle.disabled) return;
+          const next = toggle.getAttribute("aria-checked") === "true" ? 0 : 1;
+          toggle.dataset.saving = "true";
+          toggle.disabled = true;
           let failed = false;
           try {
             if (!await confirmNordicSwitch(item, group.category, next)) return;
             status.textContent = getUIText("hybrid_saving", "Saving…");
             const receipt = await writeParam(item.name, next);
             cacheSettingValue(item.name, receipt.value, group.group);
-            paintNordicRow(button, receipt.value);
+            applyRestoredSettingValuesToRenderedItems({ [item.name]: receipt.value }, { animate: false });
           } catch (error) {
             failed = true;
             reportNordicError(error);
           } finally {
-            delete button.dataset.saving;
-            button.disabled = button.dataset.hasValue !== "true";
+            delete toggle.dataset.saving;
+            toggle.disabled = toggle.dataset.hasValue !== "true";
+            toggle.toggleAttribute("data-failed", failed);
             status.textContent = failed ? getUIText("hybrid_save_failed", "Save failed · Try again")
               : getUIText("hybrid_immediate", "Saves immediately");
           }
         };
-        section.appendChild(button);
-        names.add(item.name);
+        row.append(button, toggle);
+        root.appendChild(row);
+      } else {
+        button.append(value);
+        root.appendChild(item.name === "CruiseGapLevels" ? gapStepper(button, item, group.group) : button);
       }
-      if (group.group === "SYS_NET") {
-        const anchor = document.createElement("div");
-        anchor.id = "nordicMapbox";
-        section.appendChild(anchor);
-      }
+      names.add(item.name);
     }
-    for (const section of sections.values()) {
-      section.querySelector("summary").append(` (${section.querySelectorAll("[data-nordic-setting]").length})`);
+    if (section === "device" || section === "all") {
+      const anchor = document.createElement("div");
+      anchor.id = "nordicMapbox";
+      root.appendChild(anchor);
     }
-    bulkGet([...names]).then(values => {
+    if (names.size) bulkGet([...names]).then(values => {
       if (root.dataset.signature !== signature) return;
       for (const row of root.querySelectorAll("[data-nordic-setting]")) {
         paintNordicRow(row, values[row.dataset.nordicSetting]);
       }
-    }).catch(reportNordicError);
+      const first = rows[0];
+      if (first?.item.name === "StopDistanceCarrot" && values.StopDistanceCarrot != null) {
+        mountDistance(first.item, first.group.group, values.StopDistanceCarrot);
+      }
+    }).catch(error => {
+      if (root.dataset.signature !== signature) return;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = getUIText("hybrid_retry_connection");
+      retry.onclick = () => { delete root.dataset.signature; renderNordicMaster(); };
+      root.prepend(retry);
+      reportNordicError(error);
+    });
     window.CarrotMapboxTokenSettings?.sync();
   }
-  const matches = settingInlineSearchQuery ? new Set(getSettingInlineSearchResults().entries.map(entry => entry.item.name)) : null;
+  if (settingInlineSearchQuery) searchSlot.hidden = false;
+  if (!CURRENT_GROUP && !settingInlineSearchQuery && isSettingSplitMode()) {
+    queueMicrotask(() => { if (!CURRENT_GROUP) showFirstDetail(); });
+  }
   for (const row of root.querySelectorAll("[data-nordic-setting]")) {
     const selected = row.dataset.nordicSetting === CURRENT_SETTING_DETAIL;
     row.setAttribute("aria-current", String(selected));
-    if ((selected || matches?.has(row.dataset.nordicSetting)) && row.closest("details")) row.closest("details").open = true;
   }
 }
 
 function paintNordicRow(row, raw) {
   const item = findSettingItemByName(row.dataset.nordicSetting)?.item;
   if (!item) return;
-  if (row.getAttribute("role") === "switch") {
-    row.setAttribute("aria-checked", String(raw === true || Number(raw) === 1));
-    row.dataset.hasValue = String(raw != null);
-    row.disabled = raw == null || row.dataset.saving === "true";
-    row.lastElementChild.textContent = "";
+  if (row.parentElement?.classList.contains("fold-step-row")) {
+    const [, minus, output, plus] = row.parentElement.children;
+    output.value = raw ?? "—";
+    minus.disabled = raw == null || Number(raw) <= item.min;
+    plus.disabled = raw == null || Number(raw) >= item.max;
+  }
+  const toggle = row.nextElementSibling;
+  if (toggle?.getAttribute("role") === "switch") {
+    toggle.removeAttribute("data-failed");
+    toggle.setAttribute("aria-checked", String(raw === true || Number(raw) === 1));
+    toggle.dataset.hasValue = String(raw != null);
+    toggle.disabled = raw == null || toggle.dataset.saving === "true";
     const status = row.querySelector(".hybrid-switch-status");
-    if (status && !row.dataset.saving) status.textContent = getUIText("hybrid_immediate", "Saves immediately");
+    if (status && !toggle.dataset.saving) status.textContent = getUIText("hybrid_immediate", "Saves immediately");
   } else {
-    row.lastElementChild.textContent = formatSettingDisplayValue(item, raw);
+    if (item.name === "StopDistanceCarrot" && raw != null) inlineDistance?.sync(raw);
+    row.lastElementChild.textContent = raw == null ? "—" : formatSettingDisplayValue(item, raw);
   }
 }
 
@@ -264,7 +437,7 @@ function nordicText(key, vars) {
 
 async function refreshNordicHome({ full = false } = {}) {
   const request = ++nordicHomeRequest;
-  const preferences = [...nordicQuickKeys, "IsOnroad", "IsOffroad", "CarSelected3", "CarName", "GitBranch", "GitCommit"];
+  const preferences = [...nordicQuickKeys, "IsOnroad", "IsOffroad", "CarSelected3", "CarName", "DeviceType", "GitBranch", "GitCommit"];
   if (full) {
     nordicSummaryController?.abort();
     nordicSummaryController = new AbortController();
@@ -299,12 +472,25 @@ async function refreshNordicHome({ full = false } = {}) {
   const hero = document.getElementById("nordicHero");
   hero.dataset.drive = !online ? "offline" : ["1", "true"].includes(on) ? "onroad" : ["1", "true"].includes(off) ? "offroad" : "online";
   hero.dataset.egpu = modelStatus?.active ? "active" : "off";
-  setText("nordicCarName", resolveCurrentCarLabel(values) || "CarrotPilot");
-  setText("nordicHomeTitle", on === "1" || on === "true" ? nordicText("v2_driving") : off === "1" || off === "true" ? nordicText("v2_ready") : nordicText("nordic_home"));
+  const carName = resolveCurrentCarLabel(values) || "CarrotPilot";
+  const parts = carName.match(/^(.+?)\s+(20\d\d[–-]\d{2,4})$/);
+  document.getElementById("nordicCarName").textContent = parts?.[1] || carName;
+  if (parts) {
+    const year = document.createElement("small");
+    year.textContent = " " + parts[2];
+    document.getElementById("nordicCarName").appendChild(year);
+  }
+  const connectionLabel = document.querySelector(".fold-home-header .fold-connection");
+  connectionLabel.textContent = [values.DeviceType, getUIText(online ? "fold_connected" : "nordic_offline")].filter(Boolean).join(" ");
+  connectionLabel.classList.toggle("online", online);
+  window.paintFoldIdentity(values.DeviceType);
+  paintDeviceModel(modelStatus);
+  setText("foldModelName", currentModel || driveStatus);
   setText("nordicHomeDriveState", driveStatus);
-  setText("nordicHomeActiveModel", [currentModel, egpuLabel].filter(Boolean).join(" · "));
+  setText("nordicHomeActiveModel", egpuLabel);
   setText("nordicHomeVersion", [branch, commit].filter(Boolean).join(" · "));
 
+  document.getElementById("nordicCheckUpdate").textContent = getUIText(window.CarrotToolsRuntime.updateView.hasUpdates ? "fold_updates" : "nordic_check_update");
   const catalog = snapshot.value?.settings?.items_by_group || {};
   const definitions = new Map(Object.values(catalog).flat().map(item => [item.name, item]));
   const quick = document.getElementById("nordicQuickSettings");
@@ -363,7 +549,7 @@ async function checkNordicUpdate(event) {
         ?.scrollIntoView({ block: "nearest" });
     }
   } finally {
-    button.textContent = nordicText("nordic_check_update");
+    button.textContent = nordicText(button.id === "nordicCheckUpdate" && window.CarrotToolsRuntime.updateView.hasUpdates ? "fold_updates" : "nordic_check_update");
     button.removeAttribute("aria-busy");
     button.disabled = false;
   }
@@ -383,12 +569,7 @@ document.getElementById("nordicSendLatest").onclick = () => {
   window.CarrotLogsRuntime.activateTab("dashcam");
   window.CarrotLogsRuntime.dashcam.uploadUnsent(nordicFirstUnsentRoute);
 };
-document.getElementById("nordicHomeModel").onclick = async () => {
-  showPage("tools", true);
-  const open = () => document.getElementById("btnChangeModel");
-  if (!open()) await window.CarrotEgpuModel.refresh();
-  if (CURRENT_PAGE === "tools") open()?.click();
-};
+const paintDeviceModel = mountDeviceSummary(reportNordicError);
 document.getElementById("nordicHomeReboot").onclick = () => {
   showPage("tools", true);
   const target = window.CarrotToolsRuntime.updateView.ready ? "btnUpdateReboot" : "btnReboot";
@@ -487,11 +668,12 @@ async function refreshNordicDevice() {
   await Promise.allSettled([
     readNetwork(),
     getJson("/api/tools/device_info").then(({ info }) => {
+      if (current()) window.paintFoldIdentity?.(info?.identity?.device_type);
       software = info?.software;
       modem = [info?.connectivity?.technology, info?.connectivity?.state].filter(Boolean).join(" · ");
       paintVersion();
       paintNetwork();
-    }),
+    }, () => { if (current()) window.paintFoldIdentity?.(null); }),
     bulkGet(["GitBranch", "GitCommit"]).then(params => { gitParams = params; paintVersion(); }),
     getJson("/api/road-viewer/status").then(result => result.state, () => null).then(state => {
       if (current()) setText("deviceRvStatus", roadViewerStatusLabel(state));

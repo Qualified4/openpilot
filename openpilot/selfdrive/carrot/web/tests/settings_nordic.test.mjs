@@ -39,6 +39,8 @@ test("physical units and localized choices agree with the original storage value
     ["SteerActuatorDelay", 30, "0.30 초"],
     ["SteerActuatorDelay", 0, "자동"],
     ["LatSmoothSec", 13, "0.13 초"],
+    ["LateralTorqueKf", 85, "0.85"],
+    ["SteerRatioRate", 100, "100%"],
     ["AutoNaviSpeedCtrlEnd", 6, "6 초"],
     ["AutoNaviSpeedDecelRate", 120, "1.20 m/s²"],
   ];

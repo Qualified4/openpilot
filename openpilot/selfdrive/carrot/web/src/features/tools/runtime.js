@@ -338,6 +338,8 @@ function renderGitPullStatus(status = {}, restart = null) {
   document.getElementById("gitPullLabel").textContent = getUIText("dev_pull", "Download update");
   const forceSync = document.getElementById("btnGitForceSync");
   if (forceSync) forceSync.hidden = !diverged;
+  const homeSync = document.getElementById("foldSync");
+  if (homeSync) homeSync.hidden = !diverged;
   const applyLabel = getUIText("nordic_reboot_apply", "Reboot to apply");
   const apply = document.getElementById("btnUpdateReboot");
   if (apply) {

@@ -191,6 +191,8 @@ function syncSettingFavoriteButton(button, name) {
 }
 
 function syncSettingFavoriteButtons() {
+  const inlineStar = document.querySelector("#foldDistance .nordic-favorite");
+  if (inlineStar) syncSettingFavoriteButton(inlineStar, "StopDistanceCarrot");
   for (const button of document.querySelectorAll(".setting[data-setting-name] .nordic-favorite")) {
     syncSettingFavoriteButton(button, button.closest(".setting").dataset.settingName);
   }
@@ -1265,7 +1267,7 @@ let settingFabMenuOpen = false;
 let CURRENT_SETTING_DETAIL = null;
 
 function isSettingSplitMode() {
-  return window.matchMedia("(min-width: 768px)").matches;
+  return window.matchMedia("(min-width: 850px)").matches;
 }
 
 function isCompactLandscapeMode() {
@@ -2854,6 +2856,12 @@ async function renderItems(group, options = {}) {
       warning.textContent = getUIText("setting_protection_notice");
       left.appendChild(warning);
       toggleInput?.setAttribute("aria-describedby", warning.id);
+    }
+    if (detailMode && (name === "StopDistanceCarrot" || name === "UseWideCamera")) {
+      const application = document.createElement("small");
+      application.className = name === "UseWideCamera" ? "fold-reboot" : "fold-now";
+      application.textContent = getUIText(name === "UseWideCamera" ? "fold_reboot" : "fold_now");
+      left.appendChild(application);
     }
     top.appendChild(left);
     top.appendChild(ctrl);

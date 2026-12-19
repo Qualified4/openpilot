@@ -119,6 +119,7 @@ function activeModelName(status) {
 
 function render(status = lastStatus) {
   renderStatus(status);
+  globalThis.dispatchEvent?.(new CustomEvent("carrot:egpustatus", { detail: status }));
   renderLibrary(status?.library, false, activeModelName(status));
 }
 
@@ -262,7 +263,7 @@ function init() {
   if (!pollTimer) refresh();
 }
 
-const CarrotEgpuModel = Object.freeze({ init, refresh, render, activeModelName });
+const CarrotEgpuModel = Object.freeze({ init, refresh, render, activeModelName, modelDisplayName });
 globalThis.CarrotEgpuModel = CarrotEgpuModel;
 
 export { CarrotEgpuModel, modelDisplayName, modelDisplayTitle };

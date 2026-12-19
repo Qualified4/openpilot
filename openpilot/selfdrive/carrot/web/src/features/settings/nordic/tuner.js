@@ -1,11 +1,8 @@
 import { directRulerValue, displayRaw, nordicDefault, rulerBounds, snapRulerValue, stepRulerValue } from "./display.js";
 
-function topCar(x, y, color, angle = 0, opacity = 1) {
-  return `<g transform="translate(${x} ${y}) rotate(${angle})" opacity="${opacity}">
-    <rect x="-26" y="-12" width="52" height="24" rx="8" fill="${color}"/>
-    <rect x="2" y="-9" width="10" height="18" rx="3" fill="#0006"/>
-    <rect x="-18" y="-8" width="7" height="16" rx="3" fill="#0004"/>
-  </g>`;
+function topCar(x, y, angle = 0, opacity = 1) {
+  return `<image href="/assets/sonata-top.webp" x="-26" y="-14" width="52" height="28"
+    transform="translate(${x} ${y}) rotate(${angle})" opacity="${opacity}"/>`;
 }
 
 // Each diagram is relative to the setting's range, independent of live sensors.
@@ -15,13 +12,25 @@ function roadSvg(model, value, fraction, text, escape) {
   const line = "var(--nordic-road-line)";
   const caption = escape(model.label(value));
   let body;
-  if (model.viz === "gap" || model.viz === "camera") {
+  if (model.viz === "gap") {
+    const gap = 36 + fraction * 116;
+    const left = 200 - gap / 2;
+    const right = left + gap;
+    return `<svg viewBox="0 0 400 88" role="img" aria-label="${caption}">
+      <path d="M0 3H400M0 85H400" stroke="${line}" stroke-width="1.5" stroke-dasharray="22 15"/>
+      <rect x="${left}" y="26" width="${gap}" height="36" fill="${amber}" opacity=".12"/>
+      <path d="M${left} 22v44M${right} 22v44M${left} 44H${right}" stroke="${amber}" stroke-width="1.5"/>
+      <path d="M${left} 44l8-4v8ZM${right} 44l-8-4v8Z" fill="${amber}"/>
+      <image href="/assets/sonata-top.webp" x="${left - 121}" y="12" width="118" height="64"/>
+      <image href="/assets/sonata-top.webp" x="${right + 3}" y="12" width="118" height="64" class="fold-lead"/>
+    </svg>`;
+  }
+  if (model.viz === "camera") {
     const ahead = 125 + fraction * 138;
-    const mark = model.viz === "gap" ? topCar(ahead, 44, "var(--nordic-muted)")
-      : `<path d="M${ahead} 22v44" stroke="${amber}" stroke-width="2" stroke-dasharray="4 4"/>`;
+    const mark = `<path d="M${ahead} 22v44" stroke="${amber}" stroke-width="2" stroke-dasharray="4 4"/>`;
     body = `<rect y="8" width="320" height="72" rx="8" fill="${road}"/>
       <path d="M14 20H306M14 68H306" stroke="${line}" stroke-width="2" stroke-dasharray="14 12"/>
-      ${topCar(46, 44, amber)}${mark}
+      ${topCar(46, 44)}${mark}
       <path d="M74 94H${ahead - 28}M74 89v10M${ahead - 28} 89v10" stroke="${line}"/>
       <text x="${(ahead + 46) / 2}" y="113" text-anchor="middle">${caption}</text>`;
   } else if (model.viz === "lane") {
@@ -31,7 +40,7 @@ function roadSvg(model, value, fraction, text, escape) {
       <path d="M14 22H306M14 96H306" stroke="${line}" stroke-width="2"/>
       <path d="M14 58H306" stroke="${line}" stroke-dasharray="3 9"/>
       <path d="${path}" fill="none" stroke="${amber}" stroke-width="3"/>
-      ${topCar(48, y(48), amber, -fraction * 27)}${topCar(282, y(282), amber, 0, .35)}`;
+      ${topCar(48, y(48), -fraction * 27)}${topCar(282, y(282), 0, .35)}`;
   } else {
     const depth = model.viz === "early" ? (0.35 - fraction) * 30 : fraction * 19;
     const track = "M8 92C140 92 216 80 307 16";
@@ -40,7 +49,7 @@ function roadSvg(model, value, fraction, text, escape) {
       <path d="${track}" stroke="${road}" stroke-width="44" fill="none"/>
       <path d="${track}" stroke="${line}" stroke-dasharray="3 9" fill="none"/>
       <path d="${path}" stroke="${amber}" stroke-width="3" ${model.viz === "speed" ? `stroke-dasharray="3 ${5 + fraction * 13}" stroke-linecap="round"` : ""} fill="none"/>
-      ${topCar(50, 90, amber, -4)}
+      ${topCar(50, 90, -4)}
       <text x="14" y="23">${caption}</text>`;
   }
   return `<svg viewBox="0 0 320 118" role="img" aria-label="${escape(text("nordic_preview", "Illustrative setting preview"))}">${body}</svg>`;
@@ -49,13 +58,14 @@ function roadSvg(model, value, fraction, text, escape) {
 export function createNordicTuner({ document, def, model, title, text, escape, initial, commit, invalid }) {
   const { min, max, step } = rulerBounds(def);
   const trackSize = (max - min) / step;
-  const tickWidth = 10;
+  const distance = def.name === "StopDistanceCarrot";
+  const tickWidth = distance && document.defaultView?.matchMedia?.("(min-width: 850px)").matches ? 5 : 10;
   const tickCount = Math.min(1000, trackSize);
   const rulerScale = tickCount / trackSize;
   const rawDefault = Number(nordicDefault(def));
   const clampedDefault = Math.max(min, Math.min(max, rawDefault));
   const root = document.createElement("section");
-  root.className = "nordic-tuner";
+  root.className = distance ? "nordic-tuner fold-tuner" : "nordic-tuner";
   root.innerHTML = `
     ${model.viz ? '<div class="nordic-road"></div>' : ""}
     <div class="nordic-number"><strong></strong><small></small></div>
@@ -91,15 +101,49 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   const strip = root.querySelector(".nordic-ticks");
   const visual = root.querySelector(".nordic-road");
   const buttons = [...root.querySelectorAll("[data-ticks]")];
+  if (distance) {
+    const controls = document.createElement("div");
+    controls.className = "fold-adjust";
+    number.before(controls);
+    controls.append(buttons[1], number, buttons[2]);
+    for (const button of [buttons[1], buttons[2]]) {
+      button.setAttribute("aria-label", button.textContent);
+      button.textContent = button === buttons[1] ? "−" : "+";
+    }
+    const extra = document.createElement("details");
+    extra.className = "fold-extra";
+    extra.innerHTML = `<summary>${escape(text("hybrid_direct", "Enter a number"))}</summary>`;
+    extra.append(root.querySelector(".hybrid-tuner-entry"), root.querySelector(".nordic-steps"), compare, root.querySelector(".nordic-ends"));
+    root.appendChild(extra);
+    number.setAttribute("role", "button");
+    number.tabIndex = 0;
+    number.onclick = () => { extra.open = true; input.focus(); input.select(); };
+    number.onkeydown = event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      number.click();
+    };
+    ruler.tabIndex = 0;
+    ruler.addEventListener("keydown", event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      event.preventDefault();
+      void save(stepRulerValue(stored, event.key === "ArrowLeft" ? -1 : 1, def));
+    });
+  }
   const position = value => (Math.max(min, Math.min(max, value)) - min) / step * rulerScale * tickWidth;
+  if (distance) strip.style.setProperty("--tick-width", tickWidth + "px");
   strip.style.width = `${tickCount * tickWidth + 1}px`;
   strip.querySelector("i").style.left = `${position(clampedDefault)}px`;
   const labels = [strip.querySelector("i")];
-  const labelEvery = tickCount > 80 ? 10 : 5;
+  const labelEvery = distance || tickCount > 80 ? 10 : 5;
   for (let tick = 0; tick <= tickCount; tick += labelEvery) {
     const label = document.createElement("span");
     label.style.left = `${tick * tickWidth}px`;
     label.textContent = model.entryText(snapRulerValue(min + tick * step / rulerScale, def));
+    if (distance) {
+      label.textContent = String(Number(label.textContent));
+      label.dataset.value = String(min + tick * step);
+    }
     strip.appendChild(label);
     labels.push(label);
   }
@@ -148,6 +192,10 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
     const showUnit = Boolean(model.suffix && label.startsWith(numericLabel) && label.endsWith(model.suffix));
     valueText.textContent = showUnit ? numericLabel : label;
     unitText.textContent = showUnit ? model.suffix : "";
+    if (distance) {
+      number.setAttribute("aria-label", label + " · " + text("hybrid_direct", "Enter a number"));
+      for (const tick of labels) tick.classList.toggle("fold-current", tick.dataset.value === String(value));
+    }
     const direction = value < rawDefault ? model.lower : model.upper;
     const difference = model.number(Math.abs(value - rawDefault));
     compare.textContent = value === rawDefault

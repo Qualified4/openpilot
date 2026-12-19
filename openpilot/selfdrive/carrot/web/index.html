@@ -166,16 +166,19 @@
 <body class="notranslate" translate="no">
   <div class="wrap swipe-container" id="swipeContainer">
     <main id="pageHome" class="page nordic-page" hidden style="display:none;">
-      <div id="nordicHero" class="nordic-hero" data-drive="offline" data-egpu="off">
-        <div>
-          <div id="nordicCarName" class="nordic-wordmark">CarrotPilot</div>
-          <header class="nordic-page-header">
-            <h1 id="nordicHomeTitle">홈</h1>
-            <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
-          </header>
-          <p id="nordicHomeStatus" class="nordic-hero-status" aria-live="polite">
-            <span id="nordicHomeDriveState">—</span><span id="nordicHomeActiveModel"></span>
-          </p>
+      <header class="nordic-page-header fold-home-header">
+        <span class="fold-brand" id="nordicHomeTitle">Carrot Web</span>
+        <span class="fold-connection"></span>
+        <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
+        <button class="fold-bell" type="button" data-nordic-text="tools_notifications">알림</button>
+      </header>
+      <div class="fold-home">
+        <div class="fold-drive">
+        <div id="nordicHero" class="nordic-hero" data-drive="offline" data-egpu="off">
+          <h1 id="nordicCarName">CarrotPilot</h1>
+          <p id="nordicHomeStatus" class="nordic-hero-status" aria-live="polite"><span id="nordicHomeDriveState">—</span></p>
+        <div class="fold-car">
+          <img src="/assets/sonata-side.webp" alt="" fetchpriority="high">
         </div>
         <svg class="nordic-sedan" viewBox="0 0 480 168" aria-hidden="true" focusable="false">
           <defs>
@@ -250,40 +253,65 @@
           <path class="nordic-car-ground" d="M10 146.5H470"/>
           <path class="nordic-car-egpu" d="M164 139.5H328"/>
         </svg>
-      </div>
-      <button id="nordicLiveDrive" type="button" class="btn nordic-entry" data-nordic-text="nordic_live">실시간 주행 화면</button>
-      <div class="nordic-home-grid">
+          <footer>
+            <div><strong id="foldModelName">—</strong><span id="nordicHomeActiveModel"></span></div>
+            <button id="nordicLiveDrive" type="button" class="btn" data-nordic-text="nordic_live">실시간 주행</button>
+          </footer>
+        </div>
         <section class="nordic-quick">
-          <h2 data-nordic-text="nordic_quick">내 주행 감각</h2>
+          <header><h2 data-nordic-text="nordic_quick">내 주행 감각</h2>
+            <button type="button" id="foldSettings" data-nordic-text="nordic_settings">주행 설정</button>
+          </header>
           <div id="nordicQuickSettings" class="nordic-quick-grid"></div>
         </section>
+        </div>
+        <div class="fold-summary">
+          <div class="fold-device"></div>
         <section class="nordic-card nordic-unsent">
+          <div>
           <h2 data-nordic-text="nordic_unsent">미전송 주행 기록</h2>
           <p id="nordicUnsentCount" class="nordic-metric" aria-live="polite">—</p>
           <p id="nordicHomeRvStatus" role="status"></p>
+          </div>
           <div class="nordic-unsent-actions">
             <button id="nordicHomeRvAction" type="button" class="btn" data-nordic-text="rv_settings" hidden>Road Viewer 연결</button>
             <button id="nordicHomeRvRetry" type="button" class="btn" data-nordic-text="hybrid_retry_connection" hidden>연결 다시 확인</button>
           </div>
           <button id="nordicHomeLogs" type="button" class="btn btn--filled">주행 기록 보기</button>
-          <div class="nordic-latest">
-            <h3 data-nordic-text="hybrid_latest">최신 미전송 주행</h3>
+          <details class="nordic-latest">
+            <summary data-nordic-text="hybrid_latest">최신 미전송 주행</summary>
             <p id="nordicLatestDrive">—</p>
             <button id="nordicSendLatest" class="btn" type="button" disabled data-nordic-text="nordic_send_recent">최근 미전송 주행 보내기</button>
-          </div>
+          </details>
         </section>
-        <section class="nordic-card">
-          <h2 data-nordic-text="nordic_device_update">기기·업데이트</h2>
+        <section class="nordic-card fold-software">
+          <div><h2 data-nordic-text="nordic_device_update">기기·업데이트</h2>
           <p id="nordicUpdateStatus" class="nordic-metric">—</p>
-          <p id="nordicHomeVersion" class="nordic-version"></p>
+          <p id="nordicHomeVersion" class="nordic-version"></p></div>
           <div class="nordic-update-actions">
-            <button id="nordicCheckUpdate" type="button" class="btn" data-nordic-text="nordic_check_update">업데이트 확인</button>
+            <button id="nordicCheckUpdate" type="button" class="btn">업데이트 확인</button>
             <button id="nordicHomeReboot" type="button" class="btn" data-ready="false">재부팅</button>
           </div>
-          <button id="nordicHomeModel" type="button" class="btn" data-nordic-text="nordic_model">주행 모델</button>
+          <button id="foldSync" type="button" class="btn" hidden data-nordic-text="git_force_sync_title">강제 동기화</button>
         </section>
+        </div>
       </div>
     </main>
+    <template id="foldDeviceTemplate">
+      <section class="fold-hardware">
+        <div>
+          <header><strong class="fold-name">—</strong><span class="fold-connection"></span></header>
+          <p>CPU <b class="fold-temp">—</b><span data-nordic-text="fold_load">코어 부하</span><b class="fold-load">—</b><i aria-hidden="true"></i></p>
+          <button class="btn fold-demo" type="button" data-nordic-text="fold_demo">mici 얼굴 데모</button>
+        </div>
+        <img class="fold-mici" src="/assets/mici-face.webp" alt="">
+      </section>
+      <section class="fold-services">
+        <button type="button" class="fold-model"><b data-nordic-text="nordic_model">주행 모델</b><span>—</span><strong data-nordic-text="fold_model">모델 변경</strong></button>
+        <button type="button" class="fold-egpu"><b>USB eGPU</b><span></span><strong>—</strong><progress hidden max="100"></progress></button>
+        <button type="button" class="fold-vpn"><b>Tailscale</b><span data-nordic-text="fold_remote">원격 접속</span><strong>—</strong></button>
+      </section>
+    </template>
     <!-- ════════════ CAR SELECT ════════════ -->
     <div id="pageCar" class="page page--bounded" hidden style="display:none;">
       <div class="page-header">
@@ -365,9 +393,15 @@
           <div id="carrotTabContent">
             <header class="nordic-page-header">
               <h1 class="v2-title" data-nordic-text="nordic_settings">주행 설정</h1>
+              <button id="foldMenu" aria-expanded="false" type="button" data-nordic-text="fold_more">더보기</button>
               <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
             </header>
-            <div id="nordicSearchSlot">
+            <div class="fold-options" hidden>
+              <button type="button" id="foldFind" data-nordic-text="setting_search">설정 검색</button>
+              <button id="foldHistory" type="button" data-nordic-text="fold_history">변경 이력</button>
+              <button id="foldProfiles" type="button" data-nordic-text="fold_profile">프로필</button>
+            </div>
+            <div id="nordicSearchSlot" hidden>
             <form id="settingInlineSearch" class="setting-inline-search" role="search">
               <div class="setting-inline-search__field">
                 <svg class="setting-inline-search__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -379,17 +413,21 @@
               <output id="settingInlineSearchStatus" class="setting-inline-search__status" aria-live="polite"></output>
             </form>
             </div>
-                  <section id="nordicRecent" class="nordic-recent" hidden>
-        <h2 data-nordic-text="nordic_recent">방금 바꾼 설정</h2>
-        <div id="nordicRecentRows"></div>
-      </section>
+            <section id="nordicRecent" class="nordic-recent" hidden>
+              <h2 data-nordic-text="nordic_recent">방금 바꾼 설정</h2>
+              <div id="nordicRecentRows"></div>
+            </section>
             <div id="settingToolShortcuts" class="setting-tool-shortcuts">
               <button type="button" class="btn" data-setting-shortcut="roadViewer" aria-haspopup="dialog"></button>
               <button type="button" class="btn" data-setting-shortcut="models" aria-haspopup="dialog"></button>
               <button type="button" class="btn" data-setting-shortcut="updates"></button>
             </div>
+            <div id="foldCategories"></div>
+            <div id="foldMore" hidden></div>
+            <div id="foldDistance" hidden></div>
             <div id="settingFavorites"></div>
             <div id="nordicMaster" hidden></div>
+            <button type="button" id="foldHardware"><span data-nordic-text="fold_hardware">차량·하드웨어</span><span>CANFD·HDA</span></button>
             <div id="nordicProfilesHeader" hidden>
               <h2 data-nordic-text="v2_profile">프로필 관리</h2>
               <button id="nordicProfilesBack" type="button" class="btn" data-nordic-text="nordic_device">기기</button>
@@ -449,6 +487,7 @@
           <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
           <button id="btnToolsNotifications" type="button" class="btn" aria-expanded="false" aria-controls="toolsOut"><span data-nordic-text="tools_notifications">알림</span><span id="toolsUnreadCount" hidden></span></button>
         </div>
+        <div class="fold-device"></div>
         <div class="device-shortcuts">
           <button id="btnTerminal" type="button" class="btn device-console">
             <span id="navTerminalStatusBadges" class="nav-status-badges" aria-hidden="true">
@@ -1112,7 +1151,7 @@
   </div>
   <nav class="topbar" aria-label="CarrotPilot">
     <span class="tab-indicator" hidden aria-hidden="true"></span>
-    <div class="nordic-wordmark">CarrotPilot</div>
+    <div class="nordic-wordmark"><span class="fold-brand">Carrot Web</span></div>
     <button id="btnHome" class="nav-btn">
       <span id="navHomeStatusBadges" class="nav-status-badges" aria-hidden="true">
         <span id="navRecordStatusBadge" class="nav-status-badge nav-status-badge--record" hidden>REC</span>
@@ -1122,6 +1161,7 @@
     <button id="btnSetting" class="nav-btn"><span data-nordic-text="nordic_nav_settings">주행 설정</span></button>
     <button id="btnLogs" class="nav-btn"><span data-nordic-text="nordic_nav_logs">주행 기록</span></button>
     <button id="btnTools" class="nav-btn"><span data-nordic-text="nordic_device">기기</span></button>
+    <button class="fold-bell" type="button" data-nordic-text="tools_notifications">알림</button>
     <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
   </nav>
 
@@ -1244,6 +1284,7 @@
   <div class="intro-curtain" id="introCurtain"></div>
 
   <script src="/js/generated/intro.js"></script>
+  <script src="/js/realtime/raw_capnp.js"></script>
   <script src="/js/generated/nordic.js"></script>
   <script src="/js/app.js"></script>
 </body>

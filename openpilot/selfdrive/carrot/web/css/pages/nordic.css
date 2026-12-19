@@ -432,7 +432,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   #pageSetting :is(#settingScreenItems, #settingInlineSearchResults) .settingTop .ctrl { justify-self: start; }
 }
 
-@media (min-width: 1200px) {
+@media (min-width: 850px) {
   :root { --nav-bar-height: 0px; --nav-bar-height-desktop: 0px; --nordic-top-height: calc(52px + env(safe-area-inset-top, 0px)); --nordic-nav-height: var(--nordic-top-height); }
 
   nav.topbar {
@@ -850,7 +850,7 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
 .hybrid-actions .btn,
 .hybrid-tuner-entry .btn { min-height: 44px; }
 
-@media (width < 1200px) {
+@media (width < 850px) {
   :root { --nordic-header-inset: 8px; }
 
   nav.topbar > .nordic-search-trigger { display: none; }
@@ -877,7 +877,6 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   #pageSetting #settingScreenHost > #settingScreenGroups { padding-block-start: 0; }
   #pageTools { --tools-page-gutter-block: var(--nordic-header-inset); }
   #pageTools > .tools-scroll-stack { padding-block-start: 0; }
-  .nordic-hero > div { display: contents; }
   .nordic-hero .nordic-page-header { grid-column: 1 / -1; grid-row: 1; }
   #nordicHomeStatus { margin-top: 0; }
   #pageSetting #carrotTabContent > .nordic-page-header { margin-bottom: 8px; }
@@ -902,13 +901,13 @@ html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-a
   }
   #btnToolsNotifications { flex: none; height: 44px; white-space: nowrap; }
 }
-@media (768px <= width < 1200px) {
+@media (768px <= width < 850px) {
   .nordic-hero { row-gap: 8px; }
   #nordicCarName { grid-area: 2 / 1; align-self: end; }
   #nordicHomeStatus { grid-area: 3 / 1; align-self: start; }
   .nordic-sedan { grid-area: 2 / 2 / 4; }
 }
-@media (min-width: 1200px) {
+@media (min-width: 850px) {
   .nordic-page-header .nordic-search-trigger,
   #swipeContainer:not(:has(:is(#pageHome, #pageSetting, #pageLogs, #pageTools):not([hidden]))) ~ nav.topbar > .nordic-search-trigger {
     display: none;
@@ -1080,7 +1079,7 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 #nordicMaster [role="switch"] { min-height: 56px; }
 #nordicMaster [role="switch"] .hybrid-switch-status { display: block; margin-top: 4px; }
 
-@media (width < 1200px) {
+@media (width < 850px) {
   #swipeContainer:has(:is(#pageHome, #pageSetting, #pageLogs, #pageTools):not([hidden])) {
     --page-shell-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height) - env(safe-area-inset-top, 0px));
     --page-shell-min-height: var(--page-shell-height);
@@ -1122,7 +1121,7 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
   }
 }
 
-@media (min-width: 1200px) {
+@media (min-width: 850px) {
   #pageSetting.page--setting, #pageLogs, #pageTools {
     max-width: 1080px;
     margin-inline: auto;

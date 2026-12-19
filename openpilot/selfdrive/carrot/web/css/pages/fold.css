@@ -1,0 +1,388 @@
+/* Fold cover and expanded layouts. Icons inherit control and theme colors. */
+:root {
+  --fold-home: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 10 12 3 21 10V21H15V14H9V21H3Z"/></svg>');
+  --fold-sliders: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M2 7H6M12 7H22M6 4H12V10H6ZM2 17H12M18 17H22M12 14H18V20H12Z"/></svg>');
+  --fold-history: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 11A9 9 0 1 1 5 18M3 5V11H9M12 7V12L16 15"/></svg>');
+  --fold-face: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 4H20Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 4 4ZM8 9V11M16 9V11M8 15H16"/></svg>');
+  --fold-search: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M16 16L22 22M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10Z"/></svg>');
+  --fold-bell: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 18H21C16 12 21 3 12 3S8 12 3 18ZM10 21Q12 24 14 21"/></svg>');
+  --fold-video: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 6H14Q16 6 16 8V16Q16 18 14 18H4Q2 18 2 16V8Q2 6 4 6ZM16 10L22 6V18L16 14"/></svg>');
+  --fold-gauge: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 19A10 10 0 1 1 20 19ZM12 14L16 8M6 10L7 11M12 5V7"/></svg>');
+  --fold-car: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 11H21V18H3ZM3 11L6 5H18L21 11M6 18V20M18 18V20M7 14H8M16 14H17"/></svg>');
+  --fold-road: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 21 8 3M20 21 16 3M12 4V7M12 11V14M12 18V21"/></svg>');
+  --fold-arrow: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M2 10H13V4L22 12L13 20V14H2Z"/></svg>');
+  --fold-upload: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M6 18A5 5 0 0 1 6 8A6 6 0 0 1 18 9A4.5 4.5 0 0 1 18 18M12 21V11M8 15L12 11L16 15"/></svg>');
+  --fold-update: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 2V16M7 11L12 16L17 11M3 15V21H21V15"/></svg>');
+  --fold-web: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 4H21V20H3ZM3 9H21M6 6.5H6.1M9 6.5H9.1"/></svg>');
+  --fold-terminal: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 5L10 12L3 19M12 19H22"/></svg>');
+  --fold-info: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12M12 11V16M12 7V7.2"/></svg>');
+  --fold-power: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 1V12M7 5A9 9 0 1 0 17 5"/></svg>');
+  --fold-chip: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 5H19V19H5ZM9 9H15V15H9ZM9 2V5M15 2V5M9 19V22M15 19V22M2 9H5M2 15H5M19 9H22M19 15H22"/></svg>');
+  --fold-usb: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 20V3M9 6L12 3L15 6M12 16L6 10V7M12 16L18 10V7M11 20H13V22H11ZM5 7H7M17 7H19"/></svg>');
+  --fold-chevron: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 5L16 12L9 19"/></svg>');
+  --fold-list: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 6H5M3 12H5M3 18H5M9 6H21M9 12H21M9 18H21"/></svg>');
+  --fold-profile: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21C4 11 20 11 20 21"/></svg>');
+  --fold-carrot: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="black" d="M2 22Q3 13 9 7Q12 4 17 9Q20 13 17 16Q11 21 2 22ZM13 6Q12 0 15 1Q17 2 16 6Q21-1 23 2Q24 5 18 8Q24 7 23 10Q22 13 17 11Z"/></svg>');
+}
+:root {
+  --nordic-nav-height: calc(72px + env(safe-area-inset-bottom, 0px));
+  --fold-edge: clamp(16px, 3.6vw, 24px);
+  --fold-gap: 12px;
+  --fold-columns: repeat(2, minmax(0, 1fr));
+}
+html[data-theme="dark"] {
+  --nordic-text: #eceef2;
+  --nordic-secondary: #b0b7c3;
+  --nordic-muted: #9ca3af;
+  --nordic-line: #2b2f36;
+  --nordic-ok: #70bd94;
+  --nordic-car-body-hi: #acb3bd;
+  --nordic-car-body: #626975;
+  --nordic-car-body-lo: #242831;
+}
+body { font-family: Pretendard, Roboto, "DejaVu Sans", "Noto Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", "KaiGen Gothic KR", sans-serif; }
+:where(.fold-home,.fold-device,#foldCategories,#foldMore,.fold-options,#foldDistance,.nordic-page-header,nav.topbar) button:where(:not(.btn,.nav-btn)),
+#foldHardware { background: transparent; color: inherit; border: 0; font: inherit; min-height: 44px; cursor: pointer; }
+:is(nav.topbar,#pageHome,#pageSetting,#pageTools) :focus-visible { outline: 2px solid var(--nordic-accent); outline-offset: -2px; }
+#btnHome { --icon: var(--fold-home); }
+#btnSetting, #nordicDeviceSettings { --icon: var(--fold-sliders); }
+#btnLogs, #foldHistory { --icon: var(--fold-history); }
+#btnTools, .fold-demo { --icon: var(--fold-face); }
+#btnTerminal { --icon: var(--fold-terminal); }
+#btnToolsWebSettings { --icon: var(--fold-web); }
+#btnDeviceInfo { --icon: var(--fold-info); }
+#btnReboot { --icon: var(--fold-power); }
+#nordicLiveDrive { --icon: var(--fold-video); }
+#foldProfiles { --icon: var(--fold-profile); }
+.nordic-search-trigger { --icon: var(--fold-search); }
+.fold-bell, #btnToolsNotifications { --icon: var(--fold-bell); }
+.fold-model, #foldModelName { --icon: var(--fold-chip); }
+.fold-egpu { --icon: var(--fold-usb); }
+[data-name="MyDrivingMode"] { --icon: var(--fold-gauge); }
+[data-name="StopDistanceCarrot"], #foldHardware { --icon: var(--fold-car); }
+[data-name="LanelessCentering"] { --icon: var(--fold-road); }
+[data-name="CanfdBlinkerHoldChange"] { --icon: var(--fold-arrow); }
+.nordic-unsent { --icon: var(--fold-upload); }
+.fold-software { --icon: var(--fold-update); }
+.fold-brand { --icon: var(--fold-carrot); display: inline-flex; align-items: center; gap: 8px; color: var(--nordic-text); font-size: 24px; font-weight: 800; letter-spacing: -.045em; white-space: nowrap; }
+:is(.fold-brand,.fold-bell,#btnToolsNotifications,.nordic-search-trigger,.fold-demo,#nordicLiveDrive,#foldModelName,.fold-services button,.fold-options button,#foldHardware,.fold-home .nordic-card > div:first-child,.nordic-quick-value):not(.fold-vpn)::before,
+#pageTools .device-shortcuts > button.btn::before, nav.topbar .nav-btn > span:last-child::before,
+:is(#foldSettings,#nordicHomeLogs,.fold-demo,.fold-model,.fold-vpn,#foldHardware)::after {
+  content: ""; display: inline-block; flex: none; width: 21px; height: 21px; background: currentColor;
+  mask: var(--icon) center / contain no-repeat; vertical-align: middle;
+}
+:is(#foldSettings,#nordicHomeLogs,.fold-demo,.fold-model,.fold-vpn,#foldHardware)::after { mask-image: var(--fold-chevron); width: 16px; height: 16px; color: var(--nordic-muted); }
+.fold-brand::before { width: 28px; height: 28px; color: var(--nordic-accent); }
+nav.topbar { gap: 0; }
+nav.topbar .nav-btn, nav.topbar .nav-btn.active { flex: 1 1 0; height: 100%; border-radius: 0; font-size: 13px; background: transparent; }
+nav.topbar .nav-btn > span:last-child { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+nav.topbar .nav-btn:not(.active) { color: var(--nordic-muted); }
+nav.topbar .tab-indicator { background: none; box-shadow: none; border: none; }
+nav.topbar .tab-indicator::before { inset: 0 30% auto; height: 2px; }
+nav.topbar > .fold-bell { display: none; }
+.nordic-page-header :is(.nordic-search-trigger,.fold-bell,#btnToolsNotifications,#foldMenu),
+nav.topbar button.fold-bell { width: 44px; min-width: 44px; border: none; background: none; padding: 0; font-size: 0; color: var(--nordic-text); }
+#btnToolsNotifications > span:first-child { font-size: 0; }
+#foldMenu { order: 1; }
+#foldMenu::before { content: "•••"; font-size: 15px; letter-spacing: 3px; }
+.fold-bell { position: relative; }
+body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; position: absolute; border-radius: 50%; width: 7px; height: 7px; top: 8px; right: 8px; background: var(--nordic-accent); }
+#pageHome { width: 100%; max-width: 1600px; padding: 0 var(--fold-edge) 16px; }
+.fold-home, .fold-summary, .fold-device { display: grid; min-width: 0; gap: var(--fold-gap); }
+.fold-home-header, #pageTools .nordic-device-header, #carrotTabContent > .nordic-page-header {
+  min-height: 72px; gap: 4px; margin: 0;
+}
+.fold-connection, .fold-vpn.online strong { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; }
+.fold-connection.online::before, .fold-vpn.online strong::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--nordic-ok); box-shadow: 0 0 0 3px #70bd9410; }
+.fold-home .fold-device { display: none; }
+.fold-drive { min-width: 0; }
+#nordicHero, .fold-hardware, #foldDistance, #pageSetting .setting-screen-items--detail .setting {
+  background: linear-gradient(155deg, var(--nordic-raised), var(--nordic-surface) 75%);
+  border: 1px solid var(--nordic-line); border-radius: 20px;
+}
+#nordicHero {
+  background: radial-gradient(ellipse at 55% 58%, #89929f30, transparent 80%), var(--nordic-surface);
+  padding: 16px 20px; margin: 0; grid-template-columns: 1fr auto; grid-template-rows: auto 1fr auto;
+  align-items: center; min-height: 260px; gap: 0;
+}
+#nordicCarName { grid-area: 1/1; margin: 0; font-size: 24px; overflow-wrap: anywhere; }
+#nordicCarName small { font-weight: 500; font-size: .72em; letter-spacing: .02em; color: var(--nordic-secondary); }
+#nordicHomeStatus { grid-area: 1/2; margin: 0; padding: 4px 12px; border: 1px solid var(--nordic-line); border-radius: 24px; background: var(--nordic-surface); }
+#nordicHero .nordic-sedan { grid-area: 2/1/3/-1; width: 86%; height: clamp(112px,18dvh,152px); filter: drop-shadow(0 6px 5px #0003); }
+#nordicHero footer, .nordic-quick header, .fold-hardware header, .fold-hardware p, .fold-options button { display: flex; align-items: center; gap: 8px; }
+#nordicHero footer { grid-column: 1/-1; justify-content: space-between; }
+#foldModelName { display: block; font-size: 18px; overflow-wrap: anywhere; }
+#foldModelName::before { margin-right: 8px; color: var(--nordic-secondary); }
+#nordicHomeActiveModel { color: var(--nordic-secondary); font-size: 14px; }
+#nordicLiveDrive { margin: 0; flex: none; width: auto; padding-inline: 20px; min-height: 48px; border-radius: 12px; background: var(--nordic-accent); color: #211704; font-size: 16px; gap: 8px; }
+.nordic-quick header { min-height: 52px; justify-content: space-between; }
+.fold-home h2 { margin: 0; font-size: 18px; letter-spacing: -.025em; }
+#foldSettings { color: var(--nordic-secondary); font-size: 14px; }
+#nordicQuickSettings { grid-template-columns: var(--fold-columns); gap: var(--fold-gap); }
+#nordicQuickSettings .nordic-quick-value {
+  grid-template-columns: auto 1fr; gap: 2px 12px; min-height: 80px; padding: 8px 16px;
+  border-radius: 18px; white-space: normal; word-break: keep-all; overflow-wrap: anywhere;
+}
+.nordic-quick-value::before { grid-row: 1/3; align-self: center; color: var(--nordic-secondary); box-shadow: 0 0 0 8px var(--nordic-raised); }
+.nordic-quick-value.btn span { font-size: 14px; }
+.nordic-quick-value.btn strong { color: var(--nordic-text); font-size: 22px; }
+.fold-home .nordic-card { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; border-radius: 18px; padding: 12px 20px; gap: 8px; border: 1px solid var(--nordic-line); background: var(--nordic-surface); }
+.fold-home .nordic-card > div:first-child { position: relative; padding-left: 36px; }
+.fold-home .nordic-card > div:first-child::before { position: absolute; left: 0; top: calc(50% - 11px); color: var(--nordic-accent); }
+.fold-home .nordic-card h2 { font-size: 16px; }
+.fold-home .nordic-metric, .fold-home .nordic-version, #nordicHomeRvStatus { font-size: 14px; font-weight: 500; color: var(--nordic-secondary); margin: 4px 0 0; line-height: 1.35; }
+.fold-home .btn:not(.nordic-quick-value,#nordicLiveDrive), .fold-demo.btn { gap: 8px; min-height: 44px; padding-inline: 12px; border-radius: 12px; font-size: 14px; background: var(--nordic-raised); color: var(--nordic-text); }
+.nordic-unsent:not([data-pending="unknown"]) #nordicHomeRvStatus, #nordicHomeReboot[data-ready="false"], .fold-software:has(#foldSync:not([hidden])) .nordic-update-actions { display: none; }
+.nordic-unsent-actions, .nordic-latest { grid-column: 1/-1; order: 1; }
+.nordic-latest summary { cursor: pointer; min-height: 44px; align-content: center; color: var(--nordic-secondary); font-size: 14px; }
+.nordic-unsent { position: relative; }
+.nordic-unsent .nordic-latest:not([open]) { position: absolute; inset: 0 auto 0 12px; grid-column: auto; width: 44px; padding: 0; border: 0; margin: 0; }
+.nordic-latest:not([open]) summary { font-size: 0; height: 100%; }
+.nordic-latest:not([open]) summary::marker { content: ""; }
+.nordic-latest:not([open]) summary::after { content: "⌄"; display: block; text-align: center; font-size: 14px; color: var(--nordic-accent); transform: translateY(14px); }
+.fold-home .fold-software, #pageTools #updateCard:has(#btnGitForceSync:not([hidden])) { background: linear-gradient(120deg, #e8a23414, #e8a23409), var(--nordic-surface); border-color: #e8a23435; }
+.fold-home .fold-software button.btn, #pageTools #btnGitForceSync { color: var(--nordic-accent); border-color: #e8a23433; background: var(--nordic-tint); white-space: nowrap; }
+#pageTools { --tools-page-gutter-block: 0px; --tools-page-gutter-inline: var(--fold-edge); }
+#pageTools .tools-scroll-stack { padding-inline: 0; }
+#pageTools .fold-device { display: contents; }
+.fold-hardware, .fold-services, .device-shortcuts { margin: 0; min-width: 0; }
+.fold-hardware {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 20px 24px; min-height: 168px;
+  background: radial-gradient(ellipse at 79% 16%, #a8afb73d, transparent 50%), var(--nordic-raised);
+}
+.fold-hardware header { gap: 16px; }
+.fold-name { font-size: 24px; letter-spacing: -.04em; }
+.fold-hardware p { font-size: 14px; margin: 12px 0; color: var(--nordic-secondary); }
+.fold-hardware p > span { padding-left: 12px; margin-left: 4px; border-left: 1px solid var(--nordic-road-line); }
+.fold-hardware b { font-size: 16px; color: var(--nordic-text); }
+.fold-hardware i { display: flex; gap: 3px; height: 22px; }
+.fold-hardware i span { width: 4px; border-radius: 1px; background: linear-gradient(to top, var(--nordic-secondary) var(--load), var(--nordic-line) var(--load)); }
+.fold-mici { width: 39%; min-width: 0; max-width: 184px; height: 120px; object-fit: contain; filter: drop-shadow(0 8px 5px #0006); }
+.fold-car { grid-area: 2 / 1 / 3 / -1; position: relative; width: 100%; }
+.fold-car img { display: block; width: 88%; height: clamp(112px,18dvh,160px); margin: 0 auto; object-fit: contain; object-position: center bottom; filter: drop-shadow(0 6px 6px #0005); }
+.fold-car:not([hidden]) + .nordic-sedan { display: none; }
+.fold-car::after { content: ""; position: absolute; bottom: 0; left: 8%; right: 8%; height: 1px; background: var(--nordic-road-line); }
+.fold-car::before { content: ""; position: absolute; bottom: -12px; width: 100%; height: 24px; background: radial-gradient(ellipse at center, var(--nordic-accent), transparent 62%); opacity: .25; }
+#nordicHero[data-drive=offline] .fold-car::before { opacity: 0; }
+#nordicHero[data-drive=onroad] .fold-car::before { opacity: .55; }
+#nordicHero[data-egpu=active] .fold-car::after { background: var(--nordic-accent); }
+.fold-lead { filter: brightness(.65); }
+.fold-services { padding: 0 20px; background: var(--nordic-surface); border: 1px solid var(--nordic-line); border-radius: 18px; }
+.fold-services button:not(.btn) { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; min-height: 56px; text-align: left; font-size: 15px; }
+.fold-services button + button:not(.btn) { border-top: 1px solid var(--nordic-line); }
+.fold-services button::before,.fold-services span { color: var(--nordic-secondary); }
+.fold-services span { overflow-wrap: anywhere; }
+.fold-services strong { margin-left: auto; font-size: 14px; }
+.fold-services progress { width: 100%; height: 6px; border: none; accent-color: var(--nordic-accent); }
+.fold-services progress::-webkit-progress-bar { background: var(--nordic-line); border-radius: 8px; }
+.fold-services progress::-webkit-progress-value { background: var(--nordic-accent); border-radius: 8px; }
+.fold-egpu:has(progress:not([hidden])) strong { color: var(--nordic-accent); }
+.fold-services .fold-vpn::before { content: ""; width: 21px; height: 21px; flex: none; background: radial-gradient(circle, currentColor 2px, transparent 3px) 0 0/7px 7px; }
+#pageTools .device-shortcuts { grid-template-columns: repeat(5,minmax(0,1fr)); }
+#pageTools .device-shortcuts > button.btn { flex-direction: column; min-height: 84px; padding: 8px 2px; font-size: 14px; color: var(--nordic-text); }
+#pageTools .device-shortcuts > .device-console { grid-column: auto; }
+#pageTools .device-shortcuts > :is(#btnToolsWebSettings,#nordicDeviceSettings) { order: -1; }
+#pageTools .device-shortcuts > #btnReboot::before { color: var(--nordic-accent); }
+#pageTools .v2-device-grid > :has(> #externalModelLibrary[hidden]) { display: none; }
+#pageTools #updateCard:has(#btnGitForceSync:not([hidden])) { display: grid; grid-template-columns: 1fr auto; gap: 12px 8px; align-items: center; padding: 16px 20px; border-radius: 18px; }
+#updateCard:has(#btnGitForceSync:not([hidden])) :is(.hybrid-steps,#nordicDeviceUpdate) { display: none; }
+#updateCard:has(#btnGitForceSync:not([hidden])) :is(h3,#deviceVersion,#deviceUpdateState) { margin: 0; font-size: 14px; }
+#updateCard:has(#btnGitForceSync:not([hidden])) #deviceVersion { text-align: right; color: var(--nordic-secondary); overflow-wrap: anywhere; }
+/* Master list and its existing detail editor */
+#pageSetting.page--setting { padding: 0 var(--fold-edge); max-width: 1600px; margin: 0 auto; }
+#pageSetting #settingScreenHost > :is(#settingScreenGroups,#settingScreenItems) { padding: 0 0 16px; mask-image: none; scrollbar-gutter: auto; }
+#pageSetting #carrotTabContent > .nordic-page-header { margin: 0; }
+#carrotTabContent { position: relative; }
+#pageSetting #settingFavorites, #carrotTabContent.is-inline-search :is(#foldCategories,#foldMore,#foldHardware,#foldDistance), #pageSetting #nordicSearchSlot[hidden] { display: none; }
+#foldCategories, #foldMore:not([hidden]), .fold-options:not([hidden]) { display: grid; grid-template-columns: 1.2fr 1fr 1fr .9fr; gap: 8px; margin-bottom: 12px; }
+#foldMore:not([hidden]) { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.fold-options:not([hidden]) { grid-template-columns: repeat(2,auto); }
+:is(#foldCategories,#foldMore) button:not(.btn), #pageSetting #foldHardware {
+  min-width: 0; min-height: 48px; padding: 4px; font-size: 15px; font-weight: 600;
+  background: var(--nordic-surface); color: var(--nordic-secondary); border: 1px solid var(--nordic-line); border-radius: 12px;
+}
+#foldCategories button:first-child::before { content: "★ "; }
+#foldCategories button:last-child::before { content: "☷ "; }
+:is(#foldCategories,#foldMore) button[aria-pressed="true"]:not(.btn) { color: var(--nordic-accent); background: var(--nordic-tint); border-color: #e8a23466; }
+#pageSetting #foldHardware { width: 100%; display: flex; align-items: center; gap: 8px; padding: 12px 16px; margin: 12px 0; min-height: 56px; }
+#foldHardware span:last-child { margin-left: auto; font-size: 13px; }
+#pageSetting #nordicMaster { border: 1px solid var(--nordic-line); border-radius: 16px; overflow: clip; background: var(--nordic-surface); }
+#pageSetting #nordicMaster > :is(h3,p) { padding-inline: 16px; }
+#pageSetting #nordicMaster button[data-nordic-setting] { width: 100%; min-height: 68px; padding: 8px 20px; font-size: 16px; font-weight: 600; gap: 8px; border-radius: 0; text-align: left; }
+#pageSetting #nordicMaster button[data-nordic-setting]:last-child { border-bottom: 0; }
+#pageSetting #nordicMaster .fold-group { display: block; color: var(--nordic-muted); margin-top: 4px; font-size: 13px; font-weight: 500; }
+#nordicMaster .fold-switch-row { display: flex; border-bottom: 1px solid var(--nordic-line); }
+#nordicMaster .fold-switch-row:last-child { border: 0; }
+#pageSetting #nordicMaster .fold-switch-row button { border: 0; min-width: 0; }
+#pageSetting #nordicMaster .fold-switch-row button:first-child { padding-right: 4px; }
+#pageSetting #nordicMaster .fold-switch-row [role=switch] { width: auto; padding-inline: 12px 20px; flex: none; }
+#pageSetting #nordicMaster .fold-switch-row:has([aria-current=true]) [role=switch] { background: var(--nordic-tint); }
+#nordicMaster .fold-switch-row:not(:has([data-saving],[data-failed])) .hybrid-switch-status { display: none; }
+#nordicMaster [role=switch] strong { width: 52px; height: 30px; border-radius: 18px; }
+#nordicMaster [role=switch] strong::after { width: 24px; height: 24px; }
+#nordicMaster [aria-checked=true] strong::after { left: 25px; }
+#nordicMaster button:not([role=switch]) strong { color: var(--nordic-text); font-size: 16px; max-width: 44%; white-space: normal; overflow-wrap: anywhere; }
+#nordicMaster button:not([role=switch]) strong::after { content: "  ›"; color: var(--nordic-muted); }
+#foldDistance { padding: 8px 24px 12px; margin-bottom: 12px; }
+#foldDistance header, #pageSetting .setting:has(.fold-tuner) .setting-copy { display: flex; align-items: center; gap: 12px; }
+#foldDistance header button:first-child { font-size: 20px; font-weight: 700; padding: 0; }
+#foldDistance header span { margin-left: auto; font-size: 14px; color: var(--nordic-secondary); }
+#foldDistance header small,.fold-now,#pageSetting .fold-reboot { color: var(--nordic-secondary); font-size: 13px; background: var(--nordic-line); padding: 4px 8px; border-radius: 6px; width: fit-content; }
+#foldDistance header small::before,.fold-now::before { content: "ϟ "; }
+#pageSetting #nordicMaster .fold-reboot, #pageSetting .fold-reboot { background: var(--nordic-tint); color: var(--nordic-accent); }
+.fold-reboot::before { content: "↻ "; }
+.fold-tuner { gap: 8px; }
+.fold-tuner .nordic-road svg { max-height: 100px; filter: drop-shadow(0 3px 3px #0006); }
+.fold-adjust { display: flex; justify-content: space-between; align-items: center; }
+.fold-adjust .btn { height: 52px; min-width: 60px; border-radius: 12px; font-size: 29px; font-weight: 400; line-height: 1; }
+.fold-adjust .nordic-number { min-height: 52px; padding: 0; }
+.fold-adjust .nordic-number strong { font-size: 46px; color: var(--nordic-accent); }
+.fold-adjust .nordic-number small { font-size: 24px; }
+.fold-tuner .nordic-ruler { height: 44px; background: transparent; border-radius: 0; }
+.fold-tuner .nordic-ticks i,.fold-tuner .nordic-ruler::before,.fold-tuner .nordic-ruler::after,.fold-tuner .nordic-needle::before { display: none; }
+.fold-tuner .nordic-ticks {
+  background: repeating-linear-gradient(90deg, var(--nordic-secondary) 0 1px, transparent 1px calc(10 * var(--tick-width))) top left / 100% 20px no-repeat,
+              repeating-linear-gradient(90deg, var(--nordic-muted) 0 1px, transparent 1px var(--tick-width)) top left / 100% 10px no-repeat;
+}
+.fold-tuner .nordic-ticks .fold-current { color: var(--nordic-accent); font-weight: 700; }
+.fold-tuner .nordic-ticks span { top: 24px; font-size: 14px; }
+.fold-tuner .nordic-needle { height: 22px; width: 3px; }
+.fold-extra summary { min-height: 44px; align-content: center; cursor: pointer; color: var(--nordic-secondary); font-size: 14px; }
+.fold-extra .nordic-steps { grid-template-columns: 1fr 1fr; }
+#foldDistance .fold-extra:not([open]) { display: none; }
+#pageSetting .setting-screen-items--detail .setting .nordic-favorite { background: transparent; border: none; }
+#pageSetting .setting-screen-items--detail .setting:has(.fold-tuner) .setting-actions { margin-top: 0; }
+.nordic-setting-notes summary { background: var(--nordic-raised); border: 1px solid var(--nordic-line); padding: 8px 16px; border-radius: 12px; font-size: 15px; min-height: 56px; }
+@media (width < 850px) {
+  #foldDistance:not([hidden]) ~ #nordicMaster button[data-nordic-setting="StopDistanceCarrot"] { display: none; }
+  #pageTools .v2-device-grid { grid-template-columns: minmax(0,1fr); }
+  #pageTools .tools-scroll-stack { display: flex; flex-direction: column; gap: 12px; }
+  #pageTools .tools-scroll-stack > *, #pageTools .fold-device > * { flex: none; }
+  #pageTools .nordic-device-header { margin-bottom: -12px; }
+  #pageTools .fold-services { order: 1; }
+  #pageTools .v2-device-grid { order: 2; }
+  #pageHome, #pageSetting.page--setting { max-width: 740px; }
+}
+@media (min-width: 850px) {
+  :root { --nordic-top-height: calc(72px + env(safe-area-inset-top, 0px)); --nordic-nav-height: var(--nordic-top-height); }
+  nav.topbar { padding-inline: max(20px, (100% - 1552px)/2); gap: 8px; background: var(--nordic-base); }
+  nav.topbar .nav-btn, nav.topbar .nav-btn.active { flex: 0 0 auto; padding-inline: clamp(8px,1.2vw,20px); font-size: 16px; }
+  nav.topbar .nav-btn > span:last-child { flex-direction: row; gap: 8px; }
+  nav.topbar .nordic-wordmark { margin-right: clamp(12px, 3vw, 48px); }
+  nav.topbar .tab-indicator::before { inset: auto 0 0; }
+  nav.topbar .nordic-search-trigger { display: flex; gap: 12px; justify-content: start; width: clamp(140px,20vw,260px); color: var(--nordic-secondary); font-size: 14px; border-radius: 12px; }
+  nav.topbar > .fold-bell { display: block; order: 1; }
+  .fold-home-header, #foldMenu, #foldDistance, #pageSetting.setting-layout-split #settingScreenItems.setting-screen-items--detail > .nordic-page-header { display: none; }
+  #pageHome { padding-top: 20px; }
+  .fold-home { grid-template-columns: var(--fold-columns); gap: 24px; }
+  .fold-drive, .fold-summary { display: flex; flex-direction: column; }
+  .fold-drive { justify-content: space-between; }
+  .fold-summary { justify-content: space-between; }
+  #nordicHero { flex: 1; min-height: 292px; padding: 20px; }
+  #nordicHero .nordic-sedan, .fold-car img { width: 96%; height: clamp(144px,23dvh,220px); }
+  #nordicQuickSettings .nordic-quick-value { min-height: 88px; }
+  .fold-home .fold-device { display: grid; }
+  .fold-home .fold-hardware { min-height: 150px; padding: 12px 20px; }
+  .fold-home .fold-services { display: grid; }
+  .fold-home .fold-services button:not(.btn) { min-height: 64px; }
+  .fold-home .fold-services .fold-egpu:has(progress:not([hidden])) { min-height: 84px; }
+  .fold-home .nordic-card { min-height: 80px; }
+  .fold-home { min-height: min(800px, calc(var(--page-shell-height) - 40px)); }
+  #pageSetting.page--setting { padding-top: 20px; }
+  #pageSetting #settingScreenHost { grid-template-columns: var(--fold-columns); gap: 24px; }
+  #pageSetting #carrotTabContent > .nordic-page-header { min-height: 44px; margin-bottom: 12px; }
+  .fold-options[hidden], .fold-options:not([hidden]) { display: flex; position: absolute; top: 0; right: 0; gap: 12px; margin: 0; }
+  .fold-options button:not(.btn) { color: var(--nordic-secondary); font-size: 14px; }
+  #pageSetting #nordicMaster button[data-nordic-setting] { min-height: 76px; }
+  #pageSetting #nordicMaster button[aria-current=true] { box-shadow: inset 3px 0 var(--nordic-accent); background: var(--nordic-tint); color: var(--nordic-accent); }
+  #nordicMaster button[aria-current=true] strong { color: var(--nordic-accent); }
+  #pageSetting .setting-screen-items--detail .setting:has(.fold-tuner) { padding: 24px; }
+  #pageSetting #settingScreenItems .setting-section-block:has(.fold-tuner) + .setting-context { margin-top: 36px; }
+  #pageSetting #foldHardware { margin-bottom: 28px; }
+  .fold-tuner { gap: 20px; padding-top: 24px; }
+  .fold-tuner .nordic-road svg { max-height: 128px; }
+  .fold-adjust .nordic-number strong { font-size: 56px; }
+  #pageTools .fold-device { display: grid; grid-template-columns: var(--fold-columns); gap: 24px; }
+  #pageTools .device-shortcuts { margin-block: 12px; }
+  #pageTools, #pageLogs { max-width: 1600px; margin-inline: auto; }
+}
+@media (max-width: 960px) {
+  .fold-hardware { padding: 16px; }
+  .fold-hardware p { gap: 4px; }
+  .fold-hardware i { gap: 2px; }
+  .fold-hardware i span { width: 3px; }
+}
+@media (max-width: 480px), (850px <= width < 960px) {
+  .fold-brand { font-size: 20px; gap: 4px; }
+  .fold-hardware i, .fold-vpn span { display: none; }
+  .fold-name { font-size: 20px; }
+  .fold-hardware header { gap: 8px; }
+  .fold-hardware p, .fold-connection, .fold-services strong { font-size: 12px; }
+  .fold-hardware b { font-size: 14px; }
+  .fold-services, #foldDistance { padding-inline: 12px; }
+  .fold-services button:not(.btn) { font-size: 13px; gap: 6px; }
+  #nordicHero { padding: 16px 12px; min-height: 224px; }
+  #nordicHero .nordic-sedan, .fold-car img { height: auto; max-height: 116px; width: 100%; }
+  #nordicLiveDrive { font-size: 14px; padding-inline: 12px; }
+  #nordicQuickSettings .nordic-quick-value { padding: 8px 12px; gap: 4px 8px; }
+  .nordic-quick-value.btn span { font-size: 12px; }
+  .fold-home .nordic-card { padding: 12px; }
+  .fold-home .nordic-card h2, #foldDistance header button:first-child { font-size: 15px; }
+  #foldCategories { gap: 4px; }
+  #foldCategories button:not(.btn), #pageTools .device-shortcuts > button.btn { font-size: 12px; }
+  #foldDistance header { gap: 4px; }
+  #foldDistance header span { font-size: 12px; }
+  .device-shortcuts { gap: 4px; }
+  .fold-options button:not(.btn) { font-size: 13px; gap: 4px; }
+}
+
+#nordicLiveDrive, .fold-demo.btn, #nordicHomeLogs { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+#nordicHomeLogs { border-color: var(--nordic-line); }
+#foldDistance .nordic-favorite { color: var(--nordic-accent); }
+#foldDistance header { flex-wrap: wrap; }
+.fold-tuner .nordic-number { font-family: inherit; }
+.fold-home .nordic-version { font-size: 12px; overflow-wrap: anywhere; }
+#nordicQuickSettings .nordic-quick-value { position: relative; }
+#nordicQuickSettings .nordic-quick-value::before { z-index: 1; }
+#nordicQuickSettings .nordic-quick-value::after { content: ""; position: absolute; top: calc(50% - 18px); left: 9px; width: 36px; height: 36px; border-radius: 12px; background: var(--nordic-raised); }
+#pageSetting #foldDistance:not([hidden]) ~ #nordicMaster:has(> button:only-child[data-nordic-setting=StopDistanceCarrot]) { border: 0; }
+#pageSetting #nordicMaster .fold-step-row { display: flex; align-items: center; padding-right: 20px; border-bottom: 1px solid var(--nordic-line); }
+#pageSetting #nordicMaster .fold-step-row > button { border-bottom: 0; }
+#pageSetting #nordicMaster .fold-step-row button:not([data-nordic-setting]) { width: 44px; min-height: 44px; height: 44px; flex: none; padding: 0; justify-content: center; font-size: 20px; background: var(--nordic-raised); }
+#nordicMaster .fold-step-row button:disabled { opacity: .4; }
+.fold-step-row output { min-width: 32px; text-align: center; background: var(--nordic-raised); line-height: 44px; font-weight: 700; }
+.fold-step-row button:nth-child(2) { border-radius: 12px 0 0 12px; }
+.fold-step-row button:last-child { border-radius: 0 12px 12px 0; }
+.fold-step-row strong { display: none; }
+#pageSetting .fold-step-row button[data-nordic-setting] { min-width: 0; }
+#pageSetting #nordicMaster .fold-step-row button[data-nordic-setting] { padding-right: 4px; }
+#nordicMaster .fold-switch-row:has([data-saving],[data-failed]) .fold-group { display: none; }
+#pageSetting #nordicMaster .fold-protection { padding: 12px 16px; font-size: 14px; color: var(--nordic-accent); }
+@media (width < 850px) {
+  #pageSetting #nordicMaster button[data-nordic-setting] { min-height: 66px; }
+  #pageTools .fold-services button:not(.btn) { min-height: 54px; }
+  #pageTools .tools-scroll-stack { padding-inline: 4px; }
+  #pageHome .fold-software { margin-top: 12px; }
+}
+@media (max-width: 480px) {
+  .fold-home .nordic-card, .fold-home .nordic-card .btn { font-size: 13px; padding-inline: 8px; gap: 4px; }
+  .fold-home .nordic-card > div:first-child { padding-left: 32px; }
+  #nordicQuickSettings .nordic-quick-value::after { left: 7px; width: 32px; height: 32px; top: calc(50% - 16px); }
+  .fold-home .nordic-card h2 { font-size: 14px; }
+  #pageSetting #nordicMaster button[data-nordic-setting] { padding-inline: 12px; font-size: 14px; }
+}
+
+#foldFind { --icon: var(--fold-search); font-size: 0; gap: 0; width: 44px; justify-content: center; }
+@media (width < 850px) { #foldFind { display: none; } }
+#nordicHero footer { padding-top: 8px; }
+#pageSetting #nordicMaster .fold-step-row output { font-variant-numeric: tabular-nums; }
+#pageSetting #settingScreenItems .setting:has(.fold-tuner) .setting-actions { margin-top: 0; }
+#pageSetting .setting-screen-items--detail .setting:has(.fold-tuner) .setting-default-reset { margin: 0; }
+#pageSetting #nordicMaster button[data-nordic-setting] { overflow-wrap: anywhere; white-space: normal; }
+#pageSetting #nordicMaster .fold-group { white-space: normal; }
+#pageSetting #nordicMaster button[data-nordic-setting] > span { min-width: 0; }
+@media (width < 850px) {
+  #pageTools .v2-device-grid > #updateCard { margin-bottom: 16px; }
+  #pageSetting #foldHardware { margin-top: 20px; }
+}

@@ -117,6 +117,11 @@ export function displayRaw(def, value) {
   return value;
 }
 
+const additionalKoreanTitles = new Map([
+  ["TrafficStopDistanceAdjust", "신호 정차 위치 보정"],
+  ["SteerRatioRate", "학습 조향비 반영 비율"],
+]);
+
 export function displaySetting(def, lang) {
   const [title, description, lower, upper, viz, divisor, forcedUnit] = focus[def.name] || [];
   const lc = lang === "ko" ? 1 : lang === "zh" ? 3 : 2;
@@ -149,7 +154,7 @@ export function displaySetting(def, lang) {
     return number(value) + (suffix && suffix !== "%" && suffix !== "°" ? " " : "") + suffix;
   };
   return {
-    title: lang === "ko" ? title || (def.name === "TrafficStopDistanceAdjust" ? "신호 정차 위치 보정" : undefined) : undefined,
+    title: lang === "ko" ? title || additionalKoreanTitles.get(def.name) : undefined,
     description: lang === "ko" ? description : undefined,
     lower: lang === "ko" ? lower : undefined,
     upper: lang === "ko" ? upper : undefined,

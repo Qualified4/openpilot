@@ -990,6 +990,13 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
       }
       case "text":
         return readText(message, structRef, fieldSpec.offset);
+      case "list<int8>": {
+        const list = readListSlot(message, structRef, fieldSpec.offset);
+        if (!list || list.elementSizeCode !== 2) return [];
+        const segment = getSegment(message, list.segmentIndex);
+        const offset = segment.byteOffset + list.wordOffset * 8;
+        return Array.from({ length: Math.min(list.elementCount, 64) }, (_, i) => message.view.getInt8(offset + i));
+      }
       case "list<float32>":
         return readFloat32List(message, structRef, fieldSpec.offset);
       case "list<int16>":
@@ -1184,6 +1191,13 @@ carrotRawCapnpGlobal.CarrotRawCapnp = (() => {
   return {
     HUD_SERVICES,
     OVERLAY_SERVICES,
+    // DeviceState.cpuUsagePercent @34 is pointer slot 4. Keep this off the HUD hot path.
+    decodeDeviceMetrics(data) {
+      return decodeEventFields("deviceState", data, { deviceState: { fields: {
+        cpuTempC: HUD_SCHEMAS.deviceState.fields.cpuTempC,
+        cpuUsagePercent: { kind: "list<int8>", offset: 4 },
+      } } });
+    },
     decodeHudEvent(service, data) {
       return decodeEventFields(service, data, HUD_SCHEMAS);
     },
