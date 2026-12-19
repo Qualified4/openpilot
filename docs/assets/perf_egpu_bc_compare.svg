@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="454" viewBox="0 0 880 454" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="524" viewBox="0 0 880 524" role="img" aria-labelledby="title desc">
   <title id="title">BC 모델 USB eGPU 워커 비교</title>
-  <desc id="desc">구형 Python 워커 → Rust 워커: 추론 평균 44.60 ms → 25.81 ms, 첫 출력까지 45.19 s → 12.43 s, 워커 평균 CPU 57.5% → 21.5%, 워커 최대 RSS 164.8 MiB → 35.4 MiB</desc>
+  <desc id="desc">구형 Python 워커 → Rust 워커: 추론 평균 44.60 ms → 25.81 ms, 워커 시작부터 첫 출력까지 39.25 s → 12.43 s, 부팅부터 첫 출력까지 88.29 s → 26.60 s, 워커 평균 CPU 57.5% → 21.5%, 워커 최대 RSS 164.8 MiB → 35.4 MiB</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Noto Sans CJK KR', Roboto, sans-serif; fill: #F0F6FC; }
     .h { font-size: 20px; font-weight: 600; }
@@ -9,9 +9,9 @@
     .v { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 13px; }
     .g { font-size: 14px; font-weight: 600; }
   </style>
-  <rect x="0.5" y="0.5" width="879" height="453" rx="12" fill="#0D1117" stroke="#30363D"/>
+  <rect x="0.5" y="0.5" width="879" height="523" rx="12" fill="#0D1117" stroke="#30363D"/>
   <text x="28" y="42" class="h">BC 모델 USB eGPU: 구형 Python 워커와 Rust 워커</text>
-  <text x="28" y="66" class="s">막대 길이는 지표별로 구형 Python 워커를 100%로 맞춘 값입니다. 모두 낮을수록 좋습니다.</text>
+  <text x="28" y="66" class="s">각 지표의 기준은 구형 Python 워커(100%)입니다. 기동 시간은 운영체제와 빌드 차이도 반영합니다.</text>
   <rect x="28" y="84" width="12" height="12" rx="3" fill="#6E7681"/>
   <text x="47" y="95" class="s">구형 Python 워커</text>
   <rect x="168" y="84" width="12" height="12" rx="3" fill="#00A888"/>
@@ -25,33 +25,42 @@
   <rect x="778" y="129" width="74" height="30" rx="15" fill="#0B2E29" stroke="#00A888"/>
   <text x="815" y="149" class="b" text-anchor="middle">−42%</text>
   <path d="M28 179H852" stroke="#21262D"/>
-  <text x="28" y="211" class="b">첫 출력까지</text>
+  <text x="28" y="211" class="b">워커 기동 시간</text>
   <text x="28" y="230" class="s">워커 시작 → 첫 eGPU 출력</text>
   <path d="M230 193h416.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-416.0z" fill="#6E7681"/>
-  <path d="M230 215h111.5a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-111.5z" fill="#00A888"/>
-  <text x="660" y="208" class="v">45.19 s</text>
-  <text x="355.5" y="230" class="v">12.43 s</text>
+  <path d="M230 215h129.1a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-129.1z" fill="#00A888"/>
+  <text x="660" y="208" class="v">39.25 s</text>
+  <text x="373.1" y="230" class="v">12.43 s</text>
   <rect x="778" y="199" width="74" height="30" rx="15" fill="#0B2E29" stroke="#00A888"/>
-  <text x="815" y="219" class="b" text-anchor="middle">−72%</text>
+  <text x="815" y="219" class="b" text-anchor="middle">−68%</text>
   <path d="M28 249H852" stroke="#21262D"/>
-  <text x="28" y="281" class="b">워커 평균 CPU</text>
-  <text x="28" y="300" class="s">1코어 = 100%</text>
+  <text x="28" y="281" class="b">부팅 후 첫 출력</text>
+  <text x="28" y="300" class="s">부팅 → 첫 eGPU 출력</text>
   <path d="M230 263h416.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-416.0z" fill="#6E7681"/>
-  <path d="M230 285h153.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-153.0z" fill="#00A888"/>
-  <text x="660" y="278" class="v">57.5%</text>
-  <text x="397.0" y="300" class="v">21.5%</text>
+  <path d="M230 285h122.6a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-122.6z" fill="#00A888"/>
+  <text x="660" y="278" class="v">88.29 s</text>
+  <text x="366.6" y="300" class="v">26.60 s</text>
   <rect x="778" y="269" width="74" height="30" rx="15" fill="#0B2E29" stroke="#00A888"/>
-  <text x="815" y="289" class="b" text-anchor="middle">−63%</text>
+  <text x="815" y="289" class="b" text-anchor="middle">−70%</text>
   <path d="M28 319H852" stroke="#21262D"/>
-  <text x="28" y="351" class="b">워커 최대 RSS</text>
-  <text x="28" y="370" class="s">상주 메모리</text>
+  <text x="28" y="351" class="b">워커 평균 CPU</text>
+  <text x="28" y="370" class="s">1코어 = 100%</text>
   <path d="M230 333h416.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-416.0z" fill="#6E7681"/>
-  <path d="M230 355h86.2a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-86.2z" fill="#00A888"/>
-  <text x="660" y="348" class="v">164.8 MiB</text>
-  <text x="330.2" y="370" class="v">35.4 MiB</text>
+  <path d="M230 355h153.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-153.0z" fill="#00A888"/>
+  <text x="660" y="348" class="v">57.5%</text>
+  <text x="397.0" y="370" class="v">21.5%</text>
   <rect x="778" y="339" width="74" height="30" rx="15" fill="#0B2E29" stroke="#00A888"/>
-  <text x="815" y="359" class="b" text-anchor="middle">−79%</text>
-  <path d="M28 389H852" stroke="#30363D"/>
-  <text x="28" y="414" class="s">AGNOS 20.8 · mici 실주행 기준 · 같은 BC 모델(b6d68f7b) · 구형 Python 워커 vs Rust 워커</text>
-  <text x="28" y="434" class="s">빌드와 기동 방식이 다른 두 주행입니다. CPU와 RSS는 eGPU 전환 후 워커 본체만 집계했습니다.</text>
+  <text x="815" y="359" class="b" text-anchor="middle">−63%</text>
+  <path d="M28 389H852" stroke="#21262D"/>
+  <text x="28" y="421" class="b">워커 최대 RSS</text>
+  <text x="28" y="440" class="s">상주 메모리</text>
+  <path d="M230 403h416.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-416.0z" fill="#6E7681"/>
+  <path d="M230 425h86.2a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-86.2z" fill="#00A888"/>
+  <text x="660" y="418" class="v">164.8 MiB</text>
+  <text x="330.2" y="440" class="v">35.4 MiB</text>
+  <rect x="778" y="409" width="74" height="30" rx="15" fill="#0B2E29" stroke="#00A888"/>
+  <text x="815" y="429" class="b" text-anchor="middle">−79%</text>
+  <path d="M28 459H852" stroke="#30363D"/>
+  <text x="28" y="484" class="s">정상 기동 · Python은 AGNOS 19.8에서 18회 중앙값, Rust는 AGNOS 20.8에서 1회 실측</text>
+  <text x="28" y="504" class="s">추론·CPU·RSS · 같은 BC 모델(b6d68f7b), AGNOS 20.8에서 eGPU 전환 후 워커 본체 기준</text>
 </svg>
