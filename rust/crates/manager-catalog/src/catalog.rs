@@ -92,7 +92,6 @@ impl Descriptor {
 fn availability(name: &str) -> RustAvailability {
     let (package, binary) = match name {
         "xiaoge_data" => ("openpilot-xiaoge", "openpilot-xiaoge"),
-        "carrot_cluster" => ("openpilot-cluster", "openpilot-cluster-autorun"),
         "_pandad" => ("openpilot-pandad", "openpilot-pandad"),
         "beep" => ("openpilot-beepd", "openpilot-beepd"),
         "bridge" => ("openpilot-bridge", "bridge"),
@@ -724,15 +723,6 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
             Always,
             !config.pc,
             false,
-        ),
-        Descriptor::new(
-            "carrot_cluster",
-            Python {
-                module: "openpilot.selfdrive.carrot.cluster_autorun",
-            },
-            ClusterHud,
-            true,
-            true,
         ),
         Descriptor::new(
             "xiaoge_data",

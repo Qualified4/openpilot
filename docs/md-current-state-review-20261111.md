@@ -255,7 +255,7 @@ Cargo의 자동 `src/main.rs`/`src/bin/` 규칙을 포함해 이름을 대조했
 | DM | `dmonitoringd`, `dmonitoringmodeld`, `monitoring` | 정차 pause와 시험 비활성 파일 확인. 실제 운전자 감시·경고 동작은 기기 결과 필요 |
 | IPC·설정·진단 | `params`, `params-typed`, `cereal`, `msgq`, `messaging`, `logging`, `logmessaged`, `crash-reporting`, `tombstoned`, `proclogd`, `journald` | 설정 캐시·메시지 연결·잔존 검증·기록 상태 확인. B15/B16. IPC 스트레스·하드웨어 시간 특성 미검증 |
 | 기록·인코딩·전송 | `loggerd`, `encoderd`, `log-format`, `micd`, `portaudio`, `deleter`, `uploader`, `web-upload`, `dashcam-upload`, `cweb-push`, `athena`, `statsd` | 압축·업로드 기본값, 오디오 대기 관련 코드·보고 구분. 실제 서버 전송·영상/오디오 기록 미시험 |
-| UI·계기판 | `ui-application`, `ui-framework`, `cluster`, `cluster-wifi`, `soundd`, `feedbackd`, `jpeg`, `sdl2`, `beepd`, `impact-dashcam` | DM 표시·P/R·지도 모드·H264 queue·Wi-Fi 선택 확인. 렌더링·화면·소리 실기 미시험 |
+| UI·계기판 | `ui-application`, `ui-framework`, `soundd`, `feedbackd`, `jpeg`, `beepd`, `impact-dashcam` | DM 표시·P/R·지도 모드·H264 queue·Wi-Fi 선택 확인. 렌더링·화면·소리 실기 미시험 |
 | 내비게이션 | `carrot-man`, `carrot-navi`, `carrot-state`, `navd` | 외부 경로/Mapbox 우선권, 목적지·지도·모델 입력 연결 확인. A10/A11/B03 |
 | 웹·Bluetooth·보조 서비스 | `carrot-server`, `carrot-recovery`, `bluetooth`, `xiaoge`, `webrtc`, `webcam`, `webjoystick`, `bridge`, `control-tools` | 등록 API·설정 소비·B1·음성·ONNX enable·명령 cache 확인. F02, 기존 A08/A09/A12/B02/B14 |
 | 공통 라이브러리 | `pocketfft`, `http-transport` | 의존성·구현 존재 확인. 수치·통신의 모든 조건 동등성은 이번 조사에서 증명하지 않음 |

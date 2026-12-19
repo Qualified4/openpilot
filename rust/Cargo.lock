@@ -989,15 +989,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "des"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffdd80ce8ce993de27e9f063a444a4d53ce8e8db4c1f00cc03af5ad5a9867a1e"
-dependencies = [
- "cipher",
-]
-
-[[package]]
 name = "det_rules"
 version = "0.1.0"
 
@@ -2843,62 +2834,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openpilot-cluster"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "bzip2",
- "capnp",
- "chrono",
- "des",
- "num-bigint",
- "num-traits",
- "openpilot-can",
- "openpilot-carrot-navi",
- "openpilot-cereal",
- "openpilot-cluster-wifi",
- "openpilot-encoderd",
- "openpilot-hardware-info",
- "openpilot-jpeg",
- "openpilot-logmessaged",
- "openpilot-managed-entry",
- "openpilot-mapsd",
- "openpilot-messaging",
- "openpilot-msgq",
- "openpilot-params",
- "openpilot-process-supervision",
- "openpilot-runtime-core",
- "openpilot-runtime-version",
- "openpilot-sdl2",
- "openpilot-startup-ui",
- "openpilot-ui-application",
- "openpilot-usbgpu",
- "rustix",
- "serde",
- "serde_json",
- "signal-hook",
- "tempfile",
- "thiserror 2.0.21",
- "unicode-general-category 0.6.0",
- "zlib-rs",
- "zstd",
-]
-
-[[package]]
-name = "openpilot-cluster-wifi"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.3.4",
- "hmac",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "openpilot-control-policy"
 version = "0.1.0"
 dependencies = [
@@ -4006,16 +3941,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "openpilot-sdl2"
-version = "0.1.0"
-dependencies = [
- "cxx",
- "cxx-build",
- "libloading 0.8.9",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "openpilot-selfdrived"
 version = "0.1.0"
 dependencies = [
@@ -4159,7 +4084,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2",
  "signal-hook",
  "tempfile",
  "thiserror 2.0.21",

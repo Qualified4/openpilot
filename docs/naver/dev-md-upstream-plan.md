@@ -53,7 +53,7 @@ explicit. No CPU savings or device acceptance follows from host tests.
   signal observation/assistance with numerical and fault-lifecycle tests.
 - [ ] Port monitoring/selfdrived/manager lifecycle behavior, including restart,
   shutdown and missing-input cases.
-- [ ] Port UI/web/cluster/S3/settings consumers after their producer contracts.
+- [ ] Port UI/web/settings consumers after their producer contracts.
   For changed settings update paired Korean/English guides and Wiki explanations.
 - [ ] Validate affected host crates, exact-head Actions and complete ARM runtime
   package/startup/recording/upload composition; record all failures and limits.

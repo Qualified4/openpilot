@@ -8,8 +8,8 @@ use std::{cell::RefCell, rc::Rc};
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Mode {
-    Large(bool),
-    Compact((bool, i32)),
+    Large,
+    Compact(i32),
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {

@@ -16,7 +16,7 @@ integration/device evidence and the remaining Python-tool inventory.
 | carrot-navi | Completed connection task retention in shared JoinSet; #301 regression, native package 19 tests and Clippy passed | Protocol/service internals outside that focused defect; target behavior |
 | panda-spi / pandad | SPI recovery audit assigned to another worker | Refer to its evidence before marking any path verified |
 | manager / persistent generations | #287 native executable/inode/generation ownership; bounded pidfd retirement, live-helper retention, 44 original/native supervision scenarios and focused native tests | Other manager internals; Linux 4.9 needs normal reboot for old live owners; unreadable process identity conservatively retains generations |
-| UI | startup-ui, ui-framework, ui-application, cluster, usbgpu, webcam, sdl2 | Internals not cleared by this audit |
+| UI | startup-ui, ui-framework, ui-application, usbgpu, webcam | Internals not cleared by this audit |
 | Connectivity | bluetooth/BlueZ, wifi, modem, lpa, registration, athena, jetlink, navd, webrtc, bridge, cweb-push, http-transport | Internals not cleared by this audit |
 | Audio except micd | soundd, beepd, amplifier | Internals not cleared by this audit |
 | Telemetry/storage/upload | statsd, proclogd, logging, logmessaged, journald, bootlog, tombstoned, crash-reporting, feedbackd, uploader, web-upload, loggerd, encoderd | Some prior focused evidence exists; broader internals are not cleared by this audit |
@@ -196,24 +196,18 @@ on shutdown. The original NotCar manager predicate remains intact.
 
 Manager availability now validates the real native binding, including ELF,
 launcher, source root and OpenSSL provider, instead of testing `web.py` presence.
-The USB cluster's Rust scanner and its installed binding no longer require the
-unused Python vendor directory. Bus locking, native libusb initialization,
-native display/encoder helpers and nonempty image/font assets remain required.
-RED evidence: cluster binding failed on the absent vendor directory; the real
-USB scan fixture failed because no bus lock was attempted; the initial native
-HTTP route fixture returned 404 instead of the expected original index.
 
 Four freshly compiled native web tests passed, including a real TLS handshake,
 certificate reuse, pending-handshake shutdown, original asset bytes, offer
 forwarding and backend errors, and the real CLI Params side effect before a
 native certificate-provider failure. Full package and Clippy results will be
 recorded after the coordinated build slot resumes. Normal device/body operation
-and physical TURZX display discovery remain unvalidated. The optional service
+remains unvalidated. The optional service
 must be included with native OpenSSL in the complete runtime package; disabling
 it or retaining the old source-presence exception is not a completed port.
 
 The nearby runtime audit found no additional Python process invocations in
-manager installed bindings or cluster autorun. `python_str`/`python_float` names
+manager installed bindings. `python_str`/`python_float` names
 are native compatibility functions. `manager/src/supported_cars.rs` still refers
 to the separate build-time `tools/generate_manager_cars.py` export; conversion of
 that developer-tool family remains tracked by the broader retirement work.
@@ -254,26 +248,15 @@ remains until its consumers are migrated and the real target build is verified.
 tests. Native body activation without Python source and unavailable native
 OpenSSL are both covered by installed-manager inspection. All seven restored
 assets were independently compared byte-for-byte against the exact original
-Git objects. Strict all-targets Clippy for those three packages and
-`openpilot-cluster` passed, as did the scoped diff check. Builds retained at
+Git objects. Strict all-targets Clippy for those three packages passed, as did the scoped diff check. Builds retained at
 least 386 GiB free, used the coordinated cache and disabled incremental builds.
 
-The full cluster suite's initial provider-complete enumeration reported 147
-passes and four failures across `output_startup` and `software_h264`; those
-fixtures hardcoded the absent `/usr/bin/ffmpeg`. The authorized fixture repair
-accepts `FFMPEG_BINARY` while retaining that original default. Rerunning both
-complete affected targets passed all five tests against the existing native
-x86-64 FFmpeg ELF, preserving the real encoder subprocess and output assertions.
-The canonical environment's `ffmpeg` PATH entry is a Python wrapper, so validation
-used the native ELF inside the existing provider install directly. No system
-binary, runtime selection or production encoder policy was changed. The earlier
-four failures are environmental fixture assumptions, not hidden test exclusions.
 
 One stale coordinated JPEG CMake cache still referenced the primary checkout's
 source directory and initially rejected this worktree. Only its asserted stale
 generated output directory was removed before rebuilding; no source or current
 validation assets were removed. Complete target package/seal, source-matched CI,
-physical body/WebRTC operation and actual TURZX device testing remain pending.
+physical body/WebRTC operation remain pending.
 
 ## Native static ELF audit
 
@@ -521,7 +504,7 @@ remain separate gates.
 | Area | Actually inspected | Explicit remaining coverage |
 | --- | --- | --- |
 | Telemetry/storage | uploader scan/cache/runtime and HTTP entry paths; web-upload streams/retry boundaries; dashcam manager/worker/pool ownership; statsd drain/publication; proclog Collector/cadence; journald child/poll/decode; bootlog snapshot/capture; tombstoned discovery/retrace; crash reporter runtime/policy/SDK entry; feedbackd; logmessaged main and logging producer/rate/communication; deleter retention/bookmark/lock paths | Complete HTTP/status/configuration/error matrix, dashcam reports/source extraction, log context/wire normalization, journal binary JSON, raw-file providers, external SDK/apport lifecycle, recording races and target kernel/filesystem/transport behavior |
-| UI/connectivity/audio | startup-ui and UI framework/application run/stop/child/input/render boundaries; cluster frame loop/media/decode ownership; Bluetooth poll/task/BlueZ entry; Wi-Fi initialization/monitor/scanner/bus ownership; modem PPP/state loop; LPA AT/APDU/download boundaries; registration retry/identity; Athena session/proxy/forwarding loops; Jetlink owner/RPC bounds; navd publisher/resend; WebRTC HTTP/application maintenance; bridge polling; cweb-push request/stop; soundd PortAudio ownership; beepd workers; amplifier retries/register transactions | Full rendering/widgets/settings/actions, GPU/encoder imports, USB/display/audio hardware, D-Bus reconnection and credential epochs, AT/eSIM/ASN/HTTP contracts, Athena RPC/upload scheduler, ICE/DTLS/RTP/codec internals, protocol backpressure and all device timing |
+| UI/connectivity/audio | startup-ui and UI framework/application run/stop/child/input/render boundaries; Bluetooth poll/task/BlueZ entry; Wi-Fi initialization/monitor/scanner/bus ownership; modem PPP/state loop; LPA AT/APDU/download boundaries; registration retry/identity; Athena session/proxy/forwarding loops; Jetlink owner/RPC bounds; navd publisher/resend; WebRTC HTTP/application maintenance; bridge polling; cweb-push request/stop; soundd PortAudio ownership; beepd workers; amplifier retries/register transactions | Full rendering/widgets/settings/actions, GPU/encoder imports, USB/display/audio hardware, D-Bus reconnection and credential epochs, AT/eSIM/ASN/HTTP contracts, Athena RPC/upload scheduler, ICE/DTLS/RTP/codec internals, protocol backpressure and all device timing |
 | Vehicle/control/planning | card production/core steps and IO/Params polling with sampled Hyundai integration; CAN parser acceptance/counters/timeouts; radarcan batching/reset/staleness; radard input clock/publication; plannerd load/model/liveTracks triggers; controlsd runtime/control entry/publication; selfdrived runtime/settings ownership; CarrotMan actor/tick/bus; carrot-state compact envelopes; control-policy math/vehicle/PID; joystick/maneuver readiness; desire command freshness/geometry/helper entry | All platform-specific state/controllers/fingerprints, complete lead/scoring/filter corpus, lateral/longitudinal MPC/solver equivalence, all event/alert/HUD/suspend/desire branches, full route/source arbitration and complete numerical/control/CAN regression corpus. Shared radar changes retain their separate workflow obligations |
 | Device/estimation | locationd runtime/invalidity/estimator/Kalman/FFI snapshot; calibration cache/worker/update/status/wire; paramsd workers/loop/Kalman and sampled wire; torqued lifecycle/history/buckets/message/SVD boundary; hardwared worker/write ownership and major loop; hardware-control native IO/display/reboot entry; hardware-info command/WPA/Tici entry; Ublox serial/Pigeon/framing; QCOM setup/serial/framing/assistance; Panda USB context/handle/transfer and SPI Linux kernel ownership | Generated Kalman/Jacobian/orientation math, rewind internals, full cache migrations/random fitting/providers, complete fan/power/thermal policy, GNSS decoders/ephemeris, QCOM measurement/wire math, receiver/modem/USB removal behavior, all native fault fixtures and hardware operation |
 | Shared support | Params namespace/raw/bool/atomic write/short-read contracts; typed STRING conversion; Cereal schema build path; messaging configuration/segment ownership/frequency/liveness; log-format rotation/JSON/Unicode entry paths; runtime-core filters/float/procfs; monitoring policy/pose/events/packet; managed entry/typed failure/SIGINT ownership; checkout-status identity/capture/two-read debounce | Exhaustive syscall/power-loss/race coverage, generated bindings, adversarial wire/Unicode/float corpus, complete monitoring long-run states, crash SDK teardown, arbitrary external-command descendants and all target performance behavior |

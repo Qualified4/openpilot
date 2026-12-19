@@ -298,21 +298,13 @@
         ]
       },
       {
-        "id": "GENERAL_DISP_HUD",
-        "ko": "외부 HUD",
-        "en": "External HUD",
-        "zh": "外部HUD",
-        "groups": [
-          {
-            "id": "GENERAL_HUD_BASIC",
-            "ko": "기본",
-            "en": "Basic",
-            "zh": "基本",
-            "params": [
-              "ClusterNaviMapTheme",
-              "ClusterNaviMapType"
-            ]
-          }
+        "id": "GENERAL_DISP_NAVI_MAP",
+        "ko": "당근내비 지도",
+        "en": "Carrot Navi Map",
+        "zh": "胡萝卜导航地图",
+        "params": [
+          "CarrotNaviMapTheme",
+          "CarrotNaviMapType"
         ]
       },
       {
@@ -801,20 +793,12 @@
         ]
       },
       {
-        "id": "HIDE_DISP_HUD",
-        "ko": "외부 HUD",
-        "en": "External HUD",
-        "zh": "外部HUD",
-        "groups": [
-          {
-            "id": "HIDE_HUD_BASIC",
-            "ko": "기본",
-            "en": "Basic",
-            "zh": "基本",
-            "params": [
-              "ClusterNaviMapFps"
-            ]
-          }
+        "id": "HIDE_DISP_NAVI_MAP",
+        "ko": "당근내비 지도",
+        "en": "Carrot Navi Map",
+        "zh": "胡萝卜导航地图",
+        "params": [
+          "CarrotNaviMapFps"
         ]
       }
     ]
@@ -864,20 +848,6 @@
           "ShowRouteInfo",
           "ShowPathModeLane",
           "ShowPathColorLane",
-          "ShowCameraWithCluster",
-          "ClusterHud",
-          "ClusterHudBrightness",
-          "ClusterHudOrientation",
-          "ClusterHudMirror",
-          "ClusterHudTheme",
-          "ClusterHudEncoder",
-          "ClusterHudScreenMode",
-          "ClusterHudPanelLayout",
-          "ClusterHudCameraViewMode",
-          "ClusterHudRadarInfo",
-          "ClusterHudRadarDisplay",
-          "ClusterHudRadarSourceColor",
-          "ClusterHudDebug",
           "MapboxStyle"
         ]
       }

@@ -1,5 +1,5 @@
 //! carrot's `navigation/preview.py`: one small tmpfs PNG of the route map
-//! shared by Carrot Web and the cluster HUD (never model input), with the
+//! for Carrot Web (never model input), with the
 //! reason it shows what it shows.
 use std::{io::Write, path::Path};
 

@@ -1,7 +1,6 @@
 "use strict";
 
-// The web server exposes the existing selfdrive assets read-only. Reusing the
-// same files keeps the cluster and web HUD visually identical without copies.
+// Reuse the read-only selfdrive assets served by Carrot Web.
 const ROOT = "/shared-assets";
 
 const CARROT_URI = `${ROOT}/icons_mici/carrot_wheel_org.png`;

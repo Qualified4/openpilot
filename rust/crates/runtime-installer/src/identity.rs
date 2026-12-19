@@ -10,7 +10,7 @@ use std::{
 
 pub(crate) const MAX_JSON_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_UNPACKED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-pub(crate) const SOURCE_ASSETS: [&str; 19] = [
+pub(crate) const SOURCE_ASSETS: [&str; 18] = [
     "openpilot/selfdrive/assets/fonts/KaiGenGothicKR-Bold.ttf",
     "openpilot/selfdrive/assets/icons_mici/carrot_cruse_gap_trimmed.png",
     "openpilot/selfdrive/assets/icons_mici/carrot_wheel_lane.png",
@@ -19,7 +19,6 @@ pub(crate) const SOURCE_ASSETS: [&str; 19] = [
     "openpilot/selfdrive/assets/images/speed_bg.png",
     "openpilot/selfdrive/assets/images/traffic_green.png",
     "openpilot/selfdrive/assets/images/traffic_red.png",
-    "openpilot/selfdrive/carrot/cluster/assets/images/tpms_toy_car.png",
     "openpilot/selfdrive/carrot/web/assets/alert_camera.svg",
     "openpilot/selfdrive/carrot/web/assets/alert_police.svg",
     "openpilot/selfdrive/carrot/xiaoge/assets/lane.onnx",

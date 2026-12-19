@@ -127,7 +127,7 @@ impl Application {
             vision_test: None,
             vision_diag: None,
             support_terminal: None,
-            stream_proxy: crate::stream_proxy::Service::original(params.native_params().cloned())
+            stream_proxy: crate::stream_proxy::Service::original()
                 .map(Arc::new)
                 .map_err(|error| eprintln!("Stream proxy startup: {error}"))
                 .ok(),

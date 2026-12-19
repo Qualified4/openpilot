@@ -125,7 +125,7 @@ impl Recogniser {
         self.worker = None;
     }
 
-    /// Updates side execution mode dynamically (e.g. `ClusterHud` runtime toggle).
+    /// Updates side execution mode dynamically (e.g. `CcncClusterDisplay` runtime toggle).
     /// Drops any resident worker thread so `Seq` keeps zero background threads and a subsequent
     /// `Worker` mode spawns a fresh thread inheriting the updated affinity and nice.
     pub fn set_sides(&mut self, sides: crate::tail::Sides) {
@@ -163,9 +163,9 @@ impl Recogniser {
         }
         self.lc_frame_stamp = Some(frame.stamp);
         let mut resets = [false; 2];
-        for side in 0..2 {
+        for (side, reset) in resets.iter_mut().enumerate() {
             if self.lc_seen[side].iter().any(|&h| h) && frame.v_ego < LANECHANGE_SPEED {
-                resets[side] = true;
+                *reset = true;
                 self.lc_seen[side] = [false; 2];
             }
         }
@@ -173,8 +173,8 @@ impl Recogniser {
     }
 
     pub fn observe_confirmation(&mut self, confirmed: &[Confirmed; 2], frame: &Frame) {
-        for side in 0..2 {
-            for (head, h) in [confirmed[side].kind, confirmed[side].color]
+        for (side, confirmation) in confirmed.iter().enumerate() {
+            for (head, h) in [confirmation.kind, confirmation.color]
                 .into_iter()
                 .enumerate()
             {
@@ -212,7 +212,7 @@ impl Recogniser {
         }
         let mut crossed = false;
         let mut current = [None; 2];
-        for side in 0..2 {
+        for (side, position) in current.iter_mut().enumerate() {
             let ys = &frame.lines[side].y;
             if ys.is_empty() || !ys[0].is_finite() {
                 self.crossing_y[side] = None;
@@ -220,7 +220,7 @@ impl Recogniser {
                 continue;
             }
             let y = ys[0];
-            current[side] = Some(y);
+            *position = Some(y);
             let old = self.crossing_y[side];
             let near = self.crossing_min[side].unwrap_or(y.abs());
             crossed |= old.is_some_and(|o| o * y < 0.) || (near < 1. && y.abs() - near > 1.5);
@@ -246,7 +246,7 @@ impl Recogniser {
         };
         if Self::lanechange_infer(frame) {
             self.dip_since[side] = None;
-            if frame.lcs == 0 && !(prob >= C2_BLINKER_PROB) {
+            if frame.lcs == 0 && (prob.is_nan() || prob < C2_BLINKER_PROB) {
                 return Some("lane_prob_dip");
             }
             return lead();
@@ -282,10 +282,10 @@ impl Recogniser {
         let extract_start = Instant::now();
         let mut out: [Option<SideResult>; 2] = [None, None];
         let mut eligible = Vec::new();
-        for side in 0..2 {
+        for (side, result) in out.iter_mut().enumerate() {
             match self.skip_reason(side, frame) {
                 Some(skip) => {
-                    out[side] = Some(filter_input(
+                    *result = Some(filter_input(
                         "unknown",
                         "unknown",
                         0.,
@@ -358,7 +358,12 @@ impl Recogniser {
         } else {
             // Sequential path: reuse scratches[0] for both sides to halve steady-state RAM.
             for &side in &eligible {
-                let (ok, st) = extract(side, &mut caches[side], &mut scratches[0], &mut strip_bufs[side]);
+                let (ok, st) = extract(
+                    side,
+                    &mut caches[side],
+                    &mut scratches[0],
+                    &mut strip_bufs[side],
+                );
                 stages.add(&st);
                 valid[side] = ok;
             }

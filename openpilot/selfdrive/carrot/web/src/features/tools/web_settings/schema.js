@@ -96,7 +96,7 @@ const WEB_SETTINGS_GROUPS = [
         fields: [
           {
             id: "carrot_navi_map_type",
-            paramName: "ClusterNaviMapType",
+            paramName: "CarrotNaviMapType",
             titleKey: "web_navi_map_type",
             descKey: "web_navi_map_type_desc",
             options: [
@@ -106,7 +106,7 @@ const WEB_SETTINGS_GROUPS = [
           },
           {
             id: "carrot_navi_map_theme",
-            paramName: "ClusterNaviMapTheme",
+            paramName: "CarrotNaviMapTheme",
             titleKey: "web_navi_map_theme",
             descKey: "web_navi_map_theme_desc",
             options: [

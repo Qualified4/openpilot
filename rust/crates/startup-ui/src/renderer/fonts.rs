@@ -180,7 +180,7 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
             let Some(size) = parse_i32_attr(line, "size") else {
                 return false;
             };
-            if size == 0 || !size.checked_abs().is_some_and(|s| s <= 4096) {
+            if size == 0 || size.checked_abs().is_none_or(|s| s > 4096) {
                 return false;
             }
             info_size = Some(size);
@@ -250,10 +250,9 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
             if x < 0 || y < 0 || w < 0 || h < 0 || right > sw || bottom > sh {
                 return false;
             }
-            if !xoffset.checked_abs().is_some_and(|v| v <= MAX_ATLAS_DIM)
-                || !yoffset.checked_abs().is_some_and(|v| v <= MAX_ATLAS_DIM)
-                || xadvance < 0
-                || xadvance > MAX_ATLAS_DIM
+            if xoffset.checked_abs().is_none_or(|v| v > MAX_ATLAS_DIM)
+                || yoffset.checked_abs().is_none_or(|v| v > MAX_ATLAS_DIM)
+                || !(0..=MAX_ATLAS_DIM).contains(&xadvance)
             {
                 return false;
             }
@@ -271,7 +270,16 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
         return false;
     }
 
-    let (Some(_), Some(sw), Some(sh), Some(1), Some(lh), Some(base_val), Some(png_name), Some(declared)) = (
+    let (
+        Some(_),
+        Some(sw),
+        Some(sh),
+        Some(1),
+        Some(lh),
+        Some(base_val),
+        Some(png_name),
+        Some(declared),
+    ) = (
         info_size,
         scale_w,
         scale_h,
@@ -280,7 +288,8 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
         base,
         page_file,
         declared_chars,
-    ) else {
+    )
+    else {
         return false;
     };
     let Ok(declared_usize) = usize::try_from(declared) else {
@@ -292,8 +301,7 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
         || sh > MAX_ATLAS_DIM
         || lh <= 0
         || lh > MAX_ATLAS_DIM
-        || base_val < 0
-        || base_val > MAX_ATLAS_DIM
+        || !(0..=MAX_ATLAS_DIM).contains(&base_val)
         || declared_usize == 0
         || declared_usize > 131_072
         || valid_char_lines != declared_usize
@@ -461,7 +469,9 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
         // 3. i32 overflow on y + height (must return false cleanly, never panic).
         fs::write(
             &fnt,
-            valid_fnt.replace("height=20", "height=2147483647").replace("y=0", "y=5"),
+            valid_fnt
+                .replace("height=20", "height=2147483647")
+                .replace("y=0", "y=5"),
         )
         .unwrap();
         assert!(!validate_atlas_pair(&fnt));
@@ -507,14 +517,17 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
 ",
         ] {
             fs::write(&fnt, bad_order).unwrap();
-            assert!(!validate_atlas_pair(&fnt), "must reject out-of-order headers:\n{bad_order}");
+            assert!(
+                !validate_atlas_pair(&fnt),
+                "must reject out-of-order headers:\n{bad_order}"
+            );
         }
     }
 
     #[test]
     fn real_repo_six_atlases_pass_pair_validation() {
-        let fonts = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../openpilot/selfdrive/assets/fonts");
+        let fonts =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openpilot/selfdrive/assets/fonts");
         for stem in [
             "Inter-Medium",
             "Inter-Bold",
@@ -878,7 +891,10 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
             )
             .expect("swapped common/page FNT without TTF must safely fall back to default font");
             assert!(!r_def.has_loaded_font("Inter-Medium"));
-            assert!(load_font_with_fallback(r_def.surface.pin_mut(), &tmp_fonts, "Inter-Medium").is_err());
+            assert!(
+                load_font_with_fallback(r_def.surface.pin_mut(), &tmp_fonts, "Inter-Medium")
+                    .is_err()
+            );
             let sz = r_def.measure(Font::NormalRaw, "Default Fallback OK", 32.0, 0.0);
             assert!(sz.x > 0.0 && sz.y > 0.0);
         }

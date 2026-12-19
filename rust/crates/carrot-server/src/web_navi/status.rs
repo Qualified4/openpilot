@@ -4,7 +4,6 @@ use std::time::Duration;
 
 impl Bridge {
     pub fn status(&mut self) -> Value {
-        let allowed = self.allowed(true);
         self.diagnostics
             .retain(|_, (at, _)| at.elapsed() <= Duration::from_secs(15));
         let state = self.last_state.as_ref().unwrap_or(&Value::Null);
@@ -26,7 +25,7 @@ impl Bridge {
         Value::object([
             ("stateClients", Value::integer(counts.0)),
             ("mediaClients", Value::integer(counts.1)),
-            ("streamAllowed", Value::Bool(allowed)),
+            ("streamAllowed", Value::Bool(true)),
             ("readerActive", Value::Bool(self.running)),
             ("connected", Value::Bool(state.get("connected").truth())),
             (
@@ -50,7 +49,6 @@ impl Bridge {
             ("stateMessages", Value::integer(self.state_count)),
             ("mediaMessages", Value::integer(self.media_count)),
             ("mapStream", media.get("mapStream").clone()),
-            ("hudMapProfile", Value::Bool(self.hud_clients > 0)),
             ("clientDiagnostics", Value::Array(diagnostics)),
             ("error", Value::text(&self.error)),
         ])

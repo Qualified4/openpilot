@@ -1,9 +1,9 @@
 //! Switches for the inference tail (p95 / p99).
 //! Defaults: core 4 + seq (single-threaded on big core 4 at SCHED_OTHER nice 10, so FIFO 50-51
 //! control daemons always preempt immediately), state reuse on, mallopt off. When
-//! `ClusterHud=1` (`carrot_cluster` external HUD uses core 4) or `CcncClusterDisplay=1`,
+//! `CcncClusterDisplay=1`,
 //! automatically falls back to little cores 0-2 + worker unless `STRIPNET_CPUS` or
-//! `STRIPNET_SIDES` explicitly overrides it. Runtime transitions in `ClusterHud` /
+//! `STRIPNET_SIDES` explicitly overrides it. Runtime transitions in
 //! `CcncClusterDisplay` are detected periodically via `PlacementWatcher` when no env override
 //! is active.
 //!
@@ -57,20 +57,17 @@ pub const DEFAULT_CPUS: u64 = 1 << 4;
 /// Default absolute nice value under `SCHED_OTHER`.
 pub const DEFAULT_NICE: i32 = 10;
 
-/// Safe little-core fallback mask (CPU 0-2) used when `ClusterHud=1` (`carrot_cluster` external
-/// HUD shares core 4) or `CcncClusterDisplay=1`. 2026-11-21 device bench: 0-3 had the longest
+/// Safe little-core fallback mask (CPU 0-2) used when `CcncClusterDisplay=1`. 2026-11-21 device bench: 0-3 had the longest
 /// p99 due to pandad on core 3.
 pub const FALLBACK_LITTLE_CPUS: u64 = 0b0111;
 
-/// Low-cost runtime polling period (1 Hz) for dynamic `ClusterHud` / `CcncClusterDisplay` changes.
+/// Low-cost runtime polling period (1 Hz) for dynamic `CcncClusterDisplay` changes.
 pub const PLACEMENT_CHECK_INTERVAL_NS: i64 = 1_000_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlacementReason {
     DefaultCore4Seq,
-    ClusterHudFallback,
     ClusterDisplayFallback,
-    ClusterHudAndDisplayFallback,
     EnvOverride,
 }
 
@@ -78,9 +75,7 @@ impl PlacementReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::DefaultCore4Seq => "default core 4 seq",
-            Self::ClusterHudFallback => "cluster_hud fallback 0-2",
             Self::ClusterDisplayFallback => "cluster_display fallback 0-2",
-            Self::ClusterHudAndDisplayFallback => "cluster_hud+cluster_display fallback 0-2",
             Self::EnvOverride => "env override",
         }
     }
@@ -148,14 +143,6 @@ pub fn param_is_one_at(path: &Path) -> bool {
         .is_some_and(|v| v == 1)
 }
 
-pub fn cluster_hud_enabled_at(path: &Path) -> bool {
-    param_is_one_at(path)
-}
-
-pub fn cluster_hud_enabled() -> bool {
-    cluster_hud_enabled_at(&params_file("ClusterHud"))
-}
-
 pub fn cluster_display_enabled_at(path: &Path) -> bool {
     param_is_one_at(path)
 }
@@ -167,26 +154,16 @@ pub fn cluster_display_enabled() -> bool {
 fn resolve_placement_parsed(
     cpus_override: Option<u64>,
     sides_override: Option<Sides>,
-    cluster_hud: bool,
     cluster_display: bool,
 ) -> Placement {
-    let (base_cpus, base_sides, base_reason) = match (cluster_hud, cluster_display) {
-        (true, true) => (
-            FALLBACK_LITTLE_CPUS,
-            Sides::Worker,
-            PlacementReason::ClusterHudAndDisplayFallback,
-        ),
-        (true, false) => (
-            FALLBACK_LITTLE_CPUS,
-            Sides::Worker,
-            PlacementReason::ClusterHudFallback,
-        ),
-        (false, true) => (
+    let (base_cpus, base_sides, base_reason) = if cluster_display {
+        (
             FALLBACK_LITTLE_CPUS,
             Sides::Worker,
             PlacementReason::ClusterDisplayFallback,
-        ),
-        (false, false) => (DEFAULT_CPUS, Sides::Seq, PlacementReason::DefaultCore4Seq),
+        )
+    } else {
+        (DEFAULT_CPUS, Sides::Seq, PlacementReason::DefaultCore4Seq)
     };
     let overridden = cpus_override.is_some() || sides_override.is_some();
     Placement {
@@ -201,23 +178,25 @@ fn resolve_placement_parsed(
 }
 
 /// Resolves the final CPU affinity mask and side execution mode:
-/// - Base policy: core 4 + `seq` by default, or `0-2` + `worker` when `ClusterHud=1` or
+/// - Base policy: core 4 + `seq` by default, or `0-2` + `worker` when
 ///   `CcncClusterDisplay=1`.
 /// - Explicit `STRIPNET_CPUS` / `STRIPNET_SIDES` env vars always take highest priority for
 ///   instant A/B testing and rollback.
 pub fn resolve_placement(
     cpus_env: Option<&str>,
     sides_env: Option<&str>,
-    cluster_hud: bool,
     cluster_display: bool,
 ) -> Placement {
-    let fallback = cluster_hud || cluster_display;
-    let base_cpus = if fallback {
+    let base_cpus = if cluster_display {
         FALLBACK_LITTLE_CPUS
     } else {
         DEFAULT_CPUS
     };
-    let base_sides = if fallback { Sides::Worker } else { Sides::Seq };
+    let base_sides = if cluster_display {
+        Sides::Worker
+    } else {
+        Sides::Seq
+    };
     let cpus_override = cpus_env.and_then(|v| match parse_cpus(v) {
         Some(mask) => Some(mask),
         None => {
@@ -232,15 +211,14 @@ pub fn resolve_placement(
             None
         }
     });
-    resolve_placement_parsed(cpus_override, sides_override, cluster_hud, cluster_display)
+    resolve_placement_parsed(cpus_override, sides_override, cluster_display)
 }
 
-/// Low-cost runtime placement watcher that monitors `ClusterHud` and `CcncClusterDisplay`
+/// Low-cost runtime placement watcher that monitors `CcncClusterDisplay`
 /// periodically and triggers transitions whenever placement changes (unless overridden via env).
 pub struct PlacementWatcher {
     cpus_override: Option<u64>,
     sides_override: Option<Sides>,
-    cluster_hud_path: PathBuf,
     cluster_display_path: PathBuf,
     current: Placement,
     dirty: bool,
@@ -252,20 +230,22 @@ impl PlacementWatcher {
     pub fn new(
         cpus_env: Option<&str>,
         sides_env: Option<&str>,
-        cluster_hud_path: PathBuf,
         cluster_display_path: PathBuf,
         now_ns: i64,
         check_interval_ns: i64,
     ) -> Self {
-        let cluster_hud = cluster_hud_enabled_at(&cluster_hud_path);
         let cluster_display = cluster_display_enabled_at(&cluster_display_path);
-        let fallback = cluster_hud || cluster_display;
-        let base_cpus = if fallback {
+
+        let base_cpus = if cluster_display {
             FALLBACK_LITTLE_CPUS
         } else {
             DEFAULT_CPUS
         };
-        let base_sides = if fallback { Sides::Worker } else { Sides::Seq };
+        let base_sides = if cluster_display {
+            Sides::Worker
+        } else {
+            Sides::Seq
+        };
         let cpus_override = cpus_env.and_then(|v| match parse_cpus(v) {
             Some(mask) => Some(mask),
             None => {
@@ -280,12 +260,10 @@ impl PlacementWatcher {
                 None
             }
         });
-        let current =
-            resolve_placement_parsed(cpus_override, sides_override, cluster_hud, cluster_display);
+        let current = resolve_placement_parsed(cpus_override, sides_override, cluster_display);
         Self {
             cpus_override,
             sides_override,
-            cluster_hud_path,
             cluster_display_path,
             current,
             dirty: false,
@@ -300,7 +278,6 @@ impl PlacementWatcher {
         Self::new(
             cpus_env.as_deref(),
             sides_env.as_deref(),
-            params_file("ClusterHud"),
             params_file("CcncClusterDisplay"),
             now_ns,
             PLACEMENT_CHECK_INTERVAL_NS,
@@ -320,7 +297,7 @@ impl PlacementWatcher {
         self.dirty
     }
 
-    /// Re-reads `ClusterHud` and `CcncClusterDisplay` at most once per `check_interval_ns`.
+    /// Re-reads `CcncClusterDisplay` at most once per `check_interval_ns`.
     /// Returns `Some(next)` whenever `next` differs from the last committed placement OR the
     /// thread's kernel affinity is marked unverified (`dirty`), WITHOUT mutating `self.current`
     /// until the caller verifies kernel affinity application and calls `commit(next)`.
@@ -334,12 +311,9 @@ impl PlacementWatcher {
             return None;
         }
         self.last_check_ns = now_ns;
-        let cluster_hud = cluster_hud_enabled_at(&self.cluster_hud_path);
         let cluster_display = cluster_display_enabled_at(&self.cluster_display_path);
-        let next = resolve_placement_parsed(None, None, cluster_hud, cluster_display);
-        if self.dirty
-            || next.cpu_mask != self.current.cpu_mask
-            || next.sides != self.current.sides
+        let next = resolve_placement_parsed(None, None, cluster_display);
+        if self.dirty || next.cpu_mask != self.current.cpu_mask || next.sides != self.current.sides
         {
             Some(next)
         } else {
@@ -377,7 +351,6 @@ pub fn placement() -> Placement {
         resolve_placement(
             cpus_env.as_deref(),
             sides_env.as_deref(),
-            cluster_hud_enabled(),
             cluster_display_enabled(),
         )
     })
@@ -816,9 +789,9 @@ mod tests {
 
     #[test]
     fn placement_policy_defaults_fallback_and_env_override() {
-        // Default: core 4 + seq when both ClusterHud and CcncClusterDisplay are 0
+        // Default: core 4 + seq when CcncClusterDisplay is 0
         assert_eq!(
-            resolve_placement(None, None, false, false),
+            resolve_placement(None, None, false),
             Placement {
                 cpu_mask: 1 << 4,
                 sides: Sides::Seq,
@@ -830,23 +803,9 @@ mod tests {
             "default core 4 seq"
         );
 
-        // ClusterHud=1 (actual carrot_cluster external HUD): fallback to 0-2 + worker
-        assert_eq!(
-            resolve_placement(None, None, true, false),
-            Placement {
-                cpu_mask: 0b0111,
-                sides: Sides::Worker,
-                reason: PlacementReason::ClusterHudFallback,
-            }
-        );
-        assert_eq!(
-            PlacementReason::ClusterHudFallback.as_str(),
-            "cluster_hud fallback 0-2"
-        );
-
         // CcncClusterDisplay=1: preserve automatic fallback to 0-2 + worker
         assert_eq!(
-            resolve_placement(None, None, false, true),
+            resolve_placement(None, None, true),
             Placement {
                 cpu_mask: 0b0111,
                 sides: Sides::Worker,
@@ -858,40 +817,18 @@ mod tests {
             "cluster_display fallback 0-2"
         );
 
-        // Both ClusterHud=1 and CcncClusterDisplay=1: fallback to 0-2 + worker
-        assert_eq!(
-            resolve_placement(None, None, true, true),
-            Placement {
-                cpu_mask: 0b0111,
-                sides: Sides::Worker,
-                reason: PlacementReason::ClusterHudAndDisplayFallback,
-            }
-        );
-        assert_eq!(
-            PlacementReason::ClusterHudAndDisplayFallback.as_str(),
-            "cluster_hud+cluster_display fallback 0-2"
-        );
-
         // Explicit env overrides beat default (instant rollback to 0-2 worker)...
         assert_eq!(
-            resolve_placement(Some("0-2"), Some("worker"), false, false),
+            resolve_placement(Some("0-2"), Some("worker"), false),
             Placement {
                 cpu_mask: 0b0111,
                 sides: Sides::Worker,
                 reason: PlacementReason::EnvOverride,
             }
         );
-        // ...and beat ClusterHud=1 / CcncClusterDisplay=1 (explicit A/B override to core 4 seq)
+        // ...and beat CcncClusterDisplay=1 (explicit A/B override to core 4 seq)
         assert_eq!(
-            resolve_placement(Some("4"), Some("seq"), true, false),
-            Placement {
-                cpu_mask: 1 << 4,
-                sides: Sides::Seq,
-                reason: PlacementReason::EnvOverride,
-            }
-        );
-        assert_eq!(
-            resolve_placement(Some("4"), Some("seq"), false, true),
+            resolve_placement(Some("4"), Some("seq"), true),
             Placement {
                 cpu_mask: 1 << 4,
                 sides: Sides::Seq,
@@ -900,7 +837,7 @@ mod tests {
         );
         // Single env override keeps the other setting from base policy and reports env override
         assert_eq!(
-            resolve_placement(Some("1-2"), None, false, false),
+            resolve_placement(Some("1-2"), None, false),
             Placement {
                 cpu_mask: 0b0110,
                 sides: Sides::Seq,
@@ -908,7 +845,7 @@ mod tests {
             }
         );
         assert_eq!(
-            resolve_placement(None, Some("spawn"), true, false),
+            resolve_placement(None, Some("spawn"), true),
             Placement {
                 cpu_mask: 0b0111,
                 sides: Sides::Spawn,
@@ -917,7 +854,7 @@ mod tests {
         );
         // Invalid env strings fall back cleanly to the base policy
         assert_eq!(
-            resolve_placement(Some("bad"), Some("bogus"), false, false),
+            resolve_placement(Some("bad"), Some("bogus"), false),
             Placement {
                 cpu_mask: 1 << 4,
                 sides: Sides::Seq,
@@ -925,15 +862,7 @@ mod tests {
             }
         );
         assert_eq!(
-            resolve_placement(Some("bad"), Some("bogus"), true, false),
-            Placement {
-                cpu_mask: 0b0111,
-                sides: Sides::Worker,
-                reason: PlacementReason::ClusterHudFallback,
-            }
-        );
-        assert_eq!(
-            resolve_placement(Some("bad"), Some("bogus"), false, true),
+            resolve_placement(Some("bad"), Some("bogus"), true),
             Placement {
                 cpu_mask: 0b0111,
                 sides: Sides::Worker,
@@ -945,10 +874,8 @@ mod tests {
     #[test]
     fn cluster_param_readers_and_dynamic_watcher() {
         let dir = tempfile::tempdir().unwrap();
-        let hud_path = dir.path().join("ClusterHud");
         let disp_path = dir.path().join("CcncClusterDisplay");
 
-        assert!(!cluster_hud_enabled_at(&hud_path));
         assert!(!cluster_display_enabled_at(&disp_path));
         for (raw, want) in [
             ("0\n", false),
@@ -959,9 +886,7 @@ mod tests {
             ("", false),
             ("abc", false),
         ] {
-            std::fs::write(&hud_path, raw).unwrap();
             std::fs::write(&disp_path, raw).unwrap();
-            assert_eq!(cluster_hud_enabled_at(&hud_path), want, "hud raw={raw:?}");
             assert_eq!(
                 cluster_display_enabled_at(&disp_path),
                 want,
@@ -969,29 +894,21 @@ mod tests {
             );
         }
 
-        // Dynamic runtime transitions: 0/0 -> ClusterHud=1 -> both=1 -> ClusterHud=0 -> 0/0
-        std::fs::write(&hud_path, "0").unwrap();
         std::fs::write(&disp_path, "0").unwrap();
-        let mut watcher = PlacementWatcher::new(
-            None,
-            None,
-            hud_path.clone(),
-            disp_path.clone(),
-            10_000_000_000,
-            1_000_000_000,
-        );
+        let mut watcher =
+            PlacementWatcher::new(None, None, disp_path.clone(), 10_000_000_000, 1_000_000_000);
         assert_eq!(watcher.current().cpu_mask, DEFAULT_CPUS);
         assert_eq!(watcher.current().sides, Sides::Seq);
         assert!(!watcher.is_env_overridden());
 
-        // Turn on ClusterHud=1; before interval elapses, poll is rate-limited (no change yet)
-        std::fs::write(&hud_path, "1").unwrap();
+        // Turn on CcncClusterDisplay=1; before interval elapses, poll is rate-limited (no change yet)
+        std::fs::write(&disp_path, "1").unwrap();
         assert_eq!(watcher.poll(10_500_000_000), None);
         // After interval elapses, detects fallback to 0-2 worker without mutating current yet
         let fallback = Placement {
             cpu_mask: FALLBACK_LITTLE_CPUS,
             sides: Sides::Worker,
-            reason: PlacementReason::ClusterHudFallback,
+            reason: PlacementReason::ClusterDisplayFallback,
         };
         assert_eq!(watcher.poll(11_000_000_000), Some(fallback));
         assert_eq!(watcher.current().cpu_mask, DEFAULT_CPUS);
@@ -1003,17 +920,6 @@ mod tests {
         assert_eq!(watcher.current(), fallback);
         assert_eq!(watcher.poll(13_000_000_000), None);
 
-        // Also enable CcncClusterDisplay=1 while ClusterHud=1: cpu_mask/sides unchanged -> None
-        std::fs::write(&disp_path, "1").unwrap();
-        assert_eq!(watcher.poll(14_000_000_000), None);
-        assert_eq!(
-            watcher.current().reason,
-            PlacementReason::ClusterHudAndDisplayFallback
-        );
-
-        // Disable ClusterHud while CcncClusterDisplay=1 remains on -> still 0-2 worker (None)
-        std::fs::write(&hud_path, "0").unwrap();
-        assert_eq!(watcher.poll(15_000_000_000), None);
         assert_eq!(watcher.current().cpu_mask, FALLBACK_LITTLE_CPUS);
         assert_eq!(
             watcher.current().reason,
@@ -1044,17 +950,16 @@ mod tests {
         assert!(!watcher.is_dirty());
         assert_eq!(watcher.poll(20_000_000_000), None);
 
-        // Env override freezes watcher: never touches placement even when ClusterHud toggles
+        // Env override freezes watcher: never touches placement even when CcncClusterDisplay toggles
         let mut env_watcher = PlacementWatcher::new(
             Some("4"),
             None,
-            hud_path.clone(),
             disp_path.clone(),
             20_000_000_000,
             1_000_000_000,
         );
         assert!(env_watcher.is_env_overridden());
-        std::fs::write(&hud_path, "1").unwrap();
+        std::fs::write(&disp_path, "1").unwrap();
         assert_eq!(env_watcher.poll(25_000_000_000), None);
         assert_eq!(env_watcher.current().cpu_mask, 1 << 4);
         assert_eq!(env_watcher.current().reason, PlacementReason::EnvOverride);
@@ -1071,9 +976,20 @@ mod tests {
             let init_nice = current_nice().expect("getpriority");
 
             let r1 = apply_scheduling(single_cpu, DEFAULT_NICE);
-            assert!(r1.policy_ok, "sched_setscheduler failed: {:?}", r1.policy_err);
-            assert_eq!(r1.policy.map(|p| p & !libc::SCHED_RESET_ON_FORK), Some(libc::SCHED_OTHER));
-            assert!(r1.affinity_ok, "sched_setaffinity failed: {:?}", r1.affinity_err);
+            assert!(
+                r1.policy_ok,
+                "sched_setscheduler failed: {:?}",
+                r1.policy_err
+            );
+            assert_eq!(
+                r1.policy.map(|p| p & !libc::SCHED_RESET_ON_FORK),
+                Some(libc::SCHED_OTHER)
+            );
+            assert!(
+                r1.affinity_ok,
+                "sched_setaffinity failed: {:?}",
+                r1.affinity_err
+            );
             assert!(r1.affinity_verified(single_cpu));
             assert_eq!(r1.cpu_mask, Some(single_cpu));
             if init_nice <= DEFAULT_NICE {

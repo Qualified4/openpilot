@@ -826,7 +826,6 @@ window.CarrotTranslations.register("ko", {
     drive_insights_stale_detail: "연결이 복구되는 동안 마지막 정상 값을 유지합니다.",
     carrot_navi_waiting_video: "당근네비 영상 대기 중",
     carrot_navi_intro_preparing_detail: "주행 화면이 준비되면 이 영역에 자동으로 표시됩니다.",
-    carrot_navi_intro_unavailable_detail: "클러스터 사용 중에는 웹 스트림을 시작하지 않습니다.",
     carrot_navi_intro_unsupported_detail: "이 브라우저에서는 영상 스트림을 재생할 수 없습니다.",
     carrot_navi_intro_recovering_detail: "복구가 끝나면 화면이 자동으로 돌아옵니다.",
     drive_stream_busy: "다른 기기에서 사용 중",

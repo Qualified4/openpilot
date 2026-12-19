@@ -9,7 +9,7 @@ export const STYLE_ID = "carrot-hud-overlay-style";
 
 export const CSS = `
 @font-face{
-  font-family:"CarrotClusterHud";
+  font-family:"CarrotVisionHud";
   src:url("${KAIGEN_FONT_URI}") format("truetype");
   font-display:swap;
   font-style:normal;
@@ -31,7 +31,7 @@ html:not([data-carrot-mini-hud="1"]) #carrotMiniHud { display:none !important; }
   width:var(--carrot-viewport-width, 100%);
   height:var(--carrot-viewport-height, 100%);
   container-type:size; container-name:chud;
-  --chud-font:"CarrotClusterHud", "Segoe UI", system-ui, sans-serif;
+  --chud-font:"CarrotVisionHud", "Segoe UI", system-ui, sans-serif;
   --chud-weight:900;
   --chud-white:#fff; --chud-carrot:#14bc68; --chud-limit:#de4840; --chud-amber:#f4ac36; --chud-stroke:#05090c;
   --chud-muted:#96a0ac;

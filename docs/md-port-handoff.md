@@ -163,9 +163,8 @@ Rust가 원본과 다른 부분(지연에 얼마나 기여하는지는 재지 �
    - [x] B16 모델·지연 관측 세 가지: `a6f80fa52`, `afac882fa`, `4a82d2dc5`. 기기 확인 없음.
    - [ ] B04·B05 eGPU 출력 복구와 오류 분류. USB 외장 GPU 전용이라 폰을 쓰는 시험 차량에서는 확인할 수 없다
    - [x] B11 Wi-Fi 공존: `1e5d461b6`
-   - [ ] B09 계기판 Wi-Fi 화면: 원본 `b7b463a20`(10-20)이 ESP32-S3 화면 지원을 통째로 지웠다. Rust는 `cluster-wifi` 크레이트와 `cluster` 7개 파일(`usb/wifi.rs`, `display.rs`, `frame.rs`, `h264.rs`, `runtime/entry.rs`, `output/factory.rs`, `autorun/{entry,native,usb}.rs`)에 남아 있다. 지우는 작업이고 시험 차량에는 그 화면이 없다
 2. **시험 차량에 해당하는 A 항목:** A01–A04(자동 방향지시등 일체), A14(Jetlink 입력 경로), A13(모델 라이브러리). A01–A04는 아래 "자동 방향지시등을 옮기기 전에 알아야 할 것"을 먼저 읽는다.
-3. **화면·관측:** B06–B10 (B15·B16은 끝남)
+3. **화면·관측:** B06–B07 (B15·B16은 끝남)
 4. **다른 차종과 부가 기능:** A05(페달), A06·A07(테슬라), A09(B1), A10–A12(지도·내비·음성 비서)
    - [x] A03 SPAS CAN 점등: 세션 `528365267`, 차량 연결·시험 모드 `294f2641c`, 정책·회전 추적 `87d127d46`, 내비 회전 의도 `8fd4cbc85`, 리모컨 탭 `634b3bacf`. 음성 차선변경(A12)만 빠짐. 기기 확인 없음(`CanfdBlinkerControl` 꺼져 있으면 동작 없음)
    - [x] A08 Bluetooth 리모컨 즉시 방향지시등: `4540ba227`. 원본 `test_fast_blinker.py` 8개를 옮겨 통과. 기기 확인 없음
@@ -175,7 +174,7 @@ Rust가 원본과 다른 부분(지연에 얼마나 기여하는지는 재지 �
    - [x] 워커 일반화: `card/src/blink` → `crates/blink`(`ba763191b`), TBT·관측·경계·음성·표시(`ba03c2b5c`, `331f698e5`). `test_blinker_tbt.py` 통과
    - [x] A09 B1 BLE: bluez GATT·헤드리스 페어링·출력 소유권(`8c5d28a61`), carrot-server `src/b1/` 모니터·워커 스레드(`98dfc1191`). 기기·보드 확인 없음
    - [x] B1 펌웨어 자동 갱신: `4017f4823`. 번들 `CarrotB1.bin` 검증 테스트 통과
-   - [x] B07 점등 표시 배지(HUD)·B1 연결 배지(C3·C4): `d7d4c525f`. 계기판(cluster) 쪽 점등 표시는 B08과 함께
+   - [x] B07 점등 표시 배지(HUD)·B1 연결 배지(C3·C4): `d7d4c525f`.
    - [ ] CANable/PEAK USB 출력의 comma 쪽 `blink_protocol.Sender`(jetlink BEGIN/ACK/DATA 0x4030–0x4032, 추론 텔레메트리의 `carrot_blinker`). Jetson 쪽 `blink_can.py`는 Python 그대로. 실주행 중인 폰 jetlink 교환을 건드리므로 따로 신중히
    - [ ] 음성 점등 CAN 출력(`voice_indicator.py`)은 A12와 함께
    - [x] A05 레이 EV 콤마페달: `97210443c`. card 감지·센서·명령, controlsd 게인, 설정 화면·문서. 기기 확인 없음

@@ -49,9 +49,9 @@ pub(super) async fn run(mut launch: Launch) -> Result<(), Error> {
     .await;
     let (sink, stream) = websocket.split();
     let sink = Arc::new(Mutex::new(sink));
-    let (mode, takeover, hud) = match launch.mode {
-        Mode::State { takeover } => (None, takeover, false),
-        Mode::Media { include_map, hud } => (Some(include_map), false, hud),
+    let (mode, takeover) = match launch.mode {
+        Mode::State { takeover } => (None, takeover),
+        Mode::Media { include_map } => (Some(include_map), false),
     };
     let pending = launch
         .bridge
@@ -81,9 +81,6 @@ pub(super) async fn run(mut launch: Launch) -> Result<(), Error> {
         launch.bridge.borrow_mut().unregister(launch.id);
         return Ok(());
     }
-    if hud {
-        launch.bridge.borrow_mut().profile(true);
-    }
     let mut tasks = JoinSet::new();
     let sender_sink = Arc::clone(&sink);
     tasks.spawn_local(async move {
@@ -106,9 +103,6 @@ pub(super) async fn run(mut launch: Launch) -> Result<(), Error> {
         },
     };
     launch.bridge.borrow_mut().unregister(launch.id);
-    if hud {
-        launch.bridge.borrow_mut().profile(false);
-    }
     tasks.abort_all();
     while tasks.join_next().await.is_some() {}
     socket::finish(sink, result, launch.stop).await

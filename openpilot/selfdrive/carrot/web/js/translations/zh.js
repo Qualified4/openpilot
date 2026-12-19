@@ -735,7 +735,6 @@ window.CarrotTranslations.register("zh", {
     drive_insights_stale_detail: "连接恢复期间保留最后一次有效数据。",
     carrot_navi_waiting_video: "正在等待 Carrot 导航画面",
     carrot_navi_intro_preparing_detail: "驾驶画面准备完成后，会自动显示在此区域。",
-    carrot_navi_intro_unavailable_detail: "组合仪表启用期间不会启动网页视频流。",
     carrot_navi_intro_unsupported_detail: "此浏览器无法播放导航视频流。",
     carrot_navi_intro_recovering_detail: "恢复完成后画面会自动返回。",
     drive_stream_busy: "正在另一台设备上使用",

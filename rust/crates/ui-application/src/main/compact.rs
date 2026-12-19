@@ -179,15 +179,9 @@ impl Compact {
         }
         if started {
             let plot = context.params.integer("ShowPlotMode")?;
-            let connected = context.params.boolean("ClusterHudConnected")?;
-            self.road.get_mut::<Road>()?.set_cluster_hud_connected(
-                connected,
-                context.ui.borrow().slow.show_camera_with_cluster,
-            );
-            let effective = if connected { 0 } else { plot };
-            if effective != self.show_plot_mode {
-                self.show_plot_mode = effective;
-                if effective > 0 {
+            if plot != self.show_plot_mode {
+                self.show_plot_mode = plot;
+                if plot > 0 {
                     self.scroll(3)?;
                 } else {
                     self.in_plot_mode = false;

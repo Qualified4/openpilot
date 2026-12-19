@@ -12,12 +12,6 @@ an unavailable big core or a hotplug race falls back to little cores. This cover
 render/USB/native-encoder threads and the software encoder child. Offroad restores
 nice0 when permitted; older limits that prohibit this retain nice19 on little cores.
 
-USB rendering, encoding and controller rate are fixed at10 FPS, or5 FPS while
-UsbGpuActive. Runtime changes restart H.264 when its encoder rate changes;
-JPEG/PNG update their cap and controller rate in place. ClusterHudLiveFps and
-ClusterHudCoreMode are removed from Params and the settings catalog; old FPS/core
-environment overrides are ignored. ClusterNaviMapFps remains a separate setting.
-
 Parked C4 comparisons used whole-core /proc/stat, with continuous P/zero-speed/
 controls-disabled/onroad guards, automatic restoration and five-second settles.
 All application threads received the trial placement and nice19. A temporary
@@ -269,7 +263,7 @@ The UI still starts on core0 before creating its window and retries affinity
 changes after OSError. Cores0..3 remain online during power saving.
 
 The common TICI path covers C3/C3X/C4; it is not gated by the eGPU model.
-External cluster HUD affinity/FPS, setup/updater apps, models, AGNOS, Bluetooth,
+Setup/updater apps, models, AGNOS, Bluetooth,
 camera synchronization limits and pose validity policy are unchanged.
 No new user setting is introduced. No radar detection, lead-selection or
 replay code changes are part of this trial.

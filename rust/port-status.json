@@ -98,23 +98,6 @@
       "runtime_scope": "Owned original msgq/Cereal/Params full-Car comparison: latest six-brand batch passes 17 scenarios/1360 measured steps per architecture, normal host nominal100Hz and separately paced ARM/QEMU under unchanged SIMULATION=1 policy; earlier14 scenarios/1120 steps per architecture are retained on their separately hashed builds. Registered278/279 identities,273 parameterizable; five source missing-torque failures, GM pedal missing-message failures and23 VW MQB first-update failures remain explicit, and PSA is separately blocked. Source-equivalent SecOC warning/order correction passes354 cases; offline linkage against exact published AGNOS19.8 libraries passes. Fresh-runner CI, full-runtime startup/upload, production selection and device/performance acceptance remain pending; project-owned C++ msgq transport is still an explicit temporary dependency"
     },
     {
-      "name": "carrot_cluster",
-      "source_kind": "PythonProcess",
-      "source_entrypoint": "openpilot.selfdrive.carrot.cluster_autorun",
-      "status": "native_runtime_host_validated_and_arm_linked",
-      "implementation": "rust/crates/cluster and sdl2; native autorun, live/random/gamepad/route/navigation inputs, renderer, USB display, H264/JPEG/PNG output, replay helpers, scheduling and cleanup",
-      "native_dependencies": [
-        "external raylib and EGL/GLES/GL",
-        "external SDL2/SDL2_ttf and font assets",
-        "libusb and Linux USB/ION/VIDC",
-        "external FFmpeg, libyuv and libjpeg-turbo",
-        "native Rust msgq/VisionIPC and libzmq"
-      ],
-      "runtime_scope": "147 focused tests across 59 executables, source pixel and protocol controls, owned live IPC, normal autorun/retry/interrupt/Params/helper cleanup; integrated AArch64 native-media binaries pass AGNOS loader help paths and 15-object ELF closure. Physical display/USB/encoder operation, complete sealed runtime and user device acceptance remain pending.",
-      "evidence": "docs/naver/rust-cluster-253.md",
-      "production_replaced": false
-    },
-    {
       "name": "carrot_man",
       "source_kind": "PythonProcess",
       "source_entrypoint": "openpilot.selfdrive.carrot.carrot_man",
@@ -1159,7 +1142,7 @@
       "native_dependencies": [
         "Linux shared memory, socket, mmap, signal and optional ION APIs through libc/nix"
       ],
-      "runtime_scope": "Native consumers are used by the integrated runtime and owned logger/manager/upload and cluster controls; final release package and physical ION/device acceptance remain pending",
+      "runtime_scope": "Native consumers are used by the integrated runtime and owned logger/manager/upload controls; final release package and physical ION/device acceptance remain pending",
       "production_replaced": false
     },
     {

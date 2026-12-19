@@ -26,26 +26,21 @@ impl MapReader {
             .map_err(|error| Error::typed("SourceNativeIntegerFatal", format!("{key}: {error}")))
     }
     pub fn read(&self) -> Result<MapConfig, Error> {
-        let theme = match self.read_int("ClusterNaviMapTheme")? {
+        let theme = match self.read_int("CarrotNaviMapTheme")? {
             0 => "auto",
             2 => "light",
             _ => "dark",
         };
-        let map_type = if self.read_int("ClusterNaviMapType")? == 1 {
+        let map_type = if self.read_int("CarrotNaviMapType")? == 1 {
             "satellite"
         } else {
             "normal"
         };
-        let hz = match self.read_int("ClusterNaviMapFps")? {
+        let hz = match self.read_int("CarrotNaviMapFps")? {
             0 => 5,
             2 => 20,
             3 => 30,
             _ => 10,
-        };
-        let screen_center_y_ratio = if self.read_int("CarrotNaviHudMapProfile")? == 1 {
-            0.68
-        } else {
-            0.8
         };
         Ok(MapConfig {
             theme: self
@@ -64,7 +59,7 @@ impl MapReader {
                 30 => 6000,
                 _ => 3000,
             },
-            screen_center_y_ratio,
+            screen_center_y_ratio: 0.8,
         })
     }
 }

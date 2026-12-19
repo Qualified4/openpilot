@@ -367,6 +367,6 @@ into a separate clean environment.
 The adjacent original `selfdrive/carrot/server/features/stream.py` remains the
 server owner's integration boundary: raw POST bytes and Content-Type go to
 fixed `http://127.0.0.1:5001/stream`, with total five-second timeout,
-ClusterHud409, timeout504/network502 and diagnostic events. This read-only audit
+timeout504/network502 and diagnostic events. This read-only audit
 does not implement that primary server proxy. Full manager startup, log upload,
 target packaging and user device acceptance remain global delivery gates.

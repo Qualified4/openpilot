@@ -22,7 +22,7 @@
 > [런타임 범위와 테스트 경계](naver/RUNTIME.md)를 참고한다.
 
 > 후면단속 추가 처리: 외부 TMAP SDI 75/76은 마지막 50m 접근에서 위치를 기억하고
-> `AutoNaviRearCameraHoldDistance`(기본 100m, 0~300m/10m 단위)만큼 통과 후에도 상한을 유지한다.
+> `AutoNaviRearCameraHoldDistance`(기본 100m, 0–300m/10m 단위)만큼 통과 후에도 상한을 유지한다.
 > 카운트다운은 원래 카메라 지점에서 끝나고, 화면의 후면단속 유지 거리는 별도로 표시한다.
 > 공유 `CarrotServ`에서 7713/7714 모두 적용하며 순정 CAN에는 후면 종류를 추정해 적용하지 않는다.
 > 세부 전환 조건은 [7714 비교 문서의 추가 처리](carrot_navi_7714_branch_comparison.md)를 참고한다.
@@ -200,7 +200,7 @@ heartbeat는 SDI 필드를 다시 쓰지 않기 때문에, 그 사이 들어온 
 `/api/navi/ws/v2/json/<session_id>/lane_current` item의 `value.road_category`로 보내야 한다. 같은 envelope
 형태에서 `name`, `stream_handle`, `sequence`, `value`를 해당 stream에 맞게 바꾼다.
 
-`road_category`는 현재 주행 링크의 도로 등급 코드다. 이 저장소에는 0~9 전체 enum 표가 없으며 제어
+`road_category`는 현재 주행 링크의 도로 등급 코드다. 이 저장소에는 0–9 전체 enum 표가 없으며 제어
 코드가 확정적으로 해석하는 의미는 `0/1 = 고속도로 계열`, `2 이상 = 그 밖의 도로`뿐이다. 따라서 제어
 관점에서는 다음처럼 취급해야 한다.
 
@@ -278,7 +278,7 @@ SDI를 지울 때는 더 큰 sequence로 `present: false`, `value: null`, 비어
 | 현재 TBT | `nTBTTurnType/nTBTDist` | `guidance_current.turn_type/distance_m` | 지원 turn type이 `xTurnInfo`로 변환되고 `AutoTurnControl`이 2 또는 3일 때 속도 목표 계산 | `atc` / 주황 `turn` |
 | 다음 TBT | `nTBTTurnTypeNext/nTBTDistNext` | `guidance_next` | 현재 거리 + 다음 거리를 사용하고 같은 ATC 설정 적용 | `atc2` / 주황 `turn` |
 | route 곡률 | `route`/`vrtx`, 최대 4096점 | route polyline, 최대 256점 | 동일 경로 곡률 계산. `TurnSpeedControlMode=2`는 TBT ±500 m, mode 3/4는 항상. 기본값 mode 1에서는 route 감속 미적용 | `route` / 주황 `route` |
-| 신호등 | `sinf/ssinf` | `traffic_signal` | `TrafficLight` shared-memory param과 cluster/UI 표시에만 전달. `desiredSpeed`나 longitudinal stop target에는 직접 연결되지 않음 | 감속 source 없음 |
+| 신호등 | `sinf/ssinf` | `traffic_signal` | `TrafficLight` shared-memory param과 UI 표시에만 전달. `desiredSpeed`나 longitudinal stop target에는 직접 연결되지 않음 | 감속 source 없음 |
 
 공통 감속 속도는 목표 지점의 안전속도와 안전시간을 기준으로
 `sqrt(v_target^2 + 2 * decel_rate * decel_distance)` 형태로 계산한다. 모든 후보 중 최솟값을
@@ -501,8 +501,6 @@ secondary SDI/route 확장은 이 primary gate 문제를 고치지 않는다.
 - 7713 rgdata는 양수 timestamp가 있을 때 하나의 전역 `last timestamp`보다 큰지만 검사한다. timestamp가
   없거나 0이면 검사하지 않으며, client 재접속 때 counter를 reset하지 않는다.
 - 7714는 새 협상마다 session을 만들고 item stream별 strictly increasing sequence를 검사한다.
-- 7714 cluster raw 패널은 별도로 speed 등 일반 item 6초, status 10초, route 30초 TTL을 적용하지만,
-  이 UI TTL은 `CarrotServ` control parser에는 적용되지 않는다.
 
 ### route
 
@@ -533,7 +531,7 @@ secondary SDI/route 확장은 이 primary gate 문제를 고치지 않는다.
 `atc`, `atc2`, `cam`, `hda`, `hda_section`, `hda_bump`, `school`, `bump`, `section`, `police`, `waze`,
 `road`, `vturn`, `route`, `model`, `gas`
 
-on-road UI, mici UI, cluster live UI의 보조속도 영역은 선택된 감속 이유와 목표속도만 표시한다. 제어용
+on-road UI, mici UI의 보조속도 영역은 선택된 감속 이유와 목표속도만 표시한다. 제어용
 `desiredSource` 값 자체는 바꾸지 않으며, cruise가 꺼졌을 때 차량 내비 속도를 보조속도처럼 강제로 표시하지 않는다.
 
 - `0 < desiredSpeed < 200`
@@ -545,7 +543,7 @@ on-road UI, mici UI, cluster live UI의 보조속도 영역은 선택된 감속 
 
 내비 상태 표시는 보조속도와 별개다. 외부 내비가 연결되면 주황 `NAVI`를 차량 CAN 내비보다 우선하고,
 그렇지 않은 상태에서 Hyundai CAN-FD `0x4BE`가 한 번이라도 수신되면 라벤더 `vNAVI`를 표시한다.
-두 표시는 디바이스와 USB 클러스터에서 기존 위치보다 글자 한 칸 정도 왼쪽에 배치한다.
+두 표시는 디바이스에서 기존 위치보다 글자 한 칸 정도 왼쪽에 배치한다.
 외부 내비 연결은 감속 상태인 `activeCarrot`로 추정하지 않는다. 7713 legacy 경로는 최근 송신자 주소인
 `carrotMan.remote`, 7714 경로는 alive/valid인 `carrotNavi.connected`를 사용한다. 따라서 차량 CAN의
 카메라·구간단속·방지턱·school 후보가 `activeCarrot=3/4/5/6`을 만들더라도 `vNAVI`가 `NAVI`로 바뀌지
@@ -667,12 +665,6 @@ km/h다.
   떨어져 표시되지 않는다. 실제 감속 winner의 `route` label은 별도 로직이므로 표시 가능하다.
 - speed limit box는 방지턱(type 22)을 제외한 모든 `xSpdType`을 세분하지 않고 `CAM`으로 표시한다.
   section도 이 box에서는 CAM이다. winner source 표시에서는 `section`으로 구분된다.
-- 7714 전용 cluster 내비 패널은 raw SDI를 `SDI/SDI 2`, raw section을 `SECTION`, route presence를
-  `ROUTE`로 표시한다. 7713은 이 raw `carrotNavi` 패널의 입력이 아니다. 이 패널 표시는 실제
-  `desiredSpeed` winner 여부와 무관하다.
-- cluster의 raw SDI/section 표시는 전체 off-route를 함께 확인하지 않고, section은 `sectionActive`만
-  확인하여 suspended/section off-route도 반영하지 않는다. 따라서 control parser가 감속을 억제해도
-  패널에는 SDI 또는 SECTION이 보일 수 있다.
 
 ## 검증 근거
 

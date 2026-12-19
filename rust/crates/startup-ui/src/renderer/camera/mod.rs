@@ -9,24 +9,16 @@ impl Renderer {
     pub fn flush_camera(&mut self) {
         self.surface.pin_mut().flush_camera();
     }
-    pub fn release_cluster_camera_shader(&mut self, external: bool) -> Result<(), Error> {
-        if let Some(shader) = self.camera_shaders[4 + usize::from(external)].take() {
-            self.surface.pin_mut().shader_unload(shader)?;
-        }
-        Ok(())
-    }
     pub fn camera_shader(&mut self, style: Style, external: bool) -> Result<u32, Error> {
         let kind = match style {
             Style::Large => 0,
             Style::Compact { .. } => 1,
-            Style::Cluster => 2,
         };
         let index = kind * 2 + usize::from(external);
         if let Some(shader) = self.camera_shaders[index] {
             return Ok(shader);
         }
         let fragment = match style {
-            Style::Cluster => shaders::cluster_fragment(external),
             Style::Large => shaders::fragment(false, external),
             Style::Compact { .. } => shaders::fragment(true, external),
         };

@@ -41,8 +41,8 @@ impl Nv12Band {
     ) -> Option<Self> {
         if width == 0
             || height < 2
-            || width % 2 != 0
-            || height % 2 != 0
+            || !width.is_multiple_of(2)
+            || !height.is_multiple_of(2)
             || stride < width
             || uv_offset < stride.checked_mul(height)?
             || y_min > y_max
@@ -80,7 +80,7 @@ impl Nv12Band {
 /// `base_addr` must be an 8-byte-aligned exposed provenance address of a live mapping of at least
 /// `data_len` bytes, and `offset + dst.len() <= data_len`.
 unsafe fn copy_atomic_range(base_addr: usize, data_len: usize, offset: usize, dst: &mut [u8]) {
-    debug_assert!(base_addr != 0 && base_addr % 8 == 0);
+    debug_assert!(base_addr != 0 && base_addr.is_multiple_of(8));
     debug_assert!(offset.checked_add(dst.len()).is_some_and(|e| e <= data_len));
     let word_end = data_len / 8 * 8;
     let base = std::ptr::with_exposed_provenance::<u8>(base_addr);
@@ -90,7 +90,7 @@ unsafe fn copy_atomic_range(base_addr: usize, data_len: usize, offset: usize, ds
     let word_region_end = end.min(word_end);
 
     // 1. Leading unaligned prefix inside the first 8-byte atomic word.
-    if pos < word_region_end && pos % 8 != 0 {
+    if pos < word_region_end && !pos.is_multiple_of(8) {
         let word_off = pos & !7;
         let word = AtomicU64::from_ptr(base.add(word_off).cast::<u64>() as *mut u64)
             .load(Ordering::Relaxed)
@@ -105,8 +105,8 @@ unsafe fn copy_atomic_range(base_addr: usize, data_len: usize, offset: usize, ds
     // 2. Bulk aligned 8-byte atomic words.
     let aligned_end = word_region_end & !7;
     while pos < aligned_end {
-        let word = AtomicU64::from_ptr(base.add(pos).cast::<u64>() as *mut u64)
-            .load(Ordering::Relaxed);
+        let word =
+            AtomicU64::from_ptr(base.add(pos).cast::<u64>() as *mut u64).load(Ordering::Relaxed);
         dst[out..out + 8].copy_from_slice(&word.to_ne_bytes());
         pos += 8;
         out += 8;
@@ -491,10 +491,10 @@ pub fn run() -> anyhow::Result<()> {
         ) else {
             continue;
         };
-        if !u64::try_from(now)
+        if u64::try_from(now)
             .ok()
             .and_then(|t| t.checked_sub(published))
-            .is_some_and(|age| age <= MAX_HOLD_NS as u64)
+            .is_none_or(|age| age > MAX_HOLD_NS as u64)
         {
             continue;
         }
@@ -502,9 +502,10 @@ pub fn run() -> anyhow::Result<()> {
             continue;
         };
         let frame_eof_boot = frame.eof;
-        let (Ok(eof), Ok(model_eof)) =
-            (i64::try_from(frame_eof_boot), i64::try_from(model.timestamp_eof))
-        else {
+        let (Ok(eof), Ok(model_eof)) = (
+            i64::try_from(frame_eof_boot),
+            i64::try_from(model.timestamp_eof),
+        ) else {
             continue;
         };
         let stamp = eof - offset.value;
@@ -562,7 +563,12 @@ pub fn run() -> anyhow::Result<()> {
                     // bounds-checked within `layout.len`, and producer recycling is verified
                     // around the copy via `drop_reason`.
                     unsafe {
-                        copy_nv12_band_atomic(frame.buf.data_address, layout.len, band, &mut pixels);
+                        copy_nv12_band_atomic(
+                            frame.buf.data_address,
+                            layout.len,
+                            band,
+                            &mut pixels,
+                        );
                     }
                 } else {
                     retained.copy_into(&mut pixels)?;
@@ -792,7 +798,17 @@ mod tests {
         assert!(frames.frames.is_empty());
         assert!(last_eof_boot.is_none());
         assert!(daemon.last_stamp.is_none());
-        let side = || filter_input("unknown", "unknown", 0., 0., jump_now, false, "lane_prob_dip");
+        let side = || {
+            filter_input(
+                "unknown",
+                "unknown",
+                0.,
+                0.,
+                jump_now,
+                false,
+                "lane_prob_dip",
+            )
+        };
         let pkt = daemon.packet(
             1,
             jump_now,
@@ -825,10 +841,7 @@ mod tests {
             10_182_000_000 + true_offset,
         ]
         .into_iter();
-        let mut offset = init_boottime_offset(
-            || init_m.next().unwrap(),
-            || init_b.next().unwrap(),
-        );
+        let mut offset = init_boottime_offset(|| init_m.next().unwrap(), || init_b.next().unwrap());
         assert_eq!(
             offset,
             BoottimeOffset {
@@ -872,7 +885,17 @@ mod tests {
         );
         assert!(frames.frames.is_empty());
         assert_eq!(daemon.last_stamp, Some(initial_stamp));
-        let side = || filter_input("unknown", "unknown", 0., 0., initial_stamp, false, "lane_prob_dip");
+        let side = || {
+            filter_input(
+                "unknown",
+                "unknown",
+                0.,
+                0.,
+                initial_stamp,
+                false,
+                "lane_prob_dip",
+            )
+        };
         let pkt = daemon.packet(
             1,
             initial_stamp,
@@ -977,7 +1000,12 @@ mod tests {
         // Defense B independently prevents false restart even if converted `stamp` shifts
         // by -1 us while raw BOOTTIME EOF is identical.
         assert_eq!(
-            check_camera_eof(&mut last_eof_boot, &mut daemon, frame42_eof, stamp42 - 1_000),
+            check_camera_eof(
+                &mut last_eof_boot,
+                &mut daemon,
+                frame42_eof,
+                stamp42 - 1_000
+            ),
             FrameEofAction::Duplicate
         );
         assert_eq!(daemon.last_stamp, Some(stamp42));
@@ -1027,9 +1055,8 @@ mod tests {
         // 8-byte aligned backing allocation simulating VisionIPC mmap.
         let words = len.div_ceil(8);
         let mut aligned_src = vec![0u64; words];
-        let src_bytes: &mut [u8] = unsafe {
-            std::slice::from_raw_parts_mut(aligned_src.as_mut_ptr().cast::<u8>(), len)
-        };
+        let src_bytes: &mut [u8] =
+            unsafe { std::slice::from_raw_parts_mut(aligned_src.as_mut_ptr().cast::<u8>(), len) };
         let mut seed = 0x1234_5678u32;
         for b in src_bytes.iter_mut() {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -1053,7 +1080,10 @@ mod tests {
         };
 
         // Stale inputs -> strip_y_bounds returns None (0 bytes copied)
-        assert_eq!(daemon.strip_y_bounds(&model, stamp, stamp, width, height), None);
+        assert_eq!(
+            daemon.strip_y_bounds(&model, stamp, stamp, width, height),
+            None
+        );
 
         daemon.latest.calibration = Some((
             Calibration {
@@ -1100,7 +1130,8 @@ mod tests {
             copy_nv12_band_atomic(src_addr, len, band, &mut partial_pixels);
         }
         let full_img = Nv12::from_buffer(src_bytes, width, height, stride, uv_offset).unwrap();
-        let part_img = Nv12::from_buffer(&partial_pixels, width, height, stride, uv_offset).unwrap();
+        let part_img =
+            Nv12::from_buffer(&partial_pixels, width, height, stride, uv_offset).unwrap();
 
         let camera = crate::daemon::road_camera("mici", "os04c10").unwrap();
         let k = crate::daemon::intrinsics(camera, width, height);
@@ -1210,9 +1241,7 @@ mod tests {
         };
 
         let dir = tempfile::tempdir().unwrap();
-        let hud_path = dir.path().join("ClusterHud");
         let disp_path = dir.path().join("CcncClusterDisplay");
-        std::fs::write(&hud_path, "0").unwrap();
         std::fs::write(&disp_path, "0").unwrap();
 
         let ok_sched = |mask: u64, nice: i32| AppliedScheduling {
@@ -1249,14 +1278,8 @@ mod tests {
             cpu_mask: Some(actual_mask),
         };
 
-        let mut watcher = PlacementWatcher::new(
-            None,
-            None,
-            hud_path.clone(),
-            disp_path.clone(),
-            10_000_000_000,
-            1_000_000_000,
-        );
+        let mut watcher =
+            PlacementWatcher::new(None, None, disp_path.clone(), 10_000_000_000, 1_000_000_000);
         let initial_sides = apply_startup_placement(&mut watcher, true, ok_sched);
         assert_eq!(initial_sides, Sides::Seq);
         let mut recogniser = Recogniser::new(load_model().unwrap());
@@ -1264,10 +1287,12 @@ mod tests {
         assert_eq!(recogniser.sides, Sides::Seq);
         assert!(!recogniser.has_worker());
 
-        // 1. ClusterHud turns ON while cpuset refuses 0-2 (EINVAL, stays on core 4).
+        // 1. CcncClusterDisplay turns ON while cpuset refuses 0-2 (EINVAL, stays on core 4).
         //    Must keep Seq (no worker on core 4) and leave watcher uncommitted for retry.
-        std::fs::write(&hud_path, "1").unwrap();
-        let next = watcher.poll(11_000_000_000).expect("detect ClusterHud=1");
+        std::fs::write(&disp_path, "1").unwrap();
+        let next = watcher
+            .poll(11_000_000_000)
+            .expect("detect CcncClusterDisplay=1");
         assert_eq!(next.cpu_mask, FALLBACK_LITTLE_CPUS);
         assert_eq!(next.sides, Sides::Worker);
         assert!(!apply_placement_transition(
@@ -1283,7 +1308,9 @@ mod tests {
         assert_eq!(watcher.current().sides, Sides::Seq);
 
         // 2. Next 1 Hz poll retries automatically; kernel readback mismatch must also defer.
-        let retry1 = watcher.poll(12_000_000_000).expect("auto-retry after EINVAL");
+        let retry1 = watcher
+            .poll(12_000_000_000)
+            .expect("auto-retry after EINVAL");
         assert_eq!(retry1, next);
         assert!(!apply_placement_transition(
             &mut watcher,
@@ -1309,13 +1336,18 @@ mod tests {
         assert_eq!(recogniser.sides, Sides::Worker);
         assert_eq!(watcher.current().cpu_mask, FALLBACK_LITTLE_CPUS);
         assert_eq!(watcher.current().sides, Sides::Worker);
-        assert_eq!(watcher.current().reason, PlacementReason::ClusterHudFallback);
+        assert_eq!(
+            watcher.current().reason,
+            PlacementReason::ClusterDisplayFallback
+        );
         assert_eq!(watcher.poll(14_000_000_000), None);
 
-        // 4. ClusterHud turns OFF; if core 4 affinity is temporarily refused, drop existing
+        // 4. CcncClusterDisplay turns OFF; if core 4 affinity is temporarily refused, drop existing
         //    worker safely, stay in Worker on 0-2, and retry until core 4 succeeds.
-        std::fs::write(&hud_path, "0").unwrap();
-        let back = watcher.poll(15_000_000_000).expect("detect ClusterHud=0");
+        std::fs::write(&disp_path, "0").unwrap();
+        let back = watcher
+            .poll(15_000_000_000)
+            .expect("detect CcncClusterDisplay=0");
         assert_eq!(back.cpu_mask, DEFAULT_CPUS);
         assert_eq!(back.sides, Sides::Seq);
         assert!(!apply_placement_transition(
@@ -1329,7 +1361,9 @@ mod tests {
         assert_eq!(recogniser.sides, Sides::Worker);
         assert_eq!(watcher.current().cpu_mask, FALLBACK_LITTLE_CPUS);
 
-        let back_retry = watcher.poll(16_000_000_000).expect("auto-retry return to core 4");
+        let back_retry = watcher
+            .poll(16_000_000_000)
+            .expect("auto-retry return to core 4");
         assert!(apply_placement_transition(
             &mut watcher,
             &mut recogniser,
@@ -1343,18 +1377,13 @@ mod tests {
         assert_eq!(watcher.current().sides, Sides::Seq);
         assert_eq!(watcher.poll(17_000_000_000), None);
 
-        // 5. Startup failure when ClusterHud=1 must defer Worker (stay Seq) and retry at 1 Hz.
-        std::fs::write(&hud_path, "1").unwrap();
-        let mut boot_watcher = PlacementWatcher::new(
-            None,
-            None,
-            hud_path,
-            disp_path,
-            20_000_000_000,
-            1_000_000_000,
-        );
-        let boot_sides =
-            apply_startup_placement(&mut boot_watcher, true, |_, nice| refused_sched(DEFAULT_CPUS, nice));
+        // 5. Startup failure when CcncClusterDisplay=1 must defer Worker (stay Seq) and retry at 1 Hz.
+        std::fs::write(&disp_path, "1").unwrap();
+        let mut boot_watcher =
+            PlacementWatcher::new(None, None, disp_path, 20_000_000_000, 1_000_000_000);
+        let boot_sides = apply_startup_placement(&mut boot_watcher, true, |_, nice| {
+            refused_sched(DEFAULT_CPUS, nice)
+        });
         assert_eq!(boot_sides, Sides::Seq);
         assert_eq!(boot_watcher.current().cpu_mask, DEFAULT_CPUS);
         assert_eq!(boot_watcher.current().sides, Sides::Seq);
@@ -1366,16 +1395,14 @@ mod tests {
     }
 
     #[test]
-    fn placement_transition_restores_original_core_after_partial_mask_and_hud_revert() {
+    fn placement_transition_restores_original_core_after_partial_mask_and_display_revert() {
         use crate::tail::{
             AppliedScheduling, PlacementReason, PlacementWatcher, Sides, DEFAULT_CPUS,
             FALLBACK_LITTLE_CPUS,
         };
 
         let dir = tempfile::tempdir().unwrap();
-        let hud_path = dir.path().join("ClusterHud");
         let disp_path = dir.path().join("CcncClusterDisplay");
-        std::fs::write(&hud_path, "0").unwrap();
         std::fs::write(&disp_path, "0").unwrap();
 
         let ok_sched = |mask: u64, nice: i32| AppliedScheduling {
@@ -1402,24 +1429,20 @@ mod tests {
         };
 
         // 1. Confirm default core 4 / Seq at startup.
-        let mut watcher = PlacementWatcher::new(
-            None,
-            None,
-            hud_path.clone(),
-            disp_path.clone(),
-            10_000_000_000,
-            1_000_000_000,
-        );
+        let mut watcher =
+            PlacementWatcher::new(None, None, disp_path.clone(), 10_000_000_000, 1_000_000_000);
         let initial_sides = apply_startup_placement(&mut watcher, true, ok_sched);
         assert_eq!(initial_sides, Sides::Seq);
         assert!(!watcher.is_dirty());
         let mut recogniser = Recogniser::new(load_model().unwrap());
         recogniser.set_sides(initial_sides);
 
-        // 2. Enable ClusterHud=1 -> requests 0-2, but kernel only allows CPU 0 (partial mask 0x1).
+        // 2. Enable CcncClusterDisplay=1 -> requests 0-2, but kernel only allows CPU 0 (partial mask 0x1).
         //    Verification fails (0x1 != 0x7), so Seq stays active and watcher is marked dirty.
-        std::fs::write(&hud_path, "1").unwrap();
-        let to_fallback = watcher.poll(11_000_000_000).expect("detect ClusterHud=1");
+        std::fs::write(&disp_path, "1").unwrap();
+        let to_fallback = watcher
+            .poll(11_000_000_000)
+            .expect("detect CcncClusterDisplay=1");
         assert_eq!(to_fallback.cpu_mask, FALLBACK_LITTLE_CPUS);
         assert_eq!(to_fallback.sides, Sides::Worker);
         assert!(!apply_placement_transition(
@@ -1434,10 +1457,10 @@ mod tests {
         assert_eq!(watcher.current().cpu_mask, DEFAULT_CPUS);
         assert!(watcher.is_dirty());
 
-        // 3. Revert ClusterHud=0 before 0-2 ever succeeded: desired (core 4 / Seq) equals
+        // 3. Revert CcncClusterDisplay=0 before 0-2 ever succeeded: desired (core 4 / Seq) equals
         //    last committed `current`, yet poll() MUST return Some(core 4 / Seq) because
         //    actual kernel affinity diverged to CPU 0 (dirty == true).
-        std::fs::write(&hud_path, "0").unwrap();
+        std::fs::write(&disp_path, "0").unwrap();
         let restore = watcher
             .poll(12_000_000_000)
             .expect("must reconcile core 4 after partial mask and HUD revert");
@@ -1457,9 +1480,9 @@ mod tests {
         assert!(!watcher.is_dirty());
         assert_eq!(watcher.poll(13_000_000_000), None);
 
-        // 4. Reverse direction: commit 0-2 / Worker, disable ClusterHud -> partial mask 0x1,
-        //    re-enable ClusterHud=1 -> poll() MUST reconcile 0-2 / Worker and clear dirty.
-        std::fs::write(&hud_path, "1").unwrap();
+        // 4. Reverse direction: commit 0-2 / Worker, disable CcncClusterDisplay -> partial mask 0x1,
+        //    re-enable CcncClusterDisplay=1 -> poll() MUST reconcile 0-2 / Worker and clear dirty.
+        std::fs::write(&disp_path, "1").unwrap();
         let fallback_ok = watcher.poll(14_000_000_000).expect("switch to 0-2");
         assert!(apply_placement_transition(
             &mut watcher,
@@ -1470,7 +1493,7 @@ mod tests {
         ));
         assert!(!watcher.is_dirty());
 
-        std::fs::write(&hud_path, "0").unwrap();
+        std::fs::write(&disp_path, "0").unwrap();
         let back_attempt = watcher.poll(15_000_000_000).expect("attempt core 4");
         assert!(!apply_placement_transition(
             &mut watcher,
@@ -1482,7 +1505,7 @@ mod tests {
         assert!(watcher.is_dirty());
         assert_eq!(watcher.current().cpu_mask, FALLBACK_LITTLE_CPUS);
 
-        std::fs::write(&hud_path, "1").unwrap();
+        std::fs::write(&disp_path, "1").unwrap();
         let restore_fallback = watcher
             .poll(16_000_000_000)
             .expect("must reconcile 0-2 after partial mask and HUD re-enable");

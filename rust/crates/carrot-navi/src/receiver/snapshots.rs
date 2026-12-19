@@ -1,15 +1,8 @@
 use super::Receiver;
-use crate::{json::Value, manifest::CLUSTER_NAMES, record::Record};
+use crate::{json::Value, manifest::CEREAL_NAMES, record::Record};
 use num_bigint::BigInt;
 use num_traits::Zero;
 use std::sync::Arc;
-
-#[derive(Debug)]
-pub struct Dashboard {
-    pub metadata: Value,
-    pub records: Vec<(String, Arc<Record>)>,
-    pub binary_configs: Vec<(String, Arc<Record>)>,
-}
 
 fn summaries(records: &[(String, Arc<Record>)]) -> Value {
     Value::Object(
@@ -156,7 +149,7 @@ impl Receiver {
     }
     pub fn cereal_snapshot(&self) -> Value {
         let mut items = Vec::new();
-        for name in CLUSTER_NAMES {
+        for name in CEREAL_NAMES {
             if let Some((_, record)) = self
                 .records
                 .iter()
@@ -196,54 +189,5 @@ impl Receiver {
             ),
             ("items", Value::Object(items)),
         ])
-    }
-    pub fn dashboard_snapshot(&self) -> Dashboard {
-        Dashboard {
-            metadata: Value::object([
-                (
-                    "connected",
-                    Value::Bool(
-                        self.control_connections > BigInt::zero() && self.session_id.is_some(),
-                    ),
-                ),
-                (
-                    "session_id",
-                    Value::text(self.session_id.as_deref().unwrap_or("")),
-                ),
-                ("app_version", Value::text(&self.app_version)),
-                (
-                    "manifest_revision",
-                    Value::integer(u8::from(self.manifest.is_some())),
-                ),
-                (
-                    "received_count",
-                    Value::Integer(self.received_count.clone()),
-                ),
-                (
-                    "last_received_at_ms",
-                    Value::integer(self.last_received_at_ms),
-                ),
-                ("peer", Value::text(&self.last_peer)),
-                ("error", self.last_error.clone().unwrap_or(Value::Null)),
-                (
-                    "state_generation",
-                    Value::Integer(self.state_generation.clone()),
-                ),
-                (
-                    "media_generation",
-                    Value::Integer(self.media_generation.clone()),
-                ),
-            ]),
-            records: self
-                .records
-                .iter()
-                .map(|(key, record)| (key.clone(), Arc::clone(record)))
-                .collect(),
-            binary_configs: self
-                .binary_configs
-                .iter()
-                .map(|(key, record)| (key.clone(), Arc::clone(record)))
-                .collect(),
-        }
     }
 }

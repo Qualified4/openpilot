@@ -119,7 +119,7 @@ test("commit rejects a non-object catalog", () => {
 test("presentation uses the full catalog without overwriting API definitions", () => {
   const source = { items_by_group: { original: catalogSource.params } };
   const { catalog } = createSettingsCatalogState(settingsMenu).commit(source);
-  assert.equal(source.items_by_group.original.length, 228);
+  assert.equal(source.items_by_group.original.length, 214);
   const definitions = Object.values(catalog.items_by_group).flat()
     .map(({ __section, ...rest }) => rest);
   const byName = (items) => Object.fromEntries(items.map((item) => [item.name, item]));
@@ -145,7 +145,7 @@ test("presentation uses the full catalog without overwriting API definitions", (
   assert.equal(model.searchItemEntries("AutoBlinkerControl").entries.some(({ item }) => item.name === "AutoBlinkerControl"), false);
   const search = model.buildSearchEntries();
   const excluded = new Set(settingsMenu.at(-1).groups[0].params);
-  assert.equal(excluded.size, 48);
+  assert.equal(excluded.size, 34);
   assert.ok(search.filter(({ source }) => source === "carrot").every(({ name }) => !excluded.has(name)));
   assert.equal(filterSettingSearchEntries(search, { query: "AutoBlinkerControl" }).some(({ name }) => name === "AutoBlinkerControl"), false);
   const scope = { type: "profile", profileId: "saved" };

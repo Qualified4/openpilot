@@ -62,18 +62,18 @@ fn main() {
         header.push_str(&format!("#ifdef {constant}\n#if {constant} != ({expression})\n#error Qualcomm_decoder_ABI_differs_from_pinned_source\n#endif\n#else\n#define {constant} {expression}\n#endif\n"));
     }
     println!("cargo:rerun-if-changed={}", qcom_header.display());
-    let cluster_encoder = root.join("openpilot/system/loggerd/encoder/cluster_h264_encoder.cc");
+    let v4l_encoder = root.join("openpilot/system/loggerd/encoder/v4l_encoder.cc");
     let encoder_text =
-        std::fs::read_to_string(&cluster_encoder).expect("pinned source cluster encoder flags");
+        std::fs::read_to_string(&v4l_encoder).expect("pinned source V4L encoder flags");
     for name in ["V4L2_QCOM_BUF_FLAG_CODECCONFIG", "V4L2_QCOM_BUF_FLAG_EOS"] {
         let prefix = format!("#define {name} ");
         let value = encoder_text
             .lines()
             .find_map(|line| line.strip_prefix(&prefix))
-            .expect("source cluster encoder ABI definition");
+            .expect("source V4L encoder ABI definition");
         header.push_str(&format!("#ifdef {name}\n#if {name} != ({value})\n#error Qualcomm_encoder_ABI_differs_from_pinned_source\n#endif\n#else\n#define {name} {value}\n#endif\n"));
     }
-    println!("cargo:rerun-if-changed={}", cluster_encoder.display());
+    println!("cargo:rerun-if-changed={}", v4l_encoder.display());
     for request in [
         "VIDIOC_QUERYCAP",
         "VIDIOC_ENUM_FMT",

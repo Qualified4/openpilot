@@ -25,19 +25,13 @@ pub(super) struct Bridge {
     pub state_count: usize,
     pub media_count: usize,
     pub diagnostics: BTreeMap<String, (Instant, Value)>,
-    pub hud_clients: usize,
     pub error: String,
     pub(super) state_socket: Option<Subscriber>,
     pub(super) media_socket: Option<Subscriber>,
     idle_since: Option<Instant>,
-    allowed: bool,
-    next_gate: Instant,
 }
 impl Bridge {
     pub fn new(params: Option<Params>, wake: Rc<Notify>) -> Self {
-        if let Some(params) = &params {
-            let _ = params.put("CarrotNaviHudMapProfile", b"0");
-        }
         Self {
             clients: Clients::default(),
             pipeline: Pipeline::default(),
@@ -50,28 +44,11 @@ impl Bridge {
             state_count: 0,
             media_count: 0,
             diagnostics: BTreeMap::new(),
-            hud_clients: 0,
             error: String::new(),
             state_socket: None,
             media_socket: None,
             idle_since: None,
-            allowed: false,
-            next_gate: Instant::now(),
         }
-    }
-    pub fn allowed(&mut self, force: bool) -> bool {
-        if !force && Instant::now() < self.next_gate {
-            return self.allowed;
-        }
-        self.next_gate = Instant::now() + Duration::from_millis(100);
-        self.allowed = self.params.as_ref().is_some_and(|params| {
-            let bytes = params.get("ClusterHud").ok().flatten().unwrap_or_default();
-            match openpilot_beepd::integer(&bytes) {
-                Ok(value) => value != 1,
-                Err(error) => crate::param_native::fatal("ClusterHud", &error),
-            }
-        });
-        self.allowed
     }
     fn subscribe(name: &str, conflate: bool) -> Result<Subscriber, Error> {
         let capacity = openpilot_messaging::services::lookup(name)
@@ -149,19 +126,6 @@ impl Bridge {
         }
         self.wake.notify_one();
     }
-    pub fn profile(&mut self, active: bool) {
-        if active {
-            self.hud_clients += 1;
-        } else {
-            self.hud_clients = self.hud_clients.saturating_sub(1);
-        }
-        if let Some(params) = &self.params {
-            let _ = params.put(
-                "CarrotNaviHudMapProfile",
-                if self.hud_clients > 0 { b"1" } else { b"0" },
-            );
-        }
-    }
     fn clear_cache(&mut self) {
         self.last_state = None;
         self.last_wire = None;
@@ -170,23 +134,12 @@ impl Bridge {
     }
     pub fn stop(&mut self) {
         self.clients.close();
-        self.hud_clients = 0;
-        self.profile(false);
         self.clear_cache();
         self.state_socket = None;
         self.media_socket = None;
         self.running = false;
     }
     pub fn poll(&mut self) -> Duration {
-        if !self.allowed(false) {
-            self.error = "Cluster HUD active".into();
-            self.clients.close();
-            self.clear_cache();
-            self.state_socket = None;
-            self.media_socket = None;
-            self.running = false;
-            return Duration::from_millis(4);
-        }
         if !self.clients.has_clients() {
             if self
                 .idle_since

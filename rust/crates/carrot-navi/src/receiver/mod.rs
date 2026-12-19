@@ -1,6 +1,5 @@
 mod inputs;
 mod snapshots;
-pub use snapshots::Dashboard;
 
 #[derive(Clone, Copy)]
 pub struct Stream<'a> {

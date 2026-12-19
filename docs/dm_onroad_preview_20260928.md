@@ -23,8 +23,6 @@ engagement, lockout, control outputs or scheduling.
 - Visible onroad while selfdriveState.enabled or AlwaysOnDM is true; hidden
   during any rendered alert (including C4 alert fade-out), offroad or ordinary
   disengagement. This reuses existing monitoring visibility inputs; no new toggle.
-- External cluster camera suppression continues to suppress the road/model view;
-  the device DM inset remains available, like the retained device HUD.
 
 ## Camera and state handling
 

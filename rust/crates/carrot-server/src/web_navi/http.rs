@@ -45,10 +45,7 @@ fn capabilities() -> Value {
         ),
         ("sessionTakeoverChannel", Value::text("state")),
         ("sessionBusyCode", Value::text("carrot_navi_busy")),
-        (
-            "mapProfiles",
-            Value::Array(vec![Value::text("default"), Value::text("cavdy_hud")]),
-        ),
+        ("mapProfiles", Value::Array(vec![Value::text("default")])),
     ])
 }
 fn strip(value: &str) -> &str {
@@ -171,17 +168,6 @@ pub async fn handle(
             Err(_) => unavailable(head),
         };
     }
-    match service.allowed().await {
-        Ok(true) => {}
-        Ok(false) => {
-            return text(
-                StatusCode::CONFLICT,
-                "Carrot Navi web stream is unavailable while Cluster HUD is active",
-                head,
-            )
-        }
-        Err(_) => return unavailable(head),
-    }
     let query: Vec<_> =
         url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()).collect();
     let get = |name| {
@@ -203,7 +189,6 @@ pub async fn handle(
             .map_or("1", |(_, value)| value.as_ref());
         Mode::Media {
             include_map: !matches!(map.to_lowercase().as_str(), "0" | "false" | "no"),
-            hud: client == "cavdy-navdy" && strip(get("profile")).to_lowercase() == "cavdy_hud",
         }
     } else {
         Mode::State {

@@ -47,7 +47,6 @@ export function createCarrotNaviRuntime(options = {}) {
   const MSE_STALL_RECOVERY_MS = 3000;
   const MSE_RECOVERY_COOLDOWN_MS = 5000;
   const CLIENT_DIAGNOSTIC_INTERVAL_MS = 2000;
-  const STREAM_GATE_POLL_MS = 1000;
   const PIPELINE_VERSION = 8;
 
   let environmentActive = false;
@@ -58,10 +57,6 @@ export function createCarrotNaviRuntime(options = {}) {
   let mediaPipeline = "";
   let decodeError = "";
   let clientDiagnosticPending = false;
-  let streamGateAllowed = false;
-  let streamGateKnown = false;
-  let streamGatePending = false;
-  let streamGateCheckedAt = 0;
   let contentActive = options.contentActive === undefined ? true : Boolean(options.contentActive);
   let contentKeepWarm = false;
 
@@ -137,28 +132,6 @@ function workspaceOrientation(viewport = viewportSize()) {
     : workspaceApi.ORIENTATION.HORIZONTAL;
 }
 
-async function refreshStreamGate(force = false) {
-  const now = target.performance.now();
-  if (streamGatePending || (!force && streamGateKnown && now - streamGateCheckedAt < STREAM_GATE_POLL_MS)) return;
-  streamGatePending = true;
-  streamGateCheckedAt = now;
-  let allowed = false;
-  try {
-    const response = await target.fetch("/api/carrot_navi/status", { cache: "no-store" });
-    if (response.ok) {
-      const status = await response.json();
-      allowed = status?.streamAllowed === true;
-    }
-  } catch (_) {
-  } finally {
-    streamGatePending = false;
-    const changed = !streamGateKnown || streamGateAllowed !== allowed;
-    streamGateKnown = true;
-    streamGateAllowed = allowed;
-    if (changed) evaluateEnvironment();
-  }
-}
-
 function isWorkspaceLayoutVisible() {
   return documentRoot.body.dataset.page === "carrot"
     && !documentRoot.hidden
@@ -173,20 +146,16 @@ function isEnvironmentEligible() {
   const sizeEligible = orientation === workspaceApi.ORIENTATION.VERTICAL
     ? workspaceWidth >= MIN_PORTRAIT_WORKSPACE_WIDTH && workspaceHeight >= MIN_PORTRAIT_WORKSPACE_HEIGHT
     : workspaceWidth >= MIN_LANDSCAPE_WORKSPACE_WIDTH && workspaceHeight >= MIN_LANDSCAPE_WORKSPACE_HEIGHT;
-  const localEligible = contentActive
+  return contentActive
     && layoutVisible
     && navigationPaneVisible()
     && sizeEligible
     && typeof target.Worker === "function"
     && Boolean(decoderMode());
-  if (localEligible) void refreshStreamGate();
-  return localEligible && streamGateKnown && streamGateAllowed;
 }
 
 function canRetainRuntime() {
   return (contentActive || contentKeepWarm)
-    && streamGateKnown
-    && streamGateAllowed
     && typeof target.Worker === "function"
     && Boolean(decoderMode());
 }
@@ -235,12 +204,6 @@ function syncIntro() {
       kind: introStatus.UNSUPPORTED,
       message: uiText("drive_content_status_unsupported", "Not supported"),
       description: uiText("carrot_navi_intro_unsupported_detail", "This browser cannot start the navigation video pipeline."),
-    };
-  } else if (streamGateKnown && !streamGateAllowed) {
-    status = {
-      kind: introStatus.UNAVAILABLE,
-      message: uiText("drive_content_status_unavailable", "Unavailable"),
-      description: uiText("carrot_navi_intro_unavailable_detail", "The stream remains stopped for the current device state."),
     };
   } else if (decodeError) {
     status = {
@@ -594,9 +557,6 @@ return Object.freeze({
       enabled: true,
       contentActive,
       contentKeepWarm,
-      streamGateAllowed,
-      streamGateKnown,
-      streamGatePending,
       environmentActive,
       layoutVisible,
       splitOrientation: splitState.orientation,

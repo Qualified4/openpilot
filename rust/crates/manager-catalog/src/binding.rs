@@ -129,7 +129,6 @@ pub fn resolve(entry: Descriptor, installation: &Installation) -> Option<Binding
         bound.argv.extend(argv.iter().skip(1).map(OsString::from));
     }
     match entry.name {
-        "carrot_cluster" => cluster(&mut bound, installation),
         "webjoystick" => {
             bound.directory("--root", installation.root.clone());
             let openssl = installation.binaries.join("openssl");
@@ -231,31 +230,6 @@ pub fn resolve(entry: Descriptor, installation: &Installation) -> Option<Binding
         _ => {}
     }
     Some(bound)
-}
-
-fn cluster(bound: &mut Binding, installation: &Installation) {
-    bound.directory("--root", installation.root.clone());
-    for name in ["openpilot-cluster", "ffmpeg", "ffprobe"] {
-        bound
-            .requirements
-            .push(Requirement::Executable(installation.binaries.join(name)));
-    }
-    for name in [
-        "rust/bin/cluster-replay/freesansbold.ttf",
-        "openpilot/selfdrive/assets/fonts/KaiGenGothicKR-Bold.ttf",
-        "openpilot/selfdrive/assets/icons_mici/carrot_cruse_gap_trimmed.png",
-        "openpilot/selfdrive/assets/images/speed_bg.png",
-        "openpilot/selfdrive/assets/images/traffic_red.png",
-        "openpilot/selfdrive/assets/images/traffic_green.png",
-        "openpilot/selfdrive/assets/icons_mici/carrot_wheel_org.png",
-        "openpilot/selfdrive/assets/icons_mici/carrot_wheel_lane.png",
-        "openpilot/selfdrive/assets/icons_mici/settings/network/wifi_strength_full.png",
-        "openpilot/selfdrive/carrot/cluster/assets/images/tpms_toy_car.png",
-    ] {
-        bound
-            .requirements
-            .push(Requirement::File(installation.root.join(name)));
-    }
 }
 
 /// Optional body teleoperation is available only with its real native providers.

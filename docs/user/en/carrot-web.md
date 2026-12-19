@@ -42,7 +42,7 @@ Open **Home → Live drive view** to see live video and driving state. Its usual
 
 ### Live video and HUD
 
-With `CarrotVisionEnabled` on, you can start the web camera view while the external HUD is enabled. Simultaneous video use may increase device load; if video stutters, stop the web camera view and compare.
+With `CarrotVisionEnabled` on, you can start the web camera view independently of driver monitoring.
 
 - Select `Start Drive Vision` to begin connecting to the camera stream.
 - The HUD may show vehicle speed, set speed, speed limit, following gap, lead vehicle, and driving alerts.
@@ -264,5 +264,5 @@ city left/right turn and its distance (map input zero, independent of `AutoTurnC
 [settings](settings.md) for details.
 
 The left panel shows the black-and-white route map the navigation model receives. It is rendered only while
-this page is open, Cluster HUD mode is `7`, or a navigation model or eGPU uses it. Without a destination, a
+this page is open or a navigation model or eGPU uses it. Without a destination, a
 position or guidance, the page shows why.

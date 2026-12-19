@@ -63,7 +63,6 @@ const CARROT_VISION_TEST_STATE = {
 window.CarrotVisionTestState = CARROT_VISION_TEST_STATE;
 const CARROT_DEVICE_RUNTIME_STATE = {
   carrotVisionEnabled: null,
-  clusterHud: null,
   isOffroad: null,
   isOnroad: null,
   fetchedAtMs: 0,
@@ -155,17 +154,12 @@ function normalizeRuntimeBool(value) {
 function updateCarrotDeviceRuntimeState(patch = {}) {
   const previous = JSON.stringify({
     carrotVisionEnabled: CARROT_DEVICE_RUNTIME_STATE.carrotVisionEnabled,
-    clusterHud: CARROT_DEVICE_RUNTIME_STATE.clusterHud,
     isOffroad: CARROT_DEVICE_RUNTIME_STATE.isOffroad,
     isOnroad: CARROT_DEVICE_RUNTIME_STATE.isOnroad,
   });
   if (Object.prototype.hasOwnProperty.call(patch, "carrotVisionEnabled")) {
     const value = normalizeRuntimeBool(patch.carrotVisionEnabled);
     CARROT_DEVICE_RUNTIME_STATE.carrotVisionEnabled = value === null ? null : Number(value);
-  }
-  if (Object.prototype.hasOwnProperty.call(patch, "clusterHud")) {
-    const value = Number.parseInt(String(patch.clusterHud ?? ""), 10);
-    CARROT_DEVICE_RUNTIME_STATE.clusterHud = Number.isFinite(value) ? value : null;
   }
   if (Object.prototype.hasOwnProperty.call(patch, "isOffroad")) {
     CARROT_DEVICE_RUNTIME_STATE.isOffroad = normalizeRuntimeBool(patch.isOffroad);
@@ -177,7 +171,6 @@ function updateCarrotDeviceRuntimeState(patch = {}) {
   window.CarrotDeviceRuntimeState = CARROT_DEVICE_RUNTIME_STATE;
   return previous !== JSON.stringify({
     carrotVisionEnabled: CARROT_DEVICE_RUNTIME_STATE.carrotVisionEnabled,
-    clusterHud: CARROT_DEVICE_RUNTIME_STATE.clusterHud,
     isOffroad: CARROT_DEVICE_RUNTIME_STATE.isOffroad,
     isOnroad: CARROT_DEVICE_RUNTIME_STATE.isOnroad,
   });
@@ -187,7 +180,6 @@ let _carrotVisionEnvironmentSignature = "";
 function syncCarrotVisionEnvironmentState(reason = "environment update") {
   const environment = {
     carrotVisionEnabled: CARROT_DEVICE_RUNTIME_STATE.carrotVisionEnabled,
-    clusterHud: CARROT_DEVICE_RUNTIME_STATE.clusterHud,
     isOffroad: CARROT_DEVICE_RUNTIME_STATE.isOffroad,
     isOnroad: CARROT_DEVICE_RUNTIME_STATE.isOnroad,
     testActive: CARROT_VISION_TEST_STATE.active,
@@ -684,12 +676,11 @@ function showCarrotVisionBadgeHint(el) {
 }
 
 async function fetchCarrotDeviceRuntimeState() {
-  const r = await fetch("/api/params_bulk?names=CarrotVisionEnabled,ClusterHud,IsOffroad,IsOnroad", { cache: "no-store" });
+  const r = await fetch("/api/params_bulk?names=CarrotVisionEnabled,IsOffroad,IsOnroad", { cache: "no-store" });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.ok) throw new Error(j.error || `HTTP ${r.status}`);
   const changed = updateCarrotDeviceRuntimeState({
     carrotVisionEnabled: j.values?.CarrotVisionEnabled,
-    clusterHud: j.values?.ClusterHud,
     isOffroad: j.values?.IsOffroad,
     isOnroad: j.values?.IsOnroad,
   });
@@ -859,7 +850,7 @@ function rtcInitAuto() {
 }
 
 window.addEventListener("carrot:paramchange", (ev) => {
-  if (!["CarrotVisionEnabled", "ClusterHud", "IsOffroad", "IsOnroad"].includes(ev?.detail?.name)) return;
+  if (!["CarrotVisionEnabled", "IsOffroad", "IsOnroad"].includes(ev?.detail?.name)) return;
   syncCarrotVisionAvailability().catch(() => {});
 });
 

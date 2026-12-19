@@ -12,14 +12,13 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 pub(super) enum Mode {
     State { takeover: bool },
-    Media { include_map: bool, hud: bool },
+    Media { include_map: bool },
 }
 pub(super) struct Spec {
     pub identity: String,
     pub mode: Mode,
 }
 pub(super) enum Command {
-    Allowed(oneshot::Sender<bool>),
     Status(oneshot::Sender<Value>),
     Diagnostic {
         peer: String,
@@ -79,14 +78,6 @@ impl Service {
     }
     fn unavailable() -> Error {
         Error::Source("Carrot Navi web bridge unavailable".into())
-    }
-    pub async fn allowed(&self) -> Result<bool, Error> {
-        let (reply, response) = oneshot::channel();
-        self.commands
-            .send(Command::Allowed(reply))
-            .await
-            .map_err(|_| Self::unavailable())?;
-        response.await.map_err(|_| Self::unavailable())
     }
     pub async fn status(&self) -> Result<Value, Error> {
         let (reply, response) = oneshot::channel();

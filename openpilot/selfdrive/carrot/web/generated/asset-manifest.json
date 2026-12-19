@@ -13,7 +13,7 @@
       "kind": "bundle",
       "source": "src/entries/drive.js",
       "path": "js/generated/drive.js",
-      "hash": "f745f34c07b7ea3baf18779f2187149c5680fadbc33cf890f0b9193b02d20395"
+      "hash": "95839622649d9e653acbefab720d677cc3039abcd46dad954bfdc58ac375faa6"
     },
     {
       "id": "replay.runtime",
@@ -27,7 +27,7 @@
       "kind": "bundle",
       "source": "src/entries/settings.js",
       "path": "js/generated/settings.js",
-      "hash": "34e011ec13f596dd59664a91c68bc89ee04259618d5fd1b11f7f77db79a3ee9f"
+      "hash": "7e72c673f44f02f670e03a475483abc2267c9f4420142e5d54a2ea7eaa1b3f85"
     },
     {
       "id": "nordic.runtime",
@@ -48,7 +48,7 @@
       "kind": "bundle",
       "source": "src/entries/tools.js",
       "path": "js/generated/tools.js",
-      "hash": "23623d763477c14ee84076dca5823dc430fc993dc1fe81752af950e0e6baaa17"
+      "hash": "acacfd672e463fa6c6b0abd0564be0ba9c8d8c93ce1eb8337706a3ea464520a7"
     },
     {
       "id": "logs.runtime",

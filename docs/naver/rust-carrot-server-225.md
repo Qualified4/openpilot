@@ -1126,8 +1126,8 @@ optional audit is not reported as passing.
 
 The Carrot Navi web bridge now serves capabilities, status, client diagnostics,
 state WebSockets and CNWB media through the actual Application listener. Native
-msgq readers preserve single-viewer ownership, state-only takeover, Cluster HUD
-exclusion, profile ownership, cached bootstrap and idle reader release. H.264
+msgq readers preserve single-viewer ownership, state-only takeover,
+cached bootstrap and idle reader release. H.264
 remuxing uses the existing native FFmpeg dependency through owned custom AVIO;
 it does not invoke a Python media worker.
 
@@ -1445,9 +1445,7 @@ implementations; initial eligibility and input authorization remain separate,
 preserving the source's promotion behavior.
 
 The `/stream` POST proxy preserves raw request/response bytes and content type,
-upstream statuses and decompression, its five-second timeout, ClusterHud 409 gate
-and all six recorded result kinds. Focused malformed/overflow ClusterHud children
-abort as the original Params conversion does. Owned tunnel stdout/stderr lines
+upstream statuses, decompression and its five-second timeout. Owned tunnel stdout/stderr lines
 over the source's 64 KiB reader limit return immediate 500 and reap the child,
 replacing the earlier native 20-second no-URL wait.
 

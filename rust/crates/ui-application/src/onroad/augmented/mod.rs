@@ -93,7 +93,6 @@ pub struct Road {
     traffic: Option<compact::traffic_light::TrafficLight>,
     fade: Option<Texture>,
     label: UnifiedLabel,
-    pub suppress_camera: bool,
     recording: Rc<Cell<bool>>,
     plot_mode: i32,
     plot_next: f64,
@@ -191,7 +190,6 @@ impl Road {
                 Some(canvas.texture("icons_mici/onroad/onroad_fade.png", Default::default())?)
             },
             context,
-            suppress_camera: false,
             recording,
             label,
             plot_mode: 0,
@@ -209,9 +207,6 @@ impl Road {
             face_touch: compact::face::FaceTouch::default(),
             face_mode: show_mici_face,
         })
-    }
-    pub fn set_cluster_hud_connected(&mut self, connected: bool, show_camera: bool) {
-        self.suppress_camera = connected && !show_camera;
     }
     /// Called every frame by `Compact::tick` even when `Road` is offscreen (e.g. clock / home)
     /// so ignition OFF resets greeting/30-min timers and non-Park driving time stays accurate.
@@ -321,10 +316,8 @@ impl Road {
                 ..rect
             }
         };
-        if !self.suppress_camera {
-            self.switch()?;
-            self.calibration.update(&self.context)?;
-        }
+        self.switch()?;
+        self.calibration.update(&self.context)?;
         draw.scissor(Some(Rect {
             x: content.x.trunc(),
             y: content.y.trunc(),
@@ -349,7 +342,7 @@ impl Road {
                 result
             };
         measure(0, &mut || {
-            if self.suppress_camera || matches!(mode, 2 | 3) {
+            if matches!(mode, 2 | 3) {
                 draw.rounded(content, 0.0, color(0, 0, 0, 255))?;
             } else {
                 self.camera.prepare(frame, draw)?;
@@ -377,22 +370,20 @@ impl Road {
             &self.context.messages.borrow().state,
             self.camera.overlay_camera(),
             if big {
-                crate::overlay_state::Mode::Large(self.suppress_camera)
+                crate::overlay_state::Mode::Large
             } else {
-                crate::overlay_state::Mode::Compact((self.suppress_camera, mode))
+                crate::overlay_state::Mode::Compact(mode)
             },
             !frame.events.is_empty(),
         )?;
-        if !self.suppress_camera && (big || matches!(mode, 0 | 2)) {
+        if big || matches!(mode, 0 | 2) {
             measure(1, &mut || {
                 Self::render_child(self.model.widget(), content, frame, draw)
             })?;
         }
         if big {
             // Under the HUD, so speeds, signs and alerts stay on top of it.
-            if !self.suppress_camera {
-                self.nav_map.draw(&self.context, content, now, draw)?;
-            }
+            self.nav_map.draw(&self.context, content, now, draw)?;
             measure(3, &mut || {
                 Self::render_child(self.hud.widget(), content, frame, draw)
             })?;
@@ -409,28 +400,26 @@ impl Road {
                 Ok(())
             })?;
         } else {
-            if !self.suppress_camera {
-                measure(5, &mut || {
-                    if let Some(texture) = self.fade {
-                        paint::image(
-                            draw,
-                            paint::Image {
-                                texture,
-                                rect: Rect {
-                                    x: content.x,
-                                    y: content.y,
-                                    width: texture.width,
-                                    height: texture.height,
-                                },
-                                origin: Point::default(),
-                                rotation: 0.0,
-                                tint: color(255, 255, 255, 255),
+            measure(5, &mut || {
+                if let Some(texture) = self.fade {
+                    paint::image(
+                        draw,
+                        paint::Image {
+                            texture,
+                            rect: Rect {
+                                x: content.x,
+                                y: content.y,
+                                width: texture.width,
+                                height: texture.height,
                             },
-                        )?;
-                    }
-                    Ok(())
-                })?;
-            }
+                            origin: Point::default(),
+                            rotation: 0.0,
+                            tint: color(255, 255, 255, 255),
+                        },
+                    )?;
+                }
+                Ok(())
+            })?;
             let (alert, absent) = match &mut self.alerts {
                 Alerts::Compact(alerts) => alerts.will_render()?,
                 Alerts::Big(_) => return Err(Error::Contract("compact alert renderer")),

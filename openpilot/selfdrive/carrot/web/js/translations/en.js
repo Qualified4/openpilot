@@ -794,7 +794,6 @@ window.CarrotTranslations.register("en", {
     drive_insights_stale_detail: "The last valid values remain visible while the connection recovers.",
     carrot_navi_waiting_video: "Waiting for Carrot Navi video",
     carrot_navi_intro_preparing_detail: "The navigation screen will appear here automatically when it is ready.",
-    carrot_navi_intro_unavailable_detail: "The web stream remains stopped while Cluster HUD is active.",
     carrot_navi_intro_unsupported_detail: "This browser cannot play the navigation video stream.",
     carrot_navi_intro_recovering_detail: "The screen will return automatically after recovery.",
     drive_stream_busy: "Active on another device",

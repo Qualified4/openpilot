@@ -25,7 +25,7 @@ Carrot's existing phone/external GPS fusion remains in use. Added CarrotMan fix 
 
 `mapsd` renders one CPU grayscale image using comma's 1 m/pixel style and route-snapped pose. Invalid or unavailable map data produces black. A route mismatch or map older than 500 ms is excluded from model input; missing inputs are explicitly zeroed every inference. Nonblocking VisionIPC reads keep network/render waits out of modeld. The old unused Qt map renderer and orphan navModel service are removed; historical log schema remains readable.
 
-## Mapbox, Web and USB
+## Mapbox and Web
 
 Register the existing Mapbox Public key in Carrot Web Settings → Network → Mapbox. No Secret key is required. Search uses [Geocoding v6](https://docs.mapbox.com/api/search/geocoding/) with permanent results so a selected destination may be persisted; the account must permit Permanent Geocoding. Route requests use Directions driving-traffic. Keys stay on the server and are omitted from errors.
 
@@ -33,12 +33,12 @@ With a configured key, basemap roads come from [Mapbox Streets v8](https://docs.
 
 Carrot Web Tools → **Nav Map / 내비 지도**, `/navigation`, provides the rendered image, destination search/selection and clear action. The page pauses image requests when hidden. Network and provider account requirements apply; live paid API requests are not exercised by desktop tests.
 
-`ClusterHudScreenMode=7` displays the shared rendered image on the right of the external USB HUD, retaining the camera/3D driving view and complete driving HUD on the left. See the [layout correction and missed-turn investigation](nav_model_followup_20261012.md). It does not select a driving model. The PNG is produced at most 2 Hz in tmpfs; USB texture updates only when its timestamp changes. Display expiry is two seconds. Default screen mode stays 0. Korean, English and Chinese setting descriptions include modes 6 and 7. Korean/English user guides are updated. The experimental branch's Wiki preview was generated and 559 Markdown pages validated; the shared production Wiki remains sourced only from carrot-wip.
+Carrot Web uses the map preview at up to 2 Hz. See the [missed-turn investigation](nav_model_followup_20261012.md).
 
 ## CPU policy and verification
 
 - Renderer: SCHED_OTHER, nice 15, little-core mask 0–3. It does not use the QCOM GPU or change DM/control/camera/USB affinity.
-- Render work starts only for an active eGPU, USB map mode, or a recently requesting Web viewer. At most 10 Hz, with cooldown of at least 10 times measured render CPU work (about 9–10% of one core for rendering). This is a duty policy, not an OS CPU quota; other work and first-load costs are separate.
+- Render work starts only for an active eGPU, a navigation model, or a recently requesting Web viewer. At most 10 Hz, with cooldown of at least 10 times measured render CPU work (about 9–10% of one core for rendering). This is a duty policy, not an OS CPU quota; other work and first-load costs are separate.
 - Current-view tile fetches only; no full-route prefetch. Decoded tiles use a bounded cache, PMTiles disk cache is 64 MiB, Mapbox response is capped at 1 MiB. Token changes invalidate the tile client. Tile errors back off 30 seconds.
 - A render blocked for 500 ms is discarded. Excessive renderer cost can reduce map availability rather than delay driving inference.
 - Native Cython analytic strokes preserve the Python reference's caps, compositing and rounding. Fast math and contraction are disabled; expanded row bounds skip pixels outside a stroke. The Python implementation remains the fallback when the extension is unavailable. Native build is required for the CPU reduction.

@@ -17,7 +17,7 @@
 외부 TMAP SDI `75/76`은 각각 후면 과속/후면 신호·과속이다.
 [공식 EDC SDI 정의](https://tmapapi.tmapmobility.com/main.html#androidEDCSDK/docs/androidDoc.RGData_SDIType)에 따라
 마지막 50m 접근에서 위치를 기억하고 `AutoNaviRearCameraHoldDistance`만큼 통과 후 상한을 유지한다.
-기본 100m, 0~300m/10m 단위이며 0은 추가 유지 해제다. 7713/7714 모두 공유 `CarrotServ`에서 적용한다.
+기본 100m, 0–300m/10m 단위이며 0은 추가 유지 해제다. 7713/7714 모두 공유 `CarrotServ`에서 적용한다.
 안내 소실·다음 항목 전환·정차로 조기 해제하지 않으며 카운트다운 거리는 카메라 위치 그대로다.
 외부 연결 종료·새 세션·경로 이탈·주행거리 초기화·카메라 제어 비활성화는 유지 상태를 초기화한다.
 순정 CAN의 후면 종류 매핑은 확인되지 않아 이 추가 거리는 순정에 적용하지 않는다.
@@ -127,7 +127,7 @@ bump ...` 구조라서, 적용 가능한 primary camera 또는 section이 있으
 
 ## route 감속 차이와 `route 30`
 
-`carrot-wip`도 7714 route item을 receiver/cereal/cluster UI까지는 전달하지만, control parser와
+`carrot-wip`도 7714 route item을 receiver/cereal까지는 전달하지만, control parser와
 `CarrotMan.navi_points`로 연결하지 않는다. 따라서 다른 route 소스가 없는 조건에서 7714 polyline 자체는
 실제 route 감속을 만들지 않는다.
 

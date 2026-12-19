@@ -45,7 +45,7 @@ pub struct Renderer {
     pub config: Config,
     pub(crate) dimensions: (f32, f32),
     pub(crate) polygon_shader: Option<u32>,
-    camera_shaders: [Option<u32>; 6],
+    camera_shaders: [Option<u32>; 4],
     normal: u32,
     medium: u32,
     pretendard: u32,
@@ -167,9 +167,14 @@ impl Renderer {
             let secondary_src = resolve_source_font(&font_dir, "unifont")
                 .and_then(|p| p.to_str().map(str::to_owned))
                 .unwrap_or_default();
-            surface
-                .pin_mut()
-                .set_fallback_sources(&primary_src, 48, true, &secondary_src, 16, false);
+            surface.pin_mut().set_fallback_sources(
+                &primary_src,
+                48,
+                true,
+                &secondary_src,
+                16,
+                false,
+            );
             if !load_unifont_eager {
                 if let Some(dir) = font_dir.to_str() {
                     surface.pin_mut().set_deferred_font_dir(dir);
@@ -186,7 +191,7 @@ impl Renderer {
         let mut renderer = Self {
             texture_releases: Rc::default(),
             resource_releases: Rc::default(),
-            camera_shaders: [None; 6],
+            camera_shaders: [None; 4],
             surface,
             config,
             dimensions,
@@ -224,8 +229,8 @@ use paint::convert;
 mod camera;
 mod dynamic;
 pub use dynamic::{DecodedImage, DynamicTexture};
-mod cluster;
-pub use cluster::{RawImage, RawTextDraw, RawTextPaint, TextureFilter};
+mod raw;
+pub use raw::{RawImage, RawTextDraw, RawTextPaint, TextureFilter};
 mod overlay;
 mod resources;
 mod three_d;

@@ -181,7 +181,7 @@ syslog-directory allocation 188 KiB; total Shmem rose 4.52 MiB. A temporary
 headroom, so the raw endpoint difference is not a production leak measurement.
 
 After that observation, fresh Park/inactive guards allowed restoring the
-original `SignalAssistMode=2`, then `ClusterHud=1`. The legacy comparison flag
+original `SignalAssistMode=2`, then the external display. The legacy comparison flag
 stays zero. Recognition alone returned to 81.40% used; with HUD active the
 60/90-second snapshots were 87.20/87.22% and connected. The snapshot helper's
 own footprint is included. HUD PSS was 177.9/178.7 MiB, with six current ION

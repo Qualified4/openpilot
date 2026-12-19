@@ -66,7 +66,6 @@ pub struct SlowParams {
     pub onroad_auto_brightness_min: i32,
     pub show_model_view: i32,
     pub share_data: bool,
-    pub show_camera_with_cluster: bool,
     pub show_mici_face: bool,
     pub usbgpu_present: bool,
     pub usbgpu_compiled: bool,
@@ -121,7 +120,6 @@ impl SlowParams {
         self.onroad_auto_brightness_min = params.integer("OnroadAutoBrightnessMin")?;
         self.show_model_view = params.integer("ShowModelView")?;
         self.share_data = params.boolean("ShareData")?;
-        self.show_camera_with_cluster = params.integer("ShowCameraWithCluster")? == 1;
         self.show_mici_face = show_mici_face(params)?;
         self.usbgpu_present = params.boolean("UsbGpuPresent")?;
         self.usbgpu_compiled = models.compiled;

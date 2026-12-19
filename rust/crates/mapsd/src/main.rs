@@ -1,6 +1,6 @@
 //! openpilot-mapsd: carrot's `selfdrive/navigation/mapsd.py`. Renders the
-//! N16 route map while something wants it (an eGPU, a navigation graph, the
-//! cluster HUD's nav-model view, a Carrot Web page) and a route, a position
+//! N16 route map while something wants it (an eGPU, a navigation graph, or
+//! a Carrot Web page) and a route, a position
 //! and a fresh instruction exist; black otherwise. The image also goes to a
 //! small PNG preview with the reason for what it shows.
 use openpilot_cereal::{car_capnp::car_state, custom_capnp::carrot_man, log_capnp::event};
@@ -223,7 +223,7 @@ fn sample(sub: &SubMaster, now: f64) -> Sample {
 }
 
 /// mapsd.py's demand, checked once a second: an eGPU, a Jetlink/driving nav
-/// graph (DEMAND_PATH), the cluster HUD's nav-model view, or a web page.
+/// graph (DEMAND_PATH), or a web page.
 fn demand(params: &openpilot_params::Params) -> bool {
     let model = std::fs::metadata(DEMAND_PATH)
         .and_then(|m| m.modified())
@@ -232,7 +232,6 @@ fn demand(params: &openpilot_params::Params) -> bool {
         .is_some_and(|age| age < Duration::from_secs(3));
     params.get_bool("UsbGpuActive").unwrap_or(false)
         || model
-        || text(params, "ClusterHudScreenMode") == "7"
         || preview::fresh(Path::new(preview::WEB_DEMAND_PATH))
 }
 
@@ -496,9 +495,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("mapsd: write map: {error}");
             }
         }
-        // The shared preview for Carrot Web and the cluster HUD, twice a
-        // second. Both of its readers create demand, so with none nobody can
-        // be looking and the PNG work is skipped.
+        // Write the Carrot Web preview twice a second while the map is in use.
         if wanted && finished >= next_preview {
             if let Err(error) = preview::write(&map.image, 256, 256, reason, preview_dir) {
                 eprintln!("mapsd: write preview: {error}");

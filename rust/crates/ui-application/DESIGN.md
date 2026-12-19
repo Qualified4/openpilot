@@ -58,7 +58,7 @@ normal exit and error exit stop the recording child and flush queued Params.
 Large Main processes sidebar settings callbacks before rendering its content.
 Its content rectangle is cached eagerly when the rectangle changes, preserving
 the source's existing geometry even across sidebar visibility changes. Compact
-Main preserves the2.5-second onroad delay, plot/cluster selection, standstill
+Main preserves the 2.5-second onroad delay, plot selection, standstill
 departure and timeout rules. Offroad timeout immediately pops navigation and
 separately retargets home, as the original immediate pop discards callbacks.
 

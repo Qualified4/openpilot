@@ -21,7 +21,7 @@ test("Carrot Navi settings expose tap fullscreen and every supported map theme",
 
   const theme = items
     .find((item) => item.id === "carrot_navi_map_appearance")
-    ?.fields.find((field) => field.paramName === "ClusterNaviMapTheme");
+    ?.fields.find((field) => field.paramName === "CarrotNaviMapTheme");
   assert.deepEqual(theme?.options.map((option) => option.value), ["0", "1", "2"]);
 });
 

@@ -32,7 +32,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("image", "center_tbt_fee"),
     ("render", "map_main"),
 ];
-pub const CLUSTER_NAMES: &[&str] = &[
+pub const CEREAL_NAMES: &[&str] = &[
     "vehicle",
     "guidance_current",
     "guidance_next",

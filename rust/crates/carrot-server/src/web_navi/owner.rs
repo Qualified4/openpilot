@@ -35,7 +35,6 @@ pub(super) async fn run(
         tokio::select! {
             changed=stop.changed()=>if changed.is_err() || *stop.borrow()==Shutdown::Force {break;},
             command=commands.recv()=>match command {
-                Some(Command::Allowed(reply))=>{let allowed=bridge.borrow_mut().allowed(true);match reply.send(allowed){Ok(())|Err(_)=>{}}},
                 Some(Command::Status(reply))=>{let status=bridge.borrow_mut().status();match reply.send(status){Ok(())|Err(_)=>{}}},
                 Some(Command::Diagnostic{peer,value,reply})=>{
                     bridge.borrow_mut().diagnostics.insert(peer.chars().take(128).collect(),(Instant::now(),value));match reply.send(()){Ok(())|Err(_)=>{}}

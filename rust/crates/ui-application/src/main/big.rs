@@ -140,12 +140,6 @@ impl Big {
             self.previous_onroad = started;
             self.mode_for_state(started, frame);
         }
-        if started {
-            self.road.set_cluster_hud_connected(
-                context.params.boolean("ClusterHudConnected")?,
-                context.ui.borrow().slow.show_camera_with_cluster,
-            );
-        }
         self.process(context, frame)?;
         if self.sidebar.state.visible.get() {
             self.sidebar.set_rect(self.sidebar_rect);

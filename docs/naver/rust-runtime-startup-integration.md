@@ -335,8 +335,7 @@ verification. Companion paths are:
 
 Encoder variants preserve their source stream/profile arguments; jetlinkd adds
 its actual continuous `--run` entry argument. `manage_athenad` retains the
-`AthenadPid` persistent process policy. `carrot_cluster` remains unported in this
-catalog until a full scene/runtime entry exists; QA examples are not admitted.
+`AthenadPid` persistent process policy.
 `webjoystick` is source-disabled when the optional bodyteleop module is absent.
 
 The focused host scenario is `installed_manager OUTPUT REPOSITORY BINARIES MODE`
@@ -579,24 +578,6 @@ native launcher and explicit external-provider hashes. Bash syntax and harness
 Ruff checks pass. This branch requires the complete sealed native package to be
 installed beside the source before device use; the user performs device
 installation and the first comparison after the complete candidate is ready.
-
-The cluster implementation is now imported into the integrated workspace:
-673 files were checked against source and destination hashes before copying,
-and shared changes were applied separately to preserve the existing runtime
-integration. The first AArch64 build identified the previously committed USB
-descriptor/scanner additions missing from the import; those six files were
-included and the native-media build then passed. Both staged cluster entrypoints
-run their help path under the AGNOS loader and their 15-object ELF dependency
-closure resolves. These are unoptimized integration artifacts; the final release
-build and complete package admission remain separate.
-
-The manager catalog now resolves `carrot_cluster` to the native autorun entry,
-passes the checkout root and requires its native helper, FFmpeg/FFprobe, replay
-font, default Korean font and eight display images. The new binding test failed
-before registration; all seven binding tests and strict catalog Clippy pass.
-Evidence is in `.omo/evidence/269-cluster-import/`. Cluster visual and lifecycle
-controls remain documented in `rust-cluster-253.md`; target help/ABI checks do
-not establish physical USB/display behavior.
 
 Package sealing also requires a nonempty native `usbgpu-assets` companion even
 though the bootstrap model selector is outside the ordinary manager inventory.

@@ -16,8 +16,7 @@ acceptance record. Stable dev stays at `b55552dbb7bb16cf5dae0cfc0f2571d14ed8643a
   migration finished. Old DisableDM does not gate native DM processes.
 - Keep the DM dispatcher alive onroad and for driver preview. Run its camera
   model only when persistent DM is enabled and session-disable is false, or
-  driver preview explicitly requests it. WebRTC uses CarrotVisionEnabled without
-  suppressing it for cluster HUD. Xiaoge requires onroad ShareData plus a
+  driver preview explicitly requests it. WebRTC uses CarrotVisionEnabled. Xiaoge requires onroad ShareData plus a
   session readiness latch.
 - Xiaoge's latch compares each publisher's timestamp with its own onroad
   baseline; valid/current messages, configured Panda safety, engageability,
@@ -70,7 +69,7 @@ seven manager trace comparisons pass again after this integration.
 
 Removed final-source retired YouTube four process predicates/descriptors and
 three canonical Params keys (CarrotYouTubeLive/Quality/Timestamp). Invalid integer
-manager default fixtures now use existing ClusterHud/ShowDebugUI keys. A separate
+manager default fixtures now use an existing ShowDebugUI key. A separate
 source Params binding was rebuilt successfully at dev-md-resume/params-retirement;
 the earlier binding was left intact for running source comparisons.
 

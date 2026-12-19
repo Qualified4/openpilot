@@ -128,7 +128,6 @@ pub enum Predicate {
     ShareData,
     WebRtc,
     C3xLite,
-    ClusterHud,
     CcncMap,
     CcncVision,
     CcncVisionWarmup,
@@ -137,12 +136,6 @@ pub enum Predicate {
     Any(&'static [Predicate]),
 }
 
-fn caught(result: Result<bool, Error>) -> Result<bool, Error> {
-    match result {
-        Err(Error::Parameter(_)) => Ok(false),
-        other => other,
-    }
-}
 fn ublox_available(paths: &mut impl GpsPaths) -> bool {
     paths.exists("/dev/ttyHS0") && !paths.exists("/persist/comma/use-quectel-gps")
 }
@@ -202,7 +195,6 @@ impl Predicate {
             ShareData => started && params.get_bool("ShareData")?,
             WebRtc => params.get_bool("CarrotVisionEnabled")?,
             C3xLite => started && params.get_bool("HardwareC3xLite")?,
-            ClusterHud => caught(params.get_int("ClusterHud").map(|value| value == 1))?,
             CcncLaneType => {
                 started
                     && !not_car

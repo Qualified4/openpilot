@@ -66,7 +66,6 @@
     },
     environment: {
       carrotVisionEnabled: null,
-      clusterHud: null,
       isOffroad: null,
       isOnroad: null,
       testActive: false,
