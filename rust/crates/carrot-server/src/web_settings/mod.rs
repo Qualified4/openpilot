@@ -173,8 +173,25 @@ impl WebSettings {
 }
 
 #[cfg(test)]
-mod upload_default_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn start_page_defaults_to_home_and_restores_supported_tabs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("web_settings.json");
+        let settings = WebSettings::new(&path, &root.path().join("catalog.json"));
+        assert!(settings.read().unwrap().get("start_page").text_eq("home"));
+        for page in ["last", "carrot", "setting", "logs", "tools", "home"] {
+            let update = Value::object([("start_page", Value::text(page))]);
+            settings.update(&update).unwrap();
+            assert!(settings.read().unwrap().get("start_page").text_eq(page));
+        }
+        for (old, expected) in [("terminal", "tools"), ("unknown", "home")] {
+            fs::write(&path, format!(r#"{{"start_page":"{old}"}}"#)).unwrap();
+            assert!(settings.read().unwrap().get("start_page").text_eq(expected));
+        }
+    }
 
     #[test]
     fn this_ports_upload_default_is_not_stored_for_carrot_wip_to_inherit() {

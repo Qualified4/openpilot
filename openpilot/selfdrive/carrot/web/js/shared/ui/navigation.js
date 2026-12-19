@@ -176,12 +176,12 @@ function syncPageDataset(page) {
 function syncNavActivePage(page) {
   setElementClass(btnHome, "active", page === "home" || page === "carrot");
   setElementClass(btnSetting, "active", page === "setting");
+  setElementClass(btnLogs, "active", page === "logs");
   setElementClass(btnTools, "active", ["tools", "terminal", "car", "branch"].includes(page));
   for (const button of [btnHome, btnSetting, btnLogs, btnTools]) {
     if (button.classList.contains("active")) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
-  setElementClass(btnLogs, "active", page === "logs");
   setElementClass(btnTerminal, "active", page === "terminal");
   syncNavIndicator();
 }

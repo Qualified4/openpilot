@@ -1,7 +1,7 @@
 "use strict";
 
 // Web settings presentation schema. Value type, default, choices, and
-// validation come only from services/web_settings.py. This file owns grouping,
+// validation come from the server's webSettingsSpec. This file owns grouping,
 // ordering, and translation keys for settings that should be user-visible.
 
 const WEB_SETTINGS_GROUPS = [
@@ -29,12 +29,12 @@ const WEB_SETTINGS_GROUPS = [
         titleKey: "web_start_page",
         descKey: "web_start_page_desc",
         options: [
+          { value: "home", labelKey: "nordic_home" },
           { value: "last", labelKey: "web_start_page_last" },
           { value: "carrot", labelKey: "nordic_live" },
-          { value: "setting", labelKey: "setting" },
-          { value: "tools", labelKey: "tools" },
-          { value: "logs", labelKey: "logs" },
-          { value: "terminal", labelKey: "terminal" },
+          { value: "setting", labelKey: "nordic_nav_settings" },
+          { value: "logs", labelKey: "nordic_nav_logs" },
+          { value: "tools", labelKey: "nordic_device" },
         ],
       },
     ],

@@ -29,24 +29,15 @@
   <link rel="icon" type="image/png" href="/assets/img_chffr_wheel.png?v=2604-01" />
   <script>
     (function () {
-      var primaryPages = { home: 1, carrot: 1, setting: 1, tools: 1, logs: 1, terminal: 1 };
       var startPage = "home";
       try {
         var miniHudRequested = /(?:^|[?&])mini_hud=(?:auto|force|1)(?:&|$)/.test(window.location.search || "");
         var webSettings = window.__CARROT_BOOTSTRAP__ && window.__CARROT_BOOTSTRAP__.webSettings;
-        var setting = (webSettings && webSettings.start_page) || "last";
-        if (miniHudRequested) {
-          startPage = "carrot";
-        } else if (setting === "last") {
-          if (!localStorage.getItem("carrot_web_nordic_v2_seen")) {
-            localStorage.setItem("carrot_web_last_page", "home");
-            localStorage.setItem("carrot_web_nordic_v2_seen", "1");
-          }
-          var lastPage = localStorage.getItem("carrot_web_last_page");
-          startPage = primaryPages[lastPage] ? lastPage : "home";
-        } else {
-          startPage = primaryPages[setting] ? setting : "carrot";
-        }
+        var page = String(webSettings?.start_page || "home").trim().toLowerCase();
+        if (miniHudRequested) page = "carrot";
+        if (page === "last") page = localStorage.getItem("carrot_web_last_page");
+        if (page === "terminal") page = "tools";
+        if (["home", "carrot", "setting", "tools", "logs"].includes(page)) startPage = page;
       } catch (e) {}
       document.documentElement.dataset.carrotStartPage = startPage;
     })();
@@ -100,13 +91,10 @@
 
     /* Keep the Drive page hidden until DriveWorkspaceRuntime has applied the
        saved orientation/mode. Its unsynchronized base layout is Vision-only. */
+    html[data-carrot-start-page="home"]:not([data-carrot-bootstrapped]) #pageHome,
     html[data-carrot-start-page="setting"]:not([data-carrot-bootstrapped]) #pageSetting,
     html[data-carrot-start-page="logs"]:not([data-carrot-bootstrapped]) #pageLogs {
       display: block !important;
-    }
-
-    html[data-carrot-start-page="terminal"]:not([data-carrot-bootstrapped]) #pageTerminal {
-      display: flex !important;
     }
 
     html[data-carrot-start-page="tools"]:not([data-carrot-bootstrapped]) #pageTools {
@@ -125,11 +113,11 @@
       background: transparent !important;
     }
 
+    html[data-carrot-start-page="home"]:not([data-carrot-bootstrapped]) .topbar #btnHome,
     html[data-carrot-start-page="carrot"]:not([data-carrot-bootstrapped]) .topbar #btnHome,
     html[data-carrot-start-page="setting"]:not([data-carrot-bootstrapped]) .topbar #btnSetting,
     html[data-carrot-start-page="tools"]:not([data-carrot-bootstrapped]) .topbar #btnTools,
-    html[data-carrot-start-page="logs"]:not([data-carrot-bootstrapped]) .topbar #btnLogs,
-    html[data-carrot-start-page="terminal"]:not([data-carrot-bootstrapped]) .topbar #btnTerminal {
+    html[data-carrot-start-page="logs"]:not([data-carrot-bootstrapped]) .topbar #btnLogs {
       color: var(--md-primary) !important;
       font-weight: 700 !important;
       background: color-mix(in srgb, var(--md-primary) 14%, transparent) !important;

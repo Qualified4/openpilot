@@ -49,6 +49,10 @@ impl Field {
             Kind::Bool => Ok(Value::Bool(coercion::boolean(value)?)),
             Kind::Enum(choices) => {
                 let candidate = coercion::lowered(value, false)?;
+                // The old standalone terminal now lives under the Device tab.
+                if self.key == "start_page" && candidate.text_eq("terminal") {
+                    return Ok(Value::text("tools"));
+                }
                 Ok(choices
                     .iter()
                     .find(|choice| candidate.text_eq(choice))
@@ -73,8 +77,8 @@ pub(crate) const FIELDS: &[Field] = &[
     ),
     Field::text(
         "start_page",
-        Kind::Enum(&["carrot", "last", "logs", "setting", "terminal", "tools"]),
-        "last",
+        Kind::Enum(&["home", "last", "carrot", "setting", "logs", "tools"]),
+        "home",
     ),
     Field::boolean("mini_hud_enabled", false),
     Field::text("web_language", Kind::Language, ""),

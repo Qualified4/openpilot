@@ -12,7 +12,12 @@ import {
 // values live on the device; last-page history stays browser-local by design.
 
 const WEB_LAST_PAGE_KEY = "carrot_web_last_page";
-const WEB_PRIMARY_PAGES = new Set(["home", "carrot", "setting", "tools", "logs", "terminal"]);
+const WEB_PRIMARY_PAGES = new Set(["home", "carrot", "setting", "tools", "logs"]);
+
+function primaryPage(value) {
+  const page = value === "terminal" ? "tools" : value;
+  return WEB_PRIMARY_PAGES.has(page) ? page : null;
+}
 
 // Spec from the backend bootstrap: [{ key, type: "bool"|"enum"|"str", default, choices? }].
 // If it is somehow absent, state is still fully seeded from bootstrap.webSettings
@@ -43,6 +48,10 @@ function coerceWebBool(value) {
 }
 
 function normalizeWebSettingValue(key, value) {
+  if (key === "start_page") {
+    const page = String(value ?? "").trim().toLowerCase();
+    return page === "last" ? page : primaryPage(page) || "home";
+  }
   const field = WEB_SPEC_BY_KEY[key];
   if (!field) return value;
   if (field.type === "bool") return coerceWebBool(value);
@@ -290,7 +299,7 @@ function getWebStartPage() {
   if (setting !== "last") return setting;
   try {
     const lastPage = localStorage.getItem(WEB_LAST_PAGE_KEY);
-    return WEB_PRIMARY_PAGES.has(lastPage) ? lastPage : "home";
+    return primaryPage(lastPage) || "home";
   } catch {
     return "home";
   }
@@ -301,9 +310,10 @@ function setWebStartPage(value) {
 }
 
 function recordWebLastPage(page) {
-  if (!WEB_PRIMARY_PAGES.has(page)) return;
+  const primary = primaryPage(page);
+  if (!primary) return;
   try {
-    localStorage.setItem(WEB_LAST_PAGE_KEY, page);
+    localStorage.setItem(WEB_LAST_PAGE_KEY, primary);
   } catch {}
 }
 
