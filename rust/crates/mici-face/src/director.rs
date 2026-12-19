@@ -197,24 +197,22 @@ pub enum Badge {
     Loading,
     Active,
     Error,
-    Internal,
 }
 
 impl Badge {
-    /// `failed_secs`: time since the eGPU failed. The error gives way to the internal GPU label.
-    pub fn shown(s: &Signals, failed_secs: Option<f64>) -> Self {
-        if s.egpu_failed {
-            if failed_secs.is_some_and(|secs| secs < 2.6) {
-                Self::Error
-            } else {
-                Self::Internal
-            }
-        } else if s.egpu_active {
-            Self::Active
-        } else if s.egpu_present {
-            Self::Loading
-        } else {
+    pub fn shown(s: &Signals) -> Self {
+        Self::from_status(s.egpu_present, s.egpu_loading, s.egpu_active, s.egpu_failed)
+    }
+
+    pub fn from_status(present: bool, loading: bool, active: bool, failed: bool) -> Self {
+        if !present {
             Self::Hidden
+        } else if failed {
+            Self::Error
+        } else if active && !loading {
+            Self::Active
+        } else {
+            Self::Loading
         }
     }
 }
@@ -1320,7 +1318,6 @@ pub struct Director {
     face_found: bool,
     alarm: Option<Scene>,
     alarm_start: f64,
-    egpu_failed_at: Option<f64>,
     speed_dir: i8,
     last_speed: i32,
     event_since: [f64; 32],
@@ -1414,7 +1411,6 @@ impl Director {
             face_found: false,
             alarm: None,
             alarm_start: 0.0,
-            egpu_failed_at: None,
             speed_dir: 1,
             last_speed: 0,
             event_since: [f64::NEG_INFINITY; 32],
@@ -3065,7 +3061,6 @@ impl Director {
             self.fire(now, Scene::EgpuOn, false);
         }
         if s.egpu_failed && !p.egpu_failed {
-            self.egpu_failed_at = Some(now);
             self.fire(now, Scene::EgpuFail, false);
         }
         if s.refuse_sound && !p.refuse_sound {
@@ -3187,7 +3182,7 @@ impl Director {
             (true, false, true) => 1,
             _ => 0,
         };
-        let badge = Badge::shown(s, self.egpu_failed_at.map(|at| now - at));
+        let badge = Badge::shown(s);
         Overlays {
             bsd_left: s.started && s.left_blindspot,
             bsd_right: s.started && s.right_blindspot,

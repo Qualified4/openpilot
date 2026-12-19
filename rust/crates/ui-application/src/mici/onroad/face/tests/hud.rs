@@ -891,7 +891,7 @@ fn hud_demos_show_what_their_buttons_say() {
     assert_eq!(at("egpu_on", 1.0).1.badge.key, Some(Badge::Loading));
     assert_eq!(at("egpu_on", 3.0).1.badge.key, Some(Badge::Active));
     assert_eq!(at("egpu_off", 1.0).1.badge.key, Some(Badge::Error));
-    assert_eq!(at("egpu_off", 4.0).1.badge.key, Some(Badge::Internal));
+    assert_eq!(at("egpu_off", 4.0).1.badge.key, Some(Badge::Error));
     for action in ["greet_morning", "greet_day", "greet_evening", "greet_night"] {
         assert!(at(action, 1.0).0.greeting.is_some(), "{action}");
     }
@@ -1098,7 +1098,7 @@ fn no_scene_allocates_per_frame() {
 }
 
 #[test]
-fn a_warning_hides_the_egpu_badge_on_its_first_frame() {
+fn a_warning_does_not_restart_the_active_dot() {
     let tg = |scene| {
         let out = Output {
             overlays: Overlays {
@@ -1119,11 +1119,15 @@ fn a_warning_hides_the_egpu_badge_on_its_first_frame() {
         assert_eq!(rig.cues.badge.key, Some(Badge::Active));
         for i in 0..30 {
             rig.update(DT, 1.0, tg(scene));
-            assert_eq!(rig.cues.badge.key, None, "{scene:?} frame {i}");
+            assert_eq!(
+                rig.cues.badge.key,
+                Some(Badge::Active),
+                "{scene:?} frame {i}"
+            );
         }
         rig.update(DT, 1.0, tg(Scene::Cruise));
         assert_eq!(rig.cues.badge.key, Some(Badge::Active), "after {scene:?}");
-        assert!(rig.cues.badge.age < 0.1, "it pops in afresh");
+        assert!(rig.cues.badge.age > 0.56);
     }
 }
 
@@ -1304,31 +1308,22 @@ fn shut_eye_frames() {
 }
 
 #[test]
-fn egpu_loading_shows_its_percent_and_keeps_the_old_face_without_one() {
-    let at = |scene, pct| {
-        let signals = Signals {
-            egpu_progress: pct,
-            ..driving()
-        };
-        targets(&frame(scene, signals, 1.0), &DAY)
-    };
-    for scene in [Scene::EgpuLoading, Scene::PEgpu] {
-        for pct in [0, 64, 100] {
-            let tg = at(scene, Some(pct));
-            assert_eq!(tg.caption.as_str(), format!("eGPU 준비 {pct}%"));
+fn egpu_progress_only_drives_the_ring() {
+    for scene in [Scene::EgpuLoading, Scene::PEgpu, Scene::Cruise] {
+        for pct in [None, Some(0), Some(64), Some(100), Some(250)] {
+            let s = Signals {
+                egpu_progress: pct,
+                ..driving()
+            };
+            let tg = targets(&frame(scene, s, 1.0), &DAY);
             assert_eq!(
-                (tg.props[p::HORIZON], tg.hz_pct),
-                (1.0, f32::from(pct)),
-                "{scene:?}"
+                tg.gpu_progress,
+                f32::from(pct.unwrap_or(0).min(100)) / 100.0
             );
-            assert_eq!((tg.hz_tilt, tg.hz_col), (0.0, DAY.fg));
+            assert_eq!((tg.props[p::HORIZON], tg.props[p::TXT]), (0.0, 0.0));
+            assert_eq!(tg.caption.as_str(), "");
         }
-        assert_eq!(at(scene, Some(250)).hz_pct, 100.0);
-        let old = at(scene, None);
-        assert_eq!((old.props[p::HORIZON], old.props[p::TXT]), (0.0, 0.0));
-        assert_eq!(old.caption.as_str(), "");
     }
-    assert_eq!(at(Scene::Cruise, Some(64)).props[p::HORIZON], 0.0);
 }
 
 #[test]
@@ -1344,7 +1339,8 @@ fn a_rising_egpu_percent_allocates_nothing_per_frame() {
                     egpu_progress: Some(i / 2),
                     ..driving()
                 };
-                let out = frame(scene, signals, t);
+                let mut out = frame(scene, signals, t);
+                out.overlays.badge = Badge::Loading;
                 let before = ALLOCATIONS.get();
                 rig.update(DT, t, targets(&out, &DAY));
                 let mut pen = Pen {

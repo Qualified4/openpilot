@@ -232,6 +232,7 @@ pub struct Cues {
     /// Scene that put up a warning or notice caption.
     pub notice: Cue<Scene>,
     pub badge: Cue<Badge>,
+    pub gpu_progress: f32,
     /// Wi-Fi: linked or searching.
     pub wifi: Cue<bool>,
 }
@@ -249,6 +250,7 @@ impl Cues {
             sign: Cue::new(),
             notice: Cue::new(),
             badge: Cue::new(),
+            gpu_progress: 0.0,
             wifi: Cue::new(),
         }
     }
@@ -266,7 +268,20 @@ impl Cues {
         };
         self.notice.step(notice, dt, settled, 0.0);
         let badge = (tg.props[p::GPU] > 0.0).then_some(tg.badge);
-        self.badge.step(badge, dt, settled, exit(CORNER_EXIT));
+        // Smooth sparse progress reports without predicting beyond the last sample.
+        // Retain the current arc while the disconnected badge shrinks away.
+        if badge == Some(Badge::Loading) {
+            self.gpu_progress = if self.badge.key == badge && !self.badge.leaving && !settled {
+                lerp(
+                    self.gpu_progress,
+                    tg.gpu_progress,
+                    (dt / 0.09).clamp(0.0, 1.0),
+                )
+            } else {
+                tg.gpu_progress
+            };
+        }
+        self.badge.step(badge, dt, settled, CORNER_EXIT);
         self.wifi.step(tg.wifi.linked(), dt, settled, CORNER_EXIT);
     }
 }

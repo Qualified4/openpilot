@@ -5,6 +5,7 @@ use nix::{
     ifaddrs::{getifaddrs, InterfaceAddress},
     net::if_::InterfaceFlags,
 };
+use openpilot_mici_face::{director::Badge, paint::gpu};
 use openpilot_ui_framework::{
     assets::Texture,
     callback::Callback,
@@ -268,6 +269,23 @@ impl NetworkIcon {
     }
 }
 
+fn gpu_status(s: &crate::state::SlowParams) -> Badge {
+    Badge::from_status(
+        s.usbgpu_present,
+        s.usbgpu_loading,
+        s.usbgpu_active,
+        s.usbgpu_startup_failed,
+    )
+}
+
+fn gpu_texture(canvas: &mut Canvas, failed: bool) -> Result<Box<dyn TextureResource>, Error> {
+    let (width, rgba) = gpu::pixels(failed);
+    canvas.upload_pixels(PixelBuffer {
+        dimensions: (width, gpu::HEIGHT),
+        rgba: &rgba,
+    })
+}
+
 const FOOTER_HEIGHT: f32 = 48.0;
 const FOOTER_INSET: f32 = 4.0;
 const TITLE_SIZE: f64 = 84.0;
@@ -330,7 +348,7 @@ impl HomeLabels {
             .into();
     }
 
-    fn layout(&mut self, rect: Rect, title_font: Font) {
+    fn layout(&mut self, rect: Rect, title_font: Font, bell: bool, icons_end: f32) {
         let fallback = title_font == Font::Display;
         let x = rect.x + 8.0;
         // At 1.16 scale the title advances 393.24px in KaiGen and 371.25px
@@ -355,13 +373,15 @@ impl HomeLabels {
         self.date.horizontal = Horizontal::Right;
         self.date.state.rect.width = 208.0;
         self.date.set_position(right - 208.0, rect.y + 144.0);
-        // All five icons occupy x=8..310. Leave a gap even with the mic on.
+        // Keep the right edge fixed and fit even a long IP between the last icon and bell.
+        let right = right - if bell { 56.0 } else { 0.0 };
+        let width = (right - icons_end - 8.0).clamp(1.0, 208.0);
         self.ip.horizontal = Horizontal::Right;
-        self.ip.state.rect.width = 208.0;
+        self.ip.state.rect.width = width;
         self.ip.size = if fallback { 22.0 } else { 26.0 };
         let center = rect.y + rect.height - FOOTER_INSET - FOOTER_HEIGHT / 2.0;
         self.ip
-            .set_position(right - 208.0, center - if fallback { 13.0 } else { 15.0 });
+            .set_position(right - width, center - if fallback { 13.0 } else { 15.0 });
     }
 
     fn render(&mut self, frame: &Frame<'_>, draw: &mut dyn Draw) -> Result<(), Error> {
@@ -402,6 +422,8 @@ pub struct Home {
     settings: Texture,
     tailscale: bool,
     tailscale_texture: Box<dyn TextureResource>,
+    gpu: Box<dyn TextureResource>,
+    gpu_failed: Box<dyn TextureResource>,
     experimental_icon: Texture,
     mic: Texture,
     network: NetworkIcon,
@@ -429,6 +451,8 @@ impl Home {
                 dimensions: (ICON_SIZE as i32, ICON_SIZE as i32),
                 rgba: &tailscale_pixels(),
             })?,
+            gpu: gpu_texture(canvas, false)?,
+            gpu_failed: gpu_texture(canvas, true)?,
             experimental_icon: paint::texture(
                 canvas,
                 "icons_mici/experimental_mode.png",
@@ -534,9 +558,6 @@ impl Widget for Home {
     }
     fn paint(&mut self, frame: &Frame<'_>, draw: &mut dyn Draw) -> Result<RenderResult, Error> {
         let rect = self.state.rect;
-        self.labels
-            .layout(rect, draw.resolve_font(self.labels.title.font, "openpilot"));
-        self.labels.render(frame, draw)?;
         let y = rect.y + rect.height - FOOTER_HEIGHT - FOOTER_INSET;
         let x = rect.x + 8.0;
         self.settings
@@ -564,8 +585,35 @@ impl Widget for Home {
             self.tailscale_texture.as_ref(),
             draw,
         )?;
+        let ui = self.context.ui.borrow();
+        let badge = gpu_status(&ui.slow);
+        let mut icons_end = x;
+        if badge != Badge::Hidden {
+            let (texture, tint) = match badge {
+                Badge::Active => (&self.gpu, paint::color(65, 217, 154, 255)),
+                Badge::Error => (&self.gpu_failed, paint::color(255, 171, 29, 255)),
+                _ => (&self.gpu, WHITE),
+            };
+            let (width, height) = texture.dimensions();
+            let icon = Texture {
+                id: texture.id(),
+                width: width as f32,
+                height: height as f32,
+            };
+            icon.draw(
+                draw,
+                Point {
+                    x,
+                    y: y + (FOOTER_HEIGHT - icon.height) * 0.5,
+                },
+                1.0,
+                tint,
+            )?;
+            icons_end = x + icon.width;
+            x = icons_end + 14.0;
+        }
         self.alert_rect = None;
-        if self.has_alerts && !self.context.ui.borrow().started {
+        if self.has_alerts && !ui.started {
             let x = rect.x + rect.width - 8.0 - self.bell.width;
             self.bell
                 .draw(draw, Point { x, y }, 1.0, paint::color(255, 255, 255, 229))?;
@@ -583,9 +631,11 @@ impl Widget for Home {
                 1.0,
                 paint::color(255, 255, 255, 255),
             )?;
+            icons_end = x + self.experimental_icon.width;
             x += 66.0;
         }
-        if self.context.ui.borrow().recording_audio {
+        if ui.recording_audio {
+            icons_end = x + self.mic.width;
             self.mic.draw(
                 draw,
                 Point { x, y: y + 1.0 },
@@ -593,6 +643,13 @@ impl Widget for Home {
                 paint::color(255, 255, 255, 255),
             )?;
         }
+        self.labels.layout(
+            rect,
+            draw.resolve_font(self.labels.title.font, "openpilot"),
+            self.alert_rect.is_some(),
+            icons_end,
+        );
+        self.labels.render(frame, draw)?;
         Ok(RenderResult::None)
     }
 }
@@ -699,7 +756,7 @@ fn home_labels_follow_the_page_and_clear_the_footer() {
                 height: 240.0,
             };
             labels.ip.text = address.to_owned().into();
-            labels.layout(page, font);
+            labels.layout(page, font, false, x + 310.0);
             assert_eq!(labels.version.size, VERSION_SIZE);
             assert_eq!(labels.version.font, Font::Regular);
             for label in [&labels.date, &labels.ip] {
@@ -892,4 +949,43 @@ fn localapi_failures_fall_back_without_panicking() {
     }
     let (_dir, path) = serve_localapi(b"HTTP/1.0 200 OK\r\n\r\nnot json");
     assert_eq!(query_tailscaled(&path), Some(false));
+}
+
+#[test]
+fn gpu_needs_presence_and_actual_activation() {
+    let mut s = crate::state::SlowParams::default();
+    assert_eq!(gpu_status(&s), Badge::Hidden);
+    s.usbgpu_present = true;
+    assert_eq!(gpu_status(&s), Badge::Loading);
+    s.usbgpu_active = true;
+    assert_eq!(gpu_status(&s), Badge::Active);
+    s.usbgpu_loading = true;
+    assert_eq!(gpu_status(&s), Badge::Loading);
+    s.usbgpu_startup_failed = true;
+    assert_eq!(gpu_status(&s), Badge::Error);
+    s.usbgpu_present = false;
+    assert_eq!(gpu_status(&s), Badge::Hidden);
+}
+
+#[test]
+fn bell_moves_ip_left_without_covering_gpu_or_microphone() {
+    let mut labels = HomeLabels::new();
+    let page = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 536.0,
+        height: 240.0,
+    };
+    for end in [264.0, 278.0, 390.0] {
+        for bell in [false, true, false] {
+            labels.layout(page, Font::Bold, bell, end);
+            let ip = labels.ip.state.rect;
+            assert!(ip.x >= end + 8.0);
+            assert_eq!(ip.x + ip.width, if bell { 472.0 } else { 528.0 });
+            assert_eq!(
+                labels.date.state.rect.x + labels.date.state.rect.width,
+                528.0
+            );
+        }
+    }
 }

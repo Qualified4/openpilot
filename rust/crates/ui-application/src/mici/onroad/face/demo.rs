@@ -918,7 +918,7 @@ impl FaceDemo {
             }
         };
         overlays.wifi = signals.wifi;
-        overlays.badge = Badge::shown(&signals, Some(elapsed));
+        overlays.badge = Badge::shown(&signals);
 
         Output {
             scene,

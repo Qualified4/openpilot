@@ -1,10 +1,10 @@
 //! Motion graphics of the HUD around the eyes: bottom caption, top-centre icon, limit sign, greeting
-//! picture, eGPU pill and Wi-Fi. `Rig::cues` supplies the clocks, so nothing here keeps state, and
+//! picture, Wi-Fi. `Rig::cues` supplies the clocks, so nothing here keeps state, and
 //! every shape is built on the stack or in the eye mesh's reused buffers.
 use super::{
     super::{
         cue::{pop, Cue, Icon, IconPose, SignPose, CORNER_EXIT},
-        director::{Badge, GreetingKind},
+        director::GreetingKind,
         signals::Wifi,
         targets::CaptionMotion,
     },
@@ -264,87 +264,6 @@ impl Painter {
             twinkle(pen, x, y, size * k, pal.mint, alpha * k)?;
         }
         Ok(())
-    }
-
-    pub(super) fn egpu_pill(&self, pen: &mut Pen<'_>, rig: &Rig, t: f32) -> Result<(), Error> {
-        let cue = &rig.cues.badge;
-        let Some(badge) = cue.key else {
-            return Ok(());
-        };
-        let (q, al) = cue.pose(CORNER_EXIT);
-        let c = rig.colors.get(GPU_COLOR).copied().unwrap_or(WHITE);
-        let (main, main_face, main_size) = if badge == Badge::Internal {
-            ("내장", Face::Ko, 26.0)
-        } else {
-            ("eGPU", Face::Num, 22.0)
-        };
-        let label = match badge {
-            Badge::Loading => "준비",
-            Badge::Error => "오류",
-            _ => "",
-        };
-        let w1 = self.text_width(pen, main_face, main, main_size);
-        let w2 = if label.is_empty() {
-            0.0
-        } else {
-            self.text_width(pen, Face::Ko, label, 26.0) + 10.0
-        };
-        let live = badge == Badge::Active;
-        let energy = if live { swell(cue.idle(), 2.4) } else { 0.0 };
-        pen.zoom((16.0, 14.0), q, |pen| {
-            let pw = 44.0 + w1 + w2;
-            pen.rrect(16.0, 14.0, pw, 38.0, 19.0, WHITE, al * 0.10)?;
-            let edge = al * (0.55 + 0.3 * energy);
-            pen.rrect_line(16.0, 14.0, pw, 38.0, 19.0, 2.0, c, edge)?;
-            let (dx, dy) = (36.0, 33.0);
-            if badge == Badge::Loading {
-                pen.arc(dx, dy, 7.0, 4.0, t * 6.0, t * 6.0 + PI * 1.4, c, al)?;
-            } else {
-                let pul = match badge {
-                    Badge::Error => 0.35 + 0.65 * (0.5 + 0.5 * cos(t * PI * 2.0 * 1.6)),
-                    Badge::Active => 0.75 + 0.25 * energy,
-                    _ => 1.0,
-                };
-                if live {
-                    // energy leaving the core once per beat
-                    let out = wrap(cue.idle(), 2.4) / 1.2;
-                    if out < 1.0 {
-                        let fade = al * 0.55 * (1.0 - out) * ease(out * 6.0);
-                        pen.arc(
-                            dx,
-                            dy,
-                            lerp(7.0, 15.0, ease(out)),
-                            2.0,
-                            0.0,
-                            PI * 2.0,
-                            c,
-                            fade,
-                        )?;
-                    }
-                }
-                pen.circle(dx, dy, 7.0, c, al * pul)?;
-            }
-            let main_y = if main_face == Face::Ko { 35.0 } else { 34.0 };
-            let align = Align::Left;
-            self.font_text(
-                pen, main_face, main, main_size, 50.0, main_y, align, true, false, WHITE, al,
-            )?;
-            let x = 60.0 + w1;
-            self.font_text(
-                pen,
-                Face::Ko,
-                label,
-                26.0,
-                x,
-                35.0,
-                Align::Left,
-                true,
-                false,
-                c,
-                al,
-            )?;
-            Ok(())
-        })
     }
 
     pub(super) fn top_icon(

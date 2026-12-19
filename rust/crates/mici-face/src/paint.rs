@@ -4,6 +4,7 @@
 //! vertex-coloured falloff bands (eyes: one mesh each with glow, body and gradient), plus a 1.22× gain.
 pub mod bsd;
 pub mod corner;
+pub mod gpu;
 pub mod hud;
 
 use super::cue;
@@ -13,7 +14,7 @@ use super::{
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
     rig::{Digit, LimitExit, Rgb, Rig, F, POP_OUT},
-    targets::{p, Doze, FaceIcon, Palette, ParkExpr, EYE, GPU_COLOR, NUM, SPD, WHEEL},
+    targets::{p, Doze, FaceIcon, Palette, ParkExpr, EYE, NUM, SPD, WHEEL},
 };
 use crate::canvas::{
     color, Draw, Error, Font, ImageDraw, Point, Rect, Ring, RoundedOutline, TextDraw,
@@ -1676,6 +1677,7 @@ fn sweep_across_clock_wrap_and_release() {
 }
 
 pub struct Painter {
+    gpu: gpu::Icons,
     arrows: Option<Arrows>,
     /// Blind-spot lines, one clock per side.
     bsd: bsd::Lines,
@@ -1701,6 +1703,7 @@ impl Default for Painter {
 impl Painter {
     pub fn new() -> Self {
         Self {
+            gpu: gpu::Icons::default(),
             arrows: None,
             bsd: bsd::Lines::default(),
             mesh: EyeMesh::default(),
@@ -2823,7 +2826,7 @@ impl Painter {
         }
         self.caption(pen, rig, pal, fx, t)?;
 
-        self.egpu_pill(pen, rig, t)?;
+        self.gpu.paint(pen, &rig.cues)?;
 
         // ---- top-row and edge props ----
         if a(p::HORIZON) > 0.01 {

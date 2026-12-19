@@ -292,6 +292,7 @@ pub struct Targets {
     pub limit: i32,
     pub spd_dash: bool,
     pub badge: Badge,
+    pub gpu_progress: f32,
     pub caption: Caption,
     pub caption_motion: Option<CaptionMotion>,
     /// Time-of-day picture of the startup greeting: seconds shown, seconds left.
@@ -392,6 +393,7 @@ impl Default for Targets {
             limit: 0,
             spd_dash: false,
             badge: Badge::Hidden,
+            gpu_progress: 0.0,
             caption: Caption::default(),
             caption_motion: None,
             greeting: None,
@@ -647,16 +649,6 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::Eh, 82.0);
             x.set(F::Tilt, -0.12);
             x.o.slow_gaze = true;
-            // The calibration bar, level: same track, cap and caption.
-            if let Some(pct) = s.egpu_progress {
-                let pct = pct.min(100);
-                x.on(p::HORIZON, 1.0);
-                x.o.hz_pct = f32::from(pct);
-                x.o.hz_tilt = 0.0;
-                x.o.hz_col = pal.fg;
-                x.on(p::TXT, 1.0);
-                let _ = write!(x.o.caption, "eGPU 준비 {pct}%");
-            }
         }
         Scene::EgpuOn => {
             if t < 0.7 {
@@ -2492,18 +2484,10 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
     let ov = &out.overlays;
     let scene = out.scene;
     x.o.urgent = scene.layer() <= Layer::P1;
-    let no_badge = x.o.urgent || matches!(scene, Scene::Sleep | Scene::Boot);
-    if !no_badge && ov.badge != Badge::Hidden {
+    if ov.badge != Badge::Hidden {
         x.on(p::GPU, 1.0);
     }
-    if let Some(slot) = x.o.colors.get_mut(GPU_COLOR) {
-        *slot = match ov.badge {
-            Badge::Active => pal.ok,
-            Badge::Loading => pal.amber,
-            Badge::Error => pal.bad,
-            Badge::Hidden | Badge::Internal => pal.dim,
-        };
-    }
+    x.o.gpu_progress = f32::from(s.egpu_progress.unwrap_or(0).min(100)) / 100.0;
     x.o.allow_arrow_exit = scene.layer() == Layer::P3 && !s.left_blinker && !s.right_blinker;
     if ov.blinker != 0 {
         x.on(p::CHEV, 1.0);
