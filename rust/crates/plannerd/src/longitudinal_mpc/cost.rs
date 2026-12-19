@@ -12,6 +12,17 @@ pub struct Weights {
     pub obstacle_cost_factor: f64,
 }
 
+/// Obstacle cost for a curve the car is too fast for. The cruise cost alone closes a 10 km/h
+/// excess with only -0.5 m/s2. It grows with the excess, so a mild curve keeps the usual cost.
+/// Any node bound by a lead or a stop line keeps that plan's tuning.
+pub(super) fn curve_tracking(binding: &[usize; 13], excess: f64) -> f64 {
+    const CRUISE: usize = 2;
+    if binding.iter().any(|column| *column != CRUISE) || !excess.is_finite() {
+        return 1.;
+    }
+    1. + ((excess - 0.5) / 2.).clamp(0., 1.)
+}
+
 impl Default for Weights {
     fn default() -> Self {
         Self {
@@ -87,5 +98,31 @@ impl LongitudinalMpc {
         }
         self.cost_key = key;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::curve_tracking;
+
+    #[test]
+    fn curve_tracking_grows_smoothly_with_the_excess_speed() {
+        let cost = |excess| curve_tracking(&[2; 13], excess);
+        for excess in [-5., 0., 0.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(cost(excess), 1.);
+        }
+        assert_eq!(cost(1.5), 1.5);
+        assert_eq!([cost(2.5), cost(20.)], [2.; 2]);
+    }
+
+    #[test]
+    fn a_lead_or_stop_line_anywhere_on_the_horizon_keeps_its_own_tuning() {
+        for node in 0..13 {
+            for column in [0, 1, 3] {
+                let mut binding = [2; 13];
+                binding[node] = column;
+                assert_eq!(curve_tracking(&binding, 5.), 1.);
+            }
+        }
     }
 }

@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 
 pub const NO_LIMIT_KPH: f64 = 250.;
 /// Fastest descent (m/s2) of the published curve target.
-pub const FALL_RATE: f64 = 1.5;
+pub const FALL_RATE: f64 = 2.2;
+/// Seconds of travel kept for the planner before the 1 m/s2 approach to a curve.
+const RESPONSE_TIME: f64 = 1.4;
 // The first 25 model timestamps (10 * (i / 32)^2) are within six seconds.
 const CURVE_POINTS: usize = 25;
 const MAX_GAP: f64 = 0.5;
@@ -125,9 +127,10 @@ pub fn curve_speed(model: &ModelPath, input: CurveInput) -> Option<CurveSpeed> {
     // carrot reserved 1.6-2.4 s of travel (v * (1 + (a + 1) / 1.6)) before
     // the 1 m/s2 approach: at 76 km/h it ignored the first ~36 m of a curve
     // it already saw and left the rest to a late, steep drop. One second
-    // covers the planner's response.
+    // was too short for a sharp curve at 95 km/h: the planner reached
+    // -0.5 m/s2 only 0.5 s before the apex.
     let _ = a_ego;
-    let response_distance = v_ego;
+    let response_distance = RESPONSE_TIME * v_ego;
     let floor = lower_limit_kph.max(5.) * ratio / 3.6;
     let lateral_budget = 1.9 / sensitivity.clamp(0.5, 3.);
     let sharp_distance = (3.5 * v_ego).clamp(40., 60.);
@@ -608,6 +611,85 @@ mod tests {
         }
         assert_eq!(send(&mut vision, 11, invalid), 250.);
         assert_eq!(send(&mut vision, 12, sample), 61.);
+    }
+
+    /// One node carries the curve; everything before it is straight.
+    fn curve_at(distance: f64, curvature: f64, speed: f64) -> ModelPath {
+        let x: Vec<_> = (0_u32..33)
+            .map(|i| speed * 10. * f64::from(i).powi(2) / 1024.)
+            .collect();
+        ModelPath {
+            yaw_rate: x
+                .iter()
+                .map(|x| {
+                    if *x >= distance {
+                        curvature * speed
+                    } else {
+                        0.
+                    }
+                })
+                .collect(),
+            y: vec![0.; 33],
+            z: vec![0.; 33],
+            velocity: vec![speed; 33],
+            cruise_cluster_kph: Some(100.),
+            x,
+        }
+    }
+
+    fn approach_to(distance: f64, curvature: f64, v_ego: f64) -> CurveSpeed {
+        curve_speed(
+            &curve_at(distance, curvature, v_ego),
+            CurveInput {
+                v_ego,
+                sensitivity: 0.8,
+                lower_limit_kph: 30.,
+                speed_ratio: 1.,
+                a_ego: 0.,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_sharp_curve_binds_before_the_apex_but_not_from_far_away() {
+        // 26.5 m/s into a curve for about 23.5 m/s.
+        let (speed, curvature) = (26.5, 0.0043);
+        let far = approach_to(120., curvature, speed);
+        assert!(far.approach_kph > speed * 3.6, "{}", far.approach_kph);
+        let near = approach_to(60., curvature, speed);
+        assert!(near.approach_kph < speed * 3.6, "{}", near.approach_kph);
+        assert!(near.approach_kph > near.curve_kph);
+    }
+
+    #[test]
+    fn a_mild_curve_never_limits_the_current_speed() {
+        for distance in [5., 30., 60., 120.] {
+            assert!(approach_to(distance, 0.0025, 26.5).approach_kph > 26.5 * 3.6);
+        }
+    }
+
+    #[test]
+    fn the_published_target_descends_at_the_fall_rate_below_the_current_speed() {
+        let mut vision = VisionCurveSpeed::default();
+        let mut outputs = Vec::new();
+        for tick in 0_u32..40 {
+            vision.ego_kph = Some(90.);
+            outputs.push(vision.update_nanos(
+                Some(frame(60., 1., false)),
+                f64::from(tick) * 0.05,
+                Some(u64::from(tick) * 50_000_000 + 1),
+            ));
+        }
+        let steps: Vec<_> = outputs
+            .windows(2)
+            .filter(|pair| pair[0] < 92. && pair[1] > 62.)
+            .map(|pair| pair[0] - pair[1])
+            .collect();
+        assert!(steps.len() > 5);
+        assert!(steps
+            .iter()
+            .all(|step| (step - FALL_RATE * 3.6 * 0.05).abs() < 1e-9));
     }
 
     #[test]

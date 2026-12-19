@@ -51,6 +51,8 @@ pub struct Navigation {
     pub active_carrot: i32,
     pub x_dist_to_turn: f64,
     pub desired_speed: f64,
+    /// `desired_speed` comes from the vision curve.
+    pub vision_curve: bool,
     /// Number of the speed bump crossing that set `desired_speed`, once the front wheels are over.
     pub bump_released: Option<u32>,
 }
@@ -119,6 +121,8 @@ pub struct CarrotPlanner {
     pub distance_to_turn: f64,
     pub atc_type: String,
     pub atc_active: bool,
+    /// The vision curve sets the cruise target.
+    pub vision_curve: bool,
     stop_x_rate_limited: Option<f64>,
     matcher: TrafficStopModelLeadMatcher,
     pub traffic_stop_model_lead_offset: f64,
@@ -187,6 +191,7 @@ impl CarrotPlanner {
             distance_to_turn: 0.,
             atc_type: String::new(),
             atc_active: false,
+            vision_curve: false,
             stop_x_rate_limited: None,
             matcher: TrafficStopModelLeadMatcher::default(),
             traffic_stop_model_lead_offset: 0.,
@@ -392,6 +397,45 @@ mod stop_release_tests {
             Ok(0.)
         }
     }
+    #[test]
+    fn only_a_binding_vision_curve_marks_the_cruise_target_as_a_curve() {
+        let mut planner = CarrotPlanner::new(&mut Settings).unwrap();
+        let (car, model, radar) = (CarState::default(), Model::default(), Radar::default());
+        let input = Input {
+            car: &car,
+            model: &model,
+            radar: &radar,
+            personality: Personality::Standard,
+            navigation: None,
+            navigation_receive_time: None,
+            mode_checks: false,
+            lane_valid: false,
+            model_ns: 0,
+            radar_ns: 0,
+            pose_ns: 0,
+            pose_valid: false,
+            yaw_rate: 0.,
+        };
+        let mut limited = |navigation: Option<(f64, bool)>| {
+            let navigation = navigation.map(|(desired_speed, vision_curve)| Navigation {
+                atc_type: String::new(),
+                traffic_state: 0,
+                active_carrot: 0,
+                x_dist_to_turn: 0.,
+                desired_speed,
+                vision_curve,
+                bump_released: None,
+            });
+            let (cruise, _) = planner.navigation(&input, navigation.as_ref(), 100., &mut || 100.);
+            (cruise, planner.vision_curve)
+        };
+        assert_eq!(limited(Some((80., true))), (80., true));
+        assert_eq!(limited(Some((80., false))), (80., false));
+        assert_eq!(limited(Some((120., true))), (100., false));
+        assert_eq!(limited(Some((80., true))), (80., true));
+        assert_eq!(limited(None), (100., false));
+    }
+
     #[test]
     fn a_brief_green_does_not_release_a_stop_being_approached() {
         let mut planner = CarrotPlanner::new(&mut Settings).unwrap();

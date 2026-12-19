@@ -1,4 +1,5 @@
 use super::{
+    cost::curve_tracking,
     lead_jerk::CurrentLead,
     safety_gap::{Geometry, SafetyGap},
     stop_gap::StopGapSample,
@@ -256,13 +257,20 @@ impl LongitudinalMpc {
                 })
             }),
         );
+        let curve_tracking =
+            if mode == PlannerMode::Acc && !input.reset && !tesla_stop && input.carrot.vision_curve
+            {
+                curve_tracking(&obstacles.binding, speed - cruise)
+            } else {
+                1.
+            };
         self.set_weights(Weights {
             previous_accel_constraint: input.previous_accel_constraint,
             jerk_factor: input.carrot.following.jerk_factor * lead_jerk_scale,
             change_cost_starting: input.change_cost_starting,
             change_cost_factor: request.a_change_cost_factor,
             jerk_cost_factor: request.jerk_cost_factor,
-            obstacle_cost_factor: obstacle_cost_factor * self.approach.cost(),
+            obstacle_cost_factor: obstacle_cost_factor * self.approach.cost() * curve_tracking,
         })?;
         let comfort_reliefs = self.gaps(
             &input,

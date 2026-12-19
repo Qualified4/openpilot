@@ -33,6 +33,10 @@ impl Decoded {
                     active_carrot: navigation.get_active_carrot(),
                     x_dist_to_turn: f64::from(navigation.get_x_dist_to_turn()),
                     desired_speed: f64::from(navigation.get_desired_speed()),
+                    vision_curve: navigation
+                        .get_desired_source()?
+                        .to_str()
+                        .is_ok_and(|source| source == "vturn"),
                     bump_released: navigation
                         .get_decel_reason()?
                         .to_str()

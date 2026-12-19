@@ -15,6 +15,7 @@ impl CarrotPlanner {
             self.active_carrot = 0;
             self.distance_to_turn = 0.;
             self.atc_type.clear();
+            self.vision_curve = false;
             return (cruise, false);
         };
         let traffic = if self.signal_detection_suspended {
@@ -49,6 +50,7 @@ impl CarrotPlanner {
         let active =
             self.active_carrot > 1 && 0. < self.distance_to_turn && self.distance_to_turn < 100.;
         self.atc_type.clone_from(&navigation.atc_type);
+        self.vision_curve = navigation.vision_curve && navigation.desired_speed < cruise;
         (minimum(cruise, navigation.desired_speed), active)
     }
 
