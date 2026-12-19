@@ -199,8 +199,6 @@ impl Rig {
                 } else if name == NAMES[1] {
                     fields.insert("FAULT_FCA".into(), 5.);
                     fields.insert("SPEEDLIMIT".into(), 80.);
-                    fields.insert("FF_DETECT_ALT".into(), 2.);
-                    fields.insert("FF_DISTANCE_ALT".into(), 21.3);
                     if self.rx_bad_counter && counter == 254 {
                         fields.insert("COUNTER".into(), 255.);
                     }
