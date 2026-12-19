@@ -1,7 +1,79 @@
 use super::*;
 
+/// Whether a change to `path` can affect neither the runtime package nor
+/// anything the running system reads from the checkout. Packages are built
+/// without `docs/` and the Markdown files at the top level; `RELEASES.md` is
+/// the exception, read on the device for the release notes. Anything not
+/// known to be documentation counts as runtime.
+fn documentation(path: &Path) -> bool {
+    path.starts_with("docs")
+        || (path.parent() == Some(Path::new(""))
+            && path.extension().is_some_and(|ext| ext == "md")
+            && path != Path::new("RELEASES.md"))
+}
+
+/// Seals the files of the generation `old` again under `target`, a commit that
+/// differs from `previous` only in documentation and has no release of its
+/// own. Every boot check pairs HEAD with the package's source commit, so HEAD
+/// cannot move alone: this gives the new commit its package without a download.
+fn reseal(old: &Path, pkg: &Path, previous: &str, target: &str) -> Result<Descriptor> {
+    let mut d: Descriptor = identity::read_json(&old.join(".runtime-release.json"))?;
+    d.validate(previous)?;
+    let name = Path::new("rust/runtime-manifest.json");
+    let (sealed, resealed) = (old.join(name), pkg.join(name));
+    if identity::digest(&sealed)? != d.manifest_sha256 {
+        return Err(invalid("installed manifest differs from its release"));
+    }
+    let manifest: identity::Manifest = identity::read_json(&sealed)?;
+    manifest.validate(previous)?;
+    let mut value: serde_json::Value = identity::read_json(&sealed)?;
+    value["source_commit"] = target.into();
+    archive::real_directory(pkg, Path::new("rust"))?;
+    fs::write(&resealed, serde_json::to_vec_pretty(&value)?)?;
+    for artifact in &manifest.files {
+        let parent = artifact
+            .path
+            .parent()
+            .ok_or_else(|| invalid("artifact has no parent"))?;
+        archive::real_directory(pkg, parent)?;
+        delta::place(
+            &old.join(&artifact.path),
+            &pkg.join(&artifact.path),
+            delta::mode(artifact.executable),
+        )?;
+    }
+    let unpacked_bytes = d
+        .archive
+        .unpacked_bytes
+        .checked_sub(fs::metadata(&sealed)?.len())
+        .and_then(|n| n.checked_add(fs::metadata(&resealed).ok()?.len()))
+        .ok_or_else(|| invalid("package size overflow"))?;
+    d.source_commit = target.into();
+    d.manifest_sha256 = identity::digest(&resealed)?;
+    // No archive of this package exists: the delta-only form says so.
+    d.archive = identity::Archive {
+        name: format!("openpilot-rust-{target}-aarch64.tar.gz"),
+        sha256: d.manifest_sha256.clone(),
+        bytes: 1,
+        unpacked_bytes,
+    };
+    d.blobs.clear();
+    d.validate(target)?;
+    fs::write(
+        pkg.join(".runtime-release.json"),
+        serde_json::to_vec_pretty(&d)?,
+    )?;
+    Ok(d)
+}
+
+/// `runtime_change` is a changed path that needs the target's own package;
+/// without one, a target that has no release keeps the files of `old`.
+#[allow(clippy::too_many_arguments)]
 fn generation(
     root: &Path,
+    old: &Path,
+    previous: &str,
+    runtime_change: Option<&Path>,
     staging: &Path,
     target: &str,
     offline: Option<&(PathBuf, PathBuf)>,
@@ -16,11 +88,26 @@ fn generation(
     if let Some((_, src)) = offline {
         crate::copy_bounded(src, &descriptor_path, identity::MAX_JSON_BYTES)?;
     } else {
-        download.download(
+        let published = download.download(
             &format!("{base}/runtime-release.json"),
             &descriptor_path,
             identity::MAX_JSON_BYTES,
-        )?;
+        );
+        match (published, runtime_change) {
+            (Err(Error::NotFound(_)), None) => {
+                println!("No runtime release for {target}: only documentation changed, so the installed runtime is kept");
+                let d = reseal(old, pkg.path(), previous, target)?;
+                identity::verify_generation(pkg.path(), &d)?;
+                return Ok((pkg, d, 0));
+            }
+            (Err(error @ Error::NotFound(_)), Some(path)) => {
+                return Err(invalid(format!(
+                    "{error}; {} changed, so this update needs its own runtime release",
+                    path.display()
+                )));
+            }
+            (result, _) => result?,
+        }
     }
     let d: Descriptor = identity::read_json(&descriptor_path)?;
     d.validate(target)?;
@@ -255,8 +342,21 @@ pub(in crate::transaction) fn stage(
         .rand_bytes(12)
         .tempdir_in(&parent)?;
     let nonce = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
-    let (pkg, d, package_bytes) =
-        generation(root, dir.path(), target, offline, floor + growth, download)?;
+    let runtime_change = entries
+        .keys()
+        .find(|path| !documentation(path))
+        .map(PathBuf::as_path);
+    let (pkg, d, package_bytes) = generation(
+        root,
+        &old,
+        previous,
+        runtime_change,
+        dir.path(),
+        target,
+        offline,
+        floor + growth,
+        download,
+    )?;
     let new_gen = format!("gen-{target}-{}-{nonce}", d.archive.sha256);
     let new = dir.path().join("new");
     fs::create_dir(&new)?;

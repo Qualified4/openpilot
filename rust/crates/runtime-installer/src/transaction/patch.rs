@@ -5,6 +5,7 @@ mod stage;
 use super::*;
 use crate::{
     activation, archive, delta, progress::Progress, transport::RELEASE_ROOT, Descriptor, Download,
+    Error,
 };
 use git_metadata::{backup, change_git, clean_git_locks, gitdir, locks, verify_backup_git};
 use sha2::{Digest, Sha256};

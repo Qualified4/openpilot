@@ -71,7 +71,7 @@ pub(crate) struct Summary {
     pub need_bytes: u64,
 }
 
-fn mode(executable: bool) -> u32 {
+pub(crate) fn mode(executable: bool) -> u32 {
     if executable {
         0o755
     } else {
@@ -409,7 +409,7 @@ impl Drop for Partials {
 }
 
 /// A hard link shares the inode, so it is used only when the mode matches.
-fn place(source: &Path, destination: &Path, mode: u32) -> Result<()> {
+pub(crate) fn place(source: &Path, destination: &Path, mode: u32) -> Result<()> {
     if fs::metadata(source)?.permissions().mode() & 0o7777 == mode
         && fs::hard_link(source, destination).is_ok()
     {

@@ -1295,7 +1295,13 @@ mod checkout_delta {
             stage(&root, target, 0).unwrap();
             return;
         }
-        if action == "confirm" {
+        if action == "launcher-check" {
+            let manifest = openpilot_runtime_package::Manifest::read(&root).unwrap();
+            manifest.verify_identity(&root).unwrap();
+            manifest
+                .verify(&root, &["rust/bin/openpilot-launch"])
+                .unwrap();
+        } else if action == "confirm" {
             let marker = fs::read_to_string(staging.join(".update-trial")).unwrap();
             assert!(transaction::confirm_trial(&root, &marker, || true).unwrap());
         } else if action == "confirm-interrupted" {
@@ -1306,6 +1312,151 @@ mod checkout_delta {
         } else {
             transaction::activate(&root, &staging, &staging).unwrap();
         }
+    }
+    /// A commit nobody published a release for.
+    struct Unpublished;
+    impl Download for Unpublished {
+        fn download(&self, url: &str, _: &Path, _: u64) -> Result<()> {
+            Err(crate::Error::NotFound(url.into()))
+        }
+    }
+    fn stage_from(f: &Fixture, target: &str, download: &impl Download) -> Result<String> {
+        let args = [
+            "--root".into(),
+            f.root.clone().into_os_string(),
+            "--target".into(),
+            target.into(),
+            "--ff-only".into(),
+            "--reserve-bytes".into(),
+            "0".into(),
+        ];
+        transaction::prepare(StageOptions::parse(args.into_iter())?, download)
+    }
+    /// Commits `paths` on top of the running commit, as a fetch would bring them.
+    fn incoming(f: &Fixture, paths: &[&str]) -> String {
+        let head = git(&f.root, &["rev-parse", "HEAD"]);
+        for path in paths {
+            let file = f.root.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, format!("on top of {head}")).unwrap();
+            git(&f.root, &["add", path]);
+        }
+        let target = commit(&f.root);
+        git(&f.root, &["reset", "-q", "--hard", &head]);
+        target
+    }
+    /// What each boot checks before it starts the manager, with no network:
+    /// the script's own HEAD comparison, the launcher's package policy and
+    /// the installer.
+    fn assert_boots_without_install(f: &Fixture, head: &str) {
+        let root = f.root.as_path();
+        assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+        assert!(git(root, &["status", "--porcelain", "-uno"]).is_empty());
+        let script = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../launch_openpilot.sh"),
+        )
+        .unwrap();
+        let read_manifest = script
+            .lines()
+            .find(|line| line.trim_start().starts_with("_manifest_sha="))
+            .unwrap();
+        let out = Command::new("bash")
+            .args([
+                "-c",
+                &format!("{read_manifest}\nprintf %s \"$_manifest_sha\""),
+            ])
+            .env("RUST_LAUNCH_ROOT", root)
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), head);
+        // A boot is a new process, and the launcher reads HEAD once in each.
+        f.child("", "launcher-check", 0);
+        run(&options(root), &Unpublished).unwrap();
+    }
+    #[test]
+    fn unpublished_documentation_commits_update_without_a_download() {
+        let f = Fixture::new();
+        let binary = |root: &Path| fs::metadata(root.join("rust/bin/openpilot-launch")).unwrap();
+        let inode = binary(&f.root).ino();
+        // The second update starts from a generation that was itself resealed.
+        for paths in [
+            &["README.md", "docs/user/ko/settings.md"][..],
+            &["docs/assets/a.png"],
+        ] {
+            let target = incoming(&f, paths);
+            assert_eq!(stage_from(&f, &target, &Unpublished).unwrap(), target);
+            // Until the next boot the running pair is untouched, and asking
+            // again keeps the prepared update.
+            let nonce = f.delta();
+            stage_from(&f, &target, &Unpublished).unwrap();
+            assert_eq!(f.delta(), nonce);
+            assert_ne!(git(&f.root, &["rev-parse", "HEAD"]), target);
+            assert!(f.boot());
+            assert_boots_without_install(&f, &target);
+            for path in paths {
+                assert!(f.root.join(path).is_file());
+            }
+            assert_eq!(binary(&f.root).ino(), inode);
+            f.confirm();
+            assert!(!f.boot(), "nothing is left to exchange");
+            assert_boots_without_install(&f, &target);
+        }
+        // A later release installs on top of it as usual.
+        let next = incoming(&f, &["version"]);
+        f.stage(&next, 0).unwrap();
+        assert!(f.boot());
+        assert_boots_without_install(&f, &next);
+    }
+    #[test]
+    fn an_unpublished_documentation_commit_rolls_back_to_the_previous_pair() {
+        let f = Fixture::new();
+        let target = incoming(&f, &["README.md"]);
+        stage_from(&f, &target, &Unpublished).unwrap();
+        assert!(f.boot());
+        transaction::rollback_delta(&f.root, &f.staging, "returned by hand").unwrap();
+        assert_boots_without_install(&f, &f.previous);
+        assert!(!f.root.join("README.md").exists());
+    }
+    #[test]
+    fn an_unpublished_commit_that_touches_the_runtime_is_refused() {
+        let f = Fixture::new();
+        for path in [
+            "rust/crates/card/src/lib.rs",
+            "rust/crates/can/README.md",
+            "openpilot/cereal/log.capnp",
+            "openpilot/selfdrive/carrot/web/index.html",
+            "opendbc_repo/README.md",
+            "panda/board/main.c",
+            "documents/a.md",
+            "RELEASES.md",
+        ] {
+            let target = incoming(&f, &["README.md", "docs/a.md", path]);
+            let error = stage_from(&f, &target, &Unpublished)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("404") && error.contains(path), "{error}");
+            assert!(!f.boot());
+            assert_boots_without_install(&f, &f.previous);
+        }
+        // Moving a runtime file into docs/ removes it from the runtime.
+        fs::create_dir_all(f.root.join("docs")).unwrap();
+        git(&f.root, &["mv", "version", "docs/version"]);
+        let moved = commit(&f.root);
+        git(&f.root, &["reset", "-q", "--hard", &f.previous]);
+        assert!(stage_from(&f, &moved, &Unpublished).is_err());
+    }
+    #[test]
+    fn a_documentation_commit_waits_when_the_release_cannot_be_checked() {
+        struct Offline;
+        impl Download for Offline {
+            fn download(&self, _: &str, _: &Path, _: u64) -> Result<()> {
+                Err(crate::invalid("network unavailable"))
+            }
+        }
+        let f = Fixture::new();
+        let target = incoming(&f, &["README.md"]);
+        assert!(stage_from(&f, &target, &Offline).is_err());
+        assert!(!f.boot());
     }
     #[test]
     fn three_updates_leave_only_active_generation() {

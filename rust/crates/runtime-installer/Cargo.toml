@@ -23,6 +23,9 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 thiserror = "2"
 
+[dev-dependencies]
+openpilot-runtime-package = { path = "../runtime-package" }
+
 [[bin]]
 name = "openpilot-runtime-install"
 path = "src/main.rs"

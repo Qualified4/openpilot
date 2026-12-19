@@ -21,6 +21,9 @@ pub use transport::{CurlDownload, Download};
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
+    /// The server answered that this asset does not exist (HTTP 404).
+    #[error("runtime download failed: HTTP 404 for {0}")]
+    NotFound(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]

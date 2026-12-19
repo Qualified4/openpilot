@@ -1,4 +1,4 @@
-use crate::{invalid, Result};
+use crate::{invalid, Error, Result};
 use std::{
     fs::File,
     io::{self, Read},
@@ -179,6 +179,7 @@ pub(crate) fn curl_download(
                 offset = 0;
                 std::fs::remove_file(destination)?;
             }
+            (Some(22), Some(404)) => return Err(Error::NotFound(url.into())),
             _ => return Err(invalid(format!("runtime download failed: {status}"))),
         }
     }
@@ -362,6 +363,26 @@ mod tests {
         fn drop(&mut self) {
             drop(TcpStream::connect(&self.address).unwrap());
             self.worker.take().unwrap().join().unwrap();
+        }
+    }
+    #[test]
+    fn only_http_404_reports_a_missing_asset() {
+        for (status, missing) in [("404 Not Found", true), ("403 Forbidden", false)] {
+            let server = Server::new(vec![format!(
+                "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes()]);
+            let dir = tempfile::tempdir().unwrap();
+            let error = curl_download(
+                &server.url(),
+                &dir.path().join("asset"),
+                8,
+                false,
+                &NetworkBudget::new(Duration::from_secs(180)),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(matches!(error, Error::NotFound(_)), missing, "{error}");
         }
     }
     #[test]
