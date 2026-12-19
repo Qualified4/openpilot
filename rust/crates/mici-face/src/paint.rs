@@ -1141,6 +1141,9 @@ fn eye_mesh(
     alpha: f32,
     tone: EyeTone,
 ) {
+    // Upper and lower corner arcs taller than half the eye cross before its ends. The minimum
+    // thickness then draws the crossed part as a band that sticks out at mid height like an ear.
+    let rad = rad.min(h / 2.0);
     let (rc, rs, pivot) = (cos(rot.0), sin(rot.0), (rot.1, rot.2));
     let rotate = |(x, y): (f32, f32)| {
         let (dx, dy) = (x - pivot.0, y - pivot.1);
@@ -2381,12 +2384,6 @@ impl Painter {
                     (ey, hh)
                 };
                 let r = (rad * asym).min(ww / 2.0);
-                // Keep the corner arcs inside a compressed eye during rest, wink, or closed-line morph.
-                let r = if rig.warning_glide || tg.resting || ln > 0.01 || wk > 0.001 {
-                    r.min(hh / 2.0)
-                } else {
-                    r
-                };
                 let eye_lids = Lids {
                     lid_b: clamp(
                         lids.lid_b + v(if d < 0.0 { F::LbL } else { F::LbR }) * (1.0 - e1),
@@ -3754,6 +3751,10 @@ mod lid_b_curve_tests {
 
     /// The painted stroke edge of one eye centred on (0, 0): top left → right, bottom right → left.
     fn outline(w: f32, h: f32, o: &Lids) -> Vec<(f32, f32)> {
+        outline_with(w, h, 31.0, o)
+    }
+
+    fn outline_with(w: f32, h: f32, rad: f32, o: &Lids) -> Vec<(f32, f32)> {
         use super::{eye_mesh, EyeMesh, EyeTone, Pen};
         let mut raster = crate::raster::Raster::new(1, 1);
         let pen = Pen {
@@ -3767,7 +3768,7 @@ mod lid_b_curve_tests {
         eye_mesh(
             &mut mesh,
             &pen,
-            (0.0, 0.0, w, h, 31.0),
+            (0.0, 0.0, w, h, rad),
             o,
             1.0,
             0.0,
@@ -3990,6 +3991,43 @@ mod lid_b_curve_tests {
                 assert!(d < 1.2, "lid_b={i}%: {d:.2} px");
             }
             last = next;
+        }
+    }
+
+    /// An eye squeezed by a blink, a squash or its flight into a digit is lower than twice its corner
+    /// radius. Its sides stay one round bulge: no ear sticks out at mid height.
+    #[test]
+    fn squeezed_eyes_grow_no_ears() {
+        for (w, rad) in [(66.0, 31.0), (72.0, 36.0), (84.0, 42.0)] {
+            // A lid over an almost shut eye leaves a soft bow of its own.
+            for (lid_t, bow) in [(0.0, 1.0), (0.12, 3.0), (0.3, 6.0)] {
+                let mut last: Option<Vec<(f32, f32)>> = None;
+                for pct in (15..=100).rev() {
+                    let h = 78.0 * pct as f32 / 100.0;
+                    let mut o = lids_with_lid_b(0.0, lid_t);
+                    o.grow = super::STROKE;
+                    let edge = outline_with(w, h, rad, &o);
+                    let n = edge.len();
+                    for k in 0..n {
+                        let (a, b, c) = (edge[(k + n - 1) % n], edge[k], edge[(k + 1) % n]);
+                        let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+                        let turn = super::atan2(u.0 * v.1 - u.1 * v.0, u.0 * v.0 + u.1 * v.1);
+                        assert!(
+                            turn.to_degrees() > -bow,
+                            "w={w} lid={lid_t} height {pct}%: dent of {:.1} deg at {b:?}",
+                            turn.to_degrees()
+                        );
+                    }
+                    if let Some(last) = last.replace(edge.clone()) {
+                        for &b in &edge {
+                            let step = (0..n)
+                                .map(|k| seg_dist(b, last[k], last[(k + 1) % n]))
+                                .fold(f32::MAX, f32::min);
+                            assert!(step < 1.2, "w={w} lid={lid_t} {pct}%: jump {step:.2} px");
+                        }
+                    }
+                }
+            }
         }
     }
 
