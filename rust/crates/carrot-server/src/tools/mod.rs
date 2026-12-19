@@ -17,6 +17,7 @@ mod git_branch;
 mod git_checkout;
 mod git_factory;
 mod git_factory_checkout;
+mod git_force_sync;
 mod git_log;
 mod git_pull;
 mod git_remote;

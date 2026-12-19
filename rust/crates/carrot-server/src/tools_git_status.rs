@@ -67,6 +67,7 @@ fn payload(status: Status, store: &Store, repository: &std::path::Path) -> Value
         ("state", Value::text(state)),
         ("behind", Value::integer(status.behind)),
         ("ahead", Value::integer(status.ahead)),
+        ("diverged", Value::Bool(status.diverged())),
         ("branch", Value::text(&status.branch)),
     ];
     if let Some(head) = status.head {

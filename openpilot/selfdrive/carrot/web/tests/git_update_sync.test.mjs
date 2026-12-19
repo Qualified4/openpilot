@@ -222,6 +222,46 @@ test("ordinary reboot sends a staged update to the apply control without a confi
   assert.deepEqual(f.urls, ["/api/tools/git_status"]);
 });
 
+test("force sync appears only while the installed commit is outside the remote history", async () => {
+  const { ctx } = fixture();
+  const diverged = { ...latest, state: "ok", behind: 2, ahead: 1, diverged: true };
+  const failed = { status: "error", error_code: "runtime_package_failed", error: "git failed" };
+  for (const [status, shown] of [
+    [latest, false],
+    [{ ...latest, behind: 2 }, false],
+    [{ ...latest, behind: 2, diverged: false, auto_update: failed }, false],
+    [diverged, true],
+    [{ ...diverged, behind: 0 }, true],
+    [{ ...diverged, auto_update: failed }, true],
+    [{ ...diverged, staged_update: { ready: true } }, false],
+    [{ ...diverged, state: "busy", available: false }, false],
+    [{ ...diverged, state: "fetch_error", available: false }, false],
+  ]) {
+    ctx.getJson = async () => status;
+    await ctx.refreshGitPullStatus({ force: true });
+    const node = id => ctx.document.getElementById(id);
+    assert.equal(node("btnGitForceSync").hidden, !shown, JSON.stringify(status));
+    assert.equal(node("deviceUpdateState").textContent === "nordic_update_diverged", shown);
+  }
+});
+
+test("force sync runs once after one confirmation and not at all without it", async () => {
+  for (const approved of [true, false]) {
+    const f = restartFixture();
+    const prompts = [];
+    f.ctx.appConfirm = async message => { prompts.push(message); return approved; };
+    await f.handlers.get("btnGitForceSync")();
+    assert.deepEqual(prompts, ["git_force_sync_confirm"]);
+    assert.deepEqual(f.actions, approved ? ["git_force_sync"] : []);
+  }
+  for (const language of ["ko", "en", "zh"]) {
+    const strings = readFileSync(new URL(`../js/translations/${language}.js`, import.meta.url), "utf8");
+    for (const key of ["git_force_sync_title", "git_force_sync_confirm", "nordic_update_diverged"]) {
+      assert.match(strings, new RegExp(`\\b${key}: "[^"]+"`), `${language}.${key}`);
+    }
+  }
+});
+
 test("ordinary reboot is allowed when only a past automatic update was rejected", async () => {
   const f = restartFixture();
   Object.assign(f.ctx, { UI_STRINGS: { en: {} }, LANG: "en" });

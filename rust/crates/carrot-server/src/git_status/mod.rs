@@ -278,6 +278,22 @@ mod tests {
     use http_body_util::BodyExt;
     use std::fs;
 
+    #[test]
+    fn only_a_read_upstream_without_the_installed_commit_is_diverged() {
+        for (state, ahead, behind, diverged) in [
+            (State::Ok, 0, 0, false),
+            (State::Ok, 0, 3, false),
+            (State::Ok, 2, 3, true),
+            // The branch was rewound: nothing new, yet `--ff-only` still fails.
+            (State::Ok, 2, 0, true),
+            (State::FetchError, 2, 3, false),
+        ] {
+            let mut status = Status::error("", 100.).unwrap();
+            (status.state, status.ahead, status.behind) = (state, ahead, behind);
+            assert_eq!(status.diverged(), diverged, "{ahead}/{behind}");
+        }
+    }
+
     #[tokio::test]
     async fn a_failure_for_the_running_head_is_not_reported() {
         use crate::{git_state, Value};
@@ -361,6 +377,7 @@ mod tests {
             let bytes = response.into_body().collect().await.unwrap().to_bytes();
             let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(value["checked_at"], 100);
+            assert_eq!(value["diverged"], false);
             value
         };
         let marker = tmp.path().join("safe_staging/.update-trial");

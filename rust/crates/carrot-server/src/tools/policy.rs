@@ -1,4 +1,4 @@
-//! Exact nineteen registered action names and read-only shell policy from tools/actions.py.
+//! Registered action names and read-only shell policy from tools/actions.py.
 use crate::{Error, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +15,7 @@ pub enum Action {
     Reset,
     FactoryCheckout,
     FactoryFetch,
+    ForceSync,
     Sync,
     Reboot,
     Rebuild,
@@ -33,6 +34,7 @@ impl Action {
             "delete_all_videos" => Ok(Self::DeleteVideos),
             "git_branch_list" => Ok(Self::Branches),
             "git_checkout" => Ok(Self::Checkout),
+            "git_force_sync" => Ok(Self::ForceSync),
             "git_log" => Ok(Self::Log),
             "git_pull" => Ok(Self::Pull),
             "git_remote_add" => Ok(Self::RemoteAdd),

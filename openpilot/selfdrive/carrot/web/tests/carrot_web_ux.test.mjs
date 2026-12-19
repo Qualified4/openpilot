@@ -144,7 +144,8 @@ test("the update row keeps the update check, download and reboot buttons side by
     return shell.slice(start, shell.indexOf("</div>", start));
   };
   const ids = html => [...html.matchAll(/<button id="([A-Za-z]+)"/g)].map(match => match[1]);
-  assert.deepEqual(ids(row("nordicDeviceUpdate")), ["nordicDeviceUpdate", "btnGitPull", "btnUpdateReboot"]);
+  assert.deepEqual(ids(row("nordicDeviceUpdate")), ["nordicDeviceUpdate", "btnGitPull", "btnGitForceSync", "btnUpdateReboot"]);
+  assert.match(row("nordicDeviceUpdate"), /<button id="btnGitForceSync" hidden /);
   assert.deepEqual(ids(row("nordicCheckUpdate")), ["nordicCheckUpdate", "nordicHomeReboot"]);
   assert.match(row("nordicDeviceUpdate"), /<button id="btnUpdateReboot" hidden class="btn nordic-apply" type="button" data-nordic-text="nordic_reboot_apply">/);
 

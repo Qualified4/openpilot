@@ -39,6 +39,12 @@ impl Status {
         matches!(self.state, State::Ok) && self.behind == 0
     }
 
+    /// The upstream no longer contains the installed commit (a force-pushed
+    /// branch), so `--ff-only` would refuse every ordinary update.
+    pub(crate) fn diverged(&self) -> bool {
+        matches!(self.state, State::Ok) && self.ahead > 0
+    }
+
     /// The remote head an update would install, once the remote was read.
     pub(crate) fn verified_target(&self) -> Option<&str> {
         (matches!(self.state, State::Ok) && self.available && self.behind > 0)

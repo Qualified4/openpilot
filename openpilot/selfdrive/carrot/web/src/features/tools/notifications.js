@@ -515,6 +515,9 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
     if (typeof result.staged !== "boolean") return "";
     if (!result.staged) return uiText("git_result_native_not_staged", "Update was not staged.");
     if (result.ok === false || job?.status === "failed" || job?.status === "running") return "";
+    if (result.rebooting && job?.action === "git_force_sync") {
+      return uiText("git_result_force_sync_done", "Latest remote history staged. Reboot requested.");
+    }
     if (result.rebooting) return uiText("git_result_native_staged_rebooting", "Verified package repair staged. Reboot requested.");
     if (result.reboot_required) {
       const staged = uiText("git_result_native_staged", "Verified update staged. Reboot to apply.");

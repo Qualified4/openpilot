@@ -328,7 +328,7 @@ function renderGitPullStatus(status = {}, restart = null) {
 
   const updateCard = document.getElementById("updateCard");
   const confirming = restart?.phase === "confirming";
-  const { ready, behind, waiting, hasError, hasUpdates, rebooting, message } = gitUpdateView(status, restart);
+  const { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, message } = gitUpdateView(status, restart);
   const label = waiting ? "…" : hasUpdates ? String(behind) : hasError ? "X" : "✓";
   // Downloading and applying are separate buttons: once an update is staged,
   // the download button gives way to "reboot to apply" beside the update check.
@@ -336,6 +336,8 @@ function renderGitPullStatus(status = {}, restart = null) {
   button.classList.toggle("has-updates", hasUpdates);
   button.title = message;
   document.getElementById("gitPullLabel").textContent = getUIText("dev_pull", "Download update");
+  const forceSync = document.getElementById("btnGitForceSync");
+  if (forceSync) forceSync.hidden = !diverged;
   const applyLabel = getUIText("nordic_reboot_apply", "Reboot to apply");
   const apply = document.getElementById("btnUpdateReboot");
   if (apply) {
@@ -443,6 +445,9 @@ function gitUpdateView(status = {}, restart = null) {
     (status.state && status.state !== "ok" && status.state !== "busy") ||
     !Number.isSafeInteger(behind) || behind < 0);
   const hasUpdates = behind > 0 && !hasError && !waiting && !ready && status.available === true;
+  // The installed commit left the upstream history (a force push), so every
+  // ordinary fast-forward update fails until the user chooses to follow it.
+  const diverged = status.diverged === true && status.available === true && !ready && !waiting && !rebooting;
   // A staged update stays ready to apply by hand when its automatic reboot failed.
   const rebootFailed = auto.status === "reboot_blocked" ||
     (auto.status === "error" && auto.error_code === "reboot_monitor_failed");
@@ -452,10 +457,11 @@ function gitUpdateView(status = {}, restart = null) {
     : waiting ? (trialPending
       ? getUIText("nordic_update_trial_pending", "Confirming the installed update")
       : getUIText("nordic_update_busy", "Update in progress"))
+    : diverged ? getUIText("nordic_update_diverged", "Remote history was replaced · Normal update unavailable")
     : hasUpdates ? getUIText("nordic_update_count", "{count} updates available", { count: behind })
     : !hasError && !waiting && status.available === true && behind === 0 ? getUIText("nordic_latest", "Software up to date")
     : updateFailureMessage(status, auto);
-  return { ready, behind, waiting, hasError, hasUpdates, rebooting, message };
+  return { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, message };
 }
 
 // A finished automatic update that failed (a rejected release, say) is
@@ -557,6 +563,7 @@ function getToolCommandPreview(action, payload = {}) {
     case "shell_cmd": return String(payload.cmd || "").trim() || "command";
     case "git_pull": return "git pull";
     case "git_sync": return "git sync";
+    case "git_force_sync": return "git force sync";
     case "git_reset": return `git reset --${payload.mode || "hard"} ${payload.target || "HEAD"}`.trim();
     case "git_checkout": return `git checkout ${payload.branch || ""}`.trim();
     case "git_log": return "git log";
@@ -1446,6 +1453,20 @@ function initToolsPage() {
       if (updateRestart === restart && restart.phase !== "requested") clearUpdateRestart(restart);
       renderGitPullStatus(gitPullStatus || {}, updateRestart);
     }
+  });
+
+  bindOnce("btnGitForceSync", async () => {
+    const approved = await appConfirm(getUIText("git_force_sync_confirm",
+      "Force sync to the latest remote history and reboot. Continue?"), {
+      title: getUIText("git_force_sync_title", "Force sync"), confirmDanger: true,
+    });
+    if (!approved) return;
+    try {
+      await runTool("git_force_sync");
+    } catch (e) {
+      showError("git_force_sync", e);
+    }
+    await refreshGitPullStatus({ ttlMs: 0 });
   });
 
   bindOnce("btnGitSync", async () => {

@@ -65,7 +65,18 @@ impl Context {
             target,
         ))
     }
-    pub fn record_staged_update(&self) -> Result<(), Failure> {
+    /// What follows a staged upstream update: the automatic updater forgets its
+    /// earlier failure and the pull time is recorded.
+    pub async fn finish_staged_update(&self) -> Result<(), Failure> {
+        if let (Some(runtime), Some(lock)) = (&self.config.auto_update, &self.runner.lock) {
+            runtime
+                .clear_for_tools(Arc::clone(lock), self.runner.stopped.clone())
+                .await
+                .map_err(|error| Error::Source(error.to_string()))?;
+        }
+        self.record_staged_update()
+    }
+    fn record_staged_update(&self) -> Result<(), Failure> {
         let store = crate::git_state::Store::new(
             self.config
                 .paths
@@ -97,27 +108,13 @@ impl Context {
         ff_only: bool,
     ) -> Result<Completed, Failure> {
         self.progress("prepare verified native source and package", 1, 1)?;
-        let root = &self.config.paths.repository;
-        let mut args = vec![
-            root.join("rust/bin/openpilot-runtime-install")
-                .to_string_lossy()
-                .into_owned(),
-            "--stage-update".into(),
-            "--root".into(),
-            root.to_string_lossy().into_owned(),
-            "--target".into(),
-            target.into(),
-        ];
-        if let Some(branch) = branch {
-            args.extend(["--branch".into(), branch.into()]);
-        }
-        if detach {
-            args.push("--detach".into());
-        }
-        if ff_only {
-            args.push("--ff-only".into());
-        }
-        args.push("--notify-context=carrot_web:".into());
+        let args = stage_arguments(
+            &self.config.paths.repository,
+            target,
+            branch,
+            detach,
+            ff_only,
+        );
         // A 476 MB full package on a slow hotspot outlasts any fixed limit, so
         // the job ends only when it stops making progress (or after 3 hours).
         let output = self
@@ -126,4 +123,34 @@ impl Context {
         self.append(&output.output)?;
         Ok(output)
     }
+}
+
+pub(super) fn stage_arguments(
+    root: &std::path::Path,
+    target: &str,
+    branch: Option<&str>,
+    detach: bool,
+    ff_only: bool,
+) -> Vec<String> {
+    let mut args = vec![
+        root.join("rust/bin/openpilot-runtime-install")
+            .to_string_lossy()
+            .into_owned(),
+        "--stage-update".into(),
+        "--root".into(),
+        root.to_string_lossy().into_owned(),
+        "--target".into(),
+        target.into(),
+    ];
+    if let Some(branch) = branch {
+        args.extend(["--branch".into(), branch.into()]);
+    }
+    if detach {
+        args.push("--detach".into());
+    }
+    if ff_only {
+        args.push("--ff-only".into());
+    }
+    args.push("--notify-context=carrot_web:".into());
+    args
 }

@@ -52,6 +52,7 @@ test("pull commit summary and same-SHA repair do not imply active source changed
 test("native repair distinguishes requested reboot from pending manual reboot", () => {
   const view = notifications();
   assert.equal(view.makeJobEntry(job("rebuild_all", { reboot_required: false, rebooting: true }), 0).summary, "Verified package repair staged. Reboot requested.");
+  assert.equal(view.makeJobEntry(job("git_force_sync", { reboot_required: true, rebooting: true }), 0).summary, "Latest remote history staged. Reboot requested.");
 });
 test("failed native staging never displays the legacy branch-changed success", () => {
   const view = notifications();
