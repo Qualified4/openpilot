@@ -223,6 +223,8 @@ pub struct Overlays {
     pub bsd_right: bool,
     /// Blinker arrows while an engaged scene plays: -1 left, 1 right.
     pub blinker: i8,
+    /// Direction captured at the start of a lane manoeuvre or blocked warning.
+    pub lane_side: i8,
     pub wifi: Wifi,
     pub corner: Corner,
     /// Eye colour follows latActive (driving mode colour) / off (warm white).
@@ -259,6 +261,8 @@ pub struct Overlays {
     pub tap_react: TapReactKind,
     /// Active 24h startup greeting period (`Scene::Greeting`).
     pub greeting: GreetingKind,
+    /// Briefly retain the warning expression while the gauge follows live input.
+    pub held_dm_level: u8,
     /// Active DM eye-contact reaction variant (`Scene::GazeMatch`).
     pub gaze_react: GazeReactKind,
     /// Active 30-minute driving refresher variant (`Scene::DriveBreak`).
@@ -1265,6 +1269,7 @@ pub struct Director {
     turning: bool,
     /// The target the corner showed on the previous frame, 0 without one.
     shown_goal: i32,
+    last_dm_warning: f64,
     dm_pose: Debounce,
     dm_phone: Debounce,
     hold: Debounce,
@@ -1312,6 +1317,10 @@ pub struct Director {
     highlight: Highlight,
     lead: bool,
     lead_hold: Debounce,
+    stopped: Debounce,
+    red: Debounce,
+    lane_side: i8,
+    blocked_side: i8,
     prev: Signals,
     prev_gear: Gear,
     face_lost_since: Option<f64>,
@@ -1364,6 +1373,7 @@ impl Director {
             released_at: f64::NEG_INFINITY,
             turning: false,
             shown_goal: 0,
+            last_dm_warning: f64::NEG_INFINITY,
             dm_pose: Debounce::default(),
             dm_phone: Debounce::default(),
             hold: Debounce::default(),
@@ -1405,6 +1415,10 @@ impl Director {
             highlight: Highlight::None,
             lead: false,
             lead_hold: Debounce::default(),
+            stopped: Debounce::default(),
+            red: Debounce::default(),
+            lane_side: 0,
+            blocked_side: 0,
             prev: Signals::NEUTRAL,
             prev_gear: Gear::Other,
             face_lost_since: None,
@@ -1700,15 +1714,22 @@ impl Director {
         self.pet_release_at = None;
     }
 
-    fn fire_timed(&mut self, now: f64, scene: Scene, offset: f64, duration: f64, force: bool) {
+    fn fire_timed(
+        &mut self,
+        now: f64,
+        scene: Scene,
+        offset: f64,
+        duration: f64,
+        force: bool,
+    ) -> bool {
         let i = Self::index(scene);
         let last = self.fired.get(i).copied().unwrap_or(f64::NEG_INFINITY);
         if !force && now - last < RETRIGGER {
-            return;
+            return false;
         }
         if let Some(shot) = self.shot {
             if now - shot.start < shot.duration && shot_rank(shot.scene) < shot_rank(scene) {
-                return;
+                return false;
             }
         }
         if let Some(slot) = self.fired.get_mut(i) {
@@ -1720,33 +1741,16 @@ impl Director {
             offset,
             duration,
         });
+        true
     }
 
     fn index(scene: Scene) -> usize {
         Scene::ALL.iter().position(|s| *s == scene).unwrap_or(0)
     }
 
-    fn fire(&mut self, now: f64, scene: Scene, force: bool) {
-        let i = Self::index(scene);
-        let last = self.fired.get(i).copied().unwrap_or(f64::NEG_INFINITY);
-        if !force && now - last < RETRIGGER {
-            return;
-        }
-        if let Some(shot) = self.shot {
-            if now - shot.start < shot.duration && shot_rank(shot.scene) < shot_rank(scene) {
-                return;
-            }
-        }
-        if let Some(slot) = self.fired.get_mut(i) {
-            *slot = now;
-        }
+    fn fire(&mut self, now: f64, scene: Scene, force: bool) -> bool {
         let (offset, duration) = shot_timing(scene);
-        self.shot = Some(Shot {
-            scene,
-            start: now,
-            offset,
-            duration,
-        });
+        self.fire_timed(now, scene, offset, duration, force)
     }
 
     /// An event bit is live while set and for `min` seconds after its rising edge.
@@ -1819,10 +1823,42 @@ impl Director {
         }
         self.last = Some(now);
         let p = self.prev;
+        let continuous =
+            !reset && !session_changed && s.started && p.started && s.car_fresh && p.car_fresh;
+        // A lone wheel-flag dropout near zero must not restart the stop clock.
+        // Definite motion and gear changes still release immediately.
+        let pending = self.stopped.since.is_some();
+        if continuous && s.gear == Gear::Drive && p.gear == Gear::Drive && s.v_ego < 0.5 {
+            s.standstill = self.stopped.step(now, s.standstill, 0.0, HOLD_FALL);
+        } else {
+            self.stopped.set(s.standstill);
+        }
+        if pending && !s.standstill && p.v_ego <= 0.0 {
+            // A departure without forward speed cannot queue a later wake.
+            self.motion.stopped_since = None;
+        }
+        // Bridge missing observations only. Never carry green or delay a colour change.
+        if continuous && signals.standstill && s.traffic == 0 && p.traffic == 1 {
+            if self.red.step(now, false, 0.0, LEAD_FALL) {
+                s.traffic = 1;
+            }
+        } else {
+            self.red.set(s.standstill && s.traffic == 1);
+        }
+        if !s.lane_change {
+            self.lane_side = 0;
+        } else if !continuous || self.lane_side == 0 {
+            self.lane_side = s.blinker_side();
+        }
         if !reset {
             self.hold_limit_edge(now, &mut s, &p);
             self.settle_limit(now, &mut s, &p);
             self.hold_release(now, &mut s, &p);
+        }
+        if s.dm_level > 0 {
+            self.last_dm_warning = now;
+        } else if !continuous {
+            self.last_dm_warning = f64::NEG_INFINITY;
         }
         if s.dm_level > 0 || !s.started {
             self.dm_pose.set(s.dm_pose);
@@ -1953,6 +1989,24 @@ impl Director {
         if speed_new {
             self.shot = self.shot.filter(|shot| !is_notice(shot.scene));
         }
+        // A hidden reaction can resume only while the original observation still holds.
+        let gaze_valid = s.started && s.car_fresh && s.dm_gaze_fresh && s.dm_level == 0;
+        let driver_looking = gaze_valid && s.dm_driver_gaze.looking_at_device();
+        let passenger_looking = gaze_valid && s.dm_passenger_gaze.looking_at_device();
+        self.shot = self.shot.filter(|shot| {
+            self.scene == shot.scene
+                || match shot.scene {
+                    Scene::LaneBlocked => {
+                        s.events.has(Events::LANE_BLOCKED) && s.blinker_side() == self.blocked_side
+                    }
+                    Scene::GazeMatch => match self.gaze_react {
+                        GazeReactKind::Driver(_) => driver_looking,
+                        GazeReactKind::Passenger(_) => passenger_looking,
+                        _ => driver_looking && passenger_looking,
+                    },
+                    _ => true,
+                }
+        });
         let shot = self.shot.filter(|shot| {
             if now - shot.start >= shot.duration {
                 return false;
@@ -2102,6 +2156,27 @@ impl Director {
             dm_look = clear && scene == Scene::DmLook;
             scene
         };
+        // Bridge a missing alert only on the way back to an ordinary face.
+        // Live driving cues, escalation and confirmed recovery never wait. Measure
+        // from the last real alert so held frames cannot renew themselves.
+        if (ordinary || dm_look || (scene == Scene::Phone && self.scene == Scene::Phone))
+            && s.dm_level == 0
+            && p.dm_level > 0
+            && matches!(
+                self.scene,
+                Scene::Distracted | Scene::Hands | Scene::Phone | Scene::Unresp
+            )
+            && s.enabled == p.enabled
+            && s.dm_vision == p.dm_vision
+            && s.face_detected == p.face_detected
+            && s.awareness <= p.awareness
+            && now - self.last_dm_warning < 0.1 - 1e-6
+        {
+            s.dm_level = p.dm_level;
+            scene = self.scene;
+            ordinary = false;
+            dm_look = false;
+        }
         // Whatever interrupts the lingering phone also ends it.
         if phone_lingers && scene != Scene::Phone {
             self.dm_phone.set(false);
@@ -2197,7 +2272,9 @@ impl Director {
             }
         }
         if let Some(start) = self.greeting_start {
-            if now - start >= self.greeting.duration() {
+            // An urgent warning ends a greeting already in progress. A greeting
+            // still waiting for its first frame keeps its usual start window.
+            if scene.layer() <= Layer::P1 || now - start >= self.greeting.duration() {
                 self.greeting_start = None;
             } else if greeting_cover {
                 timeline = Some((start, 0.0));
@@ -2227,9 +2304,6 @@ impl Director {
             }
         }
         // Priority 6: DM eye-contact gaze matching (driver / passenger / both).
-        let gaze_valid = s.started && s.car_fresh && s.dm_gaze_fresh && s.dm_level == 0;
-        let driver_looking = gaze_valid && s.dm_driver_gaze.looking_at_device();
-        let passenger_looking = gaze_valid && s.dm_passenger_gaze.looking_at_device();
         let driver_held = self.gaze.driver.update(now, driver_looking);
         let passenger_held = self.gaze.passenger.update(now, passenger_looking);
         // Waiting in a stop is as calm as cruising until the face dozes off, and so is following
@@ -2407,6 +2481,10 @@ impl Director {
         }
         overlays.tap_react = self.tap_react;
         overlays.greeting = self.greeting;
+        if signals.dm_level == 0 {
+            overlays.held_dm_level = s.dm_level;
+            display.dm_level = 0;
+        }
         overlays.gaze_react = self.gaze_react;
         overlays.drive_break = self.drive_break_kind;
         overlays.drive_break_mins = self.drive_break_mins;
@@ -2734,7 +2812,9 @@ impl Director {
         }
         match self.shot.as_mut().filter(|sh| sh.scene == Scene::Speedup) {
             Some(sh) if up => sh.start = sh.start.max(hold - SPEED_LANDED),
-            _ => self.fire(now, Scene::Speedup, true),
+            _ => {
+                self.fire(now, Scene::Speedup, true);
+            }
         }
     }
 
@@ -3017,8 +3097,16 @@ impl Director {
         } else if !s.started || !s.car_fresh || gear != Gear::Park || s.gear == Gear::Other {
             self.park_since = None;
         }
-        if s.enabled && !p.enabled {
-            self.fire(now, Scene::Engage, false);
+        // A real state change supersedes the opposite shot, even inside RETRIGGER.
+        if s.enabled != p.enabled {
+            self.shot = self
+                .shot
+                .filter(|shot| !matches!(shot.scene, Scene::Engage | Scene::Disengage));
+            if s.enabled {
+                self.fire(now, Scene::Engage, true);
+            } else if !s.critical {
+                self.fire(now, Scene::Disengage, true);
+            }
         }
         // one axis switching while engaged both before and after (enable/disable has its own scenes)
         if s.enabled && p.enabled {
@@ -3037,9 +3125,6 @@ impl Director {
                 };
                 self.react = Some((r, now));
             }
-        }
-        if !s.enabled && p.enabled && !s.critical {
-            self.fire(now, Scene::Disengage, false);
         }
         if s.started
             && !s.standstill
@@ -3081,7 +3166,10 @@ impl Director {
             (Events::BOOKMARK, Scene::Bookmark),
         ] {
             if s.events.has(bit) && !p.events.has(bit) {
-                self.fire(now, scene, false);
+                let fired = self.fire(now, scene, false);
+                if fired && scene == Scene::LaneBlocked {
+                    self.blocked_side = s.blinker_side();
+                }
             }
         }
     }
@@ -3175,18 +3263,23 @@ impl Director {
         let arrows = scene.engaged_scene()
             && !matches!(
                 scene,
-                Scene::Lane | Scene::BlinkOnly | Scene::BlinkTurn | Scene::Hazard
+                Scene::Lane
+                    | Scene::LaneBlocked
+                    | Scene::BlinkOnly
+                    | Scene::BlinkTurn
+                    | Scene::Hazard
             );
-        let blinker = match (arrows, s.left_blinker, s.right_blinker) {
-            (true, true, false) => -1,
-            (true, false, true) => 1,
-            _ => 0,
-        };
+        let blinker = if arrows { s.blinker_side() } else { 0 };
         let badge = Badge::shown(s);
         Overlays {
             bsd_left: s.started && s.left_blindspot,
             bsd_right: s.started && s.right_blindspot,
             blinker,
+            lane_side: if scene == Scene::LaneBlocked {
+                self.blocked_side
+            } else {
+                self.lane_side
+            },
             wifi: s.wifi,
             corner,
             eye_on: s.lat_active,

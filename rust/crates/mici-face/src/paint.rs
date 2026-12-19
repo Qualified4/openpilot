@@ -2473,7 +2473,7 @@ impl Painter {
                     continue;
                 }
                 let u = (elapsed % Doze::BREATH) / Doze::BREATH;
-                let alpha = ease(u / 0.14) * ease((1.0 - u) / 0.24);
+                let alpha = rig.doze_weight() * ease(u / 0.14) * ease((1.0 - u) / 0.24);
                 let x = 339.0 + 53.0 * u;
                 let y = 101.0 - 68.0 * u;
                 let r = 3.6 + 4.6 * u;

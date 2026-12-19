@@ -462,6 +462,7 @@ const WAKE_AXES: [F; 11] = [
 ];
 
 pub struct Rig {
+    doze_pause: f32,
     wake_pose: Doze,
     wake_axes: [f32; WAKE_AXES.len()],
     pub face: [Spring; FACE_COUNT],
@@ -511,6 +512,7 @@ impl Rig {
         }
         Self {
             face,
+            doze_pause: 0.0,
             wake_pose: Doze::default(),
             wake_axes: [0.0; WAKE_AXES.len()],
             // softer than the mockup's (150, 0.58): every icon and overlay visibly grows / slides in
@@ -540,11 +542,16 @@ impl Rig {
 
     /// Starts life over (a seek or a new drive): no gesture, delay line or mood carries across.
     pub fn restart_life(&mut self) {
+        self.doze_pause = 0.0;
         self.life = Life::new();
         self.lag.reset();
         self.life_recent = 0.0;
         // whatever life left on the lid springs, a warning on the next frame shows its own eyes
         self.snap_warning = true;
+    }
+
+    pub(crate) fn doze_weight(&self) -> f32 {
+        1.0 - ease(self.doze_pause)
     }
 
     /// Plays the big number's entrance again, out of the eyes.
@@ -706,6 +713,23 @@ impl Rig {
                 spring.v = 0.0;
             }
         }
+        // Temporary reactions borrow the eyes without resetting physical stop time.
+        // Reverse the same blend on return, including a reaction interrupted mid-blend.
+        if let Some(pose) = &mut targets.sleep {
+            let direction = if targets.interrupt_doze { 1.0 } else { -1.0 };
+            self.doze_pause = clamp(self.doze_pause + direction * dt / 0.3, 0.0, 1.0);
+            let weight = self.doze_weight();
+            pose.closure *= weight;
+            pose.pitch *= weight;
+            pose.roll *= weight;
+            pose.breath *= weight;
+            if weight == 0.0 {
+                targets.sleep = None;
+                targets.zzz_age = None;
+            }
+        } else {
+            self.doze_pause = 0.0;
+        }
         if let Some(age) = targets.wake_age {
             // Capture the displayed frame, including a partial blink or nod.
             if self.targets.wake_age.is_none() {
@@ -739,6 +763,10 @@ impl Rig {
             // Straighten up from the pose on screen, not from an assumed full lean.
             if self.targets.doze_left.is_none() {
                 self.wake_pose = self.targets.sleep.unwrap_or_default();
+                if matches!(targets.wake_pops, Some((_, true))) {
+                    // The tap opens the eyes immediately, the head still has to rise.
+                    self.wake_pose.closure = 0.0;
+                }
             }
             let pose = self.wake_pose;
             targets.sleep = (left > 0.0).then_some(Doze {
@@ -753,6 +781,16 @@ impl Rig {
             let mark = &mut self.props[p::EXCL];
             mark.x = mark.t;
             mark.v = 0.0;
+        }
+        // An outgoing icon keeps its own glyph and colour, even mid-entrance.
+        let person = &mut self.props[p::I_FACE];
+        if person.t == 0.0 {
+            targets.face_icon = self.targets.face_icon;
+            person.v = person.v.min(0.0);
+            if person.x <= 0.0 {
+                person.x = 0.0;
+                person.v = 0.0;
+            }
         }
         // These props encode a current observation/direction. A fading spring would
         // draw the next scene's default colour or direction after the evidence ends.
@@ -775,7 +813,12 @@ impl Rig {
             }
         }
         // A cheer cut short by a warning or a new slowdown leaves no blush or sparkles behind.
-        if targets.cheer_cut {
+        if targets.urgent {
+            let star = &mut self.face[F::Star as usize];
+            star.x = 0.0;
+            star.v = 0.0;
+        }
+        if targets.cheer_cut || targets.urgent {
             for index in [p::BLUSH, p::SPARK] {
                 let spring = &mut self.props[index];
                 spring.x = 0.;
@@ -821,9 +864,16 @@ impl Rig {
                 && [p::I_CAM, p::I_SCHOOL]
                     .into_iter()
                     .any(|i| self.targets.props[i] > 0. && targets.props[i] == 0.));
-        let new_target = [p::I_CAM, p::I_BUMP, p::I_SCHOOL]
-            .into_iter()
-            .any(|i| targets.props[i] > 0. && self.targets.props[i] == 0.);
+        // A sign can be reclassified while its number is still on screen.
+        let signs = [p::I_CAM, p::I_BUMP, p::I_SCHOOL];
+        let same_number = targets.val == self.targets.val
+            && targets.face[F::Nm as usize] > 0.5
+            && self.targets.face[F::Nm as usize] > 0.5
+            && signs.into_iter().any(|i| self.targets.props[i] > 0.);
+        let new_target = !same_number
+            && signs
+                .into_iter()
+                .any(|i| targets.props[i] > 0. && self.targets.props[i] == 0.);
         // Speed arrows, the bump and the camera share the same top-centre slot.
         if cut_speed
             || targets.props[p::I_CAM] > 0.0

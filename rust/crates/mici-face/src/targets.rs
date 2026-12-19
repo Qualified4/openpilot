@@ -239,6 +239,7 @@ pub struct Targets {
     pub acquiring: bool,
     pub resting: bool,
     pub sleep: Option<Doze>,
+    pub interrupt_doze: bool,
     pub zzz_age: Option<f32>,
     pub wake_age: Option<f32>,
     pub park_expr: ParkExpr,
@@ -247,7 +248,7 @@ pub struct Targets {
     pub pass_pose: Option<PassPose>,
     /// The bounce over a speed bump, on top of every other motion.
     pub jolt: JoltPose,
-    /// Share of the sleeping pose still showing while a Park wake straightens up.
+    /// Share of the sleeping pose still showing while waking up.
     pub doze_left: Option<f32>,
     pub slow: bool,
     pub slow_gaze: bool,
@@ -345,6 +346,7 @@ impl Default for Targets {
             acquiring: false,
             resting: false,
             sleep: None,
+            interrupt_doze: false,
             zzz_age: None,
             wake_age: None,
             park_expr: ParkExpr::None,
@@ -552,11 +554,21 @@ impl T {
     }
 }
 
+// Offroad demos supply the blinker directly without running the director.
+fn lane_side(out: &Output) -> i8 {
+    if out.overlays.lane_side == 0 {
+        out.signals.blinker_side()
+    } else {
+        out.overlays.lane_side
+    }
+}
+
 /// Builds the rig targets for one frame.
 pub fn targets(out: &Output, pal: &Palette) -> Targets {
     let s = &out.signals;
     let ov = &out.overlays;
     let t = out.t;
+    let dm_level = s.dm_level.max(ov.held_dm_level);
     let mut x = T {
         o: Targets::default(),
         salt: (out.variety % 7919) as f32 * 0.618_034,
@@ -1044,14 +1056,13 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.o.slow_gaze = true;
         }
         Scene::Lane => {
-            let d = if s.right_blinker { 1.0 } else { -1.0 };
             x.set(F::Eh, 72.0);
             x.o.slow_gaze = true;
             if s.left_blinker != s.right_blinker {
                 x.on(p::CHEV, 1.0);
-                x.o.chev_side = d as i8;
+                x.o.chev_side = s.blinker_side();
             }
-            x.set(F::Gx, 20.0 * d);
+            x.set(F::Gx, 20.0 * f32::from(lane_side(out)));
             x.set(F::Gy, 4.0);
             x.set(F::LidT, 0.16);
         }
@@ -1073,7 +1084,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             if phone {
                 x.on(p::I_PHONE, 1.0);
             }
-            match s.dm_level {
+            match dm_level {
                 0 => {
                     x.set(F::Gx, if phone { -24.0 } else { -26.0 });
                     x.set(F::Gy, if phone { 6.0 } else { 4.0 });
@@ -1117,9 +1128,9 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::LidT, 0.3);
             x.set(F::Gy, 2.0);
         }
-        Scene::Hands => x.yoke(s.dm_level, pal),
+        Scene::Hands => x.yoke(dm_level, pal),
         Scene::Unresp => {
-            x.yoke(s.dm_level.max(1), pal);
+            x.yoke(dm_level.max(1), pal);
             x.on(p::I_FACE, 1.0);
             x.o.face_icon = FaceIcon::Lost;
         }
@@ -1200,11 +1211,13 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::Eh, if t < 0.6 { 92.0 } else { 78.0 });
         }
         Scene::LaneBlocked => {
-            let d = if s.left_blinker { -1.0 } else { 1.0 };
-            x.on(p::CHEV, 1.0);
-            x.o.chev_side = d as i8;
-            x.on(p::BSD, 1.0);
-            x.o.bsd = (d < 0.0, d > 0.0);
+            let d = f32::from(lane_side(out));
+            if d != 0.0 {
+                x.on(p::CHEV, 1.0);
+                x.o.chev_side = d as i8;
+                x.on(p::BSD, 1.0);
+                x.o.bsd = (d < 0.0, d > 0.0);
+            }
             if t < 1.0 {
                 x.set(F::Gx, 22.0 * d);
             } else if t < 2.2 {
@@ -1464,6 +1477,7 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             });
         }
         Scene::TouchWake => {
+            x.o.doze_left = Some(1.0 - ease(t / 0.4));
             // 0.0..0.45s: radial pop burst (팡) + startled wide-awake flash
             // 0.45..1.55s: sheepish mild smile (softer than EgpuOn)
             // 1.55..2.1s: return to alert normal
@@ -1998,9 +2012,15 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
     } else if ov.stopped_secs >= REST_AFTER
         && matches!(
             out.scene,
-            Scene::Stop | Scene::Hold | Scene::TrafficLight | Scene::PassLook
+            Scene::Stop
+                | Scene::Hold
+                | Scene::TrafficLight
+                | Scene::PassLook
+                | Scene::Engage
+                | Scene::Disengage
         )
     {
+        x.o.interrupt_doze = matches!(out.scene, Scene::Engage | Scene::Disengage);
         let t = ov.stopped_secs - REST_AFTER;
         let mut doze = Doze::at(t);
         if let Some(pose) = x.o.pass_pose {

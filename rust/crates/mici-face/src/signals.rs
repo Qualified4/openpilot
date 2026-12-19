@@ -329,6 +329,11 @@ pub struct Signals {
 }
 
 impl Signals {
+    /// A missing or ambiguous blinker supplies no direction.
+    pub(crate) fn blinker_side(&self) -> i8 {
+        i8::from(self.right_blinker) - i8::from(self.left_blinker)
+    }
+
     /// Curve scene: the curve must also say which way it bends.
     pub fn curve_braking(&self) -> bool {
         self.slowing_for(Source::Vturn) && (1..200).contains(&self.vturn_speed.unsigned_abs())
