@@ -88,7 +88,7 @@ pub struct Job {
 }
 
 /// The boxes of `boxes` worth classifying: vehicles, not cut, tall enough; the largest `MAX_CROPS`.
-pub fn pick<'a>(boxes: &'a [Det], cut: impl Fn(&Det) -> bool) -> Vec<&'a Det> {
+pub fn pick(boxes: &[Det], cut: impl Fn(&Det) -> bool) -> Vec<&Det> {
     let mut picked: Vec<&Det> = boxes
         .iter()
         .filter(|d| {
@@ -669,9 +669,11 @@ mod tests {
 
     #[test]
     fn side_kinds_enabled_for_cross_crate_sync() {
-        assert!(
-            SIDE_KINDS,
-            "ccnc_visiond::classify::SIDE_KINDS must stay synced with ccnc_map"
-        );
+        const {
+            assert!(
+                SIDE_KINDS,
+                "ccnc_visiond::classify::SIDE_KINDS must stay synced with ccnc_map"
+            );
+        }
     }
 }

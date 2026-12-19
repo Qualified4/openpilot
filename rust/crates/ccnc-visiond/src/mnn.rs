@@ -171,7 +171,13 @@ impl MnnApi {
         std::ptr::null_mut()
     }
 
-    fn load(assets: &Path) -> Result<Arc<Self>> {
+    fn load(assets: &Path, backend: Backend) -> Result<Arc<Self>> {
+        if backend == Backend::OpenClFp16 {
+            static COMPAT: std::sync::OnceLock<Result<()>> = std::sync::OnceLock::new();
+            if let Err(error) = COMPAT.get_or_init(load_compat_driver) {
+                bail!("OpenCL driver: {error:#}");
+            }
+        }
         let mut errors = Vec::new();
         for cand in Self::candidate_paths(assets) {
             let s = cand.to_string_lossy().into_owned();
@@ -187,7 +193,9 @@ impl MnnApi {
                 errors.push(format!("{s}: {}", dlerror_string()));
                 continue;
             }
-            let _cl = Self::try_load_opencl_plugin(assets);
+            if backend == Backend::OpenClFp16 {
+                Self::try_load_opencl_plugin(assets);
+            }
             let api = unsafe {
                 MnnApi {
                     _lib: lib,
@@ -413,7 +421,63 @@ fn sha256_file(path: &Path) -> Result<String> {
     Ok(hex)
 }
 
+// AGNOS 20.8's libCB fails to initialize the 19.8 OpenCL entry point.
+// Load the matching pair by SONAME before MNN, scoped to this process.
+// Never mix a partial installation with the system graphics libraries.
+const COMPAT_DIR: &str = "/data/ccnc_visiond/opencl-19.8";
+const COMPAT_LIBS: [(&str, &str); 2] = [
+    (
+        "libCB.so",
+        "e15efc05d79d85179142263cdf387d5cf6f646b36f6172eeda85d4a924071904",
+    ),
+    (
+        "libOpenCL.so",
+        "3ee7a796512d1d63bd2d54d5864a954852aab58d2c2958d62e4a9c660799b64d",
+    ),
+];
+
+fn compat_driver() -> Result<bool> {
+    if !Path::new(COMPAT_DIR).is_dir()
+        || OPENCL_LIB_PATHS.iter().any(|p| Path::new(p).is_file())
+        || std::fs::read_to_string("/VERSION")
+            .unwrap_or_default()
+            .trim()
+            != "20.8"
+    {
+        return Ok(false);
+    }
+    verify_compat_libs(Path::new(COMPAT_DIR), &COMPAT_LIBS)?;
+    Ok(true)
+}
+
+fn verify_compat_libs(dir: &Path, libs: &[(&str, &str)]) -> Result<()> {
+    for &(name, expected) in libs {
+        if sha256_file(&dir.join(name))? != expected {
+            bail!("invalid OpenCL compatibility library {name}");
+        }
+    }
+    Ok(())
+}
+
+fn load_compat_driver() -> Result<()> {
+    if !compat_driver()? {
+        return Ok(());
+    }
+    for (name, _) in COMPAT_LIBS {
+        let path = CString::new(format!("{COMPAT_DIR}/{name}"))?;
+        // Both libraries have matching DT_SONAME entries for later dlopen calls.
+        let handle = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+        if handle.is_null() {
+            bail!("loading {name}: {}", dlerror_string());
+        }
+    }
+    Ok(())
+}
+
 fn opencl_driver_fingerprint() -> String {
+    if compat_driver().unwrap_or(false) {
+        return COMPAT_LIBS[1].1.to_owned();
+    }
     if let Some(p) = std::env::var_os("CCNC_VISIOND_OPENCL_LIB").filter(|s| !s.is_empty()) {
         let path = PathBuf::from(p);
         if let Ok(h) = sha256_file(&path) {
@@ -576,7 +640,7 @@ impl MnnDetectorEngine {
         if !allow_cold_tuning() {
             verify_cache_ready(assets, assets, &cdir, &DETECTOR_MODELS, backend)?;
         }
-        let api = MnnApi::load(assets)?;
+        let api = MnnApi::load(assets, backend)?;
         let open_one = |name: &str, expected: [usize; 4]| -> Result<MnnSession> {
             let cf = (backend == Backend::OpenClFp16).then(|| cache_file_for(&cdir, name));
             let s = MnnSession::open(
@@ -630,7 +694,7 @@ impl MnnClassifierEngine {
         if !allow_cold_tuning() {
             verify_cache_ready(assets, kind_dir, &cdir, &CLASSIFIER_MODELS, backend)?;
         }
-        let api = MnnApi::load(assets)?;
+        let api = MnnApi::load(assets, backend)?;
         let open_one = |name: &str, expected: [usize; 4]| -> Result<MnnSession> {
             let cf = (backend == Backend::OpenClFp16).then(|| cache_file_for(&cdir, name));
             let s = MnnSession::open(
@@ -721,7 +785,7 @@ pub fn warmup_cache(
             }
         }
         kind_valid?;
-        let api = MnnApi::load(assets)?;
+        let api = MnnApi::load(assets, backend)?;
         for &model_name in models {
             let model_path = source.join(model_name);
             let cf = cache_file_for(cache_dir, model_name);
@@ -772,6 +836,26 @@ pub fn warmup_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compatibility_driver_requires_a_complete_matching_pair() {
+        let dir = std::env::temp_dir().join(format!("vision-cl-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let cb = dir.join("libCB.so");
+        let cl = dir.join("libOpenCL.so");
+        std::fs::write(&cb, b"cb").unwrap();
+        let digest = sha256_file(&cb).unwrap();
+        let libs = [
+            ("libCB.so", digest.as_str()),
+            ("libOpenCL.so", digest.as_str()),
+        ];
+        assert!(verify_compat_libs(&dir, &libs).is_err());
+        std::fs::write(&cl, b"wrong").unwrap();
+        assert!(verify_compat_libs(&dir, &libs).is_err());
+        std::fs::copy(&cb, &cl).unwrap();
+        verify_compat_libs(&dir, &libs).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn cache_file_naming_and_missing_check() {

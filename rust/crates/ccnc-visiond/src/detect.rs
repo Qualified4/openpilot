@@ -393,7 +393,7 @@ mod tests {
             out[2] = 40.0;
             out[3] = 80.0;
             out[4] = 0.9;
-            out[5 + 0] = 0.8;
+            out[5] = 0.8;
             // Row 1: motorcycle (cls=3) at (220, 90, 30, 50), obj=0.8, cls3=0.7 -> score=0.56
             let r1 = 5 + NUM_CLASSES;
             out[r1] = 220.0;

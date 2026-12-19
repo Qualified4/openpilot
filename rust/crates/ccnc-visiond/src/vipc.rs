@@ -96,9 +96,9 @@ impl Client {
         // camerad and the reference replay server leave extra.valid false.
         // The packet's server ID, SOF and mapped frame ID identify the frame.
         if metadata.timestamp_sof <= self.discard_through_sof
-            || !now
+            || now
                 .checked_sub(metadata.timestamp_sof)
-                .is_some_and(|age| age <= NO_FRAME.as_nanos() as u64)
+                .is_none_or(|age| age > NO_FRAME.as_nanos() as u64)
         {
             return Ok(None);
         }

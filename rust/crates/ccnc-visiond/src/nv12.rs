@@ -54,7 +54,7 @@ impl Layout {
     pub fn to_bgr_rows(self, src: &[u8], rows: usize) -> Result<Img> {
         self.validate(src.len())?;
         ensure!(
-            rows > 0 && rows % 2 == 0 && rows <= self.height,
+            rows > 0 && rows.is_multiple_of(2) && rows <= self.height,
             "invalid NV12 crop rows {rows} (height {})",
             self.height
         );
