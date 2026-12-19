@@ -49,7 +49,5 @@ The self-test only opens temporary Params; it does not use vehicle settings.
 The separate `rust-c3x-static-probe-pending-device-test` Actions artifact is a
 checksummed, static aarch64 diagnostic candidate. Unlike the generic GNU build,
 it is intended for the user's explicitly requested first target probe. It has
-not passed C3X validation. See [C3X probe steps](../docs/rust-port/c3x-probe.md)
-and [evidence and limitations](../docs/rust-port/m1-validation.md).
-
-Design and progress: `../docs/rust-port/`. Remaining migration: `port-status.json`.
+not passed C3X validation. See [component status](port-status.json) for migration
+limits and the [ARM64 runtime guide](../docs/ccnc-hda1-rust-prebuilt.md) for packaging.

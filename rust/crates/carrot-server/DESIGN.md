@@ -80,10 +80,8 @@ and installer routes are not represented as Python module installation.
 The complete 27-family server remains unfinished. Subsequent committed
 comparisons cover multipart restore, SSH keys, Mapbox tokens, eGPU model,
 Xiaoge proxy, popular values, screenrecord HTTP adapters, plus
-expanded request framing/charset/compression and Web Sound transport. Their
-exact coverage, identities and provider limits are recorded in
-`docs/naver/rust-carrot-server-225.md`; the earlier counts above describe the
-foundation snapshot, not the latest combined server.
+expanded request framing/charset/compression and Web Sound transport. The earlier
+counts describe the foundation snapshot.
 
 Carrot Navi web routes, stream/WebRTC, support terminal, realtime WebSockets,
 settings snapshots, QR provider lifecycle, the remaining system and terminal

@@ -19,4 +19,3 @@ MLB checksum call (#178), and the FCA vector/test gap (#181).
 Validation helpers are `rust/tools/check_can.py` and
 `rust/tools/check_can_checksums.py`, using `can_trace`/`checksum_trace` examples.
 They run unchanged source at test time; native binaries do not invoke it.
-See [the component record](../../../docs/naver/rust-card-177.md).

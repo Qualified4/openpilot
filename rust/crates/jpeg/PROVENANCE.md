@@ -33,7 +33,7 @@ Vec and frees the original allocation before returning. No borrowed native memor
 crosses back into Rust. Exceptions become CXX errors. JPEG quality 75, default
 YCbCr 4:2:0 and integer slow DCT match the original Pillow path.
 
-Validation is recorded in `docs/naver/rust-athena-146.md`. The sanitizer driver
+The sanitizer driver
 instruments the complete codec as well as the C/CXX boundary, checks invalid
 sizes, deterministic owned output, and leak detection. Source JPEG comparisons
 cover padded NV12 and every UV byte pair at four Y levels; observed bytes match

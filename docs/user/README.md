@@ -23,7 +23,8 @@
 코드와 문서의 연결은 [`docs_map.json`](docs_map.json)에 선언합니다. 브랜치의 기준 커밋과 비교하려면 저장소 루트에서 다음을 실행합니다.
 
 ```bash
-python tools/docs/check_user_docs.py --base origin/carrot-wip
+cd rust
+cargo run --locked -p openpilot-dev-tools --bin check-user-docs -- --base HEAD^ --head HEAD
 ```
 
 검사기는 연결표에 등록된 코드가 바뀌었는데 관련된 한국어·영어 문서 쌍이 함께 수정되지 않은 경우 실패합니다. 경로가 여러 사용자 기능에 공통으로 쓰이면 실제 동작과 관련된 주제의 문서 쌍 하나 이상을 갱신합니다.

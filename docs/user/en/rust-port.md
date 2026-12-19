@@ -5,7 +5,7 @@ The Python that prepares models, the existing C/C++ libraries and the Panda firm
 
 ## Current state
 
-- Not every feature of the original has been ported. Missing features and places that behave differently from the original are listed in `docs/md-upstream-port-gaps.md`, `docs/md-current-state-review-20261111.md` and `docs/md-port-handoff.md` in the repository.
+- See the [repository overview](../../../README.md) for the port scope and the [ARM64 runtime guide](../../ccnc-hda1-rust-prebuilt.md) for device packaging.
 - Building and booting is not driving validation. A change is confirmed only by a real drive on that commit.
 - There are two branches. `dev-md` includes driver monitoring; `dev` is a test branch where driver monitoring does not work. Changes are not mixed between them.
 

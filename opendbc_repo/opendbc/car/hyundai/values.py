@@ -367,7 +367,7 @@ class CAR(Platforms):
   )
   HYUNDAI_STARIA_EV = HyundaiCanFDPlatformConfig(
     [HyundaiCarDocs("Hyundai Staria EV 2026", car_parts=CarParts.common([CarHarness.hyundai_k]))],
-    # Korean Lounge 7/11-seat curb weight and wheelbase; see docs/staria_ev_registration.md.
+    # Korean Lounge 7/11-seat curb weight and wheelbase.
     # Steering ratio remains the existing Staria baseline pending EV-specific measurement.
     HYUNDAI_STARIA_4TH_GEN.specs.override(mass=2590, wheelbase=3.275),
     flags=HyundaiFlags.EV,

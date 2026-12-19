@@ -1,41 +1,18 @@
 [project]
-site_name = "openpilot docs"
-site_url = "https://docs.comma.ai"
-repo_url = "https://github.com/commaai/openpilot/"
-
+site_name = "CarrotPilot"
+repo_url = "https://github.com/Qualified4/openpilot/"
 docs_dir = "docs"
 site_dir = "docs_site/"
 
-extra_css = ["stylesheets/extra.css"]
-
 nav = [
-  { "What is openpilot?" = "index.md" },
-  { "How-to" = [
-    { "Turn the speed blue" = "how-to/turn-the-speed-blue.md" },
-    { "Connect to a comma 3X or four" = "how-to/connect-to-comma.md" },
-    { "Add support for a car" = "how-to/car-port.md" },
-  ] },
-  { "Concepts" = [
-    { "Logs" = "concepts/logs.md" },
-    { "Safety" = "concepts/safety.md" },
-    { "Glossary" = "concepts/glossary.md" },
-  ] },
-  { "Contributing" = [
-    { "Feedback" = "contributing/feedback.md" },
-    { "Roadmap" = "contributing/roadmap.md" },
-    { "Contributing Guide →" = "https://github.com/commaai/openpilot/blob/master/docs/CONTRIBUTING.md" },
-  ] },
-  { "Links" = [
-    { "Blog →" = "https://blog.comma.ai" },
-    { "Bounties →" = "https://comma.ai/bounties" },
-    { "GitHub →" = "https://github.com/commaai" },
-    { "Discord →" = "https://discord.comma.ai" },
-    { "X →" = "https://x.com/comma_ai" },
-  ] },
+  { "User guides" = "user/README.md" },
+  { "한국어 설정 안내" = "user/ko/settings.md" },
+  { "Understanding settings" = "user/en/settings.md" },
+  { "Safety" = "SAFETY.md" },
+  { "ARM64 runtime" = "ccnc-hda1-rust-prebuilt.md" },
 ]
 
 [project.theme]
-logo = "assets/comma-logo.png"
 features = [
   "navigation.expand",
   "navigation.sections",
@@ -45,18 +22,6 @@ features = [
   "content.action.edit",
   "content.action.view",
 ]
-
-[[project.extra.social]]
-icon = "fontawesome/brands/github"
-link = "https://github.com/commaai"
-
-[[project.extra.social]]
-icon = "fontawesome/brands/discord"
-link = "https://discord.comma.ai"
-
-[[project.extra.social]]
-icon = "fontawesome/brands/x-twitter"
-link = "https://x.com/comma_ai"
 
 [project.markdown_extensions.attr_list]
 
@@ -77,5 +42,3 @@ pygments_lang_class = true
 custom_fences = [{ name = "mermaid", class = "mermaid" }]
 
 [project.markdown_extensions.pymdownx.details]
-
-[project.markdown_extensions."ext.glossary"]

@@ -2,8 +2,7 @@
 
 This tree contains our host packaging code, Java hooks, bounded offline SQLite
 recorder and synthetic tests. Original apps and derived binaries are local-only.
-Current integration evidence is in `docs/naver/PROGRESS.md`; imported historical
-captures are not acceptance evidence for this checkout.
+Historical captures do not establish acceptance for this checkout.
 
 ## Build target and boundary
 

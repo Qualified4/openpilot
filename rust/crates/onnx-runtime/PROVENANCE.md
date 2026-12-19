@@ -22,7 +22,6 @@ only during synchronous execution. Sessions are confined to their creating Rust
 thread. No Python runtime, downloaded pickle execution, implicit accelerator
 selection or automatic provider fallback is implemented.
 
-Validation and outstanding producer/provider/tooling limits are maintained in
-`docs/naver/dev-md-signal-validation.md`. In particular, model tensor execution is
+Model tensor execution is
 separate from signal preprocessing, box sorting, temporal association, worker
 ownership and real producer-to-planner subscription validation.

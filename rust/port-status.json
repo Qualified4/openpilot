@@ -3,7 +3,7 @@
   "source_commit": "f3a92524d87be714f6b8b5f44ecdc8319a8c53d1",
   "scope": "Registered source processes, including conditional/disabled entries. Startup entrypoints, manager and libraries are tracked separately; not a claim of runtime coverage.",
   "manager_status": "native_orchestration_host_candidate",
-  "manager_scope": "Native initialization, Params transitions, continuous messaging/process loop, cleanup and exit policy. Installed-manager startup/error/cleanup, stdout pressure, outer signals and native child-log-upload composition pass owned host controls. The normal shell entry selects the native launcher. Webjoystick now has a native HTTPS implementation and validated manager binding; the previous source-absence package exemption is removed. Complete package admission with its OpenSSL provider remains pending. All four genuine internal GPU model catalogs pass ARM structural admission. Final release build, sealed package, exact-SHA CI and user device acceptance remain open. See docs/naver/rust-runtime-startup-integration.md and docs/naver/rust-runtime-module-audit-296.md.",
+  "manager_scope": "Native initialization, Params transitions, continuous messaging/process loop, cleanup and exit policy. Installed-manager startup/error/cleanup, stdout pressure, outer signals and native child-log-upload composition pass owned host controls. The normal shell entry selects the native launcher. Webjoystick now has a native HTTPS implementation and validated manager binding; the previous source-absence package exemption is removed. Complete package admission with its OpenSSL provider remains pending. All four genuine internal GPU model catalogs pass ARM structural admission. Final release build, sealed package, exact-SHA CI and user device acceptance remain open. See ff3590669748:docs/naver/rust-runtime-startup-integration.md and ff3590669748:docs/naver/rust-runtime-module-audit-296.md.",
   "processes": [
     {
       "name": "_pandad",
@@ -17,7 +17,7 @@
         "native Rust msgq; consumer composition tracked in #195",
         "Linux clocks/signals/scheduling"
       ],
-      "evidence": "docs/naver/rust-pandad-175.md",
+      "evidence": "ff3590669748:docs/naver/rust-pandad-175.md",
       "runtime_scope": "original-source component comparisons and actual supervised core IPC on host and ARM/QEMU with owned transport fixtures; source descriptor stays disabled because the supervisor launches the child. Full manager startup/upload, native Rust IPC consumer composition, actual hardware/AGNOS and user device acceptance remain pending",
       "production_replaced": false
     },
@@ -45,7 +45,7 @@
         "native Rust msgq/VisionIPC",
         "Linux signals"
       ],
-      "evidence": "docs/rust-port/bridge-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/bridge-validation.md",
       "runtime_scope": "original C++ versus native loopback TCP/IPC bursts, substring whitelist, disconnect/reconnect and shutdown; manager selection, full-runtime startup/upload and AGNOS/device acceptance pending",
       "production_replaced": false
     },
@@ -84,7 +84,7 @@
         "full NV12 copy for exposure sampling is an added unmeasured cost",
         "LOG_RAW_FRAMES with road IFE retains a fatal missing-raw boundary"
       ],
-      "evidence": "docs/naver/rust-camerad-187.md",
+      "evidence": "ff3590669748:docs/naver/rust-camerad-187.md",
       "production_replaced": false
     },
     {
@@ -94,7 +94,7 @@
       "status": "native_continuous_runtime_host_and_arm_simulated",
       "production_replaced": false,
       "implementation": "rust/crates/{can,card}; native CAN codecs/parser, VIN/firmware/fingerprint startup, continuous card core, CruiseCarrot and fourteen registered vehicle interfaces (Body, Mock, Hyundai, Tesla, Mazda, Nissan, Chrysler, Rivian, Ford, Subaru, Toyota, GM, Honda, Volkswagen); PSA has typed source-failure boundaries only; 23 VW MQB identities preserve the inherited first-update failure (#189)",
-      "evidence": "docs/naver/rust-card-177.md",
+      "evidence": "ff3590669748:docs/naver/rust-card-177.md",
       "runtime_scope": "Owned original msgq/Cereal/Params full-Car comparison: latest six-brand batch passes 17 scenarios/1360 measured steps per architecture, normal host nominal100Hz and separately paced ARM/QEMU under unchanged SIMULATION=1 policy; earlier14 scenarios/1120 steps per architecture are retained on their separately hashed builds. Registered278/279 identities,273 parameterizable; five source missing-torque failures, GM pedal missing-message failures and23 VW MQB first-update failures remain explicit, and PSA is separately blocked. Source-equivalent SecOC warning/order correction passes354 cases; offline linkage against exact published AGNOS19.8 libraries passes. Fresh-runner CI, full-runtime startup/upload, production selection and device/performance acceptance remain pending; project-owned C++ msgq transport is still an explicit temporary dependency"
     },
     {
@@ -109,7 +109,7 @@
         "Linux sockets/clocks/interfaces and original tmux, shell and time-setting commands"
       ],
       "runtime_scope": "At 31ae4fac82551e7280874379f5aec3e1b0f3e5ab both x86_64 and native aarch64 source/process comparisons passed all 12 owned Params/IPC/socket/diagnostic/upload boundaries, including full payload attachments and surrogate recovery; host helpers passed 32 policy, 24 CarrotServ, 19 ingress and 6 time-command cases. Common workspace gates were pending at recording. Normal Shapely-present packaging must supply CARROT_GEOS_LIBRARY/CARROT_GEOS_MANIFEST; production selection, complete manager startup/upload composition and device/performance acceptance remain pending",
-      "evidence": "docs/naver/rust-carrot-man-219.md",
+      "evidence": "ff3590669748:docs/naver/rust-carrot-man-219.md",
       "production_replaced": false
     },
     {
@@ -124,7 +124,7 @@
         "native Rust msgq"
       ],
       "runtime_scope": "Independent original comparison covers 179 cases/612 steps, 56 socket observations, 21 lifecycle observations and isolated discovery/retry. Current integration build and exact-head host/ARM CI are pending; production selection and full startup/upload are unchanged.",
-      "evidence": "docs/naver/rust-carrot-navi-206.md",
+      "evidence": "ff3590669748:docs/naver/rust-carrot-navi-206.md",
       "production_replaced": false
     },
     {
@@ -133,8 +133,8 @@
       "source_entrypoint": "openpilot.selfdrive.carrot.carrot_server",
       "status": "native_runtime_host_candidate",
       "implementation": "rust/crates/carrot-server; installed native HTTP/WebSocket owner, active route/features and owned subprocess lifecycles",
-      "runtime_scope": "Native feature, actual HTTP/WebSocket and whole owner startup/cleanup controls are recorded in docs/naver/rust-carrot-server-225.md. Integrated package carries native Brotli, media and source web assets. The original dashcam/__init__.py registers routes.py only: legacy server-side replay scan/query/cache modules remain inactive and unported. Active replay-source file routes and unchanged browser-side replay assets remain in scope; final sealed runtime, exact-SHA CI and device acceptance remain pending.",
-      "evidence": "docs/naver/rust-carrot-server-225.md",
+      "runtime_scope": "Native feature, actual HTTP/WebSocket and whole owner startup/cleanup controls are recorded in ff3590669748:docs/naver/rust-carrot-server-225.md. Integrated package carries native Brotli, media and source web assets. The original dashcam/__init__.py registers routes.py only: legacy server-side replay scan/query/cache modules remain inactive and unported. Active replay-source file routes and unchanged browser-side replay assets remain in scope; final sealed runtime, exact-SHA CI and device acceptance remain pending.",
+      "evidence": "ff3590669748:docs/naver/rust-carrot-server-225.md",
       "production_replaced": false
     },
     {
@@ -149,7 +149,7 @@
         "Linux clocks/signals, ION and Qualcomm VIDC drivers",
         "native Rust msgq/VisionIPC; consumer composition tracked in #195"
       ],
-      "evidence": "docs/naver/rust-encoderd-190.md",
+      "evidence": "ff3590669748:docs/naver/rust-encoderd-190.md",
       "runtime_scope": "All seven profiles across ten actual source/native host IPC cases, five exact codec cases/112 packets and 28 scripted V4L cases; separate pinned ARM codec comparison through the extracted AGNOS loader also matches 112 packets. Inherited receive-only restart behavior (#191) retained. Complete startup/upload composition, native Rust IPC consumer composition, exact-head CI and physical V4L/ION/device acceptance remain pending"
     },
     {
@@ -164,7 +164,7 @@
         "native Rust msgq/VisionIPC, libzmq and Linux sockets"
       ],
       "runtime_scope": "Original HTTP/ICE/DTLS/SRTP/SCTP, source activation and cleanup comparisons passed host and ARM CI; final sealed package, exact integration SHA and user device acceptance remain pending",
-      "evidence": "docs/naver/rust-webrtc-240.md",
+      "evidence": "ff3590669748:docs/naver/rust-webrtc-240.md",
       "production_replaced": false
     },
     {
@@ -179,7 +179,7 @@
         "original msgq, cereal, Params, native logging and Linux scheduler APIs"
       ],
       "runtime_scope": "unchanged-source loop and policy comparisons, synthetic native IPC/Params startup and shutdown, memory gates; original PSA startup defects remain issue #156; production selection, full startup/upload and AGNOS/device acceptance pending",
-      "evidence": "docs/rust-port/controlsd-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/controlsd-validation.md",
       "production_replaced": false
     },
     {
@@ -194,7 +194,7 @@
         "Tokio",
         "native Params and logging"
       ],
-      "evidence": "docs/rust-port/cweb-push-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/cweb-push-validation.md",
       "runtime_scope": "16000 source state transitions, 20 source HTTP cases, six actual source/native CLI lifecycle scenarios and address ownership sanitizer; no real report endpoint or vehicle; production selection and complete startup/upload remain pending",
       "production_replaced": false
     },
@@ -204,7 +204,7 @@
       "source_entrypoint": "openpilot.system.loggerd.deleter",
       "status": "continuous_runtime_host_validated",
       "implementation": "rust/crates/deleter",
-      "validation": "docs/rust-port/deleter-validation.md",
+      "validation": "a106d9a5b154:docs/rust-port/deleter-validation.md",
       "production_replaced": false
     },
     {
@@ -242,7 +242,7 @@
         "Linux clocks/signals, ION and Qualcomm VIDC drivers",
         "native Rust msgq/VisionIPC; consumer composition tracked in #195"
       ],
-      "evidence": "docs/naver/rust-encoderd-190.md",
+      "evidence": "ff3590669748:docs/naver/rust-encoderd-190.md",
       "runtime_scope": "All seven profiles across ten actual source/native host IPC cases, five exact codec cases/112 packets and 28 scripted V4L cases; separate pinned ARM codec comparison through the extracted AGNOS loader also matches 112 packets. Inherited receive-only restart behavior (#191) retained. Complete startup/upload composition, native Rust IPC consumer composition, exact-head CI and physical V4L/ION/device acceptance remain pending"
     },
     {
@@ -256,7 +256,7 @@
         "Linux clocks and signals"
       ],
       "runtime_scope": "Active bookmark loop matches unchanged source over actual IPC; source-disabled LKAS audio recording remains disabled; Actions/ARM and complete startup/upload pending",
-      "evidence": "docs/rust-port/feedbackd-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/feedbackd-validation.md",
       "production_replaced": false
     },
     {
@@ -272,7 +272,7 @@
         "native cereal/msgq and libzmq"
       ],
       "runtime_scope": "focused original-source comparison and actual host msgq/process lifecycle; physical board/AGNOS, manager selection, complete startup/upload candidate and device acceptance remain pending",
-      "evidence": "docs/rust-port/hardwared-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/hardwared-validation.md",
       "production_replaced": false
     },
     {
@@ -301,7 +301,7 @@
         "Params"
       ],
       "runtime_scope": "original policy and owned PTY/FIFO/native IPC validation; physical discovery/unplug, TICI/AGNOS and complete startup/upload pending; manager catalog exposes an isolated candidate",
-      "evidence": "docs/naver/rust-joystick-input-208.md",
+      "evidence": "ff3590669748:docs/naver/rust-joystick-input-208.md",
       "production_replaced": false
     },
     {
@@ -317,7 +317,7 @@
         "Params CarParams data"
       ],
       "runtime_scope": "isolated joystickd candidate; input adapter and maneuver daemons remain separate; production selection, complete startup/upload and AGNOS/device acceptance pending",
-      "evidence": "docs/naver/rust-joystickd-208.md",
+      "evidence": "ff3590669748:docs/naver/rust-joystickd-208.md",
       "production_replaced": false
     },
     {
@@ -332,7 +332,7 @@
         "existing native Params/logging adapters",
         "Linux clocks, scheduling and filesystem"
       ],
-      "runtime_scope": "fixed-tolerance source numeric/candidate and full-loop comparisons; real private IPC/Params learning, cache, cadence and signal scenarios; source constant-signal decisions retain pinned PocketFFT arithmetic; not selected by manager; full-runtime startup/upload, generic ARM/AGNOS/device acceptance remain separate; see docs/naver/rust-lagd-139.md",
+      "runtime_scope": "fixed-tolerance source numeric/candidate and full-loop comparisons; real private IPC/Params learning, cache, cadence and signal scenarios; source constant-signal decisions retain pinned PocketFFT arithmetic; not selected by manager; full-runtime startup/upload, generic ARM/AGNOS/device acceptance remain separate; see ff3590669748:docs/naver/rust-lagd-139.md",
       "production_replaced": false
     },
     {
@@ -348,7 +348,7 @@
         "Params CarParams data"
       ],
       "runtime_scope": "independent original-source and private IPC comparison of all six presets; production selection, AGNOS/device and whole startup/upload acceptance pending",
-      "evidence": "docs/naver/rust-lateral-maneuvers-208.md",
+      "evidence": "ff3590669748:docs/naver/rust-lateral-maneuvers-208.md",
       "production_replaced": false
     },
     {
@@ -363,7 +363,7 @@
         "original msgq, cereal, Params, native logging and Linux scheduler APIs"
       ],
       "runtime_scope": "actual-source synthetic estimator/main-loop comparisons, native IPC daemon with seeded Params and signals, native ownership/scheduler sanitizers; no Python/Cython runtime or project-owned C++ model fallback; device/AGNOS and whole startup/upload acceptance pending",
-      "evidence": "docs/rust-port/locationd-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/locationd-validation.md",
       "production_replaced": false
     },
     {
@@ -389,7 +389,7 @@
         "native Rust msgq/VisionIPC"
       ],
       "runtime_scope": "continuous ZMQ log collector, rotating swaglog files, and logMessage/errorLogMessage publications; manager selection unchanged",
-      "evidence": "docs/rust-port/logmessaged-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/logmessaged-validation.md",
       "production_replaced": false
     },
     {
@@ -405,7 +405,7 @@
         "libzmq logging; rustls TLS; zstd compression"
       ],
       "runtime_scope": "owned host WebSocket/RPC/upload/proxy/log/stat/snapshot/supervisor runtime; original camerad remains a separate project-owned runtime dependency; manager selection, full startup/upload and AGNOS/device acceptance pending",
-      "evidence": "docs/naver/rust-athena-146.md"
+      "evidence": "ff3590669748:docs/naver/rust-athena-146.md"
     },
     {
       "name": "maneuversd",
@@ -420,7 +420,7 @@
         "Params CarParams data"
       ],
       "runtime_scope": "independent original-source and private IPC comparison of all seven presets; production selection, AGNOS/device and whole startup/upload acceptance pending",
-      "evidence": "docs/naver/rust-longitudinal-maneuvers-208.md",
+      "evidence": "ff3590669748:docs/naver/rust-longitudinal-maneuvers-208.md",
       "production_replaced": false
     },
     {
@@ -436,7 +436,7 @@
         "Linux clocks and signals"
       ],
       "runtime_scope": "source numerical/callback comparison and actual owned PortAudio ABI/native IPC/retry/shutdown; real audio hardware, target execution, manager selection and full startup/upload acceptance pending",
-      "evidence": "docs/rust-port/micd-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/micd-validation.md",
       "production_replaced": false
     },
     {
@@ -468,7 +468,7 @@
         "systemctl"
       ],
       "runtime_scope": "owned PTY/source oracle and harmless process fixtures; LPA provisioning, production selection, ARM/AGNOS and device acceptance remain separate",
-      "evidence": "docs/rust-port/modem-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/modem-validation.md",
       "production_replaced": false
     },
     {
@@ -483,7 +483,7 @@
         "native Rust msgq transport",
         "Mapbox/comma routing service and TLS trust roots"
       ],
-      "evidence": "docs/naver/rust-navd-196.md",
+      "evidence": "ff3590669748:docs/naver/rust-navd-196.md",
       "runtime_scope": "Host source, actual HTTP/Params/IPC and signal comparisons passed; five composed native Rust IPC scenarios passed on 2026-10-07. Current integration ARM build and exact-head CI, complete startup/upload and user device comparison remain pending.",
       "production_replaced": false
     },
@@ -499,7 +499,7 @@
         "native Rust msgq; consumer composition tracked in #195",
         "native process launcher and hardware control"
       ],
-      "evidence": "docs/naver/rust-pandad-175.md",
+      "evidence": "ff3590669748:docs/naver/rust-pandad-175.md",
       "runtime_scope": "reviewed source comparisons, 12 actual supervisor/core/IPC executions across host and ARM/QEMU, and native USB DFU composition including progress output. SPI DFU environment composition retains constituent protocol/ABI evidence. Full manager startup/upload, native Rust IPC consumer composition, actual hardware/AGNOS and user device acceptance remain pending",
       "production_replaced": false
     },
@@ -515,7 +515,7 @@
         "original msgq, cereal, Params, native logging and Linux scheduler APIs"
       ],
       "runtime_scope": "actual-source estimator/model/main-loop comparisons, native IPC and Params persistence/restart/shutdown, native ownership/scheduler sanitizers; no Python/Cython runtime or generated project C++ model fallback; whole startup/upload and AGNOS/device acceptance pending",
-      "evidence": "docs/rust-port/paramsd-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/paramsd-validation.md",
       "production_replaced": false
     },
     {
@@ -531,7 +531,7 @@
         "native logging, hardware-control, typed Params, timed clock validation and HTTP transport"
       ],
       "runtime_scope": "unchanged-source policy, owned PTY, native IPC lifecycle and local HTTP fixtures; no physical receiver/GPIO, ARM/AGNOS or device acceptance",
-      "evidence": "docs/rust-port/ublox-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/ublox-validation.md",
       "production_replaced": false
     },
     {
@@ -548,7 +548,7 @@
         "pinned acados/HPIPM/BLASFEO/qpOASES and generated solver libraries"
       ],
       "runtime_scope": "original host and ARM source comparisons, private IPC and native solver loader evidence preserved; production selection and whole startup/upload acceptance pending",
-      "evidence": "docs/naver/rust-plannerd-197.md",
+      "evidence": "ff3590669748:docs/naver/rust-plannerd-197.md",
       "production_replaced": false
     },
     {
@@ -575,7 +575,7 @@
         "HTTP/TLS transport",
         "native Rust msgq and logging transport"
       ],
-      "runtime_scope": "source report/setup comparisons and real native processes with private PTYs, GPIO files, loopback HTTP and isolated msgq; NMEA source delimiter-only checksum and nonempty AT response TypeError preserved; not selected by manager; whole-runtime startup/upload, AGNOS and device acceptance pending; see docs/naver/rust-qcomgps-130.md",
+      "runtime_scope": "source report/setup comparisons and real native processes with private PTYs, GPIO files, loopback HTTP and isolated msgq; NMEA source delimiter-only checksum and nonempty AT response TypeError preserved; not selected by manager; whole-runtime startup/upload, AGNOS and device acceptance pending; see ff3590669748:docs/naver/rust-qcomgps-130.md",
       "production_replaced": false
     },
     {
@@ -590,7 +590,7 @@
         "external ZeroMQ diagnostics",
         "Linux clocks/signals/scheduling/filesystem"
       ],
-      "evidence": "docs/naver/rust-radarcan-193.md",
+      "evidence": "ff3590669748:docs/naver/rust-radarcan-193.md",
       "runtime_scope": "Actual original/native host comparison: 23 normal and 5 joined-input profiles plus 15 signal/fatal/read-error lifecycle cases. GNU ARM 31 package assertions and 39 actual ARM CPython/NumPy source arithmetic/batch cases pass under QEMU. Constructor barrier isolates runtime semantics; ordinary cold-start discrepancy retained. Full native ARM hosted reference/IPC, exact-SHA CI, whole-runtime ordinary startup/upload, AGNOS and user device acceptance remain pending. Original Python radar and NAS replay unchanged; scoped Params read-error correction tracked in #205.",
       "production_replaced": false
     },
@@ -607,7 +607,7 @@
         "external ZeroMQ diagnostics"
       ],
       "runtime_scope": "4974 source calls across 235 owners and 240 actual IPC frames validated independently; invalid numeric Params retain typed Rust exit 1 versus original abort -6. New integration build, exact-head host/ARM CI and full startup/upload remain pending; production and NAS replay unchanged.",
-      "evidence": "docs/naver/rust-radard-207.md",
+      "evidence": "ff3590669748:docs/naver/rust-radard-207.md",
       "production_replaced": false
     },
     {
@@ -623,7 +623,7 @@
         "Git executable for source metadata"
       ],
       "runtime_scope": "Independent source policy/controller checks and ARM QEMU IPC/restart/failure evidence retained. Current integration build/Actions, physical scheduling and complete startup/upload remain pending. Production selection unchanged.",
-      "evidence": "docs/naver/rust-selfdrived-168.md",
+      "evidence": "ff3590669748:docs/naver/rust-selfdrived-168.md",
       "production_replaced": false
     },
     {
@@ -639,7 +639,7 @@
         "native logging and hardware-control IRQ-write helper"
       ],
       "runtime_scope": "source/kernel fixtures, Miri, ASan/UBSan and isolated native IPC lifecycle; physical sensor/timing, actual FIFO/IRQ placement, ARM/AGNOS and device acceptance remain unvalidated",
-      "evidence": "docs/rust-port/sensord-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/sensord-validation.md",
       "production_replaced": false
     },
     {
@@ -654,7 +654,7 @@
         "Linux filesystem/clock/signal APIs"
       ],
       "runtime_scope": "original source and actual shipped/synthetic WAV sample comparisons; continuous native process with owned PortAudio ABI/isolated msgq; no real host/device audio; manager selection, full startup/upload and device acceptance pending",
-      "evidence": "docs/rust-port/soundd-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/soundd-validation.md",
       "production_replaced": false
     },
     {
@@ -669,7 +669,7 @@
         "Linux clock/filesystem/signal APIs",
         "Git for source metadata without build.json"
       ],
-      "evidence": "docs/rust-port/statsd-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/statsd-validation.md",
       "production_replaced": false
     },
     {
@@ -684,7 +684,7 @@
         "Linux clocks/signals, ION and Qualcomm VIDC drivers",
         "native Rust msgq/VisionIPC; consumer composition tracked in #195"
       ],
-      "evidence": "docs/naver/rust-encoderd-190.md",
+      "evidence": "ff3590669748:docs/naver/rust-encoderd-190.md",
       "runtime_scope": "All seven profiles across ten actual source/native host IPC cases, five exact codec cases/112 packets and 28 scripted V4L cases; separate pinned ARM codec comparison through the extracted AGNOS loader also matches 112 packets. Inherited receive-only restart behavior (#191) retained. Complete startup/upload composition, native Rust IPC consumer composition, exact-head CI and physical V4L/ION/device acceptance remain pending"
     },
     {
@@ -699,7 +699,7 @@
         "Rust HTTP/TLS and local-time libraries"
       ],
       "runtime_scope": "native GPS clock publication, source-priority timezone policy and interruptible process shutdown; original-source host comparisons and generic ARM emulation; ARM missing-command error propagation differs under QEMU; manager and real AGNOS/device acceptance pending",
-      "evidence": "docs/rust-port/timed-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/timed-validation.md",
       "production_replaced": false
     },
     {
@@ -714,7 +714,7 @@
         "libzmq and native Rust msgq"
       ],
       "runtime_scope": "crash scan/report/copy/remove loop and native logging; manager/startup, target apport, full-runtime upload and device acceptance pending",
-      "evidence": "docs/rust-port/tombstoned-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/tombstoned-validation.md",
       "production_replaced": false
     },
     {
@@ -728,7 +728,7 @@
         "libc scheduling"
       ],
       "runtime_scope": "source estimator, seeded sampling parity, liveTorqueParameters IPC and asynchronous cache; native GNU artifact required; normal manager/startup integration and device acceptance pending",
-      "evidence": "docs/rust-port/torqued-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/torqued-validation.md",
       "production_replaced": false
     },
     {
@@ -742,7 +742,7 @@
         "generated full cereal schema"
       ],
       "runtime_scope": "actual-source synthetic packet and native IPC comparisons, strict Miri; physical GNSS timing, ARM/AGNOS and device acceptance remain unvalidated",
-      "evidence": "docs/rust-port/ublox-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/ublox-validation.md",
       "production_replaced": false
     },
     {
@@ -762,7 +762,7 @@
       "runtime_scope": "original-source host pixel/state comparisons, actual IPC/VisionIPC and XTest input, recording/ffprobe, normal and injected-error cleanup, bounded Miri and native adapter sanitizers; four independent host reviews and separate complete eight-plot-mode amendment accepted; separately built ARM raylib plugin passes actual offline loading and required symbol/extension-pointer resolution against exact published AGNOS libraries",
       "unported_scope": "Complete manager-selected startup/upload and sibling packaging; native IPC/UI consumer composition on the prepared integration stack is not rerun by this transfer.",
       "validation_limits": "Reused donor host evidence; fresh hosted UI CI and generic/ION executable builds remain pending. AGNOS display, DRM/DMA-BUF/input, hardware Wi-Fi/eGPU and vehicle acceptance remain unvalidated.",
-      "evidence": "docs/naver/rust_ui_application_148.md",
+      "evidence": "ff3590669748:docs/naver/rust_ui_application_148.md",
       "production_replaced": false
     },
     {
@@ -779,7 +779,7 @@
         "existing native process-supervision captured child helper and logging dependencies"
       ],
       "runtime_scope": "original-body/Params comparisons, actual owned Git/process/signal lifecycle and native background AGNOS compressed/casync/corrupt-image comparisons; physical OverlayFS/AGNOS, manager selection, full startup/upload and device acceptance pending",
-      "evidence": "docs/rust-port/updated-validation.md",
+      "evidence": "a106d9a5b154:docs/rust-port/updated-validation.md",
       "production_replaced": false
     },
     {
@@ -794,7 +794,7 @@
         "libstdc++ and Linux shared-memory/V4L2 APIs"
       ],
       "runtime_scope": "owned source/native pixels, real file capture, independent worker errors/EOF, FD teardown, source/Rust IPC clients and fixed post-startup Linux CLI interval; x86/ARM cloud CI, manager integration, AGNOS/ION packaging, physical cameras and full startup/upload pending",
-      "evidence": "docs/naver/rust-webcam-255.md",
+      "evidence": "ff3590669748:docs/naver/rust-webcam-255.md",
       "production_replaced": false
     },
     {
@@ -809,7 +809,7 @@
         "native Params and process-child"
       ],
       "runtime_scope": "Real host HTTPS, original static asset bytes, offer forwarding and upstream failures, certificate reuse and shutdown tests pass. Manager preserves NotCar and validates the native service and OpenSSL provider. Complete target package, AGNOS service execution and normal startup acceptance remain pending.",
-      "evidence": "docs/naver/rust-runtime-module-audit-296.md",
+      "evidence": "ff3590669748:docs/naver/rust-runtime-module-audit-296.md",
       "production_replaced": false
     },
     {
@@ -824,7 +824,7 @@
         "native Rust msgq/VisionIPC, libzmq and Linux sockets"
       ],
       "runtime_scope": "Original HTTP/ICE/DTLS/SRTP/SCTP, source activation and cleanup comparisons passed host and ARM CI; final sealed package, exact integration SHA and user device acceptance remain pending",
-      "evidence": "docs/naver/rust-webrtc-240.md",
+      "evidence": "ff3590669748:docs/naver/rust-webrtc-240.md",
       "production_replaced": false
     },
     {
@@ -839,7 +839,7 @@
         "original ONNX model assets",
         "Linux sockets/clocks/signals; native Rust msgq/VisionIPC"
       ],
-      "evidence": "docs/naver/rust-xiaoge-200.md",
+      "evidence": "ff3590669748:docs/naver/rust-xiaoge-200.md",
       "runtime_scope": "host original source/socket/IPC/lifecycle comparisons and ARM original numerical comparisons with actual AGNOS19.8 loader/library closure; hosted native ARM full-loop CI, complete manager startup/upload and device acceptance remain pending",
       "production_replaced": false
     }
@@ -865,7 +865,7 @@
         "final source-commit release build and complete startup/upload package acceptance remain pending"
       ],
       "production_replaced": false,
-      "evidence": "docs/naver/rust-usbgpu-package-assets-269.md"
+      "evidence": "ff3590669748:docs/naver/rust-usbgpu-package-assets-269.md"
     },
     {
       "name": "shared_ui_framework",
@@ -881,7 +881,7 @@
       ],
       "runtime_scope": "source/native widget, navigation, stack, scrolling, text/emoji/localization, forms, network commands, shaders and diagnostics; real XTest typing/click, profiling, recording and logging IPC; EGL ABI fixture only, not real DMA-BUF; product selfdrive/ui, production selection and complete normal startup/upload remain integration work",
       "production_replaced": false,
-      "evidence": "docs/naver/rust_ui_framework_125.md"
+      "evidence": "ff3590669748:docs/naver/rust_ui_framework_125.md"
     },
     {
       "name": "startup_ui_widgets",
@@ -896,7 +896,7 @@
       ],
       "runtime_scope": "six source/native scenes, actual window/input/child lifecycle and CXX ASan; shared debug/record/burn-in/profile implemented in #125; main UI, manager adoption, ARM plugin/AGNOS execution and full startup/upload remain pending",
       "production_replaced": false,
-      "evidence": "docs/naver/rust_startup_ui_117.md"
+      "evidence": "ff3590669748:docs/naver/rust_startup_ui_117.md"
     },
     {
       "name": "tici_esim_lpa",
@@ -912,7 +912,7 @@
       ],
       "runtime_scope": "actual-source differential on owned PTYs and synthetic loopback TLS; modem/SIM/carrier provisioning, production adoption, ARM/AGNOS and device acceptance remain unvalidated",
       "production_replaced": false,
-      "evidence": "docs/rust-port/lpa-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/lpa-validation.md"
     },
     {
       "name": "agnos_image_update",
@@ -929,7 +929,7 @@
       ],
       "runtime_scope": "actual-source owned regular-file/local HTTP/TLS/harmless abctl fixtures; directory/tar casync, production adoption, actual block-device update, ARM/AGNOS and device acceptance remain unvalidated",
       "production_replaced": false,
-      "evidence": "docs/rust-port/agnos-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/agnos-validation.md"
     },
     {
       "name": "hardware_control_policy",
@@ -944,7 +944,7 @@
       ],
       "runtime_scope": "host fixtures only; hardware-info #98 and hardwared #111 consume the controls; modem/LPA, other GPIO/gpiochip APIs and manager adoption remain separate; generic ARM/device validation pending",
       "production_replaced": false,
-      "evidence": "docs/rust-port/hardware-control-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/hardware-control-validation.md"
     },
     {
       "name": "native_manager_catalog_policy",
@@ -956,7 +956,7 @@
         "existing beepd signed-integer conversion; its current transitive cereal/msgq dependencies remain"
       ],
       "production_replaced": false,
-      "evidence": "docs/naver/rust-manager-catalog-96.md"
+      "evidence": "ff3590669748:docs/naver/rust-manager-catalog-96.md"
     },
     {
       "name": "manager_checkout_identity_policy",
@@ -970,7 +970,7 @@
         "existing logging/Params/cereal/libzmq/CXX dependencies"
       ],
       "production_replaced": false,
-      "evidence": "docs/rust-port/checkout-status-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/checkout-status-validation.md"
     },
     {
       "name": "hardware_information_and_runtime_paths",
@@ -988,7 +988,7 @@
         "manager adoption and physical device acceptance"
       ],
       "production_replaced": false,
-      "evidence": "docs/naver/rust-hardware-info-98.md"
+      "evidence": "ff3590669748:docs/naver/rust-hardware-info-98.md"
     },
     {
       "name": "managed_child_entry_boundary",
@@ -1002,7 +1002,7 @@
       ],
       "entrypoint_adoption": false,
       "production_replaced": false,
-      "evidence": "docs/rust-port/managed-entry-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/managed-entry-validation.md"
     },
     {
       "name": "project_sentry_policy",
@@ -1015,7 +1015,7 @@
         "libzmq and native Rust msgq"
       ],
       "production_replaced": false,
-      "evidence": "docs/rust-port/tombstoned-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/tombstoned-validation.md"
     },
     {
       "name": "native_process_supervision",
@@ -1028,7 +1028,7 @@
         "native logging/libzmq and current CXX transport dependencies"
       ],
       "production_replaced": false,
-      "evidence": "docs/rust-port/process-supervision-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/process-supervision-validation.md"
     },
     {
       "name": "registration_startup_policy",
@@ -1044,7 +1044,7 @@
       ],
       "runtime_scope": "native hardware information adapter preserves serial and raw modem identity values; visual spinner, manager/full startup, normal log-upload comparison and device acceptance pending; no project Python runtime call",
       "production_replaced": false,
-      "evidence": "docs/rust-port/registration-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/registration-validation.md"
     },
     {
       "name": "runtime_build_metadata_and_cached_git",
@@ -1057,7 +1057,7 @@
         "native logmessaged JSON parser and Rust msgq"
       ],
       "production_replaced": false,
-      "evidence": "docs/rust-port/version-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/version-validation.md"
     },
     {
       "name": "carrot_dashcam_upload_jobs",
@@ -1070,7 +1070,7 @@
         "Rust HTTP/TLS libraries"
       ],
       "production_replaced": false,
-      "evidence": "docs/rust-port/dashcam-jobs-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/dashcam-jobs-validation.md"
     },
     {
       "name": "Params_typed_STRING",
@@ -1078,7 +1078,7 @@
       "status": "native_host_original_cython_validated",
       "implementation": "rust/crates/params-typed; strict UTF-8 STRING getter and original cast-warning/error boundaries; other typed getter conversions remain separate",
       "production_replaced": false,
-      "evidence": "docs/naver/rust_params_string_20260930.md"
+      "evidence": "ff3590669748:docs/naver/rust_params_string_20260930.md"
     },
     {
       "name": "carrot_web_upload_transport",
@@ -1086,7 +1086,7 @@
       "status": "native_host_transport_validated",
       "implementation": "rust/crates/web-upload; URL/session/health, chunked folder uploads, cancellation/progress, completion and tmux multipart helpers",
       "production_replaced": false,
-      "evidence": "docs/rust-port/web-upload-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/web-upload-validation.md"
     },
     {
       "name": "legacy_log_uploader_orchestration",
@@ -1101,14 +1101,14 @@
         "Rust HTTP/TLS/crypto libraries"
       ],
       "production_replaced": false,
-      "evidence": "docs/rust-port/uploader-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/uploader-validation.md"
     },
     {
       "name": "structured_logging_and_runtime_diagnostics",
       "status": "native_host_interoperability_validated",
       "implementation": "Rust ordered records, per-thread native ZMQ producers, scoped context, bounded timing aggregates and actual receiver-state snapshots; daemon callsite integration remains separate",
       "production_replaced": false,
-      "evidence": "docs/rust-port/logging-client-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/logging-client-validation.md"
     },
     {
       "name": "FirstOrderFilter",
@@ -1159,14 +1159,14 @@
       "runtime_scope": "Original driving and driver ONNX graphs, source warp/recurrent queues and exact CPU constant-layout transforms produce all four camera/kind catalogs without opening a GPU. Genuine A630 compiler binaries and native ARM catalog/bundle admission pass. This is not numerical inference or physical GPU validation.",
       "production_replaced": false,
       "gpu_backend_validated": false,
-      "evidence": "docs/naver/rust-runtime-qcom-catalog-269.md"
+      "evidence": "ff3590669748:docs/naver/rust-runtime-qcom-catalog-269.md"
     },
     {
       "name": "driver_monitoring_policy_and_state_packet",
       "status": "host_original_sequence_and_cereal_parity_validated",
       "implementation": "Rust monitoring policy and scalar statistics, with continuous dmonitoringd IPC and Params integration validated separately; manager selection and complete startup remain pending",
       "production_replaced": false,
-      "evidence": "docs/rust-port/monitoring-validation.md"
+      "evidence": "a106d9a5b154:docs/rust-port/monitoring-validation.md"
     }
   ],
   "startup_integration": {
@@ -1192,7 +1192,7 @@
         "source_entrypoint": "openpilot/selfdrive/carrot/recovery/server.py",
         "status": "native_runtime_host_candidate",
         "implementation": "rust/crates/carrot-recovery; independent HTTP/WebSocket, persistent PTY/support owners, native Git/tools recovery, tmux destinations and CwebPush recovery boot",
-        "evidence": "docs/naver/rust-carrot-recovery-263.md",
+        "evidence": "ff3590669748:docs/naver/rust-carrot-recovery-263.md",
         "remaining": "Installed launcher repository-lock handoff and recovery-before-update order, required exact-SHA CI and full normal startup/log-upload composition. Host minimal-package and pinned AGNOS loader/library checks pass; runtime/kernel/hardware and complete-runtime acceptance remain pending.",
         "native_dependencies_to_package": [
           "shell/login utilities",
@@ -1224,7 +1224,7 @@
         "source_entrypoint": "launch_openpilot.sh and updated finalized checkout",
         "status": "native_distribution_candidate",
         "implementation": "rust/crates/runtime-installer; static ARM64 GitHub release installer, exact-source package verification and recoverable activation",
-        "evidence": "docs/naver/rust-runtime-distribution-274.md",
+        "evidence": "ff3590669748:docs/naver/rust-runtime-distribution-274.md",
         "remaining": "Exact-SHA publication evidence is tracked in issue 274; physical device installation and runtime acceptance remain user-owned under issues 1 and 269.",
         "native_dependencies_to_package": [
           "AGNOS bash, curl, Git, flock, sha256sum, df and awk",
@@ -1238,7 +1238,7 @@
         ]
       }
     ],
-    "evidence": "docs/naver/rust-runtime-startup-integration.md",
+    "evidence": "ff3590669748:docs/naver/rust-runtime-startup-integration.md",
     "production_replaced": false
   },
   "startup_bootlog": {
@@ -1255,7 +1255,7 @@
       "/bin/sh and journalctl",
       "existing loggerd FFmpeg/msgq/libzmq dependency closure"
     ],
-    "evidence": "docs/rust-port/bootlog-validation.md",
+    "evidence": "a106d9a5b154:docs/rust-port/bootlog-validation.md",
     "production_replaced": false
   },
   "device_validation": "not_run",

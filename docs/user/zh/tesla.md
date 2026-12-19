@@ -333,16 +333,15 @@ ONNX 时间戳是**推理完成时间，不是相机拍摄时间**；0.8 秒上�
 | 主题 | 实现或说明 |
 |---|---|
 | 平台、硬件描述、标志和角度/加速度限制 | [`values.py`](../../../opendbc_repo/opendbc/car/tesla/values.py) |
-| 车型、额外 CAN、纵向/灯光/雷达能力判定 | [`interface.py`](../../../opendbc_repo/opendbc/car/tesla/interface.py) |
-| 踏板、静止、拨杆来源、胎压、触屏和原厂状态 | [`carstate.py`](../../../opendbc_repo/opendbc/car/tesla/carstate.py) |
-| 控制器、协同转向和 DAS 自动滚轮 | [`carcontroller.py`](../../../opendbc_repo/opendbc/car/tesla/carcontroller.py)、[`coop_steering.py`](../../../opendbc_repo/opendbc/car/tesla/coop_steering.py)、[`speed_limit_controller.py`](../../../opendbc_repo/opendbc/car/tesla/speed_limit_controller.py) |
-| CAN 封装、FSD 14 类型兼容和前向雷达 | [`teslacan.py`](../../../opendbc_repo/opendbc/car/tesla/teslacan.py)、[`radar_interface.py`](../../../opendbc_repo/opendbc/car/tesla/radar_interface.py) |
-| 三指全时横向切换、静止横向和实际状态 | [`car_specific.py`](../../../openpilot/selfdrive/car/car_specific.py)、[`controlsd.py`](../../../openpilot/selfdrive/controls/controlsd.py)、[`card.py`](../../../openpilot/selfdrive/car/card.py) |
-| 手机链路、变道/转弯与独立灯光意图 | [`carrot_man.py`](../../../openpilot/selfdrive/carrot/carrot_man.py)、[`desire_helper.py`](../../../openpilot/selfdrive/controls/lib/desire_helper.py) |
-| 原厂 DAS 道路信息的新鲜度处理 | [`xiaoge_data.py`](../../../openpilot/selfdrive/carrot/xiaoge_data.py) |
-| 自动灯执行、人工交接、取消和故障 | [`tesla_turn_signals.py`](../../../openpilot/selfdrive/car/tesla_turn_signals.py) |
+| 车型、额外 CAN、纵向/灯光/雷达能力判定 | [`parameters.rs`](../../../rust/crates/card/src/brands/tesla/parameters.rs) |
+| 踏板、静止、拨杆来源、胎压、触屏和原厂状态 | [`state.rs`](../../../rust/crates/card/src/brands/tesla/state.rs) |
+| 控制器、协同转向和 DAS 自动滚轮 | [`controller.rs`](../../../rust/crates/card/src/brands/tesla/controller.rs)、[`steering.rs`](../../../rust/crates/card/src/brands/tesla/steering.rs)、[`speed_limit.rs`](../../../rust/crates/card/src/brands/tesla/speed_limit.rs) |
+| CAN 封装、FSD 14 类型兼容和前向雷达 | [`teslacan.py`](../../../opendbc_repo/opendbc/car/tesla/teslacan.py)、[`tesla.rs`](../../../rust/crates/radarcan/src/decoder/tesla.rs) |
+| 三指全时横向切换、静止横向和实际状态 | [`car_specific.rs`](../../../rust/crates/selfdrived/src/car_specific.rs)、[`controlsd/src/lib.rs`](../../../rust/crates/controlsd/src/lib.rs)、[`card/src/lib.rs`](../../../rust/crates/card/src/lib.rs) |
+| 手机链路、变道/转弯与独立灯光意图 | [`carrot-man/src/lib.rs`](../../../rust/crates/carrot-man/src/lib.rs)、[`tesla_turn.rs`](../../../rust/crates/desire/src/indicator/tesla_turn.rs) |
+| 原厂 DAS 道路信息的新鲜度处理 | [`tesla.rs`](../../../rust/crates/xiaoge/src/native/tesla.rs) |
+| 自动灯执行、人工交接、取消和故障 | [`turn_signals.rs`](../../../rust/crates/card/src/brands/tesla/turn_signals.rs) |
 | Panda 转向/纵向、原厂优先及灯光独立门禁 | [`safety_tesla.h`](../../../opendbc_repo/opendbc/safety/safety/safety_tesla.h)、[`safety_tesla_turn_signals.h`](../../../opendbc_repo/opendbc/safety/safety/safety_tesla_turn_signals.h) |
 | 默认参数和本地化设置说明 | [`params_keys.h`](../../../openpilot/common/params_keys.h)、[`carrot_settings.json`](../../../openpilot/selfdrive/carrot_settings.json) |
-| 唤醒固件选择和电源/挡位逻辑 | [`pandad.py`](../../../openpilot/selfdrive/pandad/pandad.py)、[`can_common.h`](../../../panda/board/drivers/can_common.h) |
-| 自动灯移植、测试范围与实车限制 | [移植与测试报告](../../tesla_auto_turn_signals_migration_20261023.md) |
+| 唤醒固件选择和电源/挡位逻辑 | [`tesla_wake.rs`](../../../rust/crates/pandad/src/firmware/tesla_wake.rs)、[`can_common.h`](../../../panda/board/drivers/can_common.h) |
 | 共享功能补充 | [English 变道](../en/lane-change.md)、[速度与减速](../en/speed-deceleration.md)、[巡航与跟车距离](../en/cruise-gap.md)、[雷达](../en/radar.md)、[Carrot Web](../en/carrot-web.md) |
