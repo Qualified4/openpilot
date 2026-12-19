@@ -129,6 +129,7 @@ impl<'a> ProfileStore<'a> {
             ("created_at", Value::text(&creation.now)),
             ("updated_at", Value::text(&creation.now)),
             ("meta", creation.meta.clone()),
+            ("torque_individual", Value::Bool(true)),
             (
                 "values",
                 clean::values(&self.snapshot(backend)?, self.catalog),
@@ -196,7 +197,7 @@ impl<'a> ProfileStore<'a> {
         } else {
             clean::values(values, self.catalog)
         };
-        Ok(restore.preview(&values, &Value::Null)?)
+        Ok(restore.preview_source(&values, &Value::Null, &Value::text("profile"))?)
     }
     pub fn apply(
         &self,

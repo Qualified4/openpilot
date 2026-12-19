@@ -18,7 +18,7 @@
   --fold-info: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12M12 11V16M12 7V7.2"/></svg>');
   --fold-power: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 1V12M7 5A9 9 0 1 0 17 5"/></svg>');
   --fold-chip: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 5H19V19H5ZM9 9H15V15H9ZM9 2V5M15 2V5M9 19V22M15 19V22M2 9H5M2 15H5M19 9H22M19 15H22"/></svg>');
-  --fold-usb: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 20V3M9 6L12 3L15 6M12 16L6 10V7M12 16L18 10V7M11 20H13V22H11ZM5 7H7M17 7H19"/></svg>');
+  --fold-gpu: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M2 4V19M2 6H22V17H2M7 17V20H16V17M10.5 11.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18.5 11.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0"/></svg>');
   --fold-chevron: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 5L16 12L9 19"/></svg>');
   --fold-list: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 6H5M3 12H5M3 18H5M9 6H21M9 12H21M9 18H21"/></svg>');
   --fold-profile: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21C4 11 20 11 20 21"/></svg>');
@@ -57,7 +57,7 @@ body { font-family: Pretendard, Roboto, "DejaVu Sans", "Noto Sans KR", "Apple SD
 .nordic-search-trigger { --icon: var(--fold-search); }
 .fold-bell, #btnToolsNotifications { --icon: var(--fold-bell); }
 .fold-model, #foldModelName { --icon: var(--fold-chip); }
-.fold-egpu { --icon: var(--fold-usb); }
+.fold-egpu { --icon: var(--fold-gpu); }
 [data-name="MyDrivingMode"] { --icon: var(--fold-gauge); }
 [data-name="StopDistanceCarrot"], #foldHardware { --icon: var(--fold-car); }
 [data-name="LanelessCentering"] { --icon: var(--fold-road); }
@@ -167,7 +167,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #nordicHero[data-drive=offline] .fold-car::before { opacity: 0; }
 #nordicHero[data-drive=onroad] .fold-car::before { opacity: .55; }
 #nordicHero[data-egpu=active] .fold-car::after { background: var(--nordic-accent); }
-.fold-lead { filter: brightness(.65); }
+.fold-lead { filter: grayscale(.8) brightness(.72); }
 .fold-services { padding: 0 20px; background: var(--nordic-surface); border: 1px solid var(--nordic-line); border-radius: 18px; }
 .fold-services button:not(.btn) { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; min-height: 56px; text-align: left; font-size: 15px; }
 .fold-services button + button:not(.btn) { border-top: 1px solid var(--nordic-line); }

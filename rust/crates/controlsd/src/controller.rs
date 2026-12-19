@@ -184,7 +184,6 @@ impl Controls {
                 "angle controller cannot update torque tuning",
             ));
         }
-        self.lateral.live(input);
         let always = cs.driving_gear && params.boolean("AlwaysLateral")?;
         let below = cs.speed.abs() <= maximum(self.config.min_steer_speed, 0.3);
         let standstill = self.config.brand == "tesla" && self.config.standstill_steering;

@@ -21,7 +21,7 @@ function roadSvg(model, value, fraction, text, escape) {
       <rect x="${left}" y="26" width="${gap}" height="36" fill="${amber}" opacity=".12"/>
       <path d="M${left} 22v44M${right} 22v44M${left} 44H${right}" stroke="${amber}" stroke-width="1.5"/>
       <path d="M${left} 44l8-4v8ZM${right} 44l-8-4v8Z" fill="${amber}"/>
-      <image href="/assets/sonata-top.webp" x="${left - 121}" y="12" width="118" height="64"/>
+      <image href="/assets/sonata-aero-top.webp" x="${left - 121}" y="12" width="118" height="64"/>
       <image href="/assets/sonata-top.webp" x="${right + 3}" y="12" width="118" height="64" class="fold-lead"/>
     </svg>`;
   }
@@ -137,9 +137,11 @@ export function createNordicTuner({ document, def, model, title, text, escape, i
   const labels = [strip.querySelector("i")];
   const labelEvery = distance || tickCount > 80 ? 10 : 5;
   for (let tick = 0; tick <= tickCount; tick += labelEvery) {
+    const raw = min + tick * step / rulerScale;
+    if (raw > 0 && raw < def.nonzero_min) continue;
     const label = document.createElement("span");
     label.style.left = `${tick * tickWidth}px`;
-    label.textContent = model.entryText(snapRulerValue(min + tick * step / rulerScale, def));
+    label.textContent = model.entryText(snapRulerValue(raw, def));
     if (distance) {
       label.textContent = String(Number(label.textContent));
       label.dataset.value = String(min + tick * step);

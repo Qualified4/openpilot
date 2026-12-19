@@ -20,12 +20,12 @@
           "LaneChangeYellowSolid",
           "AutoTurnControl",
           "AutoTurnControlRightLaneChange",
-          "LateralTorqueCustom",
           "LateralTorqueAccelFactor",
           "LateralTorqueFriction",
           "LateralTorqueKpV",
           "LateralTorqueKiV",
-          "LateralTorqueKf"
+          "LateralTorqueKf",
+          "LateralTorqueKd"
         ]
       },
       {
@@ -602,7 +602,7 @@
             "zh": "高级扭矩 · 扭矩系数",
             "params": [
               "NNFF",
-              "LateralTorqueKd"
+              "LateralTorqueCustom"
             ]
           }
         ]

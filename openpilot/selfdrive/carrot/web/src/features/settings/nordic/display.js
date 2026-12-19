@@ -11,12 +11,13 @@ const focus = {
   LaneChangeDelay: ["차로 변경 대기 시간", "방향지시등을 켠 뒤 차로 변경을 시작하기까지 기다리는 시간입니다.", "짧게", "길게", "", 10, "timeSec"],
   AutoTurnControl: ["경로에 따른 차로 변경·회전", "내비 경로에 따라 차로 변경, 회전, 속도 제어를 선택합니다."],
   AutoTurnControlRightLaneChange: ["우회전 전 차로 변경 거리", "우회전이나 우측 분기 전 차로 변경 조건을 확인할 거리입니다.", "가까이서", "멀리서", "", 1, "metres"],
-  LateralTorqueCustom: ["조향 힘 직접 조정", "저장한 조향 힘과 마찰 보정값을 사용합니다."],
-  LateralTorqueAccelFactor: ["조향 힘 환산 계수", "목표 횡가속을 조향 힘으로 환산하는 계수입니다.", "낮게", "높게", "", 1000],
-  LateralTorqueFriction: ["미세 조향 민감도", "작은 조향에도 반응하도록 조향 마찰을 보정합니다.", "둔하게", "민감하게", "", 1000],
-  LateralTorqueKpV: ["즉시 쏠림 보정", "조향 오차가 커질 때 되돌리는 힘을 조절합니다.", "약하게", "강하게", "", 100],
-  LateralTorqueKiV: ["누적 쏠림 보정", "한쪽으로 계속 쏠리는 조향 오차를 보정합니다.", "약하게", "강하게", "", 100],
-  LateralTorqueKf: ["커브 예측 보정", "앞으로 올 커브를 조향에 미리 반영하는 강도입니다.", "약하게", "강하게", "", 100],
+  // Torque labels, scales and Auto descriptions come from the catalog.
+  LateralTorqueAccelFactor: [],
+  LateralTorqueFriction: [],
+  LateralTorqueKpV: [],
+  LateralTorqueKiV: [],
+  LateralTorqueKf: [],
+  LateralTorqueKd: [],
   MyDrivingMode: ["드라이브 모드", "가속과 감속의 전체 성격을 고릅니다."],
   CruiseGapLevels: ["차간 거리 단계 수", "차간 버튼으로 순환할 단계 수를 고릅니다."],
   LeadAccelResponse: ["앞차 따라가는 반응", "차간 단계에 공통으로 적용할 추종 반응을 고릅니다."],
@@ -86,7 +87,7 @@ export const nordicSubgroups = Object.freeze([
   [["조향 기본", "Steering basics", "转向基础"], ["AlwaysLateral", "LanelessCentering"]],
   [["조향 반응", "Steering response", "转向响应"], ["SteerActuatorDelay", "LatSmoothSec", "CustomSR"]],
   [["차로 변경·자동 회전", "Lane change & auto turn", "变道与自动转向"], ["LaneChangeDelay", "LaneChangeYellowSolid", "AutoTurnControl", "AutoTurnControlRightLaneChange"]],
-  [["조향 토크", "Steering torque", "转向扭矩"], ["LateralTorqueCustom", "LateralTorqueAccelFactor", "LateralTorqueFriction", "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf"]],
+  [["조향 토크", "Steering torque", "转向扭矩"], ["LateralTorqueAccelFactor", "LateralTorqueFriction", "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf", "LateralTorqueKd"]],
   [["주행 모드", "Driving mode", "驾驶模式"], ["MyDrivingMode", "MyDrivingModeAuto"]],
   [["차간 단계별 거리", "Following gap by level", "各档车距"], ["CruiseGapLevels", "LeadDecelGap1", "LeadDecelGap2", "LeadDecelGap3", "LeadDecelGap4"]],
   [["앞차 추종 반응", "Lead follow response", "跟车响应"], ["LeadAccelResponse", "LeadAccelResponseTF1", "LeadAccelResponseTF2", "LeadAccelResponseTF3", "LeadAccelResponseTF4", "DynamicTFollowLC"]],
@@ -126,7 +127,7 @@ export function displaySetting(def, lang) {
   const [title, description, lower, upper, viz, divisor, forcedUnit] = focus[def.name] || [];
   const lc = lang === "ko" ? 1 : lang === "zh" ? 3 : 2;
   const unit = units[forcedUnit || def.display_unit] || [1, "", "", ""];
-  const scale = divisor || unit[0];
+  const scale = def.display_scale || divisor || unit[0];
   const suffix = unit[lc];
   const precision = Math.max(0, Math.ceil(Math.log10(scale)));
   const minimum = def.name === "StopDistanceCarrot" ? 1 : forcedUnit === "decelMps2" || def.display_unit === "decelMps2" || forcedUnit === "timeSec" && scale === 100 ? 2 : 0;
@@ -154,8 +155,8 @@ export function displaySetting(def, lang) {
     return number(value) + (suffix && suffix !== "%" && suffix !== "°" ? " " : "") + suffix;
   };
   return {
-    title: lang === "ko" ? title || additionalKoreanTitles.get(def.name) : undefined,
-    description: lang === "ko" ? description : undefined,
+    title: lang === "ko" ? title || additionalKoreanTitles.get(def.name) || (focus[def.name] && def.title) : undefined,
+    description: lang === "ko" ? description || (focus[def.name] && def.descr) : undefined,
     lower: lang === "ko" ? lower : undefined,
     upper: lang === "ko" ? upper : undefined,
     viz,

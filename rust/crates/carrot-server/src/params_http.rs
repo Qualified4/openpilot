@@ -103,6 +103,8 @@ fn set_value(app: &Application, body: &Value) -> Result<(StatusCode, Value), Err
                     "error",
                     Value::text(if name == "TailscaleEnabled" {
                         "Use /api/tailscale to change TailscaleEnabled"
+                    } else if name == openpilot_params::TORQUE_INDIVIDUAL {
+                        "torque migration is internal"
                     } else if crate::params::ccnc_internal_setting(&name) {
                         "CCNC setting is internal or retired"
                     } else {

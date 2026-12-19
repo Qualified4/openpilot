@@ -39,6 +39,17 @@ struct Cache {
 }
 
 pub mod ccnc_display;
+
+/// Shared with startup migration and legacy backup restore.
+pub const TORQUE_INDIVIDUAL: &str = "LateralTorqueIndividual";
+pub const TORQUE_SETTINGS: [&str; 6] = [
+    "LateralTorqueAccelFactor",
+    "LateralTorqueFriction",
+    "LateralTorqueKpV",
+    "LateralTorqueKiV",
+    "LateralTorqueKf",
+    "LateralTorqueKd",
+];
 mod read;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

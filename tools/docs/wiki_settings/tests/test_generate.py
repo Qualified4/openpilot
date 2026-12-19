@@ -92,6 +92,13 @@ class WikiSettingsGeneratorTest(unittest.TestCase):
     self.assertIn("AutoBlinkerControl", result.index["settings"])
     self.assertIn("ManualLaneChangeIndicator", result.index["settings"])
     self.assertIn("ManualTurnIndicator", result.index["settings"])
+    factor = result.pages["KO-조향-힘-환산-계수.md"]
+    self.assertIn("`0 · 자동`", factor)
+    self.assertIn("`1` ~ `6`", factor)
+    self.assertIn("`0.1`", factor)
+    feedforward = result.pages["EN-Steering-feedforward-gain.md"]
+    self.assertIn("`0 · Auto` ~ `2`", feedforward)
+    self.assertIn("`0.01`", feedforward)
     listing = result.pages[GENERATOR.CATALOG_PAGE_NAME]
     self.assertNotIn("`AutoBlinkerControl`", listing)
     self.assertIn("`CarrotNaviMapTheme`", listing)

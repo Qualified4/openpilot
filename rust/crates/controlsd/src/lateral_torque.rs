@@ -96,6 +96,7 @@ impl Lateral {
             ..
         } = request;
         self.refresh(params)?;
+        self.live(input);
         let cs = &input.car;
         let actual_vm = -vm.curvature(
             (cs.steer_angle - live.offset).to_radians(),

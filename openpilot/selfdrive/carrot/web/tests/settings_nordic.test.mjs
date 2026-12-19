@@ -50,6 +50,24 @@ test("physical units and localized choices agree with the original storage value
   }
 });
 
+test("each torque coefficient resets to auto independently of GM controller selection", () => {
+  const manual = { AccelFactor: 2500, Friction: 100, KpV: 140, KiV: 20, Kf: 85, Kd: 10 };
+  for (const [suffix, raw] of Object.entries(manual)) {
+    const def = definitions.get("LateralTorque" + suffix);
+    assert.equal(nordicDefault(def), 0);
+    for (const [lang, label] of [["ko", "0 · 자동"], ["en", "0 · Auto"], ["zh", "0 · 自动"]]) {
+      const model = displaySetting(def, lang);
+      assert.equal(model.label(0), label);
+      assert.equal(Number(model.label(raw)), raw / (["AccelFactor", "Friction"].includes(suffix) ? 1000 : 100));
+    }
+  }
+  const factor = definitions.get("LateralTorqueAccelFactor");
+  assert.equal(stepRulerValue(0, 1, factor), 1000);
+  assert.equal(stepRulerValue(1000, -1, factor), 0);
+  assert.equal(directRulerValue(1, factor), 1000);
+  assert.equal(definitions.get("LateralTorqueCustom").default, 0);
+});
+
 test("step buttons and drag snapping respect limits and sentinel values", () => {
   const distance = definitions.get("StopDistanceCarrot");
   const display = displaySetting(distance, "ko");

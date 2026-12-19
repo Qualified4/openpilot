@@ -57,8 +57,8 @@ impl RollFeedforward {
         if !self.seeded {
             // torqued fits lateral accel − g·sin(roll) against steer torque, so
             // a constant roll error b shows up as an offset of −g·b. Its value
-            // survives restarts, which the estimate here does not. Neither
-            // LateralTorqueCustom mode uses that offset in the feedforward.
+            // survives restarts, which the estimate here does not. Manual
+            // torque settings do not change this independent roll estimate.
             if let Some(offset) = sample.torque_offset.filter(|offset| offset.is_finite()) {
                 self.bias = clip(-offset / 9.81, -BIAS_LIMIT, BIAS_LIMIT);
                 self.seeded = true;

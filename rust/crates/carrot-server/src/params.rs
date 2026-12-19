@@ -24,12 +24,19 @@ pub(crate) fn ccnc_internal_setting(name: &str) -> bool {
 }
 
 pub fn internal_session(name: &str) -> bool {
-    matches!(name, "DriverMonitoringSessionDisabled" | "TailscaleEnabled")
-        || ccnc_internal_setting(name)
+    matches!(
+        name,
+        "DriverMonitoringSessionDisabled"
+            | "TailscaleEnabled"
+            | openpilot_params::TORQUE_INDIVIDUAL
+    ) || ccnc_internal_setting(name)
 }
 
 pub fn backup_excluded(name: &str) -> bool {
-    internal_session(name) || name == "DriverMonitoringEnabled"
+    // Include the read-only format marker so a backup can be distinguished
+    // from one made with the old master switch disabled.
+    (internal_session(name) && name != openpilot_params::TORQUE_INDIVIDUAL)
+        || name == "DriverMonitoringEnabled"
 }
 
 pub fn filter_backup(values: &Value) -> Result<Value, Error> {

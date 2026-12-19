@@ -184,7 +184,7 @@ Volkswagen's separate `SET` button sets current speed and `RES` restores the pre
 | Steering feel | `SteerActuatorDelay`, `LatSmoothSec`, `LatSuspendAngleDeg`, `CustomSR`, `SteerRatioRate` | Timing, smoothing, suspension angle, and steering ratio |
 | [Lane change](lane-change.md) and automatic turn | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeBsd`, `LaneChangeYellowSolid`, `LaneLineCheck`, `AutoTurnControl`, `AutoTurnControlRightLaneChange`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange` | Lane-change entry conditions and ATC behavior |
 | Lane mode | `LatMpcPathCost`, `LatMpcMotionCost`, `LatMpcAccelCost`, `LatMpcJerkCost`, `LatMpcSteeringRateCost`, `LatMpcInputOffset`, `UseLaneLineSpeed`, `UseLaneLineCurveSpeed`, `AdjustLaneOffset` | Lane-mode MPC weights and lane-line conditions |
-| Advanced torque | `LateralTorqueCustom`, `LateralTorqueAccelFactor`, `LateralTorqueFriction`, `LateralTorqueKpV`, `LateralTorqueKiV`, `LateralTorqueKf`, `LateralTorqueKd` | Custom torque-control gains |
+| Advanced torque | `LateralTorqueCustom`, `LateralTorqueAccelFactor`, `LateralTorqueFriction`, `LateralTorqueKpV`, `LateralTorqueKiV`, `LateralTorqueKf`, `LateralTorqueKd` | Independent gains with 0 for Auto and a separate GM controller selection |
 | Advanced torque, search only | `NNFF` | Neural-network feedforward for torque steering |
 | Steering limits | `CustomSteerMax`, `CustomSteerDeltaUp`, `CustomSteerDeltaDown`, `CustomSteerDeltaUpLC`, `CustomSteerDeltaDownLC` | Maximum torque and torque-rate limits |
 
@@ -210,7 +210,17 @@ Manual steering ratio and learned-ratio scaling also apply to VW MEB, including 
 
 Previously ignored ID.4 values now take effect. For example, with `CustomSR=0`, a saved rate of `30%` applies `0.3 times` the learned ratio. Set the rate to `100%` to use the learned value unchanged.
 
-`LateralTorqueCustom` and `CustomSteer*` are advanced settings that can affect the vehicle tune and safety limits. Do not alter them without a vehicle-specific validated baseline and a recovery path.
+#### Individual steering torque settings
+
+On vehicles using torque control, each of the six settings works independently. **0 · Auto** restores that setting at the next settings refresh. It does not force the correction to zero.
+
+- The torque factor and friction compensation start with vehicle defaults and follow valid learned values in Auto. A manual value overrides learning only for that parameter. The manual factor range is 1.0–6.0.
+- Proportional (Kp), integral (Ki), feedforward (Kf) and derivative (Kd) gains use vehicle defaults in Auto. The current torque controller supplies a zero error rate, so changing Kd has no effect on the output.
+- For example, enter `0.85` for feedforward only and leave the other five settings on Auto. The torque factor and friction still follow learning. The web value is stored as `LateralTorqueKf=85`.
+
+If the former custom torque switch was off or missing at upgrade, its stored numbers stay inactive. If it was on, valid positive values carry over and zero now means Auto. `LateralTorqueCustom` now selects torque control at the next vehicle identification on Chevrolet Volt and Cadillac CT6 ACC only.
+
+Change steering gains and `CustomSteer*` only while parked with a vehicle-specific validated baseline and a recovery plan.
 
 <a id="steering-torque-limits"></a>
 #### Steering torque limits

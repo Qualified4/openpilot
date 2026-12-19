@@ -492,6 +492,7 @@ def _semantic_facts(raw: dict[str, Any]) -> dict[str, Any]:
     "max": raw.get("max"),
     "unit": raw.get("unit"),
     "displayUnit": raw.get("display_unit", "raw"),
+    **{key: raw[key] for key in ("display_scale", "zero_label", "nonzero_min") if key in raw},
     "options": raw.get("options"),
     "risk": raw.get("risk"),
   }
@@ -511,6 +512,10 @@ def _localized_facts(setting: CatalogSetting, locale: str) -> dict[str, Any]:
 
 
 def _format_value(raw: dict[str, Any], value: Any, locale: str) -> str:
+  if value == 0 and locale in raw.get("zero_label", {}):
+    return f"`{raw['zero_label'][locale]}`"
+  if raw.get("display_scale") and isinstance(value, (int, float)):
+    return f"`{value / raw['display_scale']:g}`"
   options = raw.get("options")
   minimum = raw.get("min")
   if isinstance(options, dict) and isinstance(options.get(locale), list) and isinstance(minimum, (int, float)):
@@ -562,12 +567,13 @@ def _render_setting(
     f"- **{labels['default']}:** {_format_value(raw, raw.get('default'), locale)}",
   ]
   if isinstance(raw.get("min"), (int, float)) and isinstance(raw.get("max"), (int, float)):
+    minimum = raw.get("nonzero_min", raw["min"])
     overview.append(
-      f"- **{labels['range']}:** {_format_value(raw, raw['min'], locale)} ~ "
+      f"- **{labels['range']}:** {_format_value(raw, minimum, locale)} ~ "
       f"{_format_value(raw, raw['max'], locale)}"
     )
   if isinstance(raw.get("unit"), (int, float)) and kind not in {"toggle", "text"}:
-    step = _format_value(raw, raw["unit"], locale) if raw.get("display_unit") == "decelMps2" else f"`{raw['unit']}`"
+    step = _format_value(raw, raw["unit"], locale) if raw.get("display_scale") or raw.get("display_unit") == "decelMps2" else f"`{raw['unit']}`"
     overview.append(f"- **{labels['step']}:** {step}")
   display_unit = DISPLAY_UNITS.get(raw.get("display_unit", "raw"), "")
   if display_unit:

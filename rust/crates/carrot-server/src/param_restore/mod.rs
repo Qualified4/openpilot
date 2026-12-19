@@ -50,6 +50,32 @@ pub fn selected_keys(selected: &Value) -> Result<&[Value], Error> {
     Ok(selected)
 }
 
+// A legacy backup can contain six nonzero values even when none were in use.
+// Check the full payload before filtering by the user's selected keys.
+pub(crate) fn dormant_torque(values: &Value) -> Result<bool, Error> {
+    Ok(values.has("LateralTorqueCustom")
+        && !crate::param_coercion::bool_value(values.get("LateralTorqueCustom"))?
+        && !crate::param_coercion::bool_value(values.get(openpilot_params::TORQUE_INDIVIDUAL))?)
+}
+
+#[test]
+fn torque_backup_distinguishes_legacy_off_from_individual_settings() {
+    for (json, dormant) in [
+        (r#"{"LateralTorqueCustom":"0","LateralTorqueKf":100}"#, true),
+        (r#"{"LateralTorqueCustom":1,"LateralTorqueKf":85}"#, false),
+        (
+            r#"{"LateralTorqueCustom":0,"LateralTorqueIndividual":"True","LateralTorqueKf":85}"#,
+            false,
+        ),
+        (r#"{"LateralTorqueKf":85}"#, false),
+    ] {
+        assert_eq!(
+            dormant_torque(&Value::parse(json).unwrap()).unwrap(),
+            dormant
+        );
+    }
+}
+
 pub struct Restore<'a> {
     backend: &'a mut Backend,
     catalog: &'a Catalog,
@@ -91,7 +117,7 @@ impl<'a> Restore<'a> {
     pub fn preview(&self, values: &Value, selected: &Value) -> Result<Value, Error> {
         self.preview_source(values, selected, &Value::text("restore"))
     }
-    fn preview_source(
+    pub(crate) fn preview_source(
         &self,
         values: &Value,
         selected: &Value,
@@ -101,6 +127,7 @@ impl<'a> Restore<'a> {
             return Err(Error::Source("Params/ParamKeyType not available".into()));
         }
         let selected = selected_keys(selected)?;
+        let dormant = source.text_eq("restore") && dormant_torque(values)?;
         let mut fields = crate::json_fields::fields(values)?
             .iter()
             .collect::<Vec<_>>();
@@ -128,8 +155,15 @@ impl<'a> Restore<'a> {
             };
             let protected = name.as_deref().is_some_and(crate::params::internal_session);
             let excluded = !source.text_eq("reset_defaults")
-                && name.as_deref().is_some_and(crate::params::backup_excluded);
-            if protected {
+                && name.as_deref().is_some_and(|name| {
+                    crate::params::backup_excluded(name)
+                        || (dormant && openpilot_params::TORQUE_SETTINGS.contains(&name))
+                });
+            if name.as_deref() == Some(openpilot_params::TORQUE_INDIVIDUAL) {
+                status = Status::Skipped;
+                reason = "backup format marker".into();
+                can_apply = false;
+            } else if protected {
                 status = Status::Invalid;
                 reason = "controlled internally".into();
                 can_apply = false;
@@ -234,19 +268,28 @@ impl<'a> Restore<'a> {
             };
             apply.push((key.clone(), entry.get("value").clone()));
         }
-        let result = self.restore_values(&Value::Object(apply), source)?;
+        let result = self.write_values(&Value::Object(apply), source, false)?;
         Ok(Value::object([("preview", preview), ("result", result)]))
     }
     pub fn restore_values(&mut self, values: &Value, source: &Value) -> Result<Value, Error> {
         if !self.backend.has_params() {
             return Err(Error::Source("Params/ParamKeyType not available".into()));
         }
+        self.write_values(values, source, dormant_torque(values)?)
+    }
+    fn write_values(
+        &mut self,
+        values: &Value,
+        source: &Value,
+        dormant: bool,
+    ) -> Result<Value, Error> {
         let mut ok_count = 0usize;
         let mut failures = Vec::new();
         for (key, value) in crate::json_fields::fields(values)? {
             let key_value = Value::Text(key.clone());
             let name = key_value.string()?;
-            if crate::params::internal_session(&name)
+            if (dormant && openpilot_params::TORQUE_SETTINGS.contains(&name.as_str()))
+                || crate::params::internal_session(&name)
                 || (!source.text_eq("reset_defaults") && crate::params::backup_excluded(&name))
             {
                 continue;

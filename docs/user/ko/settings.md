@@ -186,7 +186,7 @@ Carrot Web 설정 화면에서는 다음 기능을 사용할 수 있습니다.
 | 조향감 | `SteerActuatorDelay`, `LatSmoothSec`, `LatSuspendAngleDeg`, `CustomSR`, `SteerRatioRate` | 조향 시점, 평활화, 일시중지 각도와 조향비 |
 | [차로 변경](lane-change.md)·자동 턴 | `LaneChangeNeedTorque`, `LaneChangeDelay`, `LaneChangeBsd`, `LaneChangeYellowSolid`, `LaneLineCheck`, `AutoTurnControl`, `AutoTurnControlRightLaneChange`, `AutoTurnControlSpeedTurn`, `AutoTurnControlTurnEnd`, `AutoTurnMapChange` | 차로 변경 진입 조건과 ATC 동작 |
 | 레인모드 | `LatMpcPathCost`, `LatMpcMotionCost`, `LatMpcAccelCost`, `LatMpcJerkCost`, `LatMpcSteeringRateCost`, `LatMpcInputOffset`, `UseLaneLineSpeed`, `UseLaneLineCurveSpeed`, `AdjustLaneOffset` | 레인모드 MPC 가중치와 차선 사용 조건 |
-| 고급 토크·토크 계수 | `LateralTorqueCustom`, `LateralTorqueAccelFactor`, `LateralTorqueFriction`, `LateralTorqueKpV`, `LateralTorqueKiV`, `LateralTorqueKf`, `LateralTorqueKd` | 커스텀 토크 제어 계수 |
+| 고급 토크·토크 계수 | `LateralTorqueCustom`, `LateralTorqueAccelFactor`, `LateralTorqueFriction`, `LateralTorqueKpV`, `LateralTorqueKiV`, `LateralTorqueKf`, `LateralTorqueKd` | 항목별 0은 자동, GM 제어기 선택 별도 |
 | 고급 토크·검색 전용 | `NNFF` | 토크 조향의 신경망 피드포워드 옵션 |
 | 고급 토크·조향 제한 | `CustomSteerMax`, `CustomSteerDeltaUp`, `CustomSteerDeltaDown`, `CustomSteerDeltaUpLC`, `CustomSteerDeltaDownLC` | 최대 조향 토크와 토크 변화율 제한 |
 
@@ -212,7 +212,17 @@ VW MEB(ID.4 포함)에도 수동 조향비와 학습 비율이 적용됩니다. 
 
 이전에 ID.4에서 무시되던 저장값도 이제 적용됩니다. 예를 들어 `CustomSR=0`에서 저장된 비율이 `30%`이면 학습값의 `0.3배`가 사용되므로, 학습값 그대로 사용하려면 비율을 `100%`로 설정하세요.
 
-`LateralTorqueCustom`과 `CustomSteer*` 계열은 차량의 기본 조향 튜닝과 안전 제한에 영향을 줄 수 있는 고급 항목입니다. 차종별 검증값과 복구 방법이 없으면 변경하지 마세요.
+#### 조향 토크 개별 설정
+
+토크 제어 차량에서는 여섯 항목을 따로 설정합니다. **0 · 자동**으로 되돌리면 다음 설정 갱신 때 해당 항목만 복원됩니다. 0은 보정량을 강제로 없애는 값이 아닙니다.
+
+- 조향 힘 환산 계수와 미세 조향 민감도는 자동일 때 차량 기본값으로 시작해 유효한 학습값을 반영합니다. 수동으로 지정한 항목만 학습값 대신 입력값을 씁니다. 환산 계수의 수동 범위는 1.0~6.0입니다.
+- 즉시 쏠림(Kp), 누적 쏠림(Ki), 커브 예측(Kf), 변화율(Kd) 보정은 자동일 때 차량 기본 계수를 사용합니다. 현재 토크 제어의 오차 변화율 입력은 0이므로 Kd를 바꿔도 출력은 달라지지 않습니다.
+- 예를 들어 커브 예측 보정에만 `0.85`를 입력하고 나머지 다섯 항목을 자동으로 두면 조향 힘과 마찰 보정은 계속 학습값을 반영합니다. 웹 입력값 기준이며 저장값은 `LateralTorqueKf=85`입니다.
+
+업데이트 전 커스텀 토크가 꺼져 있거나 스위치가 없으면 기존 숫자는 적용되지 않습니다. 켜져 있었다면 범위 내 양수만 유지하며 0은 자동으로 바뀝니다. `LateralTorqueCustom`은 이제 쉐보레 볼트(Volt)와 캐딜락 CT6 ACC에서 다음 차량 인식 시 토크 제어를 선택하는 별도 항목입니다.
+
+조향 계수와 `CustomSteer*`는 차종별 검증값과 복구 방법을 확인한 뒤 정차 중에만 변경하세요.
 
 <a id="steering-torque-limits"></a>
 #### 조향 토크 제한
@@ -495,7 +505,7 @@ CCNC 계기판(`CcncClusterDisplay`에 적은 차량):
 - `HyundaiCameraSCC`, `CanfdHDA2`
 - `EnableRadarTracks`, `RadarTrackFlip`, `EnableCornerRadar`, `CarrotRadarMode`, `CarrotRadarCutInSensitivity`
 - `SpeedFromPCM`, `DisableMinSteerSpeed`
-- `LateralTorqueCustom`, `CustomSteer*`
+- `LateralTorque*`, `CustomSteer*`
 - `DriverMonitoringMode`
 
 ## 신호보조 모드 (시험)

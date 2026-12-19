@@ -34,7 +34,16 @@ pub(super) fn profile(raw: &Value, catalog: &Catalog) -> Result<Option<Value>, E
     }
     let id = text::stripped(raw.get("id"), true)?;
     let name = name(raw.get("name"))?;
-    let values = values(raw.get("values"), catalog);
+    let mut values = values(raw.get("values"), catalog);
+    // A profile snapshots the catalog, not the internal Params marker. Normalize
+    // disabled legacy values before the UI can select or edit a subset.
+    if !raw.get("torque_individual").truth() && crate::param_restore::dormant_torque(&values)? {
+        for key in openpilot_params::TORQUE_SETTINGS {
+            if values.has(key) {
+                crate::json_fields::set(&mut values, key, Value::integer(0))?;
+            }
+        }
+    }
     if !id.truth() || !name.truth() || !values.truth() {
         return Ok(None);
     }
@@ -72,6 +81,7 @@ pub(super) fn profile(raw: &Value, catalog: &Catalog) -> Result<Option<Value>, E
         ("created_at", created),
         ("updated_at", updated),
         ("meta", meta),
+        ("torque_individual", Value::Bool(true)),
         ("values", values),
     ])))
 }
@@ -109,4 +119,32 @@ pub(super) fn store(raw: &Value, catalog: &Catalog, writing: bool) -> Result<Val
         }
     }
     Ok(Value::object([("profiles", Value::Array(profiles))]))
+}
+
+#[test]
+fn torque_profile_disarms_only_old_disabled_values_and_preserves_edits() {
+    let catalog = Catalog::from_data(
+        Value::parse(r#"{"params":[{"name":"LateralTorqueCustom"},{"name":"LateralTorqueKf"}]}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    let mut old = Value::parse(
+        r#"{"id":"1","name":"old","values":{"LateralTorqueCustom":0,"LateralTorqueKf":100}}"#,
+    )
+    .unwrap();
+    let mut migrated = profile(&old, &catalog).unwrap().unwrap();
+    assert!(migrated.get("values").get("LateralTorqueKf").number_eq(0));
+    let mut edits = migrated.get("values").clone();
+    crate::json_fields::set(&mut edits, "LateralTorqueKf", Value::integer(85)).unwrap();
+    crate::json_fields::set(&mut migrated, "values", edits).unwrap();
+    let current = profile(&migrated, &catalog).unwrap().unwrap();
+    assert!(current.get("values").get("LateralTorqueKf").number_eq(85));
+    crate::json_fields::set(
+        &mut old,
+        "values",
+        Value::parse(r#"{"LateralTorqueCustom":1,"LateralTorqueKf":100}"#).unwrap(),
+    )
+    .unwrap();
+    let enabled = profile(&old, &catalog).unwrap().unwrap();
+    assert!(enabled.get("values").get("LateralTorqueKf").number_eq(100));
 }

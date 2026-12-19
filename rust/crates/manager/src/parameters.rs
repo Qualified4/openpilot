@@ -179,6 +179,27 @@ pub fn migrate_lateral_geometry(params: &impl Parameters) -> Result<(), Error> {
     Ok(())
 }
 
+/// Before defaults and process launch, disarm every dormant legacy value.
+/// Manager writes may silently fail on I/O errors. Only publish the marker
+/// after readback so controlsd stays automatic on interruption or failure.
+/// The old switch still selects the controller on the Volt and CT6.
+pub fn migrate_torque(params: &impl Parameters) -> Result<(), Error> {
+    use openpilot_params::{TORQUE_INDIVIDUAL, TORQUE_SETTINGS};
+
+    if params.boolean(TORQUE_INDIVIDUAL)? {
+        return Ok(());
+    }
+    if !params.boolean("LateralTorqueCustom")? {
+        for key in TORQUE_SETTINGS {
+            params.put(key, b"0")?;
+            if params.get(key)?.as_deref() != Some(b"0") {
+                return Ok(());
+            }
+        }
+    }
+    params.put_bool(TORQUE_INDIVIDUAL, true)
+}
+
 pub fn write_onroad(params: &impl Parameters, started: bool) -> Result<(), Error> {
     params.put_bool("IsOnroad", started)?;
     params.put_bool("IsOffroad", !started)
@@ -267,6 +288,54 @@ mod tests {
         fn clear(&self, _flags: u32) -> Result<(), Error> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn torque_migration_only_carries_forward_enabled_settings_once() {
+        use openpilot_params::{TORQUE_INDIVIDUAL, TORQUE_SETTINGS};
+        for enabled in [None, Some(false), Some(true)] {
+            let root = tempfile::tempdir().unwrap();
+            let params = Params::open(root.path(), "d").unwrap();
+            if let Some(enabled) = enabled {
+                params.put_bool("LateralTorqueCustom", enabled).unwrap();
+            }
+            let old: [&[u8]; 6] = [b"2500", b"100", b"100", b"10", b"100", b"20"];
+            for (key, value) in TORQUE_SETTINGS.into_iter().zip(old) {
+                params.put(key, value).unwrap();
+            }
+            migrate_torque(&params).unwrap();
+            set_defaults(&params, false).unwrap();
+            assert!(params.get_bool(TORQUE_INDIVIDUAL).unwrap());
+            for (key, value) in TORQUE_SETTINGS.into_iter().zip(old) {
+                let expected = if enabled == Some(true) { value } else { b"0" };
+                assert_eq!(params.get(key).unwrap().unwrap(), expected);
+            }
+            params.put("LateralTorqueKf", b"85").unwrap();
+            let reboot = Params::open(root.path(), "d").unwrap();
+            migrate_torque(&reboot).unwrap();
+            assert_eq!(reboot.get("LateralTorqueKf").unwrap().unwrap(), b"85");
+        }
+    }
+
+    #[test]
+    fn failed_torque_write_keeps_migration_unmarked_and_retryable() {
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::open(root.path(), "d").unwrap();
+        params.put("LateralTorqueKf", b"100").unwrap();
+        // Replacing a directory with a value fails even when run as root.
+        let blocked = params.directory().join("LateralTorqueFriction");
+        std::fs::create_dir(&blocked).unwrap();
+        migrate_torque(&params).unwrap();
+        assert!(!params
+            .get_bool(openpilot_params::TORQUE_INDIVIDUAL)
+            .unwrap());
+        assert_eq!(params.get("LateralTorqueKf").unwrap().unwrap(), b"100");
+        std::fs::remove_dir(blocked).unwrap();
+        migrate_torque(&params).unwrap();
+        assert!(params
+            .get_bool(openpilot_params::TORQUE_INDIVIDUAL)
+            .unwrap());
+        assert_eq!(params.get("LateralTorqueKf").unwrap().unwrap(), b"0");
     }
 
     #[test]

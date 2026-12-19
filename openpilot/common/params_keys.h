@@ -373,12 +373,13 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"PathOffset", {PERSISTENT, INT, "0"}},
     {"CameraYawTrimDeg", {PERSISTENT, INT, "0"}},
 
+    {"LateralTorqueIndividual", {PERSISTENT, BOOL, "0"}},
     {"LateralTorqueCustom", {PERSISTENT, INT, "0"}},
-    {"LateralTorqueAccelFactor", {PERSISTENT, INT, "2500"}},
-    {"LateralTorqueFriction", {PERSISTENT, INT, "100"}},
-    {"LateralTorqueKpV", {PERSISTENT, INT, "100"}},
-    {"LateralTorqueKiV", {PERSISTENT, INT, "10"}},
-    {"LateralTorqueKf", {PERSISTENT, INT, "100"}},
+    {"LateralTorqueAccelFactor", {PERSISTENT, INT, "0"}},
+    {"LateralTorqueFriction", {PERSISTENT, INT, "0"}},
+    {"LateralTorqueKpV", {PERSISTENT, INT, "0"}},
+    {"LateralTorqueKiV", {PERSISTENT, INT, "0"}},
+    {"LateralTorqueKf", {PERSISTENT, INT, "0"}},
     {"LateralTorqueKd", {PERSISTENT, INT, "0"}},
 
     {"CustomSteerMax", {PERSISTENT, INT, "0"}},

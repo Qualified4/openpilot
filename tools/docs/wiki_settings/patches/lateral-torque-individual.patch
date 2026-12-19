@@ -1,0 +1,252 @@
+--- a/EN-Derivative-steering-gain.md
++++ b/EN-Derivative-steering-gain.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKd -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="8cdd53d8939e05da78932c92611598637031fa222dcbbf772164f2ddb03dd1f1" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++With no rate input, changing the gain leaves the derivative term unchanged. Restoring Auto preserves the other three gains.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKd -->
+--- a/EN-GM-torque-controller.md
++++ b/EN-GM-torque-controller.md
+@@ -28,3 +28,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueCustom -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="152eb6d15d96e8c61745c4db7ababfb8317288342832a23a058d614ea9d24ba5" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++On selects torque control and off selects PID. Upgrading with the former switch off resets all six stored coefficients to Auto.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueCustom -->
+--- a/EN-Integral-steering-gain.md
++++ b/EN-Integral-steering-gain.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKiV -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="0fe2ce813e6dc3d20e19528e449ce6354e0cfc6d1e46a64b2ddb9945438f3e93" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++For a persistent error, higher values build correction faster and lower values build it more slowly.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKiV -->
+--- a/EN-Proportional-steering-gain.md
++++ b/EN-Proportional-steering-gain.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKpV -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="1ac0c8ac34ee83b9843b28faf415bf47e45648822cc77059e58d903b2375e5bb" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++Higher values increase the response to the same instantaneous error and lower values reduce it. The integral gain is independent.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKpV -->
+--- a/EN-Steering-feedforward-gain.md
++++ b/EN-Steering-feedforward-gain.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKf -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="dccf9e43035e84c6866debb7d94936ddc4977f6ecdb140bc524fbc7f9268fb54" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++Higher values strengthen predictive steering and lower values weaken it. For example, set this gain alone to `0.85` and leave the others on Auto.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKf -->
+--- a/EN-Steering-friction-compensation.md
++++ b/EN-Steering-friction-compensation.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueFriction -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="c551e553e6f7f03f1f737b6e25544a0ba77ce2af381c9e53a58c357007e48dd5" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++Lower values reduce friction compensation. A manual friction setting leaves the torque factor free to follow learning in Auto.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueFriction -->
+--- a/EN-Steering-torque-factor.md
++++ b/EN-Steering-torque-factor.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueAccelFactor -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="87e77f2dfe5dbfa8111df51e9ae11e79623d8a8604b8b9901de2f629197e8cff" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### Behavior
++
++In linear torque control, a higher factor requests less torque for the same lateral acceleration. Returning to Auto immediately uses a valid learned value if available.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueAccelFactor -->
+--- a/KO-GM-토크-조향-선택.md
++++ b/KO-GM-토크-조향-선택.md
+@@ -28,3 +28,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueCustom -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="152eb6d15d96e8c61745c4db7ababfb8317288342832a23a058d614ea9d24ba5" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++켜면 토크 제어를, 끄면 PID를 선택합니다. 기존 스위치가 꺼진 상태에서 업데이트하면 저장돼 있던 여섯 계수는 자동으로 초기화됩니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueCustom -->
+--- a/KO-누적-쏠림-보정.md
++++ b/KO-누적-쏠림-보정.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKiV -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="0fe2ce813e6dc3d20e19528e449ce6354e0cfc6d1e46a64b2ddb9945438f3e93" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++값을 높이면 같은 오차가 지속될 때 보정이 더 빨리 쌓이고 낮추면 더 천천히 쌓입니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKiV -->
+--- a/KO-미세-조향-민감도.md
++++ b/KO-미세-조향-민감도.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueFriction -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="c551e553e6f7f03f1f737b6e25544a0ba77ce2af381c9e53a58c357007e48dd5" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++값을 낮추면 마찰 보정이 줄어듭니다. 수동값을 사용해도 조향 힘 환산 계수가 자동이면 학습값을 계속 반영합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueFriction -->
+--- a/KO-조향-변화율-보정.md
++++ b/KO-조향-변화율-보정.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKd -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="8cdd53d8939e05da78932c92611598637031fa222dcbbf772164f2ddb03dd1f1" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++계수를 변경해도 변화율 입력이 없으면 미분 보정량은 그대로입니다. 자동으로 복원해도 다른 세 보정 계수는 유지됩니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKd -->
+--- a/KO-조향-힘-환산-계수.md
++++ b/KO-조향-힘-환산-계수.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueAccelFactor -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="87e77f2dfe5dbfa8111df51e9ae11e79623d8a8604b8b9901de2f629197e8cff" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++선형 토크 제어에서는 같은 횡가속도에 대해 계수가 클수록 필요한 조향 힘이 작아집니다. 자동으로 복원하면 유효한 학습값이 있을 때 바로 반영합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueAccelFactor -->
+--- a/KO-즉시-쏠림-보정.md
++++ b/KO-즉시-쏠림-보정.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKpV -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="1ac0c8ac34ee83b9843b28faf415bf47e45648822cc77059e58d903b2375e5bb" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++값을 높이면 같은 순간 오차에 더 강하게 반응하고 낮추면 약하게 반응합니다. 누적 오차 보정은 따로 설정합니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKpV -->
+--- a/KO-커브-예측-보정.md
++++ b/KO-커브-예측-보정.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKf -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="dccf9e43035e84c6866debb7d94936ddc4977f6ecdb140bc524fbc7f9268fb54" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 동작
++
++값을 높이면 예측 조향이 강해지고 낮추면 약해집니다. 예를 들어 이 항목만 `0.85`로 설정하고 나머지는 자동으로 둘 수 있습니다.
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKf -->
+--- a/ZH-GM-扭矩控制器.md
++++ b/ZH-GM-扭矩控制器.md
+@@ -28,3 +28,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueCustom -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="152eb6d15d96e8c61745c4db7ababfb8317288342832a23a058d614ea9d24ba5" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++开启时选择扭矩控制，关闭时选择 PID。若升级前旧开关已关闭，六个系数会重置为自动。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueCustom -->
+--- a/ZH-微调转向灵敏度.md
++++ b/ZH-微调转向灵敏度.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueFriction -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="c551e553e6f7f03f1f737b6e25544a0ba77ce2af381c9e53a58c357007e48dd5" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++值越小，摩擦补偿越少。手动设置摩擦补偿不会阻止自动换算系数使用学习值。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueFriction -->
+--- a/ZH-转向前馈增益.md
++++ b/ZH-转向前馈增益.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKf -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="dccf9e43035e84c6866debb7d94936ddc4977f6ecdb140bc524fbc7f9268fb54" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++值越大，预判转向越强，值越小则越弱。例如可仅将此项设为 `0.85`，其余保持自动。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKf -->
+--- a/ZH-转向力矩换算系数.md
++++ b/ZH-转向力矩换算系数.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueAccelFactor -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="87e77f2dfe5dbfa8111df51e9ae11e79623d8a8604b8b9901de2f629197e8cff" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++在线性扭矩控制下，相同横向加速度对应的系数越大，请求的扭矩越小。恢复自动时立即使用有效学习值。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueAccelFactor -->
+--- a/ZH-转向微分增益.md
++++ b/ZH-转向微分增益.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKd -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="8cdd53d8939e05da78932c92611598637031fa222dcbbf772164f2ddb03dd1f1" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++没有变化率输入时，改变系数不会改变微分补偿。恢复自动不会改变其余三个增益。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKd -->
+--- a/ZH-转向比例增益.md
++++ b/ZH-转向比例增益.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKpV -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="1ac0c8ac34ee83b9843b28faf415bf47e45648822cc77059e58d903b2375e5bb" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++值越大，对相同瞬时误差的反应越强，值越小则越弱。积分增益单独设置。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKpV -->
+--- a/ZH-转向积分增益.md
++++ b/ZH-转向积分增益.md
+@@ -29,3 +29,8 @@
+ <!-- CARROT:MANUAL:BEGIN LateralTorqueKiV -->
+-<!-- CARROT:REVIEW reviewed-for="" -->
++<!-- CARROT:REVIEW reviewed-for="0fe2ce813e6dc3d20e19528e449ce6354e0cfc6d1e46a64b2ddb9945438f3e93" reviewed-at="2026-12-19T21:15:38+09:00" -->
++<!-- CARROT:SECTION:BEGIN BEHAVIOR -->
++### 行为
++
++误差持续时，较高的值使补偿积累得更快，较低的值则更慢。
++<!-- CARROT:SECTION:END BEHAVIOR -->
+ <!-- CARROT:MANUAL:END LateralTorqueKiV -->

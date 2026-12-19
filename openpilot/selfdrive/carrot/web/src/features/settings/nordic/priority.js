@@ -3,8 +3,8 @@
 const priorities = {
   gap: ["StopDistanceCarrot", "MyDrivingMode", "CruiseGapLevels", "MyDrivingModeAuto", "LeadAccelResponse", "CruiseOnDist"],
   steer: [
-    "LateralTorqueCustom", "LateralTorqueAccelFactor", "LateralTorqueFriction",
-    "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf",
+    "LateralTorqueAccelFactor", "LateralTorqueFriction",
+    "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf", "LateralTorqueKd",
     "AlwaysLateral", "LanelessCentering", "SteerActuatorDelay", "LatSmoothSec", "CustomSR", "SteerRatioRate",
   ],
   lane: ["LaneChangeDelay", "CanfdBlinkerHoldChange", "LaneChangeYellowSolid", "LaneChangeBsd", "LaneChangeNeedTorque", "AutoTurnControl", "AutoTurnControlRightLaneChange", "CanfdBlinkerHoldWait"],

@@ -10,7 +10,7 @@ use crate::{
 };
 use openpilot_control_policy::{
     math::clip,
-    pid::{Gain, Pid, Step},
+    pid::{Pid, Step},
     vehicle::VehicleModel,
 };
 
@@ -51,7 +51,8 @@ pub struct Lateral {
     pub pid: Option<Pid>,
     pub torque: Option<Torque>,
     pub defaults: Option<Torque>,
-    pub custom: i32,
+    manual_factor: bool,
+    manual_friction: bool,
     pub frame: u64,
     pub neural: Option<Neural>,
     pub roll: RollFeedforward,
@@ -69,7 +70,8 @@ impl Lateral {
             pid: None,
             torque: None,
             defaults: None,
-            custom: 0,
+            manual_factor: false,
+            manual_friction: false,
             frame: 0,
             neural: None,
             roll: RollFeedforward::default(),
@@ -82,7 +84,7 @@ impl Lateral {
                     out.pid = Some(Pid::new(torque.gains.clone(), [-1., 1.]));
                     out.torque = Some(torque.clone());
                     out.defaults = Some(torque.clone());
-                    out.custom = params.integer("LateralTorqueCustom")?;
+                    out.read_torque_settings(params)?;
                     out.neural = Some(Neural::new(config, interface, params)?);
                 }
                 Tuning::Other => return Err(Error::Contract("unsupported lateral tuning")),
@@ -119,11 +121,15 @@ impl Lateral {
         self.saturation > self.limit - 1e-3
     }
     pub fn live(&mut self, input: &Inputs) {
-        if self.custom <= 0 && input.torque_checks && input.torque.use_params {
+        if input.torque_checks && input.torque.use_params {
             if let Some(torque) = &mut self.torque {
-                torque.factor = input.torque.factor;
+                if !self.manual_factor {
+                    torque.factor = input.torque.factor;
+                }
+                if !self.manual_friction {
+                    torque.friction = input.torque.friction;
+                }
                 torque.offset = input.torque.offset;
-                torque.friction = input.torque.friction;
             }
         }
     }
@@ -155,8 +161,7 @@ impl Lateral {
                 && live.valid
                 && live.sensor_valid
                 && live.posenet_valid,
-            // The live value, not `torque.offset`: LateralTorqueCustom only
-            // decides whether that copy is refreshed, and nothing reads it.
+            // Roll estimation is independent of the manual torque settings.
             torque_offset: input.torque_checks.then(|| f64::from(input.torque.offset)),
         })
     }
@@ -165,7 +170,19 @@ impl Lateral {
         if !self.frame.is_multiple_of(10) {
             return Ok(());
         }
-        let custom = params.integer("LateralTorqueCustom")?;
+        self.read_torque_settings(params)
+    }
+
+    fn read_torque_settings(&mut self, params: &mut impl Parameters) -> Result<(), Error> {
+        // Until manager has migrated the complete set, legacy values may
+        // belong to a disabled switch. Never infer intent from their numbers.
+        let mut raw = [0; 6];
+        if params.boolean(openpilot_params::TORQUE_INDIVIDUAL)? {
+            for (value, key) in raw.iter_mut().zip(openpilot_params::TORQUE_SETTINGS) {
+                *value = params.integer(key)?;
+            }
+        }
+        let [factor, friction, p, i, f, d] = raw;
         let torque = self
             .torque
             .as_mut()
@@ -174,31 +191,38 @@ impl Lateral {
             .defaults
             .as_ref()
             .ok_or(Error::Contract("torque defaults"))?;
-        if custom > 0 {
-            torque.factor = (params.float("LateralTorqueAccelFactor")? * 0.001) as f32;
-            torque.friction = (params.float("LateralTorqueFriction")? * 0.001) as f32;
-            let p = params.float("LateralTorqueKpV")? * 0.01;
-            let i = params.float("LateralTorqueKiV")? * 0.01;
-            let f = params.float("LateralTorqueKf")? * 0.01;
-            let d = params.float("LateralTorqueKd")? * 0.01;
-            let pid = self.pid.as_mut().ok_or(Error::Contract("torque PID"))?;
-            pid.gains.p = Gain::constant(p);
-            pid.gains.i = Gain::constant(i);
-            pid.gains.f = f;
-            pid.gains.d = Gain::constant(d);
-            torque.offset = defaults.offset;
-        } else if self.custom > 0 {
-            // Turned off (1 -> 0): back to the car's values, gains included.
-            // carrot checked `> 1`, which the 0..1 setting never reaches, so
-            // the custom values stayed until restart.
+        let pid = self.pid.as_mut().ok_or(Error::Contract("torque PID"))?;
+
+        // Keep the last learned value during a service dropout. On release
+        // use the car default until live() supplies a valid value this frame.
+        let manual_factor = (1000..=6000).contains(&factor);
+        if manual_factor {
+            torque.factor = factor as f32 / 1000.;
+        } else if self.manual_factor {
             torque.factor = defaults.factor;
-            torque.friction = defaults.friction;
-            torque.offset = defaults.offset;
-            if let Some(pid) = self.pid.as_mut() {
-                pid.gains = defaults.gains.clone();
-            }
         }
-        self.custom = custom;
+        self.manual_factor = manual_factor;
+        let manual_friction = (1..=1000).contains(&friction);
+        if manual_friction {
+            torque.friction = friction as f32 / 1000.;
+        } else if self.manual_friction {
+            torque.friction = defaults.friction;
+        }
+        self.manual_friction = manual_friction;
+
+        // Config::decode builds constant gains for torque controllers. Update
+        // the existing knots without allocating or resetting the integrator.
+        let gain = |raw, max, default| {
+            if (1..=max).contains(&raw) {
+                f64::from(raw) / 100.
+            } else {
+                default
+            }
+        };
+        pid.gains.p.y[0] = gain(p, 200, defaults.gains.p.y[0]);
+        pid.gains.i.y[0] = gain(i, 200, defaults.gains.i.y[0]);
+        pid.gains.f = gain(f, 200, defaults.gains.f);
+        pid.gains.d.y[0] = gain(d, 10000, defaults.gains.d.y[0]);
         Ok(())
     }
     pub fn update(
@@ -307,7 +331,8 @@ mod road_roll_tests {
             pid: Some(Pid::new(torque.gains.clone(), [-1., 1.])),
             defaults: Some(torque.clone()),
             torque: Some(torque),
-            custom,
+            manual_factor: custom != 0,
+            manual_friction: custom != 0,
             frame: 0,
             neural: None,
             roll: RollFeedforward::default(),
@@ -348,9 +373,6 @@ mod road_roll_tests {
         }
     }
 
-    /// LateralTorqueCustom=0 copies torqued's offset into the tuning and =1
-    /// does not, but the feedforward never reads that copy. Both modes take
-    /// the same constant roll out exactly once.
     #[test]
     fn custom_and_live_tuning_subtract_the_same_roll_once() {
         let input = input(0.0265 + 0.02);
@@ -359,7 +381,7 @@ mod road_roll_tests {
             let mut lateral = lateral(custom);
             lateral.live(&input);
             let copied = lateral.torque.as_ref().unwrap().offset;
-            assert_eq!(copied, if custom == 0 { -0.26 } else { 0. });
+            assert_eq!(copied, -0.26);
             let mut roll = 0.;
             for _ in 0..100 {
                 roll = lateral.road_roll(&input, &input.live, Some(0.), 0.);
@@ -472,8 +494,8 @@ mod road_roll_tests {
         fn float(&mut self, key: &'static str) -> Result<f64, Error> {
             Ok(*self.0.get(key).unwrap_or(&0.))
         }
-        fn boolean(&mut self, _key: &'static str) -> Result<bool, Error> {
-            Ok(false)
+        fn boolean(&mut self, key: &'static str) -> Result<bool, Error> {
+            Ok(self.integer(key)? == 1)
         }
         fn string(&mut self, _key: &'static str) -> Result<Option<String>, Error> {
             Ok(None)
@@ -486,8 +508,100 @@ mod road_roll_tests {
         }
     }
 
+    fn refresh(lat: &mut Lateral, params: &mut MapParams, input: &Inputs) {
+        lat.frame = 9;
+        lat.refresh(params).unwrap();
+        lat.live(input);
+    }
+
     #[test]
-    fn custom_torque_off_restores_defaults_including_pid_gains() {
+    fn dormant_legacy_values_do_not_apply_before_migration() {
+        let mut lat = lateral(0);
+        let mut params = MapParams(std::collections::BTreeMap::from([
+            ("LateralTorqueCustom", 0.),
+            ("LateralTorqueAccelFactor", 2500.),
+            ("LateralTorqueFriction", 100.),
+            ("LateralTorqueKpV", 150.),
+            ("LateralTorqueKiV", 20.),
+            ("LateralTorqueKf", 85.),
+            ("LateralTorqueKd", 10.),
+        ]));
+        let torque = lat.torque.as_mut().unwrap();
+        torque.factor = 2.964;
+        torque.friction = 0.078;
+        lat.defaults = lat.torque.clone();
+        refresh(&mut lat, &mut params, &Inputs::default());
+        let torque = lat.torque.as_ref().unwrap();
+        assert_eq!((torque.factor, torque.friction), (2.964, 0.078));
+        let gains = &lat.pid.as_ref().unwrap().gains;
+        assert_eq!(
+            (gains.p.y[0], gains.i.y[0], gains.f, gains.d.y[0]),
+            (1., 0.1, 1., 0.)
+        );
+        lat.live(&input(0.));
+        let torque = lat.torque.unwrap();
+        assert_eq!((torque.factor, torque.friction), (2.4, 0.12));
+    }
+
+    #[test]
+    fn each_gain_is_independent_and_keeps_live_torque() {
+        let mut lat = lateral(0);
+        for (key, raw, expected) in [
+            ("LateralTorqueKf", 85., [1., 0.1, 0.85, 0.]),
+            ("LateralTorqueKpV", 140., [1.4, 0.1, 1., 0.]),
+            ("LateralTorqueKiV", 20., [1., 0.2, 1., 0.]),
+            ("LateralTorqueKd", 10., [1., 0.1, 1., 0.1]),
+        ] {
+            let mut params = MapParams(std::collections::BTreeMap::from([
+                (openpilot_params::TORQUE_INDIVIDUAL, 1.),
+                (key, raw),
+            ]));
+            let mut sample = input(0.);
+            refresh(&mut lat, &mut params, &sample);
+            let gains = &lat.pid.as_ref().unwrap().gains;
+            assert_eq!(
+                [gains.p.y[0], gains.i.y[0], gains.f, gains.d.y[0]],
+                expected
+            );
+            sample.torque.factor = 2.65;
+            sample.torque.friction = 0.09;
+            lat.live(&sample);
+            let torque = lat.torque.as_ref().unwrap();
+            assert_eq!((torque.factor, torque.friction), (2.65, 0.09));
+        }
+    }
+
+    #[test]
+    fn factor_and_friction_release_independently_on_the_refresh_frame() {
+        let mut lat = lateral(0);
+        let mut params = MapParams(std::collections::BTreeMap::from([
+            (openpilot_params::TORQUE_INDIVIDUAL, 1.),
+            ("LateralTorqueCustom", 1.),
+            ("LateralTorqueKf", 85.),
+        ]));
+        let mut sample = input(0.);
+        for (factor, friction, expected) in [
+            (3500., 0., (3.5, 0.12)),
+            (0., 150., (2.4, 0.15)),
+            (3100., 160., (3.1, 0.16)),
+            (0., 0., (2.4, 0.12)),
+            (999., 1001., (2.4, 0.12)),
+        ] {
+            params.0.insert("LateralTorqueAccelFactor", factor);
+            params.0.insert("LateralTorqueFriction", friction);
+            refresh(&mut lat, &mut params, &sample);
+            let torque = lat.torque.as_ref().unwrap();
+            assert_eq!((torque.factor, torque.friction), expected);
+            assert_eq!(lat.pid.as_ref().unwrap().gains.f, 0.85);
+        }
+        sample.torque_checks = false;
+        sample.torque.factor = 4.;
+        refresh(&mut lat, &mut params, &sample);
+        assert_eq!(lat.torque.unwrap().factor, 2.4);
+    }
+
+    #[test]
+    fn zero_restores_defaults_including_pid_gains() {
         let mut lat = lateral(0);
         let default_gains = lat.defaults.as_ref().unwrap().gains.clone();
         let default_factor = lat.defaults.as_ref().unwrap().factor;
@@ -495,7 +609,7 @@ mod road_roll_tests {
         let default_offset = lat.defaults.as_ref().unwrap().offset;
 
         let mut on = MapParams(std::collections::BTreeMap::from([
-            ("LateralTorqueCustom", 1.),
+            (openpilot_params::TORQUE_INDIVIDUAL, 1.),
             ("LateralTorqueAccelFactor", 3500.),
             ("LateralTorqueFriction", 250.),
             ("LateralTorqueKpV", 200.),
@@ -505,18 +619,18 @@ mod road_roll_tests {
         ]));
         lat.frame = 9;
         lat.refresh(&mut on).unwrap();
-        assert_eq!(lat.custom, 1);
+        assert!(lat.manual_factor && lat.manual_friction);
         assert!((lat.torque.as_ref().unwrap().factor - 3.5).abs() < 1e-6);
         assert!((lat.torque.as_ref().unwrap().friction - 0.25).abs() < 1e-6);
         assert!((lat.pid.as_ref().unwrap().gains.f - 1.2).abs() < 1e-6);
 
         let mut off = MapParams(std::collections::BTreeMap::from([(
-            "LateralTorqueCustom",
-            0.,
+            openpilot_params::TORQUE_INDIVIDUAL,
+            1.,
         )]));
         lat.frame = 19;
         lat.refresh(&mut off).unwrap();
-        assert_eq!(lat.custom, 0);
+        assert!(!lat.manual_factor && !lat.manual_friction);
         let torque = lat.torque.as_ref().unwrap();
         assert_eq!(torque.factor, default_factor);
         assert_eq!(torque.friction, default_friction);
