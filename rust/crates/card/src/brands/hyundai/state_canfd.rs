@@ -280,6 +280,9 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
     }
     ret.set_navi_tunnel(fresh_hda_4a3_tunnel(&state.inputs, now)?);
     ret.set_parking_proximity(fresh_spas1_parking_proximity(&state.inputs, now));
+    let (fcw, aeb) = fresh_stock_alerts(&state.inputs, now)?;
+    ret.set_stock_fcw(fcw);
+    ret.set_stock_aeb(aeb);
     state.cluster_speed_limit_kph =
         fresh_ccnc_0x162_cluster_speed_limit(&state.inputs, now, state.metric)?;
     let step = if state.capabilities.gear {
@@ -361,6 +364,18 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
 const HDA_INFO_4A3_MAX_AGE_NS: u64 = 1_000_000_000;
 /// Maximum age for `0x165 SPAS1` parking ultrasonic frame before proximity clears immediately.
 const SPAS1_MAX_AGE_NS: u64 = 1_000_000_000;
+fn fresh_stock_alerts(
+    inputs: &super::parser_inputs::Inputs,
+    now: u64,
+) -> Result<(bool, bool), Error> {
+    // At 20 Hz, allow six frame periods. FCA_ICON blinks during a sustained warning.
+    if !inputs.message_fresh(Channel::Cam, "ADRV_0x161", 32, now, 300_000_000) {
+        return Ok((false, false));
+    }
+    let alert = inputs.cam.signal("ADRV_0x161", "ALERTS_1")?;
+    Ok(((1.0..=5.0).contains(&alert), (11.0..=15.0).contains(&alert)))
+}
+
 /// Maximum age for `0x162 CCNC_0x162` (cam bus) cluster speed-limit sign.
 const CCNC_0X162_MAX_AGE_NS: u64 = 1_000_000_000;
 
@@ -475,6 +490,48 @@ mod tests {
                 }],
             }])
             .expect("pt update");
+    }
+
+    #[test]
+    fn stock_alerts_follow_fresh_camera_frames() {
+        let mut inputs = test_inputs();
+        let mut now = 1_000_000_000;
+        let mut packer = openpilot_can::packer::Packer::new(Arc::clone(&inputs.cam.dbc));
+        let off = (false, false);
+        assert_eq!(fresh_stock_alerts(&inputs, now).unwrap(), off);
+        inputs.cam.add("ADRV_0x161", None, false, now).unwrap();
+        for code in [0, 1, 2, 3, 4, 5, 6, 10, 11, 12, 13, 14, 15, 16, 63, 0] {
+            now += 50_000_000;
+            let data = packer
+                .pack("ADRV_0x161", &[("ALERTS_1", f64::from(code))], None)
+                .unwrap();
+            inputs
+                .cam
+                .update(&[Packet {
+                    mono_time: now,
+                    frames: vec![Frame {
+                        address: 0x161,
+                        bus: 2,
+                        data,
+                    }],
+                }])
+                .unwrap();
+            let expected = match code {
+                1..=5 => (true, false),
+                11..=15 => (false, true),
+                _ => off,
+            };
+            assert_eq!(
+                fresh_stock_alerts(&inputs, now).unwrap(),
+                expected,
+                "code={code}"
+            );
+            assert_eq!(
+                fresh_stock_alerts(&inputs, now + 300_000_000).unwrap(),
+                expected
+            );
+            assert_eq!(fresh_stock_alerts(&inputs, now + 300_000_001).unwrap(), off);
+        }
     }
 
     #[test]
