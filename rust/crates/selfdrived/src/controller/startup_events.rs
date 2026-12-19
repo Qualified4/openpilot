@@ -35,30 +35,3 @@ impl Controller {
         Ok(())
     }
 }
-
-pub(crate) fn jetlink_fault_recent(contents: &str, now: f64) -> bool {
-    contents
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .is_some_and(|timestamp| (0. ..5.).contains(&(now - timestamp)))
-}
-#[cfg(test)]
-mod tests {
-    use super::jetlink_fault_recent;
-    #[test]
-    fn fault_timestamp_is_fresh_only_for_source_five_second_interval() {
-        for (text, now, expected) in [
-            ("1", 1., true),
-            ("1", 5.999, true),
-            ("1", 6., false),
-            ("1", 0.999, false),
-            ("nan", 2., false),
-            ("inf", 2., false),
-            ("bad", 2., false),
-            ("  1.1\n", 1.1, true),
-        ] {
-            assert_eq!(jetlink_fault_recent(text, now), expected, "{text} at {now}");
-        }
-    }
-}

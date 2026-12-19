@@ -134,7 +134,7 @@ mod tests {
         let mut gap = trace();
         // No drop: nothing is emitted, the frame becomes `previous`.
         assert!(gap.fields(10.0, 40, 0, "internal", &TIMINGS).is_none());
-        let event = gap.fields(10.05, 41, 1, "jetlink", &TIMINGS).unwrap();
+        let event = gap.fields(10.05, 41, 1, "usbgpu", &TIMINGS).unwrap();
         assert_eq!(event["dropped"], Value::Integer(1));
         assert_eq!(event["mono_time"], Value::Float(10.05));
         let Value::Object(previous) = &event["previous"] else {
@@ -144,7 +144,7 @@ mod tests {
         let Value::Object(current) = &event["current"] else {
             panic!("current frame missing");
         };
-        assert_eq!(current["backend"], Value::Text("jetlink".into()));
+        assert_eq!(current["backend"], Value::Text("usbgpu".into()));
         let Value::Object(timings) = &current["timings_ms"] else {
             panic!("timings missing");
         };
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(extra["frame_id"], Value::Null);
         assert_eq!(extra["sof"], Value::Null);
         // A second gap within the same second is not emitted.
-        assert!(gap.fields(10.5, 43, 1, "jetlink", &TIMINGS).is_none());
-        assert!(gap.fields(11.06, 45, 2, "jetlink", &TIMINGS).is_some());
+        assert!(gap.fields(10.5, 43, 1, "usbgpu", &TIMINGS).is_none());
+        assert!(gap.fields(11.06, 45, 2, "usbgpu", &TIMINGS).is_some());
     }
 }

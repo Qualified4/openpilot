@@ -231,38 +231,6 @@
       ]
     },
     {
-      "id": "jetlink-android",
-      "enforcement": "required",
-      "description": "Android Jetlink model, USB and benchmark behavior",
-      "code_paths": [
-        "tools/jetlink_android/app/**",
-        "tools/jetlink_android/core/src/main/**",
-        "tools/jetlink_android/runtime/src/main/**"
-      ],
-      "doc_sets": [
-        [
-          "docs/user/ko/jetlink.md",
-          "docs/user/en/jetlink.md"
-        ]
-      ]
-    },
-    {
-      "id": "jetlink-c3x",
-      "enforcement": "required",
-      "description": "C3X Jetlink source selection, loss recovery and USB ownership",
-      "code_paths": [
-        "openpilot/selfdrive/modeld/jetlink/**",
-        "openpilot/selfdrive/modeld/modeld.py",
-        "openpilot/selfdrive/controls/controlsd.py"
-      ],
-      "doc_sets": [
-        [
-          "docs/user/ko/jetlink.md",
-          "docs/user/en/jetlink.md"
-        ]
-      ]
-    },
-    {
       "id": "rust-runtime-port",
       "enforcement": "required",
       "description": "Experimental Rust CLI and runtime behavior",

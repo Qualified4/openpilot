@@ -539,32 +539,31 @@ fn no_entry_reason(name: EventName) -> u8 {
         E::CalibrationIncomplete | E::CalibrationRecalibrating | E::VehicleSensorsInvalid => 8,
         E::CalibrationInvalid => 9,
         E::ModeldLagging => 10,
-        E::JetlinkLost => 11,
-        E::CameraMalfunction | E::CameraFrameRate => 12,
+        E::CameraMalfunction | E::CameraFrameRate => 11,
         E::LocationdTemporaryError
         | E::LocationdPermanentError
         | E::ParamsdTemporaryError
         | E::ParamsdPermanentError
         | E::PosenetInvalid
-        | E::SensorDataInvalid => 13,
-        E::CanError | E::CanBusMissing | E::PandaCanFault | E::RelayMalfunction => 14,
+        | E::SensorDataInvalid => 12,
+        E::CanError | E::CanBusMissing | E::PandaCanFault | E::RelayMalfunction => 13,
         E::CommIssue
         | E::CommIssueAvgFreq
         | E::ProcessNotRunning
         | E::SelfdrivedLagging
         | E::ControlsMismatch
         | E::UsbError
-        | E::LowMemory => 15,
-        E::RadarFault | E::RadarTempUnavailable => 16,
-        E::SteerTempUnavailable | E::SteerUnavailable | E::SteerTimeLimit => 17,
-        E::AccFaulted => 18,
-        E::WrongCruiseMode => 19,
-        E::SpeedTooHigh => 20,
-        E::TooDistracted => 21,
-        E::DeviceFalling => 22,
-        E::SelfdriveInitializing => 23,
-        E::Overheat => 24,
-        E::OutOfSpace => 25,
+        | E::LowMemory => 14,
+        E::RadarFault | E::RadarTempUnavailable => 15,
+        E::SteerTempUnavailable | E::SteerUnavailable | E::SteerTimeLimit => 16,
+        E::AccFaulted => 17,
+        E::WrongCruiseMode => 18,
+        E::SpeedTooHigh => 19,
+        E::TooDistracted => 20,
+        E::DeviceFalling => 21,
+        E::SelfdriveInitializing => 22,
+        E::Overheat => 23,
+        E::OutOfSpace => 24,
         _ => NO_ENTRY_GENERIC,
     }
 }
@@ -603,8 +602,7 @@ fn events(s: &mut Signals, sm: &State) -> Read {
             EventName::OutOfSpace => device(1, s),
             EventName::LowMemory => device(2, s),
             EventName::ModeldLagging => device(3, s),
-            EventName::JetlinkLost => device(4, s),
-            EventName::CameraMalfunction => device(5, s),
+            EventName::CameraMalfunction => device(4, s),
             EventName::CommIssue
             | EventName::CommIssueAvgFreq
             | EventName::CanError
@@ -656,7 +654,6 @@ mod no_entry_tests {
             (E::CommIssue, "기기 점검"),
             (E::ControlsMismatch, "기기 점검"),
             (E::UsbError, "기기 점검"),
-            (E::JetlinkLost, "eGPU 연결 끊김"),
             (E::RadarFault, "레이다 오류"),
             (E::SteerTempUnavailable, "차선 유지 오류"),
             (E::DoorOpen, "문 열림"),

@@ -1,16 +1,14 @@
 ﻿"use strict";
 const EN = {
   title: "External driving model", internal: "Internal model",
-  internal_help: "The comma's own driving model, used when no eGPU or Jetlink host runs the model. Applies from the next ignition.",
+  internal_help: "The comma's own driving model, used when no eGPU runs the model. Applies from the next ignition.",
   internal_saved: "Saved. The internal model changes at the next ignition.",
   internal_running: "Last drive ran", internal_pending: "applies at the next ignition",
   internal_failed: "could not be loaded; the drive ran on CD210", internal_failed_short: "failed",
   internal_unavailable: "not installed",
-  help: "One choice for eGPU and Jetlink hosts. eGPU applies it after the next reboot. A Jetlink App (phone, tablet, Mac) or Jetson switches to it while parked, at its next connection; if the host lacks the model, the comma downloads it and sends it over the cable. A model chosen later in the App wins over this one.",
+  help: "The selected eGPU model applies after the next reboot.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
-  current: "eGPU this boot", next: "Model", saved: "Saved. eGPU: reboot to apply. Jetlink host: switches while parked.",
-  host_running: "Jetlink host running", host_preparing: "Jetlink host preparing", app_pick: "Sent to Jetlink host",
-  app_pick_failed: "download or preparation failed; choose it again to retry",
+  current: "eGPU this boot", next: "Model", saved: "Saved. eGPU: reboot to apply.",
   noo: "NOO supported", no_noo: "NOO not supported", shared: "N16 supports navigation inputs. Flip Flop, Light speed and Light speed 2 do not.",
 
 };
@@ -28,25 +26,6 @@ async function action(kind, model) {
     return false;
   }
 }
-function hostModel(library, host) {
-  if (!host?.sha256) return "";
-  const known = library.models.find(m => m.jetson_sha256 === host.sha256);
-  return known ? `${known.name} · ${t(known.noo ? "noo" : "no_noo")}` : host.sha256.slice(0, 12);
-}
-function progressText(preparation) {
-  if (!preparation?.stage) return "";
-  const fraction = Number(preparation.fraction);
-  return `${preparation.message || preparation.stage}${Number.isFinite(fraction) && fraction > 0 ? ` · ${(fraction * 100).toFixed(0)}%` : ""}`;
-}
-// The Jetlink host's running or preparing model, shown both in the summary
-// and in the dialog: a phone or tablet switches while parked, so its state
-// matters without opening the dialog.
-function hostLine(library, host) {
-  const running = hostModel(library, host);
-  if (!running) return "";
-  const preparing = progressText(host.preparation);
-  return `${t(preparing ? "host_preparing" : "host_running")}: ${running}${preparing ? ` · ${preparing}` : ""}`;
-}
 function internalModelName(internal, id) {
   return internal?.models?.find(m => m.id === id)?.name || id || "CD210";
 }
@@ -60,7 +39,7 @@ function internalLastLine(internal) {
   if (last.selected !== internal.selected) return `${running} · ${internalModelName(internal, internal.selected)} ${t("internal_pending")}`;
   return running;
 }
-export function renderLibrary(library, force = false, host = null, activeModel = null) {
+export function renderLibrary(library, force = false, activeModel = null) {
   if (!library?.models) return;
   const root = document.getElementById("externalModelLibrary");
   if (!root) return;
@@ -71,7 +50,6 @@ export function renderLibrary(library, force = false, host = null, activeModel =
   if (!force && (editor.dataset.busy || editor.querySelector("select")?.disabled)) return;
   const effective = library.models.find(m => m.id === library.effective);
   const effectiveName = effective?.name || library.effective_name || library.effective;
-  const hostText = hostLine(library, host);
   if (!root.querySelector("button")) {
     const summary = text("div", "");
     summary.className = "model-library__summary";
@@ -109,14 +87,14 @@ export function renderLibrary(library, force = false, host = null, activeModel =
   const amount = card && !card.hidden ? document.getElementById("egpuModelAmount").textContent : "";
   root.querySelector("p").textContent = library.reboot_required
     ? `${t("pending_apply")} · ${t("current")} ${effectiveName} · ${state}`
-    : [state, amount, hostText].filter(Boolean).join(" · ");
+    : [state, amount].filter(Boolean).join(" · ");
   root.dataset.state = card?.dataset.state || "";
   root.querySelector("button").textContent = t("change");
   document.getElementById("modelLibraryTitle").textContent = t("title");
   document.getElementById("btnCloseModelLibrary").textContent = t("close");
   const signature = JSON.stringify([library.models, library.selected, library.effective,
-    library.effective_name, library.effective_noo, library.reboot_required, library.app_pick, internal,
-    host?.sha256, host?.preparation, t("title")]);
+    library.effective_name, library.effective_noo, library.reboot_required, internal,
+    t("title")]);
   if (!force && editor.dataset.signature === signature) return;
   editor.dataset.signature = signature;
   const internalSection = text("section", "");
@@ -143,7 +121,7 @@ export function renderLibrary(library, force = false, host = null, activeModel =
       editor.dataset.busy = "1";
       const saved = await action("internal", internalSelect.value);
       delete editor.dataset.busy;
-      if (!saved) renderLibrary(library, true, host);
+      if (!saved) renderLibrary(library, true, activeModel);
       internalSelect.disabled = false;
     });
     internalSection.append(internalLabel);
@@ -170,13 +148,10 @@ export function renderLibrary(library, force = false, host = null, activeModel =
     editor.dataset.busy = "1";
     const saved = await action("select", select.value);
     delete editor.dataset.busy;
-    if (!saved) renderLibrary(library, true, host);
+    if (!saved) renderLibrary(library, true, activeModel);
     select.disabled = false;
   });
   externalSection.append(label);
-  if (hostText) externalSection.append(text("p", hostText));
-  const picked = library.models.find(m => m.id === library.app_pick?.model);
-  if (picked) externalSection.append(text("p", `${t("app_pick")}: ${picked.name}${library.app_pick.failed ? ` · ${t("app_pick_failed")}` : ""}`));
   externalSection.append(text("p", t("shared")));
   if (library.reboot_required) externalSection.append(text("p", t("saved")));
 }

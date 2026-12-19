@@ -22,8 +22,8 @@ function setupDocument() {
   return { root: elements.get('externalModelLibrary'), editor: elements.get('modelLibraryEditor'), elements };
 }
 const data = { effective: 'n16', selected: 'flip-flop', reboot_required: true, models: [
-  { id: 'n16', name: 'N16 Nav', noo: true, hidden: false, protected: true, egpu_bytes: 100, jetson_bytes: null },
-  { id: 'flip-flop', name: 'Flip Flop', noo: false, hidden: false, protected: true, egpu_bytes: 200, jetson_bytes: 300, jetson_sha256: 'f'.repeat(64) },
+  { id: 'n16', name: 'N16 Nav', noo: true, hidden: false, protected: true, egpu_bytes: 100 },
+  { id: 'flip-flop', name: 'Flip Flop', noo: false, hidden: false, protected: true, egpu_bytes: 200 },
 ] };
 test('model choice distinguishes current/pending/NOO and preserves in-flight choice across polls', t => {
   const old = globalThis.document;
@@ -48,7 +48,7 @@ test('model choice distinguishes current/pending/NOO and preserves in-flight cho
   assert.equal(root.children.some(x => x.className === 'model-library__row'), false);
   select.value = 'n16';
   select.disabled = true;
-  renderLibrary({ ...data, jetson_inventory_fresh: true });
+  renderLibrary({ ...data });
   assert.equal(editor.querySelector('select').value, 'n16');
   renderLibrary(data, true);
   assert.equal(editor.querySelector('select').value, 'flip-flop');
@@ -100,28 +100,12 @@ test('status updates preserve the open dialog and focused selection across inven
   card.dataset.state = 'error';
   elements.get('egpuModelState').textContent = 'eGPU unavailable';
   elements.get('egpuModelAmount').textContent = '';
-  renderLibrary({ ...data, selected: 'n16', reboot_required: false, jetson_inventory_fresh: true });
+  renderLibrary({ ...data, selected: 'n16', reboot_required: false });
   assert.equal(editor.querySelector('select'), select);
   assert.equal(root.querySelector('button'), button);
   assert.equal(elements.get('modelLibraryDialog').hidden, false);
   assert.equal(root.dataset.state, 'error');
   assert.equal(root.querySelector('p').textContent, 'eGPU unavailable');
-});
-
-test('shows the model a Jetlink host runs or prepares and the pick sent to it', t => {
-  const old = globalThis.document;
-  t.after(() => { globalThis.document = old; });
-  const { root, editor } = setupDocument();
-  const host = { sha256: 'f'.repeat(64), preparation: null };
-  renderLibrary({ ...data, app_pick: { model: 'n16' } }, true, host);
-  const lines = editor.children.flatMap(section => section.children).map(x => x.textContent || '');
-  assert.ok(lines.some(x => x === 'Jetlink host running: Flip Flop · NOO not supported'));
-  assert.ok(lines.some(x => x === 'Sent to Jetlink host: N16 Nav'));
-  renderLibrary(data, true, { ...host, preparation: { stage: 'upload', fraction: 0.5, message: 'Uploading' } });
-  assert.ok(editor.children.flatMap(section => section.children).some(x => x.textContent === 'Jetlink host preparing: Flip Flop · NOO not supported · Uploading · 50%'));
-  // A phone or tablet switches while parked: its state shows without opening the dialog.
-  renderLibrary({ ...data, reboot_required: false }, true, host);
-  assert.equal(root.querySelector('p').textContent, 'Internal model: CD210 · Jetlink host running: Flip Flop · NOO not supported');
 });
 
 test('internal model choice lists CD210 and Cheddar and saves with the internal action', async t => {

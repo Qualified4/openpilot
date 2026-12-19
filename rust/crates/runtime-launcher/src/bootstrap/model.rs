@@ -37,7 +37,7 @@ pub(super) fn prepare(
 ) -> Result<bool, Error> {
     spinner.update("USB eGPU model\nchecking the selected model");
     // carrot launch: accept the pending external model once per real boot,
-    // before delivery, modeld or jetlinkd read the selection.
+    // before delivery and modeld read the selection.
     if !Server(command(paths, "--freeze-boot").spawn()?)
         .finish(stopped)?
         .success()

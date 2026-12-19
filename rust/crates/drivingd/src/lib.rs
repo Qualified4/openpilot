@@ -5,7 +5,6 @@ pub mod clock;
 pub mod diagnostics;
 pub mod indicator;
 pub mod internal_model;
-pub mod jetlink;
 pub mod lane_marking;
 pub mod navigation;
 pub mod parameters;
@@ -28,12 +27,6 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Logging(#[from] openpilot_logging::Error),
-    #[error(
-        "active Jetlink output has no raw_pred for SEND_RAW_PRED (inherited original boundary)"
-    )]
-    JetlinkRawPredictionsUnavailable,
-    #[error(transparent)]
-    Jetlink(#[from] openpilot_jetlink::Error),
     #[error(transparent)]
     Messaging(#[from] openpilot_messaging::runtime::Error),
     #[error(transparent)]

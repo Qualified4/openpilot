@@ -114,10 +114,6 @@ impl Input {
         );
         self.hud(&mut state)?;
         state.egpu_active = self.params.as_ref().is_some_and(|params| params.egpu);
-        state.external_compute_label = self
-            .params
-            .as_ref()
-            .map_or_else(String::new, |params| params.external_compute_label.clone());
         state.alert = self.alert(state.alert.take(), state.onroad, now)?;
         self.last_state = Some(state.clone());
         Ok(state)

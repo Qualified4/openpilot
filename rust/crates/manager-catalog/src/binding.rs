@@ -224,7 +224,6 @@ pub fn resolve(entry: Descriptor, installation: &Installation) -> Option<Binding
                 installation.binaries.join("openpilot-pandad"),
             ));
         }
-        "jetlinkd" => bound.argv.push("--run".into()),
         "soundd" => bound.directory(
             "--assets",
             installation.root.join("openpilot/selfdrive/assets"),

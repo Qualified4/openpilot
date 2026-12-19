@@ -64,7 +64,6 @@ fn current_motion(topic: &Topic, frame: i64, now: f64) -> bool {
 pub fn decode_model(state: &State) -> Result<Model, Error> {
     let model = service!(state, "modelV2", ModelV2);
     let meta = model.get_meta()?;
-    let jetlink = model.get_jetlink()?;
     let phase = meta.get_lane_change_state().ok();
     let route = meta
         .get_assistant_lane_signal_route()
@@ -76,8 +75,6 @@ pub fn decode_model(state: &State) -> Result<Model, Error> {
         .and_then(|_| meta.get_lane_change_direction().ok());
     let mut value = Model {
         desired_curvature: f64::from(model.get_action()?.get_desired_curvature()),
-        jetlink_latched: jetlink.get_loss_latched(),
-        jetlink: jetlink.get_source() == Ok(log_capnp::jetlink_frame_status::Source::Jetlink),
         // An unknown phase inhibits centering but cannot request a lamp.
         lane_change: phase != Some(log_capnp::LaneChangeState::Off),
         lane_left: side == Some(log_capnp::LaneChangeDirection::Left),

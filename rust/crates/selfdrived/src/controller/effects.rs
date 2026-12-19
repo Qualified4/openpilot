@@ -34,9 +34,6 @@ pub trait Effects: AlertParams + CarSpecificParams<Error = crate::callbacks::Err
     ) -> Result<(), Error> {
         Ok(())
     }
-    fn jetlink_fault_active(&mut self) -> bool {
-        false
-    }
     fn impact_new(&mut self) -> Result<Option<openpilot_impact_dashcam::ImpactDashcam>, Error> {
         Ok(None)
     }

@@ -53,8 +53,6 @@ pub struct Selfdrive {
 #[derive(Default)]
 pub struct Model {
     pub desired_curvature: f64,
-    pub jetlink_latched: bool,
-    pub jetlink: bool,
     pub lane_change: bool,
     pub lane_left: bool,
     pub lane_right: bool,

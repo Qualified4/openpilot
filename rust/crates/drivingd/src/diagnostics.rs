@@ -15,7 +15,6 @@ const INTERVAL: f64 = 1.0;
 pub enum Backend {
     Internal,
     UsbGpu,
-    Jetlink,
 }
 
 impl Backend {
@@ -23,7 +22,6 @@ impl Backend {
         match self {
             Self::Internal => "internal",
             Self::UsbGpu => "usbgpu",
-            Self::Jetlink => "jetlink",
         }
     }
 }
@@ -62,8 +60,6 @@ pub struct FrameTiming {
     pub cpu_end: f64,
     pub dropped: u32,
     pub published: bool,
-    /// Warp, hand-off, round trip and parse of the phone model's frame in ms.
-    pub jetlink: Option<[f64; 4]>,
 }
 impl FrameTiming {
     fn metrics(&self) -> impl Iterator<Item = (String, Number)> {
@@ -100,18 +96,6 @@ impl FrameTiming {
             ("published", Number::Integer(i64::from(self.published))),
         ]
         .into_iter()
-        // Include peer timings when a Jetlink result, including a shadow
-        // probe, was collected in this iteration.
-        .chain(self.jetlink.into_iter().flat_map(|stages| {
-            [
-                "jetlink_warp_ms",
-                "jetlink_handoff_ms",
-                "jetlink_roundtrip_ms",
-                "jetlink_parse_ms",
-            ]
-            .into_iter()
-            .zip(stages.map(Number::Float))
-        }))
         .map(|(name, value)| (name.to_owned(), value))
     }
 }
@@ -391,7 +375,6 @@ mod tests {
             cpu_end: 0.001,
             dropped: 0,
             published,
-            jetlink: None,
         }
     }
 
@@ -520,7 +503,6 @@ mod tests {
         let mut diagnostics = FrameDiagnostics::new(0.0, "cd210");
         let mut events = Vec::new();
         let mut emit = |event, fields| events.push((event, fields));
-        let jetlink = ModelIdentity::Sha256("jetlink-model-hash");
         for (id, backend, model, published) in [
             (1, Backend::Internal, INTERNAL, true),
             (2, Backend::UsbGpu, USB, false),
@@ -529,8 +511,6 @@ mod tests {
             (5, Backend::Internal, INTERNAL, false),
             (6, Backend::Internal, INTERNAL, true),
             (7, Backend::Internal, INTERNAL, true),
-            (8, Backend::Jetlink, jetlink, true),
-            (9, Backend::Jetlink, jetlink, true),
         ] {
             record(
                 &mut diagnostics,
@@ -545,11 +525,10 @@ mod tests {
             .iter()
             .filter(|(event, _)| *event == "modelBackendTransition")
             .collect();
-        assert_eq!(transitions.len(), 3);
+        assert_eq!(transitions.len(), 2);
         for ((_, fields), (id, old, new, model)) in transitions.into_iter().zip([
             (3, "internal", "usbgpu", USB),
             (6, "usbgpu", "internal", INTERNAL),
-            (8, "internal", "jetlink", jetlink),
         ]) {
             assert_eq!(fields["frame_id"], Value::Integer(id));
             assert_eq!(fields["previous_output_backend"], Value::Text(old.into()));

@@ -30,4 +30,3 @@ openpilot/selfdrive/modeld/models/dmonitoring_model.onnx -filter -diff -merge -t
 device-inputs/*.tar.zst.* -filter -diff -merge -text
 
 # Pinned PEAK source hashes must be identical on Windows and Linux.
-tools/jetlink/peak_usb/* text eol=lf

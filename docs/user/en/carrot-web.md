@@ -121,25 +121,6 @@ On wide screens, open **Device** to connect Road Viewer, change the model, or ch
 
 Use **Notifications** next to the Device heading to see job results. The Device status card shows network and Road Viewer status separately. Follow the connection action for the reported condition.
 
-### Jetson connection, IP and temperature
-
-After Jetson integration, the **Tools → eGPU status card** in `carrot-wip` also
-shows a connected Jetson's IP, temperature and current connection/error state,
-even without a previous eGPU connection. Open Carrot Web using the comma IP;
-the Jetson IP displayed inside the card is its management address. Expired
-temperature/address readings are not presented as current values.
-
-A healthy idle installation using the internal model without Jetson is distinct
-from active inference losing its connection, a real error or excessive heat.
-Do not suppress real faults to clear a warning. The eGPU model compilation button
-is unavailable for a Jetson-only installation.
-
-Use the [short Korean installation guide](https://github.com/ajouatom/carrot-jetson/blob/main/docs/INSTALL-WINDOWS-KO.md):
-extract the installer ZIP and run 01, then 02. Image preparation and the USB-C fix are automatic. Wi-Fi settings come from the connected
-comma, so changing its SSID/password does not require removing the SD card.
-The existing P-gear summary display remains intentional. See the guide's preview
-notice for physical validation limits of each installation path.
-
 ### Quick actions
 
 - `Car Select`: choose the vehicle maker and model.
@@ -246,23 +227,14 @@ If only video is missing, check whether another browser owns the stream, whether
 ### External driving model selection (`carrot-wip`)
 
 In Tools, choose N16 Nav, Flip Flop, Light speed, Light speed 2, Cinque Terre v3, Fairy Tale 2, Fairy Tale v1.1 or Behavior Conditioning under **External driving model**. The choice saves automatically.
-Cinque Terre v3 runs on the USB eGPU only. It has no signed Jetson release, so Jetson and the Jetlink App do not run it.
-Fairy Tale 2 (FT2) also runs on the USB eGPU only. It has no native Rust eGPU worker files, so only carrot's Python worker (`precompiled_worker.py`) runs it, and it has no Jetson release or Jetson model information. The downloaded model and runtime are checked by size and SHA-256 like the other models. If the boot check or the worker fails, the car drives on the internal model (CD210 or the one you chose).
+Fairy Tale 2 (FT2) runs on the USB eGPU only. It has no native Rust eGPU worker files, so only carrot's Python worker (`precompiled_worker.py`) runs it. The downloaded model and runtime are checked by size and SHA-256 like the other models. If the boot check or the worker fails, the car drives on the internal model (CD210 or the one you chose).
 Fairy Tale v1.1 (FT1.1) and Behavior Conditioning (BCM) are USB eGPU-only Python worker models in the same way. FT1.1 uses the same runtime as Light speed 2, and BCM uses the same runtime as Fairy Tale 2. The BCM behavior input (`behavior_cond`) is fixed at the upstream default of 1.0; no setting changes it.
-The choice applies to both eGPU and Jetson. "Internal model" in the same dialog picks the model the comma itself runs: CD210 (default), Cheddar or POPv2. POPv2 combines CD210's vision with a different comma policy (sunnypilot "Pop Model v2"). It changes at the next ignition. While a model other than CD210 drives, a white badge (`CHEDDAR`, `POPV2`) shows at the top right of the driving view. If the chosen model cannot be loaded, the drive runs on CD210, a red badge (for example `POPV2 ERROR`) shows, and this dialog reports "Last drive ran: CD210 · POPv2 could not be loaded" with the reason. A model not installed on the device is shown as "not installed" and cannot be chosen.
+"Internal model" in the same dialog picks the model the comma itself runs: CD210 (default), Cheddar or POPv2. POPv2 combines CD210's vision with a different comma policy (sunnypilot "Pop Model v2"). It changes at the next ignition. While a model other than CD210 drives, a white badge (`CHEDDAR`, `POPV2`) shows at the top right of the driving view. If the chosen model cannot be loaded, the drive runs on CD210, a red badge (for example `POPV2 ERROR`) shows, and this dialog reports "Last drive ran: CD210 · POPv2 could not be loaded" with the reason. A model not installed on the device is shown as "not installed" and cannot be chosen.
 Saving does not switch a running model. With ignition off and internet available, reboot
-both comma and Jetson to download, verify, and apply the choice. A new Jetson model also
-needs engine preparation. The eGPU downloads the official precompiled PKL without
+the device to download, verify, and apply your choice. The eGPU downloads the official precompiled PKL without
 recompiling the driving model itself. At ignition the drive starts at once on the internal model
 while the eGPU model loads in the background (yellow `eGPU` badge). Once it is ready, the eGPU
 takes over when the car is stopped or the driver steers, and openpilot is not in control (green badge).
-
-A Jetlink App (Android tablet or phone) takes the choice at its next connection, without a reboot.
-The comma sends the choice while parked (ignition off) or with the ignition on in **P, stopped and not
-engaged**, and uploads the model over the cable when the App lacks it. In cars whose comma is powered
-from the harness and turns off with the ignition, choose in P. With the tablet already connected the
-link rejoins once within a second of choosing in P. During the upload and the App's engine preparation
-the comma drives on its internal model; while driving the App keeps the model it runs.
 
 `NOO supported` identifies models accepting route images and navigation inputs. Currently
 N16 supports these inputs; Flip Flop, Light speed, Light speed 2, Cinque Terre v3, Fairy Tale 2, Fairy Tale v1.1 and Behavior Conditioning do not. This label does not establish current
@@ -274,8 +246,6 @@ the developers; user hide, delete and restore controls are not available. Catalo
 arrive through Git Pull. Retired choices disappear from the list and their unused files
 are cleaned up automatically while offroad. A running retired model remains protected
 until the next boot selects the default and delivery switches the installed active model.
-Jetson cleanup waits for an offroad connection and preserves an ONNX used by any available
-model. Only the selected model is loaded into GPU memory.
 
 ### Navigation map and destination search (`/navigation`)
 

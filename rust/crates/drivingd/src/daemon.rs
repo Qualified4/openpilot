@@ -4,7 +4,7 @@ use openpilot_desire::helper::DesireHelper;
 use openpilot_driving_modeld::{
     bus::{self, Inputs},
     diagnostics::{thread_cpu, Backend, FrameDiagnostics, FrameTiming, ModelIdentity, TimingLog},
-    indicator, jetlink, lane_marking, parameters,
+    indicator, lane_marking, parameters,
     publication::{Output, Publication, Sources},
     state::State,
     usb_selection, Error,
@@ -26,7 +26,6 @@ use openpilot_modeld::{
 use std::{
     env,
     io::Cursor,
-    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -201,15 +200,7 @@ pub fn run(
         .map_err(|_| Error::Contract("invalid SIMULATION"))?
         != 0;
     let mut navigation_input = openpilot_driving_modeld::navigation::NavigationInput::default();
-    let mut external =
-        openpilot_jetlink::runtime::Runtime::new(Path::new("/dev/shm/carrot-jetlink.sock"))?;
-    let mut external_stored = None;
-    let mut external_display = jetlink::ModelStatusWriter::new(std::path::Path::new(
-        openpilot_jetlink::status::MODEL_STATUS,
-    ));
     let mut frame_count = 0u64;
-    // Set while frames are answered by the peer model only.
-    let mut internal_stale = false;
     let mut camera_gap = openpilot_driving_modeld::camera_gap::CameraGapTrace::default();
     let mut diagnostics = FrameDiagnostics::new(process::monotonic(), runtime.model_id());
     let internal_model = ModelIdentity::Id(runtime.model_id());
@@ -290,41 +281,10 @@ pub fn run(
         let camera_age_at_run_ms =
             (process::monotonic() - frame.metadata.timestamp_eof as f64 * 1e-9) * 1000.0;
         let inference_cpu_start = thread_cpu();
-        let join_now = process::monotonic();
-        let mut join_valid = [false; 3];
-        let mut join_received = [0.; 3];
-        for (index, name) in ["carState", "selfdriveState", "carControl"]
-            .into_iter()
-            .enumerate()
-        {
-            let topic = subscribers.state.topic(name)?;
-            join_valid[index] = topic.valid && topic.alive;
-            join_received[index] = topic.receive_time;
-        }
-        let controls = openpilot_jetlink::transition::ControlState {
-            join_allowed: openpilot_driving_modeld::recovery::may_join(
-                join_now,
-                join_valid,
-                join_received,
-                sources.car.get_standstill(),
-                f64::from(sources.car.get_v_ego()),
-                sources.car.get_steering_pressed(),
-            ),
-        };
-        let mut desire = [0.0; 8];
-        let desire_index = usize::from(u16::from(publication.desire.desire));
-        if let Some(value) = desire.get_mut(desire_index) {
-            *value = 1.0;
-        }
-        let traffic = if sources.monitoring.get_is_r_h_d() {
-            [0.0, 1.0]
-        } else {
-            [1.0, 0.0]
-        };
         let usb_navigation = runtime.usb_navigation_model();
         let navigation = navigation_input
             .update(
-                usb_navigation.is_some() || external.navigation_model(),
+                usb_navigation.is_some(),
                 f64::from(sources.car.get_v_ego()),
                 || {
                     let car = subscribers.state.topic("carState");
@@ -351,45 +311,10 @@ pub fn run(
             )
             .unwrap_or([0.; openpilot_modeld::navigation::NAVIGATION_LEN]);
         let usb_input = usb_navigation.map_or(Ok(()), |model| model.set_navigation(&navigation));
-        external.begin(
-            openpilot_jetlink::runtime::FrameInput {
-                controls,
-                frame: frame.metadata.frame_id,
-                source_sof: frame.metadata.timestamp_sof,
-                prepare_only: dropped.prepare_only,
-                camera_ready: calibration.seen() && !runtime.uses_usb(),
-                desire,
-                traffic,
-                action: [lateral as f32, longitudinal as f32],
-                navigation,
-            },
-            || {
-                runtime
-                    .warp_for_jetlink(
-                        &frame.buffer,
-                        &extra_frame.buffer,
-                        [calibration.main(), calibration.extra()],
-                    )
-                    .map_err(|error| openpilot_jetlink::Error::Native(error.to_string()))
-            },
-        );
-        jetlink::persist(&params, &mut external_stored, &external.status)?;
-        // carrot's JoiningModel.run: a frame the peer model answers is not also
-        // run on the internal model. The internal model's history goes stale
-        // meanwhile and is cleared before its next run.
         let ran_usb = runtime.uses_usb();
-        let external_frame = external.awaiting_frame() && !ran_usb;
         let prediction = if let Err(error) = usb_input {
             Err(error)
-        } else if external_frame {
-            internal_stale = true;
-            Ok(None)
         } else {
-            if internal_stale {
-                runtime.reset_internal()?;
-                runtime.update_inputs(model_controls);
-                internal_stale = false;
-            }
             runtime.infer(
                 &frame.buffer,
                 &extra_frame.buffer,
@@ -434,39 +359,11 @@ pub fn run(
             }
             Err(error) => return Err(error),
         };
-        let mut prediction = external.finish(prediction);
-        let jetlink_output = external_frame && prediction.is_some();
-        if external_frame && prediction.is_none() {
-            // "Jetlink failed; restoring local model": the peer's frame was
-            // lost (the fault file already asks for disengagement), so this
-            // frame is answered by the internal model from a cleared history.
-            runtime.reset_internal()?;
-            runtime.update_inputs(model_controls);
-            internal_stale = false;
-            prediction = runtime.infer(
-                &frame.buffer,
-                &extra_frame.buffer,
-                [calibration.main(), calibration.extra()],
-                dropped.prepare_only,
-            )?;
-            if prediction.is_some() {
-                external.count_native_output();
-            }
-        }
-        jetlink::persist(&params, &mut external_stored, &external.status)?;
-        external_display.update_selected(
-            &external.status,
-            &external.detail,
-            openpilot_jetlink::now_ns() as f64 / 1e9,
-            external.selected_sha(),
-        )?;
         let model_execution_time = start.elapsed().as_secs_f64();
         let inference_finished = process::monotonic();
         let inference_cpu_ms = (thread_cpu() - inference_cpu_start) * 1000.0;
         let published = prediction.is_some();
-        let backend = if jetlink_output {
-            Backend::Jetlink
-        } else if ran_usb {
+        let backend = if ran_usb {
             Backend::UsbGpu
         } else {
             Backend::Internal
@@ -491,7 +388,7 @@ pub fn run(
             } else {
                 [false; 2]
             };
-            let mut messages = publication.build(
+            let messages = publication.build(
                 &mut state,
                 Output {
                     prediction: &prediction,
@@ -508,11 +405,7 @@ pub fn run(
                     simulation,
                     dropped: dropped.dropped,
                     calibration: calibration.applied(),
-                    raw_predictions: jetlink::raw_predictions(
-                        raw,
-                        external.status.decision.source,
-                        runtime.raw_predictions(),
-                    )?,
+                    raw_predictions: raw.then(|| runtime.raw_predictions()),
                 },
                 Sources {
                     car: sources.car,
@@ -532,9 +425,6 @@ pub fn run(
                 },
                 || config.clone().unwrap_or_default(),
             )?;
-            let fresh = external.valid_at_publish();
-            jetlink::persist(&params, &mut external_stored, &external.status)?;
-            jetlink::publication(&mut messages, &external.status, fresh)?;
             publishers.send(
                 "modelV2",
                 &capnp::serialize::write_message_to_words(&messages.model),
@@ -552,7 +442,6 @@ pub fn run(
                 Backend::UsbGpu => runtime
                     .usb_model_identity()
                     .unwrap_or(ModelIdentity::Id("unknown")),
-                Backend::Jetlink => ModelIdentity::Sha256(external.selected_sha()),
             };
             diagnostics.published(
                 frame.metadata.frame_id,
@@ -570,11 +459,8 @@ pub fn run(
             if let Some(active_recovery) = &mut recovery {
                 let now = process::monotonic();
                 let camera_age = now - frame.metadata.timestamp_eof as f64 * 1e-9;
-                let healthy = published
-                    && !external_frame
-                    && calibration.seen()
-                    && (0. ..0.15).contains(&camera_age);
-                let join = !external_frame && sources.egpu_may_join(&subscribers.state, now)?;
+                let healthy = published && calibration.seen() && (0. ..0.15).contains(&camera_age);
+                let join = sources.egpu_may_join(&subscribers.state, now)?;
                 let previous = active_recovery.policy.state;
                 let recovered = active_recovery
                     .observe(now, healthy, now - camera_ready, dropped.dropped > 0)
@@ -633,11 +519,7 @@ pub fn run(
         }
         {
             let now = process::monotonic();
-            let backend = if external.status.decision.source
-                == openpilot_jetlink::transition::Source::Jetlink
-            {
-                "jetlink"
-            } else if runtime.uses_usb() {
+            let backend = if runtime.uses_usb() {
                 "usbgpu"
             } else {
                 "internal"
@@ -675,7 +557,6 @@ pub fn run(
                 cpu_end: thread_cpu(),
                 dropped: dropped.dropped,
                 published,
-                jetlink: external.frame_stages_ms(),
             },
             backend,
             timing_log,

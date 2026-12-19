@@ -246,7 +246,7 @@ window.CarrotTranslations.register("zh", {
     model_library_pending_apply: "重启后应用",
     model_library_title: "外部驾驶模型",
     model_library_internal: "内部驾驶模型",
-    model_library_internal_help: "没有 eGPU 或 Jetlink 主机运行模型时，comma 自己使用的驾驶模型。下次点火起生效。",
+    model_library_internal_help: "没有 eGPU运行模型时，comma 自己使用的驾驶模型。下次点火起生效。",
     model_library_internal_saved: "已保存。内部模型将在下次点火时切换。",
     model_library_internal_running: "上次驾驶模型",
     model_library_internal_pending: "下次点火起生效",

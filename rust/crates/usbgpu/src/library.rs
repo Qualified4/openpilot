@@ -199,57 +199,12 @@ impl Library {
         })
     }
 
-    pub fn model_spec(&self, key: &str) -> Result<Value, Error> {
-        let catalog = self.catalog()?;
-        let spec = catalog
-            .get(key)
-            .and_then(|e| e.get("jetson_spec"))
-            .and_then(Value::as_str)
-            .ok_or(Error::Invalid("unknown model"))?;
-        Ok(serde_json::from_slice(&fs::read(
-            self.directory.join(spec),
-        )?)?)
-    }
-
-    /// The ONNX a Jetlink host runs for `key`: `big_driving_supercombo.onnx`
-    /// beside the eGPU export of the model whose spec it shares (Flip Flop
-    /// runs MD v3's graph on a host).
-    pub fn onnx_url(&self, key: &str) -> Result<String, Error> {
-        let catalog = self.catalog()?;
-        let entry = catalog.get(key).ok_or(Error::Invalid("unknown model"))?;
-        let spec = entry["jetson_spec"]
-            .as_str()
-            .ok_or(Error::Invalid("unknown model"))?;
-        let owner = catalog.get(spec.trim_end_matches(".json")).unwrap_or(entry);
-        let url = owner["egpu"]["url"]
-            .as_str()
-            .filter(|url| url.starts_with("https://"))
-            .ok_or(Error::Invalid("model url"))?;
-        let base = url.rsplit_once('/').ok_or(Error::Invalid("model url"))?.0;
-        Ok(format!("{base}/big_driving_supercombo.onnx"))
-    }
-
     /// The model takes the navigation map and route inputs.
     pub fn noo(&self, key: &str) -> Result<bool, Error> {
-        let Some(spec) = self.host_spec(key)? else {
-            return Ok(false);
-        };
-        let inputs = &spec["input_shapes"];
-        Ok(inputs["nav_map"] == json!([1, 1, 256, 256]) && inputs["navigation"] == json!([1, 47]))
-    }
-
-    /// `model_spec`, except that an eGPU model without a Jetson export (the
-    /// `python_only` ones and BCM) has none: it is offered for the eGPU only,
-    /// without NOO.
-    fn host_spec(&self, key: &str) -> Result<Option<Value>, Error> {
         let catalog = self.catalog()?;
         let entry = catalog.get(key).ok_or(Error::Invalid("unknown model"))?;
-        if entry.get("jetson_spec").is_none() {
-            return Ok(None);
-        }
-        self.model_spec(key).map(Some)
+        Ok(entry["navigation"] == true)
     }
-
     /// Legacy python_only entries have no native HCQ companions.
     pub fn python_only(&self, digest: &str) -> bool {
         self.catalog().is_ok_and(|catalog| {
@@ -406,18 +361,7 @@ impl Library {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(key);
-            let queue_path = self.storage.join("jetson-delete.json");
-            let mut keys: BTreeSet<String> = read_json(&queue_path)
-                .get("models")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
-            keys.insert(key.to_owned());
-            atomic_json(&queue_path, &json!({"models": keys}))
+            Ok(())
         })
     }
 
@@ -445,37 +389,16 @@ impl Library {
         removed
     }
 
-    /// `model_library.status()`; `monotonic` is `time.monotonic()`.
-    pub fn status(&self, monotonic: f64) -> Result<Value, Error> {
+    pub fn status(&self) -> Result<Value, Error> {
         let preferred = self.preferred()?;
         let effective = self.effective_id()?;
         let protected = self.protected_ids()?;
-        let host = read_json(&self.storage.join("jetson-library.json"));
-        let host_fresh = host.get("boot").and_then(Value::as_str) == Some(self.boot_id().as_str())
-            && host
-                .get("updated")
-                .and_then(Value::as_f64)
-                .is_some_and(|u| (0. ..30.).contains(&(monotonic - u)));
-        let queue: Vec<String> = read_json(&self.storage.join("jetson-delete.json"))
-            .get("models")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
         let mut rows = Vec::new();
         for (key, entry) in self.available()? {
-            let sha = self
-                .host_spec(&key)?
-                .map_or(Value::Null, |spec| spec["sha256"].clone());
             rows.push(json!({
                 "id": key, "name": entry["name"], "noo": self.noo(&key)?,
                 "protected": protected.contains(&key), "egpu_bytes": self.cached_bytes(&key)?,
-                "download_bytes": entry["egpu"]["size"], "jetson_sha256": sha,
-                "jetson_bytes": if host_fresh { host.get("models").and_then(|m| m.get(sha.as_str().unwrap_or_default())).cloned().unwrap_or(Value::Null) } else { Value::Null },
-                "delete_pending": queue.contains(&key),
+                "download_bytes": entry["egpu"]["size"],
             }));
         }
         let catalog = self.catalog()?;
@@ -483,7 +406,6 @@ impl Library {
             "models": rows, "effective": effective, "selected": preferred,
             "reboot_required": effective != preferred, "internal": "CD210",
             "effective_name": catalog[&effective]["name"], "effective_noo": self.noo(&effective)?,
-            "jetson_inventory_fresh": host_fresh,
         }))
     }
 }
@@ -647,7 +569,7 @@ mod tests {
             "retired models cannot be selected"
         );
         assert!(lib.noo(DEFAULT).is_ok());
-        let status = lib.status(0.).unwrap();
+        let status = lib.status().unwrap();
         assert_eq!(status["effective"], "light-speed");
         assert_eq!(status["reboot_required"], false);
     }
@@ -724,18 +646,5 @@ mod tests {
         let mut malformed = library();
         malformed.directory = dir.path().to_path_buf();
         assert!(malformed.python_only_runtime(ft2).is_err());
-    }
-
-    #[test]
-    fn host_onnx_lives_beside_the_export_whose_graph_it_shares() {
-        let lib = library();
-        assert_eq!(
-            lib.onnx_url("n16").unwrap(),
-            "https://upload.shind0.synology.me/models/comma4-big-nav-n16-96244b1f/big_driving_supercombo.onnx"
-        );
-        assert_eq!(
-            lib.onnx_url("flip-flop").unwrap(),
-            "https://upload.shind0.synology.me/models/comma4-big-md-v3-1365126a/big_driving_supercombo.onnx"
-        );
     }
 }

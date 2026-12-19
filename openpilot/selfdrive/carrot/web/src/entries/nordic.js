@@ -290,7 +290,6 @@ async function refreshNordicHome({ full = false } = {}) {
   const modelStatus = model.value;
   const currentModel = window.CarrotEgpuModel.activeModelName(modelStatus);
   const egpuLabel = modelStatus?.active ? nordicText("nordic_egpu_active")
-    : modelStatus?.jetlink?.severity === "ok" ? nordicText("nordic_egpu_online")
       : modelStatus ? nordicText(modelStatus.available ? "nordic_egpu_standby" : "nordic_egpu_offline") : "";
   const branch = values.GitBranch || git.value?.branch;
   const fullCommit = typeof values.GitCommit === "string" && values.GitCommit || git.value?.head || "";
@@ -299,7 +298,7 @@ async function refreshNordicHome({ full = false } = {}) {
   state.dataset.online = String(online);
   const hero = document.getElementById("nordicHero");
   hero.dataset.drive = !online ? "offline" : ["1", "true"].includes(on) ? "onroad" : ["1", "true"].includes(off) ? "offroad" : "online";
-  hero.dataset.egpu = modelStatus?.active ? "active" : modelStatus?.jetlink?.severity === "ok" ? "online" : "off";
+  hero.dataset.egpu = modelStatus?.active ? "active" : "off";
   setText("nordicCarName", resolveCurrentCarLabel(values) || "CarrotPilot");
   setText("nordicHomeTitle", on === "1" || on === "true" ? nordicText("v2_driving") : off === "1" || off === "true" ? nordicText("v2_ready") : nordicText("nordic_home"));
   setText("nordicHomeDriveState", driveStatus);

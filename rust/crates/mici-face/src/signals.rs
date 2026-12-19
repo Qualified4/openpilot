@@ -115,17 +115,16 @@ impl Events {
 }
 
 /// Device-state reasons in display order (mockup `device`).
-pub const DEVICE_REASONS: [&str; 6] = [
+pub const DEVICE_REASONS: [&str; 5] = [
     "과열",
     "저장공간 부족",
     "메모리 부족",
     "모델 지연",
-    "eGPU 연결 끊김",
     "카메라 오류",
 ];
 /// Engage refusal reasons (mockup `noengage`), short enough for the caption and drawn only with
 /// glyphs the face font has. `NO_ENTRY_GENERIC` is the fallback for an event without its own reason.
-pub const NO_ENTRY_REASONS: [&str; 26] = [
+pub const NO_ENTRY_REASONS: [&str; 25] = [
     "문 열림",
     "안전벨트",
     "기어 확인",
@@ -137,7 +136,6 @@ pub const NO_ENTRY_REASONS: [&str; 26] = [
     "보정 중",
     "보정 실패",
     "모델 지연",
-    "eGPU 연결 끊김",
     "카메라 오류",
     "주행 정보 오류",
     "차량 연결 오류",

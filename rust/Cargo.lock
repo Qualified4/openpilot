@@ -2725,7 +2725,6 @@ dependencies = [
  "openpilot-hardware-control",
  "openpilot-hardware-info",
  "openpilot-http-transport",
- "openpilot-jetlink",
  "openpilot-logging",
  "openpilot-logmessaged",
  "openpilot-managed-entry",
@@ -2860,7 +2859,6 @@ dependencies = [
  "openpilot-cluster-wifi",
  "openpilot-encoderd",
  "openpilot-hardware-info",
- "openpilot-jetlink",
  "openpilot-jpeg",
  "openpilot-logmessaged",
  "openpilot-managed-entry",
@@ -3077,7 +3075,6 @@ dependencies = [
  "libc",
  "openpilot-cereal",
  "openpilot-hardware-info",
- "openpilot-jetlink",
  "openpilot-logging",
  "openpilot-managed-entry",
  "openpilot-messaging",
@@ -3098,7 +3095,6 @@ dependencies = [
  "libc",
  "openpilot-cereal",
  "openpilot-desire",
- "openpilot-jetlink",
  "openpilot-logging",
  "openpilot-managed-entry",
  "openpilot-mapsd",
@@ -3234,33 +3230,6 @@ dependencies = [
  "openpilot-params",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "openpilot-jetlink"
-version = "0.1.0"
-dependencies = [
- "libc",
- "openpilot-cereal",
- "openpilot-http-transport",
- "openpilot-logging",
- "openpilot-managed-entry",
- "openpilot-mapsd",
- "openpilot-messaging",
- "openpilot-modeld",
- "openpilot-params",
- "openpilot-runtime-core",
- "openpilot-usbgpu",
- "regex",
- "rustix",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "sha2",
- "signal-hook",
- "tempfile",
- "thiserror 2.0.21",
- "ureq",
 ]
 
 [[package]]
@@ -4335,7 +4304,6 @@ dependencies = [
  "openpilot-hardware-info",
  "openpilot-http-transport",
  "openpilot-impact-dashcam",
- "openpilot-jetlink",
  "openpilot-logging",
  "openpilot-logmessaged",
  "openpilot-managed-entry",

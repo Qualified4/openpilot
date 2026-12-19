@@ -26,7 +26,6 @@ openpilot-process-supervision = { path = "../process-supervision" }
 openpilot-agnos = { path = "../agnos" }
 openpilot-runtime-core = { path = "../runtime-core" }
 openpilot-msgq = { path = "../msgq" }
-openpilot-jetlink = { path = "../jetlink" }
 openpilot-usbgpu = { path = "../usbgpu", default-features = false }
 openpilot-wifi = { path = "../wifi" }
 openpilot-logmessaged = { path = "../logmessaged" }

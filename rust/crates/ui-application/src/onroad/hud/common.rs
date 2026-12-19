@@ -113,8 +113,7 @@ pub fn styled(
 pub fn badge(context: &Context, draw: &mut dyn Draw, rect: Rect) -> Result<(), Error> {
     let ui = context.ui.borrow();
     let status = &ui.slow;
-    if !(status.jetlink_badge.is_some()
-        || status.delivery_badge.is_some()
+    if !(status.delivery_badge.is_some()
         || status.usbgpu_present
         || status.usbgpu_active
         || status.usbgpu_loading
@@ -144,7 +143,7 @@ pub fn badge(context: &Context, draw: &mut dyn Draw, rect: Rect) -> Result<(), E
         "eGPU"
     };
     // The internal model's badge has the lowest priority: any eGPU state,
-    // delivery or Jetlink badge replaces it.
+    // delivery or recovery badge replaces it.
     if !(status.usbgpu_present
         || status.usbgpu_active
         || status.usbgpu_loading
@@ -162,10 +161,7 @@ pub fn badge(context: &Context, draw: &mut dyn Draw, rect: Rect) -> Result<(), E
         }
     }
     if !status.usbgpu_active {
-        for badge in [&status.jetlink_badge, &status.recovery_badge]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(badge) = &status.recovery_badge {
             text = &badge.text;
             style = &badge.style;
         }

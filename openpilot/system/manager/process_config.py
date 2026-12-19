@@ -157,7 +157,6 @@ procs = [
   NativeProcess("radard", "rust/bin", ["./openpilot-radard"], only_onroad),
   NativeProcess("radarcan", "rust/bin", ["./openpilot-radarcan"], only_onroad),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
-  PythonProcess("jetlinkd", "openpilot.selfdrive.modeld.jetlink.daemon", always_run, enabled=TICI),
   NativeProcess("modem", "rust/bin", ["./openpilot-modem"], always_run, enabled=TICI),
   NativeProcess("tombstoned", "rust/bin", ["./openpilot-tombstoned"], always_run, enabled=not PC),
   PythonProcess("updated", "openpilot.system.updated.updated", enable_updated, enabled=not PC),

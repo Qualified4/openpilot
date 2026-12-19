@@ -18,9 +18,6 @@ impl Controller {
         effects: &mut impl Effects,
     ) -> Result<(), Error> {
         self.events.clear();
-        if effects.jetlink_fault_active() {
-            self.events.add(E::CommIssue, false);
-        }
         let views = Views { state };
         if matches!(
             views.controls()?.get_lateral_control_state().which()?,

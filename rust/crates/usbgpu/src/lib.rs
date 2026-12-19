@@ -8,6 +8,7 @@ pub mod library;
 pub mod native_runtime;
 #[cfg(feature = "native-skip-miri")]
 pub mod native_usb;
+pub mod status;
 pub mod transport;
 
 #[derive(Debug, thiserror::Error)]

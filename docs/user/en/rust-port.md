@@ -21,13 +21,3 @@ At start the device compiles what changed and then runs it. There is no separate
 If the compiler is stopped for lack of memory, the build continues with fewer parallel jobs: 6, then 4, 3 and 2. `Compile stopped with 6 jobs` in the log is normal when `Build complete` follows. If every attempt fails, the screen shows the error with the end of the log and openpilot does not start. Read the same log; if a recovery service was built earlier it is reachable on port 6999.
 
 The CPU sampling tool (`cpu-sample`) described in earlier guides has been removed.
-
-## Phone and Jetson external model
-
-How Jetlink runs the driving model on an external device is described in the [Jetlink guide](jetlink.md). There is no on/off setting and no Shadow mode: once ready it moves over by itself while stopped or while the wheel is held.
-
-For a compatible host, the candidate forwards saved Wi-Fi profiles over the
-private Jetlink connection and waits for host preparation before inference.
-Wi-Fi passwords are excluded from status files and logs. A legacy host can
-request the pinned model; its download is verified before transfer, and
-preparation stops if the device goes onroad or the cable disconnects.

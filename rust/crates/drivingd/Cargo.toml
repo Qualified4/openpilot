@@ -17,7 +17,6 @@ ccnc_map = { path = "../ccnc-map" }
 serde = { version = "1", features = ["derive"] }
 openpilot-managed-entry = { path = "../managed-entry" }
 openpilot-cereal = { path = "../cereal" }
-openpilot-jetlink = { path = "../jetlink" }
 openpilot-modeld = { path = "../modeld" }
 openpilot-model-runtime = { path = "../model-runtime" }
 openpilot-msgq = { path = "../msgq" }

@@ -389,10 +389,7 @@ class SelfdriveD:
     # All events here should at least have NO_ENTRY and SOFT_DISABLE.
     num_events = len(self.events)
 
-    from openpilot.selfdrive.modeld.jetlink.transition import required_process_failures
-    not_running = required_process_failures(
-      {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning},
-      self.sm['modelV2'].jetlink.source == 'jetlink')
+    not_running = {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning}
     if self.sm.recv_frame['managerState'] and len(not_running):
       if not_running != self.not_running_prev:
         cloudlog.event("process_not_running", not_running=not_running, error=True)
@@ -420,11 +417,6 @@ class SelfdriveD:
       self.events.add(EventName.canBusMissing)
     elif not CS.canValid:
       self.events.add(EventName.canError)
-
-    # Loss travels with this model frame; native success cannot erase the latch.
-    jetlink_status = self.sm['modelV2'].jetlink
-    if jetlink_status.lossLatched or (jetlink_status.source == 'jetlink' and not self.sm.all_checks(['modelV2'])):
-      self.events.add(EventName.jetlinkLost)
 
     # generic catch-all. ideally, a more specific event should be added above instead
     has_disable_events = self.events.contains(ET.NO_ENTRY) and (self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE))

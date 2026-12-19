@@ -771,10 +771,6 @@ pub async fn handle<T>(
         } else {
             let mut value = files.status(&params)?;
             if let Value::Object(fields) = &mut value {
-                fields.push((
-                    "jetlink".chars().map(u32::from).collect(),
-                    files.telemetry.jetlink()?,
-                ));
                 let library = crate::egpu_library::status(&app.config.repository);
                 fields.push((
                     "library".chars().map(u32::from).collect(),

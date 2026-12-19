@@ -185,7 +185,7 @@ from_radar_state })`를 `radarState`, `liveTracks` 순으로 부르면 중복 �
 | 2 | impactDetected |
 | 3 | steerSaturated |
 | 4 | calibrationInvalid |
-| 5 | 장치: overheat(`device_reason` 0), outOfSpace(1), lowMemory(2), modeldLagging(3), jetlinkLost(4), cameraMalfunction(5) |
+| 5 | 장치: overheat(`device_reason` 0), outOfSpace(1), lowMemory(2), modeldLagging(3), cameraMalfunction(4) |
 | 6 | commIssue, commIssueAvgFreq, canError, controlsMismatch, processNotRunning |
 | 7 / 8 | gasPressedOverride / steerOverride |
 | 9 / 10 | radarCutin / laneChangeBlocked |

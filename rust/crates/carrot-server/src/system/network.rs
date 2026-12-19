@@ -141,13 +141,9 @@ impl Network {
             cache.ready = true;
             cache.scan_failed = false;
         }
-        let scan = if direct_ap_active() {
-            cached
-        } else {
-            args.truncate(list);
-            args.extend(["--rescan", "auto"]);
-            self.output(&args, 3)
-        };
+        args.truncate(list);
+        args.extend(["--rescan", "auto"]);
+        let scan = self.output(&args, 3);
         let device = self.output(
             &[
                 "-t",
@@ -197,24 +193,6 @@ impl Network {
         }
         Ok(())
     }
-}
-
-/// carrot's `common/wifi_coexistence.py`: jetlinkd's Wi-Fi direct helper is
-/// serving a Jetson HUD from a private access point right now.
-fn direct_ap_active() -> bool {
-    let Some(value) = std::fs::read_to_string("/dev/shm/carrot-jetlink-direct-wifi.json")
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-    else {
-        return false;
-    };
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    let now = now.tv_sec as f64 + now.tv_nsec as f64 * 1e-9;
-    value["state"] == "active"
-        && value["interface"] == "wljetson0"
-        && value["updated"]
-            .as_f64()
-            .is_some_and(|updated| (0. ..8.).contains(&(now - updated)))
 }
 
 #[cfg(test)]

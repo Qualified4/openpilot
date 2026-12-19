@@ -147,9 +147,7 @@ pub fn resources(shared: Arc<Shared>) {
                     "cpu"
                 } else if backends.len() == 2 && backends[0] == backends[1] {
                     backends[0]
-                } else if backends.contains(&"opencl-fp32")
-                    || backends.iter().any(|backend| backend.starts_with("tablet"))
-                {
+                } else if backends.contains(&"opencl-fp32") {
                     "mixed"
                 } else {
                     "pending"

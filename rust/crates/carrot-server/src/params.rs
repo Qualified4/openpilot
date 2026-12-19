@@ -24,10 +24,8 @@ pub(crate) fn ccnc_internal_setting(name: &str) -> bool {
 }
 
 pub fn internal_session(name: &str) -> bool {
-    matches!(
-        name,
-        "DriverMonitoringSessionDisabled" | "JetsonLegacyUpdatePending" | "TailscaleEnabled"
-    ) || ccnc_internal_setting(name)
+    matches!(name, "DriverMonitoringSessionDisabled" | "TailscaleEnabled")
+        || ccnc_internal_setting(name)
 }
 
 pub fn backup_excluded(name: &str) -> bool {

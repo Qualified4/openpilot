@@ -200,7 +200,6 @@ impl Runtime {
                             compile_pending: ui.slow.usbgpu_compile_pending,
                             delivery_badge: ui.slow.delivery_badge.clone(),
                             recovery_badge: ui.slow.recovery_badge.clone(),
-                            jetlink_badge: ui.slow.jetlink_badge.clone(),
                         }
                     }
                 };
@@ -213,7 +212,7 @@ impl Runtime {
                     .ui
                     .borrow_mut()
                     .refresh_egpu_progress(input.now, || {
-                        use openpilot_jetlink::status;
+                        use openpilot_usbgpu::status;
                         status::read_startup_progress(
                             std::path::Path::new(status::RECOVERY_STATUS),
                             input.now,

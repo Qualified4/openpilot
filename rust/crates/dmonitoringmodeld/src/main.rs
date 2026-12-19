@@ -186,10 +186,6 @@ fn run_loop(options: Options, logger: &mut Logger, stop: &Arc<AtomicBool>) -> Re
     )?;
     let mut calibration = Calibration::default();
     let mut frames = 0;
-    let mut phase = (openpilot_hardware_info::for_runtime()
-        .get_device_type()
-        .is_ok_and(|device| device == "mici"))
-    .then(openpilot_jetlink::phase::Gate::device);
     let mut diagnostics =
         openpilot_logging::runtime::RuntimeDiagnostics::new("dmonitoringmodeld", 1.0);
     while !stop.load(Ordering::Relaxed) {
@@ -210,10 +206,6 @@ fn run_loop(options: Options, logger: &mut Logger, stop: &Arc<AtomicBool>) -> Re
             calibration.update(&message)?;
         }
         let start = Instant::now();
-        if let Some(phase) = &mut phase {
-            phase.wait(metadata.timestamp_sof);
-        }
-        let phase_done = Instant::now();
         let inference_cpu_started = thread_cpu();
         // SAFETY: client owns this mapping, outlives runtime, and never reconnects in this loop.
         let gpu_execution_time = unsafe { runtime.infer(&frame, calibration.values()) }?;
@@ -239,12 +231,8 @@ fn run_loop(options: Options, logger: &mut Logger, stop: &Arc<AtomicBool>) -> Re
                     camera_received.duration_since(loop_started).as_secs_f64() * 1000.0,
                 ),
                 (
-                    "phase_wait_ms",
-                    phase_done.duration_since(start).as_secs_f64() * 1000.0,
-                ),
-                (
                     "inference_ms",
-                    inference_done.duration_since(phase_done).as_secs_f64() * 1000.0,
+                    inference_done.duration_since(start).as_secs_f64() * 1000.0,
                 ),
                 ("inference_thread_cpu_ms", inference_cpu_ms),
                 (

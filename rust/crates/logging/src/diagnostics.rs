@@ -206,8 +206,8 @@ mod tests {
 
     #[test]
     fn peak_sample_is_the_one_frame_with_the_largest_peak_metric() {
-        let mut diagnostics = Diagnostics::new("jetlinkd", 1.0, 0.0, None, None, 7)
-            .with_peak_metric("usb_exchange_ms");
+        let mut diagnostics =
+            Diagnostics::new("modeld", 1.0, 0.0, None, None, 7).with_peak_metric("usb_exchange_ms");
         let none = || None;
         // Three frames inside one interval; the slow one is not the last.
         assert!(diagnostics

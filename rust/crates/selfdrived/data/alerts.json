@@ -2524,41 +2524,6 @@
       ]
     },
     {
-      "event": 134,
-      "name": "jetlinkLost",
-      "definitions": [
-        {
-          "category": "softDisable",
-          "definition": {
-            "kind": "callback",
-            "callback": {
-              "name": "soft_disable_alert",
-              "text": "External Model Lost: Take Control"
-            }
-          }
-        },
-        {
-          "category": "noEntry",
-          "definition": {
-            "kind": "static",
-            "alert": {
-              "alert_text_1": "openpilot Unavailable",
-              "alert_text_2": "External Model Lost: Stop and Reconnect",
-              "alert_status": 0,
-              "alert_size": 2,
-              "priority": "low",
-              "visual_alert": 0,
-              "audible_alert": 3,
-              "duration": 300,
-              "creation_delay": 0.0,
-              "alert_type": "",
-              "event_type": null
-            }
-          }
-        }
-      ]
-    },
-    {
       "event": 46,
       "name": "posenetInvalid",
       "definitions": [
@@ -6721,41 +6686,6 @@
       ]
     },
     {
-      "event": 134,
-      "name": "jetlinkLost",
-      "definitions": [
-        {
-          "category": "softDisable",
-          "definition": {
-            "kind": "callback",
-            "callback": {
-              "name": "soft_disable_alert",
-              "text": "External Model Lost: Take Control"
-            }
-          }
-        },
-        {
-          "category": "noEntry",
-          "definition": {
-            "kind": "static",
-            "alert": {
-              "alert_text_1": "External Model Lost: Stop and Reconnect",
-              "alert_text_2": "openpilot Unavailable",
-              "alert_status": 0,
-              "alert_size": 2,
-              "priority": "low",
-              "visual_alert": 0,
-              "audible_alert": 3,
-              "duration": 300,
-              "creation_delay": 0.0,
-              "alert_type": "",
-              "event_type": null
-            }
-          }
-        }
-      ]
-    },
-    {
       "event": 46,
       "name": "posenetInvalid",
       "definitions": [
@@ -8404,6 +8334,6 @@
     "event": "driverMonitorFallback",
     "source_ordinal": 126,
     "native_ordinal": 126,
-    "reason": "native ordinals follow ccnc-hda1 cda210086; jetlinkLost moved to 134; source event has no alert categories"
+    "reason": "native ordinals follow ccnc-hda1 cda210086; source event has no alert categories"
   }
 }

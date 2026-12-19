@@ -65,9 +65,6 @@ impl Engine {
                 )
                 .await?;
             if bus::unsigned(&value, "DeviceType")? == 2 {
-                // Keep the UI on the Internet station when a private Jetson AP
-                // is also present; choosing the AP could let an ordinary
-                // connect replace it.
                 fallback.get_or_insert_with(|| path.to_string());
                 let interface = self
                     .main

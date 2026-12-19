@@ -38,8 +38,8 @@ pub struct Badge {
     pub text: String,
     pub style: String,
 }
-impl From<openpilot_jetlink::status::Badge> for Badge {
-    fn from(value: openpilot_jetlink::status::Badge) -> Self {
+impl From<openpilot_usbgpu::status::Badge> for Badge {
+    fn from(value: openpilot_usbgpu::status::Badge) -> Self {
         Self {
             text: value.text,
             style: value.style,
@@ -54,8 +54,6 @@ pub struct ModelStatus {
     pub delivery_badge: Option<Badge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_badge: Option<Badge>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jetlink_badge: Option<Badge>,
 }
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SlowParams {
@@ -80,8 +78,6 @@ pub struct SlowParams {
     pub delivery_badge: Option<Badge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_badge: Option<Badge>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jetlink_badge: Option<Badge>,
     /// A non-default internal model running (white) or chosen but not loaded
     /// (red); none for CD210.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,7 +128,6 @@ impl SlowParams {
         self.usbgpu_compile_pending = models.compile_pending;
         self.delivery_badge = models.delivery_badge;
         self.recovery_badge = models.recovery_badge;
-        self.jetlink_badge = models.jetlink_badge;
         self.usbgpu_loading = params.boolean("UsbGpuLoading")?;
         self.usbgpu_active = params.boolean("UsbGpuActive")?;
         self.usbgpu_startup_failed = params.boolean("UsbGpuStartupFailed")?;

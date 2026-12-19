@@ -71,11 +71,6 @@ impl CarSpecificParams for NativeEffects<'_> {
     }
 }
 impl Effects for NativeEffects<'_> {
-    fn jetlink_fault_active(&mut self) -> bool {
-        std::fs::read_to_string("/dev/shm/carrot-jetlink-fault")
-            .ok()
-            .is_some_and(|s| super::startup_events::jetlink_fault_recent(&s, self.monotonic()))
-    }
     fn impact_new(&mut self) -> Result<Option<openpilot_impact_dashcam::ImpactDashcam>, Error> {
         let memory = Params::for_runtime_at(std::path::Path::new("/dev/shm/params"))
             .map_err(callbacks::Error::Parameter)?;

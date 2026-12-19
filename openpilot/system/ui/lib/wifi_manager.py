@@ -16,7 +16,6 @@ from jeepney.low_level import MessageType
 from jeepney.wrappers import Properties
 
 from openpilot.common.swaglog import cloudlog
-from openpilot.common.wifi_coexistence import direct_ap_active
 from openpilot.system.ui.lib.networkmanager import (NM, NM_WIRELESS_IFACE, NM_802_11_AP_SEC_PAIR_WEP40,
                                                     NM_802_11_AP_SEC_PAIR_WEP104, NM_802_11_AP_SEC_GROUP_WEP40,
                                                     NM_802_11_AP_SEC_GROUP_WEP104, NM_802_11_AP_SEC_KEY_MGMT_PSK,
@@ -498,10 +497,7 @@ class WifiManager:
   def _network_scanner(self):
     while not self._exit:
       connected = self._wifi_state.status == ConnectStatus.CONNECTED
-      # Explicit network-page scans remain available. A disconnected optional
-      # uplink must not request full-band scans every five seconds on the same
-      # radio that is currently serving the independent Jetson HUD AP.
-      if self._active or (not connected and not direct_ap_active()):
+      if self._active or not connected:
         scan_period = SCAN_PERIOD_SECONDS if self._active else BACKGROUND_SCAN_PERIOD_SECONDS
         if time.monotonic() - self._last_network_scan > scan_period:
           self._request_scan()
@@ -517,8 +513,6 @@ class WifiManager:
       time.sleep(1)
 
   def _get_adapter(self, adapter_type: int) -> str | None:
-    # Keep the UI on the Internet station when a private Jetson AP is also
-    # present. Choosing that AP could let a normal connect action replace it.
     fallback = None
     try:
       device_paths = self._router_main.send_and_get_reply(new_method_call(self._nm, 'GetDevices')).body[0]

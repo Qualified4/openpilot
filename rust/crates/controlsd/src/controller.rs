@@ -185,9 +185,7 @@ impl Controls {
             ));
         }
         self.lateral.live(input);
-        let jetlink_lost =
-            input.model.jetlink_latched || (input.model.jetlink && !input.model_checks);
-        let always = cs.driving_gear && params.boolean("AlwaysLateral")? && !jetlink_lost;
+        let always = cs.driving_gear && params.boolean("AlwaysLateral")?;
         let below = cs.speed.abs() <= maximum(self.config.min_steer_speed, 0.3);
         let standstill = self.config.brand == "tesla" && self.config.standstill_steering;
         let lateral = input.selfdrive.current
@@ -396,7 +394,7 @@ fn curvature_seed(previous: f64, measured: f64, starting: bool) -> f64 {
 
 fn current_model(input: &Inputs) -> bool {
     let model = &input.model;
-    input.model_checks && !model.jetlink_latched && model.desired_curvature.is_finite()
+    input.model_checks && model.desired_curvature.is_finite()
 }
 
 // The runtime reuses the last decoded model between publications. Apply
@@ -718,9 +716,6 @@ mod centering_limits_tests {
         input.model_checks = false;
         assert_eq!(super::lane_signals(&input, true, false), off);
         input.model_checks = true;
-        input.model.jetlink_latched = true;
-        assert_eq!(super::lane_signals(&input, true, false), off);
-        input.model.jetlink_latched = false;
         input.car.can_timeout = true;
         assert_eq!(super::lane_signals(&input, true, false), off);
         input.car.can_timeout = false;

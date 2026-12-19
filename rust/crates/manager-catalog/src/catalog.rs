@@ -117,7 +117,6 @@ fn availability(name: &str) -> RustAvailability {
         }
         "feedbackd" => ("openpilot-feedbackd", "openpilot-feedbackd"),
         "hardwared" => ("openpilot-hardwared", "openpilot-hardwared"),
-        "jetlinkd" => ("openpilot-jetlink", "jetlinkd-rs"),
         "journald" => ("openpilot-journald", "journald-rs"),
         "joystick" => ("openpilot-control-tools", "openpilot-joystick"),
         "joystickd" => ("openpilot-control-tools", "openpilot-joystickd"),
@@ -600,15 +599,6 @@ pub fn catalog(config: ImportConfig) -> Vec<Descriptor> {
             false,
         ),
         Descriptor::new(
-            "jetlinkd",
-            Python {
-                module: "openpilot.selfdrive.modeld.jetlink.daemon",
-            },
-            Always,
-            config.tici,
-            true,
-        ),
-        Descriptor::new(
             "modem",
             Python {
                 module: "openpilot.system.hardware.tici.modem",
@@ -971,7 +961,13 @@ mod tests {
                 true
             }
         }
-        let comma = ["manage_athenad", "athenad", "uploader", "registration", "statsd_remote"];
+        let comma = [
+            "manage_athenad",
+            "athenad",
+            "uploader",
+            "registration",
+            "statsd_remote",
+        ];
         let mut seen_athenad = 0;
         for bits in 0..64u8 {
             let config = ImportConfig {
@@ -999,7 +995,11 @@ mod tests {
                             let wanted = descriptor.enabled
                                 && descriptor
                                     .predicate
-                                    .evaluate(State { started, not_car }, &mut AllOn(value), &mut AllPaths)
+                                    .evaluate(
+                                        State { started, not_car },
+                                        &mut AllOn(value),
+                                        &mut AllPaths,
+                                    )
                                     .unwrap_or(false);
                             assert!(!wanted, "{} would run", descriptor.name);
                         }
@@ -1007,7 +1007,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen_athenad, 64, "manage_athenad stays registered, disabled");
+        assert_eq!(
+            seen_athenad, 64,
+            "manage_athenad stays registered, disabled"
+        );
     }
 
     #[test]

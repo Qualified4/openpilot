@@ -4,7 +4,7 @@ pub mod messages;
 pub(crate) mod parameters;
 use crate::{cache::TimedCache, params::Read, Error};
 pub use input::{ControlState, Input, Panda};
-use openpilot_jetlink::status::StartupProgress;
+use openpilot_usbgpu::status::StartupProgress;
 pub use parameters::{CarConfig, ModelStatus, RealtimeParams, SlowParams};
 use serde::Serialize;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]

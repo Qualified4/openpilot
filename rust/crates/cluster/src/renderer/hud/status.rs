@@ -36,17 +36,13 @@ impl ClusterUiRenderer {
             && !cruise_set_visible(state)
             && state.lfa_active.is_none()
             && !state.egpu_active
-            && state.external_compute_label.is_empty()
         {
             return Ok(());
         }
         self.draw_network_status(state, TOP_STATUS_CENTER_Y + WIFI_STATUS_ICON_SIZE * 0.5)?;
-        let label = if state.egpu_active {
-            "eGPU"
-        } else {
-            &state.external_compute_label
-        };
-        self.draw_egpu_status(label)?;
+        if state.egpu_active {
+            self.draw_egpu_status("eGPU")?;
+        }
         self.draw_lfa_status_icon(state, TOP_STATUS_CENTER_Y + LFA_STATUS_ICON_SIZE * 0.5)
     }
     fn draw_egpu_status(&mut self, label: &str) -> Result<()> {

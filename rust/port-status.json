@@ -293,20 +293,6 @@
       "production_replaced": false
     },
     {
-      "name": "jetlinkd",
-      "source_kind": "PythonProcess",
-      "source_entrypoint": "openpilot.selfdrive.modeld.jetlink.daemon",
-      "status": "native_runtime_host_validated",
-      "native_dependencies": [
-        "Linux FunctionFS/configfs/USB controller",
-        "libc scheduler and signal mask",
-        "native Rust configfs provisioning via sudo and OS mount/id tools",
-        "Android platform application and ONNX Runtime 1.22.0"
-      ],
-      "runtime_scope": "native USB wire v2, local owner/RPC and warm-native model selection; isolated FIFO/socket/source oracle evidence only; real gadget, QCOM adapter execution, Android/device acceptance and manager selection pending",
-      "production_replaced": false
-    },
-    {
       "name": "journald",
       "source_kind": "PythonProcess",
       "source_entrypoint": "openpilot.system.journald",
@@ -479,7 +465,7 @@
         "native Rust msgq/VisionIPC",
         "trusted original CPU/QCOM model kernels"
       ],
-      "runtime_scope": "continuous internal driving model loop with native Jetlink worker/adapter and loss publication; USB/eGPU fallback, zero-copy, manager selection and whole-runtime/device acceptance pending",
+      "runtime_scope": "Internal driving model and USB eGPU inference with local recovery",
       "production_replaced": false
     },
     {

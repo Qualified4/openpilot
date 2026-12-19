@@ -30,4 +30,4 @@ uv run --no-project --python 3.12 --with 'onnxruntime-gpu[cuda,cudnn]==1.23.2' -
 uv run --no-project --python 3.12 --with 'onnxruntime==1.23.2' --with numpy --with psutil python rust/crates/usbgpu/desktop/check.py openpilot/selfdrive/modeld/models/driving_supercombo.onnx --provider cpu --frames 300
 ```
 
-다중 출력과 상태 전달은 모델 인자를 `tools/jetlink_model/fixtures/tiny_stateful.onnx`로 바꿔 확인한다. 기기용 크레이트의 전체 테스트에는 `device-inputs/usbgpu-models/`의 기존 설명 파일도 필요하다.
+다중 출력과 상태 전달은 모델 인자를 `rust/crates/usbgpu/tests/fixtures/tiny_stateful.onnx`로 바꿔 확인한다. 기기용 크레이트의 전체 테스트에는 `device-inputs/usbgpu-models/`의 기존 설명 파일도 필요하다.

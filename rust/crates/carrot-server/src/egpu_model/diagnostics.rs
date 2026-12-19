@@ -27,7 +27,7 @@ impl Telemetry {
     }
     pub fn recovery(&self) -> Result<Value, Error> {
         let path = self.root.join("carrot-egpu-recovery.json");
-        let value = openpilot_jetlink::status::read_recovery_bytes(&path)
+        let value = openpilot_usbgpu::status::read_recovery_bytes(&path)
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .and_then(|text| Value::parse(&text).ok());
         let Some(mut value) = value else {
@@ -59,20 +59,6 @@ impl Telemetry {
         } else {
             Value::Object(Vec::new())
         })
-    }
-    pub fn jetlink(&self) -> Result<Value, Error> {
-        use openpilot_jetlink::status;
-        let now = self.now()?;
-        let path = self.root.join("carrot-jetlink.json");
-        let value = status::diagnostics(
-            &status::read_json(&path),
-            &status::read_link(&path, now),
-            &status::read_fresh(&self.root.join("carrot-jetlink-model.json"), now),
-            now,
-        );
-        Ok(Value::parse(
-            &serde_json::to_string(&value).map_err(|error| Error::Source(error.to_string()))?,
-        )?)
     }
 }
 fn read(path: &Path) -> Option<Value> {

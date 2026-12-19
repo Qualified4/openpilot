@@ -155,7 +155,7 @@ impl UsbModel {
     pub fn set_navigation(&mut self, navigation: &[f32; 47]) -> Result<(), Error> {
         let map = openpilot_mapsd::output::changed_image(
             &mut self.last_map_render,
-            openpilot_jetlink::now_ns(),
+            crate::clock::timestamp()?,
         );
         self.client.set_navigation(navigation, map.as_deref())?;
         Ok(())

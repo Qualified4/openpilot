@@ -26,7 +26,7 @@
 | 계획·제어 | [`plannerd`](rust/crates/plannerd), [`radard`](rust/crates/radard), [`controlsd`](rust/crates/controlsd), [`selfdrived`](rust/crates/selfdrived), `locationd`, `paramsd`, `torqued` |
 | 화면·소리 | [`ui-application`](rust/crates/ui-application), [`mici-face`](rust/crates/mici-face), [`mici-face-wasm`](rust/crates/mici-face-wasm), [`soundd`](rust/crates/soundd) |
 | Carrot 연동 | [`carrot-server`](rust/crates/carrot-server) (Carrot Web 백엔드), [`carrot-man`](rust/crates/carrot-man) (내비·ADASIS 해석) |
-| eGPU·외부 추론 | [`usbgpu`](rust/crates/usbgpu) (USB GPU 런타임 이식, 진행 중), [`jetlink`](rust/crates/jetlink) (Android 태블릿 추론 실험) |
+| eGPU·외부 추론 | [`usbgpu`](rust/crates/usbgpu) (USB GPU 런타임 이식, 진행 중) |
 | 기록·업데이트 | `loggerd`, `deleter`, `updated`, [`runtime-installer`](rust/crates/runtime-installer), [`runtime-launcher`](rust/crates/runtime-launcher) |
 
 빌드·검사 명령은 [rust/README.md](rust/README.md), 이식 현황은 [Rust 런타임 안내](docs/user/ko/rust-port.md)를 참고하세요.
@@ -68,7 +68,6 @@
 |---|---|---|
 | USB 연결 eGPU | 내장 모델 외에 USB 연결 eGPU 모델을 사용할 수 있습니다. `drivingd`가 eGPU 워커를 준비해 넘겨받고, 실패하면 내장 경로를 유지한 채 제한된 횟수로 재시도합니다. 모델은 Carrot Web에서 선택합니다. | [복구 정책](rust/crates/drivingd/src/recovery_policy.rs) |
 | `usbgpu` | USB GPU 런타임을 Rust로 옮기는 중인 크레이트입니다. 현황과 검증 범위는 안내의 README를 참고하세요. | [usbgpu README](rust/crates/usbgpu/README.md) |
-| `jetlink` | Android 태블릿에서 모델을 실행하는 실험 경로이며 차량 사용 승인 단계가 아닙니다. | [Jetlink 안내](docs/user/ko/jetlink.md) |
 
 ### 차로 변경·깜빡이
 
@@ -94,7 +93,7 @@
 3. **Carrot Web에서 설정합니다.** CCNC 옵션은 **설정 → 차량·하드웨어 → CANFD·HDA**에 있습니다. [전체 설정 안내](docs/user/ko/settings.md)
 4. **반영 시점을 확인합니다.** 새 런타임은 재부팅 시 적용됩니다. 옵션별 기본값과 반영 시점은 설정 안내를 따릅니다.
 
-차선 분류, 주변 객체 표시, eGPU·Jetlink 경로에는 실험 기능이 포함됩니다. 차량과 주행 조건에 따라 인식 오류나 표시 지연이 생길 수 있습니다.
+차선 분류, 주변 객체 표시, eGPU 경로에는 실험 기능이 포함됩니다. 차량과 주행 조건에 따라 인식 오류나 표시 지연이 생길 수 있습니다.
 
 ## 문서·출처
 
