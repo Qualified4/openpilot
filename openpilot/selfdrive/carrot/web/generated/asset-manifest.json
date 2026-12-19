@@ -34,14 +34,14 @@
       "kind": "bundle",
       "source": "src/entries/nordic.js",
       "path": "js/generated/nordic.js",
-      "hash": "e648d46cfb43dd70159dec5c28ab09116617189ec5bd521ae3cc068190190299"
+      "hash": "e0cbd9873909429bd7460910767ccafc8d70aef40e05179d0d6de36e6436e71e"
     },
     {
       "id": "nordic.styles",
       "kind": "bundle",
       "source": "css/pages/shell.css",
       "path": "css/generated/nordic.css",
-      "hash": "912d7fe48de6542c4354ddcef346667604f88b36d1bf0a3494f8275a72674756"
+      "hash": "a0cd78c64b520542ea020e8daf431190bfd6aa3c7d2c1a601950ea9bb6362d3c"
     },
     {
       "id": "tools.runtime",

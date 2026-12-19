@@ -1720,6 +1720,41 @@ function highlightSettingSearchText(text, query) {
   return carrotSettingsRuntime.search.highlight(text, query, { escape: escapeHtml });
 }
 
+async function openRelatedSetting({ group, item }) {
+  const name = item.name;
+  const parent = item.detail_parent || name;
+  // The parent and its children may already be open, including in search results.
+  if (CURRENT_SETTING_DETAIL === parent && focusSettingItem(name)) return;
+  if (CURRENT_GROUP === SETTING_INLINE_SEARCH_GROUP) exitSettingInlineSearchSurface();
+  if (item.search_only) {
+    restoreSettingInlineSearch(name);
+    await applySettingInlineSearch(name);
+    group = SETTING_INLINE_SEARCH_GROUP;
+  } else {
+    revealNordicSetting(group, parent);
+  }
+  // A Fold group list has no visible controls. Go directly to the live detail.
+  pendingSettingFocus = item.detail_parent ? { group, name } : null;
+  await selectSettingDetail(group, parent, true, { nordicList: !item.search_only });
+}
+
+function appendRelatedSettings(row, item) {
+  if (!Array.isArray(item.related)) return;
+  const links = document.createElement("div");
+  links.className = "setting-related";
+  links.textContent = getUIText("setting_related", "Related settings");
+  for (const name of item.related) {
+    const target = findSettingItemByName(name);
+    if (!target || name === item.name || getSettingDerivedModel().getGroupMeta(target.group)?.category === "EXCLUDED") continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = getSettingDetailTitle(target.item);
+    button.onclick = () => openRelatedSetting(target).catch(error => showAppToast(error.message, { tone: "error" }));
+    links.appendChild(button);
+  }
+  if (links.childElementCount) row.appendChild(links);
+}
+
 async function selectSettingSearchEntry(entry) {
   try {
     expandNordicAdvanced(entry.originalGroup || entry.group);
@@ -1736,7 +1771,7 @@ async function selectSettingSearchEntry(entry) {
       return;
     }
     pendingSettingFocus = { group: entry.group, name: entry.name };
-    if (CURRENT_GROUP === entry.group && !CURRENT_SETTING_DETAIL && screenItems && screenItems.style.display !== "none") {
+    if (!detailParent && CURRENT_GROUP === entry.group && !CURRENT_SETTING_DETAIL && screenItems && screenItems.style.display !== "none") {
       focusSettingItem(entry.name);
       return;
     }
@@ -1748,7 +1783,7 @@ async function selectSettingSearchEntry(entry) {
         focusSettingItem(entry.name);
         return;
       }
-      await activateSettingGroup(entry.group, true);
+      if (CURRENT_GROUP !== entry.group) await activateSettingGroup(entry.group, true);
       await selectSettingDetail(entry.group, detailParent, true);
       return;
     }
@@ -2882,6 +2917,7 @@ async function renderItems(group, options = {}) {
 
     el.appendChild(top);
     el.appendChild(d);
+    if (detailMode) appendRelatedSettings(el, p);
 
     const cur = (name in values) ? values[name] : defaultValue;
     if (useRuler) {
@@ -3356,7 +3392,10 @@ async function renderItems(group, options = {}) {
   syncSettingLiveRefresh();
 
   if (pendingSettingFocus?.group === group) {
-    requestAnimationFrame(() => focusSettingItem(pendingSettingFocus.name));
+    const pending = pendingSettingFocus;
+    requestAnimationFrame(() => {
+      if (pendingSettingFocus === pending && renderToken === settingRenderToken) focusSettingItem(pending.name);
+    });
     return;
   }
 

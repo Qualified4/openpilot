@@ -257,3 +257,67 @@ test("lead decel gap settings format x100 values as m/s²", () => {
   assert.equal(context.formatSettingDisplayValue(p, 650), "6.50 m/s²");
   assert.equal(context.formatSettingDisplayValue(p, 800), "8.00 m/s²");
 });
+
+test("the related catalog contains only present, unique controls and preserves individual steering torque", () => {
+  const { params } = JSON.parse(readFileSync(new URL("../../carrot_settings.json", root), "utf8"));
+  const catalog = new Map(params.map(item => [item.name, item]));
+  const linked = params.filter(item => item.related);
+  assert.equal(linked.length, 54);
+  assert.equal(linked.flatMap(item => item.related).length, 61);
+  for (const { name, related } of linked) {
+    assert.ok(related.length && new Set(related).size === related.length);
+    for (const target of related) assert.ok(target !== name && catalog.has(target), target);
+  }
+  const torque = catalog.get("LateralTorqueCustom");
+  assert.deepEqual(torque.related, ["LateralTorqueAccelFactor", "LateralTorqueFriction"]);
+  for (const target of torque.related) assert.equal(catalog.get(target).detail_parent, undefined);
+});
+
+test("related links focus children, open Fold details, and respect hidden and search-only controls", async () => {
+  const calls = [];
+  const element = () => ({
+    children: [],
+    get childElementCount() { return this.children.length; },
+    appendChild(node) { this.children.push(node); },
+  });
+  const targets = {
+    Child: { group: "Turns", item: { name: "Child", title: "거리", detail_parent: "ATC" } },
+    Signal: { group: "Signals", item: { name: "Signal", title: "깜박이" } },
+    Hidden: { group: "Hidden", item: { name: "Hidden" } },
+    Extra: { group: "Safety", item: { name: "Extra", title: "예외", search_only: true } },
+  };
+  const context = vm.createContext({
+    document: { createElement: element }, getUIText: () => "관련 설정",
+    CURRENT_GROUP: "Turns", CURRENT_SETTING_DETAIL: "ATC", SETTING_INLINE_SEARCH_GROUP: "Search",
+    findSettingItemByName: name => targets[name], getSettingDetailTitle: item => item.title,
+    getSettingDerivedModel: () => ({ getGroupMeta: group => ({ category: group === "Hidden" ? "EXCLUDED" : "GENERAL" }) }),
+    pendingSettingFocus: null,
+    selectSettingDetail(group, parent, push, options) { calls.push(["detail", group, parent, options.nordicList]); },
+    focusSettingItem(name) { calls.push(["focus", name]); return true; },
+    revealNordicSetting(group, name) { calls.push(["reveal", group, name]); },
+    exitSettingInlineSearchSurface() { calls.push(["exit"]); },
+    restoreSettingInlineSearch(name) { calls.push(["restore", name]); },
+    applySettingInlineSearch(name) { calls.push(["search", name]); },
+  });
+  for (const name of ["openRelatedSetting", "appendRelatedSettings"]) {
+    vm.runInContext(functionSource(settings, name), context);
+  }
+  const row = element();
+  context.appendRelatedSettings(row, { name: "ATC", related: ["Child", "Unknown", "Hidden", "Signal", "Extra"] });
+  const links = row.children[0].children;
+  assert.deepEqual(links.map(button => button.textContent), ["거리", "깜박이", "예외"]);
+  await links[0].onclick();
+  context.CURRENT_SETTING_DETAIL = "Other";
+  await links[0].onclick();
+  assert.equal(context.pendingSettingFocus.name, "Child");
+  context.CURRENT_GROUP = "Search";
+  await links[1].onclick();
+  context.CURRENT_GROUP = "Signals";
+  await links[2].onclick();
+  assert.equal(context.pendingSettingFocus, null);
+  assert.deepEqual(calls, [
+    ["focus", "Child"], ["reveal", "Turns", "ATC"], ["detail", "Turns", "ATC", true],
+    ["exit"], ["reveal", "Signals", "Signal"], ["detail", "Signals", "Signal", true],
+    ["restore", "Extra"], ["search", "Extra"], ["detail", "Search", "Extra", false],
+  ]);
+});

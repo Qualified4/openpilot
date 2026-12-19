@@ -178,7 +178,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 .fold-services progress::-webkit-progress-bar { background: var(--nordic-line); border-radius: 8px; }
 .fold-services progress::-webkit-progress-value { background: var(--nordic-accent); border-radius: 8px; }
 .fold-egpu:has(progress:not([hidden])) strong { color: var(--nordic-accent); }
-.fold-services .fold-vpn::before { content: ""; width: 21px; height: 21px; flex: none; background: radial-gradient(circle, currentColor 2px, transparent 3px) 0 0/7px 7px; }
+.fold-services .fold-vpn svg { flex: none; }
 #pageTools .device-shortcuts { grid-template-columns: repeat(5,minmax(0,1fr)); }
 #pageTools .device-shortcuts > button.btn { flex-direction: column; min-height: 84px; padding: 8px 2px; font-size: 14px; color: var(--nordic-text); }
 #pageTools .device-shortcuts > .device-console { grid-column: auto; }

@@ -362,6 +362,30 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #pageSetting .setting-screen-items--detail .setting .descr { color: var(--nordic-secondary); }
 #pageSetting .setting-screen-items--detail .setting-actions { margin-top: 12px; }
 #pageSetting .setting-screen-items--detail .setting-actions .setting-default-reset { width: 100%; }
+#pageSetting .setting-screen-items--detail .setting.is-focus-hit { border-color: var(--nordic-accent); }
+.setting-related {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 16px;
+  margin-top: 8px;
+  color: var(--nordic-secondary);
+  font-size: .875rem;
+}
+.setting-related button {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  color: var(--nordic-accent);
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
 .nordic-setting-notes { margin-top: 8px; font-size: .825rem; color: var(--nordic-secondary); }
 .nordic-setting-notes summary { min-height: 44px; align-content: center; cursor: pointer; }
 .nordic-setting-notes p { margin-top: 0; white-space: pre-line; overflow-wrap: anywhere; }

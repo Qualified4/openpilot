@@ -63,3 +63,14 @@ test("device card reads per-core usage and temperatures from a binary deviceStat
   assert.deepEqual(decoded.cpuTempC, [42, 46]);
   assert.deepEqual(decoded.cpuUsagePercent, [13, 37, 22, 64, 30, 25, 45, 20]);
 });
+
+test("the shared Tailscale icon lights only the middle row and bottom center", () => {
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const icon = html.match(/class="fold-vpn">\s*<svg[^>]*>([\s\S]*?)<\/svg>/)[1];
+  const dots = opacity => {
+    const group = icon.split(`<g opacity="${opacity}">`)[1].split("</g>")[0];
+    return Array.from(group.matchAll(/<circle cx="(\d+)" cy="(\d+)"/g), match => match.slice(1).map(Number));
+  };
+  assert.deepEqual(dots(1), [[4, 12], [12, 12], [20, 12], [12, 20]]);
+  assert.deepEqual(dots(0.28), [[4, 4], [12, 4], [20, 4], [4, 20], [20, 20]]);
+});

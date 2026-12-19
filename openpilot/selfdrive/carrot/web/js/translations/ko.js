@@ -961,6 +961,7 @@ window.CarrotTranslations.register("ko", {
     setting_favorite_added: "즐겨찾기에 추가됨",
     setting_favorite_removed: "즐겨찾기에서 삭제됨",
     setting_favorites_save_failed: "즐겨찾기 저장 실패",
+    setting_related: "관련 설정",
     setting_doc_title: "상세 설명",
     setting_doc_loading: "설명서를 불러오는 중...",
     setting_doc_load_failed: "상세 설명을 불러오지 못했습니다.",

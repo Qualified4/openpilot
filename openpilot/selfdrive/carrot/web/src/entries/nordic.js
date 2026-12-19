@@ -10,6 +10,13 @@ function expandNordicAdvanced(group) {
   renderGroups({ animateGroups: false });
 }
 
+function revealNordicSetting(group, target) {
+  const rows = document.querySelectorAll("#nordicMaster [data-nordic-setting]");
+  if (!Array.from(rows).some(row => row.dataset.nordicSetting === target)) {
+    section = settingSection(group, target);
+  }
+}
+
 async function openNordicSetting(name, { replaceHistory = false } = {}) {
   showPage("setting", !replaceHistory);
   await loadSettings();
@@ -19,10 +26,7 @@ async function openNordicSetting(name, { replaceHistory = false } = {}) {
   expandNordicAdvanced(entry.group);
   const group = entry.searchOnly ? SETTING_INLINE_SEARCH_GROUP : entry.group;
   const target = entry.detailParent || name;
-  if (!entry.searchOnly && !Array.from(document.querySelectorAll("#nordicMaster [data-nordic-setting]"))
-      .some(row => row.dataset.nordicSetting === target)) {
-    section = settingSection(entry.group, target);
-  }
+  if (!entry.searchOnly) revealNordicSetting(group, target);
   if (entry.searchOnly) await applySettingInlineSearch(entry.name, { pushHistory: !replaceHistory });
   else await activateSettingGroup(group, !replaceHistory, { animateItems: false });
   await selectSettingDetail(group, target, !replaceHistory);
@@ -755,7 +759,7 @@ window.addEventListener("carrot:languagechange", () => {
   if (CURRENT_PAGE === "home") refreshNordicHome({ full: true }).catch(() => {});
 });
 
-Object.assign(globalThis, { expandNordicAdvanced, renderNordicMaster, paintNordicRow, refreshNordicRecent, confirmNordicSwitch });
+Object.assign(globalThis, { expandNordicAdvanced, revealNordicSetting, renderNordicMaster, paintNordicRow, refreshNordicRecent, confirmNordicSwitch });
 
 globalThis.CarrotGlobalSearch = createGlobalSearch({
   text: (...args) => getUIText(...args),

@@ -870,6 +870,7 @@ window.CarrotTranslations.register("zh", {
     setting_favorite_added: "已添加到收藏",
     setting_favorite_removed: "已从收藏中移除",
     setting_favorites_save_failed: "保存收藏失败",
+    setting_related: "相关设置",
     setting_doc_title: "详细说明",
     setting_doc_loading: "正在加载说明...",
     setting_doc_load_failed: "无法加载详细说明。",
