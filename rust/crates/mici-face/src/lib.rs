@@ -18,6 +18,7 @@ pub mod rig;
 pub mod scene;
 pub mod signals;
 pub mod targets;
+pub mod variation;
 pub mod yoke;
 mod yoke_data;
 

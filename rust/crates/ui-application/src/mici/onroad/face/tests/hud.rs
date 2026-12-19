@@ -1588,3 +1588,44 @@ fn blind_spot_lines_allocate_nothing() {
         assert!(i < 200 || made == 0, "frame {i}: {made}");
     }
 }
+
+#[test]
+fn repeat_presses_cycle_each_calm_demo_and_keep_switches_unchanged() {
+    use openpilot_mici_face::variation::Variation;
+    let mut player = Player::new();
+    let mut advance = |action: &str, seconds: f64| {
+        player.press(action);
+        for _ in 0..(seconds * 20.).round() as usize {
+            player.draw(0.05, &mut Host::over(Null));
+        }
+        (
+            player.face.output.expect("demo"),
+            player.face.player.rig.targets,
+        )
+    };
+    for pick in Variation::ALL.into_iter().chain([Variation::Current]) {
+        for (action, secs, scene) in [
+            ("drive_calm", 1.8, Scene::Cruise),
+            ("lead", 1.8, Scene::Lead),
+            ("drive_stop", 2.5, Scene::Stop),
+            ("hold", 1.8, Scene::Hold),
+            ("stop_doze", 2.5, Scene::Stop),
+            ("go", 2.5, Scene::Go),
+            ("greet_morning", 1., Scene::Greeting),
+            ("greet_day", 1., Scene::Greeting),
+            ("greet_evening", 1., Scene::Greeting),
+            ("greet_night", 5., Scene::Ready),
+            ("eye_driver", 1., Scene::GazeMatch),
+            ("eye_passenger", 1., Scene::GazeMatch),
+        ] {
+            let (out, pose) = advance(action, secs);
+            assert_eq!(out.scene, scene, "{action}");
+            assert_eq!(pose.variation, Some(pick), "{action}");
+        }
+        for (action, key) in [("engage", F::Star), ("disengage", F::Xx)] {
+            let (_, pose) = advance(action, 1.3);
+            assert_eq!(pose.variation, None);
+            assert_eq!(pose.face[key as usize], 1.);
+        }
+    }
+}

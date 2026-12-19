@@ -13,6 +13,7 @@ use super::{
     scene::Scene,
     signals::{Gear, Signals, Source, Wifi, NO_ENTRY_GENERIC},
 };
+use openpilot_mici_face::variation::Variation;
 use std::{
     fs,
     io::Read,
@@ -131,6 +132,23 @@ pub enum DemoAction {
     Show(Scene),
     Sequence(Sequence),
 }
+
+// Counters are per button, so switching demos never skips an expression.
+// The Ready preview shares the greeting buttons’ post-action hold.
+const VARIED: [DemoAction; 12] = [
+    DemoAction::DriveCalm,
+    DemoAction::Show(Scene::Lead),
+    DemoAction::Sequence(Sequence::Stop),
+    DemoAction::Sequence(Sequence::Hold),
+    DemoAction::Sequence(Sequence::Doze),
+    DemoAction::Sequence(Sequence::Go),
+    DemoAction::GreetMorning,
+    DemoAction::GreetDay,
+    DemoAction::GreetEvening,
+    DemoAction::GreetNight,
+    DemoAction::EyeDriver,
+    DemoAction::EyePassenger,
+];
 
 impl DemoAction {
     pub fn parse(id: &str) -> Option<Self> {
@@ -323,6 +341,9 @@ impl DemoAction {
             Self::EgpuOn => EGPU_LOADING_SECS + 3.0,
             Self::EgpuOff => EGPU_FAIL_SECS,
             Self::Sequence(Sequence::Doze) => 16.0,
+            Self::DriveCalm
+            | Self::Show(Scene::Lead)
+            | Self::Sequence(Sequence::Stop | Sequence::Hold) => 8.0,
             Self::Sequence(Sequence::GaugeDrop) | Self::Show(Scene::EgpuFail) => 5.8,
             Self::Show(Scene::Boot) => BOOT_SECS + shot_timing(Scene::Wake).1,
             Self::Show(scene @ (Scene::Aeb | Scene::Fcw)) => {
@@ -349,7 +370,6 @@ impl DemoAction {
             | Self::BumpSlow
             | Self::SchoolSlow
             | Self::CurveSlow
-            | Self::DriveCalm
             | Self::LaneLeft
             | Self::LaneRight
             | Self::BsdLeft
@@ -374,6 +394,7 @@ struct ActiveDemo {
     action: DemoAction,
     start: f64,
     gaze_variant: SeatGazeVariant,
+    variation: Variation,
     // Only multi-step drives need history. Never feed synthetic events to the live director.
     drive: Option<Box<DemoDrive>>,
 }
@@ -609,8 +630,7 @@ pub struct FaceDemo {
     active: bool,
     current: Option<ActiveDemo>,
     idle_since: Option<f64>,
-    driver_variant_idx: usize,
-    passenger_variant_idx: usize,
+    presses: [u8; VARIED.len()],
     read_buf: [u8; MAX_CMD_BYTES],
 }
 
@@ -634,10 +654,52 @@ impl FaceDemo {
             active: false,
             current: None,
             idle_since: None,
-            driver_variant_idx: 0,
-            passenger_variant_idx: 0,
+            presses: [0; VARIED.len()],
             read_buf: [0; MAX_CMD_BYTES],
         }
+    }
+
+    fn next_variation(&mut self, action: DemoAction) -> (Variation, SeatGazeVariant) {
+        let Some(index) = VARIED.iter().position(|a| *a == action) else {
+            return (Variation::Current, SeatGazeVariant::Smile);
+        };
+        let count = usize::from(self.presses[index]);
+        self.presses[index] = self.presses[index].wrapping_add(1);
+        // Each visit to Current advances the original four seat-specific reactions.
+        let gaze =
+            SeatGazeVariant::ALL[(count / Variation::ALL.len()) % SeatGazeVariant::ALL.len()];
+        (Variation::ALL[count % Variation::ALL.len()], gaze)
+    }
+
+    pub(super) fn variation(&self, now: f64, out: &Output) -> (Variation, f32) {
+        let Some(cur) = &self.current else {
+            return (Variation::Current, 0.0);
+        };
+        let elapsed = (now - cur.start).max(0.0);
+        let duration = cur.action.duration(cur.gaze_variant);
+        if elapsed >= duration {
+            return if matches!(
+                cur.action,
+                DemoAction::GreetMorning
+                    | DemoAction::GreetDay
+                    | DemoAction::GreetEvening
+                    | DemoAction::GreetNight
+            ) {
+                (cur.variation, (elapsed - duration) as f32)
+            } else {
+                (Variation::Current, 0.0)
+            };
+        }
+        let age = match (cur.action, out.scene) {
+            (DemoAction::DriveCalm, _)
+            | (DemoAction::Show(Scene::Lead), _)
+            | (DemoAction::Sequence(Sequence::Hold), _) => elapsed as f32,
+            (DemoAction::Sequence(Sequence::Stop), Scene::Stop) => out.t,
+            (_, Scene::Go | Scene::GazeMatch | Scene::Greeting) => out.t,
+            (DemoAction::Sequence(Sequence::Doze), _) => elapsed as f32,
+            _ => return (Variation::Current, 0.0),
+        };
+        (cur.variation, age)
     }
 
     pub fn is_active(&self) -> bool {
@@ -718,30 +780,14 @@ impl FaceDemo {
                                             return DemoTransition::None;
                                         }
                                         ParsedCommand::Action(action) => {
-                                            let gaze_variant = match action {
-                                                DemoAction::EyeDriver => {
-                                                    let v = SeatGazeVariant::ALL[self
-                                                        .driver_variant_idx
-                                                        % SeatGazeVariant::ALL.len()];
-                                                    self.driver_variant_idx =
-                                                        self.driver_variant_idx.wrapping_add(1);
-                                                    v
-                                                }
-                                                DemoAction::EyePassenger => {
-                                                    let v = SeatGazeVariant::ALL[self
-                                                        .passenger_variant_idx
-                                                        % SeatGazeVariant::ALL.len()];
-                                                    self.passenger_variant_idx =
-                                                        self.passenger_variant_idx.wrapping_add(1);
-                                                    v
-                                                }
-                                                _ => SeatGazeVariant::Smile,
-                                            };
+                                            let (variation, gaze_variant) =
+                                                self.next_variation(action);
                                             self.active = true;
                                             self.current = Some(ActiveDemo {
                                                 action,
                                                 start: now,
                                                 gaze_variant,
+                                                variation,
                                                 drive: match action {
                                                     DemoAction::Sequence(seq) => {
                                                         Some(seq.prepare())

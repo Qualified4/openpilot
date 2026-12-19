@@ -319,6 +319,8 @@ pub struct Targets {
     pub halo_col: Option<Rgb>,
     /// What the face's own life (`life.rs`) may add this frame.
     pub life: LifeCue,
+    /// Which script owns the eyes this frame, if any.
+    pub variation: Option<crate::variation::Variation>,
 }
 
 impl Targets {
@@ -410,6 +412,7 @@ impl Default for Targets {
             sweat_count: 0,
             halo_col: None,
             life: LifeCue::default(),
+            variation: None,
         }
     }
 }

@@ -7,6 +7,7 @@ use super::{
     rig::{Rig, F},
     signals::Signals,
     targets::{targets, DAY},
+    variation::{self, Variation},
     yoke,
 };
 
@@ -60,12 +61,21 @@ impl FacePlayer {
     /// `Signals::started_time` count in. Going back, or more than a second ahead, restarts the scenes.
     pub fn step_at(&mut self, now: f64, signals: &Signals) -> Output {
         let out = self.director.step(now, *signals);
-        self.show(now, &out);
+        self.advance(now, &out, None);
         out
     }
 
     /// Moves the rig towards an output made elsewhere (the offroad demos).
     pub fn show(&mut self, now: f64, out: &Output) {
+        self.show_demo(now, out, Variation::Current, out.t);
+    }
+
+    /// Preview a specific expression using seconds since the demo gesture began.
+    pub fn show_demo(&mut self, now: f64, out: &Output, pick: Variation, elapsed: f32) {
+        self.advance(now, out, Some((pick, elapsed)));
+    }
+
+    fn advance(&mut self, now: f64, out: &Output, demo: Option<(Variation, f32)>) {
         // The director restarts its scenes on a clock that goes back or jumps (a seek); life's
         // gestures, delay line and seed restart with them.
         if self.last.is_some_and(|last| {
@@ -85,7 +95,17 @@ impl FacePlayer {
         if self.clock >= CLOCK_WRAP {
             self.clock -= CLOCK_WRAP;
         }
-        self.rig.update(dt as f32, out.t, targets(out, &DAY));
+        let mut pose = targets(out, &DAY);
+        if let Some((pick, elapsed)) = demo {
+            variation::demo(&mut pose, out, pick, elapsed);
+        } else {
+            if self.rig.life.seeded_for(pose.life.seed) == Some(false) {
+                self.rig.restart_life();
+            }
+            self.rig.life.ensure_seed(pose.life.seed);
+            self.rig.life.schedule.vary(&mut pose, out, dt as f32);
+        }
+        self.rig.update(dt as f32, out.t, pose);
         // The section cheer waits until the number has really landed, however slow the frames.
         self.director
             .set_number_rest(self.rig.v(F::Nm) < NUMBER_REST);

@@ -701,6 +701,29 @@ impl Rig {
         for (spring, target) in self.face.iter_mut().zip(targets.face) {
             spring.t = if target.is_finite() { target } else { spring.t };
         }
+        // A lane change or warning owns the eyes immediately. Flush the delayed
+        // smile too, otherwise it can reappear two frames after the wink is gone.
+        let cut_variation = self.targets.variation.is_some()
+            && (targets.urgent || targets.life.scene == crate::scene::Scene::Lane);
+        if cut_variation {
+            self.lag.reset();
+            for key in [
+                F::Ln,
+                F::LnL,
+                F::LnR,
+                F::Cv,
+                F::LbL,
+                F::LbR,
+                F::LidB,
+                F::Star,
+                F::Xx,
+                F::Rot,
+            ] {
+                let spring = &mut self.face[key as usize];
+                spring.x = spring.t;
+                spring.v = 0.0;
+            }
+        }
         self.live(dt, &targets);
         for (spring, target) in self.props.iter_mut().zip(targets.props) {
             spring.t = if target.is_finite() { target } else { 0.0 };
@@ -716,9 +739,18 @@ impl Rig {
         // Temporary reactions borrow the eyes without resetting physical stop time.
         // Reverse the same blend on return, including a reaction interrupted mid-blend.
         if let Some(pose) = &mut targets.sleep {
+            let previous = self.doze_weight();
             let direction = if targets.interrupt_doze { 1.0 } else { -1.0 };
             self.doze_pause = clamp(self.doze_pause + direction * dt / 0.3, 0.0, 1.0);
-            let weight = self.doze_weight();
+            let mut weight = self.doze_weight();
+            // Blend out the lean actually on screen, even mid-nod. The default
+            // sleeping timeline can be facing the opposite direction.
+            if targets.interrupt_doze && previous > 0.0 {
+                if let Some(shown) = self.targets.sleep {
+                    *pose = shown;
+                    weight /= previous;
+                }
+            }
             pose.closure *= weight;
             pose.pitch *= weight;
             pose.roll *= weight;
@@ -818,7 +850,7 @@ impl Rig {
             star.x = 0.0;
             star.v = 0.0;
         }
-        if targets.cheer_cut || targets.urgent {
+        if targets.cheer_cut || targets.urgent || cut_variation {
             for index in [p::BLUSH, p::SPARK] {
                 let spring = &mut self.props[index];
                 spring.x = 0.;

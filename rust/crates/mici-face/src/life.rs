@@ -113,7 +113,7 @@ pub enum Gesture {
 }
 
 impl Gesture {
-    const ALL: [Gesture; 7] = [
+    pub(crate) const ALL: [Gesture; 7] = [
         Gesture::Tilt,
         Gesture::Yawn,
         Gesture::Sigh,
@@ -210,6 +210,7 @@ impl Blink {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Life {
+    pub(crate) schedule: crate::variation::Schedule,
     rng: u64,
     seed: u64,
     seeded: bool,
@@ -270,6 +271,7 @@ impl Default for Life {
 impl Life {
     pub fn new() -> Self {
         Self {
+            schedule: Default::default(),
             rng: 0x9E37_79B9_7F4A_7C15,
             seed: 0,
             seeded: false,
@@ -319,14 +321,18 @@ impl Life {
 
     /// xorshift64, in [0, 1).
     pub fn unit(&mut self) -> f32 {
-        let mut x = self.rng;
+        Self::next_unit(&mut self.rng)
+    }
+
+    pub(crate) fn next_unit(state: &mut u64) -> f32 {
+        let mut x = *state;
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
         if x == 0 {
             x = 0x9E37_79B9_7F4A_7C15;
         }
-        self.rng = x;
+        *state = x;
         (x >> 40) as f32 / (1u64 << 24) as f32
     }
 
@@ -534,6 +540,55 @@ impl Life {
         Gesture::Tilt
     }
 
+    pub(crate) fn ensure_seed(&mut self, seed: u64) {
+        if self.seeded && seed != self.seed {
+            // another drive: start over from its own seed
+            *self = Life::new();
+        }
+        if !self.seeded {
+            self.seed = seed;
+            self.rng = seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x9E37_79B9_7F4A_7C15;
+            self.seeded = true;
+            for _ in 0..4 {
+                self.unit();
+            }
+            // Independent stream: scene choices must not change with the frame rate
+            // or with how many natural blinks a scripted blink suppressed.
+            self.schedule.seed(self.rng);
+            self.next_blink = 1.0 + 2.5 * self.unit();
+            self.gesture_wait = GESTURE_MIN + GESTURE_SPREAD * self.unit();
+            self.seat_wait = SEAT_LOOK_MIN + SEAT_LOOK_SPREAD * self.unit();
+        }
+    }
+
+    // The old timer paused during the gesture. Allow for that pause without
+    // adding the full length of a new script to the 65 s ceiling. Reserve a
+    // frame for rounding at the rig's maximum step.
+    fn gesture_due(&mut self, dt: f32) -> bool {
+        self.gesture_wait -= dt;
+        if self.gesture_wait > 0.0 {
+            return false;
+        }
+        self.gesture_wait = (GESTURE_MIN + GESTURE_SPREAD * self.unit() + Gesture::LONGEST)
+            .min(GESTURE_MIN + GESTURE_SPREAD - 0.25);
+        true
+    }
+
+    fn start_gesture(&mut self, cue: &LifeCue) {
+        if self.schedule.idle() && self.schedule.start_idle() {
+            return;
+        }
+        self.gesture = self.pick_gesture(cue);
+        self.gesture_age = 0.0;
+        self.gesture_side = if self.unit() < 0.5 { -1.0 } else { 1.0 };
+        if matches!(self.gesture, Gesture::Sigh | Gesture::Yawn) {
+            self.deep = 1.0;
+        }
+        if self.gesture == Gesture::Chase {
+            self.saccade = 0.32;
+        }
+    }
+
     /// Advances by `dt`. `on`: the scene lets life decorate the face this frame.
     pub fn step(&mut self, dt: f32, cue: &LifeCue, on: bool) {
         let dt = if dt.is_finite() {
@@ -554,21 +609,7 @@ impl Life {
             },
             ..*cue
         };
-        if self.seeded && cue.seed != self.seed {
-            // another drive: start over from its own seed
-            *self = Life::new();
-        }
-        if !self.seeded {
-            self.seed = cue.seed;
-            self.rng = cue.seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x9E37_79B9_7F4A_7C15;
-            self.seeded = true;
-            for _ in 0..4 {
-                self.unit();
-            }
-            self.next_blink = 1.0 + 2.5 * self.unit();
-            self.gesture_wait = GESTURE_MIN + GESTURE_SPREAD * self.unit();
-            self.seat_wait = SEAT_LOOK_MIN + SEAT_LOOK_SPREAD * self.unit();
-        }
+        self.ensure_seed(cue.seed);
         if cue.started && !cue.stopped {
             self.drive_secs = (self.drive_secs + dt).min(1.0e6);
         }
@@ -733,6 +774,9 @@ impl Life {
         }
 
         if !on {
+            if self.schedule.idle_without_offsets() && self.gesture_due(dt) {
+                self.schedule.start_idle();
+            }
             self.clear_transients();
             return;
         }
@@ -784,6 +828,7 @@ impl Life {
             self.seat_look = (look.age < look.secs && seen).then_some(look);
         } else if self.seat_wait <= 0.0
             && self.gesture == Gesture::None
+            && !self.schedule.scripted()
             && self.neutral
             && self.valence.abs() < 0.15
             && self.arousal < 0.2
@@ -801,22 +846,18 @@ impl Life {
             self.seat_wait = SEAT_LOOK_MIN + SEAT_LOOK_SPREAD * self.unit();
         }
         // a seat glance falling due keeps the gestures back, so none can push it past its window
-        let seat_due = (cue.seats.0 || cue.seats.1) && self.seat_wait < Gesture::LONGEST;
-        if self.gesture == Gesture::None && self.seat_look.is_none() && !seat_due && cue.idle {
-            let rate = if Self::morning(cue) { 1.2 } else { 1.0 };
-            self.gesture_wait -= dt * rate;
-            if self.gesture_wait <= 0.0 {
-                self.gesture = self.pick_gesture(cue);
-                self.gesture_age = 0.0;
-                self.gesture_side = if self.unit() < 0.5 { -1.0 } else { 1.0 };
-                self.gesture_wait = GESTURE_MIN + GESTURE_SPREAD * self.unit();
-                if matches!(self.gesture, Gesture::Sigh | Gesture::Yawn) {
-                    self.deep = 1.0;
-                }
-                if self.gesture == Gesture::Chase {
-                    self.saccade = 0.32;
-                }
-            }
+        let reserved = if self.schedule.idle() {
+            crate::variation::IDLE_SECS
+        } else {
+            Gesture::LONGEST
+        };
+        let seat_due = (cue.seats.0 || cue.seats.1) && self.seat_wait < reserved;
+        if (cue.idle || self.schedule.idle())
+            && self.seat_look.is_none()
+            && !seat_due
+            && self.gesture_due(dt)
+        {
+            self.start_gesture(cue);
         }
         if cue.section && self.gesture == Gesture::Smile {
             self.gesture = Gesture::None;
@@ -2164,3 +2205,6 @@ mod preview {
         std::fs::write(path, raster.png()).expect("png");
     }
 }
+
+#[cfg(test)]
+mod variations;

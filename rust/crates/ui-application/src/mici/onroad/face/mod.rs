@@ -464,7 +464,8 @@ impl FaceView {
     ) -> Result<usize, Error> {
         let out = if !signals.started && self.demo.is_active() {
             let out = self.demo.step(now);
-            self.player.show(now, &out);
+            let (pick, age) = self.demo.variation(now, &out);
+            self.player.show_demo(now, &out, pick, age);
             out
         } else {
             self.player.step_at(now, &signals)
