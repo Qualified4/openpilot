@@ -302,10 +302,7 @@ mod tests {
     use super::*;
     use crate::brands::hyundai::{bus::CanBus, flags};
 
-    #[test]
-    fn committing_every_frame_keeps_the_state_builder_one_car_state_large() {
-        // Given a CAN-FD Sonata state and a CarState with lists, like card's 100 Hz loop.
-        let dir = tempfile::tempdir().unwrap();
+    fn canfd_state(dir: &Path) -> State {
         let dbc = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../opendbc_repo/opendbc/dbc/hyundai_canfd_generated.dbc");
         let config = CarConfig {
@@ -325,7 +322,85 @@ mod tests {
             fingerprints: &[],
             now_ns: 0,
         };
-        let mut state = State::new(config, Params::open(dir.path(), "d").unwrap(), can).unwrap();
+        State::new(config, Params::open(dir, "d").unwrap(), can).unwrap()
+    }
+
+    fn hda_tick(state: &mut State, now: u64, country: Option<u16>) -> bool {
+        // Keep ECAN live so only the HDA message age can expire.
+        let bus = state.config.bus.ecan;
+        let mut frames = vec![openpilot_can::Frame {
+            address: 0x4b4,
+            bus,
+            data: vec![0; 8],
+        }];
+        if let Some(country) = country {
+            frames.push(openpilot_can::Frame {
+                address: 0x4a3,
+                bus,
+                // DBC: CountryCode starts at bit 16, TunnelExist at bit 38.
+                data: ((u64::from(country) << 16) | (1 << 38))
+                    .to_le_bytes()
+                    .to_vec(),
+            });
+        }
+        let message = state
+            .update(
+                &[Packet {
+                    mono_time: now,
+                    frames,
+                }],
+                now,
+            )
+            .unwrap();
+        message
+            .get_root_as_reader::<car_state::Reader>()
+            .unwrap()
+            .get_navi_tunnel()
+    }
+
+    #[test]
+    fn late_hda_waits_for_country_and_tunnel_tracks_fresh_receipts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = canfd_state(dir.path());
+        assert!(state.inputs.pt.states[&0x4a3].ignore_alive);
+        state.settings.put_bool("ControlsReady", true).unwrap();
+        state.monitor.count = 121;
+        assert!(!hda_tick(&mut state, 10_000_000, None));
+        assert!(!state.inputs.captures.contains_key("hda_info_4a3"));
+        assert!(!hda_tick(&mut state, 20_000_000, None));
+        assert!(state.inputs.captures.contains_key("hda_info_4a3"));
+        assert_eq!(state.inputs.captured_stamp("hda_info_4a3"), 0);
+        assert!(state.time_zone.is_none() && state.zone.is_none());
+
+        let now = 30_000_000;
+        assert!(hda_tick(&mut state, now, Some(410)));
+        assert_eq!(state.time_zone, Some("Asia/Seoul"));
+        assert!(state.zone.is_some());
+        assert!(hda_tick(&mut state, now + 1_000_000_000, None));
+        assert!(!hda_tick(&mut state, now + 1_000_000_001, None));
+        assert!(hda_tick(&mut state, now + 1_200_000_000, Some(0)));
+        assert_eq!(state.time_zone, Some("Asia/Seoul"));
+    }
+
+    #[test]
+    fn actual_zero_country_before_capture_selects_utc_at_frame_123() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = canfd_state(dir.path());
+        state.settings.put_bool("ControlsReady", true).unwrap();
+        state.monitor.count = 121;
+        hda_tick(&mut state, 10_000_000, Some(0));
+        assert_eq!(state.time_zone, None);
+        hda_tick(&mut state, 20_000_000, None);
+        assert_eq!(state.time_zone, Some("UTC"));
+        hda_tick(&mut state, 30_000_000, Some(410));
+        assert_eq!(state.time_zone, Some("UTC"));
+    }
+
+    #[test]
+    fn committing_every_frame_keeps_the_state_builder_one_car_state_large() {
+        // Given a CAN-FD Sonata state and a CarState with lists, like card's 100 Hz loop.
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = canfd_state(dir.path());
         let mut frame = Builder::new_default();
         let mut car = frame.init_root::<car_state::Builder>();
         car.set_v_ego(20.);

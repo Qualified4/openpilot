@@ -847,6 +847,13 @@ mod tests {
                 (None, ns(2.04), [ns(2.04); 3])
             );
             assert!(n.nt.points.is_empty());
+            // Replaying paired receipts from before the overflow cannot revive the old turn.
+            let replay = Packet {
+                mono_time: ns(2.03),
+                frames: vec![route(1, 8), stub()],
+            };
+            assert_eq!(n.packets(ns(2.05), &[replay]), OFF);
+            assert_eq!(n.nt.path, None);
             // Stubs at the reset are refused; the next valid SEGMENT reopens the route.
             assert_eq!(n.settled(2.05, &[stub()]), OFF);
             n.tick(3.1, &[route(1, 8)]);
@@ -1030,6 +1037,13 @@ mod tests {
             &[frame(STUB, stub_raw(300, 8, 0, 0, 0xA9, 0xA6, LEFT, 0))],
         );
         assert_eq!((n.nt.path, n.nt.points.len()), (None, 0));
+        // A following STUB cannot restore a route. Only a new selected SEGMENT can.
+        assert_eq!(n.settled(1.04, &[stub_at(500, RIGHT)]), OFF);
+        n.tick(2.1, &[route(1, 8)]);
+        n.distance = 10.;
+        n.tick(2.2, &[stub_at(500, RIGHT)]);
+        n.distance = 20.;
+        assert_eq!(n.tick(3.3, &heartbeat(0)), (2, 2, 490.));
     }
 
     #[test]

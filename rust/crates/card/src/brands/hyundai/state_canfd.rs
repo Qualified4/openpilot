@@ -266,7 +266,8 @@ pub fn update(state: &mut State, mut ret: car_state::Builder<'_>, now: u64) -> R
         }
         ret.set_speed_limit(float32(if limit < 255. { limit } else { 0. })?);
         camera = get(&data, "MapSource")?.trunc() == 2.;
-        if state.time_zone.is_none() {
+        // Before the first receipt the parser's zero-filled CountryCode looks like UTC.
+        if state.time_zone.is_none() && state.inputs.captured_stamp("hda_info_4a3") > 0 {
             let zone = super::local_time::country_zone(
                 get(&data, "CountryCode")?.to_i32().ok_or(Error::Numeric)?,
             );

@@ -61,7 +61,8 @@ impl Inputs {
                     "CANFD_NAVI_PROFILE_093",
                 ][..]
             } else {
-                &["NEW_MSG_4B4", "NEW_MSG_4B9", "NEW_MSG_4BE"][..]
+                // The monitor binds HDA once at frame 123, even if the head unit boots later.
+                &["HDA_INFO_4A3", "NEW_MSG_4B4", "NEW_MSG_4B9", "NEW_MSG_4BE"][..]
             };
             for name in names {
                 pt.add(name, Some(f64::NAN), false, now)?;
