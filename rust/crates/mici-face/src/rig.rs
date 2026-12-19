@@ -211,8 +211,10 @@ pub struct CornerPair {
     pub limit_fade: f32,
     /// A limit was in the corner on the last frame.
     limited: bool,
-    /// The limit let go and its number is still leaving.
+    /// The limit has left the corner: it let go, or its number is up in the centre.
     releasing: bool,
+    /// The limit was still flying here on the last frame, so the corner did not show it yet.
+    landing: bool,
 }
 
 impl CornerPair {
@@ -244,6 +246,7 @@ impl CornerPair {
             limit_fade: 1.0,
             limited: false,
             releasing: false,
+            landing: false,
         }
     }
 
@@ -253,25 +256,41 @@ impl CornerPair {
         self.pop_rest = self.pop;
     }
 
-    /// The limit let go: it fades while the set speed slides home and grows on the way.
-    fn track_release(&mut self, tg: &Targets, centre_taken: bool, dt: f32) {
+    /// The limit leaves and the set speed takes its place. One still on its way aside turns round.
+    fn turn_home(&mut self) {
+        self.releasing = true;
+        self.split.tune(160.0, 1.0);
+        self.split.v = self.split.v.min(0.0);
+    }
+
+    /// The limit let go: it fades while the set speed slides home and grows on the way. A limit with
+    /// its number in the centre (`big`) is not in the corner, whether the slowdown starts, comes back
+    /// or only moves its target: the old one fades, the set speed slides home at its own size, and
+    /// the pair forms again once that number takes off.
+    fn track_release(&mut self, tg: &Targets, big: bool, flying: bool, dt: f32) {
+        let centre_taken = big || flying;
         let limited = tg.corner_target.is_some();
-        if limited {
+        if limited && big && !tg.setting_up() {
+            if !self.releasing {
+                self.turn_home();
+            }
+            if self.landing {
+                self.limit_fade = 0.0;
+            }
+        } else if limited {
             if self.releasing {
                 self.split.tune(Self::SPLIT_K, Self::SPLIT_DAMPING);
             }
             self.releasing = false;
         } else if self.limited && tg.corner_set.is_some() && !centre_taken {
-            self.releasing = true;
-            self.split.tune(160.0, 1.0);
-            // A set speed still on its way aside turns round here.
-            self.split.v = self.split.v.min(0.0);
+            self.turn_home();
             self.pop_from(0.0);
         }
         if (limited || centre_taken) && self.pop_age < Self::POP_DONE {
             self.pop_from(Self::POP_DONE);
         }
         self.limited = limited;
+        self.landing = limited && flying && !big && !tg.setting_up();
         self.pop_age = (self.pop_age + dt).min(Self::POP_DONE);
         self.pop_rest *= exp(-dt * 12.0);
         self.pop = (return_pop(self.pop_age) + self.pop_rest).min(1.0);
@@ -312,7 +331,7 @@ impl CornerPair {
         if tg.corner_target.is_none() {
             self.lift_hold = 0.0;
         }
-        self.track_release(tg, big || flying, dt);
+        self.track_release(tg, big, flying, dt);
         if tg.corner_target.is_none() && (big || flying) {
             // The set speed has the centre: the pair clears out as it stood.
             self.opacity = if self.split.x > 0.02 {
@@ -365,6 +384,8 @@ impl CornerPair {
             };
         }
         match tg.corner_target {
+            // The number that fades here is the old one.
+            Some(_) if self.releasing => self.split.t = 0.0,
             Some(limit) => {
                 self.limit = limit;
                 // The set speed makes room when the big limit takes off, not while it is up.

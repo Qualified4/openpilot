@@ -1714,69 +1714,104 @@ fn a_stopped_pair_updates_in_place_then_equality_restores_the_popup() {
     assert_eq!(digits(&st.rig.pair.set), 110);
 }
 
-/// (a) While already paired (`q == 1.0`), a target speed re-appearing in the centre (`!back`) keeps
-/// the left limit visible and leaves the corner set speed in its normal right-hand position; the
-/// corner limit is hidden only during the landing flight (`back && nm > 0.02`).
+/// Cruise held, one slowdown without a break, only its target moves: 80 gives way to 60.
+fn slowed_to(kph: i32) -> Signals {
+    Signals {
+        desired_speed: kph as f32,
+        camera_limit: kph,
+        ..limited(100.)
+    }
+}
+
+/// (a) While the new target is up in the centre the old one fades from the corner and the set speed
+/// slides back to the edge at its own size, without the growth of a real release. It steps aside
+/// again as the new target lands.
 #[test]
-fn target_reappearing_while_paired_keeps_limit_and_set_position() {
+fn a_target_moving_while_paired_clears_the_corner_until_it_lands() {
     const CORNER_DIGIT_MAX: f32 = 40.;
-    let mut st = paired();
-    assert!((st.split() - 1.).abs() < 0.01);
-    let rest = DigitBoxes::paint(&mut st).0;
-    let set_left_rest_3 = rest[3..]
-        .iter()
-        .map(|d| d.left)
-        .fold(f32::INFINITY, f32::min);
-    let lower = Signals {
-        desired_speed: 95.,
-        ..limited(130.)
-    };
-    let (mut center_frames, mut landing_frames) = (0, 0);
-    for frame in 0..140 {
-        st.step(lower);
-        let mut boxes = DigitBoxes::paint(&mut st).0;
-        boxes.retain(|d| d.size <= CORNER_DIGIT_MAX);
-        let nm = st.rig.v(F::Nm);
-        if st.big() && nm > 0.02 {
-            center_frames += 1;
-            // Limit 95 (2 digits) must stay visible on the left, followed by set speed 130 (3 digits).
-            assert_eq!(
-                &boxes[..2].iter().map(|d| d.digit).collect::<Vec<_>>(),
-                b"95",
-                "frame {frame}: limit hidden while target is up in centre"
-            );
-            let limit_right = boxes[1].right;
-            let set_digits = &boxes[2..];
-            assert_eq!(set_digits.len(), 3, "frame {frame}: set speed missing");
-            let set_left = set_digits
-                .iter()
-                .map(|d| d.left)
-                .fold(f32::INFINITY, f32::min);
-            assert!(
-                set_left > limit_right && set_left < set_left_rest_3,
-                "frame {frame}: unexpected set speed x={set_left:.2} (limit_right={limit_right:.2}, rest3={set_left_rest_3:.2})"
-            );
-            // No `room` bulge while `!back`: once `q` is clamped to 1.0, x stays steady.
-            let expected_left = 20.0 + (2.0 * 124.0 * 0.600 * 1.04 * 0.3 + 11.0);
-            assert!(
-                (set_left - expected_left).abs() < 12.0,
-                "frame {frame}: set_left={set_left:.2} drifted from {expected_left:.2}"
-            );
-        } else if !st.big() && nm > 0.02 {
-            landing_frames += 1;
-            // During landing flight the corner limit is hidden (avoiding duplication with the
-            // flying target), so the total drawn digits are only the 2 flying target digits plus
-            // the 3 corner set digits (never 2+2+3=7).
-            let all = DigitBoxes::paint(&mut st).0;
-            assert_eq!(
-                all.iter().map(|d| d.digit).collect::<Vec<_>>(),
-                b"95031",
-                "frame {frame}: corner limit duplicated during landing flight"
-            );
+    let text = |row: &[DrawnDigit]| row.iter().map(|d| d.digit).collect::<Vec<_>>();
+    let mut st = Stage::new(100.);
+    for _ in 0..140 {
+        st.step(slowed_to(80));
+    }
+    let (limit, set) = by_colour(&mut st);
+    assert_eq!(
+        (text(&limit), text(&set)),
+        (b"80".to_vec(), b"001".to_vec())
+    );
+    let (beside, ..) = row(&set);
+    let (mut up, mut landing) = (0, 0);
+    let (mut fade, mut split) = (f32::INFINITY, f32::INFINITY);
+    let mut aside = 0.;
+    for i in 0..160 {
+        st.step(slowed_to(60));
+        assert_eq!(st.rig.pair.pop, 0., "frame {i}");
+        let (mut limit, set) = by_colour(&mut st);
+        assert_eq!(text(&set), b"001", "frame {i}");
+        let (left, size, _) = row(&set);
+        assert!(size < 37.3, "frame {i}: {size}");
+        if st.big() {
+            up += 1;
+            limit.retain(|d| d.size < CORNER_DIGIT_MAX);
+            assert!(limit.is_empty() || text(&limit) == b"80", "frame {i}");
+            assert!(st.rig.pair.limit_fade <= fade && st.split() <= split, "{i}");
+            (fade, split) = (st.rig.pair.limit_fade, st.split());
+            if up > 5 {
+                assert!(limit.is_empty(), "frame {i}: {limit:?}");
+            }
+            if up > 12 {
+                assert!(
+                    (size - 37.2).abs() < 0.5 && (left - 20.).abs() < 2.,
+                    "frame {i}: {left} {size}"
+                );
+            }
+        } else if st.rig.v(F::Nm) > 0.02 {
+            landing += 1;
+            assert_eq!(text(&limit), b"60", "frame {i}: only the one in flight");
+            assert!(st.split() >= aside - 0.08, "frame {i}");
+            aside = st.split();
         }
     }
-    assert!(center_frames > 20, "center_frames={center_frames}");
-    assert!(landing_frames > 5, "landing_frames={landing_frames}");
+    assert!(up > 20 && landing > 5, "{up} {landing}");
+    let (limit, set) = by_colour(&mut st);
+    assert_eq!(
+        (text(&limit), text(&set)),
+        (b"60".to_vec(), b"001".to_vec())
+    );
+    assert!((row(&set).0 - beside).abs() < 1.);
+}
+
+/// The target may move at any moment of the first number: up, taking off, in flight or landed.
+/// The old limit never lights up again in the corner and the new one always lands there.
+#[test]
+fn a_target_moving_at_any_moment_never_relights_the_old_one() {
+    for before in 1..120 {
+        let mut st = Stage::new(100.);
+        for _ in 0..before {
+            st.step(slowed_to(80));
+        }
+        let shown = |st: &mut Stage| {
+            by_colour(st)
+                .0
+                .iter()
+                .filter(|d| d.size < 40.)
+                .map(|d| d.rgba[3])
+                .max()
+                .unwrap_or(0)
+        };
+        let mut last = shown(&mut st);
+        for i in 0..200 {
+            st.step(slowed_to(60));
+            assert_eq!(st.rig.pair.pop, 0., "{before} {i}");
+            if st.big() {
+                let now = shown(&mut st);
+                assert!(now <= last, "{before} {i}: {last} → {now}");
+                last = now;
+            }
+        }
+        assert!((st.split() - 1.).abs() < 0.01, "{before}");
+        assert_eq!((st.rig.pair.limit, st.rig.pair.limit_fade), (60, 1.));
+    }
 }
 
 /// (b) Through the real `director.step(limited(set))` path, turning the set speed while slowing
@@ -2014,4 +2049,97 @@ fn audit_corner_digits_stay_inside_the_display() {
         }
     }
     assert!(rolled);
+}
+
+/// A warning, the pedal, hazard lights or reverse may break into a slowdown at any moment. When it
+/// comes back with its number in the centre, the corner holds the set speed alone at full size, as
+/// on the first time: nothing of the earlier pair stays behind or comes back.
+#[test]
+fn a_slowdown_back_after_an_interruption_leaves_no_small_numbers_in_the_corner() {
+    const CORNER_DIGIT_MAX: f32 = 80.;
+    let with = |bits: u32| Signals {
+        events: Events(bits),
+        ..limited(130.)
+    };
+    let dropped = Signals {
+        long_active: false,
+        ..with(Events::GAS_OVERRIDE)
+    };
+    let interruptions = [
+        ("pedal", dropped, 4, 0),
+        ("pedal, then open road", dropped, 4, 3),
+        (
+            "warning without cruise",
+            Signals {
+                enabled: false,
+                long_active: false,
+                lat_active: false,
+                ..with(Events::FCW)
+            },
+            4,
+            0,
+        ),
+        ("warning, then open road", with(Events::STEER_SAT), 40, 12),
+        (
+            "hazard lights",
+            Signals {
+                left_blinker: true,
+                right_blinker: true,
+                ..limited(130.)
+            },
+            4,
+            12,
+        ),
+        (
+            "reverse",
+            Signals {
+                gear: Gear::Reverse,
+                ..limited(130.)
+            },
+            40,
+            12,
+        ),
+    ];
+    let mut centred = 0;
+    for (name, by, hold, gap) in interruptions {
+        // Before, during and after the flight of the first number.
+        for before in [40, 68, 74, 120] {
+            let mut st = Stage::new(130.);
+            for (s, frames) in [(limited(130.), before), (by, hold), (open(130.), gap)] {
+                for _ in 0..frames {
+                    st.step(s);
+                }
+            }
+            let (mut up, mut fade) = (0, f32::INFINITY);
+            for i in 0..200 {
+                st.step(limited(130.));
+                if !st.big() {
+                    continue;
+                }
+                up += 1;
+                let (mut limit, set) = by_colour(&mut st);
+                limit.retain(|d| d.size < CORNER_DIGIT_MAX);
+                let left = st.rig.pair.limit_fade;
+                assert!(left <= fade, "{name} {before} {i}: {fade} → {left}");
+                fade = left;
+                if up > 5 {
+                    assert!(limit.is_empty(), "{name} {before} {i}: {limit:?}");
+                }
+                if up > 12 {
+                    let (left, size, _) = row(&set);
+                    assert!(
+                        (size - 37.2).abs() < 0.5 && (left - 20.).abs() < 2.,
+                        "{name} {before} {i}: {left} {size}"
+                    );
+                }
+            }
+            centred += usize::from(up > 40);
+            // It lands as the usual pair.
+            assert!((st.split() - 1.).abs() < 0.01, "{name} {before}");
+            assert_eq!((st.rig.pair.limit, st.rig.pair.limit_fade), (105, 1.));
+            let (limit, set) = by_colour(&mut st);
+            assert_eq!((limit.len(), set.len()), (3, 3), "{name} {before}");
+        }
+    }
+    assert!(centred >= 16, "the number came back {centred} times");
 }
