@@ -6,12 +6,12 @@
 use super::{
     bump::JOLT_SECS,
     director::{
-        shot_timing, Badge, Corner, DriveBreakKind, GazeReactKind, GreetingKind, Output, Overlays,
-        PassInfo, SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS,
+        shot_timing, Badge, Corner, Director, DriveBreakKind, GazeReactKind, GreetingKind, Output,
+        Overlays, PassInfo, SeatGazeVariant, TapReactKind, PET_RELEASE_TAIL_SECS, REST_AFTER,
     },
     pass::{pass_duration, PassMode},
     scene::Scene,
-    signals::{Gear, Signals, Source, Wifi},
+    signals::{Gear, Signals, Source, Wifi, NO_ENTRY_GENERIC},
 };
 use std::{
     fs,
@@ -128,6 +128,8 @@ pub enum DemoAction {
     WifiSearch,
     EgpuOn,
     EgpuOff,
+    Show(Scene),
+    Sequence(Sequence),
 }
 
 impl DemoAction {
@@ -187,12 +189,70 @@ impl DemoAction {
             "wifi_search" => Some(Self::WifiSearch),
             "egpu_on" => Some(Self::EgpuOn),
             "egpu_off" => Some(Self::EgpuOff),
+            "drive_stop" => Some(Self::Sequence(Sequence::Stop)),
+            "stop_engage" => Some(Self::Sequence(Sequence::EngageStopped)),
+            "stop_doze" => Some(Self::Sequence(Sequence::Doze)),
+            "touch_wake" => Some(Self::Sequence(Sequence::TouchWake)),
+            "doze_go" => Some(Self::Sequence(Sequence::DozeGo)),
+            "go" => Some(Self::Sequence(Sequence::Go)),
+            "traffic_light" => Some(Self::Sequence(Sequence::TrafficLight)),
+            "hold" => Some(Self::Sequence(Sequence::Hold)),
+            "hold_refuse" => Some(Self::Show(Scene::HoldRefuse)),
+            "resume" => Some(Self::Show(Scene::Resume)),
+            "dm_gauge_drop" => Some(Self::Sequence(Sequence::GaugeDrop)),
+            "dm_search" => Some(Self::Show(Scene::DmSearch)),
+            "dm_found" => Some(Self::Show(Scene::DmFound)),
+            "dm_look" => Some(Self::Show(Scene::DmLook)),
+            "dm_lost" => Some(Self::Show(Scene::DmLost)),
+            "phone" => Some(Self::Show(Scene::Phone)),
+            "unresp" => Some(Self::Show(Scene::Unresp)),
+            "lockout" => Some(Self::Show(Scene::Lockout)),
+            "takeover" => Some(Self::Show(Scene::Takeover)),
+            "fault" => Some(Self::Show(Scene::Fault)),
+            "aeb" => Some(Self::Show(Scene::Aeb)),
+            "fcw" => Some(Self::Show(Scene::Fcw)),
+            "impact" => Some(Self::Show(Scene::Impact)),
+            "steer_sat" => Some(Self::Show(Scene::SteerSat)),
+            "ldw" => Some(Self::Show(Scene::Ldw)),
+            "calib_fail" => Some(Self::Show(Scene::CalibFail)),
+            "device" => Some(Self::Show(Scene::Device)),
+            "lead" => Some(Self::Show(Scene::Lead)),
+            "stat_lead" => Some(Self::Show(Scene::StatLead)),
+            "cutin" => Some(Self::Show(Scene::Cutin)),
+            "lane_blocked" => Some(Self::Show(Scene::LaneBlocked)),
+            "blink_only" => Some(Self::Show(Scene::BlinkOnly)),
+            "blink_turn" => Some(Self::Show(Scene::BlinkTurn)),
+            "atc" => Some(Self::Show(Scene::Atc)),
+            "setspeed_return" => Some(Self::Sequence(Sequence::SetSpeedReturn)),
+            "hard_accel" => Some(Self::Show(Scene::HardAccel)),
+            "hard_brake" => Some(Self::Show(Scene::HardBrake)),
+            "gas_override" => Some(Self::Show(Scene::GasOverride)),
+            "steer_override" => Some(Self::Show(Scene::SteerOverride)),
+            "personality" => Some(Self::Show(Scene::Personality)),
+            "bookmark" => Some(Self::Show(Scene::Bookmark)),
+            "no_engage" => Some(Self::Show(Scene::NoEngage)),
+            "gear_p" => Some(Self::Show(Scene::GearP)),
+            "gear_d" => Some(Self::Show(Scene::GearD)),
+            "hazard" => Some(Self::Show(Scene::Hazard)),
+            "p_egpu" => Some(Self::Show(Scene::PEgpu)),
+            "boot" => Some(Self::Show(Scene::Boot)),
+            "sleep" => Some(Self::Show(Scene::Sleep)),
+            "wake" => Some(Self::Show(Scene::Wake)),
+            "update" => Some(Self::Show(Scene::Update)),
+            "reboot_req" => Some(Self::Show(Scene::RebootReq)),
+            "calib" => Some(Self::Show(Scene::Calib)),
+            "recalib" => Some(Self::Show(Scene::Recalib)),
+            "egpu_loading" => Some(Self::Show(Scene::EgpuLoading)),
+            "egpu_fail" => Some(Self::Show(Scene::EgpuFail)),
             _ => None,
         }
     }
 
-    /// Played with the car parked or reversing, so the face is not steering.
+    /// No automatic steering while parked or in a standalone system scene.
     const fn parked(self) -> bool {
+        if let Self::Show(scene) = self {
+            return !scene.engaged_scene();
+        }
         matches!(
             self,
             Self::GreetMorning
@@ -210,7 +270,7 @@ impl DemoAction {
 
     /// The face is not steering yet when the demo begins.
     const fn starts_off(self) -> bool {
-        self.parked() || matches!(self, Self::Engage)
+        self.parked() || matches!(self, Self::Engage | Self::Sequence(Sequence::EngageStopped))
     }
 
     /// The face no longer steers when the demo is over.
@@ -262,6 +322,29 @@ impl DemoAction {
             Self::PassLook => 2.0 * pass_duration(PASS_MODE),
             Self::EgpuOn => EGPU_LOADING_SECS + 3.0,
             Self::EgpuOff => EGPU_FAIL_SECS,
+            Self::Sequence(Sequence::Doze) => 16.0,
+            Self::Sequence(Sequence::GaugeDrop) | Self::Show(Scene::EgpuFail) => 5.8,
+            Self::Show(Scene::Boot) => BOOT_SECS + shot_timing(Scene::Wake).1,
+            Self::Show(scene @ (Scene::Aeb | Scene::Fcw)) => {
+                // Play the alarm AND its release, not just the relief shot.
+                let (alarm, release) = shot_timing(scene);
+                alarm + release
+            }
+            Self::Show(
+                scene @ (Scene::GearP
+                | Scene::GearD
+                | Scene::Wake
+                | Scene::HoldRefuse
+                | Scene::NoEngage
+                | Scene::DmFound
+                | Scene::LaneBlocked
+                | Scene::Cutin
+                | Scene::Ldw
+                | Scene::Personality
+                | Scene::Bookmark
+                | Scene::Impact),
+            ) => shot_timing(scene).1,
+            Self::Show(_) | Self::Sequence(_) => HUD_SECS,
             Self::CamSlow
             | Self::BumpSlow
             | Self::SchoolSlow
@@ -287,11 +370,121 @@ enum ParsedCommand {
     Action(DemoAction),
 }
 
-#[derive(Clone, Copy, Debug)]
 struct ActiveDemo {
     action: DemoAction,
     start: f64,
     gaze_variant: SeatGazeVariant,
+    // Only multi-step drives need history. Never feed synthetic events to the live director.
+    drive: Option<Box<DemoDrive>>,
+}
+
+const BOOT_SECS: f64 = 4.4;
+
+/// These buttons need real edges, timers and overlays, not just the named scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sequence {
+    Stop,
+    EngageStopped,
+    Doze,
+    TouchWake,
+    DozeGo,
+    Go,
+    TrafficLight,
+    Hold,
+    GaugeDrop,
+    SetSpeedReturn,
+}
+
+struct DemoDrive {
+    director: Director,
+    tapped: bool,
+}
+
+impl Sequence {
+    fn signals(self, elapsed: f64) -> Signals {
+        let enabled = self != Self::EngageStopped || elapsed >= SWITCH_AT;
+        let stopped = match self {
+            Self::Stop => elapsed >= SWITCH_AT,
+            Self::Go | Self::DozeGo => elapsed < 2.0,
+            Self::GaugeDrop | Self::SetSpeedReturn => false,
+            _ => true,
+        };
+        let mut s = Signals {
+            started: true,
+            car_seen: true,
+            car_fresh: true,
+            gear: Gear::Drive,
+            standstill: stopped,
+            enabled,
+            engageable: true,
+            lat_active: enabled,
+            long_active: enabled,
+            set_kph: CRUISE_KPH,
+            v_cruise: CRUISE_KPH,
+            v_ego: if stopped { 0.0 } else { CRUISE_KPH / 3.6 },
+            ..Signals::NEUTRAL
+        };
+        match self {
+            Self::Stop if !stopped => s.v_ego = 1.0,
+            Self::Go | Self::DozeGo if !stopped => {
+                s.v_ego = 0.2 + (elapsed - 2.0) as f32 * 1.5;
+            }
+            Self::TrafficLight => s.traffic = if elapsed < 2.5 { 1 } else { 2 },
+            Self::Hold => s.brake_hold = true,
+            Self::SetSpeedReturn if elapsed < 2.5 => {
+                s.source = Source::Hda;
+                s.camera_limit = 60;
+                s.desired_speed = 60.0;
+            }
+            Self::GaugeDrop => {
+                // Declining attention, amber, red, then full recovery. Let the director
+                // choose the expression and the real vision gauge handle both directions.
+                let t = elapsed.max(0.0) as f32;
+                s.awareness = if t < 3.6 {
+                    (100.0 - t * 25.0).max(25.0)
+                } else {
+                    (25.0 + (t - 3.6) * 45.0).min(100.0)
+                };
+                s.dm_level = if s.awareness <= 38.0 {
+                    2
+                } else if s.awareness <= 61.0 {
+                    1
+                } else {
+                    0
+                };
+            }
+            _ => {}
+        }
+        s
+    }
+
+    fn prepare(self) -> Box<DemoDrive> {
+        let mut drive = Box::new(DemoDrive {
+            director: Director::new(),
+            tapped: false,
+        });
+        // Skip the uneventful wait, keeping samples close enough for the continuity checks.
+        // Doze starts after 20 s. For either wake-up, start already asleep (with Zzz).
+        let lead_in = match self {
+            Self::Doze => f64::from(REST_AFTER) - 0.5,
+            Self::TouchWake | Self::DozeGo => f64::from(REST_AFTER) + 15.0,
+            _ => 6.0,
+        };
+        let mut t = -lead_in;
+        while t <= 0.0 {
+            drive.director.step(t, self.signals(t));
+            t += 0.5;
+        }
+        drive
+    }
+
+    fn play(self, drive: &mut DemoDrive, elapsed: f64) -> Output {
+        if self == Self::TouchWake && !drive.tapped && elapsed >= 2.0 {
+            drive.director.on_tap(elapsed);
+            drive.tapped = true;
+        }
+        drive.director.step(elapsed, self.signals(elapsed))
+    }
 }
 
 fn current_unix_ms() -> u64 {
@@ -314,6 +507,98 @@ fn cruise_at(signals: &mut Signals, overlays: &mut Overlays, kph: f32) {
     signals.set_kph = kph;
     signals.v_ego = kph / 3.6;
     overlays.corner = Corner::Speed { slowing: false };
+}
+
+/// Render single situations with the same inputs consumed by targets and the HUD.
+fn preview(scene: Scene, t: &mut f32, s: &mut Signals, ov: &mut Overlays) -> Scene {
+    if scene.engaged_scene() {
+        cruise_at(s, ov, CRUISE_KPH);
+    }
+    match scene {
+        Scene::Boot if *t >= BOOT_SECS as f32 => {
+            *t -= BOOT_SECS as f32;
+            return Scene::Wake;
+        }
+        Scene::Boot | Scene::Sleep => s.started = false,
+        Scene::GearP => s.gear = Gear::Park,
+        Scene::GearD | Scene::DmFound | Scene::HoldRefuse => *t += shot_timing(scene).0 as f32,
+        Scene::Hazard => {
+            s.left_blinker = true;
+            s.right_blinker = true;
+        }
+        Scene::EgpuLoading | Scene::PEgpu | Scene::EgpuFail => {
+            s.egpu_present = true;
+            if scene == Scene::PEgpu {
+                s.gear = Gear::Park;
+            }
+            // Unlike egpu_off, show loading actually turning into a failure.
+            const FAIL_AT: f32 = 1.2;
+            if scene == Scene::EgpuFail && *t >= FAIL_AT {
+                s.egpu_failed = true;
+                *t -= FAIL_AT;
+            } else {
+                s.egpu_loading = true;
+                s.egpu_progress = Some((*t * 20.0) as u8);
+                if scene == Scene::EgpuFail {
+                    return Scene::EgpuLoading;
+                }
+            }
+        }
+        Scene::Calib | Scene::Recalib => s.cal_perc = (*t * 22.0).min(100.0),
+        Scene::Atc => {
+            s.atc_active = true;
+            s.source = Source::Atc;
+            s.desired_speed = 30.0;
+            s.turn_dir = -1;
+            s.turn_dist = (120.0 - *t * 18.0) as i32;
+            ov.corner = Corner::Speed { slowing: true };
+        }
+        Scene::Lead | Scene::Cutin | Scene::StatLead => {
+            s.lead = true;
+            s.lead_d = 16.0;
+            ov.focus = scene == Scene::Lead;
+        }
+        Scene::LaneBlocked | Scene::BlinkOnly => s.left_blinker = true,
+        Scene::BlinkTurn => {
+            s.right_blinker = true;
+            s.steering_deg = -100.0;
+        }
+        Scene::GasOverride => {
+            s.long_active = false;
+            ov.corner = Corner::Dash;
+        }
+        Scene::SteerOverride => {
+            s.lat_active = false;
+            ov.eye_on = false;
+            s.steering_deg = 110.0 * (*t * 1.5).sin();
+        }
+        Scene::SteerSat => {
+            ov.corner = Corner::None;
+            s.steering_deg = 95.0;
+        }
+        Scene::Personality => s.personality = 2,
+        Scene::NoEngage => s.no_entry_reason = NO_ENTRY_GENERIC,
+        Scene::DmLook => {
+            s.dm_pose = true;
+            s.pose_yaw = 0.4 * (*t * 1.5).sin();
+            s.pose_pitch = -0.18;
+        }
+        Scene::DmSearch | Scene::DmLost => s.face_detected = false,
+        Scene::Phone | Scene::Unresp => {
+            s.dm_phone = scene == Scene::Phone;
+            s.face_detected = s.dm_phone;
+            s.dm_level = if *t < 2.0 { 1 } else { 2 };
+            if !s.dm_phone {
+                ov.corner = Corner::None;
+            }
+        }
+        Scene::Lockout => {
+            s.lockout = true;
+            s.lockout_recovery = 60.0;
+        }
+        _ => {}
+    }
+    scene
 }
 
 pub struct FaceDemo {
@@ -457,6 +742,12 @@ impl FaceDemo {
                                                 action,
                                                 start: now,
                                                 gaze_variant,
+                                                drive: match action {
+                                                    DemoAction::Sequence(seq) => {
+                                                        Some(seq.prepare())
+                                                    }
+                                                    _ => None,
+                                                },
                                             });
                                             self.idle_since = None;
                                             transition = DemoTransition::Activate;
@@ -473,7 +764,7 @@ impl FaceDemo {
         }
 
         if self.active && transition == DemoTransition::None {
-            if let Some(cur) = self.current {
+            if let Some(cur) = &self.current {
                 let elapsed = (now - cur.start).max(0.0);
                 let dur = cur.action.duration(cur.gaze_variant);
                 if elapsed >= dur {
@@ -498,7 +789,10 @@ impl FaceDemo {
             scene: Scene::Ready,
             t: 0.0,
             overlays: Overlays {
-                eye_on: self.current.is_none_or(|cur| !cur.action.starts_off()),
+                eye_on: self
+                    .current
+                    .as_ref()
+                    .is_none_or(|cur| !cur.action.starts_off()),
                 ..Overlays::default()
             },
             speed_dir: 0,
@@ -508,6 +802,7 @@ impl FaceDemo {
                 started: true,
                 v_cruise: self
                     .current
+                    .as_ref()
                     .map_or(CRUISE_KPH, |cur| cur.action.starts_at_kph()),
                 ..Signals::default()
             },
@@ -516,7 +811,7 @@ impl FaceDemo {
 
     /// Produces a director `Output` for the current offroad demo frame so it renders through
     /// the real `targets::targets` → `Rig` → `Painter` → supersample/bloom pipeline.
-    pub fn step(&self, now: f64) -> Output {
+    pub fn step(&mut self, now: f64) -> Output {
         let mut signals = Signals {
             started: true,
             enabled: true,
@@ -530,7 +825,7 @@ impl FaceDemo {
             ..Overlays::default()
         };
 
-        let Some(cur) = self.current else {
+        let Some(cur) = &mut self.current else {
             return self.calm();
         };
 
@@ -578,6 +873,13 @@ impl FaceDemo {
             overlays.corner = Corner::Speed { slowing: true };
         };
         let scene = match cur.action {
+            DemoAction::Sequence(seq) => {
+                let Some(drive) = cur.drive.as_deref_mut() else {
+                    return self.calm();
+                };
+                return seq.play(drive, elapsed);
+            }
+            DemoAction::Show(scene) => preview(scene, &mut t, &mut signals, &mut overlays),
             DemoAction::GreetMorning => {
                 overlays.greeting = GreetingKind::Morning;
                 Scene::Greeting

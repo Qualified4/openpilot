@@ -15,14 +15,16 @@ const repoFile = (path) => readFileSync(new URL(`../../../../../${path}`, import
 test("face demo catalog has unique labelled actions with durations in every category", () => {
   assert.deepEqual(
     FACE_DEMO_CATEGORIES.map((category) => category.id),
-    ["greeting", "tap", "touch", "drive_break", "pdw", "gaze", "env", "speed", "driving", "hud"]
+    ["greeting", "tap", "touch", "drive_break", "pdw", "gaze", "env", "speed", "driving",
+      "stopping", "monitor", "safety", "traffic", "control", "parking", "system", "hud"]
   );
-  assert.equal(FACE_DEMO_ACTIONS.length, 54);
+  assert.equal(FACE_DEMO_ACTIONS.length, 109);
   assert.equal(new Set(FACE_DEMO_ACTIONS).size, FACE_DEMO_ACTIONS.length);
   for (const { items } of FACE_DEMO_CATEGORIES) {
     for (const item of items) {
       assert.ok(item.label);
-      assert.ok(item.durationMs >= 1500 && item.durationMs <= 6000, item.action);
+      const maxMs = { boot: 8000, stop_doze: 16200 }[item.action] ?? 6000;
+      assert.ok(item.durationMs >= 1500 && item.durationMs <= maxMs, item.action);
     }
   }
 });
@@ -32,6 +34,10 @@ test("the device plays exactly the actions that have buttons, and the server let
   const played = [...player.matchAll(/"(\w+)" => Some\(Self::/g)].map((match) => match[1]);
   const sorted = (list) => [...list].sort();
   assert.deepEqual(sorted(played), sorted(FACE_DEMO_ACTIONS));
+  assert.ok(!played.includes("stop"), "stop is reserved for ending the demo");
+  const hud = repoFile("rust/crates/ui-application/src/mici/onroad/face/tests/hud.rs");
+  const demos = hud.match(/const DEMOS:[^=]+= \[([\s\S]*?)\];/)[1];
+  assert.deepEqual(sorted([...demos.matchAll(/"(\w+)"/g)].map((match) => match[1])), sorted(played));
   for (const action of ["stop", ...FACE_DEMO_ACTIONS]) assert.match(action, /^[a-z0-9_]{1,32}$/);
 });
 

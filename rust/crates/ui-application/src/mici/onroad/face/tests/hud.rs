@@ -3,9 +3,9 @@ use super::{
     super::{
         bump::{JoltPose, JOLT_SECS},
         cue::{pop, Icon, ICON_EXIT, ICON_IN, ICON_SQUASH, SIGN_EXIT, SIGN_IN},
-        demo::{DemoTransition, FaceDemo},
+        demo::{DemoAction, DemoTransition, FaceDemo},
         device::{Device, Scratch},
-        director::{Badge, Corner, GreetingKind, Output, Overlays},
+        director::{Badge, Corner, GreetingKind, Output, Overlays, SeatGazeVariant},
         paint::{Painter, Pen, H, W},
         rig::{Rig, F},
         scene::{Layer, Scene},
@@ -32,7 +32,7 @@ const RECT: Rect = Rect {
     height: H,
 };
 /// Every demo button (the Carrot Web test checks `DemoAction::parse` against the page).
-const DEMOS: [&str; 54] = [
+const DEMOS: [&str; 109] = [
     "greet_morning",
     "greet_day",
     "greet_evening",
@@ -87,6 +87,61 @@ const DEMOS: [&str; 54] = [
     "wifi_search",
     "egpu_on",
     "egpu_off",
+    "drive_stop",
+    "stop_engage",
+    "stop_doze",
+    "touch_wake",
+    "doze_go",
+    "go",
+    "traffic_light",
+    "hold",
+    "hold_refuse",
+    "resume",
+    "dm_gauge_drop",
+    "dm_search",
+    "dm_found",
+    "dm_look",
+    "dm_lost",
+    "phone",
+    "unresp",
+    "lockout",
+    "takeover",
+    "fault",
+    "aeb",
+    "fcw",
+    "impact",
+    "steer_sat",
+    "ldw",
+    "calib_fail",
+    "device",
+    "lead",
+    "stat_lead",
+    "cutin",
+    "lane_blocked",
+    "blink_only",
+    "blink_turn",
+    "atc",
+    "setspeed_return",
+    "hard_accel",
+    "hard_brake",
+    "gas_override",
+    "steer_override",
+    "personality",
+    "bookmark",
+    "no_engage",
+    "gear_p",
+    "gear_d",
+    "hazard",
+    "p_egpu",
+    "boot",
+    "sleep",
+    "wake",
+    "update",
+    "reboot_req",
+    "calib",
+    "recalib",
+    "egpu_loading",
+    "egpu_fail",
 ];
 
 /// A face playing demo commands from its own command file.
@@ -778,7 +833,7 @@ fn every_demo_plays_moves_and_returns_to_the_calm_face() {
             }
         }
         assert!(moved, "{action}");
-        for _ in 0..70 {
+        for _ in 0..((demo_secs(action) + 2.0) * 10.0) as usize {
             player.draw(0.1, &mut Host::over(Null));
         }
         let scene = player.face.output.expect("output").scene;
@@ -789,6 +844,147 @@ fn every_demo_plays_moves_and_returns_to_the_calm_face() {
             "{action}"
         );
     }
+}
+
+fn demo_secs(action: &str) -> f64 {
+    DemoAction::parse(action)
+        .expect("demo id")
+        .duration(SeatGazeVariant::Smile)
+}
+
+/// Count only frames displayed during playback, never the idle face after the timer.
+#[test]
+fn every_scene_is_reached_by_an_offroad_demo() {
+    let mut player = Player::new();
+    let mut null = Host::over(Null);
+    let mut seen = std::collections::HashSet::new();
+    for action in DEMOS {
+        player.press(action);
+        for _ in 0..(demo_secs(action) * 20.0) as usize - 1 {
+            player.draw(0.05, &mut null);
+            seen.insert(player.face.output.expect("frame").scene);
+        }
+    }
+    let missing: Vec<_> = Scene::ALL
+        .into_iter()
+        .filter(|s| !seen.contains(s))
+        .collect();
+    assert!(missing.is_empty(), "No offroad demo reached {missing:?}");
+}
+
+#[test]
+fn starting_a_drive_or_blocking_demos_interrupts_every_button_immediately() {
+    let mut player = Player::new();
+    for action in DEMOS {
+        for started in [true, false] {
+            player.press(action);
+            player.draw(0.05, &mut Host::over(Null));
+            // Even before the next 100 ms file poll.
+            player
+                .face
+                .sync_background(player.now, started, !started, 0.0, false);
+            assert!(!player.face.demo_active(), "{action}");
+            assert!(player.face.output.is_none(), "{action}");
+        }
+    }
+}
+
+#[test]
+fn stop_demos_use_real_standstill_doze_and_distinct_wake_edges() {
+    let mut player = Player::new();
+    let mut null = Host::over(Null);
+    let mut advance = |player: &mut Player, frames| {
+        for _ in 0..frames {
+            player.draw(0.05, &mut null);
+        }
+        (player.face.output.unwrap(), player.face.player.rig.targets)
+    };
+    player.press("drive_stop");
+    assert!(!advance(&mut player, 6).0.signals.standstill);
+    let (stop, tg) = advance(&mut player, 9);
+    assert_eq!(stop.scene, Scene::Stop);
+    assert!(stop.signals.standstill && stop.signals.v_ego == 0.0 && tg.resting);
+    player.press("stop_engage");
+    for (frames, scene, enabled) in [
+        (6, Scene::Stop, false),
+        (12, Scene::Engage, true),
+        (40, Scene::Stop, true),
+    ] {
+        let (out, _) = advance(&mut player, frames);
+        assert!(out.signals.standstill && out.signals.v_ego == 0.0);
+        assert_eq!(
+            (out.scene, out.signals.enabled, out.overlays.eye_on),
+            (scene, enabled, enabled)
+        );
+    }
+    player.press("stop_doze");
+    assert!(advance(&mut player, 5).1.sleep.is_none());
+    assert!(advance(&mut player, 12).1.sleep.unwrap().closure > 0.8);
+    let (out, tg) = advance(&mut player, 290);
+    assert_eq!(out.scene, Scene::Stop);
+    assert!(tg.zzz_age.is_some() && tg.sleep.unwrap().closure == 1.0);
+
+    for action in ["touch_wake", "doze_go", "go"] {
+        player.press(action);
+        let (stop, tg) = advance(&mut player, 35);
+        assert_eq!(stop.scene, Scene::Stop);
+        assert_eq!(tg.zzz_age.is_some(), action != "go");
+        let (out, tg) = advance(&mut player, 10);
+        if action == "touch_wake" {
+            assert_eq!(out.scene, Scene::TouchWake);
+            assert!(out.signals.standstill && tg.wake_pops.is_some() && tg.zzz_age.is_none());
+            let (out, tg) = advance(&mut player, 46);
+            assert_eq!(out.scene, Scene::Stop);
+            assert!(out.overlays.stopped_secs < 1.0 && tg.sleep.is_none());
+        } else {
+            assert_eq!(out.scene, Scene::Go);
+            assert!(!out.signals.standstill && out.signals.v_ego > 0.0);
+            assert_eq!(out.overlays.from_rest, action == "doze_go");
+            assert_eq!(tg.wake_age.is_some(), action == "doze_go");
+            assert_eq!(tg.props[p::EXCL] > 0.0, action == "doze_go");
+            let (_, tg) = advance(&mut player, 12);
+            assert!(tg.wake_age.is_none() && tg.sleep.is_none());
+        }
+    }
+}
+
+#[test]
+fn vision_gauge_demo_fills_warns_and_recovers_before_the_demo_ends() {
+    let mut player = Player::new();
+    player.press("dm_gauge_drop");
+    let mut advance = |frames| {
+        for _ in 0..frames {
+            player.draw(0.05, &mut Host::over(Null));
+        }
+        player.face.player.rig.targets
+    };
+    let initial = advance(15);
+    assert!(initial.dm_n > 0.0 && initial.dm_n < 6.0 && initial.dm_m == 0.0);
+    let amber = advance(25);
+    assert!(amber.dm_orange.is_some_and(|n| n > 0.0 && n < 6.0));
+    assert_eq!(amber.dm_col, DAY.amber);
+    let red = advance(20);
+    assert_eq!((red.dm_col, red.caption.as_str()), (DAY.bad, "전방 주시"));
+    let recovery = advance(40);
+    assert!(recovery.dm_m == 0.0 && recovery.dm_n > 0.0 && recovery.dm_n < 6.0);
+    assert_eq!(advance(12).props[p::DMG], 0.0);
+}
+
+#[test]
+fn set_speed_demo_returns_the_pair_to_one_number_and_pops_once() {
+    let mut player = Player::new();
+    player.press("setspeed_return");
+    let mut peak = 0.0_f32;
+    let mut split = false;
+    for _ in 0..285 {
+        player.draw(f64::from(DT), &mut Host::over(Null));
+        let pair = player.face.player.rig.pair;
+        split |= pair.limit == 60 && pair.split.x > 0.95;
+        peak = peak.max(pair.pop);
+    }
+    let pair = player.face.player.rig.pair;
+    assert!(split && peak > 0.98, "split {split} peak {peak}");
+    assert!(pair.has_set && pair.split.x < 0.01 && pair.pop == 0.0);
 }
 
 #[test]
@@ -892,6 +1088,19 @@ fn hud_demos_show_what_their_buttons_say() {
     assert_eq!(at("egpu_on", 3.0).1.badge.key, Some(Badge::Active));
     assert_eq!(at("egpu_off", 1.0).1.badge.key, Some(Badge::Error));
     assert_eq!(at("egpu_off", 4.0).1.badge.key, Some(Badge::Error));
+    assert_eq!(at("boot", 1.0).2.scene, Scene::Boot);
+    assert_eq!(at("boot", 5.0).2.scene, Scene::Wake);
+    let (_, cues, loading) = at("egpu_loading", 2.0);
+    assert_eq!(loading.scene, Scene::EgpuLoading);
+    assert_eq!(cues.badge.key, Some(Badge::Loading));
+    assert_eq!(loading.signals.egpu_progress, Some(40));
+    let (park, cues, out) = at("p_egpu", 2.0);
+    assert_eq!((out.scene, park.gear), (Scene::PEgpu, b'P'));
+    assert_eq!(cues.badge.key, Some(Badge::Loading));
+    assert_eq!(at("egpu_fail", 0.6).2.scene, Scene::EgpuLoading);
+    let (_, cues, failed) = at("egpu_fail", 2.0);
+    assert_eq!(failed.scene, Scene::EgpuFail);
+    assert_eq!(cues.badge.key, Some(Badge::Error));
     for action in ["greet_morning", "greet_day", "greet_evening", "greet_night"] {
         assert!(at(action, 1.0).0.greeting.is_some(), "{action}");
     }
