@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="584" viewBox="0 0 880 584" role="img" aria-labelledby="title desc">
+  <title id="title">코어별 실주행 CPU 사용률</title>
+  <desc id="desc">Core 0~7 사용률(BC / Springbok): Core 0 65.5% / 63.3%, Core 1 75.5% / 71.3%, Core 2 60.6% / 56.2%, Core 3 51.5% / 49.3%, Core 4 27.5% / 27.0%, Core 5 17.1% / 17.0%, Core 6 29.7% / 29.5%, Core 7 24.4% / 24.3%. 코어 6·7은 isolcpus로 격리.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Noto Sans CJK KR', Roboto, sans-serif; fill: #F0F6FC; }
+    .h { font-size: 20px; font-weight: 600; }
+    .b { font-size: 15px; font-weight: 600; }
+    .s { font-size: 13px; fill: #9DA7B3; }
+    .v { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 13px; }
+    .g { font-size: 14px; font-weight: 600; }
+  </style>
+  <rect x="0.5" y="0.5" width="879" height="583" rx="12" fill="#0D1117" stroke="#30363D"/>
+  <text x="28" y="42" class="h">코어별 실주행 CPU 사용률</text>
+  <text x="28" y="66" class="s">AGNOS 20.8 · mici 실주행 기준 · 8코어 평균 BC 44.0%, Springbok 42.3%</text>
+  <rect x="700" y="31" width="12" height="12" rx="3" fill="#338CED"/>
+  <text x="719" y="42" class="s">BC</text>
+  <rect x="762" y="31" width="12" height="12" rx="3" fill="#E76624"/>
+  <text x="781" y="42" class="s">Springbok</text>
+  <rect x="112" y="399" width="744" height="110" rx="8" fill="#161B22" stroke="#6E7681" stroke-dasharray="4 4"/>
+  <path d="M440 98V516" stroke="#6E7681"/>
+  <text x="440" y="530" class="s" text-anchor="middle">0%</text>
+  <path d="M530 512V516" stroke="#6E7681"/>
+  <text x="530" y="530" class="s" text-anchor="middle">25%</text>
+  <path d="M620 512V516" stroke="#6E7681"/>
+  <text x="620" y="530" class="s" text-anchor="middle">50%</text>
+  <path d="M710 512V516" stroke="#6E7681"/>
+  <text x="710" y="530" class="s" text-anchor="middle">75%</text>
+  <path d="M800 512V516" stroke="#6E7681"/>
+  <text x="800" y="530" class="s" text-anchor="middle">100%</text>
+  <path d="M96 104V282" stroke="#6E7681" stroke-width="2"/>
+  <text x="28" y="191" class="g">소코어</text>
+  <text x="28" y="209" class="s">0–3</text>
+  <path d="M96 310V440" stroke="#6E7681" stroke-width="2"/>
+  <text x="28" y="373" class="g">빅코어</text>
+  <text x="28" y="391" class="s">4–6</text>
+  <path d="M96 468V502" stroke="#6E7681" stroke-width="2"/>
+  <text x="28" y="483" class="g">프라임</text>
+  <text x="28" y="501" class="s">7</text>
+  <text x="126" y="118" class="b">Core 0</text>
+  <text x="126" y="136" class="s">공용 서비스 · 차량 검출</text>
+  <path d="M440 105h231.8a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-231.8z" fill="#338CED"/>
+  <path d="M440 122h223.9a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-223.9z" fill="#E76624"/>
+  <text x="683.8" y="117" class="v">65.5%</text>
+  <text x="675.88" y="134" class="v">63.3%</text>
+  <text x="126" y="166" class="b">Core 1</text>
+  <text x="126" y="184" class="s">공용 서비스 · 차량 검출</text>
+  <path d="M440 153h267.8a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-267.8z" fill="#338CED"/>
+  <path d="M440 170h252.7a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-252.7z" fill="#E76624"/>
+  <text x="719.8" y="165" class="v">75.5%</text>
+  <text x="704.68" y="182" class="v">71.3%</text>
+  <text x="126" y="214" class="b">Core 2</text>
+  <text x="126" y="232" class="s">공용 서비스 · 차량 검출 · sensord</text>
+  <path d="M440 201h214.2a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-214.2z" fill="#338CED"/>
+  <path d="M440 218h198.3a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-198.3z" fill="#E76624"/>
+  <text x="666.16" y="213" class="v">60.6%</text>
+  <text x="650.32" y="230" class="v">56.2%</text>
+  <text x="126" y="262" class="b">Core 3</text>
+  <text x="126" y="280" class="s">공용 서비스 · pandad · encoderd</text>
+  <path d="M440 249h181.4a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-181.4z" fill="#338CED"/>
+  <path d="M440 266h173.5a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-173.5z" fill="#E76624"/>
+  <text x="633.4" y="261" class="v">51.5%</text>
+  <text x="625.48" y="278" class="v">49.3%</text>
+  <text x="126" y="324" class="b">Core 4</text>
+  <text x="126" y="342" class="s">plannerd · radard · radarcan · ccnc-mapd</text>
+  <path d="M440 311h95.0a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-95.0z" fill="#338CED"/>
+  <path d="M440 328h93.2a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-93.2z" fill="#E76624"/>
+  <text x="547" y="323" class="v">27.5%</text>
+  <text x="545.2" y="340" class="v">27.0%</text>
+  <text x="126" y="372" class="b">Core 5</text>
+  <text x="126" y="390" class="s">card · 화면 인터럽트</text>
+  <path d="M440 359h57.6a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-57.6z" fill="#338CED"/>
+  <path d="M440 376h57.2a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-57.2z" fill="#E76624"/>
+  <text x="509.56" y="371" class="v">17.1%</text>
+  <text x="509.2" y="388" class="v">17.0%</text>
+  <text x="126" y="420" class="b">Core 6</text>
+  <text x="126" y="438" class="s">selfdrived · controlsd · camerad · UI</text>
+  <path d="M440 407h102.9a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-102.9z" fill="#338CED"/>
+  <path d="M440 424h102.2a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-102.2z" fill="#E76624"/>
+  <text x="554.92" y="419" class="v">29.7%</text>
+  <text x="554.2" y="436" class="v">29.5%</text>
+  <text x="126" y="482" class="b">Core 7</text>
+  <text x="126" y="500" class="s">driving-modeld · eGPU 워커 · DM</text>
+  <path d="M440 469h83.8a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-83.8z" fill="#338CED"/>
+  <path d="M440 486h83.5a4 4 0 0 1 4 4v7a4 4 0 0 1 -4 4h-83.5z" fill="#E76624"/>
+  <text x="535.84" y="481" class="v">24.4%</text>
+  <text x="535.48" y="498" class="v">24.3%</text>
+  <text x="842" y="420" class="v" text-anchor="end">isolcpus=6,7</text>
+  <text x="842" y="438" class="s" text-anchor="end">일반 작업과 격리</text>
+  <text x="28" y="564" class="s">실주행 BC 약 21분(22구간), Springbok 약 24분(25구간). 흡기 온도와 정차 비중이 서로 다릅니다.</text>
+</svg>

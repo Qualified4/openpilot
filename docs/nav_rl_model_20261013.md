@@ -4,9 +4,8 @@ The user requested the new nav model and its ONNX for later Jetson work, explici
 
 ## Artifact identity
 
-Later user request: Jetson selection is now updated separately by the
-[Jetson navigation integration](jetson_nav_integration_20261013.md). The
-eGPU-only scope above describes the original artifact update.
+Jetson selection changed separately in a later update. The original artifact
+update covered only the eGPU.
 
 Source: comma [a03bb1d4e80050cae0007780ecb8eb7cf06d0cb9](https://github.com/commaai/openpilot/commit/a03bb1d4e80050cae0007780ecb8eb7cf06d0cb9), with subject `rl nav driving model (80eedcdd/12864)`. Both official LFS pointers are in this commit. The complete embedded checkpoint is identical in PKL and ONNX:
 

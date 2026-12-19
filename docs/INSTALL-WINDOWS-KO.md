@@ -7,7 +7,7 @@
 순서가 기본입니다. 준비가 끝날 때까지 인터넷과 두 장치의 전원을 유지하고
 시동은 꺼 두세요. 콤마만 재시작하면 Jetson의 새 버전 확인이 다음 Jetson
 부팅까지 미뤄질 수 있습니다. USB 패치·별도 설치는 기존 업데이터로 처리할
-수 없는 경우에만 사용합니다. [업데이트 조건과 검증 범위](jetson_update_policy_20261020.md).
+수 없는 경우에만 사용합니다.
 아래 01·02 절차는 새 저장장치를 처음 설치할 때 사용합니다.
 
 **파일을 받고, 01 → 02 순서로 실행하세요. 나머지는 배치 파일이 알아서 합니다.**
@@ -88,7 +88,7 @@ SSD는 **64GB 이상 M.2 NVMe + NVMe용 USB 외장 케이스**를 사용해 PC�
 
 > Use a **64 GB+ M.2 NVMe SSD and a USB NVMe enclosure** for PC writing and patching, then install it in Jetson's NVMe slot. Step 02 retains its SD-card filename but also lists eligible USB-enclosed SSDs. Internal PC SSDs are excluded.
 
-**이 페이지의 R2 이미지 전용 시험 패치입니다.** microSD에도 같은 패치를 적용할 수 있습니다. 이미 R2를 기록했다면 다시 기록하지 않고 03만 실행하세요. 실제 패치 후 SD·NVMe 부팅은 아직 검증 전이므로 정상 작동하던 SD는 보관하고, 복제된 SD와 NVMe를 동시에 장착하지 마세요. [자세한 패치 안내](jetson_sd_nvme_patch.md)
+**이 페이지의 R2 이미지 전용 시험 패치입니다.** microSD에도 같은 패치를 적용할 수 있습니다. 이미 R2를 기록했다면 다시 기록하지 않고 03만 실행하세요. 실제 패치 후 SD·NVMe 부팅은 아직 검증 전이므로 정상 작동하던 SD는 보관하고, 복제된 SD와 NVMe를 동시에 장착하지 마세요.
 
 > **Experimental patch for this page's R2 image only.** The same patch also applies to microSD. Already recorded R2 media needs only step 03. Physical patched SD/NVMe boot is unverified: keep your working SD as a fallback and never install both clones together. See the detailed patch guide linked above.
 
