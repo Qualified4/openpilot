@@ -1,7 +1,7 @@
 //! The whole chain behind one value: step it with samples, then draw it.
 use super::{
     canvas::{Draw, Error, PixelBuffer, Rect, TextureResource},
-    director::{Director, Output},
+    director::{Badge, Director, Output},
     glyphs,
     paint::{Glyphs, Painter, Pen, H, W},
     rig::{Rig, F},
@@ -24,6 +24,7 @@ pub struct FacePlayer {
     pub painter: Painter,
     pub clock: f64,
     last: Option<f64>,
+    replay_badge: bool,
     yoke: Option<Box<dyn TextureResource>>,
     yoke_failed: bool,
     /// Nunito atlases (mask, gradient overlay), kept alive while the painter uses their ids.
@@ -45,11 +46,17 @@ impl FacePlayer {
             painter: Painter::new(),
             clock: 0.0,
             last: None,
+            replay_badge: false,
             yoke: None,
             yoke_failed: false,
             glyph_tex: None,
             glyph_failed: false,
         }
+    }
+
+    /// Restart on the next painted sample, even if the touch follows a long frame gap.
+    pub fn replay_active_badge(&mut self) {
+        self.replay_badge = true;
     }
 
     /// Advances by `dt` seconds. The first step only sets the starting pose.
@@ -85,15 +92,14 @@ impl FacePlayer {
             self.painter.forget_motion();
         }
         let elapsed = match self.last {
-            Some(last) if now.is_finite() && now >= last => {
-                (now - last).min(crate::director::MAX_GAP)
-            }
+            Some(last) if now.is_finite() && now >= last => now - last,
             _ => 0.0,
         };
         if now.is_finite() {
             self.last = Some(now);
         }
-        let dt = elapsed.min(0.25);
+        let frame_time = elapsed.min(crate::director::MAX_GAP);
+        let dt = frame_time.min(0.25);
         self.clock += dt;
         if self.clock >= CLOCK_WRAP {
             self.clock -= CLOCK_WRAP;
@@ -106,9 +112,22 @@ impl FacePlayer {
                 self.rig.restart_life();
             }
             self.rig.life.ensure_seed(pose.life.seed);
-            self.rig.life.schedule.vary(&mut pose, out, elapsed as f32);
+            self.rig
+                .life
+                .schedule
+                .vary(&mut pose, out, frame_time as f32);
         }
         self.rig.update(dt as f32, out.t, pose);
+        let badge = &mut self.rig.cues.badge;
+        if badge.key == Some(Badge::Active) && !badge.leaving {
+            if self.replay_badge {
+                badge.age = 0.0;
+            } else if badge.age > 0.0 {
+                // The dot timeout follows elapsed time even when spring integration is capped.
+                badge.age += (elapsed - dt) as f32;
+            }
+        }
+        self.replay_badge = false;
         // The section cheer waits until the number has really landed, however slow the frames.
         self.director
             .set_number_rest(self.rig.v(F::Nm) < NUMBER_REST);
@@ -118,6 +137,7 @@ impl FacePlayer {
     pub fn reset_pose(&mut self) {
         self.rig = Rig::new();
         self.last = None;
+        self.replay_badge = false;
         self.painter.forget_motion();
     }
 
@@ -577,6 +597,57 @@ mod tests {
         if let Ok(path) = std::env::var("MICI_DRIVE_SHOTS") {
             std::fs::write(format!("{path}-{name}.png"), raster.png()).unwrap();
         }
+    }
+
+    #[test]
+    fn egpu_indicator_starts_active_and_recovers_after_a_sticky_error() {
+        let mut face = FacePlayer::new();
+        let mut raster = Raster::transparent(536, 240);
+        let mut s = Signals {
+            egpu_present: true,
+            egpu_active: true,
+            ..driving()
+        };
+        face.step(0.0, &s);
+        assert_eq!(face.rig.cues.badge.age, 0.0);
+        face.step(0.22, &s);
+        shot(&mut face, &mut raster, "icon");
+        assert!(raster.px[34 * 536 + 62][3] > 0.9);
+        face.step(0.34, &s);
+        shot(&mut face, &mut raster, "dot");
+        assert!(raster.px[34 * 536 + 36][3] > 0.9);
+        for (seconds, name) in [(5, "5s"), (10, "15s"), (14, "29s")] {
+            for _ in 0..seconds * 20 {
+                face.step(DT, &s);
+            }
+            shot(&mut face, &mut raster, name);
+        }
+        face.step(1.0, &s);
+        shot(&mut face, &mut raster, "hidden");
+        assert_eq!(raster.px[34 * 536 + 36][3], 0.0);
+
+        s.egpu_failed = true;
+        face.step(DT, &s);
+        assert_eq!(face.rig.cues.badge.key, Some(Badge::Error));
+        shot(&mut face, &mut raster, "error");
+        assert!(raster.px[30 * 536 + 54][3] > 0.5);
+        for _ in 0..640 {
+            face.step(DT, &s);
+        }
+        assert_eq!(face.rig.cues.badge.key, Some(Badge::Error));
+        s.egpu_failed = false;
+        face.step(DT, &s);
+        assert_eq!(face.rig.cues.badge.key, Some(Badge::Active));
+        assert_eq!(face.rig.cues.badge.age, 0.0);
+        for _ in 0..64 {
+            face.step(0.5, &s);
+        }
+        assert!(face.rig.cues.badge.age >= 31.99);
+        face.replay_active_badge();
+        face.step(DT, &s);
+        face.step(0.22, &s);
+        shot(&mut face, &mut raster, "replay");
+        assert!(raster.px[34 * 536 + 62][3] > 0.9);
     }
 
     #[test]

@@ -2003,6 +2003,8 @@ impl Painter {
         if !self.transparent_bg {
             pen.rrect(0.0, 0.0, W, H, 0.0, BLACK, 1.0)?;
         }
+        // Draw beneath the face so urgent graphics always have priority.
+        self.gpu.paint(pen, &rig.cues)?;
         // breath from life: its period and depth follow the drive, inhale shorter than exhale
         let br = rig.life.breath;
         let nm = clamp(v(F::Nm), 0.0, 1.2);
@@ -2842,8 +2844,6 @@ impl Painter {
             }
         }
         self.caption(pen, rig, pal, fx, t)?;
-
-        self.gpu.paint(pen, &rig.cues)?;
 
         // ---- top-row and edge props ----
         if a(p::HORIZON) > 0.01 {

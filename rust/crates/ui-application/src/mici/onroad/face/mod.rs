@@ -66,6 +66,7 @@ pub struct FaceTouch {
 
 impl FaceTouch {
     pub fn on_press(&mut self, pos: Point, now: f64, face: &mut FaceView) {
+        face.player.replay_active_badge();
         // Unconditionally clear any stale petting state from a lost pointer-UP before starting fresh.
         self.petting = false;
         self.pet_expired = false;

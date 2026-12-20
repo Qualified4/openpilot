@@ -7892,3 +7892,41 @@ fn a_turn_ahead_waits_while_the_car_is_stopped() {
         assert_eq!(scene, want, "stopped {} atc {}", s.standstill, s.atc_active);
     }
 }
+
+#[test]
+fn egpu_indicator_replays_on_press_only_when_active() {
+    use super::FaceTouch;
+    use openpilot_ui_framework::geometry::Point;
+
+    let mut face = FaceView::new();
+    let mut touch = FaceTouch::default();
+    let mut now = 0.0;
+    let press = |touch: &mut FaceTouch, face: &mut FaceView, now| {
+        touch.on_press(Point { x: 420.0, y: 120.0 }, now, face);
+    };
+    let mut signals = driving();
+    face.player.step_at(now, &signals);
+    press(&mut touch, &mut face, now);
+    face.player.step_at(now, &signals);
+    assert_eq!(face.player.rig.cues.badge.key, None);
+
+    signals.egpu_present = true;
+    signals.egpu_active = true;
+    for (frames, gap) in [(20, DT), (7, DT), (310, DT), (610, DT), (630, 32.0)] {
+        for _ in 0..frames {
+            now += DT;
+            face.player.step_at(now, &signals);
+        }
+        press(&mut touch, &mut face, now);
+        now += gap;
+        face.player.step_at(now, &signals);
+        let badge = face.player.rig.cues.badge;
+        assert_eq!(badge.key, Some(Badge::Active));
+        assert_eq!(badge.age, 0.0);
+    }
+    signals.egpu_failed = true;
+    face.player.step_at(now + DT, &signals);
+    press(&mut touch, &mut face, now + DT);
+    face.player.step_at(now + 2.0 * DT, &signals);
+    assert_eq!(face.player.rig.cues.badge.key, Some(Badge::Error));
+}

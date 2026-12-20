@@ -20,6 +20,10 @@ pub fn pixels(error: bool) -> (i32, Vec<u8>) {
     (width, rgba)
 }
 
+const GROW_SECS: f32 = 0.22;
+const CLOSE_SECS: f32 = 0.34;
+const DOT_FADE_SECS: f32 = 30.0;
+
 const X: f32 = 36.0;
 const Y: f32 = 34.0;
 const MINT: Rgb = [120.0 / BLOOM, 245.0 / BLOOM, 201.0 / BLOOM];
@@ -105,10 +109,17 @@ impl Icons {
                     self.icon(pen, false, 23.0, ICE, visibility)
                 }
                 Badge::Active => {
-                    // Freeze the shape when unplugged, even halfway through the morph.
+                    // Freeze the morph and brightness during the separate unplug animation.
                     let t = cue.idle() - if cue.leaving { cue.age } else { 0.0 };
-                    let grow = ease(t / 0.22);
-                    let close = ease((t - 0.22) / 0.34);
+                    let dot_age = (t - GROW_SECS - CLOSE_SECS).max(0.0);
+                    // Scale RGB together: overlapping feather and glow layers compound alpha.
+                    let brightness = 1.0 - dot_age / DOT_FADE_SECS;
+                    if brightness < 0.5 / 255.0 {
+                        return Ok(());
+                    }
+                    let mint = MINT.map(|channel| channel * brightness);
+                    let grow = ease(t / GROW_SECS);
+                    let close = ease((t - GROW_SECS) / CLOSE_SECS);
                     let scale = 1.0 + 0.18 * grow;
                     // Bring the inner edge to zero as the outer edge approaches the dot.
                     let outer = lerp(23.25 * scale, 5.5, close);
@@ -124,19 +135,19 @@ impl Icons {
                             stroke + 2.0 * spread,
                             0.0,
                             2.0 * PI,
-                            MINT,
+                            mint,
                             alpha,
                         )?;
                     }
                     if inner <= 0.01 {
-                        return pen.circle(X, Y, outer, MINT, visibility);
+                        return pen.circle(X, Y, outer, mint, visibility);
                     }
-                    pen.arc(X, Y, radius, stroke, 0.0, 2.0 * PI, MINT, visibility)?;
+                    pen.arc(X, Y, radius, stroke, 0.0, 2.0 * PI, mint, visibility)?;
                     self.icon(
                         pen,
                         false,
                         23.0 * scale * (1.0 - close),
-                        MINT,
+                        mint,
                         visibility * (1.0 - close),
                     )
                 }
@@ -206,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn mint_bloom_contracts_to_a_persistent_eleven_pixel_dot() {
+    fn egpu_indicator_contracts_to_an_eleven_pixel_dot_then_fades() {
         let mut cues = Cues::new();
         render(&mut cues, Badge::Loading, 1.0, 0.0);
         let start = render(&mut cues, Badge::Active, 0.0, 0.0);
@@ -222,7 +233,29 @@ mod tests {
         assert!(pixel(&dot, 36, 34)[1] > pixel(&dot, 36, 34)[0]);
         let area = dot.px.iter().filter(|p| p[3] > 0.9).count();
         assert!((85..=105).contains(&area), "{area}");
-        assert_eq!(dot.px, render(&mut cues, Badge::Active, 0.0, 3600.0).px);
+        let green = pixel(&dot, 36, 34)[1];
+        for (dt, seconds) in [(5.0, 5.0), (10.0, 15.0), (14.0, 29.0)] {
+            let fading = render(&mut cues, Badge::Active, 0.0, dt);
+            let ratio = pixel(&fading, 36, 34)[1] / green;
+            assert!(
+                (ratio - (1.0 - seconds / 30.0)).abs() < 0.005,
+                "{seconds}s: {ratio}"
+            );
+        }
+        let gone = render(&mut cues, Badge::Active, 0.0, 1.0);
+        assert!(gone.px.iter().all(|p| p[3] == 0.0));
+    }
+
+    #[test]
+    fn egpu_indicator_error_replaces_a_dim_dot_at_full_brightness() {
+        let mut cues = Cues::new();
+        render(&mut cues, Badge::Active, 0.0, 0.0);
+        render(&mut cues, Badge::Active, 0.0, 29.56);
+        let error = render(&mut cues, Badge::Error, 0.0, 0.05);
+        assert_eq!(
+            error.px,
+            render(&mut Cues::new(), Badge::Error, 0.0, 0.0).px
+        );
     }
 
     #[test]

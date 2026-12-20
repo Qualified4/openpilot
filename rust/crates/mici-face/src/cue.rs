@@ -281,7 +281,13 @@ impl Cues {
                 tg.gpu_progress
             };
         }
-        self.badge.step(badge, dt, settled, CORNER_EXIT);
+        // An already active GPU still plays its entrance on the first frame.
+        self.badge.step(
+            badge,
+            dt,
+            settled && badge != Some(Badge::Active),
+            CORNER_EXIT,
+        );
         self.wifi.step(tg.wifi.linked(), dt, settled, CORNER_EXIT);
     }
 }
