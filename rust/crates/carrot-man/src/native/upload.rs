@@ -1,7 +1,7 @@
 use super::{config::Config, parameters};
 use crate::Error;
 use openpilot_params::Params;
-use openpilot_road_viewer_diag::{Blocking, DiagResult, Device, Event, Snapshot};
+use openpilot_road_viewer_diag::{Blocking, Device, DiagResult, Event, Snapshot};
 use std::{
     fs,
     process::{Command, Stdio},
@@ -75,7 +75,10 @@ impl Upload<'_> {
     }
     fn road_viewer(&self) -> Blocking {
         Blocking {
-            credentials: self.config.web_settings.with_file_name("road_viewer_secret.json"),
+            credentials: self
+                .config
+                .web_settings
+                .with_file_name("road_viewer_secret.json"),
         }
     }
     /// ccnc-hda1 #280 `send_road_viewer_event`: the tmux capture goes to the paired Road Viewer only.
@@ -93,7 +96,14 @@ impl Upload<'_> {
     pub fn road_viewer_snapshot(&self, snapshot_id: Option<&str>, trigger: &str) -> DiagResult {
         let toggles = snapshot::toggle_values(self.params);
         let tmux = self.tmux_log();
-        match Snapshot::new(toggles, None, snapshot_id, trigger, tmux.as_deref(), &self.device()) {
+        match Snapshot::new(
+            toggles,
+            None,
+            snapshot_id,
+            trigger,
+            tmux.as_deref(),
+            &self.device(),
+        ) {
             Some(snapshot) => self.road_viewer().send_snapshot(&snapshot),
             None => DiagResult {
                 error: "invalid_snapshot_trigger".into(),

@@ -128,12 +128,18 @@ impl Service {
         let available = u128::from(stat.f_bavail).saturating_mul(unit);
         let used = total.saturating_sub(available);
         Some(Value::object([
-            ("totalBytes", Value::integer(total.min(u128::from(u64::MAX)) as u64)),
+            (
+                "totalBytes",
+                Value::integer(total.min(u128::from(u64::MAX)) as u64),
+            ),
             (
                 "availableBytes",
                 Value::integer(available.min(u128::from(u64::MAX)) as u64),
             ),
-            ("usedBytes", Value::integer(used.min(u128::from(u64::MAX)) as u64)),
+            (
+                "usedBytes",
+                Value::integer(used.min(u128::from(u64::MAX)) as u64),
+            ),
         ]))
     }
     pub(super) fn route_delete_status(

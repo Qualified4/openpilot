@@ -6,7 +6,6 @@ use crate::{diagnostic_metadata, stream_proxy::History, Error, Value};
 use openpilot_params::Params;
 use std::time::Duration;
 
-
 pub(super) struct Upload {
     pub bundle: String,
     pub filename: String,

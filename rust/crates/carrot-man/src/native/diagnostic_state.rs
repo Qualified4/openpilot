@@ -127,7 +127,8 @@ pub(super) fn idle(
                 }
             }
             if state.captured && network && now >= state.next_onroad {
-                let result = upload.road_viewer_snapshot(state.snapshot_id.as_deref(), "onroad_60s");
+                let result =
+                    upload.road_viewer_snapshot(state.snapshot_id.as_deref(), "onroad_60s");
                 if result.handled() {
                     println!(
                         "[carrot_man] onroad snapshot handled: ok={}, skipped={}, status={}",

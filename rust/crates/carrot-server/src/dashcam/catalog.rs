@@ -313,7 +313,9 @@ impl Catalog {
         has_preserve_xattr(&self.root.join(rel))
     }
     pub fn route_has_preserve(&self, segments: &[Value]) -> bool {
-        segments.iter().any(|segment| self.segment_has_preserve(segment))
+        segments
+            .iter()
+            .any(|segment| self.segment_has_preserve(segment))
     }
 }
 

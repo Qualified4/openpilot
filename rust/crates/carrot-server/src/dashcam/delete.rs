@@ -285,13 +285,7 @@ fn inspect_dir_fd_recursive<Fd: AsFd>(
                 Mode::empty(),
             ) {
                 Ok(child_fd) => {
-                    inspect_dir_fd_recursive(
-                        &child_fd,
-                        false,
-                        depth + 1,
-                        reject_symlinks,
-                        acc,
-                    )?;
+                    inspect_dir_fd_recursive(&child_fd, false, depth + 1, reject_symlinks, acc)?;
                     drop(child_fd);
                 }
                 Err(Errno::LOOP) if reject_symlinks => {
@@ -332,8 +326,8 @@ fn inspect_segment_fd<Fd: AsFd>(
     seg_fd: Fd,
     reject_symlinks: bool,
 ) -> Result<SegmentInspection, DeleteError> {
-    let root_stat = fstat(&seg_fd)
-        .map_err(|err| Error::Source(format!("fstat segment failed: {err}")))?;
+    let root_stat =
+        fstat(&seg_fd).map_err(|err| Error::Source(format!("fstat segment failed: {err}")))?;
     let mut acc = InspectionAcc {
         total_bytes: 0,
         has_lock: false,
@@ -736,10 +730,10 @@ where
                     ));
                 }
                 Err(err) => {
-                    return Err(
-                        Error::Source(format!("openat child dir during delete failed: {err}"))
-                            .into(),
-                    );
+                    return Err(Error::Source(format!(
+                        "openat child dir during delete failed: {err}"
+                    ))
+                    .into());
                 }
             };
             let child_st = fstat(&child_fd)
@@ -804,9 +798,7 @@ where
                     ));
                 }
                 Err(err) => {
-                    return Err(
-                        Error::Source(format!("unlinkat subdir failed: {err}")).into(),
-                    );
+                    return Err(Error::Source(format!("unlinkat subdir failed: {err}")).into());
                 }
             }
         } else {
@@ -926,11 +918,7 @@ where
     ) {
         Ok(fd) => fd,
         Err(Errno::NOENT | Errno::NOTDIR) => {
-            return Err(DeleteError::http(
-                404,
-                "ROUTE_NOT_FOUND",
-                "route not found",
-            ));
+            return Err(DeleteError::http(404, "ROUTE_NOT_FOUND", "route not found"));
         }
         Err(err) => {
             return Err(Error::Source(format!("open realdata root failed: {err}")).into());
@@ -966,8 +954,8 @@ where
         let Some(seg_fd) = open_pinned_segment(&root_fd, seg_name.as_c_str())? else {
             continue;
         };
-        let st = fstat(&seg_fd)
-            .map_err(|err| Error::Source(format!("fstat segment failed: {err}")))?;
+        let st =
+            fstat(&seg_fd).map_err(|err| Error::Source(format!("fstat segment failed: {err}")))?;
         let info = inspect_segment_fd(&seg_fd, true)?;
         drop(seg_fd);
         let _ = info.bytes;
@@ -992,11 +980,7 @@ where
     }
 
     if existing_targets.is_empty() {
-        return Err(DeleteError::http(
-            404,
-            "ROUTE_NOT_FOUND",
-            "route not found",
-        ));
+        return Err(DeleteError::http(404, "ROUTE_NOT_FOUND", "route not found"));
     }
 
     // Arm cache invalidation guard so ANY exit path (success, 409 mid-delete, partial error)
@@ -1478,7 +1462,9 @@ mod tests {
     }
 
     fn count_open_fds() -> usize {
-        fs::read_dir("/proc/self/fd").map(|rd| rd.count()).unwrap_or(0)
+        fs::read_dir("/proc/self/fd")
+            .map(|rd| rd.count())
+            .unwrap_or(0)
     }
 
     #[test]
@@ -1622,7 +1608,12 @@ mod tests {
             let root = temp.path().join("realdata");
             fs::create_dir(&root).unwrap();
             let route = "0000042a--0123456789";
-            let seg0 = make_segment(&root, &format!("{route}--0"), b"important-rlog", b"important-vid");
+            let seg0 = make_segment(
+                &root,
+                &format!("{route}--0"),
+                b"important-rlog",
+                b"important-vid",
+            );
             let service =
                 Service::for_test(root.clone(), temp.path().join("read.json"), None, None);
 
@@ -1666,7 +1657,12 @@ mod tests {
         let root = temp.path().join("realdata");
         fs::create_dir(&root).unwrap();
         let route = "0000042a--0123456789";
-        let seg0 = make_segment(&root, &format!("{route}--0"), b"important-rlog", b"important-vid");
+        let seg0 = make_segment(
+            &root,
+            &format!("{route}--0"),
+            b"important-rlog",
+            b"important-vid",
+        );
         let service = Service::for_test(root.clone(), temp.path().join("read.json"), None, None);
 
         let now_onroad = AtomicBool::new(false);

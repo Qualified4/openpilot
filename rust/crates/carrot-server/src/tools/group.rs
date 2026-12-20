@@ -130,11 +130,17 @@ fn free_bytes(path: &std::path::Path) -> u64 {
 }
 async fn stalled(stall: &Stall, progress: &AtomicU64) {
     const SAMPLE: Duration = Duration::from_secs(5);
-    let mut last = (progress.load(Ordering::Relaxed), free_bytes(&stall.filesystem));
+    let mut last = (
+        progress.load(Ordering::Relaxed),
+        free_bytes(&stall.filesystem),
+    );
     let mut moved = Instant::now();
     loop {
         tokio::time::sleep(SAMPLE).await;
-        let now = (progress.load(Ordering::Relaxed), free_bytes(&stall.filesystem));
+        let now = (
+            progress.load(Ordering::Relaxed),
+            free_bytes(&stall.filesystem),
+        );
         if now.0 != last.0 || now.1.abs_diff(last.1) > 1024 * 1024 {
             last = now;
             moved = Instant::now();
@@ -224,7 +230,9 @@ pub(super) async fn run(
             })
         }
         result => {
-            group.stop(&mut changed, &pipe, &mut output, &log, &progress).await?;
+            group
+                .stop(&mut changed, &pipe, &mut output, &log, &progress)
+                .await?;
             read(&pipe, &mut output, &log, &progress, None).await?;
             match result {
                 Some(Err(error)) => {

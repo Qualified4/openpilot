@@ -38,7 +38,10 @@ pub fn token() -> String {
 }
 
 pub fn identity(text: &str) -> bool {
-    text.len() == 43 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    text.len() == 43
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 pub fn digest(token: &str) -> String {
@@ -53,8 +56,11 @@ pub struct Permissions {
 impl Permissions {
     pub fn load(path: &Path) -> Result<Self, Fault> {
         let saved: Value = match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid voice permission store"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({"version": 1, "grants": {}}),
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|_| invalid("Invalid voice permission store"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                json!({"version": 1, "grants": {}})
+            }
             Err(e) => return Err(Fault::Invalid(e.to_string())),
         };
         let grants = saved.get("grants").and_then(Value::as_object);
@@ -66,12 +72,19 @@ impl Permissions {
             let Some(origin) = origin.as_str() else {
                 return Err(invalid("Invalid voice permission store"));
             };
-            if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
                 return Err(invalid("Invalid voice permission store"));
             }
             result.insert(digest.clone(), origin.to_owned());
         }
-        Ok(Self { path: path.to_owned(), grants: result })
+        Ok(Self {
+            path: path.to_owned(),
+            grants: result,
+        })
     }
 
     pub fn save(&mut self, grants: BTreeMap<String, String>) -> Result<(), Fault> {
@@ -88,7 +101,12 @@ impl Permissions {
             .mode(0o600)
             .open(&temporary)
             .map_err(io)?;
-        file.write_all(json!({"version": 1, "grants": grants}).to_string().as_bytes()).map_err(io)?;
+        file.write_all(
+            json!({"version": 1, "grants": grants})
+                .to_string()
+                .as_bytes(),
+        )
+        .map_err(io)?;
         file.sync_all().map_err(io)?;
         std::fs::rename(&temporary, &self.path).map_err(io)?;
         self.grants = grants;
@@ -97,7 +115,9 @@ impl Permissions {
 
     pub fn enable(&mut self, origin: &str, stationary: bool) -> Result<String, Fault> {
         if !stationary {
-            return Err(invalid("Stop and disengage before enabling voice setting access"));
+            return Err(invalid(
+                "Stop and disengage before enabling voice setting access",
+            ));
         }
         if self.grants.len() >= 100 {
             return Err(invalid("Voice permission capacity reached"));
@@ -112,14 +132,21 @@ impl Permissions {
     pub fn authorize(&self, token: &str, origin: &str) -> Result<String, Fault> {
         let digest = digest(token);
         if self.grants.get(&digest).map(String::as_str) != Some(origin) {
-            return Err(Fault::Permission("Enable setting access in this Carrot Web connection first".into()));
+            return Err(Fault::Permission(
+                "Enable setting access in this Carrot Web connection first".into(),
+            ));
         }
         Ok(digest)
     }
 
     pub fn revoke(&mut self, token: &str, origin: &str) -> Result<String, Fault> {
         let digest = self.authorize(token, origin)?;
-        let grants = self.grants.iter().filter(|(k, _)| **k != digest).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let grants = self
+            .grants
+            .iter()
+            .filter(|(k, _)| **k != digest)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         self.save(grants)?;
         Ok(digest)
     }

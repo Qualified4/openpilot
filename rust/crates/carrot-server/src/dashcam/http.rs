@@ -598,10 +598,7 @@ mod tests {
         assert_eq!(list_body["currentRoute"], route_active);
         assert!(list_body["storage"]["totalBytes"].as_u64().unwrap_or(0) > 0);
         let routes = list_body["routes"].as_array().unwrap();
-        let active_entry = routes
-            .iter()
-            .find(|r| r["route"] == route_active)
-            .unwrap();
+        let active_entry = routes.iter().find(|r| r["route"] == route_active).unwrap();
         assert_eq!(active_entry["isActive"], true);
         assert_eq!(active_entry["deletable"], false);
         assert_eq!(active_entry["deleteBlockReason"], "active_route");

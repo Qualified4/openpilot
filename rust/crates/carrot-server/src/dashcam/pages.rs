@@ -202,7 +202,10 @@ fn attach_upload_status(
                 Value::Null
             },
         ),
-        ("segmentsHasMore", Value::Bool(prepared.end < prepared.total)),
+        (
+            "segmentsHasMore",
+            Value::Bool(prepared.end < prepared.total),
+        ),
         ("routeStartEpoch", Value::integer(prepared.start_epoch)),
         ("routeEndEpoch", Value::integer(prepared.end_epoch)),
         ("latestModifiedEpoch", Value::integer(prepared.end_epoch)),

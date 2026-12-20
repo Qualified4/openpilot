@@ -54,5 +54,7 @@ fn unpaired_diagnostics_skip_every_network_destination() {
     assert!(matches!(trap.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     let toggles = snapshot::toggle_values(&params);
     assert!(!toggles.is_empty());
-    assert!(!serde_json::Value::Object(toggles).to_string().contains("fixture-secret"));
+    assert!(!serde_json::Value::Object(toggles)
+        .to_string()
+        .contains("fixture-secret"));
 }
