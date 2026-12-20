@@ -50,7 +50,7 @@ test("physical units and localized choices agree with the original storage value
   }
 });
 
-test("each torque coefficient resets to auto independently of GM controller selection", () => {
+test("each torque coefficient resets to auto independently without a GM selector", () => {
   const manual = { AccelFactor: 2500, Friction: 100, KpV: 140, KiV: 20, Kf: 85, Kd: 10 };
   for (const [suffix, raw] of Object.entries(manual)) {
     const def = definitions.get("LateralTorque" + suffix);
@@ -65,7 +65,7 @@ test("each torque coefficient resets to auto independently of GM controller sele
   assert.equal(stepRulerValue(0, 1, factor), 1000);
   assert.equal(stepRulerValue(1000, -1, factor), 0);
   assert.equal(directRulerValue(1, factor), 1000);
-  assert.equal(definitions.get("LateralTorqueCustom").default, 0);
+  assert.equal(definitions.has("LateralTorqueCustom"), false);
 });
 
 test("step buttons and drag snapping respect limits and sentinel values", () => {

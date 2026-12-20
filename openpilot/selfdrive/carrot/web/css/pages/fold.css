@@ -215,6 +215,29 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 /* Master list and its existing detail editor */
 #pageSetting.page--setting { padding: 0 var(--fold-edge); max-width: 1600px; margin: 0 auto; }
 #pageSetting #settingScreenHost > :is(#settingScreenGroups,#settingScreenItems) { padding: 0; mask-image: none; scrollbar-gutter: auto; }
+#pageSetting #settingScreenHost > #settingScreenGroups[data-fade-top] {
+  mask-image: linear-gradient(transparent, black 16px);
+}
+#nordicRecent.fade-below::after {
+  content: "";
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 16px;
+  background: linear-gradient(var(--nordic-base), transparent);
+  pointer-events: none;
+}
+#nordicRecentRows.fade-left { --chip-left: 24px; }
+#nordicRecentRows.fade-right { --chip-right: 24px; }
+#nordicRecentRows:is(.fade-left, .fade-right) {
+  mask-image: linear-gradient(to right, transparent, black var(--chip-left, 0px),
+    black calc(100% - var(--chip-right, 0px)), transparent);
+}
+/* Preserve the inset while letting the detail card draw the only outline. */
+#pageSetting .setting-screen-items--detail .setting-group-card:has(> .setting-group-card__body > .setting) {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
 #pageSetting #carrotTabContent > .nordic-page-header { margin: 0; }
 #carrotTabContent { position: relative; }
 #pageSetting #settingFavorites, #carrotTabContent.is-inline-search :is(#foldCategories,#foldMore,#foldHardware,#foldDistance), #pageSetting #nordicSearchSlot[hidden] { display: none; }
@@ -243,6 +266,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #pageSetting #nordicMaster .fold-switch-row:has([aria-current=true]) [role=switch] { background: var(--nordic-tint); }
 #nordicMaster .fold-switch-row:not(:has([data-saving],[data-failed])) .hybrid-switch-status { display: none; }
 #nordicMaster [role=switch] strong { width: 52px; height: 30px; border-radius: 18px; }
+#nordicMaster [aria-checked=false] strong { background: color-mix(in srgb, var(--nordic-secondary) 60%, var(--nordic-line)); }
 #nordicMaster [role=switch] strong::after { width: 24px; height: 24px; }
 #nordicMaster [aria-checked=true] strong::after { left: 25px; }
 #nordicMaster button:not([role=switch]) strong { color: var(--nordic-text); font-size: 16px; max-width: 44%; white-space: normal; overflow-wrap: anywhere; }

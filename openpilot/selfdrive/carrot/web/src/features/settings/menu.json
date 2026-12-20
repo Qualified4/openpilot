@@ -601,8 +601,7 @@
             "en": "Advanced Torque · Torque Coefficients",
             "zh": "高级扭矩 · 扭矩系数",
             "params": [
-              "NNFF",
-              "LateralTorqueCustom"
+              "NNFF"
             ]
           }
         ]

@@ -262,15 +262,15 @@ test("the related catalog contains only present, unique controls and preserves i
   const { params } = JSON.parse(readFileSync(new URL("../../carrot_settings.json", root), "utf8"));
   const catalog = new Map(params.map(item => [item.name, item]));
   const linked = params.filter(item => item.related);
-  assert.equal(linked.length, 54);
-  assert.equal(linked.flatMap(item => item.related).length, 61);
+  assert.equal(linked.length, 53);
+  assert.equal(linked.flatMap(item => item.related).length, 59);
   for (const { name, related } of linked) {
     assert.ok(related.length && new Set(related).size === related.length);
     for (const target of related) assert.ok(target !== name && catalog.has(target), target);
   }
-  const torque = catalog.get("LateralTorqueCustom");
-  assert.deepEqual(torque.related, ["LateralTorqueAccelFactor", "LateralTorqueFriction"]);
-  for (const target of torque.related) assert.equal(catalog.get(target).detail_parent, undefined);
+  for (const target of ["LateralTorqueAccelFactor", "LateralTorqueFriction"]) {
+    assert.equal(catalog.get(target).detail_parent, undefined);
+  }
 });
 
 test("related links focus children, open Fold details, and respect hidden and search-only controls", async () => {

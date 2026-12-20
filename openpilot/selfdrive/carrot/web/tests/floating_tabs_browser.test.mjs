@@ -40,6 +40,7 @@ async function open(browser, width, height, theme = "light") {
     if (pathname === "/") return route.fulfill({ contentType: "text/html", body: html });
     if (pathname === "/api/road-viewer/status") return route.fulfill({ json: { state: mock.connected ? "connected" : "disconnected" } });
     if (pathname === "/api/tools/git_status") return route.fulfill({ json: git });
+    if (pathname === "/api/param_changes") return route.fulfill({ json: { changes: mock.changes || [] } });
     if (pathname === "/api/settings/snapshot") return route.fulfill({ json: { ok: true, settings: { items_by_group: { original: params } }, values } });
     if (pathname === "/api/dashcam/routes") {
       await mock.delay;
@@ -179,6 +180,49 @@ async function tuner(page) {
   await page.locator("#settingScreenItems .fold-tuner:visible").first().waitFor();
   await settle(page);
 }
+
+test("settings switches, recent scroll edges and single detail outline", { skip }, async t => {
+  const browser = await chromium.launch({ executablePath });
+  t.after(() => browser.close());
+  for (const theme of ["dark", "light"]) {
+    const { page, mock, errors } = await open(browser, 390, 844, theme);
+    await firstScreen(page, "setting");
+    mock.changes = ["LateralTorqueFriction", "LateralTorqueAccelFactor", "CustomSR", "AlwaysLateral"]
+      .map(name => ({ name, prev: 0, next: values[name] }));
+    await page.evaluate(() => refreshNordicRecent());
+    await page.click("#foldCategories button:last-child");
+    await page.click('[data-category="all"]');
+    for (const checked of ["false", "true"]) {
+      const track = page.locator(`#nordicMaster [role=switch][aria-checked="${checked}"] strong`).first();
+      assert.equal(await track.textContent(), "");
+    }
+
+    const rail = page.locator("#nordicRecentRows");
+    for (const [x, left, right] of [[0, false, true], [64, true, true], [Infinity, true, false]]) {
+      await rail.evaluate((el, x) => { el.scrollLeft = Math.min(x, el.scrollWidth); }, x);
+      await settle(page);
+      assert.deepEqual(await rail.evaluate(el => ["fade-left", "fade-right"].map(c => el.classList.contains(c))), [left, right]);
+    }
+    await move(page, owners.setting, 300, false);
+    const edge = () => page.locator("#nordicRecent").evaluate(el => getComputedStyle(el, "::after").pointerEvents);
+    assert.equal(await edge(), "none");
+    await move(page, owners.setting, 0, false);
+    assert.equal(await page.locator("#nordicRecent").evaluate(el => getComputedStyle(el, "::after").content), "none");
+
+    mock.changes.length = 1;
+    await page.evaluate(() => refreshNordicRecent());
+    assert.equal(await rail.evaluate(el => getComputedStyle(el).maskImage), "none");
+    await rail.locator("button").first().click();
+    const card = page.locator("#items .setting-group-card:has(.setting)").first();
+    await card.waitFor();
+    assert.deepEqual(await card.evaluate(el => {
+      const s = getComputedStyle(el);
+      return [s.backgroundColor, s.borderColor, s.boxShadow];
+    }), ["rgba(0, 0, 0, 0)", "rgba(0, 0, 0, 0)", "none"]);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
 
 // Cases
 const sizes = shots ? [[390,844], [555,732], [680,732], [820,900], [849,900], [850,900], [1089,688]] : [[390,844], [555,732], [820,900]];

@@ -27,21 +27,21 @@
       "kind": "bundle",
       "source": "src/entries/settings.js",
       "path": "js/generated/settings.js",
-      "hash": "c8ef6ac794a29059d6a491751f07870611278f8a47782e59c3a18f5124d19314"
+      "hash": "c08e7981628333963bb74341e07847b22c85699cb4e0e5e17a38c7c9abe52526"
     },
     {
       "id": "nordic.runtime",
       "kind": "bundle",
       "source": "src/entries/nordic.js",
       "path": "js/generated/nordic.js",
-      "hash": "e0cbd9873909429bd7460910767ccafc8d70aef40e05179d0d6de36e6436e71e"
+      "hash": "19a45379d87308536c20ff3da8d888153bdcfc596e84450503e966de8768188a"
     },
     {
       "id": "nordic.styles",
       "kind": "bundle",
       "source": "css/pages/shell.css",
       "path": "css/generated/nordic.css",
-      "hash": "4a595ba20f4d5e33db4455d723c3c894e5e3b193fd80590e06d693a5a05ee76c"
+      "hash": "65eaf875b37fadea8fbf373686bc0ee3762db6119a35ece77e5e3e3f808914be"
     },
     {
       "id": "tools.runtime",

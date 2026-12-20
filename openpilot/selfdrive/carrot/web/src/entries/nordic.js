@@ -246,7 +246,6 @@ function renderNordicMaster() {
         button.setAttribute("aria-describedby", badgeId);
       }
       const value = document.createElement("strong");
-      value.textContent = "—";
       label.appendChild(context);
       if (item.name === "UseWideCamera") {
         context.classList.add("fold-reboot");
@@ -299,6 +298,7 @@ function renderNordicMaster() {
         row.append(button, toggle);
         root.appendChild(row);
       } else {
+        value.textContent = "—";
         button.append(value);
         root.appendChild(item.name === "CruiseGapLevels" ? gapStepper(button, item, group.group) : button);
       }
@@ -366,13 +366,39 @@ function reportNordicError(error) {
   showAppToast(error?.message || getUIText("failed", "Failed"), { tone: "error" });
 }
 
+const recentStrip = document.getElementById("nordicRecent");
+const recentRows = document.getElementById("nordicRecentRows");
+const settingGroups = document.getElementById("settingScreenGroups");
+
+function updateChipFades() {
+  const { scrollLeft, scrollWidth, clientWidth } = recentRows;
+  recentRows.classList.toggle("fade-left", scrollLeft > 0);
+  recentRows.classList.toggle("fade-right", scrollWidth - clientWidth - scrollLeft > 0.5);
+}
+
+function updateListFade() {
+  // The clipping edge moves below the recent settings only when the strip sticks.
+  const scrolled = settingGroups.scrollTop > 0;
+  const pinned = scrolled && !recentStrip.hidden &&
+    recentStrip.getBoundingClientRect().top <= settingGroups.getBoundingClientRect().top + 0.5;
+  recentStrip.classList.toggle("fade-below", pinned);
+  settingGroups.toggleAttribute("data-fade-top", scrolled && !pinned);
+}
+
+recentRows.addEventListener("scroll", updateChipFades, { passive: true });
+settingGroups.addEventListener("scroll", updateListFade, { passive: true });
+const fadeObserver = new ResizeObserver(() => {
+  updateChipFades();
+  updateListFade();
+});
+fadeObserver.observe(recentRows);
+fadeObserver.observe(settingGroups);
+
 let nordicHistoryRequest = 0;
 async function refreshNordicRecent() {
   const request = ++nordicHistoryRequest;
-  const strip = document.getElementById("nordicRecent");
-  const rows = document.getElementById("nordicRecentRows");
   if (CURRENT_PAGE !== "setting" || !isCarrotSettingTabActive()) {
-    strip.hidden = true;
+    recentStrip.hidden = true;
     return;
   }
   if (!SETTINGS) await loadSettings();
@@ -425,8 +451,10 @@ async function refreshNordicRecent() {
     chip.append(open, undo);
     fragment.appendChild(chip);
   }
-  rows.replaceChildren(fragment);
-  strip.hidden = !changes.length;
+  recentRows.replaceChildren(fragment);
+  recentStrip.hidden = !changes.length;
+  updateChipFades();
+  updateListFade();
 }
 
 const nordicQuickKeys = window.CarrotNordicSettings.quickSettings;

@@ -194,7 +194,6 @@
                   "zh": "扭矩系数",
                   "params": [
                     "NNFF",
-                    "LateralTorqueCustom",
                     "LateralTorqueAccelFactor",
                     "LateralTorqueFriction",
                     "LateralTorqueKpV",
@@ -656,23 +655,6 @@
       "control": "toggle",
       "risk": "high",
       "search_only": true
-    },
-    {
-      "group": "조향토크",
-      "name": "LateralTorqueCustom",
-      "title": "GM 토크 조향 선택",
-      "descr": "쉐보레 볼트(Volt)와 캐딜락 CT6 ACC에서 PID 대신 토크 제어를 선택합니다. 다음 차량 인식 때 적용되며 개별 계수와는 별개입니다.",
-      "egroup": "LAT_TQ",
-      "etitle": "GM torque controller",
-      "edescr": "Selects torque control instead of PID on Chevrolet Volt and Cadillac CT6 ACC at the next vehicle identification. Independent of the six gains.",
-      "cgroup": "转向",
-      "ctitle": "GM 扭矩控制器",
-      "cdescr": "仅在雪佛兰 Volt 和凯迪拉克 CT6 ACC 下次识别时选择扭矩控制或 PID，与六项系数独立。",
-      "min": 0,
-      "max": 1,
-      "default": 0,
-      "unit": 1,
-      "risk": "high"
     },
     {
       "group": "조향토크",
