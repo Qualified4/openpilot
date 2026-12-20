@@ -41,7 +41,7 @@
       "kind": "bundle",
       "source": "css/pages/shell.css",
       "path": "css/generated/nordic.css",
-      "hash": "d800a7d6442a4c8147839c424d1f55a9da15adb0b9eebe9116716a666c35a82a"
+      "hash": "dec6517d7a69c41dd18a413b0a1c552193163138d0613ca3a90e5883089f7cbb"
     },
     {
       "id": "tools.runtime",

@@ -99,8 +99,6 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
   background: linear-gradient(155deg, var(--nordic-raised), var(--nordic-surface) 75%);
   border: 1px solid var(--nordic-line); border-radius: 20px;
 }
-#pageSetting.setting-layout-split #nordicMaster,
-#pageSetting .setting-screen-items--detail .setting { border-radius: var(--setting-card-radius); }
 #nordicHero {
   background: radial-gradient(ellipse at 55% 58%, #89929f30, transparent 80%), var(--nordic-surface);
   padding: 16px 20px; margin: 0; grid-template-columns: 1fr auto; grid-template-rows: auto 1fr auto;
@@ -233,6 +231,13 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #nordicRecentRows:is(.fade-left, .fade-right) {
   mask-image: linear-gradient(to right, transparent, black var(--chip-left, 0px),
     black calc(100% - var(--chip-right, 0px)), transparent);
+}
+/* Match the master list and let the context tabs inherit the same corners. */
+#pageSetting .setting-screen-items--detail .setting { border-radius: 16px; }
+#pageSetting .setting-context {
+  --setting-card-radius: 16px;
+  --setting-card-outline: var(--nordic-line);
+  --setting-card-shadow: none;
 }
 /* Preserve the inset while letting the detail card draw the only outline. */
 #pageSetting .setting-screen-items--detail .setting-group-card:has(> .setting-group-card__body > .setting) {

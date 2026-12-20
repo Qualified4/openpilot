@@ -181,6 +181,33 @@ async function tuner(page) {
   await settle(page);
 }
 
+test("split settings cards share the original list outline in both themes", { skip }, async t => {
+  const browser = await chromium.launch({ executablePath });
+  t.after(() => browser.close());
+  for (const theme of ["dark", "light"]) {
+    const { page, errors } = await open(browser, 1280, 1080, theme);
+    await firstScreen(page, "setting");
+    await page.click('#foldCategories [data-category="steer"]');
+    await page.click('#nordicMaster [data-nordic-setting="LateralTorqueFriction"]');
+    await page.locator("#items .setting-context:visible").waitFor();
+    await settle(page);
+    const [list, detail, context] = await page.evaluate(() =>
+      ["#nordicMaster", "#items .setting", "#items .setting-context"].map(selector => {
+        const { borderTopColor, borderTopWidth, borderTopStyle, borderTopLeftRadius, boxShadow } =
+          getComputedStyle(document.querySelector(selector));
+        return { borderTopColor, borderTopWidth, borderTopStyle, borderTopLeftRadius, boxShadow };
+      }));
+    assert.equal(list.borderTopLeftRadius, "16px");
+    assert.equal(list.borderTopWidth, "1px");
+    assert.equal(list.borderTopStyle, "solid");
+    assert.equal(list.boxShadow, "none");
+    assert.deepEqual(detail, list, theme);
+    assert.deepEqual(context, list, theme);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
+
 test("settings switches, recent scroll edges and single detail outline", { skip }, async t => {
   const browser = await chromium.launch({ executablePath });
   t.after(() => browser.close());
