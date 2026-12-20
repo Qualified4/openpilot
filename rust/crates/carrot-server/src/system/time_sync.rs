@@ -6,6 +6,7 @@ use crate::{Error, Value};
 use chrono::Datelike;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
+use openpilot_runtime_core::localtime::{plan, Update};
 use std::{fs, path::PathBuf, sync::Arc};
 
 pub type CommandRecipient = dyn Fn(&Invocation) -> Result<(), Failure> + Send + Sync;
@@ -70,11 +71,6 @@ impl Request {
 }
 
 impl TimeSync {
-    fn exists_or_link(&self) -> bool {
-        self.localtime.exists()
-            || fs::symlink_metadata(&self.localtime).is_ok_and(|meta| meta.file_type().is_symlink())
-    }
-
     pub fn sync(&self, request: &Request) -> Result<Value, Error> {
         let mut target: BigInt = &request.epoch_ms / 1000;
         if request.epoch_ms.is_negative() && !(&request.epoch_ms % BigInt::from(1000)).is_zero() {
@@ -96,52 +92,31 @@ impl TimeSync {
             ("steps", Value::Array(Vec::new())),
         ]);
         println!("[time_sync] request tz={timezone} target_epoch={target} server_epoch={server} diff_sec={diff}");
-        if !std::path::Path::new(&zone).exists() {
-            crate::json_fields::set(&mut result, "ok", Value::Bool(false))?;
-            crate::json_fields::set(
-                &mut result,
-                "message",
-                Value::text(&format!("zoneinfo not found: {zone}")),
-            )?;
-            return Ok(result);
-        }
         let mut steps = Vec::new();
-        let current = if self.exists_or_link() {
-            fs::canonicalize(&self.localtime).ok()
-        } else {
-            None
-        };
-        if current.is_some_and(|path| path.as_os_str() == std::ffi::OsStr::new(&zone)) {
-            steps.push(Value::object([(
-                "timezone",
-                Value::text("already matched"),
-            )]));
-        } else {
-            let link = (|| {
-                if self.exists_or_link() {
-                    (self.command)(&Invocation::Argv(vec![
-                        "sudo".into(),
-                        "rm".into(),
-                        "-f".into(),
-                        self.localtime.to_string_lossy().into(),
-                    ]))?;
-                    steps.push(Value::object([(
-                        "remove_localtime",
-                        Value::text(&self.localtime.to_string_lossy()),
-                    )]));
+        match plan(&self.zoneinfo, std::path::Path::new(&zone), &self.localtime)? {
+            Update::Invalid => {
+                crate::json_fields::set(&mut result, "ok", Value::Bool(false))?;
+                crate::json_fields::set(
+                    &mut result,
+                    "message",
+                    Value::text(&format!("zoneinfo not found: {zone}")),
+                )?;
+                return Ok(result);
+            }
+            Update::Unchanged => {
+                steps.push(Value::object([(
+                    "timezone",
+                    Value::text("already matched"),
+                )]));
+            }
+            Update::Replace(commands) => {
+                for mut args in commands {
+                    args.insert(0, "sudo".into());
+                    if let Err(error) = (self.command)(&Invocation::Argv(args)) {
+                        return Self::failure(result, steps, error, "timezone");
+                    }
                 }
-                (self.command)(&Invocation::Argv(vec![
-                    "sudo".into(),
-                    "ln".into(),
-                    "-s".into(),
-                    zone.clone(),
-                    self.localtime.to_string_lossy().into(),
-                ]))?;
-                steps.push(Value::object([("set_timezone_link", Value::text(&zone))]));
-                Ok::<_, Failure>(())
-            })();
-            if let Err(error) = link {
-                return Self::failure(result, steps, error, "timezone");
+                steps.push(Value::object([("set_timezone_file", Value::text(&zone))]));
             }
         }
         let empty = fs::metadata(&self.localtime).map_or(true, |meta| meta.len() == 0);
@@ -202,5 +177,69 @@ impl TimeSync {
                 Ok(result)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        os::unix::fs::symlink,
+        process::Command,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn replaces_link_skips_identical_copy_and_updates_changed_zone() {
+        let root = tempfile::tempdir().unwrap();
+        let zoneinfo = root.path().join("zoneinfo");
+        fs::create_dir(&zoneinfo).unwrap();
+        fs::write(zoneinfo.join("UTC"), b"utc").unwrap();
+        fs::write(zoneinfo.join("Seoul"), b"seoul").unwrap();
+        let localtime = root.path().join("localtime");
+        symlink(zoneinfo.join("UTC"), &localtime).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let sync = TimeSync {
+            localtime,
+            zoneinfo,
+            now: Arc::new(|| 0),
+            command: Arc::new(move |invocation| {
+                let Invocation::Argv(args) = invocation else {
+                    panic!("unexpected date change")
+                };
+                assert_eq!(args[0], "sudo");
+                assert!(Command::new(&args[1])
+                    .args(&args[2..])
+                    .status()
+                    .unwrap()
+                    .success());
+                count.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }),
+        };
+        for (zone, expected) in [("UTC", 2), ("UTC", 2), ("Seoul", 4)] {
+            let result = sync
+                .sync(&Request {
+                    epoch_ms: 0.into(),
+                    timezone: zone.into(),
+                })
+                .unwrap();
+            assert!(result.get("ok").truth());
+            assert_eq!(calls.load(Ordering::Relaxed), expected);
+            assert!(sync.localtime.symlink_metadata().unwrap().is_file());
+            assert_eq!(
+                fs::read(&sync.localtime).unwrap(),
+                fs::read(sync.zoneinfo.join(zone)).unwrap()
+            );
+        }
+        let result = sync
+            .sync(&Request {
+                epoch_ms: 0.into(),
+                timezone: "../localtime".into(),
+            })
+            .unwrap();
+        assert!(!result.get("ok").truth());
+        assert_eq!(calls.load(Ordering::Relaxed), 4);
     }
 }

@@ -5,6 +5,7 @@ use openpilot_logging::{
     record::{Level, Record},
 };
 use openpilot_params::Params;
+use openpilot_runtime_core::localtime::{plan, Update};
 use std::{
     collections::HashMap,
     ffi::OsString,
@@ -64,9 +65,7 @@ pub fn apply(zone: &str, source: &str, services: &mut Services<'_>) -> Result<bo
     if priority(source) < priority(&current(services)?) {
         return Ok(false);
     }
-    let target = target.canonicalize()?;
-    if !target.starts_with(services.paths.zoneinfo.canonicalize()?) || !install(&target, services)?
-    {
+    if !install(&target, services)? {
         return Ok(false);
     }
     services.params.put("TimezoneName", zone.as_bytes())?;
@@ -85,44 +84,25 @@ pub fn apply(zone: &str, source: &str, services: &mut Services<'_>) -> Result<bo
 pub(crate) fn migrate_link(services: &mut Services<'_>) -> Result<(), Error> {
     let localtime = &services.paths.localtime;
     if localtime.is_symlink() && localtime.is_file() {
-        let target = localtime.canonicalize()?;
-        if target.starts_with(services.paths.zoneinfo.canonicalize()?) {
-            install(&target, services)?;
-        }
+        install(localtime, services)?;
     }
     Ok(())
 }
 
 fn install(target: &Path, services: &mut Services<'_>) -> Result<bool, Error> {
     let localtime = &services.paths.localtime;
-    if localtime.symlink_metadata().is_ok_and(|m| m.is_file())
-        && std::fs::read(localtime)? == std::fs::read(target)?
-    {
-        return Ok(true);
-    }
+    let commands = match plan(&services.paths.zoneinfo, target, localtime)? {
+        Update::Invalid => return Ok(false),
+        Update::Unchanged => return Ok(true),
+        Update::Replace(commands) => commands,
+    };
     std::fs::create_dir_all(
         localtime
             .parent()
             .ok_or(Error::Contract("localtime has no parent"))?,
     )?;
-    // AGNOS touches localtime at boot. Replace the link itself atomically
-    // so touch never follows it onto the read-only zoneinfo filesystem.
-    let staged = localtime.with_extension("timed.tmp");
-    for args in [
-        vec![
-            OsString::from("cp"),
-            "--remove-destination".into(),
-            "-T".into(),
-            target.as_os_str().to_owned(),
-            staged.as_os_str().to_owned(),
-        ],
-        vec![
-            OsString::from("mv"),
-            "-fT".into(),
-            staged.into_os_string(),
-            localtime.as_os_str().to_owned(),
-        ],
-    ] {
+    for command in commands {
+        let args: Vec<_> = command.into_iter().map(OsString::from).collect();
         let status = services.commands.run(&args)?;
         if !status.success() {
             crate::exception(
