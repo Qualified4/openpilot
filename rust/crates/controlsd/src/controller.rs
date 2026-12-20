@@ -65,6 +65,7 @@ pub struct Controls {
     /// carrot PR580 `lat_err_frames`: angle error above 3 deg in a row.
     pub lat_err_frames: u32,
     model_centering: ModelCentering,
+    history: CenteringHistory,
     pub turn_speed: i32,
     pub calibration: [f64; 3],
     pub pose: Option<Pose>,
@@ -125,6 +126,7 @@ impl Controls {
             lane_lines: false,
             lat_err_frames: 0,
             model_centering: ModelCentering::default(),
+            history: CenteringHistory::default(),
             turn_speed,
             calibration: [0.; 3],
             pose: None,
@@ -149,6 +151,22 @@ impl Controls {
     pub fn centering_diagnostics(&self) -> (f64, (f64, f64)) {
         let centering = &self.model_centering.centering;
         (centering.blend, centering.curvature_limits)
+    }
+    /// Offline replay only. No additional cereal fields or per-tick logging.
+    pub fn path_diagnostics(&self) -> [f64; 10] {
+        let p = &self.model_centering.centering.path;
+        [
+            p.h,
+            p.z,
+            p.weights[0],
+            p.weights[1],
+            p.quality,
+            self.history.shift,
+            self.history.base,
+            u8::from(p.urgent[0]) as f64,
+            u8::from(p.urgent[1]) as f64,
+            p.range,
+        ]
     }
     pub fn control(
         &mut self,
@@ -213,6 +231,7 @@ impl Controls {
         self.target = curvature_seed(self.target, self.curvature, starting);
         if starting || !self.centering_curvature.is_finite() {
             self.centering_curvature = 0.;
+            self.history.seed(self.desired);
         }
         self.lateral_started |= lateral;
         if !longitudinal {
@@ -296,26 +315,29 @@ impl Controls {
         let (model_curvature, mut curvature_limited) =
             drive::clip_curvature(cs.speed, self.model_curvature, new, live.roll)?;
         self.model_curvature = model_curvature;
-        let previous_command = self.desired;
-        self.desired = model_curvature;
-        if lateral && !self.config.meb() && (raw != 0. || self.centering_curvature != 0.) {
-            let centering = &self.model_centering.centering;
-            let (desired, limited) = apply_centering(CenteringRequest {
-                speed: cs.speed,
-                roll: live.roll,
-                model: model_curvature,
-                measured: self.curvature,
-                previous_command,
-                previous_correction: self.centering_curvature,
-                raw,
-                strength,
-                limits: centering.curvature_limits,
-                straight_boost: centering.straight_boost,
-                anchor: centering.anchor_side != 0,
-                urgent: laneless && centering.urgent,
-            })?;
+        if !lateral || self.config.meb() {
+            self.history.seed(model_curvature);
+            self.desired = model_curvature;
+        } else {
+            let correcting =
+                raw != 0. || self.history.correction != 0. || self.history.residual != 0.;
+            let (desired, limited) = self.history.select_path_target(
+                &self.model_centering.centering,
+                PathTargetInput {
+                    model: model_curvature,
+                    previous: self.desired,
+                    measured: self.curvature,
+                    speed: cs.speed,
+                    roll: live.roll,
+                    raw,
+                    strength,
+                    laneless,
+                },
+            )?;
             self.desired = desired;
-            curvature_limited = limited;
+            if correcting {
+                curvature_limited = limited;
+            }
         }
         self.centering_curvature = self.desired - model_curvature;
         self.target = aim + self.centering_curvature;
@@ -421,6 +443,140 @@ fn lane_signals(input: &Inputs, lateral: bool, reboot: bool) -> (bool, bool, &st
     (model.lane_left, model.lane_right, id)
 }
 
+pub(crate) struct PathTargetInput {
+    pub model: f64,
+    pub previous: f64,
+    pub measured: f64,
+    pub speed: f64,
+    pub roll: f64,
+    pub raw: f64,
+    pub strength: f64,
+    pub laneless: bool,
+}
+
+/// Keep the unmodified controller's history independent of the actual command.
+#[derive(Default)]
+pub(crate) struct CenteringHistory {
+    pub base: f64,
+    pub correction: f64,
+    pub shift: f64,
+    residual: f64,
+}
+
+impl CenteringHistory {
+    pub fn seed(&mut self, base: f64) {
+        *self = Self {
+            base,
+            ..Self::default()
+        };
+    }
+
+    pub fn select_path_target(
+        &mut self,
+        c: &crate::centering::Centering,
+        input: PathTargetInput,
+    ) -> Result<(f64, bool), Error> {
+        let PathTargetInput {
+            model,
+            previous,
+            measured,
+            speed,
+            roll,
+            raw,
+            strength,
+            laneless,
+        } = input;
+        let (base, limited) = if raw != 0. || self.correction != 0. {
+            apply_centering(CenteringRequest {
+                speed,
+                roll,
+                model,
+                measured,
+                previous_command: self.base,
+                previous_correction: self.correction,
+                raw,
+                strength,
+                limits: c.curvature_limits,
+                straight_boost: c.straight_boost,
+                anchor: c.anchor_side != 0,
+                urgent: laneless && c.urgent,
+            })?
+        } else {
+            (model, false)
+        };
+        let v2 = speed.max(1.).powi(2);
+        let prior = (self.correction + self.residual) * v2;
+        self.base = base;
+        self.correction = base - model;
+        let b = self.correction * v2;
+        let d = c.path.distance(strength);
+        self.shift = if laneless
+            && measured.abs() < 0.0017
+            && c.block == 0
+            && d * raw > 0.
+            && d * b > 0.
+            && self.residual * d >= 0.
+        {
+            d
+        } else {
+            0.
+        };
+        let a = self.shift * 2. * v2 / (1.5 * speed).max(15.).powi(2);
+        // The base can shed 0.025 in one tick when its cap drops, even
+        // with no path excess. Rate-limit the actual total on soft handoffs.
+        // A negative excess does not imply that the car is steering left.
+        let urgent = c.path.urgent[usize::from(prior > 0.)] || !laneless || strength == 0.;
+        // Do not initiate a new correction in a bend. A straight's existing
+        // excess still needs to fade across the 0.0017 boundary.
+        let soft = self.shift == 0. && !urgent && (measured.abs() < 0.001 || self.residual != 0.);
+        let ramp_down = soft && prior.abs() > 0.010 && prior.abs() - b * prior.signum() > 0.010;
+        if self.residual == 0. && a.abs() <= b.abs() && !ramp_down {
+            return Ok((base, limited));
+        }
+        let (lo, hi) = c.curvature_limits;
+        let preferred = if ramp_down {
+            // Anchor-only limits stop new input immediately. Only withdraw
+            // the existing command, without crossing zero or adding authority.
+            prior.signum() * (prior.abs() - 0.010)
+        } else if self.shift == 0. {
+            b.clamp(lo * v2, hi * v2)
+        } else {
+            let straight = ((0.0017 - measured.abs()) / 0.0007).clamp(0., 1.);
+            let target = b + straight * a.signum() * (a.abs() - b.abs()).max(0.);
+            let step = if target.abs() > prior.abs() {
+                0.001
+            } else {
+                0.0015
+            };
+            // Follow total correction, never add an old excess to a rising base.
+            let mut total = target.clamp(prior - step, prior + step).abs().max(b.abs());
+            if measured.abs() >= 0.001 {
+                total = total.min(b.abs().max(a.abs()));
+            }
+            (b.signum() * total).clamp(lo * v2, hi * v2)
+        };
+        // In the transition, keep the withdrawal monotone even when the
+        // shadow command overtakes it. Once fully in the bend, release to
+        // the rising base as soon as there is no excess left to withdraw.
+        let base_takes_over = measured.abs() >= 0.0017 && b * prior >= 0. && b.abs() >= prior.abs();
+        let (desired, hit) = limit_command(
+            speed,
+            roll,
+            model,
+            previous,
+            preferred,
+            prior,
+            self.shift == 0. && !base_takes_over,
+        )?;
+        let desired = if preferred == b && (desired - base).abs() < 1e-15 {
+            base
+        } else {
+            desired
+        };
+        self.residual = desired - base;
+        Ok((desired, limited || hit))
+    }
+}
 struct CenteringRequest {
     speed: f64,
     roll: f64,
@@ -489,6 +645,28 @@ fn apply_centering(request: CenteringRequest) -> Result<(f64, bool), Error> {
         let step = 0.4 * strength * 0.01;
         smooth(target, previous, 0.05).clamp(previous - step, previous + step)
     };
+    limit_command(
+        speed,
+        roll,
+        model,
+        previous_command,
+        preferred,
+        previous,
+        target == 0. || urgent || side_blocked,
+    )
+}
+
+fn limit_command(
+    speed: f64,
+    roll: f64,
+    model: f64,
+    previous_command: f64,
+    preferred: f64,
+    previous: f64,
+    withdraw: bool,
+) -> Result<(f64, bool), Error> {
+    let speed_squared = maximum(speed, 1.).powi(2);
+    let model_accel = model * speed_squared;
     let allowed = interp(maximum(speed, 1.), &[80. / 3.6, 120. / 3.6], &[4.5, 3.])?;
     let absolute_lo = (-allowed + 9.81 * roll).max(-0.2 * speed_squared);
     let absolute_hi = (allowed + 9.81 * roll).min(0.2 * speed_squared);
@@ -513,7 +691,7 @@ fn apply_centering(request: CenteringRequest) -> Result<(f64, bool), Error> {
 
     let requested = model_accel + preferred;
     let mut applied = requested.clamp(lower, upper);
-    if target == 0. || urgent || side_blocked {
+    if withdraw {
         // Do not add any new correction during withdrawal, even when the
         // independently limited model uses part of this tick's jerk budget.
         let monotone_lo = lower.max(model_accel + previous.min(0.));
@@ -553,6 +731,66 @@ mod centering_limits_tests {
             straight_boost: 0.,
             anchor: false,
             urgent: false,
+        }
+    }
+
+    // Fixed-speed reproductions of the cap drop, shadow crossover and
+    // single-line handoff. In each case the old command must ramp down.
+    #[test]
+    fn straight_soft_handoff_limits_the_total_even_without_path_excess() {
+        use super::{CenteringHistory, PathTargetInput};
+        use crate::centering::{Block, Centering};
+        for sign in [-1., 1.] {
+            for (base, total, anchor) in [
+                (0.027, 0.027, false),
+                (0.01918, 0.01916, false),
+                (0., 0.02759, true),
+            ] {
+                let mut c = Centering::default();
+                c.block = Block::Std as u32;
+                c.curvature_limits = (f64::NEG_INFINITY, f64::INFINITY);
+                if anchor {
+                    c.block |= Block::Anchor as u32;
+                    c.anchor_side = -sign as i8;
+                    c.curvature_limits = if sign < 0. {
+                        (0., f64::INFINITY)
+                    } else {
+                        (f64::NEG_INFINITY, 0.)
+                    };
+                }
+                let mut history = CenteringHistory {
+                    base: sign * base / S,
+                    correction: sign * base / S,
+                    residual: sign * (total - base) / S,
+                    shift: 0.,
+                };
+                let mut previous = sign * total / S;
+                for _ in 0..4 {
+                    let (cmd, _) = history
+                        .select_path_target(
+                            &c,
+                            PathTargetInput {
+                                model: 0.,
+                                previous,
+                                measured: 0.,
+                                speed: SPEED,
+                                roll: 0.,
+                                raw: 0.,
+                                strength: 1.,
+                                laneless: true,
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(history.shift, 0.);
+                    assert!((0. ..=previous.abs() + 1e-12).contains(&(cmd * sign)));
+                    assert!(
+                        (cmd - previous).abs() * S <= 0.010001,
+                        "base {base}, total {total}, anchor {anchor}"
+                    );
+                    previous = cmd;
+                }
+                assert!(previous.abs() < 1e-12);
+            }
         }
     }
 

@@ -299,6 +299,7 @@ pub fn atc_active(atc_type: &str) -> bool {
 
 #[derive(Default)]
 pub struct Centering {
+    pub(crate) path: PathTarget,
     pub(crate) blend: f64,
     integral: f64,
     /// Smoothed, rate-limited target before the blend, m/s².
@@ -855,6 +856,173 @@ pub fn accel_cap(scale: f64, model_accel: f64) -> f64 {
     ((ACCEL_MAX + CURVE_CAP_GAIN * model_accel.abs().min(CURVE_ACCEL_MAX)) * scale).min(opening_cap)
 }
 
+/// Position errors in metres. Only the safety envelope is sampled at 100 Hz.
+#[derive(Default)]
+pub(crate) struct PathTarget {
+    pub h: f64,
+    pub z: f64,
+    pub quality: f64,
+    pub error: f64,
+    pub weights: [f64; 2],
+    pub urgent: [bool; 2],
+    rest: [u8; 2],
+    merge_rest: u8,
+    pub range: f64,
+    rate: f64,
+    aligned: bool,
+    gap: bool,
+}
+
+fn ramp(x: f64, lo: f64, hi: f64) -> f64 {
+    openpilot_control_policy::math::smoothstep((x - lo) / (hi - lo))
+}
+
+impl PathTarget {
+    fn observe(&mut self, s: &Sample<'_>, lane: &Lane<'_>) -> Option<f64> {
+        let center =
+            |x| Some((at(lane.left_x, lane.left_y, x)? + at(lane.right_x, lane.right_y, x)?) * 0.5);
+        let x = 1.5 * s.speed;
+        let path = center(x)? - at(lane.path_x, lane.path_y, x)?;
+        self.error = center(CAR_POINT)? - 12.5 * s.model_curvature;
+        let w =
+            at(lane.right_x, lane.right_y, CAR_POINT)? - at(lane.left_x, lane.left_y, CAR_POINT)?;
+        self.quality = ramp(lane.left_prob.min(lane.right_prob), 0.8, 0.95)
+            * (1. - ramp(lane.left_std.max(lane.right_std), 0.08, 0.2))
+            * ramp(w, 2.8, 3.)
+            * (1. - ramp(w, 3.7, 3.9))
+            * (1. - ramp(self.range, 0.1, 0.25))
+            * (1. - ramp(self.rate.abs(), 0.18, 0.4))
+            * ramp(s.speed, MIN_SPEED, FULL_SPEED);
+        self.aligned = self.error * path > 0. && self.quality > 0.;
+        Some(path)
+    }
+
+    fn clearance(&mut self, s: &Sample<'_>, sides: Option<&[Side<'_>; 2]>) -> Option<()> {
+        let sides = sides?;
+        for (i, side) in sides.iter().enumerate() {
+            if !side.edge_known || !side.edge_std.is_finite() || side.edge_std < 0. {
+                return None;
+            }
+            let center = |x| {
+                Some((at(side.line_x, side.line_y, x)? + at(side.other_x, side.other_y, x)?) * 0.5)
+            };
+            for x in [0., 5., 10.] {
+                let room =
+                    side.sign * (at(side.edge_x, side.edge_y, x)? - center(x)?) - side.edge_std;
+                self.weights[i] = self.weights[i].min(ramp(room, 1.6, 1.9));
+                self.urgent[i] |= room <= 1.6;
+            }
+            let leads = if i == 0 { s.leads_left } else { s.leads_right };
+            for lead in leads {
+                if !lead.status
+                    || !lead.radar
+                    || !lead.d_rel.is_finite()
+                    || !lead.v_lead.is_finite()
+                    || !lead.v_lat.is_finite()
+                    || !lead.y_rel.is_finite()
+                    || -side.sign * lead.y_rel <= 0.
+                {
+                    return None;
+                }
+                let d = lead.d_rel;
+                if !(-5. ..=30.).contains(&d) || lead.v_lead <= SIDE_MIN_VLEAD {
+                    continue;
+                }
+                if d <= 10. {
+                    if side.is_edge(lead, s.speed) {
+                        continue;
+                    }
+                    self.urgent = [true; 2];
+                    self.weights = [0.; 2];
+                    return Some(());
+                }
+                let r = (-side.sign * lead.y_rel).min(-side.sign * (lead.y_rel + center(10.)?));
+                let a = ramp(r, 3.9, 4.9);
+                let far = ramp(d, 10., 20.);
+                self.weights[i] = self.weights[i].min(a * far + (1. - a) * ramp(d, 20., 30.));
+                self.weights[1 - i] = self.weights[1 - i].min(a + (1. - a) * far);
+            }
+        }
+        Some(())
+    }
+
+    fn update(
+        &mut self,
+        s: &Sample<'_>,
+        sides: Option<&[Side<'_>; 2]>,
+        block: u32,
+        frame: bool,
+        reset: bool,
+        bsd: bool,
+        active: bool,
+    ) {
+        self.urgent = [bsd || block & URGENT_BLOCKS != 0; 2];
+        self.weights = [1.; 2];
+        if !s.radar_valid || self.clearance(s, sides).is_none() {
+            self.weights = [0.; 2];
+        }
+        for i in 0..2 {
+            if self.weights[i] == 0. {
+                self.rest[i] = 100;
+            } else if self.rest[i] > 0 {
+                self.weights[i] = 0.;
+                self.rest[i] -= 1;
+            }
+        }
+        if self.range >= 0.25 || block & Block::Merge as u32 != 0 {
+            self.merge_rest = 201;
+        } else {
+            self.merge_rest = self.merge_rest.saturating_sub(1);
+        }
+        if reset {
+            self.h = 0.;
+            self.z = 0.;
+            self.aligned = false;
+        }
+        let mut path = None;
+        if frame {
+            self.aligned = false;
+            self.quality = 0.;
+            if !self.gap && block & Block::Input as u32 == 0 {
+                path = s.lane.as_ref().and_then(|l| self.observe(s, l));
+            }
+        }
+        let hard = block & !(Block::Prob as u32 | Block::Std as u32) != 0
+            || self.gap
+            || self.merge_rest > 0
+            || bsd
+            || !s.radar_valid
+            || s.lane.is_none();
+        if hard || !active || reset {
+            self.weights = [0.; 2];
+        }
+        if hard {
+            let decay = (-DT / 0.5).exp();
+            self.h *= decay;
+            self.z *= decay;
+        } else if frame {
+            if let Some(path) = path.filter(|_| self.aligned && block == 0 && !reset) {
+                self.h += DT_MDL / 4. * (self.quality * self.error.clamp(-0.25, 0.25) - self.h);
+                self.z += DT_MDL / 2. * (self.quality * path.clamp(-0.24, 0.24) - self.z);
+            } else {
+                self.h *= (-DT_MDL).exp();
+                self.z *= (-DT_MDL).exp();
+            }
+        }
+    }
+
+    pub fn distance(&self, strength: f64) -> f64 {
+        if !self.aligned || self.z * self.h <= 0. || self.z * self.error <= 0. {
+            return 0.;
+        }
+        let m = (self.z.abs() * (0.9 * strength).min(1.) * ramp(self.h.abs(), 0.03, 0.09))
+            .min(0.16875 * strength.min(1.));
+        self.z.signum()
+            * self.weights[usize::from(self.z > 0.)]
+            * m
+            * ramp(self.error.abs(), 0., 0.03)
+    }
+}
 impl Centering {
     /// Clears every state; the next steps ramp in from nothing.
     pub fn reset(&mut self) {
@@ -879,6 +1047,8 @@ impl Centering {
         self.w_filtered = Some(filtered);
         let rate = (filtered - previous) / DT_MDL;
         let range = w0.max(wm).max(w2).max(wl) - w0.min(wm).min(w2).min(wl);
+        self.path.range = range;
+        self.path.rate = rate;
         let slope = wl - w0;
         if range > MERGE_MAX_DW {
             self.merge = true;
@@ -1053,10 +1223,10 @@ impl Centering {
         };
         let new_frame = self.frame != Some(sample.frame_id);
         if new_frame {
-            if self
+            self.path.gap = self
                 .frame
-                .is_some_and(|previous| sample.frame_id != previous.wrapping_add(1))
-            {
+                .is_some_and(|previous| sample.frame_id != previous.wrapping_add(1));
+            if self.path.gap {
                 self.prob_count = 0;
                 self.offset_count = 0;
                 self.offset_weak_count = 0;
@@ -1444,6 +1614,19 @@ impl Centering {
             } else {
                 opening * self.car_held.signum() * weight * speed_ramp
             };
+        self.path.update(
+            sample,
+            sides.as_ref(),
+            self.block,
+            new_frame,
+            scale == 0. || lc_now || sample.steering_pressed,
+            self.bsd_left > 0. || self.bsd_right > 0.,
+            centre_on,
+        );
+        // A single-line anchor also sets a zero curvature limit. Preserve
+        // physical vetoes separately so only an anchor-only handoff can fade.
+        self.path.urgent[0] |= left_reasons != 0;
+        self.path.urgent[1] |= right_reasons != 0;
         self.accel_out / speed_squared
     }
 }
@@ -1511,6 +1694,554 @@ mod tests {
         base(speed, &lines.0, &lines.1, &lines.2)
     }
 
+    // Exercise the same two command histories and final limiter as Controls.
+    use super::{Block, Bounds, SideLead};
+    use crate::controller::{CenteringHistory, PathTargetInput};
+    fn clear<'a>(lines: &'a ([f64; 33], [f64; 33], [f64; 33])) -> Sample<'a> {
+        let mut s = with_probs(sample(27., lines), 1., 1.);
+        s.bounds = Some(Bounds {
+            left_edge_x: &XS,
+            left_edge_y: &[-6.; 33],
+            right_edge_x: &XS,
+            right_edge_y: &[6.; 33],
+            left_edge_std: 0.,
+            right_edge_std: 0.,
+            left_outer_x: &[],
+            left_outer_y: &[],
+            right_outer_x: &[],
+            right_outer_y: &[],
+            left_outer_prob: 0.,
+            right_outer_prob: 0.,
+        });
+        s
+    }
+
+    #[derive(Default)]
+    struct Rig {
+        c: Centering,
+        history: CenteringHistory,
+        command: f64,
+        model: f64,
+        frame: u32,
+    }
+    impl Rig {
+        fn tick(&mut self, s: Sample<'_>, measured: f64) -> f64 {
+            self.gated_tick(s, measured, None)
+        }
+        fn gated_tick(&mut self, mut s: Sample<'_>, measured: f64, gate: Option<&[f64; 5]>) -> f64 {
+            s.frame_id = self.frame / 5;
+            self.frame += 1;
+            let raw = self.c.update(&s);
+            if let Some(&[_, left, right, ul, ur]) = gate {
+                self.c.path.weights[0] *= left;
+                self.c.path.weights[1] *= right;
+                self.c.path.urgent = [ul != 0., ur != 0.];
+            }
+            let before = self.command;
+            self.command = self
+                .history
+                .select_path_target(
+                    &self.c,
+                    PathTargetInput {
+                        model: self.model,
+                        previous: before,
+                        measured,
+                        speed: s.speed,
+                        roll: 0.,
+                        raw,
+                        strength: s.strength,
+                        laneless: true,
+                    },
+                )
+                .unwrap()
+                .0;
+            assert!((self.command - before).abs() * s.speed.powi(2) <= 0.050001);
+            (self.command - self.model) * s.speed.powi(2)
+        }
+        fn warm(s: Sample<'_>) -> Self {
+            let mut r = Self::default();
+            for _ in 0..1600 {
+                r.tick(s, 0.);
+            }
+            assert!(r.command * s.speed.powi(2) > 0.08);
+            r
+        }
+    }
+    #[test]
+    fn straight_path_target_reaches_action() {
+        let a = straight(0.2, 0.);
+        let b = straight(0.2, 0.08);
+        let ra = Rig::warm(clear(&a));
+        let rb = Rig::warm(clear(&b));
+        assert!(ra.command > rb.command + 0.03 / 729.);
+        assert!(ra.command > ra.history.base);
+        assert!((ra.history.base - rb.history.base).abs() < 1e-10);
+    }
+    #[test]
+    fn straight_selects_one_target() {
+        for sign in [-1., 1.] {
+            let lines = straight(sign * 0.22, -sign * 0.02);
+            for strength in [0., 0.5, 1., 1.4, 2.] {
+                let s = Sample {
+                    strength,
+                    ..clear(&lines)
+                };
+                let mut r = Rig::default();
+                for _ in 0..2000 {
+                    r.tick(s, 0.001);
+                }
+                let cap = 0.15 * strength.min(1.);
+                assert!((r.command * 729. - sign * cap).abs() < 1e-6);
+                assert!((r.history.shift - sign * 0.16875 * strength.min(1.)).abs() < 1e-6);
+                // Even a one-tick jump into a curve can only withdraw the
+                // old shift. The independent base keeps its own rate limit.
+                for _ in 0..15 {
+                    let base = r.history.base;
+                    let before = r.command;
+                    r.tick(s, 0.0017);
+                    assert_eq!(r.history.shift, 0.);
+                    assert!((r.command - before).abs() * 729. <= 0.010001);
+                    assert!((r.history.base - base).abs() * 729. <= 0.008001);
+                }
+                assert_eq!(r.command, r.history.base);
+                r.tick(
+                    Sample {
+                        speed: super::MIN_SPEED,
+                        ..s
+                    },
+                    0.,
+                );
+                assert_eq!(r.history.shift, 0.);
+            }
+        }
+    }
+    #[test]
+    fn straight_quality_rest_and_frame_gap() {
+        let a = straight(0.2, 0.);
+        let s = clear(&a);
+        let mut r = Rig::warm(s);
+        let h = r.c.path.h;
+        for _ in 0..10 {
+            r.c.update(&Sample { frame_id: 319, ..s });
+        }
+        assert_eq!(h, r.c.path.h);
+        r.tick(with_probs(s, 0.81, 0.81), 0.);
+        assert!(r.c.path.h < h && r.c.path.h > 0.94 * h);
+        for bad in [
+            Sample {
+                radar_valid: false,
+                ..s
+            },
+            Sample { lane: None, ..s },
+            Sample {
+                lane: Some(Lane {
+                    path_y: &[f64::NAN; 33],
+                    ..s.lane.unwrap()
+                }),
+                ..s
+            },
+            Sample {
+                lane: Some(Lane {
+                    path_x: &XS[..3],
+                    path_y: &a.2[..3],
+                    ..s.lane.unwrap()
+                }),
+                ..s
+            },
+        ] {
+            let mut r = Rig::warm(s);
+            r.tick(bad, 0.);
+            assert_eq!(r.history.shift, 0.);
+        }
+        for (bad, rest) in [
+            (
+                Sample {
+                    steering_pressed: true,
+                    ..s
+                },
+                50,
+            ),
+            (
+                Sample {
+                    lane_change: true,
+                    ..s
+                },
+                100,
+            ),
+        ] {
+            let mut r = Rig::warm(s);
+            r.tick(bad, 0.);
+            for _ in 1..rest {
+                r.tick(s, 0.);
+                assert_eq!(r.c.path.h, 0.);
+            }
+            for _ in 0..6 {
+                r.tick(s, 0.);
+            }
+            assert!(r.c.path.h > 0.);
+        }
+        let b = straight(-0.2, 0.);
+        for _ in 0..1600 {
+            r.tick(clear(&b), 0.);
+        }
+        assert!(r.c.path.h < 0. && r.c.path.z < 0. && r.command < 0.);
+    }
+    #[test]
+    fn straight_veto_and_current_speed_jerk() {
+        let a = straight(0.2, 0.);
+        let s = clear(&a);
+        let lead = SideLead {
+            status: true,
+            radar: true,
+            d_rel: 8.,
+            y_rel: 3.,
+            v_lead: 25.,
+            v_lat: 0.,
+        };
+        let left = [lead];
+        let right = [SideLead { y_rel: -3., ..lead }];
+        for bad in [
+            Sample {
+                leads_left: &left,
+                ..s
+            },
+            Sample {
+                leads_right: &right,
+                ..s
+            },
+            Sample {
+                right_blindspot: true,
+                ..s
+            },
+            Sample { strength: 0., ..s },
+            Sample {
+                bounds: Some(Bounds {
+                    right_edge_y: &[1.7; 33],
+                    ..s.bounds.unwrap()
+                }),
+                ..s
+            },
+        ] {
+            let mut r = Rig::warm(s);
+            let mut last = r.command;
+            for i in 0..7 {
+                r.tick(
+                    Sample {
+                        speed: 27. + 0.01 * i as f64,
+                        ..bad
+                    },
+                    0.,
+                );
+                assert_eq!(r.history.shift, 0.);
+                assert!(r.command >= 0. && r.command <= last + 1e-12);
+                last = r.command;
+            }
+            assert!((last - r.history.base).abs() < 1e-12);
+        }
+    }
+    #[test]
+    fn straight_curve_entry_no_double_count() {
+        let a = straight(0.2, 0.);
+        let s = clear(&a);
+        let mut r = Rig::warm(s);
+        for i in 0..=100 {
+            let k = 0.0008 + i as f64 * 0.00001;
+            let total = r.tick(s, k);
+            assert!(total <= (r.history.base * 729.).max(0.15) + 1e-6);
+            if k >= 0.0017 {
+                assert_eq!(r.command, r.history.base);
+            }
+        }
+    }
+    #[test]
+    fn straight_side_track_20m_continuous_for_far_lane() {
+        let a = straight(0.2, 0.);
+        let s = clear(&a);
+        let mut r = Rig::warm(s);
+        for i in 0..=20 {
+            let lead = SideLead {
+                status: true,
+                radar: true,
+                d_rel: 20.5 - 0.05 * i as f64,
+                y_rel: -5.5,
+                v_lead: 25.,
+                v_lat: 0.,
+            };
+            let before = r.command;
+            r.tick(
+                Sample {
+                    leads_right: &[lead],
+                    ..s
+                },
+                0.,
+            );
+            assert!(r.c.path.weights[1] >= 0.9927);
+            assert!((r.command - before).abs() * 729. < 0.00151);
+        }
+    }
+    #[test]
+    fn straight_disengage_and_driver_override_clears_hz() {
+        let a = straight(0.2, 0.);
+        let s = clear(&a);
+        for bad in [
+            Sample { strength: 0., ..s },
+            Sample {
+                steering_pressed: true,
+                ..s
+            },
+            Sample {
+                left_blinker: true,
+                ..s
+            },
+            Sample {
+                lane_change: true,
+                ..s
+            },
+        ] {
+            let mut r = Rig::warm(s);
+            r.tick(bad, 0.);
+            assert_eq!((r.c.path.h, r.c.path.z), (0., 0.));
+            r.tick(s, 0.);
+            assert_eq!(r.history.shift, 0.);
+            r.history.seed(0.002);
+            assert_eq!(r.history.base, 0.002);
+            assert_eq!(r.history.correction, 0.);
+        }
+    }
+    #[test]
+    fn straight_fast_curve_entry_withdraws_without_a_step() {
+        let a = straight(0.2, 0.);
+        let s = clear(&a);
+        let mut r = Rig::warm(s);
+        for i in 0..=25 {
+            let measured = 0.0009 + 0.00009 * f64::from(i.min(10));
+            let before = r.command * 729.;
+            let total = r.tick(s, measured);
+            let base = r.history.base * 729.;
+            if measured >= 0.0017 {
+                assert_eq!(r.history.shift, 0.);
+            }
+            if r.history.shift != 0. {
+                assert!(total <= base.max(r.history.shift * 2. / 2.25) + 1e-6);
+            }
+            assert!(
+                (total - before).abs() <= 0.010001,
+                "tick {i}: {before} -> {total}"
+            );
+        }
+        assert_eq!(r.command, r.history.base);
+    }
+
+    #[test]
+    fn straight_anchor_handoff_preserves_traffic_veto() {
+        for sign in [-1., 1.] {
+            let lines = straight(sign * 0.2, 0.);
+            let s = clear(&lines);
+            let weak = if sign > 0. {
+                with_stds(s, 0., 0.7)
+            } else {
+                with_stds(s, 0.7, 0.)
+            };
+            let mut r = Rig::default();
+            for _ in 0..1600 {
+                r.tick(s, 0.);
+            }
+            assert!(sign * r.command * 729. > 0.14);
+            for _ in 0..11 {
+                let before = r.command * 729.;
+                let now = r.tick(weak, 0.);
+                assert_eq!(r.history.shift, 0.);
+                assert!((before - now).abs() <= 0.010001);
+            }
+            assert_eq!(r.c.anchor_side, -sign as i8);
+            assert_eq!(r.c.block, Block::Anchor as u32 | Block::Std as u32);
+            let (lo, hi) = r.c.curvature_limits;
+            assert_eq!(if sign > 0. { hi } else { lo }, 0.);
+            assert!(sign * r.command * 729. > 0.02);
+            let stop = Sample {
+                left_blindspot: sign < 0.,
+                right_blindspot: sign > 0.,
+                ..weak
+            };
+            assert!(r.tick(stop, 0.).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn straight_non_urgent_block_smooth_withdraw() {
+        let a = straight(0.2, 0.);
+        let s = clear(&a);
+        for block in [Block::Std, Block::Prob, Block::Anchor, Block::Floor] {
+            let mut r = Rig::warm(s);
+            r.c.block = block as u32;
+            let next = r
+                .history
+                .select_path_target(
+                    &r.c,
+                    PathTargetInput {
+                        model: 0.,
+                        previous: r.command,
+                        measured: 0.,
+                        speed: 27.,
+                        roll: 0.,
+                        raw: 0.,
+                        strength: 1.,
+                        laneless: true,
+                    },
+                )
+                .unwrap()
+                .0;
+            let drop = (r.command - next) * 729.;
+            assert!(drop > 0. && drop <= 0.010001);
+        }
+        let mut r = Rig::warm(s);
+        let spread = XS.map(|x| 1.95 + 0.3 * (x / 20.).min(1.));
+        let bad = Sample {
+            lane: Some(Lane {
+                right_y: &spread,
+                ..s.lane.unwrap()
+            }),
+            ..s
+        };
+        let prior = r.command * 729.;
+        let next = r.tick(bad, 0.);
+        assert!(r.c.path.range >= 0.25 && r.history.shift == 0.);
+        assert!((prior - next).abs() <= 0.010001);
+        let mut r = Rig::warm(s);
+        let before = r.command * 729.;
+        assert!(
+            before
+                - r.tick(
+                    Sample {
+                        steering_pressed: true,
+                        ..s
+                    },
+                    0.
+                )
+                > 0.025
+        );
+    }
+    fn closed_loop(
+        strength: f64,
+        bias: f64,
+        v: f64,
+        lag: f64,
+        sign: f64,
+        gates: Option<&[[f64; 5]]>,
+    ) -> (f64, f64, f64, f64) {
+        use openpilot_control_policy::{drive, math::smooth};
+        let mut r = Rig::default();
+        let (mut y, mut yaw, mut accel) = (sign * 0.17459, 0., 0.);
+        let l = 1.5 * v;
+        let mut trace = vec![0.; gates.map_or(3000, |g| g.len())];
+        let mut overshoot = 0f64;
+        let mut lines = straight(0., 0.);
+        let mut action = 0.;
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        let mut last_out = 0;
+        for n in 0..trace.len() {
+            if n % 5 == 0 {
+                let noise = sign * 0.035 * (0.37 * n as f64).sin();
+                let center = XS.map(|x| -y - yaw * x + noise);
+                lines = (
+                    center.map(|c| c - 1.75),
+                    center.map(|c| c + 1.75),
+                    XS.map(|x| {
+                        let t = (x / l).min(1.);
+                        (sign * bias - y) * t - yaw * x * (1. - t)
+                    }),
+                );
+                action = 2. * (sign * bias - y - yaw * l) / (l * l);
+            }
+            r.model = drive::clip_curvature(v, r.model, smooth(action, r.model, 0.05), 0.)
+                .unwrap()
+                .0;
+            let gate = gates.map(|g| &g[n]);
+            // Recreate recorded Q using the inverse of smoothstep on p.
+            let p = gate.map_or(1., |g| {
+                0.8 + 0.15 * (0.5 - ((1. - 2. * g[0]).asin() / 3.).sin())
+            });
+            r.gated_tick(
+                Sample {
+                    strength,
+                    speed: v,
+                    model_curvature: action,
+                    ..with_probs(clear(&lines), p, p)
+                },
+                accel / (v * v),
+                gate,
+            );
+            accel += 0.01 / lag * (r.command * v * v - accel);
+            yaw += 0.01 * accel / v;
+            y += 0.01 * v * yaw;
+            trace[n] = y.abs();
+            overshoot = overshoot.max(-sign * y);
+            if n + 1000 >= trace.len() {
+                lo = lo.min(y);
+                hi = hi.max(y);
+            }
+            if n >= 199 && trace[n - 199..=n].iter().sum::<f64>() > 20. {
+                last_out = n + 1;
+            }
+        }
+
+        (
+            hi - lo,
+            overshoot,
+            last_out as f64 * 0.01,
+            trace.iter().sum::<f64>() / trace.len() as f64,
+        )
+    }
+    #[test]
+    fn straight_logged_gate_closed_loop() {
+        let mut peaks = [0f64; 3];
+        let mut runs = 0;
+        for strength in [1., 1.4, 2.] {
+            for bias in [0., 0.15, 0.18, 0.1959, 0.24] {
+                for v in [95.5 / 3.6, 100. / 3.6, 120. / 3.6] {
+                    for lag in [0.35, 0.45] {
+                        for sign in [-1., 1.] {
+                            let (width, over, entry, _) =
+                                closed_loop(strength, bias, v, lag, sign, None);
+                            peaks[0] = peaks[0].max(width);
+                            peaks[1] = peaks[1].max(over);
+                            if bias == 0.24 {
+                                peaks[2] = peaks[2].max(entry);
+                            }
+                            runs += 1;
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("closed loop {runs} width/overshoot/entry {peaks:?}");
+        assert_eq!(runs, 180);
+        assert!(peaks[0] < 0.025 && peaks[1] <= 0.02 && peaks[2] <= 7.);
+        // Private route stays outside the repository. One row per control tick
+        // with Q, left/right clearance and left/right urgent flags from replay.
+        if let Some(path) = std::env::var_os("CENTERING_LOGGED_GATES") {
+            let rows: Vec<[f64; 5]> = std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .map(|line| {
+                    line.split(',')
+                        .map(|x| x.parse().unwrap())
+                        .collect::<Vec<_>>()
+                        .try_into()
+                        .unwrap()
+                })
+                .collect();
+            assert!(
+                rows.len() > 1000
+                    && rows.iter().any(|g| g[1] == 0.)
+                    && rows.iter().any(|g| g[1] > 0.)
+            );
+            for lag in [0.35, 0.45] {
+                let (_, _, _, mean) = closed_loop(1., 0.1959, 95.5 / 3.6, lag, 1., Some(&rows));
+                eprintln!("logged gates {} lag {lag} mean |y| {mean} m", rows.len());
+            }
+        }
+    }
     fn with_probs(mut s: Sample<'_>, left: f64, right: f64) -> Sample<'_> {
         let lane = s.lane.as_mut().unwrap();
         lane.left_prob = left;
