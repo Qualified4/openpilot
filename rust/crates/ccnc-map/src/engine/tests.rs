@@ -489,6 +489,7 @@ fn fast_pass_fills_front_on_the_origin_tick_on_both_sides() {
                 assert!(previous.x <= 0.25);
                 assert!(slot.s <= 0.);
                 assert_eq!(slot.x, 0.);
+                assert!(0.8 * (out.slots[front].unwrap().x - slot.x) >= 6.5);
                 assert_eq!(slot.obj_id, previous.obj_id);
                 assert_eq!(out.slots[front].unwrap().last_track_id, Some(41));
                 crossing = Some(tick);
@@ -2363,6 +2364,8 @@ fn side_fr_min_gap_enforces_car_and_heavy_thresholds_smoothly() {
         "car+car display gap must be 6.5 m, got {gap_car}"
     );
     assert_eq!(rr.x, 0., "rear car must keep 0 m alongside position");
+    assert_eq!(rr.s, 0.);
+    assert_eq!(rf.s, 3.5);
 
     // As R recedes to -5.0 m (d_r = 4.0 m), F (physical x = 3.5 m, d_f = 2.8 m -> gap = 6.8 m >= 6.5 m)
     // smoothly glides back to its physical 3.5 m without any jump.
@@ -3476,12 +3479,13 @@ fn fr_min_gap_opens_rearward_at_origin_and_slow_queue() {
             ..base
         }),
     ];
-    // A newly vacated front slot must not push its old owner away from zero.
+    // Even the first display at handoff must leave room for both icons.
     let mut handoff = slots;
     let mut previous = [None; 5];
     previous[2] = slots[4];
     rear_display::SideDisplay::default().update(0., 1, false, previous, &mut handoff);
-    assert_eq!(handoff[4].unwrap().x, 0.);
+    assert_eq!(handoff[4].unwrap().x, -4.625);
+    assert_eq!(handoff[4].unwrap().s, 0.);
     assert_eq!(handoff[2].unwrap().x, 3.5);
 
     disp.update(0.0, 1, false, [None; 5], &mut slots);
@@ -4274,7 +4278,7 @@ fn narrow_continuous_wall_excludes_only_unconfirmed_adjacent_traffic() {
             [false; 2],
             [None; 5],
             None,
-            |_| false,
+            |_, _| false,
             |_, _| false,
         );
         assert_eq!(tracker.objects[0].effective_lane, expected);
@@ -4385,6 +4389,12 @@ fn far_radar_follower_waits_for_lane_hysteresis_but_close_and_ff_handoffs_do_not
         object.evidence.last_radar_t = Some(1.);
         object.evidence.last_vision_t = fresh_camera.then_some(1.);
         tracker.objects.push(object);
+        // The primary must actually survive lifecycle to displace another car.
+        let mut lead = track.clone();
+        lead.obj_id = 123;
+        lead.s = 10.;
+        lead.evidence.last_radar_t = Some(1.);
+        tracker.objects.push(lead);
         tracker.lifecycle(
             1.,
             STEP,
@@ -4397,7 +4407,7 @@ fn far_radar_follower_waits_for_lane_hysteresis_but_close_and_ff_handoffs_do_not
             [false; 2],
             [None; 5],
             Some(123),
-            |_| false,
+            |_, _| false,
             |_, _| false,
         );
         assert_eq!(tracker.objects[0].effective_lane, expected);
@@ -4795,7 +4805,7 @@ fn a_side_incumbent_has_two_ticks_of_grace_at_the_range_limit() {
             [false; 2],
             previous.map(|s| s.map(|slot| slot.obj_id)),
             None,
-            |_| false,
+            |_, _| false,
             |_, _| false,
         );
         previous = selector::select(frame, &engine.tracker.objects, previous, None, false);
@@ -4817,7 +4827,7 @@ fn a_side_incumbent_has_two_ticks_of_grace_at_the_range_limit() {
         [false; 2],
         engine.displayed.map(|s| s.map(|slot| slot.obj_id)),
         None,
-        |_| false,
+        |_, _| false,
         |_, _| true,
     );
     assert!(selector::select(
@@ -7653,5 +7663,72 @@ fn low_speed_genuine_stopped_car_and_moving_entering_car_still_confirm() {
             confirmed_lf,
             "moving adjacent car must still confirm at vEgo=6 m/s"
         );
+    }
+}
+
+#[test]
+fn front_contest_requires_distinct_samples_and_yields_to_a_cut_in() {
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(201, 15., 0., 0.)]);
+    let mut a = engine.tracker.objects[0].clone();
+    a.range = Some(object::RangeEvidence::Radar(1.));
+    let mut b = a.clone();
+    b.obj_id += 1;
+    b.s -= 1.2;
+    b.lane_u = 0.52;
+    b.v_d = -0.1;
+    let mut decision = selector::Contest::default();
+    for t in [1., 1.025] {
+        let winner = decision
+            .resolve_front(t, Some(&a), Some(&b), true, false)
+            .unwrap();
+        assert_eq!(winner.obj_id, a.obj_id);
+        assert_eq!(decision.challenger, Some(b.obj_id));
+    }
+    b.range = Some(object::RangeEvidence::Radar(1.05));
+    assert_eq!(
+        decision
+            .resolve_front(1.05, Some(&a), Some(&b), true, false)
+            .unwrap()
+            .obj_id,
+        b.obj_id
+    );
+    assert!(decision.challenger.is_none());
+    b.cut_in_latch = true;
+    assert_eq!(
+        decision
+            .resolve_front(1.05, Some(&a), Some(&b), true, false)
+            .unwrap()
+            .obj_id,
+        b.obj_id
+    );
+    assert!(decision.challenger.is_none());
+}
+
+#[test]
+fn new_front_next_to_an_existing_rear_gets_the_full_gap_immediately() {
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(201, 4., 3.5, 0.)]);
+    let mut front = engine.displayed[2].unwrap();
+    front.x = 0.25;
+    front.v_s = -0.6;
+    let rear = EngineSlot {
+        obj_id: front.obj_id + 1,
+        x: -0.1,
+        rear_animated: true,
+        ..front
+    };
+    let mut d = rear_display::SideDisplay::default();
+    let mut slots = [None, None, None, None, Some(rear)];
+    d.update(0., 1, false, [None; 5], &mut slots);
+    for (tick, kind, gap) in [(1, VehicleKind::Car, 6.5), (2, VehicleKind::Heavy, 8.5)] {
+        let prev = slots;
+        front.kind = kind;
+        slots[2] = Some(front);
+        slots[4] = Some(rear);
+        d.update(tick as f64 * STEP, 1, false, prev, &mut slots);
+        assert_eq!(slots[2].unwrap().x, front.x);
+        assert_eq!(slots[4].unwrap().v_s, rear.v_s);
+        assert!(0.8 * (front.x - slots[4].unwrap().x) >= gap - 1e-9);
     }
 }

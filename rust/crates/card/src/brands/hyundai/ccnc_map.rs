@@ -117,7 +117,25 @@ impl MapLink {
             RearSlot::Visible { distance, vid: old } if old == vid => {
                 let animated = map.status & STATUS_REAR_ANIMATED[side] != 0;
                 let delta = (target - distance) * if animated { 1. } else { 0.2 };
-                distance + delta.clamp(-0.8, 0.8)
+                let shown = distance + delta.clamp(-0.8, 0.8);
+                // A skipped map tick can leave the rear icon too close to the new front.
+                // Only catch up outward, never extrapolate past the published target.
+                if target > distance
+                    && map.slots[side + 1].is_some_and(|front| {
+                        let heavy =
+                            |s: Slot| s.kind_confirmed && matches!(s.kind, KIND_TRUCK | KIND_BUS);
+                        let gap = if heavy(front) || map.slots[side + 3].is_some_and(heavy) {
+                            8.5
+                        } else {
+                            6.5
+                        };
+                        front.detect != 0 && (0.8 * f64::from(front.distance)).max(0.) + shown < gap
+                    })
+                {
+                    target
+                } else {
+                    shown
+                }
             }
             // A different owner starts at its own range on this frame: no slide from the old
             // icon (no ghost) and no blank frames in between.

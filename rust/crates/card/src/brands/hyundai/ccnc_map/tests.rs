@@ -1304,3 +1304,19 @@ fn motorcycle_detect_codes_match_dbc_across_all_five_slots() {
         );
     }
 }
+
+#[test]
+fn rear_catches_up_only_when_the_front_gap_requires_outward_motion() {
+    for (kind, gap) in [(0, 6.5), (KIND_TRUCK, 8.5)] {
+        let mut link = MapLink::default();
+        let mut map = sample(1, 1);
+        map.status = STATUS_REAR_ANIMATED[0];
+        let front = map.slots[1].as_mut().unwrap();
+        front.kind = kind;
+        front.distance = 0.;
+        assert_eq!(link.rear_display(&map, 0, 0., 2).0, 0.);
+        assert_eq!(link.rear_display(&map, 0, gap, 2).0, gap);
+        assert_eq!(link.rear_display(&map, 0, gap + 3., 2).0, gap + 0.8);
+        assert!((link.rear_display(&map, 0, 0., 2).0 - gap).abs() < 1e-6);
+    }
+}

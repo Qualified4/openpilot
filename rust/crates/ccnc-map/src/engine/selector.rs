@@ -33,7 +33,96 @@ pub(super) fn dynamic_side_limit(frame: &RoadFrame) -> f64 {
     }
 }
 
-fn nearest_cost(o: &TrackedObject, incumbent: Option<u64>) -> f64 {
+#[derive(Default)]
+pub(super) struct Contest {
+    pub challenger: Option<u64>,
+    incumbent: u64,
+    since: f64,
+    last: f64,
+    votes: u8,
+}
+
+impl Contest {
+    // Only count distinct location samples. Re-reading a lead or class vote is not evidence.
+    pub fn resolve_front<'a>(
+        &mut self,
+        now: f64,
+        incumbent: Option<&'a TrackedObject>,
+        candidate: Option<&'a TrackedObject>,
+        primary: bool,
+        changing: bool,
+    ) -> Option<&'a TrackedObject> {
+        let prior = std::mem::take(self);
+        let (Some(a), Some(b)) = (incumbent, candidate) else {
+            return candidate;
+        };
+        // Camera-only slots may receive position samples slower than radar. Do not
+        // starve an already eligible camera target by waiting for another frame.
+        if a.obj_id == b.obj_id || changing || a.vulnerable() || b.vulnerable() || b.radar_hits == 0
+        {
+            return candidate;
+        }
+        let quality = |o: &TrackedObject| {
+            o.range
+                .map_or(0., |r| (1. - (now - r.stamp()) / 0.15).clamp(0., 1.))
+        };
+        let delta = a.s.abs() - b.s.abs();
+        if quality(a) == 0.
+            || b.cut_in_latch
+            || b.s <= 0.65
+            || b.radar_fresh
+                && (delta >= 2.5
+                    || b.lane_u.abs() <= 0.65 && b.lane_u * b.v_d < -0.15
+                    // A strong radar match away from the ambiguous lane boundary wins immediately.
+                    || primary
+                        && (b.lane_u.abs() <= 0.35 || b.lane_u.abs() >= 0.85
+                            || a.lane_u.abs() >= 0.59 && a.lane_u * a.v_d > 0.))
+        {
+            return candidate;
+        }
+        let sample = b.range.map_or(f64::NEG_INFINITY, |r| r.stamp());
+        let continuing = prior.incumbent == a.obj_id && prior.challenger == Some(b.obj_id);
+        if continuing && now - prior.since >= 0.10 - 1e-9 {
+            return candidate;
+        }
+        *self = if continuing {
+            prior
+        } else {
+            Self {
+                incumbent: a.obj_id,
+                challenger: Some(b.obj_id),
+                since: now,
+                last: f64::NEG_INFINITY,
+                votes: 0,
+            }
+        };
+        if quality(b) > 0. && sample > self.last {
+            self.votes += 1;
+            self.last = sample;
+            let required =
+                if primary || delta + STICKY_HYST_M * (quality(b) - quality(a)) >= STICKY_HYST_M {
+                    2
+                } else {
+                    3
+                };
+            if self.votes >= required {
+                *self = Self::default();
+                return candidate;
+            }
+        }
+        incumbent
+    }
+}
+
+pub(super) fn ff_eligible(o: &TrackedObject) -> bool {
+    o.is_confirmed()
+        && !o.side_suppressed()
+        && !o.in_rear_zone
+        && o.effective_lane == 0
+        && (0.0..=100.0).contains(&o.s)
+}
+
+pub(super) fn nearest_cost(o: &TrackedObject, incumbent: Option<u64>) -> f64 {
     o.s.abs()
         - if incumbent == Some(o.obj_id) {
             STICKY_HYST_M
@@ -80,13 +169,7 @@ pub(super) fn select(
         .or_else(|| {
             objects
                 .iter()
-                .filter(|o| {
-                    o.is_confirmed()
-                        && !o.side_suppressed()
-                        && !o.in_rear_zone
-                        && o.effective_lane == 0
-                        && (0.0..=100.0).contains(&o.s)
-                })
+                .filter(|o| ff_eligible(o))
                 .min_by(|a, b| nearest_cost(a, prev_id[0]).total_cmp(&nearest_cost(b, prev_id[0])))
         })
         .map(|o| to_slot(frame, o, false));
@@ -166,6 +249,43 @@ pub(super) fn select(
             });
     }
     slots
+}
+
+pub(super) fn stabilize_sides(
+    frame: &RoadFrame,
+    objects: &[TrackedObject],
+    previous: [Option<EngineSlot>; 5],
+    slots: &mut [Option<EngineSlot>; 5],
+    contests: &mut [Contest; 2],
+    now: f64,
+    mode: (bool, bool),
+) {
+    let (camera_only, changing) = mode;
+    for (side, contest) in contests.iter_mut().enumerate() {
+        let i = side + 1;
+        let lane = if side == 0 { -1 } else { 1 };
+        let eligible = |o: &&TrackedObject| {
+            o.effective_lane == lane
+                && !o.in_rear_zone
+                && o.is_confirmed()
+                && !o.side_suppressed()
+                && (!camera_only || camera_confirmed(o))
+                && (0.0..=dynamic_side_limit(frame)).contains(&o.s)
+                && slots[0].is_none_or(|f| f.obj_id != o.obj_id)
+        };
+        let lookup = |s: EngineSlot| {
+            objects
+                .iter()
+                .find(|o| o.obj_id == s.obj_id)
+                .filter(eligible)
+        };
+        let a = previous[i].and_then(lookup);
+        let b = slots[i].and_then(lookup);
+        let passing = b.is_some_and(|o| previous[i + 2].is_some_and(|r| r.obj_id == o.obj_id));
+        if let Some(winner) = contest.resolve_front(now, a, b, false, changing || passing) {
+            slots[i] = Some(to_slot(frame, winner, false));
+        }
+    }
 }
 
 fn to_slot(frame: &RoadFrame, o: &TrackedObject, rear_takeover: bool) -> EngineSlot {

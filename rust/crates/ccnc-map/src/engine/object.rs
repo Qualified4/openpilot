@@ -37,8 +37,22 @@ pub(super) const REAR_NO_BSD_MAX_S: f64 = 3.50;
 // Without BSD, require the projected pass to finish sooner.
 const SPLIT_ORIGIN_WINDOW: f64 = 0.45;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum RangeEvidence {
+    Radar(f64),
+    Vision(f64),
+}
+impl RangeEvidence {
+    pub fn stamp(self) -> f64 {
+        match self {
+            Self::Radar(t) | Self::Vision(t) => t,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TrackedObject {
+    pub(super) range: Option<RangeEvidence>,
     pub obj_id: u64,
     pub state: TrackState,
     pub s: f64,

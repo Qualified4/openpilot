@@ -134,6 +134,7 @@ pub struct MapEngine {
     barrier: BarrierMap,
     /// The selector's choice on the previous tick (selection hysteresis and lifecycle).
     displayed: [Option<EngineSlot>; 5],
+    side_contests: [selector::Contest; 2],
     /// What the previous tick actually published after the rear display and edge check.
     published: [Option<EngineSlot>; 5],
     rear_display: [rear_display::SideDisplay; 2],
@@ -228,6 +229,8 @@ impl MapEngine {
 
     pub(crate) fn break_radar_continuity(&mut self) {
         self.tracker.clear_raw_radar_tick();
+        self.tracker.ff_contest = Default::default();
+        self.side_contests = Default::default();
         for object in &mut self.tracker.objects {
             object.stationary_radar_continuous = false;
             object.radar_fresh = false;
@@ -305,6 +308,7 @@ impl MapEngine {
         let dt = self.time.map_or(0., |t| now - t);
         if dt > 0.25 {
             self.tracker.reset();
+            self.side_contests = Default::default();
             self.pose = Pose::default();
             self.behind.clear();
             self.previous = None;
@@ -505,16 +509,7 @@ impl MapEngine {
                 })
             });
         let previous_displayed = displayed_ids;
-        let ff_ref = primary
-            .and_then(|id| self.tracker.objects.iter().find(|o| o.obj_id == id))
-            .filter(|o| o.evidence.last_radar_t == Some(now))
-            .map(|o| (o.s, o.lane_u, o.evidence.last_track_id))
-            .or_else(|| {
-                self.displayed[0]
-                    .filter(|ff| ff.radar_seen)
-                    .map(|ff| (ff.s, ff.lane_u, ff.last_track_id))
-            });
-        self.tracker.lifecycle(
+        let winner = self.tracker.lifecycle(
             now,
             dt.min(0.25),
             speed,
@@ -526,8 +521,8 @@ impl MapEngine {
             input.blind,
             previous_displayed,
             primary,
-            |o| {
-                let (Some(corner), Some((ff_s, ff_lu, ff_tid))) = (&corner, ff_ref) else {
+            |o, (ff_s, ff_lu, ff_tid)| {
+                let Some(corner) = &corner else {
                     return false;
                 };
                 if o.s <= ff_s || o.evidence.last_radar_t != Some(now) || o.same_track_streak < 4 {
@@ -564,8 +559,17 @@ impl MapEngine {
             &frame,
             &self.tracker.objects,
             self.displayed,
-            primary,
+            winner,
             camera_only,
+        );
+        selector::stabilize_sides(
+            &frame,
+            &self.tracker.objects,
+            self.displayed,
+            &mut slots,
+            &mut self.side_contests,
+            now,
+            (camera_only, changing),
         );
         if let Some(ff) = &mut slots[0] {
             if primary == Some(ff.obj_id) {

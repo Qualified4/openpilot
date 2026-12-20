@@ -110,6 +110,7 @@ struct CameraSnapshot {
 #[derive(Default)]
 pub(super) struct Tracker {
     pub objects: Vec<TrackedObject>,
+    pub(super) ff_contest: selector::Contest,
     last_id: u64,
     camera_history: VecDeque<CameraSnapshot>,
     expired_overlaps: VecDeque<(u64, u64)>,
@@ -127,6 +128,7 @@ impl Tracker {
         self.last_id += 1;
         self.objects.push(TrackedObject {
             obj_id: self.last_id,
+            range: None,
             state: TrackState::Tentative,
             s,
             d,
@@ -196,6 +198,7 @@ impl Tracker {
 
     pub fn reset(&mut self) {
         self.objects.clear();
+        self.ff_contest = Default::default();
         self.camera_history.clear();
         self.expired_overlaps.clear();
         self.oncoming_rays.clear();
@@ -1716,6 +1719,9 @@ impl Tracker {
                         0.32 * innovation.clamp(-1., 1.)
                     };
                     o.s += delta_s;
+                    if o.range.is_none_or(|r| obs.time > r.stamp()) {
+                        o.range = Some(super::object::RangeEvidence::Vision(obs.time));
+                    }
                     o.d += 0.32 * (d - o.d).clamp(-0.8, 0.8);
                     // Bayesian measurement variance update prevents 1 Hz vision variance divergence
                     // while keeping a floor (>= 0.60) so radar re-association slack is preserved.
@@ -1741,9 +1747,10 @@ impl Tracker {
         blind: [bool; 2],
         previous_displayed: [Option<u64>; 5],
         primary: Option<u64>,
-        same_lane_ahead: impl Fn(&TrackedObject) -> bool,
+        same_lane_ahead: impl Fn(&TrackedObject, (f64, f64, Option<u64>)) -> bool,
         outside_road_edge: impl Fn(usize, &TrackedObject) -> bool,
-    ) {
+    ) -> Option<u64> {
+        let mut entering = None;
         let previous_rear = [previous_displayed[3], previous_displayed[4]];
         let n_objs = self.objects.len();
         for idx in 0..n_objs {
@@ -1787,7 +1794,15 @@ impl Tracker {
             };
             o.camera_fresh = o.evidence.last_vision_t.is_some_and(|t| now - t <= cam_win);
             let (x, y) = o.cartesian(frame);
+            let old_u = o.lane_u;
             o.lane_u = frame.lane_u(o.s, o.d);
+            if primary == Some(o.obj_id)
+                && old_u.abs() >= 0.5
+                && o.lane_u.abs() < 0.5
+                && previous_displayed[1..3].contains(&primary)
+            {
+                entering = primary;
+            }
             if o.cut_in_latch && (o.lane_u.abs() > 0.72 || o.s <= 0. || o.lane_u * o.v_d > 0.08) {
                 o.cut_in_latch = false;
             }
@@ -2125,34 +2140,42 @@ impl Tracker {
         });
         // Second pass on surviving objects: determine FF winner so displaced outward-departing
         // FF vehicles immediately hand off to LF/RF, then apply side bounds / road-edge / curve checks.
-        let ff_winner = primary.or_else(|| {
-            self.objects
-                .iter()
-                .filter(|o| {
-                    o.is_confirmed()
-                        && !o.side_suppressed()
-                        && !o.in_rear_zone
-                        && o.effective_lane == 0
-                        && (0.0..=100.0).contains(&o.s)
-                })
-                .min_by(|a, b| {
-                    let cost = |o: &TrackedObject| {
-                        o.s - if previous_displayed[0] == Some(o.obj_id) {
-                            0.8
-                        } else {
-                            0.0
-                        }
-                    };
-                    cost(a).total_cmp(&cost(b))
-                })
-                .map(|o| o.obj_id)
-        });
+        let prev = previous_displayed[0];
+        let incumbent = self
+            .objects
+            .iter()
+            .find(|o| Some(o.obj_id) == prev && selector::ff_eligible(o));
+        let best = self
+            .objects
+            .iter()
+            .find(|o| Some(o.obj_id) == primary && !o.in_rear_zone)
+            .or_else(|| {
+                self.objects
+                    .iter()
+                    .filter(|o| selector::ff_eligible(o))
+                    .min_by(|a, b| {
+                        selector::nearest_cost(a, prev).total_cmp(&selector::nearest_cost(b, prev))
+                    })
+            });
+        let winner = self.ff_contest.resolve_front(
+            now,
+            incumbent,
+            best,
+            primary.is_some() && best.is_some_and(|o| Some(o.obj_id) == primary),
+            changing_lanes || entering.is_some(),
+        );
+        let ff_winner = winner.map(|o| o.obj_id);
+        let reference = winner
+            .filter(|o| o.radar_fresh)
+            .map(|o| (o.s, o.lane_u, o.evidence.last_track_id));
+        let same_lane_ahead = |o: &TrackedObject| reference.is_some_and(|r| same_lane_ahead(o, r));
         let side_limit = selector::dynamic_side_limit(frame);
         let mut grace = [None; 2];
         for o in &mut self.objects {
             let previous_misses = std::mem::take(&mut o.side_front_misses);
             let mut eff = o.effective_lane;
-            let displaced_ff = ff_winner.is_some_and(|wid| wid != o.obj_id);
+            let displaced_ff = ff_winner.is_some_and(|wid| wid != o.obj_id)
+                && self.ff_contest.challenger != Some(o.obj_id);
             let side_idx = usize::from(o.lane_u > 0.0);
             let camera_supported = o.camera_fresh || o.kind != VehicleKind::Unknown;
             let narrow_corridor = !camera_supported
@@ -2267,6 +2290,7 @@ impl Tracker {
                 None => o.detector_kind,
             };
         }
+        ff_winner
     }
 }
 
@@ -2796,6 +2820,7 @@ fn update_radar(o: &mut TrackedObject, m: Measurement, now: f64, ego: PoseAt, sp
     });
     o.stationary_clamped = false;
     o.evidence.last_radar_t = Some(now);
+    o.range = Some(super::object::RangeEvidence::Radar(now));
     o.evidence.last_track_id = Some(m.id);
     o.radar_hits += 1;
     if o.motion_hits < 3 {

@@ -125,9 +125,7 @@ impl SideDisplay {
         // A car drawn at the origin ahead is the one the warning is about: no second icon behind.
         let front_at_origin = slots[front].is_some_and(|f| f.x <= BSD_FRONT_REACH);
         self.update_bsd_only(now, side, blind, front_at_origin, &mut slots[rear]);
-        let handoff =
-            previous[front].is_some_and(|old| slots[rear].is_some_and(|r| old.obj_id == r.obj_id));
-        self.apply_fr_min_gap(now, side, slots, handoff);
+        self.apply_fr_min_gap(now, side, slots);
         self.owner = match slots[rear].filter(|slot| slot.obj_id != 0) {
             Some(slot) => {
                 let v = self
@@ -174,16 +172,10 @@ impl SideDisplay {
         offset
     }
 
-    fn apply_fr_min_gap(
-        &mut self,
-        now: f64,
-        side: usize,
-        slots: &mut [Option<EngineSlot>; 5],
-        handoff: bool,
-    ) {
+    fn apply_fr_min_gap(&mut self, now: f64, side: usize, slots: &mut [Option<EngineSlot>; 5]) {
         let front_idx = side + 1;
         let rear_idx = side + 3;
-        let (target_front, target_rear) = match (slots[front_idx], slots[rear_idx]) {
+        let (target_front, target_rear, min_gap) = match (slots[front_idx], slots[rear_idx]) {
             (Some(front), Some(rear)) if rear.obj_id != front.obj_id => {
                 let min_gap_disp =
                     if front.kind == VehicleKind::Heavy || rear.kind == VehicleKind::Heavy {
@@ -199,14 +191,14 @@ impl SideDisplay {
                     // open the gap rearward so front crosses 0 m cleanly without 1-tick pushback.
                     let min_d_r = (min_gap_disp - d_f).clamp(0., REAR_DISP_MAX);
                     let target_r = ((min_d_r - d_r).max(0.)) / DISPLAY_SCALE;
-                    (0., target_r)
+                    (0., target_r, min_gap_disp)
                 } else {
                     let min_x_f =
                         ((min_gap_disp - d_r).max(0.) / DISPLAY_SCALE).min(SIDE_FRONT_LIMIT);
-                    ((min_x_f - front.x).max(0.), 0.)
+                    ((min_x_f - front.x).max(0.), 0., min_gap_disp)
                 }
             }
-            _ => (0., 0.),
+            _ => (0., 0., 0.),
         };
         if let Some(front) = &mut slots[front_idx] {
             let offset = Self::ramp_gap_offset(
@@ -222,18 +214,29 @@ impl SideDisplay {
         } else {
             self.front_gap = None;
         }
+        // The ramp must never leave the two icons overlapping, including a new front
+        // beside an existing rear owner. Remember the actual offset for a smooth release.
+        let front = slots[front_idx];
         if let Some(rear) = &mut slots[rear_idx] {
-            let new_origin_rear = rear.x == 0.
-                && rear.rear_animated
-                && (handoff || self.rear_gap.is_some_and(|prev| prev.vid != rear.obj_id));
-            let target_r = if new_origin_rear { 0. } else { target_rear };
-            let offset = Self::ramp_gap_offset(
+            let mut offset = Self::ramp_gap_offset(
                 &mut self.rear_gap,
                 now,
                 rear.obj_id,
-                target_r,
+                target_rear,
                 FR_REAR_GAP_UP_SPEED,
             );
+            if let Some(f) = front.filter(|_| min_gap > 0.) {
+                // Enforce the bound after the two independent cereal Float32 conversions.
+                let limit = f.x.min(f64::from(f.x as f32)) - min_gap / DISPLAY_SCALE;
+                let mut wire_limit = limit as f32;
+                if f64::from(wire_limit) > limit {
+                    wire_limit = wire_limit.next_down();
+                }
+                offset = offset.max(rear.x - f64::from(wire_limit));
+                if let Some(state) = &mut self.rear_gap {
+                    state.offset = offset;
+                }
+            }
             if offset > 0. {
                 rear.x = (rear.x - offset).max(-REAR_DISP_MAX / DISPLAY_SCALE);
             }
