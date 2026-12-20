@@ -603,3 +603,89 @@ test("overlapping controls receive no click through the pill and one after scrol
   if (shots) writeFileSync(shots + "/hits.json", JSON.stringify(evidence, null, 2));
   t.diagnostic(evidence.length + " controls, 0 clicks through, 1 click each after scrolling");
 });
+
+// The page clock is frozen, so step it past the app's 300 ms double-tap guard
+// (navigation.js cancels a second touchend that soon) before every tap.
+let tapClock = Date.parse("2026-12-20T00:00:00Z");
+async function tap(page, x, y) {
+  tapClock += 1000;
+  await page.clock.setFixedTime(tapClock);
+  await page.touchscreen.tap(x, y);
+}
+
+test("taps that miss a tab beside, below or between the pill never reach the content behind it", { skip }, async t => {
+  const browser = await chromium.launch({ executablePath });
+  t.after(() => browser.close());
+  let sampled = 0, tapped = 0;
+  for (const [width, height] of [[390, 844], [680, 640]]) {
+    const { page, errors } = await open(browser, width, height);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: 34 } });
+    for (const [tab, selector] of Object.entries(owners)) {
+      await firstScreen(page, tab);
+      const id = width + " " + tab;
+      const probe = await page.locator(selector).evaluate(owner => {
+        // A content button stretched under the whole bottom strip, painted in the page like real rows.
+        const button = document.createElement("button");
+        button.type = "button";
+        button.dataset.stripProbe = "1";
+        button.style.cssText = "position:fixed;left:0;right:0;bottom:0;height:220px;margin:0;opacity:.01";
+        owner.append(button);
+        window.stripClicks = [];
+        if (!window.stripProbe) {
+          window.stripProbe = true;
+          window.addEventListener("click", e => {
+            const hit = e.target.closest("nav.topbar") ? "nav" : e.target.closest("[data-strip-probe]") ? "content" : null;
+            if (!hit) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            stripClicks.push(hit);
+          }, true);
+        }
+        const nav = document.querySelector("nav.topbar");
+        const b = nav.getBoundingClientRect();
+        const leaks = [];
+        let count = 0;
+        for (let y = b.top + 0.5; y < innerHeight; y += 4) {
+          for (let x = 0.5; x < innerWidth; x += 6) {
+            count++;
+            if (!nav.contains(document.elementFromPoint(x, y))) leaks.push([Math.round(x), Math.round(y)]);
+          }
+        }
+        const tabs = [...nav.querySelectorAll(".nav-btn")].map(el => el.getBoundingClientRect());
+        const points = [
+          [b.left / 2, b.top + b.height / 2], [(b.right + innerWidth) / 2, b.top + b.height / 2],
+          [b.left + b.width / 2, (b.bottom + innerHeight) / 2], [b.left + 3, b.top + 3], [b.right - 3, b.bottom - 3],
+          [(tabs[0].right + tabs[1].left) / 2, b.top + b.height / 2], [b.left + b.width / 2, innerHeight - 1],
+          ...tabs.map(r => [r.left + r.width / 2, r.top + r.height / 2]),
+        ];
+        return { count, leaks, points, below: [b.left + b.width / 2, (b.bottom + innerHeight) / 2] };
+      });
+      sampled += probe.count;
+      assert.deepEqual(probe.leaks, [], id + " strip points reaching content");
+      for (const [x, y] of probe.points) await page.mouse.click(x, y);
+      for (const [x, y] of probe.points) await tap(page, x, y);
+      tapped += probe.points.length * 2;
+      assert.deepEqual(await page.evaluate(() => stripClicks), [...probe.points, ...probe.points].map(() => "nav"), id);
+      await page.evaluate(() => document.querySelector("[data-strip-probe]").remove());
+    }
+    // Once the pill has scrolled away, the strip belongs to the content again.
+    await firstScreen(page, "logs");
+    await page.mouse.move(145, 300);
+    await page.mouse.wheel(0, 88);
+    await page.waitForFunction(() => document.querySelector("nav.topbar").classList.contains("is-scroll-hidden-done"));
+    const below = await page.evaluate(() => {
+      const button = document.createElement("button");
+      button.dataset.stripProbe = "1";
+      button.style.cssText = "position:fixed;left:0;right:0;bottom:0;height:220px;margin:0;opacity:.01";
+      dashcamRoutes.append(button);
+      stripClicks = [];
+      return [innerWidth / 2, innerHeight - 30];
+    });
+    await tap(page, ...below);
+    assert.deepEqual(await page.evaluate(() => stripClicks), ["content"], width + " hidden pill");
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  t.diagnostic(sampled + " strip points and " + tapped + " clicks/taps, 0 reached the content");
+});
