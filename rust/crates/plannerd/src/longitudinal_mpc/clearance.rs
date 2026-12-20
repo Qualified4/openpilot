@@ -39,8 +39,10 @@ impl Clearance {
             .max(frame.previous_following);
         let safe = if frame.safety_distance {
             // Without the slow ramp from an earlier setting, which can only make the gap smaller.
-            Some(SafetyGap::update(
-                carrot.config.lead_decel[personality.index()],
+            // Uses the immutable gap-tier curve (`for_personality`), independent of deprecated
+            // `LeadDecelGap1-4` settings.
+            Some(SafetyGap::for_personality(
+                personality.index(),
                 0.,
                 brake,
                 acceleration,
@@ -156,18 +158,58 @@ mod tests {
 
     #[test]
     fn the_safety_gap_uses_this_frames_setting() {
-        let mut carrot = CarrotPlanner::new(&mut Settings).unwrap();
-        let mut wanted = |decel| {
-            carrot.config.lead_decel = [decel; 4];
-            let clearance = Clearance::new(&carrot, &frame(0., true)).unwrap();
+        let carrot = CarrotPlanner::new(&mut Settings).unwrap();
+        let wanted = |personality| {
+            let clearance = Clearance::new(
+                &carrot,
+                &Frame {
+                    personality,
+                    ..frame(0., true)
+                },
+            )
+            .unwrap();
             clearance.safe.unwrap().desired(8.5, 8.5, 6.)
         };
-        let (before, now) = (wanted(4.25), wanted(8.));
+        let (before, now) = (
+            wanted(Personality::Aggressive),
+            wanted(Personality::MoreRelaxed),
+        );
         assert!(now > before);
-        // What the MPC uses while it still ramps from the old setting is never more.
-        let mut ramp = Some(1. / 4.25);
-        let ramped = SafetyGap::update(8., 0.05, carrot.comfort_brake, -0.5, &mut ramp).unwrap();
+        // What the MPC uses while it still ramps from the old tier is never more.
+        let mut ramp = Some(1. / crate::following::LEAD_DECELS[Personality::Aggressive.index()]);
+        let ramped = SafetyGap::for_personality(
+            Personality::MoreRelaxed.index(),
+            0.05,
+            carrot.comfort_brake,
+            -0.5,
+            &mut ramp,
+        )
+        .unwrap();
         assert!(ramped.desired(8.5, 8.5, 6.) <= now);
+    }
+
+    #[test]
+    fn bump_release_clearance_ignores_deprecated_lead_decel_setting() {
+        let mut carrot_a = CarrotPlanner::new(&mut Settings).unwrap();
+        let mut carrot_b = CarrotPlanner::new(&mut Settings).unwrap();
+        carrot_a.config.lead_decel = [3.0; 4];
+        carrot_b.config.lead_decel = [10.0; 4];
+        let f = frame(0., true);
+        let ca = Clearance::new(&carrot_a, &f).unwrap();
+        let cb = Clearance::new(&carrot_b, &f).unwrap();
+        assert_eq!(ca.wanted(8.5), cb.wanted(8.5));
+        let lead = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 7,
+            d_rel: 18.0,
+            v_lead: 8.5,
+            v_rel: 0.0,
+            a_lead_k: 0.0,
+            a_lead_tau: 1.5,
+            ..Lead::default()
+        };
+        assert_eq!(ca.of(&lead), cb.of(&lead));
     }
 
     #[test]

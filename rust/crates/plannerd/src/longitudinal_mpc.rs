@@ -137,7 +137,26 @@ impl LongitudinalMpc {
             maximum_accel: 0.,
         };
         owner.reset()?;
+        // Pre-warm the acados QP solver once at startup (before entering the live loop) so first-tick
+        // JIT/page-fault initialization does not push tick 0 over the 50 ms real-time budget.
+        owner.warmup()?;
         Ok(owner)
+    }
+
+    fn warmup(&mut self) -> Result<(), Error> {
+        for stage in 0..13 {
+            self.parameters[stage] = [-4., 2., 100., 0., 1.45, 0.8, 2.4, 3.5];
+            self.solver
+                .set(stage, Field::Parameters, &self.parameters[stage])?;
+        }
+        self.solver.set(0, Field::LowerBound, &self.initial)?;
+        self.solver.set(0, Field::UpperBound, &self.initial)?;
+        let _ = self.solver.solve();
+        self.reset()?;
+        self.solve_failed = false;
+        self.solution_status = 0;
+        self.times = [0.; 4];
+        Ok(())
     }
 
     pub fn reset(&mut self) -> Result<(), Error> {
