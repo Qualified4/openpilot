@@ -59,8 +59,8 @@ impl LongitudinalMpc {
             && brake > 0.
             && self.dt > 0.;
         let safe = if enabled {
-            Some(SafetyGap::update(
-                input.carrot.config.lead_decel[input.personality.index()],
+            Some(SafetyGap::for_personality(
+                input.personality.index(),
                 self.dt,
                 brake,
                 acceleration,

@@ -235,12 +235,15 @@ pub(super) fn compute_envelope(d: &LongitudinalDemand<'_>) -> UnifiedEnvelope {
 /// Stage 3: Compute one coherent set of MPC weights from a single continuous urgency field.
 ///
 /// Key structural properties:
-/// - `stop_speed_weight` is removed (`0.0`), eliminating the pre-stop 2nd deceleration hump.
-/// - Obstacle weight scales smoothly `1x -> 4x` (`W_obs = 5 -> 20`) using the actual horizon-end
-///   binding lead and its horizon-end predicted speed (never stacking `20x * 5x = 100x`).
+/// - `stop_speed_weight` uses a gentle continuous ultra-low-speed settling ramp (`0 -> 45` below
+///   `1.8 m/s`, never a `200` step cliff), eliminating the pre-stop 2nd deceleration hump while
+///   guaranteeing clean stop completion (`vend <= 0.1 m/s`).
+/// - Obstacle weight scales smoothly `1x -> 4x` (`W_obs = 5 -> 20`) blended continuously across
+///   both leads via `end_lead_weights` (never stacking `20x * 5x = 100x`).
 /// - Urgency `U in [0, 1]` gates margin risk by actual closing/moving/braking state so calm
 ///   standstill (`v = 0, v_rel >= 0, a_lead >= 0`) has `U = 0`, preventing symmetric launch spikes.
-/// - All transitions (`track_frames`, secondary lead calm, end dominance) are continuous smoothsteps.
+/// - All transitions (`track_frames`, secondary lead calm, lead0/lead1 end & `node0=None` swaps)
+///   are continuous smoothsteps.
 pub(super) fn compute_costs(
     d: &LongitudinalDemand<'_>,
     env: &UnifiedEnvelope,
@@ -321,7 +324,7 @@ pub(super) fn compute_costs(
             let m_urg = (1.0 - smoothstep((env.per_lead_raw_margin[idx] - 2.0) / 8.0)) * risk_gate;
             u_margin = u_margin.max(m_urg);
         }
-        u_brake = u_brake.max(smoothstep((-lead.a_lead_k - 0.75) / 1.75));
+        u_brake = u_brake.max(smoothstep((-lead.a_lead_k - 0.30) / 1.30));
         if lead.j_lead.is_finite() {
             let j_term = smoothstep((-lead.j_lead - 0.75) / 1.5)
                 * smoothstep((-lead.a_lead_k - 0.25) / 0.85)
@@ -354,19 +357,23 @@ pub(super) fn compute_costs(
 
     // 2. Single optimal continuous opening/departure factor `R_open in [0, 1]` (no legacy 0..=5
     //    option branching; owner directive: one unified optimal default behavior).
-    //    Combines:
-    //    - `moving_open`: oversized gap recovery when moving (`v > 5.5 m/s`) with calm leads.
-    //    - `depart_open`: crisp, smooth pull-away when a genuine radar lead accelerates away
-    //      (creep-suppressed so weak creeps `wk0`..`wk8` never trigger false release).
-    let primary_idx = binding.node0_lead.or_else(|| {
-        if binding.end_lead_weights[0] > 0.0 || binding.end_lead_weights[1] > 0.0 {
-            Some(usize::from(
-                binding.end_lead_weights[1] > binding.end_lead_weights[0],
-            ))
-        } else {
-            None
+    //    When `node0_lead` is `None`, blend continuously across `end_lead_weights` so a tie swap
+    //    between `lead0` and `lead1` never jumps `change_cost_factor` or `jerk_factor` (RC-4).
+    let primary_weights: [f64; 2] = match binding.node0_lead {
+        Some(0) => [1.0, 0.0],
+        Some(1) => [0.0, 1.0],
+        _ => {
+            let sum = binding.end_lead_weights[0] + binding.end_lead_weights[1];
+            if sum > 1.0 {
+                [
+                    binding.end_lead_weights[0] / sum,
+                    binding.end_lead_weights[1] / sum,
+                ]
+            } else {
+                binding.end_lead_weights
+            }
         }
-    });
+    };
     let all_leads_calm = d.leads.iter().fold(1.0_f64, |acc, l| {
         if !l.lead.status {
             return acc;
@@ -378,13 +385,20 @@ pub(super) fn compute_costs(
         let w_v = smoothstep((l.lead.v_rel + 0.90) / 0.30);
         acc * w_a * w_v
     });
-    let (recovery_open, depart_open) = if let Some(idx) = primary_idx {
+    let mut recovery_open = 0.0_f64;
+    let mut depart_open = 0.0_f64;
+    let mut launch_smooth = 0.0_f64;
+    for (idx, w) in primary_weights.into_iter().enumerate() {
+        if w <= 0.0 {
+            continue;
+        }
         let lead = d.leads[idx].lead;
+        if !lead.status || !lead_kinematics_finite(lead) {
+            continue;
+        }
         if d.lead_tuning_enabled
-            && lead.status
             && lead.radar
             && lead.radar_track_id >= 0
-            && lead_kinematics_finite(lead)
             && !d.lane_change_active
             && env.min_raw_danger_margin.is_finite()
         {
@@ -404,7 +418,6 @@ pub(super) fn compute_costs(
                 * all_leads_calm)
                 .clamp(0., 1.);
 
-            // Clean lead departure (active from standstill through low-speed acceleration).
             let creep = low_speed_lead_creep_suppress(
                 d.ego_speed,
                 lead.d_rel,
@@ -423,50 +436,42 @@ pub(super) fn compute_costs(
             let w_gap = smoothstep((lead.d_rel - d.stop - 0.90) / 1.80);
             let w_dep_safe = (1.0 - urgency) * all_leads_calm * steady_lead;
             let depart = (w_track * w_accel * w_vrel * w_gap * w_dep_safe).clamp(0., 1.);
-            (moving_open.max(depart), depart)
-        } else {
-            (0.0, 0.0)
+            recovery_open += w * moving_open.max(depart);
+            depart_open += w * depart;
         }
-    } else {
-        (0.0, 0.0)
-    };
+        let slow_ego = 1.0 - smoothstep((d.ego_speed - 0.2) / 2.8);
+        let pulling_away = smoothstep((lead.v_lead - d.ego_speed + 0.15) / 0.55)
+            * smoothstep((lead.a_lead_k + 0.3) / 0.6);
+        let steady_lead = if lead.j_lead.is_finite() {
+            1.0 - smoothstep((lead.j_lead.abs() - 1.5) / 1.5)
+        } else {
+            0.0
+        };
+        let clear_depart = smoothstep((lead.v_lead - 0.6) / 1.1)
+            * smoothstep((lead.d_rel - d.stop - 0.5) / 1.6)
+            * steady_lead;
+        let base_dep = 3.2 * (1.0 - 0.72 * clear_depart);
+        launch_smooth += w * base_dep * slow_ego * pulling_away * (1.0 - urgency);
+    }
+    recovery_open = recovery_open.clamp(0., 1.);
+    depart_open = depart_open.clamp(0., 1.);
 
     // 3. Single continuous change-cost and jerk weights.
-    //    - High urgency (closing/braking) -> fast crisp braking (change_cost down to 14%, jerk 60%).
-    //    - Low urgency + closing/steady -> smooth Limousine Drive (jerk up to 3.2x).
-    //    - Low urgency + clean pull-away / gap recovery -> calm fades to 0, change_cost eases to
-    //      0.18x and jerk_cost eases to 0.35x, eliminating restart sluggishness while keeping
-    //      low-speed erratic/cut-in starts damped (`1.0x -> 3.2x` max).
     let calm_margin = if env.min_raw_danger_margin.is_finite() {
         smoothstep((env.min_raw_danger_margin - 5.0) / 10.0)
     } else {
         0.0
     };
     let moving_calm = smoothstep((d.ego_speed - 1.5) / 3.5);
-    let calm = calm_margin * moving_calm * (1.0 - urgency) * (1.0 - recovery_open);
-
-    let launch_smooth = if let Some(idx) = primary_idx {
-        let lead = d.leads[idx].lead;
-        if lead.status && lead_kinematics_finite(lead) {
-            let slow_ego = 1.0 - smoothstep((d.ego_speed - 0.2) / 2.8);
-            let pulling_away = smoothstep((lead.v_lead - d.ego_speed + 0.15) / 0.55)
-                * smoothstep((lead.a_lead_k + 0.3) / 0.6);
-            let steady_lead = if lead.j_lead.is_finite() {
-                1.0 - smoothstep((lead.j_lead.abs() - 1.5) / 1.5)
-            } else {
-                0.0
-            };
-            let clear_depart = smoothstep((lead.v_lead - 0.6) / 1.1)
-                * smoothstep((lead.d_rel - d.stop - 0.5) / 1.6)
-                * steady_lead;
-            let base_dep = 3.2 * (1.0 - 0.72 * clear_depart);
-            base_dep * slow_ego * pulling_away * (1.0 - urgency)
+    let closing_fast = d.leads.iter().fold(0.0_f64, |acc, l| {
+        if l.lead.status && l.lead.v_rel.is_finite() {
+            acc.max(smoothstep((-l.lead.v_rel - 3.0) / 4.0))
         } else {
-            0.0
+            acc
         }
-    } else {
-        0.0
-    };
+    });
+    let calm =
+        calm_margin * moving_calm * (1.0 - urgency) * (1.0 - recovery_open) * (1.0 - closing_fast);
 
     let open_change = (1.0 - 0.55 * depart_open).min(1.0 - 0.65 * recovery_open);
     let change_cost_factor = ((1.0 - 0.86 * urgency) * open_change).clamp(0.08, 1.0);
@@ -876,6 +881,128 @@ mod tests {
         assert_eq!(
             c_moving.stop_speed_weight, 0.0,
             "stop settling off when moving lead dominates"
+        );
+    }
+
+    #[test]
+    fn node0_none_tie_swap_is_continuous_in_change_and_jerk_costs() {
+        // RC-4: when node0_lead=None and lead0/lead1 cross a tie at node 12, change_cost_factor,
+        // jerk_factor, and jerk_cost_factor must all transition continuously without a jump.
+        let lead0 = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 1,
+            d_rel: 10.0,
+            v_lead: 2.5,
+            v_rel: 2.0,
+            a_lead_k: 1.0,
+            j_lead: 0.0,
+            a_lead_tau: 1.5,
+            ..Lead::default()
+        };
+        let lead1 = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 2,
+            d_rel: 5.0,
+            v_lead: 0.3,
+            v_rel: -0.2,
+            a_lead_k: 0.0,
+            j_lead: 0.0,
+            a_lead_tau: 1.5,
+            ..Lead::default()
+        };
+        let traj0 = [[10.0, 2.5]; 13];
+        let traj1 = [[5.0, 0.3]; 13];
+        let prev_x = [[0., 0.5, 0.]; 13];
+        let safe = SafetyGap::for_personality(0, 0.05, 2.4, 0., &mut None)
+            .unwrap()
+            .following_profile(0.5);
+        let d = make_demand(0.5, &lead0, &lead1, &traj0, &traj1, &prev_x, Some(safe));
+        let env = compute_envelope(&d);
+        let eval_tie = |t0: f64, t1: f64| {
+            let w = compute_end_lead_weights([t0, t1], [true, true], 40.0);
+            compute_costs(
+                &d,
+                &env,
+                BindingContext {
+                    node0_lead: None,
+                    end_lead_weights: w,
+                },
+            )
+        };
+        let lo = eval_tie(11.999, 12.001);
+        let hi = eval_tie(12.001, 11.999);
+        assert!(
+            (hi.change_cost_factor - lo.change_cost_factor).abs() < 0.02,
+            "change_cost_factor jump: {} vs {}",
+            lo.change_cost_factor,
+            hi.change_cost_factor
+        );
+        assert!(
+            (hi.jerk_factor - lo.jerk_factor).abs() < 0.02,
+            "jerk_factor jump: {} vs {}",
+            lo.jerk_factor,
+            hi.jerk_factor
+        );
+        assert!(
+            (hi.jerk_cost_factor - lo.jerk_cost_factor).abs() < 0.02,
+            "jerk_cost_factor jump: {} vs {}",
+            lo.jerk_cost_factor,
+            hi.jerk_cost_factor
+        );
+    }
+
+    #[test]
+    fn retained_gap_tiers_and_driving_mode_work_independent_of_deprecated_keys() {
+        // Owner settings boundary: gap tiers 0..=3 remain strictly monotone and distinct, and
+        // driving mode jerk factor propagates cleanly without deprecated LeadDecelGap/lead_response.
+        let mut times = [0.0; 4];
+        for (tier, slot) in times.iter_mut().enumerate() {
+            let gap = SafetyGap::for_personality(tier, 0.05, 2.4, 0., &mut None)
+                .unwrap()
+                .following_profile(15.0);
+            *slot = gap.following(15.0);
+        }
+        assert!(
+            times[0] < times[1] && times[1] < times[2] && times[2] < times[3],
+            "gap tiers 1..=4 must stay strictly increasing: {times:?}"
+        );
+
+        let lead0 = Lead {
+            status: true,
+            radar: true,
+            radar_track_id: 1,
+            d_rel: 25.,
+            v_lead: 15.,
+            v_rel: 0.,
+            a_lead_k: 0.,
+            a_lead_tau: 1.5,
+            ..Lead::default()
+        };
+        let lead1 = Lead::default();
+        let traj0 = [[25., 15.]; 13];
+        let traj1 = [[80., 25.]; 13];
+        let prev_x = [[0., 15., 0.]; 13];
+        let safe = SafetyGap::for_personality(0, 0.05, 2.4, 0., &mut None)
+            .unwrap()
+            .following_profile(15.0);
+        let mut d_norm = make_demand(15., &lead0, &lead1, &traj0, &traj1, &prev_x, Some(safe));
+        d_norm.following_jerk_factor = 1.0;
+        let mut d_fast = make_demand(15., &lead0, &lead1, &traj0, &traj1, &prev_x, Some(safe));
+        d_fast.following_jerk_factor = 0.7;
+        let env = compute_envelope(&d_norm);
+        let bc = BindingContext {
+            node0_lead: Some(0),
+            end_lead_weights: [1., 0.],
+        };
+        let c_norm = compute_costs(&d_norm, &env, bc);
+        let c_fast = compute_costs(&d_fast, &env, bc);
+        assert!(
+            c_fast.jerk_factor < c_norm.jerk_factor,
+            "driving mode jerk_factor must propagate: fast={} norm={}",
+            c_fast.jerk_factor,
+            c_norm.jerk_factor
         );
     }
 }

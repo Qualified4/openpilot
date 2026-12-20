@@ -140,6 +140,23 @@ impl Longitudinal {
             self.last = 0.;
             return Ok([0., plan.acceleration, plan.jerk]);
         }
+        // RC-3: Do not consume a reset/invalid longitudinalPlan (e.g. plannerd solve_failed
+        // publishing Event.valid = false). Freeze PID and hold safe non-positive deceleration
+        // or stop-hold until a valid plan resumes.
+        if !plan.valid {
+            self.reset_pid();
+            let hold_accel = if cs.soft_hold {
+                self.state = State::Stopping;
+                config.stop_accel
+            } else if self.unified.hold_latched || self.state == State::Stopping {
+                self.state = State::Stopping;
+                self.stopping_accel.min(self.last.min(0.))
+            } else {
+                self.last.min(0.)
+            };
+            let accel = limit_accel(hold_accel, limits, &mut self.last);
+            return Ok([accel, accel, 0.]);
+        }
         if !self.unified.initialized
             || (self.last - self.unified.a_ref).abs() > 1e-6
             || (self.state == State::Stopping && !self.unified.hold_latched)
@@ -469,5 +486,116 @@ mod tests {
         assert_eq!(eligible_relief(true, &input, 1.), 0.);
         input.model_checks = true;
         assert!(eligible_relief(true, &input, 1.) > 0.);
+    }
+
+    #[test]
+    fn invalid_plan_blocks_zero_reset_consumption_and_recovers_when_valid() {
+        struct MockParams;
+        impl crate::parameters::Parameters for MockParams {
+            fn boolean(&mut self, _key: &'static str) -> Result<bool, crate::Error> {
+                Ok(false)
+            }
+            fn integer(&mut self, _key: &'static str) -> Result<i32, crate::Error> {
+                Ok(0)
+            }
+            fn float(&mut self, _key: &'static str) -> Result<f64, crate::Error> {
+                Ok(0.)
+            }
+            fn string(&mut self, _key: &'static str) -> Result<Option<String>, crate::Error> {
+                Ok(None)
+            }
+            fn put_integer(&mut self, _key: &'static str, _value: i32) -> Result<(), crate::Error> {
+                Ok(())
+            }
+            fn put_boolean(
+                &mut self,
+                _key: &'static str,
+                _value: bool,
+            ) -> Result<(), crate::Error> {
+                Ok(())
+            }
+        }
+        let config = Config {
+            fingerprint: "HYUNDAI_SONATA_DN8_24".into(),
+            brand: "hyundai".into(),
+            flags: 0,
+            ext_flags: 0,
+            passive: false,
+            firmware: String::new(),
+            physical: openpilot_control_policy::vehicle::Physical {
+                mass: 1500.,
+                wheelbase: 2.84,
+                center_front: 1.25,
+                steer_ratio: 13.5,
+                rear_ratio: 0.,
+                inertia: 2500.,
+                stiffness_front: 1.0,
+                stiffness_rear: 1.0,
+            },
+            angle: false,
+            tuning: crate::config::Tuning::Pid(Gains::constants(1., 0., 1.)),
+            long_gains: Gains::constants(1.0, 0.2, 1.0),
+            min_steer_speed: 0.,
+            standstill_steering: false,
+            saturation_time: 1.,
+            starting_state: false,
+            starting_speed: 0.2,
+            stop_accel: -2.0,
+            start_accel: 0.0,
+            stop_rate: 0.8,
+            openpilot_long: true,
+            pcm_cruise: false,
+            steer_delay: 0.1,
+            bus_offset: 0,
+        };
+        let mut params = MockParams;
+        let mut ctrl = Longitudinal::new(&config, &mut params).expect("init longitudinal");
+        let limits = [-3.5, 2.0];
+
+        // 1. Valid braking plan establishes deceleration (-1.2 m/s^2).
+        let mut input = Inputs::default();
+        input.car.speed = 10.0;
+        input.car.accel = -1.0;
+        input.longitudinal.valid = true;
+        input.longitudinal.speed = 9.5;
+        input.longitudinal.acceleration = -1.2;
+        let [a_ok, _, _] = ctrl
+            .update(&config, &mut params, true, &input, limits)
+            .expect("valid tick");
+        assert!(a_ok < -0.5, "expected braking on valid plan, got {a_ok}");
+
+        // 2. Inject plannerd solve_failed payload (valid=false, zero-reset trajectory).
+        let mut failed = Inputs::default();
+        failed.car.speed = 10.0;
+        failed.car.accel = -1.0;
+        failed.longitudinal.valid = false;
+        failed.longitudinal.speed = 0.0;
+        failed.longitudinal.acceleration = 0.0;
+        failed.longitudinal.stop = false;
+        let [a_fail, t_fail, j_fail] = ctrl
+            .update(&config, &mut params, true, &failed, limits)
+            .expect("failed tick");
+        assert!(
+            a_fail <= a_ok + 1e-6 && a_fail <= 0.0,
+            "invalid plan must hold safe decel instead of zero-reset surge: a_ok={a_ok}, a_fail={a_fail}"
+        );
+        assert_eq!(t_fail, a_fail);
+        assert_eq!(j_fail, 0.0);
+
+        // 3. Valid plan resumes: controller cleanly recovers normal positive acceleration.
+        let mut recovered = Inputs::default();
+        recovered.car.speed = 10.0;
+        recovered.car.accel = 0.0;
+        recovered.longitudinal.valid = true;
+        recovered.longitudinal.speed = 10.5;
+        recovered.longitudinal.acceleration = 0.8;
+        let [a_rec, t_rec, _] = ctrl
+            .update(&config, &mut params, true, &recovered, limits)
+            .expect("recovered tick");
+        assert!(
+            a_rec > a_fail,
+            "valid plan must resume tracking: a_fail={a_fail}, a_rec={a_rec}"
+        );
+        assert_eq!(t_rec, 0.8);
     }
 }

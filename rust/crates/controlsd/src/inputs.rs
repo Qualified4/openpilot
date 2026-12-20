@@ -98,8 +98,8 @@ pub struct Model {
     pub edge_left_std: f64,
     pub edge_right_std: f64,
 }
-#[derive(Default)]
 pub struct LongPlan {
+    pub valid: bool,
     pub acceleration: f64,
     pub speed: f64,
     pub jerk: f64,
@@ -116,6 +116,28 @@ pub struct LongPlan {
     /// `trafficState` (0 off, 1 red, 2 green) and `desiredDistance` (m).
     pub traffic_state: i32,
     pub desired_distance: f64,
+}
+impl Default for LongPlan {
+    fn default() -> Self {
+        Self {
+            valid: true,
+            acceleration: 0.,
+            speed: 0.,
+            jerk: 0.,
+            stop: false,
+            speeds: Vec::new(),
+            accels: Vec::new(),
+            has_lead: false,
+            x_state: 0,
+            coast_target: 0.,
+            coast_percent: 0,
+            cruise_source: false,
+            fcw: false,
+            cruise_target: 0.,
+            traffic_state: 0,
+            desired_distance: 0.,
+        }
+    }
 }
 #[derive(Default)]
 pub struct LateralPlan {

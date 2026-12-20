@@ -214,8 +214,10 @@ pub fn decode_with_model(state: &State, now: f64, model: Model) -> Result<Inputs
             .unwrap_or_default()
             .to_owned(),
     };
+    let plan_topic_valid = state.topic("longitudinalPlan")?.valid;
     let plan = service!(state, "longitudinalPlan", LongitudinalPlan);
     let longitudinal = LongPlan {
+        valid: plan_topic_valid,
         acceleration: f64::from(plan.get_a_target()),
         speed: f64::from(plan.get_v_target_now()),
         jerk: f64::from(plan.get_j_target_now()),

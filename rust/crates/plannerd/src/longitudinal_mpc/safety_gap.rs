@@ -22,6 +22,21 @@ pub(super) struct SafetyGap {
 }
 
 impl SafetyGap {
+    /// Build a `SafetyGap` directly from the retained gap-tier index (`0..=3`), separating the
+    /// immutable gap-tier base following time curve (`LEAD_DECELS`) from the physical braking
+    /// constant (`EGO_DECEL = 4.0 m/s^2`) so deprecated per-tier `LeadDecelGap` overrides cannot
+    /// collapse gap-tier differences.
+    pub fn for_personality(
+        tier_index: usize,
+        dt: f64,
+        brake: f64,
+        accel: f64,
+        previous: &mut Option<f64>,
+    ) -> Result<Self, crate::Error> {
+        let tier_curve = LEAD_DECELS[tier_index.min(LEAD_DECELS.len() - 1)];
+        Self::update(tier_curve, dt, brake, accel, previous)
+    }
+
     pub fn update(
         lead_decel: f64,
         dt: f64,
