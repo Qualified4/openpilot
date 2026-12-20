@@ -38,6 +38,7 @@ impl Default for Weights {
 }
 
 /// Lower jerk and change penalties as braking builds or the actual gap gets tight.
+#[cfg_attr(not(test), allow(dead_code))]
 fn braking_demand(lead: &Lead, speed: f64, measured: f64, stop: f64) -> f64 {
     let relative = if measured.is_finite() {
         smoothstep((measured.clamp(-3., 3.) - lead.a_lead_k - 0.6) / 0.8)
@@ -60,6 +61,7 @@ fn braking_demand(lead: &Lead, speed: f64, measured: f64, stop: f64) -> f64 {
 
 impl Weights {
     /// Tune a valid safety-distance lead and return the strength of a measured brake release.
+    #[allow(dead_code)]
     pub(super) fn tune_lead(
         &mut self,
         input: &Input<'_>,
@@ -130,6 +132,7 @@ impl Weights {
 }
 
 /// Allow cruise stages during a lead release, but never a stop line or the other lead.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn release_weights(
     binding: &[usize; 13],
     index: usize,

@@ -11,6 +11,7 @@ use std::path::Path;
 
 mod clearance;
 mod cost;
+mod engine;
 mod gaps;
 mod lead_jerk;
 mod obstacles;
@@ -49,6 +50,7 @@ pub struct Input<'a> {
     pub measured_acceleration: f64,
     pub pitch_rad: f64,
     pub cutout_enabled: bool,
+    pub emergency: bool,
     /// carrot's Tesla stop-line endpoint (already less STOP_BUFFER).
     pub tesla_stop_distance: Option<f64>,
 }
@@ -85,7 +87,7 @@ pub struct LongitudinalMpc {
     cutin_credit: safety_gap::CutinCredit,
     approach: safety_gap::Approach,
     lead_jerk: lead_jerk::LeadJerk,
-    solve_failed: bool,
+    pub solve_failed: bool,
     gap_states: [LeadGapState; 2],
     gap_predicted_speed: [f64; 13],
     pub gap_margins: [[f64; 2]; 13],

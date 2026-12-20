@@ -21,6 +21,7 @@ pub fn safe_distance(speed: f64, follow: f64, brake: f64, stop: f64) -> f64 {
 }
 // NumPy scalar **2 follows libm pow, whereas ndarray **2 uses multiplication.
 // The scalar current-following display must retain that rare one-ULP distinction.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn scalar_desired_distance(
     speed: f64,
     lead: f64,

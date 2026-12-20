@@ -6,6 +6,34 @@ use crate::gap_recovery::{GapForecast, GapSample};
 use openpilot_control_policy::math::maximum;
 
 impl LongitudinalMpc {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_unified_margins(
+        &mut self,
+        input: &Input<'_>,
+        geometry: &Geometry,
+        trajectories: &[[[f64; 2]; 13]; 2],
+        physical: &[[f64; 2]; 13],
+        obstacles: &Obstacles,
+        comfort_margins: &[[f64; 2]; 13],
+        cost_shifts: &[[f64; 2]; 13],
+    ) {
+        self.gap_margins.fill([0.; 2]);
+        for i in 0..13 {
+            for index in 0..2 {
+                self.gap_margins[i][index] = comfort_margins[i][index] + cost_shifts[i][index];
+            }
+        }
+        self.displayed_gap(
+            input,
+            physical,
+            obstacles,
+            geometry,
+            trajectories.map(|lead| lead[0][1]),
+        );
+        self.gap_reference(&geometry.predicted_speed, obstacles);
+    }
+
+    #[allow(dead_code)]
     pub(super) fn gaps(
         &mut self,
         input: &Input<'_>,

@@ -14,8 +14,8 @@ const COMFORT_TIMES: [f64; 4] = [0.05, 0.20, 0.30, 0.35];
 #[derive(Clone, Copy)]
 pub(super) struct SafetyGap {
     inverse_decel: f64,
-    reaction: f64,
-    decel: f64,
+    pub(super) reaction: f64,
+    pub(super) decel: f64,
     pub comfort_time: f64,
     pub brake: f64,
     fade_weight: f64,
@@ -88,6 +88,7 @@ impl SafetyGap {
         self
     }
 
+    #[allow(dead_code)]
     pub fn stopping_reaction(self, ego: f64, lead: f64, accel: f64) -> f64 {
         self.reaction * (1. - 0.92 * landing_weight(ego, lead, accel))
     }
@@ -147,6 +148,7 @@ impl SafetyGap {
     }
 }
 
+#[allow(dead_code)]
 fn landing_weight(ego: f64, lead: f64, accel: f64) -> f64 {
     if !accel.is_finite() {
         return 0.;
@@ -257,6 +259,7 @@ impl Geometry {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Default)]
 pub(super) struct Approach {
     track: Option<i32>,
@@ -265,6 +268,7 @@ pub(super) struct Approach {
     weight: f64,
 }
 
+#[allow(dead_code)]
 impl Approach {
     pub fn update(&mut self, lead: Option<&Lead>, end_speed: f64, ego: f64, stop: f64, dt: f64) {
         let Some(lead) = lead.filter(|lead| lead.radar && lead.radar_track_id >= 0) else {

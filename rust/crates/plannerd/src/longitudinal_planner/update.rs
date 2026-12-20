@@ -239,6 +239,7 @@ impl LongitudinalPlanner {
                     && !car.gas_pressed
                     && !input.force_deceleration
                     && !self.should_stop,
+                emergency: input.emergency,
                 tesla_stop_distance,
             },
             mono_clock,
