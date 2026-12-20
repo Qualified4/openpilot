@@ -86,7 +86,7 @@ nav.topbar button.fold-bell { width: 44px; min-width: 44px; border: none; backgr
 #foldMenu::before { content: "•••"; font-size: 15px; letter-spacing: 3px; }
 .fold-bell { position: relative; }
 body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; position: absolute; border-radius: 50%; width: 7px; height: 7px; top: 8px; right: 8px; background: var(--nordic-accent); }
-#pageHome { width: 100%; max-width: 1600px; padding: 0 var(--fold-edge) 16px; }
+#pageHome { width: 100%; max-width: 1600px; padding: 0 var(--fold-edge); }
 .fold-home, .fold-summary, .fold-device { display: grid; min-width: 0; gap: var(--fold-gap); }
 .fold-home-header, #pageTools .nordic-device-header, #carrotTabContent > .nordic-page-header {
   min-height: 72px; gap: 4px; margin: 0;
@@ -142,7 +142,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 .nordic-latest:not([open]) summary::after { content: "⌄"; display: block; text-align: center; font-size: 14px; color: var(--nordic-accent); transform: translateY(14px); }
 .fold-home .fold-software[data-update-active="true"], #pageTools #updateCard:has(#btnGitForceSync:not([hidden])) { background: linear-gradient(120deg, #e8a23414, #e8a23409), var(--nordic-surface); border-color: #e8a23435; }
 #nordicHomeUpdate[data-update-active="true"] button.btn, #pageTools #btnGitForceSync { color: var(--nordic-accent); border-color: #e8a23433; background: var(--nordic-tint); white-space: nowrap; }
-#pageTools { --tools-page-gutter-block: 0px; --tools-page-gutter-inline: var(--fold-edge); }
+#pageTools { --tools-content-end-gap: var(--fold-end-gap); --tools-page-gutter-block: 0px; --tools-page-gutter-inline: var(--fold-edge); }
 #pageTools .tools-scroll-stack { padding-inline: 0; }
 #pageTools .fold-device { display: contents; }
 .fold-hardware, .fold-services, .device-shortcuts { margin: 0; min-width: 0; }
@@ -191,7 +191,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #updateCard:has(#btnGitForceSync:not([hidden])) #deviceVersion { text-align: right; color: var(--nordic-secondary); overflow-wrap: anywhere; }
 /* Master list and its existing detail editor */
 #pageSetting.page--setting { padding: 0 var(--fold-edge); max-width: 1600px; margin: 0 auto; }
-#pageSetting #settingScreenHost > :is(#settingScreenGroups,#settingScreenItems) { padding: 0 0 16px; mask-image: none; scrollbar-gutter: auto; }
+#pageSetting #settingScreenHost > :is(#settingScreenGroups,#settingScreenItems) { padding: 0; mask-image: none; scrollbar-gutter: auto; }
 #pageSetting #carrotTabContent > .nordic-page-header { margin: 0; }
 #carrotTabContent { position: relative; }
 #pageSetting #settingFavorites, #carrotTabContent.is-inline-search :is(#foldCategories,#foldMore,#foldHardware,#foldDistance), #pageSetting #nordicSearchSlot[hidden] { display: none; }
@@ -277,7 +277,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
   #pageHome { padding-top: 20px; }
   .fold-home {
     grid-template-columns: var(--fold-columns); gap: 24px;
-    min-height: min(752px, calc(var(--page-shell-height) - 40px));
+    min-height: min(752px, calc(var(--page-shell-height) - 20px - var(--fold-end-gap)));
   }
   .fold-drive { display: flex; flex-direction: column; }
   #nordicHero { flex: 1; min-height: 292px; padding: 20px; }
@@ -387,4 +387,57 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 @media (width < 850px) {
   #pageTools .v2-device-grid > #updateCard { margin-bottom: 16px; }
   #pageSetting #foldHardware { margin-top: 20px; }
+}
+
+/* The page shell already excludes the navigation bar and safe area. */
+#swipeContainer { --fold-end-gap: 16px; }
+#pageHome,
+#pageSetting #settingScreenHost > :is(#settingScreenGroups,#settingScreenItems),
+#pageLogs :is(.dashcam-routes,.screenrecord-list),
+#pageTools > .tools-scroll-stack {
+  padding-bottom: var(--fold-end-gap);
+}
+
+/* Short cover displays: spend changes in usable height on illustrations and
+   spacing. Keep the navigation bar and interactive targets at full size. */
+@media (480px < width < 640px) and (orientation: portrait) and (max-height: 800px) {
+  #swipeContainer {
+    /* 660px is the cover content height at the design viewport. */
+    --cover-space: clamp(-24px, var(--page-shell-height) - 660px, 32px);
+    --cover-gap: 8px;
+  }
+
+  #nordicHero { min-height: calc(236px + var(--cover-space)); padding-block: 8px; }
+  #nordicHero :is(.fold-car img,.nordic-sedan) { height: calc(120px + var(--cover-space)); }
+  #pageHome .fold-software { margin-top: 0; padding-block: 4px var(--cover-gap); align-items: start; }
+  #pageHome .fold-software .nordic-metric { margin-top: var(--cover-gap); }
+  #pageHome .fold-software > :is(.nordic-update-actions,#foldSync) { margin-top: 32px; }
+
+  #foldDistance .nordic-road svg { max-height: calc(96px + var(--cover-space)); }
+  #pageSetting #foldDistance:not([hidden]) ~ #nordicMaster > button[data-nordic-setting] {
+    align-items: start; padding-top: 4px; line-height: 24px;
+  }
+
+  /* Share the available height across the first three route cards. */
+  #dashcamRoutes .dashcam-route-main { padding-block: 4px; }
+  #dashcamRoutes .nordic-segment-bar { margin-block: 0; height: calc(20px + var(--cover-space) / 3); }
+  #dashcamRoutes .dashcam-route-title { line-height: 16px; }
+
+  #pageTools .tools-scroll-stack { gap: var(--cover-gap); }
+  #pageTools .nordic-device-header { margin-bottom: calc(-1 * var(--cover-gap)); }
+  #pageTools .fold-hardware { min-height: 140px; padding-block: 8px; }
+  #pageTools .fold-hardware p { margin-block: 4px; }
+  /* Half of the adjustment goes to shortcuts and half to three service rows. */
+  #pageTools .device-shortcuts > button.btn { min-height: calc(72px + var(--cover-space) / 2); padding-block: 4px; }
+  #pageTools .fold-services button:not(.btn) { min-height: calc(52px + var(--cover-space) / 6); }
+  #pageTools #updateCard:has(#btnGitForceSync:not([hidden])) { min-height: 140px; }
+  #pageTools #updateCard:has(#btnGitForceSync[hidden]) {
+    display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center;
+    gap: var(--cover-gap); padding-block: var(--cover-gap);
+  }
+  #updateCard :is(h3,#deviceUpdateState,.hybrid-steps) { margin: 0; }
+  #updateCard #deviceVersion { overflow-wrap: anywhere; }
+  #updateCard:has(#btnGitForceSync[hidden]) :is(.hybrid-steps,#hybridUpdateTarget,.nordic-update-actions) { grid-column: 1/-1; }
+  #pageTools .v2-device-grid > #updateCard { margin-bottom: 12px; }
+  #pageTools #updateCard ~ .v2-card:has(.device-metrics) { padding-top: var(--cover-gap); }
 }

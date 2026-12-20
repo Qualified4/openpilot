@@ -484,10 +484,9 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   height: var(--page-shell-height);
   min-height: 0;
 }
-#pageHome { overflow-y: auto; padding-bottom: 24px; }
+#pageHome { overflow-y: auto; }
 
 @media (min-width: 768px) {
-  #pageHome { padding-bottom: 32px; }
   .nordic-hero { grid-template-columns: minmax(0, 1fr) minmax(300px, 1.15fr); align-items: center; gap: 16px; }
   .nordic-home-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .nordic-quick { grid-column: 1 / -1; grid-row: 1; }
