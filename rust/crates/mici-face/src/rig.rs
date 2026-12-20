@@ -897,13 +897,13 @@ impl Rig {
                 && [p::I_CAM, p::I_SCHOOL]
                     .into_iter()
                     .any(|i| self.targets.props[i] > 0. && targets.props[i] == 0.));
-        // A sign can be reclassified while its number is still on screen.
+        // A sign can change on the same frame as a countdown step. Keep the
+        // centre in place and let roll() animate the changed digits.
         let signs = [p::I_CAM, p::I_BUMP, p::I_SCHOOL];
-        let same_number = targets.val == self.targets.val
-            && targets.face[F::Nm as usize] > 0.5
+        let continuing_number = showing
             && self.targets.face[F::Nm as usize] > 0.5
             && signs.into_iter().any(|i| self.targets.props[i] > 0.);
-        let new_target = !same_number
+        let new_target = !continuing_number
             && signs
                 .into_iter()
                 .any(|i| targets.props[i] > 0. && self.targets.props[i] == 0.);

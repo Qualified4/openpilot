@@ -591,6 +591,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn sign_change_keeps_a_moving_countdown_visible() {
+        // Segment 13, seconds from first carState. At 20 Hz the same frame sees
+        // schoolZoneActive (39.171788) and hda desiredSpeed 50 -> 49 (39.177060).
+        let mut s = Signals {
+            v_cruise: 60.0,
+            set_kph: 60.0,
+            camera_limit: 30,
+            navi_posted: 30,
+            navi_target: 31,
+            road_limit: 30,
+            source: Source::Hda,
+            face_detected: true,
+            lead: true,
+            lead_d: 15.6,
+            v_ego: 7.987,
+            ..driving()
+        };
+        let mut face = FacePlayer::new();
+        let mut raster = Raster::transparent(536, 240);
+        let mut eye_frames = 0;
+        for tick in 650..=790 {
+            let t = f64::from(tick) * DT;
+            s.desired_speed = match tick {
+                ..=711 => 53.0,
+                ..=740 => 52.0,
+                ..=762 => 51.0,
+                ..=783 => 50.0,
+                _ => 49.0,
+            };
+            if tick >= 784 {
+                s.navi_bare = true;
+                s.source = Source::School;
+            }
+            let out = face.step_at(t, &s);
+            if tick >= 781 {
+                shot(&mut face, &mut raster, &format!("zone-{tick}"));
+                let expected = if tick < 784 {
+                    Scene::Cam
+                } else {
+                    Scene::School
+                };
+                assert_eq!(out.scene, expected);
+                assert_eq!(face.rig.targets.val, s.desired_speed as i32);
+                // On entry the painter hides the eyes completely at Nm = 0.60.
+                if face.rig.v(F::Nm) < 0.60 {
+                    eye_frames += 1;
+                }
+            }
+        }
+        assert_eq!(eye_frames, 0);
+    }
+
     fn shot(player: &mut FacePlayer, raster: &mut Raster, name: &str) {
         raster.px.fill([0.; 4]);
         render(player, raster);
