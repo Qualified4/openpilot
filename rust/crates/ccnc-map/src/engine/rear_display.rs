@@ -51,6 +51,7 @@ pub(super) struct SideDisplay {
     front_gap: Option<GapOffset>,
     rear_gap: Option<GapOffset>,
     owner: Option<RearOwner>,
+    retreat: Option<Retreat>,
 }
 
 /// The vehicle this side's rear slot actually published, with its displayed range and speed.
@@ -67,6 +68,13 @@ struct GapOffset {
     vid: u64,
     offset: f64,
     time: f64,
+}
+
+struct Retreat {
+    vid: u64,
+    time: f64,
+    predicted: f64,
+    shown: f64,
 }
 
 struct BsdOnly {
@@ -109,6 +117,8 @@ impl SideDisplay {
             self.warning_until = self.warning_until.map(|_| now + BSD_GRACE);
         }
         self.blind = blind;
+        // Only the tracker's rear owner, never a synthetic BSD slot or a forward join.
+        self.retreat_under_warning(now, slots[rear].as_mut());
         self.update_front_join(now, side, previous[front], previous[rear], slots);
         if let Some(vid) = slots[front].map(|f| f.obj_id) {
             // The car a held warning stood in for is measured ahead again.
@@ -141,6 +151,36 @@ impl SideDisplay {
             }
             None => self.owner.filter(|old| now - old.time <= OWNER_MEMORY),
         };
+    }
+
+    // BSD has no range. Move only the icon, keeping the physical prediction for
+    // reassociation, velocity, and expiry. Do not integrate the pair gap twice.
+    fn retreat_under_warning(&mut self, now: f64, slot: Option<&mut EngineSlot>) {
+        let prior = self.retreat.take();
+        let Some(rear) = slot.filter(|r| r.obj_id != 0 && r.rear_animated && !r.radar_seen) else {
+            return;
+        };
+        let predicted = rear.x;
+        if let Some(old) = prior.filter(|p| p.vid == rear.obj_id) {
+            if self.blind {
+                let remaining = (old.shown - BSD_START_X).max(0.);
+                let dt = (now - old.time).clamp(0., 0.25);
+                // At least 2 m/s until braking at 4 m/s², at most 0.8 cluster metres per send.
+                let speed = (-rear.v_s).max(2.).min((8. * remaining).sqrt());
+                rear.x = old.shown - (speed * dt).min(1.).min(remaining);
+            } else {
+                // No jump to the uncorrected tracker position when the light goes out.
+                rear.x = old.shown + (predicted - old.predicted);
+            }
+        } else if !self.blind {
+            return;
+        }
+        self.retreat = Some(Retreat {
+            vid: rear.obj_id,
+            time: now,
+            predicted,
+            shown: rear.x,
+        });
     }
 
     fn ramp_gap_offset(

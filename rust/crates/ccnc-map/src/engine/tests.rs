@@ -609,7 +609,7 @@ fn rear_pass_under_bsd_keeps_its_predicted_range_without_forced_convergence() {
             assert_eq!(rear.obj_id, *vid.get_or_insert(rear.obj_id));
             assert!((-0.31..=0.).contains(&(rear.x - last_x)));
             last_x = rear.x;
-            xs.push((tick, rear.x));
+            xs.push((tick, rear.s));
         }
     }
     let at = |t| xs.iter().find(|(tick, _)| *tick == t).unwrap().1;
@@ -7078,7 +7078,7 @@ fn bsd_to_front_handoff_follows_relative_speed_without_a_jump() {
 
 #[test]
 fn bsd_keeps_a_comoving_rear_track_at_its_predicted_range() {
-    // A rear car 3 m behind keeps pace under a lasting BSD warning: it is not pulled to -10 m.
+    // The display retreat must not feed back into the predicted range or speed.
     let mut engine = MapEngine::default();
     let mut rear = Vec::new();
     for tick in 0..140 {
@@ -7089,7 +7089,7 @@ fn bsd_keeps_a_comoving_rear_track_at_its_predicted_range() {
         frame.blind[1] = tick >= 45;
         if let Some(slot) = engine.step(frame).slots[4] {
             if tick >= 60 {
-                rear.push((slot.x, slot.v_s));
+                rear.push((slot.s, slot.v_s));
             }
         }
     }
@@ -7730,5 +7730,46 @@ fn new_front_next_to_an_existing_rear_gets_the_full_gap_immediately() {
         assert_eq!(slots[2].unwrap().x, front.x);
         assert_eq!(slots[4].unwrap().v_s, rear.v_s);
         assert!(0.8 * (front.x - slots[4].unwrap().x) >= gap - 1e-9);
+    }
+}
+
+#[test]
+fn bsd_rear_retreats_without_changing_the_prediction_or_restarting_on_relight() {
+    let mut engine = MapEngine::default();
+    confirm(&mut engine, &[radar(201, 4., 3.5, 0.)]);
+    let base = engine.displayed[2].unwrap();
+    for initial in [-1.9, -2.7, -4.3, -5.3, -11.25, -12.5, -17.] {
+        let mut d = rear_display::SideDisplay::default();
+        let mut prev = [None; 5];
+        let mut last = initial;
+        for tick in 0..=160 {
+            let mut slots = [None; 5];
+            slots[4] = Some(EngineSlot {
+                x: initial,
+                s: initial,
+                v_s: 0.,
+                rear_animated: true,
+                radar_seen: false,
+                ..base
+            });
+            d.update(
+                tick as f64 * STEP,
+                1,
+                !(132..140).contains(&tick),
+                prev,
+                &mut slots,
+            );
+            let rear = slots[4].unwrap();
+            assert_eq!((rear.obj_id, rear.s, rear.v_s), (base.obj_id, initial, 0.));
+            assert!((0. ..=1.).contains(&(last - rear.x)));
+            if tick > 0 && last > -11.25 && tick < 132 {
+                assert!(rear.x < last);
+            }
+            if tick >= 120 {
+                assert_eq!(rear.x, initial.min(-11.25));
+            }
+            last = rear.x;
+            prev = slots;
+        }
     }
 }
