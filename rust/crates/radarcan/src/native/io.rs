@@ -184,9 +184,8 @@ impl Io for NativeIo {
         result
     }
     fn track_flip(&mut self) -> Result<bool, Error> {
-        let flip = self.settings.raw("RadarTrackFlip")? == b"1";
         self.diagnostics = Some(RuntimeDiagnostics::new("radarcan", 1.));
-        Ok(flip)
+        Ok(false)
     }
     fn update(
         &mut self,

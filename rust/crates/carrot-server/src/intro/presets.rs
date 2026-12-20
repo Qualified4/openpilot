@@ -3,23 +3,21 @@ use crate::{param_coercion::rounded, params::Backend, Error, Value};
 use hyper::StatusCode;
 
 pub const NAMES: [&str; 3] = ["radar_long", "camera_long", "stock"];
-const PARAMS: [&str; 7] = [
+const PARAMS: [&str; 5] = [
     "HyundaiCameraSCC",
-    "SpeedFromPCM",
     "DisableDM",
     "EnableRadarTracks",
-    "EnableCornerRadar",
     "AutoCruiseControl",
     "AutoEngage",
 ];
 
-fn preset(name: &Value) -> Option<(&'static str, [i64; 7])> {
+fn preset(name: &Value) -> Option<(&'static str, [i64; 5])> {
     if name.text_eq("radar_long") {
-        Some(("radar_long", [1, 0, 0, 0, 1, 1, 2]))
+        Some(("radar_long", [1, 0, 0, 1, 2]))
     } else if name.text_eq("camera_long") {
-        Some(("camera_long", [1, 0, 0, 0, 0, 1, 2]))
+        Some(("camera_long", [1, 0, 0, 1, 2]))
     } else if name.text_eq("stock") {
-        Some(("stock", [0, 2, 0, 0, 0, 0, 2]))
+        Some(("stock", [0, 0, 0, 0, 2]))
     } else {
         None
     }

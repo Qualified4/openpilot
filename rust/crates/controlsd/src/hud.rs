@@ -30,18 +30,7 @@ pub(crate) fn write(
         navigation(controls, input, params, hud.reborrow())?;
     }
     let speed = if controls.config.pcm_cruise {
-        match params.integer("SpeedFromPCM")? {
-            1 => input.car.cluster * (1. / 3.6),
-            2 => maximum(30. / 3.6, desired * (1. / 3.6)),
-            3 => {
-                if input.longitudinal.x_state == 3 {
-                    speed
-                } else {
-                    desired * (1. / 3.6)
-                }
-            }
-            _ => maximum(30. / 3.6, speed),
-        }
+        maximum(30. / 3.6, desired * (1. / 3.6))
     } else if input.longitudinal.x_state == 3 {
         speed
     } else {

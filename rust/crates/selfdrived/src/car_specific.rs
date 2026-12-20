@@ -152,12 +152,8 @@ impl CarSpecificEvents {
 
     pub fn update_params<P: CarSpecificParams>(
         &mut self,
-        params: &mut P,
+        _params: &mut P,
     ) -> Result<(), Error<P::Error>> {
-        if self.frame.is_multiple_of(100) {
-            self.mute_seatbelt = params.get_bool("MuteSeatbelt").map_err(Error::Parameter)?;
-            self.mute_door = params.get_bool("MuteDoor").map_err(Error::Parameter)?;
-        }
         Ok(())
     }
 }

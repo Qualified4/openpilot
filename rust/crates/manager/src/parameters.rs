@@ -189,12 +189,10 @@ pub fn migrate_torque(params: &impl Parameters) -> Result<(), Error> {
     if params.boolean(TORQUE_INDIVIDUAL)? {
         return Ok(());
     }
-    if !params.boolean("LateralTorqueCustom")? {
-        for key in TORQUE_SETTINGS {
-            params.put(key, b"0")?;
-            if params.get(key)?.as_deref() != Some(b"0") {
-                return Ok(());
-            }
+    for key in TORQUE_SETTINGS {
+        params.put(key, b"0")?;
+        if params.get(key)?.as_deref() != Some(b"0") {
+            return Ok(());
         }
     }
     params.put_bool(TORQUE_INDIVIDUAL, true)
@@ -281,30 +279,24 @@ mod tests {
     }
 
     #[test]
-    fn torque_migration_only_carries_forward_enabled_settings_once() {
+    fn torque_migration_disarms_unmarked_legacy_settings_once() {
         use openpilot_params::{TORQUE_INDIVIDUAL, TORQUE_SETTINGS};
-        for enabled in [None, Some(false), Some(true)] {
-            let root = tempfile::tempdir().unwrap();
-            let params = Params::open(root.path(), "d").unwrap();
-            if let Some(enabled) = enabled {
-                params.put_bool("LateralTorqueCustom", enabled).unwrap();
-            }
-            let old: [&[u8]; 6] = [b"2500", b"100", b"100", b"10", b"100", b"20"];
-            for (key, value) in TORQUE_SETTINGS.into_iter().zip(old) {
-                params.put(key, value).unwrap();
-            }
-            migrate_torque(&params).unwrap();
-            set_defaults(&params, false).unwrap();
-            assert!(params.get_bool(TORQUE_INDIVIDUAL).unwrap());
-            for (key, value) in TORQUE_SETTINGS.into_iter().zip(old) {
-                let expected = if enabled == Some(true) { value } else { b"0" };
-                assert_eq!(params.get(key).unwrap().unwrap(), expected);
-            }
-            params.put("LateralTorqueKf", b"85").unwrap();
-            let reboot = Params::open(root.path(), "d").unwrap();
-            migrate_torque(&reboot).unwrap();
-            assert_eq!(reboot.get("LateralTorqueKf").unwrap().unwrap(), b"85");
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::open(root.path(), "d").unwrap();
+        let old: [&[u8]; 6] = [b"2500", b"100", b"100", b"10", b"100", b"20"];
+        for (key, value) in TORQUE_SETTINGS.into_iter().zip(old) {
+            params.put(key, value).unwrap();
         }
+        migrate_torque(&params).unwrap();
+        set_defaults(&params, false).unwrap();
+        assert!(params.get_bool(TORQUE_INDIVIDUAL).unwrap());
+        for key in TORQUE_SETTINGS {
+            assert_eq!(params.get(key).unwrap().unwrap(), b"0");
+        }
+        params.put("LateralTorqueKf", b"85").unwrap();
+        let reboot = Params::open(root.path(), "d").unwrap();
+        migrate_torque(&reboot).unwrap();
+        assert_eq!(reboot.get("LateralTorqueKf").unwrap().unwrap(), b"85");
     }
 
     #[test]
@@ -371,7 +363,6 @@ fn ccnc_manager_preserves_display_modes_and_explicit_values_across_defaults() {
             std::fs::write(params.directory().join(key), valid[0]).unwrap();
         }
         params.put("CcncPosDisplayMode", mode).unwrap();
-        params.put("CcncClusterDisplay", b"1").unwrap();
         params.put_bool("CcncMapProcess", true).unwrap();
         params.put("CcncVisionProcess", b"1").unwrap();
         if let Some(value) = traffic {
@@ -388,7 +379,6 @@ fn ccnc_manager_preserves_display_modes_and_explicit_values_across_defaults() {
             params.get(TRAFFIC).unwrap().unwrap(),
             traffic.unwrap_or(b"1")
         );
-        assert_eq!(params.get("CcncClusterDisplay").unwrap().unwrap(), b"1");
         assert_eq!(params.get("CcncPosDisplayMode").unwrap().unwrap(), mode);
         assert!(params.get_bool("CcncMapProcess").unwrap());
         assert_eq!(params.get("CcncVisionProcess").unwrap().unwrap(), b"1");

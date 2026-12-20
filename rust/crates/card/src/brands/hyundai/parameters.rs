@@ -59,17 +59,10 @@ pub fn parameters(input: ParamsInput<'_>) -> Result<Builder<HeapAllocator>, Erro
         flags: cp.reborrow_as_reader().get_flags(),
         has_radar_dbc: platform.dbc_radar.is_some(),
         camera_scc: setting_int(input.settings, "HyundaiCameraSCC")?,
-        hda2: setting_int(input.settings, "CanfdHDA2")?,
+        hda2: 0,
         radar_tracks: setting_int(input.settings, "EnableRadarTracks")?,
         alpha_long: input.alpha_long,
     });
-    if detection.flags & flags::CANFD != 0
-        && detection.flags & flags::CAMERA_SCC != 0
-        && input.settings.get_bool("HyundaiCanfdClusterDirectTx")?
-    {
-        detection.flags |= flags::CLUSTER_DIRECT_TX;
-        detection.safety_param |= flags::safety::CLUSTER_DIRECT_TX;
-    }
     if detection.flags & flags::CANFD != 0
         && detection.flags & flags::CAMERA_SCC != 0
         && super::bus::size(input.fingerprints, detection.bus.cam, 0x1ea) == Some(32)

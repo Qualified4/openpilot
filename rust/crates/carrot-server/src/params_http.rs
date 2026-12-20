@@ -52,11 +52,7 @@ fn bulk(app: &Application, names: &str) -> Result<Value, Error> {
         let definition = definitions.get(name);
         if crate::params::ccnc_internal_setting(name)
             || (!ccnc.hda1 && name == openpilot_params::ccnc_display::OPTION)
-            || (!ccnc.camera_scc
-                && matches!(
-                    name,
-                    openpilot_params::ccnc_display::TRAFFIC | crate::params::CLUSTER_DISPLAY
-                ))
+            || (!ccnc.camera_scc && name == openpilot_params::ccnc_display::TRAFFIC)
         {
             continue;
         }

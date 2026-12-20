@@ -208,14 +208,11 @@ impl Controller {
     pub fn configure_car_params(
         &mut self,
         cp: car_params::Reader<'_>,
-        params: &Params,
+        _params: &Params,
     ) -> Result<(), Error> {
         let hyundai = cp.get_brand()?.to_str().ok() == Some("hyundai");
-        self.covered = hyundai
-            && setting(params, "EnableCornerRadar")? > 0
-            && cp.get_ext_flags() & ((1 << 12) | (1 << 13) | (1 << 14)) != 0;
-        self.allow_speed_buttons =
-            cp.get_openpilot_longitudinal_control() || setting(params, "SpeedFromPCM")? == 0;
+        self.covered = false;
+        self.allow_speed_buttons = cp.get_openpilot_longitudinal_control();
         let filter = !hyundai || !cp.get_openpilot_longitudinal_control();
         if filter != self.filter_automatic {
             self.automatic = AutomaticCancelFilter::default();

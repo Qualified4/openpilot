@@ -10,8 +10,6 @@ use std::{collections::HashMap, fs, io::Write, path::PathBuf};
 mod read;
 pub use read::BackupSchema;
 
-pub(crate) const CLUSTER_DISPLAY: &str = "CcncClusterDisplay";
-
 pub(crate) fn ccnc_internal_setting(name: &str) -> bool {
     matches!(
         name,
@@ -349,12 +347,6 @@ impl Backend {
             TRAFFIC if bool_value(value)? && !self.ccnc_support().camera_scc => {
                 Some("CCNC stop/go background requires a CAN-FD camera SCC vehicle")
             }
-            CLUSTER_DISPLAY => match rounded(value)?.to_i32() {
-                Some(0) => None,
-                Some(1) if self.ccnc_support().camera_scc => None,
-                Some(1) => Some("CCNC stock-style display requires a CAN-FD camera SCC vehicle"),
-                _ => Some("CCNC stock-style display accepts 0 or 1"),
-            },
             _ => None,
         })
     }
@@ -417,7 +409,7 @@ impl Backend {
             },
         };
         if kind.is_some() {
-            if matches!(name, OPTION | TRAFFIC | CLUSTER_DISPLAY) {
+            if matches!(name, OPTION | TRAFFIC) {
                 params.put(name, raw.as_bytes())?;
                 return Ok(());
             }

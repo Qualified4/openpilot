@@ -71,7 +71,6 @@
         "zh": "CCNC与转向灯",
         "params": [
           "CcncExtendedDisplay",
-          "CcncClusterDisplay",
           "CcncTrafficBackground",
           "CanfdBlinkerKick",
           "CanfdBlinkerKickModel",
@@ -394,8 +393,7 @@
         "en": "Hyundai·Kia",
         "zh": "现代·起亚",
         "params": [
-          "HyundaiCameraSCC",
-          "IsLdwsCar"
+          "HyundaiCameraSCC"
         ]
       },
       {
@@ -417,24 +415,12 @@
         ]
       },
       {
-        "id": "PROTECT_VEH_CANFD",
-        "ko": "CANFD·HDA",
-        "en": "CANFD·HDA",
-        "zh": "CANFD·HDA",
-        "params": [
-          "CanfdHDA2",
-          "HyundaiCanfdClusterDirectTx"
-        ]
-      },
-      {
         "id": "PROTECT_VEH_RADAR",
         "ko": "레이더",
         "en": "Radar",
         "zh": "雷达",
         "params": [
-          "EnableRadarTracks",
-          "RadarTrackFlip",
-          "EnableCornerRadar"
+          "EnableRadarTracks"
         ]
       },
       {
@@ -445,16 +431,6 @@
         "params": [
           "DriverMonitoringEnabled",
           "DriverMonitoringMode"
-        ]
-      },
-      {
-        "id": "PROTECT_VEH_AUX",
-        "ko": "차량 보조",
-        "en": "Vehicle Aux",
-        "zh": "车辆辅助",
-        "params": [
-          "MaxAngleFrames",
-          "SpeedFromPCM"
         ]
       },
       {
@@ -682,26 +658,6 @@
               "LaneChangeLeverWait"
             ]
           }
-        ]
-      },
-      {
-        "id": "HIDE_VEH_CANFD",
-        "ko": "CANFD·HDA",
-        "en": "CANFD·HDA",
-        "zh": "CANFD·HDA",
-        "params": [
-          "CanfdDebug",
-          "HDPuse"
-        ]
-      },
-      {
-        "id": "HIDE_VEH_DM",
-        "ko": "운전자 모니터링",
-        "en": "Driver Monitor",
-        "zh": "驾驶员监控",
-        "params": [
-          "MuteDoor",
-          "MuteSeatbelt"
         ]
       },
       {

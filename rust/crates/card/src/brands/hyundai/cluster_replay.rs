@@ -216,7 +216,7 @@ fn cluster_replay() {
                         steering_pressed: cs.get_steering_pressed(),
                         nav_active: hud.get_active_carrot() > 1,
                         navi_available: cs.get_vehicle_navi_available(),
-                        hdp_use: param(&params, "HDPuse"),
+                        hdp_use: 0,
                         set_speed: f64::from(hud.get_set_speed()) * 3.6,
                         cruise_cluster: f64::from(cs.get_v_cruise_cluster()),
                         stock_speed_limit: values
@@ -254,7 +254,7 @@ fn cluster_replay() {
                         lane_marking_now: 0,
                         model_lane_changing: false,
                         ccnc: CcncInput {
-                            display: param(&params, "CcncClusterDisplay") > 0,
+                            display: false,
                             traffic_background,
                             desired_distance: f64::from(hud.get_desired_distance()),
                             alert_type: hud

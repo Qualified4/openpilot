@@ -9,7 +9,7 @@ const priorities = {
   ],
   lane: ["LaneChangeDelay", "CanfdBlinkerHoldChange", "LaneChangeYellowSolid", "LaneChangeBsd", "LaneChangeNeedTorque", "AutoTurnControl", "AutoTurnControlRightLaneChange", "CanfdBlinkerHoldWait"],
   speed: ["AutoNaviSpeedCtrlMode", "AutoRoadSpeedAdjust", "AutoCurveSpeedFactor", "TurnSpeedControlMode", "AutoNaviSpeedDecelRate", "VehicleNaviCanControl", "AutoRoadSpeedLimitOffset"],
-  hardware: ["CcncExtendedDisplay", "CcncClusterDisplay", "CanfdHDA2", "HyundaiCanfdClusterDirectTx", "UseWideCamera", "EnableRadarTracks", "DriverMonitoringMode"],
+  hardware: ["CcncExtendedDisplay", "UseWideCamera", "EnableRadarTracks", "DriverMonitoringMode"],
   device: ["RecordRoadCam", "SoundVolumeAdjust", "SoundVolumeAdjustEngage", "ShowCustomBrightness", "OnroadAutoBrightnessMin", "ShowMiciFace"],
   general: ["AutoCruiseControl", "AutoEngage", "SoftHoldOnCancel", "CruiseButtonMode"],
   favorites: ["StopDistanceCarrot", "MyDrivingMode", "CruiseGapLevels", "LanelessCentering", "CanfdBlinkerHoldChange"],

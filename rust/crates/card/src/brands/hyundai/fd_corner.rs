@@ -1,6 +1,4 @@
 use super::{
-    flags as f,
-    parameters::setting_int,
     state::State,
     state_fields::float32,
     wire::{get, Values},
@@ -47,17 +45,15 @@ pub fn update(state: &State, mut ret: car_state::Builder<'_>) -> Result<(), Erro
     ret.set_right_rear_long_dist(float32(rear[1])?);
     ret.set_left_rear_lat_dist(float32(maximum(&infos, "LR_DETECT_LATERAL")?)?);
     ret.set_right_rear_lat_dist(float32(maximum(&infos, "RR_DETECT_LATERAL")?)?);
-    let raw = setting_int(&state.settings, "EnableCornerRadar")? > 0
-        && state.config.ext_flags & (f::ext::CORNER_235 | f::ext::CORNER_180) != 0;
     let front = [
         f64::from(ret.reborrow_as_reader().get_left_long_dist()),
         f64::from(ret.reborrow_as_reader().get_right_long_dist()),
     ];
-    let rear_limit = if raw { 5. } else { 7. };
-    if (!raw && front[0] > 0. && front[0] < 7.) || (rear[0] > 0. && rear[0] < rear_limit) {
+    let rear_limit = 7.;
+    if (front[0] > 0. && front[0] < 7.) || (rear[0] > 0. && rear[0] < rear_limit) {
         ret.set_left_blindspot(true);
     }
-    if (!raw && front[1] > 0. && front[1] < 7.) || (rear[1] > 0. && rear[1] < rear_limit) {
+    if (front[1] > 0. && front[1] < 7.) || (rear[1] > 0. && rear[1] < rear_limit) {
         ret.set_right_blindspot(true);
     }
     Ok(())

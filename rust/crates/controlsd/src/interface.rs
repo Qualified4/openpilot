@@ -161,7 +161,6 @@ fn constructor_parameters(
                 params.integer("HyundaiCameraSCC")?;
             }
             params.integer("HyundaiCameraSCC")?;
-            params.boolean("IsLdwsCar")?;
             params.integer("PaddleMode")?;
         }
         Interface::Tesla => {

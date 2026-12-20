@@ -47,10 +47,7 @@ globalThis.CarrotIntroApi = (() => {
     return { ok: true };
   }
 
-  /* HDA1/HDA2 → CanfdHDA2. HKG 가 아니면 아예 부르지 않는다(기존값 유지). */
-  const setHda = (v) => isPreview()
-    ? previewResult("set_hda")
-    : postJson("/api/param_set", { name: "CanfdHDA2", value: v });
+  const setHda = () => Promise.resolve({ ok: true });
 
   /* 프리셋 적용. 값은 서버(features/intro/presets.py)가 갖고 있고 우리는
      이름만 보낸다. param_set 을 7번 부르지 않는 이유: 중간에 실패하면

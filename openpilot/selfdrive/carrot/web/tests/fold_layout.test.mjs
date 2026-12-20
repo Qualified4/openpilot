@@ -19,7 +19,7 @@ test("Fold categories put frequent controls first without changing catalog order
     ],
     lane: ["LaneChangeDelay", "CanfdBlinkerHoldChange", "LaneChangeYellowSolid"],
     speed: ["AutoNaviSpeedCtrlMode", "AutoRoadSpeedAdjust", "AutoCurveSpeedFactor"],
-    hardware: ["CcncExtendedDisplay", "CcncClusterDisplay", "CanfdHDA2", "HyundaiCanfdClusterDirectTx", "UseWideCamera"],
+    hardware: ["CcncExtendedDisplay", "UseWideCamera"],
     device: ["RecordRoadCam", "SoundVolumeAdjust", "SoundVolumeAdjustEngage"],
     general: ["AutoCruiseControl", "AutoEngage", "SoftHoldOnCancel"],
   };

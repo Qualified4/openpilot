@@ -397,7 +397,6 @@
           "zh": "现代·起亚",
           "params": [
             "HyundaiCameraSCC",
-            "IsLdwsCar",
             "HapticFeedbackWhenSpeedCamera"
           ]
         },
@@ -455,11 +454,6 @@
           "en": "CANFD·HDA",
           "zh": "CANFD·HDA",
           "params": [
-            "CanfdHDA2",
-            "HyundaiCanfdClusterDirectTx",
-            "CanfdDebug",
-            "HDPuse",
-            "CcncClusterDisplay",
             "CcncExtendedDisplay",
             "CcncTrafficBackground"
           ]
@@ -470,9 +464,7 @@
           "en": "Radar",
           "zh": "雷达",
           "params": [
-            "EnableRadarTracks",
-            "RadarTrackFlip",
-            "EnableCornerRadar"
+            "EnableRadarTracks"
           ]
         },
         {
@@ -483,19 +475,7 @@
           "params": [
             "DriverMonitoringEnabled",
             "DriverMonitoringMode",
-            "CarrotVisionEnabled",
-            "MuteDoor",
-            "MuteSeatbelt"
-          ]
-        },
-        {
-          "id": "VEH_AUX",
-          "ko": "차량 보조",
-          "en": "Vehicle Aux",
-          "zh": "车辆辅助",
-          "params": [
-            "MaxAngleFrames",
-            "SpeedFromPCM"
+            "CarrotVisionEnabled"
           ]
         },
         {
@@ -2138,43 +2118,6 @@
     },
     {
       "group": "시작",
-      "name": "HDPuse",
-      "title": "HDP 사용(CCNC)",
-      "descr": "1:APN사용시\n2:항상",
-      "egroup": "START",
-      "etitle": "Use HDP(CCNC)",
-      "edescr": "1:While using APN, 2:Always",
-      "cgroup": "启动设置",
-      "ctitle": "使用 HDP (CCNC)",
-      "cdescr": "1: 使用 APN 时, 2: 始终",
-      "min": 0,
-      "max": 2,
-      "default": 0,
-      "unit": 1
-    },
-    {
-      "group": "시작",
-      "name": "CcncClusterDisplay",
-      "related": [
-        "CcncTrafficBackground"
-      ],
-      "title": "CCNC 계기판 순정형 표시",
-      "descr": "0: 끔(기본), 1: 켬. 0은 아래 항목만 끕니다. HDP 차간 표시·팝업, 측면 박스→회색 차, 정차 중 조향 아이콘 수정은 이 설정과 무관하게 항상 적용됩니다.\n적용: 현대·기아·제네시스 CAN-FD에서 카메라 SCC에 오픈파일럿 롱컨(HyundaiCameraSCC 1·2)을 쓰고, 카메라의 CCNC 계기판 프레임 0x161(HDP 아이콘은 0x162)을 받은 차량. 오픈파일럿이 그 프레임을 바꿔 다시 보내며, 순정 HDA2처럼 오픈파일럿 상태를 계기판에 보여 줍니다. 약 1초 안에 반영됩니다.\n- 차선: 모델 차선 확률이 1초 넘게 0.08 미만이고 카메라도 그 선을 못 보면 그 선을 그리지 않습니다(0.12 이상이면 다시 그림, 주황 선은 유지). 아이오닉9·EV9는 기존 차선 표시를 유지합니다.\n- 점선: 카메라가 점선으로 본 차선을 점선으로 그립니다(아이오닉5 PE·그랜저 GN7·EV4).\n- 차로 강조: 조향 중 상태에 따라 차로 색을 바꿉니다. 레인리스 초록, 레인모드 하늘색, 조향각 오차 0.3초 이상 노랑, 조향 한계 빨강, 차로변경 중 초록. 숨긴 차선이 있으면 바꾸지 않습니다.\n- 앞차 링: 앞차가 보이면 크루즈 중에는 파란 링을 오픈파일럿 목표 차간 거리에, 크루즈가 아닐 때는 흰 링을 표시합니다.\n- 팝업: 크루즈를 켜거나 끌 때 순정 안내 팝업을 2초 띄웁니다.\n- 경고 문구: 오픈파일럿 경고 일부(속도 과다, 조향·SCC 작동 불가, 조향 한계, CAN·센서 이상)를 순정 문구로 띄웁니다. 조향 한계(주변 확인) 문구에는 순정처럼 더블 차임을 1초 냅니다. DBC에 없는 문구는 아이오닉5 PE·그랜저 GN7·EV4에만 나옵니다.\n- HDP 아이콘: 크루즈 또는 조향 중 HDP 아이콘을 켭니다(아이오닉5 PE·그랜저 GN7·EV4).",
-      "egroup": "START",
-      "etitle": "CCNC cluster stock-style display",
-      "edescr": "0: Off (default), 1: On. 0 turns off only the items below; the HDP gap display / popup, side box -> grey car and standstill steering icon fixes always apply, whatever this is set to.\nApplies to Hyundai/Kia/Genesis CAN-FD cars on camera SCC with openpilot longitudinal control (HyundaiCameraSCC 1 or 2) once the camera's CCNC cluster frame 0x161 (0x162 for the HDP icon) has been received. openpilot re-sends those frames and shows its state on the cluster the way the stock HDA2 display does. Applies within about 1 s.\n- Lane lines: a line whose model probability stays under 0.08 for over 1 s and that the camera does not see either is not drawn (drawn again from 0.12; an orange line stays). IONIQ 9 / EV9 keep the previous lane display.\n- Dashed: a line the camera reports as dashed is drawn dashed (IONIQ 5 PE, Azera / Grandeur GN7 and EV4).\n- Lane highlight by steering state while steering: laneless green, lane mode sky blue, steering angle error for 0.3 s yellow, steering limit red, green during a lane change. Not changed while a lane line is hidden.\n- Lead ring on a visible lead: blue at the gap openpilot keeps while cruising, white when not cruising.\n- Popups: the stock popup for 2 s when cruise is engaged or released.\n- Alert texts: some openpilot alerts (speed too high, steering / SCC unavailable, steering limit, CAN / sensor faults) show as stock texts. The steering-limit text (check surroundings) also plays the stock double chime for 1 s. Texts that the DBC does not list show only on the IONIQ 5 PE, Azera / Grandeur GN7 and EV4.\n- HDP icon while cruise or steering is active (IONIQ 5 PE, Azera / Grandeur GN7 and EV4).",
-      "cgroup": "启动设置",
-      "ctitle": "CCNC 仪表原厂式显示",
-      "cdescr": "0: 关闭(默认), 1: 开启。0 只关闭下列项目; HDP 车距显示·弹窗、侧方方框→灰色车辆、停车时转向图标的修正与此设置无关, 始终生效。\n适用: 现代·起亚·捷尼赛思 CAN-FD 车型, 摄像头 SCC 且使用 openpilot 纵向控制(HyundaiCameraSCC 1·2), 并已收到摄像头的 CCNC 仪表报文 0x161(HDP 图标需 0x162)。openpilot 修改并重新发送这些报文, 像原厂 HDA2 一样在仪表上显示 openpilot 状态。约1秒内生效。\n- 车道线: 模型车道线概率持续1秒以上低于0.08且摄像头也看不到时不显示该线(达到0.12再显示, 橙色线保留)。IONIQ 9、EV9 保持原有车道线显示。\n- 虚线: 摄像头识别为虚线的车道线显示为虚线(IONIQ 5 PE、Grandeur GN7、EV4)。\n- 车道高亮: 转向工作时按状态改变车道颜色。无车道模式绿色、车道模式天蓝色、转向角误差持续0.3秒黄色、转向极限红色、变道中绿色。有隐藏车道线时不改变。\n- 前车圆环: 前车可见时, 巡航中蓝色圆环位于 openpilot 保持的目标车距, 非巡航时显示白色圆环。\n- 弹窗: 巡航开启或解除时显示原厂提示弹窗2秒。\n- 警告文字: 部分 openpilot 警告(车速过高、转向/SCC 不可用、转向极限、CAN/传感器异常)显示为原厂文字。转向极限(注意周围)文字同时像原厂一样发出1秒双响提示音。DBC 未列出的文字仅在 IONIQ 5 PE、Grandeur GN7、EV4 上显示。\n- HDP 图标: 巡航或转向工作时点亮 HDP 图标(IONIQ 5 PE、Grandeur GN7、EV4)。",
-      "min": 0,
-      "max": 1,
-      "default": 0,
-      "unit": 1,
-      "control": "toggle",
-      "requires_ccnc_camera_scc": true
-    },
-    {
-      "group": "시작",
       "name": "CcncExtendedDisplay",
       "title": "CCNC 확장 표시 (HDA1)",
       "descr": "지원되는 HDA1 차량에서 계기판에 전·후방 레이더 차량과 위치 보정, 정밀 모델 차선·곡률, 차로 색상과 차선 종류를 표시합니다. 별도 레이더 지도가 사용 가능하면 확인한 차종과 차량 위치를 계기판에 표시하고, 지도가 늦거나 끊기면 기존 표시로 돌아갑니다. 요청 방향에 확정된 황색 실선이 있으면 자동 차로 변경이 대기합니다. CAN-FD 카메라 SCC, 오픈파일럿 롱컨, 계기판 프레임 0x161과 0x162 수신이 필요합니다.",
@@ -2194,9 +2137,6 @@
     {
       "group": "시작",
       "name": "CcncTrafficBackground",
-      "related": [
-        "CcncClusterDisplay"
-      ],
       "title": "CCNC 정지·출발 배경색",
       "descr": "오픈파일럿이 정지를 맡아 감속·정지하거나 차량이 정차하면 계기판 배경이 빨강으로 표시됩니다. 빨강으로 표시된 정차 상태에서 출발하면 2.5초 동안 초록으로 표시됩니다. 빨강 진입에는 0.5초 확인과 최소 1.5초 표시 유지가 적용됩니다. 확장 표시에서 60 m 이내 앞차의 절대속도가 0.8 m/s 이하일 때도 빨강을 표시합니다. 조향각이 좌우 30° 이상이거나 좌·우회전 의도가 감지되면 앞차만으로 켜진 빨강은 즉시 꺼집니다. 회전 자체로는 배경이 깜박이지 않습니다. 끄면 기존 배경색을 사용합니다. 현대·기아·제네시스의 CAN-FD 카메라 SCC와 오픈파일럿 롱컨을 쓰는 차량에서 계기판 프레임 0x161을 받아야 표시됩니다. 배경색은 아이오닉 5 PE에서 확인되었으며 소나타에서는 확인되지 않았습니다.",
       "egroup": "START",
@@ -2242,22 +2182,6 @@
       "min": 0,
       "max": 1,
       "default": 0,
-      "unit": 1
-    },
-    {
-      "group": "시작",
-      "name": "SpeedFromPCM",
-      "title": "PCM차량속도제어",
-      "descr": "PCM 차량의 속도 제어 방식\n0:커브/카메라 감속+롱컨\n1:순정 설정속도 사용·버튼스패밍 안 함\n2:커브/카메라 감속\n3:Honda/Toyota (토요타·렉서스는 순정 설정속도 사용, 가감속 모드 전환 아님)",
-      "egroup": "START",
-      "etitle": "Speed from PCM(StockSCC)",
-      "edescr": "PCM vehicle speed control. 0: Curve/Camera Deceleration + Long, 1: Stock set speed without button spamming, 2: Curve/Camera Decel, 3: Honda/Toyota (Toyota/Lexus use stock set speed; does not switch longitudinal mode)",
-      "cgroup": "启动设置",
-      "ctitle": "来自 PCM 的速度 (原厂 SCC)",
-      "cdescr": "PCM 车辆速度控制。0: 弯道/摄像头减速 + 纵向控制，1: 使用原厂设定速度且不连续发送按钮，2: 弯道/摄像头减速，3: 本田/丰田（丰田/雷克萨斯使用原厂设定速度，不切换纵向控制模式）",
-      "min": 0,
-      "max": 3,
-      "default": 2,
       "unit": 1
     },
     {
@@ -2382,38 +2306,6 @@
           "开启"
         ]
       }
-    },
-    {
-      "group": "시작",
-      "name": "MuteDoor",
-      "title": "도어감지안함",
-      "descr": "",
-      "egroup": "START",
-      "etitle": "MuteDoor",
-      "edescr": "",
-      "cgroup": "启动设置",
-      "ctitle": "屏蔽车门感应",
-      "cdescr": "",
-      "min": 0,
-      "max": 1,
-      "default": 0,
-      "unit": 1
-    },
-    {
-      "group": "시작",
-      "name": "MuteSeatbelt",
-      "title": "안전벨트감지안함",
-      "descr": "",
-      "egroup": "START",
-      "etitle": "MuteSeatbelt",
-      "edescr": "",
-      "cgroup": "启动设置",
-      "ctitle": "屏蔽安全带感应",
-      "cdescr": "",
-      "min": 0,
-      "max": 1,
-      "default": 0,
-      "unit": 1
     },
     {
       "group": "크루즈",
@@ -3115,26 +3007,7 @@
     },
     {
       "group": "시작",
-      "name": "MaxAngleFrames",
-      "title": "MaxAngleFrames(89)",
-      "descr": "89 권장",
-      "egroup": "START",
-      "etitle": "MaxAngleFrames(89)",
-      "edescr": "89 Recommeded",
-      "cgroup": "启动设置",
-      "ctitle": "最大角度帧数 (89)",
-      "cdescr": "推荐 89",
-      "min": 80,
-      "max": 100,
-      "default": 89,
-      "unit": 1
-    },
-    {
-      "group": "시작",
       "name": "HyundaiCameraSCC",
-      "related": [
-        "CanfdHDA2"
-      ],
       "title": "HYUNDAI: CAMERA SCC",
       "descr": "1:롱컨차량\n 2:크루즈 상태 동기화\n 3:순정크루즈(CANFD롱컨배선)\n꺼짐 상태에서 카메라 버스 SCC가 감지되면 CAN 오류 시 설정 활성화를 안내합니다. 이미 카메라 SCC가 적용된 차종은 제외합니다.\nCAN-FD CameraSCC에서 캐럿 롱컨과 코너레이더가 켜져 있으면, 정상 CAN·D단·브레이크 해제·시속 10.8km 초과 조건에서 꺼진 순정 SCC MAIN을 주기적으로 켜도록 요청합니다. AutoEngage와 캐럿 크루즈 활성 여부에 관계없이 적용하며, MAIN이 이미 켜져 있으면 이 경로의 추가 요청은 끝납니다. SET·재출발 요청에는 기존 캐럿 크루즈 활성 조건이 적용됩니다.\nCAN-FD CameraSCC에서 캐럿 롱컨을 사용하는 경우 계기판용 순정 SCC MAIN 상태와 캐럿의 활성 선택을 분리해 처리합니다. 조향 활성은 AutoEngage 초기 설정과 기존 운전자 버튼 설정을 따릅니다.",
       "egroup": "START",
@@ -3145,22 +3018,6 @@
       "cdescr": "1: 纵向控制车辆, 2: 巡航状态同步 (CAN-FD 车辆), 3: 原厂巡航 (CANFD 纵向线束)\n关闭时，若在摄像头总线上检测到 SCC，发生 CAN 错误时会提示启用此设置。已配置摄像头 SCC 的车型除外。\nCAN-FD CameraSCC 使用 openpilot 纵向控制并启用角雷达时，在 CAN 有效、D 挡、松开制动且车速超过 10.8 km/h 的条件下，会周期性请求开启原厂 SCC MAIN。此功能独立于 AutoEngage 和 Carrot 巡航激活状态，MAIN 开启后停止该请求。SET 和停车后恢复请求仍要求 Carrot 巡航处于激活状态。\nCAN-FD CameraSCC 使用 openpilot 纵向控制时，用于仪表显示的原厂 SCC MAIN 状态与 Carrot 激活意图分别处理。转向激活遵循 AutoEngage 初始设置及现有驾驶员按键设置。",
       "min": 0,
       "max": 3,
-      "default": 0,
-      "unit": 1
-    },
-    {
-      "group": "시작",
-      "name": "IsLdwsCar",
-      "title": "HYUNDAI: LDWS ONLY CAR(0)",
-      "descr": "LDWS ONLY CAR는 ON",
-      "egroup": "START",
-      "etitle": "HYUNDAI: LDWS ONLY CAR(0)",
-      "edescr": "LDWS ONLY CAR",
-      "cgroup": "启动设置",
-      "ctitle": "现代: 仅配备 LDWS 的车辆 (0)",
-      "cdescr": "仅配备 LDWS 的车辆",
-      "min": 0,
-      "max": 1,
       "default": 0,
       "unit": 1
     },
@@ -3201,59 +3058,6 @@
       "risk": "high"
     },
     {
-      "group": "시작",
-      "name": "CanfdHDA2",
-      "related": [
-        "HyundaiCameraSCC"
-      ],
-      "title": "CANFD HDA2지원(0)",
-      "descr": "1: HDA2 차량",
-      "egroup": "START",
-      "etitle": "CANFD HDA2(0)",
-      "edescr": "0:HDA1, 1: HDA2",
-      "cgroup": "启动设置",
-      "ctitle": "CANFD HDA2 (0)",
-      "cdescr": "0: HDA1, 1: HDA2",
-      "min": 0,
-      "max": 1,
-      "default": 0,
-      "unit": 1
-    },
-    {
-      "group": "시작",
-      "name": "HyundaiCanfdClusterDirectTx",
-      "title": "계기판 CAN 직접 송신",
-      "descr": "현대·기아·제네시스 CAN-FD CameraSCC 차량에서 간헐적인 계기판 경고가 발생할 때 켜서 비교하세요. 계기판 메시지를 기존 직접 송신 방식으로 보냅니다. 모든 차량에서 기본 꺼짐이며, 변경 후 기기를 재부팅해야 적용됩니다.",
-      "egroup": "START",
-      "etitle": "Cluster CAN Direct Send",
-      "edescr": "For Hyundai/Kia/Genesis CAN-FD CameraSCC vehicles with intermittent cluster warnings, enable this to compare the original direct-send method for cluster messages. Defaults to OFF for every vehicle. Reboot the device after changing it.",
-      "cgroup": "启动设置",
-      "ctitle": "仪表 CAN 直接发送",
-      "cdescr": "现代、起亚、捷尼赛思 CAN-FD CameraSCC 车辆出现间歇性仪表警告时，可开启此项以对比原有的仪表消息直接发送方式。所有车辆默认关闭。更改后须重启设备。",
-      "min": 0,
-      "max": 1,
-      "default": 0,
-      "unit": 1,
-      "control": "toggle",
-      "risk": "high"
-    },
-    {
-      "group": "시작",
-      "name": "CanfdDebug",
-      "title": "CANFD Debug(0)",
-      "descr": "",
-      "egroup": "START",
-      "etitle": "CANFD Debug(0)",
-      "edescr": "",
-      "cgroup": "启动设置",
-      "ctitle": "CANFD 调试 (0)",
-      "cdescr": "",
-      "min": -1,
-      "max": 128,
-      "default": 0,
-      "unit": 1
-    },
-    {
       "group": "레이더설정",
       "name": "EnableRadarTracks",
       "title": "레이더트랙,SCC레이더설정(0)",
@@ -3266,54 +3070,6 @@
       "cdescr": "-2: VOACC 纯视觉测试\n-1: 无视觉匹配始终使用 SCC；无 SCC 时使用视觉\n0: 始终使用 SCC 纵向距离和相对速度；无 SCC 时使用视觉\n1: 仅前雷达与视觉匹配；失败时使用视觉\n2: 前雷达 + 低速 SCC 与视觉匹配；失败时使用视觉\n3: 前雷达视觉匹配失败后始终使用 SCC；无 SCC 时使用视觉\n新视觉目标要求 prob >= 0.40；所有 SCC 匹配均忽略横向位置\n自动支持传统 Mando 32/64 槽位版本",
       "min": -2,
       "max": 3,
-      "default": 0,
-      "unit": 1
-    },
-    {
-      "group": "레이더설정",
-      "name": "RadarTrackFlip",
-      "title": "레이더 좌우 반전",
-      "descr": "전방 레이더 트랙의 좌우 방향을 보정합니다.\n0: 정상(기본값)\n1: 좌우 위치와 횡속도 반전\nSCC·코너레이더·비전에는 적용하지 않습니다. 선행차 선택과 레이더 표시 모두에 적용됩니다. 차종별 자동 반전은 없으며, 실제 좌우 불일치를 확인한 차량에서만 선택하세요. 변경 후 차량을 재시동하거나 기기를 재부팅하세요.",
-      "egroup": "RADAR",
-      "etitle": "Radar Left/Right Inversion",
-      "edescr": "Corrects the lateral orientation of front radar tracks.\n0: Normal (default)\n1: Invert lateral position and velocity\nDoes not apply to SCC, corner radar or vision. Affects both lead selection and radar display. No vehicle is inverted automatically; select only after confirming a left/right mismatch. Restart the vehicle or reboot the device after changing this setting.",
-      "cgroup": "雷达设置",
-      "ctitle": "雷达左右反转",
-      "cdescr": "校正前雷达轨迹的左右方向。\n0：正常（默认）\n1：反转横向位置和横向速度\n不适用于 SCC、角雷达或视觉。同时影响前车选择和雷达显示。不按车型自动反转；仅在确认左右不一致后选择。更改后请重新启动车辆或设备。",
-      "min": 0,
-      "max": 1,
-      "default": 0,
-      "unit": 1,
-      "control": "select",
-      "options": {
-        "ko": [
-          "정상",
-          "좌우 반전"
-        ],
-        "en": [
-          "Normal",
-          "Invert left/right"
-        ],
-        "zh": [
-          "正常",
-          "左右反转"
-        ]
-      },
-      "risk": "high"
-    },
-    {
-      "group": "레이더설정",
-      "name": "EnableCornerRadar",
-      "title": "코너레이더 사용(0)",
-      "descr": "1:코너레이더활성화,2:끼어드는 차량 검출",
-      "egroup": "RADAR",
-      "etitle": "Enable Corner radar(0)",
-      "edescr": "1:Enable Corner radar, 2: Cutin Detection for CCNC car",
-      "cgroup": "雷达设置",
-      "ctitle": "开启角雷达 (0)",
-      "cdescr": "1: 开启角雷达, 2: CCNC 车辆的切入检测",
-      "min": 0,
-      "max": 2,
       "default": 0,
       "unit": 1
     },

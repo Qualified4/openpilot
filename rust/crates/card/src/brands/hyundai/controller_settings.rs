@@ -34,18 +34,17 @@ impl Settings {
             soft_hold_mode: 2,
             haptic: 0,
             spam: [8, 30, 1],
-            speed_from_pcm: 0,
+            speed_from_pcm: 2,
             debug: 0,
             camera: setting_int(params, "HyundaiCameraSCC")?,
             corner: 0,
             paddle: setting_int(params, "PaddleMode")?,
-            ldws: params.get_bool("IsLdwsCar")?,
+            ldws: false,
             drive_mode: setting_int(params, "MyDrivingMode")?,
         })
     }
 
     pub fn refresh(&mut self, params: &Params) -> Result<(), Error> {
-        self.max_angle_frames = setting_int(params, "MaxAngleFrames")?;
         let max = setting_int(params, "CustomSteerMax")?;
         if max > 0 {
             self.limits.max = f64::from(max);
@@ -85,10 +84,7 @@ impl Settings {
             setting_int(params, "CruiseButtonTest2")?,
             setting_int(params, "CruiseButtonTest3")?,
         ];
-        self.speed_from_pcm = setting_int(params, "SpeedFromPCM")?;
-        self.debug = setting_int(params, "CanfdDebug")?;
         self.camera = setting_int(params, "HyundaiCameraSCC")?;
-        self.corner = setting_int(params, "EnableCornerRadar")?;
         self.paddle = setting_int(params, "PaddleMode")?;
         self.drive_mode = setting_int(params, "MyDrivingMode")?;
         Ok(())

@@ -99,7 +99,7 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::params::{Backend, CLUSTER_DISPLAY};
+    use crate::params::Backend;
     use openpilot_params::{
         ccnc_display::{OPTION, PENDING, TRAFFIC},
         Params,
@@ -143,10 +143,7 @@ mod tests {
         assert!(backend.put(OPTION, &Value::Bool(true), None).is_err());
 
         params.put("CarParamsPersistent", &hda1).unwrap();
-        assert_eq!(
-            cc_visible(&cat, &backend),
-            [CLUSTER_DISPLAY, OPTION, TRAFFIC]
-        );
+        assert_eq!(cc_visible(&cat, &backend), [OPTION, TRAFFIC]);
         let payload = cat
             .for_vehicle(&backend)
             .unwrap()
@@ -162,16 +159,13 @@ mod tests {
         assert!(cat.by_name.get(TRAFFIC).get("ctitle").truth());
         backend.put(OPTION, &Value::Bool(true), None).unwrap();
         backend.put(TRAFFIC, &Value::Bool(false), None).unwrap();
-        backend
-            .put(CLUSTER_DISPLAY, &Value::integer(1), None)
-            .unwrap();
         assert_ne!(
             backend.get(OPTION, &Value::Null),
             backend.get(TRAFFIC, &Value::Null)
         );
 
         params.put("CarParams", &hda2).unwrap();
-        assert_eq!(cc_visible(&cat, &backend), [CLUSTER_DISPLAY, TRAFFIC]);
+        assert_eq!(cc_visible(&cat, &backend), [TRAFFIC]);
         assert!(backend.put(OPTION, &Value::Bool(true), None).is_err());
         assert!(params.get_bool(OPTION).unwrap());
         backend.put(OPTION, &Value::Bool(false), None).unwrap();
@@ -190,12 +184,8 @@ mod tests {
         params
             .clear(openpilot_params::CLEAR_ON_MANAGER_START)
             .unwrap();
-        assert_eq!(
-            cc_visible(&cat, &backend),
-            [CLUSTER_DISPLAY, OPTION, TRAFFIC]
-        );
+        assert_eq!(cc_visible(&cat, &backend), [OPTION, TRAFFIC]);
         assert_eq!(params.get(TRAFFIC).unwrap().unwrap(), b"0");
-        assert_eq!(params.get(CLUSTER_DISPLAY).unwrap().unwrap(), b"1");
         for key in [
             PENDING,
             "CcncMapProcess",

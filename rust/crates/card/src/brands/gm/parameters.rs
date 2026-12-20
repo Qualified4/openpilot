@@ -1,6 +1,5 @@
 use super::{float, model::Model, parameters_model, Error};
 use crate::{
-    brands::hyundai::settings_float,
     core::Message,
     firmware::Firmware,
     vehicle_params::{self, FinishOptions},

@@ -120,7 +120,7 @@ pub fn messages(
         if c.frame.is_multiple_of(100) {
             c.lane_check = super::parameters::setting_int(&state.settings, "LaneLineCheck")?;
             c.ccnc_keys = (
-                super::parameters::setting_int(&state.settings, "CcncClusterDisplay")? > 0,
+                false,
                 state
                     .settings
                     .get_bool("CcncTrafficBackground")

@@ -199,8 +199,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CarrotNaviMapType", {PERSISTENT, INT, "0"}},
     {"CarrotNaviMapFps", {PERSISTENT, INT, "1"}},
     {"RecordRoadCam", {PERSISTENT, INT, "0"}},
-    {"HDPuse", {PERSISTENT, INT, "0"}},
-    {"CcncClusterDisplay", {PERSISTENT, INT, "0"}},
     {"CcncExtendedDisplay", {PERSISTENT, BOOL, "0"}},
     {"CcncStripNetRust", {PERSISTENT, BOOL, "0"}},  // Kept for compatibility with the Python branch.
     {"CcncPosDisplayMode", {PERSISTENT, INT, "0"}},
@@ -289,9 +287,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LongTuningKf", {PERSISTENT, INT, "100"}},
 
     {"EnableRadarTracks", {PERSISTENT, INT, "0"}},
-    {"RadarTrackFlip", {PERSISTENT, BOOL, "0"}},
     {"RadarLatFactor", {PERSISTENT, INT, "0"}},
-    {"EnableCornerRadar", {PERSISTENT, INT, "0"}},
 
     {"EnableRadarTracksResult", {PERSISTENT | CLEAR_ON_MANAGER_START, INT}},
     {"CanParserResult", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, STRING}},
@@ -302,8 +298,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
 
     {"HyundaiCameraSCC", {PERSISTENT, INT, "0"}},
     {"FingerPrints", {PERSISTENT | CLEAR_ON_MANAGER_START, STRING}},
-    {"IsLdwsCar", {PERSISTENT, INT, "0"}},
-    {"CanfdHDA2", {PERSISTENT, INT, "0"}},
     {"CanfdBlinkerControl", {PERSISTENT, BOOL, "0"}},
     {"CanfdBlinkerKick", {PERSISTENT, BOOL, "0"}},
     {"CanfdBlinkerKickMode", {PERSISTENT, INT, "1"}},
@@ -314,7 +308,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CanfdBvmView", {CLEAR_ON_MANAGER_START, INT, "0"}},
     {"CanfdBvmReverse", {PERSISTENT, INT, "0"}},
     {"CanfdBlinkerTest", {CLEAR_ON_MANAGER_START, INT, "0"}},
-    {"CanfdDebug", {PERSISTENT, INT, "0"}},
 
     {"SoundVolumeAdjust", {PERSISTENT, INT, "100"}},
     {"SoundVolumeAdjustEngage", {PERSISTENT, INT, "10"}},
@@ -337,7 +330,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneChangeYellowSolid", {PERSISTENT, BOOL, "1"}},
     {"LaneLineCheck", {PERSISTENT, INT, "0"}},
     {"AutoBlinkerControl", {PERSISTENT, INT, "0"}},
-    {"MaxAngleFrames", {PERSISTENT, INT, "89"}},
 
     {"LatMpcPathCost", {PERSISTENT, INT, "200"}},
     {"LatMpcMotionCost", {PERSISTENT, INT, "7"}},
@@ -350,7 +342,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CameraYawTrimDeg", {PERSISTENT, INT, "0"}},
 
     {"LateralTorqueIndividual", {PERSISTENT, BOOL, "0"}},
-    {"LateralTorqueCustom", {PERSISTENT, INT, "0"}},
     {"LateralTorqueAccelFactor", {PERSISTENT, INT, "0"}},
     {"LateralTorqueFriction", {PERSISTENT, INT, "0"}},
     {"LateralTorqueKpV", {PERSISTENT, INT, "0"}},
@@ -364,7 +355,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CustomSteerDeltaUpLC", {PERSISTENT, INT, "0"}},
     {"CustomSteerDeltaDownLC", {PERSISTENT, INT, "0"}},
 
-    {"SpeedFromPCM", {PERSISTENT, INT, "2"}},
     {"MaxTimeOffroadMin", {PERSISTENT, INT, "60"}},
     {"TeslaAutoTurnSignals", {PERSISTENT, BOOL, "0"}},
     {"TeslaAutoSpeedLimit", {PERSISTENT, BOOL, "0"}},
@@ -374,8 +364,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"TeslaModelPathSignals", {PERSISTENT, BOOL, "0"}},
 
     {"DisableDM", {PERSISTENT, INT, "0"}},
-    {"MuteDoor", {PERSISTENT, INT, "0"}},
-    {"MuteSeatbelt", {PERSISTENT, INT, "0"}},
 
     {"CarrotException", {CLEAR_ON_MANAGER_START, STRING}},
     {"CarrotExceptionSent", {CLEAR_ON_MANAGER_START, BOOL}},
@@ -421,7 +409,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"VehicleNaviSectionAvgControl", {PERSISTENT, BOOL, "0"}},
     {"SignalAssistMode", {PERSISTENT, INT, "0"}},
     {"LeadBrakeLights", {PERSISTENT, BOOL, "0"}},
-    {"HyundaiCanfdClusterDirectTx", {PERSISTENT, BOOL, "0"}},
     {"BlinkerLatchedTurn", {PERSISTENT, INT, "0"}},
     {"LaneChangeLeverWait", {PERSISTENT, BOOL, "0"}},
     {"TeslaWakeOnCAN", {PERSISTENT, BOOL, "1"}},

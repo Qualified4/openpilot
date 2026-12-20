@@ -6,7 +6,7 @@ use openpilot_params::Params;
 pub(super) fn configure(
     model: &Model,
     cp: &mut car_params::Builder<'_>,
-    settings: &Params,
+    _settings: &Params,
     ev: bool,
     pedal: bool,
     flags: &mut u32,
@@ -45,20 +45,16 @@ pub(super) fn configure(
                 cp.set_v_ego_stopping(0.25);
                 cp.set_v_ego_starting(0.15);
             }
-            if settings.get_bool("LateralTorqueCustom")? {
-                torque(cp)?;
-            } else {
-                let mut t = cp.reborrow().get_lateral_tuning().init_pid();
-                let mut bp = t.reborrow().init_kp_b_p(2);
-                bp.set(0, 0.);
-                bp.set(1, 40.);
-                let mut kp = t.reborrow().init_kp_v(2);
-                kp.set(0, 0.);
-                kp.set(1, 0.17);
-                t.reborrow().init_ki_b_p(1).set(0, 0.);
-                t.reborrow().init_ki_v(1).set(0, 0.);
-                t.set_kf(1.);
-            }
+            let mut t = cp.reborrow().get_lateral_tuning().init_pid();
+            let mut bp = t.reborrow().init_kp_b_p(2);
+            bp.set(0, 0.);
+            bp.set(1, 40.);
+            let mut kp = t.reborrow().init_kp_v(2);
+            kp.set(0, 0.);
+            kp.set(1, 0.17);
+            t.reborrow().init_ki_b_p(1).set(0, 0.);
+            t.reborrow().init_ki_v(1).set(0, 0.);
+            t.set_kf(1.);
         }
         "GMC_ACADIA"
         | "CADILLAC_XT4"

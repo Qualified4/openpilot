@@ -30,7 +30,7 @@ pub fn input(
         steering_pressed: cs.get_steering_pressed(),
         nav_active: hud.get_active_carrot() > 1,
         navi_available: cs.get_vehicle_navi_available(),
-        hdp_use: super::parameters::setting_int(&state.settings, "HDPuse")?,
+        hdp_use: 0,
         set_speed: command.speed,
         cruise_cluster: f64::from(cs.get_v_cruise_cluster()),
         stock_speed_limit: state

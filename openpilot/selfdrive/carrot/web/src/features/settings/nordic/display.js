@@ -44,7 +44,6 @@ const focus = {
   CanfdBlinkerKickModel: ["자동 차로 변경 깜빡이", "모델이 시작한 차로 변경에도 깜빡이를 켭니다."],
   CanfdBlinkerHoldWait: ["차로 변경 대기 중 깜빡이 유지", "옆 차로 차량 등으로 기다리는 동안 방향지시등을 유지합니다."],
   CanfdBvmReverse: ["후진 시 후측방 카메라", "R 기어에서 계기판에 고른 쪽 후측방 영상을 자동으로 띄웁니다. 외부 깜빡이는 켜지지 않습니다."],
-  CcncClusterDisplay: ["계기판 순정형 주행 표시", "지원 차량의 순정 계기판에 차선, 차간 거리와 주행 보조 상태를 표시합니다."],
   CcncTrafficBackground: ["계기판 정지·출발 배경", "지원 차량의 계기판에서 정지와 출발 상태를 배경색으로 표시합니다."],
   RecordRoadCam: ["주행 영상 저장", "기기에 저장할 주행 카메라 영상 범위를 고릅니다."],
   SoundVolumeAdjust: ["안내음 크기", "일반 안내음의 음량을 조절합니다."],
@@ -88,7 +87,7 @@ export const nordicSubgroups = Object.freeze([
   [["내비·과속카메라 감속", "Navigation & camera slowing", "导航与测速减速"], ["AutoNaviSpeedCtrlMode", "VehicleNaviCanControl", "VehicleNaviSectionAvgControl", "AutoNaviSpeedDecelRate", "AutoNaviSpeedCtrlEnd", "AutoNaviSpeedBumpSpeed"]],
   [["도로 제한속도", "Road speed limit", "道路限速"], ["AutoRoadSpeedAdjust", "AutoSpeedUptoRoadSpeedLimit"]],
   [["커브·회전 속도", "Curve & turn speed", "弯道与转弯速度"], ["AutoCurveSpeedFactor", "TurnSpeedControlMode", "MapTurnSpeedFactor", "CarrotCruiseAtcDecel"]],
-  [["계기판 표시", "Cluster display", "仪表显示"], ["CcncExtendedDisplay", "CcncClusterDisplay", "CcncTrafficBackground"]],
+  [["계기판 표시", "Cluster display", "仪表显示"], ["CcncExtendedDisplay", "CcncTrafficBackground"]],
   [["차로 변경 깜빡이", "Lane change signals", "变道转向灯"], ["CanfdBlinkerKick", "CanfdBlinkerKickModel", "CanfdBlinkerHoldChange", "CanfdBlinkerHoldWait"]],
   [["후진 카메라", "Reverse camera", "倒车摄像头"], ["CanfdBvmReverse"]],
 ]);

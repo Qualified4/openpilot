@@ -104,7 +104,7 @@ impl CruiseCarrot {
             self.s.use_lane_line_speed_apply = lane;
         }
         self.s.use_lane_line_speed = lane;
-        self.s.speed_from_pcm = self.int("SpeedFromPCM")?;
+        self.s.speed_from_pcm = 2;
         self.s._cruise_speed_unit = self.int("CruiseSpeedUnit")?;
         self.s._cruise_button_long_delay = self.int("CruiseButtonLongDelay")?;
         self.s._cruise_speed_unit_basic = self.int("CruiseSpeedUnitBasic")?;

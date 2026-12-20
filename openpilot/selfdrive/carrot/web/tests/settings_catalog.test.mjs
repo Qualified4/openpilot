@@ -119,7 +119,7 @@ test("commit rejects a non-object catalog", () => {
 test("presentation uses the full catalog without overwriting API definitions", () => {
   const source = { items_by_group: { original: catalogSource.params } };
   const { catalog } = createSettingsCatalogState(settingsMenu).commit(source);
-  assert.equal(source.items_by_group.original.length, 189);
+  assert.equal(source.items_by_group.original.length, 177);
   const definitions = Object.values(catalog.items_by_group).flat()
     .map(({ __section, ...rest }) => rest);
   const byName = (items) => Object.fromEntries(items.map((item) => [item.name, item]));
@@ -153,7 +153,7 @@ test("presentation uses the full catalog without overwriting API definitions", (
   assert.deepEqual(model.getFavoriteEntries().map(({ item }) => item.name), ["AlwaysLateral"]);
   assert.deepEqual(model.getValidFavoriteNames(), ["AutoBlinkerControl", "AlwaysLateral"]);
   assert.deepEqual(model.getItemEntriesForGroup("FOCUS_CCNC").slice(1, 4).map(({ item }) => item.name),
-    ["CcncClusterDisplay", "CcncTrafficBackground", "CanfdBlinkerKick"]);
+    ["CcncTrafficBackground", "CanfdBlinkerKick", "CanfdBlinkerKickModel"]);
   assert.deepEqual(model.getDetailEntries("FOCUS_STEER", "AutoTurnControl").map(({ item }) => item.name),
     ["AutoTurnControl", "AutoTurnControlRightLaneChange"]);
   assert.equal(model.getGroupMeta(model.findItemByName("CanfdBlinkerKickMode").group).category, "PROTECTED");

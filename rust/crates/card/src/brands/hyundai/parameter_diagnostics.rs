@@ -13,8 +13,7 @@ pub fn lines(
 ) -> Result<Vec<String>, Error> {
     let cp = params.get_root_as_reader::<car_params::Reader<'_>>()?;
     let camera = setting_int(input.settings, "HyundaiCameraSCC")?;
-    let hda = setting_int(input.settings, "CanfdHDA2")? > 0;
-    let bus = CanBus::fingerprint(input.fingerprints, hda, camera);
+    let bus = CanBus::fingerprint(input.fingerprints, false, camera);
     let has = |channel, address| contains(input.fingerprints, channel, address);
     let mut lines = Vec::new();
     if camera > 0 {
@@ -48,23 +47,7 @@ pub fn lines(
         if cp.get_ext_flags() & f::ext::CORNER_180 != 0 {
             lines.push("##### Corner radar objects 0x180 group detected".into());
         }
-        if hda {
-            lines.push("$$$CANFD HDA2".into());
-            if camera > 0 {
-                if has(bus.acan, 0x110) {
-                    lines.push("$$$CANFD ALT_STEERING1".into());
-                }
-            } else {
-                if has(bus.cam, 0x110) {
-                    lines.push("$$$CANFD ALT_STEERING1".into());
-                }
-                if !has(bus.cam, 0x2a4) {
-                    lines.push("$$$CANFD ALT_STEERING2".into());
-                }
-            }
-        } else {
-            lines.push("$$$CANFD non HDA2".into());
-        }
+        lines.push("$$$CANFD non HDA2".into());
         if !has(bus.ecan, 0x1cf) {
             lines.push("$$$CANFD ALT_BUTTONS".into());
         }

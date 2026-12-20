@@ -133,10 +133,8 @@ impl Hyundai {
         } else {
             None
         };
-        let corner235 = config.ext_flags & (1 << 12) != 0
-            && environment.settings.integer("EnableCornerRadar")? > 0;
-        let corner180 = config.ext_flags & (1 << 13) != 0
-            && environment.settings.integer("EnableCornerRadar")? > 0;
+        let corner235 = false;
+        let corner180 = false;
         let rcp_tracks = if tracks && bosch.is_none() {
             (environment.emit)("RadarInterface: RadarTracks...\n");
             let (name, bus) = if canfd {

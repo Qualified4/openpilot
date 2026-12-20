@@ -1,6 +1,5 @@
 use super::{can, state::State, Error};
 use crate::{
-    brands::hyundai::parameters::setting_int,
     core::{ApplyInput, ApplyOutput},
 };
 use num_bigint::BigInt;
@@ -25,7 +24,7 @@ pub struct Controller {
     pub prints: Vec<String>,
     packer: Packer,
     flags: u32,
-    settings: Params,
+    _settings: Params,
 }
 
 fn driver_limit(command: f64, previous: i32, driver: f32) -> Result<i32, Error> {
@@ -64,7 +63,7 @@ impl Controller {
             prints: Vec::new(),
             packer,
             flags,
-            settings,
+            _settings: settings,
         }
     }
     fn spam_button(
@@ -121,11 +120,7 @@ impl Controller {
     pub fn apply(&mut self, state: &State, input: ApplyInput<'_>) -> Result<ApplyOutput, Error> {
         let control = input.control;
         if self.snapshot.frame.is_multiple_of(50) {
-            self.snapshot.speed_from_pcm =
-                setting_int(&self.settings, "SpeedFromPCM").map_err(|error| match error {
-                    crate::brands::hyundai::Error::Params(error) => Error::Params(error),
-                    _ => Error::Numeric,
-                })?;
+            self.snapshot.speed_from_pcm = 2;
         }
         let cs = state
             .out

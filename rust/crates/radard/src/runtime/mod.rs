@@ -83,7 +83,7 @@ pub fn run(frames: Option<u64>) -> Result<(), Error> {
     let config = wire::configuration(
         &bytes,
         integer(&params, "EnableRadarTracks")?,
-        integer(&params, "EnableCornerRadar")?,
+        0,
     )?;
     let mut radar = Radar::new(config);
     let mut diagnostics = RuntimeDiagnostics::new("radard", 1.);
