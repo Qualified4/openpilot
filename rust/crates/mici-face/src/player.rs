@@ -121,7 +121,7 @@ impl FacePlayer {
         let badge = &mut self.rig.cues.badge;
         if badge.key == Some(Badge::Active) && !badge.leaving {
             if self.replay_badge {
-                badge.age = 0.0;
+                badge.age = crate::paint::gpu::replay_age(badge.age);
             } else if badge.age > 0.0 {
                 // The dot timeout follows elapsed time even when spring integration is capped.
                 badge.age += (elapsed - dt) as f32;
@@ -613,7 +613,18 @@ mod tests {
         face.step(0.22, &s);
         shot(&mut face, &mut raster, "icon");
         assert!(raster.px[34 * 536 + 62][3] > 0.9);
-        face.step(0.34, &s);
+        for (time, name) in [(1.0, "1s"), (2.9, "2.9s"), (3.22, "3.22s")] {
+            while face.last.unwrap() + DT < time {
+                face.step(DT, &s);
+            }
+            face.step_at(time, &s);
+            shot(&mut face, &mut raster, name);
+            assert!(raster.px[34 * 536 + 62][3] > 0.9, "{time}s");
+        }
+        face.step(0.17, &s);
+        shot(&mut face, &mut raster, "closing");
+        assert!(raster.px[34 * 536 + 50][3] > 0.9);
+        face.step(0.17, &s);
         shot(&mut face, &mut raster, "dot");
         assert!(raster.px[34 * 536 + 36][3] > 0.9);
         for (seconds, name) in [(5, "5s"), (10, "15s"), (14, "29s")] {
@@ -639,10 +650,10 @@ mod tests {
         face.step(DT, &s);
         assert_eq!(face.rig.cues.badge.key, Some(Badge::Active));
         assert_eq!(face.rig.cues.badge.age, 0.0);
-        for _ in 0..64 {
+        for _ in 0..68 {
             face.step(0.5, &s);
         }
-        assert!(face.rig.cues.badge.age >= 31.99);
+        assert!(face.rig.cues.badge.age >= 33.99);
         face.replay_active_badge();
         face.step(DT, &s);
         face.step(0.22, &s);

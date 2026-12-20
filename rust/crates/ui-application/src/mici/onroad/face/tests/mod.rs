@@ -7912,7 +7912,14 @@ fn egpu_indicator_replays_on_press_only_when_active() {
 
     signals.egpu_present = true;
     signals.egpu_active = true;
-    for (frames, gap) in [(20, DT), (7, DT), (310, DT), (610, DT), (630, 32.0)] {
+    for (frames, gap, expected_age) in [
+        (20, DT, 0.22),
+        (58, DT, 0.22), // another press 2.9 s into the renewed hold
+        (63, DT, 0.0),  // shrinking
+        (310, DT, 0.0),
+        (610, DT, 0.0),
+        (680, 32.0, 0.0),
+    ] {
         for _ in 0..frames {
             now += DT;
             face.player.step_at(now, &signals);
@@ -7922,7 +7929,7 @@ fn egpu_indicator_replays_on_press_only_when_active() {
         face.player.step_at(now, &signals);
         let badge = face.player.rig.cues.badge;
         assert_eq!(badge.key, Some(Badge::Active));
-        assert_eq!(badge.age, 0.0);
+        assert_eq!(badge.age, expected_age);
     }
     signals.egpu_failed = true;
     face.player.step_at(now + DT, &signals);

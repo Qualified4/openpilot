@@ -21,8 +21,19 @@ pub fn pixels(error: bool) -> (i32, Vec<u8>) {
 }
 
 const GROW_SECS: f32 = 0.22;
+const HOLD_SECS: f32 = 3.0;
+const CLOSE_AT: f32 = GROW_SECS + HOLD_SECS;
 const CLOSE_SECS: f32 = 0.34;
 const DOT_FADE_SECS: f32 = 30.0;
+
+/// Extend an already visible icon without making it shrink and pop again.
+pub(crate) fn replay_age(age: f32) -> f32 {
+    if age <= CLOSE_AT {
+        age.min(GROW_SECS)
+    } else {
+        0.0
+    }
+}
 
 const X: f32 = 36.0;
 const Y: f32 = 34.0;
@@ -111,7 +122,7 @@ impl Icons {
                 Badge::Active => {
                     // Freeze the morph and brightness during the separate unplug animation.
                     let t = cue.idle() - if cue.leaving { cue.age } else { 0.0 };
-                    let dot_age = (t - GROW_SECS - CLOSE_SECS).max(0.0);
+                    let dot_age = (t - CLOSE_AT - CLOSE_SECS).max(0.0);
                     // Scale RGB together: overlapping feather and glow layers compound alpha.
                     let brightness = 1.0 - dot_age / DOT_FADE_SECS;
                     if brightness < 0.5 / 255.0 {
@@ -119,7 +130,7 @@ impl Icons {
                     }
                     let mint = MINT.map(|channel| channel * brightness);
                     let grow = ease(t / GROW_SECS);
-                    let close = ease((t - GROW_SECS) / CLOSE_SECS);
+                    let close = ease((t - CLOSE_AT) / CLOSE_SECS);
                     let scale = 1.0 + 0.18 * grow;
                     // Bring the inner edge to zero as the outer edge approaches the dot.
                     let outer = lerp(23.25 * scale, 5.5, close);
@@ -222,6 +233,10 @@ mod tests {
         render(&mut cues, Badge::Loading, 1.0, 0.0);
         let start = render(&mut cues, Badge::Active, 0.0, 0.0);
         let peak = render(&mut cues, Badge::Active, 0.0, 0.22);
+        for dt in [0.78, 1.9, 0.32] {
+            let held = render(&mut cues, Badge::Active, 0.0, dt);
+            assert!(held.px == peak.px, "icon changed at {}s", cues.badge.age);
+        }
         let closing = render(&mut cues, Badge::Active, 0.0, 0.17);
         let dot = render(&mut cues, Badge::Active, 0.0, 0.17);
         assert!(pixel(&start, 58, 34)[3] > 0.9);
@@ -250,7 +265,7 @@ mod tests {
     fn egpu_indicator_error_replaces_a_dim_dot_at_full_brightness() {
         let mut cues = Cues::new();
         render(&mut cues, Badge::Active, 0.0, 0.0);
-        render(&mut cues, Badge::Active, 0.0, 29.56);
+        render(&mut cues, Badge::Active, 0.0, 32.56);
         let error = render(&mut cues, Badge::Error, 0.0, 0.05);
         assert_eq!(
             error.px,
