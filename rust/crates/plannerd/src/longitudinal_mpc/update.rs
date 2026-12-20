@@ -90,9 +90,7 @@ impl LongitudinalMpc {
             stop,
             safe,
             safety_response,
-            response_enabled: input.response_enabled,
             lead_tuning_enabled: input.lead_tuning_enabled,
-            lead_response: input.carrot.lead_response,
             leads: [
                 super::engine::LeadDemand {
                     lead: leads[0],
@@ -182,17 +180,11 @@ impl LongitudinalMpc {
         )?;
         let node0_lead = (obstacles.binding[0] < 2).then_some(obstacles.binding[0]);
         let end = &obstacles.targets[12];
-        let end_lead = (obstacles.binding[12] < 2).then_some(obstacles.binding[12]);
-        let end_lead_weight = if let Some(el) = end_lead {
-            let other_min = trajectory::numpy_min(&end[2..obstacles.columns]);
-            if other_min.is_finite() && end[el].is_finite() {
-                ((other_min - end[el]) / 2.0).clamp(0., 1.)
-            } else {
-                1.0
-            }
-        } else {
-            0.0
-        };
+        let end_lead_weights = super::engine::compute_end_lead_weights(
+            [end[0], end[1]],
+            [leads[0].status, leads[1].status],
+            trajectory::numpy_min(&end[2..obstacles.columns]),
+        );
         let curve_tracking =
             if mode == PlannerMode::Acc && !input.reset && !tesla_stop && input.carrot.vision_curve
             {
@@ -207,16 +199,11 @@ impl LongitudinalMpc {
             &env,
             super::engine::BindingContext {
                 node0_lead,
-                end_lead,
-                end_lead_weight,
+                end_lead_weights,
             },
         );
         self.response_active = unified.recovery_open > 0.05;
-        self.response_level = if self.response_active {
-            input.carrot.lead_response
-        } else {
-            0
-        };
+        self.response_level = i32::from(self.response_active);
         let weights = Weights {
             previous_accel_constraint: input.previous_accel_constraint,
             jerk_factor: unified.jerk_factor,

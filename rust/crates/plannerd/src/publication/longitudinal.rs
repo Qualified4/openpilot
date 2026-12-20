@@ -38,7 +38,7 @@ pub fn longitudinal(
 ) -> Result<Vec<u8>, Error> {
     let mut message = Builder::new_default();
     let mut event = message.init_root::<event::Builder<'_>>();
-    event.set_valid(meta.valid);
+    event.set_valid(plan_valid(meta.valid, owner.mpc.solve_failed()));
     event.set_log_mono_time(meta.now_ns);
     let mut plan = event.init_longitudinal_plan();
     plan.set_model_mono_time(meta.model_ns);
@@ -153,5 +153,93 @@ fn reason(reason: FastReason) -> FastLeadReason {
         FastReason::RadarStateInvalid => FastLeadReason::RadarStateInvalid,
         FastReason::LiveTracksInvalid => FastLeadReason::LiveTracksInvalid,
         FastReason::SelectionStale => FastLeadReason::SelectionStale,
+    }
+}
+
+#[inline]
+pub(crate) fn plan_valid(meta_valid: bool, solve_failed: bool) -> bool {
+    meta_valid && !solve_failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_valid;
+    use crate::{
+        carrot::CarrotPlanner,
+        fast_radar::FastReason,
+        longitudinal_planner::{LongitudinalPlanner, Vehicle},
+        publication::{longitudinal, Metadata},
+    };
+    use capnp::serialize;
+    use openpilot_cereal::log_capnp::{event, longitudinal_plan::PlanningTrigger};
+    use std::path::Path;
+
+    #[test]
+    fn solve_failed_clears_published_event_valid_flag() {
+        assert!(plan_valid(true, false));
+        assert!(!plan_valid(true, true));
+        assert!(!plan_valid(false, false));
+
+        let solver_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code");
+        if !solver_dir.exists() {
+            return;
+        }
+        let mut planner = LongitudinalPlanner::load(
+            Vehicle {
+                safety_distance: true,
+                longitudinal_control: true,
+                volkswagen_meb: false,
+                tesla_traffic_stop: false,
+            },
+            &solver_dir,
+            0.,
+            0.,
+            0.05,
+        )
+        .expect("load planner");
+        struct ZeroParams;
+        impl crate::parameters::Parameters for ZeroParams {
+            fn integer(&mut self, _key: &'static str) -> Result<i32, crate::Error> {
+                Ok(0)
+            }
+            fn float(&mut self, _key: &'static str) -> Result<f64, crate::Error> {
+                Ok(0.)
+            }
+        }
+        let mut params = ZeroParams;
+        let carrot = CarrotPlanner::new(&mut params).expect("carrot planner");
+        let meta = Metadata {
+            now_ns: 1_000_000_000,
+            valid: true,
+            model_ns: 990_000_000,
+            radar_ns: 990_000_000,
+            live_ns: 0,
+            planner_seconds: 0.001,
+            fast_seconds: 0.,
+            fast_mask: 0,
+            fast_id: -1,
+            trigger: PlanningTrigger::LiveTracks,
+            fast_reason: FastReason::Inactive,
+            lead_status: false,
+        };
+        let ok_bytes = longitudinal(&planner, &carrot, meta).expect("serialize valid");
+        let ok_reader = serialize::read_message(ok_bytes.as_slice(), Default::default()).unwrap();
+        assert!(ok_reader
+            .get_root::<event::Reader<'_>>()
+            .unwrap()
+            .get_valid());
+
+        planner.mpc.set_solve_failed_for_test(true);
+        let fail_bytes = longitudinal(&planner, &carrot, meta).expect("serialize failed");
+        let fail_reader =
+            serialize::read_message(fail_bytes.as_slice(), Default::default()).unwrap();
+        assert!(
+            !fail_reader
+                .get_root::<event::Reader<'_>>()
+                .unwrap()
+                .get_valid(),
+            "solve_failed must publish valid=false so controlsd never consumes zero-reset plan"
+        );
     }
 }

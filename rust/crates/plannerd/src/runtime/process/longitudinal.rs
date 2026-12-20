@@ -123,7 +123,8 @@ impl Planner {
                 now_ns: clock.message_time()?,
                 valid: model_topic.valid
                     && model_topic.alive
-                    && state.all_checks(&["carState", "controlsState", "selfdriveState"])?,
+                    && state.all_checks(&["carState", "controlsState", "selfdriveState"])?
+                    && !self.longitudinal.mpc.solve_failed(),
                 model_ns: model_topic.log_mono_time,
                 radar_ns: radar_topic.log_mono_time,
                 live_ns: if live.seen { live.log_mono_time } else { 0 },

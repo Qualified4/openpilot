@@ -97,6 +97,11 @@ impl LongitudinalMpc {
         self.solve_failed
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_solve_failed_for_test(&mut self, failed: bool) {
+        self.solve_failed = failed;
+    }
+
     pub fn load(directory: &Path, mode: PlannerMode, dt: f64) -> Result<Self, Error> {
         let mut owner = Self {
             solver: Acados::load(directory, Kind::Longitudinal)?,
