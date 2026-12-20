@@ -90,6 +90,9 @@ impl LongitudinalMpc {
             stop,
             safe,
             safety_response,
+            response_enabled: input.response_enabled,
+            lead_tuning_enabled: input.lead_tuning_enabled,
+            lead_response: input.carrot.lead_response,
             leads: [
                 super::engine::LeadDemand {
                     lead: leads[0],
@@ -177,10 +180,19 @@ impl LongitudinalMpc {
             &geometry,
             [&lead0.map(|row| row[1]), &lead1.map(|row| row[1])],
         )?;
-        let lead_index = usize::from(self.source == MpcSource::Lead1);
+        let node0_lead = (obstacles.binding[0] < 2).then_some(obstacles.binding[0]);
         let end = &obstacles.targets[12];
-        let stop_index = trajectory::argmin(&end[..2]);
-        let lead_binds_end = obstacles.binding[12] == stop_index;
+        let end_lead = (obstacles.binding[12] < 2).then_some(obstacles.binding[12]);
+        let end_lead_weight = if let Some(el) = end_lead {
+            let other_min = trajectory::numpy_min(&end[2..obstacles.columns]);
+            if other_min.is_finite() && end[el].is_finite() {
+                ((other_min - end[el]) / 2.0).clamp(0., 1.)
+            } else {
+                1.0
+            }
+        } else {
+            0.0
+        };
         let curve_tracking =
             if mode == PlannerMode::Acc && !input.reset && !tesla_stop && input.carrot.vision_curve
             {
@@ -190,7 +202,15 @@ impl LongitudinalMpc {
             };
         let mut demand = demand;
         demand.curve_tracking = curve_tracking;
-        let unified = super::engine::compute_costs(&demand, &env, lead_index, lead_binds_end);
+        let unified = super::engine::compute_costs(
+            &demand,
+            &env,
+            super::engine::BindingContext {
+                node0_lead,
+                end_lead,
+                end_lead_weight,
+            },
+        );
         self.response_active = unified.recovery_open > 0.05;
         self.response_level = if self.response_active {
             input.carrot.lead_response
@@ -246,38 +266,42 @@ impl LongitudinalMpc {
         let warning = self.run(clock)?;
         if mode == PlannerMode::Acc {
             self.predicted_danger_margin = 1000.;
-            if input.radar.lead_one.status {
-                let margins: Vec<_> = TIMES
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, time)| **time > 0.2 && **time < 3.)
-                    .map(|(i, _)| {
-                        physical[i][0]
+            let mut min_margin = f64::INFINITY;
+            for (index, lead) in leads.iter().enumerate() {
+                if !lead.status || !super::engine::lead_kinematics_finite(lead) {
+                    continue;
+                }
+                for (i, time) in TIMES.iter().enumerate() {
+                    if *time > 0.2 && *time < 3. {
+                        let raw_pos =
+                            super::engine::raw_lead_position(lead, &trajectories[index], i);
+                        let raw_phys =
+                            raw_pos + geometry.equivalence(index, trajectories[index][i][1]);
+                        let margin = raw_phys
                             - self.x[i][0]
-                            - geometry.danger(0, self.x[i][1], self.danger_factor)
-                    })
-                    .collect();
-                self.predicted_danger_margin = trajectory::numpy_min(&margins);
+                            - geometry.danger(index, self.x[i][1], self.danger_factor);
+                        if margin.is_finite() {
+                            min_margin = min_margin.min(margin);
+                        }
+                    }
+                }
+            }
+            if min_margin.is_finite() {
+                self.predicted_danger_margin = min_margin;
             }
         }
-        if mode == PlannerMode::Acc
-            && !input.reset
-            && !self.solve_failed
-            && input.radar.lead_one.status
-            && geometry.safe[0].is_some()
-        {
-            self.lead_jerk
-                .record(self.predicted_danger_margin, &input.radar.lead_one);
-        }
-        let crashed = TIMES
-            .iter()
-            .enumerate()
-            .any(|(i, time)| *time < 5. && lead0[i][0] - self.x[i][0] < 0.25);
-        self.crash_count = if crashed && input.radar.lead_one.model_prob > 0.9 {
-            self.crash_count + 1
-        } else {
-            0
-        };
+        let crashed = leads.iter().enumerate().any(|(index, lead)| {
+            lead.status
+                && lead.model_prob > 0.9
+                && super::engine::lead_kinematics_finite(lead)
+                && TIMES.iter().enumerate().any(|(i, time)| {
+                    *time < 5.
+                        && super::engine::raw_lead_position(lead, &trajectories[index], i)
+                            - self.x[i][0]
+                            < 0.25
+                })
+        });
+        self.crash_count = if crashed { self.crash_count + 1 } else { 0 };
         if self.mode == PlannerMode::Blended {
             let close = |index| {
                 (0..13).any(|i| {

@@ -1,7 +1,5 @@
 use crate::{
     carrot::CarrotPlanner,
-    gap_recovery::LeadGapState,
-    lead_response::LeadResponseState,
     radar::Radar,
     solver::{Acados, Field, Kind},
     types::{MpcSource, Personality, PlannerMode},
@@ -58,7 +56,6 @@ pub struct Input<'a> {
 pub struct LongitudinalMpc {
     solver: Acados,
     weight_cache: cost::WeightCache,
-    comfort_states: [crate::braking_gap::LeadComfortState; 2],
     pub mode: PlannerMode,
     dt: f64,
     pub source: MpcSource,
@@ -80,15 +77,10 @@ pub struct LongitudinalMpc {
     pub jerk_cost_factor: f64,
     pub response_active: bool,
     pub response_level: i32,
-    response_state: LeadResponseState,
     stop_grace: stop_gap::StopGrace,
-    stop_gap: stop_gap::StopGapWeight,
     safety_inverse_decel: Option<f64>,
     cutin_credit: safety_gap::CutinCredit,
-    approach: safety_gap::Approach,
-    lead_jerk: lead_jerk::LeadJerk,
-    pub solve_failed: bool,
-    gap_states: [LeadGapState; 2],
+    solve_failed: bool,
     gap_predicted_speed: [f64; 13],
     pub gap_margins: [[f64; 2]; 13],
     pub status: bool,
@@ -101,13 +93,14 @@ pub struct LongitudinalMpc {
 }
 
 impl LongitudinalMpc {
+    pub fn solve_failed(&self) -> bool {
+        self.solve_failed
+    }
+
     pub fn load(directory: &Path, mode: PlannerMode, dt: f64) -> Result<Self, Error> {
         let mut owner = Self {
             solver: Acados::load(directory, Kind::Longitudinal)?,
             weight_cache: cost::WeightCache::default(),
-            comfort_states: std::array::from_fn(|_| {
-                crate::braking_gap::LeadComfortState::default()
-            }),
             mode,
             dt,
             source: MpcSource::Cruise,
@@ -129,15 +122,10 @@ impl LongitudinalMpc {
             jerk_cost_factor: 1.,
             response_active: false,
             response_level: 0,
-            response_state: LeadResponseState::default(),
             stop_grace: stop_gap::StopGrace::default(),
-            stop_gap: stop_gap::StopGapWeight::default(),
             safety_inverse_decel: None,
             cutin_credit: safety_gap::CutinCredit::default(),
-            approach: safety_gap::Approach::default(),
-            lead_jerk: lead_jerk::LeadJerk::default(),
             solve_failed: false,
-            gap_states: std::array::from_fn(|_| LeadGapState::default()),
             gap_predicted_speed: [0.; 13],
             gap_margins: [[0.; 2]; 13],
             status: false,
@@ -155,8 +143,6 @@ impl LongitudinalMpc {
     pub fn reset(&mut self) -> Result<(), Error> {
         self.weight_cache = cost::WeightCache::default();
         self.stop_grace.reset();
-        self.comfort_states =
-            std::array::from_fn(|_| crate::braking_gap::LeadComfortState::default());
         self.solver.reset()?;
         self.speed = [0.; 13];
         self.acceleration = [0.; 13];
@@ -182,13 +168,8 @@ impl LongitudinalMpc {
         self.solution_status = 0;
         self.response_active = false;
         self.response_level = 0;
-        self.response_state = LeadResponseState::default();
-        self.stop_gap = stop_gap::StopGapWeight::default();
         self.safety_inverse_decel = None;
         self.cutin_credit = safety_gap::CutinCredit::default();
-        self.approach = safety_gap::Approach::default();
-        self.lead_jerk.clear();
-        self.gap_states = std::array::from_fn(|_| LeadGapState::default());
         self.gap_margins = [[0.; 2]; 13];
         self.times = [0.; 4];
         self.initial = [0.; 3];
