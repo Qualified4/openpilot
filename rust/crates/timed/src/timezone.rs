@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     io::Read,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -64,40 +64,10 @@ pub fn apply(zone: &str, source: &str, services: &mut Services<'_>) -> Result<bo
     if priority(source) < priority(&current(services)?) {
         return Ok(false);
     }
-    let localtime = &services.paths.localtime;
-    let resolved_target = target.canonicalize()?;
-    let already = localtime.is_symlink()
-        && std::fs::canonicalize(localtime).is_ok_and(|path| path == resolved_target);
-    if !already {
-        std::fs::create_dir_all(
-            localtime
-                .parent()
-                .ok_or(Error::Contract("localtime has no parent"))?,
-        )?;
-        for args in [
-            vec![
-                OsString::from("rm"),
-                OsString::from("-f"),
-                localtime.as_os_str().to_owned(),
-            ],
-            vec![
-                OsString::from("ln"),
-                OsString::from("-s"),
-                target.into_os_string(),
-                localtime.as_os_str().to_owned(),
-            ],
-        ] {
-            let status = services.commands.run(&args)?;
-            if !status.success() {
-                crate::exception(
-                    services.logger,
-                    "timezone: failed to set /data/etc/localtime",
-                    &args,
-                    status,
-                )?;
-                return Ok(false);
-            }
-        }
+    let target = target.canonicalize()?;
+    if !target.starts_with(services.paths.zoneinfo.canonicalize()?) || !install(&target, services)?
+    {
+        return Ok(false);
     }
     services.params.put("TimezoneName", zone.as_bytes())?;
     services.params.put("TimezoneSource", source.as_bytes())?;
@@ -110,6 +80,63 @@ pub fn apply(zone: &str, source: &str, services: &mut Services<'_>) -> Result<bo
     )?;
     Ok(true)
 }
+// Wi-Fi and app settings suppress further lookups. Preserve the selected zone
+// and its source while migrating old links before the first runtime cycle.
+pub(crate) fn migrate_link(services: &mut Services<'_>) -> Result<(), Error> {
+    let localtime = &services.paths.localtime;
+    if localtime.is_symlink() && localtime.is_file() {
+        let target = localtime.canonicalize()?;
+        if target.starts_with(services.paths.zoneinfo.canonicalize()?) {
+            install(&target, services)?;
+        }
+    }
+    Ok(())
+}
+
+fn install(target: &Path, services: &mut Services<'_>) -> Result<bool, Error> {
+    let localtime = &services.paths.localtime;
+    if localtime.symlink_metadata().is_ok_and(|m| m.is_file())
+        && std::fs::read(localtime)? == std::fs::read(target)?
+    {
+        return Ok(true);
+    }
+    std::fs::create_dir_all(
+        localtime
+            .parent()
+            .ok_or(Error::Contract("localtime has no parent"))?,
+    )?;
+    // AGNOS touches localtime at boot. Replace the link itself atomically
+    // so touch never follows it onto the read-only zoneinfo filesystem.
+    let staged = localtime.with_extension("timed.tmp");
+    for args in [
+        vec![
+            OsString::from("cp"),
+            "--remove-destination".into(),
+            "-T".into(),
+            target.as_os_str().to_owned(),
+            staged.as_os_str().to_owned(),
+        ],
+        vec![
+            OsString::from("mv"),
+            "-fT".into(),
+            staged.into_os_string(),
+            localtime.as_os_str().to_owned(),
+        ],
+    ] {
+        let status = services.commands.run(&args)?;
+        if !status.success() {
+            crate::exception(
+                services.logger,
+                "timezone: failed to set /data/etc/localtime",
+                &args,
+                status,
+            )?;
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub fn from_gps(longitude: f64) -> Result<String, Error> {
     if !longitude.is_finite() {
         return Err(Error::Contract("nonfinite longitude"));
@@ -212,5 +239,104 @@ impl Internet {
             && !zone.is_empty()
             && paths.zoneinfo.join(&zone).is_file())
         .then_some(zone)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openpilot_logging::producer::Factory;
+    use std::{
+        fs,
+        os::unix::fs::symlink,
+        process::{Command, ExitStatus},
+    };
+
+    #[derive(Default)]
+    struct LocalCommands(usize);
+    impl Commands for LocalCommands {
+        fn run(&mut self, args: &[OsString]) -> std::io::Result<ExitStatus> {
+            self.0 += 1;
+            Command::new(&args[0]).args(&args[1..]).status()
+        }
+    }
+
+    fn with_services(test: impl FnOnce(&mut Services<'_>)) -> usize {
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::open(root.path(), "d").unwrap();
+        let mut logger = Factory::new(format!("ipc://{}/log", root.path().display()))
+            .unwrap()
+            .logger();
+        let mut commands = LocalCommands::default();
+        let paths = Paths {
+            localtime: root.path().join("localtime"),
+            zoneinfo: root.path().join("zoneinfo"),
+            ..Paths::default()
+        };
+        fs::create_dir(&paths.zoneinfo).unwrap();
+        fs::write(paths.zoneinfo.join("UTC"), b"utc").unwrap();
+        fs::write(paths.zoneinfo.join("Seoul"), b"seoul").unwrap();
+        test(&mut Services {
+            params: &params,
+            logger: &mut logger,
+            commands: &mut commands,
+            paths: &paths,
+        });
+        commands.0
+    }
+
+    #[test]
+    fn replaces_matching_symlink_with_regular_file() {
+        with_services(|s| {
+            symlink(s.paths.zoneinfo.join("UTC"), &s.paths.localtime).unwrap();
+            assert!(apply("UTC", "wifi", s).unwrap());
+            assert!(s.paths.localtime.symlink_metadata().unwrap().is_file());
+            assert_eq!(fs::read(&s.paths.localtime).unwrap(), b"utc");
+        });
+    }
+
+    #[test]
+    fn identical_file_skips_commands_but_updates_source() {
+        let calls = with_services(|s| {
+            fs::write(&s.paths.localtime, b"utc").unwrap();
+            assert!(apply("UTC", "wifi", s).unwrap());
+            assert_eq!(current(s).unwrap(), "wifi");
+        });
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn changes_file_only_for_allowed_source() {
+        with_services(|s| {
+            fs::write(&s.paths.localtime, b"utc").unwrap();
+            assert!(apply("Seoul", "wifi", s).unwrap());
+            assert!(!apply("UTC", "gps", s).unwrap());
+            assert_eq!(fs::read(&s.paths.localtime).unwrap(), b"seoul");
+        });
+    }
+
+    #[test]
+    fn never_copies_files_outside_zoneinfo() {
+        let calls = with_services(|s| {
+            let other = s.paths.localtime.with_extension("other");
+            fs::write(&other, b"unrelated").unwrap();
+            symlink(&other, &s.paths.localtime).unwrap();
+            migrate_link(s).unwrap();
+            assert!(!apply("../localtime.other", "wifi", s).unwrap());
+            assert!(s.paths.localtime.is_symlink());
+        });
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn startup_migrates_app_link_without_changing_source() {
+        with_services(|s| {
+            s.params.put("TimezoneSource", b"app").unwrap();
+            symlink(s.paths.zoneinfo.join("Seoul"), &s.paths.localtime).unwrap();
+            migrate_link(s).unwrap();
+            assert!(s.paths.localtime.symlink_metadata().unwrap().is_file());
+            assert_eq!(fs::read(&s.paths.localtime).unwrap(), b"seoul");
+            assert_eq!(current(s).unwrap(), "app");
+        });
     }
 }
