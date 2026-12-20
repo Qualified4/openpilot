@@ -817,7 +817,6 @@
     const host = ensureTypingHost();
     if (!host) return;
     const active = state.typingActive;
-    document.documentElement.style.setProperty("--terminal-collab-toast-offset", active ? "46px" : "0px");
     if (!typingIndicator && window.CarrotTerminalTypingIndicator) {
       typingIndicator = window.CarrotTerminalTypingIndicator.create(host);
     }
@@ -855,7 +854,6 @@
     state.pageActive = false;
     state.dialogOpen = false;
     document.body.classList.remove("support-terminal-dialog-open");
-    document.documentElement.style.removeProperty("--terminal-collab-toast-offset");
     showTyping(false);
     clearStartPollTimer();
     clearRemainingTimer();

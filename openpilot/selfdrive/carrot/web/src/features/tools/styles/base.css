@@ -57,20 +57,18 @@
 }
 
 #toolsMeta {
-  height: 30px;
-  min-height: 30px;
-  max-height: 30px;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 16px;
-  overflow: visible;
+  gap: 8px;
+  min-height: 44px;
   line-height: 1.2;
-  position: relative;
-  z-index: 90;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }
 
 .tools-meta__status {
+  grid-column: 2;
   min-width: 0;
   height: 100%;
   display: flex;
@@ -88,24 +86,16 @@
 .tools-meta__statusTrack {
   display: inline-block;
   min-width: 0;
-  max-width: none;
-  overflow: visible;
-  text-overflow: clip;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-  will-change: transform;
 }
 
-.tools-meta__status.is-overflowing .tools-meta__statusTrack {
-  animation: toolsMetaFlow var(--tools-meta-scroll-duration, 3.8s) cubic-bezier(.35, 0, .65, 1) .2s infinite alternate;
-}
-
-@keyframes toolsMetaFlow {
-  from {
-    transform: translateX(0);
-  }
-  to {
-    transform: translateX(calc(-1 * var(--tools-meta-scroll-distance, 32px)));
-  }
+.tools-meta__progress {
+  flex: none;
+  min-width: 5ch;
+  margin-inline-start: auto;
+  text-align: end;
 }
 
 .tools-meta__info {
@@ -113,7 +103,7 @@
 }
 
 .tools-meta__update {
-  /* Left slot, log-title position: never truncated, no shrink. */
+  /* Narrow headers show this timestamp in the update details. */
   max-width: none;
   overflow: visible;
   white-space: nowrap;
@@ -123,6 +113,12 @@
   font-weight: 750;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
+}
+
+@container (max-width: 300px) {
+  .tools-meta__update { display: none; }
+  #toolsMeta { grid-template-columns: minmax(0, 1fr); }
+  .tools-meta__status { grid-column: 1; }
 }
 
 .tools-meta__update[hidden] {

@@ -846,31 +846,6 @@ function clearTerminalReconnectTimer() {
   }
 }
 
-function updateTerminalToastAnchor() {
-  const anchorEl = terminalKeysEl;
-  if (!anchorEl || document.body?.dataset?.page !== "terminal") {
-    document.documentElement.style.removeProperty("--terminal-toast-bottom");
-    document.documentElement.style.removeProperty("--terminal-toast-left");
-    document.documentElement.style.removeProperty("--terminal-toast-width");
-    return;
-  }
-
-  const rect = anchorEl.getBoundingClientRect();
-  if (!rect.width || !rect.height) {
-    document.documentElement.style.removeProperty("--terminal-toast-bottom");
-    document.documentElement.style.removeProperty("--terminal-toast-left");
-    document.documentElement.style.removeProperty("--terminal-toast-width");
-    return;
-  }
-  const gap = 10;
-  const vv = window.visualViewport;
-  const viewportBottom = vv ? (vv.offsetTop + vv.height) : (window.innerHeight || 0);
-  const offset = Math.max(0, Math.round(viewportBottom - rect.top + gap));
-  document.documentElement.style.setProperty("--terminal-toast-bottom", `${offset}px`);
-  document.documentElement.style.setProperty("--terminal-toast-left", `${Math.round(rect.left)}px`);
-  document.documentElement.style.setProperty("--terminal-toast-width", `${Math.round(rect.width)}px`);
-}
-
 function updateTerminalViewportMetrics() {
   updateAppViewportMetrics();
 }
@@ -885,7 +860,6 @@ function bindTerminalLayoutObservers() {
     terminalLayoutRaf = requestAnimationFrame(() => {
       terminalLayoutRaf = 0;
       updateTerminalViewportMetrics();
-      updateTerminalToastAnchor();
       updateTerminalOverflowState();
       if (resizeTerminal) sendTerminalResize();
       if (!terminalXtermActive && terminalFollowOutput) pinTerminalToBottom();
@@ -896,7 +870,6 @@ function bindTerminalLayoutObservers() {
   };
   const handleViewportScroll = () => {
     if (document.body?.dataset?.page === "terminal" && document.documentElement.dataset.kbOpen === "1") {
-      updateTerminalToastAnchor();
       return;
     }
     handleLayout({ resizeTerminal: false });
@@ -941,7 +914,6 @@ function scheduleTerminalSettledLayouts() {
 function refreshTerminalLayout() {
   requestAnimationFrame(() => {
     updateTerminalViewportMetrics();
-    updateTerminalToastAnchor();
     updateTerminalOverflowState();
     sendTerminalResize();
     if (!terminalXtermActive && terminalFollowOutput) pinTerminalToBottom();
@@ -1216,9 +1188,6 @@ function teardownTerminalPage() {
   }
   terminalKeyboardFitTimers.forEach((t) => clearTimeout(t));
   terminalKeyboardFitTimers = [];
-  document.documentElement.style.removeProperty("--terminal-toast-bottom");
-  document.documentElement.style.removeProperty("--terminal-toast-left");
-  document.documentElement.style.removeProperty("--terminal-toast-width");
   terminalKeysTouchStart = null;
 }
 

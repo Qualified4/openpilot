@@ -54,12 +54,6 @@
 
 /* ── Mobile tweaks ────────────────────────────────────────── */
 @media (max-width: 640px) {
-  .app-toast-host {
-    left: max(var(--sp-lg), calc((100vw - var(--content-max-width)) / 2));
-    right: max(var(--sp-lg), calc((100vw - var(--content-max-width)) / 2));
-    bottom: calc(var(--nav-bar-height-desktop) + 18px + env(safe-area-inset-bottom, 0px));
-  }
-
   .fab {
     --fab-size: 62px;
     font-size: 11px;
@@ -131,13 +125,6 @@
   .lang-label__sub {
     margin-top: 0;
     font-size: 0.78em;
-  }
-
-  .app-toast-host {
-    left: calc(var(--nav-rail-width) + 20px);
-    right: 20px;
-    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-    width: auto;
   }
 
   .fab {

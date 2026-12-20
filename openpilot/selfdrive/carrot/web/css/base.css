@@ -223,9 +223,6 @@ body:has(.page-transitioning) {
   border-top-color: var(--md-primary);
   background: color-mix(in srgb, var(--md-surface-cont) 88%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--md-surface) 70%, transparent);
-  animation: nav-working-spin 0.9s linear infinite;
-  transform: translateZ(0);
-  will-change: transform;
   pointer-events: none;
 }
 
@@ -668,17 +665,5 @@ body:has(.page-transitioning) {
   }
   50%, 100% {
     opacity: 0.28;
-  }
-}
-
-@keyframes nav-working-spin {
-  to {
-    transform: translateZ(0) rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .topbar .nav-btn.is-working::after {
-    animation: none;
   }
 }

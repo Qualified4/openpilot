@@ -55,7 +55,6 @@
 
       <div id="terminalXterm" class="terminal-xterm" aria-label="Remote terminal"></div>
       <div id="hostTypingHost" class="terminal-typing-host" aria-hidden="true"></div>
-      <div id="commandNotice" class="terminal-commandNotice" hidden></div>
 
       <div id="terminalKeys" class="terminal-keys" hidden role="group" aria-label="Terminal keys">
         <button class="smallBtn terminal-key" type="button" data-key="esc">Esc</button>
@@ -76,6 +75,7 @@
       </div>
     </div>
   </main>
+  <div id="commandNotice" class="app-toast-host" aria-live="polite" aria-atomic="false"></div>
 
   <script src="/support-terminal-assets/xterm-addon-shim.js"></script>
   <script src="/support-terminal-assets/xterm.js"></script>

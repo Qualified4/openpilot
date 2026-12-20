@@ -74,7 +74,6 @@ let toolsOutCurrentBlock = "";
 let toolsNotificationJobs = [];
 let toolsNotificationRefreshPromise = null;
 let toolsLogAttentionTimer = null;
-let toolsMetaTickerRaf = 0;
 let toolsUpdateAgoTimer = null;
 
 function normalizeToolsOutText(s) {
@@ -135,28 +134,6 @@ function scrollToolsLogToBottom(delay = 0) {
     if (!target) return;
     target.scrollTop = target.scrollHeight;
   }, delay);
-}
-
-function syncToolsMetaTicker() {
-  toolsMetaTickerRaf = 0;
-  const status = document.querySelector("#toolsMeta .tools-meta__status");
-  const track = status?.querySelector(".tools-meta__statusTrack");
-  if (!status || !track) return;
-  const overflow = track.scrollWidth > status.clientWidth + 3;
-  status.classList.toggle("is-overflowing", overflow);
-  if (!overflow) {
-    track.style.removeProperty("--tools-meta-scroll-distance");
-    track.style.removeProperty("--tools-meta-scroll-duration");
-    return;
-  }
-  const distance = Math.max(18, Math.ceil(track.scrollWidth - status.clientWidth));
-  track.style.setProperty("--tools-meta-scroll-distance", `${distance}px`);
-  track.style.setProperty("--tools-meta-scroll-duration", `${Math.max(2.4, Math.min(6.2, distance / 58))}s`);
-}
-
-function requestToolsMetaTickerSync() {
-  if (toolsMetaTickerRaf) cancelAnimationFrame(toolsMetaTickerRaf);
-  toolsMetaTickerRaf = requestAnimationFrame(syncToolsMetaTicker);
 }
 
 function pulseToolsLogPanel() {
@@ -328,15 +305,16 @@ function renderGitPullStatus(status = {}, restart = null) {
 
   const updateCard = document.getElementById("updateCard");
   const confirming = restart?.phase === "confirming";
-  const { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, message, updateActive } = gitUpdateView(status, restart);
+  const { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, rebootFailed, message, updateActive } = gitUpdateView(status, restart);
   const homeUpdate = document.getElementById("nordicHomeUpdate");
   if (homeUpdate) homeUpdate.dataset.updateActive = String(updateActive);
   const label = waiting ? "…" : hasUpdates ? String(behind) : hasError ? "X" : "✓";
   // Downloading and applying are separate buttons: once an update is staged,
-  // the download button gives way to "reboot to apply" beside the update check.
+  // the download button gives way to "reboot to apply".
   button.hidden = rebooting || !hasUpdates;
   button.classList.toggle("has-updates", hasUpdates);
-  button.title = message;
+  const summary = redactUpdateText(message);
+  button.title = summary;
   document.getElementById("gitPullLabel").textContent = getUIText("dev_pull", "Download update");
   const forceSync = document.getElementById("btnGitForceSync");
   if (forceSync) forceSync.hidden = !diverged;
@@ -388,18 +366,33 @@ function renderGitPullStatus(status = {}, restart = null) {
     target.textContent = [status.staged_update?.from_commit, status.staged_update?.target_commit]
       .filter(Boolean).map(commit => commit.slice(0, 8)).join(" → ");
   }
+  for (const id of ["homeUpdateDetail", "deviceUpdateDetail"]) {
+    const detail = document.getElementById(id);
+    if (!detail) continue;
+    detail.dataset.error = String(rebootFailed);
+    detail.textContent = rebootFailed ? "⚠" : "ⓘ";
+    const title = getUIText(id === "homeUpdateDetail" ? "nordic_device_update" : "v2_software", "Update");
+    detail.setAttribute?.("aria-label", title + " · " + getUIText("fold_more", "More"));
+  }
   for (const id of ["deviceUpdateState", "nordicUpdateStatus"]) {
     const element = document.getElementById(id);
     if (element) {
-      element.textContent = message;
+      element.textContent = summary;
       element.dataset.available = String(hasUpdates);
     }
   }
 }
 
+function redactUpdateText(text) {
+  return String(text)
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1***@")
+    .replace(/(authorization\s*:\s*|bearer\s+)[^\r\n]+/gi, "$1***")
+    .replace(/((?:token|password|secret|api[_-]?key|signature)["']?\s*[:=]\s*["']?)[^\s&"',]+/gi, "$1***");
+}
+
 // One short line for a card; the toast and the log keep the full text.
 function updateFailureReason(text) {
-  const line = String(text || "").split("\n").map(part => part.trim()).filter(Boolean).pop() || "";
+  const line = redactUpdateText(text || "").split("\n").map(part => part.trim()).filter(Boolean).pop() || "";
   const reason = line.replace(/^(fatal|error):\s*/i, "").replace(/^unable to access '[^']*':\s*/i, "");
   return reason.length > 60 ? `${reason.slice(0, 59)}…` : reason;
 }
@@ -468,7 +461,7 @@ function gitUpdateView(status = {}, restart = null) {
   // Other Git jobs and full rebuilds block updates but do not warrant a home alert.
   const updateActive = hasUpdates || ready || rebooting || diverged || updating ||
     jobs.some(job => job?.status === "running" && ["git_pull", "git_sync", "git_force_sync"].includes(job.action));
-  return { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, message, updateActive };
+  return { ready, behind, waiting, hasError, hasUpdates, diverged, rebooting, rebootFailed, message, updateActive };
 }
 
 // A finished automatic update that failed (a rejected release, say) is
@@ -698,8 +691,17 @@ function renderToolsMeta() {
   statusEl.dataset.unreadCount = unreadCount > 0 ? String(unreadCount) : "";
   const track = document.createElement("span");
   track.className = "tools-meta__statusTrack";
-  track.textContent = toolsMetaStatusText || "-";
+  // Keep the count visible even when the job description needs an ellipsis.
+  const progress = toolsMetaStatusText.match(/ · (\d+(?:%|\/\d+))$/);
+  track.textContent = progress ? toolsMetaStatusText.slice(0, progress.index) : toolsMetaStatusText || "-";
+  track.title = toolsMetaStatusText;
   statusEl.appendChild(track);
+  if (progress) {
+    const count = document.createElement("span");
+    count.className = "tools-meta__progress";
+    count.textContent = progress[1];
+    statusEl.appendChild(count);
+  }
   window.CarrotToolsNotifications?.bindStatusGesture?.(statusEl, {
     setExpanded: setToolsLogExpanded,
   });
@@ -707,8 +709,6 @@ function renderToolsMeta() {
     const page = document.getElementById("pageTools");
     setToolsLogExpanded(!page?.classList.contains("tools-log-expanded"));
   });
-  // The last-update time keeps the left slot (the log-title spot) so it is
-  // always visible, even when the status text next to it has to truncate.
   const agoEl = document.createElement("span");
   agoEl.id = "toolsUpdateAgo";
   agoEl.className = "tools-meta__update";
@@ -726,7 +726,6 @@ function renderToolsMeta() {
     });
   }
   ensureToolsUpdateAgoTicker();
-  requestToolsMetaTickerSync();
 }
 
 function renderToolsShortcuts() {
@@ -1018,8 +1017,6 @@ if (document.readyState === "complete") {
   }, { once: true });
 }
 
-window.addEventListener("resize", requestToolsMetaTickerSync, { passive: true });
-
 function toolsProgressSet(percent = null, opts = {}) {
   const host = document.getElementById("toolsProgress");
   const bar = document.getElementById("toolsProgressBar");
@@ -1041,7 +1038,7 @@ function toolsProgressSet(percent = null, opts = {}) {
   host.classList.toggle("is-indeterminate", indeterminate);
 
   const hasPercent = Number.isFinite(percent);
-  const safePercent = hasPercent ? Math.max(4, Math.min(100, Number(percent))) : 28;
+  const safePercent = hasPercent ? Math.max(0, Math.min(100, Number(percent))) : 0;
   bar.style.width = `${safePercent}%`;
 }
 
@@ -1058,7 +1055,7 @@ function updateToolsRunningState(labels, snapshot) {
   const hasProgress = Number.isFinite(progressValue) && progressValue > 0;
 
   let metaText = message || labels.running;
-  if (hasProgress && progressValue < 100) {
+  if (hasProgress) {
     metaText = `${metaText} · ${Math.round(progressValue)}%`;
   } else if (stepTotal > 1 && stepCurrent > 0) {
     metaText = `${metaText} · ${stepCurrent}/${stepTotal}`;
@@ -1067,7 +1064,7 @@ function updateToolsRunningState(labels, snapshot) {
   toolsMetaSet(metaText);
   toolsProgressSet(hasProgress ? progressValue : null, {
     active: true,
-    indeterminate: !hasProgress || progressValue >= 100,
+    indeterminate: !hasProgress,
   });
 }
 
@@ -1883,6 +1880,25 @@ function initToolsPage() {
     const nextOpen = sysCmdHelpPanel.hidden;
     sysCmdHelpPanel.hidden = !nextOpen;
     btnSysCmdInfo.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  });
+}
+
+// Home can open details before the tools page has ever been initialized.
+for (const [id, versionId] of [["homeUpdateDetail", "nordicHomeVersion"], ["deviceUpdateDetail", "deviceVersion"]]) {
+  const detail = document.getElementById(id);
+  detail?.addEventListener("click", () => {
+    const status = gitPullStatus || {};
+    const auto = status.auto_update || {};
+    const staged = status.staged_update || {};
+    const target = staged.target_commit || status.manualStagedCommit || auto.target_head;
+    const text = [
+      document.getElementById(versionId).textContent,
+      target && [staged.from_commit || status.head, target].filter(Boolean).join(" → "),
+      gitUpdateView(status, updateRestart).message,
+      status.request_error, status.fetch_error, status.error, auto.error, auto.error_code,
+      document.getElementById("toolsUpdateAgo")?.textContent,
+    ].filter(Boolean).join("\n");
+    appAlert(redactUpdateText(text), { title: detail.previousElementSibling.textContent });
   });
 }
 

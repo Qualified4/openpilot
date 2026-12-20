@@ -140,6 +140,9 @@ export function createToastController(options = {}, injectedEnvironment = {}) {
 
     toast.className = toneClass ? `app-toast ${toneClass}` : "app-toast";
 
+    if (tone === "error") toast.setAttribute?.("role", "alert");
+    else toast.removeAttribute?.("role");
+
     const icon = documentRoot.createElement("span");
     icon.className = "app-toast__icon";
     icon.setAttribute?.("aria-hidden", "true");
@@ -156,7 +159,7 @@ export function createToastController(options = {}, injectedEnvironment = {}) {
       frameHandle = null;
       toast.classList?.add?.("is-visible");
     }) ?? null;
-    hideTimer = setTimer?.(() => scheduleDismiss(token, toast), duration) ?? null;
+    if (!showOptions.persistent) hideTimer = setTimer?.(() => scheduleDismiss(token, toast), duration) ?? null;
     return snapshot();
   }
 

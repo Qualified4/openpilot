@@ -185,10 +185,33 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #pageTools .device-shortcuts > :is(#btnToolsWebSettings,#nordicDeviceSettings) { order: -1; }
 #pageTools .device-shortcuts > #btnReboot::before { color: var(--nordic-accent); }
 #pageTools .v2-device-grid > :has(> #externalModelLibrary[hidden]) { display: none; }
-#pageTools #updateCard:has(#btnGitForceSync:not([hidden])) { display: grid; grid-template-columns: 1fr auto; gap: 12px 8px; align-items: center; padding: 16px 20px; border-radius: 18px; }
-#updateCard:has(#btnGitForceSync:not([hidden])) :is(.hybrid-steps,#nordicDeviceUpdate) { display: none; }
-#updateCard:has(#btnGitForceSync:not([hidden])) :is(h3,#deviceVersion,#deviceUpdateState) { margin: 0; font-size: 14px; }
-#updateCard:has(#btnGitForceSync:not([hidden])) #deviceVersion { text-align: right; color: var(--nordic-secondary); overflow-wrap: anywhere; }
+/* Swap actions in place. Keep a line even before the installed version is known. */
+.fold-software:has(#nordicHomeReboot[data-ready="true"]) #nordicCheckUpdate,
+#updateCard:has(#btnGitForceSync:not([hidden])) #nordicDeviceUpdate { display: none; }
+#nordicHomeUpdate { --action-width: 110px; grid-template-columns: minmax(0, 1fr) var(--action-width); }
+#nordicHomeUpdate:lang(en) { --action-width: 172px; }
+#nordicHomeUpdate:lang(zh) { --action-width: 104px; }
+#nordicHomeUpdate > div:first-child { min-width: 0; }
+#nordicHomeUpdate .btn { width: 100%; height: 44px; white-space: nowrap; padding-block: 0; }
+#nordicHomeUpdate #nordicHomeReboot { padding-inline: 4px; }
+#nordicHomeUpdate h2, #updateCard h3 { padding-right: 32px; }
+#nordicHomeUpdate h2 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.update-detail {
+  position: absolute;
+  top: -12px;
+  right: -8px;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--nordic-secondary);
+  font-size: 16px;
+  cursor: pointer;
+}
+#updateCard { position: relative; }
+#deviceUpdateDetail { top: 8px; right: 8px; }
+.update-detail[data-error="true"] { color: var(--md-error); }
+.update-detail:focus-visible { outline: 2px solid var(--nordic-accent); }
 /* Master list and its existing detail editor */
 #pageSetting.page--setting { padding: 0 var(--fold-edge); max-width: 1600px; margin: 0 auto; }
 #pageSetting #settingScreenHost > :is(#settingScreenGroups,#settingScreenItems) { padding: 0; mask-image: none; scrollbar-gutter: auto; }
@@ -316,7 +339,6 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 }
 @media (max-width: 480px), (850px <= width < 960px) {
   .fold-brand { font-size: 20px; gap: 4px; }
-  .fold-software .nordic-update-actions:has(#nordicHomeReboot[data-ready="true"]) { grid-column: 1/-1; }
   .fold-hardware i, .fold-vpn span { display: none; }
   .fold-name { font-size: 20px; }
   .fold-hardware header { gap: 8px; }

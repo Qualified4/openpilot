@@ -280,6 +280,7 @@
         </section>
         <section id="nordicHomeUpdate" class="nordic-card fold-software">
           <div><h2 data-nordic-text="nordic_device_update">기기·업데이트</h2>
+          <button id="homeUpdateDetail" type="button" class="update-detail" aria-haspopup="dialog">ⓘ</button>
           <p id="nordicUpdateStatus" class="nordic-metric">—</p>
           <p id="nordicHomeVersion" class="nordic-version"></p></div>
           <div class="nordic-update-actions">
@@ -482,16 +483,17 @@
 
     <!-- ════════════ TOOLS ════════════ -->
     <div id="pageTools" class="page page--full page--split page--tools" hidden style="display:none;">
-      <div class="muted mb-md" id="toolsMeta" hidden>-</div>
-      <div id="toolsProgress" class="tools-progress" hidden aria-hidden="true">
-        <div id="toolsProgressBar" class="tools-progress__bar"></div>
-      </div>
-
       <div class="tools-scroll-stack">
         <div class="page-header nordic-page-header nordic-device-header">
           <h2 id="toolsTitle" class="page-title">Tools</h2>
           <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
           <button id="btnToolsNotifications" type="button" class="btn" aria-expanded="false" aria-controls="toolsOut"><span data-nordic-text="tools_notifications">알림</span><span id="toolsUnreadCount" hidden></span></button>
+          <div class="tools-activity">
+            <div id="toolsMeta" hidden></div>
+            <div id="toolsProgress" class="tools-progress" hidden aria-hidden="true">
+              <div id="toolsProgressBar" class="tools-progress__bar"></div>
+            </div>
+          </div>
         </div>
         <div class="fold-device"></div>
         <div class="device-shortcuts">
@@ -507,14 +509,20 @@
           <button id="btnReboot" class="btn" type="button" data-nordic-text="reboot">재부팅</button>
         </div>
         <div class="v2-device-grid">
-          <section class="v2-card hybrid-update" id="updateCard"><h3 data-nordic-text="v2_software">소프트웨어</h3><strong id="deviceVersion">—</strong><p id="deviceUpdateState" role="status">—</p>
+          <section class="v2-card hybrid-update" id="updateCard">
+            <h3 data-nordic-text="v2_software">소프트웨어</h3>
+            <button id="deviceUpdateDetail" type="button" class="update-detail" aria-haspopup="dialog">ⓘ</button>
+            <div class="update-version">
+              <strong id="deviceVersion">—</strong>
+              <span id="hybridUpdateTarget" hidden></span>
+            </div>
+            <p id="deviceUpdateState" role="status">—</p>
             <ol class="hybrid-steps" aria-label="Software update">
               <li id="updateStep1" data-nordic-text="hybrid_update_check">확인</li>
               <li id="updateStep2" data-nordic-text="hybrid_update_download">다운로드</li>
               <li id="updateStep3" data-nordic-text="hybrid_update_ready">적용 준비 완료</li>
               <li id="updateStep4" data-nordic-text="hybrid_update_confirm">재부팅 확인</li>
             </ol>
-            <p id="hybridUpdateTarget" hidden></p>
             <div class="nordic-update-actions">
               <button id="nordicDeviceUpdate" data-nordic-text="nordic_check_update" class="btn" type="button">업데이트 확인</button>
               <button id="btnGitPull" hidden class="btn git-pull-btn" type="button">
@@ -1171,7 +1179,7 @@
     <button class="btn nordic-search-trigger" type="button" aria-haspopup="dialog" aria-controls="hybridSearchPanel" aria-expanded="false" data-nordic-text="hybrid_search">통합 검색</button>
   </nav>
 
-  <div id="appToastHost" class="app-toast-host" aria-live="polite" aria-atomic="true"></div>
+  <div id="appToastHost" class="app-toast-host" aria-live="polite" aria-atomic="false"></div>
 
   <div id="appDialog" class="app-dialog" hidden>
     <button id="appDialogBackdrop" class="app-dialog__backdrop" type="button" aria-label="Close dialog"></button>

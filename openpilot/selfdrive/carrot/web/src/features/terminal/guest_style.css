@@ -141,22 +141,6 @@ body[data-page="terminal"] .terminal-xterm .xterm-viewport {
   cursor: pointer;
 }
 
-.terminal-commandNotice {
-  flex: 0 0 auto;
-  max-width: calc(100% - var(--terminal-inline) * 2);
-  margin: 6px var(--terminal-inline) 0;
-  padding: 7px 10px;
-  overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--md-stroke-soft) 48%, transparent);
-  border-radius: var(--control-radius);
-  background: color-mix(in srgb, var(--md-surface-cont) 92%, #000);
-  color: var(--md-on-surface-var);
-  font-size: 12px;
-  font-weight: 800;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 @media (max-width: 600px) {
   body[data-page="terminal"] .page--terminal {
     --terminal-inline: 10px;

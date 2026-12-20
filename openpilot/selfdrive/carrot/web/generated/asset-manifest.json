@@ -6,7 +6,7 @@
       "kind": "bundle",
       "source": "src/entries/app.js",
       "path": "js/generated/app.js",
-      "hash": "084d69f8c26eebcc4bdc75fe02cfe012d430b16d06bc17529dc02cd1be85fbe5"
+      "hash": "a15a7a85d15d400b6d298eef2b93b9149f130d6d31a501bb24087fa991cbeb8f"
     },
     {
       "id": "drive.runtime",
@@ -41,14 +41,14 @@
       "kind": "bundle",
       "source": "css/pages/shell.css",
       "path": "css/generated/nordic.css",
-      "hash": "b87446541918a71850d975db19e93d5eb391262044b6584e1012dea3ed9b46d4"
+      "hash": "344022e3eb7e28e7b5bf398b5e674124786ac265e41bc94e8229e230512464ca"
     },
     {
       "id": "tools.runtime",
       "kind": "bundle",
       "source": "src/entries/tools.js",
       "path": "js/generated/tools.js",
-      "hash": "ce692c86e17952a6f53ff364540f17c212a3abc0985d3041ac91e6b6bbcd3416"
+      "hash": "1710f4757f19c4996edd2b3a5dc77cb848b918deb3c575ca41deb74774ca90d7"
     },
     {
       "id": "logs.runtime",
@@ -62,7 +62,7 @@
       "kind": "bundle",
       "source": "src/entries/terminal.js",
       "path": "js/generated/terminal.js",
-      "hash": "e1a5fa624be3a4a197682b28797497ade008b4eb7290e474a0b0bd96823b919e"
+      "hash": "cabffb633022fd18fd88fa56e30683cb70012f8898b4e8440f15082b2e720b27"
     },
     {
       "id": "terminal.shared",
@@ -76,14 +76,14 @@
       "kind": "bundle",
       "source": "src/entries/terminal_support.js",
       "path": "js/generated/terminal-support.js",
-      "hash": "47ea0f582a4f40c53349213a7f99776d35f7d1bb44ab0f6bb5ccff2169787023"
+      "hash": "86724f398d12cf51b2def731fed783cdbbb0fccafaa3bd5b05e636eb9986bd1f"
     },
     {
       "id": "terminal.guest",
       "kind": "bundle",
       "source": "src/entries/terminal_guest.js",
       "path": "js/generated/terminal-guest.js",
-      "hash": "e95ba454487e0aa6e3310271c5654a17f245f554e7c27fb870f8dd966d4bfa98"
+      "hash": "0a80377b93b38725cf9026b13ca4f65038206cd94ae5960bdb46993a37f13681"
     },
     {
       "id": "intro.runtime",
@@ -104,7 +104,7 @@
       "kind": "bundle",
       "source": "src/entries/design_system.css",
       "path": "css/generated/design-system.css",
-      "hash": "d5147cdb4e7467904d4acd4a6ebf7c0d9b017ad3b3dbbde55c6169627d98ba29"
+      "hash": "7222c6581948f7bf027fbe9aad32ba67613692deba8e2b1ed63d25ca18e3ed33"
     },
     {
       "id": "drive.styles",
@@ -132,7 +132,7 @@
       "kind": "bundle",
       "source": "src/entries/tools.css",
       "path": "css/generated/tools.css",
-      "hash": "3dea11ccea6f970d27d51803a777f63c97f8ffe1a0821d794bb69462f1e12c24"
+      "hash": "cff677810add54de15b2c40c373c81d2753561de3250e6f88a86930f6aca3b6c"
     },
     {
       "id": "logs.styles",
@@ -146,14 +146,14 @@
       "kind": "bundle",
       "source": "src/entries/terminal.css",
       "path": "css/generated/terminal.css",
-      "hash": "5c96a9e1292d62fbcff3a942aa1133011f0470711121dd481c94eb0d7e31ac12"
+      "hash": "3d09fb1883131cd7c3f0f310468a8b3d363a6cec0954b634dc3bf19e3089354d"
     },
     {
       "id": "terminal.guest-styles",
       "kind": "bundle",
       "source": "src/entries/terminal_guest.css",
       "path": "css/generated/terminal-guest.css",
-      "hash": "fae04fc498b34a1aa94137cbc2fc52584d2095479be82c5743d4970e11fa2f59"
+      "hash": "7a236930aaaa4bfd84f60c347dc1023dd27cb01368772a35ecde2768171a4b39"
     },
     {
       "id": "intro.styles",

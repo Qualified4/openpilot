@@ -2,6 +2,11 @@ body[data-page="terminal"] {
   --terminal-keyboard-inset: 0px;
 }
 
+/* The terminal has a second header row for connection controls. */
+body[data-page="terminal"] .app-toast-host {
+  --toast-chrome: 104px;
+}
+
 .page--terminal {
   --terminal-nav-gap: var(--app-nav-bottom-gap, var(--nav-bar-height));
   --terminal-controls-bottom: calc(8px + var(--terminal-keyboard-inset) + env(safe-area-inset-bottom, 0px));
@@ -148,7 +153,8 @@ html[data-vk="1"][data-kb-open="1"] body[data-page="terminal"] .topbar {
 }
 
 body.support-terminal-dialog-open .app-toast-host {
-  z-index: calc(var(--z-toast) + 10);
+  /* #appDialog sits at 10002, above the default toast layer. */
+  z-index: max(10003, calc(var(--z-toast) + 10));
 }
 
 .support-terminal-dialog {
@@ -680,11 +686,6 @@ body.support-terminal-dialog-open .app-toast-host {
     --terminal-inline: 12px;
   }
 
-  body[data-page="terminal"] .app-toast-host {
-    top: auto;
-    bottom: calc(var(--terminal-toast-bottom, calc(var(--nav-bar-height-desktop) + 104px + env(safe-area-inset-bottom, 0px))) + var(--terminal-collab-toast-offset, 0px));
-  }
-
   .terminal-toolbar {
     gap: 8px;
     padding: 9px var(--terminal-inline);
@@ -786,13 +787,6 @@ body.support-terminal-dialog-open .app-toast-host {
 }
 
 @media (min-aspect-ratio: 13/10), (horizontal-viewport-segments: 2), (vertical-viewport-segments: 2), (min-width: 640px) and (min-height: 650px) {
-  body[data-page="terminal"] .app-toast-host {
-    left: var(--terminal-toast-left, calc(var(--nav-rail-width) + 20px));
-    right: auto;
-    width: var(--terminal-toast-width, calc(100vw - var(--nav-rail-width) - 40px));
-    bottom: calc(var(--terminal-toast-bottom, calc(16px + env(safe-area-inset-bottom, 0px))) + var(--terminal-collab-toast-offset, 0px));
-  }
-
   .page--terminal {
     --terminal-inline: 12px;
     --terminal-nav-gap: var(--app-nav-bottom-gap, 0px);

@@ -1,8 +1,9 @@
 .app-toast-host {
+  --toast-chrome: calc(var(--toast-tabs, 0px) + var(--replay-head, 0px));
   position: fixed;
   left: var(--sp-lg);
   right: var(--sp-lg);
-  bottom: calc(var(--nav-bar-height) + 18px + env(safe-area-inset-bottom, 0px));
+  top: calc(var(--app-vv-top, 0px) + env(safe-area-inset-top, 0px) + var(--toast-chrome, 0px) + 8px);
   z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
@@ -11,13 +12,15 @@
   pointer-events: none;
 }
 
-body[data-page="terminal"] .app-toast-host {
-  top: auto;
-  bottom: var(--terminal-toast-bottom, calc(var(--nav-bar-height) + 96px + env(safe-area-inset-bottom, 0px)));
-  left: var(--terminal-toast-left, var(--sp-lg));
-  right: auto;
-  width: var(--terminal-toast-width, calc(100vw - (var(--sp-lg) * 2)));
-  z-index: calc(var(--z-toast) - 2);
+@media (min-width: 850px) {
+  body:has(nav.topbar) { --toast-tabs: 72px; }
+}
+
+body[data-page="carrot"]:has(.carrot-stage.is-replay #carrotReplayControls:not([hidden])) .app-toast-host {
+  --replay-head: 52px;
+}
+@media (max-width: 700px) {
+  body[data-page="carrot"]:has(.carrot-stage.is-replay #carrotReplayControls:not([hidden])) .app-toast-host { --replay-head: 48px; }
 }
 
 .app-toast {
@@ -35,7 +38,7 @@ body[data-page="terminal"] .app-toast-host {
   font-weight: 600;
   line-height: 1.45;
   opacity: 0;
-  transform: translateY(16px);
+  transform: translateY(-8px);
   transition: opacity 0.2s ease, transform 0.26s cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -68,3 +71,12 @@ body[data-page="terminal"] .app-toast-host {
 .app-toast.is-success .app-toast__icon { background: var(--toast-icon-success); }
 .app-toast.is-warn    .app-toast__icon { background: var(--toast-icon-warn); }
 .app-toast.is-error   .app-toast__icon { background: var(--toast-icon-error); }
+
+body[data-page="carrot"] .app-toast { width: min(70%, 360px); padding: 8px 12px; }
+body[data-page="carrot"] .app-toast__msg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body[data-page="carrot"]:has(#carrotOnroadAlert.is-visible:is(.alert-status--critical, .alert-size--full, .has-text2, .is-long-text1)) .app-toast-host {
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-toast { transition: none; transform: none; }
+}

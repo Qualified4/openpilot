@@ -1,5 +1,7 @@
 "use strict";
 
+import { createToastController } from "../../ui/components/feedback/toast.js";
+
 document.addEventListener("DOMContentLoaded", () => {
   const sessionId = document.documentElement.dataset.sessionId || location.pathname.split("/").pop() || "";
   const els = {
@@ -82,7 +84,6 @@ document.addEventListener("DOMContentLoaded", () => {
     cols: 100,
     remainingDeadlineMs: 0,
     remainingTimer: 0,
-    noticeTimer: 0,
     pinRaf: 0,
     viewerFitRaf: 0,
     outerScrollRaf: 0,
@@ -550,7 +551,7 @@ document.addEventListener("DOMContentLoaded", () => {
       ? t(state.controlGranted ? "allowAll" : "viewOnly")
       : t("approveEach", { seconds: state.commandTimeoutSeconds });
     if (!state.ownerPresent && state.authed) setNotice(t("hostAway"));
-    else if (els.notice.textContent === t("hostAway")) setNotice("");
+    else if (commandNotice.snapshot().message === t("hostAway")) setNotice("");
     if (rawEnabled || approvalEnabled) state.terminal?.focus();
   }
 
@@ -622,14 +623,12 @@ document.addEventListener("DOMContentLoaded", () => {
     scheduleHostTypingRender();
   }
 
+  const commandNotice = createToastController({ host: els.notice });
+
   function setNotice(message, durationMs = 0) {
-    if (state.noticeTimer) clearTimeout(state.noticeTimer);
-    state.noticeTimer = 0;
-    els.notice.textContent = String(message || "");
-    els.notice.hidden = !message;
-    if (message && durationMs > 0) {
-      state.noticeTimer = window.setTimeout(() => setNotice(""), durationMs);
-    }
+    // A command outcome replaces the pending approval for that command.
+    commandNotice.dismiss({ immediate: true });
+    if (message) commandNotice.show(message, { duration: durationMs, persistent: durationMs === 0 });
   }
 
   // Anchor the PIN overlay to the browser's actual visible rectangle. This

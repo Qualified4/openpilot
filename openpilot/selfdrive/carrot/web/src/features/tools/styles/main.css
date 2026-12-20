@@ -229,18 +229,12 @@
 }
 
 .tools-progress {
-  position: relative;
-  width: 100%;
+  position: absolute;
+  inset: auto 0 0;
   height: 4px;
-  margin: 0 0 var(--sp-md);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--md-stroke-soft) 26%, transparent);
+  background: var(--md-stroke-soft);
   overflow: hidden;
-}
-
-.tools-progress[hidden] {
-  display: block;
-  visibility: visible;
 }
 
 .tools-progress__bar {
@@ -248,21 +242,10 @@
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, color-mix(in srgb, var(--md-primary) 58%, transparent), var(--md-primary));
-  transition: width 180ms ease, transform 220ms ease, opacity 180ms ease;
 }
 
-.tools-progress.is-indeterminate .tools-progress__bar {
-  width: 34%;
-  animation: tools-progress-sweep 1.1s linear infinite;
-}
-
-@keyframes tools-progress-sweep {
-  0% {
-    transform: translateX(-120%);
-  }
-  100% {
-    transform: translateX(320%);
-  }
+.tools-progress.is-indeterminate {
+  visibility: hidden;
 }
 
 /* Tools notifications: shared dock and landscape log panel baseline. */
@@ -294,10 +277,6 @@
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0) scale(1);
-}
-
-.page--tools.tools-log-attention .tools-meta__status {
-  color: var(--md-primary);
 }
 
 .page--tools.page-transitioning .tools-console-shell,
@@ -462,7 +441,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tools-meta__status.is-overflowing .tools-meta__statusTrack,
   .tools-console-shell,
   .tools-console-log {
     animation: none;
@@ -618,7 +596,7 @@
   white-space: nowrap;
 }
 
-/* Job state mark: spinner while running, check when done, error mark on failure. */
+/* Job state mark: ring while running, check when done, error mark on failure. */
 .tools-console-log__status {
   flex: 0 0 auto;
   align-self: center;
@@ -641,7 +619,6 @@
 .tools-console-log__status[data-status="running"] {
   border: 2px solid color-mix(in srgb, var(--md-primary) 24%, transparent);
   border-top-color: var(--md-primary);
-  animation: tools-status-spin .9s linear infinite;
 }
 
 .tools-console-log__status[data-status="done"] {
@@ -652,12 +629,6 @@
 .tools-console-log__status[data-status="failed"] {
   background: var(--md-error);
   color: var(--md-on-error);
-}
-
-@keyframes tools-status-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /* A running installer's step: one line updated in place. */
@@ -698,33 +669,12 @@
 }
 
 .tools-console-log__progressTrack.is-indeterminate .tools-console-log__progressBar {
-  width: 34%;
-  animation: tools-progress-sweep 1.1s linear infinite;
+  visibility: hidden;
 }
 
 .tools-console-log__progressPercent {
   font-variant-numeric: tabular-nums;
   font-weight: 700;
-}
-
-/* An update in progress is not an error: neutral, pulsing badge. */
-.git-pull-btn .git-pull-btn__badge[data-state="waiting"] {
-  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
-  color: var(--md-on-surface-var);
-  animation: git-pull-badge-wait 1.2s ease-in-out infinite;
-}
-
-@keyframes git-pull-badge-wait {
-  50% {
-    opacity: .45;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .tools-console-log__status[data-status="running"],
-  .git-pull-btn .git-pull-btn__badge[data-state="waiting"] {
-    animation: none;
-  }
 }
 
 .tools-console-log__cardBody {
@@ -923,7 +873,7 @@
     --tools-console-inline: 16px;
     display: grid;
     grid-template-columns: minmax(0, 1fr) clamp(340px, 32vw, 460px);
-    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     column-gap: 20px;
     align-items: stretch;
     height: var(--tools-page-height);
@@ -937,26 +887,9 @@
     display: none !important;
   }
 
-  .page--tools > #toolsMeta {
-    grid-column: 1;
-    grid-row: 1;
-    align-self: start;
-    height: 32px;
-    min-height: 32px;
-    max-height: 32px;
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  .page--tools > #toolsProgress {
-    grid-column: 1;
-    grid-row: 2;
-    margin-bottom: 8px;
-  }
-
   .page--tools > .tools-scroll-stack {
     grid-column: 1;
-    grid-row: 3;
+    grid-row: 1;
     min-height: 0;
     overflow-y: auto;
     padding-bottom: var(--tools-content-end-gap);
@@ -970,7 +903,7 @@
     top: auto;
     bottom: auto;
     grid-column: 2;
-    grid-row: 1 / span 3;
+    grid-row: 1;
     width: auto;
     min-height: 0;
     max-height: calc(100% - var(--tools-page-gutter-block));
@@ -1154,20 +1087,6 @@
     --tools-detail-duration: 360ms;
     --tools-log-scroll-gap: 6px;
     --tools-detail-scroll-gap: 10px;
-  }
-
-  .page--tools > #toolsMeta {
-    height: 32px;
-    min-height: 32px;
-    max-height: 32px;
-    margin-bottom: 8px;
-    overflow: visible;
-    align-items: center;
-    line-height: 1.2;
-  }
-
-  .page--tools > #toolsProgress {
-    margin-bottom: 10px;
   }
 
   .page--tools > .tools-console-dock {
