@@ -442,14 +442,14 @@
 
 #appDialogConfirm.btn--filled {
   background: var(--md-action-filled);
-  border-color: color-mix(in srgb, var(--md-action-filled) 78%, var(--md-outline-var));
+  border-color: var(--nordic-fill-border, color-mix(in srgb, var(--md-action-filled) 78%, var(--md-outline-var)));
   color: var(--md-on-action-filled);
   box-shadow: none;
 }
 @media (hover: hover) and (pointer: fine) {
   #appDialogConfirm.btn--filled:hover {
     background: color-mix(in srgb, var(--md-action-filled) 88%, #fff);
-    border-color: color-mix(in srgb, var(--md-action-filled) 84%, var(--md-outline-var));
+    border-color: var(--nordic-fill-border, color-mix(in srgb, var(--md-action-filled) 84%, var(--md-outline-var)));
     color: var(--md-on-action-filled);
   }
 }

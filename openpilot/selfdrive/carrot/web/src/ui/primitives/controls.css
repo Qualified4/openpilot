@@ -57,8 +57,8 @@
 }
 
 .c-switch__input:checked + .c-switch__track {
-  border-color: color-mix(in srgb, var(--md-primary) 74%, var(--md-outline-var));
-  background: color-mix(in srgb, var(--md-primary) 80%, var(--md-surface-cont-h));
+  border-color: var(--nordic-switch-border-on, color-mix(in srgb, var(--md-primary) 74%, var(--md-outline-var)));
+  background: var(--nordic-switch-track-on, color-mix(in srgb, var(--md-primary) 80%, var(--md-surface-cont-h)));
 }
 
 .c-switch__input:checked + .c-switch__track::after {
@@ -126,7 +126,7 @@
 
 .btn {
   padding: 10px 20px;
-  border: 1px solid color-mix(in srgb, var(--md-outline-var) 46%, transparent);
+  border: 1px solid var(--btn-border, color-mix(in srgb, var(--md-outline-var) 46%, transparent));
   background: var(--md-surface-cont-h);
   color: var(--md-on-surface);
   border-radius: var(--control-radius);
@@ -140,7 +140,7 @@
 }
 @media (hover: hover) and (pointer: fine) {
   .btn:hover {
-    border-color: color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var));
+    border-color: var(--btn-border-hover, color-mix(in srgb, var(--md-primary) 38%, var(--md-outline-var)));
     background: color-mix(in srgb, var(--md-surface-cont-h) 88%, var(--md-primary));
     outline: none;
   }
@@ -152,9 +152,9 @@
 }
 
 .btn.active {
-  border-color: color-mix(in srgb, var(--md-primary) 48%, var(--md-outline-var));
+  border-color: color-mix(in srgb, var(--nordic-ink, var(--md-primary)) 48%, var(--md-outline-var));
   background: var(--md-primary-state);
-  color: var(--md-primary);
+  color: var(--nordic-ink, var(--md-primary));
   font-weight: 850;
 }
 
@@ -187,7 +187,7 @@
 .btn--filled,
 .smallBtn.btn--filled {
   background: var(--md-action-filled);
-  border-color: color-mix(in srgb, var(--md-action-filled) 78%, var(--md-outline-var));
+  border-color: var(--nordic-fill-border, color-mix(in srgb, var(--md-action-filled) 78%, var(--md-outline-var)));
   color: var(--md-on-action-filled);
 }
 

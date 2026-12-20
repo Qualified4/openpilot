@@ -182,9 +182,9 @@
 .setting-search-section__body {
   overflow: hidden;
   background: var(--md-surface-cont);
-  border: 1px solid color-mix(in srgb, var(--md-outline-var) 22%, transparent);
+  border: 1px solid var(--nordic-card-border, color-mix(in srgb, var(--md-outline-var) 22%, transparent));
   border-radius: var(--r-xl);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--nordic-card-shadow, var(--shadow-1));
 }
 
 /* ── Inline field (group-list slot) ──────────────────────────────── */

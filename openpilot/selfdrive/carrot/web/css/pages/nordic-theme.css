@@ -8,9 +8,23 @@ html[data-theme="light"] {
   --nordic-secondary: #525866;
   /* Deeper inks keep small labels above 4.5:1 on secondary surfaces. */
   --nordic-muted: #626978;
-  --nordic-accent: #865403;
-  --nordic-mark: #b57409;
-  --nordic-tint: #f7ecd9;
+  --nordic-fill: #ffab3d;
+  --nordic-fill-pressed: #e5962c;
+  --nordic-fill-border: transparent;
+  --nordic-on-fill: #241805;
+  --nordic-ink: #924400;
+  --nordic-accent: var(--nordic-ink);
+  --nordic-mark: #c56100;
+  --nordic-tint: #fff1db;
+  --nordic-card-shadow: none;
+  --nordic-card-border: var(--nordic-line);
+  --nordic-progress-bar: var(--nordic-mark);
+  --nordic-switch-track-on: var(--nordic-mark);
+  --nordic-switch-border-on: var(--nordic-mark);
+  --nordic-update-wash-1: color-mix(in srgb, var(--nordic-fill) 8%, transparent);
+  --nordic-update-wash-2: color-mix(in srgb, var(--nordic-fill) 4%, transparent);
+  --nordic-update-border: var(--nordic-card-border);
+  --nordic-accent-border: color-mix(in srgb, var(--nordic-fill) 40%, transparent);
   --nordic-road-line: #747b8a;
   --nordic-ok: #306744;
   --nordic-car-body-hi: #fff;
@@ -40,7 +54,13 @@ html[data-theme="light"] {
   --md-surface-cont-h: var(--nordic-raised);
   --md-on-surface: var(--nordic-text);
   --md-on-surface-var: var(--nordic-secondary);
-  --md-primary: var(--nordic-accent);
+  /* Preserve pre-change --md-primary on :root for terminal cursor readCssVar(). */
+  --nordic-data-primary: #865403;
+  --md-primary: var(--nordic-data-primary);
+  --md-primary-state: var(--nordic-tint);
+  --md-primary-state-soft: var(--nordic-tint);
+  --md-primary-state-strong: color-mix(in srgb, var(--nordic-ink) 22%, var(--md-surface-cont-hh));
+  --focus-ring-color: color-mix(in srgb, var(--nordic-ink) 80%, transparent);
   --md-outline: var(--nordic-muted);
   --md-stroke-soft: var(--nordic-line);
   --md-surface-container: var(--nordic-surface);
@@ -48,13 +68,13 @@ html[data-theme="light"] {
   --md-surface-cont-hh: #e3e6eb;
   --md-surface-bright: var(--nordic-surface);
   --md-stroke-strong: #747b8a;
-  --md-action-filled: #e5a93b;
-  --md-on-action-filled: var(--nordic-text);
+  --md-action-filled: var(--nordic-fill);
+  --md-on-action-filled: var(--nordic-on-fill);
   --md-on-primary: #fff;
   --md-success: var(--nordic-ok);
   --md-success-strong: var(--nordic-ok);
-  --md-warning: var(--nordic-accent);
-  --md-warning-strong: var(--nordic-accent);
+  --md-warning: #865403;
+  --md-warning-strong: #865403;
   --md-info: #215e82;
   --md-info-strong: var(--md-info);
   --md-error: #a1282f;
@@ -77,4 +97,13 @@ html[data-theme="light"] {
   --setting-disabled-surface-bottom: var(--nordic-raised);
   --setting-disabled-surface-top-hover: var(--nordic-raised);
   --setting-disabled-surface-bottom-hover: var(--nordic-raised);
+}
+
+/* Role split: UI controls under body inherit B-plan ink, while out-of-scope data/graph containers keep pre-change primary. */
+html[data-theme="light"] body {
+  --md-primary: var(--nordic-ink);
+}
+
+html[data-theme="light"] :is(.telemetry-graph, .telemetry-graphs, .telemetry-forward, .drive-insights, .replay-insights, .replay-stage) {
+  --md-primary: var(--nordic-data-primary);
 }

@@ -22,7 +22,7 @@
 
 .app-progress__value {
   flex: 0 0 auto;
-  color: var(--md-primary);
+  color: var(--nordic-ink, var(--md-primary));
   font-size: var(--fs-title-xs);
   font-weight: 900;
   font-variant-numeric: tabular-nums;
@@ -39,42 +39,42 @@
   box-sizing: border-box;
   border: 0;
   border-radius: var(--r-round);
-  background: color-mix(in srgb, var(--md-primary) 14%, var(--md-surface-cont-h));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--md-primary) 18%, transparent);
+  background: color-mix(in srgb, var(--nordic-mark, var(--md-primary)) 14%, var(--md-surface-cont-h));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nordic-mark, var(--md-primary)) 18%, transparent);
 }
 
 .app-progress__track::-webkit-progress-bar {
   border-radius: inherit;
-  background: color-mix(in srgb, var(--md-primary) 14%, var(--md-surface-cont-h));
+  background: color-mix(in srgb, var(--nordic-mark, var(--md-primary)) 14%, var(--md-surface-cont-h));
 }
 
 .app-progress__track::-webkit-progress-value {
   border-radius: inherit;
-  background: linear-gradient(
+  background: var(--nordic-progress-bar, linear-gradient(
     90deg,
     color-mix(in srgb, var(--md-primary) 76%, var(--md-action-filled)),
     var(--md-primary)
-  );
-  box-shadow: 0 0 8px color-mix(in srgb, var(--md-primary) 62%, transparent);
+  ));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--nordic-mark, var(--md-primary)) 62%, transparent);
   transition: width var(--motion-medium) var(--ease-linear);
 }
 
 .app-progress__track::-moz-progress-bar {
   border-radius: inherit;
-  background: linear-gradient(
+  background: var(--nordic-progress-bar, linear-gradient(
     90deg,
     color-mix(in srgb, var(--md-primary) 76%, var(--md-action-filled)),
     var(--md-primary)
-  );
-  box-shadow: 0 0 8px color-mix(in srgb, var(--md-primary) 62%, transparent);
+  ));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--nordic-mark, var(--md-primary)) 62%, transparent);
   transition: width var(--motion-medium) var(--ease-linear);
 }
 
 .app-progress__track:indeterminate {
   background:
-    linear-gradient(90deg, transparent 0 22%, var(--md-primary) 40% 60%, transparent 78% 100%)
+    linear-gradient(90deg, transparent 0 22%, var(--nordic-mark, var(--md-primary)) 40% 60%, transparent 78% 100%)
     0 0 / 220% 100% no-repeat,
-    color-mix(in srgb, var(--md-primary) 14%, var(--md-surface-cont-h));
+    color-mix(in srgb, var(--nordic-mark, var(--md-primary)) 14%, var(--md-surface-cont-h));
   animation: app-progress-indeterminate 1.05s var(--ease-linear) infinite;
 }
 

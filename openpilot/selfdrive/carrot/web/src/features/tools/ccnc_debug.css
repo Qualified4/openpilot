@@ -18,5 +18,5 @@
 .ccnc-debug-slider [data-dir="-1"] { grid-area: minus; }
 .ccnc-debug-slider [data-dir="1"] { grid-area: plus; justify-self: start; }
 .ccnc-debug-slider .smallBtn { min-width: 44px; padding: 0 12px; }
-.ccnc-debug-slider input[type="range"] { grid-area: range; width: 100%; min-width: 0; height: 32px; accent-color: var(--md-primary); }
+.ccnc-debug-slider input[type="range"] { grid-area: range; width: 100%; min-width: 0; height: 32px; accent-color: var(--nordic-mark, var(--md-primary)); }
 .ccnc-debug pre { max-height: 380px; overflow: auto; }

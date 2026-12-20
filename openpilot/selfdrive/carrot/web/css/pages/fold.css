@@ -85,7 +85,7 @@ nav.topbar button.fold-bell { width: 44px; min-width: 44px; border: none; backgr
 #foldMenu { order: 1; }
 #foldMenu::before { content: "•••"; font-size: 15px; letter-spacing: 3px; }
 .fold-bell { position: relative; }
-body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; position: absolute; border-radius: 50%; width: 7px; height: 7px; top: 8px; right: 8px; background: var(--nordic-accent); }
+body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; position: absolute; border-radius: 50%; width: 7px; height: 7px; top: 8px; right: 8px; background: var(--nordic-mark, var(--nordic-accent)); }
 #pageHome { width: 100%; max-width: 1600px; padding: 0 var(--fold-edge); }
 .fold-home, .fold-summary, .fold-device { display: grid; min-width: 0; gap: var(--fold-gap); }
 .fold-home-header, #pageTools .nordic-device-header, #carrotTabContent > .nordic-page-header {
@@ -113,7 +113,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 #foldModelName { display: block; font-size: 18px; overflow-wrap: anywhere; }
 #foldModelName::before { margin-right: 8px; color: var(--nordic-secondary); }
 #nordicHomeActiveModel { color: var(--nordic-secondary); font-size: 14px; }
-#nordicLiveDrive { margin: 0; flex: none; width: auto; padding-inline: 20px; min-height: 48px; border-radius: 12px; background: var(--nordic-accent); color: #211704; font-size: 16px; gap: 8px; }
+#nordicLiveDrive { margin: 0; flex: none; width: auto; padding-inline: 20px; min-height: 48px; border-radius: 12px; --btn-border: var(--nordic-fill-border); --btn-border-hover: var(--nordic-fill-border); background: var(--nordic-fill, var(--nordic-accent)); color: var(--nordic-on-fill, #211704); font-size: 16px; gap: 8px; }
 .nordic-quick header { min-height: 52px; justify-content: space-between; }
 .fold-home h2 { margin: 0; font-size: 18px; letter-spacing: -.025em; }
 #foldSettings { color: var(--nordic-secondary); font-size: 14px; }
@@ -140,8 +140,8 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 .nordic-latest:not([open]) summary { font-size: 0; height: 100%; }
 .nordic-latest:not([open]) summary::marker { content: ""; }
 .nordic-latest:not([open]) summary::after { content: "⌄"; display: block; text-align: center; font-size: 14px; color: var(--nordic-accent); transform: translateY(14px); }
-.fold-home .fold-software[data-update-active="true"], #pageTools #updateCard:has(#btnGitForceSync:not([hidden])) { background: linear-gradient(120deg, #e8a23414, #e8a23409), var(--nordic-surface); border-color: #e8a23435; }
-#nordicHomeUpdate[data-update-active="true"] button.btn, #pageTools #btnGitForceSync { color: var(--nordic-accent); border-color: #e8a23433; background: var(--nordic-tint); white-space: nowrap; }
+.fold-home .fold-software[data-update-active="true"], #pageTools #updateCard:has(#btnGitForceSync:not([hidden])) { background: linear-gradient(120deg, var(--nordic-update-wash-1, #e8a23414), var(--nordic-update-wash-2, #e8a23409)), var(--nordic-surface); border-color: var(--nordic-update-border, #e8a23435); }
+#nordicHomeUpdate[data-update-active="true"] button.btn, #pageTools #btnGitForceSync { color: var(--nordic-accent); border-color: var(--nordic-update-border, #e8a23433); background: var(--nordic-tint); white-space: nowrap; }
 #pageTools { --tools-content-end-gap: var(--fold-end-gap); --tools-page-gutter-block: 0px; --tools-page-gutter-inline: var(--fold-edge); }
 #pageTools .tools-scroll-stack { padding-inline: 0; }
 #pageTools .fold-device { display: contents; }
@@ -163,10 +163,10 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 .fold-car img { display: block; width: 88%; height: clamp(112px,18dvh,160px); margin: 0 auto; object-fit: contain; object-position: center bottom; filter: drop-shadow(0 6px 6px #0005); }
 .fold-car:not([hidden]) + .nordic-sedan { display: none; }
 .fold-car::after { content: ""; position: absolute; bottom: 0; left: 8%; right: 8%; height: 1px; background: var(--nordic-road-line); }
-.fold-car::before { content: ""; position: absolute; bottom: -12px; width: 100%; height: 24px; background: radial-gradient(ellipse at center, var(--nordic-accent), transparent 62%); opacity: .25; }
+.fold-car::before { content: ""; position: absolute; bottom: -12px; width: 100%; height: 24px; background: radial-gradient(ellipse at center, var(--nordic-fill, var(--nordic-accent)), transparent 62%); opacity: .25; }
 #nordicHero[data-drive=offline] .fold-car::before { opacity: 0; }
 #nordicHero[data-drive=onroad] .fold-car::before { opacity: .55; }
-#nordicHero[data-egpu=active] .fold-car::after { background: var(--nordic-accent); }
+#nordicHero[data-egpu=active] .fold-car::after { background: var(--nordic-mark, var(--nordic-accent)); }
 .fold-lead { filter: grayscale(.8) brightness(.72); }
 .fold-services { padding: 0 20px; background: var(--nordic-surface); border: 1px solid var(--nordic-line); border-radius: 18px; }
 .fold-services button:not(.btn) { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; min-height: 56px; text-align: left; font-size: 15px; }
@@ -174,9 +174,9 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 .fold-services button::before,.fold-services span { color: var(--nordic-secondary); }
 .fold-services span { overflow-wrap: anywhere; }
 .fold-services strong { margin-left: auto; font-size: 14px; }
-.fold-services progress { width: 100%; height: 6px; border: none; accent-color: var(--nordic-accent); }
+.fold-services progress { width: 100%; height: 6px; border: none; accent-color: var(--nordic-mark, var(--nordic-accent)); }
 .fold-services progress::-webkit-progress-bar { background: var(--nordic-line); border-radius: 8px; }
-.fold-services progress::-webkit-progress-value { background: var(--nordic-accent); border-radius: 8px; }
+.fold-services progress::-webkit-progress-value { background: var(--nordic-mark, var(--nordic-accent)); border-radius: 8px; }
 .fold-egpu:has(progress:not([hidden])) strong { color: var(--nordic-accent); }
 .fold-services .fold-vpn svg { flex: none; }
 #pageTools .device-shortcuts { grid-template-columns: repeat(5,minmax(0,1fr)); }
@@ -227,7 +227,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
 }
 #foldCategories button:first-child::before { content: "★ "; }
 #foldCategories button:last-child::before { content: "☷ "; }
-:is(#foldCategories,#foldMore) button[aria-pressed="true"]:not(.btn) { color: var(--nordic-accent); background: var(--nordic-tint); border-color: #e8a23466; }
+:is(#foldCategories,#foldMore) button[aria-pressed="true"]:not(.btn) { color: var(--nordic-accent); background: var(--nordic-tint); border-color: var(--nordic-accent-border, #e8a23466); }
 #pageSetting #foldHardware { width: 100%; display: flex; align-items: center; gap: 8px; padding: 12px 16px; margin: 12px 0; min-height: 56px; }
 #foldHardware span:last-child { margin-left: auto; font-size: 13px; }
 #pageSetting #nordicMaster { border: 1px solid var(--nordic-line); border-radius: 16px; overflow: clip; background: var(--nordic-surface); }
@@ -319,7 +319,7 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
   .fold-options[hidden], .fold-options:not([hidden]) { display: flex; position: absolute; top: 0; right: 0; gap: 12px; margin: 0; }
   .fold-options button:not(.btn) { color: var(--nordic-secondary); font-size: 14px; }
   #pageSetting #nordicMaster button[data-nordic-setting] { min-height: 76px; }
-  #pageSetting #nordicMaster button[aria-current=true] { box-shadow: inset 3px 0 var(--nordic-accent); background: var(--nordic-tint); color: var(--nordic-accent); }
+  #pageSetting #nordicMaster button[aria-current=true] { box-shadow: inset 3px 0 var(--nordic-mark, var(--nordic-accent)); background: var(--nordic-tint); color: var(--nordic-accent); }
   #nordicMaster button[aria-current=true] strong { color: var(--nordic-accent); }
   #pageSetting .setting-screen-items--detail .setting:has(.fold-tuner) { padding: 24px; }
   #pageSetting #settingScreenItems .setting-section-block:has(.fold-tuner) + .setting-context { margin-top: 36px; }

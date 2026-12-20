@@ -113,7 +113,7 @@ nav.topbar .nav-btn.active::before {
   position: absolute;
   inset: 0 22% auto;
   height: 2px;
-  background: var(--nordic-accent);
+  background: var(--nordic-mark, var(--nordic-accent));
 }
 nav.topbar .nordic-wordmark { display: none; }
 
@@ -333,7 +333,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   border-bottom: 1px solid var(--nordic-line);
 }
 #nordicMaster button:last-child { border-bottom: 0; }
-#nordicMaster button[aria-current="true"] { box-shadow: inset 2px 0 var(--nordic-accent); background: var(--nordic-raised); }
+#nordicMaster button[aria-current="true"] { box-shadow: inset 2px 0 var(--nordic-mark, var(--nordic-accent)); background: var(--nordic-raised); }
 
 #pageSetting .setting-inline-search-wrap { min-width: 0; }
 #pageSetting .setting-title-row[role="button"] { min-height: 44px; cursor: pointer; }
@@ -432,8 +432,8 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 .nordic-ticks span, .nordic-ticks i { position: absolute; top: 40px; transform: translateX(-50%); color: var(--nordic-secondary); white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
 .nordic-ticks i { top: 63px; font-style: normal; font-weight: 650; }
 .nordic-ticks i::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; background: var(--nordic-text); }
-.nordic-needle { position: absolute; left: 50%; top: 0; width: 2px; height: 35px; background: var(--nordic-accent); pointer-events: none; }
-.nordic-needle::before { content: ""; position: absolute; inset: 0 auto auto -4px; border: 5px solid transparent; border-top-color: var(--nordic-accent); }
+.nordic-needle { position: absolute; left: 50%; top: 0; width: 2px; height: 35px; background: var(--nordic-mark, var(--nordic-accent)); pointer-events: none; }
+.nordic-needle::before { content: ""; position: absolute; inset: 0 auto auto -4px; border: 5px solid transparent; border-top-color: var(--nordic-mark, var(--nordic-accent)); }
 .nordic-ruler::before, .nordic-ruler::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 38px; z-index: 1; pointer-events: none; background: linear-gradient(90deg, var(--nordic-raised), transparent); }
 .nordic-ruler::after { inset: 0 0 0 auto; rotate: 180deg; }
 .nordic-ends { display: flex; justify-content: space-between; color: var(--nordic-secondary); font-size: .76rem; }
@@ -578,7 +578,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 #nordicMaster strong { flex-shrink: 0; font-size: 13px; font-weight: 500; }
 #nordicMaster [role=switch] strong { position: relative; width: 38px; height: 22px; border-radius: 12px; background: var(--nordic-line); }
 #nordicMaster [role=switch] strong::after { position: absolute; content: ""; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--nordic-text); }
-#nordicMaster [aria-checked=true] strong { background: var(--nordic-accent); }
+#nordicMaster [aria-checked=true] strong { background: var(--nordic-mark, var(--nordic-accent)); }
 #nordicMaster [aria-checked=true] strong::after { left: 19px; background: var(--nordic-base); }
 #pageSetting #nordicRecent { position: sticky; top: 0; padding: 8px 0; }
 .v2-device-grid { display: grid; align-items: start; gap: 12px; }
@@ -812,11 +812,11 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
   display: block;
   height: 100%;
   border-radius: 4px;
-  background: var(--nordic-accent);
+  background: var(--nordic-mark, var(--nordic-accent));
   transition: width 180ms ease;
 }
 .dashcam-storage__fill.is-warn {
-  background: var(--nordic-accent);
+  background: var(--nordic-mark, var(--nordic-accent));
 }
 .dashcam-storage__fill.is-danger {
   background: var(--md-error);
@@ -844,7 +844,7 @@ html[data-theme="light"] .nordic-car-wheel-housing { display: inline; fill: var(
 .nordic-theme-row { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--nordic-line); }
 .nordic-theme-row select { min-height: 44px; padding: 0 12px; border: 1px solid var(--nordic-line); border-radius: 8px; background: var(--nordic-surface); color: var(--nordic-text); font: inherit; }
 
-html[data-theme="light"] :is(.v2-card,.nordic-card) { box-shadow: var(--shadow-1); }
+html[data-theme="light"] :is(.v2-card,.nordic-card) { box-shadow: var(--nordic-card-shadow); }
 html[data-theme="light"] .nordic-unsent { background: var(--nordic-surface); border-color: var(--nordic-line); }
 html[data-theme="light"] .egpu-model-card__state { color: var(--nordic-accent); background: var(--nordic-tint); }
 html[data-theme="light"] .egpu-model-card[data-state="compiled"] .egpu-model-card__state { color: var(--md-success); background: var(--md-success-cont); }
@@ -852,11 +852,11 @@ html[data-theme="light"] :is(.egpu-model-card[data-state="error"] .egpu-model-ca
 html[data-theme="light"] .terminal-support-open.has-pending { color: var(--md-warning); }
 html[data-theme="light"] :is(.terminal-head,.terminal-xterm,.terminal-shell,.terminal-screen) { background: var(--nordic-surface); }
 
-html[data-theme="light"] { accent-color: var(--nordic-accent); }
+html[data-theme="light"] { accent-color: var(--nordic-mark); }
 html[data-theme="light"] nav.topbar .nav-btn.active::before { background: var(--nordic-mark); }
 html[data-theme="light"] .intro { --md-outline-var: var(--nordic-secondary); }
 html[data-theme="light"] #pageSetting .setting-doc-markdown pre { background: var(--nordic-raised); }
-html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-action-filled); color: var(--md-on-action-filled); }
+html[data-theme="light"] .ui-action-grid > .btn--filled { background: var(--md-action-filled); border-color: var(--nordic-fill-border); color: var(--md-on-action-filled); }
 #appDialogConfirm:disabled { background: var(--nordic-raised); color: var(--nordic-muted); cursor: default; }
 
 /* The four primary views share one search entry and one set of panels. */
@@ -1070,7 +1070,7 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
   .hybrid-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .hybrid-steps [data-complete="true"] { color: var(--nordic-ok); }
-.hybrid-warning { border-inline-start: 2px solid var(--nordic-accent); padding: 8px; }
+.hybrid-warning { border-inline-start: 2px solid var(--nordic-mark, var(--nordic-accent)); padding: 8px; }
 .hybrid-tuner-entry {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -1088,6 +1088,8 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 .hybrid-tuner-entry p:empty { display: none; }
 .hybrid-primary.btn:not(:disabled),
 .nordic-update-actions #btnGitPull.has-updates:not(:disabled) {
+  --btn-border: var(--nordic-fill-border);
+  --btn-border-hover: var(--nordic-fill-border);
   background: var(--md-action-filled);
   color: var(--md-on-action-filled);
   font-weight: 700;

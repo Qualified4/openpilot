@@ -7,12 +7,12 @@
   --tools-device-info-row-padding: var(--sp-sm) var(--sp-md);
   --tools-device-info-radius: var(--r-md);
   --tools-device-info-value-size: var(--fs-label-sm);
-  --tools-device-info-border: color-mix(in srgb, var(--md-outline-var) 46%, transparent);
+  --tools-device-info-border: var(--nordic-card-border, color-mix(in srgb, var(--md-outline-var) 46%, transparent));
   --tools-device-info-surface: color-mix(in srgb, var(--md-surface-cont) 86%, transparent);
-  --tools-device-info-hero-surface: color-mix(in srgb, var(--md-primary) 10%, var(--md-surface-cont-h));
-  --tools-device-info-hero-border: color-mix(in srgb, var(--md-primary) 30%, var(--md-outline-var));
+  --tools-device-info-hero-surface: color-mix(in srgb, var(--nordic-ink, var(--md-primary)) 10%, var(--md-surface-cont-h));
+  --tools-device-info-hero-border: var(--nordic-card-border, color-mix(in srgb, var(--md-primary) 30%, var(--md-outline-var)));
   --tools-device-info-mark-surface: var(--md-primary-state);
-  --tools-device-info-mark-color: var(--md-primary);
+  --tools-device-info-mark-color: var(--nordic-ink, var(--md-primary));
   --tools-device-info-code-color: var(--md-on-surface);
   display: grid;
   gap: var(--tools-device-info-section-gap);

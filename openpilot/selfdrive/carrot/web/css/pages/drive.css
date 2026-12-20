@@ -322,7 +322,7 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
 }
 
 .vision-start-overlay .btn--filled {
-  border-color: color-mix(in srgb, var(--md-primary) 82%, rgba(255, 255, 255, 0.22));
+  border-color: var(--nordic-fill-border, color-mix(in srgb, var(--md-primary) 82%, rgba(255, 255, 255, 0.22)));
   background: var(--md-action-filled);
   color: var(--md-on-action-filled);
   box-shadow:
@@ -333,7 +333,7 @@ body[data-page="carrot"] #driveHudCard.is-vision-hud-suppressed {
 
 @media (hover: hover) and (pointer: fine) {
   .vision-start-overlay .btn--filled:hover {
-    border-color: color-mix(in srgb, var(--md-primary) 90%, rgba(255, 255, 255, 0.28));
+    border-color: var(--nordic-fill-border, color-mix(in srgb, var(--md-primary) 90%, rgba(255, 255, 255, 0.28)));
     background: var(--md-action-filled);
   }
 }
@@ -1119,7 +1119,7 @@ body[data-page="carrot"] #driveHudCard.driveHudCard--loading {
 
 .web-sound-dialog__volume-slider {
   width: 100%;
-  accent-color: var(--md-primary);
+  accent-color: var(--nordic-mark, var(--md-primary));
 }
 
 .web-sound-dialog__sample {

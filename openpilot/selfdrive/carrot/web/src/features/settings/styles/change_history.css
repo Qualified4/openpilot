@@ -71,7 +71,7 @@
 }
 
 .setting-history-detail__row:first-child .setting-history-detail__marker {
-  background: var(--md-primary);
+  background: var(--nordic-mark, var(--md-primary));
 }
 
 .setting-history-detail__main {

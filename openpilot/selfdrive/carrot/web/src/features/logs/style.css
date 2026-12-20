@@ -61,8 +61,8 @@
   --segmented-control-hover-border: transparent;
   --segmented-control-hover-fg: var(--md-on-surface);
   --segmented-control-selected-border: transparent;
-  --segmented-control-selected-bg: var(--md-primary);
-  --segmented-control-selected-fg: var(--md-on-primary);
+  --segmented-control-selected-bg: var(--nordic-fill, var(--md-primary));
+  --segmented-control-selected-fg: var(--nordic-on-fill, var(--md-on-primary));
   width: auto;
   flex: 1 1 auto;
   border-radius: var(--logs-tab-track-radius);
@@ -173,7 +173,7 @@
   max-width: min(100%, 360px);
   margin: 0 auto;
   padding: 14px 18px;
-  border: 1px solid color-mix(in srgb, var(--md-outline-var) 28%, transparent);
+  border: 1px solid var(--nordic-card-border, color-mix(in srgb, var(--md-outline-var) 28%, transparent));
   border-radius: 8px;
   background: color-mix(in srgb, var(--md-surface-cont) 46%, transparent);
   color: var(--md-on-surface);
@@ -514,7 +514,7 @@
   position: absolute;
   inset: 8px 20%;
   border-radius: inherit;
-  background: var(--md-primary);
+  background: var(--nordic-mark, var(--md-primary));
   opacity: 0;
   transition: opacity 160ms ease-out;
 }
@@ -593,7 +593,7 @@
 .dashcam-segment-check input {
   width: 20px;
   height: 20px;
-  accent-color: var(--md-primary);
+  accent-color: var(--nordic-mark, var(--md-primary));
 }
 
 .dashcam-segment-inline-check {
@@ -608,7 +608,7 @@
 .dashcam-segment-inline-check input {
   width: 18px;
   height: 18px;
-  accent-color: var(--md-primary);
+  accent-color: var(--nordic-mark, var(--md-primary));
 }
 
 .dashcam-segment-body {
@@ -724,7 +724,7 @@
   position: relative;
   overflow: hidden;
   border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--md-outline-var) 36%, transparent);
+  border: 1px solid var(--nordic-card-border, color-mix(in srgb, var(--md-outline-var) 36%, transparent));
   background: var(--md-surface-cont-h);
   opacity: 0;
   transform: translateY(12px);
@@ -1082,7 +1082,7 @@
   height: 22px;
   margin: 10px auto 2px;
   border: 2px solid color-mix(in srgb, var(--md-outline-var) 48%, transparent);
-  border-top-color: var(--md-primary);
+  border-top-color: var(--nordic-mark, var(--md-primary));
   border-radius: 999px;
   animation: screenrecord-loading-spin .78s linear infinite;
 }
@@ -1101,7 +1101,7 @@
   gap: 10px;
   padding: 8px 10px;
   border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--md-outline-var) 44%, transparent);
+  border: 1px solid var(--nordic-card-border, color-mix(in srgb, var(--md-outline-var) 44%, transparent));
   background: var(--md-surface-cont-h);
   color: var(--md-on-surface);
   cursor: pointer;

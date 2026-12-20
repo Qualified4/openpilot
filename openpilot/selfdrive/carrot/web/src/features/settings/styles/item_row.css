@@ -265,7 +265,7 @@
 
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-slider__input {
   width: 100%;
-  accent-color: var(--md-primary);
+  accent-color: var(--nordic-mark, var(--md-primary));
   /* Vertical gestures stay with the scrolling list; only horizontal drags
      reach the slider. Without this a scroll that starts on the track moves
      the value, which is worst for parameters whose thumb sits mid-range. */

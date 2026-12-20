@@ -344,8 +344,8 @@ body.support-terminal-dialog-open .app-toast-host {
   height: 7px;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: var(--md-primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 18%, transparent);
+  background: var(--nordic-mark, var(--md-primary));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--nordic-mark, var(--md-primary)) 18%, transparent);
   animation: terminalTypingPresence 1400ms ease-in-out infinite;
 }
 
@@ -454,7 +454,7 @@ body.support-terminal-dialog-open .app-toast-host {
   border: 1px solid var(--popup-item-active-border);
   border-radius: var(--popup-item-radius);
   background: var(--popup-item-active-bg);
-  box-shadow: var(--shadow-1);
+  box-shadow: var(--nordic-card-shadow, var(--shadow-1));
 }
 
 .terminal-approval--status {

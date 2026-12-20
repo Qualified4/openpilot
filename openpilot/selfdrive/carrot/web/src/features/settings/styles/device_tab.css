@@ -36,8 +36,8 @@
 }
 
 .setting-tab.is-active {
-  background: var(--md-primary);
-  color: var(--md-on-primary);
+  background: var(--nordic-fill, var(--md-primary));
+  color: var(--nordic-on-fill, var(--md-on-primary));
 }
 
 .setting-tab:active {

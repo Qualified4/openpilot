@@ -176,7 +176,7 @@
 .c-state-surface__action--primary,
 .c-state-surface__action:where([data-tone="primary"]) {
   background: var(--md-action-filled);
-  border-color: color-mix(in srgb, var(--md-action-filled) 78%, var(--md-outline-var));
+  border-color: var(--nordic-fill-border, color-mix(in srgb, var(--md-action-filled) 78%, var(--md-outline-var)));
   color: var(--md-on-action-filled);
 }
 
@@ -225,7 +225,7 @@
   border-left-width: 3px;
   border-radius: var(--r-md);
   background: color-mix(in srgb, var(--md-surface-cont-h) 94%, transparent);
-  box-shadow: 0 8px 24px #00000052;
+  box-shadow: var(--nordic-card-shadow, 0 8px 24px #00000052);
   text-align: left;
   pointer-events: auto;
 }

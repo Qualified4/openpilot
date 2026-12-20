@@ -400,9 +400,9 @@
 }
 
 .setting-toolbar-action--primary {
-  border-color: color-mix(in srgb, var(--md-primary) 76%, var(--md-outline-var));
-  background: var(--md-primary);
-  color: var(--md-on-primary);
+  border-color: var(--nordic-fill-border, color-mix(in srgb, var(--md-primary) 76%, var(--md-outline-var)));
+  background: var(--nordic-fill, var(--md-primary));
+  color: var(--nordic-on-fill, var(--md-on-primary));
 }
 
 .setting-toolbar-action--danger {
@@ -501,7 +501,7 @@
 
 .setting-group-card__title {
   padding: 0 2px;
-  color: var(--md-primary);
+  color: var(--nordic-ink, var(--md-primary));
   font-size: var(--fs-title-sm);
   font-weight: 900;
   letter-spacing: 0;

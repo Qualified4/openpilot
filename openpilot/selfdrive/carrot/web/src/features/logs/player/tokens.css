@@ -1,9 +1,9 @@
 .dashcam-player-dialog,
 .dashcam-segment-read-status {
-  --logs-player-status-reading-surface: var(--md-primary);
-  --logs-player-status-reading-ink: var(--md-on-primary);
+  --logs-player-status-reading-surface: var(--nordic-fill, var(--md-primary));
+  --logs-player-status-reading-ink: var(--nordic-on-fill, var(--md-on-primary));
   --logs-player-status-recent-surface: var(--md-primary-state-soft);
-  --logs-player-status-recent-ink: var(--md-primary);
+  --logs-player-status-recent-ink: var(--nordic-ink, var(--md-primary));
   --logs-player-status-recent-border: color-mix(in srgb, var(--md-primary) 36%, transparent);
 }
 
@@ -25,7 +25,7 @@
   --logs-player-section-padding-block: var(--sp-sm);
   --logs-player-summary-gap: var(--sp-sm);
   --logs-player-summary-count-surface: var(--md-primary-state-soft);
-  --logs-player-summary-count-ink: var(--md-primary);
+  --logs-player-summary-count-ink: var(--nordic-ink, var(--md-primary));
   --logs-player-summary-muted: var(--md-on-surface-var);
   --logs-player-segment-list-gap: var(--sp-xs);
   --logs-player-segment-list-padding: var(--sp-sm);

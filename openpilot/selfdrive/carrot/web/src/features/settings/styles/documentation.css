@@ -2,7 +2,7 @@
 .page--setting :is(#settingScreenItems, #settingInlineSearchResults) .setting-doc-language-fallback {
   margin-bottom: 12px;
   padding: 9px 11px;
-  border-left: 3px solid var(--md-primary);
+  border-left: 3px solid var(--nordic-mark, var(--md-primary));
   border-radius: 0 var(--r-sm) var(--r-sm) 0;
   background: color-mix(in srgb, var(--md-primary) 9%, transparent);
   color: color-mix(in srgb, var(--md-on-surface) 82%, var(--md-on-surface-var));

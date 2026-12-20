@@ -27,7 +27,7 @@
       "kind": "bundle",
       "source": "src/entries/settings.js",
       "path": "js/generated/settings.js",
-      "hash": "86070670b2130d160b6f45e9fca5492c9fb55bbd129be7696413fa3491716d53"
+      "hash": "c8ef6ac794a29059d6a491751f07870611278f8a47782e59c3a18f5124d19314"
     },
     {
       "id": "nordic.runtime",
@@ -41,7 +41,7 @@
       "kind": "bundle",
       "source": "css/pages/shell.css",
       "path": "css/generated/nordic.css",
-      "hash": "c9c02ae2dbb03f0173fdd620d5c492e3238622d6d221c91cdd7f234cc5342a2a"
+      "hash": "4a595ba20f4d5e33db4455d723c3c894e5e3b193fd80590e06d693a5a05ee76c"
     },
     {
       "id": "tools.runtime",
@@ -104,7 +104,7 @@
       "kind": "bundle",
       "source": "src/entries/design_system.css",
       "path": "css/generated/design-system.css",
-      "hash": "7222c6581948f7bf027fbe9aad32ba67613692deba8e2b1ed63d25ca18e3ed33"
+      "hash": "090c522f5935b3827e6958edad06337e0a3bb15cf9ded35fe7afe02c803dbf66"
     },
     {
       "id": "drive.styles",
@@ -125,35 +125,35 @@
       "kind": "bundle",
       "source": "src/entries/settings.css",
       "path": "css/generated/settings.css",
-      "hash": "6cd4a4a7e02e885c2ac7460e083b3ac3b7b7ca0b06e1d75434cb61e613cc8cbe"
+      "hash": "51b4cddd03449fb109891f8d064846ed66d839a3e04592736d0e5c4801ae7575"
     },
     {
       "id": "tools.styles",
       "kind": "bundle",
       "source": "src/entries/tools.css",
       "path": "css/generated/tools.css",
-      "hash": "21509d189d064ded221d6bbde06e09db1bfe837067c0efbf14a5bcd52743420d"
+      "hash": "357d0353396936a649876b1bf79bb23cde34c0a1550e65b3b95f4e79eee4e70f"
     },
     {
       "id": "logs.styles",
       "kind": "bundle",
       "source": "src/entries/logs.css",
       "path": "css/generated/logs.css",
-      "hash": "64a547237fa598dceb05b510972bd851ba5b76683162f2d142841ba873294ed1"
+      "hash": "b7d21a343f76cc363413562a2114aa74904516931d9870da7f138ef393a62f92"
     },
     {
       "id": "terminal.styles",
       "kind": "bundle",
       "source": "src/entries/terminal.css",
       "path": "css/generated/terminal.css",
-      "hash": "3d09fb1883131cd7c3f0f310468a8b3d363a6cec0954b634dc3bf19e3089354d"
+      "hash": "f3fa4c182fd53888eec23402c2932e895f08791312616c12e8c383c351d3a48a"
     },
     {
       "id": "terminal.guest-styles",
       "kind": "bundle",
       "source": "src/entries/terminal_guest.css",
       "path": "css/generated/terminal-guest.css",
-      "hash": "7a236930aaaa4bfd84f60c347dc1023dd27cb01368772a35ecde2768171a4b39"
+      "hash": "4d956b9c65d39c9e4e8f09ec0bd84c1f4957e51d06a3061a33f179227b8e4c6d"
     },
     {
       "id": "intro.styles",

@@ -219,8 +219,8 @@ body:has(.page-transitioning) {
   width: 13px;
   height: 13px;
   border-radius: 999px;
-  border: 2px solid color-mix(in srgb, var(--md-primary) 28%, transparent);
-  border-top-color: var(--md-primary);
+  border: 2px solid color-mix(in srgb, var(--nordic-mark, var(--md-primary)) 28%, transparent);
+  border-top-color: var(--nordic-mark, var(--md-primary));
   background: color-mix(in srgb, var(--md-surface-cont) 88%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--md-surface) 70%, transparent);
   pointer-events: none;

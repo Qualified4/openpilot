@@ -4,13 +4,13 @@
   --route-summary-section-gap: var(--sp-sm);
   --route-summary-radius: var(--r-md);
   --route-summary-radius-small: var(--r-sm);
-  --route-summary-border: color-mix(in srgb, var(--md-outline-var) 46%, transparent);
+  --route-summary-border: var(--nordic-card-border, color-mix(in srgb, var(--md-outline-var) 46%, transparent));
   --route-summary-divider: color-mix(in srgb, var(--md-outline-var) 30%, transparent);
   --route-summary-surface: var(--md-surface-cont-l);
   --route-summary-surface-raised: var(--md-surface-cont-h);
   --route-summary-text: var(--md-on-surface);
   --route-summary-muted: var(--md-on-surface-var);
-  --route-summary-accent: var(--md-primary);
+  --route-summary-accent: var(--nordic-ink, var(--md-primary));
   --route-summary-accent-soft: var(--md-primary-state-soft);
   --route-summary-auto: var(--md-info);
   --route-summary-manual: var(--md-error);
@@ -24,7 +24,7 @@
   --route-summary-danger: var(--md-error);
   --route-summary-danger-soft: color-mix(in srgb, var(--md-error-cont) 24%, var(--md-surface-cont-h));
   --route-summary-progress-track: var(--md-surface-cont-h);
-  --route-summary-progress-fill: var(--md-primary);
+  --route-summary-progress-fill: var(--nordic-mark, var(--md-primary));
   --route-summary-progress-height: var(--sp-xs);
   --route-summary-progress-motion: var(--motion-medium);
   --route-summary-progress-cycle: calc(var(--motion-long) + var(--motion-long) + var(--motion-long));

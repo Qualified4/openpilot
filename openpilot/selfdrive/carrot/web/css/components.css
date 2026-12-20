@@ -420,21 +420,21 @@
 
 .ui-action-grid > .btn--filled {
   justify-content: center;
-  background: var(--md-primary);
-  border-color: color-mix(in srgb, var(--md-primary) 76%, var(--md-outline-var));
-  color: var(--md-on-primary);
+  background: var(--nordic-fill, var(--md-primary));
+  border-color: var(--nordic-fill-border, color-mix(in srgb, var(--md-primary) 76%, var(--md-outline-var)));
+  color: var(--nordic-on-fill, var(--md-on-primary));
   font-weight: 850;
 }
 @media (hover: hover) and (pointer: fine) {
   .ui-action-grid > .btn--filled:hover {
-    background: color-mix(in srgb, var(--md-primary) 88%, #fff);
-    border-color: color-mix(in srgb, var(--md-primary) 82%, var(--md-outline-var));
-    color: var(--md-on-primary);
+    background: color-mix(in srgb, var(--nordic-fill, var(--md-primary)) 88%, #fff);
+    border-color: var(--nordic-fill-border, color-mix(in srgb, var(--md-primary) 82%, var(--md-outline-var)));
+    color: var(--nordic-on-fill, var(--md-on-primary));
   }
 }
 
 .ui-action-grid > .btn--filled:active {
-  background: color-mix(in srgb, var(--md-primary) 82%, #fff);
+  background: var(--nordic-fill-pressed, color-mix(in srgb, var(--md-primary) 82%, #fff));
 }
 
 .ui-action-grid > .btn--danger,

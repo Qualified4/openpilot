@@ -7,7 +7,7 @@ function topCar(x, y, angle = 0, opacity = 1) {
 
 // Each diagram is relative to the setting's range, independent of live sensors.
 function roadSvg(model, value, fraction, text, escape) {
-  const amber = "var(--nordic-accent)";
+  const amber = "var(--nordic-mark, var(--nordic-accent))";
   const road = "var(--nordic-raised)";
   const line = "var(--nordic-road-line)";
   const caption = escape(model.label(value));
