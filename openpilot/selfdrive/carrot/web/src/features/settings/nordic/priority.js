@@ -1,7 +1,7 @@
 // Display order only. Keep each item's actual group for search, risk checks,
 // profiles, storage and history. Unranked entries retain catalog order.
 const priorities = {
-  gap: ["StopDistanceCarrot", "MyDrivingMode", "CruiseGapLevels", "MyDrivingModeAuto", "LeadAccelResponse", "CruiseOnDist"],
+  gap: ["StopDistanceCarrot", "MyDrivingMode", "CruiseGapLevels", "MyDrivingModeAuto", "CruiseOnDist"],
   steer: [
     "LateralTorqueAccelFactor", "LateralTorqueFriction",
     "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf", "LateralTorqueKd",

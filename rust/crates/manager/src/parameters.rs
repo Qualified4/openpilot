@@ -243,16 +243,6 @@ fn float_bytes(bytes: &[u8]) -> bool {
     text.replace('_', "").parse::<f64>().is_ok()
 }
 
-/// Repair the stored stop threshold before any runtime or settings consumer starts.
-pub fn configure_stopping_speed(params: &impl Parameters) -> Result<(), Error> {
-    let raw = params.get("VEgoStopping")?.unwrap_or_default();
-    let stored = openpilot_calibrationd::parameters::parse_float(&raw).unwrap_or(f64::NAN);
-    if let Some(value) = openpilot_control_policy::stopping::speed(stored).repair {
-        params.put("VEgoStopping", value.to_string().as_bytes())?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

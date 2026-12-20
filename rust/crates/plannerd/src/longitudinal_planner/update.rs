@@ -31,11 +31,6 @@ impl LongitudinalPlanner {
         signals: Option<&mut dyn crate::carrot::SignalSource>,
     ) -> Result<Option<i32>, Error> {
         let signal_owner = signals.is_some();
-        self.coasting_param_time += self.dt;
-        if self.coasting_param_time >= 1. {
-            self.coasting_param_time = 0.;
-            self.coasting_percent = parameters.integer("CruiseCoastingPercent")?.clamp(0, 10);
-        }
         self.mpc.mode = if input.experimental {
             PlannerMode::Blended
         } else {
@@ -244,7 +239,7 @@ impl LongitudinalPlanner {
             },
             mono_clock,
         )?;
-        self.targets(input, carrot, reset, parameters)?;
+        self.targets(input, carrot, reset)?;
         self.update_coasting(
             input,
             carrot,

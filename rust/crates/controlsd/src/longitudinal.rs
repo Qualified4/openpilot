@@ -77,12 +77,13 @@ impl Longitudinal {
         } else {
             config.long_gains.clone()
         };
+        const STOPPING_ACCEL: f64 = -0.5;
         let mut out = Self {
             state: State::Off,
             pid: Pid::new(gains, [-1e308, 1e308]),
             last: 0.,
             correction: 0.,
-            stopping_accel: 0.,
+            stopping_accel: STOPPING_ACCEL,
             reads: 0,
             road_pitch: 0.,
             stop_distance: DEFAULT_STOP_DISTANCE,
@@ -95,9 +96,6 @@ impl Longitudinal {
         Ok(out)
     }
     fn refresh_stop(&mut self, params: &mut impl Parameters) -> Result<(), Error> {
-        let value = params.float("StoppingAccel")?;
-        self.stopping_accel =
-            clip(if value.is_finite() { value } else { -50. }, -100., -50.) * 0.01;
         let distance = params.float("StopDistanceCarrot")? * 0.01;
         self.stop_distance = if distance.is_finite() && distance > 0. {
             distance.clamp(MIN_SAFE_STOP_DISTANCE, 10.)
@@ -355,7 +353,6 @@ mod tests {
         let config = Config::decode(&capnp::serialize::write_message_to_words(&message)).unwrap();
         let root = std::env::temp_dir().join(format!("controlsd-limo-{}", std::process::id()));
         let mut params = openpilot_params::Params::open(&root, "d").unwrap();
-        params.put("StoppingAccel", b"-80").unwrap();
         params.put("StopDistanceCarrot", b"650").unwrap();
         let mut control = Longitudinal::new(&config, &mut params).unwrap();
         assert_eq!(control.stop_distance, 6.5);

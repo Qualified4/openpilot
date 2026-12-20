@@ -29,25 +29,6 @@ pub fn float(bytes: &[u8]) -> Result<f64, Error> {
 }
 
 impl Parameters for RuntimeParameters {
-    fn lead_decel(&mut self, key: &'static str, default: f64) -> Result<f64, Error> {
-        let raw = self.optional_raw(key)?;
-        Ok(crate::parameters::lead_decel(
-            raw.as_deref().and_then(|raw| float(raw).ok()),
-            default,
-        ))
-    }
-    fn stopping_speed(&mut self) -> Result<f64, Error> {
-        let observed = self.optional_raw("VEgoStopping")?;
-        let value = openpilot_control_policy::stopping::speed(
-            float(observed.as_deref().unwrap_or_default()).unwrap_or(f64::NAN),
-        );
-        if let Some(repair) = value.repair {
-            stopping_repairs()
-                .try_send((self.0.clone(), observed, repair))
-                .ok();
-        }
-        Ok(value.meters_per_second)
-    }
     // A stored value that is not a number reads as 0, like a missing one:
     // a single corrupt setting must not fail every planning cycle.
     fn integer(&mut self, key: &'static str) -> Result<i32, Error> {
@@ -58,107 +39,46 @@ impl Parameters for RuntimeParameters {
     }
 }
 
-// A bounded persistent worker keeps Params fsync and external-write repairs off
-// the model cycle. A busy queue is retried on the next cycle while the bound is
-// already enforced in memory.
-type StoppingRepair = (Params, Option<Vec<u8>>, i32);
-
-fn apply_stopping_repair((params, observed, value): StoppingRepair) {
-    let _ = params.put_if_unchanged(
-        "VEgoStopping",
-        observed.as_deref(),
-        value.to_string().as_bytes(),
-    );
-}
-
-fn stopping_repairs() -> &'static std::sync::mpsc::SyncSender<StoppingRepair> {
-    static WRITES: std::sync::OnceLock<std::sync::mpsc::SyncSender<StoppingRepair>> =
-        std::sync::OnceLock::new();
-    WRITES.get_or_init(|| {
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<StoppingRepair>(1);
-        std::thread::Builder::new()
-            .name("planner-params".into())
-            .spawn(move || {
-                while let Ok(repair) = receiver.recv() {
-                    apply_stopping_repair(repair);
-                }
-            })
-            .expect("planner Params repair worker");
-        sender
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn queued_repair_preserves_a_newer_valid_external_write() {
-        let root = tempfile::tempdir().unwrap();
-        let params = Params::open(root.path(), "stopping").unwrap();
-        params.put("VEgoStopping", b"NaN").unwrap();
-        let observed = params.get("VEgoStopping").unwrap();
-        params.put("VEgoStopping", b"75").unwrap();
-        apply_stopping_repair((params.clone(), observed, 50));
-        assert_eq!(params.get("VEgoStopping").unwrap(), Some(b"75".to_vec()));
-    }
-
-    #[test]
-    fn current_missing_and_invalid_values_are_still_repaired() {
-        let root = tempfile::tempdir().unwrap();
-        let params = Params::open(root.path(), "stopping").unwrap();
-        apply_stopping_repair((params.clone(), None, 50));
-        assert_eq!(params.get("VEgoStopping").unwrap(), Some(b"50".to_vec()));
-        params.put("VEgoStopping", b"-10").unwrap();
-        let observed = params.get("VEgoStopping").unwrap();
-        apply_stopping_repair((params.clone(), observed, 10));
-        assert_eq!(params.get("VEgoStopping").unwrap(), Some(b"10".to_vec()));
-    }
-
-    #[test]
-    fn lead_decel_storage_uses_hundredths_defaults_and_bounds() {
+    fn retired_longitudinal_keys_are_cleared_on_params_clear() {
         let root = tempfile::tempdir().unwrap();
         let params = openpilot_params::Params::open(root.path(), "d").unwrap();
-        let mut native = RuntimeParameters(params.clone());
-
-        for (key, default) in [
+        for key in [
             "LeadDecelGap1",
             "LeadDecelGap2",
             "LeadDecelGap3",
             "LeadDecelGap4",
-        ]
-        .into_iter()
-        .zip(crate::following::LEAD_DECELS)
-        {
-            let info = openpilot_params::metadata(key).unwrap();
-            assert_eq!(
-                info.default.unwrap().parse::<f64>().unwrap() / 100.,
-                default
-            );
-            assert_eq!(native.lead_decel(key, default).unwrap(), default);
-            for (stored, expected) in [
-                (b"25".as_slice(), 3.),
-                (b"725", 7.25),
-                (b"1100", 10.),
-                (b"NaN", default),
-            ] {
-                params.put(key, stored).unwrap();
-                assert_eq!(native.lead_decel(key, default).unwrap(), expected);
-            }
-        }
-        for key in [
-            "TFollowGap1",
-            "TFollowGap2",
-            "TFollowGap3",
-            "TFollowGap4",
-            "SpeedTFFactor",
+            "LeadAccelResponse",
+            "LeadAccelResponseTF1",
+            "LeadAccelResponseTF2",
+            "LeadAccelResponseTF3",
+            "LeadAccelResponseTF4",
+            "DynamicTFollowLC",
+            "TFollowDecelBoost",
+            "CruiseCoastingPercent",
+            "CarrotCruiseDecel",
+            "CruiseMaxVals0",
+            "CruiseMaxVals1",
+            "CruiseMaxVals2",
+            "CruiseMaxVals3",
+            "CruiseMaxVals4",
+            "CruiseMaxVals5",
+            "CruiseMaxVals6",
+            "StoppingAccel",
+            "VEgoStopping",
+            "AChangeCostStarting",
+            "LongActuatorDelay",
         ] {
-            assert!(openpilot_params::metadata(key).is_none());
-            std::fs::write(params.directory().join(key), "175").unwrap();
+            assert!(openpilot_params::metadata(key).is_none(), "{key} should be retired");
+            std::fs::write(params.directory().join(key), "1").unwrap();
         }
         params.clear(0).unwrap();
-        assert!(!params.directory().join("SpeedTFFactor").exists());
-        assert!(!params.directory().join("TFollowGap1").exists());
-        assert!(params.get("LeadDecelGap1").unwrap().is_some());
+        assert!(!params.directory().join("LeadDecelGap1").exists());
+        assert!(!params.directory().join("VEgoStopping").exists());
+        assert!(!params.directory().join("CruiseMaxVals0").exists());
     }
 }

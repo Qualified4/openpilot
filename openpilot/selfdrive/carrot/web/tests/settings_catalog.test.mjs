@@ -119,7 +119,7 @@ test("commit rejects a non-object catalog", () => {
 test("presentation uses the full catalog without overwriting API definitions", () => {
   const source = { items_by_group: { original: catalogSource.params } };
   const { catalog } = createSettingsCatalogState(settingsMenu).commit(source);
-  assert.equal(source.items_by_group.original.length, 213);
+  assert.equal(source.items_by_group.original.length, 189);
   const definitions = Object.values(catalog.items_by_group).flat()
     .map(({ __section, ...rest }) => rest);
   const byName = (items) => Object.fromEntries(items.map((item) => [item.name, item]));
@@ -157,8 +157,6 @@ test("presentation uses the full catalog without overwriting API definitions", (
   assert.deepEqual(model.getDetailEntries("FOCUS_STEER", "AutoTurnControl").map(({ item }) => item.name),
     ["AutoTurnControl", "AutoTurnControlRightLaneChange"]);
   assert.equal(model.getGroupMeta(model.findItemByName("CanfdBlinkerKickMode").group).category, "PROTECTED");
-  assert.deepEqual(model.getItemEntriesForGroup("CRUISE_SPEED_ACCEL").map(({ item }) => item.name),
-    Array.from({ length: 6 }, (_, i) => "CruiseMaxVals" + (i + 1)));
   const anchors = createSettingsItemLayoutPlan({ entries: model.getItemEntriesForGroup("SYS_NET"), group: "SYS_NET" });
   assert.equal(anchors.rows[0].section.key, "SYS_NET");
 

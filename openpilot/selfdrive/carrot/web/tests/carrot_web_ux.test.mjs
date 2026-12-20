@@ -167,16 +167,9 @@ test("the update row keeps the update check, download and reboot buttons side by
   }
 });
 
-test("following gap levels 1 to 4 are listed back to back and related settings stay together", () => {
+test("related focus settings stay together in their labelled subgroups", () => {
   const leaves = menu.flatMap(category => category.groups)
     .flatMap(group => group.groups || [group]).map(leaf => leaf.params);
-  const gap = leaves.find(params => params.includes("LeadDecelGap1"));
-  const start = gap.indexOf("LeadDecelGap1");
-  assert.deepEqual(gap.slice(start - 1, start + 4),
-    ["CruiseGapLevels", "LeadDecelGap1", "LeadDecelGap2", "LeadDecelGap3", "LeadDecelGap4"]);
-  const response = gap.indexOf("LeadAccelResponse");
-  assert.deepEqual(gap.slice(response, response + 5),
-    ["LeadAccelResponse", ...[1, 2, 3, 4].map(level => `LeadAccelResponseTF${level}`)]);
 
   // Every labelled run of related settings is one unbroken stretch of its menu
   // leaf, in the listed order, and no setting belongs to two runs.
@@ -190,9 +183,9 @@ test("following gap levels 1 to 4 are listed back to back and related settings s
       seen.add(name);
     }
   }
-  assert.equal(subgroupLabel("LeadDecelGap3", "ko"), "차간 단계별 거리");
-  assert.equal(subgroupLabel("LeadDecelGap3", "en"), "Following gap by level");
-  assert.equal(subgroupLabel("LeadDecelGap3", "zh"), "各档车距");
+  assert.equal(subgroupLabel("CruiseGapLevels", "ko"), "차간 단계별 거리");
+  assert.equal(subgroupLabel("CruiseGapLevels", "en"), "Following gap by level");
+  assert.equal(subgroupLabel("CruiseGapLevels", "zh"), "各档车距");
   assert.equal(subgroupLabel("RecordRoadCam", "ko"), "");
 });
 

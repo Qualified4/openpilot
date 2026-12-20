@@ -212,8 +212,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AutoCruiseControl", {PERSISTENT, INT, "0"}},
     {"SoftHoldOnCancel", {PERSISTENT, BOOL, "0"}},
     {"CruiseEcoControl", {PERSISTENT, INT, "2"}},
-    {"CarrotCruiseDecel", {PERSISTENT, INT, "-1"}},
-    {"CruiseCoastingPercent", {PERSISTENT, INT, "0"}},
     {"CarrotCruiseAtcDecel", {PERSISTENT, INT, "-1"}},
 
     {"AutoGasTokSpeed", {PERSISTENT, INT, "0"}},
@@ -257,7 +255,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AutoRoadSpeedAdjust", {PERSISTENT, INT, "50"}},
 
     {"StopDistanceCarrot", {PERSISTENT, INT, "550"}},
-    {"StoppingAccel", {PERSISTENT, INT, "-50"}},
     {"CruiseButtonMode", {PERSISTENT, INT, "0"}},
     {"CancelButtonMode", {PERSISTENT, INT, "0"}},
     {"LfaButtonMode", {PERSISTENT, INT, "0"}},
@@ -286,19 +283,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LatSuspendAngleDeg", {PERSISTENT, INT, "300"}},
     {"CruiseOnDist", {PERSISTENT, INT, "400"}},
 
-    {"CruiseMaxVals0", {PERSISTENT, INT, "160"}},
-    {"CruiseMaxVals1", {PERSISTENT, INT, "200"}},
-    {"CruiseMaxVals2", {PERSISTENT, INT, "160"}},
-    {"CruiseMaxVals3", {PERSISTENT, INT, "130"}},
-    {"CruiseMaxVals4", {PERSISTENT, INT, "110"}},
-    {"CruiseMaxVals5", {PERSISTENT, INT, "95"}},
-    {"CruiseMaxVals6", {PERSISTENT, INT, "80"}},
 
     {"LongTuningKpV", {PERSISTENT, INT, "100"}},
     {"LongTuningKiV", {PERSISTENT, INT, "0"}},
     {"LongTuningKf", {PERSISTENT, INT, "100"}},
-    {"LongActuatorDelay", {PERSISTENT, INT, "20"}},
-    {"VEgoStopping", {PERSISTENT, INT, "50"}},
 
     {"EnableRadarTracks", {PERSISTENT, INT, "0"}},
     {"RadarTrackFlip", {PERSISTENT, BOOL, "0"}},
@@ -333,20 +321,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"SoundLanguageSetting", {PERSISTENT, STRING, "auto"}},
 
     {"CruiseGapLevels", {PERSISTENT, INT, "4"}},
-    {"LeadDecelGap1", {PERSISTENT, INT, "425"}},
-    {"LeadDecelGap2", {PERSISTENT, INT, "500"}},
-    {"LeadDecelGap3", {PERSISTENT, INT, "650"}},
-    {"LeadDecelGap4", {PERSISTENT, INT, "800"}},
 
-    {"LeadAccelResponse", {PERSISTENT, INT, "0"}},
     {"LeadVisionDecel", {PERSISTENT, BOOL, "0"}},
-    {"LeadAccelResponseTF1", {PERSISTENT, INT, "-1"}},
-    {"LeadAccelResponseTF2", {PERSISTENT, INT, "-1"}},
-    {"LeadAccelResponseTF3", {PERSISTENT, INT, "-1"}},
-    {"LeadAccelResponseTF4", {PERSISTENT, INT, "-1"}},
-    {"DynamicTFollowLC", {PERSISTENT, INT, "100"}},
-    {"TFollowDecelBoost", {PERSISTENT, INT, "0"}},
-    {"AChangeCostStarting", {PERSISTENT, INT, "10"}},
     {"TrafficStopDistanceAdjust", {PERSISTENT, INT, "-150"}},
 
     {"HapticFeedbackWhenSpeedCamera", {PERSISTENT, INT, "0"}},

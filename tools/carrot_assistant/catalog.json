@@ -320,21 +320,6 @@
                     "MyDrivingMode",
                     "MyDrivingModeAuto"
                   ]
-                },
-                {
-                  "id": "CRUISE_ACCEL_TABLE",
-                  "ko": "속도별 가속값",
-                  "en": "Speed Accel Table",
-                  "zh": "速度加速表",
-                  "params": [
-                    "CruiseMaxVals0",
-                    "CruiseMaxVals1",
-                    "CruiseMaxVals2",
-                    "CruiseMaxVals3",
-                    "CruiseMaxVals4",
-                    "CruiseMaxVals5",
-                    "CruiseMaxVals6"
-                  ]
                 }
               ]
             },
@@ -344,10 +329,7 @@
               "en": "Stop & Resume",
               "zh": "停车与再起步",
               "params": [
-                "StopDistanceCarrot",
-                "StoppingAccel",
-                "VEgoStopping",
-                "AChangeCostStarting"
+                "StopDistanceCarrot"
               ]
             },
             {
@@ -358,8 +340,7 @@
               "params": [
                 "LongTuningKpV",
                 "LongTuningKiV",
-                "LongTuningKf",
-                "LongActuatorDelay"
+                "LongTuningKf"
               ]
             },
             {
@@ -369,17 +350,6 @@
               "zh": "车距",
               "params": [
                 "CruiseGapLevels",
-                "LeadDecelGap1",
-                "LeadDecelGap2",
-                "LeadDecelGap3",
-                "LeadDecelGap4",
-                "LeadAccelResponse",
-                "LeadAccelResponseTF1",
-                "LeadAccelResponseTF2",
-                "LeadAccelResponseTF3",
-                "LeadAccelResponseTF4",
-                "DynamicTFollowLC",
-                "TFollowDecelBoost",
                 "LeadVisionDecel"
               ]
             },
@@ -390,8 +360,6 @@
               "zh": "Carrot巡航",
               "params": [
                 "CruiseEcoControl",
-                "CruiseCoastingPercent",
-                "CarrotCruiseDecel",
                 "CarrotCruiseAtcDecel"
               ]
             }
@@ -1079,39 +1047,6 @@
     },
     {
       "group": "크루즈",
-      "name": "CruiseCoastingPercent",
-      "title": "크루즈 코스팅 여유",
-      "descr": "0%는 기존 제어를 유지합니다. 설정속도 초과 구간에서 크루즈 감속만 완화하고, 여유 상한에 가까워지면 감속을 복원합니다. 설정속도를 높이거나 SCC를 끄지 않습니다. 앞차·정지·외부 속도제어가 없는 일반 크루즈에서만 적용됩니다.",
-      "egroup": "CRUISE",
-      "etitle": "Cruise Coasting Margin",
-      "edescr": "0% keeps existing control. Relaxes cruise braking above the set speed and restores it near the margin ceiling, without raising the set speed or disabling SCC. Applies only to ordinary cruise without leads, stopping, or external speed control.",
-      "cgroup": "巡航设置",
-      "ctitle": "巡航滑行余量",
-      "cdescr": "0%保持原有控制。在超过设定速度时减弱巡航减速，接近余量上限时恢复减速。不提高设定速度，也不关闭SCC。仅在无前车、停车或外部速度控制介入的普通巡航中生效。",
-      "min": 0,
-      "max": 10,
-      "default": 0,
-      "unit": 1,
-      "display_unit": "percent"
-    },
-    {
-      "group": "크루즈",
-      "name": "CarrotCruiseDecel",
-      "title": "당근크루즈감속도x0.01(-1)",
-      "descr": "당근크루즈 감속도 지정\n -1:크루즈OFF",
-      "egroup": "CRUISE",
-      "etitle": "CarrotCruiseDecel(-1)",
-      "edescr": "Carrot Cruise Deceleration Setting, -1: Cruise OFF",
-      "cgroup": "巡航设置",
-      "ctitle": "胡萝卜巡航减速度(-1)",
-      "cdescr": "胡萝卜巡航减速度设置，-1: 巡航关闭",
-      "min": -1,
-      "max": 200,
-      "default": -1,
-      "unit": 10
-    },
-    {
-      "group": "크루즈",
       "name": "CarrotCruiseAtcDecel",
       "title": "당근크루즈감속도ATCx0.01(-1)",
       "descr": "당근크루즈 ATC 감속도 지정\n -1:변경안함",
@@ -1160,118 +1095,6 @@
       "display_unit": "percent"
     },
     {
-      "group": "가속설정",
-      "name": "CruiseMaxVals0",
-      "title": "가속도설정 0 : 0km/h(160)",
-      "descr": "0km/h ~ 10km/h 가속도",
-      "egroup": "ACCEL",
-      "etitle": "AccelSet0:0km/h(160)",
-      "edescr": "Acceleration from 0 km/h to 10 km/h",
-      "cgroup": "加速设置",
-      "ctitle": "加速度设置 0: 0km/h(160)",
-      "cdescr": "0 km/h 到 10 km/h 的加速度",
-      "min": 1,
-      "max": 250,
-      "default": 160,
-      "unit": 5
-    },
-    {
-      "group": "가속설정",
-      "name": "CruiseMaxVals1",
-      "title": "가속도설정 1 : 10km/h(160)",
-      "descr": "10km/h ~ 40km/h 가속도",
-      "egroup": "ACCEL",
-      "etitle": "AccelSet1:10km/h(160)",
-      "edescr": "Acceleration from 10 km/h to 40 km/h",
-      "cgroup": "加速设置",
-      "ctitle": "加速度设置 1: 10km/h(160)",
-      "cdescr": "10 km/h 到 40 km/h 的加速度",
-      "min": 1,
-      "max": 250,
-      "default": 160,
-      "unit": 5
-    },
-    {
-      "group": "가속설정",
-      "name": "CruiseMaxVals2",
-      "title": "가속도설정 2 : 40km/h(120)",
-      "descr": "40km/h ~ 60km/h 가속도",
-      "egroup": "ACCEL",
-      "etitle": "AccelSet2:40km/h(120)",
-      "edescr": "Acceleration from 40 km/h to 60 km/h",
-      "cgroup": "加速设置",
-      "ctitle": "加速度设置 2: 40km/h(120)",
-      "cdescr": "40 km/h 到 60 km/h 的加速度",
-      "min": 1,
-      "max": 250,
-      "default": 120,
-      "unit": 5
-    },
-    {
-      "group": "가속설정",
-      "name": "CruiseMaxVals3",
-      "title": "가속도설정 3 : 60km/h(100)",
-      "descr": "60km/h ~ 80km/h 가속도",
-      "egroup": "ACCEL",
-      "etitle": "AccelSet3:60km/h(100)",
-      "edescr": "Acceleration from 60 km/h to 80 km/h",
-      "cgroup": "加速设置",
-      "ctitle": "加速度设置 3: 60km/h(100)",
-      "cdescr": "60 km/h 到 80 km/h 的加速度",
-      "min": 1,
-      "max": 250,
-      "default": 100,
-      "unit": 5
-    },
-    {
-      "group": "가속설정",
-      "name": "CruiseMaxVals4",
-      "title": "가속도설정 4 : 80km/h(80)",
-      "descr": "80km/h ~ 110km/h 가속도",
-      "egroup": "ACCEL",
-      "etitle": "AccelSet4:80km/h(80)",
-      "edescr": "Acceleration from 80 km/h to 110 km/h",
-      "cgroup": "加速设置",
-      "ctitle": "加速度设置 4: 80km/h(80)",
-      "cdescr": "80 km/h 到 110 km/h 的加速度",
-      "min": 1,
-      "max": 250,
-      "default": 80,
-      "unit": 5
-    },
-    {
-      "group": "가속설정",
-      "name": "CruiseMaxVals5",
-      "title": "가속도설정 5 : 110km/h(70)",
-      "descr": "110km/h ~ 140km/h 가속도",
-      "egroup": "ACCEL",
-      "etitle": "AccelSet5:110km/h(70)",
-      "edescr": "Acceleration from 110 km/h to 140 km/h",
-      "cgroup": "加速设置",
-      "ctitle": "加速度设置 5: 110km/h(70)",
-      "cdescr": "110 km/h 到 140 km/h 的加速度",
-      "min": 1,
-      "max": 250,
-      "default": 70,
-      "unit": 5
-    },
-    {
-      "group": "가속설정",
-      "name": "CruiseMaxVals6",
-      "title": "가속도설정 6 : 140km/h(60)",
-      "descr": "140km/h ~ 가속도",
-      "egroup": "ACCEL",
-      "etitle": "AccelSet6:140km/h(60)",
-      "edescr": "Acceleration from 140 km/h",
-      "cgroup": "加速设置",
-      "ctitle": "加速度设置 6: 140km/h(60)",
-      "cdescr": "140 km/h 以上的加速度",
-      "min": 1,
-      "max": 250,
-      "default": 60,
-      "unit": 5
-    },
-    {
       "group": "주행튜닝",
       "name": "StopDistanceCarrot",
       "title": "StopDistance(600)cm",
@@ -1287,22 +1110,6 @@
       "default": 600,
       "unit": 10,
       "display_unit": "distanceCm"
-    },
-    {
-      "group": "주행튜닝",
-      "name": "AChangeCostStarting",
-      "title": "AChangeCostStarting",
-      "descr": "출발가속도제한, 0:빠른가속도",
-      "egroup": "LONG",
-      "etitle": "AChangeCostStarting",
-      "edescr": "AccelCost Starting, 0:rapid starting",
-      "cgroup": "纵向控制",
-      "ctitle": "启动加速度限制",
-      "cdescr": "启动加速代价，0: 快速启动",
-      "min": 0,
-      "max": 200,
-      "default": 10,
-      "unit": 10
     },
     {
       "group": "주행튜닝",
@@ -1380,38 +1187,6 @@
       "max": 2000,
       "default": 0,
       "unit": 1
-    },
-    {
-      "group": "주행튜닝",
-      "name": "LongActuatorDelay",
-      "title": "LongActuatorDelay(20)x0.01",
-      "descr": "롱컨 지연값(높을수록 미리 가감속) \n\n HKG: 20으로 설정 권장",
-      "egroup": "LONG",
-      "etitle": "LongActuatorDelay(20)x0.01",
-      "edescr": "Longitudinal Delay Value (Higher values lead to earlier acceleration/deceleration) — HKG: 20 Recommeded",
-      "cgroup": "纵向控制",
-      "ctitle": "纵向执行器延迟(20)x0.01",
-      "cdescr": "纵向延迟值 (值越高越早开始加减速) — HKG: 推荐 20",
-      "min": 0,
-      "max": 200,
-      "default": 20,
-      "unit": 5
-    },
-    {
-      "group": "주행튜닝",
-      "name": "VEgoStopping",
-      "title": "정지출발민감도(50)x0.01",
-      "descr": "계획 속도를 기준으로 정지 진입과 재출발을 판단합니다. 낮추면 정지 판단이 늦어지고 출발 시 정지 상태가 더 빨리 풀릴 수 있습니다. 최저값은 10(0.10m/s)이며, 기존에 10 미만으로 저장된 값도 자동으로 10으로 올립니다.",
-      "egroup": "LONG",
-      "etitle": "VEgoStopping(50)x0.01",
-      "edescr": "Uses planned speeds to determine stop entry and departure. Lower values delay stop recognition and may release stop state sooner on departure. The minimum is 10 (0.10 m/s); previously stored values below 10 are automatically raised to 10.",
-      "cgroup": "纵向控制",
-      "ctitle": "停止/启动灵敏度(50)x0.01",
-      "cdescr": "根据规划速度判断停车与起步。降低数值会推迟停车判断，并可能更早解除停车状态。最低值为10（0.10m/s），此前保存的小于10的值也会自动提高到10。",
-      "min": 10,
-      "max": 100,
-      "default": 50,
-      "unit": 5
     },
     {
       "group": "감속제어",
@@ -3141,335 +2916,6 @@
     },
     {
       "group": "차량간격",
-      "name": "LeadDecelGap1",
-      "title": "차간 1단계 앞차 감속 가정 (m/s²)",
-      "descr": "차간 1단계에서 앞차가 급제동할 때 가정하는 최대 감속도입니다. 값이 클수록 앞차 급제동을 더 보수적으로 가정해 차간 거리가 넓어지고, 값이 작을수록 차간 거리가 가까워집니다. (기본 4.25 / 5.0 / 6.5 / 8.0 m/s²)",
-      "egroup": "FDIST",
-      "etitle": "Gap 1 Assumed Lead Decel (m/s²)",
-      "edescr": "Assumed maximum lead braking deceleration at gap level 1. Higher values assume harder lead braking and widen the following gap; lower values shorten the following gap. (Default 4.25 / 5.0 / 6.5 / 8.0 m/s²)",
-      "cgroup": "跟车距离",
-      "ctitle": "车距1级前车减速度假设 (m/s²)",
-      "cdescr": "车距1级时假设的前车最大急刹减速度。数值越大越保守、跟车距离越宽，数值越小跟车距离越近。（默认 4.25 / 5.0 / 6.5 / 8.0 m/s²）",
-      "min": 300,
-      "max": 1000,
-      "default": 425,
-      "unit": 25,
-      "display_unit": "decelMps2"
-    },
-    {
-      "group": "차량간격",
-      "name": "LeadDecelGap2",
-      "title": "차간 2단계 앞차 감속 가정 (m/s²)",
-      "descr": "차간 2단계에서 앞차가 급제동할 때 가정하는 최대 감속도입니다. 값이 클수록 앞차 급제동을 더 보수적으로 가정해 차간 거리가 넓어지고, 값이 작을수록 차간 거리가 가까워집니다. (기본 4.25 / 5.0 / 6.5 / 8.0 m/s²)",
-      "egroup": "FDIST",
-      "etitle": "Gap 2 Assumed Lead Decel (m/s²)",
-      "edescr": "Assumed maximum lead braking deceleration at gap level 2. Higher values assume harder lead braking and widen the following gap; lower values shorten the following gap. (Default 4.25 / 5.0 / 6.5 / 8.0 m/s²)",
-      "cgroup": "跟车距离",
-      "ctitle": "车距2级前车减速度假设 (m/s²)",
-      "cdescr": "车距2级时假设的前车最大急刹减速度。数值越大越保守、跟车距离越宽，数值越小跟车距离越近。（默认 4.25 / 5.0 / 6.5 / 8.0 m/s²）",
-      "min": 300,
-      "max": 1000,
-      "default": 500,
-      "unit": 25,
-      "display_unit": "decelMps2"
-    },
-    {
-      "group": "차량간격",
-      "name": "LeadDecelGap3",
-      "title": "차간 3단계 앞차 감속 가정 (m/s²)",
-      "descr": "차간 3단계에서 앞차가 급제동할 때 가정하는 최대 감속도입니다. 값이 클수록 앞차 급제동을 더 보수적으로 가정해 차간 거리가 넓어지고, 값이 작을수록 차간 거리가 가까워집니다. (기본 4.25 / 5.0 / 6.5 / 8.0 m/s²)",
-      "egroup": "FDIST",
-      "etitle": "Gap 3 Assumed Lead Decel (m/s²)",
-      "edescr": "Assumed maximum lead braking deceleration at gap level 3. Higher values assume harder lead braking and widen the following gap; lower values shorten the following gap. (Default 4.25 / 5.0 / 6.5 / 8.0 m/s²)",
-      "cgroup": "跟车距离",
-      "ctitle": "车距3级前车减速度假设 (m/s²)",
-      "cdescr": "车距3级时假设的前车最大急刹减速度。数值越大越保守、跟车距离越宽，数值越小跟车距离越近。（默认 4.25 / 5.0 / 6.5 / 8.0 m/s²）",
-      "min": 300,
-      "max": 1000,
-      "default": 650,
-      "unit": 25,
-      "display_unit": "decelMps2"
-    },
-    {
-      "group": "차량간격",
-      "name": "LeadDecelGap4",
-      "title": "차간 4단계 앞차 감속 가정 (m/s²)",
-      "descr": "차간 4단계에서 앞차가 급제동할 때 가정하는 최대 감속도입니다. 값이 클수록 앞차 급제동을 더 보수적으로 가정해 차간 거리가 넓어지고, 값이 작을수록 차간 거리가 가까워집니다. (기본 4.25 / 5.0 / 6.5 / 8.0 m/s²)",
-      "egroup": "FDIST",
-      "etitle": "Gap 4 Assumed Lead Decel (m/s²)",
-      "edescr": "Assumed maximum lead braking deceleration at gap level 4. Higher values assume harder lead braking and widen the following gap; lower values shorten the following gap. (Default 4.25 / 5.0 / 6.5 / 8.0 m/s²)",
-      "cgroup": "跟车距离",
-      "ctitle": "车距4级前车减速度假设 (m/s²)",
-      "cdescr": "车距4级时假设的前车最大急刹减速度。数值越大越保守、跟车距离越宽，数值越小跟车距离越近。（默认 4.25 / 5.0 / 6.5 / 8.0 m/s²）",
-      "min": 300,
-      "max": 1000,
-      "default": 800,
-      "unit": 25,
-      "display_unit": "decelMps2"
-    },
-    {
-      "group": "차량간격",
-      "name": "LeadAccelResponse",
-      "title": "추종응답성 · 공통",
-      "descr": "단계별 반응이 공통값 사용일 때 적용합니다. 낮을수록 여유 있게, 높을수록 빠르게 따라갑니다. 0은 가속 강화 없음, 5는 최대 반응입니다. 1~4에서는 앞차와의 간격이 충분히 벌어질 때 감속을 더 빨리 풀 수 있습니다. 속도별 TF는 모든 반응 단계에 적용됩니다. 공통값 또는 TF별 선택값을 정한 뒤 에코는 최대 2, 안전은 최대 3으로 적용합니다. 일반·고속은 선택값을 유지하며 더 낮은 값과 0은 올리지 않습니다. 저장값은 바꾸지 않습니다. 추가 여유의 유지 조건은 TF 거리(속도×TF＋정지거리)의 1.2배까지 적용하고, 1.2~1.5배에서 점차 해제합니다. 1.5배 이상에서는 앞차 속도와 관계없이 여유를 회수합니다. 감속 시작 거리를 별도로 기억하거나 정차 후 유지하지 않습니다.",
-      "egroup": "FDIST",
-      "etitle": "Following responsiveness · common",
-      "edescr": "Used when a gap response is set to Use common. Lower levels follow more gradually; higher levels respond faster. 0 disables acceleration boost; 5 is maximum response. Levels 1–4 can ease deceleration sooner when the lead is opening the gap. Speed TF applies at every response level. After resolving the common or gap-specific choice, Eco applies at most 2 and Safe at most 3. Normal and High retain the selected value. Lower values and 0 are never raised; stored settings are unchanged. Extra-headroom hold conditions apply up to 1.2 times TF distance (speed × TF + stopping distance), ease progressively from 1.2 to 1.5 times, and no longer pause recovery at or above 1.5 times regardless of lead speed. Braking-onset distance is not separately remembered or held after stopping.",
-      "cgroup": "跟车距离",
-      "ctitle": "跟车响应性 · 通用",
-      "cdescr": "车距级别选择使用通用值时应用。级别越低越从容，越高响应越快。0关闭加速增强，5为最大响应。1至4级在与前车的间距逐渐拉开时可更早减轻减速。所有响应级别均应用速度TF。 先确定通用值或车距专用值，再应用模式限制：节能最高2，安全最高3，普通和高速保留所选值。较低值和0不会提高，也不会改写保存的设置。 额外余量保持条件在TF距离（车速×TF＋停车距离）的1.2倍以内适用，在1.2至1.5倍之间逐步解除，达到1.5倍后无论前车速度如何都会回收余量。 不单独记忆制动开始时的车距，也不在停车后保持该距离。",
-      "min": 0,
-      "max": 5,
-      "default": 0,
-      "unit": 1,
-      "control": "select",
-      "options": {
-        "ko": [
-          "0 여유로운 추종",
-          "1 가장 완만함",
-          "2 완만한 추종",
-          "3 균형 추종",
-          "4 급한 추종",
-          "5 최대 추종(시험)"
-        ],
-        "en": [
-          "0 Relaxed recovery",
-          "1 Most gradual",
-          "2 Gentle follow",
-          "3 Balanced follow",
-          "4 Urgent follow",
-          "5 Maximum follow (test)"
-        ],
-        "zh": [
-          "0 从容跟随",
-          "1 最柔和",
-          "2 平缓跟随",
-          "3 均衡跟随",
-          "4 快速跟随",
-          "5 最大跟随（测试）"
-        ]
-      }
-    },
-    {
-      "group": "차량간격",
-      "name": "LeadAccelResponseTF1",
-      "title": "TF1 추종응답성",
-      "descr": "크루즈갭 1단계의 추종응답성입니다. -1은 공통값 사용, 0~5는 이 단계에만 적용합니다. 기본 TF가 같아도 반응을 다르게 설정할 수 있습니다. 공통값 또는 TF별 선택값을 정한 뒤 에코는 최대 2, 안전은 최대 3으로 적용합니다. 일반·고속은 선택값을 유지하며 더 낮은 값과 0은 올리지 않습니다. 저장값은 바꾸지 않습니다. 추가 여유의 유지 조건은 TF 거리(속도×TF＋정지거리)의 1.2배까지 적용하고, 1.2~1.5배에서 점차 해제합니다. 1.5배 이상에서는 앞차 속도와 관계없이 여유를 회수합니다. 감속 시작 거리를 별도로 기억하거나 정차 후 유지하지 않습니다.",
-      "egroup": "FDIST",
-      "etitle": "TF1 following responsiveness",
-      "edescr": "Following responsiveness at cruise gap 1. -1 uses the common setting; 0–5 overrides it for this gap. Gaps may share the same base TF with different responses. After resolving the common or gap-specific choice, Eco applies at most 2 and Safe at most 3. Normal and High retain the selected value. Lower values and 0 are never raised; stored settings are unchanged. Extra-headroom hold conditions apply up to 1.2 times TF distance (speed × TF + stopping distance), ease progressively from 1.2 to 1.5 times, and no longer pause recovery at or above 1.5 times regardless of lead speed. Braking-onset distance is not separately remembered or held after stopping.",
-      "cgroup": "跟车距离",
-      "ctitle": "TF1 跟车响应性",
-      "cdescr": "巡航车距1级的跟车响应性。-1使用通用值，0～5仅应用于此车距级别。可设置相同的基本TF和不同的响应。 先确定通用值或车距专用值，再应用模式限制：节能最高2，安全最高3，普通和高速保留所选值。较低值和0不会提高，也不会改写保存的设置。 额外余量保持条件在TF距离（车速×TF＋停车距离）的1.2倍以内适用，在1.2至1.5倍之间逐步解除，达到1.5倍后无论前车速度如何都会回收余量。 不单独记忆制动开始时的车距，也不在停车后保持该距离。",
-      "min": -1,
-      "max": 5,
-      "default": -1,
-      "unit": 1,
-      "control": "select",
-      "options": {
-        "ko": [
-          "공통값 사용",
-          "0 여유로운 추종",
-          "1 가장 완만함",
-          "2 완만한 추종",
-          "3 균형 추종",
-          "4 급한 추종",
-          "5 최대 추종(시험)"
-        ],
-        "en": [
-          "Use common",
-          "0 Relaxed recovery",
-          "1 Most gradual",
-          "2 Gentle follow",
-          "3 Balanced follow",
-          "4 Urgent follow",
-          "5 Maximum follow (test)"
-        ],
-        "zh": [
-          "使用通用值",
-          "0 从容跟随",
-          "1 最柔和",
-          "2 平缓跟随",
-          "3 均衡跟随",
-          "4 快速跟随",
-          "5 最大跟随（测试）"
-        ]
-      }
-    },
-    {
-      "group": "차량간격",
-      "name": "LeadAccelResponseTF2",
-      "title": "TF2 추종응답성",
-      "descr": "크루즈갭 2단계의 추종응답성입니다. -1은 공통값 사용, 0~5는 이 단계에만 적용합니다. 기본 TF가 같아도 반응을 다르게 설정할 수 있습니다. 공통값 또는 TF별 선택값을 정한 뒤 에코는 최대 2, 안전은 최대 3으로 적용합니다. 일반·고속은 선택값을 유지하며 더 낮은 값과 0은 올리지 않습니다. 저장값은 바꾸지 않습니다. 추가 여유의 유지 조건은 TF 거리(속도×TF＋정지거리)의 1.2배까지 적용하고, 1.2~1.5배에서 점차 해제합니다. 1.5배 이상에서는 앞차 속도와 관계없이 여유를 회수합니다. 감속 시작 거리를 별도로 기억하거나 정차 후 유지하지 않습니다.",
-      "egroup": "FDIST",
-      "etitle": "TF2 following responsiveness",
-      "edescr": "Following responsiveness at cruise gap 2. -1 uses the common setting; 0–5 overrides it for this gap. Gaps may share the same base TF with different responses. After resolving the common or gap-specific choice, Eco applies at most 2 and Safe at most 3. Normal and High retain the selected value. Lower values and 0 are never raised; stored settings are unchanged. Extra-headroom hold conditions apply up to 1.2 times TF distance (speed × TF + stopping distance), ease progressively from 1.2 to 1.5 times, and no longer pause recovery at or above 1.5 times regardless of lead speed. Braking-onset distance is not separately remembered or held after stopping.",
-      "cgroup": "跟车距离",
-      "ctitle": "TF2 跟车响应性",
-      "cdescr": "巡航车距2级的跟车响应性。-1使用通用值，0～5仅应用于此车距级别。可设置相同的基本TF和不同的响应。 先确定通用值或车距专用值，再应用模式限制：节能最高2，安全最高3，普通和高速保留所选值。较低值和0不会提高，也不会改写保存的设置。 额外余量保持条件在TF距离（车速×TF＋停车距离）的1.2倍以内适用，在1.2至1.5倍之间逐步解除，达到1.5倍后无论前车速度如何都会回收余量。 不单独记忆制动开始时的车距，也不在停车后保持该距离。",
-      "min": -1,
-      "max": 5,
-      "default": -1,
-      "unit": 1,
-      "control": "select",
-      "options": {
-        "ko": [
-          "공통값 사용",
-          "0 여유로운 추종",
-          "1 가장 완만함",
-          "2 완만한 추종",
-          "3 균형 추종",
-          "4 급한 추종",
-          "5 최대 추종(시험)"
-        ],
-        "en": [
-          "Use common",
-          "0 Relaxed recovery",
-          "1 Most gradual",
-          "2 Gentle follow",
-          "3 Balanced follow",
-          "4 Urgent follow",
-          "5 Maximum follow (test)"
-        ],
-        "zh": [
-          "使用通用值",
-          "0 从容跟随",
-          "1 最柔和",
-          "2 平缓跟随",
-          "3 均衡跟随",
-          "4 快速跟随",
-          "5 最大跟随（测试）"
-        ]
-      }
-    },
-    {
-      "group": "차량간격",
-      "name": "LeadAccelResponseTF3",
-      "title": "TF3 추종응답성",
-      "descr": "크루즈갭 3단계의 추종응답성입니다. -1은 공통값 사용, 0~5는 이 단계에만 적용합니다. 기본 TF가 같아도 반응을 다르게 설정할 수 있습니다. 공통값 또는 TF별 선택값을 정한 뒤 에코는 최대 2, 안전은 최대 3으로 적용합니다. 일반·고속은 선택값을 유지하며 더 낮은 값과 0은 올리지 않습니다. 저장값은 바꾸지 않습니다. 추가 여유의 유지 조건은 TF 거리(속도×TF＋정지거리)의 1.2배까지 적용하고, 1.2~1.5배에서 점차 해제합니다. 1.5배 이상에서는 앞차 속도와 관계없이 여유를 회수합니다. 감속 시작 거리를 별도로 기억하거나 정차 후 유지하지 않습니다.",
-      "egroup": "FDIST",
-      "etitle": "TF3 following responsiveness",
-      "edescr": "Following responsiveness at cruise gap 3. -1 uses the common setting; 0–5 overrides it for this gap. Gaps may share the same base TF with different responses. After resolving the common or gap-specific choice, Eco applies at most 2 and Safe at most 3. Normal and High retain the selected value. Lower values and 0 are never raised; stored settings are unchanged. Extra-headroom hold conditions apply up to 1.2 times TF distance (speed × TF + stopping distance), ease progressively from 1.2 to 1.5 times, and no longer pause recovery at or above 1.5 times regardless of lead speed. Braking-onset distance is not separately remembered or held after stopping.",
-      "cgroup": "跟车距离",
-      "ctitle": "TF3 跟车响应性",
-      "cdescr": "巡航车距3级的跟车响应性。-1使用通用值，0～5仅应用于此车距级别。可设置相同的基本TF和不同的响应。 先确定通用值或车距专用值，再应用模式限制：节能最高2，安全最高3，普通和高速保留所选值。较低值和0不会提高，也不会改写保存的设置。 额外余量保持条件在TF距离（车速×TF＋停车距离）的1.2倍以内适用，在1.2至1.5倍之间逐步解除，达到1.5倍后无论前车速度如何都会回收余量。 不单独记忆制动开始时的车距，也不在停车后保持该距离。",
-      "min": -1,
-      "max": 5,
-      "default": -1,
-      "unit": 1,
-      "control": "select",
-      "options": {
-        "ko": [
-          "공통값 사용",
-          "0 여유로운 추종",
-          "1 가장 완만함",
-          "2 완만한 추종",
-          "3 균형 추종",
-          "4 급한 추종",
-          "5 최대 추종(시험)"
-        ],
-        "en": [
-          "Use common",
-          "0 Relaxed recovery",
-          "1 Most gradual",
-          "2 Gentle follow",
-          "3 Balanced follow",
-          "4 Urgent follow",
-          "5 Maximum follow (test)"
-        ],
-        "zh": [
-          "使用通用值",
-          "0 从容跟随",
-          "1 最柔和",
-          "2 平缓跟随",
-          "3 均衡跟随",
-          "4 快速跟随",
-          "5 最大跟随（测试）"
-        ]
-      }
-    },
-    {
-      "group": "차량간격",
-      "name": "LeadAccelResponseTF4",
-      "title": "TF4 추종응답성",
-      "descr": "크루즈갭 4단계의 추종응답성입니다. -1은 공통값 사용, 0~5는 이 단계에만 적용합니다. 기본 TF가 같아도 반응을 다르게 설정할 수 있습니다. 공통값 또는 TF별 선택값을 정한 뒤 에코는 최대 2, 안전은 최대 3으로 적용합니다. 일반·고속은 선택값을 유지하며 더 낮은 값과 0은 올리지 않습니다. 저장값은 바꾸지 않습니다. 추가 여유의 유지 조건은 TF 거리(속도×TF＋정지거리)의 1.2배까지 적용하고, 1.2~1.5배에서 점차 해제합니다. 1.5배 이상에서는 앞차 속도와 관계없이 여유를 회수합니다. 감속 시작 거리를 별도로 기억하거나 정차 후 유지하지 않습니다.",
-      "egroup": "FDIST",
-      "etitle": "TF4 following responsiveness",
-      "edescr": "Following responsiveness at cruise gap 4. -1 uses the common setting; 0–5 overrides it for this gap. Gaps may share the same base TF with different responses. After resolving the common or gap-specific choice, Eco applies at most 2 and Safe at most 3. Normal and High retain the selected value. Lower values and 0 are never raised; stored settings are unchanged. Extra-headroom hold conditions apply up to 1.2 times TF distance (speed × TF + stopping distance), ease progressively from 1.2 to 1.5 times, and no longer pause recovery at or above 1.5 times regardless of lead speed. Braking-onset distance is not separately remembered or held after stopping.",
-      "cgroup": "跟车距离",
-      "ctitle": "TF4 跟车响应性",
-      "cdescr": "巡航车距4级的跟车响应性。-1使用通用值，0～5仅应用于此车距级别。可设置相同的基本TF和不同的响应。 先确定通用值或车距专用值，再应用模式限制：节能最高2，安全最高3，普通和高速保留所选值。较低值和0不会提高，也不会改写保存的设置。 额外余量保持条件在TF距离（车速×TF＋停车距离）的1.2倍以内适用，在1.2至1.5倍之间逐步解除，达到1.5倍后无论前车速度如何都会回收余量。 不单独记忆制动开始时的车距，也不在停车后保持该距离。",
-      "min": -1,
-      "max": 5,
-      "default": -1,
-      "unit": 1,
-      "control": "select",
-      "options": {
-        "ko": [
-          "공통값 사용",
-          "0 여유로운 추종",
-          "1 가장 완만함",
-          "2 완만한 추종",
-          "3 균형 추종",
-          "4 급한 추종",
-          "5 최대 추종(시험)"
-        ],
-        "en": [
-          "Use common",
-          "0 Relaxed recovery",
-          "1 Most gradual",
-          "2 Gentle follow",
-          "3 Balanced follow",
-          "4 Urgent follow",
-          "5 Maximum follow (test)"
-        ],
-        "zh": [
-          "使用通用值",
-          "0 从容跟随",
-          "1 最柔和",
-          "2 平缓跟随",
-          "3 均衡跟随",
-          "4 快速跟随",
-          "5 最大跟随（测试）"
-        ]
-      }
-    },
-    {
-      "group": "차량간격",
-      "name": "DynamicTFollowLC",
-      "title": "차선변경 반응(100%)",
-      "descr": "기본 TF를 유지하며, 정상 선택된 앞차의 실제 이탈과 거리 여유가 확인된 경우만 제한적으로 완화합니다. 차로 변경 시작 시 정상 선택된 leadOne/leadTwo를 기준으로 삼고, 진행 중 어느 앞차라도 바뀌거나 사라지면 해당 차로 변경이 끝날 때까지 추가 가속 완화를 중단합니다. 감속은 현재 정상 선택된 앞차만 사용하며, 옆쪽 레이더 후보나 시작 시점의 과거 차량을 별도 제동 대상으로 추가하지 않습니다. 100은 추가 완화 없음, 낮추면 완화량이 증가하며 80 이하는 같은 한도입니다. 최대 0.25초·4m입니다.",
-      "egroup": "FDIST",
-      "etitle": "Lane Change Response (100%)",
-      "edescr": "Keeps base TF and allows bounded relief only after confirmed departure and sufficient spacing of normally selected leads. The normally selected leadOne/leadTwo at lane-change entry form the reference pair. If either selected lead changes or disappears, additional acceleration relief stops for the rest of that maneuver. Braking uses only the currently selected leads; side radar candidates and stored entry vehicles never become additional braking obstacles. 100 disables relief; lower values increase it, with the same cap at 80 and below. Maximum relief is 0.25 seconds and 4 metres.",
-      "cgroup": "跟车距离",
-      "ctitle": "变道响应 (100%)",
-      "cdescr": "保持基础 TF，仅在正常选出的前车已确认错开且间距充足时有限放宽。以变道开始时正常选出的 leadOne/leadTwo 为基准。任一前车变化或消失后，本次变道不再额外放宽。制动只使用当前正常选出的前车，不将侧方雷达候选点或开始时的历史车辆添加为额外制动障碍物。100 不额外放宽，数值越低放宽越多，80 及以下上限相同，最多 0.25 秒且不超过 4 米。",
-      "min": 20,
-      "max": 100,
-      "default": 100,
-      "unit": 5,
-      "display_unit": "percent"
-    },
-    {
-      "group": "차량간격",
-      "name": "TFollowDecelBoost",
-      "title": "감속 시 차간 여유(0%)",
-      "descr": "감속 강도에 따라 기준 목표 간격에 추가 여유를 한 번만 더합니다. 감속이 지속되어도 같은 보정이 반복 누적되지 않습니다. 값이 클수록 여유가 커지고, 감속이 약해지면 추가 여유를 서서히 줄입니다. 0%는 추가 여유를 끄며 이미 적용된 여유는 서서히 해제됩니다. 감속 중 기준 차간 축소 보류는 유지합니다.",
-      "egroup": "FDIST",
-      "etitle": "Deceleration Gap Margin (0%)",
-      "edescr": "Adds a single deceleration-dependent margin to the baseline target gap without accumulating it during sustained braking. Higher values add more space. Extra margin releases progressively as braking eases. 0% disables added margin; any already-applied margin releases gradually. Baseline gap-reduction hold during deceleration remains active.",
-      "cgroup": "跟车距离",
-      "ctitle": "减速时车距余量 (0%)",
-      "cdescr": "根据减速强度在基础目标车距上只增加一次余量，持续减速时不会重复累加。数值越高余量越大，减速减弱时逐渐释放。0%关闭额外余量，已施加的余量会逐渐解除。减速时仍保留基础车距缩短暂停功能。",
-      "min": 0,
-      "max": 100,
-      "default": 0,
-      "unit": 10,
-      "display_unit": "percent"
-    },
-    {
-      "group": "차량간격",
       "name": "LeadVisionDecel",
       "title": "비전 앞차 감속 미리 반영",
       "descr": "주행 모델이 본 앞차 감속을 미리 반영합니다. Light Speed 2 에서는 아직 검증 전입니다. 레이더는 앞차의 약한 감속(약 -0.5 m/s²보다 약함)을 곧 끝날 것으로 예측합니다. 켬: 레이더와 주행 모델이 같은 앞차를 보고 주행 모델이 더 강한 감속(-0.6 m/s²부터, -1.2 m/s²에서 전부)을 보면, 그 감속이 이어진다고 예측해 조금 일찍 줄입니다. 앞차가 천천히 줄이다 서는 접근에서 늦게 몰리는 강한 제동이 줄어듭니다. 끔: 레이더 값만으로 예측합니다(이전 동작). 레이더가 이미 감속을 아는 경우와 두 센서가 다른 차를 볼 때는 켜도 달라지지 않습니다. 화면·레이더 표시 값은 바꾸지 않습니다. 주행 중 바꾸면 약 5초 안에 적용됩니다.",
@@ -3501,22 +2947,6 @@
       "default": 30,
       "unit": 10,
       "display_unit": "speedKph"
-    },
-    {
-      "group": "주행튜닝",
-      "name": "StoppingAccel",
-      "title": "정지시작가속도x0.01(-50)",
-      "descr": "정지 제어 진입 가속도와 정지 감속 목표를 조정합니다. -100~-50만 설정할 수 있으며 -50은 -0.50m/s²입니다. 더 음수일수록 감속 목표가 강해집니다. 이미 더 강한 감속은 유지하며, 소프트홀드는 차종별 정지 유지 가속도를 사용합니다. 변경은 주행 중에도 약 1초 안에 반영됩니다. 현대·기아 CANFD 오픈파일럿 종방향 제어에서는 StopReq를 켜는 첫 프레임부터 aReqRaw·aReqValue를 0으로 보내므로, 이 설정은 StopReq 유지 중 송신 가속도를 바꾸지 않습니다. 자동 해제·재시도는 제거되었습니다.",
-      "egroup": "LONG",
-      "etitle": "StoppingStartAccelx0.01(-50)",
-      "edescr": "Adjust the stop-entry acceleration threshold and stopping target. Only -100 to -50 is allowed; -50 means -0.50 m/s². More negative values request stronger deceleration. Existing stronger braking is retained, and soft hold uses the vehicle-specific hold acceleration. Changes apply within about one second, including while driving. For Hyundai/Kia CANFD openpilot longitudinal control, aReqRaw and aReqValue become zero in the first StopReq frame, so this setting does not change transmitted acceleration while StopReq remains active. Automatic release/retry is removed.",
-      "cgroup": "纵向控制",
-      "ctitle": "停止起步加速度 x0.01(-50)",
-      "cdescr": "调整停止控制的加速度进入阈值和减速目标。仅可设置-100至-50；-50代表-0.50m/s²。数值越负，减速目标越强。已有更强的制动请求保持不变，软保持使用车型的停车保持加速度。修改约一秒内生效，行驶中也适用。 现代/起亚 CANFD 的 openpilot 纵向控制从 StopReq 首帧起将 aReqRaw 和 aReqValue 置零，因此保持 StopReq 时本设置不改变发送的加速度。已移除自动释放和重试。",
-      "min": -100,
-      "max": -50,
-      "default": -50,
-      "unit": 10
     },
     {
       "group": "가속설정",

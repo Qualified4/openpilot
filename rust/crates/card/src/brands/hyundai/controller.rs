@@ -121,7 +121,7 @@ impl Controller {
             fcw,
         })?;
         self.jerk.check_cruise(CruiseInput {
-            decel: super::settings_float::read(&state.settings, "CarrotCruiseDecel")?,
+            decel: -1.,
             atc_decel: super::settings_float::read(&state.settings, "CarrotCruiseAtcDecel")?,
             atc_distance: f64::from(hud.get_atc_distance()),
             carrot_cruise: i32::from(cs.get_carrot_cruise()),

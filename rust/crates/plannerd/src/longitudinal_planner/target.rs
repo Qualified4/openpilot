@@ -1,4 +1,4 @@
-use super::{CarrotPlanner, Input, LongitudinalPlanner, Parameters, TIMES};
+use super::{CarrotPlanner, Input, LongitudinalPlanner, TIMES};
 use crate::{
     longitudinal_mpc,
     preview::{self, PreviewInput},
@@ -13,7 +13,6 @@ impl LongitudinalPlanner {
         input: &Input<'_>,
         carrot: &CarrotPlanner,
         reset: bool,
-        parameters: &mut impl Parameters,
     ) -> Result<(), Error> {
         for (i, time) in TIMES[..17].iter().enumerate() {
             self.speed_trajectory[i] = interp(*time, &longitudinal_mpc::TIMES, &self.mpc.speed)?;
@@ -31,11 +30,11 @@ impl LongitudinalPlanner {
         self.set_speed_filter(
             self.desired_speed.value() + self.dt * (self.desired_acceleration + previous) / 2.,
         );
-        let delay = parameters.float("LongActuatorDelay")? * 0.01;
-        let stopping_speed = parameters.stopping_speed()?;
-        let action_time = delay + 0.05;
+        const LONG_ACTUATOR_DELAY: f64 = 0.2;
+        const STOPPING_SPEED: f64 = 0.5;
+        let action_time = LONG_ACTUATOR_DELAY + 0.05;
         let (base, should_stop, speed) =
-            self.acceleration_from_plan(action_time, stopping_speed)?;
+            self.acceleration_from_plan(action_time, STOPPING_SPEED)?;
         let lead = if self.mpc.source == MpcSource::Lead1 {
             &input.carrot.radar.lead_two
         } else {
@@ -63,7 +62,7 @@ impl LongitudinalPlanner {
             self.preview_action_time = action_time;
         }
         let (previewed, _, _) =
-            self.acceleration_from_plan(self.preview_action_time, stopping_speed)?;
+            self.acceleration_from_plan(self.preview_action_time, STOPPING_SPEED)?;
         let acceleration = if preview_enabled {
             preview::apply_target(base, previewed, carrot.driving_mode)
         } else {

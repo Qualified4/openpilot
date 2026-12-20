@@ -7,9 +7,9 @@ import { directRulerValue, displaySetting, nordicDefault, nordicFocus, rulerBoun
 const schema = JSON.parse(readFileSync(new URL("../../../carrot_settings.json", import.meta.url)));
 const definitions = new Map(schema.params.map(item => [item.name, item]));
 
-test("all 56 focus settings use the original storage schema and product labels", () => {
+test("all 46 focus settings use the original storage schema and product labels", () => {
   const focus = menu.find(category => category.id === "FOCUS").groups.flatMap(group => group.params);
-  assert.equal(focus.length, 56);
+  assert.equal(focus.length, 46);
   assert.deepEqual(new Set(focus), new Set(Object.keys(nordicFocus)));
   for (const name of focus) {
     const definition = definitions.get(name);
@@ -33,8 +33,6 @@ test("physical units and localized choices agree with the original storage value
     ["CanfdBlinkerHoldChange", false, "꺼짐"],
     ["StopDistanceCarrot", 550, "5.5 m"],
     ["CruiseOnDist", 2300, "23 m"],
-    ["LeadDecelGap1", 425, "4.25 m/s²"],
-    ["LeadDecelGap4", 800, "8.00 m/s²"],
     ["LanelessCentering", 120, "120%"],
     ["SteerActuatorDelay", 30, "0.30 초"],
     ["SteerActuatorDelay", 0, "자동"],
@@ -97,22 +95,14 @@ test("volume reset uses the device defaults within the normal param_set range", 
 });
 
 test("direct input preserves storage integers and ruler steps use a zero-based grid", () => {
-  for (const prefix of ["CruiseSpeed", "CruiseMaxVals"]) {
-    const speed = prefix === "CruiseSpeed";
-    for (let i = speed ? 2 : 0; i <= (speed ? 5 : 6); i++) {
-      const def = definitions.get(prefix + i);
-      assert.equal(directRulerValue(100, def), 100);
-      const next = stepRulerValue(100, 1, def);
-      assert.equal(next, speed ? 110 : 105);
-      assert.equal(stepRulerValue(next, -1, def), 100);
-    }
+  for (let i = 2; i <= 5; i++) {
+    const def = definitions.get("CruiseSpeed" + i);
+    assert.equal(directRulerValue(100, def), 100);
+    const next = stepRulerValue(100, 1, def);
+    assert.equal(next, 110);
+    assert.equal(stepRulerValue(next, -1, def), 100);
   }
   const def = definitions.get("TrafficStopDistanceAdjust");
   assert.equal(directRulerValue(-1.5 * displaySetting(def, "ko").scale, def), -150);
   assert.equal(directRulerValue(-900, def), -600);
-  for (let gap = 1; gap <= 4; gap++) {
-    const def = definitions.get("LeadDecelGap" + gap);
-    const model = displaySetting(def, "ko");
-    for (const missing of [null, 0, undefined, 2000]) assert.equal(model.label(missing), model.label(def.default));
-  }
 });

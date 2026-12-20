@@ -122,9 +122,7 @@ pub fn parameters(input: ParamsInput<'_>) -> Result<Message, Error> {
     }
     cp.set_steer_actuator_delay(0.28);
     cp.set_steer_limit_timer(0.4);
-    cp.set_longitudinal_actuator_delay(float(
-        settings_float::read(input.settings, "LongActuatorDelay")? * 0.01,
-    )?);
+    cp.set_longitudinal_actuator_delay(0.2);
     parameters_model::configure(
         &model,
         &mut cp,

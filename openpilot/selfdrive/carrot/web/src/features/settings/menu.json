@@ -37,16 +37,6 @@
           "MyDrivingMode",
           "MyDrivingModeAuto",
           "CruiseGapLevels",
-          "LeadDecelGap1",
-          "LeadDecelGap2",
-          "LeadDecelGap3",
-          "LeadDecelGap4",
-          "LeadAccelResponse",
-          "LeadAccelResponseTF1",
-          "LeadAccelResponseTF2",
-          "LeadAccelResponseTF3",
-          "LeadAccelResponseTF4",
-          "DynamicTFollowLC",
           "LeadVisionDecel",
           "StopDistanceCarrot",
           "CruiseOnDist",
@@ -232,25 +222,9 @@
             "en": "Carrot Cruise",
             "zh": "Carrot巡航",
             "params": [
-              "CruiseEcoControl",
-              "CruiseCoastingPercent",
-              "CarrotCruiseDecel"
+              "CruiseEcoControl"
             ]
           }
-        ]
-      },
-      {
-        "id": "CRUISE_SPEED_ACCEL",
-        "ko": "속도별 가속값",
-        "en": "Acceleration by speed",
-        "zh": "各速度的加速度",
-        "params": [
-          "CruiseMaxVals1",
-          "CruiseMaxVals2",
-          "CruiseMaxVals3",
-          "CruiseMaxVals4",
-          "CruiseMaxVals5",
-          "CruiseMaxVals6"
         ]
       },
       {
@@ -670,26 +644,6 @@
         "zh": "巡航与车距",
         "groups": [
           {
-            "id": "HIDE_CRUISE_ACCEL_TABLE",
-            "ko": "가속 성향 · 속도별 가속값",
-            "en": "Accel Profile · Speed Accel Table",
-            "zh": "加速特性 · 速度加速表",
-            "params": [
-              "CruiseMaxVals0"
-            ]
-          },
-          {
-            "id": "HIDE_CRUISE_STOPGO",
-            "ko": "정차·재출발",
-            "en": "Stop & Resume",
-            "zh": "停车与再起步",
-            "params": [
-              "StoppingAccel",
-              "VEgoStopping",
-              "AChangeCostStarting"
-            ]
-          },
-          {
             "id": "HIDE_CRUISE_LONGTUNE",
             "ko": "가감속 튜닝",
             "en": "Accel/Brake Tuning",
@@ -697,17 +651,7 @@
             "params": [
               "LongTuningKpV",
               "LongTuningKiV",
-              "LongTuningKf",
-              "LongActuatorDelay"
-            ]
-          },
-          {
-            "id": "HIDE_CRUISE_GAP",
-            "ko": "차간거리",
-            "en": "Follow Gap",
-            "zh": "车距",
-            "params": [
-              "TFollowDecelBoost"
+              "LongTuningKf"
             ]
           }
         ]

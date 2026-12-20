@@ -83,7 +83,6 @@ pub struct LongitudinalPlanner {
     pub cruise_kph: f64,
     coasting: CruiseCoastingPlan,
     pub coasting_percent: i32,
-    coasting_param_time: f64,
     pub coasting_target: f64,
     signal_constraints: crate::signal::longitudinal::Constraints,
     tesla_stop: Option<crate::tesla_traffic_stop::TeslaTrafficStop>,
@@ -134,7 +133,6 @@ impl LongitudinalPlanner {
             cruise_kph: 0.,
             coasting: CruiseCoastingPlan::default(),
             coasting_percent: 0,
-            coasting_param_time: 1.,
             coasting_target: 0.,
             signal_constraints: crate::signal::longitudinal::Constraints::default(),
         })

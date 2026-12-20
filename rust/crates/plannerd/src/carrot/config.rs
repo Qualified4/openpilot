@@ -21,6 +21,8 @@ pub struct Config {
     pub traffic_stop_adjust: f64,
 }
 
+pub const CRUISE_MAX_VALS: [f64; 7] = [2.0, 1.9, 1.7, 1.2, 0.9, 0.75, 0.7];
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -32,7 +34,7 @@ impl Default for Config {
             vision_lead_decel: false,
             response_overrides: [-1; 4],
             lane_change_ratio: 1.,
-            cruise_maximum: [1.6, 1.6, 1.2, 1., 0.8, 0.7, 0.6],
+            cruise_maximum: CRUISE_MAX_VALS,
             stop_distance: 6.,
             eco_over_speed: 2,
             navigation_decel: 1.5,
@@ -65,56 +67,13 @@ impl CarrotPlanner {
         match self.params_count {
             10 => self.config.traffic_light_mode = parameters.integer("TrafficLightDetectMode")?,
             20 => {
-                for (index, key) in [
-                    "LeadDecelGap1",
-                    "LeadDecelGap2",
-                    "LeadDecelGap3",
-                    "LeadDecelGap4",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    self.config.lead_decel[index] =
-                        parameters.lead_decel(key, LEAD_DECELS[index])?;
-                }
-                self.config.response_base = parameters.integer("LeadAccelResponse")?.clamp(0, 5);
                 self.config.vision_lead_decel = parameters.integer("LeadVisionDecel")? == 1;
-                for (index, key) in [
-                    "LeadAccelResponseTF1",
-                    "LeadAccelResponseTF2",
-                    "LeadAccelResponseTF3",
-                    "LeadAccelResponseTF4",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    self.config.response_overrides[index] = parameters.integer(key)?.clamp(-1, 5);
-                }
-                self.config.lane_change_ratio = parameters.float("DynamicTFollowLC")? / 100.;
-                self.config.gaps.decel_boost = parameters.float("TFollowDecelBoost")? / 100.;
-            }
-            30 => {
-                for (index, key) in [
-                    "CruiseMaxVals0",
-                    "CruiseMaxVals1",
-                    "CruiseMaxVals2",
-                    "CruiseMaxVals3",
-                    "CruiseMaxVals4",
-                    "CruiseMaxVals5",
-                    "CruiseMaxVals6",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    self.config.cruise_maximum[index] = parameters.float(key)? / 100.;
-                }
             }
             40 => {
                 self.config.stop_distance = parameters.float("StopDistanceCarrot")? / 100.;
                 self.config.eco_over_speed = parameters.integer("CruiseEcoControl")?;
                 self.config.navigation_decel =
                     f64::from(parameters.integer("AutoNaviSpeedDecelRate")?) * 0.01;
-                self.config.change_cost_starting = parameters.float("AChangeCostStarting")?;
                 self.config.traffic_stop_adjust =
                     parameters.float("TrafficStopDistanceAdjust")? / 100.;
             }

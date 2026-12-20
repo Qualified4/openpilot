@@ -49,7 +49,6 @@ pub fn initialize(
     crate::parameters::migrate_torque(params)?;
     std::env::remove_var("CARROT_DM_MODE");
     set_defaults(params, false)?;
-    crate::parameters::configure_stopping_speed(params)?;
     let mut environment = BTreeMap::new();
     let wide = params
         .get("UseWideCamera")?

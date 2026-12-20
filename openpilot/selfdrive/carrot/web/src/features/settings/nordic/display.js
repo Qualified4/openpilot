@@ -20,8 +20,6 @@ const focus = {
   LateralTorqueKd: [],
   MyDrivingMode: ["드라이브 모드", "가속과 감속의 전체 성격을 고릅니다."],
   CruiseGapLevels: ["차간 거리 단계 수", "차간 버튼으로 순환할 단계 수를 고릅니다."],
-  LeadAccelResponse: ["앞차 따라가는 반응", "차간 단계에 공통으로 적용할 추종 반응을 고릅니다."],
-  DynamicTFollowLC: ["앞차가 비킬 때 반응", "앞차가 옆 차로로 빠질 때 수치가 낮을수록 간격을 더 빨리 좁힙니다.", "빠르게", "느긋하게"],
   LeadVisionDecel: ["비전 앞차 감속 미리 반영", "레이더와 주행 모델이 같은 앞차를 볼 때 모델이 감지한 더 강한 감속을 미리 반영합니다. Light Speed 2에서는 아직 검증 전입니다."],
   AutoGasTokSpeed: ["가속 페달 톡 시작 속도", "가속 페달을 짧게 밟았다 뗄 때 기능이 작동하는 최소 속도입니다.", "낮게", "높게"],
   CruiseOnDist: ["앞차 접근 시 크루즈 시작 거리", "가속 페달을 뗀 뒤 크루즈를 켤 앞차와의 거리입니다.", "가깝게", "멀리서", "gap"],
@@ -52,10 +50,6 @@ const focus = {
   SoundVolumeAdjust: ["안내음 크기", "일반 안내음의 음량을 조절합니다."],
   SoundVolumeAdjustEngage: ["주행 보조 시작·해제 소리", "주행 보조를 켜거나 끌 때 나는 소리의 음량입니다."],
 };
-for (let gap = 1; gap <= 4; gap += 1) {
-  focus[`LeadDecelGap${gap}`] = [`차간 ${gap}단계 감속 여유`, "앞차 급제동을 가정한 감속도입니다. 값이 클수록 간격이 넓어집니다.", "가깝게", "여유롭게", "gap"];
-  focus[`LeadAccelResponseTF${gap}`] = [`앞차 따라가는 반응 ${gap}단계`, `차간 거리 ${gap}단계에서만 적용할 추종 반응입니다.`];
-}
 
 const units = {
   distanceCm: [100, "m", "m", "m"],
@@ -89,8 +83,7 @@ export const nordicSubgroups = Object.freeze([
   [["차로 변경·자동 회전", "Lane change & auto turn", "变道与自动转向"], ["LaneChangeDelay", "LaneChangeYellowSolid", "AutoTurnControl", "AutoTurnControlRightLaneChange"]],
   [["조향 토크", "Steering torque", "转向扭矩"], ["LateralTorqueAccelFactor", "LateralTorqueFriction", "LateralTorqueKpV", "LateralTorqueKiV", "LateralTorqueKf", "LateralTorqueKd"]],
   [["주행 모드", "Driving mode", "驾驶模式"], ["MyDrivingMode", "MyDrivingModeAuto"]],
-  [["차간 단계별 거리", "Following gap by level", "各档车距"], ["CruiseGapLevels", "LeadDecelGap1", "LeadDecelGap2", "LeadDecelGap3", "LeadDecelGap4"]],
-  [["앞차 추종 반응", "Lead follow response", "跟车响应"], ["LeadAccelResponse", "LeadAccelResponseTF1", "LeadAccelResponseTF2", "LeadAccelResponseTF3", "LeadAccelResponseTF4", "DynamicTFollowLC"]],
+  [["차간 단계별 거리", "Following gap by level", "各档车距"], ["CruiseGapLevels"]],
   [["정차·크루즈 시작", "Stopping & cruise start", "停车与巡航启动"], ["StopDistanceCarrot", "CruiseOnDist", "AutoGasTokSpeed", "CruiseSpeedUnitBasic"]],
   [["내비·과속카메라 감속", "Navigation & camera slowing", "导航与测速减速"], ["AutoNaviSpeedCtrlMode", "VehicleNaviCanControl", "VehicleNaviSectionAvgControl", "AutoNaviSpeedDecelRate", "AutoNaviSpeedCtrlEnd", "AutoNaviSpeedBumpSpeed"]],
   [["도로 제한속도", "Road speed limit", "道路限速"], ["AutoRoadSpeedAdjust", "AutoSpeedUptoRoadSpeedLimit"]],
@@ -112,9 +105,7 @@ export function nordicDefault(def) {
   return def.default;
 }
 
-export function displayRaw(def, value) {
-  if (/^LeadDecelGap[1-4]$/.test(def.name) &&
-      !(Number(value) >= def.min && Number(value) <= def.max)) return def.default;
+export function displayRaw(_def, value) {
   return value;
 }
 
