@@ -561,16 +561,26 @@ impl Life {
         }
     }
 
-    // The old timer paused during the gesture. Allow for that pause without
-    // adding the full length of a new script to the 65 s ceiling. Reserve a
-    // frame for rounding at the rig's maximum step.
-    fn gesture_due(&mut self, dt: f32) -> bool {
+    // Reserve one frame for rounding at the maximum animation step.
+    fn gesture_due(&mut self, dt: f32, cue: &LifeCue) -> bool {
+        // Morning accelerates only the random wait, preserving the 25 s minimum.
+        if Self::morning(cue) {
+            self.gesture_wait -= (dt * 0.2).min((self.gesture_wait - GESTURE_MIN).max(0.0));
+        }
         self.gesture_wait -= dt;
         if self.gesture_wait > 0.0 {
             return false;
         }
-        self.gesture_wait = (GESTURE_MIN + GESTURE_SPREAD * self.unit() + Gesture::LONGEST)
-            .min(GESTURE_MIN + GESTURE_SPREAD - 0.25);
+        let minimum = GESTURE_MIN + Gesture::LONGEST;
+        let maximum = GESTURE_MIN + GESTURE_SPREAD - 0.25;
+        let wait = GESTURE_MIN + GESTURE_SPREAD * self.unit() + Gesture::LONGEST;
+        // Keep in-range draws on their original timeline. Redistribute the
+        // overflow uniformly instead of piling it up at the maximum.
+        self.gesture_wait = if wait > maximum {
+            minimum + (maximum - minimum) * self.unit()
+        } else {
+            wait
+        };
         true
     }
 
@@ -774,7 +784,7 @@ impl Life {
         }
 
         if !on {
-            if self.schedule.idle_without_offsets() && self.gesture_due(dt) {
+            if self.schedule.idle_without_offsets() && self.gesture_due(dt, cue) {
                 self.schedule.start_idle();
             }
             self.clear_transients();
@@ -855,7 +865,7 @@ impl Life {
         if (cue.idle || self.schedule.idle())
             && self.seat_look.is_none()
             && !seat_due
-            && self.gesture_due(dt)
+            && self.gesture_due(dt, cue)
         {
             self.start_gesture(cue);
         }

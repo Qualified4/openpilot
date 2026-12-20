@@ -179,7 +179,7 @@ fn occupied_places(cells: &[Digit; 3], value: i32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitExit {
     None,
-    /// It was up in the centre and fades there.
+    /// It leaves the centre and fades as it approaches the set speed.
     Fading,
     /// It was flying to the corner and fades on its way.
     Flying,
@@ -704,7 +704,8 @@ impl Rig {
         // A lane change or warning owns the eyes immediately. Flush the delayed
         // smile too, otherwise it can reappear two frames after the wink is gone.
         let cut_variation = self.targets.variation.is_some()
-            && (targets.urgent || targets.life.scene == crate::scene::Scene::Lane);
+            && targets.variation.is_none()
+            && (!targets.life.calm || targets.life.scene == crate::scene::Scene::Lane);
         if cut_variation {
             self.lag.reset();
             for key in [

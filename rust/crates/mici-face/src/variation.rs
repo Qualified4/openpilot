@@ -161,7 +161,7 @@ impl Schedule {
         pick != Variation::Current || matches!(kind, Kind::Ready | Kind::Doze)
     }
 
-    pub(crate) fn vary(&mut self, o: &mut Targets, out: &Output, dt: f32) {
+    pub(crate) fn vary(&mut self, o: &mut Targets, out: &Output, elapsed: f32) {
         let kind = Kind::classify(o, out);
         let age = kind.map_or(0.0, |k| k.age(out));
         let new = kind != self.kind || age < self.age;
@@ -172,7 +172,7 @@ impl Schedule {
             self.playing = None;
             // If another scene briefly borrowed the face, do not reroll the
             // middle of the old greeting or sleeping timeline on its return.
-            if let Some(k) = kind.filter(|k| !k.idle(age) && age <= dt + 1e-4) {
+            if let Some(k) = kind.filter(|k| !k.idle(age) && age <= elapsed + 1e-4) {
                 self.playing = Some((self.choose(k), age));
             }
         }
@@ -186,7 +186,8 @@ impl Schedule {
                 return;
             }
             apply(o, out, k, *pick, *q);
-            *q += dt;
+            // Idle scripts follow the rig's bounded animation clock.
+            *q += elapsed.min(0.25);
         } else {
             apply(o, out, k, *pick, age);
         }
@@ -219,7 +220,11 @@ fn apply(o: &mut Targets, out: &Output, k: Kind, pick: Variation, t: f32) {
         Kind::Hold => brake_hold(&mut x, t, pick),
         Kind::Ready => ready(&mut x, t, pick),
         Kind::Go => go(&mut x, t, pick),
-        Kind::Greeting => greeting(&mut x, t, pick),
+        Kind::Greeting => {
+            let duration = out.overlays.greeting.duration() as f32;
+            let script = crate::director::GreetingKind::Noon.duration() as f32;
+            greeting(&mut x, t * (script / duration), pick);
+        }
         Kind::Gaze => {
             let driver = matches!(out.overlays.gaze_react, GazeReactKind::Driver(_));
             gaze_match(&mut x, t, crate::signals::seat_dir(driver), pick);

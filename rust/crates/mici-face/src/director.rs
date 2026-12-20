@@ -29,7 +29,7 @@ pub const PARK_SLEEP_AFTER: f64 = 30.0;
 pub const TICKLE_WINDOW_SECS: f64 = 2.0;
 /// Smooth return tail after releasing a petting long-press.
 pub const PET_RELEASE_TAIL_SECS: f64 = 0.35;
-/// Ultrasonic 1..3 -> 5 blink-hold duration before transitioning to clear + relief.
+/// Hold a falling ultrasonic level through a blink, including all-clear.
 pub const PARK_PROX_HOLD_SECS: f64 = 0.65;
 /// Continuous onroad driving interval (30 min = 1800 s) for the driving refresher.
 pub const DRIVE_BREAK_INTERVAL_SECS: f64 = 1800.0;
@@ -947,17 +947,19 @@ impl TunnelState {
     }
 }
 
-/// Parking ultrasonic (`0x165`) proximity state with 0.65 s flicker hold on `1..=3 -> 5`.
+/// Parking ultrasonic (`0x165`) proximity state with 0.65 s flicker hold on decreases.
 #[derive(Clone, Copy, Debug, Default)]
 struct ParkProxState {
-    level: u8,
-    clear_since: Option<f64>,
+    thresholds: [Debounce; 3],
 }
 
 impl ParkProxState {
+    fn active(&self) -> bool {
+        self.thresholds[0].on
+    }
+
     fn reset(&mut self) {
-        self.level = 0;
-        self.clear_since = None;
+        *self = Self::default();
     }
 
     /// Returns `(active_level, cleared_with_relief)`.
@@ -966,32 +968,26 @@ impl ParkProxState {
             self.reset();
             return (0, false);
         }
-        match s.parking_proximity {
-            1..=3 => {
-                self.level = s.parking_proximity;
-                self.clear_since = None;
-                (self.level, false)
-            }
-            5 => {
-                if self.level > 0 {
-                    let since = *self.clear_since.get_or_insert(now);
-                    if now - since >= PARK_PROX_HOLD_SECS - 1e-6 {
-                        self.reset();
-                        (0, true)
-                    } else {
-                        (self.level, false)
-                    }
-                } else {
-                    self.clear_since = None;
-                    (0, false)
-                }
-            }
-            // 0 (sensor off or 1.0 s timeout) or unknown: clear immediately, no relief.
+        let level = match s.parking_proximity {
+            level @ 1..=3 => level,
+            5 => 0,
             _ => {
+                // Sensor off, timeout or unknown: no hold and no relief.
                 self.reset();
-                (0, false)
+                return (0, false);
+            }
+        };
+        // SPAS1 blinks 580 ms on / 420 ms off. A second zone can keep the
+        // maximum at 1 or 2 in the off phase. Hold each threshold separately
+        // so a drop to 2 cannot count towards the all-clear timeout.
+        let was_active = self.active();
+        let mut shown = 0;
+        for (i, threshold) in self.thresholds.iter_mut().enumerate() {
+            if threshold.step(now, usize::from(level) > i, 0.0, PARK_PROX_HOLD_SECS) {
+                shown += 1;
             }
         }
+        (shown, was_active && shown == 0)
     }
 }
 
@@ -1528,7 +1524,7 @@ impl Director {
             || self.prev.dm_level > 0
             || self.prev_gear == Gear::Reverse
             || self.prev.gear == Gear::Reverse
-            || self.park_prox.level > 0
+            || self.park_prox.active()
             || self.prev.lane_change
             || self.prev.camera_braking()
             || self.prev.bump_braking()
@@ -1833,8 +1829,10 @@ impl Director {
         } else {
             self.stopped.set(s.standstill);
         }
-        if pending && !s.standstill && p.v_ego <= 0.0 {
-            // A departure without forward speed cannot queue a later wake.
+        // Zero speed at brake release can precede the first moving sample.
+        // A jump above 3 m/s from zero within the 0.3 s hold would require
+        // over 1 g. Treat that discontinuity as a missed departure.
+        if pending && !s.standstill && p.v_ego <= 0.0 && s.v_ego > 3.0 {
             self.motion.stopped_since = None;
         }
         // Bridge missing observations only. Never carry green or delay a colour change.
@@ -1847,7 +1845,7 @@ impl Director {
         }
         if !s.lane_change {
             self.lane_side = 0;
-        } else if !continuous || self.lane_side == 0 {
+        } else if !continuous || s.blinker_side() != 0 {
             self.lane_side = s.blinker_side();
         }
         if !reset {
@@ -2272,9 +2270,14 @@ impl Director {
             }
         }
         if let Some(start) = self.greeting_start {
-            // An urgent warning ends a greeting already in progress. A greeting
-            // still waiting for its first frame keeps its usual start window.
-            if scene.layer() <= Layer::P1 || now - start >= self.greeting.duration() {
+            // A one-frame dropout at entry can still show the opening
+            // (two 20 Hz ticks). Never bring back the tail, even after a stall.
+            let age = now - start;
+            let interrupted = !greeting_cover || (age > 0.0 && self.scene != Scene::Greeting);
+            if scene.layer() <= Layer::P1
+                || (interrupted && age > 0.1 + 1e-6)
+                || age >= self.greeting.duration()
+            {
                 self.greeting_start = None;
             } else if greeting_cover {
                 timeline = Some((start, 0.0));

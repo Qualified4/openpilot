@@ -84,13 +84,16 @@ impl FacePlayer {
             self.rig.restart_life();
             self.painter.forget_motion();
         }
-        let dt = match self.last {
-            Some(last) if now.is_finite() && now >= last => (now - last).min(0.25),
+        let elapsed = match self.last {
+            Some(last) if now.is_finite() && now >= last => {
+                (now - last).min(crate::director::MAX_GAP)
+            }
             _ => 0.0,
         };
         if now.is_finite() {
             self.last = Some(now);
         }
+        let dt = elapsed.min(0.25);
         self.clock += dt;
         if self.clock >= CLOCK_WRAP {
             self.clock -= CLOCK_WRAP;
@@ -103,7 +106,7 @@ impl FacePlayer {
                 self.rig.restart_life();
             }
             self.rig.life.ensure_seed(pose.life.seed);
-            self.rig.life.schedule.vary(&mut pose, out, dt as f32);
+            self.rig.life.schedule.vary(&mut pose, out, elapsed as f32);
         }
         self.rig.update(dt as f32, out.t, pose);
         // The section cheer waits until the number has really landed, however slow the frames.
@@ -554,6 +557,161 @@ mod tests {
 
     fn render(face: &mut FacePlayer, raster: &mut Raster) {
         face.render(raster, RECT, true).expect("frame");
+    }
+
+    fn reverse(level: u8) -> Signals {
+        Signals {
+            started: true,
+            car_seen: true,
+            car_fresh: true,
+            standstill: true,
+            gear: Gear::Reverse,
+            parking_proximity: level,
+            ..Signals::NEUTRAL
+        }
+    }
+
+    fn shot(player: &mut FacePlayer, raster: &mut Raster, name: &str) {
+        raster.px.fill([0.; 4]);
+        render(player, raster);
+        if let Ok(path) = std::env::var("MICI_DRIVE_SHOTS") {
+            std::fs::write(format!("{path}-{name}.png"), raster.png()).unwrap();
+        }
+    }
+
+    #[test]
+    fn drive_fix_proximity_holds_the_strongest_zone_through_blink() {
+        let mut player = FacePlayer::new();
+        for _ in 0..40 {
+            player.step(DT, &reverse(0));
+        }
+
+        for low in [1, 1, 1, 2, 5] {
+            // SPAS1 zone cycles 3/5. A second zone can keep the decoded maximum at 1 or 2.
+            for (level, frames) in [(3, 29), (low, 21)] {
+                for _ in 0..frames {
+                    let out = player.step(0.02, &reverse(level));
+                    assert_eq!(out.overlays.park_prox_level, 3);
+                }
+            }
+            if low == 2 {
+                shot(&mut player, &mut Raster::transparent(536, 240), "prox");
+            }
+        }
+        player.step(DT, &reverse(3));
+        for _ in 0..13 {
+            assert_eq!(player.step(DT, &reverse(2)).overlays.park_prox_level, 3);
+        }
+        // At the end of the 3-to-2 hold, a single clear sample must
+        // not signal relief while the other zone is still blinking.
+        assert_eq!(player.step(DT, &reverse(5)).overlays.park_prox_level, 2);
+        assert_eq!(player.step(DT, &reverse(2)).overlays.park_prox_level, 2);
+        assert_eq!(player.step(DT, &reverse(3)).overlays.park_prox_level, 3);
+        assert_eq!(player.step(DT, &reverse(0)).overlays.park_prox_level, 0);
+    }
+
+    #[test]
+    fn drive_fix_parking_join_is_not_painted_twice() {
+        for frame in [2, 36] {
+            let mut player = FacePlayer::new();
+            for _ in 0..60 {
+                player.step(DT, &reverse(3));
+            }
+            let park = Signals {
+                gear: Gear::Park,
+                ..reverse(0)
+            };
+            let out = (0..20)
+                .map(|_| player.step(DT, &park))
+                .find(|o| o.scene == Scene::GearP)
+                .unwrap();
+            assert_eq!(out.overlays.park_mood, crate::director::ParkMood::Happy);
+            for _ in 0..frame {
+                player.step(DT, &park);
+            }
+            let mut raster = Raster::transparent(536, 240);
+            shot(&mut player, &mut raster, &format!("park-{frame}"));
+            let crate::targets::ParkExpr::Happy(a) = player.rig.targets.park_expr else {
+                panic!()
+            };
+            // Both joints, clear of the sparkles and gear badge. A single fill
+            // over one glow layer, including the renderer's brightness gain.
+            let ink = a * crate::paint::BLOOM;
+            let expected = ink + (1. - ink) * ink * 0.16;
+            for x in [211, 302] {
+                let peak = raster
+                    .px
+                    .chunks(536)
+                    .skip(108)
+                    .take(14)
+                    .flat_map(|row| &row[x..x + 22])
+                    .map(|px| px[3])
+                    .fold(0.0_f32, f32::max);
+                assert!(
+                    (peak - expected).abs() < 0.01,
+                    "{frame} {x}: {expected} vs {peak}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn drive_fix_curve_release_flies_to_the_set_speed() {
+        let mut player = FacePlayer::new();
+        let mut s = Signals {
+            v_cruise: 90.,
+            set_kph: 90.,
+            local_hour: None,
+            source: Source::Hda,
+            desired_speed: 73.,
+            camera_limit: 70,
+            face_detected: true,
+            started_time: 1.5,
+            ..driving()
+        };
+        for _ in 0..82 {
+            player.step(DT, &s);
+        }
+        s.source = Source::Vturn;
+        s.vturn_speed = -72;
+        s.camera_limit = 0;
+
+        let mut raster = Raster::transparent(536, 240);
+        for (speed, frames) in [
+            (72., 16),
+            (69., 143),
+            (74., 15),
+            (81., 20),
+            (88., 20),
+            (89., 9),
+            (90., 1),
+            (91., 5),
+            (95., 24),
+        ] {
+            s.desired_speed = speed;
+            for i in 0..frames {
+                let out = player.step(DT, &s);
+                if speed == 90. {
+                    assert_eq!(out.scene, Scene::Speedup);
+                }
+                if speed == 95. && [5, 7, 9, 11].contains(&i) {
+                    shot(&mut player, &mut raster, &format!("curve-{i}"));
+                    if i != 9 {
+                        continue;
+                    }
+                    // The outgoing digits must cross the space between centre and set speed.
+                    let ink = raster
+                        .px
+                        .chunks(536)
+                        .skip(80)
+                        .take(110)
+                        .flat_map(|row| &row[100..170])
+                        .filter(|px| px[3] > 0.2)
+                        .count();
+                    assert!(ink > 100, "only {ink} pixels in transit");
+                }
+            }
+        }
     }
 
     /// A reset or a seek starts the blind-spot lines over instead of carrying their glow along.

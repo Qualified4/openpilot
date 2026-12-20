@@ -2337,10 +2337,9 @@ impl Painter {
                         let sw = 10.5 * scale;
                         let al = e_a * strength;
                         // Lightweight glow + crisp rounded chevron (`>` on left, `<` on right)
-                        pen.line(top, tip, sw + 8.0 * scale, eye, al * 0.16)?;
-                        pen.line(bot, tip, sw + 8.0 * scale, eye, al * 0.16)?;
-                        pen.line(top, tip, sw, eye, al)?;
-                        pen.line(bot, tip, sw, eye, al)?;
+                        let path = [top, tip, bot];
+                        chevron_strip(pen, path, sw + 8.0 * scale, eye, al * 0.16)?;
+                        chevron_strip(pen, path, sw, eye, al)?;
                         continue;
                     }
                     ParkExpr::Question(strength) if strength > 0.05 && nm < 0.05 => {
@@ -2745,18 +2744,19 @@ impl Painter {
         let digit_at = |j: usize| digits.get(j..j + 1).unwrap_or("");
         if back && nm > 0.02 {
             // With no speed waiting in the corner there is nowhere to fly to: it fades where it is.
-            let lands = rig.warning_glide
-                || (tg.props[p::SPD] > 0.0 && rig.limit_exit != LimitExit::Fading);
+            let lands = rig.warning_glide || tg.props[p::SPD] > 0.0;
             let (ek, gone) = if lands { (glide, 0.0) } else { (0.0, glide) };
             let sc = lerp(1.0, 0.82, gone);
             // Beside a limit it lands as the corner pair draws it there, so nothing flips on landing.
             let (ink, fade) =
                 corner::landing(beside, col(NUM), col(SPD), pal.mint, ek, rig.pair.lift);
-            // A limit that ended on its way fades with the one in the corner, in its own colour.
-            let (ink, fade) = if rig.limit_exit == LimitExit::None {
-                (ink, fade)
-            } else {
-                (col(NUM), rig.pair.limit_fade)
+            // While the centre was occupied the corner limit already faded out.
+            // A fresh return owns its alpha until absorbed by the set speed.
+            let (ink, fade) = match rig.limit_exit {
+                LimitExit::None => (ink, fade),
+                // Finish before the returning glyphs overlap the growing set speed.
+                LimitExit::Fading => (col(NUM), 1.0 - ease(ek / 0.8)),
+                LimitExit::Flying => (col(NUM), rig.pair.limit_fade),
             };
             for j in 0..n_dig {
                 let i = (n_dig - 1 - j) as f32;

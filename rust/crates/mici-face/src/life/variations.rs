@@ -280,3 +280,167 @@ fn switching_during_a_sleepy_nod_blends_from_the_displayed_pose() {
     }
     assert_eq!(seen, [true; 4]);
 }
+
+#[test]
+fn drive_fix_warning_cuts_wink_and_decorations() {
+    for scene in [
+        Scene::LaneBlocked,
+        Scene::HardBrake,
+        Scene::LeadBrake,
+        Scene::Cutin,
+        Scene::Ldw,
+        Scene::Bsd,
+        Scene::ParkProximity,
+    ] {
+        let mut player = FacePlayer::new();
+        let mut out = player.step(0., &sample(Kind::Greeting, 1, 0));
+        assert_eq!(out.scene, Scene::Greeting);
+        out.t = 1.15;
+        for i in 1..=12 {
+            player.show_demo(f64::from(i) * DT, &out, Variation::B, out.t);
+        }
+        assert!(player.rig.v(F::LnR) > 0.8 && player.rig.prop(p::BLUSH) > 0.2);
+        out.scene = scene;
+        out.t = 0.;
+        out.overlays.park_prox_level = 3;
+        player.show(13. * DT, &out);
+        assert_eq!(player.rig.prop(p::BLUSH), 0., "{scene:?}");
+        assert_eq!(player.rig.prop(p::SPARK), 0.);
+        assert_eq!(
+            player.rig.v(F::LnR),
+            player.rig.targets.face[F::LnR as usize]
+        );
+    }
+}
+
+#[test]
+fn drive_fix_doze_release_at_zero_then_acceleration_wakes() {
+    for (wait, speed) in [(1, 0.6), (6, 0.3)] {
+        let mut player = warmed(Kind::Doze, 1);
+        let mut s = sample(Kind::Doze, 1, 0);
+        for _ in 0..750 {
+            player.step(DT, &s);
+        }
+        s.standstill = false;
+        for _ in 0..wait {
+            player.step(DT, &s);
+        }
+        s.v_ego = speed;
+        let out = player.step(DT, &s);
+        assert_eq!(out.overlays.wake_age, Some(0.), "{speed} {:?}", out.scene);
+    }
+}
+
+#[test]
+fn drive_fix_lane_tracks_a_new_direction_without_a_gap() {
+    let mut player = warmed(Kind::Cruise, 1);
+    let mut s = Signals {
+        lane_change: true,
+        right_blinker: true,
+        ..drive(1)
+    };
+    assert_eq!(player.step(DT, &s).overlays.lane_side, 1);
+    s.right_blinker = false;
+    s.left_blinker = true;
+    let out = player.step(DT, &s);
+    assert_eq!(out.scene, Scene::Lane);
+    assert_eq!(player.rig.targets.chev_side, -1);
+    assert_eq!(out.overlays.lane_side, -1);
+    assert!(player.rig.targets.face[F::Gx as usize] < 0.);
+    s.left_blinker = false;
+    assert_eq!(player.step(DT, &s).overlays.lane_side, -1);
+}
+
+#[test]
+fn drive_fix_greeting_follows_the_time_of_day_duration() {
+    for hour in [22, 7, 18, 12] {
+        let mut player = FacePlayer::new();
+        let mut out = player.step(
+            0.,
+            &Signals {
+                local_hour: Some(hour),
+                ..sample(Kind::Greeting, 1, 0)
+            },
+        );
+        assert_eq!(out.scene, Scene::Greeting);
+        out.t = out.overlays.greeting.duration() as f32 * 0.7;
+        for pick in [Variation::A, Variation::B, Variation::C] {
+            player.show_demo(DT, &out, pick, out.t);
+            assert!(player.rig.targets.props[p::BLUSH] > 0., "{hour} {pick:?}");
+        }
+    }
+}
+
+#[test]
+fn drive_fix_interval_has_no_clipped_upper_tail() {
+    let mut life = super::Life::new();
+    life.ensure_seed(12);
+    let mut capped = 0;
+    for _ in 0..2000 {
+        life.gesture_wait = 0.;
+        assert!(life.gesture_due(0.05, &super::LifeCue::default()));
+        capped += usize::from(life.gesture_wait == 64.75);
+        assert!((25.0..=64.75).contains(&life.gesture_wait));
+    }
+    assert!(capped < 2, "{capped} draws at the cap");
+}
+
+#[test]
+fn drive_fix_morning_gestures_arrive_sooner() {
+    let remaining = |hour, initial| {
+        let mut life = super::Life::new();
+        let cue = super::LifeCue {
+            hour: Some(hour),
+            started: true,
+            calm: true,
+            idle: true,
+            scene: Scene::Cruise,
+            seed: 42,
+            ..Default::default()
+        };
+        life.ensure_seed(cue.seed);
+        life.gesture_wait = initial;
+        for _ in 0..200 {
+            life.step(0.05, &cue, true);
+        }
+        life.gesture_wait
+    };
+    assert!((remaining(12, 45.) - remaining(8, 45.) - 2.0).abs() < 0.01);
+    assert_eq!(remaining(8, 25.), remaining(12, 25.));
+}
+
+#[test]
+fn drive_fix_stall_crossing_sleep_entry_selects_once() {
+    let mut player = FacePlayer::new();
+    let s = sample(Kind::Doze, 1, 0);
+    for i in 0..400 {
+        player.step_at(f64::from(i) * DT, &s);
+    }
+    let out = player.step_at(20.4, &s);
+    assert!(out.overlays.stopped_secs >= 20.35);
+    let pick = player.rig.targets.variation.expect("new doze after stall");
+    player.step(DT, &s);
+    assert_eq!(player.rig.targets.variation, Some(pick));
+}
+
+#[test]
+fn drive_fix_interrupted_greeting_does_not_return_after_hazard() {
+    for (before, hidden) in [(1, 8), (20, 1)] {
+        let mut player = warmed(Kind::Greeting, 1);
+        let s = sample(Kind::Greeting, 1, 0);
+        for _ in 0..before {
+            assert_eq!(player.step(DT, &s).scene, Scene::Greeting);
+        }
+        let hazard = Signals {
+            left_blinker: true,
+            right_blinker: true,
+            ..s
+        };
+        for _ in 0..hidden {
+            assert_ne!(player.step(DT, &hazard).scene, Scene::Greeting);
+        }
+        for _ in 0..30 {
+            assert_ne!(player.step(DT, &s).scene, Scene::Greeting);
+        }
+    }
+}
