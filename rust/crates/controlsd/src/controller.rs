@@ -189,7 +189,8 @@ impl Controls {
             params.float("SteerRatioRate")?,
             params.float("CustomSR")?,
         );
-        self.vm.update_geometry(input.center_to_front_ratio);
+        self.vm
+            .update_geometry(geometry_ratio(input, lateral_ready));
         self.vm.update(maximum(live.stiffness, 0.1), ratio);
         let angle = (cs.steer_angle - live.offset).to_radians();
         self.curvature = -self.vm.curvature(angle, cs.speed, live.roll)?;
@@ -398,6 +399,16 @@ impl Controls {
         };
         crate::sanitize::apply(&mut command, self.longitudinal.state)?;
         Ok(command)
+    }
+}
+
+// Before the first lateral readiness, nominal live parameters carry no
+// centerToFrontRatio. Zero keeps the last usable geometry.
+fn geometry_ratio(input: &Inputs, lateral_ready: bool) -> f64 {
+    if lateral_ready || input.live.ready(input.startup.services.live) {
+        input.center_to_front_ratio
+    } else {
+        0.
     }
 }
 
@@ -1025,5 +1036,127 @@ mod centering_limits_tests {
         let s005 = super::smooth(0.01, 0., super::LANELESS_SMOOTH_S);
         let s010 = super::smooth(0.01, 0., 0.10);
         assert!(s005 > s010, "s005={s005} should exceed s010={s010}");
+    }
+}
+
+#[cfg(test)]
+mod startup_geometry_tests {
+    use super::{geometry_ratio, Inputs, VehicleModel};
+    use openpilot_control_policy::{
+        lateral_readiness::{Gate, Service, Services},
+        vehicle::Physical,
+    };
+
+    fn model() -> VehicleModel {
+        VehicleModel::new(Physical {
+            mass: 1500.,
+            inertia: 2500.,
+            wheelbase: 3.,
+            center_front: 1.2,
+            rear_ratio: 0.,
+            stiffness_front: 80000.,
+            stiffness_rear: 90000.,
+            steer_ratio: 15.,
+        })
+    }
+
+    fn ready_input() -> Inputs {
+        let mut input = Inputs::default();
+        let ready = Service {
+            seen: true,
+            checks: true,
+            valid: true,
+            alive: true,
+        };
+        input.startup.services = Services {
+            boundary: ready,
+            model: ready,
+            live: ready,
+            pose: ready,
+            selfdrive: ready,
+            events: ready,
+            lane: ready,
+        };
+        input.startup.pose = [true; 3];
+        input.car.can_valid = true;
+        input.live.valid = true;
+        input.live.sensor_valid = true;
+        input.live.posenet_valid = true;
+        input.live.ratio = 16.;
+        input.live.stiffness = 0.8;
+        input.center_to_front_ratio = 0.45;
+        input
+    }
+
+    fn snapshot(vm: &VehicleModel) -> [f64; 4] {
+        [
+            vm.physical.center_front,
+            vm.c_front,
+            vm.c_rear,
+            vm.curvature(0.1, 20., 0.).unwrap(),
+        ]
+    }
+
+    #[test]
+    fn unusable_live_parameters_keep_previous_geometry_and_nominal_curvature() {
+        for (checks, valid, sensor) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut input = ready_input();
+            input.startup.services.live.checks = checks;
+            input.live.valid = valid;
+            input.live.sensor_valid = sensor;
+            let mut vm = model();
+            for previous in [0., 0.48] {
+                vm.update_geometry(previous);
+                let before = snapshot(&vm);
+                let ready = Gate::default().update(input.startup_inputs());
+                assert!(!ready);
+                let live = input
+                    .live
+                    .for_inactive(input.startup.services.live, vm.physical.steer_ratio);
+                vm.update_geometry(geometry_ratio(&input, ready));
+                vm.update(live.stiffness, live.ratio);
+                assert_eq!(snapshot(&vm), before);
+            }
+        }
+    }
+
+    #[test]
+    fn usable_live_geometry_does_not_wait_for_other_services_or_rearm() {
+        let mut input = ready_input();
+        let mut gate = Gate::default();
+        let mut vm = model();
+        input.startup.services.model.checks = false;
+        assert!(!gate.update(input.startup_inputs()));
+        vm.update_geometry(geometry_ratio(&input, gate.ready));
+        assert_eq!(vm.physical.center_front, 3. * 0.45);
+        input.startup.services.model.checks = true;
+        assert!(gate.update(input.startup_inputs()));
+        input.live.valid = false;
+        input.center_to_front_ratio = 0.5;
+        assert!(gate.update(input.startup_inputs()));
+        vm.update_geometry(geometry_ratio(&input, gate.ready));
+        assert_eq!(vm.physical.center_front, 1.5);
+    }
+
+    #[test]
+    fn invalid_ratios_never_replace_a_previous_geometry() {
+        let mut input = ready_input();
+        let mut vm = model();
+        vm.update_geometry(0.48);
+        let before = snapshot(&vm);
+        for ready in [false, true] {
+            for valid in [false, true] {
+                input.live.valid = valid;
+                for ratio in [0., f64::NAN, -1., 0.3, 0.7, 1.] {
+                    input.center_to_front_ratio = ratio;
+                    vm.update_geometry(geometry_ratio(&input, ready));
+                    assert_eq!(snapshot(&vm), before);
+                }
+            }
+        }
     }
 }
