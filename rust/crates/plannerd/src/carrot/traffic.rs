@@ -44,7 +44,8 @@ impl CarrotPlanner {
             model_x < distance - 3.
                 && model_x < interp(first_v * 3.6, &[60., 80.], &[120., 150.])?
                 && (model_v < 3. || model_v < first_v * 0.7)
-                && y.abs() < 5.
+                // A wider path on a curve needs a planned stop, not just a slower turn.
+                && (y.abs() < 5. || (model_v < 3. && y.abs() < 0.15 * model_x))
                 && !(cruise != 0. && self.x_state == XState::E2eCruise && input.car.a_ego < -1.)
         } else {
             false

@@ -436,6 +436,176 @@ mod stop_release_tests {
         assert_eq!(limited(None), (100., false));
     }
 
+    fn curve_observation(
+        car: &CarState,
+        x: f64,
+        y: f64,
+        end_speed: f64,
+        lead: Option<f64>,
+        suspended: bool,
+    ) -> Result<(TrafficState, XState), Error> {
+        use crate::signal::{prepare::Geometry, priority::Candidate, transport::Context};
+        struct NoGeometry;
+        impl Geometry for NoGeometry {
+            fn range(&mut self, _: [f64; 4], _: bool) -> Option<[f64; 2]> {
+                None
+            }
+            fn alignment(&mut self, _: &Candidate) -> Option<[f64; 2]> {
+                None
+            }
+            fn night(&self) -> bool {
+                false
+            }
+        }
+        let mut model = Model::default();
+        model.position.x = vec![x; 33];
+        model.position.y = vec![y; 33];
+        model.velocity.x = vec![car.v_ego, end_speed - 1.];
+        let mut radar = Radar::default();
+        if let Some(distance) = lead {
+            radar.lead_one.status = true;
+            radar.lead_one.d_rel = distance;
+        }
+        let input = Input {
+            car,
+            model: &model,
+            radar: &radar,
+            personality: Personality::Standard,
+            navigation: None,
+            navigation_receive_time: None,
+            mode_checks: false,
+            lane_valid: false,
+            model_ns: 0,
+            radar_ns: 0,
+            pose_ns: 0,
+            pose_valid: false,
+            yaw_rate: 0.,
+        };
+        let context = Context {
+            now: 100.,
+            enabled: false,
+            valid: false,
+            drive: true,
+        };
+        let mut signals = Signals {
+            suspended,
+            start: context.clone(),
+            prepare: context,
+            start_observation: None,
+            prepare_observation: None,
+            prepare_actuate: false,
+            turning: false,
+            geometry: &mut NoGeometry,
+        };
+        let mut planner = CarrotPlanner::new(&mut Settings)?;
+        planner.x_state = XState::E2eCruise;
+        // Fill the 10-frame average with a different last sample, to distinguish
+        // the filtered threshold from the instantaneous end speed.
+        for _ in 0..8 {
+            planner.velocity_filter.push(end_speed);
+        }
+        planner.velocity_filter.push(end_speed + 1.);
+        planner.update_with_signals(
+            &input,
+            70.,
+            PlannerMode::Blended,
+            &mut Settings,
+            &mut || 100.,
+            &mut || 100.,
+            Some(&mut signals),
+        )?;
+        Ok((planner.traffic_state, planner.x_state))
+    }
+
+    #[test]
+    fn wider_curve_needs_a_stop_below_three_and_strict_lateral_bounds() -> Result<(), Error> {
+        let car = CarState {
+            v_ego: 17.8,
+            ..Default::default()
+        };
+        for side in [-1., 1.] {
+            for (offset, speed, stops) in [
+                (0., 6., true),
+                (4.999, 6., true),
+                (5., 6., false),
+                (5., 1., true),
+                (12., 1., true),
+                (12., 2.99, true),
+                (12., 3., false),
+                (12., 6., false),
+                (14.999, 1., true),
+                (15., 1., false),
+                (20., 1., false),
+            ] {
+                let y = side * offset;
+                let (traffic, state) = curve_observation(&car, 100., y, speed, None, false)?;
+                assert_eq!(traffic == TrafficState::Red, stops, "{y} {speed}");
+                assert_eq!(state == XState::E2eStop, stops, "{y} {speed}");
+            }
+            // The same 12 m offset is exactly 15% at 80 m.
+            assert_eq!(
+                curve_observation(&car, 80., side * 12., 1., None, false)?.0,
+                TrafficState::Off
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn curve_entry_keeps_speed_distance_steering_and_lead_guards() -> Result<(), Error> {
+        use TrafficState::{Off, Red};
+        use XState::{E2eCruise, E2eStop, Lead};
+        let mut car = CarState::default();
+        for (kph, x, expected) in [
+            (0.99, 100., Off),
+            (1., 100., Red),
+            (59., 119.99, Red),
+            (59., 120., Off),
+            (80., 149.99, Red),
+            (80., 150., Off),
+            (81.99, 100., Red),
+            (82., 100., Off),
+        ] {
+            car.v_ego = kph / 3.6;
+            assert_eq!(
+                curve_observation(&car, x, 12., 1., None, false)?.0,
+                expected,
+                "{kph} {x}"
+            );
+        }
+        car.v_ego = 17.8;
+        for (angle, expected) in [
+            (-50., E2eCruise),
+            (-49.99, E2eStop),
+            (49.99, E2eStop),
+            (50., E2eCruise),
+        ] {
+            car.steering_angle_deg = angle;
+            assert_eq!(
+                curve_observation(&car, 100., 12., 1., None, false)?,
+                (Red, expected)
+            );
+        }
+        car.steering_angle_deg = 0.;
+        for (lead, suspended, expected) in [
+            (None, false, (Red, E2eStop)),
+            (None, true, (Off, E2eCruise)),
+            (Some(103.), false, (Off, Lead)),
+            (Some(103.01), false, (Red, Lead)),
+        ] {
+            assert_eq!(
+                curve_observation(&car, 100., 12., 1., lead, suspended)?,
+                expected
+            );
+        }
+        car.a_ego = -1.01;
+        assert_eq!(
+            curve_observation(&car, 100., 12., 1., None, false)?,
+            (Off, E2eCruise)
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_brief_green_does_not_release_a_stop_being_approached() {
         let mut planner = CarrotPlanner::new(&mut Settings).unwrap();
