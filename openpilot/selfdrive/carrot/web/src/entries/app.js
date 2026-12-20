@@ -34,6 +34,8 @@ documentRoot.addEventListener("keydown", event => {
   if (event.target?.matches?.('input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="url"], [type="email"], [type="tel"]), textarea, select')) return;
   if (!event.target?.closest?.('button, a, summary, [role="button"], [role="tab"], [role="slider"], input')) return;
   if (event.key === "Enter" || event.key === " ") {
+    if (event.target.closest("nav.topbar :is(#btnHome,#btnSetting,#btnLogs,#btnTools)") &&
+        target.matchMedia("(width < 850px)").matches && ["home", "setting", "logs", "tools"].includes(documentRoot.body.dataset.page)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }

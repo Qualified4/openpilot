@@ -153,8 +153,11 @@ function updateAppViewportMetrics() {
       if (isRailLayout) {
         navLeftGap = rectWidth;
       } else if (rectHeight > 0) {
-        const visibleTop = Math.max(0, Math.round(rect.top));
-        const visibleBottom = Math.min(height, Math.round(rect.bottom));
+        // The pill can be translated off screen or halfway through a transition.
+        const translated = styles.position === "fixed" && styles.transform !== "none" && topbarEl.dataset?.motionBound;
+        const top = translated ? topbarEl.offsetTop : rect.top;
+        const visibleTop = Math.max(0, Math.round(top));
+        const visibleBottom = Math.min(height, Math.round(top + rect.height));
         if (visibleTop > height / 2) navBottomGap = Math.max(0, visibleBottom - visibleTop);
       }
     }

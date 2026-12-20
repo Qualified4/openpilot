@@ -1315,7 +1315,7 @@
   #toolsNotificationsBackdrop:not([hidden]):has(+ .tools-notifications--portrait) {
     display: block;
     position: fixed;
-    inset: var(--tools-notifications-top) 0 var(--nordic-nav-height);
+    inset: var(--tools-notifications-top) 0 0;
     z-index: 2199;
     border: 0;
     background: var(--popup-backdrop);

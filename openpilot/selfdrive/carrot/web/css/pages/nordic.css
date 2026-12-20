@@ -1105,7 +1105,7 @@ html:not([data-kb-open="1"]) body:is([data-page="home"], [data-page="setting"], 
 
 @media (width < 850px) {
   #swipeContainer:has(:is(#pageHome, #pageSetting, #pageLogs, #pageTools):not([hidden])) {
-    --page-shell-height: calc(var(--app-vv-height, 100dvh) - var(--nordic-nav-height) - env(safe-area-inset-top, 0px));
+    --page-shell-height: calc(var(--app-vv-height, 100dvh) - env(safe-area-inset-top, 0px));
     --page-shell-min-height: var(--page-shell-height);
     margin-top: env(safe-area-inset-top, 0px);
   }
