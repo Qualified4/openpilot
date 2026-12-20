@@ -2009,6 +2009,99 @@ mod tests {
         }
     }
     #[test]
+    fn straight_rejoins_after_reversal_across_curve_boundary() {
+        for strength in [1., 1.4, 2.] {
+            // Enter just after crossing zero and again after settling.
+            for (sign, entry) in [(-1., 16), (1., 16), (-1., 30), (1., 30)] {
+                let a = straight(sign * 0.22, 0.);
+                let b = straight(-sign * 0.22, 0.);
+                let mut r = Rig::default();
+                for _ in 0..1600 {
+                    r.tick(
+                        Sample {
+                            strength,
+                            ..clear(&a)
+                        },
+                        0.,
+                    );
+                }
+                // Seed an opposing filtered demand while the previous path
+                // still has authority. Keep both command histories intact.
+                r.c.accel = -sign * 0.1;
+                let s = Sample {
+                    strength,
+                    ..clear(&b)
+                };
+                let mut crossed = false;
+                for i in 0..60 {
+                    let prior = sign * r.command * 729.;
+                    let measured = if i < entry { 0.0016 } else { 0.0018 };
+                    let total = sign * r.tick(s, measured);
+                    assert!((total - prior).abs() <= 0.010001);
+                    if prior > 1e-10 && total.abs() < 1e-10 {
+                        assert!(sign * r.history.base * 729. < -0.01);
+                        crossed = true;
+                    } else if crossed && prior <= 0. {
+                        assert!(total < 0., "stuck after reversal at {strength}, tick {i}");
+                    }
+                }
+                assert!(crossed);
+                assert_eq!(r.command, r.history.base);
+            }
+        }
+    }
+
+    #[test]
+    fn straight_rejoin_waits_for_clearance_then_limits_the_base_floor() {
+        let lines = straight(0.25, 0.);
+        let s = clear(&lines);
+        let mut r = Rig::warm(s);
+        // Let the rising shadow overtake the withdrawing command while
+        // the right-hand clearance is zero.
+        let blocked = [1., 1., 0., 0., 0.];
+        for _ in 0..20 {
+            r.gated_tick(s, 0.0016, Some(&blocked));
+        }
+        assert_eq!(r.history.shift, 0.);
+        let before = r.command * 729.;
+        assert!(
+            r.history.base * 729. > before + 0.01,
+            "base {}, prior {before}",
+            r.history.base * 729.
+        );
+        let next = r.tick(s, 0.0016);
+        assert!(r.history.shift > 0.);
+        assert!(next > before && next <= before + 0.010001);
+    }
+
+    #[test]
+    fn straight_small_path_request_does_not_bypass_base_cap_drop() {
+        for sign in [-1., 1.] {
+            let lines = straight(sign * 0.10, 0.);
+            let s = Sample {
+                strength: 2.,
+                ..clear(&lines)
+            };
+            let mut r = Rig::default();
+            for _ in 0..1600 {
+                r.tick(s, 0.00103);
+            }
+            // A small aligned request leaves the base in charge on both
+            // sides of 0.001, even though its straight cap drops by >0.01.
+            for _ in 0..101 {
+                r.c.path.z = sign * 0.003;
+                r.tick(s, 0.00103);
+            }
+            assert_eq!(r.command, r.history.base);
+            let before = sign * r.command * 729.;
+            let now = sign * r.tick(s, 0.000997);
+            assert!(sign * r.history.shift > 0.);
+            assert!(before - sign * r.history.base * 729. > 0.01);
+            assert!((before - now - 0.010).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn straight_fast_curve_entry_withdraws_without_a_step() {
         let a = straight(0.2, 0.);
         let s = clear(&a);

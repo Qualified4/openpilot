@@ -515,7 +515,8 @@ impl CenteringHistory {
             && c.block == 0
             && d * raw > 0.
             && d * b > 0.
-            && self.residual * d >= 0.
+            // Only a remaining command in the old direction must unwind.
+            && prior * d >= 0.
         {
             d
         } else {
@@ -528,9 +529,13 @@ impl CenteringHistory {
         let urgent = c.path.urgent[usize::from(prior > 0.)] || !laneless || strength == 0.;
         // Do not initiate a new correction in a bend. A straight's existing
         // excess still needs to fade across the 0.0017 boundary.
-        let soft = self.shift == 0. && !urgent && (measured.abs() < 0.001 || self.residual != 0.);
+        // A smaller path request leaves the base in control. Its cap can
+        // still drop abruptly when crossing back onto a straight.
+        let base_only = self.residual == 0. && a.abs() <= b.abs();
+        let soft = !urgent
+            && ((measured.abs() < 0.001 && base_only) || (self.shift == 0. && self.residual != 0.));
         let ramp_down = soft && prior.abs() > 0.010 && prior.abs() - b * prior.signum() > 0.010;
-        if self.residual == 0. && a.abs() <= b.abs() && !ramp_down {
+        if base_only && !ramp_down {
             return Ok((base, limited));
         }
         let (lo, hi) = c.curvature_limits;
@@ -555,10 +560,24 @@ impl CenteringHistory {
             }
             (b.signum() * total).clamp(lo * v2, hi * v2)
         };
-        // In the transition, keep the withdrawal monotone even when the
-        // shadow command overtakes it. Once fully in the bend, release to
-        // the rising base as soon as there is no excess left to withdraw.
-        let base_takes_over = measured.abs() >= 0.0017 && b * prior >= 0. && b.abs() >= prior.abs();
+        // Once the old direction is gone, a deficit relative to the base
+        // isn't authority to withdraw. Rejoin only on the clear side, at
+        // the same rate on either side of the curve boundary. A returning
+        // path target must not jump straight to its base floor either.
+        let side = usize::from(b > 0.);
+        let rejoin = b * prior >= 0.
+            && b.abs() > prior.abs()
+            && laneless
+            && strength > 0.
+            && c.block == 0
+            && c.path.weights[side] > 0.
+            && !c.path.urgent[side];
+        let preferred = if rejoin {
+            let cap = prior.abs() + 0.010;
+            preferred.clamp(-cap, cap)
+        } else {
+            preferred
+        };
         let (desired, hit) = limit_command(
             speed,
             roll,
@@ -566,7 +585,7 @@ impl CenteringHistory {
             previous,
             preferred,
             prior,
-            self.shift == 0. && !base_takes_over,
+            ramp_down || (self.shift == 0. && !rejoin),
         )?;
         let desired = if preferred == b && (desired - base).abs() < 1e-15 {
             base
