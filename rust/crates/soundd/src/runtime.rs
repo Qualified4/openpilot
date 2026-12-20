@@ -91,7 +91,6 @@ pub fn run(config: Config, stop: Arc<AtomicBool>) -> Result<(), Error> {
     let tizi = openpilot_hardware_info::for_runtime().get_device_type()? == "tizi";
     let assets = Assets {
         root: config.assets,
-        tizi,
         engage_volume: f64::from(settings::integer(&params, "SoundVolumeAdjustEngage")?) / 100.,
     };
     let mut language = settings::language(&params, &mut logger)?;

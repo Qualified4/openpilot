@@ -17,31 +17,33 @@
     6: { file: "prompt.wav", once: true },
     7: { file: "prompt.wav" },
     8: { file: "prompt_distracted.wav" },
-    9: { file: "audio_turn.wav" },
-    10: { file: "tici_engaged.wav" },
-    11: { file: "tici_disengaged.wav" },
-    12: { file: "traffic_sign_green.wav" },
-    13: { file: "traffic_sign_changed.wav" },
-    14: { file: "audio_lane_change.wav" },
-    15: { file: "audio_stopping.wav" },
-    16: { file: "audio_auto_hold.wav" },
-    17: { file: "audio_engage.wav" },
-    18: { file: "audio_disengage.wav" },
-    19: { file: "audio_traffic_error.wav" },
-    20: { file: "audio_car_watchout.wav" },
-    21: { file: "audio_speed_down.wav" },
-    22: { file: "audio_stopstop.wav" },
-    23: { file: "reverse_gear.wav", once: true, engageVolume: true },
-    24: { file: "audio_1.wav" },
-    25: { file: "audio_2.wav" },
-    26: { file: "audio_3.wav" },
-    27: { file: "audio_4.wav" },
-    28: { file: "audio_5.wav" },
-    29: { file: "audio_6.wav" },
-    30: { file: "audio_7.wav" },
-    31: { file: "audio_8.wav" },
-    32: { file: "audio_9.wav" },
-    33: { file: "audio_10.wav" },
+    9: { file: "prompt.wav", once: true },
+    10: { file: "engage.wav", once: true },
+    11: { file: "disengage.wav", once: true },
+    12: { file: "cue_green.wav", once: true },
+    13: { file: "cue_signal.wav", once: true },
+    14: { file: "prompt.wav", once: true },
+    15: { file: "cue_stopping.wav", once: true },
+    16: { file: "prompt.wav", once: true },
+    17: { file: "engage.wav", once: true },
+    18: { file: "disengage.wav", once: true },
+    19: { file: "warning_soft.wav" },
+    20: { file: "warning_soft.wav" },
+    21: { file: "cue_speed_down.wav", once: true },
+    22: { file: "warning_immediate.wav" },
+    23: { file: "cue_reverse.wav", once: true, engageVolume: true },
+    24: { file: "cue_count_1.wav", once: true },
+    25: { file: "cue_count_2.wav", once: true },
+    26: { file: "cue_count_3.wav", once: true },
+    27: { file: "cue_count_4.wav", once: true },
+    28: { file: "cue_count_5.wav", once: true },
+    29: { file: "cue_count_6.wav", once: true },
+    30: { file: "cue_count_7.wav", once: true },
+    31: { file: "cue_count_8.wav", once: true },
+    32: { file: "cue_count_9.wav", once: true },
+    33: { file: "cue_count_10.wav", once: true },
+    35: { file: "prompt.wav", once: true },
+    37: { file: "prompt.wav", once: true },
   });
 
   let enabled = loadEnabled();
@@ -59,7 +61,6 @@
   let lastCountdown = null;
   let volume = 1;
   let engageVolume = 1;
-  let tizi = false;
   let activeSoundDirectory = bootstrapSoundDirectory();
   const bufferCache = new Map();
   // Decoded buffers keyed by "dir/file", populated as loadBuffer resolves. Lets
@@ -124,8 +125,8 @@
     return "sounds_eng";
   }
 
-  function soundDirectory() {
-    return activeSoundDirectory;
+  function soundDirectory(file) {
+    return file?.startsWith("cue_") ? "sounds_eng" : activeSoundDirectory;
   }
 
   function setButtonState() {
@@ -164,10 +165,10 @@
   async function loadBuffer(file) {
     const audioContext = ensureContext();
     if (!audioContext) throw new Error("AudioContext unavailable");
-    const key = `${soundDirectory()}/${file}`;
+    const key = `${soundDirectory(file)}/${file}`;
     if (!bufferCache.has(key)) {
       bufferCache.set(key, (async () => {
-        const response = await fetch(`/sound-assets/${encodeURIComponent(soundDirectory())}/${encodeURIComponent(file)}`, { cache: "force-cache" });
+        const response = await fetch(`/sound-assets/${encodeURIComponent(soundDirectory(file))}/${encodeURIComponent(file)}`, { cache: "force-cache" });
         if (!response.ok) throw new Error(`sound asset HTTP ${response.status}`);
         const decoded = await audioContext.decodeAudioData(await response.arrayBuffer());
         readyBuffers.set(key, decoded);
@@ -183,8 +184,6 @@
 
   function preloadSounds() {
     const files = new Set(Object.values(SOUND_MAP).map((spec) => spec.file));
-    if (tizi) files.add("engage_tizi.wav");
-    if (tizi) files.add("disengage_tizi.wav");
     return Promise.allSettled(Array.from(files, (file) => loadBuffer(file)));
   }
 
@@ -206,12 +205,6 @@
     }
     try { current.source.stop(); } catch (_) {}
     current = null;
-  }
-
-  function resolveSoundFile(alertNum, spec) {
-    if (tizi && alertNum === 1) return "engage_tizi.wav";
-    if (tizi && alertNum === 2) return "disengage_tizi.wav";
-    return spec.file;
   }
 
   function startBuffer(alertNum, buffer, resolvedOneShot) {
@@ -243,13 +236,13 @@
     const oneShot = Boolean(options.oneShot || spec.once);
     const request = ++playRequest;
     pending = { request, alert: alertNum, oneShot, forceOneShot: false };
-    const file = resolveSoundFile(alertNum, spec);
+    const file = spec.file;
 
     // Fast path: warm context + already-decoded buffer → start in this same tick
     // with no await hops, so the alert fires the moment the WS message lands
     // (the extra ~50ms server poll was the real lag; this keeps the client tight).
     if (context?.state === "running") {
-      const readyBuffer = readyBuffers.get(`${soundDirectory()}/${file}`);
+      const readyBuffer = readyBuffers.get(`${soundDirectory(file)}/${file}`);
       if (readyBuffer) {
         try {
           const playback = startBuffer(alertNum, readyBuffer, oneShot);
@@ -294,7 +287,7 @@
 
   function countdownAlert(countdown) {
     if (countdown === 0) return 11;
-    if (countdown === 11) return 8;
+    if (countdown === 11) return 21;
     if (countdown >= 1 && countdown <= 10) return 23 + countdown;
     return 0;
   }
@@ -303,7 +296,6 @@
     if (!enabled || state?.type !== "soundState") return;
     volume = Number.isFinite(Number(state.volume)) ? Number(state.volume) : 1;
     engageVolume = Number.isFinite(Number(state.engageVolume)) ? Number(state.engageVolume) : 1;
-    tizi = Boolean(state.tizi);
     const previousSoundDirectory = activeSoundDirectory;
     if (["sounds", "sounds_eng", "sounds_chs"].includes(state.soundDirectory)) {
       activeSoundDirectory = state.soundDirectory;
@@ -510,7 +502,7 @@
         }, { once: true });
       });
     }
-    return { alert: value, file: SOUND_MAP[value].file, soundDirectory: soundDirectory() };
+    return { alert: value, file: SOUND_MAP[value].file, soundDirectory: soundDirectory(SOUND_MAP[value].file) };
   }
 
   async function testCountdown(countdown = 5) {

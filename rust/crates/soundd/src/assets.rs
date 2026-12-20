@@ -5,48 +5,47 @@ use openpilot_logging::{
     record::{Level, Record},
 };
 use std::path::{Path, PathBuf};
-// Ordinals and filenames are retained from sound_list, including unsupported 34/36.
+// Keep cereal ordinals stable. Only warnings and repeated prompts loop.
 const SOUNDS: &[(u16, &str, Option<usize>)] = &[
     (1, "engage.wav", Some(1)),
     (2, "disengage.wav", Some(1)),
     (3, "refuse.wav", Some(1)),
+    (4, "warning_soft.wav", None),
+    (5, "warning_immediate.wav", None),
     (6, "prompt.wav", Some(1)),
     (7, "prompt.wav", None),
     (8, "prompt_distracted.wav", None),
-    (4, "warning_soft.wav", None),
-    (5, "warning_immediate.wav", None),
-    (10, "tici_engaged.wav", None),
-    (11, "tici_disengaged.wav", None),
-    (12, "traffic_sign_green.wav", None),
-    (13, "traffic_sign_changed.wav", None),
-    (19, "audio_traffic_error.wav", None),
-    (20, "audio_car_watchout.wav", None),
-    (14, "prompt.wav", Some(1)), // ATC lane start: one non-verbal cue
-    (22, "audio_stopstop.wav", None),
-    (15, "audio_stopping.wav", None),
-    (16, "audio_auto_hold.wav", None),
-    (17, "audio_engage.wav", None),
-    (18, "audio_disengage.wav", None),
-    (21, "audio_speed_down.wav", None),
-    (9, "audio_turn.wav", None),
-    (23, "reverse_gear.wav", Some(1)),
-    (24, "audio_1.wav", None),
-    (25, "audio_2.wav", None),
-    (26, "audio_3.wav", None),
-    (27, "audio_4.wav", None),
-    (28, "audio_5.wav", None),
-    (29, "audio_6.wav", None),
-    (30, "audio_7.wav", None),
-    (31, "audio_8.wav", None),
-    (32, "audio_9.wav", None),
-    (33, "audio_10.wav", None),
+    (9, "prompt.wav", Some(1)),
+    (10, "engage.wav", Some(1)),
+    (11, "disengage.wav", Some(1)),
+    (12, "cue_green.wav", Some(1)),
+    (13, "cue_signal.wav", Some(1)),
+    (14, "prompt.wav", Some(1)),
+    (15, "cue_stopping.wav", Some(1)),
+    (16, "prompt.wav", Some(1)),
+    (17, "engage.wav", Some(1)),
+    (18, "disengage.wav", Some(1)),
+    (19, "warning_soft.wav", None),
+    (20, "warning_soft.wav", None),
+    (21, "cue_speed_down.wav", Some(1)),
+    (22, "warning_immediate.wav", None),
+    (23, "cue_reverse.wav", Some(1)),
+    (24, "cue_count_1.wav", Some(1)),
+    (25, "cue_count_2.wav", Some(1)),
+    (26, "cue_count_3.wav", Some(1)),
+    (27, "cue_count_4.wav", Some(1)),
+    (28, "cue_count_5.wav", Some(1)),
+    (29, "cue_count_6.wav", Some(1)),
+    (30, "cue_count_7.wav", Some(1)),
+    (31, "cue_count_8.wav", Some(1)),
+    (32, "cue_count_9.wav", Some(1)),
+    (33, "cue_count_10.wav", Some(1)),
     (35, "prompt.wav", Some(1)),
     (37, "prompt.wav", Some(1)),
 ];
 pub struct Assets {
     pub root: PathBuf,
     pub engage_volume: f64,
-    pub tizi: bool,
 }
 impl Assets {
     pub fn load(&self, language: &str, logger: &mut Logger) -> Result<Vec<Sound>, Error> {
@@ -54,12 +53,8 @@ impl Assets {
         let fallback = self.root.join("sounds_eng");
         SOUNDS
             .iter()
-            .map(|&(alert, original, loops)| {
-                let filename = match (self.tizi, alert) {
-                    (true, 1) => "engage_tizi.wav",
-                    (true, 2) => "disengage_tizi.wav",
-                    _ => original,
-                };
+            .map(|&(alert, filename, loops)| {
+                // Non-verbal cues live once in the shared sounds_eng fallback.
                 let path = resolve(&folder, &fallback, filename)?;
                 if path.file_name().is_some_and(|name| name == "prompt.wav")
                     && filename != "prompt.wav"
@@ -128,4 +123,48 @@ fn lane_change_selects_one_prompt_chime() {
     assert!(out.iter().any(|x| *x != 0.));
     playback.render(&mut out).unwrap();
     assert!(out.iter().all(|x| *x == 0.));
+}
+
+#[test]
+fn every_language_resolves_the_expected_wav_without_prompt_substitution() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openpilot/selfdrive/assets");
+    for language in ["ko", "zh-CHS", "en"] {
+        let folder = root.join(settings::directory(language));
+        for &(_, filename, _) in SOUNDS {
+            let path = resolve(&folder, &root.join("sounds_eng"), filename).unwrap();
+            assert_eq!(path.file_name().unwrap(), filename);
+            let samples = wave::load(&path, 1.).unwrap();
+            assert!(samples.iter().any(|&sample| sample != 0.));
+        }
+    }
+}
+
+#[test]
+fn countdown_uses_one_shot_cues_and_yields_to_collision_warnings() {
+    let sounds = SOUNDS
+        .iter()
+        .map(|&(alert, _, loops)| Sound {
+            alert,
+            samples: vec![1.],
+            loops,
+        })
+        .collect();
+    let mut policy = crate::Policy::new(sounds, false);
+    let mut input = crate::Input {
+        updated_carrot: true,
+        countdown: 11,
+        ..Default::default()
+    };
+    for expected in [21, 33, 32, 31, 30, 29, 28, 27, 26, 25, 24, 11] {
+        assert_eq!(policy.step(&input), None);
+        assert_eq!(policy.playback.alert, expected);
+        let mut out = [0.; 2];
+        policy.playback.render(&mut out).unwrap();
+        assert!(out[0] > 0. && out[1] == 0.);
+        input.countdown -= 1;
+    }
+    input.countdown = 11;
+    input.alert = 5;
+    policy.step(&input);
+    assert_eq!(policy.playback.alert, 5);
 }

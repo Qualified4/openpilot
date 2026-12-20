@@ -284,7 +284,7 @@ impl Policy {
                 alert = match input.countdown {
                     0 => 11,
                     1..=10 => u16::try_from(input.countdown + 23).unwrap_or(0),
-                    11 => 8,
+                    11 => 21, // SDI pre-alert, distinct from driver distraction
                     _ => 0,
                 };
             }

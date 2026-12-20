@@ -1181,7 +1181,7 @@ function getSoundAssetDirForLanguage(value) {
 
 async function playSoundLanguageSample(value) {
   const dir = getSoundAssetDirForLanguage(value);
-  const url = `/sound-assets/${encodeURIComponent(dir)}/audio_speed_down.wav`;
+  const url = `/sound-assets/${encodeURIComponent(dir)}/prompt.wav`;
   if (settingSoundSampleAudio) {
     settingSoundSampleAudio.pause();
     settingSoundSampleAudio = null;

@@ -266,3 +266,19 @@ fn audio_turn_is_published_without_an_alert() {
         assert!(alerts(&[AudioLaneChange])[0].audible_alert == AudibleAlert::LaneChange);
     }
 }
+
+#[test]
+fn collision_alerts_use_immediate_warning_on_both_devices() {
+    use openpilot_cereal::car_capnp::car_control::h_u_d_control::AudibleAlert;
+    for mici in [false, true] {
+        for name in [EventName::Fcw, EventName::Aeb, EventName::StockAeb] {
+            let mut events = Events::new(Catalog::load(mici).unwrap());
+            events.add(name, false);
+            let alerts = events
+                .create_alerts(&[EventType::Permanent], |_| Err(()), str::to_owned)
+                .unwrap();
+            assert_eq!(alerts.len(), 1);
+            assert_eq!(alerts[0].audible_alert, AudibleAlert::WarningImmediate);
+        }
+    }
+}
