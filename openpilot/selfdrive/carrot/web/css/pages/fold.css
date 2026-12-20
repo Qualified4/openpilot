@@ -99,6 +99,8 @@ body:has(#toolsUnreadCount:not([hidden])) .fold-bell::after { content: ""; posit
   background: linear-gradient(155deg, var(--nordic-raised), var(--nordic-surface) 75%);
   border: 1px solid var(--nordic-line); border-radius: 20px;
 }
+#pageSetting.setting-layout-split #nordicMaster,
+#pageSetting .setting-screen-items--detail .setting { border-radius: var(--setting-card-radius); }
 #nordicHero {
   background: radial-gradient(ellipse at 55% 58%, #89929f30, transparent 80%), var(--nordic-surface);
   padding: 16px 20px; margin: 0; grid-template-columns: 1fr auto; grid-template-rows: auto 1fr auto;
