@@ -213,15 +213,12 @@ impl Controls {
             && ((cs.standstill && standstill) || (!cs.standstill && !below));
         // AlwaysLateral must also stop while manager drains workers for an impact reboot.
         let impact_reboot = params.boolean("ImpactDashcamReboot")?;
-        let lateral = self.suspend.update(cs, lateral, params)?
-            && lateral_ready
-            && !input.vehicle_fault
-            && !impact_reboot;
-        let longitudinal = input.selfdrive.enabled
-            && !input.override_long
-            && !input.vehicle_fault
-            && !impact_reboot
-            && self.config.openpilot_long;
+        let (enabled, lateral, longitudinal) = activation(
+            input,
+            impact_reboot,
+            self.suspend.update(cs, lateral, params)? && lateral_ready,
+            self.config.openpilot_long,
+        );
         if !lateral {
             self.lateral.reset();
         }
@@ -382,7 +379,7 @@ impl Controls {
         )?;
         let (left, right, assistant_id) = lane_signals(input, lateral, impact_reboot);
         let mut command = Command {
-            enabled: input.selfdrive.enabled && !impact_reboot,
+            enabled,
             lateral,
             longitudinal,
             // carrot voice_indicator.set_lane_change_blinkers: only ordinary or
@@ -402,6 +399,23 @@ impl Controls {
         crate::sanitize::apply(&mut command, self.longitudinal.state)?;
         Ok(command)
     }
+}
+
+// SCC consumes enabled independently of longActive. AlwaysLateral can run
+// while disengaged, but neither path may bypass a fault or impact reboot.
+pub(crate) fn activation(
+    input: &Inputs,
+    impact_reboot: bool,
+    lateral: bool,
+    openpilot_long: bool,
+) -> (bool, bool, bool) {
+    let allowed = !input.vehicle_fault && !impact_reboot;
+    let enabled = input.selfdrive.enabled && allowed;
+    (
+        enabled,
+        lateral && allowed,
+        enabled && !input.override_long && openpilot_long,
+    )
 }
 
 // The rate limiter and smoothing must use the same starting point.
@@ -732,6 +746,27 @@ fn limit_command(
 #[cfg(test)]
 mod centering_limits_tests {
     use super::{apply_centering, CenteringRequest};
+
+    #[test]
+    fn activation_preserves_always_lateral_and_long_override() {
+        let mut input = super::Inputs::default();
+        assert_eq!(
+            super::activation(&input, false, true, true),
+            (false, true, false)
+        );
+        input.vehicle_fault = true;
+        assert_eq!(
+            super::activation(&input, false, true, true),
+            (false, false, false)
+        );
+        input.vehicle_fault = false;
+        input.selfdrive.enabled = true;
+        input.override_long = true;
+        assert_eq!(
+            super::activation(&input, false, false, true),
+            (true, false, false)
+        );
+    }
 
     const SPEED: f64 = 20.;
     const S: f64 = SPEED * SPEED;

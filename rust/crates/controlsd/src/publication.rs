@@ -1,4 +1,5 @@
 use crate::{
+    config::Config,
     controller::{Command, Controls},
     inputs::Inputs,
     lateral::Log,
@@ -8,7 +9,7 @@ use crate::{
 };
 use capnp::{message::Builder, serialize};
 use openpilot_cereal::{
-    car_capnp::car_control::actuators::LongControlState,
+    car_capnp::car_control::{self, actuators::LongControlState},
     log_capnp::{controls_state, event},
 };
 use openpilot_control_policy::math::minimum;
@@ -21,6 +22,25 @@ pub fn state(state: State) -> LongControlState {
         State::Starting => LongControlState::Starting,
     }
 }
+fn write_activation(
+    mut cc: car_control::Builder<'_>,
+    input: &Inputs,
+    config: &Config,
+    enabled: bool,
+    lateral: bool,
+    longitudinal: bool,
+) {
+    cc.set_enabled(enabled);
+    cc.set_lat_active(lateral);
+    cc.set_long_active(longitudinal);
+    let mut cruise = cc.init_cruise_control();
+    cruise.set_override(enabled && !longitudinal && config.openpilot_long);
+    cruise.set_cancel(input.car.cruise_enabled && (!enabled || !config.pcm_cruise));
+    if let Some(last) = input.longitudinal.speeds.last() {
+        cruise.set_resume(enabled && input.car.cruise_standstill && *last > 0.1);
+    }
+}
+
 pub fn publish(
     controls: &mut Controls,
     input: &Inputs,
@@ -34,9 +54,6 @@ pub fn publish(
         event.set_valid(input.car.can_valid && input.selfdrive.current);
 
         let mut cc = event.init_car_control();
-        cc.set_enabled(command.enabled);
-        cc.set_lat_active(command.lateral);
-        cc.set_long_active(command.longitudinal);
         cc.set_left_blinker(command.left);
         cc.set_right_blinker(command.right);
         cc.set_assistant_lane_signal_id(command.assistant_id.as_str());
@@ -66,24 +83,22 @@ pub fn publish(
         } else {
             input.car.cluster
         };
+        write_activation(
+            cc.reborrow(),
+            input,
+            &controls.config,
+            command.enabled,
+            command.lateral,
+            command.longitudinal,
+        );
         let mut speed = desired * (1. / 3.6);
-        {
-            let mut cruise = cc.reborrow().init_cruise_control();
-            cruise.set_override(
-                command.enabled && !command.longitudinal && controls.config.openpilot_long,
-            );
-            cruise.set_cancel(
-                input.car.cruise_enabled && (!command.enabled || !controls.config.pcm_cruise),
-            );
-            if let Some(last) = input.longitudinal.speeds.last() {
-                cruise.set_resume(command.enabled && input.car.cruise_standstill && *last > 0.1);
-                speed = last
-                    / if input.car.cluster_ratio > 0.5 {
-                        input.car.cluster_ratio
-                    } else {
-                        1.
-                    };
-            }
+        if let Some(last) = input.longitudinal.speeds.last() {
+            speed = last
+                / if input.car.cluster_ratio > 0.5 {
+                    input.car.cluster_ratio
+                } else {
+                    1.
+                };
         }
         crate::hud::write(
             controls,
@@ -175,6 +190,62 @@ fn lateral(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "native")]
+    #[test]
+    fn fault_cancels_cruise_and_clears_hold_output_until_recovery() {
+        use crate::{controller::activation, longitudinal::Longitudinal};
+        use openpilot_cereal::car_capnp::car_params;
+
+        let mut message = Builder::new_default();
+        let mut cp = message.init_root::<car_params::Builder>();
+        cp.set_brand("hyundai");
+        cp.set_pcm_cruise(true);
+        cp.set_openpilot_longitudinal_control(true);
+        cp.set_stop_accel(-1.);
+        let config = Config::decode(&serialize::write_message_to_words(&message)).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut params = openpilot_params::Params::open(root.path(), "d").unwrap();
+        let mut control = Longitudinal::new(&config, &mut params).unwrap();
+        let mut input = Inputs::default();
+        input.selfdrive.enabled = true;
+        input.car.cruise_enabled = true;
+        input.car.cruise_standstill = true;
+        input.longitudinal.speeds.push(1.);
+        for (fault, reboot, hold, expected) in [
+            (false, false, true, true),
+            (true, false, true, false),
+            (true, false, false, false),
+            (false, false, true, true),
+            (true, true, true, false),
+            (false, true, true, false),
+            (false, false, true, true),
+        ] {
+            input.vehicle_fault = fault;
+            input.car.soft_hold = hold;
+            let (enabled, lat, long) = activation(&input, reboot, true, config.openpilot_long);
+            let [accel, _, _] = control
+                .update(&config, &mut params, long, &input, [-4., 2.])
+                .unwrap();
+            let mut message = Builder::new_default();
+            write_activation(message.init_root(), &input, &config, enabled, lat, long);
+            let cc = message.get_root_as_reader::<car_control::Reader>().unwrap();
+            assert_eq!(cc.get_enabled(), expected);
+            assert_eq!(cc.get_lat_active(), expected);
+            assert_eq!(cc.get_long_active(), expected);
+            let cruise = cc.get_cruise_control().unwrap();
+            assert_eq!(cruise.get_cancel(), !expected);
+            assert_eq!(cruise.get_resume(), expected);
+            assert!(!cruise.get_override());
+            if expected {
+                assert!(accel < 0.);
+                assert_eq!(control.state, State::Stopping);
+            } else {
+                assert_eq!(accel, 0.);
+                assert_eq!(control.state, State::Off);
+            }
+        }
+    }
+
     #[test]
     fn monitoring_force_decel_packet_respects_published_disable_and_soft_disabling() {
         for disabled in [false, true] {
