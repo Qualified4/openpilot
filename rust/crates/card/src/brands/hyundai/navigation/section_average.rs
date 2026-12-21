@@ -68,7 +68,9 @@ impl SectionAverage {
     }
 }
 
-/// Cluster km/h, including the safety factor. Only the planner converts to road speed.
+/// Raise cap in cluster km/h, including the safety factor. Only the planner
+/// converts to road speed. An average at or above the base yields no cap:
+/// the section never lowers the target below the base.
 pub fn stock_cap(limit: f64, average: f64, factor: f64) -> Option<f64> {
     let base = limit * factor;
     if !(factor.is_finite()
@@ -82,8 +84,8 @@ pub fn stock_cap(limit: f64, average: f64, factor: f64) -> Option<f64> {
     {
         return None;
     }
-    let cap = (2. * base - average).clamp(base * 0.90, base * 1.10);
-    cap.is_finite().then_some(cap)
+    let cap = (2. * base - average).min(base * 1.10);
+    (cap.is_finite() && cap > base).then_some(cap)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -173,7 +175,46 @@ pub struct StockSection {
     blocked: Option<&'static str>,
 }
 
+/// Route-search gate of one section, kept across a re-search on the same path.
+#[derive(Clone, Copy)]
+pub(super) struct RouteGate {
+    started: Option<u64>,
+    reset: u64,
+    normal: Option<u64>,
+    recovered: bool,
+    blocked: Option<&'static str>,
+    passed_entry: Option<PassedEntry>,
+    passed_points: Option<(PassedEntry, f64)>,
+}
+
 impl StockSection {
+    pub(super) fn route_gate(&self) -> RouteGate {
+        RouteGate {
+            started: self.started,
+            reset: self.reset,
+            normal: self.normal,
+            recovered: self.recovered,
+            blocked: self.blocked,
+            passed_entry: self.passed_entry,
+            passed_points: self.passed_points,
+        }
+    }
+
+    /// Undo a route search that returned to the same section. A frame error
+    /// or a different section since the search keeps the search in force.
+    pub(super) fn restore_route_gate(&mut self, gate: RouteGate) -> bool {
+        if self.blocked == Some("frame") || self.started != gate.started {
+            return false;
+        }
+        self.reset = gate.reset;
+        self.normal = gate.normal;
+        self.recovered = gate.recovered;
+        self.blocked = gate.blocked;
+        self.passed_entry = gate.passed_entry;
+        self.passed_points = gate.passed_points;
+        true
+    }
+
     pub(super) fn clear_protection(&mut self) {
         self.protection.clear();
         self.recovering_protection = false;
@@ -285,9 +326,13 @@ impl StockSection {
 
     /// Invalidate passed-entry recovery evidence if a brand-new (unprocessed)
     /// `0x4BE` camera/preview hazard is discarded in the same cycle as a route reset.
-    pub(super) fn note_discarded_profile(&mut self, profile: super::Profile, controlled: bool) {
+    pub(super) fn note_discarded_profile(
+        &mut self,
+        profile: super::Profile,
+        controlled: bool,
+    ) -> bool {
         if profile.profile_type != 16 {
-            return;
+            return false;
         }
         let preview_hazard =
             super::speedcam::decode_camera_profile(profile.value, f64::from(profile.offset))
@@ -302,6 +347,7 @@ impl StockSection {
             self.passed_entry = None;
             self.passed_points = None;
         }
+        preview_hazard || camera_hazard
     }
 
     pub(super) fn recovered_after_points(&self) -> bool {
@@ -1085,16 +1131,18 @@ mod tests {
             (100., 100., 110.),
             (100., 101., 109.),
             (100., 103., 107.),
-            (100., 105., 105.),
-            (100., 107., 103.),
+            (100., 104., 106.),
             (100., 90., 115.5),
-            (100., 120., 94.5),
             (110., 90., 127.05),
-            (110., 130., 103.95),
         ] {
             assert!((stock_cap(limit, avg, 1.05).unwrap() - expected).abs() < 1e-9);
         }
-        assert_eq!(stock_cap(100., 105., 0.95), Some(85.5));
+        // An average at or above the base never yields a lower cap.
+        for (limit, avg) in [(100., 105.), (100., 107.), (100., 120.), (110., 130.)] {
+            assert_eq!(stock_cap(limit, avg, 1.05), None);
+        }
+        assert_eq!(stock_cap(100., 105., 0.95), None);
+        assert!((stock_cap(100., 85., 0.95).unwrap() - 104.5).abs() < 1e-9);
         for avg in [0., 511., f64::NAN, 70.5] {
             assert_eq!(stock_cap(70., avg, 1.05), None);
         }
@@ -1878,6 +1926,9 @@ mod tests {
         );
     }
 
+    /// One nanosecond past the same-path re-search restore window after 101.
+    const LATE: u64 = 5_000_000_000;
+
     fn segment_values(route: u8, path: u8) -> Values {
         let raw: u64 = (u64::from(route) << 22) | (u64::from(path) << 13);
         let bytes = raw.to_le_bytes();
@@ -1926,16 +1977,119 @@ mod tests {
         let segment = segment_values(1, path);
         let mut i = input(&h, &p);
         i.segment = Some(&segment);
-        i.last_update = 102;
-        i.segment_timestamp = 102;
-        i.position_timestamp = 102;
-        i.hda_timestamp = 102;
+        // Past the same-path restore window: a real route search.
+        i.last_update = LATE + 102;
+        i.segment_timestamp = LATE + 102;
+        i.position_timestamp = LATE + 102;
+        i.hda_timestamp = LATE + 102;
         nav.update_route(&i).unwrap();
         nav.camera_speed = limit;
         let mut output = o.clone();
         output.speed = limit;
         output.speed_limit = limit;
         read(nav, &i, &output, &config(), true).0
+    }
+
+    fn research(
+        nav: &mut Navigation,
+        o: &Output,
+        (route, path, t): (u8, u8, u64),
+        (limit, average, source): (f64, f64, f64),
+    ) -> (f64, bool, u32) {
+        let h = Values::from([("SPEED_LIMIT".into(), limit), ("MapSource".into(), source)]);
+        let p = Values::from([("POS_RANGE_AVG_SPEED".into(), average)]);
+        let segment = segment_values(route, path);
+        let mut i = input(&h, &p);
+        i.segment = Some(&segment);
+        i.last_update = t;
+        i.segment_timestamp = t;
+        i.position_timestamp = t;
+        i.hda_timestamp = t;
+        nav.update_route(&i).unwrap();
+        // update_events reselects the status camera from the events each cycle.
+        nav.camera_target = nav
+            .events
+            .iter()
+            .find(|e| e.target == 2006.)
+            .map(|e| e.target);
+        read(nav, &i, o, &config(), true)
+    }
+
+    #[test]
+    fn same_path_research_keeps_the_raise_and_forward_points() {
+        let (mut nav, o) = scene();
+        let (h, p) = signals();
+        assert_eq!(
+            read(&mut nav, &input(&h, &p), &o, &config(), true),
+            (77., false, 1)
+        );
+        let section = (70., 70., 2.);
+        assert_eq!(research(&mut nav, &o, (2, 8, 101), section), (0., false, 0));
+        assert_eq!(nav.stock_section.blocked(), Some("route"));
+        assert!(nav.events.is_empty());
+        // route=1 on the same path within 5 s with a continuous average.
+        let section = (70., 72., 2.);
+        let out = research(&mut nav, &o, (1, 8, 102), section);
+        assert_eq!(out, (75., false, 1), "{:?}", nav.raise_block);
+        assert_eq!(nav.stock_section.blocked(), None);
+        assert_eq!(nav.route_reset_timestamp, 0);
+        assert!(nav.reroute_restored);
+        assert!(nav
+            .events
+            .iter()
+            .any(|e| e.target == 2006. && e.path == 8 && e.speed == 70.));
+    }
+
+    #[test]
+    fn a_real_route_change_still_blocks_the_raise() {
+        for (path, t, limit, average, source) in [
+            (9, 102, 70., 70., 2.),
+            (8, LATE + 102, 70., 70., 2.),
+            (8, 102, 80., 70., 2.),
+            (8, 102, 70., 66., 2.),
+            (8, 102, 70., 70., 1.),
+        ] {
+            let (mut nav, o) = scene();
+            let (h, p) = signals();
+            assert_eq!(read(&mut nav, &input(&h, &p), &o, &config(), true).0, 77.);
+            research(&mut nav, &o, (2, 8, 101), (70., 70., 2.));
+            let cap = research(&mut nav, &o, (1, path, t), (limit, average, source)).0;
+            assert_eq!(cap, 0., "path {path} t {t} limit {limit} avg {average}");
+            assert_eq!(nav.stock_section.blocked(), Some("route"));
+            assert!(!nav.reroute_restored);
+            assert!(!nav.events.iter().any(|e| e.target == 2006.));
+        }
+        // A camera first announced during the search keeps the search in force.
+        let (mut nav, o) = scene();
+        let (h, p) = signals();
+        read(&mut nav, &input(&h, &p), &o, &config(), true);
+        research(&mut nav, &o, (2, 8, 101), (70., 70., 2.));
+        nav.add_event_on_path(EventType::Camera, 70., 0, 1500, 8);
+        assert_eq!(research(&mut nav, &o, (1, 8, 102), (70., 70., 2.)).0, 0.);
+        assert_eq!(nav.stock_section.blocked(), Some("route"));
+    }
+
+    #[test]
+    fn same_path_research_keeps_a_lower_point_without_lengthening_it() {
+        let (mut nav, o) = scene();
+        nav.add_event(EventType::Camera, 50., 0, 989);
+        let (h, p) = signals();
+        assert_eq!(
+            read(&mut nav, &input(&h, &p), &o, &config(), true),
+            (77., false, 2)
+        );
+        // The search drops live points; protection still publishes the lower one.
+        let (cap, _, points) = research(&mut nav, &o, (2, 8, 101), (70., 70., 2.));
+        assert_eq!((cap, points), (0., 1));
+        // A re-announcement 15 m farther cannot lengthen the restored approach.
+        nav.add_event_on_path(EventType::Camera, 50., 0, 1004, 8);
+        assert_eq!(
+            research(&mut nav, &o, (1, 8, 102), (70., 70., 2.)),
+            (77., false, 2)
+        );
+        let lower: Vec<_> = nav.events.iter().filter(|e| e.speed == 50.).collect();
+        assert_eq!(lower.len(), 1);
+        assert_eq!(lower[0].target, 1000.);
     }
 
     #[test]
@@ -1967,8 +2121,8 @@ mod tests {
             assert!(nav.stock_section.passed_points.is_none());
         }
         let (mut nav, o) = after_middle_point_reset();
-        // A high average still enforces the lower cap while recovery is blocked.
-        assert_eq!(return_to_section(&mut nav, &o, 8, 70., 75., 2.), 72.);
+        // A high average never publishes a lower cap.
+        assert_eq!(return_to_section(&mut nav, &o, 8, 70., 75., 2.), 0.);
         assert_eq!(nav.stock_section.blocked(), Some("route"));
     }
 
@@ -2033,7 +2187,10 @@ mod tests {
             assert_eq!(read(&mut nav, &i, &o, &cfg, true), (77., false, 0));
             (nav, o)
         };
+        // Returns after the same-path restore window: a real route search.
+        let late = |t: u64| if t > 200 { LATE + t } else { t };
         let real_reroute = |nav: &mut Navigation, o: &Output, t: u64| {
+            let t = late(t);
             let seg = segment_values(2, 0);
             let mut i = input(&h, &p);
             i.segment = Some(&seg);
@@ -2047,6 +2204,7 @@ mod tests {
             assert_eq!(nav.stock_section.blocked(), Some("route"));
         };
         let real_normal = |nav: &mut Navigation, o: &Output, t: u64, path: u8| {
+            let t = late(t);
             let seg = segment_values(1, path);
             let mut i = input(&h, &p);
             i.segment = Some(&seg);
@@ -2059,6 +2217,7 @@ mod tests {
         };
         let deliver =
             |nav: &mut Navigation, o: &Output, t: u64, path: u8, dist: u32, pos: &Values| {
+                let t = late(t);
                 let prof = cam_profile(path, 70, dist);
                 let mut i = input(&h, pos);
                 i.profile = Some(&prof);
@@ -2099,9 +2258,11 @@ mod tests {
         let bad_pos = Values::from([("POS_RANGE_AVG_SPEED".into(), 511.)]);
         assert_eq!(deliver(&mut nav, &o, 220, 8, 500, &bad_pos), (0., false, 1));
         assert_eq!(nav.stock_section.blocked(), Some("route"));
+        // The second search returns to path 8 within the restore window, so
+        // camera A comes back with the still-blocked section.
         real_reroute(&mut nav, &o, 230);
         real_normal(&mut nav, &o, 240, 8);
-        assert_eq!(deliver(&mut nav, &o, 250, 8, 1995, &p), (0., false, 1));
+        assert_eq!(deliver(&mut nav, &o, 250, 8, 1995, &p), (0., false, 2));
         assert_eq!(nav.stock_section.blocked(), Some("route"));
 
         // 4. P2: Real normal path switch 8 -> 9 -> 8 invalidates passed_entry (blocked), unlike route=2 temporary None.
@@ -2149,11 +2310,16 @@ mod tests {
         // 1. simultaneous new camera (ts == reset 200) -> blocked
         // 2. just-before new kind=3 preview (ts 199 < reset 200) -> blocked
         // 3. old cached re-read (ts == old profile_timestamp 100) -> recovers
-        for (prof_ts, prof_val, expect_recover) in [
-            (200u64, 15u32 << 4, false),
-            (199u64, (15u32 << 4) | 3, false),
-            (100u64, 15u32 << 4, true),
-        ] {
+        // A return within the same-path window restores case 3 at once; a lost
+        // hazard (cases 1 and 2) cancels that restore.
+        for (late, (prof_ts, prof_val, expect_recover)) in [0, LATE].into_iter().flat_map(|late| {
+            [
+                (200u64, 15u32 << 4, false),
+                (199u64, (15u32 << 4) | 3, false),
+                (100u64, 15u32 << 4, true),
+            ]
+            .map(|case| (late, case))
+        }) {
             let mut nav = Navigation::with(false, false, 6.1, 1, false);
             nav.route_path = Some(8);
             nav.route_state = 1;
@@ -2204,12 +2370,12 @@ mod tests {
             let seg1 = segment_values(1, 8);
             let mut i1 = input(&h, &p);
             i1.segment = Some(&seg1);
-            i1.segment_timestamp = 210;
+            i1.segment_timestamp = late + 210;
             i1.profile = Some(&prof_reset);
             i1.profile_timestamp = prof_ts;
-            i1.last_update = 210;
-            i1.hda_timestamp = 210;
-            i1.position_timestamp = 210;
+            i1.last_update = late + 210;
+            i1.hda_timestamp = late + 210;
+            i1.position_timestamp = late + 210;
             let mut o3 = Output {
                 speed_limit: 70.,
                 ..Default::default()
@@ -2217,17 +2383,21 @@ mod tests {
             let _ = nav.update_events(&i1, &mut o3, true, true).unwrap();
             let cam1 = true;
             nav.speed_limit(&mut o3, &i1, cam1, 0., false);
-            assert_eq!(read(&mut nav, &i1, &o3, &cfg, cam1), (0., false, 0));
+            let restored = late == 0 && expect_recover;
+            assert_eq!(
+                read(&mut nav, &i1, &o3, &cfg, cam1),
+                (if restored { 77. } else { 0. }, false, 0)
+            );
 
             let prof_new = cam_profile(8, 15 << 4, 1995);
             let mut i2 = input(&h, &p);
             i2.segment = Some(&seg1);
-            i2.segment_timestamp = 210;
+            i2.segment_timestamp = late + 210;
             i2.profile = Some(&prof_new);
-            i2.profile_timestamp = 220;
-            i2.last_update = 220;
-            i2.hda_timestamp = 220;
-            i2.position_timestamp = 220;
+            i2.profile_timestamp = late + 220;
+            i2.last_update = late + 220;
+            i2.hda_timestamp = late + 220;
+            i2.position_timestamp = late + 220;
             let mut o4 = Output {
                 speed_limit: 70.,
                 ..Default::default()

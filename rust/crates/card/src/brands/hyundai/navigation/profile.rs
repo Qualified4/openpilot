@@ -3,6 +3,11 @@ use crate::brands::hyundai::{wire::Values, Error};
 use num_traits::ToPrimitive;
 
 pub(super) const ROUTE_TIMEOUT_NS: u64 = 2_000_000_000;
+/// The stock navigation re-searches the same path about every 303 s and
+/// announces `route=1` 2-3 s after `route=2`.
+const REROUTE_RESTORE_NS: u64 = 5_000_000_000;
+/// Same bound as the passed-point recovery in `StockSection::observe`.
+const REROUTE_AVERAGE_KPH: f64 = 3.;
 const MAX_ROAD_SEGMENTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +80,40 @@ impl Profile {
     }
 }
 
+/// State a `route=2` discards inside a measured section. Restored only when
+/// the same path returns quickly with the same limit and a continuous average.
+pub(super) struct Reroute {
+    timestamp: u64,
+    reset: u64,
+    path: u8,
+    limit: f64,
+    average: f64,
+    map_source: Option<f64>,
+    events: Vec<Event>,
+    previews: Vec<super::speedcam::Preview>,
+    camera_event: Option<Event>,
+    speed_zone: Option<f64>,
+    school_start: Option<f64>,
+    gate: super::section_average::RouteGate,
+}
+
+/// `(SPEED_LIMIT, POS_RANGE_AVG_SPEED)` of an active stock section.
+fn section_signals(input: &Input<'_>) -> Option<(f64, f64)> {
+    if !(input.fresh_stock_signal(input.position_timestamp, 0)
+        && input.fresh_stock_signal(input.hda_timestamp, 0))
+    {
+        return None;
+    }
+    let limit = *input.hda?.get("SPEED_LIMIT")?;
+    let average = *input.position?.get("POS_RANGE_AVG_SPEED")?;
+    (limit > 30. && limit < 255. && average > 0. && average < 511. && average.fract() == 0.)
+        .then_some((limit, average))
+}
+
+fn map_source(input: &Input<'_>) -> Option<f64> {
+    input.hda.and_then(|h| h.get("MapSource")).copied()
+}
+
 struct Segment {
     pub route: u8,
     pub path: u8,
@@ -107,6 +146,17 @@ impl Segment {
             road: u8::try_from((raw >> 24) & 7).map_err(|_| Error::Numeric)?,
             offset: u16::try_from(raw & 0x1fff).map_err(|_| Error::Numeric)?,
         }))
+    }
+}
+
+impl Reroute {
+    fn returns(&self, path: u8, input: &Input<'_>) -> bool {
+        path == self.path
+            && input.segment_timestamp.saturating_sub(self.timestamp) <= REROUTE_RESTORE_NS
+            && map_source(input) == self.map_source
+            && section_signals(input).is_some_and(|(limit, average)| {
+                limit == self.limit && (average - self.average).abs() <= REROUTE_AVERAGE_KPH
+            })
     }
 }
 
@@ -179,12 +229,23 @@ impl Navigation {
             } else {
                 None
             };
+            let pending = self.reroute.take();
             if segment.route == 2 {
+                // Repeated announcements keep the state from the first search.
+                self.reroute = pending
+                    .filter(|r| {
+                        input.segment_timestamp.saturating_sub(r.timestamp) <= REROUTE_RESTORE_NS
+                    })
+                    .or_else(|| self.reroute_snapshot(input, previous));
                 self.route_reset_timestamp = input.segment_timestamp;
                 let controlled = self.controlled_access(input);
                 self.clear_events_with_controlled(controlled);
                 self.clear_speed_zone();
                 self.clear_school();
+            } else if let Some(reroute) =
+                pending.filter(|r| segment.route == 1 && r.returns(segment.path, input))
+            {
+                self.restore_reroute(reroute);
             } else if self.mode >= 2
                 && (segment.route != 1 || (previous.0 == 1 && previous.1 != Some(segment.path)))
             {
@@ -203,6 +264,91 @@ impl Navigation {
         }
         self.update_road_class(input, announcement);
         Ok(())
+    }
+
+    fn reroute_snapshot(&self, input: &Input<'_>, previous: (u8, Option<u8>)) -> Option<Reroute> {
+        let (1, Some(path)) = previous else {
+            return None;
+        };
+        if self.wrapped || self.ev4 || self.mode == 0 {
+            return None;
+        }
+        let (limit, average) = section_signals(input)?;
+        Some(Reroute {
+            timestamp: input.segment_timestamp,
+            reset: self.route_reset_timestamp,
+            path,
+            limit,
+            average,
+            map_source: map_source(input),
+            events: self.events.clone(),
+            previews: self.camera_policy.previews.clone(),
+            camera_event: self.camera_event.clone(),
+            speed_zone: self.speed_zone_active.then_some(self.speed_zone_speed),
+            school_start: self.school_active.then_some(self.school_start_distance),
+            gate: self.stock_section.route_gate(),
+        })
+    }
+
+    /// Treat the search as if it never happened. Anything announced during
+    /// the search stays; a restored lower limit can only add restrictions.
+    fn restore_reroute(&mut self, reroute: Reroute) {
+        let same = |a: &Event, b: &Event| {
+            a.kind == b.kind
+                && a.speed == b.speed
+                && a.subtype == b.subtype
+                && (a.target - b.target).abs() < 20.
+        };
+        // A hazard first announced during the search has no path evidence.
+        if self.events.iter().any(|current| {
+            current.kind == EventType::Camera
+                && !reroute.events.iter().any(|prior| same(prior, current))
+        }) || self.camera_policy.previews.iter().any(|current| {
+            !reroute.previews.iter().any(|prior| {
+                (prior.kind, prior.speed, prior.flagged)
+                    == (current.kind, current.speed, current.flagged)
+                    && (prior.target - current.target).abs() < 20.
+            })
+        }) || !self.stock_section.restore_route_gate(reroute.gate)
+        {
+            return;
+        }
+        self.route_reset_timestamp = reroute.reset;
+        let mut events = reroute.events;
+        for current in std::mem::take(&mut self.events) {
+            if let Some(prior) = events.iter_mut().find(|prior| same(prior, &current)) {
+                // Never lengthen an approach; keep the original identity.
+                prior.target = prior.target.min(current.target);
+                prior.cancelled |= current.cancelled;
+            } else {
+                events.push(current);
+            }
+        }
+        events.sort_by(|a, b| a.target.total_cmp(&b.target));
+        events.truncate(32);
+        self.events = events;
+        if self.camera_event.is_none() {
+            self.camera_event = reroute
+                .camera_event
+                .filter(|cached| self.events.iter().any(|e| e.id == cached.id));
+        }
+        for preview in reroute.previews {
+            if !self.camera_policy.previews.iter().any(|p| {
+                (p.kind, p.speed, p.flagged) == (preview.kind, preview.speed, preview.flagged)
+                    && (p.target - preview.target).abs() < 20.
+            }) {
+                self.camera_policy.previews.push(preview);
+            }
+        }
+        if let (false, Some(speed)) = (self.speed_zone_active, reroute.speed_zone) {
+            self.speed_zone_active = true;
+            self.speed_zone_speed = speed;
+        }
+        if let (false, Some(start)) = (self.school_active, reroute.school_start) {
+            self.school_active = true;
+            self.school_start_distance = start;
+        }
+        self.reroute_restored = true;
     }
 
     fn update_road_class(&mut self, input: &Input<'_>, announcement: Option<Segment>) {

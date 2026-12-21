@@ -106,6 +106,13 @@ pub struct Navigation {
     pub pv5_section_previous: bool,
     pub pv5_completed_speed: f64,
     next_event: u64,
+    /// State discarded by a `0x4B9 route=2` that a same-path return can restore.
+    reroute: Option<profile::Reroute>,
+    /// Set for one cycle when a same-path re-search was restored.
+    pub reroute_restored: bool,
+    /// Why the last raise cap was not published, if any.
+    pub raise_block: Option<&'static str>,
+    pub raise_block_logged: Option<&'static str>,
 }
 
 impl Navigation {
@@ -157,6 +164,10 @@ impl Navigation {
             pv5_section_previous: false,
             pv5_completed_speed: 0.,
             next_event: 0,
+            reroute: None,
+            reroute_restored: false,
+            raise_block: None,
+            raise_block_logged: None,
         }
     }
 

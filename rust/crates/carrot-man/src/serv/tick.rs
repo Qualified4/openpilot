@@ -211,7 +211,7 @@ impl CarrotServ {
             });
         let car = crossed.as_ref().or(car);
         if let Some(car) = car {
-            let cap = self.section_cap(car);
+            let cap = self.section_target(car, input.now);
             // Only replace the persistent section warning, never point limits.
             let section_floor = car.speed_limit_distance == 1.
                 && cap.is_some_and(|v| v > car.vehicle_navi_speed * self.settings.safety_factor);
@@ -790,13 +790,110 @@ mod tests {
         );
         c.speed_limit = 100.;
         c.vehicle_navi_speed = 100.;
+        // A cap below the base is not a raise: the base holds.
         c.vehicle_navi_section_cap = 103.;
         assert_eq!(
             section_tick(&mut serv(), c.clone(), 250.).desired_speed,
-            103.
+            105.
         );
         c.vehicle_navi_section_cap = 100.;
-        assert_eq!(section_tick(&mut serv(), c, 250.).desired_speed, 100.);
+        assert_eq!(section_tick(&mut serv(), c, 250.).desired_speed, 105.);
+    }
+
+    fn raised_car() -> CarState {
+        let mut c = section_car(1.);
+        c.vehicle_navi_camera_points.clear();
+        c.vehicle_navi_speed = 110.;
+        c.speed_limit = 110.;
+        c.v_cruise = 130.;
+        c.vehicle_navi_section_cap = 127.05;
+        c
+    }
+    fn tick_at(service: &mut CarrotServ, car: CarState, now: f64) -> Decision {
+        service.settings.safety_factor = 1.05;
+        service.tick(TickInput {
+            now,
+            selfdrive_alive: true,
+            distance_traveled: 0.,
+            vision_speed: 250.,
+            route_speed: 250.,
+            gps: Default::default(),
+            nav_instruction: None,
+            pose: None,
+            car: Some(car),
+        })
+    }
+    /// A raised service whose card cap has just been withdrawn.
+    fn withdrawn() -> (CarrotServ, CarState) {
+        let mut s = serv();
+        let c = raised_car();
+        assert_eq!(tick_at(&mut s, c.clone(), 10.).desired_speed, 127.05);
+        let mut off = c;
+        off.vehicle_navi_section_cap = 0.;
+        (s, off)
+    }
+
+    #[test]
+    fn a_withdrawn_raise_falls_to_the_base_at_one_kph_per_second() {
+        let (mut s, off) = withdrawn();
+        let mut previous = 127.05;
+        let mut now = 10.;
+        while now < 25. {
+            now += 0.05;
+            let d = tick_at(&mut s, off.clone(), now);
+            assert!(d.desired_speed <= previous + 1e-9, "rose at {now}");
+            assert!(
+                previous - d.desired_speed <= 0.05 + 1e-9,
+                "fell fast at {now}"
+            );
+            assert!(d.desired_speed >= 115.5 - 1e-9);
+            previous = d.desired_speed;
+            if now < 20. {
+                assert!((d.desired_speed - (127.05 - (now - 10.))).abs() < 1e-6);
+                assert_eq!(d.source, "hda_section");
+            }
+        }
+        assert_eq!(previous, 115.5);
+        assert!(s.speed.section_release.is_none());
+        // A returning cap takes over at once.
+        let d = tick_at(&mut s, raised_car(), now + 0.05);
+        assert_eq!(d.desired_speed, 127.05);
+    }
+
+    #[test]
+    fn a_withdrawn_raise_yields_at_once_to_safety_limits() {
+        // A forward camera point keeps its own deceleration.
+        let (mut s, mut c) = withdrawn();
+        c.speed_limit_distance = 300.;
+        c.vehicle_navi_camera_points = vec![crate::serv::VehicleCameraPoint {
+            speed_limit: 110.,
+            distance: 150.,
+        }];
+        let point = s.vehicle_camera_points_speed(&c);
+        assert!(point < 120.);
+        let d = tick_at(&mut s, c, 10.05);
+        assert_eq!((d.desired_speed, d.source.as_str()), (point, "hda"));
+        // A lower new limit.
+        let (mut s, mut c) = withdrawn();
+        c.vehicle_navi_speed = 100.;
+        c.speed_limit = 100.;
+        assert_eq!(tick_at(&mut s, c, 10.05).desired_speed, 105.);
+        // The section ends.
+        let (mut s, mut c) = withdrawn();
+        c.vehicle_navi_section_active = false;
+        assert_eq!(tick_at(&mut s, c, 10.05).desired_speed, 115.5);
+        // A real one-metre point below the section limit.
+        let (mut s, mut c) = withdrawn();
+        c.speed_limit = 80.;
+        assert_eq!(tick_at(&mut s, c, 10.05).desired_speed, 84.);
+        // A school zone under school control.
+        let (mut s, mut c) = withdrawn();
+        s.settings.school_control = true;
+        c.school_zone_active = true;
+        assert_eq!(tick_at(&mut s, c, 10.05).desired_speed, 30.);
+        // A tick gap.
+        let (mut s, c) = withdrawn();
+        assert_eq!(tick_at(&mut s, c, 11.5).desired_speed, 115.5);
     }
 
     #[test]

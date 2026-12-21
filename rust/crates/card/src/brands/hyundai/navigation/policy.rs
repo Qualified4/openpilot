@@ -322,6 +322,7 @@ impl Navigation {
         camera: bool,
         mut car: openpilot_cereal::car_capnp::car_state::Builder<'_>,
     ) -> Result<(), Error> {
+        self.raise_block = None;
         if self.ev4 || self.wrapped {
             return Ok(());
         }
@@ -393,48 +394,68 @@ impl Navigation {
         if !enabled || self.stock_section.blocked() == Some("frame") {
             return Ok(());
         }
-        // A route reset invalidates permission to raise speed, but cannot
-        // cancel a tighter limit based on still-fresh HDA and position data.
         let Some(average) = input.stock_average(output.speed, 0) else {
             return Ok(());
         };
+        // Only a low average raises the target; a high average keeps the base.
         let Some(cap) =
             super::section_average::stock_cap(output.speed, average, config.safety_factor)
         else {
             return Ok(());
         };
-        let base = output.speed * config.safety_factor;
-        if cap <= base {
-            if cap < base {
-                car.set_vehicle_navi_section_cap(cap);
-            }
-            return Ok(());
+        self.raise_block = self.raise_blocked(input, output, (retained, live, valid), &points);
+        if self.raise_block.is_none() {
+            car.set_vehicle_navi_section_cap(cap);
         }
-        if retained
-            || !live
-            || !valid
-            || input.position_timestamp <= self.route_reset_timestamp
+        Ok(())
+    }
+
+    /// The first gate that keeps a raise cap off, for the carlog diagnostic.
+    fn raise_blocked(
+        &self,
+        input: &super::Input<'_>,
+        output: &Output,
+        (retained, live, valid): (bool, bool, bool),
+        points: &[super::Event],
+    ) -> Option<&'static str> {
+        let controlled = self.controlled_access(input);
+        if retained {
+            return Some("retained");
+        }
+        if !valid {
+            return Some(self.stock_section.blocked().unwrap_or("section"));
+        }
+        if !live {
+            return Some("live");
+        }
+        if input.position_timestamp <= self.route_reset_timestamp
             || input.hda_timestamp <= self.route_reset_timestamp
-            || self.unmatched_preview(&points, controlled)
-            || self.events.iter().any(|e| {
-                e.kind == EventType::Camera && e.path == u8::MAX && e.target >= self.total_distance
-            })
-            || points.iter().any(|e| e.target - self.total_distance <= 1.)
+        {
+            return Some("reset");
+        }
+        if self.unmatched_preview(points, controlled) {
+            return Some("preview");
+        }
+        if self.events.iter().any(|e| {
+            e.kind == EventType::Camera && e.path == u8::MAX && e.target >= self.total_distance
+        }) || self
+            .camera_event
+            .as_ref()
+            .is_some_and(|event| Some(event.path) != self.route_path)
+        {
+            return Some("path");
+        }
+        if points.iter().any(|e| e.target - self.total_distance <= 1.)
             || !output.speed_limit_distance.is_finite()
             || output.speed_limit_distance < 1.
-            || self
-                .camera_event
-                .as_ref()
-                .is_some_and(|event| Some(event.path) != self.route_path)
         {
-            return Ok(());
+            return Some("distance");
         }
         // The entry warning can persist for the entire measured section.
         // Require both the estimated warning and any tracked camera to be
         // behind us. A real approaching point still owns its deceleration.
         if output.speed_limit_distance == 1. {
-            if average >= base
-                || output.speed_limit != output.speed
+            if output.speed_limit != output.speed
                 || self.camera_speed != output.speed
                 || input.hda.and_then(|h| h.get("MapSource")) != Some(&2.)
                 || !self
@@ -445,7 +466,7 @@ impl Navigation {
                     .is_some_and(|t| !t.is_finite() || t >= self.total_distance)
                 || points.iter().any(|p| p.speed < output.speed)
             {
-                return Ok(());
+                return Some("floor");
             }
         } else if points.is_empty()
             || self.virtual_1m_floor
@@ -459,9 +480,8 @@ impl Navigation {
                     })
             })
         {
-            return Ok(());
+            return Some("point");
         }
-        car.set_vehicle_navi_section_cap(cap);
-        Ok(())
+        None
     }
 }

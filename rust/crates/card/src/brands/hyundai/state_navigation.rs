@@ -221,6 +221,7 @@ pub fn update(
             camera,
             ret.reborrow(),
         )?;
+        log_section(state);
         state.speedcam_gas_tok_consumed = state.navigation_policy.gas_consumed;
     }
     ret.set_speed_limit(float32(output.speed_limit)?);
@@ -241,6 +242,31 @@ pub fn update(
         state.navi_turn.publish_junction(&mut ret);
     }
     Ok(())
+}
+
+/// Carlog the section raise gate on change, without a schema field.
+fn log_section(state: &mut State) {
+    let nav = &mut state.navigation;
+    let mut messages = Vec::new();
+    if std::mem::take(&mut nav.reroute_restored) {
+        messages.push(format!(
+            "hyundai_section reroute=restored path={:?}",
+            nav.route_path
+        ));
+    }
+    if nav.raise_block != nav.raise_block_logged {
+        nav.raise_block_logged = nav.raise_block;
+        messages.push(format!(
+            "hyundai_section raise_block={}",
+            nav.raise_block.unwrap_or("none")
+        ));
+    }
+    for message in messages {
+        state.inputs.diagnostics.logs.push(crate::core::VehicleLog {
+            level: crate::query::DiagnosticLevel::Info,
+            message,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -427,14 +453,13 @@ mod tests {
                     u32::from(k != 5)
                 );
                 // A low average only lifts the floor after both targets pass.
-                // The high average tightens the cap regardless of entry offset.
+                // A high average never publishes a cap below the base.
                 assert!(!r.get_vehicle_navi_exclude_virtual1m());
                 assert_eq!(
                     r.get_vehicle_navi_section_cap(),
                     match (k, entry) {
                         (2, 427) => 73.5 * 1.10,
                         (4, 427) => 77.,
-                        (3, _) => 73.,
                         _ => 0.,
                     }
                 );

@@ -129,9 +129,14 @@ impl Navigation {
                     return Ok(false);
                 }
                 self.profile_timestamp = timestamp;
-                if !self.wrapped && timestamp <= self.route_reset_timestamp {
-                    self.stock_section
-                        .note_discarded_profile(profile, controlled_access);
+                if !self.wrapped
+                    && timestamp <= self.route_reset_timestamp
+                    && self
+                        .stock_section
+                        .note_discarded_profile(profile, controlled_access)
+                {
+                    // A lost hazard cannot be restored with the section.
+                    self.reroute = None;
                 }
                 if profile.profile_type == 16
                     && !self.wrapped

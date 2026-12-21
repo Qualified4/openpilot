@@ -233,6 +233,14 @@ pub struct SpeedState {
     pub sdi_inform: bool,
     pub atc_paused: bool,
     pub atc_activate_count: i64,
+    /// Last raised section target, released toward the base after card withdraws it.
+    pub section_release: Option<SectionRelease>,
+}
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct SectionRelease {
+    pub speed: f64,
+    pub base: f64,
+    pub time: f64,
 }
 impl Default for SpeedState {
     fn default() -> Self {
@@ -256,6 +264,7 @@ impl Default for SpeedState {
             sdi_inform: false,
             atc_paused: false,
             atc_activate_count: 0,
+            section_release: None,
         }
     }
 }

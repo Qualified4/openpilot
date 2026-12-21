@@ -1,4 +1,9 @@
-use super::{CarState, CarrotServ, RearEvent};
+use super::{CarState, CarrotServ, RearEvent, SectionRelease};
+
+/// A withdrawn section raise falls back to the base at this rate.
+const SECTION_RELEASE_KPH_PER_S: f64 = 1.;
+/// A longer gap between ticks releases at once.
+const SECTION_RELEASE_MAX_GAP_S: f64 = 1.;
 
 pub fn current_speed(distance: f64, target: (f64, f64), deceleration: f64) -> f64 {
     let (safe_kph, safe_time) = target;
@@ -136,10 +141,6 @@ impl CarrotServ {
         {
             return None;
         }
-        // A high average tightens the cap even without a forward camera.
-        if cap < base {
-            return Some(cap);
-        }
         let floor = car.speed_limit_distance == 1.
             && car.speed_limit == car.vehicle_navi_speed
             && !car.vehicle_navi_exclude_virtual_1m;
@@ -155,6 +156,41 @@ impl CarrotServ {
             && car.v_cruise > base
             && car.v_cruise < 255.)
             .then_some(cap.min(car.v_cruise))
+    }
+    /// The raise cap, or a withdrawn one falling toward the base. Only a
+    /// target above the base is returned. A new limit, the section end, a
+    /// school zone, a real one-metre point or a tick gap release at once;
+    /// point and camera limits stay separate minima and are never delayed.
+    pub(super) fn section_target(&mut self, car: &CarState, now: f64) -> Option<f64> {
+        let base = car.vehicle_navi_speed * self.settings.safety_factor;
+        let previous = self.speed.section_release.take();
+        let target = self
+            .section_cap(car)
+            .or_else(|| {
+                let release = previous?;
+                let elapsed = now - release.time;
+                let floor_ok = car.speed_limit_distance != 1.
+                    || (car.speed_limit == car.vehicle_navi_speed
+                        && !car.vehicle_navi_exclude_virtual_1m);
+                (self.vehicle_section(car)
+                    && car.vehicle_navi_active
+                    && !self.school_control_active(car)
+                    && release.base == base
+                    && floor_ok
+                    && (0. ..=SECTION_RELEASE_MAX_GAP_S).contains(&elapsed)
+                    && car.v_cruise.is_finite()
+                    && car.v_cruise < 255.)
+                    .then(|| {
+                        (release.speed - SECTION_RELEASE_KPH_PER_S * elapsed).min(car.v_cruise)
+                    })
+            })
+            .filter(|target| *target > base)?;
+        self.speed.section_release = Some(SectionRelease {
+            speed: target,
+            base,
+            time: now,
+        });
+        Some(target)
     }
     pub fn vehicle_bump(&self, car: &CarState) -> bool {
         !self.external_safety()
@@ -219,6 +255,7 @@ impl CarrotServ {
             self.speed.gas_override = 0.;
             self.speed.school_override_since = None;
             self.speed.school_suppressed = false;
+            self.speed.section_release = None;
         }
         changed
     }
