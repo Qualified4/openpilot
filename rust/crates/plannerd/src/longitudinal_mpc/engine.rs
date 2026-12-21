@@ -145,6 +145,7 @@ pub(super) fn compute_envelope(d: &LongitudinalDemand<'_>) -> UnifiedEnvelope {
             .map(|gap| {
                 if d.safety_response {
                     gap.for_lead(d.ego_speed, d.leads[idx].lead)
+                        .with_closing_allowance(d.ego_speed, d.leads[idx].lead, d.stop)
                 } else {
                     gap
                 }

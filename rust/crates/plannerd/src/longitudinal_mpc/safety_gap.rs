@@ -10,6 +10,11 @@ const REACTION: f64 = 0.6;
 const EGO_DECEL: f64 = 4.;
 const MAX_RADAR_AGE_NS: u64 = 200_000_000;
 const COMFORT_TIMES: [f64; 4] = [0.05, 0.20, 0.30, 0.35];
+// The closing margin grows about 13 m per 1 m/s of closing at 27 m/s, so once a gap opened the
+// plan could not close it: on 2026-12-21 the following gap stayed 4-5 m long (1.19-1.41 s) after
+// lead taps or a lead speed-up, against 1.04 s at 06:13 with a steady lead.
+const SURPLUS_CLOSING_TIME: f64 = 6.;
+const MAX_CLOSING_ALLOWANCE: f64 = 0.8;
 
 #[derive(Clone, Copy)]
 pub(super) struct SafetyGap {
@@ -19,6 +24,7 @@ pub(super) struct SafetyGap {
     pub comfort_time: f64,
     pub brake: f64,
     fade_weight: f64,
+    closing_allowance: f64,
 }
 
 impl SafetyGap {
@@ -58,6 +64,7 @@ impl SafetyGap {
             )?,
             brake,
             fade_weight: 1. - smoothstep((-accel - 2.4) / (2.9 - 2.4)),
+            closing_allowance: 0.,
         })
     }
 
@@ -100,6 +107,25 @@ impl SafetyGap {
         self.reaction += 0.15 * smoothstep((-lead.a_lead_k - 1.5) / 1.2) * moving
             + 0.18 * smoothstep((7. - lead.v_lead) / 4.) * approaching
             + 0.09 * approaching * moving;
+        self
+    }
+
+    /// Closing speed the comfort margin lets the plan use while the gap holds a surplus over the
+    /// desired distance without closing: the surplus spent over 6 s, at most 0.8 m/s. It is zero
+    /// while the lead brakes (-0.2 -> -0.6 m/s²), the ego already closes in (0 -> 1 m/s) or the
+    /// ego is slow (10 -> 6 m/s), so a braking or approached lead keeps the full margin. Below
+    /// 6 m/s it cut the 4ee 12:50 close-gap minimum by 0.25 m. The safety wall (`distance`,
+    /// `equivalence`) never sees it.
+    pub fn with_closing_allowance(mut self, speed: f64, lead: &Lead, stop: f64) -> Self {
+        let lead_speed = lead.v_lead.max(0.);
+        let plain = self.distance(speed, stop) - self.equivalence(lead_speed)
+            + self.comfort_time * speed.max(0.);
+        let allowance = ((lead.d_rel - plain) / SURPLUS_CLOSING_TIME)
+            .clamp(0., MAX_CLOSING_ALLOWANCE)
+            * smoothstep((lead.a_lead_k + 0.6) / 0.4)
+            * smoothstep(1. - (speed - lead.v_lead))
+            * smoothstep((speed - 6.) / 4.);
+        self.closing_allowance = if allowance.is_finite() { allowance } else { 0. };
         self
     }
 
@@ -149,6 +175,7 @@ impl SafetyGap {
     /// below 8 m/s (slow and stopped leads) the raw margin is used unchanged.
     fn closing(self, ego: f64, lead: f64) -> f64 {
         const EARLY_SATURATION: f64 = 34.;
+        let lead = lead + self.closing_allowance;
         let raw = self.raw_closing(ego, lead);
         let weight = smoothstep((lead - 8.) / (14. - 8.));
         // tanh(x) for nonnegative x, using the existing runtime exp symbol.
@@ -342,6 +369,64 @@ impl Approach {
 mod tests {
     use super::{Lead, SafetyGap, LEAD_DECELS};
     use crate::types::Personality;
+
+    fn following(d_rel: f64, v_lead: f64, a_lead_k: f64) -> Lead {
+        Lead {
+            status: true,
+            radar: true,
+            d_rel,
+            v_lead,
+            v_rel: v_lead - 27.,
+            a_lead_k,
+            a_lead_tau: 1.5,
+            ..Lead::default()
+        }
+    }
+
+    fn highway_gap() -> SafetyGap {
+        SafetyGap::for_personality(0, 0.05, 2.4, 0., &mut None)
+            .unwrap()
+            .following_profile(27.)
+    }
+
+    #[test]
+    fn a_surplus_gap_lets_the_plan_close_slowly() {
+        // 06:05 on 2026-12-21: 27 m/s behind a steady lead with the gap 4-5 m past the target.
+        let gap = highway_gap();
+        let target = gap.desired(27., 27., 3.5);
+        let lead = following(target + 4.8, 27., 0.);
+        let open = gap
+            .for_lead(27., &lead)
+            .with_closing_allowance(27., &lead, 3.5);
+        let plain = gap.for_lead(27., &lead);
+        assert!((open.closing_allowance - 0.8).abs() < 1e-9);
+        // Closing at 0.5 m/s costs no margin instead of several metres.
+        assert_eq!(open.comfort(27.5, 27.), open.comfort_time * 27.5);
+        assert!(plain.comfort(27.5, 27.) - open.comfort(27.5, 27.) > 4.);
+        // The safety wall terms are unchanged.
+        assert_eq!(open.distance(27., 3.5), plain.distance(27., 3.5));
+        assert_eq!(open.equivalence(27.), plain.equivalence(27.));
+        assert_eq!(open.comfort(27., 27.), plain.comfort(27., 27.));
+    }
+
+    #[test]
+    fn braking_closing_or_no_surplus_keeps_the_full_margin() {
+        let gap = highway_gap();
+        let target = gap.desired(27., 27., 3.5);
+        let allowance = |speed: f64, lead: Lead| {
+            gap.for_lead(speed, &lead)
+                .with_closing_allowance(speed, &lead, 3.5)
+                .closing_allowance
+        };
+        assert_eq!(allowance(27., following(target + 10., 27., -0.6)), 0.);
+        assert_eq!(allowance(28., following(target + 10., 27., 0.)), 0.);
+        assert_eq!(allowance(27., following(target, 27., 0.)), 0.);
+        assert_eq!(allowance(27., following(f64::NAN, 27., 0.)), 0.);
+        let slow = gap.desired(6., 6., 3.5);
+        assert_eq!(allowance(6., following(slow + 10., 6., 0.)), 0.);
+        let half = allowance(27., following(target + 10., 27., -0.4));
+        assert!(half > 0. && half < 0.8, "{half}");
+    }
 
     #[test]
     fn acc_presets_match_the_four_following_times() {
