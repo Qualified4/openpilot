@@ -3,6 +3,8 @@ mod detection;
 mod gas;
 mod gps;
 mod projection;
+#[cfg(test)]
+mod section_replay;
 pub mod settings;
 mod speed;
 mod tick;

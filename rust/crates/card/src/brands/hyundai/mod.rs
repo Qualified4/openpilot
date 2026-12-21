@@ -46,6 +46,8 @@ pub mod parameters;
 pub mod parser_inputs;
 pub mod pedal;
 mod runtime;
+#[cfg(test)]
+mod section_replay;
 pub mod settings_float;
 pub mod spas;
 pub mod spas_signals;
