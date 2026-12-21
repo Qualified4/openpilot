@@ -131,36 +131,32 @@ impl Icons {
                     let mint = MINT.map(|channel| channel * brightness);
                     let grow = ease(t / GROW_SECS);
                     let close = ease((t - CLOSE_AT) / CLOSE_SECS);
-                    let scale = 1.0 + 0.18 * grow;
-                    // Bring the inner edge to zero as the outer edge approaches the dot.
-                    let outer = lerp(23.25 * scale, 5.5, close);
-                    let inner = 20.75 * scale * (1.0 - close);
-                    let radius = (outer + inner) * 0.5;
-                    let stroke = outer - inner;
-                    for (spread, opacity) in [(7.0, 0.035), (4.5, 0.07), (2.5, 0.13), (1.0, 0.19)] {
-                        let alpha = visibility * opacity * (0.5 + grow) * (1.0 - 0.66 * close);
-                        pen.arc(
-                            X,
-                            Y,
-                            radius,
-                            stroke + 2.0 * spread,
-                            0.0,
-                            2.0 * PI,
-                            mint,
-                            alpha,
-                        )?;
-                    }
-                    if inner <= 0.01 {
-                        return pen.circle(X, Y, outer, mint, visibility);
-                    }
-                    pen.arc(X, Y, radius, stroke, 0.0, 2.0 * PI, mint, visibility)?;
+                    let width = lerp(44.0, 52.0, grow);
                     self.icon(
                         pen,
                         false,
-                        23.0 * scale * (1.0 - close),
+                        width * (1.0 - close),
                         mint,
                         visibility * (1.0 - close),
-                    )
+                    )?;
+                    if close <= 0.0 {
+                        return Ok(());
+                    }
+                    // Fade the dot and its glow in as the icon contracts.
+                    let alpha = visibility * close;
+                    for (spread, opacity) in [(7.0, 0.035), (4.5, 0.07), (2.5, 0.13), (1.0, 0.19)] {
+                        pen.arc(
+                            X,
+                            Y,
+                            2.75,
+                            5.5 + 2.0 * spread,
+                            0.0,
+                            2.0 * PI,
+                            mint,
+                            alpha * opacity * 0.51,
+                        )?;
+                    }
+                    pen.circle(X, Y, 5.5, mint, alpha)
                 }
             }
         })
@@ -239,11 +235,12 @@ mod tests {
         }
         let closing = render(&mut cues, Badge::Active, 0.0, 0.17);
         let dot = render(&mut cues, Badge::Active, 0.0, 0.17);
-        assert!(pixel(&start, 58, 34)[3] > 0.9);
-        assert!(pixel(&start, 62, 34)[3] < 0.5);
-        assert!(pixel(&peak, 62, 34)[3] > 0.9);
-        assert!((0.0..0.5).contains(&pixel(&peak, 66, 34)[3]) && pixel(&peak, 66, 34)[3] > 0.0);
-        assert!(pixel(&closing, 50, 34)[3] > 0.9);
+        assert!(pixel(&start, 55, 34)[3] > 0.9);
+        assert_eq!(pixel(&start, 59, 34)[3], 0.0);
+        assert!(pixel(&peak, 59, 34)[3] > 0.9);
+        assert_eq!(pixel(&peak, 36, 8)[3], 0.0);
+        assert_eq!(pixel(&peak, 62, 34)[3], 0.0);
+        assert!((0.3..0.8).contains(&pixel(&closing, 47, 34)[3]));
         assert_eq!(pixel(&closing, 62, 34)[3], 0.0);
         assert!(pixel(&dot, 36, 34)[1] > pixel(&dot, 36, 34)[0]);
         let area = dot.px.iter().filter(|p| p[3] > 0.9).count();

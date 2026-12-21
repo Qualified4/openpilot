@@ -665,18 +665,18 @@ mod tests {
         assert_eq!(face.rig.cues.badge.age, 0.0);
         face.step(0.22, &s);
         shot(&mut face, &mut raster, "icon");
-        assert!(raster.px[34 * 536 + 62][3] > 0.9);
+        assert!(raster.px[34 * 536 + 59][3] > 0.9);
         for (time, name) in [(1.0, "1s"), (2.9, "2.9s"), (3.22, "3.22s")] {
             while face.last.unwrap() + DT < time {
                 face.step(DT, &s);
             }
             face.step_at(time, &s);
             shot(&mut face, &mut raster, name);
-            assert!(raster.px[34 * 536 + 62][3] > 0.9, "{time}s");
+            assert!(raster.px[34 * 536 + 59][3] > 0.9, "{time}s");
         }
         face.step(0.17, &s);
         shot(&mut face, &mut raster, "closing");
-        assert!(raster.px[34 * 536 + 50][3] > 0.9);
+        assert!((0.3..0.8).contains(&raster.px[34 * 536 + 47][3]));
         face.step(0.17, &s);
         shot(&mut face, &mut raster, "dot");
         assert!(raster.px[34 * 536 + 36][3] > 0.9);
@@ -711,7 +711,7 @@ mod tests {
         face.step(DT, &s);
         face.step(0.22, &s);
         shot(&mut face, &mut raster, "replay");
-        assert!(raster.px[34 * 536 + 62][3] > 0.9);
+        assert!(raster.px[34 * 536 + 59][3] > 0.9);
     }
 
     #[test]
