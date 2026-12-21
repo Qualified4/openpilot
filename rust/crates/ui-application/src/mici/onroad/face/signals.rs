@@ -149,7 +149,11 @@ fn car(s: &mut Signals, sm: &State) -> Result<bool, crate::Error> {
 
 /// Keep live alert text out of the shared face animation state. Like the compact HUD,
 /// use the current message across display frames, but never across ignition cycles.
-pub(super) fn prompt<'a>(ui: &UiState, sm: &'a State) -> Option<(&'a str, &'a str)> {
+pub(super) fn prompt<'a>(
+    ui: &UiState,
+    sm: &'a State,
+    steer_sat_visible: bool,
+) -> Option<(&'a str, &'a str)> {
     if !ui.started || sm.topic("selfdriveState").ok()?.receive_frame < ui.started_frame {
         return None;
     }
@@ -162,6 +166,15 @@ pub(super) fn prompt<'a>(ui: &UiState, sm: &'a State) -> Option<(&'a str, &'a st
     if status == AlertStatus::Critical
         || size == AlertSize::None
         || (status != AlertStatus::UserPrompt && !takeover)
+    {
+        return None;
+    }
+    // The yoke can outlast the event or overlap a different selected alert.
+    if steer_sat_visible
+        && !takeover
+        && ss
+            .get_alert_type()
+            .is_ok_and(|kind| kind.as_bytes() == b"steerSaturated/warning")
     {
         return None;
     }

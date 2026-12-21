@@ -109,6 +109,73 @@ fn plan(mode: i32, valid: bool) -> Vec<u8> {
 }
 
 #[test]
+fn only_the_matching_steering_limit_prompt_yields_to_the_yoke() {
+    use super::{super::signals::prompt, FaceView, Raster, Rect, Scene};
+    use openpilot_cereal::{
+        car_capnp::car_control::h_u_d_control::VisualAlert,
+        log_capnp::selfdrive_state::{AlertSize, AlertStatus},
+    };
+    use openpilot_messaging::state::State;
+
+    let mut state = State::new(&SERVICES, Default::default()).unwrap();
+    let mut ui = UiState::new(&NoParams, 0.0, Default::default()).unwrap();
+    ui.started = true;
+    let mut face = FaceView::new();
+    let (director, mut now) = super::settled();
+    face.player.director = director;
+    let rect = Rect {
+        width: 536.,
+        height: 240.,
+        ..Rect::default()
+    };
+    let mut draw = Raster::new(536, 240);
+    let mut base: Vec<_> = engaged().into_iter().map(|(_, bytes)| bytes).collect();
+    base.push(message(true, |e| {
+        use openpilot_cereal::log_capnp::onroad_event::EventName;
+        e.init_onroad_events(1)
+            .get(0)
+            .set_name(EventName::SteerSaturated);
+    }));
+    state.update(now, &base).unwrap();
+    for (kind, takeover, hidden) in [
+        ("steerSaturated/warning", false, true),
+        ("resumeRequired/warning", false, false),
+        ("locationdTemporaryError/softDisable", true, false),
+    ] {
+        let alert = message(true, |e| {
+            let mut ss = e.init_selfdrive_state();
+            ss.set_enabled(true);
+            ss.set_alert_type(kind);
+            ss.set_alert_text1("title");
+            ss.set_alert_text2("reason");
+            if takeover {
+                ss.set_alert_status(AlertStatus::Normal);
+                ss.set_alert_size(AlertSize::Full);
+                ss.set_alert_hud_visual(VisualAlert::SteerRequired);
+            } else {
+                ss.set_alert_status(AlertStatus::UserPrompt);
+                ss.set_alert_size(AlertSize::Mid);
+            }
+        });
+        now += super::DT;
+        state.update(now, &[alert]).unwrap();
+        draw.texts.clear();
+        face.render_live(&ui, &state, rect, now, &mut draw).unwrap();
+        assert_eq!(face.output.unwrap().scene, Scene::SteerSat);
+        for text in ["title", "reason"] {
+            assert_eq!(draw.texts.iter().any(|s| s == text), !hidden, "{kind}");
+        }
+        let lines = ("title", "reason");
+        assert_eq!(
+            prompt(&ui, &state, true),
+            (!hidden).then_some(lines),
+            "{kind}"
+        );
+        assert_eq!(prompt(&ui, &state, false), Some(lines), "{kind}");
+    }
+}
+
+#[test]
 fn face_shows_soft_disable_text_until_critical_or_clear() {
     use super::{FaceView, Raster, Rect, Scene};
     use openpilot_cereal::{

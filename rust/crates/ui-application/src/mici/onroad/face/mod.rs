@@ -390,7 +390,10 @@ impl FaceView {
         let signals = signals::read(ui, state, &mut self.lights);
         self.render_signals(signals, rect, now, draw)?;
         // Draw after the opaque supersampled face. No fade or hold across a change to Critical.
-        if let Some((title, reason)) = signals::prompt(ui, state) {
+        let steer_sat_visible = self
+            .output
+            .is_some_and(|out| out.scene == scene::Scene::SteerSat);
+        if let Some((title, reason)) = signals::prompt(ui, state, steer_sat_visible) {
             Self::draw_prompt(draw, rect, title, reason)?;
         }
         Ok(())
