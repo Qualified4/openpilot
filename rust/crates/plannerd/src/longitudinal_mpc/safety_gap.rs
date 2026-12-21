@@ -117,6 +117,12 @@ impl SafetyGap {
     /// 6 m/s it cut the 4ee 12:50 close-gap minimum by 0.25 m. The safety wall (`distance`,
     /// `equivalence`) never sees it.
     pub fn with_closing_allowance(mut self, speed: f64, lead: &Lead, stop: f64) -> Self {
+        if ![speed, stop, lead.d_rel, lead.v_lead, lead.a_lead_k]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return self;
+        }
         let lead_speed = lead.v_lead.max(0.);
         let plain = self.distance(speed, stop) - self.equivalence(lead_speed)
             + self.comfort_time * speed.max(0.);
@@ -422,6 +428,13 @@ mod tests {
         assert_eq!(allowance(28., following(target + 10., 27., 0.)), 0.);
         assert_eq!(allowance(27., following(target, 27., 0.)), 0.);
         assert_eq!(allowance(27., following(f64::NAN, 27., 0.)), 0.);
+        // An infinite distance would otherwise clamp to the full 0.8 m/s.
+        let mut far = following(f64::INFINITY, 27., 0.);
+        assert_eq!(allowance(27., far), 0.);
+        far = following(target + 10., f64::INFINITY, 0.);
+        assert_eq!(allowance(27., far), 0.);
+        far = following(target + 10., 27., f64::INFINITY);
+        assert_eq!(allowance(27., far), 0.);
         let slow = gap.desired(6., 6., 3.5);
         assert_eq!(allowance(6., following(slow + 10., 6., 0.)), 0.);
         let half = allowance(27., following(target + 10., 27., -0.4));
