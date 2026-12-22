@@ -454,11 +454,10 @@ impl GaugeGap {
     }
 }
 
-/// How the number of a curve leaves: it swells, its skin gives way, and a ring and a few drops fly off
-/// before the eyes grow back. Seconds.
-pub const BURST_SWELL: f32 = 0.09;
-pub const BURST_TEAR: f32 = 0.05;
-pub const BURST: f32 = 0.27;
+/// Seconds from curve release. Keep the corner still until the digits have collapsed.
+pub const BURST_SWELL: f32 = 0.045;
+pub const BURST_COLLAPSE: f32 = 0.071;
+pub const BURST: f32 = 0.24;
 
 /// Axes that follow the gaze a beat late (`life::Lag`).
 const LAGGED: [F; LAG_AXES] = [F::Ew, F::Eh, F::Er, F::LidT, F::LidB, F::Tilt, F::Bend];
@@ -1156,7 +1155,7 @@ impl Rig {
             &targets,
             (!back).then(|| self.number_alpha()),
             nm.x > 0.02 && !exiting,
-            self.limit_exit == LimitExit::Burst && self.burst_age < BURST_SWELL + BURST_TEAR,
+            self.limit_exit == LimitExit::Burst && self.burst_age < BURST_SWELL + BURST_COLLAPSE,
             setting_in_flight,
             self.prop(p::SPD) > 0.01 && self.prop(p::DASH) < 0.99,
             dt,

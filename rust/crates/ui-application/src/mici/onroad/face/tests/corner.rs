@@ -690,7 +690,8 @@ fn in_centre(d: &DrawnDigit) -> bool {
 fn the_number_of_a_curve_bursts_in_place_and_leaves_the_set_speed_alone() {
     for hz in [20., 30., 60.] {
         let (st, released) = curve_release(hz, 2.25, Source::Vturn);
-        let mut size = 124.;
+        let mut smallest = 124_f32;
+        let mut largest = 124_f32;
         let mut gone = None;
         for (i, f) in released.iter().enumerate() {
             let (number, set): (Vec<&DrawnDigit>, Vec<&DrawnDigit>) =
@@ -705,17 +706,16 @@ fn the_number_of_a_curve_bursts_in_place_and_leaves_the_set_speed_alone() {
                 continue;
             }
             assert!(gone.is_none(), "back at {i}");
-            // It only swells about its middle, never shrinks or drifts.
-            assert!(
-                number[0].size >= size - 0.01 && number[0].size < 154.,
-                "{i}"
-            );
-            size = number[0].size;
+            let size = number[0].size;
+            smallest = smallest.min(size);
+            largest = largest.max(size);
+            assert!((30.0..140.0).contains(&size), "{hz} Hz, {i}: {size}");
             let middle = (number[0].left + number[1].right) / 2.;
             assert!((middle - W / 2.).abs() < 6., "{i}: {middle}");
         }
         let secs = gone.expect("gone") as f64 / hz;
-        assert!((0.1..=0.2).contains(&secs), "{hz} Hz: {secs}");
+        assert!((0.115..=0.151).contains(&secs), "{hz} Hz: {secs}");
+        assert!(largest > 136. && smallest < 65., "{hz} Hz");
         assert_eq!(st.rig.pair.pop, 0.);
         // The eyes come back into the space it left.
         assert!(st.rig.v(F::Nm) < 0.02);

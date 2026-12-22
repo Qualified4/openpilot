@@ -13,7 +13,7 @@ use super::{
     life::squash_scale,
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
-    rig::{Digit, LimitExit, Rgb, Rig, BURST, BURST_SWELL, BURST_TEAR, F, POP_OUT},
+    rig::{Digit, LimitExit, Rgb, Rig, BURST, BURST_COLLAPSE, BURST_SWELL, F, POP_OUT},
     targets::{p, Doze, FaceIcon, Palette, ParkExpr, EYE, NUM, SPD, WHEEL},
 };
 use crate::canvas::{
@@ -2048,8 +2048,18 @@ impl Painter {
         } else {
             1.0 - exp(-4.5 * pop_p) * cos(pop_p * PI * 3.0)
         };
-        let e1 = ease(nm / 0.55);
-        let e_a = if back {
+        // Take over only while the eyes are still hidden. A late release during
+        // flight must never close eyes that have already started to open.
+        let snap = rig.limit_exit == LimitExit::Burst && rig.burst_nm >= 0.42;
+        let split = if snap {
+            burst_split(rig.burst_age)
+        } else {
+            1.0
+        };
+        let e1 = if snap { 0.0 } else { ease(nm / 0.55) };
+        let e_a = if snap {
+            ease((rig.burst_age - CORE + 0.024) / 0.018)
+        } else if back {
             if rig.warning_glide || pop_p > 0.0 {
                 1.0
             } else {
@@ -2212,7 +2222,11 @@ impl Painter {
             } else {
                 1.0
             };
-            if rig.warning_glide {
+            if snap {
+                // The core is the two eye meshes occupying the same small capsule.
+                w = lerp(28.0, w, split);
+                h = lerp(16.0, h, split);
+            } else if rig.warning_glide {
                 w *= lerp(0.5, 1.0, ease(glide / 0.7));
                 h = lerp(18.0 + 14.0 * glide, h, rise);
             } else if back {
@@ -2278,6 +2292,11 @@ impl Painter {
                     lerp(198.0, ey, rise)
                 } else {
                     ey
+                };
+                let (ex, ey) = if snap {
+                    (lerp(fx, ex, split), lerp(fy_n + 4.0, ey, split))
+                } else {
+                    (ex, ey)
                 };
                 let (ww, hh) = (ww * scale, hh * scale);
                 let xx = clamp(v(F::Xx), 0.0, 1.15);
@@ -2762,9 +2781,12 @@ impl Painter {
             );
             // Close to the corner only the digits go, clear of the set speed.
             let room = 1.0 - ease(ek / 0.4);
-            let swell = ease(rig.burst_age / BURST_SWELL);
-            let tear = clamp((rig.burst_age - BURST_SWELL) / BURST_TEAR, 0.0, 1.0);
-            let sc = 1.0 + (0.1 * swell + 0.12 * tear) * room;
+            let swell = 1.0 - ease_in(1.0 - rig.burst_age / BURST_SWELL);
+            let collapse = clamp((rig.burst_age - BURST_SWELL) / BURST_COLLAPSE, 0.0, 1.0);
+            let pull = collapse * collapse;
+            let sc = (1.0 + 0.12 * swell * room) * (1.0 - pull);
+            // Close the gap slightly ahead of the outlines so they fuse into the core.
+            let spread = sc * (1.0 - 0.36 * pull);
             for j in 0..n_dig {
                 let i = (n_dig - 1 - j) as f32;
                 self.font_text(
@@ -2772,16 +2794,15 @@ impl Painter {
                     Face::Num,
                     digit_at(j),
                     DSIZE * size * sc,
-                    at.0 + (cell_x(i) - fx) * size * sc,
+                    at.0 + (cell_x(i) - fx) * size * spread,
                     at.1 + CAP * 0.5 * size * sc,
                     Align::Center,
                     false,
                     true,
                     ink,
-                    1.0 - ease(tear),
+                    1.0 - ease((collapse - 0.75) / 0.25),
                 )?;
             }
-            burst(pen, at, rig.burst_age, ink, room)?;
         } else if back && nm > 0.02 {
             // With no speed waiting in the corner there is nowhere to fly to: it fades where it is.
             let lands = rig.warning_glide || tg.props[p::SPD] > 0.0;
@@ -3425,45 +3446,21 @@ fn flown(nm: f32) -> f32 {
     ease((1.0 - clamp(nm, 0.0, 1.0)) / 0.8)
 }
 
-/// What flies off a number as it bursts: one thin ring and a few drops, slowing down as they fade.
-fn burst(pen: &mut Pen<'_>, at: (f32, f32), age: f32, c: Rgb, k: f32) -> Result<(), Error> {
-    const DROPS: usize = 8;
-    let u = (age - BURST_SWELL) / (BURST - BURST_SWELL);
-    if !(0.0..1.0).contains(&u) || k <= 0.01 {
-        return Ok(());
+const CORE: f32 = BURST_SWELL + BURST_COLLAPSE;
+
+/// The two halves leave the core together, overshoot, then settle into the live gaze.
+fn burst_split(age: f32) -> f32 {
+    let t = age - CORE;
+    let open = 1.0 - ease_in(1.0 - t / 0.054);
+    1.16 * open - 0.20 * ease((t - 0.054) / 0.04)
+        + 0.04 * ease((t - 0.094) / (BURST - CORE - 0.094))
+}
+
+#[test]
+fn curve_core_splits_once_and_settles() {
+    for (age, expected) in [(CORE, 0.0), (0.17, 1.16), (0.21, 0.96), (BURST, 1.0)] {
+        assert!((burst_split(age) - expected).abs() < 0.001);
     }
-    let out = 1.0 - (1.0 - u) * (1.0 - u);
-    let fade = 1.0 - ease(u);
-    // Both start clear of the digits.
-    let r = lerp(84.0, 100.0, out);
-    pen.arc(
-        at.0,
-        at.1,
-        r,
-        4.0 * (1.0 - u),
-        0.0,
-        2.0 * PI,
-        c,
-        0.4 * fade * k,
-    )?;
-    for i in 0..DROPS {
-        let a = (i as f32 + 0.5) * 2.0 * PI / DROPS as f32;
-        // Every other drop is smaller and flies less far.
-        let (far, size) = if i % 2 == 0 {
-            (126.0, 4.8)
-        } else {
-            (114.0, 3.4)
-        };
-        let d = lerp(88.0, far, out);
-        pen.circle(
-            at.0 + cos(a) * d,
-            at.1 + sin(a) * d * 0.85,
-            size * (1.0 - 0.7 * u),
-            c,
-            fade * k,
-        )?;
-    }
-    Ok(())
 }
 
 fn twinkle(pen: &mut Pen<'_>, x: f32, y: f32, s: f32, c: Rgb, a: f32) -> Result<(), Error> {
