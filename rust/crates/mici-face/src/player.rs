@@ -790,8 +790,15 @@ mod tests {
         }
     }
 
+    /// A turn's number flies to the corner on release. A curve's bursts where it is.
     #[test]
-    fn drive_fix_curve_release_flies_to_the_set_speed() {
+    fn drive_fix_release_flies_to_the_set_speed_except_after_a_curve() {
+        for source in [Source::Atc, Source::Vturn] {
+            released_number(source);
+        }
+    }
+
+    fn released_number(source: Source) {
         let mut player = FacePlayer::new();
         let mut s = Signals {
             v_cruise: 90.,
@@ -807,7 +814,8 @@ mod tests {
         for _ in 0..82 {
             player.step(DT, &s);
         }
-        s.source = Source::Vturn;
+        s.source = source;
+        s.atc_active = source == Source::Atc;
         s.vturn_speed = -72;
         s.camera_limit = 0;
 
@@ -830,11 +838,13 @@ mod tests {
                     assert_eq!(out.scene, Scene::Speedup);
                 }
                 if speed == 95. && [5, 7, 9, 11].contains(&i) {
-                    shot(&mut player, &mut raster, &format!("curve-{i}"));
-                    if i != 9 {
+                    shot(&mut player, &mut raster, &format!("{source:?}-{i}"));
+                    // The burst is over by then.
+                    let flies = source == Source::Atc;
+                    if i != if flies { 9 } else { 5 } {
                         continue;
                     }
-                    // The outgoing digits must cross the space between centre and set speed.
+                    // Outgoing digits in flight cross the space between centre and set speed.
                     let ink = raster
                         .px
                         .chunks(536)
@@ -843,7 +853,7 @@ mod tests {
                         .flat_map(|row| &row[100..170])
                         .filter(|px| px[3] > 0.2)
                         .count();
-                    assert!(ink > 100, "only {ink} pixels in transit");
+                    assert_eq!(ink > 100, flies, "{source:?}: {ink} pixels in transit");
                 }
             }
         }

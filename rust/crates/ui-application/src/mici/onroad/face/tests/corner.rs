@@ -638,6 +638,114 @@ impl DigitBoxes {
     }
 }
 
+/// Drive 4f4 on 2026-12-22, 20 Hz seconds from 17.38: a curve target rises to the set speed of 80
+/// and lets go. Returns the frames of the two seconds after the release.
+fn curve_release(hz: f64, until: f64, source: Source) -> (Stage, Vec<Vec<DrawnDigit>>) {
+    let mut st = Stage::new(80.);
+    let curve = |kph: f32| Signals {
+        source,
+        atc_active: source == Source::Atc,
+        vturn_speed: kph as i32,
+        desired_speed: kph,
+        ..open(80.)
+    };
+    let mut released = Vec::new();
+    let mut step = |s: Signals| {
+        st.now += 1. / hz;
+        let out = st.d.step(st.now, s);
+        st.rig
+            .update(1. / hz as f32, st.now as f32, targets(&out, &DAY));
+        st.out = Some(out);
+        if st.rig.targets.corner_target.is_none() {
+            released.push(speeds(&mut st));
+        }
+    };
+    let frames = |secs: f64| (secs * hz).round() as usize;
+    for _ in 0..frames(5.) {
+        step(curve(60.));
+    }
+    for i in 0..frames(until) {
+        let kph = (68. + i as f64 / hz / 0.15).min(79.).floor();
+        step(curve(kph as f32));
+    }
+    for _ in 0..frames(2.) {
+        step(curve(84.));
+    }
+    (st, released)
+}
+
+/// The big number and the corner as drawn, without the digits on the curve sign.
+fn speeds(st: &mut Stage) -> Vec<DrawnDigit> {
+    let mut drawn = DigitBoxes::paint(st).0;
+    drawn.retain(|d| d.rgba[3] > 0 && (d.size > 30. || d.baseline > 200.));
+    drawn
+}
+
+/// Digits above the corner, whose baseline is 228.
+fn in_centre(d: &DrawnDigit) -> bool {
+    d.baseline < 215.
+}
+
+#[test]
+fn the_number_of_a_curve_bursts_in_place_and_leaves_the_set_speed_alone() {
+    for hz in [20., 30., 60.] {
+        let (st, released) = curve_release(hz, 2.25, Source::Vturn);
+        let mut size = 124.;
+        let mut gone = None;
+        for (i, f) in released.iter().enumerate() {
+            let (number, set): (Vec<&DrawnDigit>, Vec<&DrawnDigit>) =
+                f.iter().partition(|d| in_centre(d));
+            assert_eq!(set.iter().map(|d| d.digit).collect::<Vec<_>>(), b"08");
+            for d in set {
+                assert!((d.size - 37.2).abs() < 0.1 && d.left < 60., "{i}: {d:?}");
+                assert_eq!(d.rgba[3], 255, "{i}");
+            }
+            if number.is_empty() {
+                gone.get_or_insert(i);
+                continue;
+            }
+            assert!(gone.is_none(), "back at {i}");
+            // It only swells about its middle, never shrinks or drifts.
+            assert!(
+                number[0].size >= size - 0.01 && number[0].size < 154.,
+                "{i}"
+            );
+            size = number[0].size;
+            let middle = (number[0].left + number[1].right) / 2.;
+            assert!((middle - W / 2.).abs() < 6., "{i}: {middle}");
+        }
+        let secs = gone.expect("gone") as f64 / hz;
+        assert!((0.1..=0.2).contains(&secs), "{hz} Hz: {secs}");
+        assert_eq!(st.rig.pair.pop, 0.);
+        // The eyes come back into the space it left.
+        assert!(st.rig.v(F::Nm) < 0.02);
+    }
+}
+
+/// Whenever the curve lets go, also on the way to the corner, the two numbers never touch.
+#[test]
+fn a_released_curve_never_touches_the_set_speed() {
+    for (hz, every) in [(20., 5), (30., 5), (60., 1)] {
+        for tenth in (1..70).step_by(every) {
+            let until = f64::from(tenth) * 0.1;
+            let (_, released) = curve_release(hz, until, Source::Vturn);
+            // The digits of one number share their size, those of two numbers do not.
+            let touch = |a: &DrawnDigit, b: &DrawnDigit| {
+                (a.size - b.size).abs() > 0.5
+                    && a.left < b.right
+                    && b.left < a.right
+                    && a.baseline - 0.72 * a.size < b.baseline
+                    && b.baseline - 0.72 * b.size < a.baseline
+            };
+            let touching = released
+                .iter()
+                .filter(|f| f.iter().any(|a| f.iter().any(|b| touch(a, b))))
+                .count();
+            assert_eq!(touching, 0, "{hz} Hz, released at {until:.1} s");
+        }
+    }
+}
+
 mod digit_boxes {
     use super::super::hud::Null;
     use super::{DigitBoxes, DrawnDigit};

@@ -13,7 +13,7 @@ use super::{
     life::squash_scale,
     math::{atan2, back_out, clamp, cos, ease, ease_in, exp, lerp, sin, wrap},
     pass::Turn,
-    rig::{Digit, LimitExit, Rgb, Rig, F, POP_OUT},
+    rig::{Digit, LimitExit, Rgb, Rig, BURST, BURST_SWELL, BURST_TEAR, F, POP_OUT},
     targets::{p, Doze, FaceIcon, Palette, ParkExpr, EYE, NUM, SPD, WHEEL},
 };
 use crate::canvas::{
@@ -1920,7 +1920,10 @@ impl Painter {
         let limit_width = limit.len() as f32 * CW * SC;
         let landing_flight = landing_flight
             .filter(|_| rig.targets.corner_target.is_some() || rig.limit_exit == LimitExit::Flying);
-        if q > 0.02 && (landing_flight.is_none() || setting_in_flight) {
+        if q > 0.02
+            && rig.limit_exit != LimitExit::Burst
+            && (landing_flight.is_none() || setting_in_flight)
+        {
             // The set speed coming home pushes it off the edge while it folds up.
             let sc = SC * lerp(0.2, 1.0, q);
             let left = CX0 - 14.0 * (1.0 - q.min(1.0));
@@ -1950,8 +1953,12 @@ impl Painter {
             pair.pop,
         );
         // A limit coming in is still larger than its place: leave it more room.
-        let room =
-            landing_flight.map_or(0.0, |at| 22.0 * sin(PI * clamp(at, 0.0, 1.0))) * pair.limit_fade;
+        let room = |at: f32| 22.0 * sin(PI * clamp(at, 0.0, 1.0));
+        let room = if rig.limit_exit == LimitExit::Burst {
+            room(flown(rig.burst_nm))
+        } else {
+            landing_flight.map_or(0.0, room) * pair.limit_fade
+        };
         let left = CX0 + (limit_width + SIDE_GAP + room) * q.min(1.0);
         let alone = rig.targets.corner_target.is_none() && q <= 0.02;
         let color = if alone {
@@ -2034,7 +2041,7 @@ impl Painter {
         let len = v(F::Nlen).max(1.0);
         let cell_x = |i: f32| fx + (len / 2.0 - i - 0.5) * CW;
         let back = tg.face[F::Nm as usize] < 0.5;
-        let glide = ease((1.0 - clamp(nm, 0.0, 1.0)) / 0.8);
+        let glide = flown(nm);
         let pop_p = clamp((0.42 - nm) / 0.3, 0.0, 1.0);
         let pop_g = if pop_p <= 0.0 {
             0.0
@@ -2744,7 +2751,38 @@ impl Painter {
         };
         let corner = |i: f32| left + (len.round() - i - 0.5) * CW * scale;
         let digit_at = |j: usize| digits.get(j..j + 1).unwrap_or("");
-        if back && nm > 0.02 {
+        if rig.limit_exit == LimitExit::Burst {
+            // Where the number was: in the centre, or on its way to the corner.
+            let ek = flown(rig.burst_nm);
+            let ink = mix(col(NUM), rig.burst_ink, ek);
+            let size = lerp(1.0, SC, ek);
+            let at = (
+                lerp(fx, CX0 + len.round() * 0.5 * CW * SC, ek),
+                lerp(base, CY0, ek) - sin(PI * ek) * 28.0 - CAP * 0.5 * size,
+            );
+            // Close to the corner only the digits go, clear of the set speed.
+            let room = 1.0 - ease(ek / 0.4);
+            let swell = ease(rig.burst_age / BURST_SWELL);
+            let tear = clamp((rig.burst_age - BURST_SWELL) / BURST_TEAR, 0.0, 1.0);
+            let sc = 1.0 + (0.1 * swell + 0.12 * tear) * room;
+            for j in 0..n_dig {
+                let i = (n_dig - 1 - j) as f32;
+                self.font_text(
+                    pen,
+                    Face::Num,
+                    digit_at(j),
+                    DSIZE * size * sc,
+                    at.0 + (cell_x(i) - fx) * size * sc,
+                    at.1 + CAP * 0.5 * size * sc,
+                    Align::Center,
+                    false,
+                    true,
+                    ink,
+                    1.0 - ease(tear),
+                )?;
+            }
+            burst(pen, at, rig.burst_age, ink, room)?;
+        } else if back && nm > 0.02 {
             // With no speed waiting in the corner there is nowhere to fly to: it fades where it is.
             let lands = rig.warning_glide || tg.props[p::SPD] > 0.0;
             let (ek, gone) = if lands { (glide, 0.0) } else { (0.0, glide) };
@@ -2755,7 +2793,7 @@ impl Painter {
             // While the centre was occupied the corner limit already faded out.
             // A fresh return owns its alpha until absorbed by the set speed.
             let (ink, fade) = match rig.limit_exit {
-                LimitExit::None => (ink, fade),
+                LimitExit::None | LimitExit::Burst => (ink, fade),
                 // Finish before the returning glyphs overlap the growing set speed.
                 LimitExit::Fading => (col(NUM), 1.0 - ease(ek / 0.8)),
                 LimitExit::Flying => (col(NUM), rig.pair.limit_fade),
@@ -3380,6 +3418,52 @@ fn bent_arrow(
         c,
         a,
     )
+}
+
+/// How far the big number is on its way to the corner (0 to 1), from `F::Nm`.
+fn flown(nm: f32) -> f32 {
+    ease((1.0 - clamp(nm, 0.0, 1.0)) / 0.8)
+}
+
+/// What flies off a number as it bursts: one thin ring and a few drops, slowing down as they fade.
+fn burst(pen: &mut Pen<'_>, at: (f32, f32), age: f32, c: Rgb, k: f32) -> Result<(), Error> {
+    const DROPS: usize = 8;
+    let u = (age - BURST_SWELL) / (BURST - BURST_SWELL);
+    if !(0.0..1.0).contains(&u) || k <= 0.01 {
+        return Ok(());
+    }
+    let out = 1.0 - (1.0 - u) * (1.0 - u);
+    let fade = 1.0 - ease(u);
+    // Both start clear of the digits.
+    let r = lerp(84.0, 100.0, out);
+    pen.arc(
+        at.0,
+        at.1,
+        r,
+        4.0 * (1.0 - u),
+        0.0,
+        2.0 * PI,
+        c,
+        0.4 * fade * k,
+    )?;
+    for i in 0..DROPS {
+        let a = (i as f32 + 0.5) * 2.0 * PI / DROPS as f32;
+        // Every other drop is smaller and flies less far.
+        let (far, size) = if i % 2 == 0 {
+            (126.0, 4.8)
+        } else {
+            (114.0, 3.4)
+        };
+        let d = lerp(88.0, far, out);
+        pen.circle(
+            at.0 + cos(a) * d,
+            at.1 + sin(a) * d * 0.85,
+            size * (1.0 - 0.7 * u),
+            c,
+            fade * k,
+        )?;
+    }
+    Ok(())
 }
 
 fn twinkle(pen: &mut Pen<'_>, x: f32, y: f32, s: f32, c: Rgb, a: f32) -> Result<(), Error> {

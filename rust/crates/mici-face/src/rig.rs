@@ -183,6 +183,8 @@ pub enum LimitExit {
     Fading,
     /// It was flying to the corner and fades on its way.
     Flying,
+    /// The number of a curve bursts like a balloon where it is. The set speed stays as it was.
+    Burst,
 }
 
 /// The two numbers of the bottom-left corner. One spring places both, so every change between
@@ -267,7 +269,9 @@ impl CornerPair {
     /// its number in the centre (`big`) is not in the corner, whether the slowdown starts, comes back
     /// or only moves its target: the old one fades, the set speed slides home at its own size, and
     /// the pair forms again once that number takes off.
-    fn track_release(&mut self, tg: &Targets, big: bool, flying: bool, dt: f32) {
+    ///
+    /// A limit that bursts (`burst`) was never seen in the corner: nothing fades and nothing grows.
+    fn track_release(&mut self, tg: &Targets, big: bool, flying: bool, burst: bool, dt: f32) {
         let centre_taken = big || flying;
         let limited = tg.corner_target.is_some();
         if limited && big && !tg.setting_up() {
@@ -284,7 +288,11 @@ impl CornerPair {
             self.releasing = false;
         } else if self.limited && tg.corner_set.is_some() && !centre_taken {
             self.turn_home();
-            self.pop_from(0.0);
+            if burst {
+                self.limit_fade = 0.0;
+            } else {
+                self.pop_from(0.0);
+            }
         }
         if (limited || centre_taken) && self.pop_age < Self::POP_DONE {
             self.pop_from(Self::POP_DONE);
@@ -317,12 +325,15 @@ impl CornerPair {
 
     /// `centre`: reveal alpha while a number is requested in the centre. `flying`: it is still on its way to the corner.
     /// `setting_in_flight`: the set speed itself is visibly up in the centre or flying home.
+    /// `burst`: the digits of a limit that let go are still bursting on the way here.
     /// `painted`: the corner shows numbers at all.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn update(
         &mut self,
         tg: &Targets,
         centre: Option<f32>,
         flying: bool,
+        burst: bool,
         setting_in_flight: bool,
         painted: bool,
         dt: f32,
@@ -331,7 +342,7 @@ impl CornerPair {
         if tg.corner_target.is_none() {
             self.lift_hold = 0.0;
         }
-        self.track_release(tg, big, flying, dt);
+        self.track_release(tg, big, flying, burst, dt);
         if tg.corner_target.is_none() && (big || flying) {
             // The set speed has the centre: the pair clears out as it stood.
             self.opacity = if self.split.x > 0.02 {
@@ -393,6 +404,8 @@ impl CornerPair {
                     self.split.t = 1.0;
                 }
             }
+            // The set speed waits beside a number that bursts next to it.
+            None if burst => self.rest(self.split.x),
             None => self.split.t = 0.0,
         }
         self.settle_lift(dt, setting_in_flight);
@@ -441,6 +454,12 @@ impl GaugeGap {
     }
 }
 
+/// How the number of a curve leaves: it swells, its skin gives way, and a ring and a few drops fly off
+/// before the eyes grow back. Seconds.
+pub const BURST_SWELL: f32 = 0.09;
+pub const BURST_TEAR: f32 = 0.05;
+pub const BURST: f32 = 0.27;
+
 /// Axes that follow the gaze a beat late (`life::Lag`).
 const LAGGED: [F; LAG_AXES] = [F::Ew, F::Eh, F::Er, F::LidT, F::LidB, F::Tilt, F::Bend];
 const LAG_DELAYS: [f32; LAG_AXES] = [
@@ -483,6 +502,12 @@ pub struct Rig {
     /// Seconds since the big number started to show, 0 while it is hidden or leaves. Its spring alone
     /// crosses the visible part in about one frame.
     pub number_age: f32,
+    /// Seconds into `LimitExit::Burst`.
+    pub burst_age: f32,
+    /// `F::Nm` when it began: the number bursts where it was on its way to the corner.
+    pub burst_nm: f32,
+    /// The colour it was flying into.
+    pub burst_ink: Rgb,
     /// Three decimal places, each with independent glyph offsets measured in cell heights.
     pub digits: [Digit; 3],
     pub pair: CornerPair,
@@ -528,6 +553,9 @@ impl Rig {
             warning_glide: false,
             limit_exit: LimitExit::None,
             number_age: 0.0,
+            burst_age: 0.0,
+            burst_nm: 0.0,
+            burst_ink: [1.0; 3],
             digits: [Digit::default(); 3],
             pair: CornerPair::new(),
             cues: Cues::new(),
@@ -868,7 +896,18 @@ impl Rig {
         let was_exiting = self.limit_exit != LimitExit::None;
         if released {
             let was_showing = self.targets.face[F::Nm as usize] >= 0.5;
+            let visible = if was_showing {
+                self.number_age > 0.0
+            } else {
+                self.v(F::Nm) > 0.02 && !self.targets.setting_up()
+            };
             self.limit_exit = match was_showing {
+                _ if visible && self.targets.corner_curve => {
+                    self.burst_age = 0.0;
+                    self.burst_ink = self.colors.get(SPD).copied().unwrap_or([1.0; 3]);
+                    self.burst_nm = if was_showing { 1.0 } else { self.v(F::Nm) };
+                    LimitExit::Burst
+                }
                 true if self.number_age > 0.0 => LimitExit::Fading,
                 false if self.v(F::Nm) > 0.02 && !self.targets.setting_up() => LimitExit::Flying,
                 _ => LimitExit::None,
@@ -876,11 +915,18 @@ impl Rig {
         } else if targets.cut_speed
             || showing
             || targets.corner_target.is_some()
-            || self.v(F::Nm) <= 0.02
+            || if self.limit_exit == LimitExit::Burst {
+                self.burst_age >= BURST && self.v(F::Nm) <= 0.02 && self.pair.split.x <= 0.02
+            } else {
+                self.v(F::Nm) <= 0.02
+            }
         {
             self.limit_exit = LimitExit::None;
         }
         let exiting = self.limit_exit != LimitExit::None;
+        if self.limit_exit == LimitExit::Burst && !released {
+            self.burst_age += dt;
+        }
         // A cancelled cue has no destination for a glide (a real return
         // has its own number). Never roll an old set speed into a new target.
         // Entering a section ends the camera cue but keeps the limit in the corner to land on.
@@ -1110,6 +1156,7 @@ impl Rig {
             &targets,
             (!back).then(|| self.number_alpha()),
             nm.x > 0.02 && !exiting,
+            self.limit_exit == LimitExit::Burst && self.burst_age < BURST_SWELL + BURST_TEAR,
             setting_in_flight,
             self.prop(p::SPD) > 0.01 && self.prop(p::DASH) < 0.99,
             dt,

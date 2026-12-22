@@ -290,6 +290,8 @@ pub struct Targets {
     /// is one, alone in the corner otherwise).
     pub corner_target: Option<i32>,
     pub corner_set: Option<i32>,
+    /// A curve sets `corner_target`: its number bursts when it lets go (`rig::LimitExit::Burst`).
+    pub corner_curve: bool,
     pub limit: i32,
     pub spd_dash: bool,
     pub badge: Badge,
@@ -394,6 +396,7 @@ impl Default for Targets {
             val: 0,
             corner_target: None,
             corner_set: None,
+            corner_curve: false,
             limit: 0,
             spd_dash: false,
             badge: Badge::Hidden,
@@ -2691,6 +2694,7 @@ fn finish(x: &mut T, out: &Output, pal: &Palette, target: i32) {
                 .clamp(0, 999);
             if slowing && target > 0 {
                 x.o.corner_target = Some(target);
+                x.o.corner_curve = s.source == crate::signals::Source::Vturn;
                 x.o.corner_set = (target + 1..250).contains(&set).then_some(set);
             } else {
                 x.o.corner_set = Some(set);
