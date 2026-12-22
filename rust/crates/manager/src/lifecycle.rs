@@ -2,7 +2,12 @@ use crate::{
     parameters::{write_onroad, Parameters},
     Error,
 };
-use openpilot_process_supervision::ProcessState;
+use openpilot_process_supervision::{capture_output, ProcessState};
+use std::{
+    path::Path,
+    process::{Command, Output, Stdio},
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
@@ -66,6 +71,46 @@ impl Environment {
     }
 }
 
+fn modem_service_query(args: &[&str]) -> Option<Output> {
+    let mut child = Command::new("systemctl")
+        .args(args)
+        .arg("modem.service")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    capture_output(&mut child, Duration::from_millis(250)).ok()
+}
+
+fn os_manages_modem(unit_state: Option<&str>, active: Option<bool>) -> bool {
+    // The OS service may still be starting. Linked units can return a nonzero
+    // is-enabled status, so use the reported unit file state.
+    matches!(
+        unit_state.map(str::trim),
+        Some(
+            "enabled"
+                | "enabled-runtime"
+                | "static"
+                | "linked"
+                | "linked-runtime"
+                | "alias"
+                | "indirect"
+                | "generated"
+                | "transient"
+        )
+    ) || active == Some(true)
+}
+
+fn modem_service_present() -> bool {
+    let enabled = modem_service_query(&["is-enabled"]);
+    let state = enabled
+        .as_ref()
+        .and_then(|out| std::str::from_utf8(&out.stdout).ok());
+    let active = modem_service_query(&["is-active", "--quiet"]).map(|out| out.status.success());
+    os_manages_modem(state, active)
+}
+
 pub fn ignore_list(params: &impl Parameters, env: &Environment) -> Result<Vec<String>, Error> {
     let mut ignore = Vec::new();
     let dongle = params.get("DongleId")?;
@@ -87,6 +132,12 @@ pub fn ignore_list(params: &impl Parameters, env: &Environment) -> Result<Vec<St
             .filter(|value| !value.is_empty())
             .map(str::to_owned),
     );
+    if Path::new("/TICI").is_file()
+        && !ignore.iter().any(|name| name == "modem")
+        && modem_service_present()
+    {
+        ignore.push("modem".into());
+    }
     if params.boolean("HardwareC3xLite")? {
         // C3X Lite has no microphone or speaker. carrot also leaves loggerd
         // out here, which left Lite drives without rlog/qlog for problem
@@ -197,4 +248,44 @@ pub fn run(
         runtime.exit(action)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::os_manages_modem;
+
+    #[test]
+    fn os_modem_can_be_waiting_for_startup() {
+        for state in [
+            "enabled\n",
+            "enabled-runtime",
+            "static",
+            "linked",
+            "linked-runtime",
+            "alias",
+            "indirect",
+            "generated",
+            "transient",
+        ] {
+            assert!(os_manages_modem(Some(state), Some(false)), "{state}");
+            assert!(os_manages_modem(Some(state), None), "{state}");
+        }
+    }
+
+    #[test]
+    fn only_active_service_overrides_disabled_or_unavailable_unit() {
+        for state in [
+            Some("disabled"),
+            Some("masked"),
+            Some("masked-runtime"),
+            Some("not-found"),
+            Some(""),
+            Some("error"),
+            None,
+        ] {
+            assert!(!os_manages_modem(state, Some(false)), "{state:?}");
+            assert!(!os_manages_modem(state, None), "{state:?}");
+            assert!(os_manages_modem(state, Some(true)), "{state:?}");
+        }
+    }
 }
