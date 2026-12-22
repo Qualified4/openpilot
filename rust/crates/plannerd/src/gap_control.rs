@@ -17,7 +17,8 @@ use openpilot_control_policy::math::{interp, smoothstep};
 
 /// Cost weights and lead beliefs. Prototype values from DESIGN-V2 §3.2, changed for
 /// item 1186: stronger hard floor (`hard`, `hard_base`), landing weight, launch speed
-/// matching, closing weight, smoother jerk, and room for a lead that cut in.
+/// matching only while slower than the lead, closing weight, smoother jerk, a gentle
+/// launch, and room for a lead that cut in.
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
     /// Actuator delay the curve starts after (s).
@@ -33,7 +34,7 @@ pub struct Tuning {
     /// Brake weight below the lift-off deceleration `coast`.
     pub brake: f64,
     pub coast: f64,
-    /// Speed matching while closing / opening, and while moving off from rest.
+    /// Speed matching while closing / opening, and while slower than the lead near rest.
     pub closing: f64,
     pub opening: f64,
     pub launch: f64,
@@ -53,11 +54,17 @@ pub struct Tuning {
     pub hard_room: f64,
     /// Extra floor weight where the lead is forecast to be (nearly) stopped: land, do not drift.
     pub landing: f64,
-    /// Lead speed above which a held stop is released, or this speed with the lead pulling away.
+    /// A held stop is released once the lead is faster than twice this speed, or faster than
+    /// it while still pulling away harder than `release_accel`.
     pub release_speed: f64,
+    pub release_accel: f64,
     pub limit: f64,
     pub min_accel: f64,
     pub max_jerk: f64,
+    /// Upward jerk limit below 3 m/s, fading to `max_jerk` by 8 m/s: move off gently.
+    pub launch_jerk: f64,
+    /// Jerk of the request into a held stop.
+    pub hold_jerk: f64,
     /// Lead acceleration below this magnitude is treated as noise.
     pub lead_dead_zone: f64,
     /// How long a speeding-up lead is believed (s).
@@ -70,9 +77,6 @@ pub struct Tuning {
     pub jerk_trust: f64,
     pub jerk_dead: f64,
     pub hard_extra: f64,
-    /// Restless leads get up to this much more following time.
-    pub restless_gain: f64,
-    pub restless_max: f64,
     /// A lead inside the floor that is not slower than us takes the gap back at
     /// this share of the remaining room per forecast (cut-in).
     pub cutin_share: f64,
@@ -102,9 +106,12 @@ impl Tuning {
         hard_room: 0.2,
         landing: 8.,
         release_speed: 0.5,
+        release_accel: 0.8,
         limit: 100.,
         min_accel: -4.2,
         max_jerk: 12.,
+        launch_jerk: 0.8,
+        hold_jerk: 0.7,
         lead_dead_zone: 0.4,
         lead_speedup: 0.5,
         worst_base: 2.5,
@@ -113,8 +120,6 @@ impl Tuning {
         jerk_trust: 0.4,
         jerk_dead: 0.5,
         hard_extra: 1.,
-        restless_gain: 0.7,
-        restless_max: 0.35,
         cutin_share: 0.25,
     };
 }
@@ -229,8 +234,6 @@ pub struct GapControl {
     jerk: Vector,
     hold: bool,
     beliefs: [Belief; 2],
-    /// Slow mean of the squared lead deceleration: how restless the lead is.
-    restless: f64,
     pub crash_count: u64,
 }
 
@@ -248,7 +251,6 @@ impl GapControl {
             jerk: [0.; N],
             hold: false,
             beliefs: [Belief::default(); 2],
-            restless: 0.,
             crash_count: 0,
         }
     }
@@ -304,15 +306,8 @@ impl GapControl {
         }
         let primary = usize::from(leads[0].is_none());
         let lead = leads[primary]?;
-        let al = lead.a_lead_k;
-        let x2 = al.min(0.).powi(2);
-        let rate = if x2 > self.restless { 6. } else { 25. };
-        self.restless += (x2 - self.restless) * dt / rate;
         let follow = input.following_time.max(0.);
-        let tm = 1.
-            + (t.restless_gain * self.restless.sqrt()).min(t.restless_max)
-                * smoothstep((v - 3.) / 8.);
-        let gap_time = tm * follow;
+        let gap_time = follow;
         let stop = input.stop;
 
         let vd = (v + input.ego_accel * t.delay).max(0.);
@@ -333,8 +328,9 @@ impl GapControl {
         let kv = curve::speed_kernel();
         let kx = curve::position_kernel();
         let kg = curve::combine(&kx, gap_time, &kv);
-        let opening = t.opening
-            + (t.launch - t.opening).max(0.) * (1. - smoothstep((v - 2.) / t.launch_fade.max(0.1)));
+        // Near rest, match a lead that pulls away firmly; never hold back from a stopped one.
+        let launch =
+            (t.launch - t.opening).max(0.) * (1. - smoothstep((v - 2.) / t.launch_fade.max(0.1)));
         let cap = launch_cap(v).min(input.plan);
 
         let mut hq: Matrix = [[0.; N]; N];
@@ -343,7 +339,7 @@ impl GapControl {
             row[i] = jw;
         }
         curve::add_gram(&mut hq, &ka, &[t.accel; N]);
-        curve::add_gram(&mut hq, &kv, &[opening; N]);
+        curve::add_gram(&mut hq, &kv, &[t.opening; N]);
         curve::add_gram(&mut hq, &kg, &[t.centre; N]);
         let mut gq = [0.; N];
         let speed_err: Vector = std::array::from_fn(|i| base_v[i] - main.nominal_v[i]);
@@ -351,7 +347,7 @@ impl GapControl {
             main.gap + main.nominal_x[i] - base_x[i] - stop - t.target_margin - gap_time * base_v[i]
         });
         curve::add_transpose(&mut gq, &ka, &[-t.accel * a0; N]);
-        curve::add_transpose(&mut gq, &kv, &speed_err.map(|e| -opening * e));
+        curve::add_transpose(&mut gq, &kv, &speed_err.map(|e| -t.opening * e));
         curve::add_transpose(&mut gq, &kg, &gap_err.map(|e| t.centre * e));
 
         // Floors per lead: nominal (elastic) and worst credible (hard).
@@ -383,9 +379,14 @@ impl GapControl {
             let dv = curve::apply(&kv, &u);
             let mut h = hq;
             let mut g = gq;
-            let extra = (t.closing - opening).max(0.);
-            let w: Vector =
-                std::array::from_fn(|i| if speed_err[i] + dv[i] > 0. { extra } else { 0. });
+            let extra = (t.closing - t.opening).max(0.);
+            let w: Vector = std::array::from_fn(|i| {
+                if speed_err[i] + dv[i] > 0. {
+                    extra
+                } else {
+                    launch
+                }
+            });
             curve::add_gram(&mut h, &kv, &w);
             curve::add_transpose(&mut g, &kv, &std::array::from_fn(|i| -w[i] * speed_err[i]));
             for k in 0..2 {
@@ -443,21 +444,23 @@ impl GapControl {
             u = [0.; N];
         }
         self.jerk = u;
-        let j0 = u[0].clamp(-t.max_jerk, t.max_jerk);
+        let rise = t.launch_jerk + (t.max_jerk - t.launch_jerk) * smoothstep((v - 3.) / 5.);
+        let j0 = u[0].clamp(-t.max_jerk, rise.min(t.max_jerk));
         let desired = stop + t.target_margin + gap_time * v;
         let stopped_lead = lead.v_lead < 0.5;
         let close = lead.d_rel < desired + 1.;
         let held = self.hold;
         self.hold = if held {
             // Leave only on clear evidence: the lead drives off or the gap opens well past target.
+            // A lead creeping forward at walking pace is not leaving unless it pulls away firmly.
             let leaving = lead.v_lead > 2. * t.release_speed
-                || (lead.v_lead > t.release_speed && lead.a_lead_k > 0.2);
+                || (lead.v_lead > t.release_speed && lead.a_lead_k > t.release_accel);
             v < 0.5 && !leaving && lead.d_rel < desired + 2.
         } else {
             v < 0.3 && stopped_lead && close && a0 + j0 * dt <= 0.05
         };
         let next = if self.hold {
-            a0 + (-0.3 - a0).clamp(-dt, dt)
+            a0 + (-0.3 - a0).clamp(-t.hold_jerk * dt, t.hold_jerk * dt)
         } else if held {
             // The hold's brake request is not motion: move off from zero.
             a0.max(0.) + j0.max(0.) * dt
@@ -466,7 +469,7 @@ impl GapControl {
         };
         self.accel = next.max(t.min_accel).min(cap.max(a0 - 2. * dt));
 
-        let crash = self.crashes(&input.leads, &fc, &base_x, &u, &tg);
+        let crash = self.crashes(&input.leads, &fc, vd, a0, &u, &tg);
         self.crash_count = if crash { self.crash_count + 1 } else { 0 };
         Some(Output {
             accel: self.accel,
@@ -502,22 +505,35 @@ impl GapControl {
         }
     }
 
+    /// The planned curve, with its braking cut at `min_accel`, meets a lead that keeps its
+    /// current deceleration within five seconds. The curve's own floor on braking is soft, so
+    /// without the cut a plan that needs more than the car gives warns only when contact is
+    /// already certain.
     fn crashes(
         &self,
         leads: &[&Lead; 2],
         fc: &[Option<Forecast>; 2],
-        base_x: &Vector,
+        vd: f64,
+        a0: f64,
         u: &Vector,
         tg: &Vector,
     ) -> bool {
-        let ego = curve::apply(&curve::position_kernel(), u);
+        let da = curve::apply(&curve::accel_kernel(), u);
+        let floor = self.tuning.min_accel;
+        let mut ego = [0.; N];
+        let (mut speed, mut run) = (vd, 0.);
+        for i in 0..N {
+            speed = (speed + (a0 + da[i]).max(floor) * STEP).max(0.);
+            run += speed * STEP;
+            ego[i] = run;
+        }
         leads.iter().zip(fc).any(|(lead, f)| {
             let Some(f) = f else { return false };
             if lead.model_prob <= 0.9 {
                 return false;
             }
             let (x, _) = lead_path(f.lead_speed, lead.a_lead_k.min(0.), f64::INFINITY);
-            (0..N).any(|i| tg[i] < 5. && f.gap + x[i] - base_x[i] - ego[i] < 0.25)
+            (0..N).any(|i| tg[i] < 5. && f.gap + x[i] - ego[i] < 0.25)
         })
     }
 }

@@ -146,8 +146,60 @@ fn stops_and_holds_behind_a_stopped_lead() {
     // A small speed blip does not release the hold; the lead moving off does.
     let l2 = lead(4.7, 0.4, 0.3);
     assert!(gc.update(&input([&l2, &none], 0.1, 1.)).unwrap().hold);
+    // Nor does a lead creeping forward at walking pace while it speeds up.
+    let creeping = lead(4.4, 0.6, 0.45);
+    assert!(gc.update(&input([&creeping, &none], 0., 1.)).unwrap().hold);
     let l3 = lead(5.5, 1.5, 0.5);
     assert!(!gc.update(&input([&l3, &none], 0.1, 1.)).unwrap().hold);
+}
+
+#[test]
+fn comes_to_rest_behind_a_lead_that_stops() {
+    // The lead slows from 8 m/s to a stop; the ego must stop and hold, not creep.
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let (mut x_lead, mut v_lead, mut x, mut v, mut a) = (16., 8., 0., 8., 0.);
+    let mut out = None;
+    for _ in 0..(30. / 0.05) as usize {
+        let al = if v_lead > 0. { -1.2 } else { 0. };
+        let l = lead(x_lead - x, v_lead, al);
+        let mut i = input([&l, &none], v, 1.);
+        i.ego_accel = a;
+        out = gc.update(&i);
+        a += (out.unwrap().accel - a) * 0.05 / 0.3;
+        v = (v + a * 0.05).max(0.);
+        x += v * 0.05;
+        v_lead = (v_lead + al * 0.05).max(0.);
+        x_lead += v_lead * 0.05;
+    }
+    let out = out.unwrap();
+    assert!(v < 0.05, "still rolling at {v}");
+    assert!(out.hold);
+    assert!(
+        x_lead - x < out.target_distance + 1.,
+        "{} vs {}",
+        x_lead - x,
+        out.target_distance
+    );
+}
+
+#[test]
+fn moves_off_gently_when_the_lead_leaves() {
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let stopped = lead(4.5, 0., 0.);
+    for _ in 0..60 {
+        gc.update(&input([&stopped, &none], 0., 1.));
+    }
+    let away = lead(6., 2., 1.);
+    let mut last = gc.update(&input([&away, &none], 0., 1.)).unwrap().accel;
+    assert!(last >= 0., "the hold's brake is released at once");
+    for _ in 0..20 {
+        let a = gc.update(&input([&away, &none], 0.5, 1.)).unwrap().accel;
+        assert!(a - last <= Tuning::DEFAULT.launch_jerk * 0.05 + 1e-9);
+        last = a;
+    }
+    assert!(last > 0.5, "{last}");
 }
 
 #[test]
@@ -186,6 +238,29 @@ fn crash_count_rises_only_on_a_planned_contact() {
         gc.update(&input([&wall, &none], 20., 1.));
     }
     assert!(gc.crash_count >= 3);
+}
+
+#[test]
+fn fcw_warns_once_the_curve_needs_more_than_full_braking() {
+    // 20 m/s, 20 m behind a lead that brakes at -8: contact cannot be avoided at -4.2,
+    // so the warning comes on the first ticks, not once the plan itself touches.
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let calm = lead(20., 20., 0.);
+    for _ in 0..20 {
+        assert!(!gc.update(&input([&calm, &none], 20., 0.)).unwrap().crash);
+    }
+    let braking = lead(20., 20., -8.);
+    for _ in 0..3 {
+        gc.update(&input([&braking, &none], 20., 0.));
+    }
+    assert!(gc.crash_count >= 3);
+    // A lead braking at -3 from a normal gap stays within reach: no warning.
+    let mut gc = GapControl::default();
+    let firm = lead(30., 20., -3.);
+    for _ in 0..20 {
+        assert!(!gc.update(&input([&firm, &none], 20., 0.)).unwrap().crash);
+    }
 }
 
 #[test]
