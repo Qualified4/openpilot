@@ -357,8 +357,13 @@ fn moves_off_gently_when_the_lead_leaves() {
         gc.update(&input([&stopped, &none], 0., 1.));
     }
     let away = lead(6., 2., 1.);
-    let mut last = gc.update(&input([&away, &none], 0., 1.)).unwrap().accel;
-    assert!(last >= 0., "the hold's brake is released at once");
+    let mut last = gc.accel;
+    for _ in 0..8 {
+        let a = gc.update(&input([&away, &none], 0., 1.)).unwrap().accel;
+        assert!(a > last && a - last <= Tuning::DEFAULT.launch_jerk * 0.05 + 1e-9);
+        last = a;
+    }
+    assert!(last >= 0., "the hold's brake is still on: {last}");
     for _ in 0..20 {
         let a = gc.update(&input([&away, &none], 0.5, 1.)).unwrap().accel;
         assert!(a - last <= Tuning::DEFAULT.launch_jerk * 0.05 + 1e-9);
@@ -533,7 +538,7 @@ fn hold_survives_speed_noise(noise: f64) {
         assert!(held && v == 0., "seed {seed}: not stopped");
     }
     assert!(
-        released.is_empty() && steepest < 0.15,
+        released.is_empty() && steepest <= 0.05,
         "let go at (seed, m/s) {released:?}, steepest rise {steepest} in one tick"
     );
 }
@@ -546,4 +551,59 @@ fn a_hold_survives_speed_noise_of_2_cm_per_s() {
 #[test]
 fn a_hold_survives_speed_noise_of_5_cm_per_s() {
     hold_survives_speed_noise(0.05);
+}
+
+#[test]
+fn the_request_never_steps_through_a_stop_and_go() {
+    // Roll up, stop, creep, drive off and stop again with every measurement jittering: whatever
+    // the hold does, the request rises by no more than the launch jerk and falls gradually.
+    let none = Lead::default();
+    let mut rng = 2026_u64;
+    let mut jitter = |size: f64| {
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((rng >> 33) as f64 / 2f64.powi(30) - 1.) * size
+    };
+    for lead_start in [0.5, 1., 2.5] {
+        let mut gc = GapControl::default();
+        gc.reset(-0.3);
+        let (mut gap, mut v, mut a, mut vl): (f64, f64, f64, f64) = (8., 1.5, -0.3, 0.);
+        let (mut last, mut holds, mut was) = (-0.3, 0, false);
+        for k in 0..560 {
+            let t = k as f64 * 0.05;
+            let al = match t {
+                t if t < 9. => 0.,
+                t if t < 11. => lead_start,
+                t if t < 18. && vl > 0. => -1.,
+                _ => 0.,
+            };
+            vl = (vl + al * 0.05).max(0.);
+            let l = lead(gap + jitter(0.1), vl + jitter(0.05), al + jitter(0.1));
+            let mut i = input([&l, &none], (v + jitter(0.05)).max(0.), 1.);
+            i.ego_accel = a + jitter(0.2);
+            let out = gc.update(&i).unwrap();
+            let step = out.accel - last;
+            if v < 0.7 {
+                let rise = Tuning::DEFAULT.launch_jerk * 0.05;
+                // Easing a firm brake off before it stops the car may be quicker.
+                let landing = if last < -0.31 { 0.1 } else { 0. };
+                assert!(
+                    step <= rise.max(landing) + 1e-9,
+                    "{last} up by {step} at {t} s, {v} m/s"
+                );
+                assert!(step >= -0.15, "{last} down by {step} at {t} s, {v} m/s");
+            }
+            holds += usize::from(out.hold && !was);
+            (last, was) = (out.accel, out.hold);
+            a += (out.accel - a) * 0.05 / 0.3;
+            if v == 0. {
+                a = a.max(0.);
+            }
+            v = (v + a * 0.05).max(0.);
+            gap += (vl - v) * 0.05;
+        }
+        assert!(holds >= 2 && was && v < 0.05, "{holds} holds, {v} m/s");
+        assert!(gap > 2.7, "{gap}");
+    }
 }

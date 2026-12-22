@@ -92,6 +92,9 @@ pub struct Tuning {
     pub roll_speed: f64,
     pub roll_accel: f64,
     pub roll_room: f64,
+    /// Share of the way to that release (0..1) over which a hold lets go of its brake.
+    pub grip_from: f64,
+    pub grip_width: f64,
     /// Lead acceleration below this magnitude is treated as noise.
     pub lead_dead_zone: f64,
     /// How long a speeding-up lead is believed (s), and how much longer when it is far off in time.
@@ -149,12 +152,14 @@ impl Tuning {
         limit: 100.,
         min_accel: -4.2,
         max_jerk: 12.,
-        launch_jerk: 0.95,
+        launch_jerk: 1.1,
         release_jerk: 2.,
         hold_jerk: 0.7,
         roll_speed: 0.5,
         roll_accel: -0.3,
         roll_room: 0.3,
+        grip_from: 0.15,
+        grip_width: 0.3,
         lead_dead_zone: 0.4,
         lead_speedup: 0.5,
         lead_speedup_far: 2.5,
@@ -534,9 +539,11 @@ impl GapControl {
         let rise = t.launch_jerk + (t.max_jerk - t.launch_jerk) * smoothstep((v - 3.) / 5.);
         // Below zero this rise is the brake easing off, not speeding up. Braking at `a` stops the
         // car in `v / a`, so easing at `a^2 / v` has the brake off by then, with some to spare.
+        // A car at rest has no landing left to soften.
+        let standing = 1. - smoothstep(v / 0.1);
         let ease = (a0 * a0 / vd.max(0.01)).min(t.release_jerk);
         let up = if a0 < 0. {
-            rise.max(ease.min(-a0 / dt))
+            standing * rise + (1. - standing) * rise.max(ease.min(-a0 / dt))
         } else {
             rise
         };
@@ -546,36 +553,39 @@ impl GapControl {
         // A car already standing a little further back stays there; it does not creep up.
         let close = lead.d_rel < desired + if v < 0.05 { 1.8 } else { 1. };
         let held = self.hold;
+        // Leave only on clear evidence: the lead drives off or the gap opens well past target.
+        // A lead creeping forward at walking pace is not leaving unless it pulls away firmly.
+        let pull = ((lead.a_lead_k - t.release_accel_low)
+            / (t.release_accel - t.release_accel_low))
+            .clamp(0., 1.);
+        let release = t.release_speed * (2. - pull);
         self.hold = if held {
-            // Leave only on clear evidence: the lead drives off or the gap opens well past target.
-            // A lead creeping forward at walking pace is not leaving unless it pulls away firmly.
-            let pull = ((lead.a_lead_k - t.release_accel_low)
-                / (t.release_accel - t.release_accel_low))
-                .clamp(0., 1.);
-            let leaving = lead.v_lead > t.release_speed * (2. - pull);
-            // Well above the entry speed, so that a noisy wheel speed does not drop the brake.
-            v < t.roll_speed + 0.2 && !leaving && lead.d_rel < desired + 2.
+            // Well above the entry speed, so that a noisy wheel speed does not end it.
+            v < t.roll_speed + 0.2 && lead.v_lead <= release && lead.d_rel < desired + 2.
         } else {
             let roll_out = v * v / (2. * -t.roll_accel) + t.roll_room;
             let arrived = v < 0.05 || lead.d_rel - stop < roll_out;
             v < t.roll_speed && stopped_lead && close && arrived && a0 + j0 * dt <= 0.05
         };
-        let next = if self.hold {
-            let rest = if v < 0.05 {
-                -0.3
-            } else if input.ego_accel > 0.5 * t.roll_accel {
-                // Not slowing as asked (downhill, creep torque): keep tightening.
-                (a0 - t.hold_jerk * dt).max(-1.5)
-            } else {
-                t.roll_accel
-            };
-            a0 + (rest - a0).clamp(-t.hold_jerk * dt, up * dt)
-        } else if held {
-            // The hold's brake request is not motion: move off from zero.
-            a0.max(0.) + j0.clamp(0., rise) * dt
+        // Grip on the hold's brake: whole behind a stopped lead, gone when the lead is on its way.
+        // With the car at rest that brake is not motion any more, so it is shed ahead of the start.
+        let soon = (lead.v_lead + lead.a_lead_k.max(0.) * t.delay) / release;
+        let grip = 1. - smoothstep((soon - t.grip_from) / t.grip_width);
+        let shed = (1. - grip) * standing;
+        // Held or not, the request continues from the last one and moves by a bounded jerk; a hold
+        // only changes which jerk. No state change can therefore step it.
+        let jerk = if self.hold {
+            // Not slowing as asked (downhill, creep torque): keep tightening instead.
+            let slack = smoothstep(input.ego_accel / -t.roll_accel + 1.) * (1. - standing);
+            let brake = t.roll_accel + slack * (-1.5 - t.roll_accel);
+            let settle = ((brake - a0) / dt).clamp(-t.hold_jerk, up);
+            // The brake may be gone, but a held car does not drive.
+            (settle + shed * (rise - settle)).min((-a0).max(0.) / dt)
         } else {
-            a0 + j0 * dt
+            let left = rise.min((-a0).max(0.) / dt);
+            j0 + shed * (left - j0.max(0.)).max(0.)
         };
+        let next = a0 + jerk * dt;
         self.accel = next.max(t.min_accel).min(cap.max(a0 - 2. * dt));
 
         let crash = self.crashes(&input.leads, &fc, vd, a0, &u, &tg);
