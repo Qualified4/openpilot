@@ -21,6 +21,11 @@ pub use clearance::{Clearance, Frame};
 pub use cost::Weights;
 pub use trajectory::{desired_distance, safe_distance, stopped_equivalence, TIMES};
 
+/// Following time of a gap tier at matched speed, as the safety-gap profile plans it.
+pub fn steady_following_time(tier: usize, speed: f64) -> f64 {
+    safety_gap::steady_following_time(tier, speed)
+}
+
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Reference {
     pub x: [f64; 13],
@@ -32,6 +37,9 @@ pub struct Reference {
 pub struct Input<'a> {
     pub carrot: &'a mut CarrotPlanner,
     pub radar: &'a Radar,
+    /// Leads as seen by the car. A stopped lead that drops out briefly holds the
+    /// plan even when `radar` leaves the leads to the gap controller.
+    pub grace_radar: &'a Radar,
     pub reset: bool,
     pub cruise: f64,
     pub reference: Reference,

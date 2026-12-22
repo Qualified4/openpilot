@@ -90,6 +90,7 @@ pub struct LongitudinalPlanner {
     tesla_blended: bool,
     /// The last speed bump crossing that was handled.
     bump_released: Option<u32>,
+    gap_control: crate::gap_control::GapControl,
 }
 
 impl LongitudinalPlanner {
@@ -108,6 +109,7 @@ impl LongitudinalPlanner {
             tesla_decision: None,
             tesla_blended: false,
             bump_released: None,
+            gap_control: crate::gap_control::GapControl::default(),
             vehicle,
             mpc: LongitudinalMpc::load(directory, crate::types::PlannerMode::Acc, dt)?,
             fcw: false,

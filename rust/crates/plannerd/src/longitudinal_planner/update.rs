@@ -209,10 +209,24 @@ impl LongitudinalPlanner {
         let change_cost_starting = carrot.config.change_cost_starting;
         let gap_enabled =
             !reset && !car.gas_pressed && !input.force_deceleration && !carrot.lane_change_active;
+        // In ACC the gap controller owns the leads; the MPC plans cruise, curves and stops,
+        // and its request is the upper limit of the lead-following curve.
+        let follow = self.mpc.mode == PlannerMode::Acc && !reset && !self.tesla_blended;
+        let lead_radar = *vision_radar.as_ref().unwrap_or(input.carrot.radar);
+        let mpc_radar = if follow {
+            crate::radar::Radar {
+                lead_one: crate::lead::Lead::default(),
+                lead_two: crate::lead::Lead::default(),
+                ..lead_radar
+            }
+        } else {
+            lead_radar
+        };
         let warning = self.mpc.update(
             longitudinal_mpc::Input {
                 carrot,
-                radar: vision_radar.as_ref().unwrap_or(input.carrot.radar),
+                radar: &mpc_radar,
+                grace_radar: &lead_radar,
                 reset,
                 cruise,
                 reference,
@@ -239,7 +253,12 @@ impl LongitudinalPlanner {
             },
             mono_clock,
         )?;
-        self.targets(input, carrot, reset)?;
+        self.targets(input, carrot, reset, follow)?;
+        if follow {
+            self.follow_lead(&lead_radar, input, carrot);
+        } else {
+            self.gap_control.reset(self.target_acceleration);
+        }
         self.update_coasting(
             input,
             carrot,
@@ -283,6 +302,52 @@ impl LongitudinalPlanner {
                 ego_accel: car.a_ego,
             });
         }
+        if follow {
+            // Signal stops and the Tesla hold may have asked for less than the lead request.
+            self.gap_control.sync(self.target_acceleration);
+        }
         Ok(warning)
+    }
+
+    fn follow_lead(
+        &mut self,
+        radar: &crate::radar::Radar,
+        input: &Input<'_>,
+        carrot: &CarrotPlanner,
+    ) {
+        let car = input.carrot.car;
+        let plan = self.target_acceleration;
+        let following_time =
+            longitudinal_mpc::steady_following_time(input.carrot.personality.index(), car.v_ego)
+                * carrot.follow_factor;
+        let Some(output) = self.gap_control.update(&crate::gap_control::Input {
+            leads: [&radar.lead_one, &radar.lead_two],
+            ego_speed: car.v_ego,
+            ego_accel: car.a_ego,
+            following_time,
+            stop: carrot.config.stop_distance,
+            dt: self.dt,
+            plan,
+            gas: car.gas_pressed,
+        }) else {
+            return;
+        };
+        self.mpc.desired_distance = output.target_distance;
+        if output.accel < plan {
+            // The lead binds: its curve is the plan's next state too.
+            self.target_acceleration = output.accel;
+            self.desired_acceleration = output.accel;
+            self.mpc.source = crate::types::MpcSource::Lead0;
+        } else {
+            self.gap_control.sync(plan);
+        }
+        if output.hold {
+            self.should_stop = true;
+            self.target_acceleration = minimum(self.target_acceleration, 0.);
+            self.desired_acceleration = minimum(self.desired_acceleration, 0.);
+        }
+        let threshold = if self.vehicle.volkswagen_meb { 15 } else { 2 };
+        let suppress = self.vehicle.volkswagen_meb && (car.gas_pressed || car.a_ego > 1.);
+        self.fcw |= self.gap_control.crash_count > threshold && !car.standstill && !suppress;
     }
 }

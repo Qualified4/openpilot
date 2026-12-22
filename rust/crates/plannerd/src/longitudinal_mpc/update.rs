@@ -77,9 +77,14 @@ impl LongitudinalMpc {
         } else {
             safe
         };
-        let cruise = self
-            .stop_grace
-            .cruise(safety_response, radar, speed, stop, cruise, self.dt);
+        let cruise = self.stop_grace.cruise(
+            safety_response,
+            input.grace_radar,
+            speed,
+            stop,
+            cruise,
+            self.dt,
+        );
         let prev_x = self.x;
         let demand = super::engine::LongitudinalDemand {
             mode,

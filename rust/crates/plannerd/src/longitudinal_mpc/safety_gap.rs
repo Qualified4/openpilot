@@ -27,6 +27,23 @@ pub(super) struct SafetyGap {
     closing_allowance: f64,
 }
 
+/// Following time of a gap tier at matched speed (`reaction + comfort_time` of the profile).
+pub(super) fn steady_following_time(tier: usize, speed: f64) -> f64 {
+    let setting = LEAD_DECELS[tier.min(LEAD_DECELS.len() - 1)];
+    let gap = SafetyGap {
+        inverse_decel: 1. / setting,
+        reaction: REACTION,
+        decel: EGO_DECEL,
+        comfort_time: openpilot_control_policy::math::interp(setting, &LEAD_DECELS, &COMFORT_TIMES)
+            .unwrap_or(COMFORT_TIMES[0]),
+        brake: 0.,
+        fade_weight: 1.,
+        closing_allowance: 0.,
+    }
+    .following_profile(speed);
+    gap.reaction + gap.comfort_time
+}
+
 impl SafetyGap {
     /// Build a `SafetyGap` directly from the retained gap-tier index (`0..=3`), separating the
     /// immutable gap-tier base following time curve (`LEAD_DECELS`) from the physical braking

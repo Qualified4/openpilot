@@ -1,0 +1,198 @@
+use super::*;
+
+fn lead(d_rel: f64, v_lead: f64, a_lead_k: f64) -> Lead {
+    Lead {
+        status: true,
+        radar: true,
+        radar_track_id: 7,
+        d_rel,
+        v_lead,
+        a_lead_k,
+        model_prob: 1.,
+        ..Lead::default()
+    }
+}
+
+fn input<'a>(leads: [&'a Lead; 2], v: f64, plan: f64) -> Input<'a> {
+    Input {
+        leads,
+        ego_speed: v,
+        ego_accel: 0.,
+        following_time: crate::longitudinal_mpc::steady_following_time(0, v),
+        stop: 3.5,
+        dt: 0.05,
+        plan,
+        gas: false,
+    }
+}
+
+/// Closed loop on a point mass: lead and ego from `gap` with the lead doing `lead_accel(t)`.
+fn follow(gap: f64, v: f64, lead_accel: impl Fn(f64) -> f64, seconds: f64) -> (f64, f64) {
+    let mut gc = GapControl::default();
+    gc.reset(0.);
+    let none = Lead::default();
+    let (mut x_lead, mut v_lead, mut x, mut ve, mut a) = (gap, v, 0., v, 0.);
+    let mut min_gap = f64::INFINITY;
+    let mut min_accel: f64 = 0.;
+    for k in 0..(seconds / 0.05) as usize {
+        let t = k as f64 * 0.05;
+        let al = if v_lead > 0. { lead_accel(t) } else { 0. };
+        let l = lead(x_lead - x, v_lead, al);
+        let out = gc.update(&input([&l, &none], ve, 1.)).unwrap();
+        a += (out.accel - a) * 0.05 / 0.3;
+        min_accel = min_accel.min(out.accel);
+        ve = (ve + a * 0.05).max(0.);
+        x += ve * 0.05;
+        v_lead = (v_lead + al * 0.05).max(0.);
+        x_lead += v_lead * 0.05;
+        min_gap = min_gap.min(x_lead - x);
+    }
+    (min_gap, min_accel)
+}
+
+#[test]
+fn no_lead_returns_none_and_follows_plan() {
+    let mut gc = GapControl::default();
+    let none = Lead::default();
+    assert!(gc.update(&input([&none, &none], 20., 0.7)).is_none());
+    gc.sync(0.5);
+    assert_eq!(gc.accel, 0.5);
+}
+
+#[test]
+fn non_finite_lead_values_are_ignored() {
+    let none = Lead::default();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut gc = GapControl::default();
+        for l in [lead(bad, 20., 0.), lead(30., bad, 0.), lead(30., 20., bad)] {
+            assert!(gc.update(&input([&l, &none], 20., 0.5)).is_none());
+            assert!(gc.accel.is_finite());
+        }
+        // A broken first lead leaves the second one in charge.
+        let good = lead(12., 5., 0.);
+        let broken = lead(f64::NAN, 20., 0.);
+        let out = gc.update(&input([&broken, &good], 20., 0.5)).unwrap();
+        assert!(out.accel.is_finite() && out.accel < 0.5);
+    }
+}
+
+#[test]
+fn non_finite_ego_resets_to_plan() {
+    let mut gc = GapControl::default();
+    let l = lead(30., 20., 0.);
+    let none = Lead::default();
+    let mut i = input([&l, &none], f64::NAN, 0.3);
+    assert!(gc.update(&i).is_none());
+    i.ego_speed = 20.;
+    i.dt = f64::NAN;
+    assert!(gc.update(&i).is_none());
+    assert_eq!(gc.accel, 0.3);
+}
+
+#[test]
+fn second_lead_constrains_when_first_is_far() {
+    let none = Lead::default();
+    let far = lead(80., 25., 0.);
+    let near = Lead {
+        radar_track_id: 9,
+        ..lead(15., 15., 0.)
+    };
+    let mut alone = GapControl::default();
+    let mut both = GapControl::default();
+    let mut a1 = 0.;
+    let mut a2 = 0.;
+    for _ in 0..20 {
+        a1 = alone.update(&input([&far, &none], 20., 1.)).unwrap().accel;
+        a2 = both.update(&input([&far, &near], 20., 1.)).unwrap().accel;
+    }
+    assert!(a2 < a1 - 0.2, "{a2} vs {a1}");
+}
+
+#[test]
+fn request_is_continuous() {
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let mut prev = 0.;
+    for k in 0..200 {
+        let l = lead(25., if k < 60 { 20. } else { 15. }, 0.);
+        let a = gc.update(&input([&l, &none], 20., 1.)).unwrap().accel;
+        assert!((a - prev).abs() <= 12. * 0.05 + 1e-9);
+        prev = a;
+    }
+}
+
+#[test]
+fn hard_brake_keeps_distance() {
+    // 27 m/s behind a lead at the following gap that brakes at -4 to a stop.
+    let v = 27.;
+    let gap = 3.5 + 0.8 + crate::longitudinal_mpc::steady_following_time(0, v) * v;
+    let (min_gap, min_accel) = follow(gap, v, |t| if t > 2. { -4. } else { 0. }, 15.);
+    assert!(min_gap > 1., "{min_gap}");
+    assert!(min_accel > -4.3);
+}
+
+#[test]
+fn stops_and_holds_behind_a_stopped_lead() {
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let l = lead(4.5, 0., 0.);
+    let mut held = false;
+    for _ in 0..60 {
+        let out = gc.update(&input([&l, &none], 0., 1.)).unwrap();
+        held = out.hold;
+    }
+    assert!(held);
+    assert!(gc.accel < 0.);
+    // A small speed blip does not release the hold; the lead moving off does.
+    let l2 = lead(4.7, 0.4, 0.3);
+    assert!(gc.update(&input([&l2, &none], 0.1, 1.)).unwrap().hold);
+    let l3 = lead(5.5, 1.5, 0.5);
+    assert!(!gc.update(&input([&l3, &none], 0.1, 1.)).unwrap().hold);
+}
+
+#[test]
+fn gas_override_syncs_to_the_car() {
+    let none = Lead::default();
+    let l = lead(20., 15., 0.);
+    let mut gc = GapControl::default();
+    for _ in 0..20 {
+        gc.update(&input([&l, &none], 20., 1.));
+    }
+    let mut i = input([&l, &none], 20., 1.);
+    i.gas = true;
+    i.ego_accel = 0.8;
+    assert!(gc.update(&i).is_none());
+    assert!((gc.accel - 0.8).abs() < 1e-12);
+    // On release the next request starts from what the car was doing.
+    i.gas = false;
+    let a = gc.update(&i).unwrap().accel;
+    assert!(
+        (a - 0.8).abs() <= Tuning::DEFAULT.max_jerk * 0.05 + 1e-9,
+        "{a}"
+    );
+}
+
+#[test]
+fn crash_count_rises_only_on_a_planned_contact() {
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let calm = lead(40., 25., 0.);
+    for _ in 0..5 {
+        assert!(!gc.update(&input([&calm, &none], 25., 1.)).unwrap().crash);
+    }
+    assert_eq!(gc.crash_count, 0);
+    let wall = lead(4., 0., 0.);
+    for _ in 0..3 {
+        gc.update(&input([&wall, &none], 20., 1.));
+    }
+    assert!(gc.crash_count >= 3);
+}
+
+#[test]
+fn tier_times_rise_with_the_setting() {
+    let t: Vec<f64> = (0..4)
+        .map(|k| crate::longitudinal_mpc::steady_following_time(k, 25.))
+        .collect();
+    assert!((t[0] - (0.65 + 25. / 136.)).abs() < 1e-9);
+    assert!(t.windows(2).all(|w| w[1] > w[0]));
+}
