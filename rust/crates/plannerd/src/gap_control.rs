@@ -474,7 +474,14 @@ impl GapControl {
             v < 0.3 && stopped_lead && close && a0 + j0 * dt <= 0.05
         };
         let next = if self.hold {
-            let rest = if v < 0.05 { -0.3 } else { t.roll_accel };
+            let rest = if v < 0.05 {
+                -0.3
+            } else if input.ego_accel > -0.05 {
+                // Rolling without slowing down (downhill, creep torque): keep tightening.
+                (a0 - t.hold_jerk * dt).max(-1.5)
+            } else {
+                t.roll_accel
+            };
             a0 + (rest - a0).clamp(-t.hold_jerk * dt, up * dt)
         } else if held {
             // The hold's brake request is not motion: move off from zero.

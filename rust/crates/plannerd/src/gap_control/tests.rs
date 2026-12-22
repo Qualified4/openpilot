@@ -209,6 +209,36 @@ fn eases_the_brake_off_before_the_car_stops() {
 }
 
 #[test]
+fn stops_even_when_the_car_brakes_less_than_asked() {
+    // Downhill or creep torque nobody compensates: the car gains `bias` on every request.
+    let none = Lead::default();
+    for bias in [0.1, 0.15, 0.2] {
+        for (start, speed) in [(8., 1.5), (2.6, 0.29)] {
+            let mut gc = GapControl::default();
+            gc.reset(-0.5);
+            let (mut gap, mut v, mut a): (f64, f64, f64) = (start, speed, -0.5);
+            let mut hold = false;
+            for _ in 0..400 {
+                let l = lead(gap, 0., 0.);
+                let mut i = input([&l, &none], v, 1.);
+                i.ego_accel = a;
+                let out = gc.update(&i).unwrap();
+                hold = out.hold;
+                a += (out.accel + bias - a) * 0.05 / 0.3;
+                v = (v + a * 0.05).max(0.);
+                gap -= v * 0.05;
+            }
+            let least = if start > 5. { 3. } else { 2. };
+            assert!(v == 0. && hold, "bias {bias}: still rolling at {v}");
+            assert!(
+                gap > least,
+                "bias {bias} from {start} m: stopped at {gap} m"
+            );
+        }
+    }
+}
+
+#[test]
 fn moves_off_gently_when_the_lead_leaves() {
     let none = Lead::default();
     let mut gc = GapControl::default();
