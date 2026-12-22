@@ -183,6 +183,100 @@ fn comes_to_rest_behind_a_lead_that_stops() {
     );
 }
 
+/// Drive up to a lead that stands still, from `gap` metres at `speed`, until the car rests.
+struct Arrival {
+    gap: f64,
+    /// Time spent below 10 km/h and below 0.5 m/s before resting (s).
+    slow: f64,
+    crawl: f64,
+    hardest: f64,
+    fastest: f64,
+}
+
+fn arrive(gap: f64, speed: f64) -> Arrival {
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let mut r = Arrival {
+        gap,
+        slow: 0.,
+        crawl: 0.,
+        hardest: 0.,
+        fastest: speed,
+    };
+    let (mut v, mut a) = (speed, 0.);
+    for _ in 0..(90. / 0.05) as usize {
+        let l = lead(r.gap, 0., 0.);
+        let mut i = input([&l, &none], v, 0.8);
+        i.ego_accel = a;
+        let out = gc.update(&i).unwrap();
+        a += (out.accel - a) * 0.05 / 0.3;
+        v = (v + a * 0.05).max(0.);
+        r.gap -= v * 0.05;
+        if v == 0. && out.hold {
+            return r;
+        }
+        r.hardest = r.hardest.min(out.accel);
+        r.fastest = r.fastest.max(v);
+        r.slow = if v < 10. / 3.6 { r.slow + 0.05 } else { 0. };
+        r.crawl = if v < 0.5 { r.crawl + 0.05 } else { 0. };
+    }
+    panic!("never came to rest: {v} m/s at {} m", r.gap);
+}
+
+#[test]
+fn drives_up_to_a_stopped_lead_without_crawling() {
+    // 000004f4 segment 3 (82 m at 35 km/h) and a faster arrival: V3 braked at -1.0 from afar
+    // and then crept below 10 km/h for half a minute.
+    for (gap, speed) in [(82., 9.8), (120., 13.9)] {
+        let r = arrive(gap, speed);
+        assert!(r.slow < 8., "{} s below 10 km/h", r.slow);
+        assert!(r.crawl < 4., "{} s below 0.5 m/s", r.crawl);
+        assert!(r.hardest > -1.2, "{}", r.hardest);
+        assert!((3.2..4.).contains(&r.gap), "stopped at {} m", r.gap);
+    }
+    // Segment 19: 12 km/h with a stopped car still 41 m ahead closes the room first.
+    let r = arrive(41., 3.4);
+    assert!(r.fastest > 4., "{} m/s", r.fastest);
+    assert!((3.2..4.).contains(&r.gap), "stopped at {} m", r.gap);
+}
+
+#[test]
+fn matches_a_braking_lead_despite_spare_room() {
+    // Segment 13: 2.8 s behind, but the lead is braking; do not use the room up first.
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let (mut gap, mut v, mut vl) = (50., 17.8, 15.);
+    let mut a = 0.;
+    for _ in 0..40 {
+        let l = lead(gap, vl, -2.);
+        a = gc.update(&input([&l, &none], v, 0.5)).unwrap().accel;
+        v += a * 0.05;
+        vl -= 2. * 0.05;
+        gap += (vl - v) * 0.05;
+    }
+    assert!(a < -1.5, "{a}");
+}
+
+#[test]
+fn releases_a_slow_departure_before_the_lead_is_away() {
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let stopped = lead(4., 0., 0.);
+    for _ in 0..60 {
+        gc.update(&input([&stopped, &none], 0., 1.));
+    }
+    let (mut gap, mut vl) = (4., 0.);
+    while gc
+        .update(&input([&lead(gap, vl, 0.6), &none], 0., 1.))
+        .unwrap()
+        .hold
+    {
+        vl += 0.6 * 0.05;
+        gap += vl * 0.05;
+        assert!(vl < 0.8, "still held with the lead at {vl} m/s");
+    }
+}
+
 #[test]
 fn eases_the_brake_off_before_the_car_stops() {
     // Under a second from standstill with -1.5 still on: the car must not stop on that brake.
@@ -228,7 +322,7 @@ fn stops_even_when_the_car_brakes_less_than_asked() {
                 v = (v + a * 0.05).max(0.);
                 gap -= v * 0.05;
             }
-            let least = if start > 5. { 3. } else { 2. };
+            let least = if start > 5. { 2.7 } else { 2. };
             assert!(v == 0. && hold, "bias {bias}: still rolling at {v}");
             assert!(
                 gap > least,

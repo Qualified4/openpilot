@@ -27,6 +27,9 @@ pub struct Tuning {
     pub pad: f64,
     /// Target margin above the stop distance (m).
     pub target_margin: f64,
+    /// Ego speed below which both margins and (`hard_fade`) `hard_base` fade to the stop distance.
+    pub margin_speed: f64,
+    pub hard_fade: f64,
     /// Jerk weight and its share below 1 m/s.
     pub jerk: f64,
     pub jerk_low: f64,
@@ -42,6 +45,15 @@ pub struct Tuning {
     pub launch_fade: f64,
     /// Weak pull to the target gap.
     pub centre: f64,
+    /// Room beyond the target gap is closed at a speed this deceleration can still take off
+    /// (m/s^2), easing out over the last seconds: behind a stopped lead / a moving one.
+    pub approach_decel: f64,
+    /// Extra pull up to that speed near rest, so the last metres are driven and not crawled.
+    pub approach: f64,
+    /// Lead speed above which this fades out (m/s): at speed the room is worth more.
+    pub approach_lead: f64,
+    pub approach_ease: f64,
+    pub approach_ease_moving: f64,
     /// Floor on the nominal forecast: share of the following time near 8 and 20 m/s.
     pub floor: f64,
     pub floor_low: f64,
@@ -54,9 +66,10 @@ pub struct Tuning {
     pub hard_room: f64,
     /// Extra floor weight where the lead is forecast to be (nearly) stopped: land, do not drift.
     pub landing: f64,
-    /// A held stop is released once the lead is faster than twice this speed, or faster than
-    /// it while still pulling away harder than `release_accel`.
+    /// A held stop is released once the lead is faster than twice this speed; less is enough
+    /// the harder it pulls away, down to this speed at `release_accel`.
     pub release_speed: f64,
+    pub release_accel_low: f64,
     pub release_accel: f64,
     pub limit: f64,
     pub min_accel: f64,
@@ -67,8 +80,9 @@ pub struct Tuning {
     pub release_jerk: f64,
     /// Jerk with which a held stop tightens to its brake request.
     pub hold_jerk: f64,
-    /// Request of a held stop while the car still rolls.
+    /// Gentlest and firmest request of a held stop while the car still rolls.
     pub roll_accel: f64,
+    pub roll_accel_max: f64,
     /// Lead acceleration below this magnitude is treated as noise.
     pub lead_dead_zone: f64,
     /// How long a speeding-up lead is believed (s).
@@ -91,6 +105,8 @@ impl Tuning {
         delay: 0.3,
         pad: 0.3,
         target_margin: 0.8,
+        margin_speed: 3.,
+        hard_fade: 4.,
         jerk: 18.,
         jerk_low: 0.3,
         accel: 0.5,
@@ -101,6 +117,11 @@ impl Tuning {
         launch: 5.,
         launch_fade: 14.,
         centre: 0.02,
+        approach_decel: 0.7,
+        approach_lead: 10.,
+        approach: 0.6,
+        approach_ease: 1.,
+        approach_ease_moving: 4.,
         floor: 6.,
         floor_low: 0.55,
         floor_high: 0.80,
@@ -110,6 +131,7 @@ impl Tuning {
         hard_room: 0.2,
         landing: 8.,
         release_speed: 0.5,
+        release_accel_low: 0.3,
         release_accel: 0.8,
         limit: 100.,
         min_accel: -4.2,
@@ -117,7 +139,8 @@ impl Tuning {
         launch_jerk: 0.8,
         release_jerk: 2.,
         hold_jerk: 0.7,
-        roll_accel: -0.1,
+        roll_accel: -0.15,
+        roll_accel_max: -0.25,
         lead_dead_zone: 0.4,
         lead_speedup: 0.5,
         worst_base: 2.5,
@@ -228,6 +251,19 @@ fn usable(lead: &Lead) -> bool {
 
 fn floor_time(lead_speed: f64, follow: f64, t: &Tuning) -> f64 {
     interp(lead_speed, &[8., 20.], &[t.floor_low, t.floor_high]).unwrap_or(t.floor_high) * follow
+}
+
+/// 0 at rest, 1 from walking pace.
+fn moving(speed: f64) -> f64 {
+    smoothstep((speed - 0.5) / 2.5)
+}
+
+/// Closing speed that still sheds comfortably within `room` metres.
+fn approach_speed(room: f64, lead_speed: f64, t: &Tuning) -> f64 {
+    let ease =
+        t.approach_ease + (t.approach_ease_moving - t.approach_ease) * smoothstep(lead_speed / 6.);
+    let lag = t.approach_decel * ease;
+    (lag * lag + 2. * t.approach_decel * room.max(0.)).sqrt() - lag
 }
 
 fn launch_cap(speed: f64) -> f64 {
@@ -349,11 +385,19 @@ impl GapControl {
         curve::add_gram(&mut hq, &kg, &[t.centre; N]);
         let mut gq = [0.; N];
         let speed_err: Vector = std::array::from_fn(|i| base_v[i] - main.nominal_v[i]);
-        let gap_err: Vector = std::array::from_fn(|i| {
-            main.gap + main.nominal_x[i] - base_x[i] - stop - t.target_margin - gap_time * base_v[i]
+        // The margins go as the car comes to rest: the brake eases off into the stop distance.
+        let margin = smoothstep(v / t.margin_speed);
+        // Distance beyond the stop distance and margin on the base curve.
+        let room: Vector = std::array::from_fn(|i| {
+            main.gap + main.nominal_x[i] - base_x[i] - stop - t.target_margin * margin
         });
+        let gap_err: Vector = std::array::from_fn(|i| room[i] - gap_time * base_v[i]);
+        // A braking lead is matched as it slows; otherwise spare room may be closed first.
+        // One that is all but stopped has nothing left to brake.
+        let settled = (1. - smoothstep((-lead.a_lead_k - 0.3) / 0.5) * moving(lead.v_lead))
+            * (1. - smoothstep((lead.v_lead - t.approach_lead) / 6.));
+        let approach = t.approach * (1. - smoothstep((v - 1.) / 3.));
         curve::add_transpose(&mut gq, &ka, &[-t.accel * a0; N]);
-        curve::add_transpose(&mut gq, &kv, &speed_err.map(|e| -t.opening * e));
         curve::add_transpose(&mut gq, &kg, &gap_err.map(|e| t.centre * e));
 
         // Floors per lead: nominal (elastic) and worst credible (hard).
@@ -364,17 +408,18 @@ impl GapControl {
             let Some(f) = f else { continue };
             let tf = floor_time(f.lead_speed, follow, &t);
             kf[k] = curve::combine(&kx, tf, &kv);
-            let want = stop + t.pad + tf * vd;
+            let want = stop + t.pad * margin + tf * vd;
             let room = (f.gap - 0.3 - t.cutin_share * (f.gap - stop).max(0.))
                 .max((stop + 0.2).min(f.gap - 0.3));
             let relax = (want - room).max(0.);
             floors[k] = std::array::from_fn(|i| {
-                stop + t.pad + tf * base_v[i] - f.gap - f.nominal_x[i] + base_x[i] - relax
+                stop + t.pad * margin + tf * base_v[i] - f.gap - f.nominal_x[i] + base_x[i] - relax
             });
             let cap_gap = (f.gap - t.hard_room).max(1.5);
+            let base =
+                stop.min(t.hard_base) + (t.hard_base - stop).max(0.) * smoothstep(v / t.hard_fade);
             hards[k] = std::array::from_fn(|i| {
-                (t.hard_base + t.hard_speed * f.worst_v[i]).min(cap_gap) - f.gap - f.worst_x[i]
-                    + base_x[i]
+                (base + t.hard_speed * f.worst_v[i]).min(cap_gap) - f.gap - f.worst_x[i] + base_x[i]
             });
         }
 
@@ -385,16 +430,31 @@ impl GapControl {
             let dv = curve::apply(&kv, &u);
             let mut h = hq;
             let mut g = gq;
-            let extra = (t.closing - t.opening).max(0.);
-            let w: Vector = std::array::from_fn(|i| {
-                if speed_err[i] + dv[i] > 0. {
-                    extra
-                } else {
-                    launch
-                }
+            let mx = curve::apply(&kx, &u);
+            // Speed over the lead that the room left on this curve allows.
+            let allowed: Vector = std::array::from_fn(|i| {
+                let vl = main.nominal_v[i];
+                settled * approach_speed(room[i] - mx[i] - gap_time * vl, vl, &t)
             });
+            let extra = (t.closing - t.opening).max(0.);
+            let mut w = [0.; N];
+            let mut y = [0.; N];
+            for i in 0..N {
+                let over = speed_err[i] - allowed[i];
+                y[i] = -t.opening * over;
+                if over + dv[i] > 0. {
+                    w[i] = extra;
+                    y[i] -= extra * over;
+                } else if speed_err[i] + dv[i] >= 0. {
+                    w[i] = approach;
+                    y[i] -= approach * over;
+                } else {
+                    w[i] = launch;
+                    y[i] -= launch * speed_err[i];
+                }
+            }
             curve::add_gram(&mut h, &kv, &w);
-            curve::add_transpose(&mut g, &kv, &std::array::from_fn(|i| -w[i] * speed_err[i]));
+            curve::add_transpose(&mut g, &kv, &y);
             for k in 0..2 {
                 if fc[k].is_none() {
                     continue;
@@ -414,7 +474,6 @@ impl GapControl {
                     &kf[k],
                     &std::array::from_fn(|i| -w[i] * floors[k][i]),
                 );
-                let mx = curve::apply(&kx, &u);
                 let w: Vector =
                     std::array::from_fn(|i| if hards[k][i] + mx[i] > 0. { t.hard } else { 0. });
                 curve::add_gram(&mut h, &kx, &w);
@@ -460,27 +519,33 @@ impl GapControl {
             rise
         };
         let j0 = u[0].clamp(-t.max_jerk, up.min(t.max_jerk));
-        let desired = stop + t.target_margin + gap_time * v;
+        let desired = stop + t.target_margin * margin + gap_time * v;
         let stopped_lead = lead.v_lead < 0.5;
-        let close = lead.d_rel < desired + 1.;
+        // A car already standing a little further back stays there; it does not creep up.
+        let close = lead.d_rel < desired + if v < 0.05 { 1.8 } else { 1. };
         let held = self.hold;
         self.hold = if held {
             // Leave only on clear evidence: the lead drives off or the gap opens well past target.
             // A lead creeping forward at walking pace is not leaving unless it pulls away firmly.
-            let leaving = lead.v_lead > 2. * t.release_speed
-                || (lead.v_lead > t.release_speed && lead.a_lead_k > t.release_accel);
+            let pull = ((lead.a_lead_k - t.release_accel_low)
+                / (t.release_accel - t.release_accel_low))
+                .clamp(0., 1.);
+            let leaving = lead.v_lead > t.release_speed * (2. - pull);
             v < 0.5 && !leaving && lead.d_rel < desired + 2.
         } else {
             v < 0.3 && stopped_lead && close && a0 + j0 * dt <= 0.05
         };
         let next = if self.hold {
+            // Come to rest at the stop distance instead of crawling the last of it.
+            let roll = (-v * v / (2. * (lead.d_rel - stop).max(0.01)))
+                .clamp(t.roll_accel_max, t.roll_accel);
             let rest = if v < 0.05 {
                 -0.3
-            } else if input.ego_accel > -0.05 {
-                // Rolling without slowing down (downhill, creep torque): keep tightening.
+            } else if input.ego_accel > 0.5 * roll {
+                // Not slowing as asked (downhill, creep torque): keep tightening.
                 (a0 - t.hold_jerk * dt).max(-1.5)
             } else {
-                t.roll_accel
+                roll
             };
             a0 + (rest - a0).clamp(-t.hold_jerk * dt, up * dt)
         } else if held {
