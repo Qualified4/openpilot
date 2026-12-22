@@ -184,6 +184,31 @@ fn comes_to_rest_behind_a_lead_that_stops() {
 }
 
 #[test]
+fn eases_the_brake_off_before_the_car_stops() {
+    // Under a second from standstill with -1.5 still on: the car must not stop on that brake.
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    gc.reset(-1.5);
+    let (mut gap, mut v, mut a) = (5., 1.2, -1.5);
+    let mut landing = a;
+    for _ in 0..200 {
+        let l = lead(gap, 0., 0.);
+        let mut i = input([&l, &none], v, 1.);
+        i.ego_accel = a;
+        let out = gc.update(&i).unwrap();
+        a += (out.accel - a) * 0.05 / 0.3;
+        landing = a;
+        v = (v + a * 0.05).max(0.);
+        gap -= v * 0.05;
+        if v == 0. {
+            break;
+        }
+    }
+    assert_eq!(v, 0.);
+    assert!(landing > -0.6, "stopped at {landing}");
+}
+
+#[test]
 fn moves_off_gently_when_the_lead_leaves() {
     let none = Lead::default();
     let mut gc = GapControl::default();

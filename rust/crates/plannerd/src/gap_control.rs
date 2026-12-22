@@ -63,8 +63,12 @@ pub struct Tuning {
     pub max_jerk: f64,
     /// Upward jerk limit below 3 m/s, fading to `max_jerk` by 8 m/s: move off gently.
     pub launch_jerk: f64,
-    /// Jerk of the request into a held stop.
+    /// The most the brake eases off by when it has to be gone before the car stops.
+    pub release_jerk: f64,
+    /// Jerk with which a held stop tightens to its brake request.
     pub hold_jerk: f64,
+    /// Request of a held stop while the car still rolls.
+    pub roll_accel: f64,
     /// Lead acceleration below this magnitude is treated as noise.
     pub lead_dead_zone: f64,
     /// How long a speeding-up lead is believed (s).
@@ -111,7 +115,9 @@ impl Tuning {
         min_accel: -4.2,
         max_jerk: 12.,
         launch_jerk: 0.8,
+        release_jerk: 2.,
         hold_jerk: 0.7,
+        roll_accel: -0.1,
         lead_dead_zone: 0.4,
         lead_speedup: 0.5,
         worst_base: 2.5,
@@ -445,7 +451,15 @@ impl GapControl {
         }
         self.jerk = u;
         let rise = t.launch_jerk + (t.max_jerk - t.launch_jerk) * smoothstep((v - 3.) / 5.);
-        let j0 = u[0].clamp(-t.max_jerk, rise.min(t.max_jerk));
+        // Below zero this rise is the brake easing off, not speeding up. Braking at `a` stops the
+        // car in `v / a`, so easing at `a^2 / v` has the brake off by then, with some to spare.
+        let ease = (a0 * a0 / vd.max(0.01)).min(t.release_jerk);
+        let up = if a0 < 0. {
+            rise.max(ease.min(-a0 / dt))
+        } else {
+            rise
+        };
+        let j0 = u[0].clamp(-t.max_jerk, up.min(t.max_jerk));
         let desired = stop + t.target_margin + gap_time * v;
         let stopped_lead = lead.v_lead < 0.5;
         let close = lead.d_rel < desired + 1.;
@@ -460,10 +474,11 @@ impl GapControl {
             v < 0.3 && stopped_lead && close && a0 + j0 * dt <= 0.05
         };
         let next = if self.hold {
-            a0 + (-0.3 - a0).clamp(-t.hold_jerk * dt, t.hold_jerk * dt)
+            let rest = if v < 0.05 { -0.3 } else { t.roll_accel };
+            a0 + (rest - a0).clamp(-t.hold_jerk * dt, up * dt)
         } else if held {
             // The hold's brake request is not motion: move off from zero.
-            a0.max(0.) + j0.max(0.) * dt
+            a0.max(0.) + j0.clamp(0., rise) * dt
         } else {
             a0 + j0 * dt
         };
