@@ -9,7 +9,7 @@ pub mod signals;
 mod tests;
 
 use crate::context::Context;
-use crate::paint::{color, label, Label};
+use crate::paint::color;
 use device::{Device, Scratch};
 use director::Output;
 pub use openpilot_mici_face::{
@@ -20,8 +20,6 @@ use openpilot_startup_ui::renderer::{RenderTarget, Renderer, TargetPaint, Textur
 use openpilot_ui_framework::{
     draw::Draw,
     geometry::{Point, Rect},
-    text::Font,
-    text_layout::{measure, Horizontal},
     Error,
 };
 use paint::Pen;
@@ -370,77 +368,12 @@ impl FaceView {
         now: f64,
         draw: &mut dyn Draw,
     ) -> Result<(), Error> {
-        self.render_live(
-            &context.ui.borrow(),
-            &context.messages.borrow().state,
-            rect,
-            now,
-            draw,
-        )
-    }
-
-    fn render_live(
-        &mut self,
-        ui: &crate::state::UiState,
-        state: &openpilot_messaging::state::State,
-        rect: Rect,
-        now: f64,
-        draw: &mut dyn Draw,
-    ) -> Result<(), Error> {
-        let signals = signals::read(ui, state, &mut self.lights);
-        self.render_signals(signals, rect, now, draw)?;
-        // Draw after the opaque supersampled face. No fade or hold across a change to Critical.
-        let steer_sat_visible = self
-            .output
-            .is_some_and(|out| out.scene == scene::Scene::SteerSat);
-        if let Some((title, reason)) = signals::prompt(ui, state, steer_sat_visible) {
-            Self::draw_prompt(draw, rect, title, reason)?;
-        }
-        Ok(())
-    }
-
-    fn draw_prompt(
-        draw: &mut dyn Draw,
-        rect: Rect,
-        title: &str,
-        reason: &str,
-    ) -> Result<(), Error> {
-        let height = if reason.is_empty() { 56.0 } else { 88.0 };
-        let panel = Rect {
-            y: rect.y + rect.height - height,
-            height,
-            ..rect
+        let signals = {
+            let ui = context.ui.borrow();
+            let messages = context.messages.borrow();
+            signals::read(&ui, &messages.state, &mut self.lights)
         };
-        draw.rounded(panel, 0.0, color(0, 0, 0, 255))?;
-        let mut line = |text: &str, y, height, size, color| {
-            let area = Rect {
-                x: rect.x + 24.0,
-                y: panel.y + y,
-                width: rect.width - 48.0,
-                height,
-            };
-            let width = measure(draw, Font::Display, text, size, 0.0).x;
-            let size = if width > area.width {
-                (size * f64::from(area.width / width)).max(22.0)
-            } else {
-                size
-            };
-            label(
-                draw,
-                area,
-                Label {
-                    font: Font::Display,
-                    horizontal: Horizontal::Center,
-                    color,
-                    ..Label::new(text, size)
-                },
-            )
-        };
-        line(title, 0.0, 44.0, 36.0, paint::rgba(DAY.amber, 1.0))?;
-        if !reason.is_empty() {
-            line(reason, 44.0, 36.0, 28.0, color(255, 255, 255, 255))?;
-        }
-        Ok(())
+        self.render_signals(signals, rect, now, draw).map(|_| ())
     }
 
     /// Draws one frame from explicit signals; returns the number of draw calls.

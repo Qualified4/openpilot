@@ -7,17 +7,14 @@ use crate::{
 };
 use chrono::Timelike;
 use openpilot_cereal::{
-    car_capnp::{
-        car_control::h_u_d_control::VisualAlert,
-        car_state::{self, GearShifter},
-    },
+    car_capnp::car_state::{self, GearShifter},
     log_capnp::{
         device_state::{NetworkStrength, NetworkType},
         driver_monitoring_state::{AlertLevel, MonitoringPolicy},
         event,
         live_calibration_data::Status,
         onroad_event::EventName,
-        selfdrive_state::{AlertSize, AlertStatus},
+        selfdrive_state::AlertStatus,
         LaneChangeState,
     },
 };
@@ -145,54 +142,6 @@ fn car(s: &mut Signals, sm: &State) -> Result<bool, crate::Error> {
     s.bump_distance = cs.get_speed_bump_distance();
     s.parking_proximity = cs.get_parking_proximity();
     Ok(s.car_fresh && cs.get_school_zone_active())
-}
-
-/// Keep live alert text out of the shared face animation state. Like the compact HUD,
-/// use the current message across display frames, but never across ignition cycles.
-pub(super) fn prompt<'a>(
-    ui: &UiState,
-    sm: &'a State,
-    steer_sat_visible: bool,
-) -> Option<(&'a str, &'a str)> {
-    if !ui.started || sm.topic("selfdriveState").ok()?.receive_frame < ui.started_frame {
-        return None;
-    }
-    let ss = messages::selfdrive_state(sm).ok()?;
-    let status = ss.get_alert_status().ok()?;
-    let size = ss.get_alert_size().ok()?;
-    // A full-size Normal alert can be informational (e.g. Reverse).
-    let takeover =
-        size == AlertSize::Full && ss.get_alert_hud_visual() == Ok(VisualAlert::SteerRequired);
-    if status == AlertStatus::Critical
-        || size == AlertSize::None
-        || (status != AlertStatus::UserPrompt && !takeover)
-    {
-        return None;
-    }
-    // The yoke can outlast the event or overlap a different selected alert.
-    if steer_sat_visible
-        && !takeover
-        && ss
-            .get_alert_type()
-            .is_ok_and(|kind| kind.as_bytes() == b"steerSaturated/warning")
-    {
-        return None;
-    }
-    let title = ss
-        .get_alert_text1()
-        .ok()
-        .and_then(|s| s.to_str().ok())
-        .unwrap_or_default();
-    let reason = ss
-        .get_alert_text2()
-        .ok()
-        .and_then(|s| s.to_str().ok())
-        .unwrap_or_default();
-    match (title.trim(), reason.trim()) {
-        ("", "") => None,
-        ("", reason) => Some((reason, "")),
-        lines => Some(lines),
-    }
 }
 
 fn selfdrive(s: &mut Signals, sm: &State) -> Read {
