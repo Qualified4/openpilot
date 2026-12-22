@@ -191,6 +191,10 @@ struct Arrival {
     crawl: f64,
     hardest: f64,
     fastest: f64,
+    /// Speed on passing 30 m (m/s).
+    at_30: f64,
+    /// Time in the last 2 s with a request weaker than the brake lamp needs (s).
+    weak: f64,
 }
 
 fn arrive(gap: f64, speed: f64) -> Arrival {
@@ -202,7 +206,10 @@ fn arrive(gap: f64, speed: f64) -> Arrival {
         crawl: 0.,
         hardest: 0.,
         fastest: speed,
+        at_30: 0.,
+        weak: 0.,
     };
+    let mut requests = Vec::new();
     let (mut v, mut a) = (speed, 0.);
     for _ in 0..(90. / 0.05) as usize {
         let l = lead(r.gap, 0., 0.);
@@ -213,7 +220,13 @@ fn arrive(gap: f64, speed: f64) -> Arrival {
         v = (v + a * 0.05).max(0.);
         r.gap -= v * 0.05;
         if v == 0. && out.hold {
+            let last = &requests[requests.len() - 40..];
+            r.weak = last.iter().filter(|&&a| a > -0.295).count() as f64 * 0.05;
             return r;
+        }
+        requests.push(out.accel);
+        if r.gap > 30. {
+            r.at_30 = v;
         }
         r.hardest = r.hardest.min(out.accel);
         r.fastest = r.fastest.max(v);
@@ -227,11 +240,14 @@ fn arrive(gap: f64, speed: f64) -> Arrival {
 fn drives_up_to_a_stopped_lead_without_crawling() {
     // 000004f4 segment 3 (82 m at 35 km/h) and a faster arrival: V3 braked at -1.0 from afar
     // and then crept below 10 km/h for half a minute.
-    for (gap, speed) in [(82., 9.8), (120., 13.9)] {
+    // The room is driven first: still at 24 km/h with 30 m to go, for a little more brake later.
+    for (gap, speed, hardest) in [(82., 9.8, -1.1), (120., 13.9, -1.35)] {
         let r = arrive(gap, speed);
-        assert!(r.slow < 8., "{} s below 10 km/h", r.slow);
-        assert!(r.crawl < 4., "{} s below 0.5 m/s", r.crawl);
-        assert!(r.hardest > -1.2, "{}", r.hardest);
+        assert!(r.at_30 > 24. / 3.6, "{} m/s at 30 m", r.at_30);
+        assert!(r.slow < 5.5, "{} s below 10 km/h", r.slow);
+        assert!(r.crawl < 2., "{} s below 0.5 m/s", r.crawl);
+        assert!(r.weak < 0.5, "{} s of weak braking before rest", r.weak);
+        assert!(r.hardest > hardest, "{}", r.hardest);
         assert!((3.2..4.).contains(&r.gap), "stopped at {} m", r.gap);
     }
     // Segment 19: 12 km/h with a stopped car still 41 m ahead closes the room first.
@@ -419,4 +435,58 @@ fn tier_times_rise_with_the_setting() {
         .collect();
     assert!((t[0] - (0.65 + 25. / 136.)).abs() < 1e-9);
     assert!(t.windows(2).all(|w| w[1] > w[0]));
+}
+
+#[test]
+fn brakes_at_once_for_a_close_cut_in() {
+    // 000004ee segment 8: a car 3 m/s slower appears 3.4 m ahead just after moving off.
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let (mut gap, mut v, mut a) = (3.4, 6.1, 0.3);
+    gc.reset(a);
+    let mut hardest: f64 = 0.;
+    for _ in 0..10 {
+        let l = lead(gap, 3., 0.);
+        let mut i = input([&l, &none], v, 1.);
+        i.ego_accel = a;
+        let out = gc.update(&i).unwrap().accel;
+        hardest = hardest.min(out);
+        a += (out - a) * 0.05 / 0.3;
+        v += a * 0.05;
+        gap += (3. - v) * 0.05;
+    }
+    assert!(hardest < -2.7, "{hardest}");
+}
+
+#[test]
+fn a_far_lead_that_moves_off_is_not_braked_for_as_if_stopped() {
+    // Segment 10: 47 m behind at 42 km/h, the lead is just pulling away.
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let (mut gap, mut v, mut vl, mut a): (f64, f64, f64, f64) = (47., 11.7, 2., 0.);
+    let mut hardest: f64 = 0.;
+    for _ in 0..160 {
+        let l = lead(gap, vl, 1.);
+        let mut i = input([&l, &none], v, 1.);
+        i.ego_accel = a;
+        let out = gc.update(&i).unwrap().accel;
+        hardest = hardest.min(out);
+        a += (out - a) * 0.05 / 0.3;
+        v += a * 0.05;
+        vl += 0.05;
+        gap += (vl - v) * 0.05;
+    }
+    assert!(hardest > -0.98, "{hardest}");
+    assert!(gap > 10., "{gap}");
+}
+
+#[test]
+fn a_slightly_negative_wheel_speed_at_rest_is_accepted() {
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    let l = lead(4., 0., 0.);
+    for _ in 0..20 {
+        let out = gc.update(&input([&l, &none], -0.01, 1.)).unwrap();
+        assert!(out.accel.is_finite());
+    }
 }
