@@ -715,21 +715,21 @@ mod tests {
         assert_eq!(face.rig.cues.badge.age, 0.0);
         face.step(0.22, &s);
         shot(&mut face, &mut raster, "icon");
-        assert!(raster.px[26 * 536 + 61][3] > 0.9);
+        assert!(raster.px[34 * 536 + 61][3] > 0.9);
         for (time, name) in [(1.0, "1s"), (2.9, "2.9s"), (3.22, "3.22s")] {
             while face.last.unwrap() + DT < time {
                 face.step(DT, &s);
             }
             face.step_at(time, &s);
             shot(&mut face, &mut raster, name);
-            assert!(raster.px[26 * 536 + 61][3] > 0.9, "{time}s");
+            assert!(raster.px[34 * 536 + 61][3] > 0.9, "{time}s");
         }
         face.step(0.17, &s);
         shot(&mut face, &mut raster, "closing");
-        assert!((0.3..0.8).contains(&raster.px[26 * 536 + 51][3]));
+        assert!((0.3..0.8).contains(&raster.px[34 * 536 + 51][3]));
         face.step(0.17, &s);
         shot(&mut face, &mut raster, "dot");
-        assert!(raster.px[26 * 536 + 42][3] > 0.9);
+        assert!(raster.px[34 * 536 + 42][3] > 0.9);
         for (seconds, name) in [(5, "5s"), (10, "15s"), (14, "29s")] {
             for _ in 0..seconds * 20 {
                 face.step(DT, &s);
@@ -738,13 +738,13 @@ mod tests {
         }
         face.step(1.0, &s);
         shot(&mut face, &mut raster, "hidden");
-        assert_eq!(raster.px[26 * 536 + 42][3], 0.0);
+        assert_eq!(raster.px[34 * 536 + 42][3], 0.0);
 
         s.egpu_failed = true;
         face.step(DT, &s);
         assert_eq!(face.rig.cues.badge.key, Some(Badge::Error));
         shot(&mut face, &mut raster, "error");
-        assert!(raster.px[23 * 536 + 60][3] > 0.5);
+        assert!(raster.px[30 * 536 + 60][3] > 0.5);
         for _ in 0..640 {
             face.step(DT, &s);
         }
@@ -761,7 +761,7 @@ mod tests {
         face.step(DT, &s);
         face.step(0.22, &s);
         shot(&mut face, &mut raster, "replay");
-        assert!(raster.px[26 * 536 + 61][3] > 0.9);
+        assert!(raster.px[34 * 536 + 61][3] > 0.9);
     }
 
     #[test]

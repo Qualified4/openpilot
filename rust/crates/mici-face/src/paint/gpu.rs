@@ -43,10 +43,10 @@ pub(crate) fn replay(cues: &mut Cues) {
     }
 }
 
-// Mirror the painted set speed's 20 px left and 10 px bottom margins.
+// Align with the set speed on the left and leave 2 px above the 32 px ring.
 const WIDTH: f32 = 44.0;
 const X: f32 = super::CX0 + WIDTH * 0.5;
-const Y: f32 = 10.0 + WIDTH * 0.375;
+const Y: f32 = 34.0;
 const MINT: Rgb = [120.0 / BLOOM, 245.0 / BLOOM, 201.0 / BLOOM];
 const AMBER: Rgb = [255.0 / BLOOM, 171.0 / BLOOM, 29.0 / BLOOM];
 const ICE: Rgb = [235.0 / BLOOM, 249.0 / BLOOM, 255.0 / BLOOM];
@@ -102,7 +102,7 @@ impl Icons {
     fn touch(&mut self, pen: &mut Pen<'_>, t: f32, visibility: f32) -> Result<(), Error> {
         if t < GROW_SECS {
             // Start with a solid disc. Open its centre as the icon takes over,
-            // letting the ring extend above the screen without moving the icon.
+            // keeping both centred on the resting icon.
             let open = 1.0 - ease_in(1.0 - (t - 0.034) / 0.096);
             let outer = 4.0 + 7.0 * ease(t / 0.034) + 21.0 * open;
             let inner = (outer - 1.25) * open * (2.0 - open);
@@ -262,17 +262,17 @@ mod tests {
         let quarter = render(&mut cues, Badge::Loading, 0.25, 0.1);
         let full = render(&mut cues, Badge::Loading, 1.0, 0.1);
         for (x, y, lit) in [
-            (42, 5, true),
-            (57, 11, true),
-            (63, 26, true),
-            (42, 48, false),
-            (20, 26, false),
+            (42, 12, true),
+            (57, 18, true),
+            (63, 34, true),
+            (42, 56, false),
+            (20, 34, false),
         ] {
             assert!((0.1..0.25).contains(&pixel(&zero, x, y)[3]));
             assert_eq!(pixel(&quarter, x, y)[3] > 0.8, lit);
             assert!(pixel(&full, x, y)[3] > 0.8);
         }
-        assert!(pixel(&full, 33, 22)[3] > 0.9);
+        assert!(pixel(&full, 33, 29)[3] > 0.9);
         for (i, px) in full.px.iter().enumerate() {
             let d = (i as f32 % 76.0 + 0.5 - X).hypot((i / 76) as f32 + 0.5 - Y);
             if (15.0..20.0).contains(&d) {
@@ -293,20 +293,20 @@ mod tests {
         }
         let closing = render(&mut cues, Badge::Active, 0.0, 0.17);
         let dot = render(&mut cues, Badge::Active, 0.0, 0.17);
-        assert!(pixel(&start, 58, 26)[3] > 0.9);
-        assert_eq!(pixel(&start, 61, 26)[3], 0.0);
-        assert!(pixel(&peak, 61, 26)[3] > 0.9);
+        assert!(pixel(&start, 58, 34)[3] > 0.9);
+        assert_eq!(pixel(&start, 61, 34)[3], 0.0);
+        assert!(pixel(&peak, 61, 34)[3] > 0.9);
         assert_eq!(pixel(&peak, 42, 8)[3], 0.0);
-        assert_eq!(pixel(&peak, 64, 26)[3], 0.0);
-        assert!((0.3..0.8).contains(&pixel(&closing, 51, 26)[3]));
-        assert_eq!(pixel(&closing, 64, 26)[3], 0.0);
-        assert!(pixel(&dot, 42, 26)[1] > pixel(&dot, 42, 26)[0]);
+        assert_eq!(pixel(&peak, 64, 34)[3], 0.0);
+        assert!((0.3..0.8).contains(&pixel(&closing, 51, 34)[3]));
+        assert_eq!(pixel(&closing, 64, 34)[3], 0.0);
+        assert!(pixel(&dot, 42, 34)[1] > pixel(&dot, 42, 34)[0]);
         let area = dot.px.iter().filter(|p| p[3] > 0.9).count();
         assert!((85..=105).contains(&area), "{area}");
-        let green = pixel(&dot, 42, 26)[1];
+        let green = pixel(&dot, 42, 34)[1];
         for (dt, seconds) in [(5.0, 5.0), (10.0, 15.0), (14.0, 29.0)] {
             let fading = render(&mut cues, Badge::Active, 0.0, dt);
-            let ratio = pixel(&fading, 42, 26)[1] / green;
+            let ratio = pixel(&fading, 42, 34)[1] / green;
             assert!(
                 (ratio - (1.0 - seconds / 30.0)).abs() < 0.005,
                 "{seconds}s: {ratio}"
@@ -327,10 +327,7 @@ mod tests {
             let r = render(&mut cues, Badge::Active, 0.0, dt);
             for (_, rect) in r.image_trace.as_ref().unwrap() {
                 assert!((rect.x + rect.width * 0.5 - 42.0).abs() < 0.001);
-                assert!((rect.y + rect.height * 0.5 - 26.5).abs() < 0.001);
-            }
-            if (15..202).contains(&frame) {
-                continue;
+                assert!((rect.y + rect.height * 0.5 - 34.0).abs() < 0.001);
             }
             let mut bounds = (r.w, r.h, 0, 0);
             for (i, pixel) in r.px.iter().enumerate() {
@@ -341,14 +338,16 @@ mod tests {
                     bounds.3 = bounds.3.max(i / r.w + 1);
                 }
             }
-            if frame <= 3 || frame >= 202 {
+            assert!(bounds.0 >= 10 && bounds.1 >= 2, "clipped at frame {frame}");
+            if frame <= 8 || frame >= 202 {
                 // The starting disc and the fading dot have the same centre.
-                assert_eq!((bounds.0 + bounds.2, bounds.1 + bounds.3), (84, 53));
-            } else if frame == 7 {
-                // Only the ring clips above the display.
-                assert_eq!(bounds, (10, 0, 74, 58));
+                assert_eq!((bounds.0 + bounds.2, bounds.1 + bounds.3), (84, 68));
+            }
+            if frame == 7 {
+                // The full ring stays visible.
+                assert_eq!(bounds, (10, 2, 74, 66));
             } else if frame == 14 {
-                assert_eq!(bounds, (20, 10, 64, 43));
+                assert_eq!((bounds.0, bounds.2, bounds.3 - bounds.1), (20, 64, 33));
             }
         }
     }
@@ -361,21 +360,21 @@ mod tests {
         render(&mut cues, active, 0.0, 34.0);
         replay(&mut cues);
         let dot = render(&mut cues, active, 0.0, 0.0);
-        assert!(pixel(&dot, 42, 26)[3] > 0.9);
-        assert_eq!(pixel(&dot, 52, 26)[3], 0.0);
+        assert!(pixel(&dot, 42, 34)[3] > 0.9);
+        assert_eq!(pixel(&dot, 52, 34)[3], 0.0);
         let ring = render(&mut cues, active, 0.0, 0.05);
-        assert_eq!(pixel(&ring, 42, 26)[3], 0.0);
-        assert!(pixel(&ring, 60, 26)[3] > 0.9);
+        assert_eq!(pixel(&ring, 42, 34)[3], 0.0);
+        assert!(pixel(&ring, 60, 34)[3] > 0.9);
         let peak = render(&mut cues, active, 0.0, 0.095);
-        assert!(pixel(&peak, 64, 26)[3] > 0.9);
+        assert!(pixel(&peak, 64, 34)[3] > 0.9);
         let held = render(&mut cues, active, 0.0, 0.075);
-        assert_eq!(pixel(&held, 64, 26)[3], 0.0);
+        assert_eq!(pixel(&held, 64, 34)[3], 0.0);
         assert_eq!(held.px, render(&mut cues, active, 0.0, HOLD_SECS).px);
         let core = render(&mut cues, active, 0.0, PULL_SECS);
-        assert!(pixel(&core, 42, 26)[3] > 0.9);
-        assert_eq!(pixel(&core, 52, 26)[3], 0.0);
+        assert!(pixel(&core, 42, 34)[3] > 0.9);
+        assert_eq!(pixel(&core, 52, 34)[3], 0.0);
         let dim = render(&mut cues, active, 0.0, FADE_SECS / 2.0);
-        assert!((0.1..0.9).contains(&pixel(&dim, 42, 26)[3]));
+        assert!((0.1..0.9).contains(&pixel(&dim, 42, 34)[3]));
         let gone = render(&mut cues, active, 0.0, FADE_SECS / 2.0);
         assert!(gone.px.iter().all(|p| p[3] == 0.0));
         render(&mut cues, Badge::Error, 0.0, 0.0);
@@ -398,14 +397,14 @@ mod tests {
     fn amber_exclamation_persists_until_unplugged() {
         let mut cues = Cues::new();
         let error = render(&mut cues, Badge::Error, 0.0, 0.0);
-        assert!(pixel(&error, 60, 23)[0] > pixel(&error, 60, 23)[1]);
-        assert!(pixel(&error, 60, 37)[3] > 0.5);
-        assert_eq!(pixel(&error, 57, 23)[3], 0.0);
+        assert!(pixel(&error, 60, 30)[0] > pixel(&error, 60, 30)[1]);
+        assert!(pixel(&error, 60, 44)[3] > 0.5);
+        assert_eq!(pixel(&error, 57, 30)[3], 0.0);
         assert_eq!(error.px, render(&mut cues, Badge::Error, 0.0, 60.0).px);
         assert_eq!(error.px, render(&mut cues, Badge::Hidden, 0.0, 0.0).px);
         let shrinking = render(&mut cues, Badge::Hidden, 0.0, 0.11);
         assert!(shrinking.px.iter().any(|p| p[3] > 0.0));
-        assert_eq!(pixel(&shrinking, 60, 23)[3], 0.0);
+        assert_eq!(pixel(&shrinking, 60, 30)[3], 0.0);
         let gone = render(&mut cues, Badge::Hidden, 0.0, 0.11);
         assert!(gone.px.iter().all(|p| p[3] == 0.0));
     }
