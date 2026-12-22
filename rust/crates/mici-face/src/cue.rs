@@ -232,6 +232,8 @@ pub struct Cues {
     /// Scene that put up a warning or notice caption.
     pub notice: Cue<Scene>,
     pub badge: Cue<Badge>,
+    /// A press replays just the active icon, independently of the automatic startup cue.
+    pub(crate) badge_replay: bool,
     pub gpu_progress: f32,
     /// Wi-Fi: linked or searching.
     pub wifi: Cue<bool>,
@@ -250,6 +252,7 @@ impl Cues {
             sign: Cue::new(),
             notice: Cue::new(),
             badge: Cue::new(),
+            badge_replay: false,
             gpu_progress: 0.0,
             wifi: Cue::new(),
         }
@@ -282,12 +285,16 @@ impl Cues {
             };
         }
         // An already active GPU still plays its entrance on the first frame.
+        let reconnecting = self.badge.leaving && self.badge.age >= DROPOUT && badge.is_some();
         self.badge.step(
             badge,
             dt,
             settled && badge != Some(Badge::Active),
             CORNER_EXIT,
         );
+        if self.badge.key != Some(Badge::Active) || reconnecting {
+            self.badge_replay = false;
+        }
         self.wifi.step(tg.wifi.linked(), dt, settled, CORNER_EXIT);
     }
 }

@@ -121,7 +121,7 @@ impl FacePlayer {
         let badge = &mut self.rig.cues.badge;
         if badge.key == Some(Badge::Active) && !badge.leaving {
             if self.replay_badge {
-                badge.age = crate::paint::gpu::replay_age(badge.age);
+                crate::paint::gpu::replay(&mut self.rig.cues);
             } else if badge.age > 0.0 {
                 // The dot timeout follows elapsed time even when spring integration is capped.
                 badge.age += (elapsed - dt) as f32;
@@ -649,6 +649,56 @@ mod tests {
         render(player, raster);
         if let Ok(path) = std::env::var("MICI_DRIVE_SHOTS") {
             std::fs::write(format!("{path}-{name}.png"), raster.png()).unwrap();
+        }
+    }
+
+    #[test]
+    fn touching_the_active_badge_leaves_curve_and_warning_pixels_alone() {
+        let active = Signals {
+            egpu_present: true,
+            egpu_active: true,
+            ..driving()
+        };
+        for s in [
+            Signals {
+                source: Source::Vturn,
+                vturn_speed: 60,
+                desired_speed: 60.0,
+                ..active
+            },
+            Signals {
+                critical: true,
+                ..active
+            },
+        ] {
+            let (mut face, _) = player(&active, 5.0);
+            for _ in 0..10 {
+                face.step(DT, &s);
+            }
+            face.replay_active_badge();
+            face.step(DT, &s);
+            let out = face.step(0.1, &s);
+            assert_eq!(
+                out.scene,
+                if s.critical {
+                    Scene::Takeover
+                } else {
+                    Scene::Curve
+                }
+            );
+            assert!(face.rig.cues.badge_replay);
+            let mut raster = Raster::transparent(536, 240);
+            render(&mut face, &mut raster);
+            let with_badge = raster.px.clone();
+            raster.px.fill([0.; 4]);
+            face.rig.cues.badge.key = None;
+            render(&mut face, &mut raster);
+            assert!(with_badge != raster.px);
+            for (i, pixel) in raster.px.iter().enumerate() {
+                if i % 536 >= 72 || i / 536 >= 68 {
+                    assert_eq!(*pixel, with_badge[i], "pixel {i}");
+                }
+            }
         }
     }
 

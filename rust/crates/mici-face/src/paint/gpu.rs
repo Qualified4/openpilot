@@ -4,8 +4,9 @@
 use super::{ease, lerp, Error, ImageDraw, Pen, Point, Rect, Rgb, BLOOM, PI};
 use crate::{
     canvas::{PixelBuffer, TextureResource},
-    cue::{Cues, CORNER_EXIT},
+    cue::{pop, Cues, CORNER_EXIT},
     director::Badge,
+    math::ease_in,
 };
 
 pub const HEIGHT: i32 = 39;
@@ -26,12 +27,19 @@ const CLOSE_AT: f32 = GROW_SECS + HOLD_SECS;
 const CLOSE_SECS: f32 = 0.34;
 const DOT_FADE_SECS: f32 = 30.0;
 
-/// Extend an already visible icon without making it shrink and pop again.
-pub(crate) fn replay_age(age: f32) -> f32 {
-    if age <= CLOSE_AT {
-        age.min(GROW_SECS)
-    } else {
-        0.0
+const PULL_SECS: f32 = 0.14;
+const FADE_SECS: f32 = 0.8;
+
+/// Extend a visible icon without interrupting its entrance. Once it has begun
+/// closing, a press starts a fresh dot at the same centre.
+pub(crate) fn replay(cues: &mut Cues) {
+    let age = &mut cues.badge.age;
+    if *age > CLOSE_AT {
+        *age = 0.0;
+        cues.badge_replay = true;
+    } else if *age >= GROW_SECS {
+        *age = GROW_SECS;
+        cues.badge_replay = true;
     }
 }
 
@@ -89,6 +97,50 @@ impl Icons {
         })
     }
 
+    fn touch(&mut self, pen: &mut Pen<'_>, t: f32, visibility: f32) -> Result<(), Error> {
+        if t < GROW_SECS {
+            // Start with a solid disc. Open its centre as the icon takes over,
+            // keeping the outside edge inside the 72 × 68 badge slot.
+            let open = 1.0 - ease_in(1.0 - (t - 0.034) / 0.096);
+            let outer = 4.0 + 7.0 * ease(t / 0.034) + 21.0 * open;
+            let inner = (outer - 1.25) * open * (2.0 - open);
+            let glow = visibility * (1.0 - ease((t - 0.065) / 0.084));
+            pen.arc(
+                X,
+                Y,
+                (outer + inner) * 0.5,
+                outer - inner,
+                0.0,
+                PI * 2.0,
+                MINT,
+                glow,
+            )?;
+            let scale = pop(t - 0.052, 0.0, 1.09, GROW_SECS - 0.052);
+            return self.icon(pen, false, 52.0 * scale, MINT, visibility);
+        }
+        if t <= CLOSE_AT {
+            return self.icon(pen, false, 52.0, MINT, visibility);
+        }
+        let exit = t - CLOSE_AT;
+        let fade = 1.0 - ease((exit - PULL_SECS) / FADE_SECS);
+        if fade <= 0.004 {
+            return Ok(());
+        }
+        let pull = (exit / PULL_SECS).min(1.0).powi(2);
+        let core = ease((pull - 0.28) / 0.60);
+        self.icon(
+            pen,
+            false,
+            52.0 * (1.0 - pull),
+            MINT,
+            visibility * (1.0 - core),
+        )?;
+        let alpha = visibility * core * fade;
+        let r = lerp(8.0, 4.0, pull);
+        pen.circle(X, Y, r + 3.0, MINT, 0.12 * alpha)?;
+        pen.circle(X, Y, r, MINT, alpha)
+    }
+
     pub(super) fn paint(&mut self, pen: &mut Pen<'_>, cues: &Cues) -> Result<(), Error> {
         let cue = &cues.badge;
         let Some(badge) = cue.key else { return Ok(()) };
@@ -122,6 +174,9 @@ impl Icons {
                 Badge::Active => {
                     // Freeze the morph and brightness during the separate unplug animation.
                     let t = cue.idle() - if cue.leaving { cue.age } else { 0.0 };
+                    if cues.badge_replay {
+                        return self.touch(pen, t, visibility);
+                    }
                     let dot_age = (t - CLOSE_AT - CLOSE_SECS).max(0.0);
                     // Scale RGB together: overlapping feather and glow layers compound alpha.
                     let brightness = 1.0 - dot_age / DOT_FADE_SECS;
@@ -256,6 +311,35 @@ mod tests {
         }
         let gone = render(&mut cues, Badge::Active, 0.0, 1.0);
         assert!(gone.px.iter().all(|p| p[3] == 0.0));
+    }
+
+    #[test]
+    fn touch_opens_a_ring_then_returns_to_a_fading_dot() {
+        let mut cues = Cues::new();
+        let active = Badge::Active;
+        render(&mut cues, active, 0.0, 0.0);
+        render(&mut cues, active, 0.0, 34.0);
+        replay(&mut cues);
+        let dot = render(&mut cues, active, 0.0, 0.0);
+        assert!(pixel(&dot, 36, 34)[3] > 0.9);
+        assert_eq!(pixel(&dot, 46, 34)[3], 0.0);
+        let ring = render(&mut cues, active, 0.0, 0.05);
+        assert_eq!(pixel(&ring, 36, 34)[3], 0.0);
+        assert!(pixel(&ring, 54, 34)[3] > 0.9);
+        let peak = render(&mut cues, active, 0.0, 0.095);
+        assert!(pixel(&peak, 63, 34)[3] > 0.9);
+        let held = render(&mut cues, active, 0.0, 0.075);
+        assert_eq!(pixel(&held, 63, 34)[3], 0.0);
+        assert_eq!(held.px, render(&mut cues, active, 0.0, HOLD_SECS).px);
+        let core = render(&mut cues, active, 0.0, PULL_SECS);
+        assert!(pixel(&core, 36, 34)[3] > 0.9);
+        assert_eq!(pixel(&core, 46, 34)[3], 0.0);
+        let dim = render(&mut cues, active, 0.0, FADE_SECS / 2.0);
+        assert!((0.1..0.9).contains(&pixel(&dim, 36, 34)[3]));
+        let gone = render(&mut cues, active, 0.0, FADE_SECS / 2.0);
+        assert!(gone.px.iter().all(|p| p[3] == 0.0));
+        render(&mut cues, Badge::Error, 0.0, 0.0);
+        assert!(!cues.badge_replay);
     }
 
     #[test]
