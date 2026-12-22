@@ -889,7 +889,7 @@ mod tests {
                 }
                 if speed == 95. && [5, 7, 9, 11].contains(&i) {
                     shot(&mut player, &mut raster, &format!("{source:?}-{i}"));
-                    // The burst is over by then.
+                    // The curve digits stay centred while the turn digits fly to the corner.
                     let flies = source == Source::Atc;
                     if i != if flies { 9 } else { 5 } {
                         continue;

@@ -688,7 +688,8 @@ fn in_centre(d: &DrawnDigit) -> bool {
 
 #[test]
 fn the_number_of_a_curve_bursts_in_place_and_leaves_the_set_speed_alone() {
-    for hz in [20., 30., 60.] {
+    // Last visible samples at 250, 267 and 283 ms, before the 30 pt cutoff at 300 ms.
+    for (hz, last_size) in [(20., 74.), (30., 57.5), (60., 39.)] {
         let (st, released) = curve_release(hz, 2.25, Source::Vturn);
         let mut smallest = 124_f32;
         let mut largest = 124_f32;
@@ -713,9 +714,9 @@ fn the_number_of_a_curve_bursts_in_place_and_leaves_the_set_speed_alone() {
             let middle = (number[0].left + number[1].right) / 2.;
             assert!((middle - W / 2.).abs() < 6., "{i}: {middle}");
         }
-        let secs = gone.expect("gone") as f64 / hz;
-        assert!((0.115..=0.151).contains(&secs), "{hz} Hz: {secs}");
-        assert!(largest > 136. && smallest < 65., "{hz} Hz");
+        assert_eq!(gone, Some((0.30 * hz).round() as usize), "{hz} Hz");
+        assert!(largest > 136., "{hz} Hz: {largest}");
+        assert!((smallest - last_size).abs() < 1., "{hz} Hz: {smallest}");
         assert_eq!(st.rig.pair.pop, 0.);
         // The eyes come back into the space it left.
         assert!(st.rig.v(F::Nm) < 0.02);

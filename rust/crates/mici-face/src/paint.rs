@@ -2058,7 +2058,9 @@ impl Painter {
         };
         let e1 = if snap { 0.0 } else { ease(nm / 0.55) };
         let e_a = if snap {
-            ease((rig.burst_age - CORE + 0.024) / 0.018)
+            // Reveal the capsule as the digits close around it.
+            let remaining = (CORE - rig.burst_age) / BURST_COLLAPSE;
+            ease((24.0 - 71.0 * remaining) / 18.0)
         } else if back {
             if rig.warning_glide || pop_p > 0.0 {
                 1.0
@@ -3450,15 +3452,18 @@ const CORE: f32 = BURST_SWELL + BURST_COLLAPSE;
 
 /// The two halves leave the core together, overshoot, then settle into the live gaze.
 fn burst_split(age: f32) -> f32 {
-    let t = age - CORE;
-    let open = 1.0 - ease_in(1.0 - t / 0.054);
-    1.16 * open - 0.20 * ease((t - 0.054) / 0.04)
-        + 0.04 * ease((t - 0.094) / (BURST - CORE - 0.094))
+    let t = (age - CORE) / (BURST - CORE);
+    // Keep the 54:40:30 timing of the outward motion, rebound and settling.
+    const PEAK: f32 = 54.0 / 124.0;
+    const REBOUND: f32 = 94.0 / 124.0;
+    let open = 1.0 - ease_in(1.0 - t / PEAK);
+    1.16 * open - 0.20 * ease((t - PEAK) / (REBOUND - PEAK))
+        + 0.04 * ease((t - REBOUND) / (1.0 - REBOUND))
 }
 
 #[test]
 fn curve_core_splits_once_and_settles() {
-    for (age, expected) in [(CORE, 0.0), (0.17, 1.16), (0.21, 0.96), (BURST, 1.0)] {
+    for (age, expected) in [(0.314, 0.0), (0.43855, 1.16), (0.53081, 0.96), (0.60, 1.0)] {
         assert!((burst_split(age) - expected).abs() < 0.001);
     }
 }

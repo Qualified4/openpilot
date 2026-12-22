@@ -455,9 +455,9 @@ impl GaugeGap {
 }
 
 /// Seconds from curve release. Keep the corner still until the digits have collapsed.
-pub const BURST_SWELL: f32 = 0.045;
-pub const BURST_COLLAPSE: f32 = 0.071;
-pub const BURST: f32 = 0.24;
+pub const BURST_SWELL: f32 = 0.112;
+pub const BURST_COLLAPSE: f32 = 0.202;
+pub const BURST: f32 = 0.60;
 
 /// Axes that follow the gaze a beat late (`life::Lag`).
 const LAGGED: [F; LAG_AXES] = [F::Ew, F::Eh, F::Er, F::LidT, F::LidB, F::Tilt, F::Bend];
