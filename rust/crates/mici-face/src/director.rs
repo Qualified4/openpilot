@@ -2117,7 +2117,7 @@ impl Director {
             Scene::Phone
         } else if s.dm_vision && s.dm_level >= 1 {
             Scene::Distracted
-        } else if !s.dm_vision && s.dm_level >= 1 {
+        } else if (!s.dm_vision && s.dm_level >= 1) || s.steer_required {
             Scene::Hands
         } else if face_lost {
             Scene::DmLost

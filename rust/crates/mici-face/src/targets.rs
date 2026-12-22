@@ -1134,6 +1134,8 @@ pub fn targets(out: &Output, pal: &Palette) -> Targets {
             x.set(F::LidT, 0.3);
             x.set(F::Gy, 2.0);
         }
+        // A manual takeover request uses the amber yoke without changing DM awareness.
+        Scene::Hands if s.steer_required && dm_level == 0 => x.yoke(2, pal),
         Scene::Hands => x.yoke(dm_level, pal),
         Scene::Unresp => {
             x.yoke(dm_level.max(1), pal);

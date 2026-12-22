@@ -7,14 +7,17 @@ use crate::{
 };
 use chrono::Timelike;
 use openpilot_cereal::{
-    car_capnp::car_state::{self, GearShifter},
+    car_capnp::{
+        car_control::h_u_d_control::VisualAlert,
+        car_state::{self, GearShifter},
+    },
     log_capnp::{
         device_state::{NetworkStrength, NetworkType},
         driver_monitoring_state::{AlertLevel, MonitoringPolicy},
         event,
         live_calibration_data::Status,
         onroad_event::EventName,
-        selfdrive_state::AlertStatus,
+        selfdrive_state::{AlertSize, AlertStatus},
         LaneChangeState,
     },
 };
@@ -36,7 +39,7 @@ pub fn read(ui: &UiState, sm: &State, lights: &mut signal_display::Reader) -> Si
     s.local_hour = Some((chrono::Local::now().hour() % 24) as u8);
     s.car_seen = sm.topic("carState").is_ok_and(|topic| topic.seen);
     let school_zone = car(&mut s, sm).unwrap_or(false);
-    let _ = selfdrive(&mut s, sm);
+    let _ = selfdrive(&mut s, sm, ui.started_frame);
     let _ = control(&mut s, sm);
     let _ = radar(&mut s, sm);
     let _ = passing(&mut s, sm);
@@ -144,11 +147,24 @@ fn car(s: &mut Signals, sm: &State) -> Result<bool, crate::Error> {
     Ok(s.car_fresh && cs.get_school_zone_active())
 }
 
-fn selfdrive(s: &mut Signals, sm: &State) -> Read {
+fn selfdrive(s: &mut Signals, sm: &State, started_frame: i64) -> Read {
     let ss = messages::selfdrive_state(sm)?;
     s.enabled = ss.get_enabled();
     s.engageable = ss.get_engageable();
-    s.critical = ss.get_alert_status() == Ok(AlertStatus::Critical);
+    let status = ss.get_alert_status();
+    s.critical = status == Ok(AlertStatus::Critical);
+    // DM alerts can outlive their monitoring sample and also carry SteerRequired.
+    s.steer_required = s.started
+        && sm.topic("selfdriveState")?.receive_frame >= started_frame
+        && !s.critical
+        && ss.get_alert_hud_visual() == Ok(VisualAlert::SteerRequired)
+        && (status == Ok(AlertStatus::UserPrompt) || ss.get_alert_size() == Ok(AlertSize::Full))
+        && !ss.get_alert_type().is_ok_and(|kind| {
+            let name = kind.as_bytes();
+            name.starts_with(b"driverDistracted")
+                || name.starts_with(b"driverUnresponsive")
+                || name == b"steerSaturated/warning"
+        });
     s.refuse_sound = ss.get_alert_sound()
         == Ok(openpilot_cereal::car_capnp::car_control::h_u_d_control::AudibleAlert::Refuse);
     Ok(())

@@ -108,6 +108,105 @@ fn plan(mode: i32, valid: bool) -> Vec<u8> {
     })
 }
 
+#[test]
+fn manual_steering_alerts_use_the_amber_yoke_and_respect_driver_monitoring() {
+    use super::super::{
+        scene::Scene,
+        targets::{p, EYE, WHEEL},
+    };
+    use openpilot_cereal::{
+        car_capnp::car_control::h_u_d_control::VisualAlert,
+        log_capnp::{
+            driver_monitoring_state::{AlertLevel, MonitoringPolicy},
+            onroad_event::EventName,
+            selfdrive_state::{AlertSize, AlertStatus},
+        },
+    };
+    use openpilot_messaging::state::State;
+
+    let mut state = State::new(&SERVICES, Default::default()).unwrap();
+    let mut ui = UiState::new(&NoParams, 0.0, Default::default()).unwrap();
+    ui.started = true;
+    let (mut director, mut now) = super::settled();
+    let base: Vec<_> = engaged().into_iter().map(|(_, bytes)| bytes).collect();
+    state.update(now, &base).unwrap();
+    let mut lights = Default::default();
+    let mut frame = |status, size, visual, kind: &str, level, saturated| {
+        now += super::DT;
+        let alert = message(true, |e| {
+            let mut ss = e.init_selfdrive_state();
+            ss.set_enabled(true);
+            ss.set_alert_status(status);
+            ss.set_alert_size(size);
+            ss.set_alert_hud_visual(visual);
+            ss.set_alert_type(kind);
+        });
+        let dm = message(true, |e| {
+            let mut dm = e.init_driver_monitoring_state();
+            dm.set_active_policy(MonitoringPolicy::Vision);
+            dm.set_alert_level(level);
+            dm.init_vision_policy_state().set_face_detected(true);
+        });
+        let events = message(true, |e| {
+            let mut events = e.init_onroad_events(u32::from(saturated));
+            if saturated {
+                events.reborrow().get(0).set_name(EventName::SteerSaturated);
+            }
+        });
+        state.update(now, &[alert, dm, events]).unwrap();
+        let out = director.step(now, read(&ui, &state, &mut lights));
+        (out, targets(&out, &DAY))
+    };
+
+    let soft = "locationdTemporaryError/softDisable";
+    let steer = VisualAlert::SteerRequired;
+    for (status, size) in [
+        (AlertStatus::UserPrompt, AlertSize::Mid),
+        (AlertStatus::Normal, AlertSize::Full),
+    ] {
+        let (out, draw) = frame(status, size, steer, soft, AlertLevel::None, false);
+        assert_eq!(out.scene, Scene::Hands);
+        assert_eq!(out.signals.dm_level, 0);
+        assert_eq!(draw.yoke_level, 2);
+        assert_eq!(draw.colors[WHEEL], DAY.warn);
+        assert!(draw.caption.as_str().is_empty());
+    }
+    let (out, draw) = frame(
+        AlertStatus::Critical,
+        AlertSize::Full,
+        steer,
+        soft,
+        AlertLevel::None,
+        false,
+    );
+    assert_eq!(out.scene, Scene::Takeover);
+    assert_eq!(draw.colors[EYE], DAY.bad);
+    assert_eq!(draw.props[p::MARK], 1.0);
+
+    let prompt = AlertStatus::UserPrompt;
+    let mid = AlertSize::Mid;
+    let none = AlertLevel::None;
+    let (_, clear) = frame(prompt, mid, VisualAlert::None, soft, none, false);
+    assert_eq!(clear.yoke_level, 0);
+    for kind in [
+        "driverDistracted2/permanent",
+        "driverUnresponsive2/permanent",
+    ] {
+        let (out, _) = frame(prompt, mid, steer, kind, none, false);
+        assert!(!out.signals.steer_required);
+    }
+    for kind in ["driverDistracted2/permanent", soft] {
+        let (out, draw) = frame(prompt, mid, steer, kind, AlertLevel::Two, false);
+        assert_eq!(out.scene, Scene::Distracted);
+        assert_eq!(draw.colors[EYE], DAY.bad);
+        assert_eq!(draw.caption.as_str(), "전방 주시");
+        assert_eq!(draw.yoke_level, 0);
+    }
+    let (out, draw) = frame(prompt, mid, steer, soft, none, true);
+    assert_eq!(out.scene, Scene::SteerSat);
+    assert_eq!(draw.props[p::I_CURVE], 1.0);
+}
+
 fn receive_modes() {
     let mut sub = SubMaster::isolated(&SERVICES, Default::default()).expect("subscribe");
     let base = engaged();
