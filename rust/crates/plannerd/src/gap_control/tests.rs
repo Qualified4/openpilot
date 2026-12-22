@@ -490,3 +490,60 @@ fn a_slightly_negative_wheel_speed_at_rest_is_accepted() {
         assert!(out.accel.is_finite());
     }
 }
+
+/// Roll up to a stopped lead with the wheel speed jittering by `noise` m/s. The generator and its
+/// three steps per tick are those of the review that found seeds 3, 4 and 8 letting go. A hold entered at
+/// `roll_speed` must not end on that: the request would jump from the roll-out brake to nothing.
+fn hold_survives_speed_noise(noise: f64) {
+    let none = Lead::default();
+    let mut released = Vec::new();
+    let mut steepest: f64 = 0.;
+    for seed in 0..12_u64 {
+        let mut rng = seed * 7919 + 12345;
+        let mut gc = GapControl::default();
+        gc.reset(-0.3);
+        let (mut gap, mut v, mut a): (f64, f64, f64) = (8., 1.5, -0.3);
+        let (mut held, mut last) = (false, -0.3);
+        for _ in 0..400 {
+            let draw = ((rng.wrapping_mul(6364136223846793005)).wrapping_add(1442695040888963407)
+                >> 33) as f64;
+            let jitter = (draw / 2f64.powi(30) - 1.) * noise;
+            for _ in 0..3 {
+                rng = rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+            }
+            let l = lead(gap, 0., 0.);
+            let mut i = input([&l, &none], (v + jitter).max(0.), 1.);
+            i.ego_accel = a;
+            i.following_time = 1.;
+            let out = gc.update(&i).unwrap();
+            if held && !out.hold {
+                released.push((seed, v));
+            }
+            steepest = steepest.max(out.accel - last);
+            (held, last) = (out.hold, out.accel);
+            a += (out.accel - a) * 0.05 / 0.3;
+            v = (v + a * 0.05).max(0.);
+            gap -= v * 0.05;
+            if v == 0. {
+                break;
+            }
+        }
+        assert!(held && v == 0., "seed {seed}: not stopped");
+    }
+    assert!(
+        released.is_empty() && steepest < 0.15,
+        "let go at (seed, m/s) {released:?}, steepest rise {steepest} in one tick"
+    );
+}
+
+#[test]
+fn a_hold_survives_speed_noise_of_2_cm_per_s() {
+    hold_survives_speed_noise(0.02);
+}
+
+#[test]
+fn a_hold_survives_speed_noise_of_5_cm_per_s() {
+    hold_survives_speed_noise(0.05);
+}

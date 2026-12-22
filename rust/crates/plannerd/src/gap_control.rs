@@ -553,7 +553,8 @@ impl GapControl {
                 / (t.release_accel - t.release_accel_low))
                 .clamp(0., 1.);
             let leaving = lead.v_lead > t.release_speed * (2. - pull);
-            v < 0.5 && !leaving && lead.d_rel < desired + 2.
+            // Well above the entry speed, so that a noisy wheel speed does not drop the brake.
+            v < t.roll_speed + 0.2 && !leaving && lead.d_rel < desired + 2.
         } else {
             let roll_out = v * v / (2. * -t.roll_accel) + t.roll_room;
             let arrived = v < 0.05 || lead.d_rel - stop < roll_out;
