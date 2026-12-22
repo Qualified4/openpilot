@@ -102,7 +102,7 @@ impl Icons {
     fn touch(&mut self, pen: &mut Pen<'_>, t: f32, visibility: f32) -> Result<(), Error> {
         if t < GROW_SECS {
             // Start with a solid disc. Open its centre as the icon takes over,
-            // keeping the outside edge inside the 76 × 68 badge slot.
+            // letting the ring extend above the screen without moving the icon.
             let open = 1.0 - ease_in(1.0 - (t - 0.034) / 0.096);
             let outer = 4.0 + 7.0 * ease(t / 0.034) + 21.0 * open;
             let inner = (outer - 1.25) * open * (2.0 - open);
@@ -177,10 +177,6 @@ impl Icons {
                     // Freeze the morph and brightness during the separate unplug animation.
                     let t = cue.idle() - if cue.leaving { cue.age } else { 0.0 };
                     if cues.badge_replay {
-                        // Move both layers together just while the full-size ring
-                        // needs more headroom than the resting icon.
-                        let inset = ease(t / 0.078) - ease((t - 0.149) / (GROW_SECS - 0.149));
-                        pen.oy += (33.0 - Y) * inset * pen.s;
                         return self.touch(pen, t, visibility);
                     }
                     let dot_age = (t - CLOSE_AT - CLOSE_SECS).max(0.0);
@@ -242,6 +238,7 @@ mod tests {
         tg.props[p::GPU] = f32::from(badge != Badge::Hidden);
         cues.step(&tg, dt, false);
         let mut raster = Raster::transparent(76, 68);
+        raster.image_trace = Some(Vec::new());
         let mut pen = Pen {
             draw: &mut raster,
             ox: 0.0,
@@ -320,13 +317,21 @@ mod tests {
     }
 
     #[test]
-    fn badge_keeps_the_full_ring_and_mirrors_the_speed_margins() {
+    fn touch_keeps_the_dot_ring_and_icon_on_one_centre() {
         let mut cues = Cues::new();
         render(&mut cues, Badge::Active, 0.0, 0.0);
         render(&mut cues, Badge::Active, 0.0, 34.0);
         replay(&mut cues);
-        for frame in 1..=14 {
-            let r = render(&mut cues, Badge::Active, 0.0, 1.0 / 60.0);
+        for frame in 0..=240 {
+            let dt = if frame == 0 { 0.0 } else { 1.0 / 60.0 };
+            let r = render(&mut cues, Badge::Active, 0.0, dt);
+            for (_, rect) in r.image_trace.as_ref().unwrap() {
+                assert!((rect.x + rect.width * 0.5 - 42.0).abs() < 0.001);
+                assert!((rect.y + rect.height * 0.5 - 26.5).abs() < 0.001);
+            }
+            if (15..202).contains(&frame) {
+                continue;
+            }
             let mut bounds = (r.w, r.h, 0, 0);
             for (i, pixel) in r.px.iter().enumerate() {
                 if pixel[3] > 0.0 {
@@ -336,9 +341,12 @@ mod tests {
                     bounds.3 = bounds.3.max(i / r.w + 1);
                 }
             }
-            assert!(bounds.1 > 0, "top clipped at frame {frame}");
-            if frame == 7 {
-                assert_eq!(bounds, (10, 1, 74, 65));
+            if frame <= 3 || frame >= 202 {
+                // The starting disc and the fading dot have the same centre.
+                assert_eq!((bounds.0 + bounds.2, bounds.1 + bounds.3), (84, 53));
+            } else if frame == 7 {
+                // Only the ring clips above the display.
+                assert_eq!(bounds, (10, 0, 74, 58));
             } else if frame == 14 {
                 assert_eq!(bounds, (20, 10, 64, 43));
             }
@@ -356,10 +364,10 @@ mod tests {
         assert!(pixel(&dot, 42, 26)[3] > 0.9);
         assert_eq!(pixel(&dot, 52, 26)[3], 0.0);
         let ring = render(&mut cues, active, 0.0, 0.05);
-        assert_eq!(pixel(&ring, 42, 31)[3], 0.0);
-        assert!(pixel(&ring, 60, 31)[3] > 0.9);
+        assert_eq!(pixel(&ring, 42, 26)[3], 0.0);
+        assert!(pixel(&ring, 60, 26)[3] > 0.9);
         let peak = render(&mut cues, active, 0.0, 0.095);
-        assert!(pixel(&peak, 64, 33)[3] > 0.9);
+        assert!(pixel(&peak, 64, 26)[3] > 0.9);
         let held = render(&mut cues, active, 0.0, 0.075);
         assert_eq!(pixel(&held, 64, 26)[3], 0.0);
         assert_eq!(held.px, render(&mut cues, active, 0.0, HOLD_SECS).px);
