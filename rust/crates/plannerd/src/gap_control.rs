@@ -361,6 +361,8 @@ pub struct GapControl {
     hold: bool,
     /// A stop, the plan's or the hold's, has lasted since the car took it over at `roll_speed`.
     handed_over: bool,
+    /// The plan asked for a stop last tick.
+    plan_stopped: bool,
     beliefs: [Belief; 2],
     pub crash_count: u64,
 }
@@ -379,6 +381,7 @@ impl GapControl {
             jerk: [0.; N],
             hold: false,
             handed_over: false,
+            plan_stopped: false,
             beliefs: [Belief::default(); 2],
             crash_count: 0,
         }
@@ -390,6 +393,7 @@ impl GapControl {
         self.jerk = [0.; N];
         self.hold = false;
         self.handed_over = false;
+        self.plan_stopped = false;
         self.beliefs = [Belief::default(); 2];
         self.crash_count = 0;
     }
@@ -420,6 +424,7 @@ impl GapControl {
             self.reset(input.plan);
             return None;
         }
+        let plan_stopped = std::mem::replace(&mut self.plan_stopped, input.plan_stops);
         for (belief, lead) in self.beliefs.iter_mut().zip(leads) {
             match lead {
                 Some(lead) => belief.observe(lead, t.ease_lag * far_off(lead, v, &t), dt),
@@ -432,6 +437,7 @@ impl GapControl {
             self.jerk = [0.; N];
             self.hold = false;
             self.handed_over = false;
+            self.plan_stopped = false;
             self.crash_count = 0;
             return None;
         }
@@ -663,8 +669,10 @@ impl GapControl {
             let arrived = v < 0.05 || lead.d_rel - stop < roll_out;
             let starts = v < t.roll_speed && arrived && a0 + j0 * dt <= 0.05;
             // The plan's own stop may end before the hold is due. The car already owns that stop,
-            // so the hold takes it over at once instead of letting it be asked for twice.
-            let takes_over = self.handed_over
+            // so the hold takes it over at once instead of letting it be asked for twice. That
+            // includes a stop that crossed `roll_speed` since the last tick: card runs faster than
+            // this and has already sent StopReq on the plan's last word.
+            let takes_over = (self.handed_over || (plan_stopped && v < t.roll_speed))
                 && !input.plan_stops
                 && v < hold_speed
                 && a0.max(a0 + j0 * dt) < 0.;

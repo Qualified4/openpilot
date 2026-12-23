@@ -14,8 +14,6 @@ const STOP_MARGIN_MIN_AVAIL: f64 = 0.15;
 const V_EASE_START: f64 = 2.20;
 /// card sends StopReq from here down, so the easing is complete by then.
 const V_EASE_END: f64 = 0.50;
-/// Room above it for a noisy wheel speed once the car has the stop.
-const V_HANDED_OVER: f64 = V_EASE_END + 0.05;
 const V_EASE_MIN: f64 = 0.18;
 const V_BREAKAWAY: f64 = 0.04;
 const SCURVE_RAMP_TIME: f64 = 0.45;
@@ -52,8 +50,6 @@ pub(crate) struct UnifiedLongController {
     tau_stat: f64,
     v_zero_cross: f64,
     pub hold_latched: bool,
-    /// The latched stop has reached card's handover speed: the car owns it.
-    handed_over: bool,
     precharge_latched: bool,
     pub envelope_limited: bool,
     launch_armed: bool,
@@ -288,12 +284,8 @@ impl UnifiedLongController {
             && (i.v_lead > 1.35 || (i.v_lead > 0.85 && i.v_lead > v + 0.25));
         self.precharge_latched = false;
 
-        // A stop the car owns is not taken back for a flag that is missing while still braking.
-        self.handed_over = self.hold_latched && (self.handed_over || v <= V_EASE_END);
-        let hold_flicker = i.a_des <= -0.05
-            && a_target <= -0.05
-            && (v_target <= 0.20 || (self.handed_over && v_target.max(v) <= V_HANDED_OVER))
-            && !lead_pulling_away;
+        let hold_flicker =
+            i.a_des <= -0.05 && a_target <= -0.05 && v_target <= 0.20 && !lead_pulling_away;
         if self.hold_latched {
             if !i.should_stop && !i.cruise_standstill && !i.soft_hold && !hold_flicker {
                 self.hold_latched = false;

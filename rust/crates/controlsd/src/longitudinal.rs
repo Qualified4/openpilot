@@ -427,41 +427,6 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    fn stop_input(speed: f64, accel: f64, should_stop: bool) -> UnifiedLongInput {
-        UnifiedLongInput {
-            active: true,
-            dt: 0.01,
-            v_ego: speed,
-            a_ego: accel,
-            a_des: accel,
-            a_target: accel,
-            v_target_now: 0.,
-            j_target_now: 0.,
-            accel_min: -4.,
-            accel_max: 2.,
-            should_stop,
-            soft_hold: false,
-            brake_pressed: false,
-            gas_pressed: false,
-            cruise_standstill: false,
-            fcw: false,
-            has_lead: true,
-            d_rel: 12.,
-            v_lead: 0.,
-            pitch_rad: 0.,
-            is_e2e_stop: false,
-            plan_stop_dist: None,
-            stopping_accel_cfg: -0.5,
-            cp_stop_accel: -2.,
-            cp_stopping_decel_rate: 0.8,
-            cp_starting_state: false,
-            cp_v_starting: 0.1,
-            cp_start_accel: 1.,
-            d_stop_cfg: 3.5,
-            prev_scc_areq_val: 0.,
-        }
-    }
-
     #[test]
     fn a_stop_reaches_the_handover_speed_at_the_shared_braking() {
         let mut unified = UnifiedLongController::default();
@@ -469,8 +434,36 @@ mod tests {
         let (mut speed, mut last, mut largest) = (2.4, -1.2, 0.0_f64);
         while speed > 0.45 {
             let out = unified.update(&UnifiedLongInput {
+                active: true,
+                dt: 0.01,
+                v_ego: speed,
                 a_ego: last,
-                ..stop_input(speed, -1.2, true)
+                a_des: -1.2,
+                a_target: -1.2,
+                v_target_now: 0.,
+                j_target_now: 0.,
+                accel_min: -4.,
+                accel_max: 2.,
+                should_stop: true,
+                soft_hold: false,
+                brake_pressed: false,
+                gas_pressed: false,
+                cruise_standstill: false,
+                fcw: false,
+                has_lead: true,
+                d_rel: 12.,
+                v_lead: 0.,
+                pitch_rad: 0.,
+                is_e2e_stop: false,
+                plan_stop_dist: None,
+                stopping_accel_cfg: -0.5,
+                cp_stop_accel: -2.,
+                cp_stopping_decel_rate: 0.8,
+                cp_starting_state: false,
+                cp_v_starting: 0.1,
+                cp_start_accel: 1.,
+                d_stop_cfg: 3.5,
+                prev_scc_areq_val: 0.,
             });
             largest = largest.max((out.a_cmd - last).abs());
             last = out.a_cmd;
@@ -479,33 +472,6 @@ mod tests {
         let shared = openpilot_control_policy::math::STOP_ACCEL;
         assert!((last - shared).abs() < 1e-6, "{last}");
         assert!(largest < 0.02, "{largest}");
-    }
-
-    #[test]
-    fn a_stop_the_car_owns_survives_a_missing_flag_only_while_braking() {
-        // Latch a stop, let it slow to `speed`, then lose the flag for one tick.
-        let mode = |speed: f64, change: fn(&mut UnifiedLongInput)| {
-            let mut unified = UnifiedLongController::default();
-            unified.sync_external_state(-0.38, false);
-            for v in [0.60, 0.55, speed] {
-                let out = unified.update(&stop_input(v, -0.28, true));
-                assert_eq!(out.mode, State::Stopping, "{v}");
-            }
-            let mut input = stop_input(speed, -0.28, false);
-            input.v_target_now = speed;
-            change(&mut input);
-            unified.update(&input).mode
-        };
-        assert_eq!(mode(0.49, |_| ()), State::Stopping);
-        // A noisy wheel speed above the handover does not take the stop back.
-        assert_eq!(mode(0.49, |i| i.v_ego = 0.53), State::Stopping);
-        // card has not been asked yet, the plan drives on, or the lead leaves: let go at once.
-        assert_eq!(mode(0.51, |_| ()), State::Pid);
-        assert_eq!(
-            mode(0.49, |i| (i.a_des, i.a_target) = (0.2, 0.2)),
-            State::Pid
-        );
-        assert_eq!(mode(0.49, |i| i.v_lead = 1.), State::Pid);
     }
 
     #[test]

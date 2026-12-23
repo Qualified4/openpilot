@@ -742,32 +742,54 @@ fn a_roomy_gap_meets_a_passing_brake_gently_and_a_lasting_one_in_time() {
     }
 }
 
-/// Slow from 0.6 m/s behind a stopped lead with room left, on a plan that asks for a stop until the
-/// car is at `until`, then once more behind `lead_speed`. True if the hold carries the stop on.
-fn hold_takes_over(until: f64, lead_speed: f64) -> bool {
+/// Follow planner-tick speeds behind a stopped lead with room left, on a plan that asks for a stop
+/// until the last one, met behind `lead_speed`. True if the hold carries the stop on.
+fn hold_takes_over(speeds: &[f64], lead_speed: f64) -> bool {
     let none = Lead::default();
     let mut gc = GapControl::default();
     gc.reset(-0.28);
-    let mut v = 0.6;
-    while v > until {
-        let l = lead(4.5, 0., 0.);
+    let (last, before) = speeds.split_last().unwrap();
+    let mut update = |v: f64, lead_speed: f64, plan_stops: bool| {
+        let l = lead(4.5, lead_speed, 0.);
         let mut i = input([&l, &none], v, 1.);
         i.ego_accel = -0.28;
-        i.plan_stops = true;
-        assert!(!gc.update(&i).unwrap().hold, "held early at {v}");
-        v -= 0.014;
+        i.plan_stops = plan_stops;
+        gc.update(&i).unwrap().hold
+    };
+    for &v in before {
+        assert!(!update(v, 0., true), "held early at {v}");
     }
-    let l = lead(4.5, lead_speed, 0.);
-    let mut i = input([&l, &none], v, 1.);
-    i.ego_accel = -0.28;
-    gc.update(&i).unwrap().hold
+    update(*last, lead_speed, false)
 }
 
 #[test]
 fn a_stop_the_car_owns_passes_from_the_plan_to_the_hold_without_a_gap() {
-    // 000004ee 1467 s: the plan's stop ended just below 0.5 m/s, one tick before the hold was due.
-    assert!(hold_takes_over(0.48, 0.));
+    // 000004ee 1467 s at 20 Hz: the plan never asks for a stop below 0.5 m/s, but card, which runs
+    // faster, sent StopReq at 0.493 between the last two ticks.
+    assert!(hold_takes_over(&[0.535, 0.519, 0.503, 0.488], 0.));
+    // Below 0.5 m/s for longer, and then a noisy speed just above it.
+    assert!(hold_takes_over(&[0.503, 0.488, 0.474], 0.));
+    assert!(hold_takes_over(&[0.503, 0.488, 0.51], 0.));
     // Never handed over (000004f4 974 s, 0.502 m/s), or the lead is leaving: nothing to carry on.
-    assert!(!hold_takes_over(0.515, 0.));
-    assert!(!hold_takes_over(0.48, 1.));
+    assert!(!hold_takes_over(&[0.535, 0.518, 0.502], 0.));
+    assert!(!hold_takes_over(&[0.519, 0.503, 0.488], 1.));
+}
+
+#[test]
+fn a_plan_stop_that_ended_before_the_handover_is_not_revived_below_it() {
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    gc.reset(-0.28);
+    for (v, plan_stops) in [
+        (0.518, true),
+        (0.502, false),
+        (0.488, false),
+        (0.474, false),
+    ] {
+        let l = lead(4.5, 0., 0.);
+        let mut i = input([&l, &none], v, 1.);
+        i.ego_accel = -0.28;
+        i.plan_stops = plan_stops;
+        assert!(!gc.update(&i).unwrap().hold, "{v}");
+    }
 }
