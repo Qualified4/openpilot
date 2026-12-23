@@ -256,6 +256,7 @@ impl LongitudinalPlanner {
         )?;
         let previous = self.target_acceleration;
         self.targets(input, carrot, reset, follow)?;
+        let planned = self.target_acceleration;
         if reset || car.gas_pressed {
             self.predecel = lead_obstacles::Predecel::default();
         }
@@ -269,6 +270,12 @@ impl LongitudinalPlanner {
         } else {
             self.gap_control.reset(self.target_acceleration);
         }
+        self.target_jerk = request_jerk(
+            self.target_jerk,
+            planned,
+            [previous, self.target_acceleration],
+            self.dt,
+        );
         self.update_coasting(
             input,
             carrot,
@@ -360,5 +367,34 @@ impl LongitudinalPlanner {
         let threshold = if self.vehicle.volkswagen_meb { 15 } else { 2 };
         let suppress = self.vehicle.volkswagen_meb && (car.gas_pressed || car.a_ego > 1.);
         self.fcw |= self.gap_control.crash_count > threshold && !car.standstill && !suppress;
+    }
+}
+
+/// The jerk to publish with a request that went from `from` to `to` in `dt`. A lead or a side-car
+/// cap can ask for less than the MPC `planned`, and the MPC knows neither: its jerk then climbs back
+/// to its own plan while the brake builds up, and card would allow only the slowest build-up.
+fn request_jerk(mpc: f64, planned: f64, [from, to]: [f64; 2], dt: f64) -> f64 {
+    if to < planned && to < from {
+        (to - from) / dt
+    } else {
+        mpc
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::request_jerk;
+
+    /// 000004f4 segment 10: the lead request fell at about 3 m/s3 with the MPC jerk at +3.8.
+    #[test]
+    fn a_lead_that_deepens_the_brake_publishes_a_falling_jerk() {
+        let jerk = request_jerk(3.76, -1.6, [-2.02, -2.17], 0.05);
+        assert!((jerk + 3.).abs() < 1e-9, "{jerk}");
+    }
+
+    #[test]
+    fn the_mpc_jerk_stays_with_its_own_plan_and_with_an_easing_brake() {
+        assert_eq!(request_jerk(-0.8, -1., [-0.96, -1.], 0.05), -0.8);
+        assert_eq!(request_jerk(3.76, -1.6, [-2.17, -2.1], 0.05), 3.76);
     }
 }
