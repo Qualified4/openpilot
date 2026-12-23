@@ -2771,6 +2771,13 @@ impl Painter {
             (CX0, SC)
         };
         let corner = |i: f32| left + (len.round() - i - 0.5) * CW * scale;
+        // Slide the target left before it descends into the set speed's row. Advance
+        // the whole number, keeping the digit spacing and scale on the original clock.
+        // A release mid-flight must continue from the same position.
+        let lead = |at: f32| {
+            let distance = fx - (CX0 + len.round() * 0.5 * CW * SC);
+            distance * at * at * (1.0 - at)
+        };
         let digit_at = |j: usize| digits.get(j..j + 1).unwrap_or("");
         if rig.limit_exit == LimitExit::Burst {
             // Where the number was: in the centre, or on its way to the corner.
@@ -2778,7 +2785,7 @@ impl Painter {
             let ink = mix(col(NUM), rig.burst_ink, ek);
             let size = lerp(1.0, SC, ek);
             let at = (
-                lerp(fx, CX0 + len.round() * 0.5 * CW * SC, ek),
+                lerp(fx, CX0 + len.round() * 0.5 * CW * SC, ek) - lead(ek),
                 lerp(base, CY0, ek) - sin(PI * ek) * 28.0 - CAP * 0.5 * size,
             );
             // Close to the corner only the digits go, clear of the set speed.
@@ -2821,6 +2828,12 @@ impl Painter {
                 LimitExit::Fading => (col(NUM), 1.0 - ease(ek / 0.8)),
                 LimitExit::Flying => (col(NUM), rig.pair.limit_fade),
             };
+            let landing_limit = tg.corner_target.is_some() || rig.limit_exit == LimitExit::Flying;
+            let advance = if !beside && landing_limit && rig.pair.has_set {
+                lead(ek)
+            } else {
+                0.0
+            };
             for j in 0..n_dig {
                 let i = (n_dig - 1 - j) as f32;
                 self.font_text(
@@ -2828,7 +2841,7 @@ impl Painter {
                     Face::Num,
                     digit_at(j),
                     DSIZE * lerp(1.0, scale, ek) * sc,
-                    lerp(fx + (cell_x(i) - fx) * sc, corner(i), ek),
+                    lerp(fx + (cell_x(i) - fx) * sc, corner(i), ek) - advance,
                     lerp(base - CAP * 0.5 * (1.0 - sc), CY0, ek) - sin(PI * ek) * 28.0,
                     Align::Center,
                     false,

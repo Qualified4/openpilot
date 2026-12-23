@@ -723,6 +723,43 @@ fn the_number_of_a_curve_bursts_in_place_and_leaves_the_set_speed_alone() {
     }
 }
 
+// 4f7 segment 6: the school target 31 lands beside the unchanged setting 60.
+#[test]
+fn the_landing_school_target_clears_the_set_speed() {
+    for hz in [20, 30, 60] {
+        let mut st = Stage::new(60.);
+        let mut landing = 0;
+        for frame in 0..5 * hz {
+            let stopped = frame < hz;
+            let s = Signals {
+                standstill: stopped,
+                v_ego: if stopped { 0. } else { 5. },
+                source: Source::School,
+                camera_limit: 30,
+                desired_speed: 31.,
+                ..open(60.)
+            };
+            let dt = 1. / f64::from(hz);
+            st.now += dt;
+            let out = st.d.step(st.now, s);
+            st.rig.update(dt as f32, st.now as f32, targets(&out, &DAY));
+            if st.big() || st.rig.v(F::Nm) <= 0.02 {
+                continue;
+            }
+            let (target, set) = by_colour(&mut st);
+            for a in &target {
+                for b in &set {
+                    if a.baseline > b.baseline - 0.72 * b.size {
+                        landing += 1;
+                        assert!(a.right < b.left, "{hz} Hz, frame {frame}: {a:?} {b:?}");
+                    }
+                }
+            }
+        }
+        assert!(landing > 0, "{hz} Hz");
+    }
+}
+
 /// Whenever the curve lets go, also on the way to the corner, the two numbers never touch.
 #[test]
 fn a_released_curve_never_touches_the_set_speed() {
@@ -2092,7 +2129,7 @@ fn audit_landing_digits_glide_the_set_speed_aside_smoothly() {
             last = Some(left);
             flights += 1;
         }
-        // Small overlap is fine: the row eases out and back once, with no late kick on landing.
+        // The row eases out and back once, with no late kick on landing.
         let moves: Vec<f32> = steps.into_iter().filter(|d| d.abs() > 0.5).collect();
         let turns = moves
             .windows(2)
