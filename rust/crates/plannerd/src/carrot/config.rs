@@ -152,7 +152,9 @@ mod tests {
             for _ in 0..frames {
                 planner.parameters_update(&mut params).unwrap();
             }
-            let adjusted = vision_lead::mpc_radar(planner.config.vision_lead_decel, &radar, &model);
+            let enabled_now = planner.config.vision_lead_decel;
+            let adjusted =
+                vision_lead::VisionLead::default().radar(enabled_now, &radar, &model, 0.05);
             assert_eq!(adjusted.is_some(), enabled);
             if let Some(output) = adjusted {
                 assert_eq!(output.lead_one.a_lead_k, -1.25);

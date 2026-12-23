@@ -117,6 +117,8 @@ Range 400–1000 cm, step 10 cm. The code divides by 100 and uses it as the fixe
 
 It is therefore not the actual moving following distance. Its direct effect is clearest near zero speed behind a stopped lead. During longitudinal control, MPC gives gap error more weight on the final low-speed approach when that lead determines the stop. When there is no active `leadOne` but the camera model consistently associates a stationary vehicle with the E2E stop endpoint, the planner first corrects that endpoint toward the inferred vehicle position and then applies this fixed clearance. No SCC/radar object is created.
 
+When stopping behind a lead this value is the target. If the car arrives so late that meeting it would take more than about 0.9 m/s² of braking, it rolls in to as little as 60% of the setting and stops gently instead (2.1 m for 3.5 m, 2.4 m for 4.0 m). Braking to avoid a collision, for a lead that stops suddenly or cuts in, takes priority.
+
 ### `StoppingAccel` · Stopping acceleration
 
 Default `-50`, range `-100 to -50`, step `10`. `-50` means `-0.50 m/s²`; `-100` means `-1.00 m/s²`. It is used across brands when openpilot controls longitudinal motion and does not directly control stock ACC longitudinal operation.
@@ -249,7 +251,7 @@ At `TFollowDecelBoost=50`, the addition is approximately 0.03 s at -0.3 m/s², 0
 
 Uses the lead braking the driving model sees, ahead of radar. Not yet validated on Light Speed 2. Default is off (`0`).
 
-Radar predicts that mild lead braking (weaker than about -0.5 m/s²) will soon end (`aLeadTau` 1.5). When on, and the radar lead and the driving-model lead (`modelV2.leadsV3`, probability above 0.5, distance within 4 m or 15%) are the same car, the radar lead is braking and the model sees harder braking, the lead acceleration given to the MPC moves toward the model's value: from -0.6 m/s², fully at -1.2 m/s², with the braking-persistence prediction (`aLeadTau`) moved toward 0.4. Once radar `aLeadTau` falls to 0.3 or below (radar already sees the braking), nothing changes.
+Radar predicts that mild lead braking (weaker than about -0.5 m/s²) will soon end (`aLeadTau` 1.5). When on, and the radar lead and the driving-model lead (`modelV2.leadsV3`, probability above 0.5, distance within 4 m or 15%) are the same car, the radar lead is braking and the model sees harder braking, the lead acceleration given to the MPC moves toward the model's value: from -0.6 m/s², fully at -1.2 m/s², with the braking-persistence prediction (`aLeadTau`) moved toward 0.4. While the same lead is followed, the correction comes in and goes out over up to about 0.5 s when these conditions start or stop holding. Once radar `aLeadTau` falls to 0.3 or below (radar already sees the braking), nothing changes.
 
 When a lead slows gradually to a stop, the car slows a little earlier and less hard braking piles up late. Off predicts from radar only (previous behavior). Displayed and radar values and the controller input are unchanged. A change while driving applies within about 5 seconds.
 

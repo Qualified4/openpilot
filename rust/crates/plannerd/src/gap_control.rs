@@ -66,7 +66,17 @@ pub struct Tuning {
     /// Floor on the worst credible forecast: distance at standstill, share of lead speed.
     pub hard: f64,
     pub hard_base: f64,
+    /// Share of the stop distance the floors still insist on at rest when stopping at the full
+    /// distance would take more than `soft_stop` (m/s^2): the car then rolls in closer instead.
+    /// Only for the last metres: from `near_speed` this fades out over 3 m/s.
+    pub near_stop: f64,
+    pub soft_stop: f64,
+    pub near_speed: f64,
     pub hard_speed: f64,
+    /// Time gap from which a lead counts as far off, and the width of that fade (s). Behind a far
+    /// lead that brakes, spare room is still closed as far as its worst credible braking leaves it.
+    pub far_from: f64,
+    pub far_width: f64,
     /// The hard floor never asks for more than the current gap less this much (m), but always
     /// for `hard_min` (m): a close cut-in is braked for at once.
     pub hard_room: f64,
@@ -104,6 +114,9 @@ pub struct Tuning {
     pub worst_base: f64,
     pub worst_growth: f64,
     pub nominal_growth: f64,
+    /// How slowly the nominal forecast believes a far lead easing off its brake (s); harder braking
+    /// counts at once. One that eases for a moment and brakes again is followed as one brake.
+    pub ease_lag: f64,
     /// A brake still being pressed harder will get harder.
     pub jerk_trust: f64,
     pub jerk_dead: f64,
@@ -142,7 +155,12 @@ impl Tuning {
         floor_high: 0.80,
         hard: 150.,
         hard_base: 4.5,
+        near_stop: 0.6,
+        soft_stop: 0.9,
+        near_speed: 2.,
         hard_speed: 0.25,
+        far_from: 2.7,
+        far_width: 0.4,
         hard_room: 0.2,
         hard_min: 2.8,
         landing: 8.,
@@ -166,6 +184,7 @@ impl Tuning {
         worst_base: 2.5,
         worst_growth: 3.,
         nominal_growth: 1.,
+        ease_lag: 0.5,
         jerk_trust: 0.4,
         jerk_dead: 0.5,
         hard_extra: 1.,
@@ -211,15 +230,18 @@ struct Belief {
     braking: f64,
     previous_accel: f64,
     jerk: f64,
+    /// Lead acceleration with its brake release lagged (`ease_lag`).
+    eased: f64,
 }
 
 impl Belief {
-    fn observe(&mut self, lead: &Lead, dt: f64) {
+    fn observe(&mut self, lead: &Lead, ease_lag: f64, dt: f64) {
         let al = lead.a_lead_k;
         if self.track != Some(lead.radar_track_id) {
             *self = Self {
                 track: Some(lead.radar_track_id),
                 previous_accel: al,
+                eased: al,
                 ..Self::default()
             };
         }
@@ -227,6 +249,8 @@ impl Belief {
         self.braking += (w - (1. - w) * self.braking / 1.5) * dt;
         self.jerk += ((al - self.previous_accel) / dt.max(1e-3) - self.jerk) * (dt / 0.15).min(1.);
         self.previous_accel = al;
+        let lag = ease_lag * (1. - smoothstep(al / 0.5));
+        self.eased = al.min(self.eased + (al - self.eased) * (dt / lag.max(dt)).min(1.));
     }
 }
 
@@ -271,6 +295,11 @@ fn usable(lead: &Lead) -> bool {
 
 fn floor_time(lead_speed: f64, follow: f64, t: &Tuning) -> f64 {
     interp(lead_speed, &[8., 20.], &[t.floor_low, t.floor_high]).unwrap_or(t.floor_high) * follow
+}
+
+/// 0 at an ordinary time gap, 1 when the lead is far off in time.
+fn far_off(lead: &Lead, speed: f64, t: &Tuning) -> f64 {
+    smoothstep((lead.d_rel / speed.max(1.) - t.far_from) / t.far_width)
 }
 
 /// 0 at rest, 1 from walking pace.
@@ -354,7 +383,7 @@ impl GapControl {
         }
         for (belief, lead) in self.beliefs.iter_mut().zip(leads) {
             match lead {
-                Some(lead) => belief.observe(lead, dt),
+                Some(lead) => belief.observe(lead, t.ease_lag * far_off(lead, v, &t), dt),
                 None => *belief = Belief::default(),
             }
         }
@@ -418,10 +447,11 @@ impl GapControl {
             main.gap + main.nominal_x[i] - base_x[i] - stop - t.target_margin * margins[i]
         });
         let gap_err: Vector = std::array::from_fn(|i| room[i] - gap_time * base_v[i]);
-        // A braking lead is matched as it slows; otherwise spare room may be closed first.
-        // One that is all but stopped has nothing left to brake.
+        // A braking lead is matched as it slows, unless it is far off; otherwise spare room may be
+        // closed first. One that is all but stopped has nothing left to brake.
         let settled = (1. - smoothstep((-lead.a_lead_k - 0.3) / 0.5) * moving(lead.v_lead))
             * (1. - smoothstep((lead.v_lead - t.approach_lead) / 6.));
+        let far = far_off(lead, v, &t);
         let coast = t.coast + t.coast_room * settled;
         curve::add_transpose(&mut gq, &ka, &[-t.accel * a0; N]);
         curve::add_transpose(&mut gq, &kg, &gap_err.map(|e| t.centre * e));
@@ -434,18 +464,23 @@ impl GapControl {
             let Some(f) = f else { continue };
             let tf = floor_time(f.lead_speed, follow, &t);
             kf[k] = curve::combine(&kx, tf, &kv);
-            let want = stop + t.pad * margin + tf * vd;
-            let room = (f.gap - 0.3 - t.cutin_share * (f.gap - stop).max(0.))
-                .max((stop + 0.2).min(f.gap - 0.3));
+            // Where braking gently from here would leave the car, within the allowance.
+            let near = (f.gap + f.worst_x[N - 1] - vd * vd / (2. * t.soft_stop))
+                .max(t.near_stop * stop + t.pad)
+                .min(stop);
+            let near = near + (stop - near) * smoothstep((v - t.near_speed) / 3.);
+            let want = near + t.pad * margin + tf * vd;
+            let room = (f.gap - 0.3 - t.cutin_share * (f.gap - near).max(0.))
+                .max((near + 0.2).min(f.gap - 0.3));
             let relax = (want - room).max(0.);
             floors[k] = std::array::from_fn(|i| {
-                stop + t.pad * margins[i] + tf * base_v[i] - f.gap - f.nominal_x[i] + base_x[i]
+                near + t.pad * margins[i] + tf * base_v[i] - f.gap - f.nominal_x[i] + base_x[i]
                     - relax
             });
             let cap_gap = (f.gap - t.hard_room).max(t.hard_min);
             hards[k] = std::array::from_fn(|i| {
-                let base = stop.min(t.hard_base)
-                    + (t.hard_base - stop).max(0.) * smoothstep(pace[i] / t.hard_fade);
+                let base = near.min(t.hard_base)
+                    + (t.hard_base - near).max(0.) * smoothstep(pace[i] / t.hard_fade);
                 (base + t.hard_speed * f.worst_v[i]).min(cap_gap) - f.gap - f.worst_x[i] + base_x[i]
             });
         }
@@ -461,7 +496,12 @@ impl GapControl {
             // Speed over the lead that the room left on this curve allows.
             let allowed: Vector = std::array::from_fn(|i| {
                 let vl = main.nominal_v[i];
-                settled * approach_speed(room[i] - mx[i] - gap_time * vl, vl, &t)
+                let nominal = approach_speed(room[i] - mx[i] - gap_time * vl, vl, &t);
+                // The same if the lead brakes on as hard as is credible.
+                let worst = main.worst_v[i];
+                let left = room[i] + main.worst_x[i] - main.nominal_x[i] - mx[i] - gap_time * worst;
+                let sure = (worst + approach_speed(left, worst, &t) - vl).clamp(0., nominal);
+                settled * nominal + (1. - settled) * far * sure
             });
             let extra = (t.closing - t.opening).max(0.);
             let mut w = [0.; N];
@@ -604,8 +644,8 @@ impl GapControl {
         let vl = lead.v_lead.max(0.);
         let gap = lead.d_rel + (vl - v) * t.delay;
         let vld = (vl + al.min(0.) * t.delay).max(0.);
-        let nominal_accel = al * smoothstep(al.abs() / t.lead_dead_zone);
-        let hold = if al < 0. {
+        let nominal_accel = b.eased * smoothstep(b.eased.abs() / t.lead_dead_zone);
+        let hold = if b.eased < 0. {
             1. + t.nominal_growth * b.braking + 2. * (b.braking - 1.5).max(0.).powi(2)
         } else {
             // Far behind, a wrong guess costs nothing yet; close up it swings the request.

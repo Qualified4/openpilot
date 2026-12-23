@@ -12,17 +12,44 @@ const RADAR_TAU_KNOWN: f64 = 0.3;
 const RADAR_TAU_QUIET: f64 = 1.5;
 /// Decay used while the model's braking is carried in full.
 const HELD_TAU: f64 = 0.4;
+/// Time over which the model's braking comes in or goes out for a lead already followed (s).
+const SHIFT_TIME: f64 = 0.5;
 const MIN_PROBABILITY: f64 = 0.5;
 
 fn unit(value: f64) -> f64 {
     value.clamp(0., 1.)
 }
 
-/// The radar input for the longitudinal MPC, or `None` when the published radar lead stands as is.
-pub fn mpc_radar(enabled: bool, radar: &Radar, model: &Model) -> Option<Radar> {
-    if !enabled {
-        return None;
+/// How much of the model's braking the radar lead `track` carries now (0..1). It moves gradually:
+/// the distance check and the radar decay both switch, and the request must not follow the switch.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VisionLead {
+    track: Option<i32>,
+    strength: f64,
+}
+
+impl VisionLead {
+    /// The radar input for the planner, or `None` when the published radar lead stands as is.
+    pub fn radar(&mut self, enabled: bool, radar: &Radar, model: &Model, dt: f64) -> Option<Radar> {
+        let lead = radar.lead_one;
+        if !enabled || !lead.status || !lead.radar {
+            *self = Self::default();
+            return None;
+        }
+        let wanted = evidence(radar, model).unwrap_or(0.);
+        if self.track == Some(lead.radar_track_id) {
+            let step = dt / SHIFT_TIME;
+            self.strength += (wanted - self.strength).clamp(-step, step);
+        } else {
+            self.track = Some(lead.radar_track_id);
+            self.strength = wanted;
+        }
+        apply(radar, model, self.strength)
     }
+}
+
+/// The share of the model's braking that this frame alone supports.
+fn evidence(radar: &Radar, model: &Model) -> Option<f64> {
     let lead = radar.lead_one;
     let vision = model.leads_v3.first()?;
     let distance = *vision.x.first()?;
@@ -45,9 +72,20 @@ pub fn mpc_radar(enabled: bool, radar: &Radar, model: &Model) -> Option<Radar> {
     {
         return None;
     }
-    let strength = unit((VISION_BRAKE_START - braking) / (VISION_BRAKE_START - VISION_BRAKE_FULL))
-        * unit((lead.a_lead_tau - RADAR_TAU_KNOWN) / (RADAR_TAU_QUIET - RADAR_TAU_KNOWN));
-    if strength <= 0. {
+    Some(
+        unit((VISION_BRAKE_START - braking) / (VISION_BRAKE_START - VISION_BRAKE_FULL))
+            * unit((lead.a_lead_tau - RADAR_TAU_KNOWN) / (RADAR_TAU_QUIET - RADAR_TAU_KNOWN)),
+    )
+}
+
+fn apply(radar: &Radar, model: &Model, strength: f64) -> Option<Radar> {
+    let lead = radar.lead_one;
+    let braking = *model.leads_v3.first()?.a.first()?;
+    if strength <= 0.
+        || !braking.is_finite()
+        || !lead.a_lead_k.is_finite()
+        || braking >= lead.a_lead_k
+    {
         return None;
     }
     let mut adjusted = *radar;
@@ -92,9 +130,11 @@ mod tests {
             }],
             ..Model::default()
         };
-        mpc_radar(true, &radar, &model).map_or((a_lead_k, tau), |out| {
-            (out.lead_one.a_lead_k, out.lead_one.a_lead_tau)
-        })
+        VisionLead::default()
+            .radar(true, &radar, &model, 0.05)
+            .map_or((a_lead_k, tau), |out| {
+                (out.lead_one.a_lead_k, out.lead_one.a_lead_tau)
+            })
     }
 
     /// Golden values from the Python prototype `rule()` in j2-vision-lead/scripts/j2sim.py with
@@ -125,6 +165,43 @@ mod tests {
             },
             ..Radar::default()
         };
-        assert!(mpc_radar(true, &radar, &Model::default()).is_none());
+        assert!(VisionLead::default()
+            .radar(true, &radar, &Model::default(), 0.05)
+            .is_none());
+    }
+
+    /// 07:31:59 on 2026-12-23: the model's distance crossed the 15% check back and forth.
+    #[test]
+    fn crossing_the_distance_check_does_not_step_the_lead() {
+        let mut vision = VisionLead::default();
+        let mut last: Option<f64> = None;
+        for tick in 0..60 {
+            let radar = Radar {
+                lead_one: Lead {
+                    status: true,
+                    radar: true,
+                    radar_track_id: 36,
+                    d_rel: 36.,
+                    a_lead_k: -0.5,
+                    a_lead_tau: 1.5,
+                    ..Lead::default()
+                },
+                ..Radar::default()
+            };
+            let model = Model {
+                leads_v3: vec![ModelLead {
+                    prob: 0.98,
+                    x: vec![if tick / 6 % 2 == 0 { 41.3 } else { 41.5 }],
+                    a: vec![-1.3],
+                    ..ModelLead::default()
+                }],
+                ..Model::default()
+            };
+            let accel = vision
+                .radar(true, &radar, &model, 0.05)
+                .map_or(-0.5, |out| out.lead_one.a_lead_k);
+            assert!(last.is_none_or(|last| (accel - last).abs() < 0.1));
+            last = Some(accel);
+        }
     }
 }

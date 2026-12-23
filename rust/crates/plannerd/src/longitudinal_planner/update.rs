@@ -3,7 +3,7 @@ use crate::{
     lead_obstacles, longitudinal_mpc, standstill_planning,
     turn_accel::{self, TurnInput},
     types::PlannerMode,
-    vision_lead, Error,
+    Error,
 };
 use num_traits::ToPrimitive;
 use openpilot_control_policy::math::{clip, maximum, minimum};
@@ -144,10 +144,11 @@ impl LongitudinalPlanner {
         );
         self.set_speed_filter(anchored_speed);
         self.desired_acceleration = anchored_accel;
-        let vision_radar = vision_lead::mpc_radar(
+        let vision_radar = self.vision_lead.radar(
             carrot.config.vision_lead_decel,
             input.carrot.radar,
             input.carrot.model,
+            self.dt,
         );
         self.release_bump_brake(
             input,
@@ -182,8 +183,8 @@ impl LongitudinalPlanner {
             None
         };
         turn_limits[0] = minimum(turn_limits[0], self.desired_acceleration + 0.05);
-        turn_limits[1] =
-            lead_obstacles::apply_predecel(turn_limits[1], self.desired_acceleration, cutin);
+        turn_limits[1] = maximum(turn_limits[1], self.desired_acceleration - 0.05);
+        let eased = lead_obstacles::predecel_request(self.desired_acceleration, cutin);
         turn_limits[1] = standstill_planning::stopping_queue_settle_cap(
             turn_limits[1],
             self.desired_acceleration,
@@ -202,6 +203,7 @@ impl LongitudinalPlanner {
             && !car.gas_pressed
             && !input.force_deceleration
             && turn_limits[1] > 0.
+            && cutin.is_none()
             && !self.should_stop;
         self.mpc.acceleration_limits(turn_limits[0], turn_limits[1]);
         self.mpc
@@ -254,6 +256,8 @@ impl LongitudinalPlanner {
             mono_clock,
         )?;
         self.targets(input, carrot, reset, follow)?;
+        self.target_acceleration = minimum(self.target_acceleration, eased);
+        self.desired_acceleration = minimum(self.desired_acceleration, eased);
         if follow {
             self.follow_lead(&lead_radar, input, carrot);
         } else {

@@ -75,10 +75,37 @@ pub fn predecel_limit(lead: &Lead) -> Option<f64> {
     Some(-0.65 + fraction * (-0.25 - (-0.65)))
 }
 
-pub fn apply_predecel(maximum_accel: f64, desired_accel: f64, limit: Option<f64>) -> f64 {
-    let (requested, step) = match limit {
-        Some(limit) => (minimum(maximum_accel, limit), 0.15),
-        None => (maximum_accel, 0.05),
-    };
-    maximum(requested, desired_accel - step)
+/// The most the plan may ask for while a car beside us may cut in: `limit`, reached in steps from
+/// `desired_accel`. This bounds the request itself. As an acceleration limit of the MPC it would
+/// also cap the speed planned for every later second, and the plan would brake far below it.
+pub fn predecel_request(desired_accel: f64, limit: Option<f64>) -> f64 {
+    limit.map_or(f64::INFINITY, |limit| maximum(limit, desired_accel - 0.05))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 000004f5 07:39:44: a car passed at 2.2 m in the next lane and the plan braked at -1.55.
+    #[test]
+    fn a_car_beside_us_never_asks_for_more_than_the_limit() {
+        let beside = Lead {
+            status: true,
+            radar: true,
+            d_rel: 2.23,
+            v_rel: -2.14,
+            score: 0.84,
+            ..Lead::default()
+        };
+        let limit = predecel_limit(&beside);
+        assert_eq!(limit, Some(-0.65));
+        let mut request = -0.42;
+        for _ in 0..40 {
+            let next = predecel_request(request, limit);
+            assert!((next - request).abs() <= 0.05 + 1e-12);
+            request = next;
+        }
+        assert_eq!(request, -0.65);
+        assert_eq!(predecel_request(-2., None), f64::INFINITY);
+    }
 }

@@ -607,3 +607,84 @@ fn the_request_never_steps_through_a_stop_and_go() {
         assert!(gap > 2.7, "{gap}");
     }
 }
+
+/// Hardest request and the gap at rest for a car that reaches a stopped lead at `speed`.
+fn late_arrival(near_stop: f64, gap: f64, speed: f64) -> (f64, f64) {
+    let none = Lead::default();
+    let mut gc = GapControl::with_tuning(Tuning {
+        near_stop,
+        ..Tuning::DEFAULT
+    });
+    gc.reset(-0.3);
+    let (mut gap, mut v, mut a, mut hardest) = (gap, speed, -0.3, 0.0_f64);
+    for _ in 0..400 {
+        let l = lead(gap, 0., 0.);
+        let mut i = input([&l, &none], v, 1.);
+        i.ego_accel = a;
+        let out = gc.update(&i).unwrap();
+        hardest = hardest.min(out.accel);
+        a += (out.accel - a) * 0.05 / 0.3;
+        v = (v + a * 0.05).max(0.);
+        gap -= v * 0.05;
+    }
+    assert_eq!(v, 0.);
+    (hardest, gap)
+}
+
+#[test]
+fn a_late_stop_uses_the_allowance_instead_of_braking_hard() {
+    let share = Tuning::DEFAULT.near_stop;
+    for (gap, speed, softer) in [(6.5, 3., 0.3), (4.2, 1.5, 0.1), (3.8, 1.5, 0.1)] {
+        let (full, _) = late_arrival(1., gap, speed);
+        let (hardest, rest) = late_arrival(share, gap, speed);
+        assert!(hardest > full + softer, "{gap} m: {full} then {hardest}");
+        assert!(rest > share * 3.5, "{gap} m at {speed} m/s: {rest} m");
+    }
+    // With room to stop gently the stop distance itself is still the target.
+    let (_, rest) = late_arrival(share, 6.5, 1.5);
+    assert!(rest > 3.4, "{rest}");
+}
+
+/// Requests behind a lead that brakes from 12.6 m/s with `lead_accel(t)`, 61 m ahead of 17.2 m/s.
+fn far_braking_lead(lead_accel: impl Fn(f64) -> f64) -> Vec<f64> {
+    let none = Lead::default();
+    let mut gc = GapControl::default();
+    gc.reset(-0.5);
+    let (mut gap, mut v, mut vl, mut a) = (61., 17.2, 12.6, -0.5);
+    let mut requests = Vec::new();
+    for k in 0..140 {
+        let al = lead_accel(k as f64 * 0.05);
+        let l = lead(gap, vl, al);
+        let mut i = input([&l, &none], v, 0.5);
+        i.ego_accel = a;
+        let out = gc.update(&i).unwrap();
+        requests.push(out.accel);
+        a += (out.accel - a) * 0.05 / 0.3;
+        v += a * 0.05;
+        vl = (vl + al * 0.05).max(0.);
+        gap += (vl - v) * 0.05;
+    }
+    requests
+}
+
+#[test]
+fn a_far_lead_that_pauses_its_brake_is_followed_in_one_stroke() {
+    // 000004f5 07:31:54: brakes to -1.8 for 3 s, eases to -0.2 for a moment, brakes again.
+    let knots = [0., 0.5, 2.8, 4.7, 4.9, 5.4, 7.];
+    let accels = [-0.5, -1.6, -1.8, -0.25, -0.25, -1., -1.15];
+    let requests =
+        far_braking_lead(|t| openpilot_control_policy::math::interp(t, &knots, &accels).unwrap());
+    let (deepest, hardest) = requests
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap();
+    assert!(*hardest > -1.95, "{hardest}");
+    let mut eased = *hardest;
+    let mut again = 0.0_f64;
+    for request in &requests[deepest..] {
+        eased = eased.max(*request);
+        again = again.max(eased - request);
+    }
+    assert!(again < 0.15, "eased and braked again by {again}");
+}
