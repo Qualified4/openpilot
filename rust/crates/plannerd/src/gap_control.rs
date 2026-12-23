@@ -233,6 +233,8 @@ pub struct Input<'a> {
     pub plan: f64,
     /// The driver is on the accelerator: follow the real car, request nothing.
     pub gas: bool,
+    /// The plan itself asks for a stop this tick.
+    pub plan_stops: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -357,6 +359,8 @@ pub struct GapControl {
     accel: f64,
     jerk: Vector,
     hold: bool,
+    /// A stop, the plan's or the hold's, has lasted since the car took it over at `roll_speed`.
+    handed_over: bool,
     beliefs: [Belief; 2],
     pub crash_count: u64,
 }
@@ -374,6 +378,7 @@ impl GapControl {
             accel: 0.,
             jerk: [0.; N],
             hold: false,
+            handed_over: false,
             beliefs: [Belief::default(); 2],
             crash_count: 0,
         }
@@ -384,6 +389,7 @@ impl GapControl {
         self.accel = if accel.is_finite() { accel } else { 0. };
         self.jerk = [0.; N];
         self.hold = false;
+        self.handed_over = false;
         self.beliefs = [Belief::default(); 2];
         self.crash_count = 0;
     }
@@ -425,6 +431,7 @@ impl GapControl {
             self.accel = input.ego_accel.min(input.plan.max(input.ego_accel));
             self.jerk = [0.; N];
             self.hold = false;
+            self.handed_over = false;
             self.crash_count = 0;
             return None;
         }
@@ -641,6 +648,8 @@ impl GapControl {
         // A car already standing a little further back stays there; it does not creep up.
         let close = lead.d_rel < desired + if v < 0.05 { 1.8 } else { 1. };
         let held = self.hold;
+        // Well above the entry speed, so that a noisy wheel speed does not end it.
+        let hold_speed = t.roll_speed + 0.2;
         // Leave only on clear evidence: the lead drives off or the gap opens well past target.
         // A lead creeping forward at walking pace is not leaving unless it pulls away firmly.
         let pull = ((lead.a_lead_k - t.release_accel_low)
@@ -648,13 +657,21 @@ impl GapControl {
             .clamp(0., 1.);
         let release = t.release_speed * (2. - pull);
         self.hold = if held {
-            // Well above the entry speed, so that a noisy wheel speed does not end it.
-            v < t.roll_speed + 0.2 && lead.v_lead <= release && lead.d_rel < desired + 2.
+            v < hold_speed && lead.v_lead <= release && lead.d_rel < desired + 2.
         } else {
             let roll_out = v * v / (2. * -t.roll_accel) + t.roll_room;
             let arrived = v < 0.05 || lead.d_rel - stop < roll_out;
-            v < t.roll_speed && stopped_lead && close && arrived && a0 + j0 * dt <= 0.05
+            let starts = v < t.roll_speed && arrived && a0 + j0 * dt <= 0.05;
+            // The plan's own stop may end before the hold is due. The car already owns that stop,
+            // so the hold takes it over at once instead of letting it be asked for twice.
+            let takes_over = self.handed_over
+                && !input.plan_stops
+                && v < hold_speed
+                && a0.max(a0 + j0 * dt) < 0.;
+            stopped_lead && close && (starts || takes_over)
         };
+        self.handed_over =
+            (input.plan_stops || self.hold) && (self.handed_over || v < t.roll_speed);
         // Grip on the hold's brake: whole behind a stopped lead, gone when the lead is on its way.
         // With the car at rest that brake is not motion any more, so it is shed ahead of the start.
         let soon = (lead.v_lead + lead.a_lead_k.max(0.) * t.delay) / release;

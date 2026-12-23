@@ -339,6 +339,7 @@ impl LongitudinalPlanner {
             dt: self.dt,
             plan,
             gas: car.gas_pressed,
+            plan_stops: self.should_stop,
         }) else {
             return;
         };
