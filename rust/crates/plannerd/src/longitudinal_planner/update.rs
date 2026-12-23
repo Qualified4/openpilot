@@ -184,7 +184,6 @@ impl LongitudinalPlanner {
         };
         turn_limits[0] = minimum(turn_limits[0], self.desired_acceleration + 0.05);
         turn_limits[1] = maximum(turn_limits[1], self.desired_acceleration - 0.05);
-        let eased = lead_obstacles::predecel_request(self.desired_acceleration, cutin);
         turn_limits[1] = standstill_planning::stopping_queue_settle_cap(
             turn_limits[1],
             self.desired_acceleration,
@@ -255,9 +254,16 @@ impl LongitudinalPlanner {
             },
             mono_clock,
         )?;
+        let previous = self.target_acceleration;
         self.targets(input, carrot, reset, follow)?;
-        self.target_acceleration = minimum(self.target_acceleration, eased);
-        self.desired_acceleration = minimum(self.desired_acceleration, eased);
+        if reset || car.gas_pressed {
+            self.predecel = lead_obstacles::Predecel::default();
+        }
+        let cap = self
+            .predecel
+            .update(self.target_acceleration, previous, cutin, self.dt);
+        self.target_acceleration = minimum(self.target_acceleration, cap);
+        self.desired_acceleration = minimum(self.desired_acceleration, cap);
         if follow {
             self.follow_lead(&lead_radar, input, carrot);
         } else {

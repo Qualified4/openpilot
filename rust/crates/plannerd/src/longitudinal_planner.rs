@@ -92,6 +92,7 @@ pub struct LongitudinalPlanner {
     bump_released: Option<u32>,
     gap_control: crate::gap_control::GapControl,
     vision_lead: crate::vision_lead::VisionLead,
+    predecel: crate::lead_obstacles::Predecel,
 }
 
 impl LongitudinalPlanner {
@@ -112,6 +113,7 @@ impl LongitudinalPlanner {
             bump_released: None,
             gap_control: crate::gap_control::GapControl::default(),
             vision_lead: crate::vision_lead::VisionLead::default(),
+            predecel: crate::lead_obstacles::Predecel::default(),
             vehicle,
             mpc: LongitudinalMpc::load(directory, crate::types::PlannerMode::Acc, dt)?,
             fcw: false,
