@@ -119,6 +119,10 @@ It is therefore not the actual moving following distance. Its direct effect is c
 
 When stopping behind a lead this value is the target. If the car arrives so late that meeting it would take more than about 0.9 m/s² of braking, it rolls in to as little as 60% of the setting and stops gently instead (2.1 m for 3.5 m, 2.4 m for 4.0 m). Braking to avoid a collision, for a lead that stops suddenly or cuts in, takes priority.
 
+Hyundai, Kia and Genesis cars that use the CAN-FD stopping control hand the stop to the car below about 0.5 m/s, and slow down at about 0.38 m/s² on level road until then. The car itself decides when its brake lamps light.
+
+When a lead at road speed slows down moderately and there is about a second or more of room beyond the target distance, the car first slows down lightly and uses that room. It brakes harder at once when the lead brakes hard or the room shrinks. There is no setting for this.
+
 ### `StoppingAccel` · Stopping acceleration
 
 Default `-50`, range `-100 to -50`, step `10`. `-50` means `-0.50 m/s²`; `-100` means `-1.00 m/s²`. It is used across brands when openpilot controls longitudinal motion and does not directly control stock ACC longitudinal operation.

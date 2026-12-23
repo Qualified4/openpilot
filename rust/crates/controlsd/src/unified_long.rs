@@ -1,6 +1,6 @@
 //! Continuous longitudinal trajectory and physical envelope from ccnc-hda1 unified_long.py.
 use crate::longitudinal::State;
-use openpilot_control_policy::math::uphill_gravity;
+use openpilot_control_policy::math::{uphill_gravity, STOP_ACCEL};
 
 #[cfg(test)]
 #[path = "unified_long_golden.rs"]
@@ -8,12 +8,12 @@ mod golden;
 
 pub(crate) const DEFAULT_STOP_DISTANCE: f64 = 4.;
 pub(crate) const MIN_SAFE_STOP_DISTANCE: f64 = 2.5;
-const A_HYD_LAMP_FLOOR: f64 = -0.30;
 const STOP_TOLERANCE_MARGIN: f64 = 0.50;
 const STOP_RESPONSE_LAG: f64 = 0.25;
 const STOP_MARGIN_MIN_AVAIL: f64 = 0.15;
 const V_EASE_START: f64 = 2.20;
-const V_EASE_END: f64 = 0.20;
+/// card sends StopReq from here down, so the easing is complete by then.
+const V_EASE_END: f64 = 0.50;
 const V_EASE_MIN: f64 = 0.18;
 const V_BREAKAWAY: f64 = 0.04;
 const SCURVE_RAMP_TIME: f64 = 0.45;
@@ -201,7 +201,7 @@ impl UnifiedLongController {
         }
 
         let g_up = uphill_gravity(i.pitch_rad);
-        let a_lamp = A_HYD_LAMP_FLOOR - g_up;
+        let a_lamp = STOP_ACCEL - g_up;
         let margins = i.stop_margins();
         let a_req_hard = margins.map_or(-1e9, |d| -(v * v) / (2. * f64::max(d[0], 0.05)));
         let d_avail_tol = margins.map(|d| d[1] - v * STOP_RESPONSE_LAG);

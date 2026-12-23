@@ -428,6 +428,53 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_reaches_the_handover_speed_at_the_shared_braking() {
+        let mut unified = UnifiedLongController::default();
+        unified.sync_external_state(-1.2, false);
+        let (mut speed, mut last, mut largest) = (2.4, -1.2, 0.0_f64);
+        while speed > 0.45 {
+            let out = unified.update(&UnifiedLongInput {
+                active: true,
+                dt: 0.01,
+                v_ego: speed,
+                a_ego: last,
+                a_des: -1.2,
+                a_target: -1.2,
+                v_target_now: 0.,
+                j_target_now: 0.,
+                accel_min: -4.,
+                accel_max: 2.,
+                should_stop: true,
+                soft_hold: false,
+                brake_pressed: false,
+                gas_pressed: false,
+                cruise_standstill: false,
+                fcw: false,
+                has_lead: true,
+                d_rel: 12.,
+                v_lead: 0.,
+                pitch_rad: 0.,
+                is_e2e_stop: false,
+                plan_stop_dist: None,
+                stopping_accel_cfg: -0.5,
+                cp_stop_accel: -2.,
+                cp_stopping_decel_rate: 0.8,
+                cp_starting_state: false,
+                cp_v_starting: 0.1,
+                cp_start_accel: 1.,
+                d_stop_cfg: 3.5,
+                prev_scc_areq_val: 0.,
+            });
+            largest = largest.max((out.a_cmd - last).abs());
+            last = out.a_cmd;
+            speed += last * 0.01;
+        }
+        let shared = openpilot_control_policy::math::STOP_ACCEL;
+        assert!((last - shared).abs() < 1e-6, "{last}");
+        assert!(largest < 0.02, "{largest}");
+    }
+
+    #[test]
     fn stopping_history_tracks_the_sanitized_command() {
         let limits = [-2., 1.];
         let mut last = 0.;

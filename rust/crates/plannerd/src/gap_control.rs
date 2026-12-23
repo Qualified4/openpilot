@@ -13,7 +13,7 @@ pub mod curve;
 
 use crate::lead::Lead;
 use curve::{Matrix, Vector, N, STEP};
-use openpilot_control_policy::math::{interp, smoothstep};
+use openpilot_control_policy::math::{interp, smoothstep, STOP_ACCEL};
 
 /// Cost weights and lead beliefs. Prototype values from DESIGN-V2 §3.2, changed for
 /// item 1186: stronger hard floor (`hard`, `hard_base`), landing weight, launch speed
@@ -77,6 +77,21 @@ pub struct Tuning {
     /// lead that brakes, spare room is still closed as far as its worst credible braking leaves it.
     pub far_from: f64,
     pub far_width: f64,
+    /// While the room beyond the target gap is worth more than `spare_from` seconds (fully after
+    /// `spare_width` more), a lead's braking may first be met gently: the curve counts on braking
+    /// `spare_decel` (m/s^2) harder from `spare_wait` seconds on if it comes to that. Gone by
+    /// `spare_closing` m/s faster than the lead, and as the lead brakes harder than `spare_firm`
+    /// (m/s^2, fades over 1).
+    pub spare_decel: f64,
+    pub spare_wait: f64,
+    /// What deep braking costs more meanwhile, as a multiple of `brake`.
+    pub spare_brake: f64,
+    pub spare_from: f64,
+    pub spare_width: f64,
+    pub spare_closing: f64,
+    pub spare_firm: f64,
+    /// Lead speed from which this fades in over 4 m/s: a slow lead is about to stop.
+    pub spare_lead: f64,
     /// The hard floor never asks for more than the current gap less this much (m), but always
     /// for `hard_min` (m): a close cut-in is braked for at once.
     pub hard_room: f64,
@@ -98,7 +113,7 @@ pub struct Tuning {
     /// Jerk with which a held stop tightens to its brake request.
     pub hold_jerk: f64,
     /// Below this speed (m/s) the car rolls out at `roll_accel` once that uses up the room to the
-    /// stop distance within `roll_room` (m). controlsd and card end a stop at the same -0.30.
+    /// stop distance within `roll_room` (m). controlsd and card end a stop at the same rate.
     pub roll_speed: f64,
     pub roll_accel: f64,
     pub roll_room: f64,
@@ -161,6 +176,14 @@ impl Tuning {
         hard_speed: 0.25,
         far_from: 2.7,
         far_width: 0.4,
+        spare_decel: 1.2,
+        spare_wait: 1.5,
+        spare_brake: 3.,
+        spare_from: 0.9,
+        spare_width: 0.4,
+        spare_closing: 10.,
+        spare_firm: 1.8,
+        spare_lead: 8.,
         hard_room: 0.2,
         hard_min: 2.8,
         landing: 8.,
@@ -174,7 +197,7 @@ impl Tuning {
         release_jerk: 2.,
         hold_jerk: 0.7,
         roll_speed: 0.5,
-        roll_accel: -0.3,
+        roll_accel: STOP_ACCEL,
         roll_room: 0.3,
         grip_from: 0.15,
         grip_width: 0.3,
@@ -302,6 +325,16 @@ fn far_off(lead: &Lead, speed: f64, t: &Tuning) -> f64 {
     smoothstep((lead.d_rel / speed.max(1.) - t.far_from) / t.far_width)
 }
 
+/// How much of the lead's braking may wait and see (0..1): plenty of room, hardly closing, and the
+/// lead not braking firmly.
+fn spare(lead: &Lead, speed: f64, target: f64, t: &Tuning) -> f64 {
+    let room = (lead.d_rel - target) / speed.max(1.);
+    smoothstep((room - t.spare_from) / t.spare_width)
+        * (1. - smoothstep((speed - lead.v_lead) / t.spare_closing))
+        * (1. - smoothstep(-lead.a_lead_k - t.spare_firm))
+        * smoothstep((lead.v_lead - t.spare_lead) / 4.)
+}
+
 /// 0 at rest, 1 from walking pace.
 fn moving(speed: f64) -> f64 {
     smoothstep((speed - 0.5) / 2.5)
@@ -411,6 +444,13 @@ impl GapControl {
             run += base_v[i] * STEP;
             base_x[i] = run;
         }
+        // Metres and m/s that braking `spare_decel` harder from `spare_wait` seconds on would still
+        // take off, granted to each lead's demands as far as its room lets them wait.
+        let target = stop + t.target_margin + gap_time * v;
+        let calm = leads.map(|lead| lead.map_or(0., |lead| spare(lead, v, target, &t)));
+        let late: Vector = std::array::from_fn(|i| (tg[i] - t.spare_wait).max(0.));
+        let reserve_x = calm.map(|c| late.map(|s| c * t.spare_decel * s * s / 2.));
+        let reserve_v = late.map(|s| calm[primary] * t.spare_decel * s);
         let fc: [Option<Forecast>; 2] =
             std::array::from_fn(|k| leads[k].map(|lead| self.forecast(k, lead, v, &t)));
         let main = fc[primary].as_ref()?;
@@ -453,6 +493,12 @@ impl GapControl {
             * (1. - smoothstep((lead.v_lead - t.approach_lead) / 6.));
         let far = far_off(lead, v, &t);
         let coast = t.coast + t.coast_room * settled;
+        // The lead that leaves the least to wait for decides.
+        let calmest = (0..2)
+            .filter(|&k| fc[k].is_some())
+            .map(|k| calm[k])
+            .fold(1., f64::min);
+        let brake = t.brake * (1. + t.spare_brake * calmest);
         curve::add_transpose(&mut gq, &ka, &[-t.accel * a0; N]);
         curve::add_transpose(&mut gq, &kg, &gap_err.map(|e| t.centre * e));
 
@@ -476,12 +522,14 @@ impl GapControl {
             floors[k] = std::array::from_fn(|i| {
                 near + t.pad * margins[i] + tf * base_v[i] - f.gap - f.nominal_x[i] + base_x[i]
                     - relax
+                    - reserve_x[k][i]
             });
             let cap_gap = (f.gap - t.hard_room).max(t.hard_min);
             hards[k] = std::array::from_fn(|i| {
                 let base = near.min(t.hard_base)
                     + (t.hard_base - near).max(0.) * smoothstep(pace[i] / t.hard_fade);
                 (base + t.hard_speed * f.worst_v[i]).min(cap_gap) - f.gap - f.worst_x[i] + base_x[i]
+                    - reserve_x[k][i]
             });
         }
 
@@ -501,7 +549,7 @@ impl GapControl {
                 let worst = main.worst_v[i];
                 let left = room[i] + main.worst_x[i] - main.nominal_x[i] - mx[i] - gap_time * worst;
                 let sure = (worst + approach_speed(left, worst, &t) - vl).clamp(0., nominal);
-                settled * nominal + (1. - settled) * far * sure
+                reserve_v[i] + settled * nominal + (1. - settled) * far * sure
             });
             let extra = (t.closing - t.opening).max(0.);
             let mut w = [0.; N];
@@ -550,8 +598,8 @@ impl GapControl {
             let mut y = [0.; N];
             for i in 0..N {
                 if a[i] < -coast {
-                    w[i] += t.brake;
-                    y[i] -= t.brake * (a0 + coast);
+                    w[i] += brake;
+                    y[i] -= brake * (a0 + coast);
                 }
                 if a[i] > cap {
                     w[i] += t.limit;

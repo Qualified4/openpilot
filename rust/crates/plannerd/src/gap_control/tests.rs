@@ -688,3 +688,55 @@ fn a_far_lead_that_pauses_its_brake_is_followed_in_one_stroke() {
     }
     assert!(again < 0.15, "eased and braked again by {again}");
 }
+
+/// Deepest request, smallest gap and largest one-tick step behind a lead at 60 km/h, 41 m ahead,
+/// that brakes with `lead_accel(t)` while we still accelerate towards it.
+fn roomy_braking_lead(tuning: Tuning, lead_accel: impl Fn(f64) -> f64) -> (f64, f64, f64) {
+    let none = Lead::default();
+    let mut gc = GapControl::with_tuning(tuning);
+    gc.reset(0.7);
+    let (mut gap, mut v, mut vl, mut a) = (41., 16.4, 17.9, 0.9);
+    let (mut deepest, mut closest, mut step, mut last) = (0.0_f64, gap, 0.0_f64, 0.7_f64);
+    for k in 0..240 {
+        let al = if vl > 0. {
+            lead_accel(k as f64 * 0.05)
+        } else {
+            0.
+        };
+        let l = lead(gap, vl, al);
+        let mut i = input([&l, &none], v, 1.);
+        i.ego_accel = a;
+        let out = gc.update(&i).unwrap();
+        deepest = deepest.min(out.accel);
+        step = step.max((out.accel - last).abs());
+        last = out.accel;
+        a += (out.accel - a) * 0.05 / 0.3;
+        v = (v + a * 0.05).max(0.);
+        vl = (vl + al * 0.05).max(0.);
+        gap += (vl - v) * 0.05;
+        closest = closest.min(gap);
+    }
+    (deepest, closest, step)
+}
+
+#[test]
+fn a_roomy_gap_meets_a_passing_brake_gently_and_a_lasting_one_in_time() {
+    // 000004f7 20:42:20: the lead sheds 4.5 m/s in 3.5 s and then holds its speed.
+    let passing = |t: f64| if t < 3.5 { -1.3 } else { -0.1 };
+    let without = Tuning {
+        spare_decel: 0.,
+        spare_brake: 0.,
+        ..Tuning::DEFAULT
+    };
+    let (before, _, _) = roomy_braking_lead(without, passing);
+    let (deepest, closest, step) = roomy_braking_lead(Tuning::DEFAULT, passing);
+    assert!(deepest > before + 0.2, "{before} then {deepest}");
+    assert!(closest > 17., "{closest}");
+    assert!(step < 0.1, "{step}");
+    // The same start, but the lead brakes to a stop, gently or turning hard.
+    for hard in [-1.3, -3., -4.] {
+        let lasting = |t: f64| if t < 2. { -1.3 } else { hard };
+        let (_, closest, _) = roomy_braking_lead(Tuning::DEFAULT, lasting);
+        assert!(closest > 2.8, "{hard}: {closest}");
+    }
+}

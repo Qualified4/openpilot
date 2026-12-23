@@ -1,6 +1,6 @@
 use super::{
     fd_stopping::apply_stopping,
-    stopping::{CanfdStopping, ENTRY_SPEED},
+    stopping::{CanfdStopping, OBJECT_SPEED},
     wire::{boolean, get, set, values, CanWriter, Values},
     Error,
 };
@@ -81,7 +81,7 @@ fn apply_signal_stop_object(
         || state.brake_hold
         || state.parking_brake
         || !speeds.iter().all(|value| value.is_finite())
-        || speeds.iter().any(|value| value.abs() > ENTRY_SPEED)
+        || speeds.iter().any(|value| value.abs() > OBJECT_SPEED)
         || input.has_lead
     {
         return Ok(false);

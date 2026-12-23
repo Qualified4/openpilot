@@ -97,6 +97,11 @@ pub fn smoothstep(value: f64) -> f64 {
     u * u * (3. - 2. * u)
 }
 
+/// Level-road braking (m/s^2) a stop ends with. plannerd rolls out at it, controlsd eases to it and
+/// card holds it until StopReq, so the request does not step where one hands over to the next.
+/// At -0.30 the car had dropped its brake lamp request by the end of 13 of 38 logged stops.
+pub const STOP_ACCEL: f64 = -0.38;
+
 pub fn uphill_gravity(pitch_rad: f64) -> f64 {
     if pitch_rad.is_finite() && pitch_rad > 0. {
         0.80_f64.min(9.81 * pitch_rad.sin())

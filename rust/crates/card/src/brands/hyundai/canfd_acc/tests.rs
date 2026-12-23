@@ -104,10 +104,10 @@ fn uphill_precharge_precedes_zero_areq_and_preserves_bypasses() {
         assert!((signal(&writer, &frame, "JerkUpperLimit") - 1.6).abs() < 1e-12);
         input.value_last = value;
     }
-    // Below ENTRY_SPEED (0.18 m/s), transition cleanly to StopReq=1 with aReqValue=0 and JerkLowerLimit=1.
-    state.v_ego = 0.16;
-    state.v_ego_raw = 0.16;
-    state.wheels = [0.16; 4];
+    // Below ENTRY_SPEED, transition cleanly to StopReq=1 with aReqValue=0 and JerkLowerLimit=1.
+    state.v_ego = 0.48;
+    state.v_ego_raw = 0.48;
+    state.wheels = [0.48; 4];
     let frame = send(&mut writer, &state, Some(&mut controller), &input);
     assert_eq!(signal(&writer, &frame, "StopReq"), 1.);
     assert!(signal(&writer, &frame, "aReqValue").abs() < 1e-12);
@@ -190,4 +190,39 @@ fn receding_lead_stop_state_follows_final_admission() {
         assert!((signal(&writer, &frame, "ACC_ObjDist") - 5.1).abs() < 0.051);
         assert!((signal(&writer, &frame, "ACC_ObjRelSpd") - 0.6).abs() <= 0.051);
     }
+}
+
+#[test]
+fn the_signal_stop_object_waits_until_the_car_all_but_stands() {
+    let mut writer = writer();
+    let original = stock(&writer);
+    let mut state = state(&original);
+    let mut controller = CanfdStopping::default();
+    let mut request = input(0.);
+    request.has_lead = false;
+    request.signal_stop_object = true;
+    for (speed, claimed) in [(0.45, false), (0.2, false), (0.17, true)] {
+        state.v_ego = speed;
+        state.v_ego_raw = speed;
+        state.wheels = [speed; 4];
+        let frame = send(&mut writer, &state, Some(&mut controller), &request);
+        assert_eq!(signal(&writer, &frame, "StopReq"), 1., "{speed}");
+        assert_eq!(controller.stop_object_active, claimed, "{speed}");
+    }
+}
+
+#[test]
+fn a_faster_wheel_holds_the_stop_request_back() {
+    let mut writer = writer();
+    let original = stock(&writer);
+    let mut state = state(&original);
+    let mut controller = CanfdStopping::default();
+    state.v_ego = 0.45;
+    state.v_ego_raw = 0.45;
+    state.wheels = [0.45, 0.45, 0.45, 0.52];
+    let frame = send(&mut writer, &state, Some(&mut controller), &input(0.));
+    assert_eq!(signal(&writer, &frame, "StopReq"), 0.);
+    state.wheels = [0.45; 4];
+    let frame = send(&mut writer, &state, Some(&mut controller), &input(0.));
+    assert_eq!(signal(&writer, &frame, "StopReq"), 1.);
 }

@@ -1,19 +1,21 @@
 //! Pinned Hyundai CAN-FD zero-aReq stopping sequence, without release/retry.
-use openpilot_control_policy::math::uphill_gravity;
+use openpilot_control_policy::math::{uphill_gravity, STOP_ACCEL};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 pub const DT: f64 = 0.02;
-pub const ENTRY_SPEED: f64 = 0.18;
+/// The car lights its brake lamps 0.3-0.7 s after StopReq, so ask while it still rolls that long.
+pub const ENTRY_SPEED: f64 = 0.50;
+/// The signal-stop object claims a standing obstacle: only once the car all but stands.
+pub const OBJECT_SPEED: f64 = 0.18;
 pub const FALLBACK_ENTRY_SPEED: f64 = 0.70;
 pub const APPROACH_STALL_TIMEOUT: f64 = 1.5;
 pub const APPROACH_MAX_LOW_SPEED_TIME: f64 = 4.0;
 pub const APPROACH_PROGRESS_DELTA: f64 = 0.03;
 pub const MOVING_SPEED: f64 = 0.10;
-const APPROACH_ACCEL: f64 = -0.30;
 pub const STOP_LOWER_BAND: f64 = 0.20;
 pub const PRECHARGE_CLOSE_LEAD_DIST: f64 = 2.80;
 pub(super) fn approach_accel_floor(pitch_rad: f64) -> f64 {
-    APPROACH_ACCEL - uphill_gravity(pitch_rad)
+    STOP_ACCEL - uphill_gravity(pitch_rad)
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -122,7 +124,6 @@ impl CanfdStopping {
             self.reset();
             return None;
         }
-        let gravity = uphill_gravity(i.pitch_rad);
         if self.phase == StopPhase::Idle {
             if i.speed > ENTRY_SPEED {
                 self.enter(StopPhase::Approach, "stop_requested");
@@ -139,7 +140,7 @@ impl CanfdStopping {
                 self.enter(StopPhase::Request, "entry_speed");
             } else if i.speed <= FALLBACK_ENTRY_SPEED {
                 // Progress-failure safety fallback: if persistent creep or speed-channel
-                // offset prevents reaching ENTRY_SPEED (0.18 m/s), fall back to the
+                // offset prevents reaching ENTRY_SPEED (0.50 m/s), fall back to the
                 // proven FALLBACK_ENTRY_SPEED (0.70 m/s) StopReq=1 handover in finite time.
                 self.low_speed_approach_time += DT;
                 if i.speed <= self.stall_ref_speed - APPROACH_PROGRESS_DELTA {
@@ -183,7 +184,7 @@ impl CanfdStopping {
             });
         }
         // Preserve Python min/max operand order as well as approach braking.
-        let floor = APPROACH_ACCEL - gravity;
+        let floor = approach_accel_floor(i.pitch_rad);
         let raw = if floor < i.accel { floor } else { i.accel };
         let upper = i.previous_value + i.jerk_u * DT;
         let limited = if upper < raw { upper } else { raw };
@@ -204,7 +205,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn approach_stall_fallback_triggers_at_019_mps() {
+    fn approach_stall_fallback_triggers_just_above_entry_speed() {
         let mut s = CanfdStopping::default();
         let mut entered = None;
         for step in 0..100 {
@@ -212,7 +213,7 @@ mod tests {
                 .update(StopInput {
                     active: true,
                     requested: true,
-                    speed: 0.19, // just above ENTRY_SPEED = 0.18 m/s
+                    speed: ENTRY_SPEED + 0.01,
                     held: false,
                     accel: -0.35,
                     previous_value: -0.30,
@@ -228,7 +229,8 @@ mod tests {
                 break;
             }
         }
-        let step = entered.expect("must fall back to StopReq=1 at 0.19 m/s stall");
+        let step =
+            entered.expect("must fall back to StopReq=1 on a stall just above the entry speed");
         assert!(step <= 76, "fallback took too long: step={step}");
         assert_eq!(s.phase, StopPhase::Request);
         assert_eq!(s.reason, "approach_stall_fallback");
