@@ -287,12 +287,14 @@ impl CornerPair {
             }
             self.releasing = false;
         } else if self.limited && tg.corner_set.is_some() && !centre_taken {
-            self.turn_home();
+            // A central target already sent the setting home. Only grow it
+            // when it actually returns from beside a limit.
             if burst {
                 self.limit_fade = 0.0;
-            } else {
+            } else if !self.releasing {
                 self.pop_from(0.0);
             }
+            self.turn_home();
         }
         if (limited || centre_taken) && self.pop_age < Self::POP_DONE {
             self.pop_from(Self::POP_DONE);

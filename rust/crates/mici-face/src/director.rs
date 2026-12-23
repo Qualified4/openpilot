@@ -2876,7 +2876,14 @@ impl Director {
             };
         } else if slowing && (s.source != p.source || camera != was_camera) {
             self.cancel_speed();
-            self.camera = if posted.is_some() && !lower {
+            // carState can clear a school zone before carrotMan retires the HDA
+            // target. Without a new camera, leave the same landed speed in its corner.
+            let school_tail = camera
+                && p.school_braking()
+                && s.camera_limit == 0
+                && target == prev_target
+                && !self.number_up(now);
+            self.camera = if school_tail || (posted.is_some() && !lower) {
                 CameraCue::Corner
             } else {
                 CameraCue::Normal

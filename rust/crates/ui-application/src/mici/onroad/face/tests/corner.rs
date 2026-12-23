@@ -723,6 +723,83 @@ fn the_number_of_a_curve_bursts_in_place_and_leaves_the_set_speed_alone() {
     }
 }
 
+// Segment 4f7/6: carState clears the school zone one sample before carrotMan
+// releases its HDA target. The 31 already landed beside 60 seconds ago.
+#[test]
+fn a_stale_school_target_does_not_relaunch_as_a_camera() {
+    let mut st = Stage::new(60.);
+    let school = Signals {
+        source: Source::School,
+        desired_speed: 31.,
+        camera_limit: 30,
+        navi_posted: 30,
+        navi_bare: true,
+        ..open(60.)
+    };
+    for _ in 0..100 {
+        st.step(school);
+    }
+    assert_eq!(st.rig.targets.corner_target, Some(31));
+    let tail = Signals {
+        source: Source::Hda,
+        camera_limit: 0,
+        navi_posted: 0,
+        navi_bare: false,
+        ..school
+    };
+    let released = Signals {
+        source: Source::Bump,
+        desired_speed: 98.,
+        ..tail
+    };
+    for frame in 0..40 {
+        st.step(if frame == 0 { tail } else { released });
+        assert!(!st.big() && st.rig.v(F::Nm) < 0.02, "frame {frame}");
+        assert_eq!(st.rig.targets.corner_set, Some(60));
+    }
+    assert_eq!(st.rig.targets.corner_target, None);
+}
+
+#[test]
+fn a_camera_released_in_the_centre_fades_clear_of_the_setting() {
+    for hz in [20, 30, 60] {
+        let mut st = Stage::new(60.);
+        let dt = 1. / f64::from(hz);
+        let mut fading = false;
+        for frame in 0..2 * hz {
+            let s = if frame < hz {
+                Signals {
+                    source: Source::Hda,
+                    desired_speed: 31.,
+                    camera_limit: 30,
+                    ..open(60.)
+                }
+            } else {
+                open(60.)
+            };
+            st.now += dt;
+            let out = st.d.step(st.now, s);
+            st.rig.update(dt as f32, st.now as f32, targets(&out, &DAY));
+            if st.rig.limit_exit != openpilot_mici_face::rig::LimitExit::Fading {
+                continue;
+            }
+            let (target, set) = by_colour(&mut st);
+            fading |= !target.is_empty();
+            assert_eq!(set.len(), 2);
+            for a in &target {
+                for b in &set {
+                    assert!(
+                        a.left > b.right || a.baseline < b.baseline - 0.72 * b.size,
+                        "{hz} Hz, frame {frame}: {a:?} {b:?}"
+                    );
+                }
+            }
+            assert_eq!(st.rig.pair.pop, 0.);
+        }
+        assert!(fading, "{hz} Hz");
+    }
+}
+
 // 4f7 segment 6: the school target 31 lands beside the unchanged setting 60.
 #[test]
 fn the_landing_school_target_clears_the_set_speed() {
