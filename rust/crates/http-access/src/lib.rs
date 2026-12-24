@@ -24,6 +24,9 @@ pub fn allowed<B>(request: &Request<B>, path: &str) -> bool {
         // The browser vouches for the page, so a proxy that rewrote `Host` does no harm.
         Ok(Some("same-origin")) => return !null_origin(headers),
         Ok(None | Some("none")) => {}
+        // Browsers can call a page's own WebSocket another site because `wss` is not `https`.
+        // They always send `Origin` with one, so that decides.
+        Ok(Some(_)) if websocket && headers.contains_key(header::ORIGIN) => {}
         // Following a link to a download is not a request made by the other page.
         Ok(Some(_))
             if reads
@@ -237,6 +240,23 @@ mod tests {
             "/api/reboot",
             &[host, ("sec-fetch-site", "none")]
         ));
+    }
+
+    #[test]
+    fn websocket_origin_outranks_fetch_metadata() {
+        let (host, upgrade) = (("host", "car.example.dev"), ("upgrade", "websocket"));
+        for site in ["same-site", "cross-site"] {
+            let site = ("sec-fetch-site", site);
+            let open = |headers: &[(&str, &str)]| {
+                let headers = [&[host, upgrade, site], headers].concat();
+                check(Method::GET, "/ws/terminal_pty", &headers)
+            };
+            assert!(open(&[("origin", "https://car.example.dev")]));
+            assert!(!open(&[("origin", "https://evil.example")]));
+            assert!(!open(&[("origin", "https://sub.car.example.dev")]));
+            assert!(!open(&[("origin", "null")]));
+            assert!(!open(&[]));
+        }
     }
 
     #[test]
