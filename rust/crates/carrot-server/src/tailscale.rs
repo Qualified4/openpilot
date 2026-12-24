@@ -587,18 +587,7 @@ fn valid_post<B>(request: &Request<B>) -> bool {
         .and_then(|s| s.split(';').next())
         .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"));
     json && h.get("sec-fetch-site").is_none_or(|v| v == "same-origin")
-        && h.get(header::ORIGIN).is_some_and(|origin| {
-            origin
-                .to_str()
-                .ok()
-                .and_then(|s| s.parse::<hyper::Uri>().ok())
-                .is_some_and(|uri| {
-                    matches!(uri.scheme_str(), Some("http" | "https"))
-                        && uri.authority().is_some_and(|a| {
-                            h.get(header::HOST).is_some_and(|host| host == a.as_str())
-                        })
-                })
-        })
+        && crate::http_access::origin_is_host(h) == Some(true)
 }
 
 fn parse_change(body: &Value) -> Option<bool> {

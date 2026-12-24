@@ -492,21 +492,7 @@ fn same_origin(request: &Request<RequestBody>) -> bool {
         .and_then(|kind| kind.to_str().ok())
         .and_then(|kind| kind.split(';').next())
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
-    json && headers.get(header::ORIGIN).is_none_or(|origin| {
-        let authority = origin
-            .to_str()
-            .ok()
-            .and_then(|origin| origin.parse::<hyper::Uri>().ok());
-        authority
-            .as_ref()
-            .and_then(hyper::Uri::authority)
-            .is_some_and(|authority| {
-                headers
-                    .get(header::HOST)
-                    .and_then(|host| host.to_str().ok())
-                    == Some(authority.as_str())
-            })
-    })
+    json && crate::http_access::origin_is_host(headers) != Some(false)
 }
 
 fn response(status: StatusCode, value: Json, head: bool) -> Response<Body> {

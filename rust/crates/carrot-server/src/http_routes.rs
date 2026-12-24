@@ -15,6 +15,13 @@ pub(crate) async fn dispatch(
     let path = percent_encoding::percent_decode_str(request.uri().path())
         .decode_utf8_lossy()
         .into_owned();
+    if !crate::http_access::allowed(&request, &path) {
+        return Ok(text(
+            StatusCode::FORBIDDEN,
+            "403: Request from another site refused",
+            head,
+        ));
+    }
     if crate::vision_diag::http::matches(&path) {
         return Ok(crate::vision_diag::http::handle(request, app).await);
     }
