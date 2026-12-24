@@ -22,8 +22,9 @@ impl Renderer {
             return;
         }
         match load_font_with_fallback(self.surface.pin_mut(), Path::new(&dir), "unifont") {
-            Ok(id) => {
-                self.fonts.insert("unifont".to_owned(), id);
+            Ok(font) => {
+                report_fonts(&self.surface, &[("unifont", font)]);
+                self.fonts.insert("unifont".to_owned(), font.id);
             }
             Err(error) => {
                 eprintln!("Deferred unifont load failed, keeping fallback font: {error}");
@@ -150,15 +151,16 @@ fn read_png_dimensions(path: &Path) -> Option<(i32, i32)> {
     Some((w, h))
 }
 
-pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
+/// Parses a `.fnt` file whose shape and image size are what the renderer expects.
+pub(super) fn read_atlas(fnt_path: &Path) -> Option<ffi::FontAtlas> {
     let Ok(meta) = fs::metadata(fnt_path) else {
-        return false;
+        return None;
     };
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FNT_BYTES {
-        return false;
+        return None;
     }
     let Ok(text) = fs::read_to_string(fnt_path) else {
-        return false;
+        return None;
     };
     let mut stage = 0u8; // 0: info -> 1: common -> 2: page -> 3: chars -> 4: char...
     let mut info_size: Option<i32> = None;
@@ -169,25 +171,23 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
     let mut base = None;
     let mut page_file: Option<&str> = None;
     let mut declared_chars = None;
-    let mut valid_char_lines = 0usize;
+    let mut glyphs = Vec::new();
     let mut seen_ids = std::collections::HashSet::new();
 
     for line in text.lines() {
         if line.starts_with("info ") {
             if stage != 0 {
-                return false;
+                return None;
             }
-            let Some(size) = parse_i32_attr(line, "size") else {
-                return false;
-            };
+            let size = parse_i32_attr(line, "size")?;
             if size == 0 || size.checked_abs().is_none_or(|s| s > 4096) {
-                return false;
+                return None;
             }
             info_size = Some(size);
             stage = 1;
         } else if line.starts_with("common ") {
             if stage != 1 {
-                return false;
+                return None;
             }
             line_height = parse_i32_attr(line, "lineHeight");
             base = parse_i32_attr(line, "base");
@@ -197,19 +197,19 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
             stage = 2;
         } else if line.starts_with("page ") {
             if stage != 2 || parse_i32_attr(line, "id") != Some(0) {
-                return false;
+                return None;
             }
             page_file = parse_attr(line, "file");
             stage = 3;
         } else if line.starts_with("chars ") {
             if stage != 3 {
-                return false;
+                return None;
             }
             declared_chars = parse_i32_attr(line, "count");
             stage = 4;
         } else if line.starts_with("char ") {
             if stage != 4 {
-                return false;
+                return None;
             }
             let (Some(_), Some(sw), Some(sh), Some(1), Some(_), Some(_), Some(_)) = (
                 info_size,
@@ -220,7 +220,7 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
                 page_file,
                 declared_chars,
             ) else {
-                return false;
+                return None;
             };
             let (Some(id), Some(x), Some(y), Some(w), Some(h)) = (
                 parse_i32_attr(line, "id"),
@@ -229,45 +229,54 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
                 parse_i32_attr(line, "width"),
                 parse_i32_attr(line, "height"),
             ) else {
-                return false;
+                return None;
             };
             let (Some(xoffset), Some(yoffset), Some(xadvance)) = (
                 parse_i32_attr(line, "xoffset"),
                 parse_i32_attr(line, "yoffset"),
                 parse_i32_attr(line, "xadvance"),
             ) else {
-                return false;
+                return None;
             };
             if parse_i32_attr(line, "page") != Some(0) {
-                return false;
+                return None;
             }
             if !(0..=0x10_FFFF).contains(&id) || !seen_ids.insert(id) {
-                return false;
+                return None;
             }
             let (Some(right), Some(bottom)) = (x.checked_add(w), y.checked_add(h)) else {
-                return false;
+                return None;
             };
             if x < 0 || y < 0 || w < 0 || h < 0 || right > sw || bottom > sh {
-                return false;
+                return None;
             }
             if xoffset.checked_abs().is_none_or(|v| v > MAX_ATLAS_DIM)
                 || yoffset.checked_abs().is_none_or(|v| v > MAX_ATLAS_DIM)
                 || !(0..=MAX_ATLAS_DIM).contains(&xadvance)
             {
-                return false;
+                return None;
             }
-            valid_char_lines += 1;
+            glyphs.push(ffi::AtlasGlyph {
+                value: id,
+                x,
+                y,
+                width: w,
+                height: h,
+                offset_x: xoffset,
+                offset_y: yoffset,
+                advance: xadvance,
+            });
         } else if stage == 4
             && (line.is_empty() || line.starts_with("kernings ") || line.starts_with("kerning "))
         {
             continue;
         } else {
-            return false;
+            return None;
         }
     }
 
     if stage != 4 {
-        return false;
+        return None;
     }
 
     let (
@@ -290,10 +299,10 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
         declared_chars,
     )
     else {
-        return false;
+        return None;
     };
     let Ok(declared_usize) = usize::try_from(declared) else {
-        return false;
+        return None;
     };
     if sw <= 0
         || sh <= 0
@@ -304,9 +313,9 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
         || !(0..=MAX_ATLAS_DIM).contains(&base_val)
         || declared_usize == 0
         || declared_usize > 131_072
-        || valid_char_lines != declared_usize
+        || glyphs.len() != declared_usize
     {
-        return false;
+        return None;
     }
     if png_name.is_empty()
         || png_name.contains('/')
@@ -317,31 +326,83 @@ pub(super) fn validate_atlas_pair(fnt_path: &Path) -> bool {
             .next()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
     {
-        return false;
+        return None;
     }
-    let Some(parent) = fnt_path.parent() else {
-        return false;
-    };
+    let parent = fnt_path.parent()?;
     let png_path = parent.join(png_name);
-    let Some((pw, ph)) = read_png_dimensions(&png_path) else {
-        return false;
-    };
-    pw == sw && ph == sh
+    let (pw, ph) = read_png_dimensions(&png_path)?;
+    if (pw, ph) != (sw, sh) {
+        return None;
+    }
+    Some(ffi::FontAtlas {
+        image: png_path.to_str()?.to_owned(),
+        base_size: lh,
+        width: sw,
+        height: sh,
+        glyphs,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LoadedFont {
+    pub id: u32,
+    method: &'static str,
+}
+
+/// GPU bytes of a font texture, counting its mip levels.
+fn texture_bytes(texture: ffi::FontTexture) -> u64 {
+    const GRAYSCALE: i32 = 1;
+    let pixel = if texture.format == GRAYSCALE { 1 } else { 2 };
+    let side = |full: i32, level: i32| u64::try_from((full >> level).max(1)).unwrap_or(0);
+    (0..texture.mipmaps)
+        .map(|level| side(texture.width, level) * side(texture.height, level) * pixel)
+        .sum()
+}
+
+/// One line naming how each font was uploaded, so a device log shows which path it took.
+pub(super) fn report_fonts(surface: &ffi::Surface, fonts: &[(&str, LoadedFont)]) {
+    let mut total = 0;
+    let mut line = String::from("Font textures:");
+    for (name, font) in fonts {
+        let Ok(texture) = surface.font_texture(font.id) else {
+            continue;
+        };
+        total += texture_bytes(texture);
+        line += &format!(
+            " {name}={} {}x{}x{};",
+            font.method, texture.width, texture.height, texture.mipmaps
+        );
+    }
+    eprintln!("{line} {:.1} MiB", total as f64 / f64::from(1 << 20));
 }
 
 pub(super) fn load_font_with_fallback(
     mut surface: Pin<&mut ffi::Surface>,
     root: &Path,
     name: &str,
-) -> Result<u32, Error> {
+) -> Result<LoadedFont, Error> {
     let (size, mipmaps) = font_size_and_mipmaps(name);
     let fnt = root.join(format!("{name}.fnt"));
-    if validate_atlas_pair(&fnt) {
+    if let Some(atlas) = read_atlas(&fnt) {
+        for (alpha, method) in [(true, "alpha"), (false, "gray-alpha")] {
+            if alpha && !surface.as_mut().alpha_textures() {
+                continue;
+            }
+            match surface.as_mut().font_atlas(&atlas, alpha, mipmaps) {
+                Ok(id) => return Ok(LoadedFont { id, method }),
+                Err(error) => eprintln!("Font {name} not loaded as {method}: {error}"),
+            }
+        }
         let fnt_str = fnt
             .to_str()
             .ok_or(Error::Contract("font path is not UTF-8"))?;
         match surface.as_mut().font(fnt_str, size, &[], true, mipmaps) {
-            Ok(id) => return Ok(id),
+            Ok(id) => {
+                return Ok(LoadedFont {
+                    id,
+                    method: "legacy",
+                })
+            }
             Err(error) => {
                 eprintln!(
                     "Font atlas failed native load ({}), falling back to source font: {error}",
@@ -365,7 +426,11 @@ pub(super) fn load_font_with_fallback(
     let source_str = source
         .to_str()
         .ok_or(Error::Contract("font path is not UTF-8"))?;
-    Ok(surface.font(source_str, size, &points, false, mipmaps)?)
+    let id = surface.font(source_str, size, &points, false, mipmaps)?;
+    Ok(LoadedFont {
+        id,
+        method: "source",
+    })
 }
 
 pub(super) fn font_points(name: &str) -> Vec<i32> {
@@ -411,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn validate_atlas_pair_checks_header_basename_coords_and_png_dimensions() {
+    fn read_atlas_checks_header_basename_coords_and_png_dimensions() {
         let dir = tempfile::tempdir().unwrap();
         let fnt = dir.path().join("Sample.fnt");
         let png = dir.path().join("Sample.png");
@@ -431,7 +496,7 @@ chars count=1
 char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chnl=15
 ";
         fs::write(&fnt, valid_fnt).unwrap();
-        assert!(validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_some());
 
         // Out-of-bounds glyph coordinates rejected.
         fs::write(
@@ -439,33 +504,33 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
             valid_fnt.replace("x=0 y=0 width=20", "x=250 y=0 width=20"),
         )
         .unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_none());
 
         // Path traversal basename rejected.
         fs::write(&fnt, valid_fnt.replace("Sample.png", "../Sample.png")).unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_none());
 
         // Multi-page rejected.
         fs::write(&fnt, valid_fnt.replace("pages=1", "pages=2")).unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_none());
 
         // Missing PNG rejected.
         fs::write(&fnt, valid_fnt).unwrap();
         fs::remove_file(&png).unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_none());
 
         // Restore PNG for Major 3 regression checks:
         fs::write(&png, &png_bytes).unwrap();
         // 1. Declared chars count mismatch (2 vs 1 actual char line).
         fs::write(&fnt, valid_fnt.replace("chars count=1", "chars count=2")).unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_none());
         // 2. i32 overflow on x + width (must return false cleanly, never panic).
         fs::write(
             &fnt,
             valid_fnt.replace("x=0 y=0 width=20", "x=10 y=0 width=2147483647"),
         )
         .unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_none());
         // 3. i32 overflow on y + height (must return false cleanly, never panic).
         fs::write(
             &fnt,
@@ -474,17 +539,17 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
                 .replace("y=0", "y=5"),
         )
         .unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_none());
         // 4. Duplicate glyph id rejected.
         let dup_fnt = format!(
             "{valid_fnt}char id=65 x=20 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chnl=15\n"
         )
         .replace("chars count=1", "chars count=2");
         fs::write(&fnt, dup_fnt).unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_none());
         // 5. Invalid negative xadvance rejected.
         fs::write(&fnt, valid_fnt.replace("xadvance=20", "xadvance=-1")).unwrap();
-        assert!(!validate_atlas_pair(&fnt));
+        assert!(read_atlas(&fnt).is_none());
         // 6. Header out of order (char before chars, common/page swapped, info/common swapped, page/chars swapped) rejected.
         for bad_order in [
             "\
@@ -518,7 +583,7 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
         ] {
             fs::write(&fnt, bad_order).unwrap();
             assert!(
-                !validate_atlas_pair(&fnt),
+                read_atlas(&fnt).is_none(),
                 "must reject out-of-order headers:\n{bad_order}"
             );
         }
@@ -537,7 +602,7 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
             "KaiGenGothicKR-Bold",
         ] {
             assert!(
-                validate_atlas_pair(&fonts.join(format!("{stem}.fnt"))),
+                read_atlas(&fonts.join(format!("{stem}.fnt"))).is_some(),
                 "{stem}.fnt failed validation"
             );
         }
@@ -849,7 +914,7 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
             lines.swap(1, 2);
             fs::write(&fnt_path, format!("{}\n", lines.join("\n"))).unwrap();
             assert!(
-                !validate_atlas_pair(&fnt_path),
+                read_atlas(&fnt_path).is_none(),
                 "swapped common/page Inter-Medium.fnt must be rejected"
             );
 
@@ -897,6 +962,97 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
             );
             let sz = r_def.measure(Font::NormalRaw, "Default Fallback OK", 32.0, 0.0);
             assert!(sz.x > 0.0 && sz.y > 0.0);
+        }
+
+        // 6. Every atlas loading method must keep raylib's glyph metrics and draw the same pixels.
+        {
+            const METHODS: [&str; 3] = ["legacy", "gray-alpha", "alpha"];
+            const LINES: [(&str, f32); 4] = [
+                ("Speed 123 km/h  @#&%$ (){}[]", 14.0),
+                ("AaGgQq 0123456789 .,:;!?+-=/", 40.0),
+                ("한글 설정 값 훑더 English", 48.0),
+                ("88 갑", 176.0),
+            ];
+            let mut r = Renderer::new_window(
+                Window {
+                    config: Config {
+                        big: false,
+                        large_viewport: false,
+                        pc: true,
+                        scale: 1.0,
+                    },
+                    dimensions: (1024.0, 360.0),
+                    title: "AtlasMethodTest".into(),
+                    spinner: true,
+                    language: "ko".into(),
+                },
+                &repo_assets,
+            )
+            .expect("atlas method test renderer init");
+            r.surface.pin_mut().render_target(1024, 360).unwrap();
+            let alpha_supported = r.surface.pin_mut().alpha_textures();
+            for name in [
+                "Inter-Regular",
+                "Pretendard-SemiBold",
+                "KaiGenGothicKR-Bold",
+                "unifont",
+            ] {
+                let path = repo_assets.join(format!("fonts/{name}.fnt"));
+                let atlas = read_atlas(&path).unwrap();
+                let (size, mipmaps) = font_size_and_mipmaps(name);
+                let mut expected: Option<(ffi::FontTexture, Vec<ffi::Point>, Vec<u8>)> = None;
+                for method in METHODS {
+                    if method == "alpha" && !alpha_supported {
+                        eprintln!("alpha atlas not covered: this GL context has no swizzle");
+                        continue;
+                    }
+                    let mut surface = r.surface.pin_mut();
+                    let font = if method == "legacy" {
+                        surface
+                            .as_mut()
+                            .font(path.to_str().unwrap(), size, &[], true, mipmaps)
+                    } else {
+                        surface
+                            .as_mut()
+                            .font_atlas(&atlas, method == "alpha", mipmaps)
+                    }
+                    .unwrap();
+                    let texture = r.surface.font_texture(font).unwrap();
+                    let sizes = LINES
+                        .map(|(text, size)| r.surface.measure(font, text, size, 0.0).unwrap())
+                        .to_vec();
+                    r.begin();
+                    r.clear(0x1020_40FF).unwrap();
+                    let mut y = 4.0;
+                    for (text, size) in LINES {
+                        r.surface
+                            .pin_mut()
+                            .text(font, text, ffi::Point { x: 8.0, y }, size, 0.0, 0xFFC0_80FF)
+                            .unwrap();
+                        y += size * 1.2;
+                    }
+                    r.end();
+                    let pixels = r.surface.capture_pixels().unwrap();
+                    let Some((full, wanted_sizes, wanted)) = &expected else {
+                        assert!(
+                            pixels.chunks(4).any(|pixel| pixel[0] > 200),
+                            "{name} drew nothing"
+                        );
+                        expected = Some((texture, sizes, pixels));
+                        continue;
+                    };
+                    let same = |a: &ffi::Point, b: &ffi::Point| (a.x, a.y) == (b.x, b.y);
+                    assert!(
+                        sizes.iter().zip(wanted_sizes).all(|(a, b)| same(a, b)),
+                        "{name} {method} text size"
+                    );
+                    assert_eq!(texture.mipmaps, full.mipmaps, "{name} {method}");
+                    assert!(texture.height < full.height, "{name} {method}");
+                    let worst = pixels.iter().zip(wanted).map(|(a, b)| a.abs_diff(*b)).max();
+                    eprintln!("{name} {method}: worst channel difference {worst:?}");
+                    assert!(worst <= Some(2), "{name} {method}: {worst:?}");
+                }
+            }
         }
     }
 }

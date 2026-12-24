@@ -18,6 +18,8 @@ struct Vector3;
 struct Camera3D;
 struct TargetInfo;
 struct TexturePaint;
+struct FontAtlas;
+struct FontTexture;
 struct ModelPaint;
 class Points2D {
 public:
@@ -79,7 +81,6 @@ public:
   void text_batch(rust::Str text, rust::Slice<const TextPaint> paints);
   void frame_begin();
   void frame_end();
-  void image_text(Image &image, rust::Str text, TextPaint paint);
   void texture_filter(uint32_t texture, int32_t filter);
   void texture_size(uint32_t texture,int32_t width,int32_t height);
   void uniform_texture(uint32_t shader,rust::Str name,uint32_t texture);
@@ -139,6 +140,9 @@ public:
   void flush_camera();
   uint32_t texture_native(uint32_t texture) const;
   void camera_texture(uint32_t shader, uint32_t luma, uint32_t chroma, bool external, CameraRect source, CameraRect destination);
+  bool alpha_textures();
+  uint32_t font_atlas(const FontAtlas &atlas, bool alpha, bool mipmaps);
+  FontTexture font_texture(uint32_t index) const;
   uint32_t font(rust::Str path, int32_t size, rust::Slice<const int32_t> points,
                 bool atlas, bool mipmaps);
   void set_fallback_sources(rust::Str primary_path, int32_t primary_size, bool primary_mipmaps,

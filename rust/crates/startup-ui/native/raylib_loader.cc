@@ -97,19 +97,56 @@ bool openpilot_raylib_symbol_available(const char *name) {return dlsym(library()
 // actual binding reader once, before accepting the window, and query the GL
 // context that owns the caller's rotated/recording target on each draw.
 using GlGetInteger = void (*)(unsigned int, int *);
-static GlGetInteger gl_integer_reader() {
-  static GlGetInteger es_reader = []() -> GlGetInteger {
+// Null where the context is desktop GL. As with the raylib provider, the handle is never closed.
+static void *gles_library() {
+  static void *handle = []() -> void * {
     const auto version = resolve<decltype(&rlGetVersion)>("rlGetVersion")();
     if (version != RL_OPENGL_ES_20 && version != RL_OPENGL_ES_30) return nullptr;
     void *gles = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
     if (!gles) gles = dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_LOCAL);
     if (!gles) throw std::runtime_error(std::string("overlay GLES library: ")+dlerror());
+    return gles;
+  }();
+  return handle;
+}
+static GlGetInteger gl_integer_reader() {
+  static GlGetInteger es_reader = []() -> GlGetInteger {
+    void *gles = gles_library();
+    if (!gles) return nullptr;
     auto query = reinterpret_cast<GlGetInteger>(dlsym(gles, "glGetIntegerv"));
-    if (!query) {dlclose(gles);throw std::runtime_error("overlay glGetIntegerv unavailable");}
-    // As with the raylib provider, keep this loader handle for its full lifetime.
+    if (!query) throw std::runtime_error("overlay glGetIntegerv unavailable");
     return query;
   }();
   return es_reader;
+}
+// Makes a one-channel texture sample as (1, 1, 1, value), the way GRAY_ALPHA glyphs do.
+// raylib has no such setting. ES 2 contexts reject it, so the state is read back.
+bool openpilot_sample_as_alpha(unsigned int texture) {
+  void *gles = gles_library();
+  if (!gles) return false;
+  using Bind = void (*)(unsigned int, unsigned int);
+  using Put = void (*)(unsigned int, unsigned int, int);
+  using Get = void (*)(unsigned int, unsigned int, int *);
+  static const auto bind = reinterpret_cast<Bind>(dlsym(gles, "glBindTexture"));
+  static const auto put = reinterpret_cast<Put>(dlsym(gles, "glTexParameteri"));
+  static const auto get = reinterpret_cast<Get>(dlsym(gles, "glGetTexParameteriv"));
+  static const auto error = reinterpret_cast<unsigned int (*)()>(dlsym(gles, "glGetError"));
+  if (!bind || !put || !get || !error) return false;
+  constexpr unsigned int kTexture2D = 0x0DE1, kSwizzleR = 0x8E42;
+  constexpr int kOne = 1, kRed = 0x1903;
+  bool applied = true;
+  bind(kTexture2D, texture);
+  for (unsigned int channel = 0; channel < 4; ++channel) {
+    const int source = channel == 3 ? kRed : kOne;
+    int seen = -1;
+    put(kTexture2D, kSwizzleR + channel, source);
+    get(kTexture2D, kSwizzleR + channel, &seen);
+    applied = applied && seen == source;
+  }
+  bind(kTexture2D, 0);
+  // A lost context reports errors forever, so the drain is bounded.
+  for (int i = 0; i < 16 && error() != 0; ++i) applied = false;
+  return applied;
 }
 uint32_t openpilot_active_framebuffer() {
   const auto es_reader = gl_integer_reader();

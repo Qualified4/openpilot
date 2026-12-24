@@ -63,6 +63,32 @@ pub mod ffi {
         height: i32,
     }
     #[derive(Clone, Copy, Debug)]
+    struct AtlasGlyph {
+        value: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        offset_x: i32,
+        offset_y: i32,
+        advance: i32,
+    }
+    #[derive(Clone, Debug)]
+    struct FontAtlas {
+        image: String,
+        base_size: i32,
+        width: i32,
+        height: i32,
+        glyphs: Vec<AtlasGlyph>,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct FontTexture {
+        width: i32,
+        height: i32,
+        mipmaps: i32,
+        format: i32,
+    }
+    #[derive(Clone, Copy, Debug)]
     struct TexturePaint {
         source: Rect,
         destination: Rect,
@@ -190,12 +216,6 @@ pub mod ffi {
         fn text_batch(self: Pin<&mut Surface>, text: &str, paints: &[TextPaint]) -> Result<()>;
         fn frame_begin(self: Pin<&mut Surface>);
         fn frame_end(self: Pin<&mut Surface>);
-        fn image_text(
-            self: Pin<&mut Surface>,
-            image: Pin<&mut Image>,
-            text: &str,
-            paint: TextPaint,
-        ) -> Result<()>;
         fn texture_filter(self: Pin<&mut Surface>, texture: u32, filter: i32) -> Result<()>;
         fn texture_size(
             self: Pin<&mut Surface>,
@@ -298,6 +318,15 @@ pub mod ffi {
         fn smooth_texture(self: Pin<&mut Surface>, texture: u32) -> Result<()>;
         fn pixel_update(self: Pin<&mut Surface>, texture: u32, rgba: &[u8]) -> Result<()>;
         fn ring(self: Pin<&mut Surface>, ring: Ring);
+        /// Whether one-channel textures can be sampled as white with that channel as alpha.
+        fn alpha_textures(self: Pin<&mut Surface>) -> bool;
+        fn font_atlas(
+            self: Pin<&mut Surface>,
+            atlas: &FontAtlas,
+            alpha: bool,
+            mipmaps: bool,
+        ) -> Result<u32>;
+        fn font_texture(self: &Surface, font: u32) -> Result<FontTexture>;
         fn font(
             self: Pin<&mut Surface>,
             path: &str,

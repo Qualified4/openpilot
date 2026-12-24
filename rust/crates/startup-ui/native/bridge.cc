@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #endif
 bool openpilot_raylib_symbol_available(const char *name);
+bool openpilot_sample_as_alpha(unsigned int texture);
 uint32_t openpilot_active_framebuffer();
 bool openpilot_active_viewport(int *viewport);
 bool openpilot_active_scissor(bool *enabled, int *box);
@@ -209,9 +210,6 @@ void Surface::text_batch(rust::Str text,rust::Slice<const TextPaint> paints) {
   for(const auto &paint:paints) draw_text_indexed(paint.font,encoded,{paint.position.x,paint.position.y},paint.size,paint.spacing,color(paint.color));
 }
 void Surface::frame_end() {EndDrawing();}
-void Surface::image_text(Image &image, rust::Str text, TextPaint paint) {
-  ImageDrawTextEx(&image.value, fonts.at(paint.font), std::string(text).c_str(), {paint.position.x,paint.position.y}, paint.size, paint.spacing, color(paint.color));
-}
 void Surface::texture_filter(uint32_t index, int32_t filter) {
   const auto value = textures.at(index);
   if (!value.id) throw std::runtime_error("texture has been released");
@@ -613,6 +611,91 @@ int next_codepoint(const char *ptr, int *bytes) {
 }
 }  // namespace
 
+// Text is drawn from the texture alone, so raylib's per-glyph pixel copies are dead weight.
+static void drop_glyph_images(::Font &font) {
+  for (int i = 0; i < font.glyphCount; ++i) {
+    UnloadImage(font.glyphs[i].image);
+    font.glyphs[i].image = {};
+  }
+}
+
+bool Surface::alpha_textures() {
+  uint8_t pixel = 255;
+  const auto probe = LoadTextureFromImage({&pixel, 1, 1, 1, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE});
+  const bool supported = probe.id && openpilot_sample_as_alpha(probe.id);
+  if (probe.id) UnloadTexture(probe);
+  return supported;
+}
+
+FontTexture Surface::font_texture(uint32_t index) const {
+  const auto &texture = fonts.at(index).texture;
+  return {texture.width, texture.height, texture.mipmaps, texture.format};
+}
+
+// raylib's LoadFont for a `.fnt` pair, without the parts of the atlas text never samples:
+// the empty rows at the bottom, the gray channel (always 255) and one image copy per glyph.
+uint32_t Surface::font_atlas(const FontAtlas &atlas, bool alpha, bool mipmaps) {
+  // Whole multiples keep the first eight mip levels identical to those of the full image.
+  constexpr int kRowStep = 256;
+  std::unique_ptr<::Image, void (*)(::Image *)> image(
+      new ::Image(LoadImage(std::string(atlas.image).c_str())),
+      [](::Image *value) { UnloadImage(*value); delete value; });
+  if (!image->data || image->width != atlas.width || image->height != atlas.height ||
+      image->format != PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA || image->mipmaps != 1)
+    throw std::runtime_error("font atlas is not a GRAY_ALPHA image");
+  int bottom = 0;
+  for (const auto &glyph : atlas.glyphs) bottom = std::max(bottom, glyph.y + glyph.height);
+  const int rows = std::min(atlas.height, (bottom / kRowStep + 1) * kRowStep);
+  if (alpha) {
+    auto *pixels = static_cast<uint8_t *>(image->data);
+    const size_t count = size_t(atlas.width) * size_t(rows);
+    uint8_t gray = 255;
+    for (size_t i = 0; i < count; ++i) {
+      gray &= pixels[i * 2];
+      pixels[i] = pixels[i * 2 + 1];
+    }
+    if (gray != 255) throw std::runtime_error("font atlas uses its gray channel");
+  }
+  ::Image used = *image;
+  used.height = rows;
+  if (alpha) used.format = PIXELFORMAT_UNCOMPRESSED_GRAYSCALE;
+  ::Font value = {};
+  value.texture = LoadTextureFromImage(used);
+  image.reset();
+  if (!value.texture.id) throw std::runtime_error("font atlas upload failed");
+  if (alpha && !openpilot_sample_as_alpha(value.texture.id)) {
+    UnloadTexture(value.texture);
+    throw std::runtime_error("font atlas alpha sampling rejected");
+  }
+  if (mipmaps) {
+    GenTextureMipmaps(&value.texture);
+    if (value.texture.mipmaps <= 1) {
+      UnloadTexture(value.texture);
+      throw std::runtime_error("font atlas mipmaps unavailable at this height");
+    }
+    SetTextureFilter(value.texture, TEXTURE_FILTER_TRILINEAR);
+  }
+  // UnloadFont releases both arrays with raylib's allocator, so they must come from it.
+  const size_t count = atlas.glyphs.size();
+  value.baseSize = atlas.base_size;
+  value.glyphCount = int(count);
+  value.recs = static_cast<::Rectangle *>(MemAlloc(unsigned(count * sizeof(::Rectangle))));
+  value.glyphs = static_cast<::GlyphInfo *>(MemAlloc(unsigned(count * sizeof(::GlyphInfo))));
+  if (!value.recs || !value.glyphs) {
+    UnloadTexture(value.texture);
+    MemFree(value.recs);
+    MemFree(value.glyphs);
+    throw std::runtime_error("font atlas glyph allocation failed");
+  }
+  for (size_t i = 0; i < count; ++i) {
+    const auto &glyph = atlas.glyphs[i];
+    value.recs[i] = {float(glyph.x), float(glyph.y), float(glyph.width), float(glyph.height)};
+    value.glyphs[i] = {glyph.value, glyph.offset_x, glyph.offset_y, glyph.advance, {}};
+  }
+  fonts.push_back(value);
+  return fonts.size() - 1;
+}
+
 uint32_t Surface::font(rust::Str path, int32_t size,
                        rust::Slice<const int32_t> points, bool atlas,
                        bool mipmaps) {
@@ -628,6 +711,7 @@ uint32_t Surface::font(rust::Str path, int32_t size,
     throw std::runtime_error(atlas ? "raylib font atlas load failed"
                                    : "raylib source font load failed");
   }
+  drop_glyph_images(value);
   if (mipmaps && value.texture.id) {
     GenTextureMipmaps(&value.texture);
     SetTextureFilter(value.texture, TEXTURE_FILTER_TRILINEAR);
@@ -722,6 +806,7 @@ bool Surface::ensure_lazy_glyphs(uint32_t font_index, const std::string &text) c
       }
       return;
     }
+    drop_glyph_images(next);
     if (src.mipmaps) {
       GenTextureMipmaps(&next.texture);
       SetTextureFilter(next.texture, TEXTURE_FILTER_TRILINEAR);

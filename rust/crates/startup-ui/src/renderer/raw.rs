@@ -214,26 +214,6 @@ impl Renderer {
     pub fn raw_end(&mut self) {
         self.surface.pin_mut().frame_end();
     }
-    pub fn raw_image_text(
-        &mut self,
-        image: &mut RawImage,
-        draw: RawTextDraw<'_>,
-    ) -> Result<(), Error> {
-        Ok(self.surface.pin_mut().image_text(
-            image.image.pin_mut(),
-            draw.text,
-            ffi::TextPaint {
-                font: draw.font,
-                position: ffi::Point {
-                    x: draw.position.x,
-                    y: draw.position.y,
-                },
-                size: draw.size,
-                spacing: draw.spacing,
-                color: draw.color,
-            },
-        )?)
-    }
     pub fn dynamic_filtered_image(
         &mut self,
         pixels: crate::draw::PixelBuffer<'_>,

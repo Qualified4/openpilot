@@ -130,6 +130,7 @@ impl Renderer {
         let load_unifont_eager =
             !spinner && matches!(language.as_str(), "ja" | "zh-CHS" | "zh-CHT" | "th");
         let mut fonts = HashMap::new();
+        let mut loaded = Vec::new();
         let names = if spinner {
             vec![normal_name, "Pretendard-SemiBold"]
         } else {
@@ -152,14 +153,16 @@ impl Renderer {
                 continue;
             }
             match load_font_with_fallback(surface.pin_mut(), &font_dir, name) {
-                Ok(id) => {
-                    fonts.insert(name, id);
+                Ok(font) => {
+                    fonts.insert(name, font.id);
+                    loaded.push((name, font));
                 }
                 Err(error) => {
                     eprintln!("Font {name} unavailable, using safe fallback: {error}");
                 }
             }
         }
+        report_fonts(&surface, &loaded);
         if !spinner {
             let primary_src = resolve_source_font(&font_dir, "KaiGenGothicKR-Bold")
                 .and_then(|p| p.to_str().map(str::to_owned))
@@ -223,7 +226,7 @@ mod assets;
 mod fonts;
 mod frame;
 mod paint;
-use fonts::{load_font_with_fallback, resolve_source_font};
+use fonts::{load_font_with_fallback, report_fonts, resolve_source_font};
 use paint::convert;
 
 mod camera;
