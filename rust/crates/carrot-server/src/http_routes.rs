@@ -15,7 +15,7 @@ pub(crate) async fn dispatch(
     let path = percent_encoding::percent_decode_str(request.uri().path())
         .decode_utf8_lossy()
         .into_owned();
-    if !crate::http_access::allowed(&request, &path) {
+    if !openpilot_http_access::allowed(&request, &path) {
         return Ok(text(
             StatusCode::FORBIDDEN,
             "403: Request from another site refused",
@@ -278,4 +278,52 @@ pub(crate) async fn dispatch(
         .static_web
         .handle_with_bootstrap(&request, move || crate::bootstrap::payload(&application))
         .await)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The router itself refuses, before any handler can act on the request.
+    #[tokio::test]
+    async fn router_refuses_other_pages() {
+        use crate::{
+            config::Config, http::Application, params::Backend, web_sound::Shutdown,
+            web_sound_http::Sessions,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let config = Config::at(tmp.path(), tmp.path(), tmp.path());
+        let params = openpilot_params::Params::open(tmp.path(), "d").unwrap();
+        let app = Application::new(config.clone(), Backend::native(params, config.state));
+        let (_shutdown, stopped) = tokio::sync::watch::channel(Shutdown::Running);
+        let (sessions, _launches) = Sessions::channel(stopped);
+        for (request, origin, status) in [
+            ("POST /api/param_set", "http://evil.example", 403),
+            ("POST /api/param%5Fset", "http://evil.example", 403),
+            ("GET /ws/terminal_pty", "http://evil.example", 403),
+            ("GET /%77s/terminal_pty", "http://evil.example", 403),
+            ("POST /api/param_set", "http://car:7000", 400),
+        ] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let service = hyper::service::service_fn(|request| {
+                crate::http_route::route(request, app.clone(), sessions.clone())
+            });
+            let serve = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(server), service);
+            let exchange = async move {
+                let head = format!(
+                    "{request} HTTP/1.1\r\nHost: car:7000\r\nOrigin: {origin}\r\nConnection: close\r\nContent-Length: 1\r\n\r\n{{"
+                );
+                client.write_all(head.as_bytes()).await.unwrap();
+                let mut reply = String::new();
+                client.read_to_string(&mut reply).await.unwrap();
+                reply
+            };
+            let (served, reply) = tokio::join!(serve, exchange);
+            served.unwrap();
+            assert!(
+                reply.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{request} {origin}: {reply}"
+            );
+        }
+    }
 }

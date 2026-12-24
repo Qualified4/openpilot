@@ -34,6 +34,7 @@ impl Response {
         let reason = match self.status {
             200 => "OK",
             400 => "Bad Request",
+            403 => "Forbidden",
             404 => "Not Found",
             409 => "Conflict",
             503 => "Service Unavailable",
@@ -67,6 +68,10 @@ impl Response {
     pub fn framework(status: u16, message: &str) -> Self {
         let (phrase, explanation) = match status {
             400 => ("Bad Request", "Bad request syntax or unsupported method"),
+            403 => (
+                "Forbidden",
+                "Open this server's own page to send this request",
+            ),
             404 => ("Not Found", "Nothing matches the given URI"),
             414 => ("Request-URI Too Long", "URI is too long"),
             431 if message == "Line too long" => (

@@ -28,6 +28,23 @@ fn mime(extension: &str) -> Option<&'static str> {
     })
 }
 
+/// The same check Carrot Web makes, for the headers this server reads itself.
+fn allowed(request: &request::Request) -> bool {
+    let mut checked = http::Request::new(());
+    // A name `http` cannot hold is not a method this server acts on either.
+    *checked.method_mut() =
+        http::Method::from_bytes(request.method.as_bytes()).unwrap_or(http::Method::POST);
+    for (name, value) in &request.headers {
+        if let (Ok(name), Ok(value)) = (
+            http::HeaderName::from_bytes(name.trim().as_bytes()),
+            http::HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            checked.headers_mut().append(name, value);
+        }
+    }
+    openpilot_http_access::allowed(&checked, &request.path)
+}
+
 fn get(config: &Config, support: &Support, path: &str) -> Result<Response, Error> {
     let asset = match path {
         "/" | "/index.html" => Some((
@@ -121,6 +138,11 @@ fn connection(
                 break;
             }
         };
+        if !allowed(&request) {
+            Response::framework(403, "Request from another site refused")
+                .send(&mut output, request.method == "HEAD")?;
+            break;
+        }
         if matches!(request.method.as_str(), "GET" | "HEAD")
             && matches!(
                 request.path.as_str(),
@@ -330,4 +352,68 @@ pub fn serve(config: Config, listener: TcpListener, stop: Arc<AtomicBool>) -> Re
         cleanup = Err(error);
     }
     cleanup
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn only_its_own_pages_and_programs_reach_the_device() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path();
+        let config = Config {
+            repository: path.into(),
+            web: path.into(),
+            launcher: path.join("child"),
+            data: path.into(),
+            params: path.into(),
+            tmux_log: path.join("tmux.log"),
+        };
+        std::fs::write(&config.tmux_log, "log").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::clone(&stop);
+        let server = thread::spawn(move || serve(config, listener, stopping));
+        let status = |request: &str, headers: &str| {
+            let mut socket = TcpStream::connect(address).unwrap();
+            write!(
+                socket,
+                "{request} HTTP/1.1\r\nHost: car:6999\r\nConnection: close\r\n{headers}Content-Length: 2\r\n\r\n{{}}"
+            )
+            .unwrap();
+            let mut reply = [0; 12];
+            socket.read_exact(&mut reply).unwrap();
+            String::from_utf8_lossy(&reply[9..]).into_owned()
+        };
+        let upgrade = "Upgrade: websocket\r\nSec-WebSocket-Key: key\r\n";
+        for origin in ["https://evil.example", "http://car:7000", "null"] {
+            let origin = format!("Origin: {origin}\r\n");
+            for request in [
+                "POST /api/action",
+                "POST /api/terminal/input",
+                "POST /api/support_terminal/start",
+                "POST /api/recovery/cwp",
+                "GET /download/tmux.log",
+            ] {
+                assert_eq!(status(request, &origin), "403", "{request} {origin}");
+            }
+            for socket in ["/ws/terminal_pty", "/ws/support_terminal/owner"] {
+                let headers = format!("{origin}{upgrade}");
+                assert_eq!(status(&format!("GET {socket}"), &headers), "403");
+            }
+            // Links from Carrot Web, a push notice or a bookmark still open the page.
+            assert_eq!(status("GET /", &origin), "200");
+        }
+        let link = "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n";
+        assert_eq!(status("GET /", link), "200");
+        for own in ["Origin: http://car:6999\r\n", ""] {
+            assert_eq!(status("POST /api/unknown", own), "404", "{own}");
+            assert_eq!(status("GET /download/tmux.log", own), "200", "{own}");
+        }
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap().unwrap();
+    }
 }

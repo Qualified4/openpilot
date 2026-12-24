@@ -1,11 +1,11 @@
 //! Keeps pages from other sites from driving the device through a visitor's browser.
 //!
-//! The server has no login, so the browser's own `Origin` and `Sec-Fetch-Site` headers are
+//! Carrot Web and the recovery server have no login, so the browser's own `Origin` and `Sec-Fetch-Site` headers are
 //! the only evidence of which page sent a request. A page cannot forge either one. Requests
 //! without them come from apps, scripts and device processes and stay allowed.
-use hyper::{
+use http::{
     header::{self, HeaderMap},
-    http::uri::Authority,
+    uri::Authority,
     Method, Request, Uri,
 };
 
@@ -13,7 +13,7 @@ use hyper::{
 const GUARDED: [&str; 5] = ["/api/", "/ws/", "/download/", "/stream", "/xiaoge/api/"];
 
 /// `path` is the percent-decoded path the router matches on.
-pub(crate) fn allowed<B>(request: &Request<B>, path: &str) -> bool {
+pub fn allowed<B>(request: &Request<B>, path: &str) -> bool {
     let headers = request.headers();
     let reads = matches!(request.method(), &Method::GET | &Method::HEAD);
     let websocket = headers.contains_key(header::UPGRADE);
@@ -41,7 +41,7 @@ pub(crate) fn allowed<B>(request: &Request<B>, path: &str) -> bool {
 }
 
 /// Whether `Origin` names the address in `Host`; `None` without an `Origin`.
-pub(crate) fn origin_is_host(headers: &HeaderMap) -> Option<bool> {
+pub fn origin_is_host(headers: &HeaderMap) -> Option<bool> {
     match page(headers) {
         Ok(None) => None,
         Ok(Some(page)) => Some(page.is(headers, "host")),
@@ -263,50 +263,5 @@ mod tests {
             "/api/reboot",
             &[host, ("origin", "null"), site]
         ));
-    }
-
-    /// The router itself refuses, before any handler can act on the request.
-    #[tokio::test]
-    async fn router_refuses_other_pages() {
-        use crate::{
-            config::Config, http::Application, params::Backend, web_sound::Shutdown,
-            web_sound_http::Sessions,
-        };
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let tmp = tempfile::tempdir().unwrap();
-        let config = Config::at(tmp.path(), tmp.path(), tmp.path());
-        let params = openpilot_params::Params::open(tmp.path(), "d").unwrap();
-        let app = Application::new(config.clone(), Backend::native(params, config.state));
-        let (_shutdown, stopped) = tokio::sync::watch::channel(Shutdown::Running);
-        let (sessions, _launches) = Sessions::channel(stopped);
-        for (request, origin, status) in [
-            ("POST /api/param_set", "http://evil.example", 403),
-            ("POST /api/param%5Fset", "http://evil.example", 403),
-            ("GET /ws/terminal_pty", "http://evil.example", 403),
-            ("GET /%77s/terminal_pty", "http://evil.example", 403),
-            ("POST /api/param_set", "http://car:7000", 400),
-        ] {
-            let (mut client, server) = tokio::io::duplex(4096);
-            let service = hyper::service::service_fn(|request| {
-                crate::http_route::route(request, app.clone(), sessions.clone())
-            });
-            let serve = hyper::server::conn::http1::Builder::new()
-                .serve_connection(hyper_util::rt::TokioIo::new(server), service);
-            let exchange = async move {
-                let head = format!(
-                    "{request} HTTP/1.1\r\nHost: car:7000\r\nOrigin: {origin}\r\nConnection: close\r\nContent-Length: 1\r\n\r\n{{"
-                );
-                client.write_all(head.as_bytes()).await.unwrap();
-                let mut reply = String::new();
-                client.read_to_string(&mut reply).await.unwrap();
-                reply
-            };
-            let (served, reply) = tokio::join!(serve, exchange);
-            served.unwrap();
-            assert!(
-                reply.starts_with(&format!("HTTP/1.1 {status} ")),
-                "{request} {origin}: {reply}"
-            );
-        }
     }
 }

@@ -492,7 +492,7 @@ fn same_origin(request: &Request<RequestBody>) -> bool {
         .and_then(|kind| kind.to_str().ok())
         .and_then(|kind| kind.split(';').next())
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
-    json && crate::http_access::origin_is_host(headers) != Some(false)
+    json && openpilot_http_access::origin_is_host(headers) != Some(false)
 }
 
 fn response(status: StatusCode, value: Json, head: bool) -> Response<Body> {

@@ -2659,11 +2659,13 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "getrandom 0.4.3",
+ "http",
  "httpdate",
  "num-traits",
  "openpilot-carrot-navi",
  "openpilot-cweb-push",
  "openpilot-hardware-control",
+ "openpilot-http-access",
  "openpilot-http-transport",
  "openpilot-logmessaged",
  "openpilot-process-supervision",
@@ -2715,6 +2717,7 @@ dependencies = [
  "openpilot-dashcam-upload",
  "openpilot-hardware-control",
  "openpilot-hardware-info",
+ "openpilot-http-access",
  "openpilot-http-transport",
  "openpilot-logging",
  "openpilot-logmessaged",
@@ -3150,6 +3153,13 @@ dependencies = [
  "signal-hook",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "openpilot-http-access"
+version = "0.1.0"
+dependencies = [
+ "http",
 ]
 
 [[package]]

@@ -16,7 +16,6 @@ pub mod git_status;
 pub mod heartbeat;
 mod history_http;
 pub mod http;
-mod http_access;
 mod http_background;
 mod http_request;
 mod http_response;

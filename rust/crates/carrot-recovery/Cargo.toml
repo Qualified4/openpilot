@@ -17,6 +17,8 @@ openpilot-hardware-control = { path = "../hardware-control" }
 openpilot-process-supervision = { path = "../process-supervision" }
 openpilot-carrot-navi = { path = "../carrot-navi", default-features = false }
 openpilot-logmessaged = { path = "../logmessaged" }
+http = "1"
+openpilot-http-access = { path = "../http-access" }
 openpilot-http-transport = { path = "../http-transport" }
 openpilot-cweb-push = { path = "../cweb-push" }
 openpilot-web-upload = { path = "../web-upload" }

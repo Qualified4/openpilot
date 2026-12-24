@@ -29,8 +29,8 @@ pub(super) async fn read(request: Request<Incoming>) -> Result<String, Reply> {
     let mut body = request.into_body();
     let mut bytes = Vec::new();
     while let Some(frame) = body.frame().await {
-        let frame = frame
-            .map_err(|error| reply(StatusCode::BAD_REQUEST, error.to_string(), false, false))?;
+        let frame =
+            frame.map_err(|error| reply(StatusCode::BAD_REQUEST, error.to_string(), false))?;
         if let Ok(data) = frame.into_data() {
             bytes.extend_from_slice(&data);
             if bytes.len() >= 1_048_576 {
@@ -40,7 +40,6 @@ pub(super) async fn read(request: Request<Incoming>) -> Result<String, Reply> {
                         "Maximum request body size 1048576 exceeded, actual body size {}",
                         bytes.len()
                     ),
-                    false,
                     false,
                 ));
             }

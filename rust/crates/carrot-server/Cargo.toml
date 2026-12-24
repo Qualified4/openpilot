@@ -30,6 +30,7 @@ openpilot-logging = { path = "../logging" }
 openpilot-web-upload = { path = "../web-upload" }
 openpilot-dashcam-upload = { path = "../dashcam-upload" }
 openpilot-hardware-info = { path = "../hardware-info" }
+openpilot-http-access = { path = "../http-access" }
 openpilot-http-transport = { path = "../http-transport" }
 openpilot-messaging = { path = "../messaging" }
 openpilot-msgq = { path = "../msgq" }

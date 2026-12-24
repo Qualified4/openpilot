@@ -82,7 +82,6 @@ impl Application {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Service shutting down".to_owned(),
                 false,
-                false,
             );
         }
         if self.carrot {
@@ -104,7 +103,7 @@ impl Application {
             }
         }
         if road && !foreign.is_empty() && !request.takeover {
-            return reply(StatusCode::CONFLICT, "{\"ok\": false, \"code\": \"carrot_vision_busy\", \"error\": \"Carrot Vision is already active on another client\"}".to_owned(), true, false);
+            return reply(StatusCode::CONFLICT, "{\"ok\": false, \"code\": \"carrot_vision_busy\", \"error\": \"Carrot Vision is already active on another client\"}".to_owned(), true);
         }
         let session = match Session::new(
             &request,
@@ -141,7 +140,6 @@ impl Application {
             Ok(answer) => reply(
                 StatusCode::OK,
                 serde_json::json!({"sdp": answer.sdp, "type": "answer"}).to_string(),
-                true,
                 true,
             ),
             Err(error) => {

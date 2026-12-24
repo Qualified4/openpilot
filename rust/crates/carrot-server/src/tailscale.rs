@@ -587,7 +587,7 @@ fn valid_post<B>(request: &Request<B>) -> bool {
         .and_then(|s| s.split(';').next())
         .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"));
     json && h.get("sec-fetch-site").is_none_or(|v| v == "same-origin")
-        && crate::http_access::origin_is_host(h) == Some(true)
+        && openpilot_http_access::origin_is_host(h) == Some(true)
 }
 
 fn parse_change(body: &Value) -> Option<bool> {
