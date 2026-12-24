@@ -10,8 +10,11 @@ use openpilot_ui_framework::{
     widget::{Frame, RenderResult, Widget, WidgetState},
     Error,
 };
+mod fit;
 mod interaction;
 mod paint;
+#[cfg(test)]
+mod tests;
 #[derive(Clone, Debug)]
 pub enum Kind {
     Button,
@@ -38,6 +41,8 @@ pub struct BigButton {
     pub rotate_since: Option<f64>,
     pub(crate) label: UnifiedLabel,
     pub(crate) sub_label: UnifiedLabel,
+    title_fit: fit::Fit,
+    value_fit: fit::Fit,
     backgrounds: [Texture; 3],
     pills: [Texture; 2],
     position_base: Option<Point>,
@@ -76,7 +81,7 @@ impl BigButton {
         label.line_height = 0.9;
         let mut sub_label = UnifiedLabel::new("");
         sub_label.font = Font::Regular;
-        sub_label.size = 36.0;
+        sub_label.size = fit::VALUE_SIZE;
         sub_label.vertical = Vertical::Bottom;
         sub_label.color = u32::from_le_bytes([170, 170, 170, 255]);
         Ok(Self {
@@ -97,6 +102,8 @@ impl BigButton {
             rotate_since: None,
             label,
             sub_label,
+            title_fit: fit::Fit::default(),
+            value_fit: fit::Fit::default(),
             backgrounds,
             pills,
             position_base: None,

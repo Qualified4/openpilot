@@ -78,6 +78,32 @@ impl BigButton {
         }
         Ok(())
     }
+    /// Sizes the value, then gives the title the largest size the remaining height allows.
+    fn fit_text(&mut self, draw: &dyn Draw, (title_width, width): (f64, f64), height: f64) {
+        let line = |size: f64| size * draw.font_scale();
+        let mut room = height;
+        if !self.value.is_empty() {
+            let least = if self.text.is_empty() {
+                0.0
+            } else {
+                line(fit::MIN_SIZE)
+            };
+            self.sub_label.size = fit::VALUE_SIZE;
+            self.value_fit
+                .apply(&mut self.sub_label, draw, (width, height - least), 0.0);
+            let font = draw.resolve_font(self.sub_label.font, &self.sub_label.text.get());
+            room -= self.sub_label.content_height(draw, width)
+                - line(self.sub_label.size) * fit::ink(font).0;
+        }
+        // `room` ends at the value's highest letter, so the title's lowest one must stay inside.
+        let overhang = if self.value.is_empty() {
+            0.0
+        } else {
+            fit::ink(draw.resolve_font(self.label.font, &self.text)).1 - 1.0
+        };
+        self.title_fit
+            .apply(&mut self.label, draw, (title_width, room), overhang);
+    }
     pub(crate) fn draw_content(
         &mut self,
         frame: &Frame<'_>,
@@ -93,6 +119,13 @@ impl BigButton {
         };
         let horizontal = if grey { 30.0 } else { 40.0 };
         let width = self.width_hint();
+        // Above a value the title starts at the icon's height, so it wraps beside the icon.
+        let title_width = match self.icon {
+            Some(icon) if !grey && !self.scroll && !self.value.is_empty() => {
+                (f64::from(rect.width - icon.width) - horizontal - 30.0).min(width)
+            }
+            _ => width,
+        };
         self.label.text = self.text.clone().into();
         self.label.size = self.font_size.unwrap_or(if grey {
             36.0
@@ -102,6 +135,21 @@ impl BigButton {
             42.0
         });
         self.label.scroll = self.scroll;
+        if !self.value.is_empty() {
+            self.sub_label.text = self
+                .value_translations
+                .as_ref()
+                .map_or_else(|| self.value.clone(), |catalog| catalog.tr(&self.value))
+                .into();
+        }
+        // Grey cards are paragraphs, and a scrolling label is one line that moves instead.
+        if !grey && !self.scroll {
+            self.fit_text(
+                draw,
+                (title_width, width),
+                f64::from(rect.height) - vertical * 2.0,
+            );
+        }
         self.label.vertical = if self.value.is_empty() {
             Vertical::Bottom
         } else {
@@ -116,27 +164,27 @@ impl BigButton {
         self.label.set_rect(Rect {
             x: float(f64::from(rect.x) + horizontal),
             y: float(y + vertical),
-            width: float(width),
+            width: float(title_width),
             height: float(f64::from(rect.height) - vertical * 2.0),
         });
         self.label.render(frame, draw)?;
         if !self.value.is_empty() {
-            self.sub_label.text = self
-                .value_translations
-                .as_ref()
-                .map_or_else(|| self.value.clone(), |catalog| catalog.tr(&self.value))
-                .into();
             self.sub_label.vertical = if grey && self.text.is_empty() {
                 Vertical::Middle
             } else {
                 Vertical::Bottom
             };
-            let label_y = y + vertical + self.label.content_height(draw, width);
+            let bottom = y + f64::from(rect.height) - vertical;
+            let label_y = if grey {
+                y + vertical + self.label.content_height(draw, title_width)
+            } else {
+                bottom - self.sub_label.content_height(draw, width)
+            };
             self.sub_label.set_rect(Rect {
                 x: float(f64::from(rect.x) + horizontal),
                 y: float(label_y),
                 width: float(width),
-                height: float(y + f64::from(rect.height) - vertical - label_y),
+                height: float(bottom - label_y),
             });
             self.sub_label.render(frame, draw)?;
         }
