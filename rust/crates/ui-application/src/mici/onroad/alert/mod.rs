@@ -1,5 +1,8 @@
 mod icons;
 mod paint;
+#[cfg(test)]
+mod tests;
+mod words;
 use crate::{
     context::Context,
     onroad::alert::{policy::Selection, Alert, Input, Policy},
@@ -10,19 +13,17 @@ use openpilot_ui_framework::{
     assets::Texture,
     canvas::Canvas,
     draw::Draw,
-    text::Font,
-    unified_label::UnifiedLabel,
     widget::{Frame, RenderResult, Widget, WidgetState},
     Error,
 };
+use words::{Place, Words};
 pub struct Alerts {
     state: WidgetState,
     context: Context,
     policy: Policy,
     previous: Option<Alert>,
     started_frame: Option<i64>,
-    title: UnifiedLabel,
-    subtitle: UnifiedLabel,
+    words: Words,
     y: Bounce,
     alpha: Filter,
     timer: f64,
@@ -32,16 +33,6 @@ pub struct Alerts {
 }
 impl Alerts {
     pub fn new(context: Context, canvas: &mut Canvas, fps: f64) -> Result<Self, Error> {
-        let mut title = UnifiedLabel::new("");
-        title.size = 48.0;
-        title.font = Font::Display;
-        title.line_height = 0.86;
-        title.letter_spacing = -0.02;
-        let mut subtitle = UnifiedLabel::new("");
-        subtitle.size = 16.0;
-        subtitle.font = Font::Regular;
-        subtitle.line_height = 0.86;
-        subtitle.letter_spacing = 0.025;
         let icons = icons::load(canvas)?;
         Ok(Self {
             state: WidgetState::default(),
@@ -49,8 +40,7 @@ impl Alerts {
             policy: Policy::new(true, str::to_owned),
             previous: None,
             started_frame: None,
-            title,
-            subtitle,
+            words: Words::new(),
             y: Bounce::new(0.0, 0.1, fps, 2.0),
             alpha: Filter::new(0.0, 0.05, fps),
             timer: 0.0,
@@ -111,7 +101,13 @@ impl Widget for Alerts {
         };
         self.background(draw, &alert)?;
         let layout = self.layout_alert(&alert)?;
-        self.text(frame, draw, &alert, &layout)?;
+        let place = Place {
+            rect: layout.rect,
+            icon: layout.icon.is_some(),
+            right: layout.left(),
+            alpha: self.alpha.x,
+        };
+        self.words.draw(frame, draw, &alert, place)?;
         self.icon(draw, &layout)?;
         Ok(RenderResult::Bool(true))
     }

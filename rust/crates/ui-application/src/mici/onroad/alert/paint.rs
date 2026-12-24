@@ -1,13 +1,7 @@
-use super::{icons::Layout, Alerts};
+use super::Alerts;
 use crate::{onroad::alert::Alert, paint::color};
 use num_traits::ToPrimitive;
-use openpilot_ui_framework::{
-    draw::Draw,
-    geometry::Rect,
-    text_layout::{float, Horizontal},
-    widget::{Frame, Widget},
-    Error,
-};
+use openpilot_ui_framework::{draw::Draw, geometry::Rect, text_layout::float, Error};
 impl Alerts {
     pub(super) fn background(&self, draw: &mut dyn Draw, alert: &Alert) -> Result<(), Error> {
         let (r, g, b) = match alert.status {
@@ -52,82 +46,5 @@ impl Alerts {
             },
             [solid, clear, clear, solid],
         )
-    }
-    pub(super) fn text(
-        &mut self,
-        frame: &Frame<'_>,
-        draw: &mut dyn Draw,
-        alert: &Alert,
-        layout: &Layout,
-    ) -> Result<(), Error> {
-        let title = alert
-            .text1
-            .to_lowercase()
-            .replace("calibrating: ", "calibrating:\n");
-        let length = title.chars().count();
-        let second = length <= 16;
-        let mut size = if length <= 12 {
-            60.0
-        } else if length <= 16 {
-            50.0
-        } else {
-            40.0
-        };
-        if layout.icon.is_some() {
-            size -= 10.0;
-        }
-        let alignment = if layout.left() {
-            Horizontal::Right
-        } else {
-            Horizontal::Left
-        };
-        self.title.text = title.into();
-        self.title.size = size;
-        self.title.horizontal = alignment;
-        self.title.color = color(
-            255,
-            255,
-            255,
-            (255.0 * 0.9 * self.alpha.x)
-                .to_u8()
-                .ok_or(Error::Contract("invalid alert text opacity"))?,
-        );
-        self.title.set_rect(Rect {
-            y: float(f64::from(layout.rect.y) - if size >= 70.0 { 11.0 } else { 4.0 }),
-            ..layout.rect
-        });
-        self.title.render(frame, draw)?;
-        let subtitle = alert.text2.to_lowercase();
-        if (second || alert.size != 1) && !subtitle.is_empty() {
-            let y = f64::from(self.title.state.rect.y)
-                + self
-                    .title
-                    .content_height(draw, f64::from(layout.rect.width.trunc()))
-                - 4.0;
-            self.subtitle.size = if subtitle.chars().count() > 24 {
-                32.0
-            } else if subtitle.chars().count() > 16 {
-                36.0
-            } else {
-                40.0
-            };
-            self.subtitle.text = subtitle.into();
-            self.subtitle.horizontal = alignment;
-            self.subtitle.color = color(
-                255,
-                255,
-                255,
-                (255.0 * 0.65 * self.alpha.x)
-                    .to_u8()
-                    .ok_or(Error::Contract("invalid alert subtitle opacity"))?,
-            );
-            self.subtitle.set_rect(Rect {
-                y: float(y),
-                height: float(f64::from(layout.rect.height) - y),
-                ..layout.rect
-            });
-            self.subtitle.render(frame, draw)?;
-        }
-        Ok(())
     }
 }

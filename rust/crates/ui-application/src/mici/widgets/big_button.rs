@@ -10,7 +10,7 @@ use openpilot_ui_framework::{
     widget::{Frame, RenderResult, Widget, WidgetState},
     Error,
 };
-mod fit;
+pub(crate) mod fit;
 mod interaction;
 mod paint;
 #[cfg(test)]

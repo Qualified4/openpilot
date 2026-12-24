@@ -7,24 +7,27 @@ use openpilot_ui_framework::{
 };
 pub(super) const VALUE_SIZE: f64 = 36.0;
 /// Below this the text cannot be read from the driver's seat, so a longer word is broken instead.
-pub(super) const MIN_SIZE: f64 = 24.0;
+pub(crate) const MIN_SIZE: f64 = 24.0;
 /// `UnifiedLabel` steps lines by its `line_height` times this.
-const LINE_STEP: f64 = 0.9;
+pub(crate) const LINE_STEP: f64 = 0.9;
 
 /// Where letters start and end inside a line, as fractions of its height, from the font atlases.
 /// The Korean display font draws below the line it reports; Inter leaves room above and below.
-/// Hangul and punctuation start higher in that font than Latin letters and digits.
-pub(super) fn ink(font: Font, text: &str) -> (f64, f64) {
+/// In that font Hangul starts higher than Latin letters but has no tails below.
+pub(crate) fn ink(font: Font, text: &str) -> (f64, f64) {
     if font != Font::Display {
-        (0.17, 0.97)
-    } else if text
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || whitespace(c))
-    {
-        (0.06, 1.13)
-    } else {
-        (0.02, 1.13)
+        return (0.17, 0.97);
     }
+    let hangul = |c: char| matches!(c, '\u{ac00}'..='\u{d7a3}');
+    let latin = |c: char| c.is_ascii_alphanumeric() || c == '-' || whitespace(c);
+    let tail = |c: char| {
+        matches!(c, 'g' | 'j' | 'p' | 'q' | 'y' | 'Q')
+            || !(latin(c) || hangul(c) || matches!(c, '.' | '!' | '%' | ':'))
+    };
+    (
+        if text.chars().all(latin) { 0.06 } else { 0.02 },
+        if text.chars().any(tail) { 1.13 } else { 0.98 },
+    )
 }
 /// The picture in the top right corner, measured from the top left of the text area.
 #[derive(Clone, Copy, PartialEq)]
