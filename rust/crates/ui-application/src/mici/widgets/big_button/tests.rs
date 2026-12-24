@@ -12,6 +12,8 @@ fn repository(path: &str) -> PathBuf {
         .join(path)
 }
 struct Glyph {
+    left: f32,
+    right: f32,
     top: f32,
     bottom: f32,
     advance: f32,
@@ -34,8 +36,10 @@ impl Atlas {
             .lines()
             .filter(|line| line.starts_with("char "))
             .map(|line| {
-                let top = field(line, "yoffset");
+                let (left, top) = (field(line, "xoffset"), field(line, "yoffset"));
                 let glyph = Glyph {
+                    left,
+                    right: left + field(line, "width"),
                     top,
                     bottom: top + field(line, "height"),
                     advance: field(line, "xadvance"),
@@ -54,7 +58,9 @@ impl Atlas {
             .unwrap_or_else(|| &self.glyphs[&u32::from('?')])
     }
 }
+/// Boxes around the visible part of each letter.
 struct Line {
+    letters: Vec<Rect>,
     text: String,
     size: f32,
     left: f32,
@@ -125,7 +131,22 @@ impl Draw for Page {
                 .reduce(best)
                 .expect("empty line drawn")
         };
+        let mut cursor = text.position.x;
+        let mut letters = Vec::new();
+        for c in text.text.chars() {
+            let glyph = atlas.glyph(c);
+            if c != ' ' {
+                letters.push(Rect {
+                    x: cursor + glyph.left * scale,
+                    y: text.position.y + glyph.top * scale,
+                    width: (glyph.right - glyph.left) * scale,
+                    height: (glyph.bottom - glyph.top) * scale,
+                });
+            }
+            cursor += glyph.advance * scale;
+        }
         let line = Line {
+            letters,
             text: text.text.into(),
             size: text.size / 1.16,
             left: text.position.x,
@@ -156,6 +177,8 @@ impl Draw for Page {
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Button,
+    /// A button without a picture.
+    Plain,
     /// Settings menu and pairing buttons, which ask for 64.
     Menu,
     Toggle,
@@ -205,11 +228,11 @@ const BUTTONS: &[Entry] = &[
             "checking...",
             "downloading...",
             "finalizing update...",
-            "Scanning Wi-Fi networks...",
         ],
         Shape::Button,
         true,
     ),
+    ("", &["Scanning Wi-Fi networks..."], Shape::Plain, true),
     ("review\ntraining guide", NONE, Shape::Button, false),
     ("driver\ncamera preview", NONE, Shape::Button, false),
     ("terms &\nconditions", NONE, Shape::Button, false),
@@ -272,7 +295,7 @@ fn icon(title: &str) -> Option<(f32, f32)> {
         "SSH keys" => (56.0, 64.0),
         "reset calibration" => (122.0, 64.0),
         "Tethering Password" | "테더링 비밀번호" => (64.0, 54.0),
-        "update openpilot" | "openpilot 업데이트" => (64.0, 75.0),
+        "" | "update openpilot" | "openpilot 업데이트" => (64.0, 75.0),
         "compile model" => (64.0, 70.0),
         "review\ntraining guide"
         | "driver\ncamera preview"
@@ -299,6 +322,7 @@ fn button(title: &str, value: &str, shape: Shape) -> BigButton {
     });
     match shape {
         Shape::Button => {}
+        Shape::Plain => button.icon = None,
         Shape::Menu => button.font_size = Some(64.0),
         Shape::Toggle => button.kind = Kind::Toggle(false),
         Shape::Multiple => {
@@ -330,6 +354,15 @@ fn draw(button: &mut BigButton, page: &mut Page) {
     };
     button.draw_content(&frame, page, 0.0).expect("draw");
 }
+/// Inter's "g" and "f" meet exactly at its own spacing, so only a real overlap counts.
+fn touch(above: &Line, below: &Line) -> bool {
+    above.letters.iter().any(|a| {
+        below
+            .letters
+            .iter()
+            .any(|b| a.x <= b.x + b.width && b.x <= a.x + a.width && b.y + 0.01 < a.y + a.height)
+    })
+}
 /// What is wrong with a drawn button, or nothing.
 fn faults(title: &str, value: &str, button: &BigButton, lines: &[Line]) -> Vec<&'static str> {
     let words = |text: &str| -> Vec<String> { text.split_whitespace().map(Into::into).collect() };
@@ -359,14 +392,22 @@ fn faults(title: &str, value: &str, button: &BigButton, lines: &[Line]) -> Vec<&
         faults.push("title over value");
     }
     let rect = button.state.rect;
-    // Without a value the title sits at the bottom, below most icons, and is not this rule's job.
-    if button.icon.is_some_and(|icon| {
-        !below.is_empty()
-            && above.iter().any(|line| {
-                line.right > rect.width - 30.0 - icon.width && line.top < 30.0 + icon.height
-            })
+    let picture = button
+        .icon
+        .map(|icon| (rect.width - 30.0 - icon.width, 30.0 + icon.height))
+        .or(matches!(button.kind, Kind::Toggle(_)).then_some((344.0, 40.0)));
+    if picture.is_some_and(|(left, bottom)| {
+        lines
+            .iter()
+            .any(|line| line.right > left - 2.9 && line.top < bottom)
     }) {
-        faults.push("title over icon");
+        faults.push("text over icon");
+    }
+    if [above, below]
+        .iter()
+        .any(|text| text.windows(2).any(|pair| touch(&pair[0], &pair[1])))
+    {
+        faults.push("lines touch");
     }
     let right = rect.x + 40.0 + button.width_hint() as f32;
     if lines.iter().any(|line| {
@@ -472,7 +513,8 @@ fn sizes_are_worked_out_again_only_when_the_text_changes() {
 fn a_word_that_never_fits_is_broken_without_covering_the_title() {
     for korean in [false, true] {
         let mut page = Page::new(korean);
-        let user = "w".repeat(39);
+        // GitHub allows 39 characters.
+        let user = "abcdefghijklmnopqrstuvwxyz0123456789abc".to_owned();
         let mut button = button("SSH keys", &user, Shape::Button);
         draw(&mut button, &mut page);
         let value: String = page.lines[1..]

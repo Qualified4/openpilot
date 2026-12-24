@@ -15,6 +15,8 @@ mod interaction;
 mod paint;
 #[cfg(test)]
 mod tests;
+const TITLE_LINE_HEIGHT: f64 = 0.9;
+const VALUE_LINE_HEIGHT: f64 = 1.0;
 #[derive(Clone, Debug)]
 pub enum Kind {
     Button,
@@ -78,7 +80,7 @@ impl BigButton {
         let mut label = UnifiedLabel::new(text);
         label.font = Font::Bold;
         label.vertical = Vertical::Bottom;
-        label.line_height = 0.9;
+        label.line_height = TITLE_LINE_HEIGHT;
         let mut sub_label = UnifiedLabel::new("");
         sub_label.font = Font::Regular;
         sub_label.size = fit::VALUE_SIZE;
