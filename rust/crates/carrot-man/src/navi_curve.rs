@@ -257,7 +257,7 @@ pub fn camera_confirm_passed_curve(model: &ModelPath, navi_curvature: f64) -> Pa
         if !dx.is_finite() || !dy.is_finite() {
             return PassedConfirm::Unknown;
         }
-        dist[i] = dist[i - 1] + dx.hypot(dy);
+        dist[i] = dist[i - 1] + (dx * dx + dy * dy).sqrt();
     }
     let mut raw = [0.; 33];
     let mut valid_samples = 0usize;
