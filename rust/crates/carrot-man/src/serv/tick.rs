@@ -310,6 +310,17 @@ impl CarrotServ {
                     .max(self.settings.curve_lower_limit),
                 "vturn",
             ));
+            if input.navi_curve_speed.is_finite()
+                && input.navi_curve_speed.abs() < crate::curve::NO_LIMIT_KPH
+            {
+                candidates.push((
+                    input
+                        .navi_curve_speed
+                        .abs()
+                        .max(self.settings.curve_lower_limit),
+                    "ncurve",
+                ));
+            }
         }
         let route_speed = (input.route_speed * self.settings.map_turn_factor)
             .max(self.settings.curve_lower_limit);
@@ -320,12 +331,47 @@ impl CarrotServ {
         {
             candidates.push((route_speed, "route"));
         }
-        if let Some((ego, turning, aligned)) = self.corner_floor(car, input.now, input.vision_speed)
+        if let Some((ego, turning, aligned, navi_aligned)) =
+            self.corner_floor_with_navi(car, input.now, input.vision_speed, input.navi_curve_speed)
         {
             release_curve_limits(&mut candidates, ego, turning, aligned);
+            if navi_aligned {
+                for (speed, source) in &mut candidates {
+                    if *source == "ncurve" {
+                        *speed = speed.max(ego);
+                    }
+                }
+            }
+        }
+        // CHECK-2 §2 / 04ee/18 K7: Rate-limit the actually emitted `ncurve` candidate after
+        // corner_floor (<= 3.24 km/h/s below ego) for same-direction transitions, and forbid
+        // re-descent once guidance has ended (route_state 0 or 3). Above ego, navi_curve.rs
+        // already handles ceiling snapping and 14.4 km/h/s approach. Opposite-direction
+        // S-curves are unclamped; camera/safety candidates are untouched.
+        if let Some((speed, _)) = candidates.iter_mut().find(|(_, src)| *src == "ncurve") {
+            let dir = input.navi_curve_speed.signum();
+            let guidance_ended =
+                car.is_some_and(|c| matches!(c.vehicle_navi_curve_route_state, 0 | 3));
+            if let Some((prev_t, prev_kph, prev_dir)) = self.navi_curve_emitted {
+                let dt = input.now - prev_t;
+                if dt > 0. && dt <= 0.5 && prev_dir * dir > 0. {
+                    if guidance_ended {
+                        *speed = speed.max(prev_kph);
+                    } else if *speed < prev_kph {
+                        let ego = car.map_or(0., cluster_kph);
+                        if *speed < ego {
+                            let floor = prev_kph.min(ego) - 3.24 * dt;
+                            *speed = speed.max(floor);
+                        }
+                    }
+                }
+            }
+            self.navi_curve_emitted = Some((input.now, *speed, dir));
+        } else {
+            self.navi_curve_emitted = None;
         }
         // Keep the pedal override scoped to its own source. A newly
-        // introduced point must not lift another, independent limit.
+        // introduced or independent limit must not be lifted by another source's pedal floor.
         let slowest_other = |own: &[&str]| {
             candidates
                 .iter()
@@ -334,30 +380,100 @@ impl CarrotServ {
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .unwrap_or((250., "none"))
         };
-        let camera_cap = car
-            .filter(|c| !c.vehicle_navi_camera_points.is_empty() && self.point_control(c))
-            .map(|_| slowest_other(&["hda", "hda_section"]));
-        // While the pedal is down the driver sets the speed over every limit.
-        let bump_cap = car
-            .filter(|c| !c.gas_pressed)
-            .map(|_| slowest_other(&["hda_bump"]));
         let (desired, source) = candidates
-            .into_iter()
+            .iter()
+            .copied()
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .unwrap_or((250., "none"));
         let (desired_speed, source) = if let Some(car) = car {
-            self.gas_floor(car, desired, source, road_changed, input.now)
+            const LIFT_HDA: u8 = 1 << 0;
+            const LIFT_HDA_SECTION: u8 = 1 << 1;
+            const LIFT_HDA_BUMP: u8 = 1 << 2;
+            const LIFT_SCHOOL: u8 = 1 << 3;
+            let lift_bit = |s: &str| match s {
+                "hda" => LIFT_HDA,
+                "hda_section" => LIFT_HDA_SECTION,
+                "hda_bump" => LIFT_HDA_BUMP,
+                "school" => LIFT_SCHOOL,
+                _ => 0,
+            };
+            let gas_rising = car.gas_pressed && !self.speed.event_gas_pressed;
+            let ego_kph = car.v_ego * 3.6;
+            if !car.gas_pressed || car.brake_pressed || car.v_ego < 0.1 || road_changed {
+                self.gas_lifted_limits = 0;
+            } else {
+                let mut present = 0u8;
+                let mut newly_lifted = 0u8;
+                for &(lim, s) in &candidates {
+                    let b = lift_bit(s);
+                    if b != 0 {
+                        present |= b;
+                        if gas_rising
+                            && lim <= 150.
+                            && lim < ego_kph
+                            && (s == "hda_bump" || self.settings.camera_control_mode == 2)
+                        {
+                            newly_lifted |= b;
+                        }
+                    }
+                }
+                if gas_rising {
+                    self.gas_lifted_limits = newly_lifted;
+                } else {
+                    self.gas_lifted_limits &= present;
+                }
+            }
+            let (lifted_speed, lifted_source) =
+                self.gas_floor(car, desired, source, road_changed, input.now);
+            if lifted_source == "gas" {
+                let own: &[&str] = match self.speed.last_source.as_str() {
+                    "hda" | "hda_section" => &["hda", "hda_section"],
+                    other => &[other],
+                };
+                let cap_when_pressed =
+                    matches!(self.speed.last_source.as_str(), "hda" | "hda_section")
+                        && !car.vehicle_navi_camera_points.is_empty()
+                        && self.point_control(car);
+                if !car.gas_pressed || cap_when_pressed {
+                    let (limit, name) = slowest_other(own);
+                    if lifted_speed > limit {
+                        (limit, name.into())
+                    } else {
+                        (lifted_speed, lifted_source)
+                    }
+                } else if self.speed.last_source != "hda_bump" {
+                    // CHECK-2 §1 / CHECK-3 §1: While the pedal is down over a liftable curve/turn
+                    // candidate, any independent limit that was NOT itself lifted at pedal press
+                    // onset (e.g. mode-1 hda/hda_section/school, external cam/section/police, or a
+                    // bump/mode-2 camera introduced after pedal onset) must not be overridden.
+                    let (limit, name) = candidates
+                        .iter()
+                        .filter(|(_, s)| !own.contains(s))
+                        .filter(|(_, s)| {
+                            matches!(*s, "cam" | "section" | "police")
+                                || (matches!(*s, "hda" | "hda_section" | "school")
+                                    && (self.settings.camera_control_mode != 2
+                                        || (self.gas_lifted_limits & lift_bit(s)) == 0))
+                                || (*s == "hda_bump"
+                                    && (self.gas_lifted_limits & LIFT_HDA_BUMP) == 0)
+                        })
+                        .copied()
+                        .min_by(|a, b| a.0.total_cmp(&b.0))
+                        .unwrap_or((250., "none"));
+                    if lifted_speed > limit {
+                        (limit, name.into())
+                    } else {
+                        (lifted_speed, lifted_source)
+                    }
+                } else {
+                    (lifted_speed, lifted_source)
+                }
+            } else {
+                (lifted_speed, lifted_source)
+            }
         } else {
+            self.gas_lifted_limits = 0;
             (desired, source.into())
-        };
-        let independent_cap = match self.speed.last_source.as_str() {
-            "hda" | "hda_section" => camera_cap,
-            "hda_bump" => bump_cap,
-            _ => None,
-        };
-        let (desired_speed, source) = match independent_cap {
-            Some((limit, name)) if source == "gas" && desired_speed > limit => (limit, name.into()),
-            _ => (desired_speed, source),
         };
         if car.is_some() {
             debug_text.push_str(&format!("route={route_speed:.1}"));
@@ -435,7 +551,7 @@ impl CarrotServ {
             .into();
         let provider = if matches!(
             source.as_str(),
-            "hda" | "hda_bump" | "hda_section" | "school"
+            "hda" | "hda_bump" | "hda_section" | "school" | "ncurve"
         ) {
             "hda"
         } else if owner.is_some()
@@ -495,14 +611,49 @@ fn release_curve_limits(candidates: &mut [(f64, &str)], ego: f64, turning: bool,
     }
 }
 
+fn track_corner_exit(
+    exit_direction: &mut Option<f64>,
+    peak: f64,
+    straight: bool,
+    turning: bool,
+    ego: f64,
+    curve_speed: f64,
+) -> bool {
+    if straight {
+        // Keep the floor until the filtered, same-direction candidate catches up.
+        let hold = exit_direction
+            .is_some_and(|direction| direction * curve_speed < 0. && curve_speed.abs() < ego);
+        if !hold {
+            *exit_direction = None;
+        }
+        hold
+    } else {
+        let aligned = turning && peak * curve_speed < 0.;
+        *exit_direction = aligned.then(|| peak.signum());
+        aligned
+    }
+}
+
 impl CarrotServ {
-    /// (cluster speed, still unwinding, vision agrees with this corner).
+    #[cfg(test)]
     fn corner_floor(
         &mut self,
         car: Option<&CarState>,
         now: f64,
         vision_speed: f64,
     ) -> Option<(f64, bool, bool)> {
+        self.corner_floor_with_navi(car, now, vision_speed, crate::curve::NO_LIMIT_KPH)
+            .map(|(ego, turning, aligned, _)| (ego, turning, aligned))
+    }
+
+    /// (cluster speed, still unwinding, vision agrees with this corner, navi agrees with this corner).
+    fn corner_floor_with_navi(
+        &mut self,
+        car: Option<&CarState>,
+        now: f64,
+        vision_speed: f64,
+        navi_curve_speed: f64,
+    ) -> Option<(f64, bool, bool, bool)> {
         let continuous = self
             .corner_last_tick
             .is_none_or(|prior| now > prior && now - prior <= 0.5);
@@ -516,6 +667,7 @@ impl CarrotServ {
         let Some(car) = car.filter(|_| now.is_finite() && continuous) else {
             self.corner_peak = 0.;
             self.corner_exit_direction = None;
+            self.navi_corner_exit_direction = None;
             return None;
         };
         let angle = car.steering_angle_deg;
@@ -527,6 +679,7 @@ impl CarrotServ {
                 angle
             };
             self.corner_exit_direction = None;
+            self.navi_corner_exit_direction = None;
             return None;
         }
 
@@ -534,18 +687,28 @@ impl CarrotServ {
         if !ego.is_finite() {
             self.corner_peak = 0.;
             self.corner_exit_direction = None;
+            self.navi_corner_exit_direction = None;
             return None;
         }
         if angle.abs() < STRAIGHT_DEG {
             self.corner_peak = 0.;
-            // Keep the floor until the filtered, same-direction candidate catches up.
-            let hold = self
-                .corner_exit_direction
-                .is_some_and(|direction| direction * vision_speed < 0. && vision_speed.abs() < ego);
-            if !hold {
-                self.corner_exit_direction = None;
-            }
-            return hold.then_some((ego, false, true));
+            let v_hold = track_corner_exit(
+                &mut self.corner_exit_direction,
+                0.,
+                true,
+                false,
+                ego,
+                vision_speed,
+            );
+            let n_hold = track_corner_exit(
+                &mut self.navi_corner_exit_direction,
+                0.,
+                true,
+                false,
+                ego,
+                navi_curve_speed,
+            );
+            return (v_hold || n_hold).then_some((ego, false, v_hold, n_hold));
         }
 
         if angle.abs() > prior_peak.abs() {
@@ -553,9 +716,23 @@ impl CarrotServ {
         }
         let peak = self.corner_peak;
         let turning = peak.abs() >= PEAK_DEG && angle.abs() < UNWIND * peak.abs();
-        let aligned = turning && peak * vision_speed < 0.;
-        self.corner_exit_direction = aligned.then(|| peak.signum());
-        turning.then_some((ego, true, aligned))
+        let aligned = track_corner_exit(
+            &mut self.corner_exit_direction,
+            peak,
+            false,
+            turning,
+            ego,
+            vision_speed,
+        );
+        let navi_aligned = track_corner_exit(
+            &mut self.navi_corner_exit_direction,
+            peak,
+            false,
+            turning,
+            ego,
+            navi_curve_speed,
+        );
+        turning.then_some((ego, true, aligned, navi_aligned))
     }
 }
 
@@ -625,6 +802,7 @@ mod tests {
             selfdrive_alive: true,
             distance_traveled: 0.,
             vision_speed: vision,
+            navi_curve_speed: crate::curve::NO_LIMIT_KPH,
             route_speed: 250.,
             gps: Default::default(),
             nav_instruction: None,
@@ -820,6 +998,7 @@ mod tests {
             selfdrive_alive: true,
             distance_traveled: 0.,
             vision_speed: 250.,
+            navi_curve_speed: crate::curve::NO_LIMIT_KPH,
             route_speed: 250.,
             gps: Default::default(),
             nav_instruction: None,
@@ -1059,6 +1238,7 @@ mod tests {
             selfdrive_alive: true,
             distance_traveled: 0.,
             vision_speed: -30.,
+            navi_curve_speed: crate::curve::NO_LIMIT_KPH,
             route_speed: 300.,
             gps: Default::default(),
             nav_instruction: None,
@@ -1084,6 +1264,7 @@ mod tests {
             selfdrive_alive: true,
             distance_traveled: odo,
             vision_speed: 0.,
+            navi_curve_speed: crate::curve::NO_LIMIT_KPH,
             route_speed: 0.,
             gps: Default::default(),
             nav_instruction: None,
@@ -1251,5 +1432,509 @@ mod tests {
         c.speed_limit_distance = 1.;
         let d = section_tick(&mut s, c, 250.);
         assert_eq!((d.desired_speed, d.source.as_str()), (73.5, "hda"));
+    }
+
+    #[test]
+    fn navi_curve_is_separate_candidate_and_preserves_vision_vturn_speed() {
+        let mut s = serv();
+        let make = |vision: f64, navi: f64| TickInput {
+            now: 1.,
+            car: Some(car(0.)),
+            selfdrive_alive: true,
+            distance_traveled: 0.,
+            vision_speed: vision,
+            navi_curve_speed: navi,
+            route_speed: 250.,
+            gps: Default::default(),
+            nav_instruction: None,
+            pose: None,
+        };
+        // Navi slower than camera: desired_speed uses navi ("ncurve", provider "hda"),
+        // while vturn_speed stays pure camera (250.0) so lateral lane offset / lane-line switch is unchanged.
+        let d = s.tick(make(250., -55.));
+        assert_eq!(d.desired_speed, 55.);
+        assert_eq!(d.source, "ncurve");
+        assert_eq!(d.decel_provider, "hda");
+        assert_eq!(d.vturn_speed.to_bits(), 250.0_f64.to_bits());
+
+        // Camera slower than navi: camera wins ("vturn", provider "vision").
+        let d2 = s.tick(make(-45., -55.));
+        assert_eq!(d2.desired_speed, 45.);
+        assert_eq!(d2.source, "vturn");
+        assert_eq!(d2.decel_provider, "vision");
+        assert_eq!(d2.vturn_speed.to_bits(), (-45.0_f64).to_bits());
+
+        // Navi inactive (NO_LIMIT_KPH): bit-identical to camera-only.
+        let d3 = s.tick(make(-62., crate::curve::NO_LIMIT_KPH));
+        assert_eq!(d3.desired_speed.to_bits(), 62.0_f64.to_bits());
+        assert_eq!(d3.vturn_speed.to_bits(), (-62.0_f64).to_bits());
+        assert_eq!(d3.source, "vturn");
+    }
+
+    #[test]
+    fn check1_pedal_release_preserves_independent_camera_and_bump_limits() {
+        let run_seq = |mode: u8| {
+            let mut s = serv();
+            s.settings.turn_speed_mode = 1;
+            s.settings.camera_control_mode = 1;
+            s.settings.safety_factor = 1.;
+            s.settings.bump_speed = 25.;
+            s.settings.bump_time = 1.;
+            let pedals = [false, true, true, false, false];
+            let mut out = Vec::new();
+            for (idx, &gas) in pedals.iter().enumerate() {
+                let mut c = CarState {
+                    v_ego: 25.,
+                    v_clu_ratio: 1.,
+                    v_cruise: 100.,
+                    gas_pressed: gas,
+                    can_valid: true,
+                    ..CarState::default()
+                };
+                if mode == 1 || mode == 2 {
+                    c.speed_limit = 70.;
+                    if mode == 1 || idx >= 2 {
+                        c.speed_limit_distance = 60.;
+                    }
+                }
+                if mode == 3 && idx >= 2 {
+                    c.speed_bump_distance = 170.;
+                }
+                let d = s.tick(TickInput {
+                    now: 1. + idx as f64 * 0.05,
+                    car: Some(c),
+                    selfdrive_alive: true,
+                    distance_traveled: idx as f64 * 1.25,
+                    vision_speed: 250.,
+                    navi_curve_speed: -45.,
+                    route_speed: 250.,
+                    gps: Default::default(),
+                    nav_instruction: None,
+                    pose: None,
+                });
+                out.push((d.desired_speed, d.source));
+            }
+            out
+        };
+        // Standalone curve: 45 -> 90 -> 90 -> 90 -> 90
+        let alone = run_seq(0);
+        assert_eq!(alone[0], (45., "ncurve".into()));
+        assert_eq!(alone[3], (90., "gas".into()));
+        assert_eq!(alone[4], (90., "gas".into()));
+        // Case 1: 60 m 70 km/h camera from tick 1 -> after release both ticks must be 70 hda
+        let cam_start = run_seq(1);
+        assert_eq!(cam_start[3], (70., "hda".into()));
+        assert_eq!(cam_start[4], (70., "hda".into()));
+        // Case 2: same camera appearing on tick 3 -> after release both ticks must be 70 hda
+        let cam_mid = run_seq(2);
+        assert_eq!(cam_mid[3], (70., "hda".into()));
+        assert_eq!(cam_mid[4], (70., "hda".into()));
+        // Case 3: 170 m bump appearing on tick 3 -> after release both ticks must be ~52.328 hda_bump
+        let bump_mid = run_seq(3);
+        assert_eq!(bump_mid[3].1, "hda_bump");
+        assert!((bump_mid[3].0 - 52.328).abs() < 0.01, "{}", bump_mid[3].0);
+        assert_eq!(bump_mid[4].1, "hda_bump");
+        assert!((bump_mid[4].0 - 52.328).abs() < 0.01, "{}", bump_mid[4].0);
+    }
+
+    #[test]
+    fn check2_corner_exit_holds_navi_curve_through_straight_and_keeps_opposite_s_curve() {
+        let mut s = serv();
+        let mut vision = -60.;
+        let mut navi = -45.;
+        for step in 0..=16 {
+            let angle = 80. - step as f64 * 5.;
+            let d = s.tick(TickInput {
+                now: 1. + step as f64 * 0.05,
+                car: Some(CarState {
+                    v_ego: 20.,
+                    v_clu_ratio: 1.,
+                    steering_angle_deg: angle,
+                    ..CarState::default()
+                }),
+                selfdrive_alive: true,
+                distance_traveled: step as f64,
+                vision_speed: vision,
+                navi_curve_speed: navi,
+                route_speed: 250.,
+                gps: Default::default(),
+                nav_instruction: None,
+                pose: None,
+            });
+            // Unwinding (<= 60 deg) through straight (10 deg, 0 deg) must hold 72 km/h without dropping to 50.04.
+            if angle <= 60. {
+                assert!(
+                    (d.desired_speed - 72.).abs() < 1e-6,
+                    "angle={angle} got {} ({})",
+                    d.desired_speed,
+                    d.source
+                );
+            }
+            vision = (vision + 0.36).min(0.);
+            navi = (navi + 0.36).min(0.);
+        }
+        // S-curve: opposite-direction curve (+45 right) while exiting left curve must remain active.
+        let s_curve = s.tick(TickInput {
+            now: 1.85,
+            car: Some(CarState {
+                v_ego: 20.,
+                v_clu_ratio: 1.,
+                steering_angle_deg: 0.,
+                ..CarState::default()
+            }),
+            selfdrive_alive: true,
+            distance_traveled: 17.,
+            vision_speed: 250.,
+            navi_curve_speed: 45.,
+            route_speed: 250.,
+            gps: Default::default(),
+            nav_instruction: None,
+            pose: None,
+        });
+        assert_eq!(s_curve.desired_speed, 45.);
+        assert_eq!(s_curve.source, "ncurve");
+    }
+
+    #[test]
+    fn check2_reentry_rate_limited_and_guidance_end_never_redescends() {
+        // CHECK-2 §2: Re-entering a same-direction bend (12 -> 16 deg) after corner_floor hold
+        // must descend at <= 3.24 km/h/s (0.162 km/h per 50 ms), never jumping 54 -> 42.291.
+        let mut s = serv();
+        let make = |t: f64, angle: f64, navi: f64, route_state: u8| TickInput {
+            now: t,
+            car: Some(CarState {
+                v_ego: 15., // 54 km/h
+                v_clu_ratio: 1.,
+                steering_angle_deg: angle,
+                vehicle_navi_curve_route_state: route_state,
+                ..CarState::default()
+            }),
+            selfdrive_alive: true,
+            distance_traveled: t * 15.,
+            vision_speed: 250.,
+            navi_curve_speed: navi,
+            route_speed: 250.,
+            gps: Default::default(),
+            nav_instruction: None,
+            pose: None,
+        };
+        // Unwind from 64 deg to 12 deg while holding left navi curve at 54 km/h.
+        let mut t = 1.0;
+        for step in 0..=13 {
+            let angle = 64. - step as f64 * 4.;
+            let d = s.tick(make(t, angle, -44.721, 1));
+            if angle <= 48. {
+                assert!((d.desired_speed - 54.).abs() < 1e-6);
+            }
+            t += 0.05;
+        }
+        // Re-steer to 16 deg with lower internal target -42.291: must drop by at most 0.162 km/h!
+        let reenter = s.tick(make(t, 16., -42.291, 1));
+        assert!(
+            reenter.desired_speed >= 54. - 0.162 - 1e-6,
+            "re-entry dropped too fast: {}",
+            reenter.desired_speed
+        );
+        assert_eq!(reenter.source, "ncurve");
+
+        // Same setup, but guidance ended (route_state == 0) while releasing: must NOT re-descend at 16 deg!
+        let mut s2 = serv();
+        let mut t2 = 1.0;
+        for step in 0..=13 {
+            let angle = 64. - step as f64 * 4.;
+            s2.tick(make(t2, angle, -50.643, 0));
+            t2 += 0.05;
+        }
+        let ended = s2.tick(make(t2, 16., -50.643, 0));
+        assert!(
+            ended.desired_speed >= 54. - 1e-6,
+            "ended guidance must not re-descend: {}",
+            ended.desired_speed
+        );
+    }
+
+    #[test]
+    fn check2_pedal_down_never_overrides_mode1_camera_or_late_bump() {
+        // CHECK-2 §1: Even while gas_pressed == true over ncurve=45, mode-1 hda=70 must stay 70 hda
+        // (never 90 gas), and a late bump appearing on tick 3 (no rising edge) must stay hda_bump.
+        let mut s = serv();
+        s.settings.camera_control_mode = 1;
+        s.settings.safety_factor = 1.;
+        let tick = |s: &mut CarrotServ, idx: usize, gas: bool, bump: f64| {
+            s.tick(TickInput {
+                now: 1. + idx as f64 * 0.05,
+                car: Some(CarState {
+                    v_ego: 25.,
+                    v_clu_ratio: 1.,
+                    v_cruise: 100.,
+                    speed_limit: 70.,
+                    speed_limit_distance: if bump > 0. { 0. } else { 60. },
+                    speed_bump_distance: bump,
+                    gas_pressed: gas,
+                    can_valid: true,
+                    ..CarState::default()
+                }),
+                selfdrive_alive: true,
+                distance_traveled: idx as f64 * 1.25,
+                vision_speed: 250.,
+                navi_curve_speed: -45.,
+                route_speed: 250.,
+                gps: Default::default(),
+                nav_instruction: None,
+                pose: None,
+            })
+        };
+        assert_eq!(tick(&mut s, 0, false, 0.).source, "ncurve");
+        let pressed = tick(&mut s, 1, true, 0.);
+        assert_eq!(
+            (pressed.desired_speed, pressed.source.as_str()),
+            (70., "hda")
+        );
+        let held = tick(&mut s, 2, true, 0.);
+        assert_eq!((held.desired_speed, held.source.as_str()), (70., "hda"));
+
+        let mut sb = serv();
+        sb.settings.camera_control_mode = 1;
+        sb.settings.bump_speed = 25.;
+        sb.settings.bump_time = 1.;
+        assert_eq!(tick(&mut sb, 0, false, 0.).source, "ncurve");
+        // Tick 1: gas pressed over ncurve alone (no bump yet) -> 90 gas
+        let t1 = sb.tick(TickInput {
+            now: 1.05,
+            car: Some(CarState {
+                v_ego: 25.,
+                v_clu_ratio: 1.,
+                v_cruise: 100.,
+                gas_pressed: true,
+                can_valid: true,
+                ..CarState::default()
+            }),
+            selfdrive_alive: true,
+            distance_traveled: 1.25,
+            vision_speed: 250.,
+            navi_curve_speed: -45.,
+            route_speed: 250.,
+            gps: Default::default(),
+            nav_instruction: None,
+            pose: None,
+        });
+        assert_eq!((t1.desired_speed, t1.source.as_str()), (90., "gas"));
+        // Tick 2: bump appears while gas is already held (no rising edge) -> hda_bump must win!
+        let t2 = tick(&mut sb, 2, true, 170.);
+        assert_eq!(t2.source, "hda_bump");
+        assert!((t2.desired_speed - 52.328).abs() < 0.01);
+    }
+
+    #[test]
+    fn check2_336_pedal_combinations_never_exceed_no_navi_target() {
+        // CHECK-2 §1 / CHECK-3 §1: Exact 336 combinations (2 modes x 2 speeds x 3 vision x 2 route
+        // x 7 limits x 2 navi, 5 ticks each = 1,680 ticks) compared against frozen baseline commit
+        // 03bb76849 (milli-km/h for all 168 no-navi sequences x 5 ticks = 840 ticks).
+        // Requirements:
+        // - 0 ticks higher than baseline (both no-navi and navi=-45)
+        // - While pedal is down (no-navi): <= 52 ticks lower than baseline (21 ticks restored from 73)
+        // - Release ticks (no-navi): 160 ticks lower than baseline (restored independent limits)
+        // - Mode-2 hda=70 + vturn=-40 holds 90 gas through tick 2 (40 -> 90 -> 90, not 70)
+        // - 130 m bump + vturn=-40 holds 90 gas through tick 2 (40 -> 90 -> 90, not 47.115)
+        const BASE_03BB76849_MILLI_KPH: [i32; 840] = [
+            40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600,
+            57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600,
+            57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000,
+            57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600,
+            57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600,
+            40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 60000, 60000,
+            60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000,
+            60000, 60000, 60000, 52328, 52328, 52328, 50000, 50000, 50000, 50000, 50000, 50000,
+            50000, 50000, 50000, 50000, 47115, 57600, 57600, 57600, 57600, 50000, 57600, 57600,
+            57600, 57600, 50000, 57600, 57600, 57600, 57600, 50000, 57600, 57600, 57600, 57600,
+            50000, 57600, 57600, 57600, 57600, 50000, 50000, 50000, 50000, 50000, 50000, 50000,
+            50000, 50000, 50000, 47115, 57600, 57600, 50000, 50000, 200000, 200000, 200000, 200000,
+            200000, 70000, 70000, 70000, 70000, 70000, 200000, 200000, 70000, 70000, 70000, 200000,
+            200000, 52328, 52328, 52328, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000,
+            50000, 50000, 47115, 57600, 57600, 57600, 57600, 50000, 57600, 57600, 57600, 57600,
+            50000, 57600, 57600, 57600, 57600, 50000, 57600, 57600, 57600, 57600, 50000, 57600,
+            57600, 57600, 57600, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000,
+            50000, 47115, 57600, 57600, 50000, 50000, 40000, 90000, 90000, 90000, 90000, 40000,
+            90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000,
+            90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000,
+            40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000,
+            90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000,
+            90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000,
+            90000, 90000, 90000, 90000, 60000, 90000, 90000, 90000, 90000, 60000, 90000, 90000,
+            90000, 90000, 60000, 90000, 90000, 90000, 90000, 60000, 90000, 52328, 52328, 52328,
+            50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 47115, 90000,
+            90000, 60000, 60000, 50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000,
+            90000, 50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000, 50000,
+            50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 47115, 90000, 90000,
+            50000, 50000, 200000, 200000, 200000, 200000, 200000, 70000, 70000, 70000, 70000,
+            70000, 200000, 200000, 70000, 70000, 70000, 200000, 200000, 52328, 52328, 52328, 50000,
+            50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 47115, 90000, 90000,
+            90000, 90000, 50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000,
+            50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000, 50000, 50000,
+            50000, 50000, 50000, 50000, 50000, 50000, 50000, 50000, 47115, 90000, 90000, 50000,
+            50000, 40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000,
+            57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600,
+            57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600,
+            40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600,
+            57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600,
+            57600, 40000, 57600, 57600, 57600, 57600, 40000, 57600, 57600, 57600, 57600, 60000,
+            60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000, 60000,
+            60000, 60000, 60000, 60000, 52328, 52328, 52328, 50000, 57600, 57600, 57600, 57600,
+            50000, 57600, 57600, 57600, 57600, 47115, 57600, 57600, 57600, 57600, 50000, 57600,
+            57600, 57600, 57600, 50000, 57600, 57600, 57600, 57600, 50000, 57600, 57600, 57600,
+            57600, 50000, 57600, 57600, 57600, 57600, 50000, 57600, 57600, 57600, 57600, 50000,
+            57600, 57600, 57600, 57600, 47115, 57600, 57600, 50000, 50000, 200000, 200000, 200000,
+            200000, 200000, 70000, 70000, 70000, 70000, 70000, 200000, 200000, 70000, 70000, 70000,
+            200000, 200000, 52328, 52328, 52328, 50000, 57600, 57600, 57600, 57600, 50000, 57600,
+            57600, 57600, 57600, 47115, 57600, 57600, 57600, 57600, 50000, 57600, 57600, 57600,
+            57600, 50000, 57600, 57600, 57600, 57600, 50000, 57600, 57600, 57600, 57600, 50000,
+            57600, 57600, 57600, 57600, 50000, 57600, 57600, 57600, 57600, 50000, 57600, 57600,
+            57600, 57600, 47115, 57600, 57600, 50000, 50000, 40000, 90000, 90000, 90000, 90000,
+            40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000,
+            90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000,
+            90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000,
+            90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000,
+            90000, 90000, 40000, 90000, 90000, 90000, 90000, 40000, 90000, 90000, 90000, 90000,
+            40000, 90000, 90000, 90000, 90000, 60000, 90000, 90000, 90000, 90000, 60000, 90000,
+            90000, 90000, 90000, 60000, 90000, 90000, 90000, 90000, 60000, 90000, 52328, 52328,
+            52328, 50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000, 47115,
+            90000, 90000, 60000, 60000, 50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000,
+            90000, 90000, 50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000,
+            50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000, 47115, 90000,
+            90000, 50000, 50000, 200000, 200000, 200000, 200000, 200000, 70000, 90000, 90000,
+            90000, 90000, 200000, 200000, 70000, 70000, 70000, 200000, 200000, 52328, 52328, 52328,
+            50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000, 47115, 90000,
+            90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000,
+            90000, 50000, 90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000, 50000,
+            90000, 90000, 90000, 90000, 50000, 90000, 90000, 90000, 90000, 47115, 90000, 90000,
+            50000, 50000,
+        ];
+
+        let run_one = |mode: i64, v_ego: f64, vision: f64, route: f64, lim: u8, navi: f64| {
+            let mut s = serv();
+            s.settings.turn_speed_mode = 2;
+            s.settings.camera_control_mode = mode;
+            s.settings.safety_factor = 1.;
+            s.settings.bump_speed = 25.;
+            s.settings.bump_time = 1.;
+            s.nav.x_turn_distance = 100.;
+            let pedals = [false, true, true, false, false];
+            let mut out = Vec::with_capacity(5);
+            for (idx, &gas) in pedals.iter().enumerate() {
+                let mut c = CarState {
+                    v_ego,
+                    v_clu_ratio: 1.,
+                    v_cruise: 100.,
+                    gas_pressed: gas,
+                    can_valid: true,
+                    vehicle_navi_available: true,
+                    ..CarState::default()
+                };
+                match lim {
+                    1 => {
+                        c.speed_limit = 70.;
+                        c.speed_limit_distance = 60.;
+                    }
+                    2 => {
+                        c.speed_limit = 70.;
+                        if idx >= 2 {
+                            c.speed_limit_distance = 60.;
+                        }
+                    }
+                    3 => {
+                        if idx >= 2 {
+                            c.speed_bump_distance = 170.;
+                        }
+                    }
+                    4 => {
+                        c.speed_limit = 50.;
+                        c.speed_limit_distance = 60.;
+                    }
+                    5 => {
+                        c.vehicle_navi_active = true;
+                        c.vehicle_navi_section_active = true;
+                        c.vehicle_navi_speed = 50.;
+                    }
+                    6 => {
+                        c.speed_bump_distance = 130.;
+                    }
+                    _ => {}
+                }
+                let d = s.tick(TickInput {
+                    now: 1. + idx as f64 * 0.05,
+                    car: Some(c),
+                    selfdrive_alive: true,
+                    distance_traveled: idx as f64 * v_ego * 0.05,
+                    vision_speed: vision,
+                    navi_curve_speed: navi,
+                    route_speed: route,
+                    gps: Default::default(),
+                    nav_instruction: None,
+                    pose: None,
+                });
+                out.push((d.desired_speed, d.source));
+            }
+            out
+        };
+
+        // Explicit CHECK-3 §1 hold-preservation cases (21 ticks restored):
+        let mode2_hda = run_one(2, 25., -40., 250., 1, 250.);
+        assert!((mode2_hda[0].0 - 40.).abs() < 1e-6);
+        assert!((mode2_hda[1].0 - 90.).abs() < 1e-6 && mode2_hda[1].1 == "gas");
+        assert!((mode2_hda[2].0 - 90.).abs() < 1e-6 && mode2_hda[2].1 == "gas");
+        assert!((mode2_hda[3].0 - 70.).abs() < 1e-6 && mode2_hda[3].1 == "hda");
+
+        let bump130 = run_one(2, 25., -40., 250., 6, 250.);
+        assert!((bump130[0].0 - 40.).abs() < 1e-6);
+        assert!((bump130[1].0 - 90.).abs() < 1e-6 && bump130[1].1 == "gas");
+        assert!((bump130[2].0 - 90.).abs() < 1e-6 && bump130[2].1 == "gas");
+        assert!(bump130[3].0 < 50. && bump130[3].1 == "hda_bump");
+
+        let mut higher = 0usize;
+        let mut no_navi_lower = [0usize; 5];
+        let mut seq_idx = 0usize;
+        for mode in [1i64, 2] {
+            for v_ego in [16., 25.] {
+                for vision in [-40., -60., 250.] {
+                    for route in [250., 50.] {
+                        for lim in 0..7u8 {
+                            let no_navi = run_one(mode, v_ego, vision, route, lim, 250.);
+                            let with_navi = run_one(mode, v_ego, vision, route, lim, -45.);
+                            for tick in 0..5 {
+                                let base_kph =
+                                    BASE_03BB76849_MILLI_KPH[seq_idx * 5 + tick] as f64 / 1000.;
+                                if no_navi[tick].0 > base_kph + 2e-3 {
+                                    higher += 1;
+                                }
+                                if with_navi[tick].0 > base_kph + 2e-3 {
+                                    higher += 1;
+                                }
+                                if no_navi[tick].0 < base_kph - 2e-3 {
+                                    no_navi_lower[tick] += 1;
+                                }
+                            }
+                            seq_idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(higher, 0, "exceeded baseline 03bb76849 on {higher} ticks");
+        assert_eq!(
+            no_navi_lower[0], 0,
+            "initial non-pedal tick must match baseline"
+        );
+        let down_lower = no_navi_lower[1] + no_navi_lower[2];
+        assert!(
+            down_lower <= 52,
+            "expected <= 52 lower ticks while pedal down (got {down_lower}: press={}, hold={})",
+            no_navi_lower[1],
+            no_navi_lower[2]
+        );
+        assert_eq!(
+            no_navi_lower[3] + no_navi_lower[4],
+            160,
+            "expected 160 lower ticks across release ticks"
+        );
     }
 }

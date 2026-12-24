@@ -310,6 +310,8 @@ The curve target and remaining path distance determine the speed ceiling at the 
 
 Slow or invalid model predictions and isolated yaw-rate spikes are excluded. Late or inaccurate curve predictions can still lead to late deceleration.
 
+On supported Hyundai/Kia CAN-FD vehicles during active stock-navigation guidance on highway ramps and junctions (road class 2–3), stock-navigation curvature points for sharp curves (corrected radius under 100 m) also provide a separate early, gentle (up to 0.9 m/s²) speed candidate. Vision curve speed (`vTurnSpeed`) and lateral behavior remain unchanged, and longitudinal control takes the lower of the two candidates.
+
 The relationship is approximately inverse-square-root: changing 100% to 120% produces about `1 / √1.2`, or 91% of the previous calculated speed. Raise it one step if curves are too fast; lower it if they are too slow.
 
 ### `AutoCurveSpeedLowerLimit`

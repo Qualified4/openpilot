@@ -16,6 +16,7 @@ mod navi;
 
 pub struct Inputs {
     pub car: Option<CarState>,
+    pub car_usable: bool,
     pub selfdrive_alive: bool,
     pub distance_traveled: f64,
     pub selfdrive_active: bool,
@@ -86,6 +87,9 @@ pub fn car(reader: car_state::Reader<'_>) -> Result<CarState, Error> {
         vehicle_navi_turn_info: reader.get_vehicle_navi_turn_info(),
         vehicle_navi_turn_distance: f64::from(reader.get_vehicle_navi_turn_distance()),
         vehicle_navi_turn_source: reader.get_vehicle_navi_turn_source(),
+        vehicle_navi_curve_distance: f64::from(reader.get_vehicle_navi_curve_distance()),
+        vehicle_navi_curve_curvature: f64::from(reader.get_vehicle_navi_curve_curvature()),
+        vehicle_navi_curve_route_state: reader.get_vehicle_navi_curve_route_state(),
         can_valid: reader.get_can_valid(),
         can_timeout: reader.get_can_timeout(),
     })
@@ -223,8 +227,12 @@ pub fn read(state: &State, gps_service: &str) -> Result<Inputs, Error> {
     let plan_topic = state.topic("longitudinalPlan")?;
     let plan = topic!(state, "longitudinalPlan", LongitudinalPlan);
     let device = topic!(state, "deviceState", DeviceState);
+    let car_usable = car_topic.alive
+        && car_topic.valid
+        && car.as_ref().is_some_and(|c| c.can_valid && !c.can_timeout);
     Ok(Inputs {
         car,
+        car_usable,
         selfdrive_alive: selfdrive_topic.alive,
         distance_traveled: f64::from(selfdrive.get_distance_traveled()),
         selfdrive_active,

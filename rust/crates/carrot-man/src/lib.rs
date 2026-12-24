@@ -9,6 +9,7 @@ pub mod geos;
 pub mod ingress;
 #[cfg(feature = "native-skip-miri")]
 pub mod native;
+pub mod navi_curve;
 pub mod navigation;
 #[cfg(feature = "native-skip-miri")]
 pub mod owner;

@@ -5,8 +5,9 @@ use super::super::{
     parameters::{Write, Writes},
 };
 use crate::{
-    curve::{curve_speed, CurveInput, VisionCurveSpeed},
+    curve::{curve_speed, CurveInput, VisionCurveSpeed, NO_LIMIT_KPH},
     geos::Geos,
+    navi_curve::{NaviCurveInput, NaviCurvePoint, NaviCurveSpeed},
     owner::Owner,
     route::{RouteInput, RouteUpdate},
     serv::TickInput,
@@ -44,6 +45,7 @@ pub(super) struct Tick<'a> {
     pub sub: &'a mut SubMaster,
     pub publisher: &'a mut PubMaster,
     pub vision: &'a mut VisionCurveSpeed,
+    pub navi_curve: &'a mut NaviCurveSpeed,
     pub geos: Option<&'a Geos>,
     pub params: &'a Params,
     pub tick_params: &'a mut ParamsCache,
@@ -59,6 +61,7 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         sub,
         publisher,
         vision,
+        navi_curve,
         geos,
         params,
         tick_params,
@@ -142,6 +145,35 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         mono,
         inputs.model_usable.then_some(inputs.model_stamp),
     );
+    let navi_curve_speed = if let Some(car) = inputs
+        .car
+        .as_ref()
+        .filter(|_| inputs.car_usable && inputs.selfdrive_alive)
+    {
+        let point = (car.vehicle_navi_curve_curvature.is_finite()
+            && car.vehicle_navi_curve_curvature != 0.)
+            .then_some(NaviCurvePoint {
+                distance: car.vehicle_navi_curve_distance,
+                curvature: car.vehicle_navi_curve_curvature,
+            });
+        let cruise = inputs.model.cruise_cluster_kph.unwrap_or(car.v_cruise);
+        navi_curve.update(
+            point,
+            NaviCurveInput {
+                v_ego: car.v_ego,
+                sensitivity: factor,
+                lower_limit_kph: owner.serv.settings.curve_lower_limit,
+                speed_ratio: car.v_clu_ratio,
+                cruise_kph: cruise,
+                route_state: car.vehicle_navi_curve_route_state,
+            },
+            inputs.model_usable.then_some(&inputs.model),
+            mono,
+        )
+    } else {
+        navi_curve.reset();
+        NO_LIMIT_KPH
+    };
     let onroad = match tick_params.onroad {
         Some(value) => value,
         None => params.get_bool("IsOnroad")?,
@@ -178,6 +210,7 @@ pub(super) fn tick(context: Tick<'_>) -> Result<(), Error> {
         selfdrive_alive: inputs.selfdrive_alive,
         distance_traveled: inputs.distance_traveled,
         vision_speed: vturn,
+        navi_curve_speed,
         route_speed: preview.speed,
         gps: inputs.gps.clone(),
         nav_instruction: inputs.instruction.clone(),

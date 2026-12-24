@@ -6,6 +6,7 @@ use super::{
 use crate::{
     curve::VisionCurveSpeed,
     geos::Geos,
+    navi_curve::NaviCurveSpeed,
     owner::{packet, Owner},
     Error,
 };
@@ -100,6 +101,7 @@ pub fn run(config: Config) -> Result<(), Error> {
     let mut sub = SubMaster::for_runtime(&topics, Options::default())?;
     let mut publisher = PubMaster::for_runtime(&["carrotMan", "navRoute", "navInstructionCarrot"])?;
     let mut vision = VisionCurveSpeed::default();
+    let mut navi_curve = NaviCurveSpeed::default();
     let geos = config
         .geos_library
         .as_ref()
@@ -138,6 +140,7 @@ pub fn run(config: Config) -> Result<(), Error> {
                 sub: &mut sub,
                 publisher: &mut publisher,
                 vision: &mut vision,
+                navi_curve: &mut navi_curve,
                 geos: geos.as_ref(),
                 params: &params,
                 tick_params: &mut tick_params,

@@ -39,6 +39,9 @@ pub struct CarState {
     pub vehicle_navi_turn_info: i8,
     pub vehicle_navi_turn_distance: f64,
     pub vehicle_navi_turn_source: u8,
+    pub vehicle_navi_curve_distance: f64,
+    pub vehicle_navi_curve_curvature: f64,
+    pub vehicle_navi_curve_route_state: u8,
     pub can_valid: bool,
     pub can_timeout: bool,
 }
@@ -289,6 +292,10 @@ pub struct TurnResult {
     pub distance: f64,
 }
 
+fn no_limit_kph() -> f64 {
+    crate::curve::NO_LIMIT_KPH
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct TickInput {
     pub now: f64,
@@ -296,6 +303,8 @@ pub struct TickInput {
     pub selfdrive_alive: bool,
     pub distance_traveled: f64,
     pub vision_speed: f64,
+    #[serde(default = "no_limit_kph")]
+    pub navi_curve_speed: f64,
     pub route_speed: f64,
     pub gps: GpsInput,
     #[serde(default)]

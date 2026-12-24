@@ -20,6 +20,23 @@ const RECEIPT_MAX_AGE_NS: u64 = 2_000_000_000;
 const POSITION_MAX_AGE_NS: u64 = 1_000_000_000;
 const HDA_MAX_AGE_NS: u64 = 2_000_000_000;
 const ROUTE_MAX_AGE_NS: u64 = 600_000_000_000;
+/// Curve route lifetimes (split per CHECK-4):
+/// - New deceleration demand requires 0x4B9 within 150 s (shortest threshold that misses 0/35
+///   real ramp sharp curves across design+holdout; max observed approach-start age is 146.1 s).
+/// - Stored points and an already-active curve survive up to 180 s, then clear to state 3.
+const CURVE_PUBLISH_ROUTE_MAX_AGE_NS: u64 = 150_000_000_000;
+const CURVE_STORE_ROUTE_MAX_AGE_NS: u64 = 180_000_000_000;
+const CURVE_DEDUPE_NS: u64 = 300_000_000;
+const CURVE_SHIFT_M: f64 = 16.;
+const CURVE_SCALE: f64 = 1.16;
+const CURVE_STORE_MIN_CURV: f64 = 1. / 150.;
+const CURVE_SELECT_MIN_CURV: f64 = 1. / 100.;
+const CURVE_MIN_LEN_M: f64 = 14.;
+const CURVE_HORIZON_M: f64 = 250.;
+const CURVE_SELECT_BUDGET: f64 = 2.2;
+const CURVE_SELECT_DECEL: f64 = 0.9;
+const CURVE_SELECT_RESPONSE_S: f64 = 1.4;
+const CURVE_SELECT_FLOOR_MS: f64 = 30. / 3.6;
 const PUBLISH_DELAY_NS: u64 = 1_000_000_000;
 const PASS_HOLD_NS: u64 = 8_000_000_000;
 const PASS_HOLD_M: f64 = 35.;
@@ -33,6 +50,7 @@ enum Kind {
     Segment = 0,
     Stub = 1,
     Proshort = 2,
+    Curve = 3,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -121,15 +139,192 @@ impl Junctions {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct CurvePoint {
+    start: f64,
+    end: f64,
+    raw_curvature: f64,
+    raw_length: f64,
+}
+
+/// Stock-navigation ramp curvature profile from 0x4BA type 1.
+/// Kept separate from city-turn points: road-class changes and explicit TBT (0x2A3)
+/// do not clear stored points, while 0x4B9 route-state changes do.
+struct Curves {
+    route_state: u8,
+    route_time: u64,
+    last_raw: Option<(u64, u64)>,
+    points: Vec<CurvePoint>,
+    /// Exact point `(start, raw_curvature)` that already required deceleration at `v_ego`
+    /// while 0x4B9 was fresh (<= 150 s); only this single point may continue up to 180 s.
+    active_point: Option<(f64, f64)>,
+}
+
+impl Default for Curves {
+    fn default() -> Self {
+        Self {
+            route_state: 3,
+            route_time: 0,
+            last_raw: None,
+            points: Vec::new(),
+            active_point: None,
+        }
+    }
+}
+
+impl Curves {
+    fn clear_all(&mut self) {
+        self.route_state = 3;
+        self.route_time = 0;
+        self.last_raw = None;
+        self.points.clear();
+        self.active_point = None;
+    }
+
+    fn segment(&mut self, time: u64, raw: u64) {
+        if raw == u64::MAX {
+            return;
+        }
+        let path = ((raw >> 13) & 63) as u8;
+        let raw_mode = ((raw >> 22) & 3) as u8;
+        let state = if raw_mode == 2 {
+            2
+        } else if (raw & 0x1FFF) == 0x1FFF || matches!(path, 0 | 63) {
+            3
+        } else {
+            raw_mode
+        };
+        if state != self.route_state {
+            self.points.clear();
+            self.active_point = None;
+            self.route_state = state;
+        }
+        self.route_time = time;
+    }
+
+    fn record(
+        &mut self,
+        time: u64,
+        raw: u64,
+        distance: f64,
+        position_offset: f64,
+        allow_insert: bool,
+    ) {
+        let offset = raw & 0x1FFF;
+        if offset == 0x1FFF {
+            return;
+        }
+        if self
+            .last_raw
+            .is_some_and(|(t, r)| r == raw && age(time, t).is_some_and(|a| a <= CURVE_DEDUPE_NS))
+        {
+            self.last_raw = Some((time, raw));
+            return;
+        }
+        self.last_raw = Some((time, raw));
+
+        let length = f64::from(((raw >> 23) & 0x3FF) as u16) * 2.;
+        let code = ((raw >> 33) & 0x3FF) as i32;
+        let delta = code - 511;
+        let raw_curvature = if delta == 0 || delta >= 512 {
+            0.
+        } else {
+            1. / (4. * f64::from(delta))
+        };
+
+        let b = distance + f64::from(offset as u16) - position_offset;
+        let e = b + length;
+
+        // Overlap erase/trim corrections always apply up to the 180 s store lifetime.
+        self.points.retain_mut(|q| {
+            if q.start >= b && q.start < e {
+                return false;
+            }
+            if q.start < b && b < q.end {
+                q.end = b;
+            }
+            true
+        });
+
+        if allow_insert
+            && raw_curvature != 0.
+            && length > CURVE_MIN_LEN_M
+            && raw_curvature.abs() * CURVE_SCALE > CURVE_STORE_MIN_CURV
+        {
+            let point = CurvePoint {
+                start: b,
+                end: e,
+                raw_curvature,
+                raw_length: length,
+            };
+            let at = self
+                .points
+                .partition_point(|other| other.start.total_cmp(&b).is_le());
+            if at < MAX_POINTS {
+                if self.points.len() == MAX_POINTS {
+                    self.points.pop();
+                }
+                self.points.insert(at, point);
+            }
+        }
+    }
+
+    fn prune(&mut self, distance: f64) {
+        self.points.retain(|q| q.end > distance - 30.);
+    }
+
+    fn select(
+        &self,
+        distance: f64,
+        v_ego: f64,
+        only_key: Option<(f64, f64)>,
+    ) -> Option<(f64, f64, (f64, f64), bool)> {
+        let v = if v_ego.is_finite() && v_ego > 0. {
+            v_ego
+        } else {
+            0.
+        };
+        let mut best: Option<(f64, f64, f64, (f64, f64))> = None;
+        for q in &self.points {
+            if let Some((ks, kk)) = only_key {
+                if (q.start - ks).abs() >= 1e-6 || (q.raw_curvature - kk).abs() >= 1e-9 {
+                    continue;
+                }
+            }
+            let curv = q.raw_curvature * CURVE_SCALE;
+            if q.raw_length <= CURVE_MIN_LEN_M || curv.abs() <= CURVE_SELECT_MIN_CURV {
+                continue;
+            }
+            let start = q.start - CURVE_SHIFT_M;
+            let end = q.end - CURVE_SHIFT_M;
+            let dist = start - distance;
+            if end <= distance || dist >= CURVE_HORIZON_M {
+                continue;
+            }
+            let vc = (CURVE_SELECT_BUDGET / curv.abs())
+                .sqrt()
+                .max(CURVE_SELECT_FLOOR_MS);
+            let room = (dist - CURVE_SELECT_RESPONSE_S * v).max(0.);
+            let score = vc * vc + 2. * CURVE_SELECT_DECEL * room;
+            if best.is_none_or(|(best_score, _, _, _)| score < best_score) {
+                best = Some((score, dist.max(0.), curv, (q.start, q.raw_curvature)));
+            }
+        }
+        best.map(|(score, d, c, key)| (d, c, key, v > 0. && score < v * v))
+    }
+}
+
 #[derive(Default)]
 pub struct NaviTurn {
     pending: Vec<Receipt>,
     junctions: Junctions,
-    counts: [usize; 3],
+    curves: Curves,
+    curve_live: bool,
+    counts: [usize; 4],
     position: Option<(u64, u64)>,
     hda: Option<(u64, u8)>,
     explicit_tbt_seen: bool,
-    seen: [u64; 3],
+    seen: [u64; 4],
     path: Option<u8>,
     route_time: u64,
     reset_time: u64,
@@ -151,7 +346,7 @@ impl NaviTurn {
     /// `update` (an error return) is dropped first, so storage is bounded per cycle.
     pub fn ingest(&mut self, packets: &[Packet], ecan: u8) {
         self.pending.clear();
-        self.counts = [0; 3];
+        self.counts = [0; 4];
         for packet in packets {
             for frame in packet.frames.iter().filter(|frame| frame.bus == ecan) {
                 if frame.address == EXPLICIT_TBT {
@@ -166,7 +361,11 @@ impl NaviTurn {
                 match frame.address {
                     SEGMENT => self.receive(Kind::Segment, time, raw),
                     STUB => self.receive(Kind::Stub, time, raw),
-                    PROSHORT if (raw >> 53) & 31 == 16 => self.receive(Kind::Proshort, time, raw),
+                    PROSHORT => match (raw >> 53) & 31 {
+                        16 => self.receive(Kind::Proshort, time, raw),
+                        1 => self.receive(Kind::Curve, time, raw),
+                        _ => {}
+                    },
                     POSITION => self.position = Some((time, raw)),
                     HDA => self.hda = Some((time, (raw & 7) as u8)),
                     _ => {}
@@ -195,7 +394,8 @@ impl NaviTurn {
         self.reset_time = now;
         self.junctions.route = None;
         self.junctions.targets.clear();
-        self.seen = [now; 3];
+        self.curves.clear_all();
+        self.seen = [now; 4];
     }
 
     /// `now` is the parser's last packet time and `distance` the odometer before this
@@ -207,6 +407,8 @@ impl NaviTurn {
             self.points.clear();
             self.junctions.route = None;
             self.junctions.targets.clear();
+            self.curves.clear_all();
+            self.curve_live = false;
             self.pending.clear();
             return None;
         }
@@ -231,6 +433,10 @@ impl NaviTurn {
                     && raw & 0x1FFF != 0x1FFF
                     && (raw >> 21) & 0x1FF < 510
             });
+        self.curve_live = live;
+        if !live {
+            self.curves.clear_all();
+        }
         if !live || tbt {
             self.points.clear();
         }
@@ -248,6 +454,9 @@ impl NaviTurn {
             return None;
         }
 
+        let position_offset = self
+            .position
+            .map(|(_, raw)| f64::from((raw & 0x1FFF) as u16));
         let seen = self.seen;
         let mut pending = std::mem::take(&mut self.pending);
         pending
@@ -260,6 +469,7 @@ impl NaviTurn {
             match receipt.kind {
                 Kind::Segment => {
                     self.junctions.segment(receipt.raw);
+                    self.curves.segment(receipt.time, receipt.raw);
                     self.segment(receipt.time, receipt.raw);
                 }
                 Kind::Stub | Kind::Proshort => {
@@ -275,10 +485,41 @@ impl NaviTurn {
                         self.stub(receipt.time, receipt.raw, distance);
                     }
                 }
+                Kind::Curve => {
+                    if live
+                        && fresh(
+                            receipt.time,
+                            self.curves.route_time,
+                            CURVE_STORE_ROUTE_MAX_AGE_NS,
+                        )
+                    {
+                        let allow_insert = fresh(
+                            receipt.time,
+                            self.curves.route_time,
+                            CURVE_PUBLISH_ROUTE_MAX_AGE_NS,
+                        );
+                        if let Some(pos_off) = position_offset {
+                            self.curves.record(
+                                receipt.time,
+                                receipt.raw,
+                                distance,
+                                pos_off,
+                                allow_insert,
+                            );
+                        }
+                    }
+                }
             }
         }
         pending.clear();
         self.pending = pending;
+
+        if !fresh(now, self.curves.route_time, CURVE_STORE_ROUTE_MAX_AGE_NS) {
+            self.curves.points.clear();
+            self.curves.active_point = None;
+            self.curves.route_state = 3;
+        }
+        self.curves.prune(distance);
 
         if self.path.is_none() || age(now, self.route_time).is_none_or(|age| age > ROUTE_MAX_AGE_NS)
         {
@@ -322,6 +563,47 @@ impl NaviTurn {
             ret.set_vehicle_navi_junction_distance(remaining as f32);
             ret.set_vehicle_navi_junction_side(0);
         }
+    }
+
+    pub fn publish_curve(&mut self, ret: &mut car_state::Builder<'_>, v_ego: f64) {
+        let link = self.hda.map_or(u8::MAX, |(_, link)| link);
+        let road_allowed = self.curve_live && matches!(link, 2 | 3);
+        let route_state = if self.curve_live {
+            self.curves.route_state
+        } else {
+            3
+        };
+        let route_active = route_state == 1;
+        let now = self.last_time.unwrap_or(0);
+        let fresh_for_new = fresh(now, self.curves.route_time, CURVE_PUBLISH_ROUTE_MAX_AGE_NS);
+        ret.set_vehicle_navi_curve_route_state(route_state);
+        ret.set_vehicle_navi_curve_route_active(route_active);
+        ret.set_vehicle_navi_curve_road_allowed(road_allowed);
+        if self.curve_live && route_active && road_allowed {
+            let distance = self.last_distance.unwrap_or_default();
+            if fresh_for_new {
+                if let Some((dist, curv, key, needs_decel)) =
+                    self.curves.select(distance, v_ego, None)
+                {
+                    self.curves.active_point = needs_decel.then_some(key);
+                    ret.set_vehicle_navi_curve_distance(dist as f32);
+                    ret.set_vehicle_navi_curve_curvature(curv as f32);
+                    return;
+                }
+                self.curves.active_point = None;
+            } else if let Some(key) = self.curves.active_point {
+                if let Some((dist, curv, _, _)) = self.curves.select(distance, v_ego, Some(key)) {
+                    ret.set_vehicle_navi_curve_distance(dist as f32);
+                    ret.set_vehicle_navi_curve_curvature(curv as f32);
+                    return;
+                }
+                self.curves.active_point = None;
+            }
+        } else {
+            self.curves.active_point = None;
+        }
+        ret.set_vehicle_navi_curve_distance(0.);
+        ret.set_vehicle_navi_curve_curvature(0.);
     }
 
     fn segment(&mut self, time: u64, raw: u64) {
@@ -750,7 +1032,7 @@ mod tests {
                 0,
             );
             assert!(n.nt.pending.is_empty());
-            assert_eq!(n.nt.counts, [0, 0, 0]);
+            assert_eq!(n.nt.counts, [0, 0, 0, 0]);
             assert_eq!((n.nt.position, n.nt.hda), before);
         }
     }
@@ -844,7 +1126,7 @@ mod tests {
             assert_eq!(n.tick(2.04, &burst), OFF);
             assert_eq!(
                 (n.nt.path, n.nt.reset_time, n.nt.seen),
-                (None, ns(2.04), [ns(2.04); 3])
+                (None, ns(2.04), [ns(2.04); 4])
             );
             assert!(n.nt.points.is_empty());
             // Replaying paired receipts from before the overflow cannot revive the old turn.
@@ -1183,5 +1465,193 @@ mod tests {
         assert_eq!(n.nt.points[31].target, 100. + 31. * 20.);
         // Same-side sharp turns 20 m apart are compound geometry, so all are voided.
         assert!(n.nt.points.iter().all(|p| p.side == 0));
+    }
+
+    fn curve_raw(offset: u64, length_m: u64, code: u64) -> u64 {
+        (offset & 0x1FFF) | ((length_m / 2) & 0x3FF) << 23 | (code & 0x3FF) << 33 | (1u64 << 53)
+    }
+
+    fn curve_frame(offset: u64, length_m: u64, code: u64) -> Frame {
+        frame(PROSHORT, curve_raw(offset, length_m, code))
+    }
+
+    fn read_curve(rig: &mut Rig, v_ego: f64) -> (f32, f32, u8, bool, bool) {
+        let mut message = Builder::new_default();
+        let mut cs = message.init_root::<car_state::Builder>();
+        rig.nt.publish_curve(&mut cs, v_ego);
+        let cs = cs.into_reader();
+        (
+            cs.get_vehicle_navi_curve_distance(),
+            cs.get_vehicle_navi_curve_curvature(),
+            cs.get_vehicle_navi_curve_route_state(),
+            cs.get_vehicle_navi_curve_route_active(),
+            cs.get_vehicle_navi_curve_road_allowed(),
+        )
+    }
+
+    #[test]
+    fn curve_decode_sign_shift_and_road_route_gates() {
+        let mut n = Rig::new();
+        // Received on motorway (link 1) before entering ramp: must be stored and kept across link change!
+        // code = 511 + 15 = 526 -> raw R = 4 * 15 = 60 m, left (+), corrected curv = 1.16 / 60.
+        n.tick(1.1, &[hda(1), position(10, 100), curve_frame(160, 60, 526)]);
+        // On link 1 (motorway), road_allowed is false -> curvature 0.
+        let (d, k, st, act, allowed) = read_curve(&mut n, 20.);
+        assert_eq!((d, k, st, act, allowed), (0., 0., 1, true, false));
+
+        // Switch to ramp (link 2): stored curve point is preserved and published!
+        n.tick(1.2, &[hda(2), position(10, 100)]);
+        let (d, k, st, act, allowed) = read_curve(&mut n, 20.);
+        // start = 0 + 160 - 10 - 16 = 134 m.
+        assert!((d - 134.).abs() < 1e-3, "dist {d}");
+        assert!((f64::from(k) - CURVE_SCALE / 60.).abs() < 1e-5, "curv {k}");
+        assert_eq!((st, act, allowed), (1, true, true));
+
+        // Right curve: code = 511 - 15 = 496 -> negative curvature.
+        n.tick(1.6, &[hda(3), position(10, 100), curve_frame(160, 60, 496)]);
+        let (_, kr, _, _, _) = read_curve(&mut n, 20.);
+        assert!(
+            (f64::from(kr) + CURVE_SCALE / 60.).abs() < 1e-5,
+            "curv {kr}"
+        );
+
+        // Non-ramp links 0, 1, 5 and non-active route states 0, 2, 3 publish curvature 0.
+        for link in [0, 1, 5] {
+            n.tick(1.7 + link as f64 * 0.05, &[hda(link), position(10, 100)]);
+            assert_eq!(read_curve(&mut n, 20.).1, 0., "link {link}");
+        }
+        for state in [0, 2, 3] {
+            let mut m = Rig::new();
+            m.tick(1.1, &[hda(2), position(10, 100), curve_frame(160, 60, 526)]);
+            m.tick(1.2, &[route(state, 8), hda(2), position(10, 100)]);
+            let (_, k, st, act, _) = read_curve(&mut m, 20.);
+            assert_eq!(k, 0., "state {state}");
+            assert_eq!(st, state as u8);
+            assert!(!act);
+            assert!(m.nt.curves.points.is_empty());
+        }
+    }
+
+    #[test]
+    fn curve_overlap_trim_no_curve_erase_dedupe_and_cap() {
+        let mut n = Rig::new();
+        // Store a curve from 100..200 m (offset 100, pos 0, len 100, R=60m).
+        n.tick(1.1, &[hda(2), position(0, 100), curve_frame(100, 100, 526)]);
+        assert_eq!(n.nt.curves.points.len(), 1);
+        // Duplicate within 0.3 s is ignored.
+        n.tick(1.2, &[hda(2), position(0, 100), curve_frame(100, 100, 526)]);
+        assert_eq!(n.nt.curves.points.len(), 1);
+        // "No curve" (code 511) from 140..200 trims first point to 100..140 and is not stored.
+        n.tick(1.5, &[hda(2), position(0, 100), curve_frame(140, 60, 511)]);
+        assert_eq!(n.nt.curves.points.len(), 1);
+        assert_eq!(n.nt.curves.points[0].end, 140.);
+        // "No curve" (code 1023) covering 100..160 erases it completely.
+        n.tick(1.9, &[hda(2), position(0, 100), curve_frame(100, 60, 1023)]);
+        assert!(n.nt.curves.points.is_empty());
+
+        // Explicit TBT (0x2A3) must NOT clear curve points.
+        n.tick(2.1, &[hda(2), position(0, 100), curve_frame(160, 60, 526)]);
+        n.tick(
+            2.2,
+            &[
+                raw_frame(EXPLICIT_TBT, vec![0; 16], 0),
+                hda(2),
+                position(0, 100),
+            ],
+        );
+        assert_eq!(n.nt.curves.points.len(), 1);
+        assert!(read_curve(&mut n, 20.).1 > 0.);
+
+        // 32-point cap keeps the nearest 32 points.
+        let mut m = Rig::new();
+        let mut frames = vec![hda(2), position(0, 100)];
+        for i in (0..40u64).rev() {
+            frames.push(curve_frame(100 + i * 30, 20, 526));
+        }
+        m.tick(1.1, &frames);
+        assert_eq!(m.nt.curves.points.len(), MAX_POINTS);
+        assert_eq!(m.nt.curves.points[0].start, 100.);
+        assert_eq!(m.nt.curves.points[31].start, 100. + 31. * 30.);
+    }
+
+    #[test]
+    fn curve_route_timeout_splits_new_demand_and_store_lifetime() {
+        // CHECK-4: Without 0x4B9 past 150 s, a newly received curve point cannot start a demand.
+        let mut n = Rig::new();
+        n.tick(
+            151.1,
+            &[hda(2), position(0, 100), curve_frame(160, 60, 526)],
+        );
+        assert_eq!(read_curve(&mut n, 20.).1, 0.);
+        // A previously stored point (received while 0x4B9 was fresh) cannot start a new demand
+        // when entering the ramp past 150 s.
+        let mut m = Rig::new();
+        m.tick(1.1, &[hda(1), position(0, 100), curve_frame(160, 60, 526)]);
+        m.tick(151.1, &[hda(2), position(0, 100)]);
+        assert_eq!(read_curve(&mut m, 20.).1, 0.);
+        // An already-active demand (that required decel at v_ego=20 before 150 s) continues up to
+        // 180 s, then clears to state 3 past 180 s.
+        let mut k = Rig::new();
+        k.tick(1.1, &[hda(2), position(0, 100), curve_frame(160, 60, 526)]);
+        assert!(read_curve(&mut k, 20.).1 > 0.);
+        k.tick(181.0, &[hda(2), position(0, 100)]);
+        assert!(read_curve(&mut k, 20.).1 > 0.);
+        k.tick(181.1, &[hda(2), position(0, 100)]);
+        let (_, curv, st, act, _) = read_curve(&mut k, 20.);
+        assert_eq!((curv, st, act), (0., 3, false));
+        assert!(k.nt.curves.points.is_empty());
+
+        // CHECK-2 §4a: A cancel/trim correction (code 511) received at 150.05 s MUST still erase
+        // the active curve point!
+        let mut c = Rig::new();
+        c.tick(
+            150.95,
+            &[hda(2), position(0, 100), curve_frame(160, 80, 526)],
+        );
+        assert!(read_curve(&mut c, 25.).1 > 0.);
+        c.tick(
+            151.05,
+            &[hda(2), position(0, 100), curve_frame(150, 100, 511)],
+        );
+        assert_eq!(read_curve(&mut c, 25.).1, 0.);
+
+        // CHECK-2 §4b: At v_ego=12.5 m/s (45 km/h), a point that did NOT require decel before 150 s
+        // cannot arm continuation, and a second point cannot be switched to past 150 s.
+        let mut s = Rig::new();
+        s.tick(
+            150.95,
+            &[
+                hda(2),
+                position(0, 100),
+                curve_frame(26, 40, 539),
+                curve_frame(280, 80, 521),
+            ],
+        );
+        // First point (R=112m raw -> 96.5m corr, curve speed ~52.5 km/h > 45 km/h) does not need decel.
+        let _ = read_curve(&mut s, 12.5);
+        assert!(s.nt.curves.active_point.is_none());
+        // Past 150 s after passing first point, second point (280 m) must NOT activate!
+        s.distance = 80.;
+        s.tick(154.95, &[hda(2), position(0, 100)]);
+        assert_eq!(read_curve(&mut s, 12.5).1, 0.);
+    }
+
+    #[test]
+    fn non_active_route_states_never_publish_even_with_fresh_curve_point() {
+        // CHECK-6 mutation killer: removing `route_active` from publish_curve must fail this test.
+        for state in [0u64, 2, 3] {
+            let mut m = Rig::new();
+            m.tick(1.1, &[route(state, 8), hda(2), position(0, 100)]);
+            // Send a fresh curve point AFTER transitioning to non-active state.
+            m.tick(1.2, &[hda(2), position(0, 100), curve_frame(160, 60, 526)]);
+            assert!(
+                !m.nt.curves.points.is_empty(),
+                "point is stored in state {state}"
+            );
+            let (_, k, st, act, _) = read_curve(&mut m, 20.);
+            assert_eq!(k, 0., "state {state} must not publish curvature");
+            assert_eq!(st, state as u8);
+            assert!(!act);
+        }
     }
 }

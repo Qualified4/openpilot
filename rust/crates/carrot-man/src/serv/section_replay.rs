@@ -82,6 +82,7 @@ fn carrot_section_replay() {
             selfdrive_alive: true,
             distance_traveled: distance,
             vision_speed: 250.,
+            navi_curve_speed: crate::curve::NO_LIMIT_KPH,
             route_speed: 250.,
             gps: Default::default(),
             nav_instruction: None,

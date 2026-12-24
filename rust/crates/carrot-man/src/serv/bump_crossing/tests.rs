@@ -60,6 +60,7 @@ impl Drive {
             selfdrive_alive: true,
             distance_traveled: self.odometer,
             vision_speed: self.vision,
+            navi_curve_speed: crate::curve::NO_LIMIT_KPH,
             route_speed: 250.,
             gps: GpsInput::default(),
             nav_instruction: None,
@@ -542,7 +543,7 @@ fn a_pedal_over_a_bump_does_not_lift_a_school_zone() {
 }
 
 #[test]
-fn a_pedal_over_a_curve_or_a_camera_is_as_before() {
+fn a_pedal_over_a_curve_or_a_camera_keeps_independent_limits_after_release() {
     let mut curve = Drive::new(-1.);
     curve.car.v_ego = 80. / 3.6;
     curve.vision = 40.;
@@ -551,12 +552,13 @@ fn a_pedal_over_a_curve_or_a_camera_is_as_before() {
     curve.car.gas_pressed = true;
     curve.run(&[FLAT]);
     curve.car.gas_pressed = false;
-    assert_eq!(speeds(&curve.run(&[FLAT])), [(80., "gas")]);
-    // Camera mode 2 lets the pedal lift a camera, and keeps it lifted.
+    // After releasing the pedal, the independent mode-1 camera limit (52.5) is not lifted by vturn's gas floor.
+    assert_eq!(speeds(&curve.run(&[FLAT])), [(52.5, "hda")]);
+    // Camera mode 2 lets the pedal lift a camera, and keeps it lifted when no independent limit is lower.
     let mut lifted = Drive::new(-1.);
     lifted.serv.settings.camera_control_mode = 2;
     lifted.car.v_ego = 80. / 3.6;
-    lifted.vision = 60.;
+    lifted.vision = 250.;
     camera(&mut lifted);
     assert_eq!(speeds(&lifted.run(&[FLAT])), [(52.5, "hda")]);
     lifted.car.gas_pressed = true;

@@ -44,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             selfdrive_alive: true,
             distance_traveled: num(1)?,
             vision_speed: 0.,
+            navi_curve_speed: openpilot_carrot_man::curve::NO_LIMIT_KPH,
             route_speed: 0.,
             gps: Default::default(),
             // Recorded navInstruction is `valid=false`, which `bus::fallback` drops.

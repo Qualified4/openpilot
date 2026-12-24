@@ -335,6 +335,7 @@ mod tests {
             selfdrive_alive: true,
             distance_traveled: now * 10.,
             vision_speed: 0.,
+            navi_curve_speed: crate::curve::NO_LIMIT_KPH,
             route_speed: 0.,
             gps: Default::default(),
             nav_instruction: navd_modifier.map(|modifier| crate::serv::InstructionInput {

@@ -50,6 +50,12 @@ pub struct CarrotServ {
     #[serde(skip)]
     corner_exit_direction: Option<f64>,
     #[serde(skip)]
+    navi_corner_exit_direction: Option<f64>,
+    #[serde(skip)]
+    navi_curve_emitted: Option<(f64, f64, f64)>,
+    #[serde(skip)]
+    gas_lifted_limits: u8,
+    #[serde(skip)]
     corner_last_tick: Option<f64>,
     #[serde(skip)]
     pub main_text_python_json: Option<String>,
@@ -84,6 +90,9 @@ impl CarrotServ {
             traffic_state: 0,
             corner_peak: 0.,
             corner_exit_direction: None,
+            navi_corner_exit_direction: None,
+            navi_curve_emitted: None,
+            gas_lifted_limits: 0,
             corner_last_tick: None,
             main_text_python_json: None,
             vehicle_turn: vehicle_turn::VehicleTurn::default(),
