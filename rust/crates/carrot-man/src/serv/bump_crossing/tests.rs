@@ -462,3 +462,105 @@ fn a_hit_before_the_bump_is_in_reach_is_no_part_of_the_impact() {
     let next = drive.run(&[FRONT, FRONT]);
     assert!(next[0].bump_released.is_none() && next[1].bump_released.is_some());
 }
+
+/// 80 km/h, 15 m before a bump, with the pedal just pressed over it.
+fn pressed_over_the_bump(set: impl Fn(&mut Drive)) -> Drive {
+    let mut drive = Drive::new(15.);
+    drive.car.v_ego = 80. / 3.6;
+    drive.car.v_cruise = 100.;
+    set(&mut drive);
+    assert_eq!(speeds(&drive.run(&[FLAT])), [(31., "hda_bump")]);
+    drive.car.gas_pressed = true;
+    assert_eq!(speeds(&drive.run(&[FLAT])), [(80., "gas")]);
+    drive
+}
+
+fn camera(drive: &mut Drive) {
+    drive.car.speed_limit = 50.;
+    drive.car.speed_limit_distance = 10.;
+}
+
+#[test]
+fn a_pedal_over_a_bump_leaves_a_camera_and_a_curve() {
+    let mut drive = pressed_over_the_bump(camera);
+    drive.car.gas_pressed = false;
+    assert_eq!(speeds(&drive.run(&[FLAT])), [(52.5, "hda")]);
+    drive.vision = 45.;
+    assert_eq!(speeds(&drive.run(&[FLAT])), [(45., "vturn")]);
+    // They end before the bump does: the pedal speed is back.
+    drive.vision = 250.;
+    drive.car.speed_limit_distance = 0.;
+    assert_eq!(speeds(&drive.run(&[FLAT])), [(80., "gas")]);
+    assert!(drive
+        .run(&[FLAT; 20])
+        .iter()
+        .all(|d| d.source != "hda_bump"));
+}
+
+#[test]
+fn a_flickering_pedal_only_alternates_between_the_driver_and_the_camera() {
+    let mut drive = pressed_over_the_bump(camera);
+    for _ in 0..4 {
+        drive.car.gas_pressed = false;
+        assert_eq!(speeds(&drive.run(&[FLAT])), [(52.5, "hda")]);
+        drive.car.gas_pressed = true;
+        assert_eq!(speeds(&drive.run(&[FLAT])), [(80., "gas")]);
+    }
+}
+
+#[test]
+fn a_pedal_over_a_bump_leaves_the_raised_section_as_it_is_without_the_bump() {
+    let section = |drive: &mut Drive| {
+        drive.car.vehicle_navi_section_active = true;
+        drive.car.speed_limit = 60.;
+        drive.car.speed_limit_distance = 1995.;
+        drive.car.vehicle_navi_speed = 60.;
+        drive.car.vehicle_navi_section_cap = 69.;
+        drive.car.vehicle_navi_camera_points = vec![crate::serv::VehicleCameraPoint {
+            speed_limit: 60.,
+            distance: 1995.,
+        }];
+    };
+    let mut drive = pressed_over_the_bump(section);
+    drive.car.gas_pressed = false;
+    let mut without = Drive::new(-1.);
+    without.car.v_ego = drive.car.v_ego;
+    without.car.v_cruise = 100.;
+    section(&mut without);
+    let expected = without.run(&[FLAT]);
+    assert_eq!(speeds(&expected), [(69., "hda_section")]);
+    assert_eq!(speeds(&drive.run(&[FLAT])), speeds(&expected));
+}
+
+#[test]
+fn a_pedal_over_a_bump_does_not_lift_a_school_zone() {
+    let mut drive = pressed_over_the_bump(|_| {});
+    drive.serv.settings.school_control = true;
+    drive.car.school_zone_active = true;
+    drive.car.gas_pressed = false;
+    assert_eq!(speeds(&drive.run(&[FLAT; 3])), [(30., "school"); 3]);
+}
+
+#[test]
+fn a_pedal_over_a_curve_or_a_camera_is_as_before() {
+    let mut curve = Drive::new(-1.);
+    curve.car.v_ego = 80. / 3.6;
+    curve.vision = 40.;
+    camera(&mut curve);
+    assert_eq!(speeds(&curve.run(&[FLAT])), [(40., "vturn")]);
+    curve.car.gas_pressed = true;
+    curve.run(&[FLAT]);
+    curve.car.gas_pressed = false;
+    assert_eq!(speeds(&curve.run(&[FLAT])), [(80., "gas")]);
+    // Camera mode 2 lets the pedal lift a camera, and keeps it lifted.
+    let mut lifted = Drive::new(-1.);
+    lifted.serv.settings.camera_control_mode = 2;
+    lifted.car.v_ego = 80. / 3.6;
+    lifted.vision = 60.;
+    camera(&mut lifted);
+    assert_eq!(speeds(&lifted.run(&[FLAT])), [(52.5, "hda")]);
+    lifted.car.gas_pressed = true;
+    lifted.run(&[FLAT]);
+    lifted.car.gas_pressed = false;
+    assert_eq!(speeds(&lifted.run(&[FLAT])), [(80., "gas")]);
+}

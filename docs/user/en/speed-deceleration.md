@@ -289,7 +289,7 @@ A stock-navigation bump (`hda_bump`) can end earlier on wheel impacts (Rust runt
 
 This does not move the bump or change its approach curve. Normal longitudinal control restores speed after the bump limit is removed, and the countdown may continue to the received position. Raise the value in 10–50 cm steps when a mapped bump lies behind the physical bump and recovery starts late. Lower it if the vehicle begins accelerating before the actual bump.
 
-As with a camera event, a new accelerator press after a bump signal has begun actual deceleration is treated as a request to ignore that bump. The highest speed reached while accelerating becomes the floor for the rest of the event, and the floor is cleared when the bump event ends. An accelerator held from before deceleration began does not start the override.
+As with a camera event, a new accelerator press after a bump signal has begun actual deceleration is treated as a request to ignore that bump. The highest speed reached while accelerating becomes the floor for the rest of the event, and the floor is cleared when the bump event ends. For a stock-navigation bump the floor ignores only the bump: once the pedal is released, any lower camera, section, curve or other limit applies, while a held pedal keeps the driver's speed first. An accelerator held from before deceleration began does not start the override.
 
 If there is no slowing, check mode 2+, event type 22, remaining distance, road category, and the stock-navigation route mode. For late slowing, lower `DecelRate` or raise `BumpTime`; for an incorrect crossing speed, adjust only `BumpSpeed`. If recovery starts late after passing the bump, raise `BumpEndDistance`; if it starts before the bump, lower it.
 

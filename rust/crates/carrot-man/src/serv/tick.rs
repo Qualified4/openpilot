@@ -326,16 +326,21 @@ impl CarrotServ {
         }
         // Keep the pedal override scoped to its own source. A newly
         // introduced point must not lift another, independent limit.
-        let independent_cap = car
+        let slowest_other = |own: &[&str]| {
+            candidates
+                .iter()
+                .filter(|(_, source)| !own.contains(source))
+                .copied()
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .unwrap_or((250., "none"))
+        };
+        let camera_cap = car
             .filter(|c| !c.vehicle_navi_camera_points.is_empty() && self.point_control(c))
-            .map(|_| {
-                candidates
-                    .iter()
-                    .filter(|(_, source)| !matches!(*source, "hda" | "hda_section"))
-                    .copied()
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .unwrap_or((250., "none"))
-            });
+            .map(|_| slowest_other(&["hda", "hda_section"]));
+        // While the pedal is down the driver sets the speed over every limit.
+        let bump_cap = car
+            .filter(|c| !c.gas_pressed)
+            .map(|_| slowest_other(&["hda_bump"]));
         let (desired, source) = candidates
             .into_iter()
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -345,14 +350,13 @@ impl CarrotServ {
         } else {
             (desired, source.into())
         };
+        let independent_cap = match self.speed.last_source.as_str() {
+            "hda" | "hda_section" => camera_cap,
+            "hda_bump" => bump_cap,
+            _ => None,
+        };
         let (desired_speed, source) = match independent_cap {
-            Some((limit, name))
-                if source == "gas"
-                    && matches!(self.speed.last_source.as_str(), "hda" | "hda_section")
-                    && desired_speed > limit =>
-            {
-                (limit, name.into())
-            }
+            Some((limit, name)) if source == "gas" && desired_speed > limit => (limit, name.into()),
             _ => (desired_speed, source),
         };
         if car.is_some() {
