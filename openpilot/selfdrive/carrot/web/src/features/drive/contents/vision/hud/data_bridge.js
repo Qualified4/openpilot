@@ -171,6 +171,17 @@ export function withVehicleHudFields(payload = {}, source = {}) {
   };
 }
 
+// carrotMan carries the deceleration reason at about 20 Hz. Without a new
+// sample for this long the reason no longer describes the drive.
+export const DECEL_REASON_MAX_AGE_MS = 1000;
+
+// `sample` and `clock` are { clockMs, clockKey }: monotonic time live, media time
+// in a replay, so a paused replay keeps its reason and another scene drops it.
+export function decelReasonExpired(sample, clock) {
+  return !sample || sample.clockKey !== clock.clockKey
+    || Math.round(clock.clockMs - sample.clockMs) >= DECEL_REASON_MAX_AGE_MS;
+}
+
 // Stable fragment for the classic HUD change detector. activeLaneLine is
 // deliberately tri-state: unknown and explicitly disabled are different.
 export function vehicleHudSignature(payload = {}) {
@@ -185,6 +196,7 @@ export function vehicleHudSignature(payload = {}) {
     override?.kph ?? "-",
     override?.label ?? "-",
     override?.mode ?? "-",
+    payload.cruiseOverrideExpired === true ? 1 : 0,
     drivingModeState(payload.drivingMode) ?? "-",
   ].join(":");
 }
@@ -355,6 +367,8 @@ export const CarrotHudDataBridge = Object.freeze({
   resolveLaneModeState,
   deriveCruiseOverride,
   createCruiseOverrideHold,
+  decelReasonExpired,
+  DECEL_REASON_MAX_AGE_MS,
   resolveTrafficState,
   resolveCruiseKph,
   isCruiseDisplayVisible,

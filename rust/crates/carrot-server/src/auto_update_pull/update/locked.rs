@@ -3,11 +3,7 @@ use crate::{
     auto_update_pull::{events::ErrorEvent, Attempt, Failure, INFO_TIMEOUT},
     git_config, git_status, Error, Value,
 };
-use std::{
-    fs::{File, OpenOptions},
-    os::{fd::AsFd, unix::fs::OpenOptionsExt},
-    sync::Arc,
-};
+use std::{fs::File, os::fd::AsFd, sync::Arc};
 use tokio::sync::watch;
 
 impl Update {
@@ -18,23 +14,18 @@ impl Update {
     ) -> Result<(bool, bool, String), UpdateFailure> {
         let unchanged = || (false, false, String::new());
         let repository = self.pull.service.repository();
-        let lock = Arc::new(
-            OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .mode(0o600)
-                .open(&repository.lock)
-                .map_err(Error::from)?,
-        );
-        rustix::fs::flock(&*lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-            |_| {
+        let lock = self
+            .pull
+            .service
+            .claim_repository()
+            .await
+            .map_err(Error::from)?
+            .ok_or_else(|| {
                 Failure::Busy(
                     "Build or another Git operation is running; retry when it finishes.".into(),
                 )
-            },
-        )?;
+            })?;
+        let lock = Arc::new(lock);
         if !(self.policy.ready)() {
             return Ok(unchanged());
         }

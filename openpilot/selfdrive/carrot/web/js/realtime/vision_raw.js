@@ -6,6 +6,44 @@ var setCarrotVisionState = window.CarrotVisionSetState;
 let LAST_HUD_PAYLOAD_SIGNATURE = "";
 const COMPACT_FIRST_DATA_TIMEOUT_MS = 8000;
 let HUD_CRUISE_OVERRIDE_HOLD = null;
+// When the latest carrotMan was sampled, or null once its reason expired.
+let HUD_DECEL_REASON_SAMPLE = null;
+let HUD_DECEL_REASON_TIMER = null;
+
+function resetDecelReason() {
+  if (HUD_DECEL_REASON_TIMER != null) window.clearTimeout?.(HUD_DECEL_REASON_TIMER);
+  HUD_DECEL_REASON_TIMER = null;
+  HUD_DECEL_REASON_SAMPLE = null;
+}
+
+function noteDecelReason(carrotMan, replayTimeMs) {
+  resetDecelReason();
+  const sample = hudCruiseOverrideClock();
+  const live = sample.clockKey === "live";
+  // A seek restores samples recorded before its target; they age from there.
+  if (!live && Number.isFinite(replayTimeMs)) sample.clockMs = replayTimeMs;
+  HUD_DECEL_REASON_SAMPLE = sample;
+  const desiredSpeed = Number(carrotMan.desiredSpeed);
+  if (!live || !(desiredSpeed > 0 && desiredSpeed < 200)) return;
+  // Nothing else redraws the HUD once live packets stop.
+  HUD_DECEL_REASON_TIMER = window.setTimeout?.(() => {
+    if (sample !== HUD_DECEL_REASON_SAMPLE || hudCruiseOverrideClock().clockKey !== "live") return;
+    resetDecelReason();
+    drivingHudUpdateFromRawState();
+  }, window.CarrotHudDataBridge?.DECEL_REASON_MAX_AGE_MS ?? 1000) ?? null;
+}
+
+// Replay reports the media time of every applied position, so a gap in the
+// recording ends a reason although no record redraws the HUD.
+function expireReplayDecelReason(mediaMs) {
+  const sample = HUD_DECEL_REASON_SAMPLE;
+  if (!sample || sample.clockKey === "live") return false;
+  const clock = { clockKey: hudCruiseOverrideClock().clockKey, clockMs: mediaMs };
+  if (!window.CarrotHudDataBridge?.decelReasonExpired?.(sample, clock)) return false;
+  resetDecelReason();
+  drivingHudUpdateFromRawState();
+  return true;
+}
 
 const RAW_HUD_SERVICES = window.CarrotVisionCompact?.HUD_SERVICES || [];
 const RAW_HUD_STATE = Object.create(null);
@@ -277,6 +315,7 @@ function applyCompactFrame(service, decoded, options = {}) {
   RAW_STATE_UPDATED_AT[service] = Date.now();
   if (RAW_HUD_SERVICES.includes(service)) {
     RAW_HUD_STATE[service] = decoded;
+    if (service === "carrotMan") noteDecelReason(decoded, options.carrotManTimeMs);
     window.CarrotHudState = RAW_HUD_STATE;
     if (options.updateVisionState !== false) {
       setCarrotVisionState({ raw: { hud: "ready" } }, { reason: `compact hud ${service}`, silent: true });
@@ -340,6 +379,7 @@ function applyCompactFrames(frames, options = {}) {
     const isOverlay = isOverlayStateService(service);
     if (!isHud && !isOverlay) continue;
     if (!applyCompactFrame(service, frame.decoded, {
+      carrotManTimeMs: options.carrotManTimeMs,
       render: false,
       markHud: false,
       updateVisionState: false,
@@ -352,7 +392,7 @@ function applyCompactFrames(frames, options = {}) {
     overlayDirty = overlayDirty || (isOverlay && !RAW_OVERLAY_HUD_ONLY_SERVICES.has(service));
   }
 
-  if (hudReady) {
+  if (hudReady || options.resetHud === true) {
     if (options.flushHud === true) {
       _hudRenderDirty = false;
       drivingHudUpdateFromRawState();
@@ -396,6 +436,7 @@ function applyCompactFrames(frames, options = {}) {
 }
 
 function clearCompactState(options = {}) {
+  resetDecelReason();
   for (const key of Object.keys(RAW_HUD_STATE)) delete RAW_HUD_STATE[key];
   for (const key of Object.keys(RAW_OVERLAY_STATE)) delete RAW_OVERLAY_STATE[key];
   for (const key of Object.keys(RAW_STATE_UPDATED_AT)) delete RAW_STATE_UPDATED_AT[key];
@@ -469,12 +510,24 @@ function drivingHudUpdateFromCarPayload(j) {
       ? j.cruiseOverride
       : null,
   };
+  const clock = hudCruiseOverrideClock();
+  const reasonExpired = window.CarrotHudDataBridge?.decelReasonExpired?.(HUD_DECEL_REASON_SAMPLE, clock) === true;
+  payload.cruiseOverrideExpired = reasonExpired;
+  if (reasonExpired) {
+    HUD_CRUISE_OVERRIDE_HOLD?.reset();
+    // eco (mode 1) comes from longitudinalPlan and does not age with carrotMan.
+    if (payload.cruiseOverride?.mode !== 1) payload.cruiseOverride = null;
+  }
   payload.cruiseOverride = stabilizedHudCruiseOverride(payload.cruiseOverride, payload);
+  // Live, the mini HUD may still read the polled carrotMan when the stream has none.
+  const miniReasonExpired = reasonExpired
+    && (clock.clockKey !== "live" || Object.hasOwn(RAW_HUD_STATE, "carrotMan"));
 
   const miniHudPayload = window.CarrotMiniHudModel?.build?.(
     payload,
     RAW_HUD_STATE,
     window.CarrotLiveRuntimeState,
+    { reasonExpired: miniReasonExpired },
   );
   if (miniHudPayload) window.CarrotMiniHud?.update?.(miniHudPayload);
 
@@ -971,6 +1024,7 @@ window.CarrotVisionRaw = {
   applyCompactFrame,
   applyCompactFrames,
   clearState: clearCompactState,
+  expireReplayDecelReason,
   connectHud: rawHudConnectAll,
   connectOverlay: rawOverlayConnectAll,
   disconnectHud: rawHudDisconnectAll,

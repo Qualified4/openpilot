@@ -17,6 +17,7 @@ pub fn matches(path: &str) -> bool {
             | "/api/tools/jobs"
             | "/api/tools/jobs/notice"
             | "/api/tools/device_info"
+            | "/api/tools/storage"
     )
 }
 fn internal(head: bool) -> Response<Body> {
@@ -61,7 +62,7 @@ pub async fn handle(
         .into_owned();
     let allow = match path.as_str() {
         "/api/tools/jobs" => "DELETE,GET,HEAD",
-        "/api/tools/job" | "/api/tools/device_info" => "GET,HEAD",
+        "/api/tools/job" | "/api/tools/device_info" | "/api/tools/storage" => "GET,HEAD",
         _ => "POST",
     };
     let allowed = match allow {
@@ -121,6 +122,14 @@ pub async fn handle(
                 .await
                 .map(|info| Reply::ok(Value::object([("ok", Value::Bool(true)), ("info", info)])))
                 .map_err(|error| Error::Source(error.to_string()))
+        }
+        "/api/tools/storage" => {
+            let config = Arc::clone(&service.config);
+            let usage = service
+                .storage
+                .read(Arc::new(move || !config.parked(&engaged)))
+                .await;
+            Ok(usage.map_or_else(|error| Reply::error(503, &error.to_string()), Reply::ok))
         }
         _ => {
             let body = match crate::http_request::read_json(request).await {

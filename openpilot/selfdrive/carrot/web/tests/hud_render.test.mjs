@@ -256,3 +256,18 @@ test("neutral desiredSpeed (200 sentinel) does not become an override", () => {
   });
   assert.ok(!isVisible(r.overrideSpeed), "neutral desiredSpeed must not show an override");
 });
+
+test("an expired reason leaves nothing behind while an ended one stays grey", () => {
+  const panel = createSpeedPanel(doc);
+  const label = findByClass(panel.el, "chud-t-override-label");
+  const speed = findByClass(panel.el, "chud-t-override");
+  const cruiseOverride = { kph: 40, label: "HDA cam", mode: 3 };
+  panel.update(mapPayload({ cruiseOverride }));
+  panel.update(mapPayload({ cruiseOverride: null, cruiseOverrideExpired: false }));
+  assert.ok(isVisible(label) && isVisible(speed));
+  assert.equal(label.style.fill, COLORS.muted);
+  panel.update(mapPayload({ cruiseOverride: null, cruiseOverrideExpired: true }));
+  assert.ok(!isVisible(label) && !isVisible(speed));
+  panel.update(mapPayload({ cruiseOverride: null, cruiseOverrideExpired: false }));
+  assert.ok(!isVisible(label), "the old scene does not come back in grey");
+});

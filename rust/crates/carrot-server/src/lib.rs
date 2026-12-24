@@ -70,6 +70,8 @@ pub mod system;
 mod tailscale;
 pub mod terminal;
 pub mod terminal_commands;
+#[cfg(test)]
+mod test_launcher;
 pub mod tools;
 pub mod tools_git_status;
 #[cfg(test)]

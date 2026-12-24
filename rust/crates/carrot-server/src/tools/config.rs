@@ -1,3 +1,4 @@
+use super::storage::{Kind, Layout};
 use crate::{auto_update_pull::runtime::Runtime, git_status};
 use openpilot_params::Params;
 use std::{path::PathBuf, sync::Arc};
@@ -20,6 +21,36 @@ pub struct Config {
     pub auto_update: Option<Arc<Runtime>>,
 }
 impl Config {
+    /// Only an explicit `IsOnroad == 0` counts; an unreadable state refuses.
+    pub(super) fn parked(&self, engaged: &super::context::Engaged) -> bool {
+        !engaged()
+            && self.params.as_ref().is_some_and(
+                |params| matches!(params.get("IsOnroad"), Ok(Some(value)) if value == b"0"),
+            )
+    }
+    /// The data partition and what is known to fill it.
+    pub(super) fn storage() -> Layout {
+        let carrot = std::env::var_os("CARROT_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/data/carrot".into());
+        let logs = std::env::var_os("CARROT_DASHCAM_ROOT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/data/media/0/realdata".into());
+        let mut folders = vec![(Kind::Logs, logs)];
+        folders.extend(
+            crate::screenrecord::catalog::DIRECTORIES.map(|path| (Kind::Screen, path.into())),
+        );
+        folders.extend([
+            (Kind::Software, "/data/openpilot".into()),
+            // The next release waits here between its download and the reboot.
+            (Kind::Software, "/data/safe_staging".into()),
+            (Kind::Carrot, carrot),
+        ]);
+        Layout {
+            mount: "/data".into(),
+            folders,
+        }
+    }
     pub fn original(app: &crate::http::Application) -> Self {
         let params = app
             .params

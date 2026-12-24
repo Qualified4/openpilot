@@ -213,39 +213,11 @@ mod tests {
     }
 
     use super::{super::Effects, *};
-    use crate::git_state::{Store, Time};
-    use std::{fs, os::unix::fs::PermissionsExt, path::Path, sync::Mutex};
-
-    fn git(root: &Path, args: &[&str]) -> String {
-        let out = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .current_dir(root)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    }
-
-    fn script(path: &Path, body: &str) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    #[test]
-    fn process_child() {
-        if let Some(request) = std::env::var_os("TEST_UPDATE_CHILD_REQUEST") {
-            // The script parked the real stdout on 9, away from libtest's own lines.
-            let stdout = fs::OpenOptions::new()
-                .write(true)
-                .open("/proc/self/fd/9")
-                .unwrap();
-            rustix::stdio::dup2_stdout(stdout).unwrap();
-            let request = fs::File::open(request).unwrap();
-            openpilot_process_supervision::run_child(request).unwrap();
-        }
-    }
+    use crate::{
+        git_state::{Store, Time},
+        test_launcher::{self, git, script},
+    };
+    use std::{fs, path::Path, sync::Mutex};
 
     struct Fixture {
         temp: tempfile::TempDir,
@@ -273,14 +245,7 @@ mod tests {
         git(&origin, &["init", "-q", "-b", "main"]);
         git(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
         git(temp.path(), &["clone", "-q", "origin", "openpilot"]);
-        let launcher = temp.path().join("process-child");
-        script(
-            &launcher,
-            &format!(
-                "exec 9>&1 >/dev/null\nTEST_UPDATE_CHILD_REQUEST=\"$1\" exec '{}' --exact auto_update_pull::update::tests::process_child --nocapture",
-                std::env::current_exe().unwrap().display()
-            ),
-        );
+        let launcher = test_launcher::install(temp.path());
         let repository = || git_status::Repository {
             directory: root.clone(),
             lock: temp.path().join("git.lock"),
@@ -476,5 +441,41 @@ mod tests {
             assert!(state.get("target_head").text_eq(&target));
         }
         assert_eq!(*f.alerts.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test]
+    async fn an_update_stops_a_status_read_but_waits_for_another_git_job() {
+        let mut f = fixture();
+        let origin = f.temp.path().join("origin");
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let service = Arc::clone(&f.update.pull.service);
+        let status = service.get(false).await.unwrap();
+        assert_eq!(status.behind, 1);
+        let marker = f.temp.path().join("fetching");
+        test_launcher::slow_fetch(&f.root, &marker);
+        let reading = tokio::spawn({
+            let service = Arc::clone(&service);
+            async move { service.get(true).await }
+        });
+        test_launcher::wait_for(&marker).await;
+        git(&f.root, &["config", "--unset", "remote.origin.uploadpack"]);
+        script(
+            &f.root.join("rust/bin/openpilot-runtime-install"),
+            "echo 'Error: another update is on trial; waiting for it to be confirmed' >&2; exit 1",
+        );
+        let (_keep, stopped) = watch::channel(false);
+        f.update.locked(&status, stopped.clone()).await.unwrap();
+        let state = f.store.auto_update();
+        assert!(state.get("error_code").text_eq(auto_update::TRIAL_PENDING));
+        let read = reading.await.unwrap().unwrap();
+        assert_eq!(read.state, git_status::State::Busy);
+
+        let _other = git_status::try_lock(&f.temp.path().join("git.lock"))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            f.update.locked(&status, stopped).await,
+            Err(UpdateFailure::Pull(Failure::Busy(_)))
+        ));
     }
 }

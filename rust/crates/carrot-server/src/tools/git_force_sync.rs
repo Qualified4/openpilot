@@ -68,12 +68,8 @@ async fn stage(context: &Context) -> Result<Reply, Failure> {
     Ok(reply)
 }
 
-/// Only an explicit `IsOnroad == 0` counts; an unreadable state refuses.
 fn parked(context: &Context) -> bool {
-    !(context.engaged)()
-        && context.config.params.as_ref().is_some_and(
-            |params| matches!(params.get("IsOnroad"), Ok(Some(value)) if value == b"0"),
-        )
+    context.config.parked(&context.engaged)
 }
 
 fn refusal() -> Reply {
@@ -91,7 +87,7 @@ fn refusal() -> Reply {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{
         super::{
             config::{Config, Paths},
@@ -110,7 +106,7 @@ mod tests {
         sync::Arc,
     };
 
-    fn context(
+    pub(in crate::tools) fn context(
         root: &Path,
         onroad: Option<&[u8]>,
         engaged: bool,

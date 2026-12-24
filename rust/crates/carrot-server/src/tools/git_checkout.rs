@@ -1,5 +1,6 @@
 use super::{
     context::{Context, Reply},
+    git_heads::Fetched,
     runner::Failure,
     text,
 };
@@ -24,11 +25,12 @@ pub(super) async fn checkout(context: &Context, body: &Value) -> Result<Reply, F
         if configured.code != 0 {
             return context.result(configured, None);
         }
-        let fetched = context
-            .git(&["fetch", "--prune", "--", remote], 300, true)
-            .await?;
-        if fetched.code != 0 {
-            return context.result(fetched, None);
+        match context.fetch_branch(remote, local).await? {
+            Fetched::Current => {}
+            Fetched::Missing => {
+                return context.result(context.missing_branch(remote, local), None);
+            }
+            Fetched::Failed(failed) => return context.result(failed, None),
         }
         format!("refs/remotes/{remote}/{local}")
     } else {
@@ -44,14 +46,20 @@ pub(super) async fn checkout(context: &Context, body: &Value) -> Result<Reply, F
                 false,
             )
             .await?;
+        // The installer follows `origin/<branch>` over an older local copy, so
+        // that ref is refreshed first. A branch only this device has, or one
+        // picked while offline, is still used as it is.
+        let fetched = context.fetch_branch("origin", local).await?;
         if exists.code == 0 {
             local.into()
         } else {
-            let fetched = context.native_fetch().await?;
-            if fetched.code != 0 {
-                return context.result(fetched, None);
+            match fetched {
+                Fetched::Current => format!("origin/{local}"),
+                Fetched::Missing => {
+                    return context.result(context.missing_branch("origin", local), None);
+                }
+                Fetched::Failed(failed) => return context.result(failed, None),
             }
-            format!("origin/{local}")
         }
     };
     let result = context

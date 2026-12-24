@@ -6,6 +6,7 @@ use super::{
     jobs::Store,
     policy::Action,
     runner::{Failure, Runner},
+    storage::Usage,
 };
 use crate::{json_fields::set, Error, Value};
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,7 @@ use tokio::{
 pub struct Service {
     pub jobs: Arc<Store>,
     pub config: Arc<Config>,
+    pub(super) storage: Usage,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     stop: watch::Sender<bool>,
     count: Arc<Counter>,
@@ -27,6 +29,7 @@ impl Service {
         Arc::new(Self {
             jobs: Store::new(config.paths.history.clone()),
             config: Arc::new(config),
+            storage: Usage::new(Config::storage()),
             tasks: Mutex::new(Vec::new()),
             stop,
             count: Counter::new(),

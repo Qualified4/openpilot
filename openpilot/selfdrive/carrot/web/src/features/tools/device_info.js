@@ -1,3 +1,5 @@
+import { storageSection } from "./storage.js";
+
 const EMPTY_VALUE = "-";
 
 function uiText(key, fallback) {
@@ -143,7 +145,7 @@ export function buildToolsDeviceInfoDialog(payload = {}) {
     : connection || uiText("device_info_summary", "Device identity and software status");
   return Object.freeze({
     title: `${uiText("carrot_info", "Carrot Info")} · ${device}`,
-    html: `<article class="tools-device-info"><header class="tools-device-info__hero"><span class="tools-device-info__mark" aria-hidden="true">${escapeHtml(device.split(" ")[0].toUpperCase())}</span><div><p class="tools-device-info__device">${escapeHtml(device)}</p><p class="tools-device-info__summary">${escapeHtml(heroDetail)}</p></div></header>${section(uiText("device_identity", "Device identity"), identityRows)}${section(uiText("software", "Software"), softwareRows)}${section(uiText("network", "Network"), connectivityRows)}</article>`,
+    html: `<article class="tools-device-info"><header class="tools-device-info__hero"><span class="tools-device-info__mark" aria-hidden="true">${escapeHtml(device.split(" ")[0].toUpperCase())}</span><div><p class="tools-device-info__device">${escapeHtml(device)}</p><p class="tools-device-info__summary">${escapeHtml(heroDetail)}</p></div></header>${storageSection()}${section(uiText("device_identity", "Device identity"), identityRows)}${section(uiText("software", "Software"), softwareRows)}${section(uiText("network", "Network"), connectivityRows)}</article>`,
     supportCopyText: supportLines,
     imeiCopyText: imei,
   });

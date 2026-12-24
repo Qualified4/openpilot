@@ -18,6 +18,9 @@ mod git_checkout;
 mod git_factory;
 mod git_factory_checkout;
 mod git_force_sync;
+mod git_heads;
+#[cfg(test)]
+mod git_heads_tests;
 mod git_log;
 mod git_pull;
 mod git_remote;
@@ -30,5 +33,6 @@ pub mod runner;
 pub mod service;
 pub(crate) mod shell;
 mod shell_action;
+mod storage;
 mod sync_capture;
 mod system_actions;

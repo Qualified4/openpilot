@@ -9,6 +9,7 @@ import {
   buildToolsDeviceInfoDialog,
   legacyToolsDeviceInfo,
 } from "./device_info.js";
+import { loadStorage } from "./storage.js";
 
 // Tools page — meta info, output console, action runners, initToolsPage which
 // binds all the tool buttons. (Branch picker modal + branch utilities live in
@@ -1388,6 +1389,7 @@ function initToolsPage() {
       variant: "tools-device-info",
     });
     bindToolsDeviceInfoCopy(document, dialog.imeiCopyText);
+    void loadStorage(document, getJson);
   });
 
   bindOnce("btnGitPull", async () => {

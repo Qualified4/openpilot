@@ -5,7 +5,7 @@ use super::{
     runner::{self, Completed, Failure, Runner},
 };
 use crate::{json_fields::set, Error, Value};
-use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 pub struct Reply {
     pub status: u16,
@@ -38,24 +38,20 @@ impl Context {
     }
     pub async fn lock(&mut self) -> Result<(), Reply> {
         let path = &self.config.paths.lock;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)
+        let locked = match &self.config.git_status {
+            Some(status) => status.claim_repository().await,
+            None => crate::git_status::try_lock(path),
+        };
+        let file = locked
             .map_err(|error| {
                 Self::lock_error(false, crate::state::io_error(error, path).to_string())
-            })?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-            |_| {
+            })?
+            .ok_or_else(|| {
                 Self::lock_error(
                     true,
                     "Build or another Git operation is running; retry when it finishes.".into(),
                 )
-            },
-        )?;
+            })?;
         let file = Arc::new(file);
         self.runner.lock = Some(Arc::clone(&file));
         let recovery = crate::repo_update::Recovery::new(crate::git_status::Repository {
@@ -281,5 +277,51 @@ mod install_progress_tests {
             Some(("verifying files", None))
         );
         assert_eq!(install_progress("Fetching origin\n"), None);
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use crate::{git_status, test_launcher};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_manual_job_stops_a_status_read_and_refuses_beside_another_job() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        test_launcher::git(root, &["init", "-q", "-b", "main", "origin"]);
+        let origin = root.join("origin");
+        test_launcher::git(&origin, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        test_launcher::git(root, &["clone", "-q", "origin", "openpilot"]);
+        let (mut context, _stop) =
+            super::super::git_force_sync::tests::context(root, Some(b"0"), false);
+        let lock = context.config.paths.lock.clone();
+        let launcher = test_launcher::install(root);
+        let service = git_status::Service::with_clock(
+            git_status::Repository {
+                directory: root.join("openpilot"),
+                lock: lock.clone(),
+                launcher: launcher.clone(),
+            },
+            || 100.,
+        );
+        let config = Arc::get_mut(&mut context.config).unwrap();
+        config.git_status = Some(Arc::clone(&service));
+        config.paths.launcher = launcher;
+        let marker = root.join("fetching");
+        test_launcher::slow_fetch(&root.join("openpilot"), &marker);
+        let reading = tokio::spawn(async move { service.get(true).await });
+        test_launcher::wait_for(&marker).await;
+        if let Err(reply) = context.lock().await {
+            panic!("{:?}", reply.value);
+        }
+        let status = reading.await.unwrap().unwrap();
+        assert_eq!(status.state, git_status::State::Busy);
+
+        context.runner.lock = None;
+        let _build = git_status::try_lock(&lock).unwrap().unwrap();
+        let reply = context.lock().await.err().unwrap();
+        assert_eq!(reply.status, 409);
+        assert!(reply.value.get("error_code").text_eq("GIT_BUSY"));
     }
 }

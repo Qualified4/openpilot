@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
 
 import {
+  CarrotHudDataBridge,
   createCruiseOverrideHold,
   deriveVehicleHudPayload,
   deriveCruiseOverride,
@@ -332,4 +334,145 @@ test("classic live and replay glue uses the shared fields and one lifecycle sink
     rawSource,
     /if \(window\.DriveVisionHudContent\?\.update\) window\.DriveVisionHudContent\.update\(payload\);[\s\S]*else window\.CarrotHudOverlay\?\.update\?\.\(payload\);/,
   );
+});
+
+const miniModelSource = readFileSync(new URL("../js/realtime/mini_hud_model.js", import.meta.url), "utf8");
+const replaySource = readFileSync(new URL("../js/realtime/vision_replay.js", import.meta.url), "utf8");
+
+function hudRuntime() {
+  const run = { live: 1000, replay: null, timers: new Map(), hud: null, mini: null, renders: 0 };
+  let nextTimer = 1;
+  const window = {
+    CarrotHudDataBridge,
+    CarrotVisionSetState() {},
+    CarrotVisionCompact: { HUD_SERVICES: ["carState", "carrotMan", "longitudinalPlan"], AR_SERVICES: ["carrotNavi"] },
+    CarrotVisionReplay: { status: () => run.replay },
+    performance: { now: () => run.live },
+    setTimeout(fn, ms) { run.timers.set(nextTimer, { fn, ms, at: run.live + ms }); return nextTimer++; },
+    clearTimeout(id) { run.timers.delete(id); },
+    DriveVisionHudContent: { update(payload) { run.hud = payload; run.renders += 1; } },
+    CarrotMiniHud: { update(model) { run.mini = model; } },
+  };
+  const context = vm.createContext({ window, console });
+  vm.runInContext(miniModelSource, context);
+  vm.runInContext(rawSource, context);
+  run.raw = window.CarrotVisionRaw;
+  run.advance = (ms) => {
+    run.live += ms;
+    for (const [id, timer] of [...run.timers]) {
+      if (timer.at <= run.live) { run.timers.delete(id); timer.fn(); }
+    }
+  };
+  run.send = (services, options = {}) => run.raw.applyCompactFrames(
+    Object.entries(services).map(([service, decoded]) => ({ service, decoded })),
+    { flushHud: true, render: false, ...options },
+  );
+  return run;
+}
+
+const cruising = { carState: { vCruiseCluster: 80 } };
+// Every deceleration source carrot-man publishes (serv/tick.rs, serv/gas.rs).
+const PUBLISHED_SOURCES = [
+  "atc", "atc2", "cam", "bump", "section", "police", "waze", "road",
+  "hda", "hda_bump", "hda_section", "school", "vturn", "route", "gas",
+];
+
+test("a live reason disappears one second after the last carrotMan, whatever its source", () => {
+  for (const desiredSource of PUBLISHED_SOURCES) {
+    const run = hudRuntime();
+    run.send({ ...cruising, carrotMan: { desiredSpeed: 45, desiredSource } });
+    assert.equal(run.hud.cruiseOverride.kph, 45, desiredSource);
+    assert.equal(run.hud.cruiseOverrideExpired, false);
+    run.advance(999);
+    run.send(cruising);
+    assert.equal(run.hud.cruiseOverride.kph, 45);
+    assert.equal(run.mini.temp.visible, true);
+    run.advance(1);
+    assert.equal(run.hud.cruiseOverride, null, desiredSource);
+    assert.equal(run.hud.cruiseOverrideExpired, true);
+    assert.equal(run.mini.temp.visible, false);
+    // Other services keep arriving without reviving it.
+    run.send(cruising);
+    assert.equal(run.hud.cruiseOverride, null);
+    run.send({ carrotMan: { desiredSpeed: 45, desiredSource } });
+    assert.equal(run.hud.cruiseOverride.kph, 45);
+  }
+});
+
+test("each new live packet replaces the previous timer and a released reason leaves none", () => {
+  const run = hudRuntime();
+  const hda = { desiredSpeed: 45, desiredSource: "hda", decelProvider: "hda" };
+  run.send({ ...cruising, carrotMan: hda });
+  assert.equal(run.hud.cruiseOverride.label, "HDA cam");
+  for (let packet = 0; packet < 30; packet += 1) {
+    run.advance(50);
+    run.send({ carrotMan: hda });
+    assert.equal(run.timers.size, 1);
+  }
+  assert.equal(run.hud.cruiseOverride.label, "HDA cam");
+  run.send({ carrotMan: { desiredSpeed: 250, desiredSource: "none" } });
+  assert.equal(run.timers.size, 0);
+  // Packets still flow, so the existing short hold and grey last value apply.
+  assert.equal(run.hud.cruiseOverrideExpired, false);
+});
+
+test("eco comes from the planner and outlives a silent carrotMan", () => {
+  const run = hudRuntime();
+  run.send({ ...cruising, carrotMan: { desiredSpeed: 45, desiredSource: "cam" }, longitudinalPlan: { cruiseTarget: 90 } });
+  assert.equal(run.hud.cruiseOverride.label, "eco");
+  run.advance(5000);
+  assert.equal(run.hud.cruiseOverride.label, "eco");
+});
+
+test("a replay ages reasons on media time: a pause keeps them, playing past a gap ends them", () => {
+  const run = hudRuntime();
+  run.send({ ...cruising, carrotMan: { desiredSpeed: 40, desiredSource: "vturn" } });
+  assert.equal(run.timers.size, 1);
+  run.raw.clearState({ render: false, reason: "replay starting" });
+  assert.equal(run.timers.size, 0, "starting a replay cancels the live timer");
+
+  run.replay = { active: true, route: "a", segment: "1", currentTime: 5 };
+  run.send({ ...cruising, carrotMan: { desiredSpeed: 40, desiredSource: "vturn" } }, { carrotManTimeMs: 5000 });
+  assert.equal(run.timers.size, 0, "a replay needs no wall-clock timer");
+  run.advance(60000);
+  assert.equal(run.raw.expireReplayDecelReason(5000), false);
+  assert.equal(run.hud.cruiseOverride.label, "turn");
+  run.replay.currentTime = 5.999;
+  assert.equal(run.raw.expireReplayDecelReason(5999), false);
+  run.replay.currentTime = 6;
+  assert.equal(run.raw.expireReplayDecelReason(6000), true);
+  assert.equal(run.hud.cruiseOverride, null);
+  const renders = run.renders;
+  assert.equal(run.raw.expireReplayDecelReason(6033), false);
+  assert.equal(run.renders, renders);
+});
+
+test("replay jumps and rewinds judge the restored sample by when it was recorded", () => {
+  const run = hudRuntime();
+  const seek = (seconds, services, carrotManTimeMs) => {
+    run.replay = { active: true, route: "a", segment: "1", currentTime: seconds };
+    run.raw.clearState({ render: false, reason: "replay seek" });
+    run.send(services, { resetHud: true, carrotManTimeMs });
+    run.raw.expireReplayDecelReason(seconds * 1000);
+  };
+  seek(8, { ...cruising, carrotMan: { desiredSpeed: 40, desiredSource: "route" } }, 7950);
+  assert.equal(run.hud.cruiseOverride.label, "route");
+  seek(20, { ...cruising, carrotMan: { desiredSpeed: 40, desiredSource: "route" } }, 8000);
+  assert.equal(run.hud.cruiseOverride, null, "a sample 12 s older than the target is history");
+  assert.equal(run.mini.temp.visible, false);
+  seek(8.01, { ...cruising, carrotMan: { desiredSpeed: 40, desiredSource: "route" } }, 8000);
+  assert.equal(run.hud.cruiseOverride.label, "route", "rewinding brings the reason back");
+  seek(0, {}, undefined);
+  assert.equal(run.hud.cruiseOverride, null);
+  assert.equal(run.hud.cruiseOverrideExpired, true);
+  assert.equal(run.mini.temp.visible, false);
+  run.replay = { active: true, route: "a", segment: "2", currentTime: 0.1 };
+  run.send(cruising);
+  assert.equal(run.hud.cruiseOverrideExpired, true, "another segment does not inherit the reason");
+});
+
+test("replay passes record times and clears the HUD on every seek", () => {
+  assert.match(replaySource, /if \(frame\.service === "carrotMan"\) carrotManTimeMs = record\.timeMs;/);
+  assert.match(replaySource, /if \(latestByService\.size \|\| reset\)/);
+  assert.match(replaySource, /expireReplayDecelReason\?\.\(targetMs\)/);
 });

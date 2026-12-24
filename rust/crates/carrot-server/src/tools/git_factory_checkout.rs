@@ -1,5 +1,6 @@
 use super::{
     context::{Context, Reply},
+    git_heads::Fetched,
     runner::Failure,
     text,
 };
@@ -10,11 +11,12 @@ pub(super) async fn checkout(context: &Context, body: &Value) -> Result<Reply, F
     if branch.is_empty() {
         return Ok(context.invalid("missing branch", ""));
     }
-    let fetched = context.native_fetch().await?;
-    if fetched.code != 0 {
-        return context.result(fetched, None);
-    }
     let local = branch.strip_prefix("origin/").unwrap_or(&branch);
+    match context.fetch_branch("origin", local).await? {
+        Fetched::Current => {}
+        Fetched::Missing => return context.result(context.missing_branch("origin", local), None),
+        Fetched::Failed(failed) => return context.result(failed, None),
+    }
     let result = context
         .stage_update(&format!("origin/{local}"), Some(local), false, false)
         .await?;

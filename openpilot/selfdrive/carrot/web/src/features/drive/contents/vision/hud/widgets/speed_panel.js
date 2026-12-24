@@ -185,6 +185,9 @@ export function createSpeedPanel(doc) {
     const active = Number.isFinite(overrideKph) && overrideKph > 0;
     if (active) {
       lastOverride = { kph: Math.round(overrideKph), label: override.label || "", mode: override.mode };
+    } else if (data.cruiseOverrideExpired) {
+      // 수신이 끊겼거나 탐색으로 장면이 바뀐 사유는 회색으로도 남기지 않는다.
+      lastOverride = null;
     }
     const show = lastOverride != null;
     overrideSpeed.style.display = show ? "" : "none";

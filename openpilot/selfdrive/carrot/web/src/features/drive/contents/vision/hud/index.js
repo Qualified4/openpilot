@@ -76,6 +76,7 @@ export function mapPayload(p = {}) {
     cruiseOverride: overrideKph != null && overrideKph > 0
       ? { kph: toUnit(overrideKph), label: override.label == null ? "" : String(override.label), mode: num(override.mode) ?? 0 }
       : null,
+    cruiseOverrideExpired: p.cruiseOverrideExpired === true,
     drivingMode: num(p.drivingMode),
     lfaActive: p.latActive ?? p.lfaActive,
     steerAngle: num(p.steeringAngleDeg),
