@@ -109,6 +109,13 @@ pub fn usb_access_denied(detail: &str) -> bool {
         })
 }
 
+/// The native worker hashed the model file before the upload and it is not the
+/// selected one (`VerifiedPkl`).
+#[must_use]
+pub fn artifact_damaged(detail: &str) -> bool {
+    detail.contains("HCQ artifact digest mismatch") || detail.contains("HCQ artifact size mismatch")
+}
+
 /// Device waits from the native register, HCQ dispatcher and queue paths.
 #[must_use]
 pub fn native_gpu_timeout(detail: &str) -> bool {

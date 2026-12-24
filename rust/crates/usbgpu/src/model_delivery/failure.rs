@@ -7,8 +7,9 @@ mod tests;
 pub use cause::{classify, Cause, Evidence};
 pub use retry::{environment_failure, quarantine, reconsider, retry_rejection};
 pub use terminal::{
-    gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable, gpu_usb_link_failure,
-    gpu_worker_busy, native_gpu_timeout, native_usb_transfer_failure, usb_access_denied,
+    artifact_damaged, gpu_bootloader_timeout, gpu_transport_failure, gpu_unreachable,
+    gpu_usb_link_failure, gpu_worker_busy, native_gpu_timeout, native_usb_transfer_failure,
+    usb_access_denied,
 };
 
 use crate::Error;
@@ -113,7 +114,9 @@ pub fn record_with_worker(
         runtime_sha256: runtime_sha256(&value),
         worker,
     });
-    let rejected = cause.rejects();
+    // Damaged files are downloaded again, not quarantined: without the checked
+    // hashes the next boot hashes them in full and refreshes what differs.
+    let rejected = cause.rejects() && !artifact_damaged(detail);
     let start = detail
         .char_indices()
         .rev()
@@ -138,7 +141,11 @@ pub fn record_with_worker(
         failure["error"] = serde_json::Value::String(text[start..].to_owned());
     }
     super::validation::with_receipt_lock(root, || -> Result<(), Error> {
-        super::validation::invalidate_unlocked(root)?;
+        if cause == Cause::Model {
+            super::validation::invalidate_unlocked(root)?;
+        } else {
+            super::validation::invalidate_receipt_unlocked(root)?;
+        }
         let mut staging = tempfile::Builder::new()
             .prefix(".failure-")
             .tempfile_in(root)?;

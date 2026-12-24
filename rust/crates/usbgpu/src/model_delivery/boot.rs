@@ -80,6 +80,9 @@ fn verify_generic_artifacts(
     let root = path
         .parent()
         .ok_or_else(|| Error::Invalid("installed model has no directory".into()))?;
+    if let Some(stamps) = validation::cached_integrity(root, catalog) {
+        return Ok(stamps);
+    }
     let pickle =
         validation::verify_and_stamp(path, "pickle", &catalog.pickle.sha256, catalog.pickle.size)?;
     let runtime = validation::verify_and_stamp(
@@ -88,6 +91,9 @@ fn verify_generic_artifacts(
         &catalog.runtime.sha256,
         catalog.runtime.size,
     )?;
+    if let Err(error) = validation::save_integrity(root, &pickle, &runtime) {
+        eprintln!("Could not cache the verified eGPU file hashes: {error}");
+    }
     Ok((pickle, runtime))
 }
 
@@ -586,6 +592,202 @@ mod p03_p13_tests {
             !install_root.join("boot_validation.json").exists(),
             "failed companion admission must invalidate stale receipt"
         );
+    }
+
+    struct Install {
+        temp: tempfile::TempDir,
+        config: Config,
+        model: Manifest,
+        root: PathBuf,
+    }
+
+    impl Install {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let assets = temp.path().join("assets");
+            fs::create_dir_all(&assets).unwrap();
+            let (paths, model, root) = setup_known_generic_install(temp.path(), assets);
+            let runner = temp.path().join("runner");
+            write_script(
+                &runner,
+                &format!(
+                    "#!/bin/sh\necho run >> {}\n",
+                    temp.path().join("runs").display()
+                ),
+            );
+            let config = Config {
+                paths,
+                devices: temp.path().join("usb"),
+                identity_root: temp.path().join("id"),
+                worker: runner.clone(),
+                runner,
+            };
+            Self {
+                temp,
+                config,
+                model,
+                root,
+            }
+        }
+
+        /// Full file hashes and GPU checks of one boot.
+        fn boot(&self) -> (Result<bool, Error>, usize, usize) {
+            let runs = || {
+                fs::read_to_string(self.temp.path().join("runs"))
+                    .map_or(0, |text| text.lines().count())
+            };
+            let hashes = || validation::FULL_HASHES.with(std::cell::Cell::get);
+            let before = (hashes(), runs());
+            let bytes = fs::read(self.root.join("installed.json")).unwrap();
+            let catalog = super::super::catalog::Catalog::parse(
+                &bytes,
+                &self.model.sha256,
+                "https://models.example/m/precompiled.json",
+            )
+            .unwrap();
+            let verified = precompiled::BootVerified {
+                path: self.root.join("model.pkl"),
+                catalog,
+                binding: crate::worker_artifact::Binding::python_only(
+                    &self.config.paths.assets,
+                    &self.model.sha256,
+                ),
+            };
+            let ready = installed_attempt_generic(
+                &self.config,
+                &self.model,
+                &verified,
+                true,
+                &AtomicBool::new(false),
+            )
+            .map(|attempt| matches!(attempt, GenericAttempt::Ready));
+            (ready, hashes() - before.0, runs() - before.1)
+        }
+
+        fn connect(&self) {
+            let device = self.config.devices.join("1-1");
+            fs::create_dir_all(&device).unwrap();
+            for (name, value) in [
+                ("idVendor", "add1\n"),
+                ("idProduct", "0001\n"),
+                ("speed", "10000\n"),
+            ] {
+                fs::write(device.join(name), value).unwrap();
+            }
+        }
+
+        fn fail(&self, detail: &str, phase: &str) -> failure::Cause {
+            failure::record(
+                &self.root.join("model.pkl"),
+                detail,
+                failure::Kind::Detail,
+                phase,
+                1.,
+            )
+            .unwrap()
+        }
+
+        fn has(&self, name: &str) -> bool {
+            self.root.join(name).exists()
+        }
+    }
+
+    #[track_caller]
+    fn assert_boot(install: &Install, ready: bool, hashes: usize, checks: usize) {
+        let (result, hashed, checked) = install.boot();
+        assert_eq!((result.unwrap(), hashed, checked), (ready, hashes, checks));
+    }
+
+    /// The owner's device, 2026-12-23 20:53: the USB link went away with the ignition, and every
+    /// later boot without the eGPU hashed the 765 MB again.
+    #[test]
+    fn a_usb_failure_does_not_make_boots_without_the_egpu_hash_the_files_again() {
+        let install = Install::new();
+        assert_boot(&install, true, 2, 0);
+        assert_boot(&install, true, 0, 0);
+        fs::write(install.root.join("boot_validation.json"), "{}").unwrap();
+        assert_eq!(
+            install.fail("F0 OUT failed: -1", "inference"),
+            failure::Cause::Device
+        );
+        assert!(!install.has("boot_validation.json"));
+        assert_boot(&install, true, 0, 0);
+    }
+
+    #[test]
+    fn a_usb_failure_still_repeats_the_gpu_check_with_the_egpu() {
+        let install = Install::new();
+        install.connect();
+        assert_boot(&install, true, 2, 1);
+        install.fail("F0 OUT failed: -1", "inference");
+        assert_boot(&install, true, 0, 1);
+    }
+
+    #[test]
+    fn a_model_failure_hashes_the_files_again() {
+        let install = Install::new();
+        assert_boot(&install, true, 2, 0);
+        assert_eq!(
+            install.fail("invalid precompiled model output", "inference"),
+            failure::Cause::Model
+        );
+        assert!(install.has("rejected") && !install.has("boot_integrity.json"));
+        assert_boot(&install, true, 2, 0);
+    }
+
+    /// Damage the stamps cannot show is found by the worker's own hash. The files are then
+    /// downloaded again as before, not quarantined.
+    #[test]
+    fn damage_found_by_the_worker_is_downloaded_again_and_not_quarantined() {
+        for detail in [
+            "eGPU worker: invalid data: precompiled PKL checksum mismatch: HCQ artifact digest mismatch",
+            "eGPU worker: invalid data: precompiled PKL checksum mismatch: HCQ artifact size mismatch\n",
+        ] {
+            let install = Install::new();
+            assert_boot(&install, true, 2, 0);
+            install.fail(detail, "boot_validation");
+            assert!(!install.has("rejected") && !install.has("boot_integrity.json"));
+            fs::write(install.root.join("model.pkl"), b"TINY-pickle-for-test").unwrap();
+            assert_boot(&install, false, 1, 0);
+        }
+    }
+
+    #[test]
+    fn changed_files_and_broken_records_are_hashed_again() {
+        let install = Install::new();
+        assert_boot(&install, true, 2, 0);
+        let record = install.root.join("boot_integrity.json");
+        let good = fs::read(&record).unwrap();
+        let other_schema =
+            String::from_utf8(good.clone())
+                .unwrap()
+                .replacen("\"schema\":1", "\"schema\":2", 1);
+        for broken in [&b""[..], &good[..good.len() / 2], other_schema.as_bytes()] {
+            fs::write(&record, broken).unwrap();
+            assert_boot(&install, true, 2, 0);
+            assert_boot(&install, true, 0, 0);
+        }
+        // The same size with the old modification time.
+        let pickle = install.root.join("model.pkl");
+        let modified = fs::metadata(&pickle).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let file = fs::File::options().write(true).open(&pickle).unwrap();
+        (&file).write_all(b"TINY").unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        assert_boot(&install, false, 1, 0);
+        assert!(!install.has("boot_integrity.json"));
+        // A replacement and a link.
+        let install = Install::new();
+        assert_boot(&install, true, 2, 0);
+        let pickle = install.root.join("model.pkl");
+        let copy = install.root.join("copy");
+        fs::copy(&pickle, &copy).unwrap();
+        fs::rename(&copy, &pickle).unwrap();
+        assert_boot(&install, true, 2, 0);
+        fs::rename(&pickle, &copy).unwrap();
+        std::os::unix::fs::symlink(&copy, &pickle).unwrap();
+        assert_boot(&install, false, 0, 0);
     }
 
     fn fixture_assets(src_assets: &Path, assets_dir: &Path, p_data: &[u8], digest: &str) -> String {

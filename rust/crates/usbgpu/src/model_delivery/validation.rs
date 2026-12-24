@@ -11,6 +11,10 @@ use std::{
 pub const RECEIPT_SCHEMA: u32 = 3;
 const MAX_RECEIPT_BYTES: u64 = 64 * 1024;
 const RECEIPT_FILE: &str = "boot_validation.json";
+/// Hashes already checked, kept apart from `RECEIPT_FILE`: a USB failure says
+/// nothing about the files.
+const INTEGRITY_FILE: &str = "boot_integrity.json";
+const INTEGRITY_SCHEMA: u32 = 1;
 const RECEIPT_LOCK: &str = ".boot-validation.lock";
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +86,14 @@ pub struct Receipt {
     pub runtime: FileStamp,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Integrity {
+    schema: u32,
+    pickle: FileStamp,
+    runtime: FileStamp,
+}
+
 pub(super) fn sync_dir(dir: &Path) -> std::io::Result<()> {
     File::open(dir)?.sync_all()
 }
@@ -106,13 +118,23 @@ where
     result
 }
 
-pub(super) fn invalidate_unlocked(root: &Path) -> std::io::Result<()> {
-    let path = root.join(RECEIPT_FILE);
-    match fs::remove_file(&path) {
+fn remove_unlocked(root: &Path, name: &str) -> std::io::Result<()> {
+    match fs::remove_file(root.join(name)) {
         Ok(()) => sync_dir(root),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
+}
+
+/// The GPU check has to run again. The checked hashes stay.
+pub(super) fn invalidate_receipt_unlocked(root: &Path) -> std::io::Result<()> {
+    remove_unlocked(root, RECEIPT_FILE)
+}
+
+/// Neither the GPU check nor the checked hashes hold any more.
+pub(super) fn invalidate_unlocked(root: &Path) -> std::io::Result<()> {
+    remove_unlocked(root, INTEGRITY_FILE)?;
+    invalidate_receipt_unlocked(root)
 }
 
 pub fn invalidate(root: &Path) -> Result<(), Error> {
@@ -180,6 +202,11 @@ pub fn live_stamp(
     Some(stamp_from_meta(&meta, role, expected_sha, expected_bytes))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static FULL_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn verify_and_stamp(
     path: &Path,
     role: &str,
@@ -197,6 +224,8 @@ pub fn verify_and_stamp(
         return Err(Error::Invalid(format!("{role} artifact size mismatch")));
     }
     let before = stamp_from_meta(&before_meta, role, expected_sha, expected_bytes);
+    #[cfg(test)]
+    FULL_HASHES.with(|n| n.set(n.get() + 1));
     let actual_sha = sha256_reader(&mut file)?;
     if actual_sha != expected_sha {
         return Err(Error::Invalid(format!("{role} artifact sha256 mismatch")));
@@ -216,9 +245,8 @@ pub fn verify_and_stamp(
     Ok(after)
 }
 
-pub fn read_receipt(root: &Path) -> Option<Receipt> {
-    let path = root.join(RECEIPT_FILE);
-    let (file, meta) = open_regular_nofollow(&path).ok()?;
+fn read_record<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let (file, meta) = open_regular_nofollow(path).ok()?;
     if meta.len() == 0 || meta.len() > MAX_RECEIPT_BYTES {
         return None;
     }
@@ -230,7 +258,67 @@ pub fn read_receipt(root: &Path) -> Option<Receipt> {
     if bytes.len() as u64 > MAX_RECEIPT_BYTES {
         return None;
     }
-    let receipt: Receipt = serde_json::from_slice(&bytes).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_record(root: &Path, name: &str, value: &impl Serialize) -> Result<(), Error> {
+    let mut staging = tempfile::Builder::new()
+        .prefix("boot-validation-")
+        .tempfile_in(root)?;
+    serde_json::to_writer(&mut staging, value)?;
+    staging.flush()?;
+    staging.as_file().sync_all()?;
+    staging
+        .persist(root.join(name))
+        .map_err(|error| error.error)?;
+    sync_dir(root)?;
+    Ok(())
+}
+
+fn live_stamps(root: &Path, catalog: &Catalog) -> Option<(FileStamp, FileStamp)> {
+    Some((
+        live_stamp(
+            &root.join("model.pkl"),
+            "pickle",
+            &catalog.pickle.sha256,
+            catalog.pickle.size,
+        )?,
+        live_stamp(
+            &root.join("runtime.tar.gz"),
+            "runtime",
+            &catalog.runtime.sha256,
+            catalog.runtime.size,
+        )?,
+    ))
+}
+
+/// The files are the ones hashed before, by the same stamps as `cached_generic`.
+pub(super) fn cached_integrity(root: &Path, catalog: &Catalog) -> Option<(FileStamp, FileStamp)> {
+    let saved: Integrity = read_record(&root.join(INTEGRITY_FILE))?;
+    let live = live_stamps(root, catalog)?;
+    (saved.schema == INTEGRITY_SCHEMA && (saved.pickle, saved.runtime) == live).then_some(live)
+}
+
+pub(super) fn save_integrity(
+    root: &Path,
+    pickle: &FileStamp,
+    runtime: &FileStamp,
+) -> Result<(), Error> {
+    with_receipt_lock(root, || {
+        write_record(
+            root,
+            INTEGRITY_FILE,
+            &Integrity {
+                schema: INTEGRITY_SCHEMA,
+                pickle: pickle.clone(),
+                runtime: runtime.clone(),
+            },
+        )
+    })
+}
+
+pub fn read_receipt(root: &Path) -> Option<Receipt> {
+    let receipt: Receipt = read_record(&root.join(RECEIPT_FILE))?;
     if receipt.schema != RECEIPT_SCHEMA
         || receipt.pickle.role != "pickle"
         || receipt.runtime.role != "runtime"
@@ -285,23 +373,7 @@ pub fn cached_generic(model: &Path, catalog: &Catalog, key: Option<&str>) -> boo
     if receipt.key != key {
         return false;
     }
-    let Some(pickle) = live_stamp(
-        &root.join("model.pkl"),
-        "pickle",
-        &catalog.pickle.sha256,
-        catalog.pickle.size,
-    ) else {
-        return false;
-    };
-    let Some(runtime) = live_stamp(
-        &root.join("runtime.tar.gz"),
-        "runtime",
-        &catalog.runtime.sha256,
-        catalog.runtime.size,
-    ) else {
-        return false;
-    };
-    receipt.pickle == pickle && receipt.runtime == runtime
+    live_stamps(root, catalog).is_some_and(|live| (receipt.pickle, receipt.runtime) == live)
 }
 
 pub fn cached(model: &Path, key: Option<&str>) -> bool {
@@ -368,20 +440,7 @@ pub fn save_generic(
         if root.join("rejected").exists() || failure_recorded_since(root, attempt_started) {
             return Ok(());
         }
-        let Some(live_pickle) = live_stamp(
-            &root.join("model.pkl"),
-            "pickle",
-            &catalog.pickle.sha256,
-            catalog.pickle.size,
-        ) else {
-            return Ok(());
-        };
-        let Some(live_runtime) = live_stamp(
-            &root.join("runtime.tar.gz"),
-            "runtime",
-            &catalog.runtime.sha256,
-            catalog.runtime.size,
-        ) else {
+        let Some((live_pickle, live_runtime)) = live_stamps(root, catalog) else {
             return Ok(());
         };
         if &live_pickle != pickle || &live_runtime != runtime {
@@ -393,17 +452,7 @@ pub fn save_generic(
             pickle: live_pickle,
             runtime: live_runtime,
         };
-        let mut staging = tempfile::Builder::new()
-            .prefix("boot-validation-")
-            .tempfile_in(root)?;
-        serde_json::to_writer(&mut staging, &receipt)?;
-        staging.flush()?;
-        staging.as_file().sync_all()?;
-        staging
-            .persist(root.join(RECEIPT_FILE))
-            .map_err(|error| error.error)?;
-        sync_dir(root)?;
-        Ok(())
+        write_record(root, RECEIPT_FILE, &receipt)
     })
 }
 
@@ -421,17 +470,7 @@ pub fn save(model: &Path, key: Option<&str>) -> Result<(), Error> {
         if root.join("rejected").exists() {
             return Ok(());
         }
-        let mut staging = tempfile::Builder::new()
-            .prefix("boot-validation-")
-            .tempfile_in(root)?;
-        serde_json::to_writer(&mut staging, &serde_json::json!({"key":key}))?;
-        staging.flush()?;
-        staging.as_file().sync_all()?;
-        staging
-            .persist(root.join(RECEIPT_FILE))
-            .map_err(|error| error.error)?;
-        sync_dir(root)?;
-        Ok(())
+        write_record(root, RECEIPT_FILE, &serde_json::json!({"key":key}))
     })
 }
 
