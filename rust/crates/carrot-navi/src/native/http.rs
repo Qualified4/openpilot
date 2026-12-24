@@ -112,6 +112,14 @@ async fn handle(
     shared: Shared,
     address: SocketAddr,
 ) -> Result<Response<Body>, Error> {
+    // The navigation app sends no `Origin` and this server has no page of its own, so a request
+    // with one comes from some web page that must not feed navigation data to the car.
+    if request.headers().contains_key(hyper::header::ORIGIN) {
+        return Ok(text(
+            StatusCode::FORBIDDEN,
+            "403: Request from a web page refused",
+        ));
+    }
     let path = request.uri().path();
     let route = route(path);
     let known = matches!(path, "/" | "/health" | "/api/navi/latest") || route.is_some();

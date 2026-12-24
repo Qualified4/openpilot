@@ -26,6 +26,14 @@ async fn handle_request(
     peer: SocketAddr,
     handle: Handle,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
+    // Navigation apps send no `Origin` and this server has no page of its own, so a request
+    // with one comes from some web page that must not feed navigation data to the car.
+    if request.headers().contains_key(hyper::header::ORIGIN) {
+        return Ok(reply(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({"ok":false,"error":"request from a web page refused"}),
+        ));
+    }
     let path = request.uri().path().to_owned();
     if matches!(*request.method(), hyper::Method::GET | hyper::Method::HEAD) && path == "/health" {
         let head = request.method() == hyper::Method::HEAD;
@@ -217,4 +225,54 @@ pub fn start(config: Config, handle: Handle) -> Result<(), Error> {
             }
         })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::AtomicBool, mpsc, Arc};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn web_pages_are_refused_before_navigation_data_is_read() {
+        let (sender, actions) = mpsc::channel();
+        let handle = Handle {
+            sender,
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        for (origin, status) in [
+            ("Origin: https://evil.example\r\n", 403),
+            ("Origin: http://car:7713\r\n", 403),
+            ("Origin: null\r\n", 403),
+            // Past the check: the empty body is what this one is refused for.
+            ("", 400),
+        ] {
+            let (mut client, server) = tokio::io::duplex(4096);
+            let service = service_fn(|request| {
+                handle_request(
+                    request,
+                    SocketAddr::from(([192, 168, 1, 20], 50000)),
+                    handle.clone(),
+                )
+            });
+            let connection = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(server), service);
+            let exchange = async {
+                let head = format!(
+                    "POST /api/navi/1 HTTP/1.1\r\nHost: car:7713\r\n{origin}Connection: close\r\nContent-Length: 0\r\n\r\n"
+                );
+                client.write_all(head.as_bytes()).await.unwrap();
+                let mut answer = String::new();
+                client.read_to_string(&mut answer).await.unwrap();
+                answer
+            };
+            let (served, answer) = tokio::join!(connection, exchange);
+            served.unwrap();
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{origin}: {answer}"
+            );
+        }
+        assert!(actions.try_recv().is_err());
+    }
 }

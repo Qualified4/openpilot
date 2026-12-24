@@ -109,3 +109,36 @@ fn state_wire_contains_full_empty_projection_and_valid_event() {
     assert_eq!(body.get_lane_ahead().unwrap().len(), 0);
     assert_eq!(body.get_route().unwrap().get_polyline().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn web_pages_cannot_open_navigation_sockets() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let shared =
+        super::shared::Shared::new(Receiver::new(Value::integer(7714), MapConfig::default()));
+    for (origin, status) in [
+        ("Origin: https://evil.example\r\n", 403),
+        ("Origin: http://car:7714\r\n", 403),
+        ("Origin: null\r\n", 403),
+        ("", 101),
+    ] {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let service = hyper::service::service_fn(|request| {
+            http::serve(request, shared.clone(), ([192, 168, 1, 20], 50000).into())
+        });
+        let connection = hyper::server::conn::http1::Builder::new()
+            .serve_connection(hyper_util::rt::TokioIo::new(server), service)
+            .with_upgrades();
+        let exchange = async {
+            let head = format!(
+                "GET /api/navi/ws/v2/control/1 HTTP/1.1\r\nHost: car:7714\r\n{origin}Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: MDAwMDAwMDAwMDAwMDAwMA==\r\n\r\n"
+            );
+            client.write_all(head.as_bytes()).await.unwrap();
+            let mut answer = [0; 12];
+            client.read_exact(&mut answer).await.unwrap();
+            drop(client);
+            String::from_utf8_lossy(&answer).into_owned()
+        };
+        let (_closed, answer) = tokio::join!(connection, exchange);
+        assert_eq!(answer, format!("HTTP/1.1 {status}"), "{origin}");
+    }
+}
