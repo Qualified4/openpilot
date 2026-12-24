@@ -414,6 +414,72 @@ pub(super) fn locked_segment_is_visible(root: &Path, segment: &Path, offroad: bo
     })
 }
 
+/// Judges the entries of a delete-everything request one at a time.
+/// `delete_route` refuses a whole route for one active segment; here only the
+/// segments still being recorded stay.
+pub(crate) struct BulkGuard {
+    recent_routes: std::collections::HashSet<Vec<u8>>,
+}
+
+fn segment_route(name: &[u8]) -> Option<&[u8]> {
+    let split = name.windows(2).rposition(|pair| pair == b"--")?;
+    let index = &name[split + 2..];
+    (!index.is_empty() && index.iter().all(u8::is_ascii_digit)).then(|| &name[..split])
+}
+
+fn inspect_entry(path: &Path) -> Result<Option<SegmentInspection>, DeleteError> {
+    match openat(
+        CWD,
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        // Links inside are unlinked, never followed, so they do not keep an entry.
+        Ok(directory) => inspect_segment_fd(&directory, false).map(Some),
+        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(None),
+        Err(error) => Err(Error::Source(format!("open entry failed: {error}")).into()),
+    }
+}
+
+impl BulkGuard {
+    pub fn scan(entries: &[std::path::PathBuf]) -> Self {
+        let now = timestamp_ns(SystemTime::now());
+        let recent_routes = entries
+            .iter()
+            .filter_map(|path| {
+                let route = segment_route(path.file_name()?.as_bytes())?;
+                let latest = inspect_entry(path).ok()??.latest_mtime_ns?;
+                mtime_is_recent(latest, now).then(|| route.to_vec())
+            })
+            .collect();
+        Self { recent_routes }
+    }
+
+    /// Whether `path` is still being recorded or locked. Offroad, a lock that a
+    /// power cut left behind stops counting once its route is quiet for
+    /// `ACTIVE_INCOMPLETE_WINDOW_SECS`, so it never blocks deletion for good.
+    pub fn keeps(&self, path: &Path, state: &RuntimeState) -> Result<bool, DeleteError> {
+        let Some(info) = inspect_entry(path)? else {
+            return Ok(false);
+        };
+        let now = timestamp_ns(SystemTime::now());
+        let route = path
+            .file_name()
+            .and_then(|name| segment_route(name.as_bytes()));
+        let Some(route) = route else {
+            // boot, crash and the like: never recorded as a segment.
+            let recent = info
+                .latest_mtime_ns
+                .is_none_or(|latest| mtime_is_recent(latest, now));
+            return Ok(info.has_lock && (state.is_onroad || recent));
+        };
+        let current =
+            std::str::from_utf8(route).is_ok_and(|route| is_current_route_match(route, state));
+        Ok(info.is_active(current, now)
+            || (info.has_lock && (state.is_onroad || self.recent_routes.contains(route))))
+    }
+}
+
 pub fn read_realdata_top_level_entries(realdata_root: &Path) -> Option<Vec<CString>> {
     let root_fd = openat(
         CWD,

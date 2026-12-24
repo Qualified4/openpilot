@@ -27,9 +27,10 @@ mod upload_sync;
 mod upload_sync_http;
 
 pub use cache::Service;
+pub(crate) use delete::{BulkGuard, RuntimeState};
 pub use file_routes::{handle as metadata_handle, matches as metadata_matches, MetadataFiles};
-pub(crate) use http::runtime_state;
 pub use http::{handle, matches};
+pub(crate) use http::{runtime_state, runtime_state_from_backend};
 pub use media::Media;
 pub use media_http::{handle as media_handle, matches as media_matches};
 pub use report::build as build_report;

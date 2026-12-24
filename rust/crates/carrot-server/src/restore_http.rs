@@ -150,6 +150,7 @@ fn process(
             "result",
             restore.restore_values(body, &Value::text("restore"))?,
         )?;
+        crate::param_restore::fail_when_nothing_was_saved(&mut response)?;
         return Ok(response);
     }
     fields(body)?;
@@ -173,6 +174,7 @@ fn process(
         if let Value::Object(response) = &mut response {
             response.extend(result);
         }
+        crate::param_restore::fail_when_nothing_was_saved(&mut response)?;
     }
     Ok(response)
 }
@@ -253,7 +255,12 @@ pub(crate) async fn handle(
         .await
     {
         Ok(Ok(value)) => {
-            let mut response = reply(StatusCode::OK, value, head);
+            let status = if value.get("ok").truth() {
+                StatusCode::OK
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            let mut response = reply(status, value, head);
             if backup {
                 response.headers_mut().insert(
                     header::CACHE_CONTROL,

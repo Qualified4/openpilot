@@ -351,7 +351,36 @@ impl Backend {
         })
     }
 
+    /// Whether `raw` reached the file. A rename can land although the directory
+    /// sync after it fails, and another process may replace the value right after
+    /// it lands (`Ok(false)`); neither is a failed save.
+    fn confirm_stored(
+        &self,
+        name: &str,
+        raw: &[u8],
+        written: Result<(), openpilot_params::Error>,
+    ) -> Result<bool, Error> {
+        match (written, self.read_raw_uncached(name)) {
+            (Ok(()), Ok(Some(stored))) => Ok(stored == raw),
+            (Ok(()), Ok(None)) => Err(std::io::Error::other("the value was not stored").into()),
+            (Ok(()), Err(error)) => Err(error),
+            (Err(_), Ok(Some(stored))) if stored == raw => Ok(true),
+            (Err(error), _) => Err(error.into()),
+        }
+    }
+
     pub fn put(&mut self, name: &str, value: &Value, setting: Option<&Value>) -> Result<(), Error> {
+        self.store(name, value, setting).map(|_| ())
+    }
+
+    /// Saves and reads back. `false` means another process already replaced the
+    /// saved value, so the caller has to read what the device holds now.
+    pub fn store(
+        &mut self,
+        name: &str,
+        value: &Value,
+        setting: Option<&Value>,
+    ) -> Result<bool, Error> {
         if internal_session(name) {
             return Err(Error::Source(format!("{name} is controlled internally")));
         }
@@ -360,7 +389,7 @@ impl Backend {
         }
         let Some(params) = &self.native else {
             self.memory.insert(name.into(), value.string()?);
-            return Ok(());
+            return Ok(true);
         };
         let kind = metadata(name).map(|info| info.kind);
         let inferred = setting.map(infer_type).unwrap_or("string");
@@ -409,22 +438,15 @@ impl Backend {
             },
         };
         if kind.is_some() {
-            if matches!(name, OPTION | TRAFFIC) {
-                params.put(name, raw.as_bytes())?;
-                return Ok(());
-            }
-            // Original Cython registered puts discard the C++ filesystem status.
-            match params.put(name, raw.as_bytes()) {
-                Ok(()) | Err(openpilot_params::Error::Io(_)) => {}
-                Err(error) => return Err(error.into()),
-            }
+            let kept =
+                self.confirm_stored(name, raw.as_bytes(), params.put(name, raw.as_bytes()))?;
             if name == "DriverMonitoringEnabled"
                 && !bool_value(value)?
                 && params.get("IsOnroad").ok().flatten().as_deref() != Some(b"1")
             {
                 self.remove("Offroad_DriverMonitoringUncertain")?;
             }
-            return Ok(());
+            return Ok(kept);
         }
         if setting.is_none() {
             return Err(crate::param_native::unknown(name));
@@ -445,6 +467,29 @@ impl Backend {
         if let Ok(directory) = fs::File::open(params.directory()) {
             let _ = directory.sync_all();
         }
-        Ok(())
+        self.confirm_stored(name, raw.as_bytes(), Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_value_that_never_reached_the_file_is_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let params = Params::for_runtime_at(&root.path().join("params")).unwrap();
+        let backend = Backend::native(params.clone(), root.path().into());
+        let lost = || Err(openpilot_params::Error::Io(std::io::Error::other("sync")));
+        let check = |raw: &[u8], written| backend.confirm_stored("ShowMiciFace", raw, written);
+
+        assert!(check(b"1", Ok(())).is_err());
+        params.put("ShowMiciFace", b"1").unwrap();
+        assert!(check(b"1", Ok(())).unwrap());
+        // The rename landed and only the directory sync failed.
+        assert!(check(b"1", lost()).unwrap());
+        // A daemon replaced the saved value before it was read back.
+        assert!(!check(b"2", Ok(())).unwrap());
+        assert!(check(b"2", lost()).is_err());
     }
 }

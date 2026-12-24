@@ -116,6 +116,7 @@ fn process(app: &Application, path: &str, get: bool, body: &Value) -> Result<Val
             if let Value::Object(result) = &mut result {
                 result.extend(restored);
             }
+            crate::param_restore::fail_when_nothing_was_saved(&mut result)?;
             Ok(result)
         } else {
             Ok(result)

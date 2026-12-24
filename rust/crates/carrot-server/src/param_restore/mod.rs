@@ -76,6 +76,42 @@ fn torque_backup_distinguishes_legacy_off_from_individual_settings() {
     }
 }
 
+/// The value was valid but did not reach the device's storage.
+pub(crate) fn not_saved(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Io(_) | Error::Params(openpilot_params::Error::Io(_))
+    )
+}
+
+/// The cause alone: the raw message goes on with a temporary file's path.
+pub(crate) fn save_failure_detail(message: &str) -> &str {
+    message.split(" at path ").next().unwrap_or(message)
+}
+
+/// A restore that stored nothing it was asked to is a failure, not an empty success.
+pub(crate) fn fail_when_nothing_was_saved(response: &mut Value) -> Result<(), Error> {
+    let result = response.get("result");
+    if result.get("ok_cnt").truth() || !result.get("fail_cnt").truth() {
+        return Ok(());
+    }
+    let detail = match result.get("fails") {
+        Value::Array(fails) => fails.first().map(|entry| entry.get("err").string()),
+        _ => None,
+    }
+    .transpose()?
+    .unwrap_or_default();
+    for (key, value) in [
+        ("ok", Value::Bool(false)),
+        ("error", Value::text("no setting was saved")),
+        ("error_code", Value::text("PARAM_NOT_SAVED")),
+        ("error_detail", Value::text(save_failure_detail(&detail))),
+    ] {
+        crate::json_fields::set(response, key, value)?;
+    }
+    Ok(())
+}
+
 pub struct Restore<'a> {
     backend: &'a mut Backend,
     catalog: &'a Catalog,
@@ -322,7 +358,6 @@ impl<'a> Restore<'a> {
             }
         }
         let failure_count = failures.len();
-        failures.truncate(30);
         Ok(Value::object([
             ("ok_cnt", Value::integer(ok_count)),
             ("fail_cnt", Value::integer(failure_count)),

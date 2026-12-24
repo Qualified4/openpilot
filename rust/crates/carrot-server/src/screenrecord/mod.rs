@@ -3,6 +3,7 @@ pub mod catalog;
 pub(crate) mod ffmpeg;
 mod http;
 pub mod info;
+pub(crate) mod writers;
 use crate::{config::Config, Value};
 pub use http::{handle, matches};
 use num_traits::ToPrimitive;
@@ -123,7 +124,20 @@ impl Screenrecord {
             + clock.tv_nsec.to_f64().ok_or(Failure::Internal)? / 1e9)
     }
     pub fn build_videos(&self) -> Vec<Value> {
-        catalog::build_videos(&self.directories, self.wall())
+        let mut videos = catalog::build_videos(&self.directories, self.wall());
+        let writers = writers::Writers::scan(&self.directories);
+        for video in &mut videos {
+            let path = catalog::path_text(video.get("folder"))
+                .zip(catalog::path_text(video.get("name")))
+                .map(|(folder, name)| Path::new(&folder).join(name));
+            if let Value::Object(fields) = video {
+                fields.push((
+                    "recording".chars().map(u32::from).collect(),
+                    Value::Bool(path.is_some_and(|path| writers.contains(&path))),
+                ));
+            }
+        }
+        videos
     }
     pub fn cached_videos(&self) -> Result<Vec<Value>, Failure> {
         let now = self.now()?;
@@ -201,6 +215,12 @@ impl Screenrecord {
                 message: "path not allowed".into(),
             });
         }
+        if writers::Writers::scan(&self.directories).contains(&real) {
+            return Err(Failure::Json {
+                status: 409,
+                message: "recording in progress".into(),
+            });
+        }
         std::fs::remove_file(real).map_err(|error| Failure::Json {
             status: if error.kind() == std::io::ErrorKind::NotFound {
                 404
@@ -227,5 +247,65 @@ impl Screenrecord {
             id,
             self.wall(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_recording_in_progress_is_marked_and_cannot_be_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let service = Screenrecord::for_test(
+            vec![root.path().into()],
+            root.path().join("cache"),
+            "ffmpeg".into(),
+            None,
+            None,
+        );
+        let path = root.path().join("20261224-101010.mp4");
+        let mut recorder = fs::File::create(&path).unwrap();
+        std::io::Write::write_all(&mut recorder, b"video").unwrap();
+        // A viewer only reads; it must not look like a recorder.
+        let watched = root.path().join("20261224-090000.mp4");
+        fs::write(&watched, b"video").unwrap();
+        let _viewer = fs::File::open(&watched).unwrap();
+
+        let state = || {
+            let mut videos: Vec<_> = service
+                .build_videos()
+                .iter()
+                .map(|video| {
+                    (
+                        video.get("name").string().unwrap(),
+                        video.get("recording").truth(),
+                    )
+                })
+                .collect();
+            videos.sort();
+            videos
+        };
+        assert_eq!(
+            state(),
+            [
+                ("20261224-090000.mp4".to_owned(), false),
+                ("20261224-101010.mp4".to_owned(), true)
+            ]
+        );
+        let id = catalog::file_id(&path).unwrap();
+        assert!(matches!(
+            service.delete(&id),
+            Err(Failure::Json { status: 409, .. })
+        ));
+        assert!(path.exists());
+        drop(recorder);
+        assert!(!state()[1].1);
+        service.delete(&id).unwrap();
+        assert!(!path.exists());
+        service
+            .delete(&catalog::file_id(&watched).unwrap())
+            .unwrap();
     }
 }

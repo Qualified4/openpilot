@@ -158,14 +158,26 @@ fn set_value(app: &Application, body: &Value) -> Result<(StatusCode, Value), Err
             Value::object([("ok", Value::Bool(false)), ("error", Value::text(message))]),
         ));
     }
-    if let Err(error) = params.put(&name, &value, definition) {
-        return Ok((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Value::object([
+    match params.store(&name, &value, definition) {
+        Ok(true) => {}
+        Ok(false) => value = read_setting_value(&params, &name, default),
+        Err(error) => {
+            let mut response = Value::object([
                 ("ok", Value::Bool(false)),
                 ("error", Value::text(&error.to_string())),
-            ]),
-        ));
+            ]);
+            if crate::param_restore::not_saved(&error) {
+                set(&mut response, "error_code", Value::text("PARAM_NOT_SAVED"))?;
+                set(
+                    &mut response,
+                    "error_detail",
+                    Value::text(crate::param_restore::save_failure_detail(
+                        &error.to_string(),
+                    )),
+                )?;
+            }
+            return Ok((StatusCode::INTERNAL_SERVER_ERROR, response));
+        }
     }
     if !equal(&previous, &value) {
         app.history.append(Change {
@@ -328,5 +340,87 @@ mod bvm_reverse_tests {
             fresh.get("ShowMiciFace").unwrap().as_deref(),
             Some(&b"0"[..])
         );
+    }
+
+    fn saved(root: &std::path::Path, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(root.join("params/d").join(name)).ok()
+    }
+
+    #[test]
+    fn a_setting_that_was_not_written_is_an_error_without_history() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        let body = |value: &str| {
+            Value::object([
+                ("name", Value::text("ShowMiciFace")),
+                ("value", Value::parse(value).unwrap()),
+            ])
+        };
+        assert_eq!(set_value(&app, &body("1")).unwrap().0, StatusCode::OK);
+        let history = || {
+            app.history
+                .read(50, &Value::Null, &Value::Null)
+                .unwrap()
+                .encode()
+                .unwrap()
+        };
+        let before = history();
+        let directory = std::fs::canonicalize(root.path().join("params/d")).unwrap();
+        let mode = |bits| {
+            for path in [directory.as_path(), &root.path().join("params")] {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+            }
+        };
+        mode(0o500);
+        let (status, reply) = set_value(&app, &body("0")).unwrap();
+        mode(0o700);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply:?}");
+        assert!(!reply.get("ok").truth());
+        assert_eq!(
+            saved(root.path(), "ShowMiciFace").as_deref(),
+            Some(&b"1"[..])
+        );
+        assert_eq!(history(), before);
+    }
+
+    #[test]
+    fn a_restore_names_the_setting_that_was_not_written() {
+        let root = tempfile::tempdir().unwrap();
+        let app = app(root.path());
+        // A directory in the file's place makes only this one write fail.
+        std::fs::create_dir_all(root.path().join("params/d/IsMetric/x")).unwrap();
+        let restore = |json: &str| {
+            let mut params = app.params.lock().unwrap();
+            let catalog = app.catalog(&params).unwrap();
+            let result = crate::param_restore::Restore::new(&mut params, &catalog, &app.history)
+                .restore_values(&Value::parse(json).unwrap(), &Value::text("restore"))
+                .unwrap();
+            let mut response = Value::object([("ok", Value::Bool(true)), ("result", result)]);
+            crate::param_restore::fail_when_nothing_was_saved(&mut response).unwrap();
+            response
+        };
+        let partly = restore(r#"{"IsMetric":1,"ShowMiciFace":1}"#);
+        assert!(partly.get("ok").truth());
+        let text = partly.get("result").encode().unwrap();
+        let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(result["ok_cnt"], 1);
+        assert_eq!(result["fail_cnt"], 1);
+        assert_eq!(result["fails"][0]["key"], "IsMetric");
+        assert_eq!(
+            saved(root.path(), "ShowMiciFace").as_deref(),
+            Some(&b"1"[..])
+        );
+        let recorded = app
+            .history
+            .read(50, &Value::Null, &Value::Null)
+            .unwrap()
+            .encode()
+            .unwrap();
+        assert!(recorded.contains("ShowMiciFace") && !recorded.contains("IsMetric"));
+
+        let nothing = restore(r#"{"IsMetric":1}"#);
+        assert!(!nothing.get("ok").truth());
+        assert!(nothing.get("error_code").text_eq("PARAM_NOT_SAVED"));
     }
 }

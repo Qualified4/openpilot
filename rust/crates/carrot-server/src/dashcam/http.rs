@@ -135,7 +135,7 @@ fn parse_current_route_strict(bytes: Option<Vec<u8>>) -> Result<Option<String>, 
     }
 }
 
-pub(super) fn runtime_state_from_backend(
+pub(crate) fn runtime_state_from_backend(
     params: &crate::params::Backend,
     engaged: bool,
 ) -> RuntimeState {
