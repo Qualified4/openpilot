@@ -1,6 +1,6 @@
 //! The title and explanation of an alert.
 use crate::{
-    mici::widgets::big_button::fit::{ink, LINE_STEP},
+    mici::widgets::big_button::fit::{ink, line_height, LINE_STEP},
     onroad::alert::Alert,
     paint::color,
 };
@@ -100,7 +100,7 @@ impl Text {
             }
         };
         let (top, bottom) = ink(self.font, &self.value);
-        let line_height = LINE_HEIGHT.max((bottom - top) / LINE_STEP);
+        let line_height = line_height(self.font, &self.value, LINE_HEIGHT);
         let line = size * draw.font_scale();
         let last = (lines - 1.0) * line_height * LINE_STEP * line;
         Some(Block {

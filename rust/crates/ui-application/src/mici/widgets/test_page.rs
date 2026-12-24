@@ -63,6 +63,7 @@ impl Atlas {
 }
 /// Boxes around the visible part of each letter.
 pub(crate) struct Line {
+    pub display: bool,
     pub letters: Vec<Rect>,
     pub text: String,
     pub size: f32,
@@ -153,6 +154,7 @@ impl Draw for Page {
             cursor += glyph.advance * scale + text.spacing;
         }
         let line = Line {
+            display: self.korean || text.font == Font::Display,
             letters,
             text: text.text.into(),
             size: text.size / 1.16,
@@ -199,12 +201,18 @@ pub(crate) fn with_frame<R>(run: impl FnOnce(&Frame<'_>) -> R) -> R {
         show_touches: false,
     })
 }
-/// Inter's "g" and "f" meet exactly at its own spacing, so only a real overlap counts.
+/// Inter's "g" and "f" meet exactly at its own spacing, so only a real overlap counts there. Two
+/// lines of the display font must leave a whole pixel.
 pub(crate) fn touch(above: &Line, below: &Line) -> bool {
+    let gap = if above.display && below.display {
+        1.0
+    } else {
+        -0.01
+    };
     above.letters.iter().any(|a| {
         below
             .letters
             .iter()
-            .any(|b| a.x <= b.x + b.width && b.x <= a.x + a.width && b.y + 0.01 < a.y + a.height)
+            .any(|b| a.x <= b.x + b.width && b.x <= a.x + a.width && b.y < a.y + a.height + gap)
     })
 }

@@ -188,11 +188,11 @@ fn faults(title: &str, value: &str, button: &BigButton, lines: &[Line]) -> Vec<&
     if drawn(above) != title_words || drawn(below) != words(value) {
         faults.push("broken or cut word");
     }
-    let bottom = above
-        .iter()
-        .map(|line| line.bottom)
-        .fold(f32::MIN, f32::max);
-    if below.iter().any(|line| line.top < bottom) {
+    if above
+        .last()
+        .zip(below.first())
+        .is_some_and(|(title, value)| touch(title, value))
+    {
         faults.push("title over value");
     }
     let rect = button.state.rect;

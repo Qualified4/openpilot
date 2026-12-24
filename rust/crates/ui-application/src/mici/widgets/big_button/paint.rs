@@ -1,6 +1,8 @@
 use super::*;
 /// Space kept between text and the picture beside it.
 const PICTURE_GAP: f64 = 3.0;
+/// Space kept between title and value in the display font, whose letters fill their lines.
+const VALUE_GAP: f64 = 2.0;
 impl BigButton {
     pub(super) fn paint_button(
         &mut self,
@@ -127,6 +129,9 @@ impl BigButton {
             // The title may come down to the value's highest letter.
             room.height -= self.sub_label.content_height(draw, value_width)
                 - line(self.sub_label.size) * fit::ink(font, &value).0;
+            if font == Font::Display {
+                room.height -= VALUE_GAP;
+            }
         }
         let title_width = self.title_fit.apply(&mut self.label, draw, room);
         (title_width, value_width)

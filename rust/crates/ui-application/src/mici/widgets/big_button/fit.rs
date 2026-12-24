@@ -29,6 +29,13 @@ pub(crate) fn ink(font: Font, text: &str) -> (f64, f64) {
         if text.chars().any(tail) { 1.13 } else { 0.98 },
     )
 }
+/// Line spacing, never below `least`, at which letters of two lines stay visibly apart. Inter's
+/// own spacing already does; the display font fills its lines, so it gets a gap on top.
+pub(crate) fn line_height(font: Font, text: &str, least: f64) -> f64 {
+    let (top, bottom) = ink(font, text);
+    let gap = if font == Font::Display { 0.04 } else { 0.0 };
+    least.max((bottom - top + gap) / LINE_STEP)
+}
 /// The picture in the top right corner, measured from the top left of the text area.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Corner {
@@ -91,8 +98,7 @@ impl Fit {
 }
 impl Key {
     fn solve(&self, draw: &dyn Draw) -> Answer {
-        let (top, bottom) = ink(self.font, &self.text);
-        let line_height = self.line_height.max((bottom - top) / LINE_STEP);
+        let line_height = line_height(self.font, &self.text, self.line_height);
         let beside = self
             .room
             .corner
