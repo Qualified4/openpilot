@@ -713,10 +713,10 @@ mod tests {
         };
         face.step(0.0, &s);
         assert_eq!(face.rig.cues.badge.age, 0.0);
-        face.step(0.22, &s);
+        face.step(0.60, &s);
         shot(&mut face, &mut raster, "icon");
         assert!(raster.px[34 * 536 + 61][3] > 0.9);
-        for (time, name) in [(1.0, "1s"), (2.9, "2.9s"), (3.22, "3.22s")] {
+        for (time, name) in [(1.0, "1s"), (2.9, "2.9s"), (3.6, "3.6s")] {
             while face.last.unwrap() + DT < time {
                 face.step(DT, &s);
             }
@@ -759,7 +759,7 @@ mod tests {
         assert!(face.rig.cues.badge.age >= 33.99);
         face.replay_active_badge();
         face.step(DT, &s);
-        face.step(0.22, &s);
+        face.step(0.60, &s);
         shot(&mut face, &mut raster, "replay");
         assert!(raster.px[34 * 536 + 61][3] > 0.9);
     }

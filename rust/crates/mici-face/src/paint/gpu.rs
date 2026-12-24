@@ -21,21 +21,34 @@ pub fn pixels(error: bool) -> (i32, Vec<u8>) {
     (width, rgba)
 }
 
-const GROW_SECS: f32 = 0.22;
+const GROW_SECS: f32 = 0.60;
+// Stages of the touch entrance, as shares of `GROW_SECS`.
+const RING_AT: f32 = 0.155;
+const RING_SPAN: f32 = 0.436;
+const ICON_AT: f32 = 0.236;
+const GLOW_FADE_AT: f32 = 0.295;
+const GLOW_FADE_SPAN: f32 = 0.382;
 const HOLD_SECS: f32 = 3.0;
 const CLOSE_AT: f32 = GROW_SECS + HOLD_SECS;
 const CLOSE_SECS: f32 = 0.34;
 const DOT_FADE_SECS: f32 = 30.0;
 
-const PULL_SECS: f32 = 0.14;
+const PULL_SECS: f32 = 0.36;
 const FADE_SECS: f32 = 0.8;
 
-/// Extend a visible icon without interrupting its entrance. Once it has begun
-/// closing, a press starts a fresh dot at the same centre.
+/// Extend a visible icon without interrupting its entrance. A press while it
+/// closes finishes the pull, at a negative age, then grows again from that dot.
 pub(crate) fn replay(cues: &mut Cues) {
     let age = &mut cues.badge.age;
     if *age > CLOSE_AT {
-        *age = 0.0;
+        let exit = *age - CLOSE_AT;
+        let pulled = if cues.badge_replay {
+            exit / PULL_SECS
+        } else {
+            // The first showing closes on another curve: carry on from the same width.
+            ease(exit / CLOSE_SECS).sqrt()
+        };
+        *age = PULL_SECS * (pulled.min(1.0) - 1.0);
         cues.badge_replay = true;
     } else if *age >= GROW_SECS {
         *age = GROW_SECS;
@@ -100,13 +113,14 @@ impl Icons {
     }
 
     fn touch(&mut self, pen: &mut Pen<'_>, t: f32, visibility: f32) -> Result<(), Error> {
-        if t < GROW_SECS {
+        if (0.0..GROW_SECS).contains(&t) {
+            let q = t / GROW_SECS;
             // Start with a solid disc. Open its centre as the icon takes over,
             // keeping both centred on the resting icon.
-            let open = 1.0 - ease_in(1.0 - (t - 0.034) / 0.096);
-            let outer = 4.0 + 7.0 * ease(t / 0.034) + 21.0 * open;
+            let open = 1.0 - ease_in(1.0 - (q - RING_AT) / RING_SPAN);
+            let outer = 4.0 + 7.0 * ease(q / RING_AT) + 21.0 * open;
             let inner = (outer - 1.25) * open * (2.0 - open);
-            let glow = visibility * (1.0 - ease((t - 0.065) / 0.084));
+            let glow = visibility * (1.0 - ease((q - GLOW_FADE_AT) / GLOW_FADE_SPAN));
             pen.arc(
                 X,
                 Y,
@@ -117,13 +131,14 @@ impl Icons {
                 MINT,
                 glow,
             )?;
-            let scale = pop(t - 0.052, 0.0, 1.09, GROW_SECS - 0.052);
+            let scale = pop(q - ICON_AT, 0.0, 1.09, 1.0 - ICON_AT);
             return self.icon(pen, false, WIDTH * scale, MINT, visibility);
         }
-        if t <= CLOSE_AT {
+        if (GROW_SECS..=CLOSE_AT).contains(&t) {
             return self.icon(pen, false, WIDTH, MINT, visibility);
         }
-        let exit = t - CLOSE_AT;
+        // Before zero the pull is finishing ahead of a fresh entrance.
+        let exit = if t < 0.0 { t + PULL_SECS } else { t - CLOSE_AT };
         let fade = 1.0 - ease((exit - PULL_SECS) / FADE_SECS);
         if fade <= 0.004 {
             return Ok(());
@@ -286,7 +301,7 @@ mod tests {
         let mut cues = Cues::new();
         render(&mut cues, Badge::Loading, 1.0, 0.0);
         let start = render(&mut cues, Badge::Active, 0.0, 0.0);
-        let peak = render(&mut cues, Badge::Active, 0.0, 0.22);
+        let peak = render(&mut cues, Badge::Active, 0.0, 0.60);
         for dt in [0.78, 1.9, 0.32] {
             let held = render(&mut cues, Badge::Active, 0.0, dt);
             assert!(held.px == peak.px, "icon changed at {}s", cues.badge.age);
@@ -322,7 +337,7 @@ mod tests {
         render(&mut cues, Badge::Active, 0.0, 0.0);
         render(&mut cues, Badge::Active, 0.0, 34.0);
         replay(&mut cues);
-        for frame in 0..=240 {
+        for frame in 0..=278 {
             let dt = if frame == 0 { 0.0 } else { 1.0 / 60.0 };
             let r = render(&mut cues, Badge::Active, 0.0, dt);
             for (_, rect) in r.image_trace.as_ref().unwrap() {
@@ -339,14 +354,14 @@ mod tests {
                 }
             }
             assert!(bounds.0 >= 10 && bounds.1 >= 2, "clipped at frame {frame}");
-            if frame <= 8 || frame >= 202 {
+            if frame <= 21 || frame >= 238 {
                 // The starting disc and the fading dot have the same centre.
                 assert_eq!((bounds.0 + bounds.2, bounds.1 + bounds.3), (84, 68));
             }
-            if frame == 7 {
+            if frame == 19 {
                 // The full ring stays visible.
                 assert_eq!(bounds, (10, 2, 74, 66));
-            } else if frame == 14 {
+            } else if frame == 37 {
                 assert_eq!((bounds.0, bounds.2, bounds.3 - bounds.1), (20, 64, 33));
             }
         }
@@ -362,12 +377,12 @@ mod tests {
         let dot = render(&mut cues, active, 0.0, 0.0);
         assert!(pixel(&dot, 42, 34)[3] > 0.9);
         assert_eq!(pixel(&dot, 52, 34)[3], 0.0);
-        let ring = render(&mut cues, active, 0.0, 0.05);
+        let ring = render(&mut cues, active, 0.0, 0.136);
         assert_eq!(pixel(&ring, 42, 34)[3], 0.0);
         assert!(pixel(&ring, 60, 34)[3] > 0.9);
-        let peak = render(&mut cues, active, 0.0, 0.095);
+        let peak = render(&mut cues, active, 0.0, 0.26);
         assert!(pixel(&peak, 64, 34)[3] > 0.9);
-        let held = render(&mut cues, active, 0.0, 0.075);
+        let held = render(&mut cues, active, 0.0, 0.204);
         assert_eq!(pixel(&held, 64, 34)[3], 0.0);
         assert_eq!(held.px, render(&mut cues, active, 0.0, HOLD_SECS).px);
         let core = render(&mut cues, active, 0.0, PULL_SECS);
@@ -382,10 +397,43 @@ mod tests {
     }
 
     #[test]
+    fn a_press_at_any_moment_never_jumps() {
+        let active = Badge::Active;
+        // Summed alpha follows the drawn area, whichever shape is on screen.
+        let area = |r: &Raster| r.px.iter().map(|p| p[3]).sum::<f32>();
+        let dt = 1.0 / 60.0;
+        for touched in [false, true] {
+            for press in 0..=240 {
+                let mut cues = Cues::new();
+                render(&mut cues, active, 0.0, 0.0);
+                if touched {
+                    render(&mut cues, active, 0.0, 34.0);
+                    replay(&mut cues);
+                }
+                let before = render(&mut cues, active, 0.0, press as f32 * dt);
+                replay(&mut cues);
+                let mut last = area(&render(&mut cues, active, 0.0, 0.0));
+                let jump = (last - area(&before)).abs();
+                // The first showing ends on an 11 px dot, the replay on an 8 px one.
+                assert!(jump < 90.0, "touched {touched}, press {press}: {jump}");
+                for frame in 0..60 {
+                    let now = area(&render(&mut cues, active, 0.0, dt));
+                    let step = (now - last).abs();
+                    assert!(
+                        step < 330.0,
+                        "touched {touched}, press {press}, frame {frame}: {step}"
+                    );
+                    last = now;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn egpu_indicator_error_replaces_a_dim_dot_at_full_brightness() {
         let mut cues = Cues::new();
         render(&mut cues, Badge::Active, 0.0, 0.0);
-        render(&mut cues, Badge::Active, 0.0, 32.56);
+        render(&mut cues, Badge::Active, 0.0, 32.94);
         let error = render(&mut cues, Badge::Error, 0.0, 0.05);
         assert_eq!(
             error.px,
