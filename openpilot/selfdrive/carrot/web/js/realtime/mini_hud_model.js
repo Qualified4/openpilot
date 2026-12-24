@@ -6,6 +6,7 @@
   const CAMERA_TYPES = new Set([0, 1, 7, 8, 75, 76, 101]);
 
   function finite(value) {
+    if (value == null) return null;
     const number = Number(value);
     return Number.isFinite(number) ? number : null;
   }

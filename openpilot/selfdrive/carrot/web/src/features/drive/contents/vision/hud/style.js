@@ -168,7 +168,7 @@ html:not([data-carrot-mini-hud="1"]) #carrotMiniHud { display:none !important; }
 .chud-t-set{font-weight:var(--chud-weight);fill:var(--chud-carrot);stroke-width:2}
 .chud-t-gap{font-weight:800;fill:#fff;stroke-width:2}
 .chud-t-gear{font-weight:var(--chud-weight);fill:#fff;stroke-width:2}
-.chud-t-set.is-muted,.chud-t-gap.is-muted,.chud-t-gear.is-muted{fill:var(--chud-muted)}
+.chud-t-speed.is-muted,.chud-t-set.is-muted,.chud-t-gap.is-muted,.chud-t-gear.is-muted{fill:var(--chud-muted)}
 /* EV 텔테일(항상 초록) / 크루즈 오버라이드(색은 위젯이 mode별 인라인 지정) */
 .chud-t-ev{font-weight:var(--chud-weight);fill:var(--chud-carrot);stroke-width:3}
 .chud-t-override{font-weight:var(--chud-weight);stroke-width:2}

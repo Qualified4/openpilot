@@ -504,7 +504,7 @@ async function toolsQrShowRestore() {
       });
     }
     toolsLogNotice(JSON.stringify(j.result, null, 2), { label: "qr restore", meta: false });
-    if (typeof showAppToast === "function") {
+    if (!await showUnsavedSettings(j.result) && typeof showAppToast === "function") {
       showAppToast(toolsQrText("qr_restore_applied", "{count} params restored", { count }));
     }
     if (count > 0 && await appConfirm(UI_STRINGS[LANG].restore_done_reboot || "Restore done.\nReboot now?", {
@@ -513,6 +513,7 @@ async function toolsQrShowRestore() {
       await runTool("reboot");
     }
   } catch (e) {
+    if (await showUnsavedSettings(e?.payload?.result)) return;
     showError("qr restore", e);
   }
 }

@@ -683,6 +683,9 @@ import { getToolCommandPreview, renderToolsMeta } from "./runtime.js";
       summary = progress?.text || installProgressText(job?.message) || actionRunningLabel(action) || summary;
     } else if (status === "failed") {
       summary = actionFailedLabel(action) || summary;
+      // Only a deletion keeps its counts when it fails; other actions word their
+      // summary as a success.
+      if (action.startsWith("delete_all_")) summary = localizedResultSummary(job) || summary;
       const reason = stageFailureLine(job);
       if (reason) summary = `${summary}: ${reason}`;
     } else if (isNotice) {

@@ -165,7 +165,10 @@ function mountDistance(item, group, raw) {
         cacheSettingValue(item.name, receipt.value, group);
         applyRestoredSettingValuesToRenderedItems({ [item.name]: receipt.value }, { animate: false });
         return receipt.value;
-      } catch (error) { reportNordicError(error); }
+      } catch (error) {
+        reportNordicError(error);
+        return readStoredParam(item.name);
+      }
     },
     invalid: () => showAppToast(getUIText("setting_value_invalid")),
   });

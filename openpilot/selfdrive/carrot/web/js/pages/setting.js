@@ -1414,8 +1414,10 @@ async function applySettingProfile(profile) {
         }));
       });
     }
+    if (await showUnsavedSettings(result.result)) return;
     showAppToast(getUIText("setting_profile_apply_done", "Profile applied"));
   } catch (e) {
+    if (await showUnsavedSettings(e?.payload?.result)) return;
     showAppToast(e?.message || getUIText("setting_profile_apply_failed", "Failed to apply profile"), { tone: "error" });
   }
 }
@@ -3174,6 +3176,13 @@ async function renderItems(group, options = {}) {
         return next;
       } catch (e) {
         showAppToast((UI_STRINGS[LANG].set_failed || "set failed: ") + e.message, { tone: "error" });
+        const stored = profile ? undefined : await readStoredParam(name);
+        if (stored !== undefined) {
+          syncSettingControlState(el, stored);
+          val.dataset.committedValue = String(stored);
+          syncDefaultButton(stored);
+          cacheSettingValue(name, stored, group);
+        }
       }
     }
 

@@ -271,3 +271,13 @@ test("an expired reason leaves nothing behind while an ended one stays grey", ()
   panel.update(mapPayload({ cruiseOverride: null, cruiseOverrideExpired: false }));
   assert.ok(!isVisible(label), "the old scene does not come back in grey");
 });
+
+test("an unknown speed is blank and only a standstill reads zero", () => {
+  const panel = createSpeedPanel(doc);
+  const shown = () => panel.el.children.find((node) => node.attrs.class === "chud-t-speed");
+  panel.update(mapPayload({ vEgoKph: 0 }));
+  assert.equal(shown().textContent, "0");
+  panel.update(mapPayload({ vEgoKph: null }));
+  assert.equal(shown().textContent, "--");
+  assert.equal(shown().classList.contains("is-muted"), true);
+});

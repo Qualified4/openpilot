@@ -45,6 +45,72 @@ function expireReplayDecelReason(mediaMs) {
   return true;
 }
 
+// Every HUD service arrives at 2 Hz or faster. One dropped socket is back within
+// about two seconds (1 s retry, handshake, 0.5 s slowest service), so a value this
+// old means the connection or its publisher is gone, not a short gap.
+const HUD_STATE_MAX_AGE_MS = 3000;
+const HUD_RECEIVED_AT = new Map();
+const HUD_EXPIRED_SERVICES = new Set();
+let HUD_EXPIRY_TIMER = null;
+
+function liveMonotonicMs() {
+  const now = Number(window.performance?.now?.());
+  return Number.isFinite(now) ? now : Date.now();
+}
+
+function resetHudExpiry() {
+  if (HUD_EXPIRY_TIMER != null) window.clearTimeout?.(HUD_EXPIRY_TIMER);
+  HUD_EXPIRY_TIMER = null;
+  HUD_RECEIVED_AT.clear();
+  HUD_EXPIRED_SERVICES.clear();
+}
+
+function noteHudReceived(service) {
+  HUD_EXPIRED_SERVICES.delete(service);
+  // A replay owns its own clock: paused values stay on screen.
+  if (recordedReplayActive()) return;
+  HUD_RECEIVED_AT.set(service, liveMonotonicMs());
+  if (HUD_EXPIRY_TIMER == null) {
+    HUD_EXPIRY_TIMER = window.setTimeout?.(expireHudState, HUD_STATE_MAX_AGE_MS) ?? null;
+  }
+}
+
+function expireHudState() {
+  HUD_EXPIRY_TIMER = null;
+  if (recordedReplayActive()) return;
+  const now = liveMonotonicMs();
+  let oldest = Infinity;
+  let expired = false;
+  for (const [service, receivedAt] of HUD_RECEIVED_AT) {
+    if (now - receivedAt < HUD_STATE_MAX_AGE_MS) {
+      oldest = Math.min(oldest, receivedAt);
+      continue;
+    }
+    HUD_RECEIVED_AT.delete(service);
+    HUD_EXPIRED_SERVICES.add(service);
+    delete RAW_HUD_STATE[service];
+    delete RAW_STATE_UPDATED_AT[service];
+    delete RAW_STATE_RECEIVED_AT_MONOTONIC[service];
+    expired = true;
+  }
+  if (oldest !== Infinity) {
+    HUD_EXPIRY_TIMER = window.setTimeout?.(expireHudState, HUD_STATE_MAX_AGE_MS - (now - oldest)) ?? null;
+  }
+  if (!expired) return;
+  drivingHudUpdateFromRawState();
+  window.emitCarrotRenderRequest?.({ hudDirty: true, overlayDirty: true });
+}
+
+// The slow poll keeps its last answer when the device is gone, so it must not
+// refill a value the stream just gave up on.
+function liveRuntimeWithoutExpired() {
+  const live = window.CarrotLiveRuntimeState;
+  if (!HUD_EXPIRED_SERVICES.size || !live?.services) return live;
+  const services = { ...live.services };
+  for (const service of HUD_EXPIRED_SERVICES) delete services[service];
+  return { ...live, services };
+}
+
 const RAW_HUD_SERVICES = window.CarrotVisionCompact?.HUD_SERVICES || [];
 const RAW_HUD_STATE = Object.create(null);
 window.CarrotHudState = RAW_HUD_STATE;
@@ -315,6 +381,7 @@ function applyCompactFrame(service, decoded, options = {}) {
   RAW_STATE_UPDATED_AT[service] = Date.now();
   if (RAW_HUD_SERVICES.includes(service)) {
     RAW_HUD_STATE[service] = decoded;
+    noteHudReceived(service);
     if (service === "carrotMan") noteDecelReason(decoded, options.carrotManTimeMs);
     window.CarrotHudState = RAW_HUD_STATE;
     if (options.updateVisionState !== false) {
@@ -437,6 +504,7 @@ function applyCompactFrames(frames, options = {}) {
 
 function clearCompactState(options = {}) {
   resetDecelReason();
+  resetHudExpiry();
   for (const key of Object.keys(RAW_HUD_STATE)) delete RAW_HUD_STATE[key];
   for (const key of Object.keys(RAW_OVERLAY_STATE)) delete RAW_OVERLAY_STATE[key];
   for (const key of Object.keys(RAW_STATE_UPDATED_AT)) delete RAW_STATE_UPDATED_AT[key];
@@ -526,7 +594,7 @@ function drivingHudUpdateFromCarPayload(j) {
   const miniHudPayload = window.CarrotMiniHudModel?.build?.(
     payload,
     RAW_HUD_STATE,
-    window.CarrotLiveRuntimeState,
+    liveRuntimeWithoutExpired(),
     { reasonExpired: miniReasonExpired },
   );
   if (miniHudPayload) window.CarrotMiniHud?.update?.(miniHudPayload);
@@ -653,7 +721,7 @@ function pickFiniteMetric(...values) {
 
 function deriveNormalizedHudDeviceMetrics(rawHudState) {
   const replayActive = Boolean(window.CarrotVisionReplay?.isActive?.());
-  const liveServices = replayActive ? {} : window.CarrotLiveRuntimeState?.services;
+  const liveServices = replayActive ? {} : liveRuntimeWithoutExpired()?.services;
   const liveDeviceState = liveServices?.deviceState && typeof liveServices.deviceState === "object"
     ? liveServices.deviceState
     : {};
@@ -699,7 +767,7 @@ function deriveNormalizedHudDeviceMetrics(rawHudState) {
 
 function deriveNormalizedHudVehicleMetrics(rawHudState) {
   const replayActive = Boolean(window.CarrotVisionReplay?.isActive?.());
-  const liveServices = replayActive ? {} : window.CarrotLiveRuntimeState?.services;
+  const liveServices = replayActive ? {} : liveRuntimeWithoutExpired()?.services;
   const liveCarState = liveServices?.carState && typeof liveServices.carState === "object"
     ? liveServices.carState
     : {};

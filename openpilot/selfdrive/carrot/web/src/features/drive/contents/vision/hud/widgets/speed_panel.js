@@ -147,10 +147,12 @@ export function createSpeedPanel(doc) {
 
   function update(data = {}) {
     setText(navigation, data.navigationLabel || "");
-    const speedValue = Number(data.speed);
-    const speedText = Number.isFinite(speedValue) ? String(Math.max(0, Math.round(speedValue))) : "0";
+    // A standstill reads 0; a speed that is not known must not.
+    const hasSpeed = data.speed != null && Number.isFinite(Number(data.speed));
+    const speedText = hasSpeed ? String(Math.max(0, Math.round(Number(data.speed)))) : "--";
     place(speed, SPEED_Y, speedText.length <= 2 ? 89.6 : 89.6 * 0.86);
     setText(speed, speedText);
+    speed.classList.toggle("is-muted", !hasSpeed);
 
     const hasSetSpeed = data.setSpeed != null && data.setSpeed !== "";
     place(setSpeed, SET_SPEED_Y, 46.4);

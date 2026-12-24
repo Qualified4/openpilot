@@ -70,6 +70,8 @@ globalThis.CarrotIntroApi = (() => {
     fd.append("file", file, file.name || "params_backup.json");
     const r = await fetch("/api/params_restore", { method: "POST", body: fd });
     const j = await r.json().catch(() => ({}));
+    const names = (j.result?.fails || []).map((entry) => entry.key);
+    if (names.length) throw new Error(`저장하지 못한 설정 ${names.length}개: ${names.join(", ")}`);
     if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`);
     return j;
   }

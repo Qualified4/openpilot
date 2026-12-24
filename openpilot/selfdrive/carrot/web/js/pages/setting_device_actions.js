@@ -111,7 +111,8 @@ function bindDeviceToggleRows(container) {
         }
       } catch (err) {
         showAppToast(err.message || getUIText("failed", "Failed"), { tone: "error" });
-        event.target.checked = !event.target.checked;
+        const stored = await readStoredParam(param);
+        event.target.checked = stored === undefined ? !event.target.checked : Number(stored) === 1;
       }
     });
   });
@@ -152,14 +153,17 @@ function bindDevicePersonality(container) {
 function bindDeviceLanguage(container) {
   const langSelect = container.querySelector("#deviceLanguageSelect");
   if (!langSelect) return;
+  let saved = langSelect.value;
   langSelect.addEventListener("change", async (event) => {
     try {
       await setParam("LanguageSetting", event.target.value);
+      saved = event.target.value;
       if (typeof setWebLanguage === "function") {
         setWebLanguage(event.target.value, { persist: true });
       }
       showAppToast(getUIText("device_lang_changed", "Language changed, reboot required."), { tone: "info" });
     } catch (err) {
+      event.target.value = saved;
       showAppToast(err.message || getUIText("failed", "Failed"), { tone: "error" });
     }
   });

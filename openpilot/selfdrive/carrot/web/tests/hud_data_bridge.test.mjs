@@ -340,13 +340,14 @@ const miniModelSource = readFileSync(new URL("../js/realtime/mini_hud_model.js",
 const replaySource = readFileSync(new URL("../js/realtime/vision_replay.js", import.meta.url), "utf8");
 
 function hudRuntime() {
-  const run = { live: 1000, replay: null, timers: new Map(), hud: null, mini: null, renders: 0 };
+  const run = { live: 1000, replay: null, timers: new Map(), hud: null, mini: null, renders: 0, liveState: {} };
   let nextTimer = 1;
   const window = {
     CarrotHudDataBridge,
     CarrotVisionSetState() {},
-    CarrotVisionCompact: { HUD_SERVICES: ["carState", "carrotMan", "longitudinalPlan"], AR_SERVICES: ["carrotNavi"] },
-    CarrotVisionReplay: { status: () => run.replay },
+    CarrotVisionCompact: { HUD_SERVICES: ["carState", "carrotMan", "longitudinalPlan", "deviceState"], AR_SERVICES: ["carrotNavi"] },
+    CarrotVisionReplay: { status: () => run.replay, isActive: () => run.replay?.active === true },
+    CarrotLiveRuntimeState: run.liveState,
     performance: { now: () => run.live },
     setTimeout(fn, ms) { run.timers.set(nextTimer, { fn, ms, at: run.live + ms }); return nextTimer++; },
     clearTimeout(id) { run.timers.delete(id); },
@@ -367,6 +368,8 @@ function hudRuntime() {
     Object.entries(services).map(([service, decoded]) => ({ service, decoded })),
     { flushHud: true, render: false, ...options },
   );
+  // The reason timer is one second; the value expiry timer is separate.
+  run.reasonTimers = () => [...run.timers.values()].filter((timer) => timer.ms === 1000).length;
   return run;
 }
 
@@ -407,11 +410,11 @@ test("each new live packet replaces the previous timer and a released reason lea
   for (let packet = 0; packet < 30; packet += 1) {
     run.advance(50);
     run.send({ carrotMan: hda });
-    assert.equal(run.timers.size, 1);
+    assert.equal(run.reasonTimers(), 1);
   }
   assert.equal(run.hud.cruiseOverride.label, "HDA cam");
   run.send({ carrotMan: { desiredSpeed: 250, desiredSource: "none" } });
-  assert.equal(run.timers.size, 0);
+  assert.equal(run.reasonTimers(), 0);
   // Packets still flow, so the existing short hold and grey last value apply.
   assert.equal(run.hud.cruiseOverrideExpired, false);
 });
@@ -420,14 +423,17 @@ test("eco comes from the planner and outlives a silent carrotMan", () => {
   const run = hudRuntime();
   run.send({ ...cruising, carrotMan: { desiredSpeed: 45, desiredSource: "cam" }, longitudinalPlan: { cruiseTarget: 90 } });
   assert.equal(run.hud.cruiseOverride.label, "eco");
-  run.advance(5000);
+  for (let tick = 0; tick < 10; tick += 1) {
+    run.advance(500);
+    run.send({ ...cruising, longitudinalPlan: { cruiseTarget: 90 } });
+  }
   assert.equal(run.hud.cruiseOverride.label, "eco");
 });
 
 test("a replay ages reasons on media time: a pause keeps them, playing past a gap ends them", () => {
   const run = hudRuntime();
   run.send({ ...cruising, carrotMan: { desiredSpeed: 40, desiredSource: "vturn" } });
-  assert.equal(run.timers.size, 1);
+  assert.equal(run.reasonTimers(), 1);
   run.raw.clearState({ render: false, reason: "replay starting" });
   assert.equal(run.timers.size, 0, "starting a replay cancels the live timer");
 
@@ -475,4 +481,57 @@ test("replay passes record times and clears the HUD on every seek", () => {
   assert.match(replaySource, /if \(frame\.service === "carrotMan"\) carrotManTimeMs = record\.timeMs;/);
   assert.match(replaySource, /if \(latestByService\.size \|\| reset\)/);
   assert.match(replaySource, /expireReplayDecelReason\?\.\(targetMs\)/);
+});
+
+const driving = {
+  carState: { vEgoCluster: 20, vCruiseCluster: 80, gearShifter: "drive", gearStep: 5 },
+  deviceState: { memoryUsagePercent: 40, cpuTempC: [50] },
+  carrotMan: { nRoadLimitSpeed: 60 },
+};
+
+test("live values are blanked when no new sample arrives for three seconds", () => {
+  const run = hudRuntime();
+  run.liveState.services = { carrotMan: { nRoadLimitSpeed: 60, xSpdType: 1, xSpdDist: 300 }, deviceState: { cpuTempC: [50] } };
+  run.send(driving);
+  assert.equal(Math.round(run.hud.vEgoKph), 72);
+  assert.equal(run.mini.speed, "72");
+  run.advance(2999);
+  assert.equal(Math.round(run.hud.vEgoKph), 72, "a short drop keeps the last value");
+  run.advance(1);
+  assert.equal(run.hud.vEgoKph, null);
+  assert.equal(run.hud.vSetKph, null);
+  assert.equal(run.hud.speedLimitKph, null);
+  assert.equal(run.hud.gear, null);
+  assert.equal(run.mini.speed, "--");
+  assert.equal(run.mini.setSpeed, "--");
+  assert.equal(run.mini.roadLimit, "--", "the poll's older copy must not bring the value back");
+  assert.equal(run.mini.alert.visible, false);
+  run.send(driving);
+  assert.equal(Math.round(run.hud.vEgoKph), 72, "the next sample shows again");
+  assert.equal(run.mini.roadLimit, "60");
+});
+
+test("only the service that stopped is blanked", () => {
+  const run = hudRuntime();
+  run.send(driving);
+  for (let tick = 0; tick < 7; tick += 1) {
+    run.advance(500);
+    run.send({ deviceState: driving.deviceState });
+  }
+  assert.equal(run.hud.vEgoKph, null);
+  assert.equal(run.hud.memPct, 40);
+});
+
+test("a steady stream never blanks and a paused replay keeps its values", () => {
+  const run = hudRuntime();
+  for (let tick = 0; tick < 40; tick += 1) {
+    run.send(driving);
+    run.advance(250);
+    assert.equal(Math.round(run.hud.vEgoKph), 72);
+  }
+  const replay = hudRuntime();
+  replay.replay = { active: true, currentTime: 5, route: "r", segment: "0" };
+  replay.send(driving);
+  replay.advance(60000);
+  assert.equal(Math.round(replay.hud.vEgoKph), 72);
 });

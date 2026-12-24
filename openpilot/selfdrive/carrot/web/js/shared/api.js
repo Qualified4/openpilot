@@ -41,6 +41,31 @@ async function setParam(name, value, options) {
   return true;
 }
 
+// What the device holds now, for a screen whose write failed. Undefined when it
+// cannot be read either.
+async function readStoredParam(name) {
+  try {
+    return (await bulkGet([name]))[name];
+  } catch {
+    return undefined;
+  }
+}
+
+// Names every setting a restore or a profile could not store.
+async function showUnsavedSettings(result) {
+  const failed = Number(result?.fail_cnt || 0);
+  if (!failed) return false;
+  const names = (result.fails || []).map((entry) => String(entry?.key || "")).filter(Boolean);
+  const count = getUIText("settings_not_saved", "{saved} saved, {failed} could not be saved.", {
+    saved: Number(result.ok_cnt || 0),
+    failed,
+  });
+  await appAlert([count, ...names].join("\n"), {
+    title: getUIText("settings_not_saved_title", "Settings not saved"),
+  });
+  return true;
+}
+
 
 /* ── Generic fetch wrappers ─────────────────────────── */
 function buildApiError(response, payload) {

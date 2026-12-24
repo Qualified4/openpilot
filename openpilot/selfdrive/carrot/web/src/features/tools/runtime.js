@@ -1212,6 +1212,13 @@ async function confirmText(msg, placeholder = "") {
   return String(v).trim();
 }
 
+function showDeleteResult(result) {
+  const text = getUIText(result?.summary_key, "", result?.summary_vars);
+  if (!text) return;
+  toolsMetaSet(text);
+  showAppToast(text, { tone: Number(result.skipped || 0) > 0 ? "info" : "success" });
+}
+
 function showError(action, error) {
   const labels = getActionLabel(action);
   const title = labels.failed;
@@ -1671,7 +1678,7 @@ function initToolsPage() {
   bindOnce("btnDeleteVideos", async () => {
     if (!await appConfirm(UI_STRINGS[LANG].delete_videos_confirm || "Delete ALL videos?", { title: "delete videos" })) return;
     try {
-      await runTool("delete_all_videos");
+      showDeleteResult(await runTool("delete_all_videos"));
     } catch (e) {
       showError("delete_all_videos", e);
     }
@@ -1680,7 +1687,7 @@ function initToolsPage() {
   bindOnce("btnDeleteLogs", async () => {
     if (!await appConfirm(UI_STRINGS[LANG].delete_logs_confirm || "Delete ALL logs?", { title: "delete logs" })) return;
     try {
-      await runTool("delete_all_logs");
+      showDeleteResult(await runTool("delete_all_logs"));
     } catch (e) {
       showError("delete_all_logs", e);
     }
@@ -1741,6 +1748,7 @@ function initToolsPage() {
           endAppActivity(activityId);
           activityId = null;
         }
+        await showUnsavedSettings(j.result);
 
         if (await appConfirm(UI_STRINGS[LANG].restore_done_reboot || "Restore done.\nReboot now?", {
           title: UI_STRINGS[LANG].reboot || "Reboot",
@@ -1749,6 +1757,7 @@ function initToolsPage() {
         }
       } catch (e) {
         showError("backup_settings", e);
+        await showUnsavedSettings(e?.payload?.result);
       } finally {
         if (activityId && typeof endAppActivity === "function") endAppActivity(activityId);
         window.setTimeout(() => toolsProgressSet(null, { active: false }), 900);

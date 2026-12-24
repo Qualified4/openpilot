@@ -56,6 +56,7 @@ function screenrecordVideosSignature(videos) {
     video.name || "",
     video.modifiedLabel || "",
     video.size || 0,
+    video.recording === true ? "rec" : "",
   ].join("|")).join("\n") + "|" + (typeof LANG !== "undefined" ? LANG : "");
 }
 
@@ -167,11 +168,12 @@ function screenrecordVideoRowHtml(video, index = 0) {
   const title = escapeHtml((video.name || "").replace(/\.[^.]+$/u, "") || getUIText("logs_screenrecord", "Screen record"));
   return `<article class="screenrecord-row ui-stagger-item" style="--i:${index}" data-action="play-screenrecord" data-id="${id}" data-name="${name}">
     <div class="screenrecord-row__thumb" aria-hidden="true">
-      <img class="logs-lazy-img" loading="lazy" decoding="async" fetchpriority="low" data-src="${screenrecordApiPath("thumbnail", video.id || "")}" alt="">
+      ${video.recording === true ? "" : `<img class="logs-lazy-img" loading="lazy" decoding="async" fetchpriority="low" data-src="${screenrecordApiPath("thumbnail", video.id || "")}" alt="">`}
     </div>
     <div class="screenrecord-row__main">
       <div class="screenrecord-row__name" title="${name}">${title}</div>
       <div class="screenrecord-row__meta">
+        ${video.recording === true ? `<span class="screenrecord-row__live">${escapeHtml(getUIText("video_recording", "Recording"))}</span>` : ""}
         <span>${date}</span>
         <span>${size}</span>
       </div>
@@ -307,6 +309,11 @@ async function showScreenrecordInfo(id, name) {
 }
 
 async function deleteScreenrecordVideo(id, name) {
+  const refused = () => getUIText("video_recording_delete", "This file is still being recorded. Stop recording and try again.");
+  if (screenrecordState.videos.some((video) => String(video?.id || "") === String(id) && video.recording === true)) {
+    showAppToast(refused(), { tone: "error" });
+    return;
+  }
   const confirmed = await openAppDialog({
     mode: "confirm",
     title: getUIText("delete", "Delete"),
@@ -318,6 +325,10 @@ async function deleteScreenrecordVideo(id, name) {
   try {
     const response = await fetch(screenrecordApiPath("video", id), { method: "DELETE" });
     const json = await response.json().catch(() => ({}));
+    if (response.status === 409) {
+      await loadScreenrecordVideos({ silent: true });
+      throw new Error(refused());
+    }
     if (!response.ok || json.ok === false) throw new Error(json.error || `HTTP ${response.status}`);
     showAppToast(getUIText("video_deleted", "Recording deleted"), { tone: "success" });
     await loadScreenrecordVideos({ silent: false });
