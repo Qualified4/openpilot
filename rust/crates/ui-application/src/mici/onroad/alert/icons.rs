@@ -24,6 +24,8 @@ pub(super) struct Icon {
     side: Side,
     margin: (f64, f64),
     signal: bool,
+    /// Width `Layout::rect` already leaves for any picture.
+    reserved: f32,
 }
 pub(super) struct Layout {
     pub rect: Rect,
@@ -34,6 +36,18 @@ impl Layout {
         self.icon
             .as_ref()
             .is_some_and(|icon| icon.side == Side::Left)
+    }
+    /// The area for the text: `rect` without the part the picture reaches into.
+    pub fn text_area(&self) -> Rect {
+        let Some(icon) = &self.icon else {
+            return self.rect;
+        };
+        let inside = icon.texture.width + float(icon.margin.0) - icon.reserved;
+        Rect {
+            x: self.rect.x + if self.left() { inside } else { 0.0 },
+            width: self.rect.width - inside,
+            ..self.rect
+        }
     }
 }
 pub(super) fn load(canvas: &mut Canvas) -> Result<[Texture; 4], Error> {
@@ -122,6 +136,7 @@ impl Alerts {
                 side,
                 margin,
                 signal,
+                reserved: self.icons[1].width,
             }),
         })
     }

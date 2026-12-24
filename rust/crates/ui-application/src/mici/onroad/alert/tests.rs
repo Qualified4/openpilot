@@ -315,16 +315,17 @@ fn alerts(catalog: &Multilang) -> Vec<Alert> {
     alerts
 }
 fn place(alert: &Alert) -> Place {
-    let icon = matches!(
-        alert.alert_type.split('/').next(),
-        Some("preLaneChangeLeft" | "preLaneChangeRight" | "laneChange" | "laneChangeBlocked")
-    );
-    let left = if icon { 104.0 } else { 18.0 };
+    let left = match alert.alert_type.split('/').next() {
+        Some("preLaneChangeLeft" | "preLaneChangeRight" | "laneChange") => 106.0,
+        Some("laneChangeBlocked") => 142.0,
+        _ => 18.0,
+    };
+    let icon = left > 18.0;
     Place {
         rect: Rect {
             x: left,
             y: 0.0,
-            width: 476.0 - 18.0 - if icon { 104.0 } else { 0.0 },
+            width: 476.0 - 18.0 - if icon { left } else { 0.0 },
             height: 240.0,
         },
         icon,

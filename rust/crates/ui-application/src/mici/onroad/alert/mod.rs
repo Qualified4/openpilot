@@ -102,7 +102,7 @@ impl Widget for Alerts {
         self.background(draw, &alert)?;
         let layout = self.layout_alert(&alert)?;
         let place = Place {
-            rect: layout.rect,
+            rect: layout.text_area(),
             icon: layout.icon.is_some(),
             right: layout.left(),
             alpha: self.alpha.x,
