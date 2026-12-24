@@ -318,8 +318,10 @@ pub mod ffi {
         fn smooth_texture(self: Pin<&mut Surface>, texture: u32) -> Result<()>;
         fn pixel_update(self: Pin<&mut Surface>, texture: u32, rgba: &[u8]) -> Result<()>;
         fn ring(self: Pin<&mut Surface>, ring: Ring);
-        /// Whether one-channel textures can be sampled as white with that channel as alpha.
+        /// Whether one-channel textures are drawn as white with that channel as alpha.
+        /// Draws and reads back a sample the first time, then repeats that answer.
         fn alpha_textures(self: Pin<&mut Surface>) -> bool;
+        fn alpha_check_result(self: &Surface) -> &str;
         fn font_atlas(
             self: Pin<&mut Surface>,
             atlas: &FontAtlas,

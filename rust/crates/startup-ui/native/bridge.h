@@ -140,7 +140,8 @@ public:
   void flush_camera();
   uint32_t texture_native(uint32_t texture) const;
   void camera_texture(uint32_t shader, uint32_t luma, uint32_t chroma, bool external, CameraRect source, CameraRect destination);
-  bool alpha_textures();
+  bool alpha_textures() noexcept;
+  rust::Str alpha_check_result() const;
   uint32_t font_atlas(const FontAtlas &atlas, bool alpha, bool mipmaps);
   FontTexture font_texture(uint32_t index) const;
   uint32_t font(rust::Str path, int32_t size, rust::Slice<const int32_t> points,
@@ -239,6 +240,9 @@ private:
   mutable LazySource lazy_secondary;
   mutable std::unordered_set<int32_t> lazy_tried;
   std::string deferred_font_dir;
+  enum class AlphaCheck { NotRun, Unsupported, DrawnWrong, Passed };
+  AlphaCheck alpha_check = AlphaCheck::NotRun;
+  bool draws_as_alpha(const ::Texture &texture, const std::vector<uint8_t> &alphas);
   GlyphLookup &ensure_lookup(uint32_t font_index) const;
   bool ensure_lazy_glyphs(uint32_t font_index, const std::string &text) const;
   std::pair<const ::Font *, int> resolve_glyph(uint32_t font_index, int codepoint) const;

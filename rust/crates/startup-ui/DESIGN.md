@@ -33,10 +33,11 @@ font-size distinction and fixed layout even where its spacing is imperfect.
 
 Prefer existing .fnt atlas, then matching .ttf, then .otf, then original missing
 .fnt fallback. An atlas is uploaded as alpha only, cut to the 256-row step below its
-last glyph, and sampled as white through a texture swizzle; without swizzle support it
+last glyph, and sampled as white through a texture swizzle. Each window first draws a
+small sample over a color and reads it back; where that or the swizzle fails, the atlas
 stays gray+alpha, and raylib's own LoadFont is the last resort. raylib's per-glyph image
 copies are dropped, so ImageDrawText must not be used with these fonts. The "Font
-textures:" log line names the path and size of each font. Source glyph sets: ASCII32..126 for ordinary fonts, plus Hangul
+textures:" log line names the path and size of each font and the result of that check. Source glyph sets: ASCII32..126 for ordinary fonts, plus Hangul
 AC00..D7A3 and Han4E00..9FFF/3400..4DBF for DISPLAY/UNIFONT. Raster sizes200,
 DISPLAY48, UNIFONT16. Generate mipmaps/trilinear filtering except UNIFONT.
 Spinner loads NORMAL+Pretendard only; TextWindow loads source font weights.

@@ -373,7 +373,11 @@ pub(super) fn report_fonts(surface: &ffi::Surface, fonts: &[(&str, LoadedFont)])
             font.method, texture.width, texture.height, texture.mipmaps
         );
     }
-    eprintln!("{line} {:.1} MiB", total as f64 / f64::from(1 << 20));
+    eprintln!(
+        "{line} {:.1} MiB; alpha draw check {}",
+        total as f64 / f64::from(1 << 20),
+        surface.alpha_check_result()
+    );
 }
 
 pub(super) fn load_font_with_fallback(
@@ -605,6 +609,62 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
                 read_atlas(&fonts.join(format!("{stem}.fnt"))).is_some(),
                 "{stem}.fnt failed validation"
             );
+        }
+    }
+
+    /// A driver can store the swizzle, answer that it is set, and still draw without it.
+    #[test]
+    fn a_driver_that_ignores_the_swizzle_gets_gray_alpha_atlases() {
+        const CHILD: &str = "STARTUP_UI_TEST_IGNORED_SWIZZLE";
+        if std::env::var_os("DISPLAY").is_none() {
+            return;
+        }
+        if std::env::var_os(CHILD).is_some() {
+            let assets =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openpilot/selfdrive/assets");
+            let config = Config {
+                big: false,
+                large_viewport: false,
+                pc: true,
+                scale: 1.0,
+            };
+            let mut r = Renderer::new(config, &assets, true, "en").unwrap();
+            let font = load_font_with_fallback(
+                r.surface.pin_mut(),
+                &assets.join("fonts"),
+                "Inter-Regular",
+            )
+            .unwrap();
+            assert_eq!(font.method, "gray-alpha");
+            println!("result: {}", r.surface.alpha_check_result());
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let built = std::process::Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(directory.path().join("libGLESv2.so"))
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("native/ignored_swizzle_fixture.c"))
+            .status()
+            .unwrap();
+        assert!(built.success());
+        let mut libraries = directory.path().as_os_str().to_owned();
+        if let Some(rest) = std::env::var_os("LD_LIBRARY_PATH") {
+            libraries.push(":");
+            libraries.push(rest);
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["a_driver_that_ignores_the_swizzle", "--nocapture"])
+            .env(CHILD, "1")
+            .env("OFFSCREEN", "1")
+            .env("LD_LIBRARY_PATH", libraries)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{output:?}");
+        if text.contains("result: unsupported") {
+            eprintln!("ignored swizzle not covered: this GL context has no swizzle");
+        } else {
+            assert!(text.contains("result: drawn wrong"), "{text}");
         }
     }
 
@@ -991,6 +1051,7 @@ char id=65 x=0 y=0 width=20 height=20 xoffset=0 yoffset=0 xadvance=20 page=0 chn
             .expect("atlas method test renderer init");
             r.surface.pin_mut().render_target(1024, 360).unwrap();
             let alpha_supported = r.surface.pin_mut().alpha_textures();
+            assert_eq!(alpha_supported, r.surface.alpha_check_result() == "passed");
             for name in [
                 "Inter-Regular",
                 "Pretendard-SemiBold",

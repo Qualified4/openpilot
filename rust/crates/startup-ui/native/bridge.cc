@@ -8,6 +8,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -619,12 +620,70 @@ static void drop_glyph_images(::Font &font) {
   }
 }
 
-bool Surface::alpha_textures() {
-  uint8_t pixel = 255;
-  const auto probe = LoadTextureFromImage({&pixel, 1, 1, 1, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE});
-  const bool supported = probe.id && openpilot_sample_as_alpha(probe.id);
-  if (probe.id) UnloadTexture(probe);
-  return supported;
+// Draws `texture`, one row holding `alphas`, over nothing and over a color, and compares both
+// with white text of those alphas. A driver may store the swizzle yet sample without it, which
+// puts an opaque box behind every glyph. Over a black background that box cannot be seen.
+bool Surface::draws_as_alpha(const ::Texture &texture, const std::vector<uint8_t> &alphas) {
+  constexpr ::Color kColor = {32, 96, 224, 255};
+  constexpr int kTolerance = 8;  // Rounding; an ignored swizzle is off by 64 or more.
+  const int count = int(alphas.size());
+  const float width = float(count);
+  const uint32_t index = target_create(count * 2, 1);
+  rust::Vec<uint8_t> pixels;
+  try {
+    offscreen_begin(index);
+    DrawRectangleRec({width, 0, width, 1}, kColor);
+    for (const float x : {0.0f, width})
+      DrawTexturePro(texture, {0, 0, width, 1}, {x, 0, width, 1}, {0, 0}, 0, WHITE);
+    offscreen_end();
+    pixels = target_pixels(index, false);
+  } catch (...) {
+    target_release(index);
+    throw;
+  }
+  target_release(index);
+  for (int x = 0; x < count * 2; ++x) {
+    const ::Color under = x < count ? BLANK : kColor;
+    const int alpha = alphas[size_t(x % count)];
+    const auto blended = [alpha](int over, int below) {
+      return (over * alpha + below * (255 - alpha)) / 255;
+    };
+    const int wanted[] = {blended(255, under.r), blended(255, under.g), blended(255, under.b),
+                          blended(alpha, under.a)};
+    for (int channel = 0; channel < 4; ++channel)
+      if (std::abs(int(pixels.at(size_t(x * 4 + channel))) - wanted[channel]) > kTolerance) return false;
+  }
+  return true;
+}
+
+// Decided once per window. Any failure means the gray+alpha path, never the end of the process.
+bool Surface::alpha_textures() noexcept {
+  if (alpha_check == AlphaCheck::NotRun) {
+    alpha_check = AlphaCheck::Unsupported;
+    ::Texture probe = {};
+    try {
+      std::vector<uint8_t> alphas = {0, 85, 170, 255};
+      probe = LoadTextureFromImage(
+          {alphas.data(), int(alphas.size()), 1, 1, PIXELFORMAT_UNCOMPRESSED_GRAYSCALE});
+      if (probe.id && openpilot_sample_as_alpha(probe.id))
+        alpha_check = draws_as_alpha(probe, alphas) ? AlphaCheck::Passed : AlphaCheck::DrawnWrong;
+    } catch (const std::exception &error) {
+      std::fprintf(stderr, "Alpha texture check failed: %s\n", error.what());
+    } catch (...) {
+    }
+    if (probe.id) UnloadTexture(probe);
+  }
+  return alpha_check == AlphaCheck::Passed;
+}
+
+rust::Str Surface::alpha_check_result() const {
+  switch (alpha_check) {
+    case AlphaCheck::NotRun: return "not run";
+    case AlphaCheck::Unsupported: return "unsupported";
+    case AlphaCheck::DrawnWrong: return "drawn wrong";
+    case AlphaCheck::Passed: return "passed";
+  }
+  return "unknown";
 }
 
 FontTexture Surface::font_texture(uint32_t index) const {
