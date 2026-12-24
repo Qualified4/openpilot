@@ -234,6 +234,8 @@ pub struct Cues {
     pub badge: Cue<Badge>,
     /// A press replays just the active icon, independently of the automatic startup cue.
     pub(crate) badge_replay: bool,
+    /// Radius and brightness of the dot the replay grows from.
+    pub(crate) badge_from: (f32, f32),
     pub gpu_progress: f32,
     /// Wi-Fi: linked or searching.
     pub wifi: Cue<bool>,
@@ -253,6 +255,7 @@ impl Cues {
             notice: Cue::new(),
             badge: Cue::new(),
             badge_replay: false,
+            badge_from: (0.0, 0.0),
             gpu_progress: 0.0,
             wifi: Cue::new(),
         }

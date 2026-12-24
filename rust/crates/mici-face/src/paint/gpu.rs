@@ -34,7 +34,19 @@ const CLOSE_SECS: f32 = 0.34;
 const DOT_FADE_SECS: f32 = 30.0;
 
 const PULL_SECS: f32 = 0.36;
-const FADE_SECS: f32 = 0.8;
+const FIRST_DOT: f32 = 5.5;
+const TOUCH_DOT: f32 = 4.0;
+
+/// Brightness of a dot this long after the icon closed into it. It scales RGB together:
+/// overlapping feather and glow layers compound alpha.
+fn dot_brightness(age: f32) -> f32 {
+    let left = 1.0 - age.max(0.0) / DOT_FADE_SECS;
+    if left < 0.5 / 255.0 {
+        0.0
+    } else {
+        left
+    }
+}
 
 /// Extend a visible icon without interrupting its entrance. A press while it
 /// closes finishes the pull, at a negative age, then grows again from that dot.
@@ -42,11 +54,17 @@ pub(crate) fn replay(cues: &mut Cues) {
     let age = &mut cues.badge.age;
     if *age > CLOSE_AT {
         let exit = *age - CLOSE_AT;
-        let pulled = if cues.badge_replay {
-            exit / PULL_SECS
+        let (pulled, dot, dot_age) = if cues.badge_replay {
+            (exit / PULL_SECS, TOUCH_DOT, exit - PULL_SECS)
         } else {
             // The first showing closes on another curve: carry on from the same width.
-            ease(exit / CLOSE_SECS).sqrt()
+            let pulled = ease(exit / CLOSE_SECS).sqrt();
+            (pulled, FIRST_DOT, exit - CLOSE_SECS)
+        };
+        cues.badge_from = if pulled < 1.0 {
+            (TOUCH_DOT, 1.0)
+        } else {
+            (dot, dot_brightness(dot_age))
         };
         *age = PULL_SECS * (pulled.min(1.0) - 1.0);
         cues.badge_replay = true;
@@ -112,15 +130,27 @@ impl Icons {
         })
     }
 
-    fn touch(&mut self, pen: &mut Pen<'_>, t: f32, visibility: f32) -> Result<(), Error> {
+    fn touch(
+        &mut self,
+        pen: &mut Pen<'_>,
+        t: f32,
+        (radius, brightness): (f32, f32),
+        visibility: f32,
+    ) -> Result<(), Error> {
         if (0.0..GROW_SECS).contains(&t) {
             let q = t / GROW_SECS;
-            // Start with a solid disc. Open its centre as the icon takes over,
-            // keeping both centred on the resting icon.
+            // Start from the dot as it was left and light it up as it swells. Open
+            // its centre as the icon takes over, both centred on the resting icon.
             let open = 1.0 - ease_in(1.0 - (q - RING_AT) / RING_SPAN);
-            let outer = 4.0 + 7.0 * ease(q / RING_AT) + 21.0 * open;
+            let swell = ease(q / RING_AT);
+            let mint = MINT.map(|channel| channel * lerp(brightness, 1.0, swell));
+            let outer = lerp(radius, 11.0, swell) + 21.0 * open;
             let inner = (outer - 1.25) * open * (2.0 - open);
             let glow = visibility * (1.0 - ease((q - GLOW_FADE_AT) / GLOW_FADE_SPAN));
+            // The dot's halo and soft edge fade out under the disc instead of vanishing.
+            let soft = visibility * (1.0 - swell);
+            pen.circle(X, Y, outer + 3.0, mint, 0.12 * soft)?;
+            pen.circle(X, Y, outer, mint, soft)?;
             pen.arc(
                 X,
                 Y,
@@ -128,7 +158,7 @@ impl Icons {
                 outer - inner,
                 0.0,
                 PI * 2.0,
-                MINT,
+                mint,
                 glow,
             )?;
             let scale = pop(q - ICON_AT, 0.0, 1.09, 1.0 - ICON_AT);
@@ -139,8 +169,8 @@ impl Icons {
         }
         // Before zero the pull is finishing ahead of a fresh entrance.
         let exit = if t < 0.0 { t + PULL_SECS } else { t - CLOSE_AT };
-        let fade = 1.0 - ease((exit - PULL_SECS) / FADE_SECS);
-        if fade <= 0.004 {
+        let brightness = dot_brightness(exit - PULL_SECS);
+        if brightness <= 0.0 {
             return Ok(());
         }
         let pull = (exit / PULL_SECS).min(1.0).powi(2);
@@ -152,10 +182,11 @@ impl Icons {
             MINT,
             visibility * (1.0 - core),
         )?;
-        let alpha = visibility * core * fade;
-        let r = lerp(8.0, 4.0, pull);
-        pen.circle(X, Y, r + 3.0, MINT, 0.12 * alpha)?;
-        pen.circle(X, Y, r, MINT, alpha)
+        let mint = MINT.map(|channel| channel * brightness);
+        let alpha = visibility * core;
+        let r = lerp(8.0, TOUCH_DOT, pull);
+        pen.circle(X, Y, r + 3.0, mint, 0.12 * alpha)?;
+        pen.circle(X, Y, r, mint, alpha)
     }
 
     pub(super) fn paint(&mut self, pen: &mut Pen<'_>, cues: &Cues) -> Result<(), Error> {
@@ -192,12 +223,10 @@ impl Icons {
                     // Freeze the morph and brightness during the separate unplug animation.
                     let t = cue.idle() - if cue.leaving { cue.age } else { 0.0 };
                     if cues.badge_replay {
-                        return self.touch(pen, t, visibility);
+                        return self.touch(pen, t, cues.badge_from, visibility);
                     }
-                    let dot_age = (t - CLOSE_AT - CLOSE_SECS).max(0.0);
-                    // Scale RGB together: overlapping feather and glow layers compound alpha.
-                    let brightness = 1.0 - dot_age / DOT_FADE_SECS;
-                    if brightness < 0.5 / 255.0 {
+                    let brightness = dot_brightness(t - CLOSE_AT - CLOSE_SECS);
+                    if brightness <= 0.0 {
                         return Ok(());
                     }
                     let mint = MINT.map(|channel| channel * brightness);
@@ -228,7 +257,7 @@ impl Icons {
                             alpha * opacity * 0.51,
                         )?;
                     }
-                    pen.circle(X, Y, 5.5, mint, alpha)
+                    pen.circle(X, Y, FIRST_DOT, mint, alpha)
                 }
             }
         })
@@ -388,9 +417,15 @@ mod tests {
         let core = render(&mut cues, active, 0.0, PULL_SECS);
         assert!(pixel(&core, 42, 34)[3] > 0.9);
         assert_eq!(pixel(&core, 52, 34)[3], 0.0);
-        let dim = render(&mut cues, active, 0.0, FADE_SECS / 2.0);
-        assert!((0.1..0.9).contains(&pixel(&dim, 42, 34)[3]));
-        let gone = render(&mut cues, active, 0.0, FADE_SECS / 2.0);
+        let green = pixel(&core, 42, 34)[1];
+        for (dt, seconds) in [(5.0, 5.0), (10.0, 15.0), (14.0, 29.0)] {
+            let ratio = pixel(&render(&mut cues, active, 0.0, dt), 42, 34)[1] / green;
+            assert!(
+                (ratio - (1.0 - seconds / 30.0)).abs() < 0.005,
+                "{seconds}s: {ratio}"
+            );
+        }
+        let gone = render(&mut cues, active, 0.0, 1.0);
         assert!(gone.px.iter().all(|p| p[3] == 0.0));
         render(&mut cues, Badge::Error, 0.0, 0.0);
         assert!(!cues.badge_replay);
@@ -399,23 +434,30 @@ mod tests {
     #[test]
     fn a_press_at_any_moment_never_jumps() {
         let active = Badge::Active;
-        // Summed alpha follows the drawn area, whichever shape is on screen.
-        let area = |r: &Raster| r.px.iter().map(|p| p[3]).sum::<f32>();
+        // Summed green follows both the drawn area and its brightness, in full-brightness pixels.
+        let area = |r: &Raster| r.px.iter().map(|p| p[1] / 245.0).sum::<f32>();
         let dt = 1.0 / 60.0;
         for touched in [false, true] {
-            for press in 0..=240 {
+            let dimming = [5.0, 15.0, 29.0, 33.0].map(|s| CLOSE_AT + PULL_SECS + s);
+            for press in (0..=240).map(|i| i as f32 * dt).chain(dimming) {
                 let mut cues = Cues::new();
                 render(&mut cues, active, 0.0, 0.0);
                 if touched {
                     render(&mut cues, active, 0.0, 34.0);
                     replay(&mut cues);
                 }
-                let before = render(&mut cues, active, 0.0, press as f32 * dt);
+                let before = render(&mut cues, active, 0.0, press);
                 replay(&mut cues);
                 let mut last = area(&render(&mut cues, active, 0.0, 0.0));
                 let jump = (last - area(&before)).abs();
                 // The first showing ends on an 11 px dot, the replay on an 8 px one.
-                assert!(jump < 90.0, "touched {touched}, press {press}: {jump}");
+                // Once it is a dot only its faint halo may differ.
+                let limit = match (press > CLOSE_AT + 1.0, touched) {
+                    (true, true) => 5.0,
+                    (true, false) => 12.0,
+                    _ => 90.0,
+                };
+                assert!(jump < limit, "touched {touched}, press {press}: {jump}");
                 for frame in 0..60 {
                     let now = area(&render(&mut cues, active, 0.0, dt));
                     let step = (now - last).abs();
