@@ -834,13 +834,44 @@ fn eye_floor(xn: f32, tp: f32, bt: f32, o: &Lids, min_t: f32) -> (f32, f32) {
 
 /// Panel calibration selected on the mici display. Other eye colours keep their own palette.
 #[derive(Clone, Copy, PartialEq)]
-enum EyeTone {
+pub(super) enum EyeTone {
     Mint,
     /// Eco and Safe keep their own hue under the top light.
     Mode,
     High,
     Warm,
     Other,
+}
+
+pub(super) fn eye_tone_for(pal: &Palette, eye: Rgb) -> EyeTone {
+    if eye == pal.eye_on {
+        EyeTone::Mint
+    } else if eye == pal.eye_high {
+        EyeTone::High
+    } else if [pal.eye_eco, pal.eye_safe].contains(&eye) {
+        EyeTone::Mode
+    } else if eye == pal.eye {
+        EyeTone::Warm
+    } else {
+        EyeTone::Other
+    }
+}
+
+/// Exact post-bloom body colour of an eye at vertical fraction `height` (0 top..1 bottom) and `lower` (0..1).
+pub(super) fn eye_body_rgb(eye: Rgb, tone: EyeTone, height: f32, lower: f32) -> Rgb {
+    let (white, black) = shade(height);
+    let c = mix(mix(eye, [255.0 / BLOOM; 3], white), BLACK, black);
+    let lit = c.map(|channel| (channel * BLOOM).min(255.0));
+    panel_body(lit, tone, lower, height)
+}
+
+/// Exact outer glow colour of an eye at `lower` (0..1).
+pub(super) fn eye_glow_rgb(eye: Rgb, tone: EyeTone, lower: f32) -> Rgb {
+    match tone {
+        EyeTone::Mint => emerald_edge(eye),
+        EyeTone::Warm => mix(eye, LOWER_ORANGE, 0.25 * lower),
+        _ => eye,
+    }
 }
 
 fn emerald_edge(c: Rgb) -> Rgb {
@@ -2725,7 +2756,7 @@ impl Painter {
         };
         self.shown_turn = turn;
         // ---- arrival pin (drawn behind the eyes while dropping, owns centre during 0.98..2.06s) ----
-        hud::arrival_pin_behind(pen, rig, col(EYE))?;
+        hud::arrival_pin_behind(pen, rig, col(EYE), eye_tone_for(pal, tg.colors[EYE]))?;
 
         // ---- cheek blush (soft rounded ellipses under both eyes) ----
         let blush = a(p::BLUSH);
@@ -2867,10 +2898,37 @@ impl Painter {
             let yaw = clamp(gx / 58.0, -0.78, 0.78);
             let pitch = clamp(gy / 60.0, -0.45, 0.45) + 0.26 * doze.pitch;
             let depth = 1.0 - 0.045 * doze.pitch;
-            for (d, mir, cell) in [
-                (-1.0_f32, 1.0_f32, len.round().max(1.0) - 1.0),
-                (1.0, -1.0, 0.0),
-            ] {
+            // When the two arrival eyes flatten and meet into one line, draw one merged eye mesh
+            // so their outer glows never double-brighten at the centre.
+            if arrival_eye.is_some_and(|ap| ap.sep < ap.w + 2.0 * STROKE) && nm < 0.05 {
+                let merged_w = (sep + w) * scale;
+                let merged_h = h * scale;
+                if merged_w >= 0.5 && merged_h >= 0.5 {
+                    let r = rad.min(merged_w / 2.0);
+                    let eye_rot = (
+                        rot + 0.046 * bx + doze.roll,
+                        pivot.0,
+                        pivot.1 + (eye_y - fy),
+                    );
+                    eye_mesh(
+                        &mut self.mesh,
+                        pen,
+                        (fx, eye_y, merged_w, merged_h, r),
+                        &lids,
+                        1.0,
+                        t,
+                        eye_rot,
+                        eye,
+                        e_a,
+                        eye_tone_for(pal, tg.colors[EYE]),
+                    );
+                    pen.mesh(&self.mesh.points, &self.mesh.colors)?;
+                }
+            } else {
+                for (d, mir, cell) in [
+                    (-1.0_f32, 1.0_f32, len.round().max(1.0) - 1.0),
+                    (1.0, -1.0, 0.0),
+                ] {
                 let ang = yaw + d * ea;
                 let f = cos(ang).max(0.18) / cos(ea);
                 let wsc = lerp(1.0, f, 0.36);
@@ -3084,6 +3142,7 @@ impl Painter {
                     let width = 5.0 * lids.swirl.clamp(0.25, 1.0);
                     let alpha = e_a * (lids.swirl / 0.25).min(1.0);
                     stroke_strip(pen, &pts, width, BLACK, alpha, true)?;
+                }
                 }
             }
         }

@@ -679,14 +679,24 @@ const PIN_SHAPE: PinShape = PinShape {
 
 /// Draws the arrival pin behind the face (`0.45..2.06s`): drops, squashes, bounces, stands still,
 /// hops, then flattens into the eye-coloured bar at `1.94..2.06s`. Zero per-frame heap allocations.
-pub fn arrival_pin_behind(pen: &mut Pen<'_>, rig: &Rig, eye_col: Rgb) -> Result<(), Error> {
+pub(super) fn arrival_pin_behind(
+    pen: &mut Pen<'_>,
+    rig: &Rig,
+    eye_col: Rgb,
+    eye_tone: EyeTone,
+) -> Result<(), Error> {
     let Some((GreetingKind::Arrival, age, _)) = rig.targets.greeting else {
         return Ok(());
     };
-    arrival_pin_at(pen, age, eye_col)
+    arrival_pin_at(pen, age, eye_col, eye_tone)
 }
 
-fn arrival_pin_at(pen: &mut Pen<'_>, age: f32, eye_col: Rgb) -> Result<(), Error> {
+fn arrival_pin_at(
+    pen: &mut Pen<'_>,
+    age: f32,
+    eye_col: Rgb,
+    eye_tone: EyeTone,
+) -> Result<(), Error> {
     if !(age > 0.45 && age < 2.06) {
         return Ok(());
     }
@@ -818,10 +828,11 @@ fn arrival_pin_at(pen: &mut Pen<'_>, age: f32, eye_col: Rgb) -> Result<(), Error
         pen.ellipse(px, hy, hrx + 0.5, hry + 0.5, BLACK, alpha * 0.45)?;
         pen.ellipse(px, hy, hrx, hry, BLACK, alpha)
     } else {
-        // 1.94..2.06s: pin outer contour squashes into the flat eye-coloured bar; hole closes.
+        // 1.94..2.06s: pin outer contour squashes into the flat bar with the exact eye_mesh
+        // top-to-bottom gradient (warm cream -> apricot, never greenish), and the hole closes.
+        const PIN_LIT: Rgb = [255.0, 206.0, 112.0];
         let m = d1_out((age - 1.94) / 0.12);
-        let col = mix(PIN, eye_col, m);
-        // Flat bar matching the two eye_mesh bars at t=2.06 (cx=±46, w=104, h=9, plus STROKE=3).
+        // Flat bar matching the merged eye_mesh at t=2.06 (w=196, h=9, plus STROKE=3).
         let bar_half_w = 101.0;
         let bar_half_h = 7.5;
         let bar_r = bar_half_h;
@@ -849,22 +860,56 @@ fn arrival_pin_at(pen: &mut Pen<'_>, age: f32, eye_col: Rgb) -> Result<(), Error
             morphed[i] = (rx, py, mnx / len, mny / len);
         }
 
-        let mut draw_bar = |expand: f32, a: f32| -> Result<(), Error> {
-            let mut strip = [Point::default(); COUNT * 2];
-            for (i, &(rx, py, nx, ny)) in morphed.iter().enumerate() {
+        let y_top = morphed[0].1;
+        let y_bot = morphed[COUNT - 1].1;
+        let cy = 0.5 * (y_top + y_bot);
+        let h_eff = (y_bot - y_top - 2.0 * STROKE).max(9.0);
+        let (g0, gh) = (cy - h_eff * 0.5 - 4.0, h_eff + 8.0);
+
+        let mut draw_bar = |expand: f32, a: f32, is_glow: bool| -> Result<(), Error> {
+            let mut pts = [Point::default(); (COUNT - 1) * 6];
+            let mut cols = [0u32; (COUNT - 1) * 6];
+            let row_info = |i: usize| -> (Point, Point, u32) {
+                let (rx, py, nx, ny) = morphed[i];
                 let x = (rx + expand * nx).max(0.0);
                 let y = py + expand * ny;
-                strip[2 * i] = pen.pt(px + x, y);
-                strip[2 * i + 1] = pen.pt(px - x, y);
+                let height = clamp((y - g0) / gh, 0.0, 1.0);
+                let lower = clamp((y - cy) / (h_eff * 0.40), 0.0, 1.0);
+                let target = if is_glow {
+                    eye_glow_rgb(eye_col, eye_tone, lower)
+                } else {
+                    eye_body_rgb(eye_col, eye_tone, height, lower)
+                };
+                let c = rgba(mix(PIN_LIT, target, m), a);
+                (pen.pt(px + x, y), pen.pt(px - x, y), c)
+            };
+            let mut prev = row_info(0);
+            for i in 1..COUNT {
+                let next = row_info(i);
+                let base = (i - 1) * 6;
+                // CCW winding in screen coords (y down): prev_r, prev_l, next_r, next_r, prev_l, next_l
+                pts[base] = prev.0;
+                cols[base] = prev.2;
+                pts[base + 1] = prev.1;
+                cols[base + 1] = prev.2;
+                pts[base + 2] = next.0;
+                cols[base + 2] = next.2;
+                pts[base + 3] = next.0;
+                cols[base + 3] = next.2;
+                pts[base + 4] = prev.1;
+                cols[base + 4] = prev.2;
+                pts[base + 5] = next.1;
+                cols[base + 5] = next.2;
+                prev = next;
             }
-            pen.strip(&strip, col, a)
+            pen.mesh(&pts, &cols)
         };
 
         for (expand, a) in [(10.0, 0.06), (6.5, 0.13), (3.2, 0.24), (1.1, 0.42)] {
-            draw_bar(expand, a)?;
+            draw_bar(expand, a, true)?;
         }
-        draw_bar(0.6, 0.55)?;
-        draw_bar(0.0, 1.0)?;
+        draw_bar(0.6, 0.55, false)?;
+        draw_bar(0.0, 1.0, false)?;
 
         let hole_k = 1.0 - clamp(m * 1.5, 0.0, 1.0);
         if hole_k > 0.02 {
@@ -1326,7 +1371,7 @@ mod tests {
                         calls: 0,
                     };
                     let eye_col = a.rig.colors.get(EYE).copied().unwrap_or(WHITE);
-                    arrival_pin_at(&mut pen, out.t, eye_col).unwrap();
+                    arrival_pin_at(&mut pen, out.t, eye_col, EyeTone::Warm).unwrap();
                 }
                 assert_eq!(
                     frame.px, pin_only.px,
@@ -1452,6 +1497,60 @@ mod tests {
         }
         assert_eq!(next_stamp, stamps.len(), "all 8 timestamps exported");
 
+        // Render 14 frames from 1.90s to 2.16s at 0.02s intervals (transition continuity check).
+        let mut p3 = FacePlayer::new();
+        p3.step(0.0, &parked);
+        for _ in 0..100 {
+            p3.step(0.02, &parked);
+        }
+        let mut prev_mean: Option<[f32; 3]> = None;
+        for step in 0..=220usize {
+            let out = p3.step(0.01, &arrived);
+            let k = (out.t * 100.0).round() as i32;
+            if (190..=216).contains(&k) && k % 2 == 0 {
+                let mut r = Raster::new(W as usize, H as usize);
+                let mut pen = Pen {
+                    draw: &mut r,
+                    ox: 0.0,
+                    oy: 0.0,
+                    s: 1.0,
+                    calls: 0,
+                };
+                p3.paint(&mut pen, false).unwrap();
+                let name = format!("trans_{:.2}.png", k as f32 / 100.0);
+                std::fs::write(dir.join(name), r.png()).unwrap();
+                let (mut sr, mut sg, mut sb, mut cnt) = (0.0_f32, 0.0_f32, 0.0_f32, 0usize);
+                for px in &r.px {
+                    if px[0] > 40.0 || px[1] > 40.0 || px[2] > 40.0 {
+                        sr += px[0];
+                        sg += px[1];
+                        sb += px[2];
+                        cnt += 1;
+                    }
+                }
+                if cnt > 0 {
+                    let mean = [sr / cnt as f32, sg / cnt as f32, sb / cnt as f32];
+                    let delta = prev_mean.map_or(0.0, |pm| {
+                        ((mean[0] - pm[0]).powi(2)
+                            + (mean[1] - pm[1]).powi(2)
+                            + (mean[2] - pm[2]).powi(2))
+                        .sqrt()
+                    });
+                    println!(
+                        "TRANS t={:.2}s lit={} mean_rgb=({:.1},{:.1},{:.1}) delta={:.2}",
+                        k as f32 / 100.0,
+                        cnt,
+                        mean[0],
+                        mean[1],
+                        mean[2],
+                        delta
+                    );
+                    prev_mean = Some(mean);
+                }
+            }
+            let _ = step;
+        }
+
         // Render 4x zoomed pin close-up at t = 1.35s (480x480 centred on the pin).
         let mut zr = Raster::new(480, 480);
         let mut zpen = Pen {
@@ -1461,7 +1560,7 @@ mod tests {
             s: 4.0,
             calls: 0,
         };
-        arrival_pin_at(&mut zpen, 1.35, [255.0, 212.0, 164.0]).unwrap();
+        arrival_pin_at(&mut zpen, 1.35, [255.0, 212.0, 164.0], EyeTone::Warm).unwrap();
         std::fs::write(dir.join("rust_zoom.png"), zr.png()).unwrap();
     }
 }
