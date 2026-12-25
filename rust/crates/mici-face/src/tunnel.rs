@@ -27,8 +27,10 @@ pub const DOT_VY: f32 = 100.0;
 pub const WALL: f32 = 1.1;
 pub const LAMP: f32 = 1.0;
 
-/// Fade-in / fade-out duration in seconds (`K` ramp).
-pub const FADE_SECS: f32 = 1.8;
+/// Fade-in duration in seconds (`K` ramp up).
+pub const FADE_IN_SECS: f32 = 1.8;
+/// Fade-out duration in seconds (`K` ramp down; shorter to compensate for late naviTunnel fall).
+pub const FADE_OUT_SECS: f32 = 0.8;
 /// Depth advance per second at 90 km/h (`1.55 * V / 90`).
 pub const DEPTH_RATE_AT_90: f32 = 1.55;
 /// Depth spacing between consecutive lamps / light pools.
@@ -149,8 +151,12 @@ impl TunnelState {
             self.curve_l = target_l;
             self.inited = true;
         } else if dt > 0.0 {
-            let dir = if input.in_tunnel { 1.0 } else { -1.0 };
-            self.fade_raw = clamp(self.fade_raw + dir * dt / FADE_SECS, 0.0, 1.0);
+            let delta = if input.in_tunnel {
+                dt / FADE_IN_SECS
+            } else {
+                -dt / FADE_OUT_SECS
+            };
+            self.fade_raw = clamp(self.fade_raw + delta, 0.0, 1.0);
             self.curve_l += (target_l - self.curve_l) * (1.0 - exp(-dt / 0.40));
         }
 
@@ -256,9 +262,34 @@ mod tests {
             st.update(0.04, inside);
         }
         assert!((st.frame().fade_raw - 0.4).abs() < 0.01);
-        // Exit immediately from 0.4 -> should decrease smoothly from 0.4, not jump to 1.0
+        // Exit immediately from 0.4 -> should decrease smoothly at 0.8 s rate without jumping
         st.update(0.04, out);
-        assert!(st.frame().fade_raw < 0.4 && st.frame().fade_raw > 0.35);
+        assert!(
+            (st.frame().fade_raw - (0.4 - 0.04 / FADE_OUT_SECS)).abs() < 1e-3,
+            "fade_raw={}",
+            st.frame().fade_raw
+        );
+        // Re-enter mid-exit -> should rise smoothly from current level at 1.8 s rate without jumping
+        let mid_exit = st.frame().fade_raw;
+        st.update(0.04, inside);
+        assert!(
+            (st.frame().fade_raw - (mid_exit + 0.04 / FADE_IN_SECS)).abs() < 1e-3,
+            "mid_exit={mid_exit} after={}",
+            st.frame().fade_raw
+        );
+        // Full exit from 1.0 finishes in 0.8 s
+        for _ in 0..50 {
+            st.update(0.04, inside);
+        }
+        assert_eq!(st.frame().fade_raw, 1.0);
+        for _ in 0..10 {
+            st.update(0.04, out);
+        }
+        assert!((st.frame().fade_raw - 0.5).abs() < 1e-3);
+        for _ in 0..10 {
+            st.update(0.04, out);
+        }
+        assert_eq!(st.frame().fade_raw, 0.0);
 
         // Large dt spike is clamped to MAX_STEP_DT
         let mut a = TunnelState::new();

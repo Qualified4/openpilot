@@ -78,7 +78,7 @@ fn tunnel_fades_over_1_8s_crossfades_wind_and_keeps_tunnel_eye_scenes() {
     assert!((face.rig.cabin_tunnel.frame().k - 1.0).abs() < 1e-4);
     assert!(face.rig.cabin_wind.frame().k < 1e-4);
 
-    // Exit tunnel -> TunnelExit scene + 1.8 s fade out, wind returns
+    // Exit tunnel -> TunnelExit scene + 0.8 s fade out, wind returns along the same curve
     let mut saw_tunnel_exit = false;
     for _ in 0..12 {
         let out = face.step(DT, &outside);
@@ -87,7 +87,22 @@ fn tunnel_fades_over_1_8s_crossfades_wind_and_keeps_tunnel_eye_scenes() {
         }
     }
     assert!(saw_tunnel_exit, "existing TunnelExit scene must remain");
-    step_secs(&mut face, &outside, 2.2);
+    // 0.6 s after leaving (0.25 s debounce + 0.35 s fade): mid-exit (~0.56 raw) and wind returning
+    let exit_t = face.rig.cabin_tunnel.frame();
+    let exit_w = face.rig.cabin_wind.frame();
+    assert!(
+        exit_t.fade_raw > 0.35 && exit_t.fade_raw < 0.75,
+        "mid-exit fade_raw={}",
+        exit_t.fade_raw
+    );
+    assert!(
+        (exit_w.k - (1.0 - exit_t.k)).abs() < 0.05,
+        "wind should return along same 0.8s curve: wind={} tunnel={}",
+        exit_w.k,
+        exit_t.k
+    );
+    // Remaining 0.5 s completes the 0.8 s fade out
+    step_secs(&mut face, &outside, 0.55);
     assert_eq!(face.rig.cabin_tunnel.frame().k, 0.0);
     assert!(face.rig.cabin_wind.frame().k > 0.99);
 }
@@ -112,7 +127,7 @@ fn partial_entry_exits_from_current_brightness_without_jumping() {
         after < peak + 0.16 && after < 0.7,
         "peak={peak} after={after}"
     );
-    step_secs(&mut face, &outside, 1.5);
+    step_secs(&mut face, &outside, 0.6);
     assert_eq!(face.rig.cabin_tunnel.frame().fade_raw, 0.0);
 }
 
@@ -310,14 +325,14 @@ fn export_tunnel_comparison_and_benchmark_when_requested() {
         step_secs(&mut f, &ins, 3.0);
         render_case("inside_right", f);
     }
-    // 5. Exiting (K ≈ 0.5)
+    // 5. Exiting (K ≈ 0.5: 0.25 s debounce + 0.40 s of 0.8 s fade-out)
     {
         let mut f = FacePlayer::new();
         let ins = drive(90.0, true);
         let out = drive(90.0, false);
         f.step(0.0, &ins);
         step_secs(&mut f, &ins, 1.0);
-        step_secs(&mut f, &out, 1.15);
+        step_secs(&mut f, &out, 0.65);
         render_case("exiting", f);
     }
     // 6. Standstill inside tunnel (frozen at speed 0)
