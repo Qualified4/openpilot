@@ -60,6 +60,12 @@ impl Spinner {
             let _ = child.wait();
         }
     }
+    /// Returns true while the spinner child process is currently running.
+    pub fn is_alive(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)))
+    }
     /// Take the spinner off the screen so another UI can draw; a later
     /// `update` shows it again.
     pub fn hide(&mut self) {
@@ -78,10 +84,7 @@ impl Spinner {
             .collect::<String>();
         payload.push('\n');
         for _ in 0..2 {
-            let alive = self
-                .child
-                .as_mut()
-                .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+            let alive = self.is_alive();
             if !alive {
                 self.stop();
                 if self.start().is_err() {

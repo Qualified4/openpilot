@@ -245,9 +245,15 @@ impl Spinner {
         let instant_done = waiting && localized_status == "준비 끝";
 
         let target = self.progress.map_or(0.0_f64, |p| f64::from(p) / 100.0);
-        let alpha_p = 1.0 - (-dt_clamped / 0.25).exp();
+        let body_target = if instant_done { 1.0_f64 } else { target };
+        let body_tau = if instant_done || self.progress == Some(100) {
+            0.14
+        } else {
+            0.25
+        };
+        let alpha_p = 1.0 - (-dt_clamped / body_tau).exp();
         let next_p = f64::from(self.display_progress)
-            + (target - f64::from(self.display_progress)) * alpha_p;
+            + (body_target - f64::from(self.display_progress)) * alpha_p;
         self.display_progress = crate::number::float(next_p.clamp(0.0, 1.0));
 
         let eye_target = if instant_done { 1.0_f64 } else { target };
@@ -261,8 +267,13 @@ impl Spinner {
             f64::from(self.eye_progress) + (eye_target - f64::from(self.eye_progress)) * alpha_e;
         self.eye_progress = crate::number::float(next_e.clamp(0.0, 1.0));
 
-        let wait_target = if waiting { 1.0_f64 } else { 0.0_f64 };
-        let alpha_w = 1.0 - (-dt_clamped / 0.30).exp();
+        let wait_target = if waiting && !instant_done {
+            1.0_f64
+        } else {
+            0.0_f64
+        };
+        let wait_tau = if instant_done { 0.10 } else { 0.30 };
+        let alpha_w = 1.0 - (-dt_clamped / wait_tau).exp();
         let next_w = f64::from(self.wait_mix) + (wait_target - f64::from(self.wait_mix)) * alpha_w;
         self.wait_mix = crate::number::float(next_w.clamp(0.0, 1.0));
 
@@ -1090,6 +1101,12 @@ mod tests {
             spinner.eye_progress > 0.90,
             "expected eyes mostly open after ~0.4s, got {}",
             spinner.eye_progress
+        );
+        assert!(
+            spinner.display_progress > 0.90 && spinner.wait_mix < 0.05,
+            "expected body filled after ~0.4s of instant ready, got p={} wm={}",
+            spinner.display_progress,
+            spinner.wait_mix
         );
     }
 }

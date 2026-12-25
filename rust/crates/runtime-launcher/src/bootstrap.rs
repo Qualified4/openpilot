@@ -537,12 +537,34 @@ fn ready(
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
+    let ready_sent_at = if !startup_failed {
+        let sent_at = Instant::now();
+        spinner.update("USB eGPU model\nready");
+        spinner.is_alive().then_some(sent_at)
+    } else {
+        None
+    };
     let capture = File::create(paths.temporary.join("launch_log"))?;
     let _ = Command::new("tmux")
         .args(["capture-pane", "-pq", "-S-1500"])
         .stdout(Stdio::from(capture))
         .status();
     model_update(paths)?;
+    if let Some(sent_at) = ready_sent_at {
+        const READY_VISIBLE: Duration = Duration::from_millis(500);
+        while !stopped.load(Ordering::Relaxed) && spinner.is_alive() {
+            let Some(remaining) = READY_VISIBLE.checked_sub(sent_at.elapsed()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            pause(remaining.min(Duration::from_millis(20)), stopped);
+        }
+    }
+    if stopped.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     // The manager's UI needs the display; the logo shows until it draws.
     spinner.hide();
     let mut manager = manager_command(paths, env::var_os("OPENPILOT_MANAGER_CPUS"));
@@ -2205,6 +2227,204 @@ mod p0_4_launcher_tests {
                     .filter(|line| line.contains("--prepare-for-startup"))
                     .all(|line| !line.contains("--retry-network")),
                 "boot-time preparation must not wait on the network: {log}"
+            );
+        }
+    }
+
+    #[test]
+    fn ready_spinner_handoff_timing_and_guards() {
+        let setup = |spinner_script: Option<&str>, boot_rc: i32| {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = Paths {
+                repository: temp.path().join("openpilot"),
+                data: temp.path().join("data"),
+                temporary: temp.path().join("tmp"),
+                system: temp.path().join("sys"),
+            };
+            fs::create_dir_all(paths.repository.join("rust/bin")).unwrap();
+            fs::create_dir_all(&paths.data).unwrap();
+            fs::create_dir_all(&paths.temporary).unwrap();
+            fs::create_dir_all(&paths.system).unwrap();
+            git(&paths.repository, &["init", "-q"]);
+            let _ = git(&paths.repository, &["commit", "--allow-empty", "-qm", "v1"]);
+            let events = temp.path().join("events.log");
+            let spinner_pid = temp.path().join("spinner.pid");
+            let exe = env::current_exe().unwrap();
+            write_script(
+                &paths.repository.join("rust/bin/openpilot-usbgpu-model"),
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = \"--boot\" ]; then exit {boot_rc}; fi\nif [ \"$1\" = \"--present\" ]; then exit 1; fi\nexit 0\n"
+                ),
+            );
+            write_script(
+                &paths.repository.join("rust/bin/openpilot-manager"),
+                &format!(
+                    "#!/bin/sh\nnow=$(date +%s%3N)\nalive=0\nif [ -f \"{pid}\" ] && kill -0 \"$(cat \"{pid}\")\" 2>/dev/null; then alive=1; fi\necho \"MANAGER:$now:SPINNER_ALIVE=$alive:FAILED=${{CARROT_BIG_MODEL_STARTUP_FAILED:-}}\" >> \"{ev}\"\nP04_TEST_MODE=handoff_child P04_TEST_LOG=\"{ev}\" P04_TEST_TAG=MANAGER_LOCK exec \"{exe}\" --exact bootstrap::p0_4_launcher_tests::launcher_test_child --nocapture\n",
+                    pid = spinner_pid.display(),
+                    ev = events.display(),
+                    exe = exe.display(),
+                ),
+            );
+            if let Some(script) = spinner_script {
+                write_script(&paths.repository.join("rust/bin/openpilot-spinner"), script);
+            }
+            write_script(
+                &paths.repository.join("rust/bin/openpilot-process-child"),
+                &format!(
+                    "#!/bin/sh\nP04_TEST_MODE=process_child P04_REQ_FILE=\"$1\" exec \"{}\" --exact bootstrap::p0_4_launcher_tests::launcher_test_child --nocapture\n",
+                    exe.display(),
+                ),
+            );
+            let head = git(&paths.repository, &["rev-parse", "HEAD"]);
+            let manifest = serde_json::json!({
+                "schema": 1,
+                "source_commit": head,
+                "agnos_version": "19.8-carrot-bt1",
+                "files": [],
+            });
+            fs::write(
+                paths.repository.join("rust/runtime-manifest.json"),
+                serde_json::to_vec(&manifest).unwrap(),
+            )
+            .unwrap();
+            (temp, paths, events, spinner_pid)
+        };
+
+        let run_ready = |paths: &Paths, stopped: &AtomicBool| {
+            let digest = "0".repeat(64);
+            let lock = File::create(paths.temporary.join("boot.lock")).unwrap();
+            let mut signals = signal_hook::iterator::Signals::new([
+                signal_hook::consts::SIGTERM,
+                signal_hook::consts::SIGINT,
+            ])
+            .unwrap();
+            let mut spinner = openpilot_runtime_installer::progress::Spinner::new(
+                paths.binary("openpilot-spinner"),
+                paths.repository.clone(),
+            );
+            ready(paths, &lock, stopped, &mut signals, Some(digest), &mut spinner).unwrap();
+        };
+
+        // 1. Normal boot: sends ready -> waits ~0.5s -> hides spinner BEFORE manager starts.
+        {
+            let (_tmp, paths, events, pid) = setup(None, 0);
+            let script = format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nwhile IFS= read -r line; do\n  echo \"SPINNER:$(date +%s%3N):$line\" >> \"{}\"\ndone\n",
+                pid.display(),
+                events.display(),
+            );
+            write_script(&paths.repository.join("rust/bin/openpilot-spinner"), &script);
+            let stopped = AtomicBool::new(false);
+            run_ready(&paths, &stopped);
+            let log = fs::read_to_string(&events).unwrap();
+            let ready_ms: i64 = log
+                .lines()
+                .find(|l| l.contains("USB eGPU model: ready"))
+                .expect("normal boot must send ready")
+                .split(':')
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mgr_line = log
+                .lines()
+                .find(|l| l.starts_with("MANAGER:"))
+                .expect("manager must run");
+            assert!(
+                mgr_line.contains("SPINNER_ALIVE=0"),
+                "spinner must be hidden before manager starts: {log}"
+            );
+            let mgr_ms: i64 = mgr_line.split(':').nth(1).unwrap().parse().unwrap();
+            let delta = mgr_ms - ready_ms;
+            assert!(
+                (450..=1200).contains(&delta),
+                "expected ~500ms ready window before manager, got {delta}ms:\n{log}"
+            );
+        }
+
+        // 2. Missing spinner binary: does not wait 0.5s.
+        {
+            let (_tmp, paths, events, _) = setup(None, 0);
+            let stopped = AtomicBool::new(false);
+            let t0 = Instant::now();
+            run_ready(&paths, &stopped);
+            let elapsed = t0.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(400),
+                "must not wait when spinner binary is absent, took {elapsed:?}"
+            );
+            let log = fs::read_to_string(&events).unwrap();
+            assert!(log.contains("MANAGER:"), "{log}");
+        }
+
+        // 3. Stop signal during ready wait: exits immediately without starting manager.
+        {
+            let (_tmp, paths, events, pid) = setup(None, 0);
+            let script = format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nwhile IFS= read -r line; do\n  echo \"SPINNER:$line\" >> \"{}\"\ndone\n",
+                pid.display(),
+                events.display(),
+            );
+            write_script(&paths.repository.join("rust/bin/openpilot-spinner"), &script);
+            let stopped = std::sync::Arc::new(AtomicBool::new(false));
+            let stopper = stopped.clone();
+            let ev_clone = events.clone();
+            let handle = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while Instant::now() < deadline {
+                    if fs::read_to_string(&ev_clone)
+                        .is_ok_and(|s| s.contains("USB eGPU model: ready"))
+                    {
+                        stopper.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+            let t0 = Instant::now();
+            run_ready(&paths, &stopped);
+            let elapsed = t0.elapsed();
+            handle.join().unwrap();
+            let log = fs::read_to_string(&events).unwrap();
+            assert!(
+                log.contains("SPINNER:USB eGPU model: ready"),
+                "expected ready before stop: {log}"
+            );
+            assert!(
+                !log.contains("MANAGER:"),
+                "must not start manager after stop: {log}"
+            );
+            assert!(
+                elapsed < Duration::from_millis(550),
+                "stop signal must abort wait promptly, took {elapsed:?}"
+            );
+        }
+
+        // 4. Failure / fallback (boot_rc=76 -> startup_failed=true): no ready, no wait.
+        {
+            let (_tmp, paths, events, pid) = setup(None, 76);
+            let script = format!(
+                "#!/bin/sh\necho $$ > \"{}\"\nwhile IFS= read -r line; do\n  echo \"SPINNER:$line\" >> \"{}\"\ndone\n",
+                pid.display(),
+                events.display(),
+            );
+            write_script(&paths.repository.join("rust/bin/openpilot-spinner"), &script);
+            let stopped = AtomicBool::new(false);
+            let t0 = Instant::now();
+            run_ready(&paths, &stopped);
+            let elapsed = t0.elapsed();
+            let log = fs::read_to_string(&events).unwrap();
+            assert!(
+                !log.contains("USB eGPU model: ready"),
+                "failure must not send ready: {log}"
+            );
+            assert!(
+                log.contains("SPINNER_ALIVE=0:FAILED=1"),
+                "manager must receive FAILED=1 after spinner hidden: {log}"
+            );
+            assert!(
+                elapsed < Duration::from_millis(500),
+                "failure must not wait 0.5s, took {elapsed:?}"
             );
         }
     }
